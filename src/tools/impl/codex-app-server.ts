@@ -10,7 +10,6 @@ import {
 import {
   CodexAppServerClient,
   type CodexAppServerTransport,
-  type JsonRpcMessage,
 } from "./codex-app-server-client";
 import {
   asRecord,
@@ -28,6 +27,7 @@ import {
   turnFailureMessage,
   turnReport,
 } from "./codex-app-server-payloads";
+import type { JsonRpcMessage } from "./codex-app-server-requests";
 import {
   waitForRejectedCodexSteer,
   withCodexSteerReceipt,
