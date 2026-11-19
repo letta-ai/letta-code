@@ -220,9 +220,12 @@ function spawnTransport(options: {
     stdout: child.stdout,
     stderr: child.stderr,
     kill: () => controller.abort(),
-    exited: completion.then((exit) => ({
-      code: exit.exitCode,
-      signal: exit.exitSignal,
+    childExit: new Promise((resolve) => {
+      child.once("exit", (code, signal) => resolve({ code, signal }));
+    }),
+    exited: completion.then(({ exitCode, exitSignal }) => ({
+      code: exitCode,
+      signal: exitSignal,
     })),
   };
 }
@@ -366,19 +369,6 @@ function settleTurn(
   return true;
 }
 
-function recordError(
-  session: CodexSession,
-  params: Record<string, unknown>,
-): boolean {
-  const turnId = readString(params, "turnId");
-  if (turnId !== session.activeTurnId || !session.activeWaiter) return false;
-  const error = asRecord(params.error);
-  if (error && params.willRetry !== true) {
-    session.activeWaiter.errors.push(error);
-  }
-  return true;
-}
-
 function handleNotification(
   session: CodexSession,
   message: JsonRpcMessage,
@@ -410,7 +400,22 @@ function handleNotification(
     return settleTurn(session, message.params);
   }
   if (message.method === "error") {
-    return recordError(session, message.params);
+    const { error, willRetry } = params;
+    if (!turnId || turnId !== session.activeTurnId || !session.activeWaiter)
+      return false;
+    if (willRetry === true) return true;
+    if (willRetry !== false) {
+      const detail = asRecord(error);
+      if (detail) session.activeWaiter.errors.push(detail);
+      return true;
+    }
+    return settleTurn(session, {
+      turn: {
+        id: turnId,
+        status: "failed",
+        error,
+      },
+    });
   }
   return true;
 }
@@ -423,6 +428,8 @@ function replayPendingNotifications(session: CodexSession): void {
       session.pendingNotifications.push(message);
     }
   }
+  if (session.activeWaiter && session.client.closeError)
+    failSession(session, session.client.closeError);
 }
 
 function clearIdleSessionCleanup(session: CodexSession): void {

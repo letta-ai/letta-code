@@ -616,33 +616,51 @@ async function launchSession(
   void transport.completion
     .finally(() => Promise.allSettled([trace?.close(), skills?.cleanup()]))
     .catch(() => undefined);
-  transport.completion
-    .then(({ exitCode, exitSignal }) => {
-      if (session.settled) return;
-      const clean = exitCode === 0 && !transport.wasAborted();
-      if (clean && lifecycle.waiting) {
-        lifecycle.handle({ type: "exited", clean });
-        return;
-      }
-      const detail = session.stderr.trim();
-      const protocolDetail = session.protocolError
-        ? `; protocol error: ${session.protocolError}`
-        : "";
-      const oomDetail =
-        exitCode === 143 || exitSignal === "SIGTERM" || exitSignal === "SIGKILL"
-          ? "; possibly out of memory"
-          : "";
-      const error = transport.wasAborted()
+  const finishTransport = (status: string, clean: boolean, oom = false) => {
+    if (session.settled) return;
+    const aborted = transport.wasAborted();
+    if (clean && !aborted && lifecycle.waiting) {
+      lifecycle.handle({ type: "exited", clean: true });
+      return;
+    }
+    const detail = session.stderr.trim();
+    const protocolDetail = session.protocolError
+      ? `; protocol error: ${session.protocolError}`
+      : "";
+    const oomDetail = oom ? "; possibly out of memory" : "";
+    const error = errorMessage(
+      aborted
         ? (abortController.signal.reason ?? "Claude Code turn cancelled")
-        : `Claude Code exited before a final result with ${exitCode ?? exitSignal ?? "unknown status"}${oomDetail}${detail ? `: ${detail}` : ""}${protocolDetail}`;
-      rejectControls(session, new Error(errorMessage(error)));
-      lifecycle.handle(
-        transport.wasAborted() &&
-          (options.signal?.aborted || session.stopRequested)
-          ? { type: "stopped", reason: errorMessage(error) }
-          : { type: "exited", clean: false, error: errorMessage(error) },
-      );
-    })
+        : `Claude Code ${status}${oomDetail}${detail ? `: ${detail}` : ""}${protocolDetail}`,
+    );
+    rejectControls(session, new Error(error));
+    lifecycle.handle(
+      aborted && (options.signal?.aborted || session.stopRequested)
+        ? { type: "stopped", reason: error }
+        : { type: "exited", clean: false, error },
+    );
+  };
+  const processExited = (
+    exitCode: number | null,
+    exitSignal: NodeJS.Signals | null,
+  ) =>
+    finishTransport(
+      `exited before a final result with ${exitCode ?? exitSignal ?? "unknown status"}`,
+      exitCode === 0,
+      exitCode === 143 || exitSignal === "SIGTERM" || exitSignal === "SIGKILL",
+    );
+  const stdoutClosed = () => {
+    if (session.settled) return;
+    const wasWaiting = lifecycle.waiting;
+    finishTransport("stdout closed before a final result", true);
+    if (!wasWaiting) abortController.abort();
+  };
+  stdout.once("close", stdoutClosed);
+  stdout.once("error", stdoutClosed);
+  transport.process.stdout.once("close", stdoutClosed);
+  transport.process.once("exit", processExited);
+  transport.completion
+    .then(({ exitCode, exitSignal }) => processExited(exitCode, exitSignal))
     .catch((error) => {
       rejectControls(session, new Error(errorMessage(error)));
       lifecycle.handle({
