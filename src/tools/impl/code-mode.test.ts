@@ -9,8 +9,11 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createLocalEphemeralConversation } from "@/agent/ephemeral-conversation";
+import { clearAllSubagents } from "@/agent/subagent-state";
 import { configureBackendMode, getBackend } from "@/backend";
 import { resolveBackendMode } from "@/backend/backend-mode";
+import { prepareHeadlessToolExecutionContext } from "@/headless-tool-context";
 import {
   clearModPermissions,
   registerModPermission,
@@ -22,6 +25,7 @@ import {
   clearExternalTools,
   executeTool,
   registerExternalTools,
+  releaseToolExecutionContext,
   setExternalToolExecutor,
 } from "@/tools/manager";
 import { prepareToolExecutionContextForResolvedTarget } from "@/tools/toolset";
@@ -158,6 +162,29 @@ test.each([
     expect(result.toolReturn).toContain("codemode-ok");
   },
 );
+
+test("honors the requested toolset when preparing an agent turn", async () => {
+  const model = "openai/gpt-5.3-codex";
+  const { agent, conversationId } = await createLocalEphemeralConversation({
+    model,
+    systemPromptCustom: "headless toolset override test",
+  });
+  const prepared = await prepareHeadlessToolExecutionContext({
+    agentId: agent.id,
+    conversationId,
+    cachedAgent: agent,
+    toolsetPreference: "codemode",
+  });
+
+  try {
+    expect(prepared.availableTools).toEqual(["CodeMode"]);
+    expect(prepared.preparedToolContext.toolset).toBe("codemode");
+  } finally {
+    releaseToolExecutionContext(
+      prepared.preparedToolContext.preparedToolContext.contextId,
+    );
+  }
+});
 
 test("combines a real file read and MCP calls without Workflow metadata or model setup", async () => {
   writeFileSync(join(home, "input.txt"), "hello from a file");
