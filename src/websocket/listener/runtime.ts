@@ -10,6 +10,7 @@ import {
 } from "./connection-owners";
 import { getWorkingDirectoryScopeKey } from "./cwd";
 import { cancelFailedTeleportCleanup } from "./failed-teleport-cleanup";
+import { setActiveListenerIdentity } from "./identity";
 import {
   getConversationRuntimeKey,
   normalizeConversationId,
@@ -51,6 +52,7 @@ export function setActiveRuntime(runtime: ListenerRuntime | null): void {
     authorityEpochByRuntime.set(runtime, activeRuntimeAuthorityEpoch);
   }
   activeRuntime = runtime;
+  setActiveListenerIdentity(runtime);
 }
 
 export function safeEmitWsEvent(
