@@ -12,7 +12,10 @@ import {
   type RunningSubagentProcess,
   spawnManagedWorkloadProcess,
 } from "@/agent/subagents/subagent-process";
-import { confirmProcessExit } from "@/utils/confirm-process-exit";
+import {
+  confirmProcessExit,
+  STDOUT_EXIT_GRACE_MS,
+} from "@/utils/confirm-process-exit";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { stageClaudeRepositorySkills } from "./claude-repository-skills";
 import {
@@ -161,6 +164,8 @@ function waitForTurnStart(
 function settle(session: ClaudeSession, result: SubagentResult): void {
   if (session.settled) return;
   session.settled = true;
+  clearTimeout(session.stdoutCloseTimer);
+  session.stdoutCloseTimer = undefined;
   session.idleOnBackgroundTasks = false;
   const completedError = new Error("Claude Code session completed");
   rejectControls(session, completedError);
@@ -606,12 +611,29 @@ async function launchSession(
       exitCode === 0,
       exitCode === 143 || exitSignal === "SIGTERM" || exitSignal === "SIGKILL",
     );
-  const stdoutClosed = () => {
+  const finishStdoutClose = () => {
     if (session.settled) return;
     const wasWaiting = lifecycle.waiting;
     finishTransport("stdout closed before a final result", true);
     if (!wasWaiting) abortController.abort();
   };
+  const stdoutClosed = () => {
+    if (session.settled || session.stdoutCloseTimer !== undefined) return;
+    if (abortController.signal.aborted) {
+      finishStdoutClose();
+      return;
+    }
+    session.stdoutCloseTimer = setTimeout(
+      finishStdoutClose,
+      STDOUT_EXIT_GRACE_MS,
+    );
+  };
+  const abortDuringStdoutClose = () => {
+    if (session.stdoutCloseTimer !== undefined) finishStdoutClose();
+  };
+  abortController.signal.addEventListener("abort", abortDuringStdoutClose, {
+    once: true,
+  });
   stdout.once("close", stdoutClosed);
   stdout.once("error", stdoutClosed);
   transport.process.stdout.once("close", stdoutClosed);
@@ -628,6 +650,10 @@ async function launchSession(
     })
     .finally(() => {
       session.exited = true;
+      abortController.signal.removeEventListener(
+        "abort",
+        abortDuringStdoutClose,
+      );
       removeUpstreamAbort();
       if (sessions.get(sessionId) === session) sessions.delete(sessionId);
       resolveExit();

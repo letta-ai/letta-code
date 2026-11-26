@@ -62,6 +62,7 @@ export interface ClaudeSession {
   resultCount: number;
   idleOnBackgroundTasks: boolean;
   controlResponseTimeoutMs: number;
+  stdoutCloseTimer?: ReturnType<typeof setTimeout>;
   turnWaiters: Set<TurnWaiter>;
   writeLock: Promise<void>;
   completion: Promise<SubagentResult>;
