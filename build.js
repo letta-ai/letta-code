@@ -288,45 +288,6 @@ await Bun.build({
 });
 
 await Bun.build({
-  entrypoints: ["./src/channels-public.ts"],
-  outdir: "./dist",
-  target: "browser",
-  format: "esm",
-  minify: false,
-  sourcemap: "external",
-  naming: {
-    entry: "channels-public.js",
-  },
-});
-
-await Bun.build({
-  entrypoints: ["./src/gateway-core.ts"],
-  outdir: "./dist",
-  target: "browser",
-  format: "esm",
-  minify: false,
-  sourcemap: "external",
-  naming: {
-    entry: "gateway-core.js",
-  },
-  loader: {
-    ".md": "text",
-  },
-});
-
-await Bun.build({
-  entrypoints: ["./src/channels-slack.ts"],
-  outdir: "./dist",
-  target: "browser",
-  format: "esm",
-  minify: false,
-  sourcemap: "external",
-  naming: {
-    entry: "channels-slack.js",
-  },
-});
-
-await Bun.build({
   entrypoints: ["./src/channels-telegram.ts"],
   outdir: "./dist",
   target: "browser",

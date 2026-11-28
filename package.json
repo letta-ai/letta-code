@@ -42,12 +42,6 @@
     "dist/ask-user-question.js.map",
     "dist/ask-user-question.cjs",
     "dist/ask-user-question.cjs.map",
-    "dist/channels-public.js",
-    "dist/channels-public.js.map",
-    "dist/gateway-core.js",
-    "dist/gateway-core.js.map",
-    "dist/channels-slack.js",
-    "dist/channels-slack.js.map",
     "dist/channels-telegram.js",
     "dist/channels-telegram.js.map",
     "dist/types",
@@ -114,24 +108,6 @@
       "browser": "./dist/schedules.js",
       "import": "./dist/schedules.js",
       "default": "./dist/schedules.js"
-    },
-    "./channels": {
-      "types": "./dist/types/channels-public.d.ts",
-      "browser": "./dist/channels-public.js",
-      "import": "./dist/channels-public.js",
-      "default": "./dist/channels-public.js"
-    },
-    "./gateway-core": {
-      "types": "./dist/types/gateway-core.d.ts",
-      "browser": "./dist/gateway-core.js",
-      "import": "./dist/gateway-core.js",
-      "default": "./dist/gateway-core.js"
-    },
-    "./channels/slack": {
-      "types": "./dist/types/channels-slack.d.ts",
-      "browser": "./dist/channels-slack.js",
-      "import": "./dist/channels-slack.js",
-      "default": "./dist/channels-slack.js"
     },
     "./channels/telegram": {
       "types": "./dist/types/channels-telegram.d.ts",
@@ -264,15 +240,6 @@
       ],
       "mcp-oauth": [
         "./dist/types/mcp-oauth-public.d.ts"
-      ],
-      "channels": [
-        "./dist/types/channels-public.d.ts"
-      ],
-      "gateway-core": [
-        "./dist/types/gateway-core.d.ts"
-      ],
-      "channels/slack": [
-        "./dist/types/channels-slack.d.ts"
       ],
       "channels/telegram": [
         "./dist/types/channels-telegram.d.ts"
