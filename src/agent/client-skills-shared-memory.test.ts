@@ -1,7 +1,10 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { __testSetBackend, getBackend } from "@/backend";
+import * as serverUrl from "@/backend/api/server-url";
+import { FakeHeadlessBackend } from "@/backend/dev/fake-headless-backend";
 import { removeTestDir } from "@/test-utils/test-fs";
 import { isolateAmbientLettaTestEnv } from "@/test-utils/test-process-env";
 import { startCheckout } from "@/utils/checkout-readiness";
@@ -337,4 +340,27 @@ test("does not reuse attachment resolution errors after the list recovers", asyn
 
   expect(failed.errors).toHaveLength(1);
   expect(recovered.errors).toEqual([]);
+});
+
+test("does not contact the cloud when the backend disables remote MemFS", async () => {
+  const originalBackend = getBackend();
+  const serverUrlSpy = spyOn(serverUrl, "getServerUrl").mockReturnValue(
+    "https://api.letta.com",
+  );
+  const fetchSpy = spyOn(globalThis, "fetch").mockRejectedValue(
+    new Error("Unexpected network request"),
+  );
+  try {
+    __testSetBackend(new FakeHeadlessBackend(AGENT_ID));
+    const { attachedRepositories: _attachedRepositories, ...options } =
+      buildOptions([]);
+    const result = await buildClientSkillsPayload(options);
+
+    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(result.errors).toEqual([]);
+  } finally {
+    __testSetBackend(originalBackend);
+    fetchSpy.mockRestore();
+    serverUrlSpy.mockRestore();
+  }
 });
