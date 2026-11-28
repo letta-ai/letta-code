@@ -213,21 +213,6 @@ function resolveMessageSubtypeIgnoreReason(
   return null;
 }
 
-export function isProcessableSlackInboundMessage(
-  message: SlackInboundMessageEventLike,
-): boolean {
-  return resolveSlackMessageIngressPolicy({ message }).shouldRoute;
-}
-
-export function shouldSkipSlackMessageByLastSeen(params: {
-  lastSeenMessageTs?: string | null;
-  messageTs: string;
-}): boolean {
-  return Boolean(
-    params.lastSeenMessageTs && params.lastSeenMessageTs >= params.messageTs,
-  );
-}
-
 export function resolveSlackMessageIngressPolicy(
   params: ResolveSlackMessageIngressPolicyParams,
 ): SlackMessageIngressPolicy {
