@@ -220,8 +220,12 @@ export async function runListenSubcommand(
     else console.error(...args);
   };
 
+  const startupPermissionMode = await applyStartupPermissionMode({});
+  if (!startupPermissionMode.ok) {
+    reportError(startupPermissionMode.error);
+    return 1;
+  }
   await settingsManager.initialize();
-  await applyStartupPermissionMode({});
   telemetry.setSurface(getListenerTelemetrySurface());
   telemetry.init({ handleSigint: false });
 
