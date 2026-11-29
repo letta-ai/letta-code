@@ -155,10 +155,11 @@ and refine one thing at a time.
    cues. For moody scenes, give scale, atmosphere and color, not just mood words.
    For a candid photo or selfie of a real person, a camera name alone is a loose
    cue and a minimal prompt falls back to glossy HDR, warm golden grading and a
-   posed stare. Ask for crisp modern phone optics without flattened HDR shadows
-   or low-res noise, one directional light source with natural, unlifted shadow
-   falloff across the far side of the face, and neutral white balance; exclude
-   studio fill, golden color grading and harsh direct flash. Ask for a relaxed,
+   posed stare. Ask for crisp modern phone optics without low-res noise, and
+   lighting that matches the real sources in that setting (window, lamps,
+   overheads, street light) with their natural contrast, uneven shadows and true
+   color temperature; exclude studio fill, over-lifted HDR shadows, golden color
+   grading and harsh direct flash. Ask for a relaxed,
    slightly off-axis pose and expression rather than the reference headshot's
    straight-on stare.
 3. **Specify people and actions.** Body framing, scale, gaze and interaction:
