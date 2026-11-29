@@ -3079,7 +3079,7 @@ While Claude works, the spinner line rotates through short tips about Claude Cod
 
 Add your own tips to the [spinner tips](#spinnertipsenabled) that Claude Code shows while Claude works, or replace the built-in tips with yours. Claude Code puts your tips in the same rotation as the built-in ones.
 
-If you set [`spinnerTipsEnabled`](#spinnertipsenabled) to `false`, Claude Code hides all tips, yours included.
+If you set [`spinnerTipsEnabled`](#spinnertipsenabled) to `false`, Claude Code hides all tips.
 
 * **Scope**: [`Any file`](#scopes). Claude Code honors tip objects, `tipsFile`, `label`, and `excludeDefault` from user settings, the `--settings` flag, and managed settings; from project and local settings it reads plain string tips only.
 * **Type**: object with `tips`, `tipsFile`, `label`, and `excludeDefault` fields, each optional
@@ -3218,7 +3218,7 @@ Claude Code reports it only in terminals that support the indicator: ConEmu, Gho
 
 ### `terminalTitleFromRename`
 
-Claude Code sets your terminal tab's title. By default it uses a title it generates from the conversation, and once you give the session a [name](https://code.claude.com/docs/en/sessions.md#name-your-sessions) with `/rename` or `--name`, the tab shows that name instead. Set this key to `false` to keep the generated title on the tab even after you name the session. The name itself still applies, so `/resume <name>` and the session picker find it.
+Claude Code sets your terminal tab's title. By default it uses a title it generates from the conversation, and once you give the session a [name](https://code.claude.com/docs/en/sessions.md#name-your-sessions) with `/rename` or `--name`, the tab shows that name instead. Set this key to `false` to keep the generated title on the tab after you name the session. The name itself still applies, so `/resume <name>` and the session picker find it.
 
 * **Scope**: [`Any file`](#scopes)
 * **Type**: Boolean

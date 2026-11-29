@@ -903,7 +903,9 @@ For full configuration options, see [Agent-based hooks](https://code.claude.com/
 
 Use `type: "http"` hooks to POST event data to an HTTP endpoint instead of running a shell command. The endpoint receives the same JSON that a command hook would receive on stdin, and returns results through the HTTP response body using the same JSON format.
 
-HTTP hooks are useful when you want a web server, cloud function, or external service to handle hook logic, such as a team's shared audit service. The configuration below posts every successful tool call to a local logging service:
+HTTP hooks are useful when you want a web server, cloud function, or external service to handle hook logic, such as a team's shared audit service.
+
+The configuration below sends [`PostToolUse`](https://code.claude.com/docs/en/hooks#posttooluse) events to an audit service, authenticating with a token from the `MY_TOKEN` environment variable:
 
 ```json theme={null}
 {
@@ -913,7 +915,7 @@ HTTP hooks are useful when you want a web server, cloud function, or external se
         "hooks": [
           {
             "type": "http",
-            "url": "http://localhost:8080/hooks/tool-use",
+            "url": "https://hooks.example.com/tool-use",
             "headers": {
               "Authorization": "Bearer $MY_TOKEN"
             },

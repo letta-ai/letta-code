@@ -165,7 +165,11 @@ That value is enough for a screenshot, and for a Read of a whole PDF up to Read'
 Any change a tool already made stays in place, and the tool call whose message was too long may have made one. To pick up the work that stopped:
 
 1. If you hold a `ClaudeSDKClient` open, call `disconnect()`. The client receives no more messages after this error, but Claude Code keeps running and can still make changes.
-2. Start a new `query()` or `ClaudeSDKClient` with the larger limit and [`continue_conversation=True`](https://code.claude.com/docs/en/agent-sdk/sessions#continue-resume-and-fork), which picks the most recent session in the working directory. To pick a specific session, set `resume` to `data["session_id"]` from the init [`SystemMessage`](https://code.claude.com/docs/en/agent-sdk/python#systemmessage).
+2. Start a new `query()` or `ClaudeSDKClient` with the larger limit, and set `resume` to `data["session_id"]` from the init [`SystemMessage`](https://code.claude.com/docs/en/agent-sdk/python#systemmessage).
+
+   In an app that serves several users, keep each user's session ID and resume with it, and start a new session for a user whose ID you didn't keep.
+
+   If your app runs one conversation at a time and you didn't keep the ID, set [`continue_conversation=True`](https://code.claude.com/docs/en/agent-sdk/sessions#continue-resume-and-fork) instead to resume the most recent session in the working directory.
 
 ## Streaming input
 
