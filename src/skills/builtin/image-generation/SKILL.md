@@ -160,7 +160,10 @@ and refine one thing at a time.
    posed stare. Ask for crisp modern phone optics without low-res noise, and
    lighting that matches the real sources in that setting (window, lamps,
    overheads, street light) with their natural contrast, uneven shadows and true
-   color temperature; exclude studio fill, over-lifted HDR shadows, golden color
+   color temperature. Shadows, exposure and backlighting must follow the visible
+   sources, with no invisible front fill: a window or lamp behind the subject
+   leaves the face backlit and shadowed, and overhead fixtures cast real
+   downward shadows. Exclude studio fill, over-lifted HDR shadows, golden color
    grading and harsh direct flash. Ask for a relaxed, slightly off-axis pose
    and a natural expression rather than a stiff straight-on stare.
 3. **Specify people and actions.** Body framing, scale, gaze and interaction:
