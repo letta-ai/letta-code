@@ -159,9 +159,8 @@ and refine one thing at a time.
    lighting that matches the real sources in that setting (window, lamps,
    overheads, street light) with their natural contrast, uneven shadows and true
    color temperature; exclude studio fill, over-lifted HDR shadows, golden color
-   grading and harsh direct flash. Ask for a relaxed,
-   slightly off-axis pose and expression rather than the reference headshot's
-   straight-on stare.
+   grading and harsh direct flash. Ask for a relaxed, slightly off-axis pose
+   and expression rather than the reference headshot's straight-on stare.
 3. **Specify people and actions.** Body framing, scale, gaze and interaction:
    "full body visible, feet included", "looking down at the open book".
 4. **Exact text goes in quotes**, with position, typography and how many times
