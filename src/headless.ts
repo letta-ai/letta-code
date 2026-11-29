@@ -643,7 +643,7 @@ export async function handleHeadlessCommand(
     yoloMode,
   });
   if (!startupPermissionMode.ok) {
-    console.error(startupPermissionMode.message);
+    console.error(startupPermissionMode.error);
     process.exit(1);
   }
 

@@ -213,7 +213,7 @@ export async function createScriptToolScope(
         return callServerTool(parentAgentId, serverTool, toolArgs, signal);
       }
       const toolCallId = `script-${randomUUID()}`;
-      const { decision } = await manager.checkToolPermission(
+      const { decision, settingsError } = await manager.checkToolPermission(
         toolName,
         toolArgs,
         permissionCwd,
@@ -222,6 +222,7 @@ export async function createScriptToolScope(
         toolContextId,
         toolCallId,
       );
+      if (settingsError) throw new Error(settingsError);
       if (decision !== "allow") {
         throw new Error(
           decision === "deny"
