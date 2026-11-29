@@ -41,6 +41,49 @@ function countMatchedTerms(summary: string, terms: string[]): number {
   return terms.filter((term) => haystack.includes(term)).length;
 }
 
+const LOCAL_SEARCH_FETCH_PAGE_SIZE = 500;
+
+async function listLocalSearchCandidates(
+  backend: Backend,
+  agentId: string | undefined,
+): Promise<Conversation[]> {
+  const candidates: Conversation[] = [];
+  const seenConversationIds = new Set<string>();
+  const seenCursors = new Set<string>();
+  let cursor: string | undefined;
+
+  while (true) {
+    const page = pageItems<Conversation>(
+      await backend.listConversations({
+        ...(agentId ? { agent_id: agentId } : {}),
+        limit: LOCAL_SEARCH_FETCH_PAGE_SIZE,
+        order: "desc",
+        order_by: "last_message_at",
+        ...(cursor ? { after: cursor } : {}),
+      } as never),
+    );
+
+    for (const conversation of page) {
+      if (seenConversationIds.has(conversation.id)) continue;
+      seenConversationIds.add(conversation.id);
+      candidates.push(conversation);
+    }
+
+    if (page.length === 0) {
+      break;
+    }
+
+    const nextCursor = page.at(-1)?.id;
+    if (!nextCursor || seenCursors.has(nextCursor)) {
+      break;
+    }
+    seenCursors.add(nextCursor);
+    cursor = nextCursor;
+  }
+
+  return candidates;
+}
+
 async function localSearchConversations(
   backend: Backend,
   body: ConversationSearchBody,
@@ -61,14 +104,7 @@ async function localSearchConversations(
 
   const limit = typeof body.limit === "number" ? body.limit : 20;
   const agentId = typeof body.agent_id === "string" ? body.agent_id : undefined;
-  const conversations = pageItems<Conversation>(
-    await backend.listConversations({
-      ...(agentId ? { agent_id: agentId } : {}),
-      limit,
-      order: "desc",
-      order_by: "last_message_at",
-    } as never),
-  );
+  const conversations = await listLocalSearchCandidates(backend, agentId);
 
   return conversations
     .map((conversation) => {
