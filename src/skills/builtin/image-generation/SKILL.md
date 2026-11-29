@@ -93,9 +93,11 @@ read `billing.credits_charged` from the saved response.
 These choices reflect models tested as of November 2026; image models change often.
 
 - For edits, multiple reference images, or a real person's face, use `openai`
-  with `model: "gpt-image-2.6-sunburst"`. It holds identity across edits better;
-  Gemini can drift faces.
-- For fast, plain text-to-image work, use `flux` with `model: "flux-2-pro"`.
+  with `model: "gpt-image-2.6-sunburst"` (`quality: "high"`, or `"xhigh"` when
+  skin and hair detail matter). It holds identity across edits better; Gemini
+  and Flux can drift faces.
+- For fast, plain text-to-image work without a face to preserve, use `flux`
+  with `model: "flux-2-pro"`.
 - For strong prompt adherence when face identity is not a constraint, `gemini`
   with `model: "gemini-3-pro-image"` is another option.
 - Use `openai` for explicit size/quality, animated GIFs, SVG vectors, or
@@ -151,6 +153,14 @@ and refine one thing at a time.
    texture. Say "photorealistic" or "real photograph" when that's the goal.
    Camera terms ("35mm film, 50mm lens, shallow depth of field") are appearance
    cues. For moody scenes, give scale, atmosphere and color, not just mood words.
+   For a candid photo or selfie of a real person, a camera name alone is a loose
+   cue and a minimal prompt falls back to glossy HDR, warm golden grading and a
+   posed stare. Ask for crisp modern phone optics without flattened HDR shadows
+   or low-res noise, one directional light source with natural, unlifted shadow
+   falloff across the far side of the face, and neutral white balance; exclude
+   studio fill, golden color grading and harsh direct flash. Ask for a relaxed,
+   slightly off-axis pose and expression rather than the reference headshot's
+   straight-on stare.
 3. **Specify people and actions.** Body framing, scale, gaze and interaction:
    "full body visible, feet included", "looking down at the open book".
 4. **Exact text goes in quotes**, with position, typography and how many times
