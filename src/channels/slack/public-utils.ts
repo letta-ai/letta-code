@@ -1,7 +1,4 @@
-import type {
-  ChannelTurnSource,
-  OutboundChannelMessage,
-} from "@/channels/types";
+import type { ChannelTurnSource } from "@/channels/types";
 
 export function isNonEmptyString(value: unknown): value is string {
   return typeof value === "string" && value.length > 0;
@@ -37,21 +34,4 @@ export function resolveSlackProgressThreadTs(
     return firstNonEmptyString(source.threadId, source.messageId);
   }
   return resolveSlackSourceThreadTs(source);
-}
-
-export function resolveSlackOutboundThreadTs(
-  msg: Pick<OutboundChannelMessage, "chatId" | "threadId" | "replyToMessageId">,
-): string | undefined {
-  if (resolveSlackChatType(msg.chatId) === "direct") {
-    return firstNonEmptyString(msg.threadId);
-  }
-  return firstNonEmptyString(msg.threadId, msg.replyToMessageId);
-}
-
-export function normalizeSlackReactionName(value: string): string {
-  return value.trim().replace(/^:+|:+$/g, "");
-}
-
-export function slackTimestampToMillis(value: string): number {
-  return Math.round(Number.parseFloat(value) * 1000);
 }

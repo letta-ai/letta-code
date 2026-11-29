@@ -19,6 +19,7 @@ interface Args {
   resume?: string;
   toolCallId?: string;
   url?: string;
+  note?: string;
   notify_on?: PullRequestEventKind[];
   parentScope?: { agentId: string; conversationId: string };
 }
@@ -72,6 +73,7 @@ export async function startCloudPullRequestWatch(args: Args, deps: Deps = {}) {
   }
   if (typeof args.url !== "string") throw new Error("WatchPR url is required");
   const ref = parseGitHubPullRequestUrl(args.url);
+  const note = args.note?.trim();
   let created: { id: string; initial_snapshot?: CloudPullRequestSnapshot };
   try {
     created = await request<typeof created>(
@@ -86,6 +88,7 @@ export async function startCloudPullRequestWatch(args: Args, deps: Deps = {}) {
           number: ref.number,
           ...(args.notify_on && { notify_on: args.notify_on }),
         },
+        ...(note && { note }),
         timeout_ms: getMonitorMaxTimeoutMs(),
         ...(args.toolCallId && { tool_call_id: args.toolCallId }),
       },
