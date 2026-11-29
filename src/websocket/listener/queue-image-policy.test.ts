@@ -1,71 +1,60 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import { getInboundImageFailureModes } from "./image-policy";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import { createRuntime } from "./lifecycle";
 import { consumeQueuedTurn } from "./queue";
 
-describe("listener queue image policy", () => {
-  test("does not coalesce messages with image content", () => {
-    const runtime = getOrCreateScopedRuntime(
-      createRuntime(),
-      "agent-1",
-      "conv-1",
-    );
-    const interactiveOtid = "cm-interactive-image";
-    const followUpOtid = "cm-follow-up-text";
+const image: MessageCreate["content"] = [
+  {
+    type: "image",
+    source: { type: "base64", media_type: "image/png", data: "aW1hZ2U=" },
+  },
+];
 
-    expect(
-      enqueueInboundUserMessage(runtime, {
-        type: "message",
-        agentId: "agent-1",
-        conversationId: "conv-1",
-        messages: [
-          {
-            role: "user",
-            content: [
-              { type: "text", text: "interactive screenshot" },
-              {
-                type: "image",
-                source: {
-                  type: "base64",
-                  media_type: "image/png",
-                  data: "interactive-image-data",
-                },
-              },
-            ],
-            otid: interactiveOtid,
-            client_message_id: interactiveOtid,
-          },
-        ],
-      }),
-    ).toBe(true);
-    expect(
-      enqueueInboundUserMessage(runtime, {
-        type: "message",
-        agentId: "agent-1",
-        conversationId: "conv-1",
-        noCoalesce: true,
-        messages: [
-          {
-            role: "user",
-            content: "follow-up",
-            otid: followUpOtid,
-            client_message_id: followUpOtid,
-          },
-        ],
-      }),
-    ).toBe(true);
-
-    const firstBatch = consumeQueuedTurn(runtime);
-    expect(firstBatch?.dequeuedBatch.items).toHaveLength(1);
-    expect(firstBatch?.queuedTurn.messages[0]).toMatchObject({
-      otid: interactiveOtid,
+test("only image-bearing queued inputs establish an image policy boundary", () => {
+  const runtime = getOrCreateScopedRuntime(
+    createRuntime(),
+    "agent-1",
+    "conv-1",
+  );
+  const enqueue = (
+    otid: string,
+    imageFailureMode: "strict" | "drop",
+    content: MessageCreate["content"],
+  ) =>
+    enqueueInboundUserMessage(runtime, {
+      type: "message",
+      agentId: "agent-1",
+      conversationId: "conv-1",
+      imageFailureMode,
+      messages: [{ role: "user", content, otid }],
     });
 
-    const secondBatch = consumeQueuedTurn(runtime);
-    expect(secondBatch?.dequeuedBatch.items).toHaveLength(1);
-    expect(secondBatch?.queuedTurn.messages[0]).toMatchObject({
-      otid: followUpOtid,
-    });
+  enqueue("strict-text-before", "strict", "before");
+  enqueue("drop-image", "drop", image);
+  enqueue("strict-text-after", "strict", "after");
+  enqueue("strict-image", "strict", image);
+  enqueue("drop-text", "drop", "last");
+
+  const first = consumeQueuedTurn(runtime);
+  expect(first?.queuedTurn.messages.map((message) => message.otid)).toEqual([
+    "strict-text-before",
+    "drop-image",
+    "strict-text-after",
+  ]);
+  expect(first && getInboundImageFailureModes(first.queuedTurn)).toEqual({
+    "drop-image": "drop",
   });
+
+  const second = consumeQueuedTurn(runtime);
+  expect(second?.queuedTurn.messages.map((message) => message.otid)).toEqual([
+    "strict-image",
+    "drop-text",
+  ]);
+  expect(
+    second && getInboundImageFailureModes(second.queuedTurn),
+  ).toBeUndefined();
+  expect(consumeQueuedTurn(runtime)).toBeNull();
 });
