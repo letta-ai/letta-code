@@ -92,17 +92,19 @@ read `billing.credits_charged` from the saved response.
 
 These choices reflect models tested as of November 2026; image models change often.
 
-- For edits, multiple reference images, or a real person's face, use `openai`
-  with `model: "gpt-image-2.6-sunburst"` (`quality: "high"`, or `"xhigh"` when
-  skin and hair detail matter). It holds identity across edits better; Gemini
-  and Flux can drift faces.
-- For fast, plain text-to-image work without a face to preserve, use `flux`
-  with `model: "flux-2-pro"`.
-- For strong prompt adherence when face identity is not a constraint, `gemini`
-  with `model: "gemini-3-pro-image"` is another option.
-- Use `openai` for explicit size/quality, animated GIFs, SVG vectors, or
-  markup-guided edits. Its default is `gpt-image-2.6-flare`; choose sunburst
-  when detail or consistency matters.
+- For fast, general text-to-image work, use `openai` with
+  `model: "gpt-image-2.6-flare"` (the OpenAI default). `quality: "low"` is the
+  quickest and cheapest; `"medium"` is sharper and follows constraints such as
+  "no text" more reliably.
+- For edits, multiple reference images, a real person's face, or dense detail,
+  use `openai` with `model: "gpt-image-2.6-sunburst"` (`quality: "high"`, or
+  `"xhigh"` when fine skin and hair detail matter). It holds identity across
+  edits best.
+- `flux` (`model: "flux-2-pro"`) and `gemini` (`model: "gemini-3-pro-image"`)
+  are optional alternatives when face consistency isn't needed; both can drift
+  faces.
+- Explicit size and quality, animated GIFs, SVG vectors and markup-guided
+  edits are `openai` only.
 
 ## Response
 
@@ -160,7 +162,7 @@ and refine one thing at a time.
    overheads, street light) with their natural contrast, uneven shadows and true
    color temperature; exclude studio fill, over-lifted HDR shadows, golden color
    grading and harsh direct flash. Ask for a relaxed, slightly off-axis pose
-   and expression rather than the reference headshot's straight-on stare.
+   and a natural expression rather than a stiff straight-on stare.
 3. **Specify people and actions.** Body framing, scale, gaze and interaction:
    "full body visible, feet included", "looking down at the open book".
 4. **Exact text goes in quotes**, with position, typography and how many times
