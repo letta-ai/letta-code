@@ -1,6 +1,8 @@
 import { createInterface } from "node:readline";
 import type { SubagentResult } from "@/agent/subagents";
 import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
+import { permissionMode } from "@/permissions/mode";
+import { getRuntimeContext } from "@/runtime-context";
 import {
   createSecretStreamScrubber,
   scrubSecretsFromString,
@@ -52,9 +54,12 @@ export async function runAntigravityTurn(
   };
   try {
     signal.throwIfAborted();
+    const mode =
+      getRuntimeContext()?.permissionMode ?? permissionMode.getMode();
     const args = [
-      "--mode",
-      "accept-edits",
+      ...(mode === "unrestricted"
+        ? ["--dangerously-skip-permissions"]
+        : ["--mode", "accept-edits"]),
       "--input-format",
       "stream-json",
       "--output-format",
@@ -167,11 +172,11 @@ export async function runAntigravityTurn(
                 args: formatExternalToolCallArgs(info.parameters),
               });
             }
-            if (step.state === "DONE")
+            if (step.state === "DONE" || step.state === "ERROR")
               emitProgress(options.onToolResult, {
                 id,
                 name: step.tool_name,
-                isError: !!info.error,
+                isError: step.state === "ERROR" || !!info.error,
                 output: toolOutputText(info.error ?? info.output),
               });
           }
@@ -181,7 +186,7 @@ export async function runAntigravityTurn(
           if (tail) emitProgress(options.onText, tail);
           if (result.status !== "SUCCESS")
             error =
-              typeof result.error === "string"
+              typeof result.error === "string" && result.error.trim()
                 ? result.error
                 : "Antigravity turn failed";
           else if (
@@ -191,6 +196,12 @@ export async function runAntigravityTurn(
             state.closing
           )
             throw new Error("Invalid Antigravity result");
+          else if (
+            !result.response.trim() &&
+            Array.isArray(result.denied_actions) &&
+            result.denied_actions.length > 0
+          )
+            error = "Antigravity tool permission denied";
           const next = !error && state.queue.shift();
           if (next) {
             tools.clear();
