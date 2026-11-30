@@ -1,8 +1,8 @@
 import type {
-  LettaAgent,
   LettaAgentClient,
   LettaCodeModelEntry,
   LettaCodeSession,
+  ListModelsResult,
 } from "@letta-ai/letta-agent-sdk";
 import type { ModelReasoningSelection } from "@/agent/model";
 import type { Snapshot } from "@/cli/app/terminal-snapshot";
@@ -72,13 +72,12 @@ export async function applySessionModelSelection(
   session: LettaCodeSession,
   selection: SessionModelSelection | string | undefined,
   state: Snapshot,
-  management?: Pick<LettaAgentClient, "agents" | "conversations">,
+  loadCatalog: () => Promise<ListModelsResult>,
 ) {
   const target =
     typeof selection === "string"
-      ? await resolveSessionModelArgument(session, selection)
-      : (selection ??
-        (await nextSessionModelEffort(session, state, management)));
+      ? await resolveSessionModelArgument(await loadCatalog(), selection)
+      : (selection ?? nextSessionModelEffort(await loadCatalog(), state));
   if (!target) return;
   const { entry, handle } = target;
   const result = await session.updateModel({
@@ -98,6 +97,9 @@ export async function applySessionModelSelection(
     model,
     modelEntry: requestedEffort === effort ? entry : undefined,
     modelEffort: effort,
+    modelConfiguration: readModelConfiguration({
+      model_settings: result.modelSettings,
+    }),
     picker: undefined,
     error: undefined,
     commandOutput: `Model updated to ${label}${effortMessage}.${warning}`,
@@ -105,10 +107,9 @@ export async function applySessionModelSelection(
 }
 
 async function resolveSessionModelArgument(
-  session: LettaCodeSession,
+  { entries }: ListModelsResult,
   argument: string,
 ) {
-  const { entries } = await session.listModels();
   const entry =
     entries.find((entry) => entry.id === argument) ??
     entries.find((entry) => entry.handle === argument && entry.isDefault);
@@ -117,56 +118,84 @@ async function resolveSessionModelArgument(
   return { handle: argument, entry: undefined };
 }
 
-export async function loadSessionModelPicker(
-  session: LettaCodeSession,
+export function projectModelPicker(
+  catalog: ListModelsResult | undefined,
   state: Snapshot,
-  management?: Pick<LettaAgentClient, "agents" | "conversations">,
-): Promise<Partial<Snapshot>> {
-  const catalog = await session.listModels();
-  const modelEntry =
-    state.modelEntry ??
-    (await readCurrentModelEntry(session, catalog, state.model, management));
+  loading = !catalog,
+): Partial<Snapshot> {
   return {
-    modelEntry,
-    modelEffort:
-      state.modelEffort ?? sessionModelEffort(modelEntry?.updateArgs),
+    modelEntry:
+      state.modelEntry ??
+      (catalog &&
+        state.modelConfiguration &&
+        findCurrentModelEntry(catalog, state)),
     picker: {
       kind: "model",
-      items: [],
-      models: catalog.entries,
-      handles: catalog.availableHandles,
-      aliases: catalog.byokProviderAliases,
+      loading,
+      models: catalog?.entries,
+      handles: catalog?.availableHandles,
+      aliases: catalog?.byokProviderAliases,
     },
   };
 }
 
-async function readCurrentModelEntry(
-  session: LettaCodeSession,
-  catalog: Awaited<ReturnType<LettaCodeSession["listModels"]>>,
-  handle?: string,
-  management?: Pick<LettaAgentClient, "agents" | "conversations">,
+export async function loadSessionModelContext(
+  ready: Awaited<ReturnType<LettaCodeSession["ready"]>>,
+  management: Pick<LettaAgentClient, "agents" | "conversations"> | undefined,
 ) {
-  if (!management || !handle) return;
-  const conversationId = session.conversationId;
-  const agentId = session.agentId;
-  const conversation =
-    conversationId && conversationId !== "default"
-      ? await management.conversations
-          .retrieve(conversationId)
+  if (!management) return;
+  const [agent, conversation] = await Promise.all([
+    ready.agentId
+      ? management.agents.retrieve(ready.agentId).catch(() => undefined)
+      : undefined,
+    ready.conversationId && ready.conversationId !== "default"
+      ? management.conversations
+          .retrieve(ready.conversationId)
           .catch(() => undefined)
-      : undefined;
-  const entity =
-    conversation?.model_settings || !agentId
+      : undefined,
+  ]);
+  const modelConfiguration = readModelConfiguration(
+    conversation?.model_settings ||
+      (conversation?.model && conversation.model !== agent?.model)
       ? conversation
-      : await management.agents.retrieve(agentId).catch(() => undefined);
-  if (!isRecord(entity)) return;
-  const settings = isRecord(entity.model_settings)
-    ? entity.model_settings
+      : agent,
+  );
+  return {
+    agentName: agent?.name,
+    modelConfiguration: {
+      ...modelConfiguration,
+      contextWindow:
+        (isRecord(conversation)
+          ? conversation.context_window_limit
+          : undefined) ?? modelConfiguration.contextWindow,
+    },
+    modelEffort: modelConfiguration.effort,
+  };
+}
+
+export type SessionModelConfiguration = {
+  contextWindow?: unknown;
+  serviceTier?: unknown;
+  effort: ModelReasoningSelection;
+};
+
+function readModelConfiguration(entity: unknown): SessionModelConfiguration {
+  const record = isRecord(entity) ? entity : undefined;
+  const settings = isRecord(record?.model_settings)
+    ? record.model_settings
     : undefined;
-  const legacy = isRecord(entity.llm_config) ? entity.llm_config : undefined;
-  const contextWindow = entity.context_window_limit ?? legacy?.context_window;
-  const serviceTier = settings?.service_tier ?? legacy?.service_tier ?? null;
-  const effort = sessionModelEffort(settings) ?? sessionModelEffort(legacy);
+  const legacy = isRecord(record?.llm_config) ? record.llm_config : undefined;
+  return {
+    contextWindow: record?.context_window_limit ?? legacy?.context_window,
+    serviceTier: settings?.service_tier ?? legacy?.service_tier,
+    effort: sessionModelEffort(settings) ?? sessionModelEffort(legacy),
+  };
+}
+
+function findCurrentModelEntry(catalog: ListModelsResult, state: Snapshot) {
+  const handle = state.model;
+  if (!handle) return;
+  const { contextWindow, serviceTier, effort } = state.modelConfiguration ?? {};
   const registryHandle = baseHandleForByokAlias(
     handle,
     catalog.byokProviderAliases ?? {},
@@ -174,7 +203,7 @@ async function readCurrentModelEntry(
   const candidates = catalog.entries.filter(
     (entry) =>
       (entry.handle === handle || entry.handle === registryHandle) &&
-      (entry.updateArgs?.service_tier ?? null) === serviceTier,
+      (entry.updateArgs?.service_tier ?? null) === (serviceTier ?? null),
   );
   const exactWindow = candidates.filter(
     (entry) => entry.updateArgs?.context_window === contextWindow,
@@ -190,16 +219,12 @@ async function readCurrentModelEntry(
   );
 }
 
-async function nextSessionModelEffort(
-  session: LettaCodeSession,
+function nextSessionModelEffort(
+  catalog: ListModelsResult,
   state: Snapshot,
-  management?: Pick<LettaAgentClient, "agents" | "conversations">,
-): Promise<SessionModelSelection | undefined> {
+): SessionModelSelection | undefined {
   if (!state.model) return;
-  const catalog = await session.listModels();
-  const current =
-    state.modelEntry ??
-    (await readCurrentModelEntry(session, catalog, state.model, management));
+  const current = state.modelEntry ?? findCurrentModelEntry(catalog, state);
   if (!current) return;
   const order: ModelReasoningSelection[] = [
     null,
@@ -225,23 +250,18 @@ export function modelLabelWithoutEffort(label?: string) {
   return label?.replace(/ \((?:low|medium|high|xhigh|max|minimal)\)$/i, "");
 }
 
-export function projectSessionAgent(
-  agent: LettaAgent,
-  defaultConversation: boolean,
-  state: Snapshot,
-) {
+export function pendingModelSelection(
+  selection?: SessionModelSelection | string,
+): Partial<Snapshot> {
+  const name =
+    typeof selection === "string"
+      ? selection
+      : (selection?.entry?.label ?? selection?.handle);
   return {
-    agentName: agent.name,
-    ...(defaultConversation && state.modelEffort === undefined
-      ? {
-          modelEffort:
-            sessionModelEffort(
-              isRecord(agent.model_settings) ? agent.model_settings : undefined,
-            ) ??
-            sessionModelEffort(
-              isRecord(agent.llm_config) ? agent.llm_config : undefined,
-            ),
-        }
-      : {}),
+    picker: undefined,
+    error: undefined,
+    commandOutput: name
+      ? `Switching model to ${name}…`
+      : "Switching reasoning effort…",
   };
 }

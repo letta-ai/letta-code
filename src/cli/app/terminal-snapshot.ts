@@ -8,6 +8,7 @@ import type {
 } from "@letta-ai/letta-agent-sdk";
 import type { ModelReasoningSelection } from "@/agent/model";
 import type { AskUserQuestionReceipt } from "@/ask-user-question";
+import type { SessionModelConfiguration } from "@/cli/app/session-model-selection";
 import type { sessionSubagents } from "@/cli/app/session-subagents";
 import type { MemoryFileEntry } from "@/types/protocol_v2";
 export type Approval = {
@@ -52,6 +53,7 @@ export type Snapshot = {
   login?: boolean;
   help?: boolean;
   model?: string;
+  modelConfiguration?: SessionModelConfiguration;
   modelEntry?: LettaCodeModelEntry;
   modelEffort?: ModelReasoningSelection;
   agentId?: string;
@@ -60,7 +62,7 @@ export type Snapshot = {
   tokens?: number;
   picker?: {
     kind: "agents" | "resume" | "model";
-    items: { key: string; label: string; description?: string }[];
+    loading?: boolean;
     after?: string;
     models?: LettaCodeModelEntry[];
     handles?: string[] | null;

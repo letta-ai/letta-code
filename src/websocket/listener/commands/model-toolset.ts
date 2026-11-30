@@ -23,7 +23,7 @@ import { resolveBackendMode } from "@/backend/backend-mode";
 import {
   buildByokProviderAliases,
   buildOpenAICompatibleProxyProviderNames,
-  listProviders,
+  listModelProviders,
 } from "@/providers/byok-providers";
 import { settingsManager } from "@/settings-manager";
 import {
@@ -174,7 +174,14 @@ async function getCurrentModelScopeSnapshot(params: {
     };
   }
 
-  const agent = await backend.retrieveAgent(params.agentId);
+  const [agent, conversation] = await Promise.all([
+    backend.retrieveAgent(params.agentId),
+    params.conversationId === "default"
+      ? undefined
+      : backend.retrieveConversation(params.conversationId, {
+          query: { include_context_message_ids: false },
+        }),
+  ]);
   const agentRecord = agent as unknown as Record<string, unknown>;
   const agentModelHandle =
     typeof agent.model === "string" && agent.model.length > 0
@@ -189,7 +196,7 @@ async function getCurrentModelScopeSnapshot(params: {
         ? agent.llm_config.context_window
         : undefined;
 
-  if (params.conversationId === "default") {
+  if (!conversation) {
     return {
       modelHandle: agentModelHandle,
       llmConfig: withContextWindow(
@@ -199,10 +206,6 @@ async function getCurrentModelScopeSnapshot(params: {
     };
   }
 
-  const conversation = await backend.retrieveConversation(
-    params.conversationId,
-    { query: { include_context_message_ids: false } },
-  );
   const conversationRecord = conversation as unknown as Record<string, unknown>;
   const conversationModel =
     typeof conversationRecord.model === "string"
@@ -655,7 +658,7 @@ export async function buildListModelsResponse(
     getAvailableModelHandles(
       options.forceRefresh === true ? { forceRefresh: true } : undefined,
     ),
-    listProviders(),
+    listModelProviders(options.forceRefresh),
     refreshModelCatalog(
       options.forceRefresh === true ? { force: true } : undefined,
     ),
