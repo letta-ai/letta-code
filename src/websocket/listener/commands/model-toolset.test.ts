@@ -7,6 +7,7 @@ import {
   getBackend,
   getBackendForMode,
 } from "@/backend/backend";
+import { settingsManager } from "@/settings-manager";
 import { setupRuntimeModelCatalogFixture } from "@/test-utils/runtime-model-catalog";
 import { buildListModelsResponse } from "@/websocket/listener/commands/model-toolset";
 
@@ -34,6 +35,7 @@ test("list_models shares provider requests and reloads aliases on forced refresh
     },
   });
   const previousBackend = getBackend();
+  const wasReady = settingsManager.isReady;
   const originalBaseUrl = process.env.LETTA_BASE_URL;
   const originalKey = process.env.LETTA_API_KEY;
   process.env.LETTA_BASE_URL = server.url.origin;
@@ -42,6 +44,7 @@ test("list_models shares provider requests and reloads aliases on forced refresh
   clearModelProviderCache();
   clearAvailableModelsCache();
   try {
+    await settingsManager.initialize();
     const [first, concurrent] = await Promise.all([
       buildListModelsResponse("first"),
       buildListModelsResponse("concurrent"),
@@ -83,5 +86,6 @@ test("list_models shares provider requests and reloads aliases on forced refresh
     clearAvailableModelsCache();
     __testResetRemoteModelCatalog();
     await server.stop(true);
+    if (!wasReady) await settingsManager.reset();
   }
 });
