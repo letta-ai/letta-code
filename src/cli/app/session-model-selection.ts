@@ -5,6 +5,7 @@ import type {
   ListModelsResult,
 } from "@letta-ai/letta-agent-sdk";
 import type { ModelReasoningSelection } from "@/agent/model";
+import { formatReasoningEffortTag } from "@/agent/reasoning-effort-label";
 import type { Snapshot } from "@/cli/app/terminal-snapshot";
 import {
   baseHandleForByokAlias,
@@ -88,15 +89,22 @@ export async function applySessionModelSelection(
   const effort = sessionModelEffort(result.modelSettings);
   const model = result.modelHandle ?? handle;
   const label = modelLabelWithoutEffort(entry?.label) ?? model;
-  const effortMessage = effort ? ` (reasoning effort: ${effort})` : "";
+  const hasDistinctMaxTier = sessionHasDistinctMaxTier(
+    await loadCatalog().catch(() => undefined),
+    entry ?? model,
+  );
+  const tag = (value: string) =>
+    formatReasoningEffortTag(value, hasDistinctMaxTier);
+  const effortMessage = effort ? ` (reasoning effort: ${tag(effort)})` : "";
   const warning =
     requestedEffort && requestedEffort !== effort
-      ? ` The server did not confirm ${requestedEffort} reasoning effort.`
+      ? ` The server did not confirm ${tag(requestedEffort)} reasoning effort.`
       : "";
   return {
     model,
     modelEntry: requestedEffort === effort ? entry : undefined,
     modelEffort: effort,
+    modelHasDistinctMaxTier: hasDistinctMaxTier,
     modelConfiguration: readModelConfiguration({
       model_settings: result.modelSettings,
     }),
@@ -244,6 +252,31 @@ function nextSessionModelEffort(
   if (options.length < 2) return;
   const index = options.findIndex((option) => option.id === current.id);
   return { entry: options[(index + 1) % options.length], handle: state.model };
+}
+
+export function sessionHasDistinctMaxTier(
+  catalog: ListModelsResult | undefined,
+  model: LettaCodeModelEntry | string,
+): boolean | undefined {
+  if (!catalog) return undefined;
+  const { entries } = catalog;
+  const variants =
+    typeof model === "string"
+      ? entries.filter((entry) => entry.handle === model)
+      : sessionModelVariants(entries, model);
+  if (variants.length === 0) return undefined;
+  return variants.some(
+    (entry) => sessionModelEffort(entry.updateArgs) === "max",
+  );
+}
+
+export function sessionDisplayEffort(
+  state: Pick<Snapshot, "modelEffort" | "modelHasDistinctMaxTier">,
+) {
+  return (
+    state.modelEffort &&
+    formatReasoningEffortTag(state.modelEffort, state.modelHasDistinctMaxTier)
+  );
 }
 
 export function modelLabelWithoutEffort(label?: string) {

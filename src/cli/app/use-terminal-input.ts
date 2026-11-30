@@ -1,6 +1,7 @@
 import type { MessageContentItem } from "@letta-ai/letta-agent-sdk";
 import { useApp } from "ink";
 import { useMemo } from "react";
+import { sessionDisplayEffort } from "@/cli/app/session-model-selection";
 import type { Input } from "@/cli/components/InputRich";
 import {
   buildMessageContentFromDisplay,
@@ -66,7 +67,7 @@ export function useTerminalInput({
     }),
     [store, state.device],
   );
-  const modelEffort = state.modelEffort;
+  const modelEffort = sessionDisplayEffort(state);
   const currentModel = store.modelDisplayName;
   const modelDisplayName =
     currentModel && modelEffort && modelEffort !== "none"
