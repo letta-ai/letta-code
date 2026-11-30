@@ -176,14 +176,18 @@ export function buildModelSettings(
         : typeof updateArgs?.reasoning_effort === "string"
           ? { thinking_level: updateArgs.reasoning_effort.toUpperCase() }
           : undefined;
-    settings = {
+    const googleSettings: Record<string, unknown> = {
       provider_type: isGoogleAI ? "google_ai" : "google_vertex",
       parallel_tool_calls: true,
       ...(thinkingConfig ? { thinking_config: thinkingConfig } : {}),
+      ...(typeof updateArgs?.reasoning_effort === "string" && {
+        reasoning: { reasoning_effort: updateArgs.reasoning_effort },
+      }),
       ...(typeof updateArgs?.temperature === "number"
         ? { temperature: updateArgs.temperature }
         : {}),
     };
+    settings = googleSettings as ModelSettings;
   } else if (isBedrock) {
     const bedrockSettings: Record<string, unknown> = {
       provider_type: "bedrock",
