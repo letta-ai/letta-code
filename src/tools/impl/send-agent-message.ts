@@ -307,7 +307,9 @@ export async function send_agent_message(
               agent_id: args.agent_id,
               delivery:
                 externalTarget.type === "antigravity"
-                  ? "queued"
+                  ? "queued" in receipt && receipt.queued
+                    ? "queued"
+                    : "session/prompt"
                   : externalTarget.type === "cursor"
                     ? "run/steer"
                     : "session/abort+prompt",
