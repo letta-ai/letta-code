@@ -185,6 +185,7 @@ export async function createSdkSpawnerHandle(
       cwd: getCurrentWorkingDirectory(),
       supportsAgentFreeResume: sdk.supportsAgentFreeResume,
       verifyPersistedRuns: backendMode === "api",
+      localModelCatalog: backendMode === "local",
       ...(parentModelSettings ? { parentModelSettings } : {}),
       ...(parentContextWindowLimit !== undefined
         ? { parentContextWindowLimit }

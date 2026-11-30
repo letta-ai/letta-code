@@ -1,3 +1,5 @@
+import { getCachedModelProviderTypes } from "@/agent/available-models";
+import { buildModelSettings } from "@/agent/modify";
 import { loadPreloadedSkills } from "@/agent/preloaded-skills";
 import { getBackend } from "@/backend";
 import { getAvailableModToolsRegistry } from "@/mods/tool-registry";
@@ -5,6 +7,7 @@ import type { RuntimePermissionMode } from "@/runtime-context";
 import { TOOL_DEFINITIONS } from "@/tools/tool-definitions";
 import { getInternalToolName } from "@/tools/tool-name-mapping";
 import { priceUsageEvent } from "@/usage/cost";
+import { isRecord } from "@/utils/type-guards";
 import type {
   AgentCallOptions,
   SdkClient,
@@ -24,6 +27,7 @@ export interface SdkSpawnerConfig {
   agentScopedToolNames?: string[];
   permissionMode?: RuntimePermissionMode;
   cwd?: string;
+  localModelCatalog?: boolean;
   parentModelSettings?: Record<string, unknown>;
   parentContextWindowLimit?: number | null;
   supportsAgentFreeResume?: boolean;
@@ -303,6 +307,46 @@ async function drainTurn(
   };
 }
 
+function buildWorkerModelSettings(
+  options: AgentCallOptions,
+  model: string,
+  config: SdkSpawnerConfig,
+): Record<string, unknown> {
+  const inherited =
+    !options.model && model === config.model
+      ? config.parentModelSettings
+      : undefined;
+  if (!options.effort) return inherited ?? {};
+
+  if (config.localModelCatalog) {
+    const settings: Record<string, unknown> = {
+      ...inherited,
+      reasoning_effort: options.effort,
+    };
+    delete settings.effort;
+    if (isRecord(settings.reasoning)) {
+      const reasoning = { ...settings.reasoning };
+      delete reasoning.reasoning_effort;
+      delete settings.reasoning;
+      if (Object.keys(reasoning).length > 0) settings.reasoning = reasoning;
+    }
+    if (isRecord(settings.thinking) && settings.thinking.type === "disabled") {
+      delete settings.thinking;
+    }
+    return settings;
+  }
+
+  const providerType =
+    inherited?.provider_type ?? getCachedModelProviderTypes()?.get(model);
+  return {
+    ...inherited,
+    ...buildModelSettings(model, {
+      provider_type: providerType,
+      reasoning_effort: options.effort,
+    }),
+  };
+}
+
 function buildQueryOptions(
   options: AgentCallOptions,
   model: string,
@@ -316,10 +360,7 @@ function buildQueryOptions(
   ]
     .filter(Boolean)
     .join("\n\n");
-  const modelSettings = {
-    ...(!options.model ? config.parentModelSettings : {}),
-    ...(options.effort ? { reasoning_effort: options.effort } : {}),
-  };
+  const modelSettings = buildWorkerModelSettings(options, model, config);
   const explicitAllowedTools = options.allowedTools ?? config.allowedTools;
   const bundledTools = new Set<string>(Object.keys(TOOL_DEFINITIONS));
   const globalModTools = new Set(

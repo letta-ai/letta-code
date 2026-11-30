@@ -31,6 +31,16 @@ function supportsDistinctAnthropicXHighEffort(modelHandle: string): boolean {
   );
 }
 
+const GOOGLE_THINKING_BUDGETS = new Map([
+  ["none", 0],
+  ["minimal", 128],
+  ["low", 1024],
+  ["medium", 8192],
+  ["high", 16384],
+  ["xhigh", 24576],
+  ["max", 24576],
+]);
+
 export function buildModelSettings(
   modelHandle: string,
   updateArgs?: Record<string, unknown>,
@@ -58,22 +68,39 @@ export function buildModelSettings(
     explicitProviderType === "moonshot" ||
     explicitProviderType === "moonshotai" ||
     modelHandle.startsWith("moonshot/") ||
-    modelHandle.startsWith("moonshotai/");
+    modelHandle.startsWith("moonshotai/") ||
+    modelHandle.startsWith("lc-moonshot/");
   const isZai =
-    explicitProviderType === "zai" || modelHandle.startsWith("zai/");
+    explicitProviderType === "zai" ||
+    modelHandle.startsWith("zai/") ||
+    modelHandle.startsWith("lc-zai/");
   const isXai =
-    explicitProviderType === "xai" || modelHandle.startsWith("xai/");
+    explicitProviderType === "xai" ||
+    modelHandle.startsWith("xai/") ||
+    modelHandle.startsWith("lc-xai/");
   const isGoogleAI =
     explicitProviderType === "google_ai" ||
-    modelHandle.startsWith("google_ai/");
+    modelHandle.startsWith("google_ai/") ||
+    modelHandle.startsWith("lc-gemini/");
   const isGoogleVertex =
     explicitProviderType === "google_vertex" ||
     modelHandle.startsWith("google_vertex/");
   const isOpenRouter =
     explicitProviderType === "openrouter" ||
-    modelHandle.startsWith("openrouter/");
+    modelHandle.startsWith("openrouter/") ||
+    modelHandle.startsWith("lc-openrouter/") ||
+    modelHandle.startsWith("openrouter-oauth/");
   const isBedrock =
-    explicitProviderType === "bedrock" || modelHandle.startsWith("bedrock/");
+    explicitProviderType === "bedrock" ||
+    modelHandle.startsWith("bedrock/") ||
+    modelHandle.startsWith("lc-bedrock/");
+
+  const thinkingBudget =
+    updateArgs?.thinking_budget !== undefined
+      ? updateArgs.thinking_budget
+      : typeof updateArgs?.reasoning_effort === "string"
+        ? GOOGLE_THINKING_BUDGETS.get(updateArgs.reasoning_effort)
+        : undefined;
 
   let settings: ModelSettings;
 
@@ -174,9 +201,9 @@ export function buildModelSettings(
       provider_type: "google_ai",
       parallel_tool_calls: true,
     };
-    if (updateArgs?.thinking_budget !== undefined) {
+    if (thinkingBudget !== undefined) {
       googleSettings.thinking_config = {
-        thinking_budget: updateArgs.thinking_budget as number,
+        thinking_budget: thinkingBudget as number,
       };
     }
     if (typeof updateArgs?.temperature === "number") {
@@ -188,9 +215,9 @@ export function buildModelSettings(
       provider_type: "google_vertex",
       parallel_tool_calls: true,
     };
-    if (updateArgs?.thinking_budget !== undefined) {
+    if (thinkingBudget !== undefined) {
       (googleVertexSettings as Record<string, unknown>).thinking_config = {
-        thinking_budget: updateArgs.thinking_budget as number,
+        thinking_budget: thinkingBudget as number,
       };
     }
     if (typeof updateArgs?.temperature === "number") {

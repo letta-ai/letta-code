@@ -117,13 +117,22 @@ describe("createSdkSpawner", () => {
     const client = fakeClient([
       { type: "result", success: true, result: "done" },
     ]);
-    const outcome = await createSdkSpawner(client, {
+    const parentModelSettings = {
+      temperature: 0.2,
+      reasoning_effort: "medium",
+      effort: "high",
+      reasoning: Object.freeze({ reasoning_effort: "max" }),
+      thinking: { type: "disabled" },
+    };
+    const spawner = createSdkSpawner(client, {
       ...CONFIG,
       cwd: "/repo",
       permissionMode: "strict",
-      parentModelSettings: { temperature: 0.2, reasoning_effort: "medium" },
+      localModelCatalog: true,
+      parentModelSettings: Object.freeze(parentModelSettings),
       parentContextWindowLimit: 64_000,
-    })(
+    });
+    const outcome = await spawner(
       request({
         label: "review:a",
         effort: "low",
@@ -148,14 +157,64 @@ describe("createSdkSpawner", () => {
       toolset: { base: "none", include: ["Read"] },
       skillSources: [],
       cwd: "/repo",
-      modelSettings: { temperature: 0.2, reasoning_effort: "low" },
       contextWindowLimit: 64_000,
       disableMemoryGuard: true,
+    });
+    expect(client.calls[0]?.options.modelSettings).toEqual({
+      temperature: 0.2,
+      reasoning_effort: "low",
     });
     expect(String(client.calls[0]?.options.system)).toContain(
       "Only look at src/.",
     );
+    await spawner(request(), new AbortController().signal);
+    expect(client.calls[1]?.options.modelSettings).toEqual(parentModelSettings);
   });
+
+  test.each([
+    ["anthropic/claude-sonnet-5", "anthropic", { effort: "high" }],
+    ["lc-bedrock/claude-sonnet-5", "bedrock", { effort: "high" }],
+    ["lc-moonshot/kimi-k2.5", "moonshot", { reasoning_effort: "high" }],
+    ["lc-zai/glm-5.3", "zai", { reasoning_effort: "high" }],
+    ["lc-xai/grok-4", "xai", { reasoning: { reasoning_effort: "high" } }],
+    [
+      "openai/gpt-5.6-luna",
+      "openai",
+      { reasoning: { reasoning_effort: "high" } },
+    ],
+    [
+      "lc-openrouter/anthropic/claude-sonnet-5",
+      "openrouter",
+      { reasoning: { reasoning_effort: "high" } },
+    ],
+    [
+      "lc-gemini/gemini-2.5-pro",
+      "google_ai",
+      { thinking_config: { thinking_budget: 16384 } },
+    ],
+    [
+      "google_vertex/gemini-2.5-pro",
+      "google_vertex",
+      { thinking_config: { thinking_budget: 16384 } },
+    ],
+  ])(
+    "uses the SDK settings for %s",
+    async (model, provider, effortSettings) => {
+      const client = fakeClient([
+        { type: "result", success: true, result: "" },
+      ]);
+      await createSdkSpawner(client, {
+        ...CONFIG,
+        resolveModel: () => model,
+        parentModelSettings: { temperature: 0.2, effort: "low" },
+      })(request({ model, effort: "high" }), new AbortController().signal);
+      expect(client.calls[0]?.options.modelSettings).toEqual({
+        provider_type: provider,
+        parallel_tool_calls: true,
+        ...effortSettings,
+      });
+    },
+  );
 
   test("requests guard bypass for every SDK worker without changing parent settings", async () => {
     const client = fakeClient([{ type: "result", success: true, result: "" }]);
