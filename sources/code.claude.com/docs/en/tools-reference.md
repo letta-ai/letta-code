@@ -122,7 +122,7 @@ Which tools a non-fork subagent can use depends on the `tools` and `disallowedTo
 
 In every case, the resolved set is limited to the [tools available to subagents](https://code.claude.com/docs/en/sub-agents.md#available-tools): a tool that isn't available to subagents is never granted, even when listed in `tools`. Where the conditions in the `SubagentHandback` tools-table entry hold, Claude Code also gives the subagent that tool, even if you leave it out of `tools` or list it in `disallowedTools`.
 
-If every entry in a subagent's `tools` list fails to match a usable tool, the Agent tool usually returns an error naming the entries instead of launching the subagent; see [Agent would be spawned with zero tools](https://code.claude.com/docs/en/errors.md#agent-would-be-spawned-with-zero-tools) for the message and how to fix each entry.
+If no entry in `tools` matches a usable tool, see [Agent would be spawned with zero tools](https://code.claude.com/docs/en/errors.md#agent-would-be-spawned-with-zero-tools).
 
 Launching the subagent doesn't itself prompt for permission. Claude Code checks the subagent's own tool calls against your permission rules as it runs.
 
@@ -143,7 +143,9 @@ Questions stay open until you answer them. If you want a question you leave unan
 
 After a question sits that long with no input, the dialog closes on its own: it submits any options you'd already selected and tells Claude you may be away from your keyboard, so Claude proceeds on its own judgment and can re-ask later. You see a countdown for the last 20 seconds. Press any key to restart the timer. While your terminal reports that its window is focused, the timer doesn't count down.
 
-The timer never starts for a question Claude asks in a [background session](https://code.claude.com/docs/en/agent-view.md), in [screen reader mode](https://code.claude.com/docs/en/accessibility.md), or while the session is connected to [Remote Control](https://code.claude.com/docs/en/remote-control.md). Those questions wait until you answer them. The timeout applies only to `AskUserQuestion`'s multiple-choice questions; permission prompts, including plan approval, never auto-resolve on idle.
+> [!NOTE]
+>
+> A question Claude asks in a [background session](https://code.claude.com/docs/en/agent-view.md), in [screen reader mode](https://code.claude.com/docs/en/accessibility.md), or while the session is connected to [Remote Control](https://code.claude.com/docs/en/remote-control.md) waits until you answer it. The timeout applies only to `AskUserQuestion`'s multiple-choice questions.
 
 ## Bash tool behavior
 
@@ -347,7 +349,7 @@ A `pattern` or `path` value that contains a null byte returns an error asking Cl
 
 ## Grep tool behavior
 
-The Grep tool searches file contents for patterns. Where [Glob](#glob-tool-behavior) finds files by name, Grep finds lines inside them. On macOS, Linux, and WSL, Grep is absent by default under the same conditions as Glob. See [Glob tool behavior](#glob-tool-behavior) for when both tools are available.
+The Grep tool searches file contents for patterns. On macOS, Linux, and WSL, Grep is absent by default under the same conditions as Glob. See [Glob tool behavior](#glob-tool-behavior) for when both tools are available.
 
 Grep is built on [ripgrep](https://github.com/BurntSushi/ripgrep) and uses ripgrep's regex syntax, not POSIX grep. Patterns that include regex metacharacters need escaping. For example, finding `interface{}` in Go code takes the pattern `interface\{\}`.
 

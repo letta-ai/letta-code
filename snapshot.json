@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "candidate_id": "claude@2.1.332:docs:a974e892397de569aa63db3c601ea44ecf7ffd806faa759f16d5320efd1eed71:runtime:29bebb0f02b6581bf13a61c1fa9c398f5b8a14eb457716cdcb6f9c7522e902b2",
+  "candidate_id": "claude@2.1.332:docs:d699a33ee14ee29ff3eff020e54803c5f6c466351f1aaa23e757e6f93ad4fb21:runtime:bc199782cc12b96c261c301b462d8404db3ebd548fc6c1e9f7602868551f7d73",
   "package_version": "2.1.332",
   "npm_integrity": "sha512-tvSh6bLvEbd97APD31AnojOrRC3AmcRj5R8sF8QIQitu3x2ucOb1kKmTkGDw41kjva+CGJfpkt+wYouk6yv56Q==",
   "npm_published_at": "2026-11-24T22:06:38.097Z",
@@ -218,7 +218,7 @@
       },
       "https://code.claude.com/docs/en/agent-sdk/typescript.md": {
         "url": "https://code.claude.com/docs/en/agent-sdk/typescript.md",
-        "hash": "5593e358deeff1ed9256c164129fc309ddf84767979f552a73d4ab219f29dba0",
+        "hash": "6ba879c9df9dda4a9b32df1f423c0e8681bd946dcc10665d8a1d7cbd36dae34c",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/agent-sdk/typescript.md"
       },
@@ -620,7 +620,7 @@
       },
       "https://code.claude.com/docs/en/env-vars.md": {
         "url": "https://code.claude.com/docs/en/env-vars.md",
-        "hash": "963dda087e570a8d2e6a101ff97cb6ca463cc542044a71ce4bfe01e112ddacf4",
+        "hash": "505caf07d74041e783f5c192d96c7b03eee83604b6ffe2d4675792ef405bbc5b",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/env-vars.md"
       },
@@ -734,7 +734,7 @@
       },
       "https://code.claude.com/docs/en/interactive-mode.md": {
         "url": "https://code.claude.com/docs/en/interactive-mode.md",
-        "hash": "2ea99f3c110a652fb0a6df60fdb08e9d2b7000fafefc3bd40ec7a4a05779b21b",
+        "hash": "378bedf7cb87637fd773c3f0acbc6c9a52bba1d118db267982df74011eb87b61",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/interactive-mode.md"
       },
@@ -794,7 +794,7 @@
       },
       "https://code.claude.com/docs/en/managed-settings.md": {
         "url": "https://code.claude.com/docs/en/managed-settings.md",
-        "hash": "b1630f0456ed3a8fb47117beb5084e1f4e33fa7bc0fcb9b59d4bdce092e21300",
+        "hash": "4f2d91d87739c6cd4bbc0787f1f7461db9fe8e0b67a805a3982f6bf045b675f5",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/managed-settings.md"
       },
@@ -1196,7 +1196,7 @@
       },
       "https://code.claude.com/docs/en/server-managed-settings.md": {
         "url": "https://code.claude.com/docs/en/server-managed-settings.md",
-        "hash": "f7018429f8b2793f99666b35b06056e007532bd1e30758d035e1494fc693b441",
+        "hash": "243c8ea9735915ff25e36f17728a5f7cd3d3461e75aa7161a6f3e4c8ecb32a27",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/server-managed-settings.md"
       },
@@ -1214,13 +1214,13 @@
       },
       "https://code.claude.com/docs/en/settings-reference.md": {
         "url": "https://code.claude.com/docs/en/settings-reference.md",
-        "hash": "90ec0a5f3dace442cf9b718c529c0fbd7d7c732343683e87ba4f16ef189a82e7",
+        "hash": "d97bed9492b056168548bf30d8a96fdf3bdcd7765d310d222b308d5d254d7b24",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/settings-reference.md"
       },
       "https://code.claude.com/docs/en/settings.md": {
         "url": "https://code.claude.com/docs/en/settings.md",
-        "hash": "7587a3251756cd151948718b70fff20fd26e3a4b545858d172d0941d57ab8f10",
+        "hash": "9926b88d6dad03c37a82546981d83e35bc64f49ed6a650b6f7dbd098d410a527",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/settings.md"
       },
@@ -1268,7 +1268,7 @@
       },
       "https://code.claude.com/docs/en/sub-agents.md": {
         "url": "https://code.claude.com/docs/en/sub-agents.md",
-        "hash": "ea4073e89b1cc4dca489ef6dec2d24b9e4c88a7c63e8978a62cd5080abc68621",
+        "hash": "61643ff25371c2fc37c8445a34226e2b4a47cbb3065b5496f61c6752ba7a60ca",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/sub-agents.md"
       },
@@ -1286,7 +1286,7 @@
       },
       "https://code.claude.com/docs/en/tools-reference.md": {
         "url": "https://code.claude.com/docs/en/tools-reference.md",
-        "hash": "b6f1ad3fb0032cba46406875b9c055d156d601f71c1bd98c89b39af1daf807c8",
+        "hash": "d40c4d2334f45ad04b835f904d2f9b8edd53376cd92e6991cd06c8b1668263e2",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/tools-reference.md"
       },
@@ -1334,7 +1334,7 @@
       },
       "https://code.claude.com/docs/en/worktrees.md": {
         "url": "https://code.claude.com/docs/en/worktrees.md",
-        "hash": "8b40418c6127d3d2f71e40daf34b77947f3818971c92befd4486bb545a62ea1a",
+        "hash": "bdae0c7898857440ca7009e5bd0a655c69b25f2cb5d0dac9987e516bf6a50302",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/worktrees.md"
       },
@@ -1351,7 +1351,7 @@
         "source_path": "sources/raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md"
       }
     },
-    "digest": "a974e892397de569aa63db3c601ea44ecf7ffd806faa759f16d5320efd1eed71"
+    "digest": "d699a33ee14ee29ff3eff020e54803c5f6c466351f1aaa23e757e6f93ad4fb21"
   },
   "runtime": {
     "probe_contract_version": 2,
@@ -1361,7 +1361,7 @@
     "help_hash": "e8ff5fd4f4a523bf34f63e2fc8541a38ff290f47caa1729e623b5af7e6b0b197",
     "doctor": {
       "exit_code": 0,
-      "summary": "Claude Code doctor\nRunning: npm-global (<version>)\nCommit: <commit>\nPlatform: linux-x64\nPath: /watch/install/node_modules/@anthropic-ai/claude-code/bin/claude.exe\nConfig install method: not set\nSearch: OK (bundled)\nAuto-updates: disabled (set by env: DISABLE_UPDATES)\nAuto-update channel: latest\nLast update attempt: none recorded\nManaged settings (remote): not fetched — no usable credentials for the settings fetch\nOrganization policy: not fetched: no API key or claude.ai sign-in for the policy lookup (apiKeyHelper keys are not used for it)\nAPI connectivity\n- API (api.anthropic.com): answered HTTP 200 in 25 ms\n- Sign-in (platform.claude.com): answered HTTP 200 in 38 ms\n- ANTHROPIC_BASE_URL: not set · NODE_EXTRA_CA_CERTS: not set · CLAUDE_CODE_CLIENT_CERT: not set\nRemote Control\nRemote Control requires a claude.ai subscription. Run claude auth login to sign in with your claude.ai account.\n- Not signed in to claude.ai\n- claude.ai subscription auth not active\n- Sign-in is missing the user:profile scope\n- Organization not found\n- Remote Control availability could not be verified (no server response this session)\nNo installation issues found.\nFor a full setup checkup that can also fix issues, run /doctor in a Claude Code session."
+      "summary": "Claude Code doctor\nRunning: npm-global (<version>)\nCommit: <commit>\nPlatform: linux-x64\nPath: /watch/install/node_modules/@anthropic-ai/claude-code/bin/claude.exe\nConfig install method: not set\nSearch: OK (bundled)\nAuto-updates: disabled (set by env: DISABLE_UPDATES)\nAuto-update channel: latest\nLast update attempt: none recorded\nManaged settings (remote): not fetched — no usable credentials for the settings fetch\nOrganization policy: not fetched: no API key or claude.ai sign-in for the policy lookup (apiKeyHelper keys are not used for it)\nAPI connectivity\n- API (api.anthropic.com): answered HTTP 200 in 68 ms\n- Sign-in (platform.claude.com): answered HTTP 200 in 79 ms\n- ANTHROPIC_BASE_URL: not set · NODE_EXTRA_CA_CERTS: not set · CLAUDE_CODE_CLIENT_CERT: not set\nRemote Control\nRemote Control requires a claude.ai subscription. Run claude auth login to sign in with your claude.ai account.\n- Not signed in to claude.ai\n- claude.ai subscription auth not active\n- Sign-in is missing the user:profile scope\n- Organization not found\n- Remote Control availability could not be verified (no server response this session)\nNo installation issues found.\nFor a full setup checkup that can also fix issues, run /doctor in a Claude Code session."
     },
     "auto_mode_defaults": {
       "allow": [
@@ -1650,10 +1650,10 @@
         "error": null
       }
     ],
-    "digest": "29bebb0f02b6581bf13a61c1fa9c398f5b8a14eb457716cdcb6f9c7522e902b2"
+    "digest": "bc199782cc12b96c261c301b462d8404db3ebd548fc6c1e9f7602868551f7d73"
   },
-  "fetched_at": "2026-11-30T20:19:50.550Z",
-  "workflow_run_url": "https://github.com/letta-ai/letta-code/actions/runs/46504704084",
-  "state_commit_parent": "f2c193165ad40d79b592830c4841e21f33ac0dd5",
-  "analysis_parent_sha": "f2c193165ad40d79b592830c4841e21f33ac0dd5"
+  "fetched_at": "2026-11-30T22:20:52.776Z",
+  "workflow_run_url": "https://github.com/letta-ai/letta-code/actions/runs/46525931717",
+  "state_commit_parent": "50582b02a0f68e990340eb84c27584c50738bf90",
+  "analysis_parent_sha": "50582b02a0f68e990340eb84c27584c50738bf90"
 }
