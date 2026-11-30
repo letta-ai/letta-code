@@ -581,16 +581,20 @@ export async function launchRemoteExternalCodingAgent(
       follower.close();
       let resolved: Awaited<ReturnType<typeof resolveComputer>>;
       try {
-        resolved = await resolveComputer(
-          isCloudEnvironmentSelector(computer) ? deviceId : computer,
-          parentScope,
-        );
+        if (isCloudEnvironmentSelector(computer)) {
+          const environment = await getEnvironmentConnection(deviceId);
+          if (!isEnvironmentOnline(environment) || !environment.connectionId)
+            throw new Error(`Computer "${deviceId}" is offline`);
+          resolved = { connectionId: environment.connectionId, environment };
+        } else {
+          resolved = await resolveComputer(computer, parentScope);
+        }
       } catch (resolveError) {
         if (/\boffline\b/i.test(errorMessage(resolveError)))
           throw new Error(
             `${computer} disconnected during the launch: ${errorMessage(resolveError)}`,
           );
-        throw resolveError;
+        throw error;
       }
       if (resolved.connectionId === connectionId) throw error;
       const outdated = configureComputer(resolved);
