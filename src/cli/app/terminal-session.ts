@@ -17,6 +17,7 @@ import {
   prepareAskUserQuestionNotif,
 } from "@/ask-user-question";
 import { INTERRUPT_MESSAGE } from "@/cli/app/constants";
+import { splitParallelToolMessages } from "@/cli/app/history-tool-messages";
 import { queuedDraft } from "@/cli/app/queued-draft";
 import { sessionConversations } from "@/cli/app/session-conversations";
 import {
@@ -154,9 +155,8 @@ export class TerminalSession {
     }
     for (const [key, message] of existing)
       this.historyMessages.set(key, message);
-    const rows = this.transcript.rebase([...this.historyMessages.values()], {
-      order: "asc",
-    });
+    const history = splitParallelToolMessages(this.historyMessages.values());
+    const rows = this.transcript.rebase(history, { order: "asc" });
     this.project(rows, true);
   }
 
