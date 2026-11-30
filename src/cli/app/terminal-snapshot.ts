@@ -6,6 +6,7 @@ import type {
   SessionDeviceStatus,
   TranscriptRow,
 } from "@letta-ai/letta-agent-sdk";
+import type { ModelReasoningSelection } from "@/agent/model";
 import type { AskUserQuestionReceipt } from "@/ask-user-question";
 import type { sessionSubagents } from "@/cli/app/session-subagents";
 import type { MemoryFileEntry } from "@/types/protocol_v2";
@@ -51,6 +52,8 @@ export type Snapshot = {
   login?: boolean;
   help?: boolean;
   model?: string;
+  modelEntry?: LettaCodeModelEntry;
+  modelEffort?: ModelReasoningSelection;
   agentId?: string;
   agentName?: string;
   subagents?: ReturnType<typeof sessionSubagents>;

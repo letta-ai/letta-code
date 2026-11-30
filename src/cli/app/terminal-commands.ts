@@ -1,3 +1,4 @@
+import type { Skill } from "@/cli/app/terminal-snapshot";
 import { commands as registry } from "@/cli/commands/registry";
 import { isRecord } from "@/utils/type-guards";
 
@@ -77,4 +78,29 @@ export function isSessionSkillCommand(
       (command) => command.cmd === name,
     )
   );
+}
+
+export function projectAvailableSkills(
+  raw: unknown,
+  knownSkills?: Skill[],
+): Skill[] {
+  return (Array.isArray(raw) ? raw : []).flatMap((skill: unknown) => {
+    if (
+      !isRecord(skill) ||
+      typeof skill.name !== "string" ||
+      typeof skill.path !== "string"
+    )
+      return [];
+    const path = skill.path.replace(/[\\/]SKILL\.md$/i, "");
+    const name = path.split(/[\\/]/).at(-1) || skill.name;
+    const known = knownSkills?.find((entry) => entry.path === path);
+    return {
+      path,
+      name,
+      description:
+        typeof skill.description === "string" ? skill.description : "",
+      label: skill.name,
+      enabled: known?.enabled ?? skill.source === "global",
+    };
+  });
 }

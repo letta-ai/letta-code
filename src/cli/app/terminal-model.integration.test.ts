@@ -1,0 +1,107 @@
+import { expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { LettaAgentClient } from "@letta-ai/letta-agent-sdk";
+import { models } from "@/agent/model-catalog";
+import { __testSetBackend } from "@/backend";
+import { LocalBackend } from "@/backend/local";
+import { TerminalSession } from "@/cli/app/terminal-session";
+import {
+  installRuntimeModelCatalogFixture,
+  setupRuntimeModelCatalogFixture,
+} from "@/test-utils/runtime-model-catalog";
+import { startAppServer } from "@/websocket/app-server";
+
+setupRuntimeModelCatalogFixture();
+
+test("applies cross-model and same-model reasoning presets through the app server", async () => {
+  const storageDir = await mkdtemp(join(tmpdir(), "letta-terminal-model-"));
+  const backend = new LocalBackend({
+    storageDir,
+    executionMode: "deterministic",
+    memfsEnabled: false,
+  });
+  __testSetBackend(backend);
+  let server: Awaited<ReturnType<typeof startAppServer>> | undefined;
+  let client: LettaAgentClient | undefined;
+  let store: TerminalSession | undefined;
+  let reading: Promise<void> | undefined;
+  try {
+    const agent = await backend.createAgent({
+      name: "Model picker",
+      model: "openai/gpt-5.4",
+    });
+    server = await startAppServer({
+      listen: "ws://127.0.0.1:0",
+      startProcessServices: false,
+    });
+    client = new LettaAgentClient({
+      backend: "remote",
+      url: server.controlUrl,
+    });
+    const connection = client;
+    store = new TerminalSession(
+      (canUseTool) => connection.resumeSession(agent.id, { canUseTool }),
+      connection,
+    );
+    reading = store.connect();
+    for (
+      let attempt = 0;
+      store.snapshot().status === "connecting" && attempt < 200;
+      attempt++
+    )
+      await Bun.sleep(20);
+    expect(store.snapshot()).toMatchObject({
+      status: "online",
+      model: "openai/gpt-5.4",
+    });
+
+    installRuntimeModelCatalogFixture();
+    for (const effort of ["low", "high"]) {
+      const id = effort === "low" ? "sonnet-4.6-low" : "sonnet-4.6";
+      const entry = models.find((model) => model.id === id);
+      if (!entry) throw new Error(`Missing fixture preset ${id}`);
+      await store.selectModel({ entry, handle: entry.handle });
+      expect(await backend.retrieveAgent(agent.id)).toMatchObject({
+        model: entry.handle,
+        model_settings: { effort },
+      });
+      expect(store.modelDisplayName).toBe(entry.label);
+      expect(store.snapshot()).toMatchObject({
+        model: entry.handle,
+        modelEntry: { id },
+        commandOutput: expect.stringContaining(`reasoning effort: ${effort}`),
+      });
+    }
+
+    const google = models.find((model) => model.id === "gemini-3.5-flash");
+    if (!google) throw new Error("Missing Gemini fixture");
+    for (const effort of ["low", "medium", "high"]) {
+      const entry = {
+        ...google,
+        id: `gemini-test-${effort}`,
+        updateArgs: { ...google.updateArgs, reasoning_effort: effort },
+      };
+      models.push(entry);
+      await store.selectModel({ entry, handle: entry.handle });
+      expect(await backend.retrieveAgent(agent.id)).toMatchObject({
+        model: entry.handle,
+        model_settings: {
+          thinking_config: { thinking_level: effort.toUpperCase() },
+        },
+      });
+      expect(store.snapshot()).toMatchObject({
+        modelEntry: { id: entry.id },
+        modelEffort: effort,
+      });
+    }
+  } finally {
+    store?.close();
+    await reading;
+    await client?.close();
+    await server?.close();
+    __testSetBackend(null);
+    await rm(storageDir, { recursive: true, force: true });
+  }
+}, 30_000);

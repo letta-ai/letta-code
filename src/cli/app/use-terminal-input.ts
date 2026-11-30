@@ -9,6 +9,8 @@ import {
 import { getRandomThinkingVerb } from "@/cli/helpers/thinking-messages";
 import { useTerminalWidth } from "@/cli/hooks/use-terminal-width";
 import { buildModInvocationContext } from "@/mods/context";
+import { settingsManager } from "@/settings-manager";
+import { modelLabelWithoutEffort } from "./session-model-selection";
 import { sessionCommands } from "./terminal-commands";
 import type { TerminalSession } from "./terminal-session";
 
@@ -65,7 +67,14 @@ export function useTerminalInput({
     }),
     [store, state.device],
   );
-  const modelDisplayName = store.modelDisplayName;
+  const modelEffort = state.modelEffort;
+  const currentModel = modelEffort
+    ? modelLabelWithoutEffort(store.modelDisplayName)
+    : store.modelDisplayName;
+  const modelDisplayName =
+    currentModel && modelEffort && modelEffort !== "none"
+      ? `${currentModel} (${modelEffort})`
+      : currentModel;
   const context = useMemo(
     () =>
       buildModInvocationContext({
@@ -98,7 +107,12 @@ export function useTerminalInput({
     networkPhase: streaming ? (state.turnBytes ? "download" : "upload") : null,
     thinkingMessage,
     terminalWidth: width,
-    currentModel: modelDisplayName,
+    currentModel,
+    currentReasoningEffort: modelEffort,
+    onCycleReasoningEffort: settingsManager.getSettings()
+      .reasoningTabCycleEnabled
+      ? () => void store.selectModel()
+      : undefined,
     includeSystemPromptUpgradeTip: false,
     modContext: context,
     modAdapter: adapter,

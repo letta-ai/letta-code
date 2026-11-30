@@ -19,8 +19,17 @@ import {
 import { INTERRUPT_MESSAGE } from "@/cli/app/constants";
 import { queuedDraft } from "@/cli/app/queued-draft";
 import { sessionConversations } from "@/cli/app/session-conversations";
+import {
+  applySessionModelSelection,
+  loadSessionModelPicker,
+  projectSessionAgent,
+  type SessionModelSelection,
+} from "@/cli/app/session-model-selection";
 import { sessionSubagents } from "@/cli/app/session-subagents";
-import { isSessionSkillCommand } from "@/cli/app/terminal-commands";
+import {
+  isSessionSkillCommand,
+  projectAvailableSkills,
+} from "@/cli/app/terminal-commands";
 import {
   projectTranscript,
   streamBytes,
@@ -51,6 +60,7 @@ export class TerminalSession {
   private eventSeq = new Map<string, number>();
   private target?: string;
   private session?: LettaCodeSession;
+  private modelUpdate?: LettaCodeSession;
   private state: Snapshot = {
     rows: [],
     notices: [],
@@ -80,6 +90,7 @@ export class TerminalSession {
     const model = this.state.model;
     if (!model) return undefined;
     return (
+      this.state.modelEntry?.label ??
       getModelDisplayName(model) ??
       this.catalog?.find(
         (entry) => entry.handle === model || entry.id === model,
@@ -180,7 +191,12 @@ export class TerminalSession {
 
   async connect() {
     this.close();
-    this.update({ status: "connecting", error: undefined });
+    this.update({
+      status: "connecting",
+      error: undefined,
+      modelEntry: undefined,
+      modelEffort: undefined,
+    });
     const session = this.open(
       (name, input, context) =>
         new Promise((resolve) => {
@@ -206,7 +222,13 @@ export class TerminalSession {
           .retrieve(ready.agentId)
           .then((agent) => {
             if (this.session === session)
-              this.update({ agentName: agent.name });
+              this.update(
+                projectSessionAgent(
+                  agent,
+                  ready.conversationId === "default",
+                  this.state,
+                ),
+              );
           })
           .catch(() => {});
       const receiveDevice = (device: SessionDeviceStatus) => {
@@ -384,25 +406,34 @@ export class TerminalSession {
     this.update({ picker: undefined });
   }
 
-  async select(key: string) {
-    const picker = this.state.picker;
+  select(key: string) {
+    if (
+      !this.session ||
+      !this.state.picker ||
+      this.state.picker.kind === "model"
+    )
+      return;
+    this.switchTarget(
+      key === "default" && this.session.agentId ? this.session.agentId : key,
+    );
+  }
+
+  async selectModel(selection?: SessionModelSelection | string) {
     const session = this.session;
-    if (!session || !picker) return;
-    if (picker.kind !== "model")
-      return this.switchTarget(
-        key === "default" && session.agentId ? session.agentId : key,
-      );
+    if (!session || this.modelUpdate === session) return;
+    this.modelUpdate = session;
     try {
-      const model = await session.updateModel(
-        key.includes("/") ? { modelHandle: key } : { modelId: key },
+      const patch = await applySessionModelSelection(
+        session,
+        selection,
+        this.state,
+        this.management,
       );
-      if (session === this.session)
-        this.update({
-          model: model.modelHandle ?? model.modelId ?? key,
-          picker: undefined,
-        });
+      if (patch && session === this.session) this.update(patch);
     } catch (error) {
       if (session === this.session) this.fail(error);
+    } finally {
+      if (this.modelUpdate === session) this.modelUpdate = undefined;
     }
   }
 
@@ -495,25 +526,13 @@ export class TerminalSession {
     };
   };
 
-  private async loadPicker(
-    session: LettaCodeSession,
-    kind: "agents" | "resume" | "model",
-  ) {
-    if (kind === "model") {
-      const catalog = await session.listModels();
-      if (session === this.session)
-        this.update({
-          picker: {
-            kind,
-            items: [],
-            models: catalog.entries,
-            handles: catalog.availableHandles,
-            aliases: catalog.byokProviderAliases,
-          },
-        });
-      return;
-    }
-    this.update({ picker: { kind, items: [] } });
+  private async openModelPicker(session: LettaCodeSession) {
+    const patch = await loadSessionModelPicker(
+      session,
+      this.state,
+      this.management,
+    );
+    if (session === this.session) this.update(patch);
   }
 
   receiveRuntimeEvent(event: Record<string, unknown>) {
@@ -670,6 +689,12 @@ export class TerminalSession {
     if (!session || this.state.status !== "online") return;
     const otid = crypto.randomUUID();
     try {
+      const modelCommand = /^\s*\/model(?:\s+(.+?))?\s*$/i.exec(text);
+      if (modelCommand) {
+        if (modelCommand[1]) await this.selectModel(modelCommand[1]);
+        else await this.openModelPicker(session);
+        return;
+      }
       if (text === "/usage") {
         this.update({
           commandOutput:
@@ -686,33 +711,12 @@ export class TerminalSession {
           Array.isArray(status.raw?.supported_commands) &&
           !status.raw.supported_commands.includes("skills")
         ) {
-          const available = status.raw.current_available_skills;
-          const skills = (Array.isArray(available) ? available : []).flatMap(
-            (skill: unknown) => {
-              if (
-                !isRecord(skill) ||
-                typeof skill.name !== "string" ||
-                typeof skill.path !== "string"
-              )
-                return [];
-              const path = skill.path.replace(/[\\/]SKILL\.md$/i, "");
-              const name = path.split(/[\\/]/).at(-1) || skill.name;
-              const known = this.state.skills?.find(
-                (entry) => entry.path === path,
-              );
-              return {
-                path,
-                name,
-                description:
-                  typeof skill.description === "string"
-                    ? skill.description
-                    : "",
-                label: skill.name,
-                enabled: known?.enabled ?? skill.source === "global",
-              };
-            },
-          );
-          this.update({ skills });
+          this.update({
+            skills: projectAvailableSkills(
+              status.raw.current_available_skills,
+              this.state.skills,
+            ),
+          });
           return;
         }
         const result = await session.sendCommand(
@@ -792,15 +796,10 @@ export class TerminalSession {
         });
         return;
       }
-      if (text === "/agents" || text === "/resume" || text === "/model") {
-        await this.loadPicker(
-          session,
-          text === "/agents"
-            ? "agents"
-            : text === "/resume"
-              ? "resume"
-              : "model",
-        );
+      if (text === "/agents" || text === "/resume") {
+        this.update({
+          picker: { kind: text === "/agents" ? "agents" : "resume", items: [] },
+        });
         return;
       }
       if (text === "/new" || text === "/clear") {

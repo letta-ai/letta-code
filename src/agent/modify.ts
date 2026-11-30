@@ -169,35 +169,21 @@ export function buildModelSettings(
           : { reasoning_effort: String(updateArgs.reasoning_effort) };
     }
     settings = xaiSettings as ModelSettings;
-  } else if (isGoogleAI) {
-    const googleSettings: GoogleAIModelSettings & { temperature?: number } = {
-      provider_type: "google_ai",
+  } else if (isGoogleAI || isGoogleVertex) {
+    const thinkingConfig =
+      typeof updateArgs?.thinking_budget === "number"
+        ? { thinking_budget: updateArgs.thinking_budget }
+        : typeof updateArgs?.reasoning_effort === "string"
+          ? { thinking_level: updateArgs.reasoning_effort.toUpperCase() }
+          : undefined;
+    settings = {
+      provider_type: isGoogleAI ? "google_ai" : "google_vertex",
       parallel_tool_calls: true,
+      ...(thinkingConfig ? { thinking_config: thinkingConfig } : {}),
+      ...(typeof updateArgs?.temperature === "number"
+        ? { temperature: updateArgs.temperature }
+        : {}),
     };
-    if (updateArgs?.thinking_budget !== undefined) {
-      googleSettings.thinking_config = {
-        thinking_budget: updateArgs.thinking_budget as number,
-      };
-    }
-    if (typeof updateArgs?.temperature === "number") {
-      googleSettings.temperature = updateArgs.temperature as number;
-    }
-    settings = googleSettings;
-  } else if (isGoogleVertex) {
-    const googleVertexSettings: Record<string, unknown> = {
-      provider_type: "google_vertex",
-      parallel_tool_calls: true,
-    };
-    if (updateArgs?.thinking_budget !== undefined) {
-      (googleVertexSettings as Record<string, unknown>).thinking_config = {
-        thinking_budget: updateArgs.thinking_budget as number,
-      };
-    }
-    if (typeof updateArgs?.temperature === "number") {
-      (googleVertexSettings as Record<string, unknown>).temperature =
-        updateArgs.temperature as number;
-    }
-    settings = googleVertexSettings;
   } else if (isBedrock) {
     const bedrockSettings: Record<string, unknown> = {
       provider_type: "bedrock",

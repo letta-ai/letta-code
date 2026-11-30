@@ -302,13 +302,14 @@ export function AppView({
                   handles={state.picker.handles}
                   aliases={state.picker.aliases}
                   currentModel={state.model}
+                  currentModelEntry={state.modelEntry}
                   local={isLocalAgentId(state.agentId ?? "")}
                   refresh={() => store.send("/model")}
                   onOpenConnect={() => {
                     store.closePicker();
                     void store.send("/connect");
                   }}
-                  onSelect={(id) => void store.select(id)}
+                  onSelect={(selection) => void store.selectModel(selection)}
                   onCancel={() => store.closePicker()}
                 />
               ) : (

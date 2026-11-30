@@ -645,3 +645,59 @@ test("a full turn preserves the Static epoch when history confirms the echo and 
   store.close();
   await reading;
 });
+
+test("routes direct model commands through the catalog even for IDs containing slashes", async () => {
+  const transport = connection();
+  const entry = {
+    id: "catalog/model-low",
+    handle: "provider/model",
+    label: "Test model",
+    updateArgs: { reasoning_effort: "low" },
+  };
+  transport.session.listModels = async () => ({ entries: [entry] });
+  const update = mock<LettaCodeSession["updateModel"]>(async () => ({
+    modelId: entry.id,
+    modelHandle: entry.handle,
+    modelSettings: { reasoning: { reasoning_effort: "low" } },
+  }));
+  transport.session.updateModel = update;
+  const store = new TerminalSession(() => transport.session);
+  const reading = store.connect();
+  try {
+    await Bun.sleep(0);
+    await store.send(`/model ${entry.id}`);
+    expect(update).toHaveBeenCalledWith({
+      modelId: entry.id,
+      modelHandle: entry.handle,
+    });
+    expect(transport.send).not.toHaveBeenCalled();
+    expect(store.snapshot()).toMatchObject({
+      model: entry.handle,
+      modelEntry: entry,
+      commandOutput: "Model updated to Test model (reasoning effort: low).",
+    });
+    const high = {
+      ...entry,
+      id: "catalog/model-high",
+      updateArgs: { reasoning_effort: "high" },
+    };
+    transport.session.listModels = async () => ({ entries: [high, entry] });
+    update.mockResolvedValueOnce({
+      modelId: high.id,
+      modelHandle: high.handle,
+      modelSettings: { reasoning: { reasoning_effort: "high" } },
+    });
+    await store.selectModel();
+    expect(update).toHaveBeenLastCalledWith({
+      modelId: high.id,
+      modelHandle: high.handle,
+    });
+    expect(store.snapshot()).toMatchObject({
+      modelEntry: high,
+      modelEffort: "high",
+    });
+  } finally {
+    store.close();
+    await reading;
+  }
+});
