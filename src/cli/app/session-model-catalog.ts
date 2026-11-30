@@ -6,6 +6,7 @@ import type {
 import {
   loadSessionModelContext,
   projectModelPicker,
+  sessionHasDistinctMaxTier,
 } from "@/cli/app/session-model-selection";
 import type { Snapshot } from "@/cli/app/terminal-snapshot";
 import type { ListModelsResponseMessage } from "@/types/protocol_v2";
@@ -24,8 +25,19 @@ export class SessionModelCatalog {
     ready: Awaited<ReturnType<LettaCodeSession["ready"]>>,
     management: Pick<LettaAgentClient, "agents" | "conversations"> | undefined,
   ) {
-    void this.load().catch(() => {});
-    void loadSessionModelContext(ready, management)
+    const catalog = this.load();
+    const context = loadSessionModelContext(ready, management);
+    void Promise.all([catalog, context])
+      .then(([value]) => {
+        const state = this.read();
+        const model = state?.modelEntry ?? state?.model;
+        if (state?.modelHasDistinctMaxTier === undefined && model)
+          this.update({
+            modelHasDistinctMaxTier: sessionHasDistinctMaxTier(value, model),
+          });
+      })
+      .catch(() => {});
+    void context
       .then((context) => {
         const state = this.read();
         if (!state || !context) return;

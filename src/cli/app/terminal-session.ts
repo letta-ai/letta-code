@@ -199,6 +199,7 @@ export class TerminalSession {
       modelEntry: undefined,
       modelConfiguration: undefined,
       modelEffort: undefined,
+      modelHasDistinctMaxTier: undefined,
     });
     const session = this.open(
       (name, input, context) =>

@@ -1,7 +1,13 @@
 import { expect, mock, test } from "bun:test";
+import type {
+  LettaCodeModelEntry,
+  LettaCodeSession,
+} from "@letta-ai/letta-agent-sdk";
 import {
+  applySessionModelSelection,
   loadSessionModelContext,
   projectModelPicker,
+  sessionDisplayEffort,
   sessionModelVariants,
 } from "@/cli/app/session-model-selection";
 import type { Snapshot } from "@/cli/app/terminal-snapshot";
@@ -88,4 +94,76 @@ test("loads named conversation settings alongside the agent and marks the active
   expect(projectModelPicker({ entries }, state).modelEntry?.id).toBe(entry.id);
   expect(retrieveAgent).toHaveBeenCalledTimes(1);
   expect(retrieveConversation).toHaveBeenCalledTimes(1);
+});
+
+function tiers(handle: string, label: string, efforts: string[]) {
+  return efforts.map(
+    (effort): LettaCodeModelEntry => ({
+      id: `${handle}-${effort}`,
+      handle,
+      label: `${label} (${effort})`,
+      description: "",
+      updateArgs: { reasoning_effort: effort },
+    }),
+  );
+}
+
+async function selectXhigh(entries: LettaCodeModelEntry[], confirmed: string) {
+  const entry = entries.find(
+    (candidate) => candidate.updateArgs?.reasoning_effort === "xhigh",
+  );
+  if (!entry) throw new Error("Missing xhigh tier");
+  const session = {
+    updateModel: async () => ({
+      modelId: entry.id,
+      modelHandle: entry.handle,
+      modelSettings: { reasoning: { reasoning_effort: confirmed } },
+    }),
+  } as unknown as LettaCodeSession;
+  const patch = await applySessionModelSelection(
+    session,
+    { entry, handle: entry.handle },
+    { model: entry.handle } as Snapshot,
+    async () => ({ entries }),
+  );
+  if (!patch) throw new Error("Missing selection result");
+  return { ...patch, footer: sessionDisplayEffort(patch) };
+}
+
+test("xhigh is shown as max only when the model has no distinct max tier", async () => {
+  const fourTier = tiers("google_ai/example", "Example", [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+  ]);
+  expect(await selectXhigh(fourTier, "xhigh")).toMatchObject({
+    modelEffort: "xhigh",
+    modelHasDistinctMaxTier: false,
+    footer: "max",
+    commandOutput: "Model updated to Example (reasoning effort: max).",
+  });
+  expect(await selectXhigh(fourTier, "high")).toMatchObject({
+    footer: "high",
+    commandOutput:
+      "Model updated to Example (reasoning effort: high). The server did not confirm max reasoning effort.",
+  });
+
+  const fiveTier = tiers("openai/example", "Example", [
+    "low",
+    "medium",
+    "high",
+    "xhigh",
+    "max",
+  ]);
+  expect(await selectXhigh(fiveTier, "xhigh")).toMatchObject({
+    modelEffort: "xhigh",
+    modelHasDistinctMaxTier: true,
+    footer: "xhigh",
+    commandOutput: "Model updated to Example (reasoning effort: xhigh).",
+  });
+  expect(
+    sessionDisplayEffort({ modelEffort: "max", modelHasDistinctMaxTier: true }),
+  ).toBe("max");
+  expect(sessionDisplayEffort({ modelEffort: "xhigh" })).toBe("xhigh");
 });

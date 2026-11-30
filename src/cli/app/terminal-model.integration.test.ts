@@ -8,6 +8,7 @@ import { models } from "@/agent/model-catalog";
 import { __testResetRemoteModelCatalog } from "@/agent/remote-model-catalog";
 import { __testSetBackend, type Backend, getBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local";
+import { sessionDisplayEffort } from "@/cli/app/session-model-selection";
 import { TerminalSession } from "@/cli/app/terminal-session";
 import { waitFor } from "@/test-utils/listener-auth-fixture";
 import {
@@ -89,24 +90,33 @@ test("applies cross-model and same-model reasoning presets through the app serve
 
     const google = models.find((model) => model.id === "gemini-3.5-flash");
     if (!google) throw new Error("Missing Gemini fixture");
-    for (const effort of ["low", "medium", "high"]) {
-      const entry = {
+    const tiers = (["low", "medium", "high", "xhigh"] as const).map(
+      (effort) => ({
         ...google,
         id: `gemini-test-${effort}`,
         updateArgs: { ...google.updateArgs, reasoning_effort: effort },
-      };
-      models.push(entry);
+      }),
+    );
+    models.push(...tiers);
+    await store.refreshModelPicker();
+    for (const entry of tiers) {
+      const effort = entry.updateArgs.reasoning_effort;
       await store.selectModel({ entry, handle: entry.handle });
       expect(await backend.retrieveAgent(agent.id)).toMatchObject({
         model: entry.handle,
         model_settings: {
+          reasoning: { reasoning_effort: effort },
           thinking_config: { thinking_level: effort.toUpperCase() },
         },
       });
+      const shown = effort === "xhigh" ? "max" : effort;
       expect(store.snapshot()).toMatchObject({
         modelEntry: { id: entry.id },
         modelEffort: effort,
+        modelHasDistinctMaxTier: false,
+        commandOutput: expect.stringContaining(`reasoning effort: ${shown}`),
       });
+      expect(sessionDisplayEffort(store.snapshot())).toBe(shown);
     }
   } finally {
     store?.close();

@@ -17,3 +17,10 @@ export function catalogHasDistinctMaxTier(params: {
 export function formatXhighEffortLabel(hasDistinctMaxTier: boolean): string {
   return hasDistinctMaxTier ? "Extra High" : "Max";
 }
+
+export function formatReasoningEffortTag<Effort extends string>(
+  effort: Effort,
+  hasDistinctMaxTier?: boolean,
+): Effort | "max" {
+  return effort === "xhigh" && hasDistinctMaxTier === false ? "max" : effort;
+}

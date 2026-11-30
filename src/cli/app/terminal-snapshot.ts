@@ -56,6 +56,7 @@ export type Snapshot = {
   modelConfiguration?: SessionModelConfiguration;
   modelEntry?: LettaCodeModelEntry;
   modelEffort?: ModelReasoningSelection;
+  modelHasDistinctMaxTier?: boolean;
   agentId?: string;
   agentName?: string;
   subagents?: ReturnType<typeof sessionSubagents>;
