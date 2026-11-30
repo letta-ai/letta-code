@@ -6,7 +6,10 @@ import {
   getCurrentWorkingDirectory,
   getRuntimeContext,
 } from "@/runtime-context";
-import { serializeClientTools } from "@/tools/client-tool-serialization";
+import {
+  SCRIPT_EXCLUDED_TOOLS,
+  serializeClientTools,
+} from "@/tools/client-tool-serialization";
 import type {
   WorkflowToolCaller,
   WorkflowToolInfo,
@@ -27,13 +30,6 @@ export interface ScriptToolScope {
   env: Readonly<Record<string, string>>;
   cleanup(): Promise<void>;
 }
-
-const SCRIPT_EXCLUDED_TOOLS = new Set([
-  "AskUserQuestion",
-  "Workflow",
-  "CodeMode",
-  "Monitor",
-]);
 
 interface ServerTool extends WorkflowToolInfo {
   requiresApproval: boolean;

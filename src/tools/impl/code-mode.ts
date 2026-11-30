@@ -1,4 +1,5 @@
 import { rmSync } from "node:fs";
+import { getConversationId } from "@/agent/context";
 import { INTERRUPTED_BY_USER } from "@/constants";
 import { getRuntimeContext } from "@/runtime-context";
 import { resolveForegroundYieldMs } from "@/tools/foreground-yield";
@@ -38,6 +39,40 @@ interface CodeModeArgs {
 }
 
 const MAX_NOTIFICATION_RESULT_CHARS = 30_000;
+
+const MAX_SESSIONS = 64;
+const sessions = new Map<string, ReturnType<typeof createSession>>();
+
+function createSession() {
+  const values = new Map<string, unknown>();
+  return {
+    state: Object.create(null) as Record<string, unknown>,
+    store(key: string, value: unknown) {
+      values.set(key, value);
+    },
+    load(key: string) {
+      return values.get(key);
+    },
+  };
+}
+
+function sessionFor(args: CodeModeArgs) {
+  const conversationId =
+    args.parentScope?.conversationId ?? getConversationId();
+  if (!conversationId || conversationId === "default") return createSession();
+  const key = JSON.stringify([
+    args.parentScope?.agentId ?? getRuntimeContext()?.agentId ?? null,
+    conversationId,
+  ]);
+  const session = sessions.get(key) ?? createSession();
+  sessions.delete(key);
+  sessions.set(key, session);
+  if (sessions.size > MAX_SESSIONS) {
+    const oldest = sessions.keys().next();
+    if (!oldest.done) sessions.delete(oldest.value);
+  }
+  return session;
+}
 
 type Outcome = { ok: true; text: string } | { ok: false; error: string };
 
@@ -109,6 +144,7 @@ export async function code_mode(args: CodeModeArgs) {
   const settled: Promise<Outcome> = executeToolScript({
     ...scope,
     script: args.code,
+    globals: sessionFor(args),
     args: args.args,
     signal: controller.signal,
     onProgress: (event) => {
