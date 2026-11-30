@@ -1,6 +1,6 @@
 ---
 name: workflow-authoring
-description: Reference for writing a Workflow tool script (script API, gotchas, delegation and cost rules, diagnosing a run). Load before authoring a script for a workflow the user already opted into; it does not itself authorize running one.
+description: Reference for writing a Workflow tool script (script API, gotchas, script-writing practices, diagnosing a run). Load before authoring a script for a workflow the user already opted into; it does not itself authorize running one.
 ---
 
 # Workflow authoring reference
@@ -19,8 +19,8 @@ export const meta = { name: 'kebab-name', description: 'One line', phases: [{ ti
 - `agent(prompt, opts?)` → final text, or a validated object with `schema`.
   Opts: `label`, `phase`, `schema`, `json`, `model`, `effort`, `allowedTools`,
   `systemPrompt`, `skills`, `timeoutMs` (default 10 min), `maxToolCalls`,
-  `conversationId`. Failures reject with the cause, `callIndex`, and
-  `conversationId` when available.
+  `conversationId`. Prefer `schema` over `json: true`. Failures reject with the
+  cause, `callIndex`, and `conversationId` when available.
 - `pipeline(items, stage1, stage2, ...)` → each item moves through the stages
   independently; stages receive `(prevResult, originalItem, index)`. A thrown
   stage skips that item's remaining stages; siblings finish, then it rejects.
@@ -61,24 +61,14 @@ export const meta = { name: 'kebab-name', description: 'One line', phases: [{ ti
   worker can continue with `agent(prompt, { conversationId })` using an id from
   the journal.
 
-## Delegation and cost
+## Writing scripts
 
-- Every `agent()` call spawns a full model session and multiplies cost and
-  latency. Do single lookups, small edits, and sequential work inline instead
-  of delegating.
-- Scale spawns to the task: simple work runs inline or in 1 agent; a small
-  task or comparison uses 2-4 subagents; a larger fan-out is only for many
-  genuinely independent items that each need their own context.
-- Prefer 1-2 phases: parallel workers, then at most one organize or synthesize
-  step. Avoid multi-stage chains.
-- No roster of extra solvers, checkers, voters, critics, or auditors that redo
-  or grade the same answer unless the user asks; each extra pass multiplies cost.
-- Default to `pipeline()`. Use `parallel()` between stages only when a stage
-  needs all prior results at once, such as deduplicating before costly work.
-- Use `tools.*()` for deterministic reads and writes; pass `allowedTools: []`
-  and a `schema` when a stage's input is already in the prompt.
-- Pick `effort` per stage (`low` for mechanical steps) and a cheaper `model`
-  when you know a valid handle.
-- Have workers write large outputs to files and return paths. Catch errors
-  inside callbacks when partial results are useful, check `budget.remaining`
-  between stages, bound loops with a round counter, and `log()` anything skipped.
+Default to `pipeline()` so items move on as soon as they are ready, and use
+`parallel()` between stages only when a stage needs all prior results at once,
+such as deduplicating before costly work. Use `tools.*()` for deterministic
+reads and writes, and pass `allowedTools: []` with a `schema` when a stage's
+input is already in the prompt. Pick `effort` per stage (`low` for mechanical
+steps) and a cheaper `model` when you know a valid handle. Have workers write
+large outputs to files and return paths, catch errors inside callbacks when
+partial results are useful, check `budget.remaining` between stages, bound loops
+with a round counter, and `log()` anything skipped.
