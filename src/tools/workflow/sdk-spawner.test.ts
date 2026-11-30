@@ -19,6 +19,11 @@ const CONFIG: SdkSpawnerConfig = {
   resolveModel: (id) => (id === "sonnet" ? "anthropic/claude-sonnet-5" : null),
 };
 
+const GOOGLE_HIGH_EFFORT = {
+  reasoning: { reasoning_effort: "high" },
+  thinking_config: { thinking_level: "HIGH" },
+};
+
 function usage(total: number, promptTokens?: number): SdkStreamMessage {
   return {
     type: "stream_event",
@@ -199,16 +204,8 @@ describe("createSdkSpawner", () => {
       "openrouter",
       { reasoning: { reasoning_effort: "high" } },
     ],
-    [
-      "lc-gemini/gemini-2.5-pro",
-      "google_ai",
-      { thinking_config: { thinking_budget: 16384 } },
-    ],
-    [
-      "google_vertex/gemini-2.5-pro",
-      "google_vertex",
-      { thinking_config: { thinking_budget: 16384 } },
-    ],
+    ["lc-gemini/gemini-2.5-pro", "google_ai", GOOGLE_HIGH_EFFORT],
+    ["google_vertex/gemini-2.5-pro", "google_vertex", GOOGLE_HIGH_EFFORT],
   ])(
     "uses the SDK settings for %s",
     async (model, provider, effortSettings) => {
