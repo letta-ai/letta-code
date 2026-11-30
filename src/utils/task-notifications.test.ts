@@ -392,6 +392,16 @@ test("subagent reminders are opt-in and do not alter other background notificati
             : []),
         ],
       });
+      const messageWithAccessCheck = taskNotificationMessage(original, true);
+      expect(messageWithAccessCheck.content).toHaveLength(2);
+      expect(messageWithAccessCheck.content?.[1]).toEqual({
+        type: "text",
+        text: expect.stringMatching(
+          new RegExp(
+            `^<system-reminder>\n${value ? `${value}\n\n` : ""}Before you tell someone[^<]+\n</system-reminder>$`,
+          ),
+        ),
+      });
       expect(formatTaskNotification(notification)).toBe(original);
     }
   } finally {

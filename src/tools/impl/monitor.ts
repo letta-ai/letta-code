@@ -315,6 +315,7 @@ export function queueMonitorEvent(params: {
   taskId: string;
   description?: string;
   event: string;
+  includeAccessCheck?: boolean;
   scope: ReturnType<typeof resolveNotificationScope>;
   actingUserId?: string | null;
   secrets: Readonly<Record<string, string>>;
@@ -328,6 +329,7 @@ export function queueMonitorEvent(params: {
       taskId,
       event: sanitizedEvent,
       description: sanitizeMonitorText(params.description ?? "", secrets),
+      includeAccessCheck: params.includeAccessCheck,
     }),
     ...scope,
     ...(actingUserId !== undefined ? { actingUserId } : {}),

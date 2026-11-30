@@ -26,6 +26,7 @@ import {
 } from "./github-pull-request-cloud";
 import {
   diffGitHubPullRequestSnapshots,
+  MERGE_READY_EVENT_PREFIX,
   type PullRequestEventKind,
 } from "./github-pull-request-diff";
 import {
@@ -371,6 +372,11 @@ export async function watch_pr(
           scope,
           actingUserId,
           secrets,
+          includeAccessCheck:
+            !isRun &&
+            event
+              .split("\n")
+              .some((line) => line.startsWith(MERGE_READY_EVENT_PREFIX)),
         });
       };
       const events = createMonitorEventStream({
@@ -386,7 +392,10 @@ export async function watch_pr(
 
       const emit = (lines: readonly string[]): void => {
         if (lines.length === 0 || processState.status !== "running") return;
-        const text = scrubSecretsFromString(`${lines.join("\n")}\n`, {});
+        const text = scrubSecretsFromString(
+          `${lines.map((line) => line.replace(/[\r\n]+/g, " ")).join("\n")}\n`,
+          {},
+        );
         if (!output.append(text)) {
           processState.completionNotificationSuppressed = true;
           markMonitorFinished(taskId, processState, "failed", null);

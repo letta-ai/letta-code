@@ -47,6 +47,7 @@ import {
 import {
   classifyExternalCodingAgentStartupError,
   createExternalCodingAgentConfig,
+  isExternalCodingAgentType,
   resolveExternalCodingAgentMcpReminder,
   runExternalCodingAgent,
   validateExternalCodingAgentMcpOptions,
@@ -471,7 +472,15 @@ export function spawnBackgroundSubagentTask(
         });
         addToMessageQueueFn({
           kind: "task_notification",
-          ...taskNotificationMessage(notificationXml),
+          ...taskNotificationMessage(
+            notificationXml,
+            result.success &&
+              !abortController.signal.aborted &&
+              Boolean(result.report?.trim()) &&
+              (subagentType === "general-purpose" ||
+                subagentType === "fork" ||
+                isExternalCodingAgentType(subagentType)),
+          ),
           agentId: resolvedParentScope?.agentId,
           conversationId: resolvedParentScope?.conversationId,
           actingUserId: bgTask.actingUserId,

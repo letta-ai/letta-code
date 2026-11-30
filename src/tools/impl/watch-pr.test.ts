@@ -534,8 +534,13 @@ describe("WatchPR background lifecycle", () => {
     );
     await Bun.sleep(250);
 
-    expect(queued.join("\n")).toContain(
-      "PR is merge-ready on head aaaaaaaaaaaa after a fresh read",
+    const ready = queued.find((text) =>
+      text.includes(
+        "PR is merge-ready on head aaaaaaaaaaaa after a fresh read",
+      ),
+    );
+    expect(ready).toContain(
+      "</task-notification>\n\n<system-reminder>\nBefore you tell someone a step still needs them",
     );
   });
 
@@ -570,6 +575,7 @@ describe("WatchPR background lifecycle", () => {
 
     expect(queued.join("\n")).toContain("mergeability still unknown");
     expect(queued.join("\n")).toContain("PR is no longer merge-ready");
+    expect(queued.join("\n")).not.toContain("<system-reminder>");
   });
 
   test("TaskStop aborts the watch without a completion notification", async () => {

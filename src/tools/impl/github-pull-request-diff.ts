@@ -12,6 +12,8 @@ import type {
   PullRequestInlineComment,
 } from "./github-pull-request-types";
 
+export const MERGE_READY_EVENT_PREFIX = "PR is merge-ready on head ";
+
 const MAX_SUMMARY_BODY_CHARS = 240;
 
 export type PullRequestEventKind =
@@ -273,7 +275,7 @@ export function diffGitHubPullRequestSnapshots(
   if (!wasReady && isReady) {
     add(
       "state",
-      `PR is merge-ready on head ${shortGitHubPullRequestSha(current.headSha)} after a fresh read: ${current.ref.url}`,
+      `${MERGE_READY_EVENT_PREFIX}${shortGitHubPullRequestSha(current.headSha)} after a fresh read: ${current.ref.url}`,
     );
   } else if (wasReady && !isReady) {
     add(

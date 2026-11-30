@@ -117,18 +117,31 @@ export function formatMultimodalTaskNotification(
   ];
 }
 
-export function subagentResultReminder(): string {
-  const reminder = process.env.LETTA_SUBAGENT_RESULT_REMINDER;
+const ACCESS_CHECK_REMINDER =
+  "Before you tell someone a step still needs them or still needs to be set up, check whether your own listed secrets, MCP tools, or machines can do it. If they can, do the step, or for a prod write say you can do it yourself and ask for a go.";
+
+function formatReminder(reminder: string): string {
   return reminder
     ? `\n\n${SYSTEM_REMINDER_OPEN}\n${reminder}\n${SYSTEM_REMINDER_CLOSE}`
     : "";
 }
 
+export function subagentResultReminder(includeAccessCheck = false): string {
+  const reminder = [
+    process.env.LETTA_SUBAGENT_RESULT_REMINDER,
+    includeAccessCheck ? ACCESS_CHECK_REMINDER : undefined,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
+  return formatReminder(reminder);
+}
+
 export function taskNotificationMessage(
   text: string,
+  includeAccessCheck = false,
 ): Pick<QueuedMessage, "text" | "content"> {
   const parts = [{ type: "text" as const, text }];
-  const reminder = subagentResultReminder();
+  const reminder = subagentResultReminder(includeAccessCheck);
   if (reminder) parts.push({ type: "text", text: reminder.trimStart() });
   return { text, content: parts };
 }
@@ -137,6 +150,7 @@ export function formatMonitorEventNotification(notification: {
   taskId: string;
   event: string;
   description?: string;
+  includeAccessCheck?: boolean;
 }): string {
   return `${TASK_NOTIFICATION_OPEN}
 <task-id>${escapeXml(notification.taskId)}</task-id>
@@ -144,7 +158,7 @@ export function formatMonitorEventNotification(notification: {
 <result>
 <event>${escapeXml(notification.event)}</event>
 </result>
-${TASK_NOTIFICATION_CLOSE}`;
+${TASK_NOTIFICATION_CLOSE}${notification.includeAccessCheck ? formatReminder(ACCESS_CHECK_REMINDER) : ""}`;
 }
 
 export function extractTaskNotificationsForDisplay(message: string): {
