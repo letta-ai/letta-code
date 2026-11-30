@@ -548,14 +548,16 @@ test("captures Gemini turns and history deltas while forwarding credentials and 
       `${proxy.url}/v1beta/models/gemini-test:${operation}?key=query%2bfixture`,
       {
         method: "POST",
+        signal: AbortSignal.timeout(5000),
         headers: { "x-goog-api-key": "header-fixture" },
         body: JSON.stringify(body),
       },
     ).then((reply) => reply.text());
   const title =
     "You are a conversation title generator. The message provided is a transcript of a USER's request";
+  const quoteHeavyText = '"'.repeat(450_000);
   const contents = [
-    { role: "user", parts: [{ text: `${title} ${"x".repeat(1_200_000)}` }] },
+    { role: "user", parts: [{ text: `${title} ${quoteHeavyText}` }] },
   ];
   try {
     expect(await request("streamGenerateContent", { contents })).toBe(stream);
@@ -565,7 +567,7 @@ test("captures Gemini turns and history deltas while forwarding credentials and 
         contents: [{ role: "user", parts: [{ text: "Title this turn" }] }],
       }),
     ).toBe(single);
-    const next = { role: "user", parts: [{ text: "y".repeat(1_200_000) }] };
+    const next = { role: "user", parts: [{ text: quoteHeavyText }] };
     expect(
       await request("generateContent", { contents: [...contents, next] }),
     ).toBe(single);
