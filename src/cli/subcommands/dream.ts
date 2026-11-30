@@ -1,6 +1,7 @@
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import dreamPrompt from "@/cli/subcommands/dream/dream-prompt.md";
+import dynamicDreamBudgetPrompt from "@/cli/subcommands/dream/dynamic-dream-budget-prompt.md";
 import dynamicDreamPrompt from "@/cli/subcommands/dream/dynamic-dream-prompt.md";
 
 const DREAM_USAGE = `Usage: letta dream <trajectories-dir> [options]
@@ -11,9 +12,11 @@ agent shards the trajectories and runs one memory-writing worker per shard.
 Other options are passed through to the headless run; choose the model and
 reasoning effort with a catalog ID such as --model opus-5.5-1m-max.
 
-  --dynamic            Give the agent only the goal and a budget, and let it
-                       decide how to work (alone, or with its own Workflow).
-  --budget-usd <n>     Spending limit in USD for --dynamic (required with it).
+  --dynamic            Give the agent only the goal, and let it decide how to
+                       work (alone, or with its own Workflow).
+  --budget-usd <n>     Optional spending limit in USD for --dynamic. When set,
+                       the run stops at the limit and the prompt asks the agent
+                       to stay within it.
   --reasoning-effort <level>  Reasoning effort for the new agent, for models
                               whose catalog ID has no effort tier (for example
                               BYOK handles such as lc-openrouter/qwen/qwen4-max).`;
@@ -51,17 +54,20 @@ export function expandDreamCommand(args: string[]): string[] {
   }
   let prompt = dreamPrompt;
   if (dynamic) {
-    const usd = Number(budget);
-    if (budget === undefined || !Number.isFinite(usd) || usd <= 0) {
-      usageError("--dynamic needs --budget-usd <positive number>.");
+    prompt = dynamicDreamPrompt;
+    if (budget !== undefined) {
+      const usd = Number(budget);
+      if (!Number.isFinite(usd) || usd <= 0) {
+        usageError("--budget-usd needs a positive number.");
+      }
+      // The headless run stops at the budget and keeps the spend in this file.
+      const spendFile = join(tmpdir(), `letta-dream-spend-${process.pid}.json`);
+      process.env.LETTA_RUN_MAX_COST_USD = String(usd);
+      process.env.LETTA_RUN_SPEND_FILE = spendFile;
+      prompt += `\n${dynamicDreamBudgetPrompt
+        .replaceAll("{{budget}}", String(usd))
+        .replaceAll("{{spendFile}}", spendFile)}`;
     }
-    // The headless run stops at the budget and keeps the spend in this file.
-    const spendFile = join(tmpdir(), `letta-dream-spend-${process.pid}.json`);
-    process.env.LETTA_RUN_MAX_COST_USD = String(usd);
-    process.env.LETTA_RUN_SPEND_FILE = spendFile;
-    prompt = dynamicDreamPrompt
-      .replaceAll("{{budget}}", String(usd))
-      .replaceAll("{{spendFile}}", spendFile);
   } else if (budget !== undefined) {
     usageError("--budget-usd only applies with --dynamic.");
   }

@@ -1,8 +1,13 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { resolve } from "node:path";
 import { expandDreamCommand } from "@/cli/subcommands/dream";
 
 describe("expandDreamCommand", () => {
+  afterEach(() => {
+    delete process.env.LETTA_RUN_MAX_COST_USD;
+    delete process.env.LETTA_RUN_SPEND_FILE;
+  });
+
   test("leaves other commands unchanged", () => {
     const args = ["-p", "hello", "--model", "opus"];
     expect(expandDreamCommand(args)).toBe(args);
@@ -31,7 +36,7 @@ describe("expandDreamCommand", () => {
     expect(prompt).toContain("worktree add");
   });
 
-  test("--dynamic sends only the goal and budget, not the workflow", () => {
+  test("--dynamic with --budget-usd adds the budget and spend limit", () => {
     const [, prompt, ...rest] = expandDreamCommand([
       "dream",
       "trajectories",
@@ -45,6 +50,7 @@ describe("expandDreamCommand", () => {
     expect(rest).not.toContain("--dynamic");
     expect(prompt).toContain(resolve("trajectories"));
     expect(prompt).toContain("Your budget is $250 (USD)");
+    expect(prompt).toContain("`wrap_up` (at 85% of budget)");
     expect(prompt).toContain("You are the orchestrator.");
     expect(prompt).toContain("maxCostUsd");
     expect(prompt).not.toContain("worktree add");
@@ -52,6 +58,48 @@ describe("expandDreamCommand", () => {
     expect(process.env.LETTA_RUN_MAX_COST_USD).toBe("250");
     expect(prompt).toContain(String(process.env.LETTA_RUN_SPEND_FILE));
   });
+
+  test("--dynamic without --budget-usd runs with no budget", () => {
+    const [, prompt, ...rest] = expandDreamCommand([
+      "dream",
+      "trajectories",
+      "--dynamic",
+      "--model",
+      "opus",
+    ]);
+    expect(rest.slice(-2)).toEqual(["--model", "opus"]);
+    expect(prompt).toContain("You are the orchestrator.");
+    expect(prompt).not.toMatch(/budget|maxCostUsd|wrap_up/i);
+    expect(prompt).not.toMatch(/\{\{\w+\}\}/);
+    expect(prompt).not.toMatch(/\n\n$/);
+    expect(process.env.LETTA_RUN_MAX_COST_USD).toBeUndefined();
+    expect(process.env.LETTA_RUN_SPEND_FILE).toBeUndefined();
+  });
+
+  test.each([["0"], ["-5"], ["abc"], ["Infinity"], [""]])(
+    "rejects --budget-usd %p",
+    (value) => {
+      const exit = spyOn(process, "exit").mockImplementation(() => {
+        throw new Error("exit");
+      });
+      const error = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        expect(() =>
+          expandDreamCommand([
+            "dream",
+            "trajectories",
+            "--dynamic",
+            `--budget-usd=${value}`,
+          ]),
+        ).toThrow("exit");
+        expect(exit).toHaveBeenCalledWith(1);
+        expect(process.env.LETTA_RUN_MAX_COST_USD).toBeUndefined();
+      } finally {
+        exit.mockRestore();
+        error.mockRestore();
+      }
+    },
+  );
 
   test("takes --reasoning-effort for the new agent instead of passing it on", () => {
     delete process.env.LETTA_DREAM_REASONING_EFFORT;
