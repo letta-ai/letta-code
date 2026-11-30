@@ -249,6 +249,21 @@ async function executeScript(
         : undefined,
   });
 
+  async function sh(
+    command: string | TemplateStringsArray,
+    ...values: unknown[]
+  ): Promise<unknown> {
+    const cmd =
+      typeof command === "string" ? command : String.raw(command, ...values);
+    if (builtinToolNames.has("exec_command")) {
+      return trackCall(callTool("exec_command", { cmd }));
+    }
+    if (builtinToolNames.has("Bash")) {
+      return trackCall(callTool("Bash", { command: cmd }));
+    }
+    throw new Error("sh() requires exec_command or Bash in the tool scope.");
+  }
+
   let toolInfo: Promise<WorkflowToolInfo[]> | undefined;
   function loadToolInfo(): Promise<WorkflowToolInfo[]> {
     if (!options.listTools) return Promise.resolve([]);
@@ -573,7 +588,7 @@ async function executeScript(
     listTools,
     describeTool,
     decide,
-    ...(spawner ? { agent, parallel, pipeline, phase, log, budget } : {}),
+    ...(spawner ? { agent, parallel, pipeline, phase, log, budget } : { sh }),
     args: options.args,
     console: { log, warn: log, error: log, info: log },
     process: Object.freeze({ env: Object.freeze({ ...options.env }) }),

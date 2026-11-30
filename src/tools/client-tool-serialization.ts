@@ -1,8 +1,22 @@
+import { codeModeSignatures } from "@/tools/code-mode-signatures";
 import { debugLog } from "@/utils/debug";
 import {
   type ModelFacingToolForm,
   serializeFunctionOnlyToolPayload,
 } from "./model-facing-tool";
+
+const CODE_MODE_TOP_LEVEL = new Set([
+  "CodeMode",
+  "TaskStop",
+  "AskUserQuestion",
+]);
+
+export const SCRIPT_EXCLUDED_TOOLS = new Set([
+  "AskUserQuestion",
+  "Workflow",
+  "CodeMode",
+  "Monitor",
+]);
 
 interface ClientToolShape {
   name: string;
@@ -71,10 +85,13 @@ export function serializeClientTools(
     ...modTools.values(),
   ];
   return clientTools
-    .filter(({ name }) => !codeModeOnly || name === "CodeMode")
+    .filter(({ name }) => !codeModeOnly || CODE_MODE_TOP_LEVEL.has(name))
     .map(({ name, description, parameters }) => ({
       name,
-      description,
+      description:
+        codeModeOnly && name === "CodeMode"
+          ? `${description}\n\n${codeModeSignatures(clientTools.filter((tool) => !CODE_MODE_TOP_LEVEL.has(tool.name) && !SCRIPT_EXCLUDED_TOOLS.has(tool.name)))}`
+          : description,
       parameters,
     }));
 }

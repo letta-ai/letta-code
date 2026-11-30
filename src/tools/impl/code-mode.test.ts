@@ -132,11 +132,11 @@ async function run(
 }
 
 test.each([
-  ["anthropic/claude-sonnet-4-6", "Bash", { command: "printf codemode-ok" }],
-  ["openai/gpt-5.3-codex", "exec_command", { cmd: "printf codemode-ok" }],
+  ["anthropic/claude-sonnet-4-6", "Bash", "command"],
+  ["openai/gpt-5.3-codex", "exec_command", "cmd"],
 ] as const)(
-  "%s exposes only CodeMode and can run its shell tool inside a script",
-  async (modelIdentifier, shell, input) => {
+  "%s exposes control tools and runs sh through its scoped shell",
+  async (modelIdentifier, shell, parameter) => {
     const { preparedToolContext } =
       await prepareToolExecutionContextForResolvedTarget({
         modelIdentifier,
@@ -145,23 +145,61 @@ test.each([
         permissionModeState: { mode: "unrestricted" },
         runtimeContext: { agentId, conversationId: "default" },
       });
-    expect(preparedToolContext.clientTools.map(({ name }) => name)).toEqual([
+    const clientTools = preparedToolContext.clientTools;
+    expect(clientTools.map(({ name }) => name).sort()).toEqual([
       "CodeMode",
+      "TaskStop",
     ]);
+    const description = clientTools.find(
+      ({ name }) => name === "CodeMode",
+    )?.description;
+    expect(description).toContain(`${shell}(args: { ${parameter}: string`);
+    expect(description).not.toContain("TaskStop(args");
+    expect(description).toContain("declare function store");
 
     const result = await runWithRuntimeContext(
       { toolContextId: preparedToolContext.contextId },
       () =>
         executeTool(
           "CodeMode",
-          { code: `return await tools.${shell}(${JSON.stringify(input)});` },
+          {
+            code: `return [await sh("printf codemode-ok"), await sh\`printf tagged-\${"ok"}\`];`,
+          },
           { toolContextId: preparedToolContext.contextId },
         ),
     );
     expect(result.status).toBe("success");
     expect(result.toolReturn).toContain("codemode-ok");
+    expect(result.toolReturn).toContain("tagged-ok");
   },
 );
+
+test("keeps stored data and state within a conversation while isolating bindings", async () => {
+  const first = await run(
+    'const local = 1; store("item", { count: local }); state.count = 2;',
+    "unrestricted",
+    undefined,
+    "conv-code-mode-state",
+  );
+  expect(first.status).toBe("success");
+
+  const script =
+    'return [load("item") ?? null, state.count ?? null, typeof local];';
+  const read = (conversationId: string) =>
+    run(script, "unrestricted", undefined, conversationId);
+  const retained = await read("conv-code-mode-state");
+  const isolated = await read("conv-code-mode-other");
+  expect(JSON.parse(retained.toolReturn as string).result).toEqual([
+    { count: 1 },
+    2,
+    "undefined",
+  ]);
+  expect(JSON.parse(isolated.toolReturn as string).result).toEqual([
+    null,
+    null,
+    "undefined",
+  ]);
+});
 
 test("honors the requested toolset when preparing an agent turn", async () => {
   const model = "openai/gpt-5.3-codex";
@@ -177,7 +215,10 @@ test("honors the requested toolset when preparing an agent turn", async () => {
   });
 
   try {
-    expect(prepared.availableTools).toEqual(["CodeMode"]);
+    expect([...prepared.availableTools].sort()).toEqual([
+      "CodeMode",
+      "TaskStop",
+    ]);
     expect(prepared.preparedToolContext.toolset).toBe("codemode");
   } finally {
     releaseToolExecutionContext(
