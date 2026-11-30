@@ -1,7 +1,6 @@
 import type {
   AgentState,
   AnthropicModelSettings,
-  GoogleAIModelSettings,
   OpenAIModelSettings,
 } from "@letta-ai/letta-client/resources/agents/agents";
 import type { Conversation } from "@letta-ai/letta-client/resources/conversations/conversations";
@@ -18,7 +17,6 @@ import { getModelInfo, type ModelReasoningSelection } from "./model";
 type ModelSettings =
   | OpenAIModelSettings
   | AnthropicModelSettings
-  | GoogleAIModelSettings
   | Record<string, unknown>;
 
 function supportsDistinctAnthropicXHighEffort(modelHandle: string): boolean {
@@ -65,7 +63,8 @@ export function buildModelSettings(
     explicitProviderType === "xai" || modelHandle.startsWith("xai/");
   const isGoogleAI =
     explicitProviderType === "google_ai" ||
-    modelHandle.startsWith("google_ai/");
+    modelHandle.startsWith("google_ai/") ||
+    modelHandle.startsWith("lc-gemini/");
   const isGoogleVertex =
     explicitProviderType === "google_vertex" ||
     modelHandle.startsWith("google_vertex/");
@@ -169,35 +168,24 @@ export function buildModelSettings(
           : { reasoning_effort: String(updateArgs.reasoning_effort) };
     }
     settings = xaiSettings as ModelSettings;
-  } else if (isGoogleAI) {
-    const googleSettings: GoogleAIModelSettings & { temperature?: number } = {
-      provider_type: "google_ai",
+  } else if (isGoogleAI || isGoogleVertex) {
+    const effort = updateArgs?.reasoning_effort;
+    const hasEffort = typeof effort === "string";
+    const thinkingConfig =
+      updateArgs?.thinking_budget !== undefined
+        ? { thinking_budget: updateArgs.thinking_budget }
+        : hasEffort
+          ? { thinking_level: effort.toUpperCase() }
+          : undefined;
+    settings = {
+      provider_type: isGoogleVertex ? "google_vertex" : "google_ai",
       parallel_tool_calls: true,
+      ...(thinkingConfig && { thinking_config: thinkingConfig }),
+      ...(hasEffort && { reasoning: { reasoning_effort: effort } }),
+      ...(typeof updateArgs?.temperature === "number" && {
+        temperature: updateArgs.temperature,
+      }),
     };
-    if (updateArgs?.thinking_budget !== undefined) {
-      googleSettings.thinking_config = {
-        thinking_budget: updateArgs.thinking_budget as number,
-      };
-    }
-    if (typeof updateArgs?.temperature === "number") {
-      googleSettings.temperature = updateArgs.temperature as number;
-    }
-    settings = googleSettings;
-  } else if (isGoogleVertex) {
-    const googleVertexSettings: Record<string, unknown> = {
-      provider_type: "google_vertex",
-      parallel_tool_calls: true,
-    };
-    if (updateArgs?.thinking_budget !== undefined) {
-      (googleVertexSettings as Record<string, unknown>).thinking_config = {
-        thinking_budget: updateArgs.thinking_budget as number,
-      };
-    }
-    if (typeof updateArgs?.temperature === "number") {
-      (googleVertexSettings as Record<string, unknown>).temperature =
-        updateArgs.temperature as number;
-    }
-    settings = googleVertexSettings;
   } else if (isBedrock) {
     const bedrockSettings: Record<string, unknown> = {
       provider_type: "bedrock",
