@@ -95,9 +95,13 @@ export function InputAssist({
           agentName={agentName}
           currentModel={currentModel}
           currentReasoningEffort={currentReasoningEffort}
-          hasDistinctMaxTier={catalogHasDistinctMaxTier({
-            modelLabel: currentModel ?? undefined,
-          })}
+          hasDistinctMaxTier={
+            session
+              ? undefined
+              : catalogHasDistinctMaxTier({
+                  modelLabel: currentModel ?? undefined,
+                })
+          }
           serverUrl={serverUrl}
           conversationId={conversationId}
         />
