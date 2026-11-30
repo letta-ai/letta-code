@@ -149,6 +149,10 @@ A group's model limits hold only in local sessions. Cloud and remote Cowork sess
 
 If you use a group's configuration to set where API requests go, that applies only to Claude Code, not to other tools that call the API.
 
+#### Copy a setting into group configurations from a script
+
+To copy a setting into every group configuration and the catch-all from a script, use the [Claude Code Managed Settings API](https://platform.claude.com/docs/en/api/beta/organization/claude_code/managed_settings), which is in beta. Only the Primary Owner can create the [Admin API key](https://platform.claude.com/docs/en/manage-claude/admin-api-keys#create-a-key-for-a-claude-enterprise-organization) it requires. Send each configuration's full settings in its own request, including the copied setting, because the API replaces the stored settings.
+
 ### Access control
 
 The following roles can manage server-managed settings:
