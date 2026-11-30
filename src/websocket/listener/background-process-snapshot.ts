@@ -18,6 +18,25 @@ function belongsToRuntime(
   );
 }
 
+function isNonPersistentMonitor(process: BackgroundProcessSummary): boolean {
+  return process.kind === "monitor" && process.persistent !== true;
+}
+
+export function countNonPersistentMonitors(
+  processes: BackgroundProcessSummary[],
+): number {
+  return processes.filter(isNonPersistentMonitor).length;
+}
+
+export function hasRunningBackgroundWork(
+  agentId: string,
+  conversationId: string,
+): boolean {
+  return buildBackgroundProcessSnapshot(agentId, conversationId).some(
+    (process) => process.kind === "bash" || isNonPersistentMonitor(process),
+  );
+}
+
 export function buildBackgroundProcessSnapshot(
   agentId?: string | null,
   conversationId = "default",
@@ -31,9 +50,11 @@ export function buildBackgroundProcessSnapshot(
     backgroundProcesses.entries(),
   )
     .filter(
-      ([, proc]) =>
+      ([processId, proc]) =>
         proc.kind !== "monitor" &&
         proc.kind !== "workflow" &&
+        proc.kind !== "tool" &&
+        !processId.startsWith("code_mode_") &&
         proc.status === "running" &&
         (!runtimeScope || belongsToRuntime(proc, runtimeScope)),
     )

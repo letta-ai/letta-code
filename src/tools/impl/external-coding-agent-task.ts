@@ -1,5 +1,9 @@
 import type { SubagentResult } from "@/agent/subagents";
-import { getCurrentWorkingDirectory } from "@/runtime-context";
+import { resumeSubagentWriter } from "@/backend/api/subagents";
+import {
+  getCurrentWorkingDirectory,
+  getRuntimeActingUserAttribution,
+} from "@/runtime-context";
 import {
   createExternalCodingAgentConfig,
   type ExternalCodingAgentType,
@@ -12,6 +16,7 @@ import {
   reportNativeSessionCaptureFailure,
 } from "./native-session-capture";
 import { getNextTaskId } from "./process_manager";
+import { persistedSubagentStatus } from "./subagent-persistence";
 import {
   type SpawnBackgroundSubagentTaskResult,
   spawnBackgroundSubagentTask,
@@ -33,17 +38,27 @@ export function trackExternalFollowupCompletion(args: {
   captureReservation?: NativeSessionCaptureReservation;
   toolCallId?: string;
   publishResult?: boolean;
-  /**
-   * Set to false when this follow-up runs on a remote worker rather than on
-   * the caller's own machine: the notice belongs to the caller's conversation
-   * and must be delivered there, not emitted locally against a parent runtime
-   * this machine only holds as a sideband control scope.
-   */
   emitCompletionNotification?: boolean;
-  /** False for remote workers, which must never become the parent's harness. */
   claimsParentRuntime?: boolean;
 }): SpawnBackgroundSubagentTaskResult {
   return spawnBackgroundSubagentTask({
+    observePersistedState: args.publishResult
+      ? undefined
+      : () => {
+          const writer = resumeSubagentWriter(
+            args.parentScope.conversationId,
+            { worker_session_id: args.agentId },
+            args.parentScope.actingUserId === undefined
+              ? getRuntimeActingUserAttribution()
+              : args.parentScope.actingUserId,
+          );
+          let stopped = false;
+          return (state) => {
+            const status = stopped ? "stopped" : persistedSubagentStatus(state);
+            stopped = status === "stopped";
+            writer?.update({ status, worker_session_id: args.agentId });
+          };
+        },
     taskId: args.taskId,
     subagentType: args.type,
     config: createExternalCodingAgentConfig(args.type),

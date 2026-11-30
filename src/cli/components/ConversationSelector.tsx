@@ -6,18 +6,19 @@ import type { Conversation } from "@letta-ai/letta-client/resources/conversation
 import { Box, useInput } from "ink";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type Backend, getBackend } from "@/backend";
+import { stripSystemReminders } from "@/cli/app/system-reminders";
 import { CLI_GLYPHS } from "@/cli/helpers/glyphs";
 import {
   useTerminalRows,
   useTerminalWidth,
 } from "@/cli/hooks/use-terminal-width";
-import { SYSTEM_ALERT_OPEN, SYSTEM_REMINDER_OPEN } from "@/constants";
+import { TASK_NOTIFICATION_OPEN } from "@/constants";
+import { extractTaskNotificationsForDisplay } from "@/utils/task-notifications";
 import { colors } from "./colors";
 import { MarkdownDisplay } from "./MarkdownDisplay";
 import { PasteAwareTextInput } from "./PasteAwareTextInput";
 import { Text } from "./Text";
 
-// Horizontal line character (matches approval dialogs)
 const SOLID_LINE = "─";
 
 interface ConversationSelectorProps {
@@ -35,25 +36,23 @@ interface ConversationSelectorProps {
   onCancel: () => void;
 }
 
-// Preview line with role prefix
 interface PreviewLine {
   role: "user" | "assistant";
   text: string;
 }
 
-// Enriched conversation with message data
 interface EnrichedConversation {
   conversation: Conversation;
-  previewLines: PreviewLine[] | null; // null = not yet loaded
+  previewLines: PreviewLine[] | null;
   searchPreview?: string;
-  lastActiveAt: string | null; // Falls back to updated_at until enriched
-  messageCount: number; // -1 = unknown/loading
-  enriched: boolean; // Whether message data has been fetched
+  lastActiveAt: string | null;
+  messageCount: number;
+  enriched: boolean;
 }
 
 const MAX_DISPLAY_PAGE_SIZE = 5;
 const FETCH_PAGE_SIZE = 20;
-const ENRICH_MESSAGE_LIMIT = 20; // Same as original fetch limit
+const ENRICH_MESSAGE_LIMIT = 20;
 
 const RESUME_PREVIEW_MESSAGE_TYPES: MessageType[] = [
   "user_message",
@@ -68,9 +67,6 @@ function paginatedItems<T>(value: T[] | { getPaginatedItems(): T[] }): T[] {
   return Array.isArray(value) ? value : value.getPaginatedItems();
 }
 
-/**
- * Format a relative time string from a date
- */
 function formatRelativeTime(dateStr: string | null | undefined): string {
   if (!dateStr) return "Never";
 
@@ -105,8 +101,6 @@ export function formatConversationTimestampText(params: {
   const createdDate = new Date(createdAt);
   const activeDate = params.lastActiveAt ? new Date(params.lastActiveAt) : null;
 
-  // Created-after-active is not a real timeline. This can happen for the
-  // synthetic "default" row if we invent a creation time at selector render.
   if (
     Number.isNaN(createdDate.getTime()) ||
     (activeDate &&
@@ -128,12 +122,7 @@ function getMessageTimestamp(message: Message | undefined): string | null {
   );
 }
 
-/**
- * Extract preview text from a user message
- * Content can be a string or an array of content parts like [{ type: "text", text: "..." }]
- */
-function extractUserMessagePreview(message: Message): string | null {
-  // User messages have a 'content' field
+export function extractUserMessagePreview(message: Message): string | null {
   const content = (
     message as Message & {
       content?: string | Array<{ type?: string; text?: string }>;
@@ -142,35 +131,25 @@ function extractUserMessagePreview(message: Message): string | null {
 
   if (!content) return null;
 
-  let textToShow: string | null = null;
+  const textParts = (
+    typeof content === "string"
+      ? [content]
+      : content.flatMap((part) =>
+          part.type === "text" && part.text ? [part.text] : [],
+        )
+  )
+    .map(stripSystemReminders)
+    .filter(Boolean);
 
-  if (typeof content === "string") {
-    textToShow = content;
-  } else if (Array.isArray(content)) {
-    // Find the last text part that isn't a system-reminder
-    // (system-reminders are auto-injected context, not user text)
-    for (let i = content.length - 1; i >= 0; i--) {
-      const part = content[i];
-      if (part?.type === "text" && part.text) {
-        // Skip system-reminder blocks
-        if (
-          part.text.startsWith(SYSTEM_REMINDER_OPEN) ||
-          part.text.startsWith(SYSTEM_ALERT_OPEN)
-        ) {
-          continue;
-        }
-        textToShow = part.text;
-        break;
-      }
-    }
-  }
-
+  const textToShow = (
+    textParts.some((part) => part.includes(TASK_NOTIFICATION_OPEN))
+      ? extractTaskNotificationsForDisplay(textParts.join("\n")).cleanedText
+      : (textParts.at(-1) ?? "")
+  )
+    .replace(/\s+/g, " ")
+    .trim();
   if (!textToShow) return null;
 
-  // Strip newlines and collapse whitespace
-  textToShow = textToShow.replace(/\s+/g, " ").trim();
-
-  // Truncate to a reasonable preview length
   const maxLen = 60;
   if (textToShow.length > maxLen) {
     return `${textToShow.slice(0, maxLen - 3)}...`;
@@ -178,12 +157,7 @@ function extractUserMessagePreview(message: Message): string | null {
   return textToShow;
 }
 
-/**
- * Extract preview text from an assistant message
- * Content can be a string or array of content parts (text, images, etc.)
- */
 function extractAssistantMessagePreview(message: Message): string | null {
-  // Assistant messages have content field directly on message
   const content = (
     message as Message & {
       content?: string | Array<{ type?: string; text?: string }>;
@@ -197,7 +171,6 @@ function extractAssistantMessagePreview(message: Message): string | null {
   if (typeof content === "string") {
     textToShow = content.trim();
   } else if (Array.isArray(content)) {
-    // Find the first text part
     for (const part of content) {
       if (part?.type === "text" && part.text) {
         textToShow = part.text.trim();
@@ -208,10 +181,8 @@ function extractAssistantMessagePreview(message: Message): string | null {
 
   if (!textToShow) return null;
 
-  // Strip newlines and collapse whitespace
   textToShow = textToShow.replace(/\s+/g, " ").trim();
 
-  // Truncate to a reasonable preview length
   const maxLen = 60;
   if (textToShow.length > maxLen) {
     return `${textToShow.slice(0, maxLen - 3)}...`;
@@ -219,9 +190,6 @@ function extractAssistantMessagePreview(message: Message): string | null {
   return textToShow;
 }
 
-/**
- * Get preview lines and stats from messages
- */
 function getMessageStats(messages: Message[]): {
   previewLines: PreviewLine[];
   lastActiveAt: string | null;
@@ -231,7 +199,6 @@ function getMessageStats(messages: Message[]): {
     return { previewLines: [], lastActiveAt: null, messageCount: 0 };
   }
 
-  // Find last 3 user/assistant messages with actual content (searching from end)
   const previewLines: PreviewLine[] = [];
   for (let i = messages.length - 1; i >= 0 && previewLines.length < 3; i--) {
     const msg = messages[i];
@@ -250,7 +217,6 @@ function getMessageStats(messages: Message[]): {
     }
   }
 
-  // Last activity is the timestamp of the last message
   const lastMessage = messages[messages.length - 1];
   const lastActiveAt = getMessageTimestamp(lastMessage);
 
@@ -294,7 +260,6 @@ export function ConversationSelector({
     return backend;
   }, []);
 
-  // Conversation list state (enriched with message data)
   const [conversations, setConversations] = useState<EnrichedConversation[]>(
     [],
   );
@@ -305,7 +270,6 @@ export function ConversationSelector({
   const [error, setError] = useState<string | null>(null);
   const [, setEnriching] = useState(false);
 
-  // Selection state
   const [selectedIndex, setSelectedIndex] = useState(0);
   const [searchInput, setSearchInput] = useState("");
   const [searchResults, setSearchResults] = useState<
@@ -313,7 +277,6 @@ export function ConversationSelector({
   >(null);
   const [searching, setSearching] = useState(false);
 
-  // Enrich a single conversation with message data, updating state in-place
   const enrichConversation = useCallback(
     async (backend: Backend, convId: string) => {
       try {
@@ -354,7 +317,6 @@ export function ConversationSelector({
         );
         return stats.messageCount;
       } catch {
-        // Mark as enriched even on error so we don't retry
         setConversations((prev) =>
           prev.map((c) =>
             c.conversation.id === convId
@@ -376,7 +338,6 @@ export function ConversationSelector({
     [agentId],
   );
 
-  // Load conversations — shows list immediately, enriches progressively
   const loadConversations = useCallback(
     async (afterCursor?: string | null) => {
       const isLoadingMore = !!afterCursor;
@@ -390,7 +351,6 @@ export function ConversationSelector({
       try {
         const backend = selectorBackend();
 
-        // Phase 1: Fetch conversation list + default messages in parallel
         const conversationListPromise = backend.listConversations({
           agent_id: agentId,
           limit: FETCH_PAGE_SIZE,
@@ -399,7 +359,6 @@ export function ConversationSelector({
           order_by: "last_run_completion",
         });
 
-        // Fetch default conversation in parallel (not sequentially before)
         const defaultPromise: Promise<EnrichedConversation | null> =
           !afterCursor
             ? Promise.all([
@@ -434,16 +393,14 @@ export function ConversationSelector({
           defaultPromise,
         ]);
 
-        // Build unenriched conversation list using data already on the object
         const unenrichedList: EnrichedConversation[] = result.map((conv) => ({
           conversation: conv,
-          previewLines: null, // Not loaded yet
+          previewLines: null,
           lastActiveAt: conv.updated_at ?? conv.created_at ?? null,
-          messageCount: -1, // Unknown until enriched
+          messageCount: -1,
           enriched: false,
         }));
 
-        // Don't filter yet — we'll remove empties after enrichment confirms messageCount
         const nonEmptyList = unenrichedList;
 
         const newCursor =
@@ -451,7 +408,6 @@ export function ConversationSelector({
             ? (result[result.length - 1]?.id ?? null)
             : null;
 
-        // Phase 1 render: show conversation list immediately
         if (isLoadingMore) {
           setConversations((prev) => [...prev, ...nonEmptyList]);
         } else {
@@ -464,27 +420,23 @@ export function ConversationSelector({
         setCursor(newCursor);
         setHasMore(newCursor !== null);
 
-        // Flip loading off now — list is visible, enrichment happens in background
         if (isLoadingMore) {
           setLoadingMore(false);
         } else {
           setLoading(false);
         }
 
-        // Phase 2: enrich visible page first, then rest in background
         const toEnrich = nonEmptyList.filter((c) => !c.enriched);
         setEnriching(toEnrich.length > 0);
         const firstPageItems = toEnrich.slice(0, MAX_DISPLAY_PAGE_SIZE);
         const restItems = toEnrich.slice(MAX_DISPLAY_PAGE_SIZE);
 
-        // Enrich first page in parallel
         const firstPageResults = await Promise.all(
           firstPageItems.map((c) =>
             enrichConversation(backend, c.conversation.id),
           ),
         );
 
-        // Remove conversations that turned out empty after enrichment
         const emptyConvIds = new Set(
           firstPageItems
             .filter((_, i) => firstPageResults[i] === 0)
@@ -496,7 +448,6 @@ export function ConversationSelector({
           );
         }
 
-        // Enrich remaining conversations one by one in background
         for (const item of restItems) {
           const count = await enrichConversation(backend, item.conversation.id);
           if (count === 0) {
@@ -517,7 +468,6 @@ export function ConversationSelector({
     [agentId, enrichConversation, selectorBackend],
   );
 
-  // Initial load
   useEffect(() => {
     loadConversations();
   }, [loadConversations]);
@@ -619,7 +569,6 @@ export function ConversationSelector({
       })()
     : conversations;
 
-  // Sliding window calculations (same interaction model as /search).
   const startIndex = Math.max(
     0,
     Math.min(
@@ -632,7 +581,6 @@ export function ConversationSelector({
     startIndex + listPageSize,
   );
 
-  // Re-enrich when visible conversations change (including search results).
   useEffect(() => {
     const backend = backendRef.current;
     if (!backend || loading) return;
@@ -645,14 +593,12 @@ export function ConversationSelector({
     }
   }, [loading, visibleConversations, enrichConversation]);
 
-  // Fetch more when needed
   const fetchMore = useCallback(async () => {
     if (loadingMore || !hasMore || !cursor) return;
     await loadConversations(cursor);
   }, [loadingMore, hasMore, cursor, loadConversations]);
 
   useInput((input, key) => {
-    // CTRL-C: immediately cancel
     if (key.ctrl && input === "c") {
       onCancel();
       return;
@@ -688,12 +634,10 @@ export function ConversationSelector({
       }
       onCancel();
     } else if (key.leftArrow || key.rightArrow) {
-      // Let the search input own horizontal cursor movement.
       return;
     }
   });
 
-  // Render conversation item
   const renderConversationItem = (
     enrichedConv: EnrichedConversation,
     _index: number,
@@ -712,13 +656,10 @@ export function ConversationSelector({
       createdAt: conv.created_at,
     });
 
-    // Build preview content: (1) summary if exists, (2) preview lines, (3) message count fallback
-    // Uses L-bracket indentation style for visual hierarchy
     const renderPreview = () => {
       const bracket = <Text dimColor>{`${CLI_GLYPHS.result}  `}</Text>;
-      const indent = "   "; // Same width as "└  " for alignment
+      const indent = "   ";
 
-      // Still loading message data
       if (previewLines === null) {
         if (enrichedConv.searchPreview) {
           return (
@@ -740,7 +681,6 @@ export function ConversationSelector({
         );
       }
 
-      // Has preview lines from messages
       if (previewLines.length > 0) {
         return (
           <>
@@ -763,7 +703,6 @@ export function ConversationSelector({
         );
       }
 
-      // Priority 3: Message count fallback
       if (messageCount > 0) {
         return (
           <Box flexDirection="row" marginLeft={2}>
@@ -827,13 +766,11 @@ export function ConversationSelector({
 
   return (
     <Box flexDirection="column">
-      {/* Command header */}
       <Text dimColor>{"> /resume"}</Text>
       <Text dimColor>{solidLine}</Text>
 
       <Box height={1} />
 
-      {/* Title */}
       <Box marginBottom={1}>
         <Text bold color={colors.selector.title}>
           Resume a previous conversation
@@ -853,7 +790,6 @@ export function ConversationSelector({
         />
       </Box>
 
-      {/* Error state */}
       {error && (
         <Box flexDirection="column">
           <Text color="red">Error: {error}</Text>
@@ -861,14 +797,12 @@ export function ConversationSelector({
         </Box>
       )}
 
-      {/* Loading state */}
       {loading && (
         <Box>
           <Text dimColor>Loading conversations...</Text>
         </Box>
       )}
 
-      {/* Search indicator */}
       {!loading && searching && (
         <Box marginBottom={1}>
           <Text dimColor italic>
@@ -877,7 +811,6 @@ export function ConversationSelector({
         </Box>
       )}
 
-      {/* Empty state */}
       {!loading && !error && filteredConversations.length === 0 && (
         <Box flexDirection="column">
           <Text dimColor>
@@ -889,7 +822,6 @@ export function ConversationSelector({
         </Box>
       )}
 
-      {/* Conversation list */}
       {!loading && !error && filteredConversations.length > 0 && (
         <Box flexDirection="column">
           {visibleConversations.map((conv, index) =>
@@ -902,7 +834,6 @@ export function ConversationSelector({
         </Box>
       )}
 
-      {/* Footer */}
       {!loading &&
         !error &&
         filteredConversations.length > 0 &&

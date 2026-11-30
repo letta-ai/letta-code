@@ -1,10 +1,8 @@
-// src/permissions/loader.ts
-// Load and merge permission settings from hierarchical sources
-
 import { createHash } from "node:crypto";
-import { type FSWatcher, readFileSync, statSync, watch } from "node:fs";
+import { type FSWatcher, readFileSync, watch } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { getErrorMessage } from "@/utils/error";
 import { exists, readFile, writeFile } from "@/utils/fs.js";
 import {
   hasGlobalConfigDirOverride,
@@ -12,6 +10,7 @@ import {
   isProjectSettingsPathGlobal,
   resolveGlobalSettingsPath,
 } from "@/utils/settings-path";
+import { isRecord } from "@/utils/type-guards";
 import { migratePermissionMode } from "./mode";
 import {
   normalizePermissionRule,
@@ -21,6 +20,7 @@ import type { PermissionRules, PermissionRuleType } from "./types";
 
 type SettingsPermissions = Omit<PermissionRules, "mode"> & {
   mode?: string;
+  defaultMode?: string;
 };
 
 type SettingsFile = {
@@ -34,19 +34,10 @@ type UserSettingsPathsOptions = {
   xdgConfigHome?: string;
 };
 
-type FileSignature =
-  | {
-      exists: true;
-      mtimeMs: number;
-      size: number;
-      hash: string;
-    }
-  | { exists: false };
-
 type PermissionCacheEntry = {
   permissions: PermissionRules;
   sources: string[];
-  signatures: Map<string, FileSignature>;
+  signatures: Map<string, string>;
 };
 
 const permissionCache = new Map<string, PermissionCacheEntry>();
@@ -90,44 +81,73 @@ function getPermissionSourcePaths(workingDirectory: string): string[] {
   return sources;
 }
 
-function getFileSignature(path: string): FileSignature {
+function readSettings(path: string): string | undefined {
   try {
-    const stat = statSync(path);
-    if (!stat.isFile()) {
-      return { exists: false };
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(
+      `Failed to read permissions in ${path}: ${getErrorMessage(error)}`,
+    );
+  }
+}
+
+function parseSettings(content: string, path: string): SettingsFile {
+  try {
+    let settings: unknown;
+    try {
+      settings = JSON.parse(content);
+    } catch {
+      throw new Error("invalid JSON");
     }
-    return {
-      exists: true,
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
-      hash: createHash("sha256").update(readFileSync(path)).digest("hex"),
-    };
-  } catch {
-    return { exists: false };
-  }
-}
+    if (!isRecord(settings)) {
+      throw new Error("settings must be a JSON object");
+    }
 
-function getFileSignatures(paths: string[]): Map<string, FileSignature> {
-  const signatures = new Map<string, FileSignature>();
-  for (const path of paths) {
-    signatures.set(path, getFileSignature(path));
-  }
-  return signatures;
-}
+    if (settings.permissions !== undefined) {
+      if (!isRecord(settings.permissions)) {
+        throw new Error("permissions must be an object");
+      }
+      const permissions = settings.permissions;
+      for (const key of [
+        "allow",
+        "deny",
+        "ask",
+        "alwaysAsk",
+        "additionalDirectories",
+      ]) {
+        const rules = permissions[key];
+        if (
+          rules !== undefined &&
+          (!Array.isArray(rules) ||
+            rules.some((rule) => typeof rule !== "string"))
+        ) {
+          throw new Error(`permissions.${key} must be an array of strings`);
+        }
+      }
+      for (const key of ["mode", "defaultMode"]) {
+        const mode = permissions[key];
+        if (
+          mode !== undefined &&
+          (typeof mode !== "string" || !migratePermissionMode(mode))
+        ) {
+          throw new Error(`permissions.${key} must be a valid permission mode`);
+        }
+      }
+    }
 
-function signaturesEqual(
-  a: FileSignature | undefined,
-  b: FileSignature | undefined,
-): boolean {
-  if (!a || !b) return false;
-  if (!a.exists || !b.exists) return a.exists === b.exists;
-  return a.mtimeMs === b.mtimeMs && a.size === b.size && a.hash === b.hash;
+    return settings as SettingsFile;
+  } catch (error) {
+    throw new Error(
+      `Failed to parse permissions in ${path}: ${getErrorMessage(error)}`,
+    );
+  }
 }
 
 function cachedEntryMatchesSources(
   entry: PermissionCacheEntry,
   sources: string[],
-  signatures: Map<string, FileSignature>,
+  signatures: Map<string, string>,
 ): boolean {
   if (entry.sources.length !== sources.length) {
     return false;
@@ -138,9 +158,7 @@ function cachedEntryMatchesSources(
     }
   }
   for (const source of sources) {
-    if (
-      !signaturesEqual(entry.signatures.get(source), signatures.get(source))
-    ) {
+    if (entry.signatures.get(source) !== signatures.get(source)) {
       return false;
     }
   }
@@ -178,9 +196,6 @@ function invalidatePermissionSourcesInDirectory(directoryPath: string): void {
 }
 
 function shouldStartPermissionWatchers(): boolean {
-  // Unit tests still validate signatures on every load. Avoid long-lived
-  // fs.watch handles there, because Bun/macOS runners can hang the worker even
-  // with non-persistent watchers.
   return (
     process.env.NODE_ENV !== "test" &&
     process.env.LETTA_DISABLE_PERMISSION_WATCHERS !== "1"
@@ -201,10 +216,7 @@ function watchPath(path: string, onChange: () => void): void {
       onChange();
     });
     watchers.set(path, watcher);
-  } catch {
-    // fs.watch can fail on some filesystems; loadPermissions still validates
-    // file signatures on every call, so missed watchers only cost one stat.
-  }
+  } catch {}
 }
 
 function ensurePermissionWatchers(sources: string[]): void {
@@ -230,23 +242,19 @@ export function resetPermissionLoaderCacheForTests(): void {
   watchers.clear();
 }
 
-/**
- * Load permissions from all settings files and merge them hierarchically.
- *
- * Precedence (highest to lowest):
- * 1. Local project settings (.letta/settings.local.json)
- * 2. Project settings (.letta/settings.json)
- * 3. User settings (~/.letta/settings.json)
- * 4. Legacy user settings (~/.config/letta/settings.json)
- *
- * Rules are merged by concatenating arrays (more specific settings add to broader ones)
- */
 export async function loadPermissions(
   workingDirectory: string = process.cwd(),
 ): Promise<PermissionRules> {
   const normalizedWorkingDirectory = resolve(workingDirectory);
   const sources = getPermissionSourcePaths(normalizedWorkingDirectory);
-  const signatures = getFileSignatures(sources);
+  const settingsFiles = new Map<string, string>();
+  const signatures = new Map<string, string>();
+  for (const source of sources) {
+    const content = readSettings(source);
+    if (content === undefined) continue;
+    settingsFiles.set(source, content);
+    signatures.set(source, createHash("sha256").update(content).digest("hex"));
+  }
   const cacheKey = normalizedWorkingDirectory;
   const cached = permissionCache.get(cacheKey);
 
@@ -263,19 +271,9 @@ export async function loadPermissions(
     additionalDirectories: [],
   };
 
-  for (const settingsPath of sources) {
-    try {
-      if (exists(settingsPath)) {
-        const content = await readFile(settingsPath);
-        const settings = JSON.parse(content) as SettingsFile;
-        if (settings.permissions) {
-          mergePermissions(merged, settings.permissions);
-        }
-      }
-    } catch (_error) {
-      // Silently skip files that can't be parsed
-      // (user might have invalid JSON)
-    }
+  for (const [settingsPath, content] of settingsFiles) {
+    const settings = parseSettings(content, settingsPath);
+    if (settings.permissions) mergePermissions(merged, settings.permissions);
   }
 
   permissionCache.set(cacheKey, {
@@ -295,18 +293,14 @@ export async function loadPermissionMode(
   return permissions.mode ?? null;
 }
 
-/**
- * Merge permission rules by concatenating arrays
- */
 function mergePermissions(
   target: PermissionRules,
   source: SettingsPermissions,
 ): void {
-  if (typeof source.mode === "string") {
-    const mode = migratePermissionMode(source.mode);
-    if (mode) {
-      target.mode = mode;
-    }
+  const configuredMode = source.mode ?? source.defaultMode;
+  if (configuredMode !== undefined) {
+    const mode = migratePermissionMode(configuredMode);
+    if (mode) target.mode = mode;
   }
   if (source.allow) {
     target.allow = mergeRuleList(target.allow, source.allow);
@@ -341,9 +335,6 @@ function mergeRuleList(
   return merged;
 }
 
-/**
- * Save a permission rule to a specific scope
- */
 export async function savePermissionRule(
   rule: string,
   ruleType: PermissionRuleType,
@@ -362,7 +353,6 @@ export async function savePermissionRule(
 
   const normalizedWorkingDirectory = resolve(workingDirectory);
 
-  // Determine settings file path based on scope
   let settingsPath: string;
   switch (scope) {
     case "user":
@@ -384,18 +374,10 @@ export async function savePermissionRule(
       break;
   }
 
-  // Load existing settings
-  let settings: SettingsFile = {};
-  try {
-    if (exists(settingsPath)) {
-      const content = await readFile(settingsPath);
-      settings = JSON.parse(content) as SettingsFile;
-    }
-  } catch (_error) {
-    // Start with empty settings if file doesn't exist or is invalid
-  }
+  const content = readSettings(settingsPath);
+  const settings =
+    content === undefined ? {} : parseSettings(content, settingsPath);
 
-  // Initialize permissions if needed
   if (!settings.permissions) {
     settings.permissions = {};
   }
@@ -405,7 +387,6 @@ export async function savePermissionRule(
 
   const normalizedRule = normalizePermissionRule(rule);
 
-  // Add rule if not already present (canonicalized comparison for alias/path variants)
   if (
     !settings.permissions[ruleType].some((existingRule) =>
       permissionRulesEquivalent(existingRule, normalizedRule),
@@ -414,7 +395,6 @@ export async function savePermissionRule(
     settings.permissions[ruleType].push(normalizedRule);
   }
 
-  // Save settings
   await writeFile(
     settingsPath,
     JSON.stringify(settings, null, 2),
@@ -422,15 +402,11 @@ export async function savePermissionRule(
   );
   invalidatePermissionSource(settingsPath);
 
-  // If saving to .letta/settings.local.json, ensure it's gitignored
   if (scope === "local") {
     await ensureLocalSettingsIgnored(normalizedWorkingDirectory);
   }
 }
 
-/**
- * Ensure .letta/settings.local.json is in .gitignore
- */
 async function ensureLocalSettingsIgnored(
   workingDirectory: string,
 ): Promise<void> {
@@ -443,16 +419,11 @@ async function ensureLocalSettingsIgnored(
       content = await readFile(gitignorePath);
     }
 
-    // Check if pattern already exists
     if (!content.includes(pattern)) {
-      // Add pattern to gitignore
       const newContent = `${
         content + (content.endsWith("\n") ? "" : "\n") + pattern
       }\n`;
       await writeFile(gitignorePath, newContent);
     }
-  } catch (_error) {
-    // Silently fail if we can't update .gitignore
-    // (might not be a git repo)
-  }
+  } catch (_error) {}
 }

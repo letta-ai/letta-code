@@ -69,11 +69,6 @@ export interface ChannelGatewayDelivery {
   defaultPermissionMode?: ChannelDefaultPermissionMode;
 }
 
-export type ChannelGatewayHandoffDelivery = Omit<
-  ChannelGatewayDelivery,
-  "content"
->;
-
 export interface ChannelGatewayHooks {
   buildExternalTool(
     runtime: RuntimeScope,
@@ -93,13 +88,13 @@ export interface ChannelGatewayHooks {
   }): ChannelGatewayRichDraft | null;
 }
 
-export interface ChannelGatewayRichDraft {
+interface ChannelGatewayRichDraft {
   handleDelta(delta: StreamDeltaMessage["delta"]): void;
   flushPending(): Promise<void>;
   dispose(): void;
 }
 
-export interface ChannelGatewayModelStatus {
+interface ChannelGatewayModelStatus {
   modelHandle: string | null;
   scope: "agent" | "conversation";
 }
@@ -175,16 +170,9 @@ function lifecycleOutcome(
   return "error";
 }
 
-/**
- * Process-neutral Channels bridge. It only speaks the public App Server
- * protocol; channel adapters and credentials stay behind the injected hooks.
- */
 export class ChannelGateway {
   private readonly states = new Map<string, GatewayRuntimeState>();
   private readonly disposers: Array<() => void> = [];
-  // Tool publication and runtime_start both replace the same connection-owned
-  // registration. Keep them ordered so a late runtime_start cannot resurrect a
-  // route that an overlapping route-removal update just revoked.
   private registrationQueue = Promise.resolve();
 
   constructor(
@@ -199,8 +187,6 @@ export class ChannelGateway {
           : undefined;
         const active = state?.active;
         const sources = active?.routingSources ?? state?.routedSources ?? [];
-        // Pass the per-turn idempotency scope only when a turn is active;
-        // process-owned calls (no active batch) are not deduped.
         return hooks.executeExternalTool(
           request,
           sources,
@@ -325,40 +311,6 @@ export class ChannelGateway {
     );
   }
 
-  adoptQueuedDelivery(delivery: ChannelGatewayHandoffDelivery): void {
-    const state = this.getState(delivery.runtime);
-    const sources = uniqueLifecycleSources(delivery.sources);
-    const pending = state.pendingSourcesByClientMessageId.get(
-      delivery.clientMessageId,
-    );
-    if (pending) {
-      const matches =
-        pending.disposition === "queued" &&
-        JSON.stringify(pending.sources) === JSON.stringify(sources);
-      if (matches) return;
-      throw new Error(
-        `Cannot adopt queued delivery ${delivery.clientMessageId}; conflicting metadata exists`,
-      );
-    }
-    if (
-      state.acceptedClientMessageIds.has(delivery.clientMessageId) ||
-      state.active?.batchId === `channel-${delivery.clientMessageId}`
-    ) {
-      throw new Error(
-        `Cannot adopt queued delivery ${delivery.clientMessageId}; it is not queued`,
-      );
-    }
-    state.pendingSourcesByClientMessageId.set(delivery.clientMessageId, {
-      sources,
-      disposition: "queued",
-    });
-    state.routedSources = uniqueRoutedSources([
-      ...state.routedSources,
-      ...delivery.sources,
-    ]);
-    this.rememberAcceptedClientMessageId(state, delivery.clientMessageId);
-  }
-
   async restoreRuntime(
     runtime: RuntimeScope,
     sources: ChannelTurnSource[],
@@ -390,92 +342,6 @@ export class ChannelGateway {
     return replayedRequestIds;
   }
 
-  /** Adopt an in-flight turn without submitting its user input again. */
-  async adoptActiveDelivery(
-    delivery: ChannelGatewayHandoffDelivery,
-  ): Promise<void> {
-    const key = runtimeKey(delivery.runtime);
-    const stateExisted = this.states.has(key);
-    const state = this.getState(delivery.runtime);
-    const batchId = `channel-${delivery.clientMessageId}`;
-    await this.enqueueRegistration(async () => {
-      if (state.active) {
-        if (state.active.batchId !== batchId) {
-          throw new Error(
-            `Cannot adopt ${batchId}; ${state.active.batchId} is already active`,
-          );
-        }
-        this.activateSources(state, delivery.clientMessageId, delivery.sources);
-        this.rememberAcceptedClientMessageId(state, delivery.clientMessageId);
-        return;
-      }
-
-      const previousRoutedSources = state.routedSources;
-      const wasAccepted = state.acceptedClientMessageIds.has(
-        delivery.clientMessageId,
-      );
-      const routingSources = uniqueRoutedSources(delivery.sources);
-      const active: ActiveGatewayTurn = {
-        batchId,
-        routingSources,
-        lifecycleSources: uniqueLifecycleSources(delivery.sources),
-        progress: createChannelTurnProgressBuilder(),
-        richDraft: null,
-        idempotencyScope: createMessageChannelIdempotencyScope(),
-      };
-      state.active = active;
-      state.routedSources = uniqueRoutedSources([
-        ...state.routedSources,
-        ...delivery.sources,
-      ]);
-      this.rememberAcceptedClientMessageId(state, delivery.clientMessageId);
-      try {
-        await this.performRuntimeRegistration(state, {
-          ...delivery,
-          content: "",
-        });
-        if (state.active !== active) return;
-        active.richDraft =
-          this.hooks.createRichDraft?.({
-            batchId,
-            sources: routingSources,
-          }) ?? null;
-        void this.enqueueHook(state, () =>
-          this.hooks.onLifecycle({
-            type: "processing",
-            batchId,
-            sources: active.lifecycleSources,
-          }),
-        );
-      } catch (error) {
-        active.richDraft?.dispose();
-        if (state.active === active) state.active = null;
-        state.routedSources = previousRoutedSources;
-        if (!wasAccepted) {
-          state.acceptedClientMessageIds.delete(delivery.clientMessageId);
-        }
-        if (!stateExisted && state.active === null) this.states.delete(key);
-        throw error;
-      }
-    });
-  }
-
-  /** Forget a handed-off turn silently; the caller then releases its tools. */
-  releaseActiveDelivery(
-    runtime: RuntimeScope,
-    clientMessageId: string,
-  ): boolean {
-    const key = runtimeKey(runtime);
-    const state = this.states.get(key);
-    const active = state?.active;
-    if (!state || active?.batchId !== `channel-${clientMessageId}`) {
-      return false;
-    }
-    active.richDraft?.dispose();
-    this.states.delete(key);
-    return true;
-  }
-
   async registerRuntime(
     runtime: RuntimeScope,
     sources: ChannelTurnSource[] = [],
@@ -494,7 +360,6 @@ export class ChannelGateway {
     });
   }
 
-  /** Publish tools for a listener-owned turn without subscribing to its stream. */
   async publishRuntimeTools(
     runtime: RuntimeScope,
     sources: ChannelTurnSource[] = [],
@@ -522,26 +387,9 @@ export class ChannelGateway {
   async releaseRuntimeTools(
     runtime: RuntimeScope,
     routedSources: ChannelTurnSource[] = [],
-    options: { cleanupIdleRuntime?: boolean } = {},
   ): Promise<void> {
     await this.enqueueRegistration(async () => {
-      const key = runtimeKey(runtime);
-      const state = this.states.get(key);
-      if (options.cleanupIdleRuntime) {
-        if (
-          routedSources.length > 0 ||
-          (state?.routedSources.length ?? 0) > 0
-        ) {
-          throw new Error("Cannot clean up a routed channel runtime");
-        }
-        if (state?.active) {
-          throw new Error("Cannot clean up an active channel runtime");
-        }
-        if ((state?.pendingSourcesByClientMessageId.size ?? 0) > 0) {
-          throw new Error("Cannot clean up a queued channel runtime");
-        }
-        this.states.delete(key);
-      } else if (routedSources.length > 0 || state) {
+      if (routedSources.length > 0 || this.states.has(runtimeKey(runtime))) {
         return;
       }
       const response = await this.client.runtimeExternalToolsUpdate({
@@ -566,7 +414,10 @@ export class ChannelGateway {
     return result.accepted;
   }
 
-  setRoutedSources(runtime: RuntimeScope, sources: ChannelTurnSource[]): void {
+  private setRoutedSources(
+    runtime: RuntimeScope,
+    sources: ChannelTurnSource[],
+  ): void {
     this.getState(runtime).routedSources = uniqueRoutedSources(sources);
   }
 
@@ -922,9 +773,6 @@ export class ChannelGateway {
     if (stopReason === "requires_approval" || stopReason === "end_turn") {
       void active.richDraft?.flushPending();
     }
-    // The listener sends a canonical turn_finished event after it classifies
-    // terminal failures. Finalizing from this earlier delta would discard that
-    // user-safe error detail.
   }
 
   private handleTurnFinished(

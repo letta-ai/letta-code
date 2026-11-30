@@ -5,6 +5,7 @@ import {
   describe,
   expect,
   mock,
+  spyOn,
   test,
 } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
@@ -12,6 +13,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APIError } from "@letta-ai/letta-client/error";
 import WebSocket from "ws";
+import * as repositorySync from "@/agent/attached-repository-git-sync";
 import type { ResumeData } from "@/agent/check-approval";
 import { STALE_APPROVAL_RECOVERY_DENIAL_REASON } from "@/agent/turn-recovery-policy";
 import { getChannelRegistry } from "@/channels/registry";
@@ -176,8 +178,9 @@ const conversationMessagesStreamMock = mock(
     _options?: {
       signal?: AbortSignal;
     },
-  ): Promise<MockStream> => ({
+  ): Promise<MockStream & AsyncIterable<never>> => ({
     conversationId,
+    [Symbol.asyncIterator]: async function* () {},
   }),
 );
 const getClientMock = mock(async () => ({
@@ -221,17 +224,6 @@ const realAgentMessageModule = await import("@/agent/message");
 const realSendMessageStream = realAgentMessageModule.sendMessageStream;
 const realGetStreamToolContextId =
   realAgentMessageModule.getStreamToolContextId;
-// Capture real implementations BEFORE applying `mock.module(...)` so they
-// can be restored in afterAll. Bun's `mock.restore()` only resets mock
-// function state — it does NOT undo `mock.module()` swaps, so mocked modules
-// would otherwise leak into subsequent test files (e.g. approvalClassification.test.ts)
-// because module identity is process-global.
-//
-// Note: ES module namespace exports are LIVE bindings, so we copy each
-// function reference into a local `const` here. Re-reading
-// `module.classifyApprovals` after `mock.module` runs would return the mocked
-// value, and feeding that back into `mockImplementation` would cause infinite
-// recursion at restore time.
 const realApprovalClassificationModule = await import(
   "@/cli/helpers/approval-classification"
 );
@@ -320,6 +312,20 @@ class MockSocket {
   }
 }
 
+function makeConversationBusyError(): APIError {
+  return new APIError(
+    409,
+    {
+      error: {
+        detail:
+          "Cannot send a new message: Another request is currently being processed for this conversation.",
+      },
+    },
+    undefined,
+    new Headers(),
+  );
+}
+
 function createDeferredDrain() {
   let resolve!: (value: DrainResult) => void;
   let reject!: (error: Error) => void;
@@ -332,7 +338,7 @@ function createDeferredDrain() {
 
 async function waitFor(
   predicate: () => boolean,
-  timeoutMs: number = 5_000,
+  timeoutMs: number = process.platform === "win32" ? 20_000 : 5_000,
 ): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   while (!predicate()) {
@@ -358,8 +364,6 @@ function makeIncomingMessage(
   };
 }
 
-// Keep listener/runtime setup consistent across tests without repeating the
-// full construction sequence at every handleIncomingMessage boundary.
 function createRuntime(
   agentId: string,
   conversationId: string,
@@ -394,10 +398,6 @@ function makeRecoveredApprovalState(params: {
   };
 }
 
-// Stub reminder providers that touch settingsManager/process.cwd so
-// handleIncomingMessage works without a fully initialised environment.
-// Uses the same save/restore pattern as listen-session-context.test.ts
-// to avoid mock.module (which leaks into other test files in Bun).
 const origSessionContext = sharedReminderProviders["session-context"];
 const origAgentInfo = sharedReminderProviders["agent-info"];
 const originalGetLocalProjectSettings = settingsManager.getLocalProjectSettings;
@@ -406,13 +406,17 @@ const originalTranscriptRoot = process.env.LETTA_TRANSCRIPT_ROOT;
 let testTranscriptRoot: string | null = null;
 
 describe("listen-client multi-worker concurrency", () => {
+  let repositorySyncSpy: ReturnType<typeof spyOn>;
   beforeEach(async () => {
+    repositorySyncSpy = spyOn(
+      repositorySync,
+      "syncPendingAttachedRepositoryCommitsAfterTurn",
+    ).mockResolvedValue({ results: [] });
     testTranscriptRoot = await mkdtemp(
       join(tmpdir(), "letta-listen-transcript-"),
     );
     process.env.LETTA_TRANSCRIPT_ROOT = testTranscriptRoot;
 
-    // No-op stubs for providers that need settingsManager / process.cwd
     sharedReminderProviders["session-context"] = async () => null;
     sharedReminderProviders["agent-info"] = async () => null;
     (settingsManager as typeof settingsManager).getSettings = (() =>
@@ -452,6 +456,7 @@ describe("listen-client multi-worker concurrency", () => {
   });
 
   afterEach(() => {
+    repositorySyncSpy.mockRestore();
     sharedReminderProviders["session-context"] = origSessionContext;
     sharedReminderProviders["agent-info"] = origAgentInfo;
     (settingsManager as typeof settingsManager).getSettings =
@@ -488,8 +493,6 @@ describe("listen-client multi-worker concurrency", () => {
   });
 
   afterAll(() => {
-    // `mock.module()` is process-global, so restore the captured real
-    // implementations behind each wrapper before other test files run.
     classifyApprovalsMock.mockReset();
     // biome-ignore lint/suspicious/noExplicitAny: real implementations have wider signatures than the narrow zero-arg mocks
     (classifyApprovalsMock as any).mockImplementation(realClassifyApprovals);
@@ -1099,7 +1102,6 @@ describe("listen-client multi-worker concurrency", () => {
     expect(
       consumed?.dequeuedBatch.items.map((item: { id: string }) => item.id),
     ).toEqual([continueItem.id]);
-    // Synthesized as a plain user turn, suppressed optimistically.
     expect(consumed?.queuedTurn.messages).toEqual([
       expect.objectContaining({
         role: "user",
@@ -1431,10 +1433,6 @@ describe("listen-client multi-worker concurrency", () => {
       conversation_id: "conv-mixed-sync",
     });
 
-    // Auto-allowable, manual, and auto-deniable tools all become stale
-    // denials: nothing is classified, re-run, or re-asked (#1876). Without
-    // resume_interrupted_turn the denials park for this listener's next user
-    // message; recovered state holds nothing for the approval UI.
     expect(runtime.recoveredApprovalState).toBeNull();
     expect(runtime.pendingInterruptedResults).toEqual(
       [autoAllowedApproval, manualApproval, autoDeniedApproval].map((a) => ({
@@ -1940,19 +1938,7 @@ describe("listen-client multi-worker concurrency", () => {
   test("pre-stream 409 resumes via conversations stream with message otid", async () => {
     const { runtime } = createRuntime("agent-409-otid", "conv-409-otid");
     const socket = new MockSocket();
-    sendMessageStreamMock.mockRejectedValueOnce(
-      new APIError(
-        409,
-        {
-          error: {
-            detail:
-              "Cannot send a new message: Another request is currently being processed for this conversation.",
-          },
-        },
-        undefined,
-        new Headers(),
-      ),
-    );
+    sendMessageStreamMock.mockRejectedValueOnce(makeConversationBusyError());
     const turnPromise = __listenClientTestUtils.handleIncomingMessage(
       {
         type: "message",
@@ -1981,6 +1967,7 @@ describe("listen-client multi-worker concurrency", () => {
     });
 
     await turnPromise;
+    expect(sendMessageStreamMock).toHaveBeenCalledTimes(1);
   });
 
   test("handleIncomingMessage reuses client_message_id as the message otid", async () => {
@@ -2127,19 +2114,7 @@ describe("listen-client multi-worker concurrency", () => {
     const { runtime } = createRuntime("agent-409-default", "default");
     const socket = new MockSocket();
 
-    sendMessageStreamMock.mockRejectedValueOnce(
-      new APIError(
-        409,
-        {
-          error: {
-            detail:
-              "Cannot send a new message: Another request is currently being processed for this conversation.",
-          },
-        },
-        undefined,
-        new Headers(),
-      ),
-    );
+    sendMessageStreamMock.mockRejectedValueOnce(makeConversationBusyError());
 
     const turnPromise = __listenClientTestUtils.handleIncomingMessage(
       {
@@ -2171,6 +2146,7 @@ describe("listen-client multi-worker concurrency", () => {
     });
 
     await turnPromise;
+    expect(sendMessageStreamMock).toHaveBeenCalledTimes(1);
   });
 
   test("approval continuation 409 resumes via conversations stream with approval otid", async () => {
@@ -2211,19 +2187,7 @@ describe("listen-client multi-worker concurrency", () => {
       },
     ] as never);
 
-    sendMessageStreamMock.mockRejectedValueOnce(
-      new APIError(
-        409,
-        {
-          error: {
-            detail:
-              "Cannot send a new message: Another request is currently being processed for this conversation.",
-          },
-        },
-        undefined,
-        new Headers(),
-      ),
-    );
+    sendMessageStreamMock.mockRejectedValueOnce(makeConversationBusyError());
 
     const pending = { toolCallId: "tool-1", toolName: "Read", toolArgs: "{}" };
     const r = {
@@ -2231,7 +2195,6 @@ describe("listen-client multi-worker concurrency", () => {
       pendingApprovals: [pending],
       messageHistory: [],
     };
-    // Initial fetch, then the still-pending re-check before the denial.
     getResumeDataMock.mockResolvedValueOnce(r).mockResolvedValueOnce(r);
 
     const parentAbortController = new AbortController();
@@ -2251,6 +2214,7 @@ describe("listen-client multi-worker concurrency", () => {
     );
 
     expect(result?.stopReason).toBe("end_turn");
+    expect(sendMessageStreamMock).toHaveBeenCalledTimes(1);
     await waitFor(() => conversationMessagesStreamMock.mock.calls.length >= 1);
 
     const firstCall = conversationMessagesStreamMock.mock.calls[0];
@@ -2276,19 +2240,7 @@ describe("listen-client multi-worker concurrency", () => {
     const socket = new MockSocket();
     const turnLease = beginTestTurn(runtime);
 
-    sendMessageStreamMock.mockRejectedValueOnce(
-      new APIError(
-        409,
-        {
-          error: {
-            detail:
-              "Cannot send a new message: Another request is currently being processed for this conversation.",
-          },
-        },
-        undefined,
-        new Headers(),
-      ),
-    );
+    sendMessageStreamMock.mockRejectedValueOnce(makeConversationBusyError());
     conversationMessagesStreamMock.mockRejectedValueOnce(
       new Error("resume unavailable"),
     );

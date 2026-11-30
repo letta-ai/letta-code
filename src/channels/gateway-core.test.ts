@@ -18,8 +18,6 @@ import {
 } from "./gateway-test-support";
 import type { ChannelTurnSource } from "./types";
 
-// ── Tests ────────────────────────────────────────────────────────
-
 test("direct started input activates sources immediately", async () => {
   const client = new FakeClient();
   const { hooks, lifecycleEvents } = makeHooks();
@@ -33,9 +31,7 @@ test("direct started input activates sources immediately", async () => {
     client_preferences: {},
   });
 
-  // Should emit queued lifecycle for each source
   expect(lifecycleEvents.filter((e) => e.type === "queued")).toHaveLength(1);
-  // Should emit processing lifecycle
   expect(lifecycleEvents.filter((e) => e.type === "processing")).toHaveLength(
     1,
   );
@@ -112,7 +108,6 @@ test("queued input activates when dequeued via update_queue", async () => {
     makeDelivery({ sources: [source], clientMessageId: "cm-queued-1" }),
   );
 
-  // Should have queued but not processing yet
   expect(lifecycleEvents.filter((e) => e.type === "queued")).toHaveLength(1);
   expect(lifecycleEvents.filter((e) => e.type === "processing")).toHaveLength(
     0,
@@ -127,7 +122,6 @@ test("queued input activates when dequeued via update_queue", async () => {
     ]) as unknown as WsProtocolMessage,
   );
 
-  // Now processing should be activated
   expect(lifecycleEvents.filter((e) => e.type === "processing")).toHaveLength(
     1,
   );
@@ -136,86 +130,6 @@ test("queued input activates when dequeued via update_queue", async () => {
     expect(processingEvent.sources).toEqual([source]);
   }
 
-  gateway.close();
-});
-
-test("adopts queued source metadata without submitting input again", async () => {
-  const client = new FakeClient();
-  const { hooks, lifecycleEvents } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-  const source = makeSource({
-    channel: "slack",
-    chatId: "C123",
-    messageId: "1700000000.000100",
-    threadId: "1700000000.000100",
-  });
-  const delivery = makeDelivery({
-    sources: [source],
-    clientMessageId: "cm-already-queued",
-  });
-
-  gateway.adoptQueuedDelivery(delivery);
-  gateway.adoptQueuedDelivery(delivery);
-  for (const changed of [
-    { chatType: "channel" },
-    { senderId: "U-other" },
-    { senderTeamId: "T-other" },
-  ] satisfies Array<Partial<ChannelTurnSource>>) {
-    expect(() =>
-      gateway.adoptQueuedDelivery({
-        ...delivery,
-        sources: [{ ...source, ...changed }],
-      }),
-    ).toThrow("conflicting metadata exists");
-  }
-  expect(client.submittedInputs).toHaveLength(0);
-  expect(client.startedRuntimes).toHaveLength(0);
-  expect(client.runtimeToolUpdates).toHaveLength(0);
-  expect(lifecycleEvents).toHaveLength(0);
-
-  client.emit(
-    makeQueueUpdate([], TEST_RUNTIME, [
-      { client_message_id: "cm-already-queued", disposition: "dequeued" },
-    ]),
-  );
-  await Bun.sleep(0);
-
-  expect(client.submittedInputs).toHaveLength(0);
-  expect(lifecycleEvents).toEqual([
-    {
-      type: "processing",
-      batchId: "channel-cm-already-queued",
-      sources: [source],
-    },
-  ]);
-
-  client.emit(makeTurnFinished("end_turn"));
-  await Bun.sleep(0);
-  expect(lifecycleEvents.at(-1)).toMatchObject({
-    type: "finished",
-    batchId: "channel-cm-already-queued",
-    sources: [source],
-  });
-  gateway.close();
-});
-
-test("rejects queued adoption for an active ID after accepted history ages out", async () => {
-  const client = new FakeClient();
-  const gateway = new ChannelGateway(client, makeHooks().hooks);
-  const activeDelivery = makeDelivery({
-    clientMessageId: "cm-active-aged-out",
-  });
-
-  await gateway.submit(activeDelivery);
-  for (let index = 0; index < 2_048; index += 1) {
-    gateway.adoptQueuedDelivery(
-      makeDelivery({ clientMessageId: `cm-queued-${index}` }),
-    );
-  }
-
-  expect(() => gateway.adoptQueuedDelivery(activeDelivery)).toThrow(
-    "it is not queued",
-  );
   gateway.close();
 });
 
@@ -399,18 +313,15 @@ test("source steering does not merge sources from a new turn into an active turn
   const source1 = makeSource({ channel: "telegram", chatId: "chat-1" });
   const source2 = makeSource({ channel: "slack", chatId: "chat-2" });
 
-  // First turn starts immediately (default disposition is "started")
   await gateway.submit(
     makeDelivery({ sources: [source1], clientMessageId: "cm-a" }),
   );
 
-  // Switch to "queued" so the second turn is queued while first is active
   client.inputResponse.disposition = "queued";
   await gateway.submit(
     makeDelivery({ sources: [source2], clientMessageId: "cm-b" }),
   );
 
-  // The active turn should still only have source1
   const processingEvents = lifecycleEvents.filter(
     (e) => e.type === "processing",
   );
@@ -420,10 +331,8 @@ test("source steering does not merge sources from a new turn into an active turn
     expect(firstProcessing.sources).toEqual([source1]);
   }
 
-  // Finish the first turn
   client.emit(makeTurnFinished("end_turn"));
 
-  // Dequeue the second turn
   client.emit(
     makeQueueUpdate([], TEST_RUNTIME, [
       { client_message_id: "cm-b", disposition: "dequeued" },
@@ -431,7 +340,6 @@ test("source steering does not merge sources from a new turn into an active turn
   );
   await Bun.sleep(0);
 
-  // Now the second turn should be processing with only source2 (not merged)
   const allProcessing = lifecycleEvents.filter((e) => e.type === "processing");
   expect(allProcessing).toHaveLength(2);
   const secondProcessing = allProcessing[1];
@@ -515,7 +423,6 @@ test("MessageChannel external tool execution routes to hooks.executeExternalTool
   const source = makeSource({ channel: "telegram", chatId: "chat-1" });
   await gateway.submit(makeDelivery({ sources: [source] }));
 
-  // Simulate external tool call request from the server
   const toolRequest: ExternalToolCallRequestMessage = {
     type: "external_tool_call_request",
     request_id: "ext-1",
@@ -527,7 +434,6 @@ test("MessageChannel external tool execution routes to hooks.executeExternalTool
 
   client.emitExternalToolCall(toolRequest);
 
-  // Wait for async handler to complete
   await new Promise((resolve) => setTimeout(resolve, 10));
 
   expect(collector.externalToolResults).toHaveLength(1);
@@ -576,7 +482,6 @@ test("approval response is forwarded via submitApprovalResponse", async () => {
   const accepted = await gateway.submitApprovalResponse(TEST_RUNTIME, approval);
   expect(accepted).toBe(true);
 
-  // Verify the input was submitted with approval_response payload
   expect(client.submittedInputs).toHaveLength(1);
   const submitted = client.submittedInputs[0];
   expect(submitted?.payload).toMatchObject({
@@ -619,11 +524,9 @@ test("runtime registration happens before input submission", async () => {
 
   await gateway.submit(makeDelivery({ clientMessageId: "cm-reg-1" }));
 
-  // runtimeStart should have been called before submitInput
   expect(client.startedRuntimes).toHaveLength(1);
   expect(client.submittedInputs).toHaveLength(1);
 
-  // The runtime start should include the external tool registration
   const startOpts = client.startedRuntimes[0];
   expect(startOpts?.agent_id).toBe("agent-1");
   expect(startOpts?.conversation_id).toBe("conv-1");
@@ -776,63 +679,14 @@ test("publishes process-owned runtime tools without retaining gateway runtimes",
   gateway.close();
 });
 
-test("idle runtime cleanup is explicit, guarded, and retryable", async () => {
+test("tool release skips routed or registered runtimes", async () => {
   const client = new FakeClient();
-  let failToolUpdate = true;
-  client.runtimeExternalToolsUpdate = async ({ updates }) => {
-    client.runtimeToolUpdates.push(...updates);
-    const shouldFail = failToolUpdate;
-    failToolUpdate = false;
-    return {
-      type: "runtime_external_tools_update_response",
-      request_id: "idle-cleanup",
-      success: !shouldFail,
-      ...(shouldFail ? { error: "tool update failed" } : {}),
-    };
-  };
   const gateway = new ChannelGateway(client, makeHooks().hooks);
-  const clean = () =>
-    gateway.releaseRuntimeTools(TEST_RUNTIME, [], { cleanupIdleRuntime: true });
+  await gateway.releaseRuntimeTools(TEST_RUNTIME, [makeSource()]);
   await gateway.registerRuntime(TEST_RUNTIME);
   await gateway.releaseRuntimeTools(TEST_RUNTIME);
-  expect(gateway.getKnownRuntimes()).toEqual([TEST_RUNTIME]);
-  await expect(clean()).rejects.toThrow("tool update failed");
-  expect(gateway.getKnownRuntimes()).toEqual([]);
-  await expect(clean()).resolves.toBeUndefined();
-  expect(client.runtimeToolUpdates).toHaveLength(2);
-  expect(client.runtimeToolUpdates[0]?.external_tools).toEqual([]);
-  expect(client.runtimeToolUpdates[1]?.external_tools).toEqual([]);
-  await gateway.adoptActiveDelivery(
-    makeDelivery({ sources: [], clientMessageId: "active" }),
-  );
-  await expect(clean()).rejects.toThrow("active channel runtime");
-  expect(gateway.getKnownRuntimes()).toEqual([TEST_RUNTIME]);
-  gateway.releaseActiveDelivery(TEST_RUNTIME, "active");
-  gateway.adoptQueuedDelivery(
-    makeDelivery({ sources: [], clientMessageId: "queued" }),
-  );
-  await expect(clean()).rejects.toThrow("queued channel runtime");
-  expect(gateway.getKnownRuntimes()).toEqual([TEST_RUNTIME]);
-  gateway.close();
-});
-
-test("routed sources block idle cleanup without clearing state or tools", async () => {
-  const client = new FakeClient();
-  const gateway = new ChannelGateway(client, makeHooks().hooks);
-  const source = makeSource();
-  const clean = (sources: ChannelTurnSource[] = []) =>
-    gateway.releaseRuntimeTools(TEST_RUNTIME, sources, {
-      cleanupIdleRuntime: true,
-    });
-
-  await gateway.registerRuntime(TEST_RUNTIME);
-  await expect(clean([source])).rejects.toThrow("routed channel runtime");
-  expect(gateway.getKnownRuntimes()).toEqual([TEST_RUNTIME]);
-  gateway.setRoutedSources(TEST_RUNTIME, [source]);
-  await expect(clean()).rejects.toThrow("routed channel runtime");
-  await gateway.releaseRuntimeTools(TEST_RUNTIME, [source]);
-  expect(gateway.getKnownRuntimes()).toEqual([TEST_RUNTIME]);
   expect(client.runtimeToolUpdates).toHaveLength(0);
+  expect(gateway.getKnownRuntimes()).toEqual([TEST_RUNTIME]);
   gateway.close();
 });
 
@@ -853,11 +707,9 @@ test("runtime registration is skipped when signature matches", async () => {
   const { hooks } = makeHooks();
   const gateway = new ChannelGateway(client, hooks);
 
-  // First submit triggers registration
   await gateway.submit(makeDelivery({ clientMessageId: "cm-1" }));
   expect(client.startedRuntimes).toHaveLength(1);
 
-  // Second submit with same delivery params should not re-register
   await gateway.submit(makeDelivery({ clientMessageId: "cm-2" }));
   expect(client.startedRuntimes).toHaveLength(1);
 
@@ -914,7 +766,6 @@ test("control request with single source dispatches to onControlRequest", async 
   const source = makeSource({ channel: "telegram", chatId: "chat-1" });
   await gateway.submit(makeDelivery({ sources: [source] }));
 
-  // Simulate a control request (approval) from the server
   client.emit({
     type: "control_request",
     request_id: "ctrl-1",
@@ -981,10 +832,7 @@ test("close disposes all listeners and clears state", async () => {
 
   gateway.close();
 
-  // After close, emitting messages should not trigger any hooks
-  // (listeners are disposed)
   client.emit(makeTurnFinished("end_turn"));
 
-  // client.close() should have been called
   expect(client.closeCalls).toBe(1);
 });
