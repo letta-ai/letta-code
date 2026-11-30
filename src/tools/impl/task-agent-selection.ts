@@ -12,6 +12,13 @@ export const TASK_HARNESSES = [
   ...EXTERNAL_CODING_AGENT_TYPES,
 ] as const;
 
+export function requiresSubagentHarnessType(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const value = env.REQUIRE_SUBAGENT_HARNESS_TYPE?.toLowerCase();
+  return value === "1" || value === "true";
+}
+
 export function applySubagentPreset<T extends Partial<SubagentLaunchArgs>>(
   args: T,
 ): T {
@@ -66,6 +73,15 @@ export function resolveTaskAgentSelection(args: {
       };
     }
     return { selection: { kind: "letta", subagentType: name } };
+  }
+  if (
+    requiresSubagentHarnessType() &&
+    (args.harness === undefined ||
+      (typeof args.harness === "string" && !args.harness.trim()))
+  ) {
+    return {
+      error: `Pass harness explicitly (${TASK_HARNESSES.join(", ")}) or specify a subagent_type preset.`,
+    };
   }
   if (args.fork_context !== undefined && typeof args.fork_context !== "boolean")
     return { error: "fork_context must be a boolean" };

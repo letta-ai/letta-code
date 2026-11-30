@@ -29,3 +29,23 @@ test("describes where an Agent launch with no computer will run", () => {
   );
   expect(remote).toContain("Prefer a stable device ID or computer name");
 });
+
+test("describes explicit harness selection while keeping presets schema-valid", () => {
+  const schema = buildTaskSchema({
+    REQUIRE_SUBAGENT_HARNESS_TYPE: "TrUe",
+    [DEFAULT_SUBAGENT_COMPUTER_ENV_VAR]: "cloud",
+  });
+  expect(schema.properties.harness.description).toContain(
+    "Required unless subagent_type is set.",
+  );
+  expect(schema.properties.harness.description).not.toContain(
+    "Defaults to letta",
+  );
+  expect(schema.required).not.toContain("harness");
+  expect(schema.properties.computer.description).toContain(
+    "Omitting computer sends subagents to a fresh Cloud sandbox",
+  );
+  expect(buildTaskSchema({}).properties.harness.description).toContain(
+    "Defaults to letta (a Letta subagent).",
+  );
+});

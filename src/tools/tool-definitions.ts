@@ -57,6 +57,7 @@ import { set_working_directory } from "./impl/set-working-directory";
 import { skill } from "./impl/skill";
 import { resolveSubagentComputer } from "./impl/subagent-computer";
 import { task } from "./impl/task";
+import { requiresSubagentHarnessType } from "./impl/task-agent-selection";
 import { task_create } from "./impl/task-create";
 import { task_get } from "./impl/task-get";
 import { task_list } from "./impl/task-list";
@@ -130,7 +131,18 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
     config: { fork: false, launchProfile: "default" },
     env,
   });
-  if (!computer) return TaskSchema;
+  const requireHarness = requiresSubagentHarnessType(env);
+  if (!computer && !requireHarness) return TaskSchema;
+
+  const properties = { ...TaskSchema.properties };
+  if (requireHarness) {
+    properties.harness = {
+      ...properties.harness,
+      description:
+        "The harness that executes the task. Required unless subagent_type is set. The harness must be installed on the computer.",
+    };
+  }
+  if (!computer) return { ...TaskSchema, properties };
 
   const destination =
     computer.toLowerCase() === "cloud"
@@ -140,7 +152,7 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
   return {
     ...TaskSchema,
     properties: {
-      ...TaskSchema.properties,
+      ...properties,
       computer: {
         ...TaskSchema.properties.computer,
         description: `Omitting computer sends subagents to ${destination}. memory and recall subagents always stay on this machine. Pass "local" to stay on this machine, "cloud" for a fresh Cloud sandbox, or a connected computer ID or name. Prefer a stable device ID or computer name; ephemeral connection IDs are also supported to pin a specific listener. Fails fast if the device is offline or does not support routing.`,
