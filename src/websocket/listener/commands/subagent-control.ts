@@ -210,6 +210,10 @@ export async function handleSubagentMessageCommand(
           if (target.type === "antigravity" && worker)
             return sendAntigravityMessage(
               {
+                traceContext: {
+                  ...traceContext,
+                  secretValues: Object.values(worker.secretEnv),
+                },
                 resumeSessionId: sessionId,
                 prompt: command.message,
                 parentAgentId: command.runtime.agent_id,
