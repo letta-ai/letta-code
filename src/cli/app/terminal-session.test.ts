@@ -654,7 +654,13 @@ test("routes direct model commands through the catalog even for IDs containing s
     label: "Test model (low)",
     updateArgs: { reasoning_effort: "low" },
   };
-  transport.session.listModels = async () => ({ entries: [entry] });
+  const high = {
+    ...entry,
+    id: "catalog/model-high",
+    updateArgs: { reasoning_effort: "high" },
+  };
+  const listModels = mock(async () => ({ entries: [high, entry] }));
+  transport.session.listModels = listModels;
   const update = mock<LettaCodeSession["updateModel"]>(async () => ({
     modelId: entry.id,
     modelHandle: entry.handle,
@@ -677,18 +683,13 @@ test("routes direct model commands through the catalog even for IDs containing s
       modelEntry: entry,
       commandOutput: "Model updated to Test model (reasoning effort: low).",
     });
-    const high = {
-      ...entry,
-      id: "catalog/model-high",
-      updateArgs: { reasoning_effort: "high" },
-    };
-    transport.session.listModels = async () => ({ entries: [high, entry] });
     update.mockResolvedValueOnce({
       modelId: high.id,
       modelHandle: high.handle,
       modelSettings: { reasoning: { reasoning_effort: "high" } },
     });
     await store.selectModel();
+    expect(listModels).toHaveBeenCalledTimes(1);
     expect(update).toHaveBeenLastCalledWith({
       modelId: high.id,
       modelHandle: high.handle,
@@ -834,4 +835,86 @@ test("resumed history restores every parallel tool call with its own result", as
   ]);
   store.close();
   await reading;
+});
+
+test("mounts the cold picker immediately, reuses prefetched entries, and forces refresh", async () => {
+  const transport = connection();
+  const entry = { id: "initial", handle: "provider/model", label: "Initial" };
+  const catalog = Promise.withResolvers<{ entries: (typeof entry)[] }>();
+  const listModels = mock(() => catalog.promise);
+  transport.session.listModels = listModels;
+  const fresh = { ...entry, id: "fresh", label: "Fresh" };
+  const sendCommand = mock(async () => ({
+    type: "list_models_response",
+    success: true,
+    entries: [fresh],
+  }));
+  Object.assign(transport.session, { sendCommand });
+  const store = new TerminalSession(() => transport.session);
+  const reading = store.connect();
+  try {
+    await Bun.sleep(0);
+    expect(listModels).toHaveBeenCalledTimes(1);
+    void store.send("/model");
+    expect(store.snapshot().picker).toMatchObject({
+      kind: "model",
+      loading: true,
+    });
+    catalog.resolve({ entries: [entry] });
+    await Bun.sleep(0);
+    expect(store.snapshot().picker).toMatchObject({
+      loading: false,
+      models: [entry],
+    });
+    store.closePicker();
+    void store.send("/model");
+    expect(store.snapshot().picker).toMatchObject({
+      loading: false,
+      models: [entry],
+    });
+    expect(listModels).toHaveBeenCalledTimes(1);
+    await store.refreshModelPicker();
+    expect(sendCommand).toHaveBeenCalledWith(
+      { type: "list_models", force: true },
+      { responseType: "list_models_response" },
+    );
+    expect(store.snapshot().picker).toMatchObject({
+      loading: false,
+      models: [fresh],
+    });
+    store.closePicker();
+    void store.send("/model");
+    expect(store.snapshot().picker?.models).toEqual([fresh]);
+  } finally {
+    store.close();
+    await reading;
+  }
+});
+
+test("dismisses the model picker and shows pending feedback before the update completes", async () => {
+  const transport = connection();
+  const entry = { id: "model", handle: "provider/model", label: "Test model" };
+  transport.session.listModels = async () => ({ entries: [entry] });
+  const response =
+    Promise.withResolvers<
+      Awaited<ReturnType<LettaCodeSession["updateModel"]>>
+    >();
+  transport.session.updateModel = () => response.promise;
+  const store = new TerminalSession(() => transport.session);
+  const reading = store.connect();
+  try {
+    await Bun.sleep(0);
+    await store.send("/model");
+    const selection = store.selectModel({ entry, handle: entry.handle });
+    expect(store.snapshot().picker).toBeUndefined();
+    expect(store.snapshot().commandOutput).toBe(
+      "Switching model to Test model…",
+    );
+    response.resolve({ modelId: entry.id, modelHandle: entry.handle });
+    await selection;
+    expect(store.snapshot().commandOutput).toBe("Model updated to Test model.");
+  } finally {
+    store.close();
+    await reading;
+  }
 });

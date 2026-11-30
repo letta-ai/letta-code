@@ -296,15 +296,16 @@ export function AppView({
                   sessionUnpin={store.unpinPickerAgent}
                   sessionDelete={store.deletePickerAgent}
                 />
-              ) : state.picker.models ? (
+              ) : state.picker.kind === "model" ? (
                 <SessionModelPicker
                   entries={state.picker.models}
+                  loading={state.picker.loading}
                   handles={state.picker.handles}
                   aliases={state.picker.aliases}
                   currentModel={state.model}
                   currentModelEntry={state.modelEntry}
                   local={isLocalAgentId(state.agentId ?? "")}
-                  refresh={() => store.send("/model")}
+                  refresh={store.refreshModelPicker}
                   onOpenConnect={() => {
                     store.closePicker();
                     void store.send("/connect");

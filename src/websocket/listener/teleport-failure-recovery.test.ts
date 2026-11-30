@@ -763,6 +763,7 @@ test("same teleport id is isolated by runtime and retries rebind to the requeste
 test("failed same-runtime teleport keeps the source preference snapshot", async () => {
   const directory = new TestDirectory();
   const oldHome = process.env.HOME;
+  const wasReady = settingsManager.isReady;
   await settingsManager.reset();
   process.env.HOME = directory.path;
   try {
@@ -807,6 +808,7 @@ test("failed same-runtime teleport keeps the source preference snapshot", async 
     if (oldHome === undefined) delete process.env.HOME;
     else process.env.HOME = oldHome;
     directory.cleanup();
+    if (wasReady) await settingsManager.initialize();
   }
 });
 

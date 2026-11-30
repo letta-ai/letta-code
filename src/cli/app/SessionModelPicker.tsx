@@ -9,8 +9,11 @@ import { ModelReasoningSelector } from "@/cli/components/ModelReasoningSelector"
 import { ModelSelector } from "@/cli/components/ModelSelector";
 import type { ModelSelectorSelection } from "@/cli/components/model-selector-helpers";
 
+const EMPTY_ENTRIES: LettaCodeModelEntry[] = [];
+
 export function SessionModelPicker({
-  entries,
+  entries = EMPTY_ENTRIES,
+  loading,
   handles,
   aliases,
   currentModel,
@@ -21,7 +24,8 @@ export function SessionModelPicker({
   onSelect,
   onCancel,
 }: {
-  entries: LettaCodeModelEntry[];
+  entries?: LettaCodeModelEntry[];
+  loading?: boolean;
   handles?: string[] | null;
   aliases?: Record<string, string>;
   currentModel?: string;
@@ -70,6 +74,7 @@ export function SessionModelPicker({
   return (
     <ModelSelector
       entries={entries}
+      isLoading={loading}
       handles={handles}
       aliases={aliases}
       currentModelHandle={currentModel}

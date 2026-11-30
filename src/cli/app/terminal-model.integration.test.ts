@@ -3,10 +3,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { LettaAgentClient } from "@letta-ai/letta-agent-sdk";
+import { clearAvailableModelsCache } from "@/agent/available-models";
 import { models } from "@/agent/model-catalog";
-import { __testSetBackend } from "@/backend";
+import { __testResetRemoteModelCatalog } from "@/agent/remote-model-catalog";
+import { __testSetBackend, type Backend, getBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local";
 import { TerminalSession } from "@/cli/app/terminal-session";
+import { waitFor } from "@/test-utils/listener-auth-fixture";
 import {
   installRuntimeModelCatalogFixture,
   setupRuntimeModelCatalogFixture,
@@ -17,12 +20,17 @@ setupRuntimeModelCatalogFixture();
 
 test("applies cross-model and same-model reasoning presets through the app server", async () => {
   const storageDir = await mkdtemp(join(tmpdir(), "letta-terminal-model-"));
-  const backend = new LocalBackend({
+  const backend: Backend = new LocalBackend({
     storageDir,
     executionMode: "deterministic",
     memfsEnabled: false,
   });
+  const previousBackend = getBackend();
+  const previousBaseUrl = process.env.LETTA_BASE_URL;
+  process.env.LETTA_BASE_URL = "https://example.invalid";
+  backend.listModels = async () => [];
   __testSetBackend(backend);
+  clearAvailableModelsCache();
   let server: Awaited<ReturnType<typeof startAppServer>> | undefined;
   let client: LettaAgentClient | undefined;
   let store: TerminalSession | undefined;
@@ -46,17 +54,21 @@ test("applies cross-model and same-model reasoning presets through the app serve
       connection,
     );
     reading = store.connect();
-    for (
-      let attempt = 0;
-      store.snapshot().status === "connecting" && attempt < 200;
-      attempt++
-    )
-      await Bun.sleep(20);
+    await waitFor(
+      () => store?.snapshot().status === "online",
+      "Terminal did not connect",
+    );
     expect(store.snapshot()).toMatchObject({
       status: "online",
       model: "openai/gpt-5.4",
     });
 
+    await store.send("/model");
+    await waitFor(
+      () => store?.snapshot().picker?.models !== undefined,
+      "App-server model catalog did not finish loading",
+    );
+    store.closePicker();
     installRuntimeModelCatalogFixture();
     for (const effort of ["low", "high"]) {
       const id = effort === "low" ? "sonnet-4.6-low" : "sonnet-4.6";
@@ -101,7 +113,11 @@ test("applies cross-model and same-model reasoning presets through the app serve
     await reading;
     await client?.close();
     await server?.close();
-    __testSetBackend(null);
+    if (previousBaseUrl === undefined) delete process.env.LETTA_BASE_URL;
+    else process.env.LETTA_BASE_URL = previousBaseUrl;
+    __testSetBackend(previousBackend);
+    clearAvailableModelsCache();
+    __testResetRemoteModelCatalog();
     await rm(storageDir, { recursive: true, force: true });
   }
 }, 30_000);

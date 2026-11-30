@@ -83,6 +83,7 @@ export function getModelCategories(
 }
 
 interface ModelSelectorProps {
+  isLoading?: boolean;
   currentModelId?: string;
   currentModelHandle?: string | null;
   currentModelContextWindow?: unknown;
@@ -98,6 +99,7 @@ interface ModelSelectorProps {
 }
 
 export function ModelSelector({
+  isLoading = false,
   currentModelId,
   currentModelHandle,
   currentModelContextWindow,
@@ -119,6 +121,15 @@ export function ModelSelector({
       })),
     [entries],
   );
+  const modelsByHandle = useMemo(() => {
+    const grouped = new Map<string, UiModel[]>();
+    for (const model of typedModels) {
+      const group = grouped.get(model.handle);
+      if (group) group.push(model);
+      else grouped.set(model.handle, [model]);
+    }
+    return grouped;
+  }, [typedModels]);
   const modelCategories = useMemo(
     () => getModelCategories(undefined, false, localModelCatalog, 0),
     [localModelCatalog],
@@ -156,20 +167,20 @@ export function ModelSelector({
   const openAICompatibleProxyProviders = useMemo(() => new Set<string>(), []);
   const filterProvider = undefined;
   const isCached = false;
-  const isLoading = false;
   const showLoginAction = false;
   const pickPreferredStaticModel = useCallback(
     (handle: string, variant?: UiModel): UiModel | undefined => {
       const registryHandle = normalizeModelHandleForRegistry(handle) ?? handle;
-      const staticCandidates = typedModels.filter((m) =>
-        variant
-          ? m.handle === handle &&
-            m.updateArgs?.context_window ===
-              variant.updateArgs?.context_window &&
-            (m.updateArgs?.service_tier ?? null) ===
-              (variant.updateArgs?.service_tier ?? null)
-          : m.handle === registryHandle,
-      );
+      const group = modelsByHandle.get(variant ? handle : registryHandle) ?? [];
+      const staticCandidates = variant
+        ? group.filter(
+            (model) =>
+              model.updateArgs?.context_window ===
+                variant.updateArgs?.context_window &&
+              (model.updateArgs?.service_tier ?? null) ===
+                (variant.updateArgs?.service_tier ?? null),
+          )
+        : group;
       return (
         staticCandidates.find((m) => m.isDefault) ??
         staticCandidates.find((m) => m.isFeatured) ??
@@ -186,7 +197,7 @@ export function ModelSelector({
         staticCandidates[0]
       );
     },
-    [typedModels],
+    [modelsByHandle],
   );
 
   const serviceTierForModel = useCallback((model: UiModel): string | null => {

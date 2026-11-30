@@ -20,11 +20,11 @@ import { INTERRUPT_MESSAGE } from "@/cli/app/constants";
 import { splitParallelToolMessages } from "@/cli/app/history-tool-messages";
 import { queuedDraft } from "@/cli/app/queued-draft";
 import { sessionConversations } from "@/cli/app/session-conversations";
+import { SessionModelCatalog } from "@/cli/app/session-model-catalog";
 import {
   applySessionModelSelection,
-  loadSessionModelPicker,
   modelLabelWithoutEffort,
-  projectSessionAgent,
+  pendingModelSelection,
   type SessionModelSelection,
 } from "@/cli/app/session-model-selection";
 import { sessionSubagents } from "@/cli/app/session-subagents";
@@ -62,6 +62,7 @@ export class TerminalSession {
   private eventSeq = new Map<string, number>();
   private target?: string;
   private session?: LettaCodeSession;
+  private modelCatalog?: SessionModelCatalog;
   private modelUpdate?: LettaCodeSession;
   private state: Snapshot = {
     rows: [],
@@ -196,6 +197,7 @@ export class TerminalSession {
       status: "connecting",
       error: undefined,
       modelEntry: undefined,
+      modelConfiguration: undefined,
       modelEffort: undefined,
     });
     const session = this.open(
@@ -218,20 +220,12 @@ export class TerminalSession {
     try {
       const ready = await session.ready();
       if (this.session !== session) return;
-      if (this.management && ready.agentId)
-        void this.management.agents
-          .retrieve(ready.agentId)
-          .then((agent) => {
-            if (this.session === session)
-              this.update(
-                projectSessionAgent(
-                  agent,
-                  ready.conversationId === "default",
-                  this.state,
-                ),
-              );
-          })
-          .catch(() => {});
+      this.modelCatalog = new SessionModelCatalog(
+        session,
+        () => (this.session === session ? this.state : undefined),
+        (patch) => this.update(patch),
+      );
+      this.modelCatalog.prefetch(ready, this.management);
       const receiveDevice = (device: SessionDeviceStatus) => {
         if (session === this.session)
           this.update({
@@ -421,18 +415,25 @@ export class TerminalSession {
 
   async selectModel(selection?: SessionModelSelection | string) {
     const session = this.session;
-    if (!session || this.modelUpdate === session) return;
+    const catalog = this.modelCatalog;
+    if (!session || !catalog || this.modelUpdate === session) return;
     this.modelUpdate = session;
+    this.update(pendingModelSelection(selection));
     try {
       const patch = await applySessionModelSelection(
         session,
         selection,
         this.state,
-        this.management,
+        catalog.load,
       );
-      if (patch && session === this.session) this.update(patch);
+      if (session === this.session)
+        this.update(patch ?? { commandOutput: undefined });
     } catch (error) {
-      if (session === this.session) this.fail(error);
+      if (session === this.session)
+        this.update({
+          commandOutput: undefined,
+          error: error instanceof Error ? error.message : String(error),
+        });
     } finally {
       if (this.modelUpdate === session) this.modelUpdate = undefined;
     }
@@ -527,14 +528,9 @@ export class TerminalSession {
     };
   };
 
-  private async openModelPicker(session: LettaCodeSession) {
-    const patch = await loadSessionModelPicker(
-      session,
-      this.state,
-      this.management,
-    );
-    if (session === this.session) this.update(patch);
-  }
+  refreshModelPicker = async () => {
+    await this.modelCatalog?.load(true);
+  };
 
   receiveRuntimeEvent(event: Record<string, unknown>) {
     const session = this.session;
@@ -693,7 +689,7 @@ export class TerminalSession {
       const modelCommand = /^\s*\/model(?:\s+(.+?))?\s*$/i.exec(text);
       if (modelCommand) {
         if (modelCommand[1]) await this.selectModel(modelCommand[1]);
-        else await this.openModelPicker(session);
+        else this.modelCatalog?.open();
         return;
       }
       if (text === "/usage") {
@@ -799,7 +795,7 @@ export class TerminalSession {
       }
       if (text === "/agents" || text === "/resume") {
         this.update({
-          picker: { kind: text === "/agents" ? "agents" : "resume", items: [] },
+          picker: { kind: text === "/agents" ? "agents" : "resume" },
         });
         return;
       }
@@ -974,6 +970,7 @@ export class TerminalSession {
   close() {
     const session = this.session;
     this.session = undefined;
+    this.modelCatalog = undefined;
     for (const approval of this.state.approvals)
       approval.resolve({ behavior: "deny", message: "Disconnected" });
     this.unsubscribeDevice?.();
