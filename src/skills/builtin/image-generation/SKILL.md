@@ -157,8 +157,10 @@ and refine one thing at a time.
    cues. For moody scenes, give scale, atmosphere and color, not just mood words.
    For a candid photo or selfie of a real person, a camera name alone is a loose
    cue and a minimal prompt falls back to glossy HDR, warm golden grading and a
-   posed stare. Ask for crisp modern phone optics without low-res noise, and
-   lighting that matches the real sources in that setting (window, lamps,
+   posed stare. Name a current flagship phone camera ("shot on an iPhone 18 Pro
+   Max front camera") but skip sharpness hype ("razor-sharp focus", "crisp clean
+   skin detail"), which pushes the model back toward a glossy 3D-render look. Ask
+   for lighting that matches the real sources in that setting (window, lamps,
    overheads, street light) with their natural contrast, uneven shadows and true
    color temperature. Shadows, exposure and backlighting must follow the visible
    sources, with no invisible front fill: a window or lamp behind the subject
