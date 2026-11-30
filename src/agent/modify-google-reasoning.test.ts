@@ -1,27 +1,32 @@
 import { expect, test } from "bun:test";
 import { buildModelSettings } from "@/agent/modify";
 
-test("Gemini effort tiers send the reasoning effort the server reads at inference", () => {
-  for (const handle of [
-    "google_ai/gemini-4-neon",
-    "google_vertex/gemini-4-neon",
-  ]) {
-    for (const effort of ["low", "medium", "high", "xhigh"]) {
-      expect(
-        buildModelSettings(handle, { reasoning_effort: effort }),
-      ).toMatchObject({
-        provider_type: handle.split("/")[0],
-        reasoning: { reasoning_effort: effort },
-        thinking_config: { thinking_level: effort.toUpperCase() },
-      });
-    }
+test.each([
+  ["google_ai/gemini-test", "google_ai"],
+  ["google_vertex/gemini-test", "google_vertex"],
+  ["lc-gemini/gemini-test", "google_ai"],
+])("sends the reasoning effort for %s", (handle, provider) => {
+  for (const effort of ["low", "medium", "high", "xhigh"]) {
+    expect(
+      buildModelSettings(handle, { reasoning_effort: effort }),
+    ).toMatchObject({
+      provider_type: provider,
+      reasoning: { reasoning_effort: effort },
+      thinking_config: { thinking_level: effort.toUpperCase() },
+    });
   }
 });
 
-test("Gemini thinking budgets do not claim a reasoning effort", () => {
-  const settings = buildModelSettings("google_ai/gemini-2.5-pro", {
-    thinking_budget: 2048,
-  }) as Record<string, unknown>;
-  expect(settings.thinking_config).toEqual({ thinking_budget: 2048 });
-  expect(settings).not.toHaveProperty("reasoning");
+test("preserves Gemini thinking budget and temperature", () => {
+  expect(
+    buildModelSettings("google_ai/gemini-2.5-pro", {
+      thinking_budget: 2048,
+      temperature: 0.5,
+    }),
+  ).toEqual({
+    provider_type: "google_ai",
+    parallel_tool_calls: true,
+    thinking_config: { thinking_budget: 2048 },
+    temperature: 0.5,
+  });
 });

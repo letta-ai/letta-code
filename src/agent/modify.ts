@@ -1,7 +1,6 @@
 import type {
   AgentState,
   AnthropicModelSettings,
-  GoogleAIModelSettings,
   OpenAIModelSettings,
 } from "@letta-ai/letta-client/resources/agents/agents";
 import type { Conversation } from "@letta-ai/letta-client/resources/conversations/conversations";
@@ -18,7 +17,6 @@ import { getModelInfo, type ModelReasoningSelection } from "./model";
 type ModelSettings =
   | OpenAIModelSettings
   | AnthropicModelSettings
-  | GoogleAIModelSettings
   | Record<string, unknown>;
 
 function supportsDistinctAnthropicXHighEffort(modelHandle: string): boolean {
@@ -65,7 +63,8 @@ export function buildModelSettings(
     explicitProviderType === "xai" || modelHandle.startsWith("xai/");
   const isGoogleAI =
     explicitProviderType === "google_ai" ||
-    modelHandle.startsWith("google_ai/");
+    modelHandle.startsWith("google_ai/") ||
+    modelHandle.startsWith("lc-gemini/");
   const isGoogleVertex =
     explicitProviderType === "google_vertex" ||
     modelHandle.startsWith("google_vertex/");
@@ -170,24 +169,23 @@ export function buildModelSettings(
     }
     settings = xaiSettings as ModelSettings;
   } else if (isGoogleAI || isGoogleVertex) {
+    const effort = updateArgs?.reasoning_effort;
+    const hasEffort = typeof effort === "string";
     const thinkingConfig =
       typeof updateArgs?.thinking_budget === "number"
         ? { thinking_budget: updateArgs.thinking_budget }
-        : typeof updateArgs?.reasoning_effort === "string"
-          ? { thinking_level: updateArgs.reasoning_effort.toUpperCase() }
+        : hasEffort
+          ? { thinking_level: effort.toUpperCase() }
           : undefined;
-    const googleSettings: Record<string, unknown> = {
-      provider_type: isGoogleAI ? "google_ai" : "google_vertex",
+    settings = {
+      provider_type: isGoogleVertex ? "google_vertex" : "google_ai",
       parallel_tool_calls: true,
-      ...(thinkingConfig ? { thinking_config: thinkingConfig } : {}),
-      ...(typeof updateArgs?.reasoning_effort === "string" && {
-        reasoning: { reasoning_effort: updateArgs.reasoning_effort },
+      ...(thinkingConfig && { thinking_config: thinkingConfig }),
+      ...(hasEffort && { reasoning: { reasoning_effort: effort } }),
+      ...(typeof updateArgs?.temperature === "number" && {
+        temperature: updateArgs.temperature,
       }),
-      ...(typeof updateArgs?.temperature === "number"
-        ? { temperature: updateArgs.temperature }
-        : {}),
     };
-    settings = googleSettings as ModelSettings;
   } else if (isBedrock) {
     const bedrockSettings: Record<string, unknown> = {
       provider_type: "bedrock",
