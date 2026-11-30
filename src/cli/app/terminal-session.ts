@@ -22,6 +22,7 @@ import { sessionConversations } from "@/cli/app/session-conversations";
 import {
   applySessionModelSelection,
   loadSessionModelPicker,
+  modelLabelWithoutEffort,
   projectSessionAgent,
   type SessionModelSelection,
 } from "@/cli/app/session-model-selection";
@@ -89,13 +90,13 @@ export class TerminalSession {
   get modelDisplayName() {
     const model = this.state.model;
     if (!model) return undefined;
-    return (
+    return modelLabelWithoutEffort(
       this.state.modelEntry?.label ??
-      getModelDisplayName(model) ??
-      this.catalog?.find(
-        (entry) => entry.handle === model || entry.id === model,
-      )?.label ??
-      model
+        getModelDisplayName(model) ??
+        this.catalog?.find(
+          (entry) => entry.handle === model || entry.id === model,
+        )?.label ??
+        model,
     );
   }
 

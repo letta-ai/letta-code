@@ -651,7 +651,7 @@ test("routes direct model commands through the catalog even for IDs containing s
   const entry = {
     id: "catalog/model-low",
     handle: "provider/model",
-    label: "Test model",
+    label: "Test model (low)",
     updateArgs: { reasoning_effort: "low" },
   };
   transport.session.listModels = async () => ({ entries: [entry] });
@@ -671,6 +671,7 @@ test("routes direct model commands through the catalog even for IDs containing s
       modelHandle: entry.handle,
     });
     expect(transport.send).not.toHaveBeenCalled();
+    expect(store.modelDisplayName).toBe("Test model");
     expect(store.snapshot()).toMatchObject({
       model: entry.handle,
       modelEntry: entry,

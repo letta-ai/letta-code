@@ -10,7 +10,6 @@ import { getRandomThinkingVerb } from "@/cli/helpers/thinking-messages";
 import { useTerminalWidth } from "@/cli/hooks/use-terminal-width";
 import { buildModInvocationContext } from "@/mods/context";
 import { settingsManager } from "@/settings-manager";
-import { modelLabelWithoutEffort } from "./session-model-selection";
 import { sessionCommands } from "./terminal-commands";
 import type { TerminalSession } from "./terminal-session";
 
@@ -68,9 +67,7 @@ export function useTerminalInput({
     [store, state.device],
   );
   const modelEffort = state.modelEffort;
-  const currentModel = modelEffort
-    ? modelLabelWithoutEffort(store.modelDisplayName)
-    : store.modelDisplayName;
+  const currentModel = store.modelDisplayName;
   const modelDisplayName =
     currentModel && modelEffort && modelEffort !== "none"
       ? `${currentModel} (${modelEffort})`
