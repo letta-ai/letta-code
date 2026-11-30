@@ -13,6 +13,7 @@ import {
   clearPendingMessages,
   setMessageQueueAdder,
 } from "@/utils/message-queue-bridge";
+import type { GitHubPullRequestSnapshot } from "./github-pull-request-types";
 import { monitor } from "./monitor";
 import { withMonitorState } from "./monitor-state";
 import {
@@ -350,49 +351,79 @@ test.each(["generic", "zod"] as const)(
   },
 );
 
-test("WatchPR resume restores filters and the original id", async () => {
-  const url = "https://github.com/example/repo/pull/1";
-  record = {
-    monitor_id: "monitor-saved",
-    agent_id: scope.agentId,
-    conversation_id: scope.conversationId,
-    description: "Saved PR",
-    kind: "github_pull_request",
-    command: url,
-    status: "paused",
-    persistent: false,
-    device_id: null,
-    started_at: new Date().toISOString(),
-    output_file: null,
-    exit_code: null,
-    expires_at: new Date(Date.now() + 60000).toISOString(),
-    args: { url, notify_on: ["merged"] },
-  };
-  const result = await watch_pr(
-    { resume: record.monitor_id, parentScope: scope },
-    {
-      fetchSnapshot: async () => ({
-        ref: { owner: "example", repo: "repo", number: 1, url },
-        headSha: "a".repeat(40),
-        state: "OPEN",
-        isDraft: false,
-        mergeable: "MERGEABLE",
-        mergeStateStatus: "CLEAN",
-        reviewDecision: "APPROVED",
-        readinessConfirmed: true,
-        checks: [],
-        checkAttempts: [],
-        comments: [],
-        reviews: [],
-        reviewThreads: [],
-      }),
-    },
-  );
-  expect(result.taskId).toBe("monitor-saved");
-  expect(record.status).toBe("running");
-  expect(result.content[0]?.text).toContain("merged");
-  expect(requests.filter((request) => request.method === "POST")).toHaveLength(
-    0,
-  );
-  await task_stop({ task_id: result.taskId });
-});
+test.each([
+  { name: "omitted", input: undefined, saved: undefined },
+  { name: "blank", input: " \n ", saved: undefined },
+  {
+    name: "present",
+    input: "  Check deploy for <release>  ",
+    saved: "Check deploy for <release>",
+  },
+])(
+  "WatchPR saves and restores a watch with note $name",
+  async ({ input, saved }) => {
+    const url = "https://github.com/example/repo/pull/1";
+    const open: GitHubPullRequestSnapshot = {
+      ref: { owner: "example", repo: "repo", number: 1, url },
+      headSha: "a".repeat(40),
+      state: "OPEN",
+      isDraft: false,
+      mergeable: "MERGEABLE",
+      mergeStateStatus: "CLEAN",
+      reviewDecision: "APPROVED",
+      readinessConfirmed: true,
+      checks: [],
+      checkAttempts: [],
+      comments: [],
+      reviews: [],
+      reviewThreads: [],
+    };
+    const started = await watch_pr(
+      { url, notify_on: ["merged"], note: input, parentScope: scope },
+      { fetchSnapshot: async () => open },
+    );
+    await task_stop({ task_id: started.taskId });
+    if (!record) throw new Error("Missing saved watch");
+    expect(record.args).toEqual({
+      url,
+      notify_on: ["merged"],
+      ...(saved && { note: saved }),
+    });
+    record.status = "paused";
+
+    const { promise: notification, resolve: onNotification } =
+      Promise.withResolvers<string>();
+    setMessageQueueAdder((message) => {
+      if (message.kind === "task_notification") onNotification(message.text);
+    });
+    const { promise: poll, resolve: releasePoll } =
+      Promise.withResolvers<void>();
+    let reads = 0;
+    const resumed = await watch_pr(
+      { resume: started.taskId, parentScope: scope },
+      {
+        fetchSnapshot: async () =>
+          reads++ === 0 ? open : { ...open, state: "MERGED" },
+        wait: () => poll,
+      },
+    );
+    expect(resumed.taskId).toBe(started.taskId);
+    expect(String(record.status)).toBe("running");
+    expect(resumed.content[0]?.text).toContain("It will report merged");
+    expect(
+      requests.filter((request) => request.method === "POST"),
+    ).toHaveLength(1);
+
+    releasePoll();
+    const text = await notification;
+    expect(text).toContain("<task-notification>");
+    expect(text).toContain("PR merged at aaaaaaa");
+    if (saved) {
+      expect(text).toContain(
+        "re-check current state before acting, as plans may have changed): Check deploy for &lt;release&gt;",
+      );
+    } else {
+      expect(text).not.toContain("Note from when this watch was created");
+    }
+  },
+);

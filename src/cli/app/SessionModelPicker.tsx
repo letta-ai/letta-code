@@ -1,29 +1,20 @@
 import type { LettaCodeModelEntry } from "@letta-ai/letta-agent-sdk";
 import { useMemo, useState } from "react";
-import type { ModelReasoningSelection } from "@/agent/model";
+import {
+  type SessionModelSelection,
+  sessionModelEffort,
+  sessionModelVariants,
+} from "@/cli/app/session-model-selection";
 import { ModelReasoningSelector } from "@/cli/components/ModelReasoningSelector";
 import { ModelSelector } from "@/cli/components/ModelSelector";
-
-function effort(value: unknown): ModelReasoningSelection {
-  switch (value) {
-    case "minimal":
-    case "low":
-    case "medium":
-    case "high":
-    case "xhigh":
-    case "max":
-    case "none":
-      return value;
-    default:
-      return null;
-  }
-}
+import type { ModelSelectorSelection } from "@/cli/components/model-selector-helpers";
 
 export function SessionModelPicker({
   entries,
   handles,
   aliases,
   currentModel,
+  currentModelEntry,
   local,
   onOpenConnect,
   refresh,
@@ -34,53 +25,68 @@ export function SessionModelPicker({
   handles?: string[] | null;
   aliases?: Record<string, string>;
   currentModel?: string;
+  currentModelEntry?: LettaCodeModelEntry;
   local: boolean;
   onOpenConnect: () => void;
   refresh: () => Promise<void>;
-  onSelect: (id: string) => void;
+  onSelect: (selection: SessionModelSelection) => void;
   onCancel: () => void;
 }) {
-  const [handle, setHandle] = useState<string>();
-  const grouped = useMemo(() => {
-    const groups = new Map<string, LettaCodeModelEntry[]>();
-    for (const entry of entries) {
-      const group = groups.get(entry.handle) ?? [];
-      group.push(entry);
-      groups.set(entry.handle, group);
-    }
-    return groups;
-  }, [entries]);
-  const tiers = handle ? grouped.get(handle) : undefined;
-  if (tiers && tiers.length > 1)
+  const [model, setModel] = useState<ModelSelectorSelection>();
+  const tiers = useMemo(
+    () => (model ? sessionModelVariants(entries, model) : []),
+    [entries, model],
+  );
+  const options = useMemo(
+    () =>
+      tiers.map((entry) => ({
+        modelId: entry.id,
+        effort: sessionModelEffort(entry.updateArgs),
+      })),
+    [tiers],
+  );
+  if (model && tiers.length > 1) {
+    const initialEntry =
+      tiers.find(
+        (entry) =>
+          model.handle === currentModel && entry.id === currentModelEntry?.id,
+      ) ??
+      tiers.find((entry) => entry.id === model.id) ??
+      tiers.find((entry) => entry.isDefault) ??
+      tiers[0];
     return (
       <ModelReasoningSelector
-        modelLabel={tiers[0]?.label ?? handle ?? ""}
-        initialModelId={
-          (tiers.find((entry) => entry.isDefault) ?? tiers[0])?.id ?? ""
-        }
-        options={tiers.map((entry) => ({
-          modelId: entry.id,
-          effort: effort(entry.updateArgs?.reasoning_effort),
-        }))}
-        onSelect={(option) => onSelect(option.modelId)}
-        onCancel={() => setHandle(undefined)}
+        modelLabel={model.label}
+        initialModelId={initialEntry?.id ?? ""}
+        options={options}
+        onSelect={(option) => {
+          const entry = tiers.find((tier) => tier.id === option.modelId);
+          if (entry) onSelect({ entry, handle: model.handle });
+        }}
+        onCancel={() => setModel(undefined)}
       />
     );
+  }
   return (
     <ModelSelector
       entries={entries}
       handles={handles}
       aliases={aliases}
       currentModelHandle={currentModel}
+      currentModelContextWindow={currentModelEntry?.updateArgs?.context_window}
+      currentModelServiceTier={
+        typeof currentModelEntry?.updateArgs?.service_tier === "string"
+          ? currentModelEntry.updateArgs.service_tier
+          : undefined
+      }
       localModelCatalog={local}
       onOpenConnect={onOpenConnect}
       refresh={refresh}
       onCancel={onCancel}
       onSelect={(model) => {
-        const group =
-          grouped.get(model.handle) ?? grouped.get(model.registryHandle ?? "");
-        if (group && group.length > 1) setHandle(group[0]?.handle);
-        else onSelect(group?.[0]?.id ?? model.handle);
+        const variants = sessionModelVariants(entries, model);
+        if (variants.length > 1) setModel(model);
+        else onSelect({ entry: variants[0], handle: model.handle });
       }}
     />
   );

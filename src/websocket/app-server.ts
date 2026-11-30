@@ -3,6 +3,7 @@ import type { AddressInfo } from "node:net";
 import { hostname } from "node:os";
 import type { Duplex } from "node:stream";
 import WebSocket, { WebSocketServer } from "ws";
+import { loadPermissions } from "@/permissions/loader";
 import { settingsManager } from "@/settings-manager";
 import { getListenerTelemetrySurface, telemetry } from "@/telemetry";
 import { loadTools } from "@/tools/manager";
@@ -145,6 +146,7 @@ export function parseAppServerListenUrl(
 export async function startAppServer(
   options: StartAppServerOptions = {},
 ): Promise<AppServerHandle> {
+  await loadPermissions();
   await settingsManager.initialize();
 
   const listen = parseAppServerListenUrl(options.listen);

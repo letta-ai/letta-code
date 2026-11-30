@@ -645,3 +645,193 @@ test("a full turn preserves the Static epoch when history confirms the echo and 
   store.close();
   await reading;
 });
+
+test("routes direct model commands through the catalog even for IDs containing slashes", async () => {
+  const transport = connection();
+  const entry = {
+    id: "catalog/model-low",
+    handle: "provider/model",
+    label: "Test model (low)",
+    updateArgs: { reasoning_effort: "low" },
+  };
+  transport.session.listModels = async () => ({ entries: [entry] });
+  const update = mock<LettaCodeSession["updateModel"]>(async () => ({
+    modelId: entry.id,
+    modelHandle: entry.handle,
+    modelSettings: { reasoning: { reasoning_effort: "low" } },
+  }));
+  transport.session.updateModel = update;
+  const store = new TerminalSession(() => transport.session);
+  const reading = store.connect();
+  try {
+    await Bun.sleep(0);
+    await store.send(`/model ${entry.id}`);
+    expect(update).toHaveBeenCalledWith({
+      modelId: entry.id,
+      modelHandle: entry.handle,
+    });
+    expect(transport.send).not.toHaveBeenCalled();
+    expect(store.modelDisplayName).toBe("Test model");
+    expect(store.snapshot()).toMatchObject({
+      model: entry.handle,
+      modelEntry: entry,
+      commandOutput: "Model updated to Test model (reasoning effort: low).",
+    });
+    const high = {
+      ...entry,
+      id: "catalog/model-high",
+      updateArgs: { reasoning_effort: "high" },
+    };
+    transport.session.listModels = async () => ({ entries: [high, entry] });
+    update.mockResolvedValueOnce({
+      modelId: high.id,
+      modelHandle: high.handle,
+      modelSettings: { reasoning: { reasoning_effort: "high" } },
+    });
+    await store.selectModel();
+    expect(update).toHaveBeenLastCalledWith({
+      modelId: high.id,
+      modelHandle: high.handle,
+    });
+    expect(store.snapshot()).toMatchObject({
+      modelEntry: high,
+      modelEffort: "high",
+    });
+  } finally {
+    store.close();
+    await reading;
+  }
+});
+
+test("parallel tool calls keep their streamed order after history confirms the turn", async () => {
+  const transport = connection();
+  const store = new TerminalSession(() => transport.session);
+  const epochs = new Set<number>();
+  const unsubscribe = store.subscribe(() => epochs.add(store.snapshot().epoch));
+  const reading = store.connect();
+  await Bun.sleep(0);
+  const calls = [
+    { tool_call_id: "memory", name: "Memory", arguments: '{"path":"ref"}' },
+    { tool_call_id: "shell", name: "Bash", arguments: '{"command":"ls"}' },
+  ];
+  for (const call of calls)
+    transport.push({
+      type: "tool_call",
+      uuid: "c",
+      toolCallId: call.tool_call_id,
+      toolName: call.name,
+      toolInput: JSON.parse(call.arguments),
+    });
+  for (const call of calls)
+    transport.push({
+      type: "tool_result",
+      uuid: "tr",
+      toolCallId: call.tool_call_id,
+      content: `${call.name} done`,
+      isError: false,
+    });
+  transport.push({ type: "assistant", uuid: "a", content: "Summary." });
+  await Bun.sleep(0);
+  const returns = calls.map((call) => ({
+    type: "tool",
+    status: "success",
+    tool_call_id: call.tool_call_id,
+    tool_return: `${call.name} done`,
+  }));
+  transport.session.listMessages = async () => ({
+    messages: [
+      { id: "a", message_type: "assistant_message", content: "Summary." },
+      {
+        id: "tr",
+        message_type: "tool_return_message",
+        status: "success",
+        tool_call_id: "memory",
+        tool_return: "Memory done",
+        tool_returns: returns,
+      },
+      {
+        id: "ar",
+        message_type: "approval_response_message",
+        approvals: returns,
+      },
+      {
+        id: "c",
+        message_type: "approval_request_message",
+        tool_call: calls[0],
+        tool_calls: calls,
+      },
+    ] as never,
+  });
+  transport.push({
+    type: "result",
+    success: true,
+    durationMs: 1,
+    conversationId: "conv",
+  });
+  await Bun.sleep(0);
+  expect(
+    store
+      .snapshot()
+      .rows.map((row) => (row.kind === "tool_call" ? row.toolName : row.kind)),
+  ).toEqual(["Memory", "Bash", "assistant"]);
+  expect(store.snapshot().committed).toBe(3);
+  expect([...epochs]).toEqual([0]);
+  unsubscribe();
+  store.close();
+  await reading;
+});
+
+test("resumed history restores every parallel tool call with its own result", async () => {
+  const transport = connection();
+  transport.session.listMessages = async () => ({
+    messages: [
+      { id: "a", message_type: "assistant_message", content: "Summary." },
+      {
+        id: "tr",
+        message_type: "tool_return_message",
+        status: "success",
+        tool_call_id: "memory",
+        tool_return: "Memory done",
+        tool_returns: [
+          {
+            tool_call_id: "memory",
+            status: "success",
+            tool_return: "Memory done",
+          },
+          {
+            tool_call_id: "shell",
+            status: "error",
+            tool_return: "Bash failed",
+          },
+        ],
+      },
+      {
+        id: "c",
+        message_type: "approval_request_message",
+        tool_calls: [
+          { tool_call_id: "memory", name: "Memory", arguments: "{}" },
+          { tool_call_id: "shell", name: "Bash", arguments: "{}" },
+        ],
+      },
+    ] as never,
+  });
+  const store = new TerminalSession(() => transport.session);
+  const reading = store.connect();
+  await Bun.sleep(0);
+  await Bun.sleep(0);
+  expect(
+    store
+      .snapshot()
+      .rows.map((row) =>
+        row.kind === "tool_call"
+          ? [row.toolName, row.result?.content, row.result?.isError]
+          : [row.kind],
+      ),
+  ).toEqual([
+    ["Memory", "Memory done", false],
+    ["Bash", "Bash failed", true],
+    ["assistant"],
+  ]);
+  store.close();
+  await reading;
+});

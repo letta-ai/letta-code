@@ -85,6 +85,7 @@ export function getModelCategories(
 interface ModelSelectorProps {
   currentModelId?: string;
   currentModelHandle?: string | null;
+  currentModelContextWindow?: unknown;
   currentModelServiceTier?: string | null;
   onSelect: (selection: ModelSelectorSelection) => void;
   onOpenConnect: () => void;
@@ -99,6 +100,7 @@ interface ModelSelectorProps {
 export function ModelSelector({
   currentModelId,
   currentModelHandle,
+  currentModelContextWindow,
   currentModelServiceTier,
   onSelect,
   onOpenConnect,
@@ -157,14 +159,16 @@ export function ModelSelector({
   const isLoading = false;
   const showLoginAction = false;
   const pickPreferredStaticModel = useCallback(
-    (handle: string, contextWindow?: number): UiModel | undefined => {
+    (handle: string, variant?: UiModel): UiModel | undefined => {
       const registryHandle = normalizeModelHandleForRegistry(handle) ?? handle;
-      const staticCandidates = typedModels.filter(
-        (m) =>
-          m.handle === registryHandle &&
-          (contextWindow === undefined ||
-            (m.updateArgs?.context_window as number | undefined) ===
-              contextWindow),
+      const staticCandidates = typedModels.filter((m) =>
+        variant
+          ? m.handle === handle &&
+            m.updateArgs?.context_window ===
+              variant.updateArgs?.context_window &&
+            (m.updateArgs?.service_tier ?? null) ===
+              (variant.updateArgs?.service_tier ?? null)
+          : m.handle === registryHandle,
       );
       return (
         staticCandidates.find((m) => m.isDefault) ??
@@ -335,7 +339,7 @@ export function ModelSelector({
       const key = `${m.handle}:${contextWindow ?? 0}:${serviceTierForModel(m) ?? "default"}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      deduped.push(pickPreferredStaticModel(m.handle, contextWindow) ?? m);
+      deduped.push(pickPreferredStaticModel(m.handle, m) ?? m);
     }
 
     const featured = deduped.filter((m) => m.isFeatured);
@@ -929,14 +933,19 @@ export function ModelSelector({
           const isCurrent =
             (model.id === currentModelId ||
               model.handle === currentModelHandle) &&
-            modelServiceTier === currentServiceTier;
+            modelServiceTier === currentServiceTier &&
+            (currentModelContextWindow === undefined ||
+              model.updateArgs?.context_window === currentModelContextWindow);
           const showLock =
             isFreeTier &&
             !model.free &&
             (category === "supported" || category === "all");
 
           return (
-            <Box key={model.id} flexDirection="row">
+            <Box
+              key={`${model.id}:${model.handle}:${model.updateArgs?.context_window ?? ""}:${modelServiceTier ?? ""}`}
+              flexDirection="row"
+            >
               <Text
                 color={isSelected ? colors.selector.itemHighlighted : undefined}
               >
