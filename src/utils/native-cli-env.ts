@@ -1,5 +1,5 @@
 import { homedir } from "node:os";
-import { join, win32 } from "node:path";
+import { posix, win32 } from "node:path";
 
 export function withNativeCliPath(
   env: NodeJS.ProcessEnv,
@@ -29,7 +29,7 @@ export function withNativeCliPath(
     for (const duplicate of pathKeys.slice(1)) delete result[duplicate];
     return result;
   }
-  const nativeBin = join(env.HOME || homedir(), ".local", "bin");
+  const nativeBin = posix.join(env.HOME || homedir(), ".local", "bin");
   const paths = (env.PATH ?? "/usr/bin:/bin").split(":");
   if (!paths.includes(nativeBin)) paths.push(nativeBin);
   return { ...env, PATH: paths.join(":") };
