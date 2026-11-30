@@ -78,6 +78,10 @@ type ModelProviderCache = {
 
 let modelProviderCache: ModelProviderCache | undefined;
 
+export function clearModelProviderCache(): void {
+  modelProviderCache = undefined;
+}
+
 export async function listModelProviders(
   force = false,
 ): Promise<ProviderResponse[]> {
@@ -181,7 +185,7 @@ export async function createProvider(
     ...(profile && { profile }),
     ...(baseURL && { base_url: baseURL }),
   });
-  modelProviderCache = undefined;
+  clearModelProviderCache();
   return provider;
 }
 
@@ -204,13 +208,13 @@ export async function updateProvider(
       ...(baseURL && { base_url: baseURL }),
     },
   );
-  modelProviderCache = undefined;
+  clearModelProviderCache();
   return provider;
 }
 
 export async function deleteProvider(providerId: string): Promise<void> {
   await apiRequest<void>("DELETE", `/v1/providers/${providerId}`);
-  modelProviderCache = undefined;
+  clearModelProviderCache();
 }
 
 export async function createOrUpdateProvider(
