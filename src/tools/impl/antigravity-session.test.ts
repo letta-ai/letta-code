@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runWithRuntimeContext } from "@/runtime-context";
@@ -39,28 +39,95 @@ test("a different agent cannot resume or enqueue a turn on an owned Antigravity 
   }
 });
 
+const fixture = `#!/usr/bin/env node
+const sessionId = require("node:crypto").randomUUID();
+const fs = require("node:fs");
+const lines = require("node:readline").createInterface({input: process.stdin});
+const send = (message) => console.log(JSON.stringify({jsonrpc: "2.0", ...message}));
+const result = (id, value = {}) => send({id, result: value});
+const update = (text) => send({method: "session/update", params: {sessionId, update: {
+  sessionUpdate: "agent_message_chunk", content: {type: "text", text}
+}}});
+let active;
+lines.on("line", (line) => {
+  const {id, method, params, result: response} = JSON.parse(line);
+  switch (method) {
+    case "initialize":
+      fs.writeFileSync("temp-path", process.env.TMPDIR);
+      result(id, {agentInfo: {version: process.env.TEST_AGY_VERSION}, agentCapabilities: {sessionCapabilities: {close: {}}}});
+      break;
+    case "authenticate": result(id); break;
+    case "session/new": result(id, {sessionId}); break;
+    case "session/prompt": {
+      const prompt = params.prompt[0].text;
+      if (prompt === "steer") {
+        if (active && process.env.TEST_AGY_VERSION === "1.5.14") {
+          send({id, error: {code: -32603, message: "The running prompt is waiting for a permission or question answer"}});
+          result(active, {stopReason: "end_turn"});
+          active = undefined;
+          break;
+        }
+        if (active) result(active, {stopReason: "end_turn"});
+        update(active ? "steered before completion" : "ran after completion");
+        result(id, {stopReason: "end_turn"});
+      } else if (prompt === "hold" || prompt === "cancel") {
+        active = id;
+        if (process.env.TEST_AGY_VERSION === "1.4.9" && prompt === "hold") {
+          setTimeout(() => {result(id, {stopReason: "end_turn"}); active = undefined;}, 30);
+        }
+      } else {
+        active = id;
+        send({id: "permission", method: "session/request_permission", params: {
+          sessionId, options: [{optionId: "allow", kind: "allow_once"}, {optionId: "deny", kind: "reject_once"}]
+        }});
+      }
+      break;
+    }
+    case "session/cancel":
+      fs.writeFileSync("cancelled", "yes");
+      result(active, {stopReason: "cancelled"});
+      break;
+    case "session/close":
+      fs.writeFileSync("closed", "yes");
+      result(id);
+      break;
+    default:
+      if (id === "permission") {
+        if (response.outcome.optionId === "allow") update("Linux");
+        result(active, {stopReason: "end_turn"});
+      }
+  }
+});
+`;
+
+async function withFakeAgy(
+  run: (cwd: string, env: NodeJS.ProcessEnv) => Promise<void>,
+  version = "1.5.15",
+) {
+  const cwd = await mkdtemp(join(tmpdir(), "letta-antigravity-test-"));
+  const configDir = process.env.LETTA_CONFIG_DIR;
+  try {
+    process.env.LETTA_CONFIG_DIR = cwd;
+    await writeFile(join(cwd, "agy"), fixture, { mode: 0o755 });
+    await run(cwd, {
+      PATH: `${cwd}:${process.env.PATH}`,
+      TEST_AGY_VERSION: version,
+    });
+  } finally {
+    if (configDir === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = configDir;
+    await rm(cwd, { recursive: true, force: true });
+  }
+}
+
 test.skipIf(process.platform === "win32")(
-  "headless tool permission follows the parent and an empty denied turn fails",
-  async () => {
-    const dir = await mkdtemp(join(tmpdir(), "letta-antigravity-tool-"));
-    const configDir = process.env.LETTA_CONFIG_DIR;
-    try {
-      process.env.LETTA_CONFIG_DIR = dir;
-      await writeFile(
-        join(dir, "agy"),
-        `#!/usr/bin/env node
-const conversation_id = require("node:crypto").randomUUID();
-process.stdin.once("data", () => {
-  const allowed = process.argv.includes("--dangerously-skip-permissions");
-  console.log(JSON.stringify({ event: "init", conversation_id }));
-  console.log(JSON.stringify({ event: "result", result: { conversation_id, status: "SUCCESS", response: allowed ? "Linux" : "", denied_actions: allowed ? [] : [{action: "command", display_name: "Bash"}] } }));
-});`,
-        { mode: 0o755 },
-      );
+  "answers server permission requests according to parent policy",
+  async () =>
+    withFakeAgy(async (cwd, env) => {
       const run = () =>
         runAntigravityTurn(
-          { cwd: dir, parentAgentId: "owner", prompt: "Run uname -s" },
-          { PATH: `${dir}:${process.env.PATH}` },
+          { cwd, parentAgentId: "owner", prompt: "Run uname -s" },
+          env,
           {},
         );
       const denied = await runWithRuntimeContext(
@@ -75,10 +142,69 @@ process.stdin.once("data", () => {
       );
       expect(allowed.success).toBe(true);
       expect(allowed.report).toBe("Linux");
-    } finally {
-      if (configDir === undefined) delete process.env.LETTA_CONFIG_DIR;
-      else process.env.LETTA_CONFIG_DIR = configDir;
-      await rm(dir, { recursive: true, force: true });
-    }
-  },
+    }),
+);
+
+for (const version of ["1.5.15", "1.5.14", "1.4.9"]) {
+  test.skipIf(process.platform === "win32")(
+    `serializes prompts according to ACP steering support in ${version}`,
+    async () =>
+      withFakeAgy(async (cwd, env) => {
+        const receipts: { mode: "steered"; queued: boolean }[] = [];
+        const result = await runAntigravityTurn(
+          {
+            cwd,
+            parentAgentId: "owner",
+            prompt: "hold",
+            onStarted: (id) => {
+              const receipt = sendAntigravityMessage(
+                {
+                  cwd,
+                  prompt: "steer",
+                  parentAgentId: "owner",
+                  resumeSessionId: id.slice("antigravity_".length),
+                },
+                env,
+                {},
+              );
+              if (receipt.mode === "steered") receipts.push(receipt);
+            },
+          },
+          env,
+          {},
+        );
+        expect(result.success, result.error).toBe(true);
+        const queued = version === "1.4.9";
+        expect(receipts).toEqual([{ mode: "steered", queued }]);
+        expect(result.report).toBe(
+          version === "1.5.15"
+            ? "steered before completion"
+            : "ran after completion",
+        );
+      }, version),
+  );
+}
+
+test.skipIf(process.platform === "win32")(
+  "cancels the prompt before closing the server and reclaims its temp directory",
+  async () =>
+    withFakeAgy(async (cwd, env) => {
+      const controller = new AbortController();
+      const result = await runAntigravityTurn(
+        {
+          cwd,
+          parentAgentId: "owner",
+          prompt: "cancel",
+          signal: controller.signal,
+          onStarted: () => controller.abort(),
+        },
+        env,
+        {},
+      );
+      expect(result.success).toBe(false);
+      expect(await readFile(join(cwd, "cancelled"), "utf8")).toBe("yes");
+      expect(await readFile(join(cwd, "closed"), "utf8")).toBe("yes");
+      const temp = await readFile(join(cwd, "temp-path"), "utf8");
+      await expect(stat(temp)).rejects.toMatchObject({ code: "ENOENT" });
+    }),
 );
