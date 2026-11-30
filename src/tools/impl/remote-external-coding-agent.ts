@@ -110,15 +110,28 @@ const DISPLAY_NAMES: Record<ExternalCodingAgentType, string> = {
   cursor: "Cursor",
 };
 
+const CLI_EXECUTABLES: Record<ExternalCodingAgentType, string | null> = {
+  antigravity: "agy",
+  "claude-code": "claude",
+  codex: "codex",
+  opencode: "opencode",
+  cursor: null,
+};
+
 export function formatRemoteStartupError(
   type: ExternalCodingAgentType,
   computer: string,
   code: SubagentStartupErrorCode,
 ): string {
   const name = DISPLAY_NAMES[type];
-  return code === "not_installed"
-    ? `The Letta process on ${computer} couldn't find or start ${name}. Check its PATH and the CLI installation on that computer.`
-    : `${name} is installed on ${computer} but not signed in. Sign in there, or run a Letta subagent on that computer instead.`;
+  if (code === "not_installed") {
+    const executable = CLI_EXECUTABLES[type];
+    if (!executable) {
+      return `The Letta process on ${computer} couldn't start ${name}. Check the Letta installation and restart the Letta listener.`;
+    }
+    return `The Letta process on ${computer} couldn't find or start ${name} (\`${executable}\`). Check the CLI installation and PATH on that computer. If you just installed the CLI, restart the Letta listener.`;
+  }
+  return `${name} is installed on ${computer} but not signed in. Sign in there, or run a Letta subagent on that computer instead.`;
 }
 
 export function formatOutdatedComputerError(
