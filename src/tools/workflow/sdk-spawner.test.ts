@@ -19,6 +19,18 @@ const CONFIG: SdkSpawnerConfig = {
   resolveModel: (id) => (id === "sonnet" ? "anthropic/claude-sonnet-5" : null),
 };
 
+function usage(total: number, promptTokens?: number): SdkStreamMessage {
+  return {
+    type: "stream_event",
+    event: {
+      message_type: "usage_statistics",
+      total_tokens: total,
+      prompt_tokens: promptTokens,
+      completion_tokens: 0,
+    },
+  };
+}
+
 function request(options: SubagentRequest["options"] = {}): SubagentRequest {
   return { prompt: "inspect the repository", options, callIndex: 0 };
 }
@@ -555,34 +567,48 @@ describe("createSdkSpawner", () => {
       allowedTools: [],
       outputFormat: { type: "json_schema", schema },
     });
-  });
-
-  test("schema returns the validated SDK value and takes precedence over json", async () => {
-    const schema = {
-      type: "object",
-      required: ["findings"],
-      properties: {
-        findings: { type: "array", items: { type: "string" } },
-      },
-    };
-    const client = fakeClient([
-      {
-        type: "result",
-        success: true,
-        result: '{"bugs":["wrong shape"]}',
-        structuredOutput: { findings: ["real"] },
-      },
-    ]);
-    const result = await createSdkSpawner(client, CONFIG)(
-      request({ schema, json: true }),
-      new AbortController().signal,
-    );
-    expect(result.value).toEqual({ findings: ["real"] });
-    expect(client.calls[0]?.options).toMatchObject({
-      outputFormat: { type: "json_schema", schema },
-    });
     expect(client.calls[0]?.options.system).not.toContain("single JSON value");
   });
+
+  test.each([undefined, true, false])(
+    "preserves the completed text or validated schema value (budget case=%s)",
+    async (budgetCase) => {
+      const schema = budgetCase === false ? undefined : { type: "object" };
+      const budget = new AbortController();
+      const value = { findings: ["real"] };
+      const client = fakeClient([
+        ...(schema
+          ? streamedToolCall("out", "StructuredOutput", JSON.stringify(value))
+          : []),
+        usage(100_000, 100_000),
+        {
+          type: "result",
+          success: true,
+          result: "done",
+          structuredOutput: value,
+        },
+      ]);
+      const outcome = await createSdkSpawner(client, {
+        ...CONFIG,
+        model: "anthropic/claude-sonnet-4-5",
+      })(
+        request({ schema, json: Boolean(schema) }),
+        new AbortController().signal,
+        budgetCase === undefined
+          ? undefined
+          : {
+              budgetSignal: budget.signal,
+              onUsage: () => budget.abort(new Error("budget exceeded")),
+            },
+      );
+      expect(outcome).toMatchObject({
+        failed: false,
+        value: schema ? value : "done",
+        totalTokens: 100_000,
+        costUsd: 0.3,
+      });
+    },
+  );
 
   test("schema exhaustion records validation detail as a failed outcome", async () => {
     const client = fakeClient([
@@ -619,10 +645,6 @@ describe("createSdkSpawner", () => {
   });
 
   test("sums usage_statistics stream events into totalTokens, even on an early stop", async () => {
-    const usage = (total: number) => ({
-      type: "stream_event",
-      event: { message_type: "usage_statistics", total_tokens: total },
-    });
     const done = await createSdkSpawner(
       fakeClient([
         usage(1_000),
@@ -655,10 +677,6 @@ describe("createSdkSpawner", () => {
   });
 
   test("reports cumulative usage live through the onUsage hook", async () => {
-    const usage = (total: number) => ({
-      type: "stream_event",
-      event: { message_type: "usage_statistics", total_tokens: total },
-    });
     const seen: number[] = [];
     const outcome = await createSdkSpawner(
       fakeClient([

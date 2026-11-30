@@ -206,6 +206,8 @@ const PROVIDER_STEP_STATUSES = new Set([
 
 interface StepState {
   inFlight: boolean;
+  hasNonTerminalTool: boolean;
+  hasUsage: boolean;
   onStepEnd?: () => void;
 }
 
@@ -243,9 +245,11 @@ async function drainTurn(
   step: StepState,
   stop: (reason: string) => void,
   maxToolCalls: number,
-  onUsage?: (totalTokens: number, costUsd?: number | null) => void,
-  onStarted?: (conversationId: string) => void,
-  model?: string,
+  onUsage: SubagentSpawnHooks["onUsage"],
+  onStarted: SubagentSpawnHooks["onStarted"],
+  model: string,
+  hasSchema: boolean,
+  checkBudget: (startingNewStep?: boolean) => void,
 ): Promise<DrainedTurn> {
   let assistantText = "";
   let resultText: string | undefined;
@@ -261,6 +265,11 @@ async function drainTurn(
       onStarted?.(id);
     }
     if (message.type === "loop_status" && typeof message.status === "string") {
+      if (message.status === "SENDING_API_REQUEST" && !step.inFlight) {
+        checkBudget(step.hasUsage);
+        step.hasNonTerminalTool = false;
+        step.hasUsage = false;
+      }
       step.inFlight = PROVIDER_STEP_STATUSES.has(message.status);
       if (!step.inFlight) step.onStepEnd?.();
     }
@@ -273,11 +282,15 @@ async function drainTurn(
       }
       if (recordUsageCost(message.event, usage)) {
         onUsage?.(usage.totalTokens ?? 0, runningCost(usage));
+        step.hasUsage = true;
         step.inFlight = false;
         step.onStepEnd?.();
       }
     }
     if (message.type === "tool_call") {
+      if (!hasSchema || message.toolName !== "StructuredOutput") {
+        step.hasNonTerminalTool = true;
+      }
       const reason = guard.onCall(
         message.toolCallId ?? "",
         message.toolName ?? "?",
@@ -296,6 +309,7 @@ async function drainTurn(
       error = message.errorDetail ?? message.error ?? message.errorCode;
       structuredOutput = message.structuredOutput;
     }
+    checkBudget();
   }
   return {
     finalText: (resultText ?? assistantText).trim(),
@@ -528,11 +542,14 @@ export function createSdkSpawner(
         error: `Unknown skill(s): ${missingSkills.join(", ")}.`,
       };
     }
-    if (signal.aborted) {
+    const budgetSignal = hooks?.budgetSignal;
+    if (signal.aborted || budgetSignal?.aborted) {
       return {
         value: null,
         failed: true,
-        error: "Workflow subagent interrupted",
+        error: signal.aborted
+          ? "Workflow subagent interrupted"
+          : String(budgetSignal?.reason),
       };
     }
 
@@ -573,7 +590,12 @@ export function createSdkSpawner(
     let stopReason: string | undefined;
     let interrupted = false;
     let drainTimer: ReturnType<typeof setTimeout> | undefined;
-    const step: StepState = { inFlight: false };
+    const step: StepState = {
+      inFlight: false,
+      hasNonTerminalTool: false,
+      hasUsage: false,
+    };
+    let stoppedForBudget = false;
     const interrupt = () => {
       step.onStepEnd = undefined;
       if (interrupted) return;
@@ -598,6 +620,17 @@ export function createSdkSpawner(
         });
       }, config.stopDrainMs ?? STOP_DRAIN_MS);
     };
+    const checkBudget = (startingNewStep = false) => {
+      if (
+        budgetSignal?.aborted &&
+        (startingNewStep || (step.hasNonTerminalTool && !step.inFlight))
+      ) {
+        stoppedForBudget = true;
+        interrupt();
+      }
+    };
+    const budgetAbort = () => checkBudget();
+    budgetSignal?.addEventListener("abort", budgetAbort, { once: true });
     const abort = () => stop("Workflow subagent interrupted");
     signal.addEventListener("abort", abort, { once: true });
     const timeoutMs = options.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS;
@@ -629,19 +662,32 @@ export function createSdkSpawner(
             }
           },
           model,
+          Boolean(options.schema),
+          checkBudget,
         ),
         stopped,
       ]).then((drained): DrainedTurn => {
-        if (stopReason === undefined) return drained;
+        if (
+          stopReason === undefined &&
+          (!stoppedForBudget ||
+            (drained.success && drained.structuredOutput !== undefined))
+        ) {
+          return drained;
+        }
         return {
           finalText: "",
           success: false,
-          error: stopReason,
+          error: stopReason ?? String(budgetSignal?.reason),
           totalTokens: usage.totalTokens,
           costUsd: runningCost(usage),
         };
       });
-      if (!finished && stopReason === undefined && query.conversationId) {
+      if (
+        !finished &&
+        stopReason === undefined &&
+        !stoppedForBudget &&
+        query.conversationId
+      ) {
         locallyCompletedIds.add(query.conversationId);
       }
       if (resumeId && query.conversationId !== resumeId) {
@@ -700,7 +746,13 @@ export function createSdkSpawner(
       const outcome = {
         value: null,
         failed: true,
-        error: String(error),
+        error: stopReason ?? String(error),
+        ...(usage.totalTokens !== undefined
+          ? { totalTokens: usage.totalTokens }
+          : {}),
+        ...(runningCost(usage) !== undefined
+          ? { costUsd: runningCost(usage) }
+          : {}),
         ...(query.conversationId || resumeId
           ? { conversationId: query.conversationId ?? resumeId }
           : {}),
@@ -711,6 +763,7 @@ export function createSdkSpawner(
       clearTimeout(timeout);
       clearTimeout(drainTimer);
       signal.removeEventListener("abort", abort);
+      budgetSignal?.removeEventListener("abort", budgetAbort);
       query.close();
       if (activeId) activeResumeIds.delete(activeId);
     }
