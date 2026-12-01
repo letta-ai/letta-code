@@ -58,12 +58,10 @@ function createSession() {
 
 function sessionFor(args: CodeModeArgs) {
   const conversationId =
-    args.parentScope?.conversationId ?? getConversationId();
-  if (!conversationId || conversationId === "default") return createSession();
-  const key = JSON.stringify([
-    args.parentScope?.agentId ?? getRuntimeContext()?.agentId ?? null,
-    conversationId,
-  ]);
+    args.parentScope?.conversationId ?? getConversationId() ?? "default";
+  const agentId =
+    args.parentScope?.agentId ?? getRuntimeContext()?.agentId ?? "default";
+  const key = JSON.stringify([agentId, conversationId]);
   const session = sessions.get(key) ?? createSession();
   sessions.delete(key);
   sessions.set(key, session);

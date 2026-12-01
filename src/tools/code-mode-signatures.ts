@@ -77,6 +77,7 @@ export function codeModeSignatures(
     "declare function store(key: string, value: unknown): void;",
     "declare function load(key: string): unknown;",
     "declare const state: Record<string, unknown>;",
+    "declare function sleep(ms: number): Promise<void>;",
     "declare function sh(cmd: string): Promise<string>;",
     "declare function sh(parts: TemplateStringsArray, ...values: unknown[]): Promise<string>;",
     "declare function listTools(): Promise<Array<{ name: string; description: string }>>;",
