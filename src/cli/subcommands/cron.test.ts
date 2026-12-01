@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 test.each(["list", "get"])(
   "cron %s includes paused Cloud schedule status",
@@ -39,6 +40,7 @@ test.each(["list", "get"])(
       const cli = Bun.spawn(
         [
           process.execPath,
+          "--no-env-file",
           "-e",
           `import { runCronSubcommand } from "./src/cli/subcommands/cron.ts";
          process.exitCode = await runCronSubcommand(process.argv.slice(1));`,
@@ -48,9 +50,13 @@ test.each(["list", "get"])(
           schedule.agent_id,
         ],
         {
-          cwd: new URL("../../../", import.meta.url).pathname,
+          cwd: fileURLToPath(new URL("../../../", import.meta.url)),
           env: {
             PATH: process.env.PATH,
+            ...(process.platform === "win32" && {
+              SystemRoot: process.env.SystemRoot,
+              ComSpec: process.env.ComSpec,
+            }),
             LETTA_BASE_URL: server.url.origin,
             LETTA_CONFIG_DIR: configDir,
           },
