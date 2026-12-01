@@ -11,6 +11,10 @@ import {
 } from "@/cli/helpers/format-args-display.js";
 import { CLI_GLYPHS } from "@/cli/helpers/glyphs";
 import {
+  formatMemoryReadSummary,
+  summarizeMemoryRead,
+} from "@/cli/helpers/memory-read-summary";
+import {
   projectTaskTodos,
   type TaskTodo,
 } from "@/cli/helpers/task-tool-transcript";
@@ -20,6 +24,7 @@ import {
   isFileReadTool,
   isFileWriteTool,
   isGlobTool,
+  isMemoryReadTool,
   isMemoryTool,
   isPatchTool,
   isPlanTool,
@@ -634,6 +639,28 @@ export const ToolCallMessage = memo(
               }
             }
           } catch {}
+        }
+
+        if (
+          isMemoryReadTool(rawName) &&
+          line.resultOk !== false &&
+          line.resultText
+        ) {
+          const summary = summarizeMemoryRead(
+            extractMessageFromResult(line.resultText),
+          );
+          if (summary) {
+            return (
+              <Box flexDirection="row">
+                <Box width={prefixWidth} flexShrink={0}>
+                  <Text>{prefix}</Text>
+                </Box>
+                <Box flexGrow={1} width={contentWidth}>
+                  <Text>{formatMemoryReadSummary(summary)}</Text>
+                </Box>
+              </Box>
+            );
+          }
         }
 
         if (

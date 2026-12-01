@@ -624,7 +624,12 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install Ollama
-        run: curl -fsSL https://ollama.com/install.sh | sh
+        run: |
+          set -euo pipefail
+          ollama_install_script=$(mktemp)
+          trap 'rm -f "$ollama_install_script"' EXIT
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 https://ollama.com/install.sh -o "$ollama_install_script"
+          sh "$ollama_install_script"
 
       - name: Start Ollama server
         run: |

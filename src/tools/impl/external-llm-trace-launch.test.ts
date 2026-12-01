@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { traceCodexLaunch } from "./external-llm-trace-launch";
+import {
+  traceAntigravityLaunch,
+  traceCodexLaunch,
+} from "./external-llm-trace-launch";
 
 test.each(["openai", "letta_trace", "custom"])(
   "configures trace routing for the persisted %s provider",
@@ -55,3 +58,31 @@ test.each(["openai", "letta_trace", "custom"])(
     }
   },
 );
+
+test("routes resumed Antigravity traffic through the proxy only when capture starts", async () => {
+  const upstream = "https://example.com";
+  const url = "http://127.0.0.1:12345/trace";
+  const env = { GOOGLE_GEMINI_BASE_URL: upstream };
+  const context = {
+    parent_agent_id: "agent",
+    parent_conversation_id: "conversation",
+    task_id: "task",
+  };
+  await traceAntigravityLaunch(context, env, "session", async () => undefined);
+  expect(env.GOOGLE_GEMINI_BASE_URL).toBe(upstream);
+  await traceAntigravityLaunch(
+    context,
+    env,
+    "session",
+    async (harness, scope, _env, baseUrl, sessionId) => {
+      expect([harness, scope, baseUrl, sessionId]).toEqual([
+        "antigravity",
+        context,
+        upstream,
+        "session",
+      ]);
+      return { url, baseUrl, setSessionId() {}, async close() {} };
+    },
+  );
+  expect(env.GOOGLE_GEMINI_BASE_URL).toBe(url);
+});
