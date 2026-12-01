@@ -66,45 +66,36 @@ function trackListenerError(
   });
 }
 
-const MEMORY_PUSH_AWAIT_CAP_MS = 8_000;
-
 async function awaitMemoryPushBounded(
   commandName: string,
   agentId: string,
   memoryRoot: string,
 ): Promise<void> {
-  const { syncPendingMemoryCommitsAfterTurn } = await import(
-    "@/agent/memory-git"
+  const { syncMemoryRepo } = await import("@/agent/memory-sync");
+  const { awaitMemorySyncBounded } = await import(
+    "@/agent/memory-post-turn-sync"
   );
-  const syncPromise = syncPendingMemoryCommitsAfterTurn(agentId, {
-    memoryDir: memoryRoot,
+  const syncPromise = syncMemoryRepo({
+    agentId,
+    repoDir: memoryRoot,
+    fetchFirst: false,
   });
 
   const warnOnFailure = (result: { status: string; summary: string }): void => {
-    if (["push_failed", "conflict", "invalid"].includes(result.status)) {
+    if (["push_failed", "blocked", "repair_gave_up"].includes(result.status)) {
       warnMemoryCommand(
         `[${commandName}] push failed for ${agentId}: ${result.summary}`,
       );
     }
   };
 
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const capPromise = new Promise<"timed_out">((resolve) => {
-    timer = setTimeout(() => resolve("timed_out"), MEMORY_PUSH_AWAIT_CAP_MS);
-  });
-
   try {
-    const result = await Promise.race([syncPromise, capPromise]);
+    const result = await awaitMemorySyncBounded(
+      syncPromise,
+      `[${commandName}] memory push for ${agentId}`,
+    );
     if (result === "timed_out") {
-      warnMemoryCommand(
-        `[${commandName}] push still in flight after ${MEMORY_PUSH_AWAIT_CAP_MS}ms for ${agentId}; responding now, push continues in background`,
-      );
-      syncPromise.then(warnOnFailure).catch((err) => {
-        warnMemoryCommand(
-          `[${commandName}] background push failed for ${agentId}:`,
-          err instanceof Error ? err.message : err,
-        );
-      });
+      syncPromise.then(warnOnFailure).catch(() => {});
       return;
     }
     warnOnFailure(result);
@@ -113,8 +104,6 @@ async function awaitMemoryPushBounded(
       `[${commandName}] push failed for ${agentId}:`,
       err instanceof Error ? err.message : err,
     );
-  } finally {
-    if (timer) clearTimeout(timer);
   }
 }
 
@@ -477,7 +466,6 @@ export function handleMemoryProtocolCommand(
 
       const memoryRoot = getScopedMemoryFilesystemRoot(parsed.agent_id);
       const limit = parsed.limit ?? 50;
-
       const gitArgs = ["log", `--max-count=${limit}`, "--format=%H|%s|%aI|%an"];
       if (parsed.file_path) {
         gitArgs.push("--", parsed.file_path);
@@ -486,6 +474,7 @@ export function handleMemoryProtocolCommand(
       const { stdout } = await execFileAsync("git", gitArgs, {
         cwd: memoryRoot,
         timeout: 10000,
+        windowsHide: true,
       });
 
       const commits = stdout
@@ -533,7 +522,7 @@ export function handleMemoryProtocolCommand(
         const { stdout } = await execFileAsync(
           "git",
           ["show", `${parsed.ref}:${parsed.file_path}`],
-          { cwd: memoryRoot, timeout: 10000 },
+          { cwd: memoryRoot, timeout: 10000, windowsHide: true },
         );
 
         safeSocketSend(
@@ -585,7 +574,7 @@ export function handleMemoryProtocolCommand(
         const { stdout } = await execFileAsync(
           "git",
           ["show", parsed.sha, "--format=", "--no-color"],
-          { cwd: memoryRoot, timeout: 10000 },
+          { cwd: memoryRoot, timeout: 10000, windowsHide: true },
         );
 
         safeSocketSend(

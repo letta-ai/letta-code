@@ -52,11 +52,16 @@ describe("sandbox failure reporting", () => {
     expect(trackError).toHaveBeenCalledTimes(2);
   });
 
-  test("skips aborted worker turns", () => {
-    reportExternalWorkerTurnFailure({
+  test.each([
+    { harness: "claude-code", error: "The operation was aborted" },
+    { harness: "claude-code", error: "Stopped by parent" },
+    {
       harness: "claude-code",
-      error: "The operation was aborted",
-    });
+      error: "Claude Code process replaced by a new turn",
+    },
+    { harness: "codex", error: "Codex turn interrupted" },
+  ])("skips intentional worker cancellations ($error)", (failure) => {
+    reportExternalWorkerTurnFailure(failure);
     expect(trackError).not.toHaveBeenCalled();
   });
 

@@ -1,5 +1,4 @@
 import { getConversationId, getCurrentAgentId } from "@/agent/context";
-import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import {
   clearSubagentAbortHook,
   completeSubagent,
@@ -54,10 +53,6 @@ import {
 import { prepareExternalWorkerPrompt } from "./external-fork-context";
 import { validateForkPrompt } from "./fork-prompt";
 import { copyGitHubPullRequestTags } from "./github-pull-request-tracker.js";
-import {
-  ensureMemoryRepair,
-  runBackgroundMemoryTask,
-} from "./memory-task-lifecycle";
 import {
   appendToOutputFile,
   assertBackgroundTaskCapacity,
@@ -130,7 +125,6 @@ export interface SpawnBackgroundSubagentTaskArgs {
   environment?: string;
   cloudOptions?: AgentSandboxOptions;
   silentCompletion?: boolean;
-  memoryRepairToken?: string;
   emitCompletionNotification?: boolean;
   claimsParentRuntime?: boolean;
   publishResult?: boolean;
@@ -194,14 +188,6 @@ async function resolveCompletionSummary(
 export function spawnBackgroundSubagentTask(
   args: SpawnBackgroundSubagentTaskArgs,
 ): SpawnBackgroundSubagentTaskResult {
-  if (args.subagentType === "memory" && args.environment?.trim()) {
-    throw new Error(
-      "Memory workers must run on the current machine; omit computer.",
-    );
-  }
-  if (args.subagentType === "memory" && !args.memoryRepairToken) {
-    throw new Error("Memory repair requires an attempt token");
-  }
   assertBackgroundTaskCapacity();
 
   const {
@@ -229,11 +215,9 @@ export function spawnBackgroundSubagentTask(
     environment,
     deps,
   } = args;
-  const silentCompletion =
-    subagentType === "memory" || requestedSilentCompletion;
+  const silentCompletion = requestedSilentCompletion;
   const shouldEmitCompletionNotification =
-    subagentType !== "memory" &&
-    (emitCompletionNotification ?? !silentCompletion);
+    emitCompletionNotification ?? !silentCompletion;
 
   const resolvedParentScope = resolveNotificationScope(parentScope);
   const actingUserId =
@@ -297,72 +281,27 @@ export function spawnBackgroundSubagentTask(
   if (args.observePersistedState)
     observeSubagentState(subagentId, args.observePersistedState());
   const parentAgentIdForSpawn = resolvedParentScope?.agentId;
-  const workerMemoryDir =
-    subagentType === "memory" && resolvedParentScope
-      ? (memoryScope?.primaryRoot ??
-        getScopedMemoryFilesystemRoot(resolvedParentScope.agentId))
-      : undefined;
-  const effectiveMemoryScope =
-    memoryScope ??
-    (workerMemoryDir
-      ? { primaryRoot: workerMemoryDir, writableRoots: [workerMemoryDir] }
-      : undefined);
-  const execute = (
-    assignment = prompt,
-    parentTranscript = transcriptPath,
-    scope = effectiveMemoryScope,
-  ) => {
-    return spawnSubagentFn(
-      subagentType,
-      assignment,
-      model,
-      subagentId,
-      abortController.signal,
-      existingAgentId,
-      existingConversationId,
-      maxTurns,
-      forkedContext,
-      parentAgentIdForSpawn,
-      parentTranscript,
-      resolvedParentScope?.conversationId,
-      scope,
-      systemPromptOverride,
-      environment,
-      actingUserId,
-      args.config,
-      args.clientMessageId,
-      args.cloudOptions,
-    );
-  };
-  const memoryTask =
-    subagentType === "memory" && resolvedParentScope && workerMemoryDir
-      ? runBackgroundMemoryTask({
-          ...resolvedParentScope,
-          memoryDir: workerMemoryDir,
-          assignment: prompt,
-          repairToken: args.memoryRepairToken as string,
-          signal: abortController.signal,
-          subagentId,
-          outputFile,
-          formatHeader: (identity) =>
-            buildTaskResultHeader(subagentType, subagentId, identity),
-          execute,
-          repair: (result) =>
-            ensureMemoryRepair(
-              { ...resolvedParentScope, actingUserId, result },
-              spawnBackgroundSubagentTask,
-            ),
-          getSnapshot: getSubagentSnapshotFn,
-        })
-      : undefined;
-  const unsubscribe = memoryTask?.unsubscribe ?? (() => {});
-  const subagentExecution =
-    memoryTask?.execution ??
-    (subagentType === "memory"
-      ? Promise.reject(
-          new Error("Memory tasks require a parent conversation scope"),
-        )
-      : execute());
+  const subagentExecution = spawnSubagentFn(
+    subagentType,
+    prompt,
+    model,
+    subagentId,
+    abortController.signal,
+    existingAgentId,
+    existingConversationId,
+    maxTurns,
+    forkedContext,
+    parentAgentIdForSpawn,
+    transcriptPath,
+    resolvedParentScope?.conversationId,
+    memoryScope,
+    systemPromptOverride,
+    environment,
+    actingUserId,
+    args.config,
+    args.clientMessageId,
+    args.cloudOptions,
+  );
   const taskLifecycle = subagentExecution
     .then(async (result) => {
       closeTaskProgressLog(subagentId);
@@ -382,7 +321,7 @@ export function spawnBackgroundSubagentTask(
         result,
         result.success ? "success" : "error",
       );
-      writeTaskTranscriptResult(outputFile, result, header, !!memoryTask);
+      writeTaskTranscriptResult(outputFile, result, header);
       scheduleBackgroundTaskCleanup(taskId);
       clearSubagentAbortHook(subagentId);
 
@@ -578,14 +517,10 @@ export function spawnBackgroundSubagentTask(
         existingAgentId,
         existingConversationId,
       ).catch(() => {});
-    })
-    .finally(unsubscribe);
+    });
 
   const swallow = () => undefined;
-  bgTask.completion =
-    subagentType === "memory"
-      ? taskLifecycle
-      : subagentExecution.then(swallow, swallow);
+  bgTask.completion = taskLifecycle.then(swallow, swallow);
   return { taskId, outputFile, subagentId };
 }
 

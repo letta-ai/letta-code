@@ -34,6 +34,7 @@ export async function getProcessStartTime(pid: number): Promise<string | null> {
             {
               env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
               timeout: PROCESS_START_LOOKUP_TIMEOUT_MS,
+              windowsHide: true,
             },
           );
     const started = stdout.trim();
@@ -83,6 +84,7 @@ export function getProcessCommand(pid: number): string | null {
       encoding: "utf-8",
       timeout: 1000,
       stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
     }).trim();
   } catch {
     return null;
