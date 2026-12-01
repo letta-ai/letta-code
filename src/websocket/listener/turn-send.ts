@@ -187,7 +187,7 @@ export async function sendPostStopRetry(
     turnCorrelation: TurnCorrelation;
     noCoalesce?: boolean;
     onConsumeQueuedTurn: (queuedTurn: IncomingMessage) => Promise<void>;
-    onDequeued: (batchId: string, actingUserId: string | null) => void;
+    onDequeued: (batchId: string) => void;
   },
 ): Promise<
   | { kind: "interrupted" }
@@ -212,7 +212,7 @@ export async function sendPostStopRetry(
     await params.onConsumeQueuedTurn(queuedTurn);
     if (params.finishIfInterrupted(runId)) return { kind: "interrupted" };
     params.turnCorrelation.appendDequeuedBatch(dequeuedBatch.batchId);
-    params.onDequeued(dequeuedBatch.batchId, queuedTurn.actingUserId ?? null);
+    params.onDequeued(dequeuedBatch.batchId);
     input = appendQueuedTurnToInput(input, queuedTurn);
     emitDequeuedUserMessage(socket, runtime, queuedTurn, dequeuedBatch);
   }

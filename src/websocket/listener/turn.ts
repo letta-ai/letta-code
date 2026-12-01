@@ -1,4 +1,5 @@
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
+import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import type { ApprovalResult } from "@/agent/approval-execution";
 import { fetchRunErrorInfo } from "@/agent/approval-recovery";
@@ -28,7 +29,6 @@ import type { StopReasonType } from "@/types/protocol_v2";
 import { isCloudApiDeploymentInterrupted } from "@/utils/cloud-api-shutdown";
 import { isDebugEnabled } from "@/utils/debug";
 import { EMPTY_RESPONSE_MAX_RETRIES } from "./constants";
-import { titleUntitledConversation } from "./conversation-title";
 import { getConversationWorkingDirectory } from "./cwd";
 import { emitInterruptApprovals, populateInterruptQueue } from "./interrupts";
 import { getOrCreateConversationPermissionModeStateRef } from "./permission-mode";
@@ -177,12 +177,14 @@ async function handleIncomingMessageInner(
     throw new Error("Cannot continue a turn with a stale lifecycle lease");
   const turnAbortSignal = turnLease.signal;
   const buffers = createBuffers(agentId ?? undefined);
+  let cachedTitleAgent: AgentState | null = null;
   const finalizer = createTurnFinalizer({
     runtime,
     turnLease,
     socket,
     ownership: durabilityOwnership,
     turnCorrelation,
+    getCachedAgent: () => cachedTitleAgent,
     buffers,
     agentId,
     conversationId,
@@ -252,7 +254,7 @@ async function handleIncomingMessageInner(
     const overrideModel = setup.overrideModel;
     let pendingNormalizationInterruptedToolCallIds =
       setup.pendingNormalizationInterruptedToolCallIds;
-    let actingUserId = msg.suppressActingUserFallback ? null : msg.actingUserId;
+    cachedTitleAgent = setup.getCachedAgent();
     const initial = await startTurnInput({
       conversationId,
       agentId,
@@ -264,7 +266,7 @@ async function handleIncomingMessageInner(
       preparedToolContext: setup.preparedToolContext.preparedToolContext,
       overrideModel,
       responseFormat: msg.responseFormat,
-      getActingUserId: () => actingUserId,
+      getActingUserId: () => durabilityOwnership.actingUserId,
       getInput: () => turnInput,
       getInterruptedToolCallIds: () =>
         pendingNormalizationInterruptedToolCallIds,
@@ -385,9 +387,7 @@ async function handleIncomingMessageInner(
           conversationId,
           workingDirectory: turnWorkingDirectory,
           permissionMode: turnPermissionModeState.mode,
-          actingUserId: msg.suppressActingUserFallback
-            ? null
-            : msg.actingUserId,
+          actingUserId: durabilityOwnership.actingUserId,
           assistantMessage: findLastAssistantText(transcriptLines),
           transcriptLines,
           getCachedAgent: setup.getCachedAgent,
@@ -401,7 +401,6 @@ async function handleIncomingMessageInner(
         ) {
           break;
         }
-        void titleUntitledConversation(conversationId, actingUserId);
         finishTurn({
           stopReason: "end_turn",
           agentId,
@@ -712,9 +711,8 @@ async function handleIncomingMessageInner(
               recoveryLineageId,
               recoveryEvidenceWriter,
             }).onConsumeQueuedTurn,
-            onDequeued: (batchId, queuedActingUserId) => {
+            onDequeued: (batchId) => {
               activeDequeuedBatchId = batchId;
-              actingUserId = queuedActingUserId;
             },
           });
           if (retry.kind === "interrupted") break;

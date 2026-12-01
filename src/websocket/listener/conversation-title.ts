@@ -13,12 +13,18 @@ import {
 } from "@/providers/byok-providers";
 import { debugWarn } from "@/utils/debug";
 
+const pendingConversationTitles = new Set<string>();
+
 export async function titleUntitledConversation(
   conversationId: string,
   actingUserId: string | null | undefined = process.env[ACTING_USER_ID_ENV],
+  agentId?: string | null,
+  cachedAgent?: Parameters<typeof getModelHandleFromAgent>[0] | null,
 ): Promise<void> {
   if (conversationId === "default" || !getConversationTitleSettings().enabled)
     return;
+  if (pendingConversationTitles.has(conversationId)) return;
+  pendingConversationTitles.add(conversationId);
   try {
     const backend = getBackend();
     if (backend.capabilities.localModelCatalog) return;
@@ -37,7 +43,14 @@ export async function titleUntitledConversation(
       options,
     );
     if (!messages.length) return;
-    const model = getModelHandleFromAgent(conversation);
+    let model = getModelHandleFromAgent(conversation);
+    if (!model && cachedAgent) model = getModelHandleFromAgent(cachedAgent);
+    if (!model && agentId) {
+      const agent = await backend
+        .retrieveAgent(agentId, undefined, options)
+        .catch(() => null);
+      if (agent) model = getModelHandleFromAgent(agent);
+    }
     const summaryModel =
       model &&
       isByokHandleForSelector(
@@ -62,5 +75,7 @@ export async function titleUntitledConversation(
     );
   } catch (error) {
     debugWarn("title", `Failed to title conversation: ${error}`);
+  } finally {
+    pendingConversationTitles.delete(conversationId);
   }
 }
