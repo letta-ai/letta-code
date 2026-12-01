@@ -34,19 +34,15 @@ export function createConnectionTurnProcessor(
       queuedTurn.agentId,
       queuedTurn.conversationId,
     );
-    if (!queuedTurn.connectionId) {
-      await handleIncomingMessage(
-        queuedTurn,
-        getOrCreateProcessTransport(runtime),
-        scopedRuntime,
-        undefined,
-        undefined,
-        dequeuedBatch.batchId,
-      );
-      return;
-    }
-    const connection = runtime.connections.get(queuedTurn.connectionId);
-    if (!connection || connection.cancellation.signal.aborted) {
+    const origin = queuedTurn.connectionId
+      ? runtime.connections.get(queuedTurn.connectionId)
+      : undefined;
+    const connection = origin?.cancellation.signal.aborted ? undefined : origin;
+    if (
+      queuedTurn.connectionId &&
+      !connection &&
+      !queuedTurn.appServerSubmission
+    ) {
       const discardedClientMessageIds =
         scopedRuntime.dequeuedClientMessageIdsByBatchId.get(
           dequeuedBatch.batchId,
@@ -73,8 +69,8 @@ export function createConnectionTurnProcessor(
       queuedTurn,
       getOrCreateProcessTransport(runtime),
       scopedRuntime,
-      connection.options.onStatusChange,
-      connection.id,
+      connection?.options.onStatusChange,
+      connection?.id,
       dequeuedBatch.batchId,
     );
   };
@@ -102,10 +98,7 @@ export function cleanupListenerConnection(
             conversation_id: conversationRuntime.conversationId,
           }).find((connection) => connection.id !== connectionId)?.id ?? null;
       } else if (!hasEligibleFailover) {
-        const awaitsRotatingTerminalHandoff =
-          closingConnection?.options.connectionIdCanResume === false &&
-          conversationRuntime.pendingTerminalDeliveryCount > 0;
-        if (awaitsRotatingTerminalHandoff) {
+        if (closingConnection?.options.connectionIdCanResume === false) {
           conversationRuntime.activeConnectionId = null;
         } else {
           conversationRuntime.turnLifecycle.requestCancellation({

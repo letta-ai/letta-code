@@ -13,6 +13,10 @@ import {
   createConnectionTurnProcessor,
 } from "./connection-lifecycle";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import {
+  registerRuntimeExternalTools,
+  resolveRuntimeToolContextOptions,
+} from "./external-tools";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import {
   commitInputDisposition,
@@ -21,7 +25,10 @@ import {
   ordinaryInputIdentity,
   reserveInputDisposition,
 } from "./input-disposition";
+import { routeInputFrame } from "./input-frame-router";
 import { createRuntime } from "./lifecycle";
+import { consumeQueuedTurn } from "./queue";
+import { setActiveRuntime } from "./runtime";
 import type { StartListenerOptions } from "./types";
 
 class MockSocket extends EventEmitter {
@@ -165,6 +172,123 @@ describe("listener connection lifecycle", () => {
     expect(loadDurableQueuedInputEntries(runtime)).toMatchObject([
       { disposition: "queued", payload: { identity } },
     ]);
+  });
+
+  test("accepted input keeps its tool policy when its submitter disconnects behind another turn", async () => {
+    const listener = createRuntime();
+    listener.acceptedInputDispositionLedger =
+      createAcceptedInputDispositionLedger();
+    const scope = { agent_id: "agent-1", conversation_id: "conv-1" };
+    const scoped = getOrCreateScopedRuntime(
+      listener,
+      scope.agent_id,
+      scope.conversation_id,
+    );
+    const socket = new MockSocket() as unknown as WebSocket;
+    const opts = { ...makeOptions("submitter"), connectionIdCanResume: false };
+    for (const id of ["submitter", "peer"]) {
+      openListenerConnection({
+        runtime: listener,
+        connectionId: id,
+        writer:
+          id === "submitter"
+            ? socket
+            : (new MockSocket() as unknown as WebSocket),
+        options: { ...opts, connectionId: id },
+      });
+      markListenerConnectionInitialized(listener, id);
+      subscribeListenerConnection(listener, id, scope);
+      registerRuntimeExternalTools(listener, id, scope, [], {
+        allowlist: [id === "submitter" ? "Read" : "Write"],
+      });
+    }
+    scoped.turnLifecycle.begin({
+      origin: "message",
+      workingDirectory: process.cwd(),
+    });
+    scoped.activeConnectionId = "peer";
+    setActiveRuntime(listener);
+    try {
+      const acknowledgments: unknown[] = [];
+      await routeInputFrame({
+        runtime: listener,
+        socket,
+        connectionId: "submitter",
+        opts,
+        parsed: {
+          type: "input",
+          request_id: "queued",
+          runtime: scope,
+          payload: {
+            kind: "create_message",
+            messages: [
+              {
+                role: "user",
+                content: "read",
+                client_message_id: "cm-queued-policy",
+              },
+            ],
+          },
+        },
+        processQueuedTurn: async () => {
+          throw new Error("busy peer");
+        },
+        getOrCreateScopedRuntime,
+        handleApprovalResponseInput: async () => false,
+        stampInboundUserMessageOtids: (input) => input,
+        safeSocketSend: (_socket, frame) => {
+          acknowledgments.push(frame);
+          return true;
+        },
+        runDetachedListenerTask: (_name, task) => void task(),
+        trackListenerError: (_type, error) => {
+          throw error;
+        },
+        processIncomingMessage: async () => {
+          throw new Error("expected queue");
+        },
+      });
+      await scoped.messageQueue;
+      expect(acknowledgments).toContainEqual(
+        expect.objectContaining({ type: "input_accepted", accepted: true }),
+      );
+      registerRuntimeExternalTools(listener, "submitter", scope, [], {
+        allowlist: [],
+      });
+      cleanupListenerConnection(listener, "submitter");
+      const turn = consumeQueuedTurn(scoped)?.queuedTurn;
+      if (!turn) throw new Error("accepted input missing");
+      expect(
+        resolveRuntimeToolContextOptions(
+          listener,
+          scope,
+          turn.connectionId,
+          turn,
+        ).clientToolAllowlist,
+      ).toEqual(["Read"]);
+    } finally {
+      cleanupListenerConnection(listener, "peer");
+      setActiveRuntime(null);
+    }
+  });
+
+  test("closing the last App Server socket keeps its turn live for reconnect", () => {
+    const listener = createRuntime();
+    openListenerConnection({
+      runtime: listener,
+      connectionId: "origin",
+      writer: new MockSocket() as never,
+      options: { ...makeOptions("origin"), connectionIdCanResume: false },
+    });
+    const scoped = getOrCreateScopedRuntime(listener, "agent", "conv");
+    const lease = scoped.turnLifecycle.begin({
+      origin: "message",
+      workingDirectory: process.cwd(),
+    });
+    scoped.activeConnectionId = "origin";
+    cleanupListenerConnection(listener, "origin");
+    expect(lease.signal.aborted).toBe(false);
+    expect(scoped.activeConnectionId).toBeNull();
   });
 
   test("connection cleanup preserves other subscribers", () => {

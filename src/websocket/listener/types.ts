@@ -30,6 +30,7 @@ import type {
   ExternalToolCallResult,
   LoopStatus,
   RuntimeScope,
+  RuntimeToolPolicy,
   StopReasonType,
   TeleportContinuation,
 } from "@/types/protocol_v2";
@@ -84,6 +85,11 @@ export type SyncReplayOptions = {
   connectionId?: string;
 };
 
+export interface RuntimeToolOwner {
+  connectionId?: ListenerConnectionId;
+  toolPolicy?: RuntimeToolPolicy;
+}
+
 export interface IncomingMessage {
   receivedAt?: number;
   type: "message";
@@ -92,6 +98,10 @@ export interface IncomingMessage {
   conversationId?: string;
   noCoalesce?: boolean;
   processOwnedTurn?: boolean;
+  appServerSubmission?: {
+    connectionId: ListenerConnectionId;
+    toolOwner: RuntimeToolOwner;
+  };
   imageFailureMode?: "strict" | "drop";
   clientToolAllowlist?: string[];
   clientToolset?: ClientToolsetConfig;

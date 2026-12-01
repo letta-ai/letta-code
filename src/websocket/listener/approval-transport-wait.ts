@@ -1,3 +1,31 @@
+import { isListenerTransportOpen, type ListenerTransport } from "./transport";
+import type { ConversationRuntime, ListenerConnectionState } from "./types";
+
+export function isApprovalDeliveryReady(
+  runtime: ConversationRuntime,
+  socket: ListenerTransport,
+  originConnectionId: string | undefined,
+  originConnectionCanResume: boolean,
+  scopedSubscribers: ListenerConnectionState[],
+  getDeliveryOwnerId: () => string | null,
+): boolean {
+  const listener = runtime.listener;
+  if (
+    originConnectionCanResume === false &&
+    socket === listener.processTransport
+  )
+    return scopedSubscribers.length > 0;
+  const deliveryOwnerId = runtime.activeConnectionId ?? originConnectionId;
+  if (deliveryOwnerId) {
+    if (!listener.connections.has(deliveryOwnerId))
+      return scopedSubscribers.length > 0 && getDeliveryOwnerId() !== null;
+    return scopedSubscribers.some(
+      (connection) => connection.id === deliveryOwnerId,
+    );
+  }
+  return scopedSubscribers.length > 0 || isListenerTransportOpen(socket);
+}
+
 export type ApprovalTransportOpenResult = "open" | "interrupted";
 
 export type WaitForApprovalTransportOpen = (

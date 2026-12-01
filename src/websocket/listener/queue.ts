@@ -278,9 +278,8 @@ export function consumeQueuedTurn(
     }
 
     if (item.kind === "message") {
-      const itemConnectionId = runtime.queuedMessagesByItemId.get(
-        item.id,
-      )?.connectionId;
+      const itemConnectionId =
+        incoming?.appServerSubmission?.connectionId ?? incoming?.connectionId;
       if (
         batchConnectionId !== undefined &&
         itemConnectionId !== undefined &&
@@ -455,10 +454,12 @@ function resolveQueuePumpTransport(
   socket: ListenerTransport,
 ): ListenerTransport | null {
   const first = runtime.queueRuntime.peekReady()[0];
+  const incoming = first && runtime.queuedMessagesByItemId.get(first.id);
   if (
-    first?.kind === "message" &&
-    first.noCoalesce === true &&
-    runtime.queuedMessagesByItemId.get(first.id)?.processOwnedTurn === true
+    incoming?.appServerSubmission ||
+    (first?.kind === "message" &&
+      first.noCoalesce &&
+      incoming?.processOwnedTurn)
   ) {
     return getOrCreateProcessTransport(runtime.listener);
   }

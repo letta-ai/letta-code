@@ -29,9 +29,11 @@ import { createConnectionRequestKey } from "@/websocket/listener/connection";
 import { getConversationRuntimeKey } from "@/websocket/listener/runtime";
 import { isListenerTransportOpen } from "@/websocket/listener/transport";
 import type {
+  IncomingMessage,
   ListenerConnectionId,
   ListenerConnectionState,
   ListenerRuntime,
+  RuntimeToolOwner,
 } from "@/websocket/listener/types";
 
 const EXTERNAL_TOOL_CALL_TIMEOUT_MS = 5 * 60 * 1000;
@@ -455,7 +457,7 @@ export function resolveRuntimeToolOwner(
   runtime: ListenerRuntime,
   runtimeScope: RuntimeScope<string | null>,
   submittingConnectionId?: ListenerConnectionId,
-): { connectionId?: ListenerConnectionId; toolPolicy?: RuntimeToolPolicy } {
+): RuntimeToolOwner {
   const registeredTools = registeredToolsByRuntime.get(runtime);
   const runtimeKey = getRuntimeKey(runtimeScope);
   const registrationFor = (connectionId: ListenerConnectionId) =>
@@ -501,9 +503,12 @@ export function resolveRuntimeToolContextOptions(
   runtime: ListenerRuntime,
   scope: RuntimeScope<string | null>,
   connectionId?: ListenerConnectionId,
-  overrides: TurnToolSelection = {},
+  overrides: TurnToolSelection &
+    Pick<IncomingMessage, "appServerSubmission"> = {},
 ) {
-  const owner = resolveRuntimeToolOwner(runtime, scope, connectionId);
+  const owner =
+    overrides.appServerSubmission?.toolOwner ??
+    resolveRuntimeToolOwner(runtime, scope, connectionId);
   const selection = resolveTurnToolSelection(overrides, owner.toolPolicy);
   return {
     externalToolOwnerConnectionId: owner.connectionId,
