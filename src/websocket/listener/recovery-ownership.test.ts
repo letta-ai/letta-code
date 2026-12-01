@@ -428,3 +428,48 @@ test("an ownership lookup cannot resume a runtime removed by a completed delete"
   });
   expect(eligible).toBe(false);
 });
+
+test.each(["complete", "release"] as const)(
+  "deletion waits for claim acquisition, ownership and %s",
+  async (settle) => {
+    const value = runtime();
+    const acquired = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<void>();
+    const deleted: string[] = [];
+    const remove = (id: string) =>
+      deleteConversationFromListener(
+        {
+          async deleteConversation(id) {
+            deleted.push(id);
+          },
+        },
+        id,
+        value.listener,
+      );
+    const acquiring = acquireRecoveryClaim(value, undefined, {
+      async request(_agentId, body) {
+        if (body.action === "acquire") {
+          await acquired.promise;
+          return { token: "token", fence: 1, expires_at: Date.now() + 15000 };
+        }
+        await settled.promise;
+        return { completed: true, released: true };
+      },
+    });
+    await expect(remove(value.conversationId)).rejects.toThrow("pending work");
+    acquired.resolve();
+    const claim = await acquiring;
+    if (!claim?.owned) throw Error("expected a live recovery claim");
+    expect(value.turnLifecycle.kind).toBe("idle");
+    expect(evictConversationRuntimeIfIdle(value)).toBe(false);
+    await expect(remove(value.conversationId)).rejects.toThrow("pending work");
+    await remove("sibling");
+    const settling = claim[settle]();
+    await expect(remove(value.conversationId)).rejects.toThrow("pending work");
+    expect(deleted).toEqual(["sibling"]);
+    settled.resolve();
+    await settling;
+    await remove(value.conversationId);
+    expect(deleted).toEqual(["sibling", value.conversationId]);
+  },
+);

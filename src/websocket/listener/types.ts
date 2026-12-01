@@ -273,6 +273,7 @@ export type AcceptedInputDispositionEntry = {
 };
 
 export type ActiveRecoveryClaim = {
+  readonly conversationId: string;
   readonly connectionId: string;
   readonly connectionGeneration: string;
   readonly owned: boolean;

@@ -176,8 +176,39 @@ function cancelWorktreeWatcherIdleStop(
   }
 }
 
+const pendingRecoveryRequests = new WeakMap<
+  ListenerRuntime,
+  Set<{ id: string }>
+>();
+
+export function trackRecoveryRequest(runtime: ConversationRuntime): () => void {
+  const listener = runtime.listener;
+  let requests = pendingRecoveryRequests.get(listener);
+  if (!requests) {
+    requests = new Set();
+    pendingRecoveryRequests.set(listener, requests);
+  }
+  const request = { id: runtime.conversationId };
+  requests.add(request);
+  return () => requests.delete(request);
+}
+
+export function conversationHasRecoveryWork(
+  listener: ListenerRuntime,
+  id: string,
+): boolean {
+  for (const claim of listener.activeRecoveryClaims ?? []) {
+    if (claim.conversationId === id) return true;
+  }
+  for (const request of pendingRecoveryRequests.get(listener) ?? []) {
+    if (request.id === id) return true;
+  }
+  return false;
+}
+
 export function conversationHasWork(runtime: ConversationRuntime): boolean {
   return (
+    conversationHasRecoveryWork(runtime.listener, runtime.conversationId) ||
     runtime.turnLifecycle.kind !== "idle" ||
     (runtime.expectedTeleportId !== null &&
       (runtime.expectedTeleportExpiresAt === null ||

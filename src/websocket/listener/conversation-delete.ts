@@ -4,6 +4,7 @@ import { rejectPendingApprovalResolvers } from "./approval";
 import { forgetConversationSubscriptions } from "./connection";
 import {
   clearConversationRuntimeState,
+  conversationHasRecoveryWork,
   conversationHasWork,
   getActiveRuntime,
   removeConversationRuntime,
@@ -26,7 +27,10 @@ export async function deleteConversationFromListener(
         (runtime) => runtime.conversationId === id,
       );
     const initialRuntimes = runtimes();
-    if (initialRuntimes.some(conversationHasWork))
+    if (
+      (listener && conversationHasRecoveryWork(listener, id)) ||
+      initialRuntimes.some(conversationHasWork)
+    )
       throw new ConversationBusyError("Conversation has pending work");
     await backend.deleteConversation(id);
     if (listener) forgetConversationSubscriptions(listener, id);

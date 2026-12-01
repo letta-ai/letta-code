@@ -1,7 +1,7 @@
 import { getAgentRuntimeStatus } from "@/backend/api/agents";
 import { ApiRequestError, apiRequest } from "@/backend/api/request";
 import { debugWarn } from "@/utils/debug";
-import { isConversationDeleting } from "./runtime";
+import { isConversationDeleting, trackRecoveryRequest } from "./runtime";
 import {
   isInboundTeleportExpected,
   isRuntimeTeleportPending,
@@ -279,7 +279,9 @@ export async function acquireRecoveryClaim(
   if (!connectionId?.startsWith("conn-")) return null;
   if (!connectionGeneration) return null;
   if (!runtime.agentId) return null;
+  if (hasRecoveryHandoff(runtime)) return null;
   const request = dependencies.request ?? defaultRecoveryClaimRequest;
+  const finishAcquisition = trackRecoveryRequest(runtime);
   const now = dependencies.now ?? Date.now;
   try {
     const requestedAt = now();
@@ -323,7 +325,14 @@ export async function acquireRecoveryClaim(
       connectionGeneration,
       response.token,
       response.fence,
-      request,
+      async (agentId, body) => {
+        const finish = trackRecoveryRequest(runtime);
+        try {
+          return await request(agentId, body);
+        } finally {
+          finish();
+        }
+      },
       dependencies.schedule ??
         ((callback, delay) => setTimeout(callback, delay)),
       dependencies.cancel ??
@@ -347,6 +356,8 @@ export async function acquireRecoveryClaim(
     }
     debugWarn("recovery", "Recovery claim acquisition failed", error);
     return null;
+  } finally {
+    finishAcquisition();
   }
 }
 
