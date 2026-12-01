@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { Writable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import {
@@ -400,7 +401,30 @@ export async function startTraceProxy(options: {
         target.destroy();
       }
     });
-    req.pipe(target);
+    if (process.versions.bun === "1.3.14") {
+      const contentLength = Number(req.headers["content-length"]);
+      let completeBody: Buffer | undefined;
+      const upload = new Writable({
+        write(chunk: Buffer, _encoding, callback) {
+          if (chunk.length === contentLength) {
+            completeBody = chunk;
+            callback();
+            return;
+          }
+          target.once("drain", () => queueMicrotask(callback));
+          target.write(chunk);
+        },
+        final(callback) {
+          target.end(completeBody, callback);
+        },
+      });
+      const stopUpload = () => upload.destroy();
+      target.once("error", stopUpload);
+      target.once("close", stopUpload);
+      req.pipe(upload);
+    } else {
+      req.pipe(target);
+    }
   });
   if (options.harness === "codex") {
     server.on("upgrade", (_request, socket) => {
