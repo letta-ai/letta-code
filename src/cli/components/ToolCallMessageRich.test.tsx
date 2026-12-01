@@ -45,6 +45,46 @@ function renderResult(
   return frame;
 }
 
+test("remote Memory renders file and directory read summaries", () => {
+  const cases = [
+    {
+      path: "people/ada.md",
+      body: ["first line", "second line", "third line"],
+      summary: "Read 3 lines",
+    },
+    {
+      path: "people",
+      body: [
+        "# People",
+        "",
+        "Memory directory: /home/user/.letta/memory",
+        "Paths in this memory are relative to the memory directory.",
+        "<memory_files>",
+        "  <file>people/ada.md</file>",
+        "</memory_files>",
+        "<deferred-memory>",
+        "  <directory>people/team</directory>",
+        "</deferred-memory>",
+      ],
+      summary: "Read index + 1 file, 1 dir",
+    },
+  ];
+
+  for (const { path, body, summary } of cases) {
+    const result = [
+      `<memory_content path="${path}">`,
+      ...body,
+      "</memory_content>",
+    ].join("\n");
+    const output = renderResult("Memory", { path }, result);
+
+    expect(output).toContain("Read memory");
+    expect(output).toContain(summary);
+    expect(output).not.toContain("<memory_content");
+    expect(output).not.toContain(body[0] ?? "");
+  }
+});
+
 test("remote file edits and writes render diffs from tool arguments", () => {
   const cases = [
     {
