@@ -134,31 +134,27 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
   const requireHarness = requiresSubagentHarnessType(env);
   if (!computer && !requireHarness) return TaskSchema;
 
-  const properties = { ...TaskSchema.properties };
+  const schema = { ...TaskSchema, properties: { ...TaskSchema.properties } };
   if (requireHarness) {
-    properties.harness = {
-      ...properties.harness,
+    schema.required = [...new Set([...TaskSchema.required, "harness"])];
+    schema.properties.harness = {
+      ...schema.properties.harness,
       description:
-        "The harness that executes the task. Required unless subagent_type is set. The harness must be installed on the computer.",
+        "The harness that executes the task (requires the harness to be installed on the computer). Ignored when subagent_type is set.",
     };
   }
-  if (!computer) return { ...TaskSchema, properties };
+  if (!computer) return schema;
 
   const destination =
     computer.toLowerCase() === "cloud"
       ? "a fresh Cloud sandbox, where this machine's files are unavailable"
       : `the connected computer ${JSON.stringify(computer)}; unless that is this machine, this machine's files are unavailable there`;
 
-  return {
-    ...TaskSchema,
-    properties: {
-      ...properties,
-      computer: {
-        ...TaskSchema.properties.computer,
-        description: `Omitting computer sends subagents to ${destination}. memory and recall subagents always stay on this machine. Pass "local" to stay on this machine, "cloud" for a fresh Cloud sandbox, or a connected computer ID or name. Prefer a stable device ID or computer name; ephemeral connection IDs are also supported to pin a specific listener. Fails fast if the device is offline or does not support routing.`,
-      },
-    },
+  schema.properties.computer = {
+    ...schema.properties.computer,
+    description: `Omitting computer sends subagents to ${destination}. memory and recall subagents always stay on this machine. Pass "local" to stay on this machine, "cloud" for a fresh Cloud sandbox, or a connected computer ID or name. Prefer a stable device ID or computer name; ephemeral connection IDs are also supported to pin a specific listener. Fails fast if the device is offline or does not support routing.`,
   };
+  return schema;
 }
 
 function execCommandDescription(): string {

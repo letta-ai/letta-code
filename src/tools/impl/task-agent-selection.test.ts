@@ -1,5 +1,8 @@
 import { expect, test } from "bun:test";
-import { resolveTaskAgentSelection } from "./task-agent-selection";
+import {
+  applySubagentPreset,
+  resolveTaskAgentSelection,
+} from "./task-agent-selection";
 
 test("requires a harness or preset when explicit selection is enabled", () => {
   const previous = process.env.REQUIRE_SUBAGENT_HARNESS_TYPE;
@@ -12,6 +15,20 @@ test("requires a harness or preset when explicit selection is enabled", () => {
     expect(resolveTaskAgentSelection({ subagent_type: "recall" })).toEqual({
       selection: { kind: "letta", subagentType: "recall" },
     });
+    const presetArgs = {
+      description: "Recall prior work",
+      harness: "letta" as const,
+      subagent_type: "recall",
+    };
+    const presetSelection = {
+      selection: { kind: "letta" as const, subagentType: "recall" },
+    };
+    expect(resolveTaskAgentSelection(presetArgs)).toEqual(presetSelection);
+    const normalizedPreset = applySubagentPreset(presetArgs);
+    expect(normalizedPreset.harness).toBeUndefined();
+    expect(resolveTaskAgentSelection(normalizedPreset)).toEqual(
+      presetSelection,
+    );
     expect(resolveTaskAgentSelection({ harness: "letta" })).toEqual({
       selection: { kind: "letta", subagentType: "fork" },
     });

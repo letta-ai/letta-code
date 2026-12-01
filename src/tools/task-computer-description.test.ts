@@ -30,18 +30,22 @@ test("describes where an Agent launch with no computer will run", () => {
   expect(remote).toContain("Prefer a stable device ID or computer name");
 });
 
-test("describes explicit harness selection while keeping presets schema-valid", () => {
+test("requires an explicit harness only when enabled", () => {
   const schema = buildTaskSchema({
     REQUIRE_SUBAGENT_HARNESS_TYPE: "TrUe",
     [DEFAULT_SUBAGENT_COMPUTER_ENV_VAR]: "cloud",
   });
   expect(schema.properties.harness.description).toContain(
-    "Required unless subagent_type is set.",
+    "Ignored when subagent_type is set.",
   );
   expect(schema.properties.harness.description).not.toContain(
     "Defaults to letta",
   );
-  expect(schema.required).not.toContain("harness");
+  expect(schema.required).toEqual(["description", "harness"]);
+  expect(
+    buildTaskSchema({ REQUIRE_SUBAGENT_HARNESS_TYPE: "1" }).required,
+  ).toContain("harness");
+  expect(buildTaskSchema({}).required).not.toContain("harness");
   expect(schema.properties.computer.description).toContain(
     "Omitting computer sends subagents to a fresh Cloud sandbox",
   );
