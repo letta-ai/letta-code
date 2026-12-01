@@ -627,15 +627,6 @@ export async function landMemoryWorktreeUnlocked(
   };
 }
 
-export async function landMemoryWorktree(
-  worktree: ReflectionMemoryWorktree,
-  options: LandMemoryWorktreeOptions = {},
-): Promise<LandMemoryWorktreeResult> {
-  return withMemoryOperation(worktree.parentMemoryDir, () =>
-    landMemoryWorktreeUnlocked(worktree, options),
-  );
-}
-
 export async function finalizeReflectionMemoryWorktreeUnlocked(
   worktree: ReflectionMemoryWorktree,
   options: ReflectionMemoryWorktreeFinalizeOptions,

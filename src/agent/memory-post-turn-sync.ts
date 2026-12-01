@@ -3,12 +3,13 @@ import {
   listAttachedAgentRepositories,
 } from "@/agent/attached-repositories";
 import { getAuthToken } from "@/agent/memory-auth";
+import { recompileMemoryPromptIfSupported } from "@/agent/memory-repair";
 import {
   type MemorySyncResult,
   type SyncMemoryRepoParams,
   syncMemoryRepo,
 } from "@/agent/memory-sync";
-import { recompileAgentSystemPrompt } from "@/agent/modify";
+import type { recompileAgentSystemPrompt } from "@/agent/modify";
 import { resolveEffectiveAgentId } from "@/agent/subagents/ephemeral-subagent";
 import { isMemoryWorkerSession } from "@/agent/subagents/memory-worker-session";
 import { getBackend } from "@/backend";
@@ -90,25 +91,6 @@ async function reportSyncResult(
     await emitWarning?.(line);
   } else {
     debugLog("memfs-git", line);
-  }
-}
-
-async function recompileIfSupported(
-  conversationId: string,
-  agentId: string,
-  recompile?: typeof recompileAgentSystemPrompt,
-): Promise<void> {
-  try {
-    if (recompile || getBackend().capabilities.promptRecompile) {
-      await (recompile ?? recompileAgentSystemPrompt)(conversationId, agentId);
-    }
-  } catch (error) {
-    debugWarn(
-      "memfs-git",
-      `System prompt recompile failed after memory sync: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
   }
 }
 
@@ -220,10 +202,11 @@ export async function runPostTurnMemorySync(
         params.onMemoryPushed?.();
       }
       if (result.remoteChangesLanded) {
-        await recompileIfSupported(
+        await recompileMemoryPromptIfSupported(
           params.conversationId ?? "default",
           params.agentId,
           dependencies.recompile,
+          "memfs-git",
         );
       }
       await reportSyncResult(result, params.emitWarning);

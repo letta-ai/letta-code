@@ -321,7 +321,7 @@ export function spawnBackgroundSubagentTask(
         result,
         result.success ? "success" : "error",
       );
-      writeTaskTranscriptResult(outputFile, result, header, false);
+      writeTaskTranscriptResult(outputFile, result, header);
       scheduleBackgroundTaskCleanup(taskId);
       clearSubagentAbortHook(subagentId);
 

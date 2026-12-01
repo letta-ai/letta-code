@@ -6,7 +6,7 @@ import { debugLog, debugWarn } from "@/utils/debug";
 
 type InProgressOperation = "rebase" | "merge" | "cherry-pick" | "revert";
 
-async function tryRevParse(
+export async function tryRevParse(
   repoDir: string,
   ref: string,
 ): Promise<string | null> {

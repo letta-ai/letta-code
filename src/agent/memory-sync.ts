@@ -20,7 +20,10 @@ import {
   runGitWithRetry,
   validateAgentRepositoryName,
 } from "@/agent/memory-git";
-import { abortUnfinishedLiveOperationPreservingEdits } from "@/agent/memory-live-abort";
+import {
+  abortUnfinishedLiveOperationPreservingEdits,
+  tryRevParse,
+} from "@/agent/memory-live-abort";
 import { claimMemoryOperation } from "@/agent/memory-operation";
 import {
   checkAndClaimRepairMarkerUnlocked,
@@ -110,24 +113,6 @@ interface HeadRemoteComparison {
 }
 
 const REMOTE_REF_MISSING_RE = /couldn't find remote ref/i;
-
-async function tryRevParse(
-  repoDir: string,
-  ref: string,
-): Promise<string | null> {
-  try {
-    const { stdout } = await runGit(repoDir, [
-      "rev-parse",
-      "--verify",
-      "--quiet",
-      ref,
-    ]);
-    const value = stdout.trim();
-    return value.length > 0 ? value : null;
-  } catch {
-    return null;
-  }
-}
 
 async function compareHeadWithOriginMain(
   repoDir: string,

@@ -86,7 +86,6 @@ export type ReflectionLaunchSkippedReason =
   | "already_active"
   | "configuration_error"
   | "retry_backoff"
-  | "parent_dirty"
   | "no_payload"
   | "error";
 
@@ -111,8 +110,6 @@ export function getReflectionLaunchSkippedMessage(
       return surface === "listener"
         ? "No new transcript content to reflect on for this conversation."
         : "No new transcript content to reflect on.";
-    case "parent_dirty":
-      return "Parent memory has uncommitted changes; commit or discard them before reflecting.";
     case "error":
     case "windows_disabled":
     case "retry_backoff":

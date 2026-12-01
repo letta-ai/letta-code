@@ -1284,26 +1284,6 @@ export async function getMemoryConflictSummary(
   return parts.join("; ");
 }
 
-export async function getMemoryAheadBehind(
-  memoryDir: string,
-): Promise<{ ahead: number; behind: number } | null> {
-  try {
-    const { stdout } = await runGit(memoryDir, [
-      "rev-list",
-      "--left-right",
-      "--count",
-      "HEAD...@{u}",
-    ]);
-    const [aheadRaw, behindRaw] = stdout.trim().split(/\s+/);
-    return {
-      ahead: Number.parseInt(aheadRaw ?? "0", 10) || 0,
-      behind: Number.parseInt(behindRaw ?? "0", 10) || 0,
-    };
-  } catch {
-    return null;
-  }
-}
-
 export async function addGitMemoryTag(
   agentId: string,
   prefetchedAgent?: { tags?: string[] | null },

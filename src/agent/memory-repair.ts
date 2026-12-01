@@ -106,7 +106,7 @@ export async function checkAndClaimRepairMarkerUnlocked(
   return "claimed";
 }
 
-export async function markRepairGaveUpUnlocked(
+async function markRepairGaveUpUnlocked(
   liveDir: string,
   signature: string,
 ): Promise<void> {
@@ -131,7 +131,7 @@ export async function markRepairGaveUpUnlocked(
   );
 }
 
-export async function clearRepairMarkerUnlocked(
+async function clearRepairMarkerUnlocked(
   liveDir: string,
   signature: string,
 ): Promise<void> {
@@ -203,10 +203,11 @@ function buildRepairPrompt(params: {
   ].join("\n");
 }
 
-async function recompileAfterPrimaryRepair(
+export async function recompileMemoryPromptIfSupported(
   conversationId: string,
   agentId: string,
   recompile?: typeof recompileAgentSystemPrompt,
+  logScope = "memory-repair",
 ): Promise<void> {
   try {
     if (recompile || getBackend().capabilities.promptRecompile) {
@@ -214,8 +215,8 @@ async function recompileAfterPrimaryRepair(
     }
   } catch (error) {
     debugWarn(
-      "memory-repair",
-      `System prompt recompile failed after memory repair: ${
+      logScope,
+      `System prompt recompile failed after memory update: ${
         error instanceof Error ? error.message : String(error)
       }`,
     );
@@ -348,7 +349,7 @@ export async function launchMemoryRepair(
     }
 
     if (!params.repositoryName) {
-      await recompileAfterPrimaryRepair(
+      await recompileMemoryPromptIfSupported(
         conversationId,
         params.agentId,
         params.recompile,
