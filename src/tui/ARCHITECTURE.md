@@ -22,7 +22,9 @@ src/tui/  ──▶  TuiSession (session-port.ts)  ──▶  TerminalSession (s
   UI consumes: `snapshot()`, `subscribe()`, and the action methods (`send`,
   `decide`, `answer`, `interrupt`, `selectModel`, `select`, pickers, skills,
   memory, queue recall, permission mode, `connect`, `close`).
-  `TerminalSession` satisfies it structurally; tests use a small fake.
+  `TerminalSession` satisfies it structurally; tests use a small fake
+  (`src/test-utils/tui-fake-session.ts`) and a headless xterm
+  (`src/test-utils/tui-virtual-terminal.ts`).
 - `TerminalSession` keeps owning history reconciliation, optimistic echoes,
   approval FIFO, queue and subagent events, and model catalog state. Nothing in
   `src/tui/` re-implements those.
@@ -69,7 +71,7 @@ All files are `kebab-case.ts`, at most 1,000 lines, tests collocated.
 | `composer.ts` | `ComposerEditor` (extends pi-tui `Editor`) with safe submit. |
 | `session-autocomplete.ts` | `AutocompleteProvider` over `sessionCommands()` and `searchFiles()`. |
 | `status-bar.ts` | Streaming status line, queue banner, footer. |
-| `dialog-frame.ts` | Bordered, height-bounded dialog container with its own scrolling. |
+| `dialog-frame.ts`, `list-dialog.ts` | Height-bounded dialog frame with its own scrolling; searchable list dialog base. |
 | `approval-dialog.ts` | Tool approvals bound to one captured request. |
 | `question-dialog.ts` | `AskUserQuestion`, blocking and posted. |
 | `model-selector.ts` | Model picker and reasoning tier picker. |
@@ -78,7 +80,6 @@ All files are `kebab-case.ts`, at most 1,000 lines, tests collocated.
 | `theme.ts` | Color functions and the pi-tui component themes. |
 | `sanitize.ts` | Strips terminal control sequences from untrusted text. |
 | `console-sink.ts` | `console.*` redirection while the alt screen is active. |
-| `test-terminal.ts` | Headless `Terminal` used by tests. |
 
 ## Layout and dock bounds
 
@@ -192,22 +193,31 @@ tabs) so remote content cannot move the cursor or spoof UI.
 
 | Surface | Status |
 | --- | --- |
-| Welcome header, resume hints | Planned |
-| Streaming Markdown assistant output with code highlighting | Planned |
-| Reasoning (collapsed/expanded, `Ctrl+T`) | Planned |
-| User messages, reminder pill (`Ctrl+R`) | Planned |
-| Tool rows: shell, read, edit/write/patch diffs, search, todo/task, plan, memory, question, generic | Planned |
-| Live and completed subagent groups | Planned |
-| Composer, slash and `@file` completion, history | Planned |
-| Queue banner, queued recall, `/queue` | Planned |
-| Status line, footer (agent, model, effort, permission mode) | Planned |
-| Approvals (allow / always / deny with reason), pending stubs | Planned |
-| `AskUserQuestion` (blocking and posted) | Planned |
-| `/model` with reasoning tiers | Planned |
-| `/agents`, `/resume` | Planned |
-| `/skills`, `/memory`, `/help`, `/login` | Planned |
-| Interrupt, reconnect, permission mode cycle, effort cycle | Planned |
-| Server-executed commands (`execute_command`) output | Planned |
+| Welcome header, resume hints, update and Cloud registration notices | Done |
+| Streaming Markdown assistant output with code highlighting | Done |
+| Reasoning (collapsed/expanded, `Ctrl+T`) | Done |
+| User messages, reminder pill (`Ctrl+R`) | Done |
+| Tool rows: shell, read, edit/write/patch diffs, search, todo/task, plan, memory, question, generic (`Ctrl+O` expands) | Done |
+| Live and completed subagent groups | Done |
+| Composer, slash and `@file` completion, history | Done |
+| Queue banner, queued recall, `/queue` | Done |
+| Status line, footer (agent, model, effort, permission mode) | Done |
+| Approvals (allow / always / deny with reason), pending stubs | Done |
+| `AskUserQuestion` (blocking and posted) | Done |
+| `/model` with reasoning tiers | Done |
+| `/agents` (pinned, cloud, shared, local, new, delete, unpin), `/resume` | Done |
+| `/skills`, `/memory`, `/help`, `/login` | Done |
+| Interrupt, reconnect, permission mode cycle, effort cycle | Done |
+| Server-executed commands (`execute_command`) output | Done |
+| Transcript search, text selection with clipboard copy, scrollbar | Done (pi-tui) |
 
-Commands that the app server cannot serve are not offered in completion and
-print a notice when typed.
+Not in this directory yet:
+
+- Image paste (`Ctrl+V`) and image rendering in the transcript.
+- Bash mode (`!` prefix) and the `Ctrl+D` queue hold toggle.
+- Mod panels, mod status lines, and mod dialogs.
+- Opening the memory viewer in a browser.
+- Commands the app server does not list in `supported_commands`. They are not
+  offered in completion; typing one keeps the draft and shows a notice.
+- The startup agent and conversation selection screens, which still run in the
+  Ink bootstrap before the handoff.

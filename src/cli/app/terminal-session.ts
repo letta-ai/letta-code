@@ -47,6 +47,8 @@ import type {
 import type { MemoryFileEntry } from "@/types/protocol_v2";
 import { isRecord } from "@/utils/type-guards";
 
+const PICKER_AGENT_TAGS = ["origin:letta-code", "git-memory-enabled"];
+
 export class TerminalSession {
   private pendingAnswers = new Set<string>();
   private echoes = new Map<string, { anchor?: string; text: string }>();
@@ -488,7 +490,7 @@ export class TerminalSession {
       const result = await session.sendCommand(
         {
           type: "agent_create",
-          body: { name, tags: ["origin:letta-code", "git-memory-enabled"] },
+          body: { name, tags: PICKER_AGENT_TAGS, model: this.state.model },
         },
         { responseType: "agent_create_response" },
       );
