@@ -36,6 +36,8 @@ Every key below links to its entry. Scope lists the [files](https://code.claude.
 | [`attribution.commit`](#attribution-commit) | Change or hide the trailer Claude Code adds to commits | Git and attribution | Any file |
 | [`attribution.pr`](#attribution-pr) | Change or hide the attribution line in pull request descriptions | Git and attribution | Any file |
 | [`attribution.sessionUrl`](#attribution-sessionurl) | Omit the claude.ai session link from [cloud](https://code.claude.com/docs/en/claude-code-on-the-web.md) and [Remote Control](https://code.claude.com/docs/en/remote-control.md) commits | Git and attribution | Any file |
+| [`attributionProject`](#attributionproject) | Name the claude.ai Project your usage is reported under | Privacy and telemetry | Any file |
+| [`attributionProjectPolicy`](#attributionprojectpolicy) | Set your organization's default Project for usage reports | Privacy and telemetry | Managed |
 | [`autoCompactEnabled`](#autocompactenabled) | Turn [automatic compaction](https://code.claude.com/docs/en/context-window.md) off or on | Memory and context | Any file |
 | [`autoCompactWindow`](#autocompactwindow) | Set how full the context gets before Claude Code [compacts](https://code.claude.com/docs/en/context-window.md) | Memory and context | Any file |
 | [`autoConnectIde`](#autoconnectide) | Connect to a running [VS Code](https://code.claude.com/docs/en/vs-code.md) or [JetBrains](https://code.claude.com/docs/en/jetbrains.md#from-external-terminals) IDE automatically from an external terminal | Global config settings | Global config |
@@ -2505,6 +2507,7 @@ This example turns off automatic compaction and routes API requests through a pr
 * [`CLAUDE_CODE_MESSAGING_SOCKET` and `CLAUDE_CODE_MESSAGING_TOKEN`](https://code.claude.com/docs/en/env-vars#variables), which Claude Code exports itself, are ignored from every file. Ignoring the socket variable requires Claude Code v2.1.224 or later, and ignoring the token requires v2.1.228 or later.
 * [`CLAUDE_CODE_PROJECT_DIR_NAME`](https://code.claude.com/docs/en/sessions#name-the-project-directory-yourself), which Claude Code reads from the launch environment only, is ignored from every file; requires v2.1.234 or later.
 * [`CLAUDE_CODE_RESTRICTED`](https://code.claude.com/docs/en/env-vars#variables), which Claude Code reads from the launch environment only, is ignored from every file.
+* [`CLAUDE_CODE_ATTRIBUTION_PROJECT`](https://code.claude.com/docs/en/env-vars#variables), which Claude Code reads from the launch environment only, is ignored from every file; requires Claude Code v2.1.305 or later. To name a Project in a settings file, use [`attributionProject`](#attributionproject).
 * [`CLAUDE_CODE_DISABLE_POWERSHELL_CMD_RM_DENY`](https://code.claude.com/docs/en/env-vars#variables), which Claude Code reads from the launch environment only, is ignored from every file. The variable requires Claude Code v2.1.283 or later.
 * [`CLAUDE_CODE_DISABLE_DANGEROUS_RM_TIMEOUT`, `CLAUDE_CODE_DISABLE_SUBSTITUTION_RM_PROMPT`, `CLAUDE_CODE_DISABLE_INLINE_SHELL_RM_PROMPT`, `CLAUDE_CODE_STRICT_INLINE_SHELL_RM_PROMPT`, `CLAUDE_CODE_DISABLE_MOUNTED_DRIVE_RM_PROMPT`, and `CLAUDE_CODE_DISABLE_ULTRAREVIEW_TRUST_CHECK`](https://code.claude.com/docs/en/env-vars#variables), which Claude Code reads from the launch environment only, are ignored from every file.
 * [`CLAUDE_CODE_EVEN_MORE_DANGEROUSLY_SKIP_PERMISSIONS`](https://code.claude.com/docs/en/env-vars#variables), which Claude Code reads from the launch environment only, is ignored from every file.
@@ -5582,6 +5585,82 @@ The desktop app ignores any other value, and a value that isn't a Boolean, such 
 ## Privacy and telemetry
 
 Control how long Claude Code keeps session data and what it sends. The switches that turn off usage metrics and error reports are environment variables, not settings keys: set `DISABLE_TELEMETRY`, `DISABLE_ERROR_REPORTING`, or `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC` in the [`env`](#env) key or in the shell. [Telemetry services](https://code.claude.com/docs/en/data-usage.md#telemetry-services) says what each one stops. Two exceptions turn off from a settings file: [`feedbackDrafts`](#feedbackdrafts) below for Claude-drafted feedback, and [`feedbackSurveyRate`](#feedbacksurveyrate) below for the session survey.
+
+### `attributionProject`
+
+Set this key so that your organization's usage reports group your Claude Code usage under a claude.ai Project. Requires Claude Code v2.1.305 or later. Reporting usage by Project is available only for organizations with Project tags enabled; Project tags are the tags an organization sets on its claude.ai Projects.
+
+Claude Code sends this key's Project to Anthropic only in a session that meets all of these:
+
+* You signed in with your claude.ai account
+* Claude Code uses the Anthropic API provider itself, not an LLM gateway, a [Claude apps gateway](https://code.claude.com/docs/en/claude-apps-gateway), or a custom `ANTHROPIC_BASE_URL`. It also isn't set to use Amazon Bedrock, Claude Platform on AWS, Google Cloud's Agent Platform, or Microsoft Foundry
+* The session isn't a [cloud session](https://code.claude.com/docs/en/claude-code-on-the-web.md)
+* [`CLAUDE_CODE_ATTRIBUTION_HEADER`](https://code.claude.com/docs/en/env-vars#variables) isn't set to `0`
+
+For a Project whose address has a UUID after `/project/`, such as `https://claude.ai/project/<uuid>`, set the key to that UUID.
+
+For a project on the new version, use the ID that starts with `chan_` after `/project/`, stopping at any question mark. Requires Claude Code v2.1.318 or later.
+
+For a Project at `https://claude.ai/project/4b1d7e2a-9c3f-4e8a-b6d1-2f5a7c9e0b13`, add this to `~/.claude/settings.json` to use it for your own sessions by default:
+
+```json ~/.claude/settings.json theme={null}
+{
+  "attributionProject": "4b1d7e2a-9c3f-4e8a-b6d1-2f5a7c9e0b13"
+}
+```
+
+The next time you start an interactive session, a line at startup names the Project and the file it came from:
+
+```text theme={null}
+This session names claude.ai Project 4b1d7e2a-9c3f-4e8a-b6d1-2f5a7c9e0b13 for usage reports (~/.claude/settings.json)
+```
+
+Claude Code checks only the value's format, so if the line shows a UUID, compare it with the Project's address. No startup line appears in any `claude -p` or SDK run.
+
+* **Scope**: [`Any file`](#scopes)
+* **Type**: string, a Project UUID or a Project ID, or a billing group on a Claude apps gateway
+* **Default**: unset, so your usage is reported under your organization's default Project, if an administrator set one with [`attributionProjectPolicy`](#attributionprojectpolicy)
+
+To use the key from a repository's own settings files, [trust the repository's folder](https://code.claude.com/docs/en/permissions.md#project-allow-rules-and-workspace-trust), or a folder above it whose trust covers it. `claude -p` and SDK runs read this key from a repository's files only if that trust is already in place, directly or through a folder above it.
+
+#### Usage through a Claude apps gateway
+
+Usage reports can't show Claude apps gateway usage by Project. If your administrator set `admin.billing_group_tag`, set `attributionProject` to one of your IdP groups to log your spend under that billing group. Requires v2.1.327 or later on the gateway and your machine.
+
+The gateway gets the value even when `CLAUDE_CODE_ATTRIBUTION_HEADER` is `0`, and removes it before forwarding the request. In a gateway session, Claude Code skips the Project ID check.
+
+#### Which source sets the Project
+
+When more than one place names a Project, Claude Code sends the first of these with a valid value:
+
+1. The [`CLAUDE_CODE_ATTRIBUTION_PROJECT`](https://code.claude.com/docs/en/env-vars#variables) environment variable
+2. The highest-precedence [settings file](https://code.claude.com/docs/en/settings.md#settings-precedence) that sets `attributionProject`. If that value isn't a valid Project ID, Claude Code skips the lower files and goes to the organization default.
+3. Your organization's default from `attributionProjectPolicy`
+
+#### Fix startup line problems in an interactive session
+
+To fix a startup warning or a missing startup line, find what you see:
+
+* **The line also says `ignored the invalid`**: the value it names isn't valid, so Claude Code used the next source in [the order of sources](#which-source-sets-the-project). Correct that value.
+* **The line starts with `No claude.ai Project for usage reports`**: the value it names isn't a Project UUID or Project ID. Copy the ID from the Project's address again, the part after `/project/` and before any question mark. If the line says to ask your administrator, ask them to correct the value in managed settings or the organization default.
+* **No line appears**: the session can't send a Project, or nothing names one. Check your Claude Code version and the [requirements for sending the Project](#attributionproject), then check that one of the [sources](#which-source-sets-the-project) holds a value that isn't empty.
+
+### `attributionProjectPolicy`
+
+Set your organization's default Project for usage reports. Claude Code sends the default under the same conditions as [`attributionProject`](#attributionproject), unless an [earlier source](#which-source-sets-the-project) has a valid value. Requires Claude Code v2.1.305 or later.
+
+* **Scope**: [`Managed`](#scopes). Claude Code ignores the key in user, project, and local settings and in `--settings`, with a warning. On Windows it also ignores the key, with a warning, in the user-writable HKCU registry.
+* **Type**: object with one field:
+  * `default`: string, the Project's UUID or ID
+* **Default**: none
+
+```json managed-settings.json theme={null}
+{
+  "attributionProjectPolicy": {
+    "default": "0189c4f2-7d3a-7b1e-9c5d-2f6a8b0e1d34"
+  }
+}
+```
 
 ### `cleanupPeriodDays`
 

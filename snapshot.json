@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "candidate_id": "claude@2.1.333:docs:3fa13f51127bcf74a30a39772e01506fd96a4dc61252c91e7b7065d99e625213:runtime:9bf6c64b6255f9e73179c90bc66ec3039ec5448ab2ea55af33c44ece9f521f0e",
+  "candidate_id": "claude@2.1.333:docs:c12a7771f1838cb472378c599db5c586a0ed9c0c4c0b03a82f9e414962bddba7:runtime:edf109ae400b413b44229277c205423052f242ad351dcaf112759b0b933460d9",
   "package_version": "2.1.333",
   "npm_integrity": "sha512-bJ3mSNv5ggNvqiR0aYAwx+cydq4eMogq81K85JROPJxY9JUdGSZWu5y2PKFjKnvPqQMD3t7TIDGHcNaMTiR4JA==",
   "npm_published_at": "2026-11-30T19:04:51.467Z",
@@ -620,7 +620,7 @@
       },
       "https://code.claude.com/docs/en/env-vars.md": {
         "url": "https://code.claude.com/docs/en/env-vars.md",
-        "hash": "43d21c4d91d8932a6b0034debcb05b26df6456a72995a5f676f6a1f8ad3db52f",
+        "hash": "5de9f457d0e7dc65a96db7f04c6af08fd298d22b0d2c49c1a6367b710f702c8f",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/env-vars.md"
       },
@@ -1214,7 +1214,7 @@
       },
       "https://code.claude.com/docs/en/settings-reference.md": {
         "url": "https://code.claude.com/docs/en/settings-reference.md",
-        "hash": "efbc3c301662b85388f5d8cc6893d1d263645102b7d63994428a8b0e4593306e",
+        "hash": "597033570b1aede393426b69f7231642caa97c569e744b1a7618d1afe2710042",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/settings-reference.md"
       },
@@ -1351,7 +1351,7 @@
         "source_path": "sources/raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md"
       }
     },
-    "digest": "3fa13f51127bcf74a30a39772e01506fd96a4dc61252c91e7b7065d99e625213"
+    "digest": "c12a7771f1838cb472378c599db5c586a0ed9c0c4c0b03a82f9e414962bddba7"
   },
   "runtime": {
     "probe_contract_version": 2,
@@ -1361,7 +1361,7 @@
     "help_hash": "79dff27faa3cc2062ff5bdc5e744fc66f27c1ac1345760113bc394de2c34c472",
     "doctor": {
       "exit_code": 0,
-      "summary": "Claude Code doctor\nRunning: npm-global (<version>)\nCommit: <commit>\nPlatform: linux-x64\nPath: /watch/install/node_modules/@anthropic-ai/claude-code/bin/claude.exe\nConfig install method: not set\nSearch: OK (bundled)\nAuto-updates: disabled (set by env: DISABLE_UPDATES)\nAuto-update channel: latest\nLast update attempt: none recorded\nManaged settings (remote): not fetched — no usable credentials for the settings fetch\nOrganization policy: not fetched: no API key or claude.ai sign-in for the policy lookup (apiKeyHelper keys are not used for it)\nAPI connectivity\n- API (api.anthropic.com): answered HTTP 200 in 74 ms\n- Sign-in (platform.claude.com): answered HTTP 200 in 149 ms\n- ANTHROPIC_BASE_URL: not set · NODE_EXTRA_CA_CERTS: not set · CLAUDE_CODE_CLIENT_CERT: not set\nRemote Control\nRemote Control requires a claude.ai subscription. Run claude auth login to sign in with your claude.ai account.\n- Not signed in to claude.ai\n- claude.ai subscription auth not active\n- Sign-in is missing the user:profile scope\n- Organization not found\n- Remote Control availability could not be verified (no server response this session)\nNo installation issues found.\nFor a full setup checkup that can also fix issues, run /doctor in a Claude Code session on this machine."
+      "summary": "Claude Code doctor\nRunning: npm-global (<version>)\nCommit: <commit>\nPlatform: linux-x64\nPath: /watch/install/node_modules/@anthropic-ai/claude-code/bin/claude.exe\nConfig install method: not set\nSearch: OK (bundled)\nAuto-updates: disabled (set by env: DISABLE_UPDATES)\nAuto-update channel: latest\nLast update attempt: none recorded\nManaged settings (remote): not fetched — no usable credentials for the settings fetch\nOrganization policy: not fetched: no API key or claude.ai sign-in for the policy lookup (apiKeyHelper keys are not used for it)\nAPI connectivity\n- API (api.anthropic.com): answered HTTP 200 in 40 ms\n- Sign-in (platform.claude.com): answered HTTP 200 in 85 ms\n- ANTHROPIC_BASE_URL: not set · NODE_EXTRA_CA_CERTS: not set · CLAUDE_CODE_CLIENT_CERT: not set\nRemote Control\nRemote Control requires a claude.ai subscription. Run claude auth login to sign in with your claude.ai account.\n- Not signed in to claude.ai\n- claude.ai subscription auth not active\n- Sign-in is missing the user:profile scope\n- Organization not found\n- Remote Control availability could not be verified (no server response this session)\nNo installation issues found.\nFor a full setup checkup that can also fix issues, run /doctor in a Claude Code session on this machine."
     },
     "auto_mode_defaults": {
       "allow": [
@@ -1590,7 +1590,7 @@
           {
             "name": "TaskCreate",
             "input": {
-              "description": "Probe task for exercising task tool metadata handling.",
+              "description": "Probe task for exercising task tools metadata handling.",
               "metadata": {
                 "keep": "yes",
                 "probe": "remove"
@@ -1641,7 +1641,7 @@
         "tool_results": [
           "Task #1 created successfully: probe-task",
           "Updated task #1 metadata",
-          "Task #1: probe-task\nStatus: pending\nDescription: Probe task for exercising task tool metadata handling.",
+          "Task #1: probe-task\nStatus: pending\nDescription: Probe task for exercising task tools metadata handling.",
           "Updated task #1 deleted",
           "Task not found",
           "No tasks found"
@@ -1650,10 +1650,10 @@
         "error": null
       }
     ],
-    "digest": "9bf6c64b6255f9e73179c90bc66ec3039ec5448ab2ea55af33c44ece9f521f0e"
+    "digest": "edf109ae400b413b44229277c205423052f242ad351dcaf112759b0b933460d9"
   },
-  "fetched_at": "2026-12-01T16:27:43.950Z",
-  "workflow_run_url": "https://github.com/letta-ai/letta-code/actions/runs/46691185975",
-  "state_commit_parent": "586c2ce3f46543b9cb900a87d6d3140a2a058f35",
-  "analysis_parent_sha": "586c2ce3f46543b9cb900a87d6d3140a2a058f35"
+  "fetched_at": "2026-12-01T18:29:55.342Z",
+  "workflow_run_url": "https://github.com/letta-ai/letta-code/actions/runs/46715124641",
+  "state_commit_parent": "735718f381255b0f9500f8f79fa3e490a0fc49a4",
+  "analysis_parent_sha": "735718f381255b0f9500f8f79fa3e490a0fc49a4"
 }
