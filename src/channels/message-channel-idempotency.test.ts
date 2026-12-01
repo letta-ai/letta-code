@@ -1,9 +1,9 @@
 import { describe, expect, mock, test } from "bun:test";
-import { createSlackMessageActionAdapter } from "@/channels-slack";
 import {
   executeMessageChannel,
   type MessageChannelExecutionResolver,
-} from "@/gateway-core";
+} from "@/channels/message-channel-executor";
+import { createSlackMessageActionAdapter } from "@/channels/slack/message-action-contract";
 import type {
   ExternalToolCallRequestMessage,
   ExternalToolCallResult,

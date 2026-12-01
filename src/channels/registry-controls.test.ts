@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { __testOverrideLoadChannelAccounts } from "@/channels/accounts";
+import {
+  __testOverrideLoadChannelAccounts,
+  clearChannelAccountStores,
+} from "@/channels/accounts";
 import {
   __testOverrideLoadPendingControlRequestStore,
   __testOverrideSavePendingControlRequestStore,
@@ -26,6 +29,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  __testOverrideLoadChannelAccounts(null);
+  clearChannelAccountStores();
   __testOverrideLoadPendingControlRequestStore(null);
   __testOverrideSavePendingControlRequestStore(null);
   clearPendingControlRequestStore();

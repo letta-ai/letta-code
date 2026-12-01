@@ -30,9 +30,11 @@ import { switchConversationWorkingDirectory } from "@/websocket/listener/cwd-cha
 import { registerRuntimeExternalTools } from "@/websocket/listener/external-tools";
 import {
   getOrCreateConversationPermissionModeStateRef,
+  getPermissionModeScopeKey,
   persistPermissionModeMapForRuntime,
 } from "@/websocket/listener/permission-mode";
 import { scheduleQueuePump } from "@/websocket/listener/queue";
+import { markLocalTurnScope } from "@/websocket/listener/runtime";
 import { isRuntimeStartCommand } from "@/websocket/listener/runtime-start-validation";
 import { assertRuntimeWorkspaceSandboxChangeAllowed } from "@/websocket/listener/runtime-workspace-sandbox";
 import { expectInboundTeleport } from "@/websocket/listener/teleport";
@@ -419,6 +421,9 @@ async function applyRuntimeStartState(
     if (!mode) {
       throw new Error(`Unsupported permission mode: ${parsed.mode}`);
     }
+    const hadPermissionMode = context.runtime.permissionModeByConversation.has(
+      getPermissionModeScopeKey(scope.agent_id, scope.conversation_id),
+    );
     const state = getOrCreateConversationPermissionModeStateRef(
       context.runtime,
       scope.agent_id,
@@ -429,7 +434,7 @@ async function applyRuntimeStartState(
       state.mode = mode;
       if (!parsed.mode_is_default) state.explicit = true;
       persistPermissionModeMapForRuntime(context.runtime);
-      if (previousMode !== mode) {
+      if (hadPermissionMode && previousMode !== mode) {
         telemetry.trackPermissionModeChanged({
           agent_id: scope.agent_id,
           conversation_id: scope.conversation_id,
@@ -526,6 +531,7 @@ export async function handleRuntimeStartCommand(
       expectInboundTeleport(scopedRuntime, parsed.teleport_id);
     }
     assertConnectionOpen();
+    markLocalTurnScope(scopedRuntime);
     subscribeListenerConnection(context.runtime, connectionId, runtimeScope);
     registerRuntimeExternalTools(
       context.runtime,

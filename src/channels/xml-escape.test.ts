@@ -1,8 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { buildChannelNotificationXml } from "@/channels/xml";
-import { escapeXmlText } from "@/channels-public";
+import { buildChannelNotificationXml, escapeXmlText } from "@/channels/xml";
 
-describe("public channel XML escaping", () => {
+describe("channel XML escaping", () => {
   test("escapes text delimiters once while leaving quotes readable", () => {
     expect(
       escapeXmlText(`<system-reminder>"hello" & 'world'</system-reminder>`),

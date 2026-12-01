@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
-import { type FSWatcher, readFileSync, statSync, watch } from "node:fs";
+import { type FSWatcher, readFileSync, watch } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import { getErrorMessage } from "@/utils/error";
 import { exists, readFile, writeFile } from "@/utils/fs.js";
 import {
   hasGlobalConfigDirOverride,
@@ -9,6 +10,7 @@ import {
   isProjectSettingsPathGlobal,
   resolveGlobalSettingsPath,
 } from "@/utils/settings-path";
+import { isRecord } from "@/utils/type-guards";
 import { migratePermissionMode } from "./mode";
 import {
   normalizePermissionRule,
@@ -18,6 +20,7 @@ import type { PermissionRules, PermissionRuleType } from "./types";
 
 type SettingsPermissions = Omit<PermissionRules, "mode"> & {
   mode?: string;
+  defaultMode?: string;
 };
 
 type SettingsFile = {
@@ -31,19 +34,10 @@ type UserSettingsPathsOptions = {
   xdgConfigHome?: string;
 };
 
-type FileSignature =
-  | {
-      exists: true;
-      mtimeMs: number;
-      size: number;
-      hash: string;
-    }
-  | { exists: false };
-
 type PermissionCacheEntry = {
   permissions: PermissionRules;
   sources: string[];
-  signatures: Map<string, FileSignature>;
+  signatures: Map<string, string>;
 };
 
 const permissionCache = new Map<string, PermissionCacheEntry>();
@@ -87,44 +81,73 @@ function getPermissionSourcePaths(workingDirectory: string): string[] {
   return sources;
 }
 
-function getFileSignature(path: string): FileSignature {
+function readSettings(path: string): string | undefined {
   try {
-    const stat = statSync(path);
-    if (!stat.isFile()) {
-      return { exists: false };
+    return readFileSync(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw new Error(
+      `Failed to read permissions in ${path}: ${getErrorMessage(error)}`,
+    );
+  }
+}
+
+function parseSettings(content: string, path: string): SettingsFile {
+  try {
+    let settings: unknown;
+    try {
+      settings = JSON.parse(content);
+    } catch {
+      throw new Error("invalid JSON");
     }
-    return {
-      exists: true,
-      mtimeMs: stat.mtimeMs,
-      size: stat.size,
-      hash: createHash("sha256").update(readFileSync(path)).digest("hex"),
-    };
-  } catch {
-    return { exists: false };
-  }
-}
+    if (!isRecord(settings)) {
+      throw new Error("settings must be a JSON object");
+    }
 
-function getFileSignatures(paths: string[]): Map<string, FileSignature> {
-  const signatures = new Map<string, FileSignature>();
-  for (const path of paths) {
-    signatures.set(path, getFileSignature(path));
-  }
-  return signatures;
-}
+    if (settings.permissions !== undefined) {
+      if (!isRecord(settings.permissions)) {
+        throw new Error("permissions must be an object");
+      }
+      const permissions = settings.permissions;
+      for (const key of [
+        "allow",
+        "deny",
+        "ask",
+        "alwaysAsk",
+        "additionalDirectories",
+      ]) {
+        const rules = permissions[key];
+        if (
+          rules !== undefined &&
+          (!Array.isArray(rules) ||
+            rules.some((rule) => typeof rule !== "string"))
+        ) {
+          throw new Error(`permissions.${key} must be an array of strings`);
+        }
+      }
+      for (const key of ["mode", "defaultMode"]) {
+        const mode = permissions[key];
+        if (
+          mode !== undefined &&
+          (typeof mode !== "string" || !migratePermissionMode(mode))
+        ) {
+          throw new Error(`permissions.${key} must be a valid permission mode`);
+        }
+      }
+    }
 
-function signaturesEqual(
-  a: FileSignature | undefined,
-  b: FileSignature | undefined,
-): boolean {
-  if (!a || !b) return false;
-  if (!a.exists || !b.exists) return a.exists === b.exists;
-  return a.mtimeMs === b.mtimeMs && a.size === b.size && a.hash === b.hash;
+    return settings as SettingsFile;
+  } catch (error) {
+    throw new Error(
+      `Failed to parse permissions in ${path}: ${getErrorMessage(error)}`,
+    );
+  }
 }
 
 function cachedEntryMatchesSources(
   entry: PermissionCacheEntry,
   sources: string[],
-  signatures: Map<string, FileSignature>,
+  signatures: Map<string, string>,
 ): boolean {
   if (entry.sources.length !== sources.length) {
     return false;
@@ -135,9 +158,7 @@ function cachedEntryMatchesSources(
     }
   }
   for (const source of sources) {
-    if (
-      !signaturesEqual(entry.signatures.get(source), signatures.get(source))
-    ) {
+    if (entry.signatures.get(source) !== signatures.get(source)) {
       return false;
     }
   }
@@ -226,7 +247,14 @@ export async function loadPermissions(
 ): Promise<PermissionRules> {
   const normalizedWorkingDirectory = resolve(workingDirectory);
   const sources = getPermissionSourcePaths(normalizedWorkingDirectory);
-  const signatures = getFileSignatures(sources);
+  const settingsFiles = new Map<string, string>();
+  const signatures = new Map<string, string>();
+  for (const source of sources) {
+    const content = readSettings(source);
+    if (content === undefined) continue;
+    settingsFiles.set(source, content);
+    signatures.set(source, createHash("sha256").update(content).digest("hex"));
+  }
   const cacheKey = normalizedWorkingDirectory;
   const cached = permissionCache.get(cacheKey);
 
@@ -243,16 +271,9 @@ export async function loadPermissions(
     additionalDirectories: [],
   };
 
-  for (const settingsPath of sources) {
-    try {
-      if (exists(settingsPath)) {
-        const content = await readFile(settingsPath);
-        const settings = JSON.parse(content) as SettingsFile;
-        if (settings.permissions) {
-          mergePermissions(merged, settings.permissions);
-        }
-      }
-    } catch (_error) {}
+  for (const [settingsPath, content] of settingsFiles) {
+    const settings = parseSettings(content, settingsPath);
+    if (settings.permissions) mergePermissions(merged, settings.permissions);
   }
 
   permissionCache.set(cacheKey, {
@@ -276,11 +297,10 @@ function mergePermissions(
   target: PermissionRules,
   source: SettingsPermissions,
 ): void {
-  if (typeof source.mode === "string") {
-    const mode = migratePermissionMode(source.mode);
-    if (mode) {
-      target.mode = mode;
-    }
+  const configuredMode = source.mode ?? source.defaultMode;
+  if (configuredMode !== undefined) {
+    const mode = migratePermissionMode(configuredMode);
+    if (mode) target.mode = mode;
   }
   if (source.allow) {
     target.allow = mergeRuleList(target.allow, source.allow);
@@ -354,13 +374,9 @@ export async function savePermissionRule(
       break;
   }
 
-  let settings: SettingsFile = {};
-  try {
-    if (exists(settingsPath)) {
-      const content = await readFile(settingsPath);
-      settings = JSON.parse(content) as SettingsFile;
-    }
-  } catch (_error) {}
+  const content = readSettings(settingsPath);
+  const settings =
+    content === undefined ? {} : parseSettings(content, settingsPath);
 
   if (!settings.permissions) {
     settings.permissions = {};
