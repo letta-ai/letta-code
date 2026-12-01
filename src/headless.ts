@@ -3175,6 +3175,14 @@ async function runBidirectionalMode(
 
   const lineQueue: string[] = [];
   let lineResolver: ((line: string | null) => void) | null = null;
+  let rlClosed = false;
+  const resolveWaitingLine = (line: string | null): boolean => {
+    const resolve = lineResolver;
+    if (!resolve) return false;
+    lineResolver = null;
+    resolve(line);
+    return true;
+  };
 
   const emitQueueEvent = (e: QueueLifecycleEvent): void => {
     writeWireMessage(e);
@@ -3281,12 +3289,7 @@ async function runBidirectionalMode(
   setMessageQueueAdder((queuedMessage) => {
     const syntheticUserLine = serializeQueuedMessageAsUserLine(queuedMessage);
     maybeNotifyBlocked(syntheticUserLine);
-    if (lineResolver) {
-      const resolve = lineResolver;
-      lineResolver = null;
-      resolve(syntheticUserLine);
-      return;
-    }
+    if (resolveWaitingLine(syntheticUserLine)) return;
     lineQueue.push(syntheticUserLine);
   });
 
@@ -3312,11 +3315,7 @@ async function runBidirectionalMode(
       });
       if (action === "abort-active") {
         (currentAbortController as AbortController).abort();
-        if (lineResolver) {
-          const resolve = lineResolver;
-          lineResolver = null;
-          resolve(null);
-        }
+        resolveWaitingLine(null);
       } else if (action === "latch") {
         pendingInterrupt = true;
       }
@@ -3332,30 +3331,20 @@ async function runBidirectionalMode(
       writeWireMessage(interruptResponse);
       return;
     }
-    if (lineResolver) {
-      if (parsedLine?.type === "user") turnStarting = true;
-      const resolve = lineResolver;
-      lineResolver = null;
-      resolve(line);
-    } else {
-      lineQueue.push(line);
-    }
+    if (lineResolver && parsedLine?.type === "user") turnStarting = true;
+    if (!resolveWaitingLine(line)) lineQueue.push(line);
   });
 
   rl.on("close", () => {
+    rlClosed = true;
     setMessageQueueAdder(null);
     msgQueueRuntime.clear("shutdown");
-    if (lineResolver) {
-      const resolve = lineResolver;
-      lineResolver = null;
-      resolve(null);
-    }
+    resolveWaitingLine(null);
   });
 
   async function getNextLine(): Promise<string | null> {
-    if (lineQueue.length > 0) {
-      return lineQueue.shift() ?? null;
-    }
+    if (lineQueue.length > 0) return lineQueue.shift() ?? null;
+    if (rlClosed) return null;
     return new Promise<string | null>((resolve) => {
       lineResolver = resolve;
     });
@@ -3372,6 +3361,7 @@ async function runBidirectionalMode(
   ): Promise<ExternalToolWaitOutcome> {
     if (signal?.aborted) return EXTERNAL_TOOL_WAIT_ABORTED;
     if (lineQueue.length > 0) return lineQueue.shift() ?? null;
+    if (rlClosed) return null;
     if (!signal) return getNextLine();
     return new Promise<ExternalToolWaitOutcome>((resolve) => {
       const cleanup = () => signal.removeEventListener("abort", onAbort);

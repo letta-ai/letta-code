@@ -16,7 +16,7 @@
   "src/cli/reflection-transcript.test.ts": 1081,
   "src/cli/subcommands/mcp.ts": 1018,
   "src/cli/subcommands/skills.ts": 1238,
-  "src/headless.ts": 4446,
+  "src/headless.ts": 4436,
   "src/hooks/integration.test.ts": 1069,
   "src/index.ts": 2310,
   "src/mods/learning-harness.ts": 2432,

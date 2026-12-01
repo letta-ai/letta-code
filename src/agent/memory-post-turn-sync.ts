@@ -25,7 +25,6 @@ export async function awaitMemorySyncBounded<T>(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<"timed_out">((resolve) => {
     timer = setTimeout(() => resolve("timed_out"), capMs);
-    timer.unref?.();
   });
 
   try {

@@ -544,23 +544,31 @@ export async function syncMemoryRepo(
       result = await fastForwardLive();
     } else if (comparison.relation === "diverged") {
       if (!fetchFirst) {
-        await fetchOriginMain(
+        const fetched = await fetchOriginMain(
           repoDir,
           token,
           `fetch ${label} before integrate`,
           params.gitTimeoutMs,
         );
-        const refreshed = await compareHeadWithOriginMain(repoDir);
-        if (refreshed.relation === "equal") {
+        if (!fetched.ok) {
           result = {
             ...base,
-            status: "clean",
-            summary: `No pending ${label} changes to sync.`,
+            status: "push_failed",
+            summary: fetched.error,
           };
-        } else if (refreshed.relation === "behind") {
-          result = await fastForwardLive();
         } else {
-          result = await integrateDiverged(refreshed.remoteSha);
+          const refreshed = await compareHeadWithOriginMain(repoDir);
+          if (refreshed.relation === "equal") {
+            result = {
+              ...base,
+              status: "clean",
+              summary: `No pending ${label} changes to sync.`,
+            };
+          } else if (refreshed.relation === "behind") {
+            result = await fastForwardLive();
+          } else {
+            result = await integrateDiverged(refreshed.remoteSha);
+          }
         }
       } else {
         result = await integrateDiverged(comparison.remoteSha);

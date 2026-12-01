@@ -214,9 +214,12 @@ test("diverged non-overlapping remote commits integrate in a worktree and emit m
 
   await cleanup();
 
-  expect(readFileSync(join(memoryDir, "remote-note.md"), "utf8")).toBe(
-    "from remote\n",
-  );
+  expect(
+    readFileSync(join(memoryDir, "remote-note.md"), "utf8").replace(
+      /\r\n/g,
+      "\n",
+    ),
+  ).toBe("from remote\n");
   expect(git(memoryDir, ["rev-parse", "HEAD^1"])).toBe(localSha);
   expect(git(remote, ["rev-parse", "main"])).toBe(
     git(memoryDir, ["rev-parse", "HEAD"]),

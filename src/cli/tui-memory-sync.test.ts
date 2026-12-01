@@ -20,7 +20,7 @@ const AGENT_ID = "agent-tui-memory-sync-test";
 
 const TUI_FIXTURE = `
 import { execFileSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createElement } from "react";
 import { Readable, Writable } from "node:stream";
@@ -130,6 +130,13 @@ const submit = async (text) => {
 };
 
 await waitFor(isQueueBridgeConnected, "queue bridge", 10000);
+await waitFor(
+  () =>
+    existsSync(join(memoryDir, ".git", "hooks", "pre-commit")) &&
+    !existsSync(join(memoryDir, ".git", "letta-memory-operation.lock")),
+  "startup pullMemory completion",
+  15000,
+);
 await submit("first turn");
 await waitFor(() => turns === 1, "first turn", 10000);
 await new Promise((r) => setTimeout(r, 8500));
@@ -243,6 +250,7 @@ describe("TUI memory sync waiting and exit behavior", () => {
           cwd: REPO_ROOT,
           env: createIsolatedCliTestEnv({
             HOME: home,
+            LETTA_CONFIG_DIR: join(home, ".letta"),
             USER_CWD: home,
             LETTA_API_KEY: "test-token",
             LETTA_SKIP_KEYCHAIN_CHECK: "1",

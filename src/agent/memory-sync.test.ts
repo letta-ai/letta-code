@@ -6,12 +6,14 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { claimMemoryOperation } from "@/agent/memory-operation";
 import {
   awaitMemorySyncBounded,
@@ -56,6 +58,10 @@ function git(cwd: string, args: string[]): string {
   }).trim();
 }
 
+function readNormalized(filePath: string): string {
+  return readFileSync(filePath, "utf-8").replace(/\r\n/g, "\n");
+}
+
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
   tempDirs.push(dir);
@@ -86,7 +92,7 @@ function makeSyncedFixture(options?: {
   git(remote, ["symbolic-ref", "HEAD", "refs/heads/main"]);
 
   const cloneArgs = options?.shallow
-    ? ["clone", "--depth", "1", `file://${remote}`, live]
+    ? ["clone", "--depth", "1", pathToFileURL(remote).href, live]
     : ["clone", remote, live];
   git(root, cloneArgs);
 
@@ -134,7 +140,7 @@ describe("syncMemoryRepo", () => {
 
     expect(result.status).toBe("pushed");
     expect(git(remote, ["rev-parse", "main"])).toBe(localSha);
-    expect(readFileSync(join(live, "stray.txt"), "utf-8")).toBe("untracked\n");
+    expect(readNormalized(join(live, "stray.txt"))).toBe("untracked\n");
   });
 
   test("integrates diverged non-overlapping remote commits in a worktree and preserves first-parent main", async () => {
@@ -153,10 +159,8 @@ describe("syncMemoryRepo", () => {
 
     expect(result.status).toBe("pushed");
     expect(result.remoteChangesLanded).toBe(true);
-    expect(readFileSync(join(live, "local.md"), "utf-8")).toBe("from local\n");
-    expect(readFileSync(join(live, "remote.md"), "utf-8")).toBe(
-      "from remote\n",
-    );
+    expect(readNormalized(join(live, "local.md"))).toBe("from local\n");
+    expect(readNormalized(join(live, "remote.md"))).toBe("from remote\n");
     expect(git(live, ["rev-parse", "HEAD^1"])).toBe(localSha);
     expect(git(remote, ["rev-parse", "main"])).toBe(
       git(live, ["rev-parse", "HEAD"]),
@@ -227,12 +231,8 @@ describe("syncMemoryRepo", () => {
 
     await task.onComplete({ success: true });
 
-    expect(readFileSync(join(live, "note.md"), "utf-8")).toBe(
-      "resolved version\n",
-    );
-    expect(readFileSync(join(live, "foreground.md"), "utf-8")).toBe(
-      "mid-repair\n",
-    );
+    expect(readNormalized(join(live, "note.md"))).toBe("resolved version\n");
+    expect(readNormalized(join(live, "foreground.md"))).toBe("mid-repair\n");
     expect(git(live, ["rev-parse", "HEAD^1"])).toBe(foregroundSha);
     expect(git(remote, ["rev-parse", "main"])).toBe(
       git(live, ["rev-parse", "HEAD"]),
@@ -324,7 +324,7 @@ describe("syncMemoryRepo", () => {
     });
 
     expect(blocked.status).toBe("blocked");
-    expect(readFileSync(join(live, "note.md"), "utf-8")).toBe(
+    expect(readNormalized(join(live, "note.md"))).toBe(
       "line 1\nline 2\nline 3\nline 4\nlocal line 5\n",
     );
     expect(git(live, ["rev-parse", "HEAD"])).not.toBe(remoteSha);
@@ -338,7 +338,7 @@ describe("syncMemoryRepo", () => {
       token: "test-token",
     });
     expect(landed.status).toBe("pushed");
-    expect(readFileSync(join(live, "note.md"), "utf-8")).toBe(
+    expect(readNormalized(join(live, "note.md"))).toBe(
       "remote line 1\nline 2\nline 3\nline 4\nlocal line 5\n",
     );
     expect(git(remote, ["rev-parse", "main"])).toBe(
@@ -384,14 +384,14 @@ describe("syncMemoryRepo", () => {
 
     expect(result.status).toBe("repair_started");
     expect(existsSync(join(live, ".git", "rebase-merge"))).toBe(false);
-    expect(readFileSync(join(live, "extra.md"), "utf-8")).toBe(
+    expect(readNormalized(join(live, "extra.md"))).toBe(
       "local committed extra\n",
     );
-    expect(readFileSync(join(live, "other.md"), "utf-8")).toBe(
+    expect(readNormalized(join(live, "other.md"))).toBe(
       "unsaved tracked edit\n",
     );
     expect(git(live, ["status", "--porcelain"])).toContain("M other.md");
-    expect(readFileSync(join(live, "unsaved.md"), "utf-8")).toBe(
+    expect(readNormalized(join(live, "unsaved.md"))).toBe(
       "agent unsaved note\n",
     );
     expect(git(live, ["rev-parse", "refs/stash"])).toBe(stashBefore);
@@ -406,7 +406,7 @@ describe("syncMemoryRepo", () => {
     const hookPath = join(remote, "hooks", "pre-receive");
     writeFileSync(
       hookPath,
-      `#!/bin/sh\necho x >> "${countFile}"\necho "rejected by policy" >&2\nexit 1\n`,
+      `#!/bin/sh\necho x >> "${countFile.replace(/\\/g, "/")}"\necho "rejected by policy" >&2\nexit 1\n`,
       "utf-8",
     );
     chmodSync(hookPath, 0o755);
@@ -453,21 +453,20 @@ describe("syncMemoryRepo", () => {
     commitFile(other, "remote.md", "from teammate\n");
     git(other, ["push", "origin", "main"]);
 
+    const remoteUrl = pathToFileURL(remote).href;
     const rwResult = await syncMemoryRepo({
       agentId: "agent-sync-test",
       repoDir: live,
       repository: {
         name: "shared-notes",
         permissions: "read_write",
-        remoteUrl: `file://${remote}`,
+        remoteUrl,
       },
       backend: REMOTE_BACKEND,
       token: "test-token",
     });
     expect(rwResult.status).toBe("pushed");
-    expect(readFileSync(join(live, "remote.md"), "utf-8")).toBe(
-      "from teammate\n",
-    );
+    expect(readNormalized(join(live, "remote.md"))).toBe("from teammate\n");
 
     const roSkip = await syncMemoryRepo({
       agentId: "agent-sync-test",
@@ -475,7 +474,7 @@ describe("syncMemoryRepo", () => {
       repository: {
         name: "shared-notes",
         permissions: "read_only",
-        remoteUrl: `file://${remote}`,
+        remoteUrl,
       },
       fetchFirst: false,
       backend: REMOTE_BACKEND,
@@ -492,7 +491,7 @@ describe("syncMemoryRepo", () => {
       repository: {
         name: "shared-notes",
         permissions: "read_only",
-        remoteUrl: `file://${remote}`,
+        remoteUrl,
       },
       fetchFirst: true,
       allowRepair: false,
@@ -522,9 +521,7 @@ describe("syncMemoryRepo", () => {
       "--git-dir",
     ]);
     const deadOwnerPath = join(
-      deadGitDir.startsWith("/")
-        ? deadGitDir
-        : join(deadWorktree.worktreeDir, deadGitDir),
+      resolve(deadWorktree.worktreeDir, deadGitDir),
       "letta-worktree-owner.json",
     );
     writeFileSync(
@@ -579,23 +576,35 @@ describe("syncMemoryRepo", () => {
 
     const agentId = `agent-pull-${Date.now()}`;
     const originalHome = process.env.HOME;
+    const originalUserProfile = process.env.USERPROFILE;
+    const originalConfigDir = process.env.LETTA_CONFIG_DIR;
+    const originalFetch = globalThis.fetch;
     const fakeHome = makeTempDir("pull-home-");
     const repoPath = join(fakeHome, ".letta", "agents", agentId, "memory");
     mkdirSync(dirname(repoPath), { recursive: true });
     git(fakeHome, ["clone", remote, repoPath]);
     git(repoPath, ["reset", "--hard", "HEAD~1"]);
     process.env.HOME = fakeHome;
+    process.env.USERPROFILE = fakeHome;
+    process.env.LETTA_CONFIG_DIR = join(fakeHome, ".letta");
     process.env.LETTA_API_KEY = "test-token";
     __testOverrideGetClient(async () => ({ apiKey: "test-token" }));
+    globalThis.fetch = (async () =>
+      Response.json({ repositories: [] })) as unknown as typeof fetch;
     try {
       const result = await pullMemory(agentId);
       expect(result.updated).toBe(true);
       expect(git(repoPath, ["rev-parse", "HEAD"])).toBe(remoteSha);
       expect(git(repoPath, ["status", "--porcelain"])).toBe("");
     } finally {
+      globalThis.fetch = originalFetch;
       __testOverrideGetClient(null);
       if (originalHome === undefined) delete process.env.HOME;
       else process.env.HOME = originalHome;
+      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = originalUserProfile;
+      if (originalConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
+      else process.env.LETTA_CONFIG_DIR = originalConfigDir;
     }
   });
 
@@ -674,10 +683,7 @@ describe("syncMemoryRepo", () => {
     );
     const wtGitDir = git(abandonedWorktree, ["rev-parse", "--git-dir"]);
     writeFileSync(
-      join(
-        wtGitDir.startsWith("/") ? wtGitDir : join(abandonedWorktree, wtGitDir),
-        "letta-worktree-owner.json",
-      ),
+      join(resolve(abandonedWorktree, wtGitDir), "letta-worktree-owner.json"),
       JSON.stringify(deadIdentity),
       "utf-8",
     );
@@ -717,7 +723,7 @@ describe("syncMemoryRepo", () => {
       repository: {
         name: "shared-notes",
         permissions: "read_write",
-        remoteUrl: `file://${remote}`,
+        remoteUrl: pathToFileURL(remote).href,
       },
       backend: REMOTE_BACKEND,
       token: "test-token",
@@ -737,7 +743,9 @@ describe("syncMemoryRepo", () => {
     }
     const worktreeDir = task.memoryScope.primaryRoot;
     expect(task.memoryScope.writableRoots).toContain(worktreeDir);
-    expect(task.memoryScope.writableRoots).toContain(join(live, ".git"));
+    expect(task.memoryScope.writableRoots).toContain(
+      realpathSync(join(live, ".git")),
+    );
     expect(git(live, ["rev-parse", "HEAD"])).toBe(localSha);
     expect(git(live, ["status", "--porcelain"])).toBe("");
 
@@ -749,7 +757,7 @@ describe("syncMemoryRepo", () => {
 
     await task.onComplete({ success: true });
 
-    expect(readFileSync(join(live, "note.md"), "utf-8")).toBe(resolvedNote);
+    expect(readNormalized(join(live, "note.md"))).toBe(resolvedNote);
     expect(git(remote, ["rev-parse", "main"])).toBe(
       git(live, ["rev-parse", "HEAD"]),
     );
@@ -788,7 +796,7 @@ describe("syncMemoryRepo", () => {
     git(seed, ["push", "-u", "origin", "main"]);
     git(remote, ["symbolic-ref", "HEAD", "refs/heads/main"]);
 
-    git(root, ["clone", "--depth", "1", `file://${remote}`, mountDir]);
+    git(root, ["clone", "--depth", "1", pathToFileURL(remote).href, mountDir]);
     commitFile(
       mountDir,
       "local-note.md",
@@ -804,11 +812,15 @@ describe("syncMemoryRepo", () => {
     git(other, ["push", "origin", "main"]);
 
     const originalHome = process.env.HOME;
+    const originalUserProfile = process.env.USERPROFILE;
+    const originalConfigDir = process.env.LETTA_CONFIG_DIR;
     const originalMemfsUrl = process.env.LETTA_MEMFS_BASE_URL;
     const originalApiKey = process.env.LETTA_API_KEY;
     const originalFetch = globalThis.fetch;
     process.env.HOME = fakeHome;
-    process.env.LETTA_MEMFS_BASE_URL = root;
+    process.env.USERPROFILE = fakeHome;
+    process.env.LETTA_CONFIG_DIR = join(fakeHome, ".letta");
+    process.env.LETTA_MEMFS_BASE_URL = pathToFileURL(root).href;
     process.env.LETTA_API_KEY = "test-token";
     await settingsManager.reset();
     await settingsManager.initialize();
@@ -833,10 +845,10 @@ describe("syncMemoryRepo", () => {
       const result = await syncAttachedAgentRepositories(agentId);
       expect(result.failed).toBe(0);
       expect(result.mounted).toBe(1);
-      expect(readFileSync(join(mountDir, "local-note.md"), "utf-8")).toContain(
+      expect(readNormalized(join(mountDir, "local-note.md"))).toContain(
         "local work\n",
       );
-      expect(readFileSync(join(mountDir, "remote-note.md"), "utf-8")).toContain(
+      expect(readNormalized(join(mountDir, "remote-note.md"))).toContain(
         "teammate work\n",
       );
       expect(git(remote, ["rev-parse", "main"])).toBe(
@@ -851,6 +863,10 @@ describe("syncMemoryRepo", () => {
       await settingsManager.reset();
       if (originalHome === undefined) delete process.env.HOME;
       else process.env.HOME = originalHome;
+      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
+      else process.env.USERPROFILE = originalUserProfile;
+      if (originalConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
+      else process.env.LETTA_CONFIG_DIR = originalConfigDir;
       if (originalMemfsUrl === undefined)
         delete process.env.LETTA_MEMFS_BASE_URL;
       else process.env.LETTA_MEMFS_BASE_URL = originalMemfsUrl;
@@ -894,7 +910,7 @@ describe("syncMemoryRepo", () => {
         repoDir: live,
         backend: REMOTE_BACKEND,
         token: "test-token",
-        gitTimeoutMs: 400,
+        gitTimeoutMs: 1500,
       });
 
       expect(result.status).toBe("push_failed");

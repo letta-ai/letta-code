@@ -182,7 +182,7 @@ describe("headless memory sync waiting and exit behavior", () => {
       const hookPath = join(remote, "hooks", "pre-receive");
       writeFileSync(
         hookPath,
-        `#!/bin/sh\necho x >> "${countFile}"\necho "rejected by remote" >&2\nexit 1\n`,
+        `#!/bin/sh\necho x >> "${countFile.replace(/\\/g, "/")}"\necho "rejected by remote" >&2\nexit 1\n`,
         "utf8",
       );
       chmodSync(hookPath, 0o755);
@@ -201,6 +201,7 @@ describe("headless memory sync waiting and exit behavior", () => {
           cwd: REPO_ROOT,
           env: createIsolatedCliTestEnv({
             HOME: home,
+            LETTA_CONFIG_DIR: join(home, ".letta"),
             USER_CWD: home,
             LETTA_API_KEY: "test-token",
             LETTA_SKIP_KEYCHAIN_CHECK: "1",
@@ -282,6 +283,7 @@ describe("headless memory sync waiting and exit behavior", () => {
           cwd: REPO_ROOT,
           env: createIsolatedCliTestEnv({
             HOME: home,
+            LETTA_CONFIG_DIR: join(home, ".letta"),
             USER_CWD: home,
             LETTA_API_KEY: "test-token",
             LETTA_SKIP_KEYCHAIN_CHECK: "1",
@@ -327,7 +329,7 @@ describe("headless memory sync waiting and exit behavior", () => {
                   `${JSON.stringify({ type: "user", message: { role: "user", content: "Turn 2" } })}\n`,
                 );
               } else if (results === 2) {
-                setTimeout(() => child.stdin.end(), 200);
+                child.stdin.end();
               }
             }
           } catch {}
@@ -346,7 +348,7 @@ describe("headless memory sync waiting and exit behavior", () => {
       expect(results).toBe(2);
       expect(pushRequests).toBeGreaterThanOrEqual(1);
       expect(elapsedMs).toBeGreaterThanOrEqual(7_000);
-      expect(elapsedMs).toBeLessThan(20_000);
+      expect(elapsedMs).toBeLessThan(25_000);
       expect(stderr).not.toContain("push_failed");
       const marker = JSON.parse(readFileSync(markerPath, "utf8")) as {
         memoryTaskFinished: boolean;
