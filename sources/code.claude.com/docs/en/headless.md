@@ -225,7 +225,7 @@ For programmatic streaming with callbacks and message objects, see [Stream respo
 
 Messages from [subagents](https://code.claude.com/docs/en/sub-agents.md) and from skills that [run in a subagent](https://code.claude.com/docs/en/skills.md#run-skills-in-a-subagent) appear in the stream as `assistant` and `user` messages. Their `parent_tool_use_id` field says which run each one belongs to. Messages from the main conversation carry `null` in that field.
 
-The first message from a forked skill, or from a subagent running in the [foreground](https://code.claude.com/docs/en/sub-agents.md#run-subagents-in-foreground-or-background), is a `user` message carrying the prompt or skill content that drives it. After that first message, Claude Code emits:
+The first message from a forked skill, or from a [foreground](https://code.claude.com/docs/en/sub-agents.md#run-subagents-in-foreground-or-background) subagent other than a [fork](https://code.claude.com/docs/en/sub-agents.md#fork-the-current-conversation), is a `user` message with the subagent's prompt or the skill's content. After that first message, Claude Code emits:
 
 * **By default**: the run's `tool_use` and `tool_result` blocks.
 * **With [`--forward-subagent-text`](https://code.claude.com/docs/en/cli-reference#cli-flags) or [`CLAUDE_CODE_FORWARD_SUBAGENT_TEXT`](https://code.claude.com/docs/en/env-vars)**: the run's text and thinking blocks too, so you can reconstruct each run's transcript.
