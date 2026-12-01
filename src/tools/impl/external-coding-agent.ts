@@ -598,8 +598,6 @@ export async function runExternalCodingAgent(
     mcpReminder,
   };
   const cwd = options.cwd ?? getCurrentWorkingDirectory();
-  if (options.type === "antigravity")
-    return runAntigravityTurn({ ...options, cwd }, env, secretEnv);
   const captureActingUserId =
     options.actingUserId !== undefined
       ? options.actingUserId
@@ -613,6 +611,22 @@ export async function runExternalCodingAgent(
         ...(options.description ? { description: options.description } : {}),
       }
     : undefined;
+  const traceContext = scope
+    ? {
+        actingUserId: scope.actingUserId,
+        secretValues: Object.values(secretEnv),
+        parent_agent_id: scope.agentId,
+        parent_conversation_id: scope.conversationId,
+        task_id: options.taskId ?? randomUUID(),
+        task_description: options.description,
+      }
+    : undefined;
+  if (options.type === "antigravity")
+    return runAntigravityTurn(
+      { ...options, cwd, traceContext },
+      env,
+      secretEnv,
+    );
   const source = options.type === "claude-code" ? "claude_code" : "codex";
   let captureReservation: Promise<NativeSessionCaptureReservation> | undefined;
   let captureSessionId = options.resumeSessionId;
@@ -710,16 +724,7 @@ export async function runExternalCodingAgent(
       return capture(
         await (deps.runCodexTurn ?? runCodexTurn)(
           {
-            traceContext: scope
-              ? {
-                  actingUserId: scope.actingUserId,
-                  secretValues: Object.values(secretEnv),
-                  parent_agent_id: scope.agentId,
-                  parent_conversation_id: scope.conversationId,
-                  task_id: options.taskId ?? randomUUID(),
-                  task_description: options.description,
-                }
-              : undefined,
+            traceContext,
             prompt: options.prompt,
             parentAgentId: options.parentAgentId,
             cwd,
@@ -780,16 +785,7 @@ export async function runExternalCodingAgent(
       return capture(
         await runClaudeTurn(
           {
-            traceContext: scope
-              ? {
-                  actingUserId: scope.actingUserId,
-                  secretValues: Object.values(secretEnv),
-                  parent_agent_id: scope.agentId,
-                  parent_conversation_id: scope.conversationId,
-                  task_id: options.taskId ?? randomUUID(),
-                  task_description: options.description,
-                }
-              : undefined,
+            traceContext,
             prompt: options.prompt,
             parentAgentId: options.parentAgentId,
             cwd,
