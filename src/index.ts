@@ -755,17 +755,7 @@ async function main(): Promise<void> {
   const terminalThemePromise = !isHeadless
     ? initTerminalTheme().catch(() => undefined)
     : Promise.resolve(undefined);
-  const terminalPreflightPromise = !isHeadless
-    ? (async () => {
-        await terminalThemePromise;
-        try {
-          const { detectAndEnableKittyProtocol } = await import(
-            "@/cli/utils/kitty-protocol-detector"
-          );
-          await detectAndEnableKittyProtocol();
-        } catch {}
-      })()
-    : Promise.resolve(undefined);
+  const terminalPreflightPromise = terminalThemePromise;
   const ensureTerminalPreflightComplete = async () => {
     await terminalPreflightPromise;
   };
@@ -1194,12 +1184,12 @@ async function main(): Promise<void> {
   markMilestone("TUI_MODE_START");
 
   markMilestone("REACT_IMPORT_START");
-  const [React, { render }, { WelcomeScreen }, { TerminalSessionHost }] =
+  const [React, { render }, { WelcomeScreen }, { runEmbedded }] =
     await Promise.all([
       import("react"),
       import("ink"),
       import("@/cli/components/WelcomeScreen"),
-      import("@/cli/app/TerminalSessionHost"),
+      import("@/tui/embedded"),
     ]);
   markMilestone("REACT_IMPORT_DONE");
   await terminalPreflightPromise;
@@ -2175,17 +2165,19 @@ async function main(): Promise<void> {
       });
     }
 
-    return React.createElement(TerminalSessionHost, {
-      key: `${agentId}:${conversationId}`,
-      agentId,
-      conversationId,
-      cloud: startupHasCloudCredentials === true,
-      name: agentState?.name ?? "Letta Code",
-      updateNotification,
-    });
+    handoff = () =>
+      runEmbedded(
+        agentId,
+        conversationId,
+        startupHasCloudCredentials === true,
+        updateNotification,
+      );
+    queueMicrotask(() => app.unmount());
+    return null;
   }
+  let handoff: (() => Promise<void>) | undefined;
   markMilestone("REACT_RENDER_START");
-  render(
+  const app = render(
     React.createElement(LoadingApp, {
       forceNew: forceNew,
       baseTools: baseTools,
@@ -2200,6 +2192,8 @@ async function main(): Promise<void> {
       exitOnCtrlC: false,
     },
   );
+  await app.waitUntilExit();
+  await handoff?.();
 }
 assertSupportedBunRuntime();
 void startBrowserDiscoveryServer().ready.catch(() => undefined);

@@ -684,7 +684,7 @@ export class TerminalSession {
 
   async send(text: string, content?: MessageContentItem[]) {
     const session = this.session;
-    if (!session || this.state.status !== "online") return;
+    if (!session || this.state.status !== "online") return false;
     const otid = crypto.randomUUID();
     try {
       const modelCommand = /^\s*\/model(?:\s+(.+?))?\s*$/i.exec(text);
@@ -925,6 +925,7 @@ export class TerminalSession {
       });
       this.project(this.transcript.rows());
       await session.send(content ?? text, { otid });
+      return true;
     } catch (error) {
       if (session !== this.session) return;
       this.echoes.delete(otid);
@@ -937,6 +938,7 @@ export class TerminalSession {
           : {}),
       });
       this.fail(error);
+      return false;
     }
   }
 

@@ -9,6 +9,12 @@ const srcDir = join(rootDir, "src");
 
 const RULES = [
   {
+    layer: "tui",
+    pattern:
+      /(?:from\s*|import\s*\(?\s*|require\s*\(\s*)["'`](?:ink|react|@\/cli\/(?:components|hooks))(?:\/|["'`])/g,
+    description: "tui/ uses pi-tui widgets and session APIs",
+  },
+  {
     layer: "tools",
     forbidden: ["cli"],
     description:
@@ -72,27 +78,23 @@ let violations = 0;
 for (const rule of RULES) {
   const files = await glob(`src/${rule.layer}/**/*.{ts,tsx}`, {
     cwd: rootDir,
-    ignore: ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts"],
+    ignore:
+      rule.layer === "tui"
+        ? []
+        : ["**/*.test.ts", "**/*.test.tsx", "**/*.spec.ts"],
   });
 
-  const pattern = buildPattern(rule.forbidden);
+  const pattern = rule.pattern ?? buildPattern(rule.forbidden);
 
   for (const file of files.sort()) {
     const content = readFileSync(join(rootDir, file), "utf-8");
-    const lines = content.split("\n");
-
-    lines.forEach((line, i) => {
-      pattern.lastIndex = 0;
-      if (pattern.test(line)) {
-        if (violations === 0) {
-          console.error("\n❌ Layer boundary violations found:\n");
-        }
-        console.error(`  ${file}:${i + 1}`);
-        console.error(`    ${line.trim()}`);
-        console.error(`    ↳ ${rule.description}\n`);
-        violations++;
-      }
-    });
+    for (const match of content.matchAll(pattern)) {
+      const number = content.slice(0, match.index).split("\n").length;
+      if (violations === 0)
+        console.error("\n❌ Layer boundary violations found:\n");
+      console.error(`  ${file}:${number}\n    ↳ ${rule.description}\n`);
+      violations++;
+    }
   }
 }
 

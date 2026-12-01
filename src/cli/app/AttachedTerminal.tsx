@@ -1,24 +1,8 @@
-import { render } from "ink";
-import { useEffect } from "react";
 import { refreshModelCatalog } from "@/agent/remote-model-catalog";
 import { createAttachedClient } from "@/cli/app/attached-client";
-import { SessionViewHost } from "./SessionViewHost";
+import { runScreen } from "@/tui/screen";
 import { terminalSocket } from "./terminal-runtime-events";
 import { TerminalSession } from "./terminal-session";
-
-function AttachedTerminal({
-  store,
-  mode,
-}: {
-  store: TerminalSession;
-  mode: "remote" | "cloud";
-}) {
-  useEffect(() => {
-    void store.connect();
-    return () => store.close();
-  }, [store]);
-  return <SessionViewHost store={store} connectionMode={mode} />;
-}
 
 export async function runAttachedTerminal(values: {
   cloud?: boolean;
@@ -54,17 +38,8 @@ export async function runAttachedTerminal(values: {
       catalog?.entries,
     );
     activeStore = store;
-    const app = render(
-      <AttachedTerminal
-        store={store}
-        mode={address === "cloud" ? "cloud" : "remote"}
-      />,
-      {
-        exitOnCtrlC: false,
-      },
-    );
     try {
-      await app.waitUntilExit();
+      await runScreen(store);
     } finally {
       store.close();
     }

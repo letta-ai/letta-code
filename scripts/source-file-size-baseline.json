@@ -11,7 +11,7 @@
   "src/cli/subcommands/skills.ts": 1239,
   "src/headless.ts": 4447,
   "src/hooks/integration.test.ts": 1069,
-  "src/index.ts": 2206,
+  "src/index.ts": 2200,
   "src/mods/learning-harness.ts": 2432,
   "src/mods/mod-engine.test.ts": 2153,
   "src/mods/mod-engine.ts": 1833,
