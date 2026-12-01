@@ -2,11 +2,14 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AjvJsonSchemaValidator } from "@modelcontextprotocol/sdk/validation/ajv";
+import type { apiRequest } from "@/backend/api/request";
 import {
   resolveBackendMode,
   setConfiguredBackendMode,
 } from "@/backend/backend-mode";
 import { checkPermission } from "@/permissions/checker";
+import WatchPRSchema from "@/tools/schemas/WatchPR.json";
 import { TOOL_DEFINITIONS } from "@/tools/tool-definitions";
 import { TOOLSET_CATALOG } from "@/tools/toolset-catalog";
 import {
@@ -18,6 +21,7 @@ import type { GitHubPullRequestSnapshot } from "./github-pull-request-types";
 import { backgroundProcesses } from "./process_manager";
 import { task_stop } from "./task-stop";
 import { watch_pr } from "./watch-pr";
+import { startCloudPullRequestWatch } from "./watch-pr-cloud";
 
 const url = "https://github.com/letta-ai/letta-code/pull/42";
 let previousManagedCloud: string | undefined;
@@ -634,3 +638,56 @@ test("workflow completion stops the background task and records failed jobs and 
     "Failed jobs/steps: build (compile)",
   );
 });
+
+test("WatchPR schema validates notes and allows omission", () => {
+  const validate = new AjvJsonSchemaValidator().getValidator(WatchPRSchema);
+  expect(validate({ url }).valid).toBe(true);
+  expect(validate({ url, note: "📝".repeat(2000) }).valid).toBe(true);
+  expect(validate({ url, note: "a".repeat(2001) }).valid).toBe(false);
+});
+
+test("WatchPR accepts a note at the schema limit and rejects a longer note", async () => {
+  const note = "📝".repeat(2000);
+  const fetchSnapshot = async () => snapshot();
+  const result = await watch_pr({ url, note }, { fetchSnapshot });
+  await task_stop({ task_id: result.taskId });
+  await expect(
+    watch_pr({ url, note: `${note}a` }, { fetchSnapshot }),
+  ).rejects.toThrow("at most 2000 characters");
+});
+
+test.each([
+  { note: "  Check the deploy  ", expected: { note: "Check the deploy" } },
+  { note: undefined, expected: {} },
+  { note: "  ", expected: {} },
+])(
+  "cloud WatchPR registration forwards note $note",
+  async ({ note, expected }) => {
+    const parentScope = { agentId: "agent-test", conversationId: "conv-test" };
+    const request: typeof apiRequest = async <T>(
+      method: string,
+      path: string,
+      body?: unknown,
+    ) => {
+      expect(method).toBe("POST");
+      expect(path).toBe("/v1/conversations/conv-test/cloud-monitors");
+      expect(body).toEqual({
+        description: expect.any(String),
+        source: {
+          type: "github_pull_request",
+          owner: "letta-ai",
+          repo: "letta-code",
+          number: 42,
+        },
+        timeout_ms: expect.any(Number),
+        ...expected,
+      });
+      return { id: "cloud-monitor" } as T;
+    };
+    const result = await startCloudPullRequestWatch(
+      { url, note, parentScope },
+      { enabled: () => true, request },
+    );
+    expect(result?.taskId).toBe("cloud-monitor");
+  },
+);
