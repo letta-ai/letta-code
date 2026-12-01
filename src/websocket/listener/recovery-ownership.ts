@@ -351,9 +351,11 @@ export async function acquireRecoveryClaim(
 }
 
 function hasRecoveryHandoff(runtime: ConversationRuntime): boolean {
+  const current = runtime.listener.conversationRuntimes.get(runtime.key);
   return (
     isConversationDeleting(runtime.conversationId) ||
-    runtime.listener.conversationRuntimes.get(runtime.key) !== runtime ||
+    runtime.conversationDeleted === true ||
+    (current !== undefined && current !== runtime) ||
     isInboundTeleportExpected(runtime) ||
     isRuntimeTeleportPending(
       runtime.listener,

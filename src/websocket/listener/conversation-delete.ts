@@ -25,11 +25,16 @@ export async function deleteConversationFromListener(
       [...(listener?.conversationRuntimes.values() ?? [])].filter(
         (runtime) => runtime.conversationId === id,
       );
-    if (runtimes().some(conversationHasWork))
+    const initialRuntimes = runtimes();
+    if (initialRuntimes.some(conversationHasWork))
       throw new ConversationBusyError("Conversation has pending work");
     await backend.deleteConversation(id);
     if (listener) forgetConversationSubscriptions(listener, id);
-    for (const runtime of runtimes()) {
+    const remainingRuntimes = runtimes();
+    for (const runtime of [...initialRuntimes, ...remainingRuntimes]) {
+      runtime.conversationDeleted = true;
+    }
+    for (const runtime of remainingRuntimes) {
       if (runtime.pendingApprovalResolvers.size)
         rejectPendingApprovalResolvers(runtime, "Conversation was deleted");
       clearConversationRuntimeState(runtime);

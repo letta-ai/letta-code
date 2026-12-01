@@ -378,6 +378,7 @@ export type ConversationRuntime = {
     continuationEpoch: number;
     requestOtid?: string;
   } | null;
+  conversationDeleted?: boolean;
   continuationEpoch: number;
   pendingInterruptedToolCallIds: string[] | null;
   pendingTerminalDeliveryCount: number;

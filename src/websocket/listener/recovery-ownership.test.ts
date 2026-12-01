@@ -3,6 +3,7 @@ import type {
   AgentRuntimeStatusEntry,
   AgentRuntimeStatusSnapshot,
 } from "@/backend/api/agents";
+import { deleteConversationFromListener } from "./conversation-delete";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime, stopRuntime } from "./lifecycle";
 import {
@@ -409,4 +410,21 @@ test("deletion starting during an ownership lookup prevents recovery", async () 
   } finally {
     release();
   }
+});
+
+test("an ownership lookup cannot resume a runtime removed by a completed delete", async () => {
+  const value = runtime();
+  const eligible = await canRecoverConversation(value, async () => {
+    await deleteConversationFromListener(
+      {
+        deleteConversation: async () => {
+          expect(evictConversationRuntimeIfIdle(value)).toBe(true);
+        },
+      },
+      value.conversationId,
+      value.listener,
+    );
+    return snapshot({});
+  });
+  expect(eligible).toBe(false);
 });
