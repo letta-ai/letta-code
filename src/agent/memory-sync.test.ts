@@ -743,9 +743,9 @@ describe("syncMemoryRepo", () => {
     }
     const worktreeDir = task.memoryScope.primaryRoot;
     expect(task.memoryScope.writableRoots).toContain(worktreeDir);
-    expect(task.memoryScope.writableRoots).toContain(
-      realpathSync(join(live, ".git")),
-    );
+    expect(
+      task.memoryScope.writableRoots.map((root) => realpathSync.native(root)),
+    ).toContain(realpathSync.native(join(live, ".git")));
     expect(git(live, ["rev-parse", "HEAD"])).toBe(localSha);
     expect(git(live, ["status", "--porcelain"])).toBe("");
 
