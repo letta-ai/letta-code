@@ -2,7 +2,7 @@ Run a JavaScript async function body that calls tools and returns only the resul
 
 Call built-in and server-side tools with `await tools.<name>(args)` and MCP tools with `await tools.mcp__server__tool(args)`; `listTools()` and `describeTool(name)` list tools and their schemas. Failed calls throw. `args` holds optional input, `process.env` holds the variables a shell command sees plus the agent's secrets, and `console.log()` output is captured.
 
-Use `await sh(command)` or a tagged template to run the scoped shell tool. In a conversation, use `store(key, value)` and `load(key)`, or assign properties on `state`, to reuse data across calls in the same process.
+Use `await sh(command)` or a tagged template to run the scoped shell tool. A command that exits with a non-zero status returns its output with the exit code. Use `await sleep(ms)` to pause a script. In a conversation, use `store(key, value)` and `load(key)`, or assign properties on `state`, to reuse data across calls in the same process.
 
 `await decide(state, questions, options?)` makes one typed model decision. `questions` is an object of id → `{ type, instructions, criteria }`: `choice` takes a criteria map of id → description, `score` a criteria array, `noul` no criteria. It resolves to `{ answers }` keyed by question id (`.choice`, `.score`, or `.noul` in 0–1), or `null` after an invalid answer.
 

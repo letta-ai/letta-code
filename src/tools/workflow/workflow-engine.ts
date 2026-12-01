@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { format } from "node:util";
 import vm from "node:vm";
 import {
@@ -249,6 +250,15 @@ async function executeScript(
         : undefined,
   });
 
+  const sleepController = new AbortController();
+  const sleepSignal = AbortSignal.any([signal, sleepController.signal]);
+
+  function sleep(ms: number): Promise<void> {
+    const pending = delay(ms, undefined, { signal: sleepSignal });
+    void pending.catch(() => {});
+    return pending;
+  }
+
   async function sh(
     command: string | TemplateStringsArray,
     ...values: unknown[]
@@ -259,7 +269,7 @@ async function executeScript(
       return trackCall(callTool("exec_command", { cmd }));
     }
     if (builtinToolNames.has("Bash")) {
-      return trackCall(callTool("Bash", { command: cmd }));
+      return trackCall(callTool("Bash", { command: cmd }, true));
     }
     throw new Error("sh() requires exec_command or Bash in the tool scope.");
   }
@@ -292,7 +302,11 @@ async function executeScript(
     return (await loadToolInfo()).find((tool) => tool.name === name);
   }
 
-  async function callTool(toolName: string, args?: unknown): Promise<unknown> {
+  async function callTool(
+    toolName: string,
+    args?: unknown,
+    allowNonZeroExit = false,
+  ): Promise<unknown> {
     const call = options.callTool;
     if (!call) {
       throw new Error("tools are unavailable: no invoking tool scope.");
@@ -335,9 +349,17 @@ async function executeScript(
     if (result.isError) {
       const message = mcpErrorText(result);
       journal(true, message);
-      throw new Error(`${toolName} failed: ${message}`);
+      const shellExited =
+        allowNonZeroExit &&
+        /^(?:Note: working directory [^\n]* instead\.\n)?Exit code: [1-9]\d*(?:\n|$)/.test(
+          message,
+        );
+      if (!shellExited || signal.aborted) {
+        throw new Error(`${toolName} failed: ${message}`);
+      }
+    } else {
+      journal(false);
     }
-    journal(false);
     if (builtinToolNames.has(toolName))
       return mcpText(result.content).join("\n");
     return result.structuredContent ?? mcpContentValue(result.content);
@@ -588,7 +610,9 @@ async function executeScript(
     listTools,
     describeTool,
     decide,
-    ...(spawner ? { agent, parallel, pipeline, phase, log, budget } : { sh }),
+    ...(spawner
+      ? { agent, parallel, pipeline, phase, log, budget }
+      : { sh, sleep }),
     args: options.args,
     console: { log, warn: log, error: log, info: log },
     process: Object.freeze({ env: Object.freeze({ ...options.env }) }),
@@ -673,6 +697,7 @@ async function executeScript(
     }
     throw error;
   } finally {
+    sleepController.abort();
     settled = true;
     options.signal?.removeEventListener("abort", abortFromCaller);
   }
