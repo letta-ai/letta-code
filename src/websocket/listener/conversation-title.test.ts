@@ -11,6 +11,7 @@ const options = { headers: { [ACTING_USER_ID_HEADER]: actor } };
 const originalBase = process.env.LETTA_BASE_URL;
 let summary: string | null;
 let renameDuringGeneration: boolean;
+let actingUserHeaders: (string | null)[];
 let requests: string[];
 let server: ReturnType<typeof Bun.serve>;
 
@@ -18,13 +19,14 @@ beforeEach(() => {
   summary = null;
   renameDuringGeneration = false;
   requests = [];
+  actingUserHeaders = [];
   server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
     async fetch(request) {
       const path = new URL(request.url).pathname;
       requests.push(path);
-      expect(request.headers.get(ACTING_USER_ID_HEADER)).toBe(actor);
+      actingUserHeaders.push(request.headers.get(ACTING_USER_ID_HEADER));
       if (path === "/v1/providers") return new Response(null, { status: 500 });
       expect(path).toBe(`/v1/conversations/${id}/summarize`);
       const body = (await request.json()) as { messages: unknown };
@@ -68,6 +70,7 @@ test("writes a scoped title when provider discovery fails", async () => {
     "/v1/providers",
     `/v1/conversations/${id}/summarize`,
   ]);
+  expect(actingUserHeaders).toEqual([actor, actor]);
   expect(backend.retrieveConversation).toHaveBeenCalledWith(id, options);
   expect(backend.listConversationMessages).toHaveBeenCalledWith(
     id,
@@ -79,6 +82,42 @@ test("writes a scoped title when provider discovery fails", async () => {
     { summary: "Generated title" },
     options,
   );
+});
+
+test("explicit null suppresses the environment acting user on every request", async () => {
+  const previous = process.env.LETTA_ACTING_USER_ID;
+  process.env.LETTA_ACTING_USER_ID = "environment-user";
+  try {
+    await titleUntitledConversation(id, null);
+    expect(requests).toEqual([
+      "/v1/providers",
+      `/v1/conversations/${id}/summarize`,
+    ]);
+    expect(actingUserHeaders).toEqual([null, null]);
+    expect(backend.retrieveConversation).toHaveBeenNthCalledWith(
+      1,
+      id,
+      undefined,
+    );
+    expect(backend.retrieveConversation).toHaveBeenNthCalledWith(
+      2,
+      id,
+      undefined,
+    );
+    expect(backend.listConversationMessages).toHaveBeenCalledWith(
+      id,
+      expect.anything(),
+      undefined,
+    );
+    expect(backend.updateConversation).toHaveBeenCalledWith(
+      id,
+      { summary: "Generated title" },
+      undefined,
+    );
+  } finally {
+    if (previous === undefined) delete process.env.LETTA_ACTING_USER_ID;
+    else process.env.LETTA_ACTING_USER_ID = previous;
+  }
 });
 
 test("preserves a manual rename during generation", async () => {

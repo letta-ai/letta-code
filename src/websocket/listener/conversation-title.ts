@@ -23,7 +23,7 @@ export async function titleUntitledConversation(
     const backend = getBackend();
     if (backend.capabilities.localModelCatalog) return;
     const options =
-      actingUserId === undefined
+      actingUserId == null
         ? undefined
         : { headers: { [ACTING_USER_ID_HEADER]: actingUserId } };
     const conversation = await backend.retrieveConversation(
