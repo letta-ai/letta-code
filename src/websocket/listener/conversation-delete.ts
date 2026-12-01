@@ -1,7 +1,9 @@
 import type { Backend } from "@/backend";
 import { ConversationBusyError } from "@/backend/conversation-busy";
+import { rejectPendingApprovalResolvers } from "./approval";
 import { forgetConversationSubscriptions } from "./connection";
 import {
+  clearConversationRuntimeState,
   conversationHasWork,
   getActiveRuntime,
   removeConversationRuntime,
@@ -19,14 +21,22 @@ export async function deleteConversationFromListener(
     throw new Error("This backend does not support conversation deletion");
   const release = reserveConversationDeletion(id);
   try {
-    const runtimes = [
-      ...(listener?.conversationRuntimes.values() ?? []),
-    ].filter((runtime) => runtime.conversationId === id);
-    if (runtimes.some(conversationHasWork))
+    const runtimes = () =>
+      [...(listener?.conversationRuntimes.values() ?? [])].filter(
+        (runtime) => runtime.conversationId === id,
+      );
+    if (runtimes().some(conversationHasWork))
       throw new ConversationBusyError("Conversation has pending work");
     await backend.deleteConversation(id);
-    for (const runtime of runtimes) removeConversationRuntime(runtime);
     if (listener) forgetConversationSubscriptions(listener, id);
+    for (const runtime of runtimes()) {
+      if (runtime.pendingApprovalResolvers.size)
+        rejectPendingApprovalResolvers(runtime, "Conversation was deleted");
+      clearConversationRuntimeState(runtime);
+      runtime.queueRuntime?.clear("cancelled");
+      runtime.queuedMessagesByItemId.clear();
+      removeConversationRuntime(runtime);
+    }
   } finally {
     release();
   }

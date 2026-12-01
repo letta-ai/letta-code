@@ -28,6 +28,7 @@ import {
   getActiveRuntime,
   getConversationRuntime,
   getConversationRuntimeKey,
+  isConversationDeleting,
   isSidebandOnlyScope,
 } from "./runtime";
 import { clearSubagentSnapshotCache } from "./subagent-state-cache";
@@ -164,6 +165,7 @@ export function installProcessEventRouting(params: {
       queuedMessage.conversationId,
     );
     if (
+      isConversationDeleting(queuedMessage.conversationId) ||
       isSidebandOnlyScope(runtime, key) ||
       isRuntimeTeleportPending(
         runtime,

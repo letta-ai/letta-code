@@ -23,6 +23,7 @@ import {
   emitListenerStatus,
   evictConversationRuntimeIfIdle,
   getActiveRuntime,
+  isConversationDeleting,
 } from "./runtime";
 import { isRuntimeTeleportPending } from "./teleport";
 import type { ListenerTransport } from "./transport";
@@ -141,10 +142,16 @@ export function dispatchInboundMessageWhenReady(params: {
     setImmediate(retry);
   };
 
+  const dispatchEpoch = runtime.continuationEpoch;
   runtime.pendingInboundDispatches += 1;
   runtime.messageQueue = runtime.messageQueue
     .then(async () => {
-      if (listener !== getActiveRuntime() || listener.intentionallyClosed) {
+      if (
+        listener !== getActiveRuntime() ||
+        listener.intentionallyClosed ||
+        isConversationDeleting(runtime.conversationId) ||
+        runtime.continuationEpoch !== dispatchEpoch
+      ) {
         acknowledgeInput({ accepted: false });
         return;
       }

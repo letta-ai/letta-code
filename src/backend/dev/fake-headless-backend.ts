@@ -214,6 +214,7 @@ export class HeadlessBackend implements Backend {
   private readonly runIdPrefix: string;
   private readonly runMetadataBackend: string;
   private runSeq = 0;
+  private timestampSeq = 0;
 
   constructor(
     agentId = "agent-fake-headless",
@@ -693,7 +694,7 @@ export class HeadlessBackend implements Backend {
     body: ConversationMessageCreateBody | ConversationMessageStreamBody,
   ): Run {
     this.runSeq += 1;
-    const createdAt = timestampForRun(this.runSeq);
+    const createdAt = timestampForRun(++this.timestampSeq);
     const run = {
       id: `${this.runIdPrefix}${this.runSeq}`,
       agent_id: agentId,
@@ -724,7 +725,7 @@ export class HeadlessBackend implements Backend {
     const run = this.runs.get(runId);
     if (!run) return;
     if (isTerminalRun(run)) return;
-    const completedAt = timestampForRun(this.runSeq + this.runs.size);
+    const completedAt = timestampForRun(++this.timestampSeq);
     const status =
       stopReason === "error" || stopReason === "llm_api_error"
         ? "failed"
@@ -761,7 +762,7 @@ export class HeadlessBackend implements Backend {
       ...run,
       status: "failed",
       stop_reason: info.stop_reason as Run["stop_reason"],
-      completed_at: timestampForRun(this.runSeq + this.runs.size),
+      completed_at: timestampForRun(++this.timestampSeq),
       metadata: {
         ...(run.metadata ?? {}),
         error: {
@@ -791,7 +792,7 @@ export class HeadlessBackend implements Backend {
   private turnWasAborted(runId: string, signal?: AbortSignal): boolean {
     if (signal?.aborted) return true;
     const run = this.runs.get(runId);
-    return run ? isTerminalRun(run) : false;
+    return !run || isTerminalRun(run);
   }
 
   private releaseActiveRun(run: Run): void {

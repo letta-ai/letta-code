@@ -11,6 +11,7 @@ import {
   getActiveRuntime,
   getConversationRuntimeKey,
   getOrCreateConversationRuntime,
+  isConversationDeleting,
   isSidebandOnlyScope,
 } from "@/websocket/listener/runtime";
 import type { ListenerTransport } from "@/websocket/listener/transport";
@@ -331,23 +332,28 @@ async function fireCronTask(
     return false;
   }
 
+  const deleting = isConversationDeleting(targetConversationId);
   if (
+    deleting ||
     isSidebandOnlyScope(
       listener,
       getConversationRuntimeKey(task.agent_id, targetConversationId),
     )
   ) {
+    const error = deleting
+      ? "Conversation is being deleted"
+      : "Conversation is only held for remote worker control";
     setLastRunOutcome(task.id, {
       outcome: "failed",
       reason: "runtime_unavailable",
       runAt: timing.schedulerNow,
-      error: "Conversation is only held for remote worker control",
+      error,
     });
     safeAppendCronRunLogForTask(task, {
       status: "error",
       outcome: "failed",
       reason: "runtime_unavailable",
-      error: "Conversation is only held for remote worker control",
+      error,
       runAtMs: timing.schedulerNow.getTime(),
       scheduledFor: task.scheduled_for,
     });

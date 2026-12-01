@@ -21,7 +21,7 @@ import {
   clearProcessServices,
   installProcessEventRouting,
 } from "./process-services";
-import { setActiveRuntime } from "./runtime";
+import { reserveConversationDeletion, setActiveRuntime } from "./runtime";
 import {
   claimPendingTeleportAtBoundary,
   expectInboundTeleport,
@@ -706,6 +706,18 @@ test("background completions skip pending teleports but still run for other conv
     processQueuedTurn,
   });
   try {
+    const release = reserveConversationDeletion(runtime.conversationId);
+    try {
+      addToMessageQueue({
+        kind: "task_notification",
+        text: "done",
+        agentId: "agent-1",
+        conversationId: runtime.conversationId,
+      });
+      expect(runtime.queueRuntime.peekReady()).toHaveLength(0);
+    } finally {
+      release();
+    }
     requestTeleport(listener);
     expect(
       isRuntimeTeleportPending(listener, "agent-1", "conversation-1"),

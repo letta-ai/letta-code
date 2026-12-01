@@ -1,6 +1,7 @@
 import { getAgentRuntimeStatus } from "@/backend/api/agents";
 import { ApiRequestError, apiRequest } from "@/backend/api/request";
 import { debugWarn } from "@/utils/debug";
+import { isConversationDeleting } from "./runtime";
 import {
   isInboundTeleportExpected,
   isRuntimeTeleportPending,
@@ -351,6 +352,8 @@ export async function acquireRecoveryClaim(
 
 function hasRecoveryHandoff(runtime: ConversationRuntime): boolean {
   return (
+    isConversationDeleting(runtime.conversationId) ||
+    runtime.listener.conversationRuntimes.get(runtime.key) !== runtime ||
     isInboundTeleportExpected(runtime) ||
     isRuntimeTeleportPending(
       runtime.listener,

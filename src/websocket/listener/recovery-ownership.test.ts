@@ -11,7 +11,10 @@ import {
   getRecoveryEligibility,
   revokeRecoveryClaims,
 } from "./recovery-ownership";
-import { evictConversationRuntimeIfIdle } from "./runtime";
+import {
+  evictConversationRuntimeIfIdle,
+  reserveConversationDeletion,
+} from "./runtime";
 import {
   clearExpectedInboundTeleport,
   expectInboundTeleport,
@@ -391,4 +394,19 @@ describe("recovery ownership", () => {
     expect(newClaim?.owned).toBe(true);
     newClaim?.abandon();
   });
+});
+
+test("deletion starting during an ownership lookup prevents recovery", async () => {
+  const value = runtime();
+  let release = () => {};
+  try {
+    expect(
+      await canRecoverConversation(value, async () => {
+        release = reserveConversationDeletion(value.conversationId);
+        return snapshot({});
+      }),
+    ).toBe(false);
+  } finally {
+    release();
+  }
 });

@@ -10,8 +10,10 @@ import {
 } from "./connection";
 import { deleteConversationFromListener } from "./conversation-delete";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import { dispatchInboundMessageWhenReady } from "./inbound-dispatch";
 import { createRuntime } from "./lifecycle";
 import { parseServerMessage } from "./protocol-inbound";
+import { createConversationRuntime, setActiveRuntime } from "./runtime";
 import type { StartListenerOptions } from "./types";
 
 test("reserves the conversation through deletion and preserves subscriptions on failure", async () => {
@@ -126,5 +128,56 @@ test("client and handler correlate delete success and failure over the protocol"
   } finally {
     client.close();
     __testSetBackend(null);
+  }
+});
+
+test("deletion rejects deferred input and discards work attached during backend deletion", async () => {
+  const listener = createRuntime();
+  setActiveRuntime(listener);
+  try {
+    const runtime = getOrCreateScopedRuntime(listener, "agent", "named");
+    let accepted: boolean | undefined;
+    let started = false;
+    let late = runtime as ReturnType<typeof createConversationRuntime>;
+    await deleteConversationFromListener(
+      {
+        async deleteConversation() {
+          dispatchInboundMessageWhenReady({
+            listener,
+            runtime,
+            incoming: {
+              type: "message",
+              agentId: "agent",
+              conversationId: "named",
+              messages: [{ role: "user", content: "hello" }],
+            },
+            socket: {} as never,
+            options: {} as StartListenerOptions,
+            processQueuedTurn: async () => {},
+            processIncomingMessage: async () => {
+              started = true;
+            },
+            trackListenerError: () => {},
+            onInputAccepted: (result) => {
+              accepted = result.accepted;
+            },
+          });
+          await runtime.messageQueue;
+          late = createConversationRuntime(listener, "other-agent", "named");
+          late.turnLifecycle.begin({
+            origin: "message",
+            workingDirectory: process.cwd(),
+          });
+        },
+      },
+      "named",
+      listener,
+    );
+    expect(accepted).toBe(false);
+    expect(started).toBe(false);
+    expect(late.turnLifecycle.kind).toBe("idle");
+    expect(listener.conversationRuntimes.has(late.key)).toBe(false);
+  } finally {
+    setActiveRuntime(null);
   }
 });

@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
+import { HeadlessBackend } from "@/backend/dev/fake-headless-backend";
 import { LocalBackend } from "./local-backend";
 import { LocalStore } from "./local-store";
 
@@ -87,4 +88,52 @@ test("removes only the named conversation and its indexed messages from a reopen
   } finally {
     rmSync(storageDir, { recursive: true, force: true });
   }
+});
+
+test("completed run timestamps advance after purging another conversation's history", async () => {
+  const backend = new HeadlessBackend("agent-test");
+  const first = await backend.createConversation({ agent_id: "agent-test" });
+  const second = await backend.createConversation({ agent_id: "agent-test" });
+  async function complete(id: string) {
+    const stream = await backend.createConversationMessageStream(id, {
+      messages: [{ role: "user", content: "ping" }],
+    });
+    for await (const _ of stream) {
+    }
+    const run = await backend.latestConversationRun(id);
+    if (!run?.completed_at) throw Error("missing completion timestamp");
+    return Date.parse(run.completed_at);
+  }
+  await complete(first.id);
+  await complete(first.id);
+  await complete(first.id);
+  const before = await complete(second.id);
+  await backend.deleteConversation(first.id);
+  expect(await complete(second.id)).toBeGreaterThan(before);
+});
+
+test("deleting a cancelled startup still aborts the late executor stream", async () => {
+  const started = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<Stream<LettaStreamingResponse>>();
+  const backend = new HeadlessBackend("agent-test", {
+    execute: async () => {
+      started.resolve();
+      return finish.promise;
+    },
+  });
+  const conversation = await backend.createConversation({
+    agent_id: "agent-test",
+  });
+  const startup = backend.createConversationMessageStream(conversation.id, {
+    messages: [{ role: "user", content: "ping" }],
+  });
+  await started.promise;
+  const cancelling = backend.cancelConversation(conversation.id);
+  await backend.deleteConversation(conversation.id);
+  await cancelling;
+  await expect(startup).rejects.toThrow();
+  const controller = new AbortController();
+  finish.resolve({ controller } as Stream<LettaStreamingResponse>);
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(controller.signal.aborted).toBe(true);
 });
