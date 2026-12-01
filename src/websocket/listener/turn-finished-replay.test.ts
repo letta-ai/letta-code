@@ -1,0 +1,53 @@
+import { expect, test } from "bun:test";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { acquireDurableFileLock } from "./durable-file-lock";
+import {
+  createTurnFinishedStore,
+  encodeTurnFinishedScope,
+  type PersistedTurnFinishedRecord,
+  TURN_FINISHED_REPLAY_TTL_MS,
+} from "./turn-finished-replay";
+
+test("clean snapshots remain readable while a writer holds the lock", () => {
+  const directory = mkdtempSync(join(tmpdir(), "turn-finished-"));
+  const path = join(directory, `${encodeTurnFinishedScope(null, "conv")}.json`);
+  try {
+    const store = createTurnFinishedStore(directory, { lockAttempts: 2 });
+    const message = {
+      type: "turn_finished",
+      turn_id: "first",
+      stop_reason: "end_turn",
+    } as const;
+    const absentLock = acquireDurableFileLock(path);
+    try {
+      expect(store.readOrThrow(null, "conv")).toBeNull();
+    } finally {
+      absentLock();
+    }
+
+    store.put(null, "conv", message);
+    const latest = store.put(null, "conv", { ...message, turn_id: "latest" });
+    const release = acquireDurableFileLock(path);
+    try {
+      expect(store.read(null, "conv")?.terminals).toHaveLength(2);
+      const record: PersistedTurnFinishedRecord = JSON.parse(
+        readFileSync(path, "utf8"),
+      );
+      if (!record.terminals[0]) throw new Error("Missing first terminal");
+      record.terminals[0].createdAt = Date.now() - TURN_FINISHED_REPLAY_TTL_MS;
+      writeFileSync(path, JSON.stringify(record));
+      expect(() => store.readOrThrow(null, "conv")).toThrow(
+        "Timed out acquiring durable filesystem lock",
+      );
+      expect(JSON.parse(readFileSync(path, "utf8")).terminals).toHaveLength(2);
+    } finally {
+      release();
+    }
+    expect(store.readOrThrow(null, "conv")?.terminals).toEqual([latest]);
+    expect(JSON.parse(readFileSync(path, "utf8")).terminals).toEqual([latest]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
