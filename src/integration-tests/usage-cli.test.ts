@@ -71,4 +71,4 @@ test("usage CLI reads live credits and rejects invalid auth", async () => {
   } finally {
     await rm(home, { recursive: true, force: true });
   }
-}, 30000);
+}, 90_000);

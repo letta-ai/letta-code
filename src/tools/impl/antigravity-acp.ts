@@ -1,0 +1,290 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createInterface } from "node:readline";
+import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
+import { isRecord } from "@/utils/type-guards";
+
+type RecordValue = Record<string, unknown>;
+
+export class AntigravityRpcError extends Error {
+  constructor(
+    message: string,
+    readonly code: unknown,
+  ) {
+    super(message);
+  }
+}
+
+async function withAcpTimeout<T>(
+  promise: Promise<T>,
+  method: string,
+  timeout: number,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`Antigravity ${method} timed out`)),
+          timeout,
+        );
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function withAntigravityAcp<T>(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  run: (client: AntigravityAcp) => Promise<T>,
+): Promise<T> {
+  const temp = await mkdtemp(join(tmpdir(), "letta-agy-acp-"));
+  try {
+    const client = new AntigravityAcp(cwd, {
+      ...env,
+      TMPDIR: temp,
+      ...(process.platform === "win32" && { TEMP: temp, TMP: temp }),
+    });
+    try {
+      return await run(client);
+    } finally {
+      await client.close();
+    }
+  } finally {
+    await rm(temp, { recursive: true, force: true });
+  }
+}
+
+class AntigravityAcp {
+  private readonly controller = new AbortController();
+  private readonly running;
+  private readonly lines;
+  private readonly pending = new Map<
+    number,
+    { resolve: (result: RecordValue) => void; reject: (error: Error) => void }
+  >();
+  private error?: Error;
+  private diagnostic = "";
+  private nextId = 0;
+  onUpdate?: (params: RecordValue) => void;
+  onPermission?: (params: RecordValue) => RecordValue;
+
+  constructor(cwd: string, env: NodeJS.ProcessEnv) {
+    this.running = spawnManagedWorkloadProcess("agy", ["acp"], {
+      cwd,
+      env,
+      signal: this.controller.signal,
+    });
+    const child = this.running.process;
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      this.fail(
+        error.code === "ENOENT"
+          ? new Error("Required executable 'agy' was not found on PATH")
+          : error,
+      );
+    });
+    child.stderr.on("data", (chunk) => {
+      this.diagnostic = (this.diagnostic + chunk).slice(-2048);
+    });
+    child.stdin.on("error", (error) => this.fail(error));
+    this.lines = createInterface({ input: child.stdout });
+    this.lines.on("line", (line) => {
+      try {
+        this.receive(line);
+      } catch (error) {
+        this.fail(error instanceof Error ? error : new Error(String(error)));
+      }
+    });
+    void this.running.completion.then(() => {
+      this.fail(new Error(this.diagnostic.trim() || "Antigravity ACP exited"));
+    });
+  }
+
+  private fail(error: Error) {
+    this.error ??= error;
+    for (const entry of this.pending.values()) entry.reject(this.error);
+    this.pending.clear();
+  }
+
+  private write(message: RecordValue) {
+    this.running.process.stdin.write(
+      `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`,
+    );
+  }
+
+  private receive(line: string) {
+    if (!line.trim().startsWith("{")) return;
+    const message: unknown = JSON.parse(line);
+    if (!isRecord(message) || message.jsonrpc !== "2.0") return;
+    const { id, method, params, result, error } = message;
+    if (typeof method === "string") {
+      if (typeof id === "string" || typeof id === "number") {
+        if (method === "session/request_permission") {
+          const outcome = isRecord(params)
+            ? this.onPermission?.(params)
+            : undefined;
+          this.write({
+            id,
+            result: { outcome: outcome ?? { outcome: "cancelled" } },
+          });
+        } else {
+          this.write({
+            id,
+            error: { code: -32601, message: "Method not supported" },
+          });
+        }
+      } else if (method === "session/update" && isRecord(params)) {
+        this.onUpdate?.(params);
+      }
+      return;
+    }
+    if (typeof id !== "number") return;
+    const entry = this.pending.get(id);
+    this.pending.delete(id);
+    if (isRecord(error))
+      entry?.reject(
+        new AntigravityRpcError(
+          String(error.message ?? "Antigravity ACP request failed"),
+          error.code,
+        ),
+      );
+    else entry?.resolve(isRecord(result) ? result : {});
+  }
+
+  async request(method: string, params: RecordValue, timeout = 30_000) {
+    if (this.error) throw this.error;
+    const id = ++this.nextId;
+    const result = new Promise<RecordValue>((resolve, reject) => {
+      this.pending.set(id, { resolve, reject });
+      this.write({ id, method, params });
+    });
+    try {
+      return await (timeout ? withAcpTimeout(result, method, timeout) : result);
+    } finally {
+      this.pending.delete(id);
+    }
+  }
+
+  notify(method: string, params: RecordValue) {
+    if (!this.error) this.write({ method, params });
+  }
+
+  async close() {
+    this.running.process.stdin.end();
+    try {
+      await withAcpTimeout(this.running.completion, "shutdown", 1_000);
+    } catch {
+      this.controller.abort();
+      await this.running.completion;
+    } finally {
+      this.lines.close();
+    }
+  }
+}
+
+export async function openAntigravitySession(
+  client: AntigravityAcp,
+  cwd: string,
+  apiKey: boolean,
+  sessionId?: string,
+) {
+  const init = await client.request("initialize", {
+    protocolVersion: 1,
+    clientInfo: { name: "letta-code", version: "1.0.0" },
+    clientCapabilities: {},
+  });
+  try {
+    await client.request("authenticate", {
+      methodId: apiKey ? "gemini-api-key" : "oauth-personal",
+    });
+  } catch (error) {
+    if (!apiKey && error instanceof AntigravityRpcError)
+      throw new Error(
+        "Antigravity is not signed in: run agy acp --login to authenticate",
+      );
+    throw error;
+  }
+  const params = { cwd, mcpServers: [] };
+  const capabilities = isRecord(init.agentCapabilities)
+    ? init.agentCapabilities.sessionCapabilities
+    : undefined;
+  const setup = sessionId
+    ? await client.request(
+        isRecord(capabilities) && isRecord(capabilities.resume)
+          ? "session/resume"
+          : "session/load",
+        { ...params, sessionId },
+      )
+    : await client.request("session/new", params);
+  const version =
+    isRecord(init.agentInfo) && typeof init.agentInfo.version === "string"
+      ? /^(\d+)\.(\d+)\./.exec(init.agentInfo.version)
+      : null;
+  const liveSteering =
+    !!version &&
+    (Number(version[1]) > 1 ||
+      (Number(version[1]) === 1 && Number(version[2]) >= 5));
+  return {
+    setup,
+    liveSteering,
+    canClose: isRecord(capabilities) && isRecord(capabilities.close),
+  };
+}
+
+export function antigravityConfig(setup: RecordValue, category: string) {
+  return Array.isArray(setup.configOptions)
+    ? setup.configOptions
+        .filter(isRecord)
+        .find(
+          (option) => option.category === category && option.type === "select",
+        )
+    : undefined;
+}
+
+export async function listAntigravityModels(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+) {
+  try {
+    return await withAntigravityAcp(cwd, env, async (client) => {
+      const { setup, canClose } = await openAntigravitySession(
+        client,
+        cwd,
+        !!env.GEMINI_API_KEY,
+      );
+      try {
+        const model = antigravityConfig(setup, "model");
+        const options = Array.isArray(model?.options)
+          ? model.options.filter(isRecord)
+          : [];
+        return options
+          .flatMap((option) =>
+            Array.isArray(option.options)
+              ? option.options.filter(isRecord)
+              : [option],
+          )
+          .filter(
+            (option) =>
+              typeof option.value === "string" &&
+              typeof option.name === "string",
+          )
+          .map((option) => ({
+            id: option.value,
+            displayName: option.name,
+            description: option.description,
+          }));
+      } finally {
+        if (canClose && typeof setup.sessionId === "string")
+          await client
+            .request("session/close", { sessionId: setup.sessionId }, 1_000)
+            .catch(() => {});
+      }
+    });
+  } catch {
+    return [];
+  }
+}

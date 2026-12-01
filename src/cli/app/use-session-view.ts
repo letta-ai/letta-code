@@ -7,16 +7,21 @@ import {
   useState,
   useSyncExternalStore,
 } from "react";
+import { cacheApprovalDiffs } from "@/cli/app/approval-diffs";
 import type { StaticItem } from "@/cli/app/types";
 import { useTerminalInput } from "@/cli/app/use-terminal-input";
-import { sessionDiff } from "@/cli/components/SessionDiff";
 import type { Line } from "@/cli/helpers/accumulator";
 import type { AdvancedDiffSuccess } from "@/cli/helpers/diff";
 import { CLI_GLYPHS } from "@/cli/helpers/glyphs";
 import {
+  projectTaskTodos,
+  type TaskTodo,
+} from "@/cli/helpers/task-tool-transcript";
+import {
   isFileEditTool,
   isFileWriteTool,
   isPatchTool,
+  isTaskCrudTool,
 } from "@/cli/helpers/tool-name-mapping";
 import { useTerminalRows } from "@/cli/hooks/use-terminal-width";
 import type { DiffPreview } from "@/types/protocol_v2";
@@ -31,7 +36,8 @@ function transcriptLine(
   live: boolean,
   durationMs?: number,
   approvedArguments?: ReadonlyMap<string, Record<string, unknown>>,
-): Line {
+  taskTodos?: TaskTodo[],
+): Line & { taskTodos?: TaskTodo[] } {
   const phase = live ? "streaming" : "finished";
   if (row.kind === "tool_call")
     return {
@@ -47,6 +53,7 @@ function transcriptLine(
       phase: row.status === "complete" ? "finished" : row.status,
       resultOk: row.result && !row.result.isError,
       resultText: row.result?.content,
+      taskTodos,
     };
   if (row.kind === "user") return { kind: "user", id: row.key, text: row.text };
   return {
@@ -83,6 +90,25 @@ export function useSessionView({
   );
   const state = useSyncExternalStore(subscribe, store.snapshot);
 
+  const taskSnapshots = useMemo(
+    () =>
+      projectTaskTodos(
+        state.rows.flatMap((row) =>
+          row.kind === "tool_call" && isTaskCrudTool(row.toolName)
+            ? [
+                {
+                  id: row.key,
+                  name: row.toolName,
+                  argsText: row.rawArguments ?? JSON.stringify(row.toolInput),
+                  resultText: row.result?.content,
+                  resultOk: row.result && !row.result.isError,
+                },
+              ]
+            : [],
+        ),
+      ),
+    [state.rows],
+  );
   const approval = state.approvals[0];
   const fileApproval =
     approval &&
@@ -170,6 +196,7 @@ export function useSessionView({
                 false,
                 store.rowLifecycle.durations.get(row.key),
                 store.approvedArguments,
+                taskSnapshots.get(row.key),
               ),
             ),
         ]
@@ -208,6 +235,7 @@ export function useSessionView({
         !store.rowLifecycle.finished.has(row.key),
         store.rowLifecycle.durations.get(row.key),
         store.approvedArguments,
+        taskSnapshots.get(row.key),
       ),
     );
   if (state.commandOutput)
@@ -241,11 +269,14 @@ export function useSessionView({
     const id = approval?.context?.toolCallId;
     if (!id) return;
     const previews = approval.context?.diffs as DiffPreview[] | undefined;
-    for (const preview of previews ?? []) {
-      if (preview.mode !== "advanced") continue;
-      const diff = sessionDiff(preview);
-      precomputedDiffs.set(`${id}:${preview.fileName}`, diff);
-      if (previews?.length === 1) precomputedDiffs.set(id, diff);
+    if (approval && previews) {
+      cacheApprovalDiffs(
+        precomputedDiffs,
+        id,
+        approval.name,
+        approval.input,
+        previews,
+      );
     }
   }, [approval, precomputedDiffs]);
   const currentApproval = approval && {
