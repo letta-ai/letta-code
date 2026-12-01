@@ -1037,18 +1037,20 @@ async function buildToolRegistry(
       throw new Error(`Tool implementation not found for ${internalName}`);
     }
 
-    const resolvedAssets = await resolveBackendSpecificToolAssets(
-      internalName,
-      definition.description,
-      definition.schema as JsonSchema,
-    );
-    let { description } = resolvedAssets;
-    const { inputSchema } = resolvedAssets;
-    if (internalName === "Task" && inputSchema.properties?.subagent_type) {
-      const subagents =
-        await getModelFacingSubagentDescriptors(workingDirectory);
-      description = injectSubagentsIntoTaskDescription(description, subagents);
-    }
+    const { inputSchema, description: baseDescription } =
+      await resolveBackendSpecificToolAssets(
+        internalName,
+        definition.description,
+        definition.schema as JsonSchema,
+      );
+    const description =
+      internalName === "Task"
+        ? await buildTaskDescription(
+            baseDescription,
+            inputSchema,
+            workingDirectory,
+          )
+        : baseDescription;
 
     const toolSchema: ToolSchema = {
       name: internalName,
@@ -1153,14 +1155,14 @@ export function isOpenAIModel(modelIdentifier: string): boolean {
   );
 }
 
-function injectSubagentsIntoTaskDescription(
+export async function buildTaskDescription(
   baseDescription: string,
-  subagents: Array<{
-    name: string;
-    description: string;
-    recommendedModel: string;
-  }>,
-): string {
+  inputSchema: JsonSchema,
+  workingDirectory: string,
+): Promise<string> {
+  if (!inputSchema.properties?.subagent_type) return baseDescription;
+
+  const subagents = await getModelFacingSubagentDescriptors(workingDirectory);
   if (subagents.length === 0) {
     return baseDescription;
   }
@@ -1180,10 +1182,7 @@ function injectSubagentsIntoTaskDescription(
     return `${baseDescription}\n\n## Available Agents\n\n${agentsSection}`;
   }
 
-  const before = baseDescription.slice(0, usageIndex);
-  const after = baseDescription.slice(usageIndex);
-
-  return `${before}## Available Agents\n\n${agentsSection}\n\n${after}`;
+  return `${baseDescription.slice(0, usageIndex)}## Available Agents\n\n${agentsSection}\n\n${baseDescription.slice(usageIndex)}`;
 }
 
 export function clipToolReturn(
