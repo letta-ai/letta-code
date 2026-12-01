@@ -230,13 +230,11 @@ export interface LatestConversationSuperRun {
   completed_at: string | null;
   cancelled_at: string | null;
   errored_at: string | null;
+  error?: { code: string; message: string } | null;
 }
 
 export interface ExactSuperRun extends LatestConversationSuperRun {
-  error: {
-    code: string;
-    message: string;
-  } | null;
+  error: NonNullable<LatestConversationSuperRun["error"]> | null;
   run_ids: string[];
 }
 
