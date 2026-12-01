@@ -28,6 +28,7 @@ import type { StopReasonType } from "@/types/protocol_v2";
 import { isCloudApiDeploymentInterrupted } from "@/utils/cloud-api-shutdown";
 import { isDebugEnabled } from "@/utils/debug";
 import { EMPTY_RESPONSE_MAX_RETRIES } from "./constants";
+import { titleUntitledConversation } from "./conversation-title";
 import { getConversationWorkingDirectory } from "./cwd";
 import { emitInterruptApprovals, populateInterruptQueue } from "./interrupts";
 import { getOrCreateConversationPermissionModeStateRef } from "./permission-mode";
@@ -400,6 +401,7 @@ async function handleIncomingMessageInner(
         ) {
           break;
         }
+        void titleUntitledConversation(conversationId, actingUserId);
         finishTurn({
           stopReason: "end_turn",
           agentId,
