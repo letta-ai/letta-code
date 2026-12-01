@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { execFileSync, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import {
   chmodSync,
   mkdirSync,
@@ -12,6 +12,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { initGitRepo, runTestGit } from "@/test-utils/temp-git-repo";
 import { createIsolatedCliTestEnv } from "@/test-utils/test-process-env";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -130,28 +131,7 @@ await handleHeadlessCommand(parseCliArgs(argv, true), undefined, undefined, unde
 `;
 
 function git(cwd: string, args: string[]): string {
-  return execFileSync(
-    "git",
-    [
-      "-c",
-      "user.name=Memory Test",
-      "-c",
-      "user.email=test@example.com",
-      "-c",
-      "commit.gpgsign=false",
-      ...args,
-    ],
-    {
-      cwd,
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        ...process.env,
-        GIT_TERMINAL_PROMPT: "0",
-        GCM_INTERACTIVE: "never",
-      },
-    },
-  ).trim();
+  return runTestGit(cwd, args);
 }
 
 function setupMemoryRepo(home: string, agentId: string) {
@@ -159,17 +139,17 @@ function setupMemoryRepo(home: string, agentId: string) {
   const memoryDir = join(home, ".letta", "agents", agentId, "memory");
   mkdirSync(memoryDir, { recursive: true });
   git(home, ["init", "--bare", remote]);
-  git(memoryDir, ["init", "-b", "main"]);
+  const repo = initGitRepo(memoryDir);
   writeFileSync(join(memoryDir, "note.md"), "base\n", "utf8");
-  git(memoryDir, ["add", "note.md"]);
-  git(memoryDir, ["commit", "-m", "initial"]);
-  git(memoryDir, ["remote", "add", "origin", remote]);
-  git(memoryDir, ["push", "-u", "origin", "main"]);
+  repo.git("add", "note.md");
+  repo.git("commit", "-m", "initial");
+  repo.git("remote", "add", "origin", remote);
+  repo.git("push", "-u", "origin", "main");
   git(remote, ["symbolic-ref", "HEAD", "refs/heads/main"]);
 
   writeFileSync(join(memoryDir, "pending.md"), "pending commit\n", "utf8");
-  git(memoryDir, ["add", "pending.md"]);
-  git(memoryDir, ["commit", "-m", "pending memory commit"]);
+  repo.git("add", "pending.md");
+  repo.git("commit", "-m", "pending memory commit");
   return { remote, memoryDir };
 }
 

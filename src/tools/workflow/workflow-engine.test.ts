@@ -2,7 +2,9 @@ import { describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createSdkSpawner } from "./sdk-spawner.ts";
 import type {
+  SdkClient,
   SubagentOutcome,
   SubagentRequest,
   SubagentSpawner,
@@ -20,6 +22,156 @@ function echoSpawner(): SubagentSpawner {
 }
 
 describe("executeWorkflow", () => {
+  test.each([false, true])(
+    "drains workers and rejects new work after a budget trip (run-wide=%s)",
+    async (runWide) => {
+      const dir = mkdtempSync(join(tmpdir(), "workflow-budget-"));
+      const journalPath = join(dir, "journal.jsonl");
+      const controller = new AbortController();
+      const trip = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const started = Promise.withResolvers<void>();
+      const observed = Promise.withResolvers<void>();
+      const queries: string[] = [];
+      const interrupts: string[] = [];
+      const client: SdkClient = {
+        query({ prompt }) {
+          queries.push(prompt);
+          let interrupted = false;
+          return {
+            conversationId: `conv-${prompt}`,
+            async *[Symbol.asyncIterator]() {
+              yield { type: "loop_status", status: "WAITING_FOR_API_RESPONSE" };
+              if (prompt === "cap") {
+                await started.promise;
+              } else {
+                if (prompt === "tool") started.resolve();
+                await release.promise;
+              }
+              if (prompt === "sibling") {
+                yield {
+                  type: "tool_call",
+                  toolName: "StructuredOutput",
+                  toolCallId: "output",
+                  toolInput: { ok: true },
+                };
+              }
+              if (prompt === "tool") {
+                yield {
+                  type: "tool_call",
+                  toolName: "Read",
+                  toolCallId: "read",
+                };
+              }
+              yield {
+                type: "stream_event",
+                event: {
+                  message_type: "usage_statistics",
+                  total_tokens: 100,
+                  prompt_tokens: prompt === "cap" ? 100_000 : 50_000,
+                  completion_tokens: 0,
+                },
+              };
+              if (prompt === "tool" && !interrupted)
+                queries.push("another model step");
+              yield {
+                type: "result",
+                success: !interrupted,
+                result: prompt,
+                ...(prompt === "sibling"
+                  ? { structuredOutput: { ok: true } }
+                  : {}),
+              };
+            },
+            async interrupt() {
+              interrupted = true;
+              interrupts.push(prompt);
+            },
+            close() {},
+          };
+        },
+      };
+      const run = executeWorkflow(
+        createSdkSpawner(client, {
+          parentAgentId: "agent-parent",
+          model: "anthropic/claude-sonnet-4-5",
+          stopDrainMs: 1,
+        }),
+        {
+          script: `${META}
+const workers = [agent('cap'), agent('sibling', { schema: { type: 'object' } }), agent('tool')]
+await args.trip
+const outcomes = await Promise.allSettled([agent('late'), decide({}, {})])
+log(...outcomes.map(outcome => outcome.reason?.code))
+await Promise.allSettled(workers)`,
+          args: { trip: trip.promise },
+          journalPath,
+          ...(runWide ? { signal: controller.signal } : { maxCostUsd: 0.3 }),
+          onProgress(event) {
+            if (
+              event.kind === "agent" &&
+              event.label === "cap" &&
+              event.totalTokens === 100
+            ) {
+              if (runWide)
+                controller.abort(
+                  Object.assign(new Error("Run budget exceeded."), {
+                    code: "budget_exceeded",
+                  }),
+                );
+              trip.resolve();
+            }
+            if (
+              event.kind === "log" &&
+              event.message === "budget_exceeded budget_exceeded"
+            )
+              observed.resolve();
+          },
+        },
+      );
+      void run.catch(() => {});
+      try {
+        await Promise.race([observed.promise, run]);
+        await Bun.sleep(10);
+        expect(interrupts).toEqual([]);
+        release.resolve();
+        await expect(run).rejects.toMatchObject({
+          code: "budget_exceeded",
+          message: expect.stringContaining(
+            runWide ? "Run budget exceeded." : "$0.6000 spent of $0.3000",
+          ),
+        });
+        const entries = readFileSync(journalPath, "utf8")
+          .trim()
+          .split("\n")
+          .map((line): { prompt?: string; outcome?: SubagentOutcome } =>
+            JSON.parse(line),
+          );
+        const outcomes = Object.fromEntries(
+          entries
+            .filter((entry) => entry.outcome)
+            .map((entry) => [entry.prompt, entry.outcome]),
+        );
+        expect(outcomes).toMatchObject({
+          cap: { failed: false, value: "cap", totalTokens: 100, costUsd: 0.3 },
+          sibling: {
+            failed: false,
+            value: { ok: true },
+            totalTokens: 100,
+            costUsd: 0.15,
+          },
+          tool: { failed: true, value: null, totalTokens: 100, costUsd: 0.15 },
+        });
+        expect(queries).toEqual(["cap", "sibling", "tool"]);
+        expect(interrupts).toEqual(["tool"]);
+      } finally {
+        release.resolve();
+        await run.catch(() => {});
+        rmSync(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("runs the script body with hooks and returns its value", async () => {
     const seen: SubagentRequest[] = [];
     const events: WorkflowProgressEvent[] = [];

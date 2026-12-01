@@ -8,10 +8,14 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { composeSubagentChildEnv } from "@/agent/subagents/subagent-launcher";
 import { LocalStore } from "@/backend/local/local-store";
 import { getLocalBackendMemoryFilesystemRoot } from "@/backend/local/paths";
+import {
+  parseHeadlessStreamJsonEvents,
+  runHeadlessCli,
+} from "@/test-utils/headless-cli-runner";
 import { initGitRepo } from "@/test-utils/temp-git-repo";
 import { createIsolatedCliTestEnv } from "@/test-utils/test-process-env";
 
@@ -77,19 +81,13 @@ for (const mode of [
         inheritedPrimaryRoot: memoryDir,
         memoryScope: { primaryRoot: memoryDir, writableRoots: [memoryDir] },
       });
-      const invocation = process.env.LETTA_TEST_BUILT_CLI
-        ? ["node", process.env.LETTA_TEST_BUILT_CLI]
-        : [
-            process.execPath,
-            `--config=${resolve(import.meta.dir, "..", "bunfig.toml")}`,
-            resolve(import.meta.dir, "index.ts"),
-          ];
       const prompt = isRepair
         ? "Inspect the reported memory conflict."
         : "Continue the user task.";
-      const child = Bun.spawn(
-        [
-          ...invocation,
+      const { code, stdout, stderr } = await runHeadlessCli({
+        cwd: home,
+        env,
+        args: [
           "--backend",
           "local",
           ...(isRepair
@@ -110,46 +108,28 @@ for (const mode of [
           "--output-format",
           "stream-json",
         ],
-        {
-          cwd: home,
-          env,
-          stdin: !bidirectional ? "ignore" : "pipe",
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      );
-      if (bidirectional && child.stdin && typeof child.stdin !== "number") {
-        child.stdin.write(
-          `${JSON.stringify({ type: "user", message: { role: "user", content: prompt } })}\n`,
-        );
-        child.stdin.end();
-      }
-      const deadline = setTimeout(() => child.kill(), 30_000);
-      try {
-        const [code, stdout, stderr] = await Promise.all([
-          child.exited,
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-        ]);
-        expect(code, stdout + stderr).toBe(0);
-        const events = stdout
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line));
-        expect(
-          events.some(
-            (event) => event.type === "result" && event.subtype === "success",
-          ),
-          stdout,
-        ).toBe(true);
-        expect(
-          events.find(
-            (event) => event.type === "system" && event.subtype === "init",
-          )?.memfs_enabled,
-        ).toBe(!isRepair);
-      } finally {
-        clearTimeout(deadline);
-      }
+        stdinLines: bidirectional
+          ? [
+              JSON.stringify({
+                type: "user",
+                message: { role: "user", content: prompt },
+              }),
+            ]
+          : undefined,
+      });
+      expect(code, stdout + stderr).toBe(0);
+      const events = parseHeadlessStreamJsonEvents(stdout);
+      expect(
+        events.some(
+          (event) => event.type === "result" && event.subtype === "success",
+        ),
+        stdout,
+      ).toBe(true);
+      expect(
+        events.find(
+          (event) => event.type === "system" && event.subtype === "init",
+        )?.memfs_enabled,
+      ).toBe(!isRepair);
       const after = new LocalStore(agentId, {
         storageDir,
         seedDefaultAgent: false,

@@ -56,7 +56,8 @@ export function buildModelSettings(
     explicitProviderType === "moonshot" ||
     explicitProviderType === "moonshotai" ||
     modelHandle.startsWith("moonshot/") ||
-    modelHandle.startsWith("moonshotai/");
+    modelHandle.startsWith("moonshotai/") ||
+    modelHandle.startsWith("lc-moonshot/");
   const isZaiCoding =
     explicitProviderType === "zai_coding" ||
     modelHandle.startsWith("zai_coding/") ||
@@ -67,7 +68,9 @@ export function buildModelSettings(
     modelHandle.startsWith("zai/") ||
     modelHandle.startsWith("lc-zai/");
   const isXai =
-    explicitProviderType === "xai" || modelHandle.startsWith("xai/");
+    explicitProviderType === "xai" ||
+    modelHandle.startsWith("xai/") ||
+    modelHandle.startsWith("lc-xai/");
   const isGoogleAI =
     explicitProviderType === "google_ai" ||
     modelHandle.startsWith("google_ai/") ||
@@ -77,9 +80,13 @@ export function buildModelSettings(
     modelHandle.startsWith("google_vertex/");
   const isOpenRouter =
     explicitProviderType === "openrouter" ||
-    modelHandle.startsWith("openrouter/");
+    modelHandle.startsWith("openrouter/") ||
+    modelHandle.startsWith("lc-openrouter/") ||
+    modelHandle.startsWith("openrouter-oauth/");
   const isBedrock =
-    explicitProviderType === "bedrock" || modelHandle.startsWith("bedrock/");
+    explicitProviderType === "bedrock" ||
+    modelHandle.startsWith("bedrock/") ||
+    modelHandle.startsWith("lc-bedrock/");
 
   let settings: ModelSettings;
 
