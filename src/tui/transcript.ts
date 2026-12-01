@@ -3,16 +3,32 @@ import {
   type Container,
   Markdown,
   type MarkdownTheme,
-  replaceControlCharacters,
   Text,
 } from "@earendil-works/pi-tui";
+import { sessionDisplayEffort } from "@/cli/app/session-model-selection";
 import { stripSystemReminders } from "@/cli/app/system-reminders";
 import type { Snapshot } from "@/cli/app/terminal-snapshot";
+import { colors, hexToBgAnsi, hexToFgAnsi } from "@/cli/helpers/colors";
+import { highlightCode } from "@/cli/helpers/syntax-highlight";
+import {
+  projectTaskTodos,
+  type TaskTodo,
+} from "@/cli/helpers/task-tool-transcript";
+import { isTaskCrudTool } from "@/cli/helpers/tool-name-mapping";
 import type { DiffPreview } from "@/types/protocol_v2";
+import { getVersion } from "@/version";
+import { accent, bold, muted, safeText } from "./style";
+import { toolOutput, toolResult } from "./tool-output";
 
 const style = (code: number) => (s: string) =>
   "\x1b[" + code + "m" + s + "\x1b[0m";
 const theme: MarkdownTheme = {
+  highlightCode: (code, language) =>
+    highlightCode(code, language ?? "")?.map((line) =>
+      line
+        .map((span) => hexToFgAnsi(span.color) + span.text + "\x1b[39m")
+        .join(""),
+    ) ?? code.split("\n"),
   heading: style(1),
   link: style(4),
   linkUrl: style(2),
@@ -28,80 +44,183 @@ const theme: MarkdownTheme = {
   strikethrough: style(9),
   underline: style(4),
 };
-export function safeText(value: string) {
-  return value
-    .split("\n")
-    .map((line) => replaceControlCharacters(line))
-    .join("\n");
-}
-export function renderDiff(preview: DiffPreview) {
-  return [
-    preview.fileName,
-    ...(preview.mode === "advanced"
-      ? preview.hunks.flatMap((h) => [
-          "@@ -" + h.oldStart + " +" + h.newStart + " @@",
-          ...h.lines.map(
-            (l) =>
-              ({ add: "+", remove: "-", context: " " })[l.type] + l.content,
-          ),
-        ])
-      : [preview.reason]),
-  ].join("\n");
-}
 type Row = Snapshot["rows"][number];
-const renderedRows = new WeakMap<Row, Component>();
-function renderRow(row: Row) {
-  const cached = renderedRows.get(row);
-  if (cached) return cached;
-  let component: Component;
-  if (row.kind === "assistant")
-    component = new Markdown(safeText(row.text), 1, 0, theme);
-  else if (row.kind === "tool_call") {
-    const args = row.rawArguments ?? JSON.stringify(row.toolInput);
-    const title = [
+type View = {
+  thinking: boolean;
+  reminders: boolean;
+  mode: string;
+  model?: string;
+  durations: ReadonlyMap<string, number>;
+  diffs: ReadonlyMap<string, readonly DiffPreview[]>;
+};
+const markdown = new WeakMap<Row, Markdown>();
+function renderRow(
+  row: Row,
+  view: View,
+  tasks?: TaskTodo[],
+): Component | undefined {
+  if (row.kind === "assistant") {
+    let widget = markdown.get(row);
+    if (!widget) {
+      widget = new Markdown(safeText(row.text), 1, 0, theme);
+      markdown.set(row, widget);
+    }
+    return widget;
+  }
+  if (row.kind === "tool_call") {
+    const body = toolOutput(
       row.toolName,
-      row.result?.isError ? "failed" : row.status,
-    ].join(" · ");
-    component = new Text(
-      safeText([title, args, row.result?.content].filter(Boolean).join("\n")),
-      1,
-      0,
+      tasks ? { todos: tasks } : row.toolInput,
+      view.diffs.get(row.toolCallId),
     );
-  } else {
-    const text =
-      row.kind === "user" ? stripSystemReminders(row.text) : row.text;
-    if (!text) return;
-    component = new Text(
-      safeText((row.kind === "user" ? "› " : "") + text),
+    return new Text(
+      [
+        muted(
+          row.result?.isError
+            ? "✗ Failed"
+            : row.status === "complete"
+              ? "✓ Finished"
+              : "● Running",
+        ) +
+          "  " +
+          body,
+        row.result && !tasks && toolResult(row.result.content),
+      ]
+        .filter(Boolean)
+        .join("\n"),
       1,
       0,
     );
   }
-  renderedRows.set(row, component);
-  return component;
+  if (row.kind === "reasoning") {
+    const ms = view.durations.get(row.key);
+    return new Text(
+      muted(
+        (ms === undefined
+          ? "Thinking"
+          : "Thought for " + Math.max(1, Math.round(ms / 1000)) + "s") +
+          "  ·  Ctrl+T",
+      ) + (view.thinking ? "\n" + safeText(row.text) : ""),
+      1,
+      0,
+    );
+  }
+  const stripped = stripSystemReminders(row.text);
+  const hasReminder = /<system-(?:reminder|alert)>/.test(row.text);
+  if (!stripped && !hasReminder) return;
+  const body = [
+    hasReminder ? muted("System reminder  ·  Ctrl+R") : "",
+    view.reminders && hasReminder ? safeText(row.text) : safeText(stripped),
+  ]
+    .filter(Boolean)
+    .join("\n");
+  return new Text(
+    "› " + body,
+    1,
+    0,
+    (text) => hexToBgAnsi(colors.userMessage.background) + text + "\x1b[49m",
+  );
 }
-export function updateTranscript(document: Container, state: Snapshot) {
+export function updateTranscript(
+  document: Container,
+  state: Snapshot,
+  view: View,
+) {
   document.clear();
-  const queued = new Set(state.queue.map((item) => item.clientMessageId));
-  let nextNotice = 0;
-  for (let index = 0; index <= state.rows.length; index++) {
-    let notice = state.notices[nextNotice];
-    while (notice && Math.min(notice.index, state.committed) <= index) {
+  const effort = sessionDisplayEffort(state);
+  document.addChild(
+    new Text(
+      [
+        accent("◈  ") + bold("Letta Code") + "  " + muted("v" + getVersion()),
+        safeText(
+          [state.agentName ?? "Connecting…", view.model ?? state.model, effort]
+            .filter(Boolean)
+            .join("   ·   "),
+        ),
+        muted(
+          safeText(
+            view.mode +
+              "  ·  " +
+              (state.device?.workingDirectory ??
+                (view.mode === "Embedded" ? process.cwd() : "Connecting…")),
+          ),
+        ),
+        accent("/model") +
+          "  Choose model     " +
+          accent("/agents") +
+          "  Switch agent     " +
+          accent("/help") +
+          "  Commands",
+      ].join("\n"),
+      1,
+      1,
+    ),
+  );
+  const queued = new Set(state.queue.map((i) => i.clientMessageId));
+  const grouped = new Set(state.notices.flatMap((n) => n.toolCallIds ?? []));
+  const tasks = projectTaskTodos(
+    state.rows.flatMap((row) =>
+      row.kind === "tool_call" && isTaskCrudTool(row.toolName)
+        ? [
+            {
+              id: row.key,
+              name: row.toolName,
+              argsText: row.rawArguments ?? JSON.stringify(row.toolInput),
+              resultOk: !row.result?.isError,
+              resultText: row.result?.content,
+            },
+          ]
+        : [],
+    ),
+  );
+  let next = 0;
+  for (let i = 0; i <= state.rows.length; i++) {
+    let n = state.notices[next];
+    while (n && Math.min(n.index, state.committed) <= i) {
+      const label = n.group
+        ? n.group.agents
+            .map(
+              (a) =>
+                accent(a.type) +
+                "  " +
+                safeText(a.description) +
+                "  ·  " +
+                a.status +
+                "  ·  " +
+                a.toolCount +
+                " tools",
+            )
+            .join("\n")
+        : safeText([n.input, n.text].filter(Boolean).join("\n"));
+      document.addChild(new Text(label, 1, 0));
+      n = state.notices[++next];
+    }
+    const row = state.rows[i];
+    if (
+      !row ||
+      (row.kind === "user" && row.otid && queued.has(row.otid)) ||
+      (row.kind === "tool_call" && grouped.has(row.toolCallId))
+    )
+      continue;
+    const widget = renderRow(row, view, tasks.get(row.key));
+    if (widget) document.addChild(widget);
+  }
+  for (const a of state.subagents ?? [])
+    if (!a.toolCallId || !grouped.has(a.toolCallId))
       document.addChild(
         new Text(
-          safeText([notice.input, notice.text].filter(Boolean).join("\n")),
+          accent(a.type) +
+            "  " +
+            safeText(a.description) +
+            "  ·  " +
+            a.status +
+            "  ·  " +
+            a.maxToolCallsSeen +
+            " tools",
           1,
           0,
         ),
       );
-      notice = state.notices[++nextNotice];
-    }
-    const row = state.rows[index];
-    if (!row || (row.kind === "user" && row.otid && queued.has(row.otid)))
-      continue;
-    const widget = renderRow(row);
-    if (widget) document.addChild(widget);
-  }
-  for (const value of [state.commandOutput, state.error])
-    if (value) document.addChild(new Text(safeText(value), 1, 0));
+  for (const v of [state.commandOutput, state.error])
+    if (v) document.addChild(new Text(safeText(v), 1, 0));
 }

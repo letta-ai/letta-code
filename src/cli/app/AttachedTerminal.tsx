@@ -39,7 +39,12 @@ export async function runAttachedTerminal(values: {
     );
     activeStore = store;
     try {
-      await runScreen(store);
+      await runScreen(
+        store,
+        undefined,
+        undefined,
+        address === "cloud" ? "Cloud" : "Attached",
+      );
     } finally {
       store.close();
     }

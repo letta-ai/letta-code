@@ -1,15 +1,19 @@
 import { hostname } from "node:os";
-import type { Component, SelectItem } from "@earendil-works/pi-tui";
+import { type Component, Input, type SelectItem } from "@earendil-works/pi-tui";
+import { formatReasoningEffortTag } from "@/agent/reasoning-effort-label";
 import { type AskUserQuestion, isAskUserQuestions } from "@/ask-user-question";
 import { completeLettaLogin } from "@/auth/complete-letta-login";
 import { pollForToken, requestDeviceCode } from "@/auth/oauth";
+import { sessionModelEffort } from "@/cli/app/session-model-selection";
 import { sessionCommands } from "@/cli/app/terminal-commands";
 import type { TerminalSession } from "@/cli/app/terminal-session";
 import type { Snapshot } from "@/cli/app/terminal-snapshot";
 import { settingsManager } from "@/settings-manager";
 import type { DiffPreview } from "@/types/protocol_v2";
 import { Menu } from "./menu";
-import { renderDiff, safeText } from "./transcript";
+import { Panel } from "./panel";
+import { safeText } from "./style";
+import { toolOutput } from "./tool-output";
 
 const item = (
   value: string,
@@ -35,9 +39,28 @@ export function openDialog(
   mount: (c: Component) => void,
   signal: AbortSignal,
   redraw: () => void,
-  inspect: (text: string) => void,
+  rows: () => number,
 ) {
   const s = store.snapshot();
+  let preview = "";
+  const inspect = (text: string) => {
+    preview = text;
+  };
+  const input = (
+    label: string,
+    done: (v: string) => void,
+    cancel: () => void,
+  ) => {
+    const field = new Input({
+      prompt: label + " › ",
+      placeholder: "Type a response",
+    });
+    field.onSubmit = (v) => {
+      if (v.trim()) done(v);
+    };
+    field.onEscape = cancel;
+    if (!signal.aborted) mount(new Panel(field, rows, ""));
+  };
   const menu = (
     title: string,
     items: SelectItem[],
@@ -45,8 +68,15 @@ export function openDialog(
     cancel: () => void,
     search = true,
   ) => {
-    const widget = new Menu(safeText(title), items, choose, cancel, search);
-    if (!signal.aborted) mount(widget);
+    const widget = new Menu(
+      safeText(title),
+      items,
+      choose,
+      cancel,
+      rows,
+      search,
+    );
+    if (!signal.aborted) mount(new Panel(widget, rows, preview));
     return widget;
   };
   const questions = (
@@ -65,12 +95,27 @@ export function openDialog(
           o.description,
         ),
       );
+      choices.push(item("other", "Other…"));
       if (q.multiSelect && selected.size)
         choices.push(item("done", "Submit selections"));
       menu(
         q.question,
         choices,
         (key) => {
+          if (key === "other")
+            return input(
+              "Other",
+              (value) => {
+                if (q.multiSelect) {
+                  selected.add(value);
+                  ask(index, selected);
+                } else {
+                  answers[q.question] = value;
+                  ask(index + 1);
+                }
+              },
+              () => ask(index, selected),
+            );
           if (q.multiSelect && key !== "done") {
             const label = q.options[Number(key)]!.label;
             if (selected.has(label)) selected.delete(label);
@@ -106,19 +151,21 @@ export function openDialog(
         deny,
       );
     const previews = (approval.context?.diffs ?? []) as DiffPreview[];
-    const title = [
-      approval.name,
-      JSON.stringify(approval.input),
-      ...previews.map(renderDiff),
-    ].join("\n");
-    inspect(title);
+    inspect(toolOutput(approval.name, approval.input, previews));
     const suggestion = approval.context?.permissionSuggestions?.[0];
     const choices = [item("deny", "Deny"), item("allow", "Allow once")];
+    choices.push(item("reason", "Deny with a reason…"));
     if (suggestion) choices.push(item("always", suggestion.text));
     menu(
       "Permission requested · " + approval.name,
       choices,
       (key) => {
+        if (key === "reason")
+          return input(
+            "Reason",
+            (message) => store.decide(approval, { behavior: "deny", message }),
+            () => openDialog(store, mount, signal, redraw, rows),
+          );
         if (key === "deny") return deny();
         store.decide(approval, {
           behavior: "allow",
@@ -166,7 +213,18 @@ export function openDialog(
             else
               menu(
                 handle,
-                variants.map((entry) => item(entry.id, entry.label, entry.id)),
+                variants.map((entry) => {
+                  const effort = sessionModelEffort(entry.updateArgs);
+                  const label = effort
+                    ? formatReasoningEffortTag(
+                        effort,
+                        variants.some(
+                          (v) => sessionModelEffort(v.updateArgs) === "max",
+                        ),
+                      )
+                    : entry.label;
+                  return item(entry.id, label, entry.id);
+                }),
                 select,
                 showModels,
               );
@@ -182,6 +240,9 @@ export function openDialog(
       const more = "load-more";
       let cursor: string | undefined;
       let loading = false;
+      let generation = 0;
+      let query = "";
+      let debounce: ReturnType<typeof setTimeout> | undefined;
       const widget = menu(
         picker.kind === "agents" ? "Select agent" : "Resume conversation",
         [],
@@ -194,9 +255,11 @@ export function openDialog(
       const load = async () => {
         if (loading || signal.aborted) return;
         loading = true;
+        const version = generation;
         try {
           if (picker.kind === "agents") {
-            const page = await store.listAgents(cursor);
+            const page = await store.listAgents(cursor, query);
+            if (signal.aborted || version !== generation) return;
             items.push(
               ...page.agents.map((a) =>
                 item(a.id, a.name ?? a.id, a.description ?? undefined),
@@ -210,7 +273,9 @@ export function openDialog(
               after: cursor,
               order: "desc",
               order_by: "last_run_completion",
+              summary_search: query || undefined,
             });
+            if (signal.aborted || version !== generation) return;
             items.push(...page.map((c) => item(c.id, c.summary ?? c.id)));
             cursor = page.length === 20 ? page.at(-1)?.id : undefined;
           }
@@ -221,11 +286,26 @@ export function openDialog(
             redraw();
           }
         } catch (error) {
-          menu(String(error), [item("close", "Close")], close, close);
+          if (version === generation)
+            menu(String(error), [item("close", "Close")], close, close);
         } finally {
-          loading = false;
+          if (version === generation) loading = false;
         }
       };
+      widget.onQuery = (value) => {
+        generation++;
+        query = value;
+        loading = false;
+        cursor = undefined;
+        items.length = 0;
+        if (picker.kind === "resume" && !value)
+          items.push(item("default", "Default conversation"));
+        clearTimeout(debounce);
+        debounce = setTimeout(() => void load(), 120);
+      };
+      signal.addEventListener("abort", () => clearTimeout(debounce), {
+        once: true,
+      });
       void load();
     }
   } else if (s.skills) {
@@ -248,7 +328,9 @@ export function openDialog(
         (path) => {
           const entry = entries.find((e) => e.relative_path === path);
           inspect(
-            entry?.kind === "image" ? "Image file" : (entry?.content ?? ""),
+            entry?.kind === "image"
+              ? "Image file"
+              : safeText(entry?.content ?? ""),
           );
           menu(path, [item("back", "Back")], list, list, false);
         },

@@ -22,8 +22,9 @@ export class Menu extends Container {
   readonly capturesViewportInput = true;
   private readonly search = new Input({ placeholder: "Filter…" });
   private rows = 0;
+  onQuery?: (query: string) => void;
   override render(width: number) {
-    if (this.rows !== (process.stdout.rows || 24)) this.rebuild();
+    if (this.rows !== this.terminalRows()) this.rebuild();
     return super.render(width);
   }
   private list!: SelectList;
@@ -32,6 +33,7 @@ export class Menu extends Container {
     private items: SelectItem[],
     private choose: (value: string) => void,
     private cancel: () => void,
+    private terminalRows: () => number,
     private searchable = true,
   ) {
     super();
@@ -48,7 +50,7 @@ export class Menu extends Container {
     return this.search.focused;
   }
   private rebuild() {
-    this.rows = process.stdout.rows || 24;
+    this.rows = this.terminalRows();
     this.clear();
     this.addChild(new Text(this.title, 0, 0));
     if (this.searchable) this.addChild(this.search);
@@ -61,7 +63,11 @@ export class Menu extends Container {
       selectTheme,
     );
     this.list.onSelect = (item) => this.choose(item.value);
-    this.addChild(this.list);
+    this.addChild(
+      filtered.length
+        ? this.list
+        : new Text(this.search.getValue() ? "No matches" : "No entries", 0, 0),
+    );
   }
   handleInput(data: string) {
     if (matchesKey(data, "escape")) return this.cancel();
@@ -74,6 +80,9 @@ export class Menu extends Container {
       return this.list.handleInput(data);
     const before = this.search.getValue();
     this.search.handleInput(data);
-    if (before !== this.search.getValue()) this.rebuild();
+    if (before !== this.search.getValue()) {
+      this.rebuild();
+      this.onQuery?.(this.search.getValue());
+    }
   }
 }

@@ -87,6 +87,26 @@ test.each([
         behavior: "allow",
         updatedInput: { answers: { [question.question]: "Oranges" } },
       });
+      const other = approve("AskUserQuestion", { questions: [question] });
+      receive("\x1b[B");
+      receive("\x1b[B");
+      receive("\r");
+      receive("\x1b[200~Pears\x1b[201~");
+      receive("\r");
+      expect(await other).toMatchObject({
+        behavior: "allow",
+        updatedInput: { answers: { [question.question]: "Pears" } },
+      });
+      const denial = approve("Edit", { file_path: "demo.ts" });
+      receive("\x1b[B");
+      receive("\x1b[B");
+      receive("\r");
+      receive("\x1b[200~Keep the original\x1b[201~");
+      receive("\r");
+      expect(await denial).toMatchObject({
+        behavior: "deny",
+        message: "Keep the original",
+      });
       receive("\x1b[200~  line one\nline two  \x1b[201~");
       receive("\r");
       await Bun.sleep(20);
@@ -95,6 +115,10 @@ test.each([
       await Bun.sleep(20);
       expect(attempt).toBe(2);
       expect(sent).toBe("  line one\nline two  ");
+      receive("\x1b[200~   /exit\x1b[201~");
+      receive("\r");
+      await Bun.sleep(0);
+      expect(sent).toBe("   /exit");
     } finally {
       receive("/");
       receive("e");
