@@ -39,6 +39,7 @@ export async function traceAntigravityLaunch(
   sessionId?: string,
   createTrace: typeof createTraceSession = createTraceSession,
 ) {
+  if (!env.GEMINI_API_KEY) return undefined;
   const trace = await createTrace(
     "antigravity",
     context,
