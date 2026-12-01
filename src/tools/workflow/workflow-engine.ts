@@ -5,6 +5,7 @@ import {
   runBudgetExceeded,
   runBudgetLimit,
 } from "@/usage/run-budget";
+import { isRecord } from "@/utils/type-guards";
 import { submitWorkflowDecision } from "./decide.ts";
 import { formatUsd } from "./format-stats.ts";
 import { appendJournalEntry } from "./journal.ts";
@@ -121,11 +122,12 @@ async function executeScript(
   extraGlobals?: Record<string, unknown>,
 ): Promise<WorkflowExecutionResult> {
   const budgetController = new AbortController();
-  const signal = options.signal
-    ? AbortSignal.any([options.signal, budgetController.signal])
-    : budgetController.signal;
+  const workerController = new AbortController();
+  const workerSignal = workerController.signal;
+  const signal = AbortSignal.any([workerSignal, budgetController.signal]);
   const maxCostUsd = options.maxCostUsd;
   let budgetError: Error | undefined;
+  let workflowBudgetReached = false;
   const abortError = () => budgetError ?? new Error("Workflow aborted.");
   let settled = false;
   const emit = (event: WorkflowProgressEvent) => {
@@ -159,7 +161,12 @@ async function executeScript(
   function chargeCost(deltaUsd: number): void {
     totalCostUsd += deltaUsd;
     addWorkflowRunCost(deltaUsd);
-    if (maxCostUsd !== undefined && totalCostUsd >= maxCostUsd) {
+    if (
+      !budgetError &&
+      maxCostUsd !== undefined &&
+      totalCostUsd >= maxCostUsd
+    ) {
+      workflowBudgetReached = true;
       stopForBudget(
         `Workflow cost budget of ${formatUsd(maxCostUsd)} reached.`,
         "budget_exceeded",
@@ -374,10 +381,10 @@ async function executeScript(
     prompt: unknown,
     callOptions?: unknown,
   ): Promise<unknown> {
+    if (signal.aborted) throw abortError();
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("agent() requires a non-empty prompt string.");
     }
-    if (signal.aborted) throw abortError();
     if (callCounter >= maxTotalAgents) {
       throw new Error(`Lifetime agent cap of ${maxTotalAgents} reached.`);
     }
@@ -427,8 +434,9 @@ async function executeScript(
         throw new Error("Subagents are unavailable in tool scripts.");
       const outcome = await spawner(
         { prompt, options: opts, callIndex },
-        signal,
+        workerSignal,
         {
+          budgetSignal: budgetController.signal,
           onStarted: (conversationId) => {
             if (options.journalPath) {
               appendJournalEntry(options.journalPath, {
@@ -583,10 +591,28 @@ async function executeScript(
     throw parseError(error);
   }
 
+  const abortFromCaller = () => {
+    const reason: unknown = options.signal?.reason;
+    if (isRecord(reason) && reason.code === "budget_exceeded") {
+      stopForBudget(
+        typeof reason.message === "string"
+          ? reason.message
+          : "Run budget exceeded.",
+        reason.code,
+      );
+    } else {
+      workerController.abort(reason);
+    }
+  };
+  if (options.signal?.aborted) abortFromCaller();
+  else
+    options.signal?.addEventListener("abort", abortFromCaller, { once: true });
+
   let pending: Promise<unknown>;
   try {
     pending = script.runInContext(context) as Promise<unknown>;
   } catch (error) {
+    options.signal?.removeEventListener("abort", abortFromCaller);
     if ((error as { name?: string }).name === "SyntaxError") {
       throw parseError(error);
     }
@@ -607,6 +633,7 @@ async function executeScript(
   try {
     const result = await Promise.race([pending, abortRun]);
     await drain();
+    if (budgetError) throw budgetError;
     return {
       meta,
       result,
@@ -619,6 +646,7 @@ async function executeScript(
     if (
       budgetError &&
       error === budgetError &&
+      workflowBudgetReached &&
       maxCostUsd !== undefined &&
       !costUnavailable
     ) {
@@ -631,5 +659,6 @@ async function executeScript(
     throw error;
   } finally {
     settled = true;
+    options.signal?.removeEventListener("abort", abortFromCaller);
   }
 }

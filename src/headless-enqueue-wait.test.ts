@@ -167,23 +167,41 @@ test("idle without a message mapping is not completion", async () => {
   ).rejects.toThrow("wait deadline");
 });
 
-test("delivery failure before any run is a failure, not an empty successful answer", async () => {
-  await expect(
-    waitForEnqueuedReply({
-      ...base,
-      firstEvent: event({}),
-      retrieveRun: async () => ({ id: "run-unexpected", agent_id: "agent-1" }),
-      listRunMessages: async () => [],
-      latestSuperRun: async () => ({
-        id: "sr-1",
-        status: "CAN",
-        cancelled_at: "now",
-        errored_at: "now",
-        completed_at: null,
+test.each([false, true])(
+  "delivery failure before any run reports available detail (detail present: %s)",
+  async (hasDetail) => {
+    await expect(
+      waitForEnqueuedReply({
+        ...base,
+        firstEvent: event({}),
+        retrieveRun: async () => ({
+          id: "run-unexpected",
+          agent_id: "agent-1",
+        }),
+        listRunMessages: async () => [],
+        latestSuperRun: async () => ({
+          id: "sr-1",
+          status: "CAN",
+          cancelled_at: "now",
+          errored_at: "now",
+          completed_at: null,
+          ...(hasDetail
+            ? {
+                error: {
+                  code: "delivery_failed",
+                  message: "Listener unavailable",
+                },
+              }
+            : {}),
+        }),
       }),
-    }),
-  ).rejects.toThrow("failed before a run");
-});
+    ).rejects.toThrow(
+      hasDetail
+        ? "Accepted send sr-1 failed before a run was observed: Listener unavailable"
+        : "Accepted send sr-1 failed before a run was observed.",
+    );
+  },
+);
 
 test("closed status stream does not resend or infer completion", async () => {
   await expect(

@@ -53,8 +53,8 @@ return 'finished anyway'`,
     expect(spawned).toEqual(["a"]);
   });
 
-  test("interrupts running subagents and counts what they spent", async () => {
-    let slowSawAbort = false;
+  test("signals a budget stop separately from cancellation and counts final spend", async () => {
+    let slowSawHardAbort = false;
     const run = executeWorkflow(
       async (request, signal, hooks) => {
         if (request.prompt === "expensive") {
@@ -62,13 +62,14 @@ return 'finished anyway'`,
           return { value: "x", failed: false, costUsd: 1.5 };
         }
         await new Promise<void>((resolve) =>
-          signal.addEventListener("abort", () => resolve(), { once: true }),
+          hooks?.budgetSignal?.addEventListener("abort", () => resolve(), {
+            once: true,
+          }),
         );
-        slowSawAbort = true;
+        slowSawHardAbort = signal.aborted;
         return {
-          value: null,
-          failed: true,
-          error: "interrupted",
+          value: "finished",
+          failed: false,
           costUsd: 0.05,
         };
       },
@@ -81,7 +82,7 @@ return 'finished anyway'`,
       code: "budget_exceeded",
       message: expect.stringContaining("$1.55 spent of $1.00"),
     });
-    expect(slowSawAbort).toBe(true);
+    expect(slowSawHardAbort).toBe(false);
   });
 
   test("stops when a budgeted run sees usage without a cost estimate", async () => {

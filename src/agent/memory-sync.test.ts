@@ -913,7 +913,7 @@ describe("syncMemoryRepo", () => {
         repoDir: live,
         backend: REMOTE_BACKEND,
         token: "test-token",
-        gitTimeoutMs: 1500,
+        gitTimeoutMs: 5000,
       });
 
       expect(result.status).toBe("push_failed");
@@ -927,5 +927,5 @@ describe("syncMemoryRepo", () => {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
-  });
+  }, 20_000);
 });

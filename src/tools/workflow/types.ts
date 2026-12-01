@@ -41,6 +41,7 @@ export interface SubagentOutcome {
 }
 
 export interface SubagentSpawnHooks {
+  budgetSignal?: AbortSignal;
   onStarted?: (conversationId: string) => void;
   onUsage?: (totalTokens: number, costUsd?: number | null) => void;
 }
