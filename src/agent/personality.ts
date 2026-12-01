@@ -24,8 +24,9 @@ import {
   getScopedMemoryFilesystemRoot,
   isLettaCloud,
 } from "./memory-filesystem";
-import { commitMemoryWrite, getMemoryRepoDir, pullMemory } from "./memory-git";
+import { commitMemoryWrite, getMemoryRepoDir } from "./memory-git";
 import { hasRootMemoryMarker } from "./memory-git-hooks";
+import { pullMemory } from "./memory-sync";
 import {
   buildDefaultMemoryFile,
   buildPersonalityMemoryBlocks,

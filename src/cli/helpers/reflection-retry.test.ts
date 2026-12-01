@@ -132,6 +132,7 @@ async function fixture() {
       writeFileSync(join(dir, "MEMORY.md"), "After\n");
       git(dir, ["add", "MEMORY.md"]);
       git(dir, ["commit", "-m", "Reflection"]);
+      writeFileSync(join(memory, "MEMORY.md"), "Uncommitted parent edit\n");
     }
     await args.onComplete({
       success: true,
@@ -156,9 +157,7 @@ test("failed integration defers repeated turns and queued launches without consu
   expect(await f.postTurn()).toBe(true);
   await f.complete();
   expect(f.notifications).toHaveLength(1);
-  expect(f.notifications[0]).toContain(
-    "parent memory repo could not be refreshed",
-  );
+  expect(f.notifications[0]).toContain("parent memory had uncommitted changes");
   expect(await shouldRunQueuedReflectionLaunch(f.options)).toBe(false);
   expect(
     await shouldRunQueuedReflectionLaunch({

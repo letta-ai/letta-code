@@ -72,6 +72,7 @@ import {
 import { setAgentContext, setConversationId } from "./agent/context";
 import { createAgent } from "./agent/create";
 import { handleListMessages } from "./agent/list-messages-handler";
+import * as postTurnMemorySync from "./agent/memory-post-turn-sync";
 import { getStreamToolContextId, sendMessageStream } from "./agent/message";
 import { getModelUpdateArgs, resolveModel } from "./agent/model";
 import { updateAgentSystemPrompt } from "./agent/modify";
@@ -178,7 +179,6 @@ import {
   buildSharedReminderParts,
   prependReminderPartsToContent,
 } from "./reminders/engine";
-import { runPostTurnMemorySync } from "./reminders/memory-git-sync";
 import { createSharedReminderState } from "./reminders/state";
 import { getCurrentWorkingDirectory } from "./runtime-context";
 import { subagentExecutionSettings } from "./runtime-execution-settings";
@@ -2848,7 +2848,7 @@ export async function handleHeadlessCommand(
   }
   if (interruptSignal.aborted) await exitInterrupted();
 
-  await runPostTurnMemorySync({
+  await postTurnMemorySync.runPostTurnMemorySync({
     conversationId,
     agentId: agent.id,
     isEnabled: (id) => settingsManager.isMemfsEnabled(id),
@@ -3033,7 +3033,6 @@ async function runBidirectionalMode(
       await telemetry.flush();
     } finally {
       headlessModAdapter.dispose();
-      await shutdownBackgroundMemoryTasks(code);
     }
     return await flushAndExit(code);
   };
@@ -4418,7 +4417,7 @@ async function runBidirectionalMode(
         };
         writeWireMessage(errorResultMsg);
       } finally {
-        await runPostTurnMemorySync({
+        await postTurnMemorySync.runPostTurnMemorySyncBounded({
           conversationId,
           agentId: agent.id,
           isEnabled: (id) => settingsManager.isMemfsEnabled(id),

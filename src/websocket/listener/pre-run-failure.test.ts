@@ -5,7 +5,7 @@ import { join } from "node:path";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import { APIError } from "@letta-ai/letta-client/error";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
-import * as repositorySync from "@/agent/attached-repository-git-sync";
+import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
 import { __testSetBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local/local-backend";
 import { settingsManager } from "@/settings-manager";
@@ -36,9 +36,9 @@ test.each([
   async ({ backpressure, afterTool }) => {
     const storageDir = await mkdtemp(join(tmpdir(), "listener-pre-run-"));
     const sync = spyOn(
-      repositorySync,
-      "syncPendingAttachedRepositoryCommitsAfterTurn",
-    ).mockResolvedValue({ results: [] });
+      memoryPostTurnSync,
+      "syncAttachedRepositoriesAfterTurn",
+    ).mockResolvedValue([]);
     const backend = new LocalBackend({
       storageDir,
       executionMode: "deterministic",

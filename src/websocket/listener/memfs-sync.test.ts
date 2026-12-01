@@ -12,6 +12,7 @@ import { join } from "node:path";
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
 import * as memoryFilesystem from "@/agent/memory-filesystem";
 import * as memoryGit from "@/agent/memory-git";
+import * as memorySync from "@/agent/memory-sync";
 import * as modify from "@/agent/modify";
 import { __testSetBackend, type Backend, getBackend } from "@/backend";
 import * as memfsProxy from "@/backend/api/memfs-git-proxy";
@@ -123,10 +124,10 @@ test("listener sync preserves MemFS guards and detects refusals at the guarded G
   ).mockResolvedValue({ success: false, message: "prompt repair failed" });
   const tag = spyOn(memoryGit, "addGitMemoryTag").mockResolvedValue();
   const repo = spyOn(memoryGit, "isGitRepo").mockReturnValue(false);
-  const clone = spyOn(memoryGit, "cloneMemoryRepo").mockRejectedValue(
+  const clone = spyOn(memorySync, "cloneMemoryRepo").mockRejectedValue(
     new Error("HTTP 403"),
   );
-  const pull = spyOn(memoryGit, "pullMemory").mockRejectedValue(
+  const pull = spyOn(memorySync, "pullMemory").mockRejectedValue(
     new Error("HTTP 401"),
   );
   const listener = { memfsSyncedAgents: new Map() } as ListenerRuntime;
