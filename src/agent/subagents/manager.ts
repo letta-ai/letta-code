@@ -213,8 +213,10 @@ export function buildSubagentArgs(
 function newExecutionState(
   agentId: string | null,
   conversationId: string | null,
+  parentAgentId?: string | null,
 ): ExecutionState {
   return {
+    parentAgentId,
     agentId: agentId,
     conversationId: conversationId,
     finalResult: null,
@@ -465,6 +467,7 @@ async function executeSubagent(
     const state = newExecutionState(
       existingAgentId ?? null,
       existingConversationId ?? null,
+      parentAgentId,
     );
 
     let stdoutBuffer = "";
