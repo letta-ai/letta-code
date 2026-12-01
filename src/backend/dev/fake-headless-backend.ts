@@ -262,6 +262,13 @@ export class HeadlessBackend implements Backend {
     return this.store.retrievePublicConversation(conversationId);
   }
 
+  listAllLocalConversations(agentId?: string): Conversation[] {
+    return this.store.listConversations({
+      agent_id: agentId,
+      limit: Number.MAX_SAFE_INTEGER,
+    });
+  }
+
   async listConversations(...args: Parameters<Backend["listConversations"]>) {
     const [body] = args;
     return this.store.listConversations(body) as never;

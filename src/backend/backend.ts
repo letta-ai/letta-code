@@ -6,6 +6,7 @@ import type {
   Message,
   Run,
 } from "@letta-ai/letta-client/resources/agents/messages";
+import type { Conversation } from "@letta-ai/letta-client/resources/conversations/conversations";
 import { isManagedCloudRuntime } from "@/managed-cloud-runtime";
 import {
   type ChatGPTUsageSnapshot,
@@ -233,6 +234,8 @@ export interface Backend {
     conversationId: string,
     options?: ConversationRetrieveOptions,
   ): Promise<Awaited<ReturnType<APIClient["conversations"]["retrieve"]>>>;
+
+  listAllLocalConversations?(agentId?: string): Conversation[];
 
   listConversations(
     body?: ConversationListBody,
