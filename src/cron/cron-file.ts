@@ -48,6 +48,7 @@ export interface SchedulerOwner {
   pid: number;
   token: string;
   started_at: string;
+  started?: string;
   process_start_ticks?: string | null;
   boot_id?: string | null;
 }
@@ -182,6 +183,7 @@ interface LockOwner {
   pid: number;
   token: string;
   acquired_at: number;
+  started?: string;
   process_start_ticks?: string | null;
   boot_id?: string | null;
 }
