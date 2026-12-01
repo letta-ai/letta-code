@@ -1,5 +1,5 @@
 {
-  "src/agent/memory-git.ts": 1819,
+  "src/agent/memory-git.ts": 1310,
   "src/backend/local/local-store.ts": 3179,
   "src/cli/components/AgentSelector.tsx": 1026,
   "src/cli/components/InputRich.tsx": 1930,
@@ -8,8 +8,8 @@
   "src/cli/helpers/reflection-transcript.ts": 1554,
   "src/cli/reflection-transcript.test.ts": 1081,
   "src/cli/subcommands/mcp.ts": 1018,
-  "src/cli/subcommands/skills.ts": 1239,
-  "src/headless.ts": 4447,
+  "src/cli/subcommands/skills.ts": 1238,
+  "src/headless.ts": 4436,
   "src/hooks/integration.test.ts": 1069,
   "src/index.ts": 2206,
   "src/mods/learning-harness.ts": 2432,
@@ -25,6 +25,6 @@
   "src/tools/tool-execution-context.test.ts": 1025,
   "src/types/protocol_v2.ts": 2116,
   "src/websocket/listen-client-concurrency.test.ts": 2471,
-  "src/websocket/listener/commands/memory.ts": 1058,
+  "src/websocket/listener/commands/memory.ts": 1047,
   "src/websocket/listener/protocol-inbound.ts": 2005
 }

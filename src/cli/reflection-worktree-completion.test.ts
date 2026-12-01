@@ -155,7 +155,7 @@ describe("reflection worktree completion messaging", () => {
 
     const synced: string[] = [];
     let worktreeGoneAtSync = false;
-    let leaseHeldAtSync = false;
+    let leaseFreeAtSync = false;
     const result = await finalizeLaunch(worktree, true, {
       mergePolicy: "explicit",
       runExplicitIntegration: async () => {
@@ -171,12 +171,12 @@ describe("reflection worktree completion messaging", () => {
       syncIntegratedMemory: async (agentId, options) => {
         synced.push(`${agentId}:${options?.memoryDir}`);
         worktreeGoneAtSync = !existsSync(worktree.worktreeDir);
-        leaseHeldAtSync = (await claimMemoryOperation(memoryDir)) === null;
+        const release = await claimMemoryOperation(memoryDir);
+        leaseFreeAtSync = release !== null;
+        await release?.();
         return {
           status: "pushed",
           summary: "Pushed",
-          memoryDir,
-          localOnly: false,
         };
       },
     });
@@ -184,7 +184,7 @@ describe("reflection worktree completion messaging", () => {
     expect(result.integration.status).toBe("merged");
     expect(synced).toEqual([`agent-test:${memoryDir}`]);
     expect(worktreeGoneAtSync).toBe(true);
-    expect(leaseHeldAtSync).toBe(true);
+    expect(leaseFreeAtSync).toBe(true);
   });
 
   test("explicit integration failure cleans up for transcript retry", async () => {
@@ -283,7 +283,7 @@ describe("reflection worktree completion messaging", () => {
     expect(existsSync(worktree.worktreeDir)).toBe(false);
   });
 
-  test("parent dirty cleans up and leaves the transcript retryable", async () => {
+  test("non-overlapping uncommitted file in parent does not block reflection landing", async () => {
     const worktree = await createReflectionMemoryWorktree({
       parentMemoryDir: memoryDir,
     });
@@ -296,10 +296,28 @@ describe("reflection worktree completion messaging", () => {
     git(worktree.worktreeDir, ["commit", "-m", "reflection"]);
     writeParentMemoryFile("parent-dirty.md", "dirty\n");
 
-    const result = await finalizeLaunch(worktree, true, {
-      mergePolicy: "explicit",
-      runExplicitIntegration: async () => ({ success: true }),
+    const result = await finalizeLaunch(worktree, true);
+
+    expect(result.integration.status).toBe("merged");
+    expect(result.completionSuccess).toBe(true);
+    expect(existsSync(join(memoryDir, "reflection.md"))).toBe(true);
+    expect(existsSync(join(memoryDir, "parent-dirty.md"))).toBe(true);
+  });
+
+  test("overlapping uncommitted parent edit cleans up as parent_dirty and leaves transcript retryable", async () => {
+    const worktree = await createReflectionMemoryWorktree({
+      parentMemoryDir: memoryDir,
     });
+    writeFileSync(
+      join(worktree.worktreeDir, "reflection.md"),
+      "dream\n",
+      "utf-8",
+    );
+    git(worktree.worktreeDir, ["add", "reflection.md"]);
+    git(worktree.worktreeDir, ["commit", "-m", "reflection"]);
+    writeParentMemoryFile("reflection.md", "uncommitted parent edit\n");
+
+    const result = await finalizeLaunch(worktree, true);
 
     expect(result.integration.status).toBe("parent_dirty");
     expect(result.integration.summary).toContain(

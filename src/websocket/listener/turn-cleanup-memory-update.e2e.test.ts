@@ -1,6 +1,13 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
@@ -192,3 +199,79 @@ test("an unfinished turn neither pushes nor notifies", async () => {
   expect(git(remote, ["rev-parse", "main"])).toBe(oldSha);
   expect(updates).toEqual([]);
 });
+
+test("diverged non-overlapping remote commits integrate in a worktree and emit memory_updated", async () => {
+  const { remote, memoryDir, updates, cleanup, commitPicture } = setupAgent();
+  const other = mkdtempSync(join(root, "other-clone-"));
+  git(remote, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+  git(root, ["clone", remote, other]);
+  writeFileSync(join(other, "remote-note.md"), "from remote\n");
+  git(other, ["add", "remote-note.md"]);
+  git(other, ["commit", "-m", "Remote update"]);
+  git(other, ["push", "origin", "main"]);
+
+  const localSha = commitPicture();
+
+  await cleanup();
+
+  expect(
+    readFileSync(join(memoryDir, "remote-note.md"), "utf8").replace(
+      /\r\n/g,
+      "\n",
+    ),
+  ).toBe("from remote\n");
+  expect(git(memoryDir, ["rev-parse", "HEAD^1"])).toBe(localSha);
+  expect(git(remote, ["rev-parse", "main"])).toBe(
+    git(memoryDir, ["rev-parse", "HEAD"]),
+  );
+  expect(git(memoryDir, ["status", "--porcelain"])).toBe("");
+  expect(updates).toHaveLength(1);
+});
+
+test("a hanging remote caps listener turn cleanup at 8 seconds while the lock skips overlapping syncs", async () => {
+  const { memoryDir, updates, cleanup, commitPicture } = setupAgent();
+  commitPicture();
+
+  let pushRequests = 0;
+  const sockets = new Set<import("node:net").Socket>();
+  const server = createServer((req, _res) => {
+    if (req.url?.includes("git-receive-pack")) pushRequests += 1;
+  });
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+
+  try {
+    const address = server.address();
+    if (!address || typeof address === "string") {
+      throw new Error("Expected TCP address");
+    }
+    git(memoryDir, [
+      "remote",
+      "set-url",
+      "origin",
+      `http://127.0.0.1:${address.port}/repo.git`,
+    ]);
+
+    const startedAt = Date.now();
+    await cleanup();
+    const firstElapsedMs = Date.now() - startedAt;
+
+    expect(pushRequests).toBeGreaterThanOrEqual(1);
+    expect(firstElapsedMs).toBeGreaterThanOrEqual(7_000);
+    expect(firstElapsedMs).toBeLessThan(15_000);
+    expect(updates).toEqual([]);
+
+    const secondStart = Date.now();
+    await cleanup();
+    expect(Date.now() - secondStart).toBeLessThan(2_000);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}, 25_000);
