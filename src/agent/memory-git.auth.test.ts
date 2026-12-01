@@ -26,6 +26,10 @@ import {
 } from "@/agent/memory-git";
 import { formatGitCredentialHelperPath } from "@/agent/memory-git-windows-credentials";
 import { pullMemory, syncMemoryRepo } from "@/agent/memory-sync";
+import {
+  __orgCredentialsTestUtils,
+  activateOrgCredentials,
+} from "@/auth/org-credentials-session";
 import { __testSetBackend, type Backend } from "@/backend";
 import {
   __testOverrideGetClient,
@@ -42,6 +46,7 @@ const ORIGINAL_LETTA_API_KEY = process.env.LETTA_API_KEY;
 let tempDirs: string[] = [];
 
 afterEach(() => {
+  __orgCredentialsTestUtils.reset();
   __testSetBackend(null);
   __testOverrideGetClient(null);
 
@@ -682,6 +687,32 @@ describe("credential helper reset", () => {
     );
 
     await refreshCredentialConfig(repo, { proxy: true });
+
+    expect(gitOrEmpty(repo, `config --local --get-all ${key}`)).toBe("");
+  });
+
+  test("org credential session suppresses persistent helpers and clears stale entries", async () => {
+    const { repo } = makeSyncedRepo();
+    const key = "credential.https://api.letta.com.helper";
+    git(repo, `config --local --add ${key} ""`);
+    execFileSync(
+      "git",
+      [
+        "config",
+        "--local",
+        "--add",
+        key,
+        "!f() { echo username=stale; echo password=stale; }; f",
+      ],
+      { cwd: repo, windowsHide: true },
+    );
+
+    activateOrgCredentials("org-123", "device-123", {
+      apiKey: "org-session-token",
+    });
+    expect(shouldConfigurePersistentMemfsCredentialHelper()).toBe(false);
+
+    await refreshCredentialConfig(repo);
 
     expect(gitOrEmpty(repo, `config --local --get-all ${key}`)).toBe("");
   });
