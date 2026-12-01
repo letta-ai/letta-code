@@ -609,6 +609,7 @@ With fetching off, you can't:
 * Use [the advisor tool](https://code.claude.com/docs/en/advisor.md#requirements), except with Claude Code v2.1.300 or later on Claude Platform on AWS or [Claude Models on Google Cloud (Anthropic managed)](https://code.claude.com/docs/en/feature-availability.md#availability-by-model-provider)
 * Use [MCP tasks](https://code.claude.com/docs/en/mcp.md#requirements-for-mcp-tasks) outside an interactive terminal session, or from a subagent
 * Use [skills from MCP servers](https://code.claude.com/docs/en/mcp.md#use-skills-from-mcp-servers)
+* Run [`claude mcp add --web`](https://code.claude.com/docs/en/mcp#add-a-connector-from-your-terminal)
 * Have Claude read [another organization's public artifact](https://code.claude.com/docs/en/artifacts.md#read-an-artifact-shared-with-you)
 * Publish a design system as an artifact with [`/design-sync`](https://code.claude.com/docs/en/artifacts#design-sync-requirements)
 * Get the [PowerShell tool](https://code.claude.com/docs/en/tools-reference.md#powershell-tool) by default for claude.ai and Console accounts on Windows with Git Bash installed; Claude Code routes shell commands through Git Bash unless you set `CLAUDE_CODE_USE_POWERSHELL_TOOL=1`. On Windows without Git Bash, the tool stays on
