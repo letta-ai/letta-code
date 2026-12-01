@@ -190,9 +190,11 @@ test("a successful Bash call returns its text directly to the script", async () 
 });
 
 test("sh returns Bash exit failures as plain text and direct Bash calls still throw", async () => {
+  const command =
+    "bun -e 'process.stdout.write(`stdout`); process.stderr.write(`stderr`); process.exitCode = 17'";
   const result = await run(
     `
-const output = await sh("printf stdout; printf stderr >&2; exit 17");
+const output = await sh(${JSON.stringify(command)});
 const direct = await Promise.allSettled([tools.Bash({ command: "exit 19" })]);
 return [output, direct[0].status, direct[0].reason?.message];
 `,
