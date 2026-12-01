@@ -3,6 +3,7 @@ import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process"
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { isRecord } from "@/utils/type-guards";
+import { listAntigravityModels } from "./antigravity-acp";
 import { listCodexModels } from "./codex-app-server";
 import { listCursorModels } from "./cursor-session";
 import { resolveExternalCodingAgentSecretEnv } from "./external-coding-agent";
@@ -99,6 +100,7 @@ function listNativeModels(
 ): Promise<unknown[]> {
   if (worker === "codex") return listCodexModels(cwd, env);
   if (worker === "cursor") return listCursorModels(cwd, env);
+  if (worker === "antigravity") return listAntigravityModels(cwd, env);
   return listClaudeModels(cwd, env);
 }
 
@@ -116,8 +118,14 @@ export async function listExternalWorkerModels(
   cwd: string;
   models: WorkerModel[];
 }> {
-  if (!["claude-code", "codex", "opencode", "cursor"].includes(worker))
-    throw new Error("--worker must be claude-code, codex, opencode, or cursor");
+  if (
+    !["claude-code", "codex", "opencode", "cursor", "antigravity"].includes(
+      worker,
+    )
+  )
+    throw new Error(
+      "--worker must be claude-code, codex, opencode, cursor, or antigravity",
+    );
   const baseEnv = deps.env ?? process.env;
   const agentId = baseEnv.AGENT_ID ?? baseEnv.LETTA_AGENT_ID;
   const secrets = agentId
@@ -156,7 +164,7 @@ export async function listExternalWorkerModels(
         const id =
           worker === "codex"
             ? model.model
-            : worker === "cursor"
+            : worker === "cursor" || worker === "antigravity"
               ? model.id
               : model.value;
         if (typeof id !== "string" || typeof model.displayName !== "string")

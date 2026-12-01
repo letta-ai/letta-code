@@ -21,8 +21,6 @@ export function getReflectionLaunchSkippedMessage(
       return surface === "listener"
         ? "No new transcript content to reflect on for this conversation."
         : "No new transcript content to reflect on.";
-    case "parent_dirty":
-      return "The memory repository has uncommitted or untracked changes. Commit or remove them before reflection can run.";
     case "windows_disabled":
       return "Automatic reflection is not enabled on this platform. Use /reflect to run it manually.";
     case "retry_backoff":

@@ -22,6 +22,7 @@ import {
   getRuntimeActingUserAttribution,
   getRuntimeContext,
 } from "@/runtime-context";
+import { reportExternalWorkerTurnFailure } from "@/telemetry/sandbox-failure-reporting";
 import {
   captureSecretRedactions,
   scrubSecretsDeep,
@@ -31,6 +32,7 @@ import type { SubagentStartupErrorCode } from "@/types/subagent-protocol";
 import { debugLog } from "@/utils/debug";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
+import { runAntigravityTurn } from "./antigravity-session";
 import { runClaudeTurn } from "./claude-stream-session";
 import { CODEX_NOT_SIGNED_IN_ERROR, runCodexTurn } from "./codex-app-server";
 import { runCursorTurn } from "./cursor-session";
@@ -45,6 +47,7 @@ import {
 import { runOpenCodeTurn } from "./opencode-session";
 
 export const EXTERNAL_CODING_AGENT_TYPES = [
+  "antigravity",
   "claude-code",
   "codex",
   "opencode",
@@ -66,6 +69,8 @@ export interface ExternalCodingAgentMcpEntry {
 export interface ExternalCodingAgentRunOptions extends ExternalWorkerListeners {
   type: ExternalCodingAgentType;
   prompt: string;
+  /** Agent task description: the native session name and owner record. */
+  description?: string;
   model?: string;
   parentAgentId: string;
   parentConversationId?: string;
@@ -134,6 +139,7 @@ export function isExternalCodingAgentType(
 }
 
 const EXTERNAL_AGENT_ID_PREFIXES: Record<ExternalCodingAgentType, string> = {
+  antigravity: "antigravity_",
   "claude-code": "claude_",
   codex: "codex_",
   opencode: "opencode_",
@@ -374,7 +380,8 @@ export function classifyExternalCodingAgentStartupError(
   if (
     error.startsWith(CLAUDE_NOT_SIGNED_IN_PREFIX) ||
     error.startsWith(CODEX_NOT_SIGNED_IN_ERROR) ||
-    error.startsWith("Cursor is not signed in:")
+    error.startsWith("Cursor is not signed in:") ||
+    error.startsWith("Antigravity is not signed in:")
   )
     return "not_signed_in";
   return undefined;
@@ -583,6 +590,8 @@ export async function runExternalCodingAgent(
     options,
     deps,
   );
+  if (options.type === "antigravity" && env.GEMINI_API_KEY)
+    secretEnv.GEMINI_API_KEY = env.GEMINI_API_KEY;
   options = {
     ...options,
     ...scrubWorkerListeners(options, secretEnv),
@@ -599,8 +608,25 @@ export async function runExternalCodingAgent(
         conversationId: options.parentConversationId,
         actingUserId: captureActingUserId,
         cloudSkillRepositories: options.cloudSkillRepositories,
+        ...(options.description ? { description: options.description } : {}),
       }
     : undefined;
+  const traceContext = scope
+    ? {
+        actingUserId: scope.actingUserId,
+        secretValues: Object.values(secretEnv),
+        parent_agent_id: scope.agentId,
+        parent_conversation_id: scope.conversationId,
+        task_id: options.taskId ?? randomUUID(),
+        task_description: options.description,
+      }
+    : undefined;
+  if (options.type === "antigravity")
+    return runAntigravityTurn(
+      { ...options, cwd, traceContext },
+      env,
+      secretEnv,
+    );
   const source = options.type === "claude-code" ? "claude_code" : "codex";
   let captureReservation: Promise<NativeSessionCaptureReservation> | undefined;
   let captureSessionId = options.resumeSessionId;
@@ -618,6 +644,15 @@ export async function runExternalCodingAgent(
     rawResult: SubagentResult,
   ): Promise<SubagentResult> => {
     const result = scrubExternalWorkerResult(rawResult, secretEnv);
+    if (!result.success && !options.signal?.aborted) {
+      reportExternalWorkerTurnFailure({
+        harness: options.type,
+        error: result.error ?? "",
+        agentId: options.parentAgentId,
+        conversationId: options.parentConversationId,
+        taskId: options.taskId,
+      });
+    }
     const sessionId = result.runtimeSessionId ?? captureSessionId;
     if (scope && sessionId) {
       try {
@@ -652,6 +687,7 @@ export async function runExternalCodingAgent(
       {
         ...options,
         cwd,
+        sessionName: options.description,
         onStarted: (sessionId) =>
           options.onStarted?.(
             formatExternalCodingAgentId("opencode", sessionId),
@@ -665,6 +701,7 @@ export async function runExternalCodingAgent(
       {
         ...options,
         cwd,
+        sessionName: options.description,
         onStarted: (sessionId) =>
           options.onStarted?.(formatExternalCodingAgentId("cursor", sessionId)),
       },
@@ -687,15 +724,7 @@ export async function runExternalCodingAgent(
       return capture(
         await (deps.runCodexTurn ?? runCodexTurn)(
           {
-            traceContext: scope
-              ? {
-                  actingUserId: scope.actingUserId,
-                  secretValues: Object.values(secretEnv),
-                  parent_agent_id: scope.agentId,
-                  parent_conversation_id: scope.conversationId,
-                  task_id: options.taskId ?? randomUUID(),
-                }
-              : undefined,
+            traceContext,
             prompt: options.prompt,
             parentAgentId: options.parentAgentId,
             cwd,
@@ -704,6 +733,7 @@ export async function runExternalCodingAgent(
             mcpReminder: options.mcpReminder,
             signal: options.signal,
             resumeThreadId: options.resumeSessionId,
+            threadName: options.description,
             onToolCall: options.onToolCall,
             onText: options.onText,
             onToolResult: options.onToolResult,
@@ -755,15 +785,7 @@ export async function runExternalCodingAgent(
       return capture(
         await runClaudeTurn(
           {
-            traceContext: scope
-              ? {
-                  actingUserId: scope.actingUserId,
-                  secretValues: Object.values(secretEnv),
-                  parent_agent_id: scope.agentId,
-                  parent_conversation_id: scope.conversationId,
-                  task_id: options.taskId ?? randomUUID(),
-                }
-              : undefined,
+            traceContext,
             prompt: options.prompt,
             parentAgentId: options.parentAgentId,
             cwd,
@@ -773,6 +795,7 @@ export async function runExternalCodingAgent(
             signal: options.signal,
             resumeSessionId: options.resumeSessionId,
             sessionId,
+            sessionName: options.description,
             onToolCall: options.onToolCall,
             onText: options.onText,
             onToolResult: options.onToolResult,

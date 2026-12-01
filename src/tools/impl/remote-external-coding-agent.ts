@@ -18,8 +18,9 @@ import {
   isEnvironmentOnline,
   resolveAgentSandboxConnectionId,
   resolveEnvironmentConnectionId,
+  WorkerSandboxExpiredError,
 } from "@/backend/api/environments";
-import { getApiRequestConfig } from "@/backend/api/request";
+import { ApiRequestError, getApiRequestConfig } from "@/backend/api/request";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
 import { listenerControlUrl } from "@/headless-listener-launch";
 import {
@@ -102,10 +103,19 @@ export interface RemoteExternalCodingAgentDeps {
 }
 
 const DISPLAY_NAMES: Record<ExternalCodingAgentType, string> = {
+  antigravity: "Antigravity",
   "claude-code": "Claude Code",
   codex: "Codex",
   opencode: "OpenCode",
   cursor: "Cursor",
+};
+
+const CLI_EXECUTABLES: Record<ExternalCodingAgentType, string | null> = {
+  antigravity: "agy",
+  "claude-code": "claude",
+  codex: "codex",
+  opencode: "opencode",
+  cursor: null,
 };
 
 export function formatRemoteStartupError(
@@ -114,9 +124,14 @@ export function formatRemoteStartupError(
   code: SubagentStartupErrorCode,
 ): string {
   const name = DISPLAY_NAMES[type];
-  return code === "not_installed"
-    ? `The Letta process on ${computer} couldn't find or start ${name}. Check its PATH and the CLI installation on that computer.`
-    : `${name} is installed on ${computer} but not signed in. Sign in there, or run a Letta subagent on that computer instead.`;
+  if (code === "not_installed") {
+    const executable = CLI_EXECUTABLES[type];
+    if (!executable) {
+      return `The Letta process on ${computer} couldn't start ${name}. Check the Letta installation and restart the Letta listener.`;
+    }
+    return `The Letta process on ${computer} couldn't find or start ${name} (\`${executable}\`). Check the CLI installation and PATH on that computer. If you just installed the CLI, restart the Letta listener.`;
+  }
+  return `${name} is installed on ${computer} but not signed in. Sign in there, or run a Letta subagent on that computer instead.`;
 }
 
 export function formatOutdatedComputerError(
@@ -149,34 +164,51 @@ async function defaultConnect(connectionId: string, scope: ParentScope) {
   }
 }
 
-async function resolveQualifiedComputer(deviceId: string, scope: ParentScope) {
-  let environment: EnvironmentConnection;
+async function resolveQualifiedComputer(
+  deviceId: string,
+  scope: ParentScope,
+  resumeOnly = false,
+) {
+  const prefix = `sandbox-${scope.agentId}-`;
+  const suffix = deviceId.startsWith(prefix)
+    ? deviceId
+        .slice(prefix.length)
+        .match(
+          /^(conv-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-linux-vm$/i,
+        )
+    : null;
+  let environment: EnvironmentConnection | undefined;
   try {
     environment = await getEnvironmentConnection(deviceId);
-  } catch {
-    return resolveEnvironmentConnectionId(deviceId);
+  } catch (error) {
+    if (
+      !(
+        resumeOnly &&
+        suffix &&
+        error instanceof ApiRequestError &&
+        error.status === 404
+      )
+    )
+      return resolveEnvironmentConnectionId(deviceId);
   }
 
-  if (!isEnvironmentOnline(environment) || !environment.connectionId) {
-    const prefix = `sandbox-${scope.agentId}-`;
-    const suffix = deviceId.startsWith(prefix)
-      ? deviceId
-          .slice(prefix.length)
-          .match(
-            /^(conv-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-linux-vm$/i,
-          )
-      : null;
-    if (environment.deviceId === deviceId && suffix) {
-      const resolved = await resolveAgentSandboxConnectionId(scope.agentId, {
-        conversationId: suffix[1],
-      });
-      if (resolved.environment.deviceId !== deviceId)
-        throw new Error("Cloud sandbox device changed while waking worker");
-      return resolved;
-    }
-    throw new Error(`Computer "${deviceId}" is offline`);
+  if (
+    environment &&
+    isEnvironmentOnline(environment) &&
+    environment.connectionId
+  )
+    return { connectionId: environment.connectionId, environment };
+
+  if (suffix && (!environment || environment.deviceId === deviceId)) {
+    const resolved = await resolveAgentSandboxConnectionId(scope.agentId, {
+      conversationId: suffix[1],
+      resumeOnly,
+    });
+    if (resolved.environment.deviceId !== deviceId)
+      throw new Error("Cloud sandbox device changed while waking worker");
+    return resolved;
   }
-  return { connectionId: environment.connectionId, environment };
+  throw new Error(`Computer "${deviceId}" is offline`);
 }
 
 function errorMessage(error: unknown): string {
@@ -189,6 +221,7 @@ class OutdatedRemoteWorkerError extends Error {}
 export function classifyRemoteExternalWorkerControlError(
   error: unknown,
 ): string {
+  if (error instanceof WorkerSandboxExpiredError) return "sandbox_expired";
   if (error instanceof ComputerResolutionError) {
     return error.code === "computer_offline" ||
       error.code === "computer_not_found"
@@ -435,6 +468,7 @@ export async function launchRemoteExternalCodingAgent(
     stage: ExternalWorkerFailureStage,
     error: string,
     errorCode?: string,
+    httpStatus?: number | null,
   ): SubagentLaunchResult => {
     reportExternalWorkerLaunchFailure({
       stage,
@@ -442,6 +476,7 @@ export async function launchRemoteExternalCodingAgent(
       computer: stage === "resolve_computer" ? undefined : computer,
       error,
       errorCode,
+      httpStatus,
       agentId: parentScope.agentId,
       conversationId: parentScope.conversationId,
       toolCallId: params.toolCallId,
@@ -479,10 +514,13 @@ export async function launchRemoteExternalCodingAgent(
     );
     if (outdated) return fail("outdated_computer", outdated);
   } catch (error) {
+    const resolutionError =
+      error instanceof ComputerResolutionError ? error : undefined;
     return fail(
       "resolve_computer",
       errorMessage(error),
-      error instanceof ComputerResolutionError ? error.code : undefined,
+      resolutionError?.code,
+      resolutionError ? (resolutionError.httpStatus ?? null) : undefined,
     );
   }
   params.signal?.throwIfAborted();
@@ -543,16 +581,20 @@ export async function launchRemoteExternalCodingAgent(
       follower.close();
       let resolved: Awaited<ReturnType<typeof resolveComputer>>;
       try {
-        resolved = await resolveComputer(
-          isCloudEnvironmentSelector(computer) ? deviceId : computer,
-          parentScope,
-        );
+        if (isCloudEnvironmentSelector(computer)) {
+          const environment = await getEnvironmentConnection(deviceId);
+          if (!isEnvironmentOnline(environment) || !environment.connectionId)
+            throw new Error(`Computer "${deviceId}" is offline`);
+          resolved = { connectionId: environment.connectionId, environment };
+        } else {
+          resolved = await resolveComputer(computer, parentScope);
+        }
       } catch (resolveError) {
         if (/\boffline\b/i.test(errorMessage(resolveError)))
           throw new Error(
             `${computer} disconnected during the launch: ${errorMessage(resolveError)}`,
           );
-        throw resolveError;
+        throw error;
       }
       if (resolved.connectionId === connectionId) throw error;
       const outdated = configureComputer(resolved);
@@ -698,6 +740,7 @@ async function connectQualifiedTarget(
   agentId: string,
   parentScope: ParentScope,
   deps: RemoteExternalCodingAgentControlDeps,
+  resumeOnly = false,
 ): Promise<{
   target: NonNullable<ReturnType<typeof parseExternalCodingAgentId>>;
   client: AppServerClient;
@@ -709,15 +752,15 @@ async function connectQualifiedTarget(
   const resolved = await (deps.resolveComputer ?? resolveQualifiedComputer)(
     target.computer,
     parentScope,
+    resumeOnly,
   );
   if (resolved.environment.metadata?.subagent_message !== true)
     throw new Error(formatOutdatedSteeringError(target.computer));
   return {
     target,
     lettaCodeVersion: resolved.environment.metadata?.lettaCodeVersion,
-    client: await (deps.connect ?? defaultConnect)(
-      resolved.connectionId,
-      parentScope,
+    client: await connectRemoteWorkerWithRetry(() =>
+      (deps.connect ?? defaultConnect)(resolved.connectionId, parentScope),
     ),
   };
 }
@@ -766,6 +809,7 @@ export async function sendRemoteExternalCodingAgentMessage(
   try {
     return await deliverRemoteExternalCodingAgentMessage(params, deps);
   } catch (error) {
+    if (error instanceof WorkerSandboxExpiredError) throw error;
     const target = parseExternalCodingAgentId(params.agentId);
     reportExternalWorkerLaunchFailure({
       stage:
@@ -797,12 +841,14 @@ async function deliverRemoteExternalCodingAgentMessage(
     params.agentId,
     params.parentScope,
     deps,
+    true,
   );
   const toolCallId = params.toolCallId ?? `remote-followup-${randomUUID()}`;
   const connect = async () => {
     const resolved = await (deps.resolveComputer ?? resolveQualifiedComputer)(
       target.computer as string,
       params.parentScope,
+      true,
     );
     return (deps.connect ?? defaultConnect)(
       resolved.connectionId,

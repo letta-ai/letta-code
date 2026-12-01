@@ -32,7 +32,6 @@ import {
 import { applyStartupPermissionMode } from "@/permissions/startup";
 import { settingsManager } from "@/settings-manager";
 import { getListenerTelemetrySurface, telemetry } from "@/telemetry";
-import { cancelBackgroundMemoryTasks } from "@/tools/impl/memory-task-lifecycle";
 import { shutdownMonitors } from "@/tools/impl/monitor";
 import { CHANNEL_SERVICE_COMMAND_TYPES } from "@/types/service-protocol";
 import { isDebugEnabled } from "@/utils/debug";
@@ -220,8 +219,12 @@ export async function runListenSubcommand(
     else console.error(...args);
   };
 
+  const startupPermissionMode = await applyStartupPermissionMode({});
+  if (!startupPermissionMode.ok) {
+    reportError(startupPermissionMode.error);
+    return 1;
+  }
   await settingsManager.initialize();
-  await applyStartupPermissionMode({});
   telemetry.setSurface(getListenerTelemetrySurface());
   telemetry.init({ handleSigint: false });
 
@@ -268,7 +271,6 @@ export async function runListenSubcommand(
         stopListenerClient();
       }
     } catch {}
-    await cancelBackgroundMemoryTasks();
     await shutdownMonitors();
     await flushRemoteSettingsWrites();
     await releaseManualListenerLock();
@@ -287,7 +289,6 @@ export async function runListenSubcommand(
     try {
       await closeChannelGateway();
     } catch {}
-    await cancelBackgroundMemoryTasks();
     await shutdownMonitors();
     await flushRemoteSettingsWrites();
     await releaseManualListenerLock();

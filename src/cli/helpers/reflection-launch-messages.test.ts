@@ -9,22 +9,15 @@ const REASONS: Record<ReflectionLaunchSkippedReason, true> = {
   already_active: true,
   configuration_error: true,
   retry_backoff: true,
-  parent_dirty: true,
   no_payload: true,
   error: true,
 };
 
 describe("getReflectionLaunchSkippedMessage", () => {
-  test("formats parent-dirty and listener-specific skipped reasons", () => {
+  test("formats cli and listener-specific skipped reasons", () => {
     expect(getReflectionLaunchSkippedMessage("cutover")).toContain(
       "managed by Letta Cloud",
     );
-    expect(getReflectionLaunchSkippedMessage("parent_dirty")).toBe(
-      "The memory repository has uncommitted or untracked changes. Commit or remove them before reflection can run.",
-    );
-    expect(
-      getReflectionLaunchSkippedMessage("parent_dirty", "listener"),
-    ).toContain("Commit or remove them");
     expect(getReflectionLaunchSkippedMessage("configuration_error")).toContain(
       "Automatic reflection is paused",
     );

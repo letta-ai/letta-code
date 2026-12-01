@@ -250,6 +250,7 @@ describe("external coding agent output and preflight", () => {
           signal: controller.signal,
         },
         {
+          resolveSecretEnv: async () => ({}),
           runPreflight: async () => {
             preflightCalls++;
             return { exitCode: 0, stdout: "", stderr: "" };
@@ -291,6 +292,7 @@ describe("external coding agent output and preflight", () => {
       const result = await runExternalCodingAgent(
         { type, prompt: "test", parentAgentId: "parent" },
         {
+          resolveSecretEnv: async () => ({}),
           runPreflight: async () => {
             throw new Error("Required executable was not found on PATH");
           },
@@ -306,6 +308,7 @@ describe("external coding agent output and preflight", () => {
     const result = await runExternalCodingAgent(
       { type, prompt: "test", parentAgentId: "parent" },
       {
+        resolveSecretEnv: async () => ({}),
         runPreflight: async () => ({
           exitCode: 0,
           stdout: '{"loggedIn":false}',
@@ -322,6 +325,7 @@ describe("external coding agent output and preflight", () => {
     const result = await runExternalCodingAgent(
       { type: "codex", prompt: "test", parentAgentId: "parent" },
       {
+        resolveSecretEnv: async () => ({}),
         runPreflight: async (_executable, args) => {
           preflightArgs.push(args);
           return { exitCode: 0, stdout: "codex-cli 0.151.0", stderr: "" };
@@ -342,6 +346,7 @@ describe("external coding agent output and preflight", () => {
     const result = await runExternalCodingAgent(
       { type: "codex", prompt: "test", parentAgentId: "parent" },
       {
+        resolveSecretEnv: async () => ({}),
         runPreflight: async () => ({
           exitCode: 0,
           stdout: "codex-cli 0.151.0",
@@ -361,6 +366,7 @@ describe("external coding agent output and preflight", () => {
 
   test("a failed new Codex start settles its thread capture admission", async () => {
     let starts = 0;
+    let taskDescription: string | undefined;
     const run = () =>
       runExternalCodingAgent(
         {
@@ -368,9 +374,11 @@ describe("external coding agent output and preflight", () => {
           prompt: "test",
           parentAgentId: "parent",
           parentConversationId: "conversation-parent",
+          description: "Fix reconnect hang",
         },
         {
           env: { ...process.env, LETTA_BASE_URL: "https://api.letta.com" },
+          resolveSecretEnv: async () => ({}),
           runPreflight: async () => ({
             exitCode: 0,
             stdout: "codex-cli 0.151.0",
@@ -379,11 +387,13 @@ describe("external coding agent output and preflight", () => {
           runCodexTurn: async (options) => {
             starts += 1;
             await options.beforeStart?.(SESSION_ID);
+            taskDescription = options.traceContext?.task_description;
             throw new Error("turn/start rejected");
           },
         },
       );
     expect((await run()).error).toContain("turn/start rejected");
+    expect(taskDescription).toBe("Fix reconnect hang");
     const second = await Promise.race([
       run(),
       Bun.sleep(500).then(() => {
@@ -416,6 +426,7 @@ describe("external coding agent output and preflight", () => {
         },
         {
           env: { ...process.env, LETTA_ACTING_USER_ID: "ambient-user" },
+          resolveSecretEnv: async () => ({}),
           runPreflight: async () => ({ exitCode: 0, stdout: auth, stderr: "" }),
           runProcess: async (_command, options) => {
             receivedEnv = options.env;
@@ -452,6 +463,7 @@ describe("external coding agent output and preflight", () => {
         },
         {
           env: { ...process.env, LETTA_ACTING_USER_ID: "ambient-user" },
+          resolveSecretEnv: async () => ({}),
           runPreflight: async () => ({
             exitCode: 0,
             stdout: '{"loggedIn":true}',
@@ -482,6 +494,7 @@ describe("external coding agent output and preflight", () => {
       },
       {
         env: { ...process.env, LETTA_ACTING_USER_ID: "ambient-user" },
+        resolveSecretEnv: async () => ({}),
         runPreflight: async () => ({
           exitCode: 0,
           stdout: '{"loggedIn":true}',

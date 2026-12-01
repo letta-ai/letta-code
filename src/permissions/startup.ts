@@ -1,3 +1,4 @@
+import { getErrorMessage } from "@/utils/error";
 import { loadPermissionMode } from "./loader";
 import {
   migratePermissionMode,
@@ -14,8 +15,7 @@ export type StartupPermissionModeResult =
     }
   | {
       ok: false;
-      value: string;
-      message: string;
+      error: string;
     };
 
 export function formatInvalidPermissionModeMessage(value: string): string {
@@ -39,20 +39,21 @@ export async function applyStartupPermissionMode(options: {
     if (!migrated) {
       return {
         ok: false,
-        value: permissionModeValue,
-        message: formatInvalidPermissionModeMessage(permissionModeValue),
+        error: formatInvalidPermissionModeMessage(permissionModeValue),
       };
     }
     permissionMode.setMode(migrated);
     return { ok: true, mode: migrated, source: "cli" };
   }
 
-  const configuredMode = await loadPermissionMode(
-    options.workingDirectory ?? process.cwd(),
-  );
-  if (configuredMode) {
-    permissionMode.setMode(configuredMode);
-    return { ok: true, mode: configuredMode, source: "settings" };
+  try {
+    const configuredMode = await loadPermissionMode(options.workingDirectory);
+    if (configuredMode) {
+      permissionMode.setMode(configuredMode);
+      return { ok: true, mode: configuredMode, source: "settings" };
+    }
+  } catch (error) {
+    return { ok: false, error: getErrorMessage(error) };
   }
 
   return { ok: true, mode: permissionMode.getMode(), source: "default" };
