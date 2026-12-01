@@ -5,6 +5,7 @@ import { parseAskUserQuestionReceipt } from "@/ask-user-question";
 import type { AdvancedDiffSuccess } from "@/cli/helpers/diff";
 import {
   formatArgsDisplay,
+  normalizePatchPath,
   parsePatchInput,
   parsePatchOperations,
 } from "@/cli/helpers/format-args-display.js";
@@ -565,7 +566,7 @@ export const ToolCallMessage = memo(
                 return (
                   <Box flexDirection="column">
                     {operations.map((op) => {
-                      const key = `${line.toolCallId}:${op.path}`;
+                      const key = `${line.toolCallId}:${normalizePatchPath(op.path)}`;
                       const diff = precomputedDiffs?.get(key);
 
                       if (op.kind === "add") {

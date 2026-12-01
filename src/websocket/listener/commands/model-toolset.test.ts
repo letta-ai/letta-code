@@ -1,7 +1,15 @@
 import { expect, test } from "bun:test";
 import { clearAvailableModelsCache } from "@/agent/available-models";
 import { __testResetRemoteModelCatalog } from "@/agent/remote-model-catalog";
-import { clearModelProviderCache } from "@/backend/api/providers";
+import {
+  clearModelProviderCache,
+  createOrUpdateProvider,
+  createProvider,
+  deleteProvider,
+  listModelProviders,
+  removeProviderByName,
+  updateProvider,
+} from "@/backend/api/providers";
 import {
   __testSetBackend,
   getBackend,
@@ -16,22 +24,41 @@ setupRuntimeModelCatalogFixture();
 test("list_models shares provider requests and reloads aliases on forced refresh", async () => {
   let providerRequests = 0;
   let providerName = "first-provider";
+  let providerBaseUrl: string | undefined;
+  const provider = () => ({
+    id: providerName,
+    name: providerName,
+    provider_type: "openai",
+    provider_category: "byok",
+    base_url: providerBaseUrl,
+  });
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
-    fetch(request) {
-      if (new URL(request.url).pathname.endsWith("/v1/providers")) {
-        providerRequests++;
-        return Response.json([
-          {
-            id: providerName,
-            name: providerName,
-            provider_type: "openai",
-            provider_category: "byok",
-          },
-        ]);
+    async fetch(request) {
+      const url = new URL(request.url);
+      if (!url.pathname.includes("/v1/providers")) return Response.json([]);
+      if (url.pathname.endsWith("/refresh")) return Response.json(provider());
+      if (request.method === "DELETE") {
+        providerName = "";
+        return new Response(null, { status: 204 });
       }
-      return Response.json([]);
+      if (request.method === "POST" || request.method === "PATCH") {
+        const body = (await request.json()) as {
+          name?: string;
+          base_url?: string;
+        };
+        providerName = body.name ?? providerName;
+        providerBaseUrl = body.base_url;
+        return Response.json(provider());
+      }
+      providerRequests++;
+      const filter = url.searchParams.get("name");
+      return Response.json(
+        providerName && (!filter || filter === providerName)
+          ? [provider()]
+          : [],
+      );
     },
   });
   const previousBackend = getBackend();
@@ -76,6 +103,52 @@ test("list_models shares provider requests and reloads aliases on forced refresh
       other.byok_provider_aliases?.["replacement-provider"],
     ).toBeUndefined();
     expect(providerRequests).toBe(countAfterRefresh + 1);
+
+    const created = await createProvider(
+      "openai",
+      "created-provider",
+      "test-key",
+    );
+    expect((await listModelProviders()).map(({ name }) => name)).toEqual([
+      "created-provider",
+    ]);
+
+    await updateProvider(
+      created.id,
+      "updated-key",
+      undefined,
+      undefined,
+      undefined,
+      "https://updated.example",
+    );
+    expect((await listModelProviders())[0]?.base_url).toBe(
+      "https://updated.example",
+    );
+
+    await createOrUpdateProvider(
+      "openai",
+      created.name,
+      "upserted-key",
+      undefined,
+      undefined,
+      undefined,
+      "https://upserted.example",
+    );
+    expect((await listModelProviders())[0]?.base_url).toBe(
+      "https://upserted.example",
+    );
+
+    await removeProviderByName(created.name);
+    expect(await listModelProviders()).toEqual([]);
+
+    const recreated = await createOrUpdateProvider(
+      "openai",
+      created.name,
+      "recreated-key",
+    );
+    expect((await listModelProviders())[0]?.id).toBe(recreated.id);
+    await deleteProvider(recreated.id);
+    expect(await listModelProviders()).toEqual([]);
   } finally {
     if (originalBaseUrl === undefined) delete process.env.LETTA_BASE_URL;
     else process.env.LETTA_BASE_URL = originalBaseUrl;

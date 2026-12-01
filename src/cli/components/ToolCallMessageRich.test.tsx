@@ -103,7 +103,7 @@ test("remote patch prefers server hunks per file and falls back for files withou
     "ApplyPatch",
     {
       input:
-        "*** Begin Patch\n*** Update File: a/config.txt\n@@\n-previous text\n+argument text\n*** Add File: b/config.txt\n+fallback text\n*** End Patch",
+        "*** Begin Patch\n*** Update File: a\\config.txt\n@@\n-previous text\n+argument text\n*** Add File: b/config.txt\n+fallback text\n*** End Patch",
     },
     "Raw success result",
     new Map([
@@ -125,7 +125,7 @@ test("remote patch prefers server hunks per file and falls back for files withou
       ],
     ]),
   );
-  expect(output).toContain("Updated ./a/config.txt");
+  expect(output.replaceAll("\\", "/")).toContain("Updated ./a/config.txt");
   expect(output).toContain("server preview text");
   expect(output).not.toContain("argument text");
   expect(output).toContain("fallback text");
@@ -159,7 +159,7 @@ test("remote Edit uses its edit label for precomputed hunks", () => {
       ],
     ]),
   );
-  expect(output).toContain("Updated ./a/config.txt");
+  expect(output.replaceAll("\\", "/")).toContain("Updated ./a/config.txt");
   expect(output).toContain("new server");
   expect(output).not.toContain("Wrote changes");
   expect(output).not.toContain("new argument");

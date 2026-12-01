@@ -22,6 +22,22 @@ test("maps distinct ApplyPatch previews through full paths even with identical b
     raw: "+beta",
   });
   expect(diffs.has("call")).toBe(false);
+  cacheApprovalDiffs(
+    diffs,
+    "windows",
+    "ApplyPatch",
+    input,
+    previews.map((preview) => ({
+      ...preview,
+      fileName: preview.fileName.replaceAll("/", "\\"),
+    })),
+  );
+  expect(diffs.get("windows:a/config.txt")?.hunks[0]?.lines).toContainEqual({
+    raw: "+alpha",
+  });
+  expect(diffs.get("windows:b/config.txt")?.hunks[0]?.lines).toContainEqual({
+    raw: "+beta",
+  });
   diffs.clear();
   cacheApprovalDiffs(
     diffs,
