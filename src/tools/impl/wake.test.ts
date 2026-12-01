@@ -47,6 +47,15 @@ function cloudSchedule(overrides: Partial<CloudSchedule> = {}): CloudSchedule {
   };
 }
 
+function pausedCloudSchedule(): CloudSchedule {
+  return cloudSchedule({
+    id: "paused",
+    status: "paused",
+    schedule: { type: "recurring", cron_expression: "0 * * * *" },
+    next_scheduled_time: null,
+  });
+}
+
 function localTask(overrides: Partial<CronTask> = {}): CronTask {
   return {
     id: "schedule-local",
@@ -192,6 +201,7 @@ describe("Wake", () => {
           listCloud: async () => ({
             scheduled_messages: [
               cloudSchedule(),
+              pausedCloudSchedule(),
               cloudSchedule({
                 id: "other",
                 conversation_id: "conv-other",
@@ -206,7 +216,11 @@ describe("Wake", () => {
     expect(payload(result)).toMatchObject({
       action: "listed",
       conversation_id: SCOPE.conversationId,
-      wakes: [{ id: "schedule-local" }, { id: "schedule-cloud" }],
+      wakes: [
+        { id: "schedule-local" },
+        { id: "schedule-cloud", status: "active" },
+        { id: "paused", status: "paused", scheduled_at: null },
+      ],
     });
   });
 
@@ -506,6 +520,34 @@ describe("Wake", () => {
     expect(payload(capped).error).toContain("max 20");
   });
 
+  test("creates a wake with 19 active wakes and a paused Cloud wake", async () => {
+    const result = await inScope(() =>
+      wake(
+        {
+          action: "create",
+          name: "next check",
+          prompt: "Check the build.",
+          after_seconds: 300,
+        },
+        {
+          now: () => NOW,
+          listLocal: () =>
+            Array.from({ length: 19 }, (_, index) =>
+              localTask({ id: `active-${index}` }),
+            ),
+          listCloud: async () => ({
+            scheduled_messages: [pausedCloudSchedule()],
+            has_next_page: false,
+          }),
+          resolvePlacement: async () => ({ runner: "local" as const }),
+          addLocal: () => ({ task: localTask() }),
+        },
+      ),
+    );
+
+    expect(result.status).toBe("success");
+  });
+
   test("requires an active runtime scope", async () => {
     const result = await wake({ action: "list" }, { listLocal: () => [] });
     expect(result.status).toBe("error");
@@ -557,7 +599,7 @@ describe("Wake", () => {
 
 test("conversation stop deletes its Cloud schedules and preserves sibling schedules", async () => {
   const removed: string[] = [];
-  const own = cloudSchedule();
+  const own = pausedCloudSchedule();
   await inScope(() =>
     cancelConversationWakes(SCOPE, {
       listLocal: () => [],
