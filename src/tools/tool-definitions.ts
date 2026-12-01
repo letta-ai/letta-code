@@ -93,6 +93,7 @@ import TaskSchema from "./schemas/Task.json";
 import TaskCreateSchema from "./schemas/TaskCreate.json";
 import TaskGetSchema from "./schemas/TaskGet.json";
 import TaskListSchema from "./schemas/TaskList.json";
+import TaskRequireHarnessSchema from "./schemas/TaskRequireHarness.json";
 import TaskStopSchema from "./schemas/TaskStop.json";
 import TaskUpdateSchema from "./schemas/TaskUpdate.json";
 import UpdatePlanSchema from "./schemas/UpdatePlan.json";
@@ -131,18 +132,9 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
     config: { fork: false, launchProfile: "default" },
     env,
   });
-  const requireHarness = requiresSubagentHarnessType(env);
-  if (!computer && !requireHarness) return TaskSchema;
-
-  const schema = { ...TaskSchema, properties: { ...TaskSchema.properties } };
-  if (requireHarness) {
-    schema.required = [...new Set([...TaskSchema.required, "harness"])];
-    schema.properties.harness = {
-      ...schema.properties.harness,
-      description:
-        "The harness that executes the task (requires the harness to be installed on the computer). Ignored when subagent_type is set.",
-    };
-  }
+  const schema = requiresSubagentHarnessType(env)
+    ? TaskRequireHarnessSchema
+    : TaskSchema;
   if (!computer) return schema;
 
   const destination =
@@ -150,11 +142,16 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
       ? "a fresh Cloud sandbox, where this machine's files are unavailable"
       : `the connected computer ${JSON.stringify(computer)}; unless that is this machine, this machine's files are unavailable there`;
 
-  schema.properties.computer = {
-    ...schema.properties.computer,
-    description: `Omitting computer sends subagents to ${destination}. memory and recall subagents always stay on this machine. Pass "local" to stay on this machine, "cloud" for a fresh Cloud sandbox, or a connected computer ID or name. Prefer a stable device ID or computer name; ephemeral connection IDs are also supported to pin a specific listener. Fails fast if the device is offline or does not support routing.`,
+  return {
+    ...schema,
+    properties: {
+      ...schema.properties,
+      computer: {
+        ...schema.properties.computer,
+        description: `Omitting computer sends subagents to ${destination}. memory and recall subagents always stay on this machine. Pass "local" to stay on this machine, "cloud" for a fresh Cloud sandbox, or a connected computer ID or name. Prefer a stable device ID or computer name; ephemeral connection IDs are also supported to pin a specific listener. Fails fast if the device is offline or does not support routing.`,
+      },
+    },
   };
-  return schema;
 }
 
 function execCommandDescription(): string {

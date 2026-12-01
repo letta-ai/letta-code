@@ -60,6 +60,12 @@ export function resolveTaskAgentSelection(args: {
   agent_id?: unknown;
   conversation_id?: unknown;
 }): { selection: TaskAgentSelection } | { error: string } {
+  const requireHarness = requiresSubagentHarnessType();
+  if (requireHarness && args.subagent_type !== undefined) {
+    return {
+      error: `subagent_type is not available when REQUIRE_SUBAGENT_HARNESS_TYPE is set. Pass harness explicitly (${TASK_HARNESSES.join(", ")}).`,
+    };
+  }
   if (args.subagent_type !== undefined) {
     if (typeof args.subagent_type !== "string" || !args.subagent_type.trim())
       return { error: "subagent_type must be a non-empty string" };
@@ -75,12 +81,12 @@ export function resolveTaskAgentSelection(args: {
     return { selection: { kind: "letta", subagentType: name } };
   }
   if (
-    requiresSubagentHarnessType() &&
+    requireHarness &&
     (args.harness === undefined ||
       (typeof args.harness === "string" && !args.harness.trim()))
   ) {
     return {
-      error: `Pass harness explicitly (${TASK_HARNESSES.join(", ")}) or specify a subagent_type preset.`,
+      error: `Pass harness explicitly (${TASK_HARNESSES.join(", ")}).`,
     };
   }
   if (args.fork_context !== undefined && typeof args.fork_context !== "boolean")
