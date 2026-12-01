@@ -92,6 +92,15 @@ type CachedUsage = {
 
 const usageCache = new Map<string, CachedUsage>();
 
+function localUsageCredentialHash(
+  authorization: string | undefined,
+  accountId?: string,
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify([authorization, accountId || null]))
+    .digest("hex");
+}
+
 function getRecord(
   record: JsonRecord | undefined,
   keys: string[],
@@ -795,18 +804,11 @@ export async function readChatGPTUsage(
     );
   }
 
-  const localHeaders = await localChatGPTRequestHeaders(record, storageDir);
-  if (!localHeaders.success) return localHeaders;
-
   const cacheKey = JSON.stringify([target, storageDir, record.name]);
-  const credentialHash = createHash("sha256")
-    .update(
-      JSON.stringify([
-        localHeaders.headers.Authorization,
-        localHeaders.headers["chatgpt-account-id"],
-      ]),
-    )
-    .digest("hex");
+  const credentialHash = localUsageCredentialHash(
+    `Bearer ${record.auth.access}`,
+    record.auth.accountId,
+  );
   const cached = usageCache.get(cacheKey);
   if (
     !input.forceRefresh &&
@@ -815,6 +817,9 @@ export async function readChatGPTUsage(
   ) {
     return cached.result;
   }
+
+  const localHeaders = await localChatGPTRequestHeaders(record, storageDir);
+  if (!localHeaders.success) return localHeaders;
 
   const controller = new AbortController();
   let didTimeOut = false;
@@ -890,7 +895,10 @@ export async function readChatGPTUsage(
       }),
     };
     usageCache.set(cacheKey, {
-      credentialHash,
+      credentialHash: localUsageCredentialHash(
+        localHeaders.headers.Authorization,
+        localHeaders.headers["chatgpt-account-id"],
+      ),
       expiresAt: now + CHATGPT_PROVIDER_CACHE_TTL_MS,
       result,
     });
