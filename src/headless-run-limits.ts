@@ -27,7 +27,7 @@ interface RunLimitOptions {
 
 /**
  * Checks that end a one-shot run: `--max-turns` (server-side step count), and
- * the run-wide cost budget that `letta dream --dynamic` sets, which covers this
+ * the run-wide cost budget that `letta dream --budget-usd` sets, which covers this
  * agent's own usage plus its Workflow subagents (charged by the engine).
  */
 export function createHeadlessRunLimits(options: RunLimitOptions) {

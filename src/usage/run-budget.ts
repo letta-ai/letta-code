@@ -2,7 +2,7 @@ import { writeFileSync } from "node:fs";
 
 /**
  * A spending limit for a whole headless run: the agent's own model usage plus
- * every Workflow subagent it starts. `letta dream --dynamic` sets it through
+ * every Workflow subagent it starts. `letta dream --budget-usd` sets it through
  * LETTA_RUN_MAX_COST_USD; without it nothing here has any effect.
  * The current spend is written to LETTA_RUN_SPEND_FILE so the agent can read it.
  */
