@@ -293,7 +293,19 @@ export class HeadlessBackend implements Backend {
       );
     }
     this.store.deleteConversation(conversationId);
+    this.forgetConversationRuns(conversationId, key);
     return undefined as never;
+  }
+
+  private forgetConversationRuns(conversationId: string, key: string): void {
+    this.activeRunByConversation.delete(key);
+    for (const [runId, run] of this.runs) {
+      if (run.conversation_id !== conversationId) continue;
+      this.runs.delete(runId);
+      this.runChunksByRunId.delete(runId);
+      this.runControllerByRunId.delete(runId);
+      this.runStartupPreemptByRunId.delete(runId);
+    }
   }
 
   updateConversation(...args: Parameters<Backend["updateConversation"]>) {

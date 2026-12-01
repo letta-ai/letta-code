@@ -244,6 +244,50 @@ describe("local conversation delete", () => {
     expect(existsSync(conversationDir(root, conversation.id))).toBe(false);
   });
 
+  test("LocalBackend forgets completed runs and their replay chunks", async () => {
+    const root = temporaryRoot("local-conversation-delete-runs-");
+    const backend = new LocalBackend({
+      storageDir: root,
+      memfsEnabled: false,
+      executor: {
+        async execute() {
+          const controller = new AbortController();
+          return {
+            controller,
+            async *[Symbol.asyncIterator]() {
+              yield {
+                message_type: "stop_reason",
+                stop_reason: "end_turn",
+              } as LettaStreamingResponse;
+            },
+          } as unknown as Stream<LettaStreamingResponse>;
+        },
+      },
+    });
+    const conversation = await backend.createEphemeralConversation({
+      model: "openai/gpt-5.6-luna",
+      system: "worker",
+    });
+    const stream = await backend.createConversationMessageStream(
+      conversation.id,
+      { messages: [{ role: "user", content: "hello" }] } as never,
+    );
+    for await (const _chunk of stream) {
+    }
+    const run = await backend.latestConversationRun(conversation.id);
+    if (!run) throw new Error("expected a completed run");
+
+    await backend.deleteConversation(conversation.id);
+
+    expect(await backend.latestConversationRun(conversation.id)).toBeNull();
+    await expect(backend.retrieveRun(run.id)).rejects.toBeInstanceOf(
+      LocalBackendNotFoundError,
+    );
+    await expect(backend.streamRunMessages(run.id, {})).rejects.toBeInstanceOf(
+      LocalBackendNotFoundError,
+    );
+  });
+
   test("forgets messages indexed from disk for a conversation that was never loaded", () => {
     const root = temporaryRoot("local-conversation-delete-tail-index-");
     const agentId = "agent-local-tail-index";
