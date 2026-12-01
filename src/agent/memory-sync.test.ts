@@ -578,6 +578,7 @@ describe("syncMemoryRepo", () => {
     const originalHome = process.env.HOME;
     const originalUserProfile = process.env.USERPROFILE;
     const originalConfigDir = process.env.LETTA_CONFIG_DIR;
+    const originalApiKey = process.env.LETTA_API_KEY;
     const originalFetch = globalThis.fetch;
     const fakeHome = makeTempDir("pull-home-");
     const repoPath = join(fakeHome, ".letta", "agents", agentId, "memory");
@@ -605,6 +606,8 @@ describe("syncMemoryRepo", () => {
       else process.env.USERPROFILE = originalUserProfile;
       if (originalConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
       else process.env.LETTA_CONFIG_DIR = originalConfigDir;
+      if (originalApiKey === undefined) delete process.env.LETTA_API_KEY;
+      else process.env.LETTA_API_KEY = originalApiKey;
     }
   });
 
