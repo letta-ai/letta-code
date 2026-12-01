@@ -44,6 +44,11 @@ function isQuestionTool(name: string): boolean {
 }
 
 import type { StreamingState } from "@/cli/helpers/accumulator";
+import {
+  clipStyledSpans,
+  highlightCommand,
+  type StyledSpan,
+} from "@/cli/helpers/syntax-highlight";
 import { useTerminalWidth } from "@/cli/hooks/use-terminal-width";
 import { AdvancedDiffRenderer } from "./AdvancedDiffRenderer";
 import { CollapsedOutputDisplay } from "./CollapsedOutputDisplay";
@@ -60,11 +65,6 @@ import {
   SendAgentMessageRenderer,
 } from "./SendAgentMessageRenderer";
 import { StreamingOutputDisplay } from "./StreamingOutputDisplay";
-import {
-  clipStyledSpans,
-  highlightCommand,
-  type StyledSpan,
-} from "./SyntaxHighlightedCommand";
 import { TodoRenderer } from "./TodoRenderer.js";
 import { colorizeArgs, ToolCallHeader } from "./ToolCallHeader";
 import {

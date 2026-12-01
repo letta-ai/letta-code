@@ -136,6 +136,7 @@
   "dependencies": {
     "@cursor/sdk": "1.1.0",
     "@earendil-works/pi-ai": "^1.6.0",
+    "@earendil-works/pi-tui": "1.7.0",
     "@letta-ai/letta-agent-sdk": "0.8.38",
     "@letta-ai/letta-client": "^1.10.2",
     "@letta-ai/trajectory": "0.2.0",
@@ -168,6 +169,7 @@
     "@types/picomatch": "^4.0.2",
     "@types/react": "^19.2.9",
     "@types/ws": "^8.18.1",
+    "@xterm/headless": "5.5.0",
     "diff": "^8.0.2",
     "grammy": "^1.42.0",
     "husky": "9.1.7",
@@ -254,7 +256,7 @@
   },
   "lettaLifecycleProtocol": 1,
   "lettaRuntimeGraphProtocol": 1,
-  "lettaRuntimeGraphSha512": "sha512-d9DlyOCzqTeOlzXPRuJXvVRoN/IVyD81dq4wjwMaK1ILFkwhJJGL8zM8zchUenVr7kYhY59AifrNyNKPgTqy9A==",
+  "lettaRuntimeGraphSha512": "sha512-4qdnjUGFwYt9hqSNwFcba561uEhn0Pvn00Joe6I+99sSwB33NTLV7OvB9EvMrwcp09b2XRVEmCOS8p+21XJNpg==",
   "patchedDependencies": {
     "@earendil-works/pi-ai@1.6.0": "patches/@earendil-works%2Fpi-ai@1.6.0.patch"
   }
