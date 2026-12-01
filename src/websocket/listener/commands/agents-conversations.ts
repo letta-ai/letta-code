@@ -14,6 +14,7 @@ import type {
   AgentUpdateCommand,
   ConversationCompactCommand,
   ConversationCreateCommand,
+  ConversationDeleteCommand,
   ConversationForkCommand,
   ConversationListCommand,
   ConversationMessagesListCommand,
@@ -21,7 +22,11 @@ import type {
   ConversationRetrieveCommand,
   ConversationUpdateCommand,
 } from "@/types/protocol_v2";
-import { isConversationForkCommand } from "@/websocket/listener/management-protocol-inbound";
+import { deleteConversationFromListener } from "@/websocket/listener/conversation-delete";
+import {
+  isConversationDeleteCommand,
+  isConversationForkCommand,
+} from "@/websocket/listener/management-protocol-inbound";
 import {
   isAgentCreateCommand,
   isAgentDeleteCommand,
@@ -36,6 +41,8 @@ import {
   isConversationRetrieveCommand,
   isConversationUpdateCommand,
 } from "@/websocket/listener/protocol-inbound";
+import { getActiveRuntime } from "@/websocket/listener/runtime";
+import type { ListenerRuntime } from "@/websocket/listener/types";
 import type { RunDetachedListenerTask, SafeSocketSend } from "./types";
 
 export type AgentConversationManagementCommand =
@@ -44,6 +51,7 @@ export type AgentConversationManagementCommand =
   | AgentCreateCommand
   | AgentUpdateCommand
   | AgentDeleteCommand
+  | ConversationDeleteCommand
   | ConversationListCommand
   | ConversationRetrieveCommand
   | ConversationCreateCommand
@@ -54,6 +62,7 @@ export type AgentConversationManagementCommand =
   | ConversationCompactCommand;
 
 type AgentConversationManagementCommandContext = {
+  listener?: ListenerRuntime;
   socket: WebSocket;
   safeSocketSend: SafeSocketSend;
   runDetachedListenerTask: RunDetachedListenerTask;
@@ -135,6 +144,7 @@ export async function handleAgentConversationManagementCommand(
   parsed: AgentConversationManagementCommand,
   socket: WebSocket,
   safeSocketSend: SafeSocketSend,
+  listener = getActiveRuntime(),
 ): Promise<boolean> {
   const backend = getBackend();
 
@@ -266,6 +276,39 @@ export async function handleAgentConversationManagementCommand(
     return true;
   }
 
+  if (parsed.type === "conversation_delete") {
+    const response = {
+      type: "conversation_delete_response" as const,
+      request_id: parsed.request_id,
+      conversation_id: parsed.conversation_id,
+    };
+    try {
+      await deleteConversationFromListener(
+        backend,
+        parsed.conversation_id,
+        listener,
+      );
+    } catch (error) {
+      safeSocketSend(
+        socket,
+        {
+          ...response,
+          success: false,
+          error: getErrorMessage(error, "Failed to delete conversation"),
+        },
+        "listener_conversation_management_send_failed",
+        "listener_conversation_management",
+      );
+      return true;
+    }
+    safeSocketSend(
+      socket,
+      { ...response, success: true },
+      "listener_conversation_management_send_failed",
+      "listener_conversation_management",
+    );
+    return true;
+  }
   if (parsed.type === "agent_delete") {
     try {
       await backend.deleteAgent(parsed.agent_id);
@@ -595,6 +638,7 @@ export function handleAgentConversationManagementProtocolCommand(
     isAgentRetrieveCommand(parsed) ||
     isAgentCreateCommand(parsed) ||
     isAgentUpdateCommand(parsed) ||
+    isConversationDeleteCommand(parsed) ||
     isAgentDeleteCommand(parsed) ||
     isConversationListCommand(parsed) ||
     isConversationRetrieveCommand(parsed) ||
@@ -612,6 +656,7 @@ export function handleAgentConversationManagementProtocolCommand(
           parsed,
           socket,
           safeSocketSend,
+          context.listener,
         );
       },
     );

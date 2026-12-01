@@ -540,6 +540,7 @@ export function createListenerMessageHandler(
       }
       if (
         handleAgentConversationManagementProtocolCommand(parsed, {
+          listener: runtime,
           socket,
           safeSocketSend,
           runDetachedListenerTask,

@@ -25,6 +25,7 @@ import {
   type TurnOutcome,
   type UserContentPart,
 } from "@/websocket/app-server-openai-turn";
+import { deleteEphemeralConversation } from "./listener/conversation-delete";
 
 export const RESPONSES_PATH = "/v1/responses";
 
@@ -753,13 +754,11 @@ export async function handleResponses(
 
   const shouldStore = body.store === true && !outcome.error;
   if (!headerChatKey && !shouldStore) {
-    void getBackend()
-      .deleteConversation?.(conversationId)
-      .catch(() => {
-        options.onLog?.(
-          `OpenAI-compat failed to delete ephemeral conversation ${conversationId}`,
-        );
-      });
+    void deleteEphemeralConversation(getBackend(), conversationId).catch(() => {
+      options.onLog?.(
+        `OpenAI-compat failed to delete ephemeral conversation ${conversationId}`,
+      );
+    });
   }
 
   if (clientClosed) return;

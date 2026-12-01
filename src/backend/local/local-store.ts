@@ -38,6 +38,13 @@ import {
   shouldUseDefaultLocalModel,
 } from "./local-agent-record";
 import { readAgentRecordFiles } from "./local-agent-record-file";
+import {
+  localImageContentFromLegacyImage,
+  normalizeContent,
+  parseToolInput,
+  textContent,
+  textFromContent,
+} from "./local-content-helpers";
 import { selectLocalMessagesForFork } from "./local-conversation-fork";
 import { localConversationKey } from "./local-conversation-key";
 import { listLocalConversations } from "./local-conversation-list";
@@ -157,56 +164,6 @@ function optionalString(value: unknown): string | undefined {
 
 function currentIsoTimestamp(): string {
   return new Date().toISOString();
-}
-
-function textContent(text: string) {
-  return [{ type: "text" as const, text }];
-}
-
-function normalizeContent(content: unknown): unknown {
-  if (typeof content === "string") {
-    return textContent(content);
-  }
-  return content;
-}
-
-function localImageContentFromLegacyImage(
-  part: Record<string, unknown>,
-): LocalImageContent | null {
-  if (part.type !== "image" || !isRecord(part.source)) return null;
-  const source = part.source;
-  if (source.type !== "base64") return null;
-  const mediaType = source.media_type;
-  const data = source.data;
-  if (typeof mediaType !== "string" || typeof data !== "string") return null;
-  return { type: "image", mimeType: mediaType, data };
-}
-
-function textFromContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => {
-        if (!isRecord(part)) return "";
-        if (part.type === "text" && typeof part.text === "string") {
-          return part.text;
-        }
-        return "";
-      })
-      .filter((text) => text.length > 0)
-      .join("\n");
-  }
-  if (content === undefined || content === null) return "";
-  return JSON.stringify(content);
-}
-
-function parseToolInput(input: unknown): unknown {
-  if (typeof input !== "string") return input ?? {};
-  try {
-    return JSON.parse(input) as unknown;
-  } catch {
-    return input;
-  }
 }
 
 export interface StoredTurnInput {
@@ -449,27 +406,7 @@ export class LocalStore {
     this.loadConversationRecordsFromStorage();
     for (const [key, conversation] of [...this.conversations.entries()]) {
       if (conversation.agent_id === agentId) {
-        this.conversations.delete(key);
-        this.localMessagesByConversationKey.delete(key);
-        this.loadedConversationKeys.delete(key);
-        this.tailResidentConversationKeys.delete(key);
-        this.residentTailStartIndexByConversationKey.delete(key);
-        this.loadRepairedConversationKeys.delete(key);
-        this.transcriptMetadataByConversationKey.delete(key);
-        this.conversationRecordJsonByKey.delete(key);
-        this.sessionEntryIdsByConversationKey.delete(key);
-        this.sessionEntryIdByMessageIdByConversationKey.delete(key);
-        this.persistedMessageByMessageIdByConversationKey.delete(key);
-        this.lastSessionEntryIdByConversationKey.delete(key);
-        if (this.storageDir) {
-          rmSync(
-            join(this.storageDir, "conversations", encodePathSegment(key)),
-            {
-              recursive: true,
-              force: true,
-            },
-          );
-        }
+        this.removeStoredConversation(key);
       }
     }
     if (this.storageDir) {
@@ -478,6 +415,53 @@ export class LocalStore {
         { force: true },
       );
     }
+  }
+
+  deleteConversation(id: string): void {
+    if (id === "default")
+      throw new Error("Cannot delete the default conversation");
+    const conversation = this.findConversation(id);
+    if (!conversation) throw new LocalBackendNotFoundError("Conversation", id);
+    this.removeStoredConversation(
+      this.conversationKey(id, conversation.agent_id),
+    );
+  }
+
+  private removeStoredConversation(key: string): void {
+    if (this.storageDir) {
+      rmSync(join(this.storageDir, "conversations", encodePathSegment(key)), {
+        recursive: true,
+        force: true,
+      });
+    }
+    for (const [id, messages] of this.messagesById) {
+      if (
+        messages.some(
+          (message) =>
+            this.conversationKey(message.conversation_id, message.agent_id) ===
+            key,
+        )
+      ) {
+        this.messagesById.delete(id);
+        this.settledLocalMessageIds.delete(id);
+      }
+    }
+    for (const message of this.localMessagesByConversationKey.get(key) ?? [])
+      this.settledLocalMessageIds.delete(message.id);
+    this.unreadTranscriptHeadBytesByKey.delete(key);
+    this.compiledSystemPromptByConversationKey.delete(key);
+    this.conversations.delete(key);
+    this.localMessagesByConversationKey.delete(key);
+    this.loadedConversationKeys.delete(key);
+    this.tailResidentConversationKeys.delete(key);
+    this.residentTailStartIndexByConversationKey.delete(key);
+    this.loadRepairedConversationKeys.delete(key);
+    this.transcriptMetadataByConversationKey.delete(key);
+    this.conversationRecordJsonByKey.delete(key);
+    this.sessionEntryIdsByConversationKey.delete(key);
+    this.sessionEntryIdByMessageIdByConversationKey.delete(key);
+    this.persistedMessageByMessageIdByConversationKey.delete(key);
+    this.lastSessionEntryIdByConversationKey.delete(key);
   }
 
   retrieveAgentRecord(agentId: string): LocalAgentRecord {

@@ -1,4 +1,13 @@
 import type {
+  AgentDeleteCommand,
+  AgentDeleteResponseMessage,
+  ConversationDeleteCommand,
+  ConversationDeleteResponseMessage,
+} from "./management-delete";
+
+export type * from "./management-delete";
+
+import type {
   AgentCreateParams,
   AgentListParams,
   AgentState,
@@ -1223,12 +1232,6 @@ export interface AgentUpdateCommand {
   body: AgentUpdateParams;
 }
 
-export interface AgentDeleteCommand {
-  type: "agent_delete";
-  request_id: string;
-  agent_id: string;
-}
-
 export interface ConversationListCommand {
   type: "conversation_list";
   request_id: string;
@@ -1522,14 +1525,6 @@ export interface AgentUpdateResponseMessage {
   request_id: string;
   success: boolean;
   agent: AgentState | null;
-  error?: string;
-}
-
-export interface AgentDeleteResponseMessage {
-  type: "agent_delete_response";
-  request_id: string;
-  success: boolean;
-  agent_id: string;
   error?: string;
 }
 
@@ -1969,6 +1964,7 @@ export type WsProtocolCommand =
   | AgentCreateCommand
   | AgentUpdateCommand
   | AgentDeleteCommand
+  | ConversationDeleteCommand
   | ConversationListCommand
   | ConversationRetrieveCommand
   | ConversationCreateCommand
@@ -2075,6 +2071,7 @@ export type WsProtocolMessage =
   | AgentCreateResponseMessage
   | AgentUpdateResponseMessage
   | AgentDeleteResponseMessage
+  | ConversationDeleteResponseMessage
   | ConversationListResponseMessage
   | ConversationRetrieveResponseMessage
   | ConversationCreateResponseMessage

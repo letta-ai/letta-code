@@ -28,7 +28,7 @@ import type { MessageRouterParams } from "./message-router-types";
 import { logV2Command } from "./protocol-logging";
 import { scheduleQueuePump, shouldQueueInboundMessage } from "./queue";
 import { emitLoopErrorNotice } from "./recoverable-notices";
-import { getActiveRuntime } from "./runtime";
+import { getActiveRuntime, isConversationDeleting } from "./runtime";
 import { validateResponseFormat } from "./structured-output";
 import { isRuntimeTeleportPending } from "./teleport";
 import { admitTeleportContinueInput } from "./teleport-continue-input";
@@ -90,6 +90,10 @@ export async function routeInputFrame(
   if (runtime !== getActiveRuntime() || runtime.intentionallyClosed) {
     logV2Command(opts, "Dropping input: runtime mismatch or closed");
     acknowledgeInput(false, "Runtime is no longer active");
+    return;
+  }
+  if (isConversationDeleting(parsed.runtime.conversation_id)) {
+    acknowledgeInput(false, "Conversation deletion is in progress");
     return;
   }
   const gateInputOriginatorAdmission = (): boolean => {

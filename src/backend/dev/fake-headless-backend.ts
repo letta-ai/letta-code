@@ -18,6 +18,7 @@ import type {
   ConversationResumeTailOptions,
   RunMessageStreamBody,
 } from "@/backend/backend";
+import { ConversationBusyError } from "@/backend/conversation-busy";
 import { localConversationKey } from "@/backend/local/local-conversation-key";
 import {
   LocalBackendNotFoundError,
@@ -202,6 +203,7 @@ export class HeadlessBackend implements Backend {
   private readonly executor: HeadlessTurnExecutor;
   private readonly runs = new Map<string, Run>();
   private readonly activeRunByConversation = new Map<string, string>();
+  private readonly persistingRuns = new Set<string>();
   private readonly runControllerByRunId = new Map<string, AbortController>();
   private readonly runStartupPreemptByRunId = new Map<string, () => void>();
   private readonly runChunksByRunId = new Map<
@@ -240,6 +242,29 @@ export class HeadlessBackend implements Backend {
   async listAgents(...args: Parameters<Backend["listAgents"]>) {
     const [body] = args;
     return this.store.listAgents(body) as never;
+  }
+
+  async deleteConversation(conversationId: string) {
+    const runs = [...this.runs.values()].filter(
+      (run) => run.conversation_id === conversationId,
+    );
+    if (
+      runs.some((run) => !isTerminalRun(run) || this.persistingRuns.has(run.id))
+    ) {
+      throw new ConversationBusyError(
+        "Conversation has an active run or response stream",
+      );
+    }
+    this.store.deleteConversation(conversationId);
+    for (const run of runs) {
+      this.activeRunByConversation.delete(
+        localConversationKey(conversationId, run.agent_id),
+      );
+      this.runs.delete(run.id);
+      this.runChunksByRunId.delete(run.id);
+      this.runControllerByRunId.delete(run.id);
+      this.runStartupPreemptByRunId.delete(run.id);
+    }
   }
 
   async deleteAgent(...args: Parameters<Backend["deleteAgent"]>) {
@@ -809,6 +834,9 @@ export class HeadlessBackend implements Backend {
     return {
       controller: stream.controller,
       async *[Symbol.asyncIterator]() {
+        if (!backend.runs.has(runId))
+          throw new LocalBackendNotFoundError("Run", runId);
+        backend.persistingRuns.add(runId);
         let sawStopReason = false;
         let sawApprovalRequest = false;
         let pendingErrorInfo: RunErrorMetadata | undefined;
@@ -880,6 +908,8 @@ export class HeadlessBackend implements Backend {
         } catch (error) {
           backend.failRun(runId, error);
           throw error;
+        } finally {
+          backend.persistingRuns.delete(runId);
         }
       },
     } as unknown as Stream<LettaStreamingResponse>;

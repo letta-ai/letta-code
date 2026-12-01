@@ -1,3 +1,4 @@
+import { ConversationBusyError } from "@/backend/conversation-busy";
 import { createContextTracker } from "@/cli/helpers/context-tracker";
 import { createSharedReminderState } from "@/reminders/state";
 import type { PendingControlRequest } from "@/types/protocol_v2";
@@ -175,10 +176,8 @@ function cancelWorktreeWatcherIdleStop(
   }
 }
 
-export function evictConversationRuntimeIfIdle(
-  runtime: ConversationRuntime,
-): boolean {
-  if (
+export function conversationHasWork(runtime: ConversationRuntime): boolean {
+  return (
     runtime.turnLifecycle.kind !== "idle" ||
     (runtime.expectedTeleportId !== null &&
       (runtime.expectedTeleportExpiresAt === null ||
@@ -195,15 +194,27 @@ export function evictConversationRuntimeIfIdle(
     (runtime.pendingInterruptedToolCallIds?.length ?? 0) > 0 ||
     runtime.queuedMessagesByItemId.size > 0 ||
     runtime.queueRuntime?.length > 0 ||
-    ((runtime.workspaceSandbox !== undefined ||
-      runtime.executionSettings !== undefined) &&
-      runtime.listener.connectionIdsByRuntimeKey.has(runtime.key)) ||
     (runtime.agentId !== null &&
       hasRunningBackgroundWork(runtime.agentId, runtime.conversationId))
-  ) {
-    return false;
-  }
+  );
+}
 
+export function evictConversationRuntimeIfIdle(
+  runtime: ConversationRuntime,
+): boolean {
+  if (
+    conversationHasWork(runtime) ||
+    ((runtime.workspaceSandbox !== undefined ||
+      runtime.executionSettings !== undefined) &&
+      runtime.listener.connectionIdsByRuntimeKey.has(runtime.key))
+  )
+    return false;
+  return removeConversationRuntime(runtime);
+}
+
+export function removeConversationRuntime(
+  runtime: ConversationRuntime,
+): boolean {
   if (runtime.listener.conversationRuntimes.get(runtime.key) !== runtime) {
     return false;
   }
@@ -398,11 +409,26 @@ export function getConversationRuntime(
   );
 }
 
+const deletingConversations = new Set<string>();
+
+export function isConversationDeleting(id?: string | null): boolean {
+  return deletingConversations.has(normalizeConversationId(id));
+}
+
+export function reserveConversationDeletion(id: string): () => void {
+  if (isConversationDeleting(id))
+    throw new ConversationBusyError("Conversation deletion is in progress");
+  deletingConversations.add(id);
+  return () => deletingConversations.delete(id);
+}
+
 export function getOrCreateConversationRuntime(
   listener: ListenerRuntime,
   agentId?: string | null,
   conversationId?: string | null,
 ): ConversationRuntime {
+  if (isConversationDeleting(conversationId))
+    throw new ConversationBusyError("Conversation deletion is in progress");
   return (
     getConversationRuntime(listener, agentId, conversationId) ??
     createConversationRuntime(listener, agentId, conversationId)

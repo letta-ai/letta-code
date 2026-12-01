@@ -220,6 +220,26 @@ export function subscribeListenerConnection(
   return true;
 }
 
+export function forgetConversationSubscriptions(
+  runtime: ListenerRuntime,
+  conversationId: string,
+): void {
+  const delimiter = "::conversation:";
+  const matches = (key: string) =>
+    key.slice(key.indexOf(delimiter) + delimiter.length) === conversationId;
+  for (const key of runtime.connectionIdsByRuntimeKey.keys()) {
+    if (matches(key)) runtime.connectionIdsByRuntimeKey.delete(key);
+  }
+  for (const connection of [
+    ...runtime.connections.values(),
+    ...getResumeStates(runtime).values(),
+  ]) {
+    for (const key of connection.subscriptions) {
+      if (matches(key)) connection.subscriptions.delete(key);
+    }
+  }
+}
+
 export function unsubscribeListenerConnection(
   runtime: ListenerRuntime,
   connectionId: ListenerConnectionId,

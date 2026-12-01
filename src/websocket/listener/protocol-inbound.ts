@@ -12,7 +12,6 @@ import {
 import type {
   AbortMessageCommand,
   AgentCreateCommand,
-  AgentDeleteCommand,
   AgentListCommand,
   AgentRetrieveCommand,
   AgentUpdateCommand,
@@ -142,7 +141,9 @@ import {
   isRuntimeExternalToolsUpdateCommand,
 } from "./external-tool-protocol";
 import {
+  isAgentDeleteCommand,
   isAppServerInfoCommand,
+  isConversationDeleteCommand,
   isConversationForkCommand,
 } from "./management-protocol-inbound";
 import {
@@ -1172,22 +1173,6 @@ export function isAgentUpdateCommand(
   );
 }
 
-export function isAgentDeleteCommand(
-  value: unknown,
-): value is AgentDeleteCommand {
-  if (!value || typeof value !== "object") return false;
-  const c = value as {
-    type?: unknown;
-    request_id?: unknown;
-    agent_id?: unknown;
-  };
-  return (
-    c.type === "agent_delete" &&
-    typeof c.request_id === "string" &&
-    typeof c.agent_id === "string"
-  );
-}
-
 export function isConversationListCommand(
   value: unknown,
 ): value is ConversationListCommand {
@@ -1982,6 +1967,7 @@ export function parseServerMessage(
       isAgentCreateCommand(parsed) ||
       isAgentUpdateCommand(parsed) ||
       isAgentDeleteCommand(parsed) ||
+      isConversationDeleteCommand(parsed) ||
       isConversationListCommand(parsed) ||
       isConversationRetrieveCommand(parsed) ||
       isConversationCreateCommand(parsed) ||
@@ -2039,3 +2025,5 @@ export function parseServerMessage(
     return null;
   }
 }
+
+export { isAgentDeleteCommand } from "./management-protocol-inbound";
