@@ -209,6 +209,7 @@ type ConversationLoopContext = {
   conversationBusyRetriesRef: MutableRefObject<number>;
   conversationGenerationRef: MutableRefObject<number>;
   conversationIdRef: MutableRefObject<string>;
+  currentModelHandle: string | null;
   currentModelId: string | null;
   emptyResponseRetriesRef: MutableRefObject<number>;
   executingToolCallIdsRef: MutableRefObject<string[]>;
@@ -311,6 +312,7 @@ export function useConversationLoop(ctx: ConversationLoopContext) {
     conversationBusyRetriesRef,
     conversationGenerationRef,
     conversationIdRef,
+    currentModelHandle,
     currentModelId,
     emptyResponseRetriesRef,
     executingToolCallIdsRef,
@@ -2316,6 +2318,16 @@ export function useConversationLoop(ctx: ConversationLoopContext) {
             runId: lastRunId ?? undefined,
           };
 
+          const appendErrorHint = () =>
+            appendError(
+              getErrorHintForStopReason(
+                stopReasonToHandle,
+                currentModelId,
+                llmConfigRef.current?.model_endpoint_type,
+                currentModelHandle,
+              ),
+              true,
+            );
           if (lastRunId) {
             try {
               const run = await getBackend().retrieveRun(lastRunId);
@@ -2356,14 +2368,7 @@ export function useConversationLoop(ctx: ConversationLoopContext) {
                     isProviderStreamDisconnectErrorText(serverErrorDetail)
                   )
                 ) {
-                  appendError(
-                    getErrorHintForStopReason(
-                      stopReasonToHandle,
-                      currentModelId,
-                      llmConfigRef.current?.model_endpoint_type,
-                    ),
-                    true,
-                  );
+                  appendErrorHint();
                 }
               } else {
                 appendError(
@@ -2374,14 +2379,7 @@ export function useConversationLoop(ctx: ConversationLoopContext) {
                   },
                 );
 
-                appendError(
-                  getErrorHintForStopReason(
-                    stopReasonToHandle,
-                    currentModelId,
-                    llmConfigRef.current?.model_endpoint_type,
-                  ),
-                  true,
-                );
+                appendErrorHint();
               }
             } catch (_e) {
               appendError(
@@ -2392,14 +2390,7 @@ export function useConversationLoop(ctx: ConversationLoopContext) {
                 },
               );
 
-              appendError(
-                getErrorHintForStopReason(
-                  stopReasonToHandle,
-                  currentModelId,
-                  llmConfigRef.current?.model_endpoint_type,
-                ),
-                true,
-              );
+              appendErrorHint();
 
               if (lastDequeuedMessageRef.current) {
                 setRestoredInput(lastDequeuedMessageRef.current);
@@ -2422,14 +2413,7 @@ export function useConversationLoop(ctx: ConversationLoopContext) {
               },
             );
 
-            appendError(
-              getErrorHintForStopReason(
-                stopReasonToHandle,
-                currentModelId,
-                llmConfigRef.current?.model_endpoint_type,
-              ),
-              true,
-            );
+            appendErrorHint();
           }
 
           if (lastDequeuedMessageRef.current) {

@@ -4,6 +4,7 @@ import type { StopReasonType } from "@letta-ai/letta-client/resources/runs/runs"
 import { getModelInfo, type ModelReasoningEffort, models } from "@/agent/model";
 import {
   mapModelHandleToLlmConfigPatch,
+  normalizeModelHandleForRegistry,
   resolveModelHandleFromLlmConfig,
 } from "@/agent/model-handles";
 import { OPENAI_COMPATIBLE_PROXY_UPDATE_ARG } from "@/utils/openai-endpoint";
@@ -191,15 +192,27 @@ export function getErrorHintForStopReason(
   stopReason: StopReasonType | null,
   currentModelId: string | null,
   modelEndpointType?: string | null,
+  currentModelHandle?: string | null,
 ): string {
   if (stopReason !== "llm_api_error") {
     return ERROR_FEEDBACK_HINT;
   }
 
   const isAutoModel = currentModelId?.startsWith("auto") ?? false;
+  const normalizedModelHandle =
+    normalizeModelHandleForRegistry(currentModelHandle);
+  const modelProvider = normalizedModelHandle?.split("/", 1)[0];
+  const endpointStatusInfo = modelEndpointType
+    ? PROVIDER_STATUS_PAGES[modelEndpointType]
+    : undefined;
+  const isOpenAiStatus = endpointStatusInfo?.name === "OpenAI";
+  const isOpenAiModel =
+    !modelProvider ||
+    modelProvider === "openai" ||
+    modelProvider === "openai-codex";
   const statusInfo =
-    modelEndpointType && !isAutoModel
-      ? PROVIDER_STATUS_PAGES[modelEndpointType]
+    endpointStatusInfo && !isAutoModel && (!isOpenAiStatus || isOpenAiModel)
+      ? endpointStatusInfo
       : undefined;
 
   if (statusInfo) {
