@@ -3,6 +3,7 @@ import type { InputCreateMessagePayload } from "@/types/protocol_v2";
 import type { ConversationRuntimeScope } from "@/types/runtime-scope";
 import { debugLog, isDebugEnabled } from "@/utils/debug";
 import { getOrCreateProcessTransport } from "./connection";
+import { isConversationDeletePending } from "./conversation-delete-pending";
 import {
   enqueueInboundUserMessage,
   getInboundClientMessageId,
@@ -185,7 +186,8 @@ export function dispatchInboundMessageWhenReady(params: {
             listener,
             runtime.agentId,
             runtime.conversationId,
-          )
+          ) ||
+          isConversationDeletePending(listener, runtime.conversationId)
         ) {
           rollbackInputDisposition(runtime, reservation);
           acknowledgeInput({ accepted: false });

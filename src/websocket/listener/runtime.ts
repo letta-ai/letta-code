@@ -274,6 +274,15 @@ export function getConversationRuntimeKey(
   return `agent:${normalizedAgentId ?? "__unknown__"}::conversation:${normalizedConversationId}`;
 }
 
+export function isRuntimeKeyForConversation(
+  runtimeKey: string,
+  conversationId: string,
+): boolean {
+  return runtimeKey.endsWith(
+    `::conversation:${normalizeConversationId(conversationId)}`,
+  );
+}
+
 const sidebandScopesByListener = new WeakMap<ListenerRuntime, Set<string>>();
 
 export function isSidebandOnlyScope(

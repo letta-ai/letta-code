@@ -195,6 +195,7 @@ export function createRuntime(): ListenerRuntime {
     conversationRuntimes: new Map(),
     acceptedInputDispositionLedger: createAcceptedInputDispositionLedger(),
     activeRecoveryClaims: new Set(),
+    pendingConversationDeletes: new Set(),
     pendingStartupFramesByLineage: new Map(),
     startupGenerationByLineage: new Map(),
     memfsSyncedAgents: new Map(),

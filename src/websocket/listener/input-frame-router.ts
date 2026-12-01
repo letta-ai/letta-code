@@ -1,6 +1,7 @@
 import type { ApprovalCreate } from "@letta-ai/letta-client/resources/agents/messages";
 import { gateMcpOriginatorDeliveryAdmission } from "@/agent/mcp-originator-tokens";
 import type { InputCommand } from "@/types/protocol_v2";
+import { isConversationDeletePending } from "./conversation-delete-pending";
 import {
   createIncomingMessage,
   dispatchInboundMessageWhenReady,
@@ -248,6 +249,10 @@ export async function routeInputFrame(
       )
     ) {
       acknowledgeInput(false, "Conversation is switching computers");
+      return;
+    }
+    if (isConversationDeletePending(runtime, scopedRuntime.conversationId)) {
+      acknowledgeInput(false, "Conversation is being deleted");
       return;
     }
     if (!gateInputOriginatorAdmission()) {

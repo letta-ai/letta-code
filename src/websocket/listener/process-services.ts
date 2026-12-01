@@ -14,6 +14,7 @@ import { subscribeToBackgroundProcessState } from "@/tools/impl/process_manager"
 import { setMessageQueueAdder } from "@/utils/message-queue-bridge";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { TO_SUBSCRIBERS } from "./connection";
+import { isConversationDeletePending } from "./conversation-delete-pending";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
   emitDeviceStatusIfOpen,
@@ -169,7 +170,8 @@ export function installProcessEventRouting(params: {
         runtime,
         queuedMessage.agentId,
         queuedMessage.conversationId,
-      )
+      ) ||
+      isConversationDeletePending(runtime, queuedMessage.conversationId)
     )
       return;
     const targetRuntime = getOrCreateScopedRuntime(
