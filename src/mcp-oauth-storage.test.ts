@@ -74,8 +74,8 @@ test("file-backed credentials survive reopen and rotation and clear with the key
   await save("second");
   expect(await reopen()).toBe("second");
   expect(await clearMcpOAuthCredentials(...identity)).toBe(true);
-  expect(await reopen()).toBeUndefined();
   expect(get).not.toHaveBeenCalled();
+  expect(await reopen()).toBeUndefined();
 });
 
 test("keychain failures reject without switching stores or acknowledging a stale token", async () => {
@@ -106,4 +106,21 @@ test("keychain failures reject without switching stores or acknowledging a stale
   expect(await reopen()).toBe("first");
   expect(await clearMcpOAuthCredentials(...identity)).toBe(true);
   expect(await reopen()).toBeUndefined();
+});
+
+test("clearing missing current and legacy credentials leaves no backend choice", async () => {
+  process.env.LETTA_SKIP_KEYCHAIN_CHECK = "1";
+  const ids = [identity[0], identity[1], "https://example.test/"] as const;
+  expect(await clearMcpOAuthCredentials(...ids)).toBe(false);
+  const markers = async () =>
+    (await readdir(directory, { recursive: true })).filter((path) =>
+      path.endsWith(".backend"),
+    );
+  expect(await markers()).toEqual([]);
+  await save("first");
+  const [marker] = await markers();
+  if (!marker) throw new Error("missing backend marker");
+  await rm(join(directory, marker.slice(0, -".backend".length)));
+  expect(await clearMcpOAuthCredentials(...identity)).toBe(false);
+  expect(await markers()).toEqual([]);
 });

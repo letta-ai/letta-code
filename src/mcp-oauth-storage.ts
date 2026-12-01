@@ -1,6 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
 import {
-  link,
   mkdir,
   readFile,
   rename,
@@ -9,6 +8,7 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { join } from "node:path";
+import { withFileLock } from "@/utils/file-lock";
 import { getLocalBackendStorageDir } from "@/utils/local-backend-paths";
 import {
   deleteKeychainSecret,
@@ -31,12 +31,21 @@ async function readOptional(path: string) {
   }
 }
 
-async function publish(path: string, value: string, exclusive: boolean) {
+async function unlinkIfPresent(path: string) {
+  try {
+    await unlink(path);
+    return true;
+  } catch (error) {
+    if (hasCode(error, "ENOENT")) return false;
+    throw error;
+  }
+}
+
+async function publish(path: string, value: string) {
   const temporary = `${path}.${randomUUID()}`;
   try {
     await writeFile(temporary, value, { flag: "wx", mode: 0o600 });
-    if (exclusive) await link(temporary, path);
-    else await rename(temporary, path);
+    await rename(temporary, path);
   } finally {
     await rm(temporary, { force: true });
   }
@@ -61,14 +70,15 @@ export function localMcpOAuthStorage() {
     if (saved !== null) throw new Error("Invalid MCP OAuth storage backend");
     const selected = (await isKeychainAvailable()) ? "keychain" : "file";
     if (!persist) return selected;
-    await mkdir(directory, { recursive: true, mode: 0o700 });
-    try {
-      await publish(path, selected, true);
-    } catch (error) {
-      if (!hasCode(error, "EEXIST")) throw error;
-      return backend(key, false);
-    }
+    await publish(path, selected);
     return selected;
+  }
+
+  async function mutate<T>(key: string, operation: () => Promise<T>) {
+    await mkdir(directory, { recursive: true, mode: 0o700 });
+    return withFileLock(join(directory, `${key}.lock`), operation, {
+      reapOnlyDeadOwner: true,
+    });
   }
 
   return {
@@ -80,20 +90,21 @@ export function localMcpOAuthStorage() {
           : getKeychainSecret(key);
       },
       async set(key: string, value: string) {
-        if ((await backend(key, true)) === "keychain")
-          return setSecretValue(key, value);
-        await publish(join(directory, key), value, false);
+        return mutate(key, async () => {
+          if ((await backend(key, true)) === "keychain")
+            return setSecretValue(key, value);
+          await publish(join(directory, key), value);
+        });
       },
       async delete(key: string) {
-        if ((await backend(key, true)) === "keychain")
-          return deleteKeychainSecret(key);
-        try {
-          await unlink(join(directory, key));
-          return true;
-        } catch (error) {
-          if (hasCode(error, "ENOENT")) return false;
-          throw error;
-        }
+        return mutate(key, async () => {
+          const deleted =
+            (await backend(key, false)) === "keychain"
+              ? await deleteKeychainSecret(key)
+              : await unlinkIfPresent(join(directory, key));
+          await rm(join(directory, `${key}.backend`), { force: true });
+          return deleted;
+        });
       },
     },
   };
