@@ -163,47 +163,44 @@ for (const mode of [
               .id as string,
         )
         .filter((id) => id !== agentId);
-      expect(workerIds).toHaveLength(1);
-      const workerId = workerIds[0];
-      if (!workerId) throw new Error("No memory worker created");
-      const workerStore = new LocalStore(workerId, {
-        storageDir,
-        seedDefaultAgent: false,
-      });
-      const workerMessages = workerStore
-        .listConversationMessages("default", { agent_id: workerId })
-        .flatMap((message) =>
-          typeof message.content === "string"
-            ? [message.content]
-            : Array.isArray(message.content)
-              ? message.content.flatMap((part) =>
-                  part.type === "text" ? [part.text] : [],
-                )
-              : [],
-        )
-        .join("\n");
-      expect(
-        JSON.parse(readFileSync(settingsPath, "utf8")).agents.find(
-          (a: { agentId: string }) => a.agentId === workerId,
-        )?.memfs,
-      ).toBe(false);
       if (isRepair) {
+        expect(workerIds).toHaveLength(1);
+        const workerId = workerIds[0];
+        if (!workerId) throw new Error("No memory worker created");
+        const workerStore = new LocalStore(workerId, {
+          storageDir,
+          seedDefaultAgent: false,
+        });
+        const workerMessages = workerStore
+          .listConversationMessages("default", { agent_id: workerId })
+          .flatMap((message) =>
+            typeof message.content === "string"
+              ? [message.content]
+              : Array.isArray(message.content)
+                ? message.content.flatMap((part) =>
+                    part.type === "text" ? [part.text] : [],
+                  )
+                : [],
+          )
+          .join("\n");
+        expect(
+          JSON.parse(readFileSync(settingsPath, "utf8")).agents.find(
+            (a: { agentId: string }) => a.agentId === workerId,
+          )?.memfs,
+        ).toBe(false);
         expect(after.listConversationMessages(original.id)).toEqual([]);
         expect(workerMessages).toContain(prompt);
         if (mode === "one-shot") {
           expect(workerMessages).toContain(
             "Your final report stays in the background task log",
           );
+          expect(workerMessages).not.toContain("reference transcript");
           expect(workerMessages).not.toContain(
             "The sender will only see the final message",
           );
         }
       } else {
-        expect(workerMessages).toContain(
-          "Repair only the existing Git conflict",
-        );
-        expect(workerMessages).not.toContain(prompt);
-        expect(workerMessages).toContain(memoryDir);
+        expect(workerIds).toHaveLength(0);
         const originalMessages = JSON.stringify(
           after.listConversationMessages(original.id),
         );

@@ -9,13 +9,6 @@ export interface MemoryConstraintsValidationResult {
   output: string;
 }
 
-export interface InvalidPendingMemory {
-  status: "invalid";
-  summary: string;
-  memoryDir: string;
-  localOnly: boolean;
-}
-
 type MemoryLayoutPolicy = "legacy-only" | "root-marker" | "shared-memory";
 
 function memoryLayoutPolicy(memoryDir: string): MemoryLayoutPolicy {
@@ -95,18 +88,4 @@ export function validateMemoryConstraintsHead(
   } finally {
     rmSync(tempDir, { recursive: true, force: true });
   }
-}
-
-export function invalidPendingMemory(
-  memoryDir: string,
-  localOnly: boolean,
-): InvalidPendingMemory | null {
-  const validation = validateMemoryConstraintsHead(memoryDir);
-  if (validation.valid) return null;
-  return {
-    status: "invalid",
-    summary: `Committed memory fails validation:\n${validation.output}`,
-    memoryDir,
-    localOnly,
-  };
 }
