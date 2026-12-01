@@ -121,6 +121,11 @@ Install skills into a specific agent's memory with `letta skills install <skill>
 
 To view skills run `letta skills list --agent <agent-id>`, and delete skills with `letta skills delete <skill-name> --agent <agent-id>`.
 
+## Enola code ingestion
+
+Import Enola architecture snapshots into an existing agent's memory with the
+optional [Python ingestion adapter](integrations/enola/README.md).
+
 ## Research
 
 Letta Code is developed by the creators of [MemGPT](https://arxiv.org/abs/2310.08560) and [sleep-time compute](https://arxiv.org/abs/2504.13171) (now called "dreaming"), and driven by our [research](https://www.letta.com/research) in AI memory and continual learning.

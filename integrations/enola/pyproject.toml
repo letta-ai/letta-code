@@ -1,0 +1,26 @@
+[build-system]
+requires = ["setuptools>=75"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "letta-enola-ingestion"
+version = "0.1.0"
+description = "Import Enola architecture snapshots into Letta agent memory"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+cli = ["enola-cli>=0.5.4,<0.6"]
+test = ["pytest>=8,<10", "ruff>=0.14,<0.15"]
+
+[project.scripts]
+letta-enola = "letta_enola.__main__:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+select = ["E", "F", "I"]
