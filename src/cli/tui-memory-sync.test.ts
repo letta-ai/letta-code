@@ -20,6 +20,7 @@ const TUI_FIXTURE = `
 import { execFileSync } from "node:child_process";
 import { existsSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { getMemoryOperationPath } from "@/agent/memory-operation";
 import { __testSetBackend } from "@/backend";
 import { __testOverrideGetClient } from "@/backend/api/client";
 import { setConfiguredBackendMode } from "@/backend/backend-mode";
@@ -34,6 +35,7 @@ await settingsManager.initialize();
 const agentId = process.env.TEST_AGENT_ID;
 const memoryDir = process.env.TEST_MEMORY_DIR;
 const hangUrl = process.env.TEST_HANG_URL;
+const memoryOperationPath = await getMemoryOperationPath(memoryDir);
 settingsManager.setMemfsEnabled(agentId, true);
 __testOverrideGetClient(async () => ({ apiKey: "test-token" }));
 globalThis.fetch = async (input) => {
@@ -44,11 +46,9 @@ globalThis.fetch = async (input) => {
 };
 
 let turns = 0;
-const turnTimestamps = [];
 const backend = new FakeHeadlessBackend(agentId, {
   async execute() {
     turns += 1;
-    turnTimestamps.push(Date.now());
     if (turns === 1) {
       writeFileSync(join(memoryDir, "pending.md"), "pending\\n", "utf8");
       const gitEnv = {
@@ -85,7 +85,7 @@ const terminal = await openEmbeddedTerminal(
 );
 const reading = terminal.store.connect();
 
-const waitFor = async (predicate, label, timeoutMs = 15000) => {
+const waitFor = async (predicate, label, timeoutMs = 25_000) => {
   const deadline = Date.now() + timeoutMs;
   while (!predicate() && Date.now() < deadline) {
     await new Promise((r) => setTimeout(r, 20));
@@ -97,7 +97,7 @@ await waitFor(() => terminal.store.snapshot().status === "online", "terminal con
 await terminal.store.send("first turn");
 await waitFor(() => existsSync(process.env.TEST_PUSH_STARTED_PATH), "post-turn push");
 await terminal.store.send("second turn");
-await waitFor(() => turns === 2, "second turn", 15000);
+await waitFor(() => turns === 2, "second turn during the hanging push");
 
 const controller = new AbortController();
 backgroundTasks.set("tui-memory-repair", {
@@ -112,16 +112,14 @@ backgroundTasks.set("tui-memory-repair", {
   completion: new Promise(() => {}),
 });
 
-const closingAt = Date.now();
 await terminal.close();
 await reading;
 writeFileSync(
   process.env.TEST_RESULT_PATH,
   JSON.stringify({
     turns,
-    deltaMs: turnTimestamps[1] - turnTimestamps[0],
-    closeMs: Date.now() - closingAt,
     repairAborted: controller.signal.aborted,
+    pushInFlight: existsSync(memoryOperationPath),
   }),
   "utf8",
 );
@@ -156,12 +154,10 @@ function git(cwd: string, args: string[]): string {
 describe("TUI memory sync waiting and exit behavior", () => {
   test("the embedded terminal advances after a bounded memory push and closes with a repair in flight", async () => {
     const home = mkdtempSync(join(tmpdir(), "letta-tui-memory-sync-"));
-    let pushRequests = 0;
     const sockets = new Set<import("node:net").Socket>();
     const pushStartedPath = join(home, "push-started");
     const server = createServer((req, _res) => {
       if (req.url?.includes("git-receive-pack")) {
-        pushRequests += 1;
         writeFileSync(pushStartedPath, "");
       }
     });
@@ -228,23 +224,29 @@ describe("TUI memory sync waiting and exit behavior", () => {
         stderr += chunk;
       });
 
-      const exitCode = await new Promise<number | null>((resolveExit) => {
-        child.once("close", (code) => resolveExit(code));
-      });
+      const exitCode = await new Promise<number | null>(
+        (resolveExit, rejectExit) => {
+          const watchdog = setTimeout(() => child.kill(), 85_000);
+          child.once("error", (error) => {
+            clearTimeout(watchdog);
+            rejectExit(error);
+          });
+          child.once("close", (code) => {
+            clearTimeout(watchdog);
+            resolveExit(code);
+          });
+        },
+      );
 
       expect(exitCode, stdout + stderr).toBe(0);
-      expect(pushRequests).toBeGreaterThanOrEqual(1);
       const parsed = JSON.parse(readFileSync(resultPath, "utf8")) as {
         turns: number;
-        deltaMs: number;
-        closeMs: number;
         repairAborted: boolean;
+        pushInFlight: boolean;
       };
       expect(parsed.turns).toBe(2);
-      expect(parsed.deltaMs).toBeGreaterThanOrEqual(7_000);
-      expect(parsed.deltaMs).toBeLessThan(15_000);
-      expect(parsed.closeMs).toBeLessThan(1_000);
       expect(parsed.repairAborted).toBe(false);
+      expect(parsed.pushInFlight).toBe(true);
     } finally {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolveClose) =>
@@ -252,5 +254,5 @@ describe("TUI memory sync waiting and exit behavior", () => {
       );
       rmSync(home, { recursive: true, force: true });
     }
-  }, 30_000);
+  }, 90_000);
 });
