@@ -57,8 +57,15 @@ export function buildModelSettings(
     explicitProviderType === "moonshotai" ||
     modelHandle.startsWith("moonshot/") ||
     modelHandle.startsWith("moonshotai/");
+  const isZaiCoding =
+    explicitProviderType === "zai_coding" ||
+    modelHandle.startsWith("zai_coding/") ||
+    modelHandle.startsWith("zai-coding/") ||
+    modelHandle.startsWith("lc-zai-coding/");
   const isZai =
-    explicitProviderType === "zai" || modelHandle.startsWith("zai/");
+    explicitProviderType === "zai" ||
+    modelHandle.startsWith("zai/") ||
+    modelHandle.startsWith("lc-zai/");
   const isXai =
     explicitProviderType === "xai" || modelHandle.startsWith("xai/");
   const isGoogleAI =
@@ -148,10 +155,13 @@ export function buildModelSettings(
       (anthropicSettings as Record<string, unknown>).strict = updateArgs.strict;
     }
     settings = anthropicSettings;
-  } else if (isZai) {
+  } else if (isZaiCoding || isZai) {
     settings = {
-      provider_type: "zai",
-      parallel_tool_calls: true,
+      provider_type: isZaiCoding ? "zai_coding" : "zai",
+      parallel_tool_calls:
+        isZaiCoding && typeof updateArgs?.parallel_tool_calls === "boolean"
+          ? updateArgs.parallel_tool_calls
+          : true,
       ...(typeof updateArgs?.reasoning_effort === "string" && {
         reasoning_effort: updateArgs.reasoning_effort,
       }),
