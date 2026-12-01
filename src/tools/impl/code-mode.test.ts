@@ -191,11 +191,11 @@ test("a successful Bash call returns its text directly to the script", async () 
 
 test("sh returns Bash exit failures as plain text and direct Bash calls still throw", async () => {
   const command =
-    "bun -e 'process.stdout.write(`stdout`); process.stderr.write(`stderr`); process.exitCode = 17'";
+    "bun -e 'process.stdout.write(`stdout`); process.stderr.write(`stderr`); process.exitCode = 1'";
   const result = await run(
     `
 const output = await sh(${JSON.stringify(command)});
-const direct = await Promise.allSettled([tools.Bash({ command: "exit 19" })]);
+const direct = await Promise.allSettled([tools.Bash({ command: "exit 1" })]);
 return [output, direct[0].status, direct[0].reason?.message];
 `,
     "unrestricted",
@@ -208,9 +208,9 @@ return [output, direct[0].status, direct[0].reason?.message];
   const [output, status, message] = JSON.parse(
     result.toolReturn as string,
   ).result;
-  expect(output).toBe("Exit code: 17\nstdout\nstderr");
+  expect(output).toBe("Exit code: 1\nstdout\nstderr");
   expect(status).toBe("rejected");
-  expect(message).toContain("Exit code: 19");
+  expect(message).toContain("Exit code: 1");
 });
 
 test("sh preserves Bash permission errors", async () => {
