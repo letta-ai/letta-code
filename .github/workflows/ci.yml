@@ -163,8 +163,6 @@ jobs:
           fetch-depth: 2
 
       - uses: ./.github/actions/setup-ci
-        with:
-          bun-version: '1.4.5'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
