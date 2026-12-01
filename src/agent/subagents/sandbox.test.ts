@@ -210,6 +210,41 @@ test("memoryScope confines a reflection subagent to an exact worktree plus git m
   ).toContain(canonicalizeRoot("/home/u/.letta/agents/parent"));
 });
 
+test("memoryScope grants a shared-repository repair worker write access to the worktree and shared repo git dir", () => {
+  const agentsRoot = getDefaultAgentsTreeRoot();
+  const parentAgentDir = join(agentsRoot, "parent");
+  const worktreeDir = join(parentAgentDir, "memory-worktrees", "sync-shared-1");
+  const sharedLiveDir = join(parentAgentDir, "shared-notes");
+  const sharedGitDir = join(sharedLiveDir, ".git");
+  const result = wrapSubagentLauncher({
+    ...baseInput(),
+    memoryScope: {
+      primaryRoot: worktreeDir,
+      writableRoots: [worktreeDir, sharedGitDir],
+      readonlyRoots: [parentAgentDir],
+    },
+  });
+
+  expect(result).not.toBeNull();
+  const writable = defineValues(result?.args ?? [], "-DWRITABLE_");
+  expect(writable).toEqual([
+    `0=${canonicalizeRoot(worktreeDir)}`,
+    `1=${canonicalizeRoot(sharedGitDir)}`,
+  ]);
+  expect(
+    writable.some((entry) =>
+      entry.endsWith(`=${canonicalizeRoot(sharedLiveDir)}`),
+    ),
+  ).toBe(false);
+  const profile = result?.args[1] ?? "";
+  expect(profile.indexOf('"WRITABLE_1"')).toBeGreaterThan(
+    profile.indexOf('"READONLY_1"'),
+  );
+  expect(profile.indexOf('"WRITABLE_0"')).toBeGreaterThan(
+    profile.indexOf('"READONLY_0"'),
+  );
+});
+
 test("an inherited scratchpad outside ~/.letta stays writable", () => {
   const parent = mkdtempSync(join(tmpdir(), "memory-sandbox-scratch-"));
   const scratchpad = join(parent, "scratch");

@@ -3,10 +3,8 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { isLocalAgentId } from "@/agent/agent-id";
 import { invalidateClientSkillsPayloadCacheForAgent } from "@/agent/client-skills";
-import {
-  getRepositoryMountDir,
-  syncAttachedAgentRepositories,
-} from "@/agent/memory-git";
+import { getRepositoryMountDir } from "@/agent/memory-git";
+import { syncAttachedAgentRepositories } from "@/agent/memory-sync";
 import { ApiRequestError, apiRequest } from "@/backend/api/request";
 import { isLocalBackendEnvEnabled } from "@/backend/local/paths";
 import { settingsManager } from "@/settings-manager";

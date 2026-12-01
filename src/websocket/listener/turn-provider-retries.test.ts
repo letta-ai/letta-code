@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
-import * as repositorySync from "@/agent/attached-repository-git-sync";
+import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
 import { __testSetBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local/local-backend";
 import { settingsManager } from "@/settings-manager";
@@ -23,9 +23,9 @@ async function runTurn(stopReasons: StopReason[]) {
     memfsEnabled: false,
   });
   const sync = spyOn(
-    repositorySync,
-    "syncPendingAttachedRepositoryCommitsAfterTurn",
-  ).mockResolvedValue({ results: [] });
+    memoryPostTurnSync,
+    "syncAttachedRepositoriesAfterTurn",
+  ).mockResolvedValue([]);
   let nextAttempt = 0;
   const request = spyOn(
     backend,

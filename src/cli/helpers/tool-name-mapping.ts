@@ -2,6 +2,7 @@ const MEMORY_TOOL_NAMES = new Set(["memory", "memory_apply_patch"]);
 
 export function getDisplayToolName(rawName: string): string {
   if (MEMORY_TOOL_NAMES.has(rawName)) return "Memory";
+  if (rawName === "Memory") return "Read memory";
 
   if (rawName === "write") return "Write";
   if (rawName === "edit" || rawName === "multi_edit") return "Update";
@@ -82,6 +83,10 @@ export function isFancyUITool(name: string): boolean {
     isPatchTool(name) ||
     isShellTool(name)
   );
+}
+
+export function isMemoryReadTool(name: string): boolean {
+  return name === "Memory";
 }
 
 export function isMemoryTool(name: string): boolean {

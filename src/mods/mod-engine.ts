@@ -4,6 +4,7 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   statSync,
   unlinkSync,
   writeFileSync,
@@ -512,10 +513,9 @@ function createImportableModPath(
     .basename(modPath, fileExtension)
     .replace(/[^a-zA-Z0-9_-]/g, "-");
   const importPath = path.join(
-    importCacheDirectory,
+    realpathSync(importCacheDirectory),
     `.letta-mod-${baseName}-${hash}.mjs`,
   );
-
   if (!existsSync(importPath)) {
     writeFileSync(importPath, importableSource, "utf8");
   }
