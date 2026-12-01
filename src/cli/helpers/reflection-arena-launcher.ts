@@ -1,5 +1,3 @@
-import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
-import { reflectionMemoryParentHasChanges } from "@/agent/memory-worktree";
 import {
   type ReflectionArenaRun,
   type StartReflectionArenaRunOptions,
@@ -8,7 +6,6 @@ import {
 import { shouldSuppressReflectionLaunch } from "@/cli/helpers/reflection-launcher";
 import { buildAutoReflectionPayload } from "@/cli/helpers/reflection-transcript";
 import { isAutoReflectionEnabled } from "@/reflection-settings";
-import { debugLog } from "@/utils/debug";
 
 export type LaunchReflectionArenaOptions = Omit<
   StartReflectionArenaRunOptions,
@@ -19,11 +16,7 @@ export type LaunchReflectionArenaResult =
   | { launched: true; payloadPath: string; run: ReflectionArenaRun }
   | {
       launched: false;
-      reason:
-        | "windows_disabled"
-        | "configuration_error"
-        | "no_payload"
-        | "parent_dirty";
+      reason: "windows_disabled" | "configuration_error" | "no_payload";
     };
 
 export async function launchReflectionArena(
@@ -34,15 +27,6 @@ export async function launchReflectionArena(
   }
   if (shouldSuppressReflectionLaunch(options.agentId, options.triggerSource)) {
     return { launched: false, reason: "configuration_error" };
-  }
-
-  const memoryDir = getScopedMemoryFilesystemRoot(options.agentId);
-  if (await reflectionMemoryParentHasChanges(memoryDir)) {
-    debugLog(
-      "memory",
-      `Skipping reflection arena launch (${options.triggerSource}) because parent memory has uncommitted changes`,
-    );
-    return { launched: false, reason: "parent_dirty" };
   }
 
   const payload = await buildAutoReflectionPayload(

@@ -5,8 +5,8 @@ import { join } from "node:path";
 import { APIError } from "@letta-ai/letta-client/core/error";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
-import * as repositorySync from "@/agent/attached-repository-git-sync";
 import * as approvalRead from "@/agent/check-approval";
+import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
 import { __testSetBackend } from "@/backend";
 import * as agentApi from "@/backend/api/agents";
 import { LocalBackend } from "@/backend/local/local-backend";
@@ -42,9 +42,9 @@ async function runFailedContinuationThenNextInput(
 ) {
   const storageDir = await mkdtemp(join(tmpdir(), "listener-cont-fail-"));
   const sync = spyOn(
-    repositorySync,
-    "syncPendingAttachedRepositoryCommitsAfterTurn",
-  ).mockResolvedValue({ results: [] });
+    memoryPostTurnSync,
+    "syncAttachedRepositoriesAfterTurn",
+  ).mockResolvedValue([]);
   const backend = new LocalBackend({
     storageDir,
     executionMode: "deterministic",
