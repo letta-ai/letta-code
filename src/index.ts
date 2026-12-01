@@ -596,23 +596,6 @@ async function main(): Promise<void> {
     process.exitCode = subcommandResult;
     return;
   }
-  await settingsManager.initialize();
-  const settings = await settingsManager.getSettingsWithSecureTokens();
-  markMilestone("SETTINGS_LOADED");
-
-  if (process.env.LETTA_ENABLE_LSP) {
-    try {
-      const { lspManager } = await import("@/lsp/manager.js");
-      await lspManager.initialize(process.cwd());
-    } catch (error) {
-      trackCliBoundaryError("lsp_init_failed", error, "tui_startup_lsp_init");
-      console.error("[LSP] Failed to initialize:", error);
-    }
-  }
-
-  const { checkAndAutoUpdate } = await import("@/updater/auto-update");
-  const autoUpdatePromise = startStartupAutoUpdateCheck(checkAndAutoUpdate);
-
   const processedArgs = preprocessCliArgs([
     process.argv[0] ?? "node",
     process.argv[1] ?? "letta",
@@ -643,6 +626,33 @@ async function main(): Promise<void> {
     console.error("Run 'letta --help' for usage information.");
     process.exit(1);
   }
+
+  if (!values.help && !values.version && !values.info) {
+    const startupPermissionMode = await applyStartupPermissionMode({
+      permissionModeValue: values["permission-mode"],
+      yoloMode: values.yolo,
+    });
+    if (!startupPermissionMode.ok) {
+      console.error(startupPermissionMode.error);
+      process.exit(1);
+    }
+  }
+  await settingsManager.initialize();
+  const settings = await settingsManager.getSettingsWithSecureTokens();
+  markMilestone("SETTINGS_LOADED");
+
+  if (process.env.LETTA_ENABLE_LSP) {
+    try {
+      const { lspManager } = await import("@/lsp/manager.js");
+      await lspManager.initialize(process.cwd());
+    } catch (error) {
+      trackCliBoundaryError("lsp_init_failed", error, "tui_startup_lsp_init");
+      console.error("[LSP] Failed to initialize:", error);
+    }
+  }
+
+  const { checkAndAutoUpdate } = await import("@/updater/auto-update");
+  const autoUpdatePromise = startStartupAutoUpdateCheck(checkAndAutoUpdate);
 
   hideHeadlessPrompt(values, process.stdin.isTTY, positionals);
   const command = positionals[2];
@@ -1173,20 +1183,6 @@ async function main(): Promise<void> {
     if (values["disable-memory-guard"]) {
       cliPermissions.setMemoryGuardDisabled(true);
     }
-  }
-
-  const permissionModeValue =
-    typeof values["permission-mode"] === "string"
-      ? values["permission-mode"]
-      : undefined;
-  const yoloMode = values.yolo;
-  const startupPermissionMode = await applyStartupPermissionMode({
-    permissionModeValue,
-    yoloMode,
-  });
-  if (!startupPermissionMode.ok) {
-    console.error(startupPermissionMode.message);
-    process.exit(1);
   }
 
   if (isHeadless) {

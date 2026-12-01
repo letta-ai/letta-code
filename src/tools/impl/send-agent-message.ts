@@ -282,10 +282,18 @@ export async function send_agent_message(
                 deps.workerEnv,
               )
             : undefined;
+        const traceContext = worker && {
+          secretValues: Object.values(worker.secretEnv),
+          parent_agent_id: parentScope.agentId,
+          parent_conversation_id: parentScope.conversationId,
+          task_id: getNextTaskId(),
+          actingUserId: getRuntimeActingUserAttribution(),
+        };
         const receipt = worker
           ? sendAntigravityMessage(
               {
                 ...messageOptions,
+                traceContext,
                 resumeSessionId: externalTarget.sessionId,
                 mcpReminder: worker.mcpReminder,
               },
@@ -307,7 +315,9 @@ export async function send_agent_message(
               agent_id: args.agent_id,
               delivery:
                 externalTarget.type === "antigravity"
-                  ? "queued"
+                  ? "queued" in receipt && receipt.queued
+                    ? "queued"
+                    : "session/prompt"
                   : externalTarget.type === "cursor"
                     ? "run/steer"
                     : "session/abort+prompt",
@@ -323,6 +333,7 @@ export async function send_agent_message(
           const tracked = (
             deps.trackExternalFollowup ?? trackExternalFollowupCompletion
           )({
+            taskId: traceContext?.task_id,
             type: externalTarget.type,
             agentId: args.agent_id as string,
             message: args.message,

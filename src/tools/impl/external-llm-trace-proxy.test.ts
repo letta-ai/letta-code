@@ -489,3 +489,131 @@ test("moving cache breakpoints retains images once and oversized image deltas pr
     upstream.close();
   }
 });
+
+test("captures Gemini turns and history deltas while forwarding credentials and excluding title generation", async () => {
+  const parts = [
+    { text: "thinking", thought: true },
+    { text: "header-fixture query+fixture query%2bfixture" },
+    { functionCall: { name: "read_file", args: { path: "README.md" } } },
+  ];
+  const events = [
+    ...parts.map((part) => ({
+      candidates: [{ index: 0, content: { role: "model", parts: [part] } }],
+    })),
+    {
+      candidates: [{ index: 0, finishReason: "STOP" }],
+      usageMetadata: {
+        promptTokenCount: 100,
+        candidatesTokenCount: 5,
+        thoughtsTokenCount: 20,
+        cachedContentTokenCount: 10,
+        totalTokenCount: 125,
+      },
+    },
+  ];
+  const stream = events
+    .map((event) => `data: ${JSON.stringify(event)}\r\n\r\n`)
+    .join("");
+  const single = JSON.stringify(events.at(-1));
+  const forwarded: (string | undefined)[][] = [];
+  const upstream = createServer(async (req, res) => {
+    forwarded.push([req.url, req.headers["x-goog-api-key"] as string]);
+    for await (const _chunk of req) {
+    }
+    const streaming = req.url?.includes(":streamGenerateContent");
+    res.writeHead(200, {
+      "content-type": streaming ? "text/event-stream" : "application/json",
+    });
+    res.end(streaming ? stream : single);
+  }).listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const address = upstream.address();
+  if (!address || typeof address === "string")
+    throw new Error("Missing address");
+  const rows: ExternalTraceRow[] = [];
+  const proxy = await startTraceProxy({
+    upstream: `http://127.0.0.1:${address.port}`,
+    harness: "antigravity",
+    scope: {
+      parent_agent_id: "agent",
+      parent_conversation_id: "conversation",
+      task_id: "task",
+      worker_session_id: "session",
+    },
+    secrets: [],
+    emit: (row) => rows.push(row),
+  });
+  const request = (operation: string, body: object) =>
+    fetch(
+      `${proxy.url}/v1beta/models/gemini-test:${operation}?key=query%2bfixture`,
+      {
+        method: "POST",
+        signal: AbortSignal.timeout(5000),
+        headers: { "x-goog-api-key": "header-fixture" },
+        body: JSON.stringify(body),
+      },
+    ).then((reply) => reply.text());
+  const title =
+    "You are a conversation title generator. The message provided is a transcript of a USER's request";
+  const quoteHeavyText = '"'.repeat(450_000);
+  const contents = [
+    { role: "user", parts: [{ text: `${title} ${quoteHeavyText}` }] },
+  ];
+  try {
+    expect(await request("streamGenerateContent", { contents })).toBe(stream);
+    expect(
+      await request("generateContent", {
+        systemInstruction: { parts: [{ text: title }] },
+        contents: [{ role: "user", parts: [{ text: "Title this turn" }] }],
+      }),
+    ).toBe(single);
+    const next = { role: "user", parts: [{ text: quoteHeavyText }] };
+    expect(
+      await request("generateContent", { contents: [...contents, next] }),
+    ).toBe(single);
+    await proxy.close();
+    expect(forwarded).toHaveLength(3);
+    expect(forwarded[0]).toEqual([
+      "/v1beta/models/gemini-test:streamGenerateContent?key=query%2bfixture",
+      "header-fixture",
+    ]);
+    expect(rows).toHaveLength(2);
+    expect(JSON.stringify(rows)).not.toMatch(
+      /header-fixture|query\+fixture|query%2bfixture/,
+    );
+    expect(rows[0]).toMatchObject({
+      harness: "antigravity",
+      model: "gemini-test",
+      prompt_tokens: 100,
+      completion_tokens: 5,
+      reasoning_tokens: 20,
+      cached_input_tokens: 10,
+      total_tokens: 125,
+      capture_status: "complete",
+    });
+    expect(
+      JSON.parse(rows[0]?.response_json ?? "").response.candidates,
+    ).toEqual([
+      {
+        index: 0,
+        finishReason: "STOP",
+        content: {
+          role: "model",
+          parts: [
+            parts[0],
+            { text: "[REDACTED] [REDACTED] [REDACTED]" },
+            parts[2],
+          ],
+        },
+      },
+    ]);
+    expect(JSON.parse(rows[1]?.request_json ?? "")).toEqual({
+      base_trace_id: rows[0]?.id,
+      prefix_items: 1,
+      contents: [next],
+    });
+  } finally {
+    await proxy.close();
+    upstream.close();
+  }
+});

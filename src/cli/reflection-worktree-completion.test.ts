@@ -76,6 +76,7 @@ beforeEach(() => {
   telemetryState.events = [];
   telemetry.drain = mock(async () => {});
   delete process.env.DO_NOT_TRACK;
+  process.env.LETTA_CODE_TELEM = "1";
   tempDir = mkdtempSync(join(tmpdir(), "reflection-completion-"));
   memoryDir = join(tempDir, "agent", "memory");
   git(tempDir, ["init", "-b", "main", memoryDir]);
@@ -154,7 +155,7 @@ describe("reflection worktree completion messaging", () => {
 
     const synced: string[] = [];
     let worktreeGoneAtSync = false;
-    let leaseHeldAtSync = false;
+    let leaseFreeAtSync = false;
     const result = await finalizeLaunch(worktree, true, {
       mergePolicy: "explicit",
       runExplicitIntegration: async () => {
@@ -170,12 +171,12 @@ describe("reflection worktree completion messaging", () => {
       syncIntegratedMemory: async (agentId, options) => {
         synced.push(`${agentId}:${options?.memoryDir}`);
         worktreeGoneAtSync = !existsSync(worktree.worktreeDir);
-        leaseHeldAtSync = (await claimMemoryOperation(memoryDir)) === null;
+        const release = await claimMemoryOperation(memoryDir);
+        leaseFreeAtSync = release !== null;
+        await release?.();
         return {
           status: "pushed",
           summary: "Pushed",
-          memoryDir,
-          localOnly: false,
         };
       },
     });
@@ -183,7 +184,7 @@ describe("reflection worktree completion messaging", () => {
     expect(result.integration.status).toBe("merged");
     expect(synced).toEqual([`agent-test:${memoryDir}`]);
     expect(worktreeGoneAtSync).toBe(true);
-    expect(leaseHeldAtSync).toBe(true);
+    expect(leaseFreeAtSync).toBe(true);
   });
 
   test("explicit integration failure cleans up for transcript retry", async () => {
@@ -282,7 +283,7 @@ describe("reflection worktree completion messaging", () => {
     expect(existsSync(worktree.worktreeDir)).toBe(false);
   });
 
-  test("parent dirty cleans up and leaves the transcript retryable", async () => {
+  test("non-overlapping uncommitted file in parent does not block reflection landing", async () => {
     const worktree = await createReflectionMemoryWorktree({
       parentMemoryDir: memoryDir,
     });
@@ -295,10 +296,28 @@ describe("reflection worktree completion messaging", () => {
     git(worktree.worktreeDir, ["commit", "-m", "reflection"]);
     writeParentMemoryFile("parent-dirty.md", "dirty\n");
 
-    const result = await finalizeLaunch(worktree, true, {
-      mergePolicy: "explicit",
-      runExplicitIntegration: async () => ({ success: true }),
+    const result = await finalizeLaunch(worktree, true);
+
+    expect(result.integration.status).toBe("merged");
+    expect(result.completionSuccess).toBe(true);
+    expect(existsSync(join(memoryDir, "reflection.md"))).toBe(true);
+    expect(existsSync(join(memoryDir, "parent-dirty.md"))).toBe(true);
+  });
+
+  test("overlapping uncommitted parent edit cleans up as parent_dirty and leaves transcript retryable", async () => {
+    const worktree = await createReflectionMemoryWorktree({
+      parentMemoryDir: memoryDir,
     });
+    writeFileSync(
+      join(worktree.worktreeDir, "reflection.md"),
+      "dream\n",
+      "utf-8",
+    );
+    git(worktree.worktreeDir, ["add", "reflection.md"]);
+    git(worktree.worktreeDir, ["commit", "-m", "reflection"]);
+    writeParentMemoryFile("reflection.md", "uncommitted parent edit\n");
+
+    const result = await finalizeLaunch(worktree, true);
 
     expect(result.integration.status).toBe("parent_dirty");
     expect(result.integration.summary).toContain(
@@ -411,6 +430,59 @@ describe("reflection worktree completion messaging", () => {
       commit_count: 0,
     });
   });
+
+  test.each([
+    [
+      "Letta",
+      "Subagent process exited with code 71\nsandbox-exec: execvp() of 'letta' failed: No such file or directory",
+    ],
+    [
+      "Node",
+      "Subagent process exited with code 127\nenv: node: No such file or directory",
+    ],
+  ])(
+    "missing %s keeps reflection retryable with runtime guidance",
+    async (executable, subagentError) => {
+      const worktree = await createReflectionMemoryWorktree({
+        parentMemoryDir: memoryDir,
+      });
+      const result = await finalizeLaunch(worktree, false, { subagentError });
+
+      expect(result.integration.status).toBe("failed");
+      expect(result.completionSuccess).toBe(false);
+      expect(result.completionMessage).toBe(
+        `Reflection failed: ${executable} executable was not found. Reinstall or update Letta/Node, or fix the local runtime PATH before running /reflect. Will retry later.`,
+      );
+      expect(isAutomaticReflectionSuppressed("agent-test")).toBe(false);
+      expect(existsSync(worktree.worktreeDir)).toBe(false);
+      expect(telemetryState.events[0]?.data).toMatchObject({
+        outcome: "subagent_failed",
+        integration_status: "failed",
+        commit_count: 0,
+      });
+    },
+  );
+
+  test.each([
+    "Subagent process exited with code 71",
+    "Subagent process exited with code 127",
+    "env: python: No such file or directory",
+    "sandbox-exec: execvp() of 'letta' failed: Permission denied",
+  ])(
+    "unrelated process failure retains generic retry: %s",
+    async (subagentError) => {
+      const worktree = await createReflectionMemoryWorktree({
+        parentMemoryDir: memoryDir,
+      });
+      const result = await finalizeLaunch(worktree, false, { subagentError });
+
+      expect(result.completionSuccess).toBe(false);
+      expect(result.completionMessage).toBe(
+        "Tried to reflect, but memory updates were not completed cleanly; will retry later.",
+      );
+      expect(isAutomaticReflectionSuppressed("agent-test")).toBe(false);
+    },
+  );
 
   test("failed reflection surfaces a model configuration error", async () => {
     const worktree = await createReflectionMemoryWorktree({

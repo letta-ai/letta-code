@@ -8,13 +8,13 @@ import type {
 } from "./types";
 
 const CONFIG: SdkSpawnerConfig = {
-  parentAgentId: "agent-parent",
+  parentAgentId: "agent-local-parent",
   model: "openai/gpt-5.6-luna",
   supportsAgentFreeResume: true,
   verifyPersistedRuns: false,
   retrieveConversation: async () => ({
     agent_id: null,
-    parent_agent_id: "agent-parent",
+    parent_agent_id: "agent-local-parent",
     model: "openai/gpt-5.6-luna",
   }),
 };

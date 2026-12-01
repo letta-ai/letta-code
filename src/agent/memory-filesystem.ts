@@ -230,9 +230,8 @@ export async function ensureLocalMemfsCheckout(
     return;
   }
 
-  const { isGitRepo, cloneMemoryRepo, pullMemory } = await import(
-    "@/agent/memory-git"
-  );
+  const { isGitRepo } = await import("@/agent/memory-git");
+  const { cloneMemoryRepo, pullMemory } = await import("@/agent/memory-sync");
   if (isGitRepo(agentId)) {
     if (options.pullOnExistingRepo) {
       await pullMemory(agentId, { throwOnFailure: true });
@@ -493,8 +492,8 @@ export async function applyMemfsFlags(
 
   let pullSummary: string | undefined;
   if (isEnabled) {
-    const { addGitMemoryTag, isGitRepo, cloneMemoryRepo, pullMemory } =
-      await import("@/agent/memory-git");
+    const { addGitMemoryTag, isGitRepo } = await import("@/agent/memory-git");
+    const { cloneMemoryRepo, pullMemory } = await import("@/agent/memory-sync");
     await addGitMemoryTag(
       agentId,
       options?.agentTags ? { tags: options.agentTags } : undefined,

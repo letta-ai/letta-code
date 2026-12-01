@@ -2,7 +2,7 @@ import { isCloudServerUrl } from "@/backend/api/server-url";
 
 export const MAX_TRACE_PAYLOAD_BYTES = 2 * 1024 * 1024;
 const SENSITIVE =
-  /^(authorization|proxy-authorization|x-api-key|api[_-]?key|cookies?|set-cookie|x-auth-token|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|secret)$/i;
+  /^(authorization|proxy-authorization|x-api-key|x-goog-api-key|api[_-]?key|cookies?|set-cookie|x-auth-token|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|secret)$/i;
 type JsonObject = Record<string, any>;
 
 export function traceCaptureEnabled(
@@ -36,9 +36,56 @@ export function sanitizeTraceJson(raw: string, secrets: string[]): string {
   });
 }
 
+export function isAntigravityTitleRequest(raw: string): boolean {
+  try {
+    const instruction = JSON.parse(raw)?.systemInstruction;
+    return (
+      Array.isArray(instruction?.parts) &&
+      instruction.parts.some(
+        (part: JsonObject | null) =>
+          typeof part?.text === "string" &&
+          part.text.startsWith(
+            "You are a conversation title generator. The message provided is a transcript of a USER's request",
+          ),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+function assembleGeminiEvent(
+  response: JsonObject,
+  event: JsonObject,
+  candidates: Map<number, JsonObject>,
+): void {
+  const { candidates: updates, usageMetadata, ...metadata } = event;
+  Object.assign(response, metadata);
+  if (usageMetadata)
+    response.usageMetadata = { ...response.usageMetadata, ...usageMetadata };
+  if (!Array.isArray(updates)) return;
+  for (const [position, update] of updates.entries()) {
+    if (!update || typeof update !== "object") continue;
+    const index = Number.isInteger(update.index) ? update.index : position;
+    const { content, ...fields } = update;
+    const candidate = candidates.get(index) ?? {};
+    Object.assign(candidate, fields);
+    if (content && typeof content === "object") {
+      const { parts, ...contentFields } = content;
+      candidate.content ??= { parts: [] };
+      Object.assign(candidate.content, contentFields);
+      if (Array.isArray(parts)) {
+        for (const part of parts) candidate.content.parts.push(part);
+      }
+    }
+    candidates.set(index, candidate);
+  }
+}
+
 function assembleResponse(
   raw: string,
   streaming: boolean,
+  gemini: boolean,
 ): { response: JsonObject; events: JsonObject[]; complete: boolean } {
   if (!streaming) {
     try {
@@ -54,6 +101,7 @@ function assembleResponse(
   let response: JsonObject = {};
   let complete = false;
   const inputs = new Map<number, string>();
+  const candidates = new Map<number, JsonObject>();
   for (const frame of raw.replace(/\r\n/g, "\n").split("\n\n")) {
     const data = frame
       .split("\n")
@@ -69,6 +117,10 @@ function assembleResponse(
     }
     if (!event || typeof event !== "object" || Array.isArray(event)) continue;
     events.push(event);
+    if (gemini) {
+      assembleGeminiEvent(response, event, candidates);
+      continue;
+    }
     if (
       event.type === "response.completed" ||
       event.type === "response.failed" ||
@@ -116,6 +168,19 @@ function assembleResponse(
       complete = true;
     }
   }
+  if (gemini) {
+    if (candidates.size) {
+      response.candidates = [...candidates.entries()]
+        .sort(([left], [right]) => left - right)
+        .map(([, candidate]) => candidate);
+    }
+    complete =
+      Boolean(response.error || response.promptFeedback?.blockReason) ||
+      (candidates.size > 0 &&
+        [...candidates.values()].every((candidate) =>
+          Boolean(candidate.finishReason),
+        ));
+  }
   for (const [index, input] of inputs) {
     try {
       response.content[index].input = JSON.parse(input);
@@ -129,9 +194,10 @@ function assembleResponse(
 export function assembleTraceResponse(
   raw: string,
   streaming: boolean,
+  gemini = false,
 ): ReturnType<typeof assembleResponse> {
   try {
-    return assembleResponse(raw, streaming);
+    return assembleResponse(raw, streaming, gemini);
   } catch {
     return {
       response: { omitted: "malformed_response" },

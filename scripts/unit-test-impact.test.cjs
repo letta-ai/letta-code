@@ -82,9 +82,9 @@ describe("unit-test impact planning", () => {
 
   test("channel package entrypoints select channel tests", () => {
     const result = plan(
-      [{ status: "M", path: "src/channels-public.ts" }],
+      [{ status: "M", path: "src/channels-telegram.ts" }],
       impact({}, [], {
-        "src/channels-public.ts": ["src/channels/gateway-core.ts"],
+        "src/channels-telegram.ts": ["src/channels/telegram/ingress.ts"],
       }),
     );
 
