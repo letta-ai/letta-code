@@ -390,6 +390,15 @@ export function getShellEnv(): NodeJS.ProcessEnv {
       env.AGENT_NAME = agentName;
     }
 
+    if (env.LETTA_SUBAGENT_LAUNCH_PROFILE === "memory-subagent") {
+      const authorName = agentName || exportedAgentId;
+      const authorEmail = `${exportedAgentId}@letta.com`;
+      env.GIT_AUTHOR_NAME = authorName;
+      env.GIT_AUTHOR_EMAIL = authorEmail;
+      env.GIT_COMMITTER_NAME = authorName;
+      env.GIT_COMMITTER_EMAIL = authorEmail;
+    }
+
     try {
       const localBackendNoMemfs = isLocalBackendMemfsDisabledForProcess();
       const localBackendEnabled =
