@@ -131,7 +131,7 @@ export function formatRemoteStartupError(
     }
     return `The Letta process on ${computer} couldn't find or start ${name} (\`${executable}\`). Check the CLI installation and PATH on that computer. If you just installed the CLI, restart the Letta listener.`;
   }
-  return `${name} is installed on ${computer} but not signed in. Sign in there, or run a Letta subagent on that computer instead.`;
+  return `${name} is installed on ${computer} but not signed in. Sign in there, then retry.`;
 }
 
 export function formatOutdatedComputerError(
