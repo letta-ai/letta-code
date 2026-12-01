@@ -878,24 +878,28 @@ export async function sendCodexMessage(
 ): Promise<CodexMessageReceipt> {
   const session = await resumeSession(options.threadId, options, deps);
   try {
-    return await withCodexSteerReceipt<CodexMessageReceipt>((delivery) =>
-      withSessionLock(session, async () => {
+    return await withCodexSteerReceipt<CodexMessageReceipt>((delivery) => {
+      const initialTurnId = session.activeTurnId;
+      const queuedReceipt = (turnId: string): CodexMessageReceipt => ({
+        mode: "steered",
+        threadId: session.threadId,
+        turnId,
+        queued: true,
+      });
+      if (initialTurnId) delivery.startWaiting(queuedReceipt(initialTurnId));
+      return withSessionLock(session, async () => {
+        options.signal?.throwIfAborted();
         const activeTurnId = session.activeTurnId;
+        if (delivery.queued && activeTurnId !== initialTurnId)
+          throw new Error("Turn ended before queued message could steer it");
         if (activeTurnId) {
+          delivery.startWaiting(queuedReceipt(activeTurnId));
           try {
-            await delivery.wait(
-              session.client.request("turn/steer", {
-                threadId: session.threadId,
-                expectedTurnId: activeTurnId,
-                input: textInput(options.prompt),
-              }),
-              {
-                mode: "steered",
-                threadId: session.threadId,
-                turnId: activeTurnId,
-                queued: true,
-              },
-            );
+            await session.client.request("turn/steer", {
+              threadId: session.threadId,
+              expectedTurnId: activeTurnId,
+              input: textInput(options.prompt),
+            });
             if (session.activeWaiter?.turnId === activeTurnId) {
               session.activeWaiter.steered = true;
             }
@@ -906,12 +910,15 @@ export async function sendCodexMessage(
             };
           } catch (error) {
             if (delivery.queued) throw error;
+            delivery.stopWaiting();
             await waitForRejectedCodexSteer(session, activeTurnId, error);
           }
         }
+        delivery.stopWaiting();
         options.signal?.throwIfAborted();
         updateExternalTraceTask(session.threadId, options.traceContext);
         await options.beforeStart?.(session.threadId);
+        options.signal?.throwIfAborted();
         const handle = await startTurnUnlocked(
           session,
           options.prompt,
@@ -930,8 +937,8 @@ export async function sendCodexMessage(
           completion: handle.completion,
           interrupt: handle.interrupt,
         };
-      }),
-    );
+      });
+    });
   } catch (error) {
     if (!session.activeTurnId && sessions.get(session.threadId) === session) {
       scheduleIdleSessionCleanup(session);
