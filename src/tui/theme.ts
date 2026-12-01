@@ -174,3 +174,12 @@ export function markdownTheme(
     highlightCode,
   };
 }
+
+/**
+ * pi-tui's `Input` draws its block cursor on top of the first placeholder
+ * character. A leading space gives the cursor its own cell so the hint text
+ * stays fully legible while the field is empty.
+ */
+export function inputPlaceholder(text: string): string {
+  return ` ${text}`;
+}

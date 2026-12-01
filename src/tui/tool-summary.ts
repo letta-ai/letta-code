@@ -2,6 +2,10 @@ import {
   formatArgsDisplay,
   parsePatchInput,
 } from "@/cli/helpers/format-args-display";
+import {
+  formatMemoryReadSummary,
+  summarizeMemoryRead,
+} from "@/cli/helpers/memory-read-summary";
 import type { TaskTodo } from "@/cli/helpers/task-tool-transcript";
 import {
   getDisplayToolName,
@@ -9,6 +13,7 @@ import {
   isFileReadTool,
   isFileWriteTool,
   isGlobTool,
+  isMemoryReadTool,
   isMemoryTool,
   isPatchTool,
   isPlanTool,
@@ -185,6 +190,10 @@ export function toolResultText(item: ToolItem): string {
 export function countSummary(item: ToolItem): string | undefined {
   const result = item.row.result;
   if (!result || result.isError) return undefined;
+  if (isMemoryReadTool(item.row.toolName)) {
+    const summary = summarizeMemoryRead(unwrapResult(result.content));
+    return summary ? sanitizeLine(formatMemoryReadSummary(summary)) : undefined;
+  }
   const family = toolFamily(item.row.toolName);
   const lines = result.content.split("\n").filter((line) => line.trim());
   if (family === "read") {

@@ -4,8 +4,9 @@ import { LettaAgentClient } from "@letta-ai/letta-agent-sdk";
 import { clearOrganizationId } from "@/agent/organization-id";
 import { revokeToken } from "@/auth/oauth";
 import { buildLogoutSuccessMessage } from "@/cli/helpers/logout-message";
-import { permissionMode } from "@/permissions/mode";
+import { type PermissionMode, permissionMode } from "@/permissions/mode";
 import { settingsManager } from "@/settings-manager";
+import { debugWarn } from "@/utils/debug";
 import { startAppServer } from "@/websocket/app-server";
 import {
   startListenerClient,
@@ -20,6 +21,31 @@ import { getActiveRuntime } from "@/websocket/listener/runtime";
 import type { ListenerClientReplacement } from "@/websocket/listener/types";
 import { terminalSocket } from "./terminal-runtime-events";
 import { TerminalSession } from "./terminal-session";
+
+type PermissionModeTarget = Pick<TerminalSession, "setPermissionMode">;
+
+/**
+ * Pushes the CLI's permission mode to a freshly resumed session. A failed
+ * push is reported through the store (and the debug log) so the UI never
+ * silently shows a mode the runtime is not enforcing.
+ */
+export function syncPermissionMode(
+  session: { ready(): Promise<unknown> },
+  getStore: () => PermissionModeTarget | undefined,
+  mode: () => PermissionMode = () => permissionMode.getMode(),
+): Promise<void> {
+  return session.ready().then(
+    () => getStore()?.setPermissionMode(mode()),
+    (error) => {
+      // TerminalSession awaits the same promise and surfaces this failure.
+      debugWarn(
+        "embedded-terminal",
+        "Skipped permission mode sync; session failed to start: %s",
+        error instanceof Error ? error.message : String(error),
+      );
+    },
+  );
+}
 
 export async function openEmbeddedTerminal(
   agentId: string,
@@ -124,14 +150,7 @@ export async function openEmbeddedTerminal(
         target ?? (conversationId === "default" ? agentId : conversationId),
         { canUseTool, cwd: process.cwd() },
       );
-      void session
-        .ready()
-        .then(() =>
-          session.changeDeviceState({
-            permissionMode: permissionMode.getMode(),
-          }),
-        )
-        .catch(() => {});
+      syncPermissionMode(session, () => activeStore);
       return session;
     },
     client,

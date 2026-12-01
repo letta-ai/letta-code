@@ -1,7 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import { hostname } from "node:os";
 import { settingsManager } from "@/settings-manager";
-import { openEmbeddedTerminal } from "./embedded-terminal";
+import { openEmbeddedTerminal, syncPermissionMode } from "./embedded-terminal";
 
 test("separate TUI launches register the same cloud listener", async () => {
   const originalPid = process.pid;
@@ -74,4 +74,26 @@ test("separate TUI launches register the same cloud listener", async () => {
     device.mockRestore();
     if (!wasReady) await settingsManager.reset();
   }
+});
+
+test("permission mode sync goes through the store once the session is ready", async () => {
+  const modes: string[] = [];
+  const store = {
+    async setPermissionMode(mode: string) {
+      modes.push(mode);
+    },
+  };
+  await syncPermissionMode(
+    { ready: async () => ({}) },
+    () => store,
+    () => "strict",
+  );
+  expect(modes).toEqual(["strict"]);
+
+  await syncPermissionMode(
+    { ready: () => Promise.reject(new Error("offline")) },
+    () => store,
+    () => "strict",
+  );
+  expect(modes).toEqual(["strict"]);
 });

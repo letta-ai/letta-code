@@ -3,7 +3,7 @@ import { isLocalAgentId } from "@/agent/agent-id";
 import { ListDialog, pointer } from "@/tui/list-dialog";
 import { sanitizeLine } from "@/tui/sanitize";
 import type { TuiSession } from "@/tui/session-port";
-import { theme } from "@/tui/theme";
+import { inputPlaceholder, theme } from "@/tui/theme";
 import type { PickerAgent } from "@/types/agent-picker";
 
 type Tab = "pinned" | "cloud" | "shared" | "local" | "new";
@@ -69,7 +69,7 @@ export class AgentSelector extends ListDialog<PickerAgent> {
   private readonly data = new Map<Tab, TabData>();
   private readonly name = new Input({
     prompt: theme.dim("Agent name: "),
-    placeholder: "Letta Code",
+    placeholder: inputPlaceholder("Letta Code"),
     placeholderStyle: theme.faint,
   });
   private confirmDelete?: { agent: PickerAgent; input: Input; busy: boolean };
@@ -224,7 +224,7 @@ export class AgentSelector extends ListDialog<PickerAgent> {
     const expected = agent.name || agent.id.slice(0, 12);
     const input = new Input({
       prompt: theme.dim("> "),
-      placeholder: "(type the agent's name)",
+      placeholder: inputPlaceholder("(type the agent's name)"),
       placeholderStyle: theme.faint,
     });
     input.focused = this.focused;

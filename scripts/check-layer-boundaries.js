@@ -157,14 +157,19 @@ const tuiFiles = (
   })
 ).sort();
 
+// Direct imports: stricter than the transitive walk below, since even
+// type-only `from` imports of forbidden modules are rejected here. The Set
+// keeps each specifier to a single report per file.
 for (const file of tuiFiles) {
-  for (const specifier of runtimeImports(file).concat(
-    [
+  const specifiers = new Set([
+    ...runtimeImports(file),
+    ...[
       ...readFileSync(join(rootDir, file), "utf-8").matchAll(
         /from\s+["']([^"']+)["']/g,
       ),
     ].map((match) => match[1]),
-  )) {
+  ]);
+  for (const specifier of specifiers) {
     const resolved = resolveSource(file, specifier);
     if (
       TUI_FORBIDDEN_PACKAGES.includes(packageName(specifier)) ||
@@ -181,14 +186,18 @@ const tuiQueue = [...tuiFiles];
 while (tuiQueue.length > 0) {
   const file = tuiQueue.shift();
   const trail = tuiTrail.get(file);
+  // A tui/ file's own imports were already reported by the direct pass.
+  const direct = trail.length === 1;
   for (const specifier of runtimeImports(file)) {
     if (TUI_FORBIDDEN_PACKAGES.includes(packageName(specifier))) {
+      if (direct) continue;
       reportTui(trail[0], `reaches ${specifier} via ${trail.join(" → ")}`);
       continue;
     }
     const resolved = resolveSource(file, specifier);
     if (!resolved || tuiTrail.has(resolved)) continue;
     if (resolved.endsWith(".tsx")) {
+      if (direct) continue;
       reportTui(trail[0], `reaches ${resolved} via ${trail.join(" → ")}`);
       continue;
     }

@@ -3,11 +3,13 @@ import type { TranscriptRow } from "@letta-ai/letta-agent-sdk";
 import { fakeSnapshot } from "@/test-utils/tui-fake-session";
 import { argumentDiffs } from "@/tui/diff-view";
 import { buildMemoryTree } from "@/tui/memory-viewer";
+import type { ToolItem } from "@/tui/presenter";
 import {
   presentTranscript,
   submissionIntent,
   unsupportedCommand,
 } from "@/tui/presenter";
+import { renderToolRow } from "@/tui/tool-row";
 
 const options = {
   lifecycle: { finished: new Set<string>(), durations: new Map() },
@@ -148,4 +150,64 @@ test("memory paths build a tree without escaping it", () => {
     "persona.md",
   ]);
   expect(nodes.filter((node) => node.entry)).toHaveLength(3);
+});
+
+function memoryRead(path: string, content: string, isError = false): string {
+  const item: ToolItem = {
+    kind: "tool",
+    key: "memory-1",
+    row: {
+      key: "memory-1",
+      kind: "tool_call",
+      toolCallId: "memory-1",
+      toolName: "Memory",
+      toolInput: { path },
+      argumentsComplete: true,
+      status: "ready",
+      result: { content, isError },
+    },
+    input: { path },
+    inputComplete: true,
+    live: false,
+  };
+  return Bun.stripANSI(renderToolRow(item, 80, { expanded: false }).join("\n"));
+}
+
+test("Memory tool reads render as a Read memory summary", () => {
+  const file = memoryRead(
+    "people/ada.md",
+    '<memory_content path="people/ada.md" description="Ada">\none\ntwo\nthree\n</memory_content>',
+  );
+  expect(file).toContain("Read memory");
+  expect(file).toContain("people/ada.md");
+  expect(file).toContain("Read 3 lines");
+  expect(file).not.toContain("memory_content");
+
+  const directory = memoryRead(
+    "people",
+    JSON.stringify({
+      message: [
+        '<memory_content path="people">',
+        "# People",
+        "",
+        "Memory directory: /home/user/.letta/memory",
+        "Paths in this memory are relative to the memory directory.",
+        "",
+        "<memory_files>",
+        "  <file>people/a.md</file>",
+        "  <file>people/b.md</file>",
+        "</memory_files>",
+        "",
+        "<deferred-memory>",
+        "  <directory>people/team</directory>",
+        "</deferred-memory>",
+        "</memory_content>",
+      ].join("\n"),
+    }),
+  );
+  expect(directory).toContain("Read index + 2 files, 1 dir");
+  expect(directory).not.toContain("memory_content");
+
+  const failed = memoryRead("nope.md", "Memory file not found: nope.md", true);
+  expect(failed).toContain("Memory file not found: nope.md");
 });

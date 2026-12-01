@@ -234,6 +234,7 @@ test("an approval preempts an open picker and the picker returns with its search
       ],
     },
   });
+  expect((await ui.screen()).join("\n")).toContain("Search:  type to filter");
   ui.type("bet");
   expect((await ui.screen()).join("\n")).toContain("Search: bet");
   const request = ui.session.approval("Bash", { command: "ls" });

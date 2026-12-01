@@ -5,12 +5,12 @@ import {
   matchesKey,
 } from "@earendil-works/pi-tui";
 import { DialogFrame, listWindow } from "@/tui/dialog-frame";
-import { theme } from "@/tui/theme";
+import { inputPlaceholder, theme } from "@/tui/theme";
 
 export abstract class ListDialog<T> extends DialogFrame {
   protected readonly search = new Input({
     prompt: theme.dim("Search: "),
-    placeholder: "type to filter",
+    placeholder: inputPlaceholder("type to filter"),
     placeholderStyle: theme.faint,
   });
   protected visible: T[] = [];

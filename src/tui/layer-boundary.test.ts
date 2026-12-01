@@ -55,6 +55,7 @@ test("src/tui cannot import ink, react, components, hooks, or tsx directly", () 
     });
     expect(result.code).toBe(1);
     expect(result.output).toContain(`imports ${specifier}`);
+    expect(result.output).toContain("Found 1 boundary violation.");
   }
 });
 
