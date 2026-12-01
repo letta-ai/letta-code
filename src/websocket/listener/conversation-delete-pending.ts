@@ -4,21 +4,32 @@ export function isConversationDeletePending(
   listener: ListenerRuntime,
   conversationId: string | null | undefined,
 ): boolean {
-  if (!conversationId) return false;
-  return listener.pendingConversationDeletes?.has(conversationId) ?? false;
+  return getPendingConversationDelete(listener, conversationId) !== undefined;
+}
+
+export function getPendingConversationDelete(
+  listener: ListenerRuntime,
+  conversationId: string | null | undefined,
+): Promise<void> | undefined {
+  if (!conversationId) return undefined;
+  return listener.pendingConversationDeletes?.get(conversationId);
 }
 
 export function markConversationDeletePending(
   listener: ListenerRuntime,
   conversationId: string,
+  deletion: Promise<void>,
 ): void {
-  listener.pendingConversationDeletes ??= new Set();
-  listener.pendingConversationDeletes.add(conversationId);
+  listener.pendingConversationDeletes ??= new Map();
+  listener.pendingConversationDeletes.set(conversationId, deletion);
 }
 
 export function releaseConversationDeletePending(
   listener: ListenerRuntime,
   conversationId: string,
+  deletion: Promise<void>,
 ): void {
-  listener.pendingConversationDeletes?.delete(conversationId);
+  if (listener.pendingConversationDeletes?.get(conversationId) === deletion) {
+    listener.pendingConversationDeletes.delete(conversationId);
+  }
 }

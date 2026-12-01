@@ -734,7 +734,7 @@ export class HeadlessBackend implements Backend {
     const run = this.runs.get(runId);
     if (!run) return;
     if (isTerminalRun(run)) return;
-    const completedAt = timestampForRun(this.runSeq + this.runs.size);
+    const completedAt = this.completionTimestamp();
     const status =
       stopReason === "error" || stopReason === "llm_api_error"
         ? "failed"
@@ -771,7 +771,7 @@ export class HeadlessBackend implements Backend {
       ...run,
       status: "failed",
       stop_reason: info.stop_reason as Run["stop_reason"],
-      completed_at: timestampForRun(this.runSeq + this.runs.size),
+      completed_at: this.completionTimestamp(),
       metadata: {
         ...(run.metadata ?? {}),
         error: {
@@ -798,10 +798,14 @@ export class HeadlessBackend implements Backend {
     this.completeRun(runId, "cancelled");
   }
 
+  private completionTimestamp(): string {
+    return timestampForRun(this.runSeq * 2);
+  }
+
   private turnWasAborted(runId: string, signal?: AbortSignal): boolean {
     if (signal?.aborted) return true;
     const run = this.runs.get(runId);
-    return run ? isTerminalRun(run) : false;
+    return run ? isTerminalRun(run) : true;
   }
 
   private releaseActiveRun(run: Run): void {

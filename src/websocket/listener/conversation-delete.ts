@@ -1,12 +1,14 @@
 import type { Backend } from "@/backend";
 import { ConversationBusyError } from "@/backend/conversation-busy-error";
+import { rejectPendingApprovalResolvers } from "./approval";
 import { unsubscribeListenerConnection } from "./connection";
 import {
-  isConversationDeletePending,
+  getPendingConversationDelete,
   markConversationDeletePending,
   releaseConversationDeletePending,
 } from "./conversation-delete-pending";
 import {
+  clearConversationRuntimeState,
   conversationRuntimeHasPendingWork,
   getActiveRuntime,
   isRuntimeKeyForConversation,
@@ -53,17 +55,18 @@ async function deleteIdleConversation(
   conversationId: string,
   listener: ListenerRuntime | null,
 ): Promise<void> {
-  if (!backend.deleteConversation) {
+  const deleteConversation = backend.deleteConversation?.bind(backend);
+  if (!deleteConversation) {
     throw new Error("Deleting conversations is not supported by this backend");
   }
   if (!listener) {
-    await backend.deleteConversation(conversationId);
+    await deleteConversation(conversationId);
     return;
   }
-  if (isConversationDeletePending(listener, conversationId)) {
-    throw new ConversationBusyError(
-      `Conversation ${conversationId} is already being deleted`,
-    );
+  const inFlight = getPendingConversationDelete(listener, conversationId);
+  if (inFlight) {
+    await inFlight;
+    return;
   }
   if (
     conversationRuntimes(listener, conversationId).some(
@@ -74,17 +77,37 @@ async function deleteIdleConversation(
       `Conversation ${conversationId} is busy in this listener; wait for it to go idle before deleting it`,
     );
   }
-  markConversationDeletePending(listener, conversationId);
+  const deletion = deleteThenDiscard(
+    deleteConversation,
+    listener,
+    conversationId,
+  );
+  markConversationDeletePending(listener, conversationId, deletion);
   try {
-    await backend.deleteConversation(conversationId);
-    unsubscribeConversation(listener, conversationId);
-    for (const runtime of conversationRuntimes(listener, conversationId)) {
-      if (!conversationRuntimeHasPendingWork(runtime)) {
-        removeConversationRuntime(runtime);
-      }
-    }
+    await deletion;
   } finally {
-    releaseConversationDeletePending(listener, conversationId);
+    releaseConversationDeletePending(listener, conversationId, deletion);
+  }
+}
+
+async function deleteThenDiscard(
+  deleteConversation: (conversationId: string) => Promise<unknown>,
+  listener: ListenerRuntime,
+  conversationId: string,
+): Promise<void> {
+  await deleteConversation(conversationId);
+  unsubscribeConversation(listener, conversationId);
+  for (const runtime of conversationRuntimes(listener, conversationId)) {
+    if (conversationRuntimeHasPendingWork(runtime)) {
+      rejectPendingApprovalResolvers(
+        runtime,
+        `Conversation ${conversationId} was deleted`,
+      );
+      clearConversationRuntimeState(runtime);
+      runtime.queuedMessagesByItemId.clear();
+      runtime.queueRuntime?.clear("cancelled");
+    }
+    removeConversationRuntime(runtime);
   }
 }
 

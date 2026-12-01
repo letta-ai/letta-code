@@ -482,7 +482,7 @@ export type ListenerRuntime = {
   conversationRuntimes: Map<string, ConversationRuntime>;
   acceptedInputDispositionLedger: AcceptedInputDispositionLedger;
   activeRecoveryClaims?: Set<ActiveRecoveryClaim>;
-  pendingConversationDeletes?: Set<string>;
+  pendingConversationDeletes?: Map<string, Promise<void>>;
   pendingStartupFramesByLineage: Map<string, StartupFrameHandoff>;
   startupGenerationByLineage: Map<string, number>;
   clientMessageIdsByRunIdByConversation?: Map<string, Map<string, string[]>>;

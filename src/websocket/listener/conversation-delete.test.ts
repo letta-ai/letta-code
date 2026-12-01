@@ -206,28 +206,78 @@ describe("deleteConversationFromListener", () => {
     expect(listener.conversationRuntimes.has(runtime.key)).toBe(false);
   });
 
-  test("refuses a second delete while one is in flight and releases the guard on failure", async () => {
+  test("a second delete joins the one in flight and shares its outcome", async () => {
     const listener = createRuntime();
+    const failing = blockingBackend();
+    const first = deleteConversationFromListener(failing, "conv-1", {
+      listener,
+    });
+    await failing.started;
+    expect(isConversationDeletePending(listener, "conv-1")).toBe(true);
+    const joiner = recordingBackend();
+    const second = deleteConversationFromListener(joiner, "conv-1", {
+      listener,
+      waitForIdleMs: 5_000,
+    });
+
+    const outcomes = Promise.allSettled([first, second]);
+    failing.finish(new Error("network down"));
+    expect(
+      (await outcomes).map((outcome) =>
+        outcome.status === "rejected"
+          ? (outcome.reason as Error).message
+          : "fulfilled",
+      ),
+    ).toEqual(["network down", "network down"]);
+    expect(joiner.deleted).toEqual([]);
+    expect(isConversationDeletePending(listener, "conv-1")).toBe(false);
+
+    const succeeding = blockingBackend();
+    const retry = deleteConversationFromListener(succeeding, "conv-1", {
+      listener,
+    });
+    await succeeding.started;
+    const joined = deleteConversationFromListener(joiner, "conv-1", {
+      listener,
+      waitForIdleMs: 5_000,
+    });
+    succeeding.finish();
+    await Promise.all([retry, joined]);
+    expect(joiner.deleted).toEqual([]);
+    expect(isConversationDeletePending(listener, "conv-1")).toBe(false);
+  });
+
+  test("resets and removes a runtime that picked up work during the delete", async () => {
+    const listener = createRuntime();
+    const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
     const backend = blockingBackend();
     const deletion = deleteConversationFromListener(backend, "conv-1", {
       listener,
     });
     await backend.started;
-    expect(isConversationDeletePending(listener, "conv-1")).toBe(true);
+    runtime.queueRuntime.enqueue({
+      kind: "message",
+      source: "user",
+      content: "late",
+      agentId: "agent-1",
+      conversationId: "conv-1",
+    } as Parameters<ConversationRuntime["queueRuntime"]["enqueue"]>[0]);
+    const approvalRejected = new Promise<unknown>((resolve) => {
+      runtime.pendingApprovalResolvers.set("approval-late", {
+        requestId: "approval-late",
+        connectionIds: new Set(),
+        resolve: () => {},
+        reject: resolve,
+      });
+    });
 
-    await expect(
-      deleteConversationFromListener(recordingBackend(), "conv-1", {
-        listener,
-      }),
-    ).rejects.toBeInstanceOf(ConversationBusyError);
+    backend.finish();
+    await deletion;
 
-    backend.finish(new Error("network down"));
-    await expect(deletion).rejects.toThrow("network down");
-    expect(isConversationDeletePending(listener, "conv-1")).toBe(false);
-
-    const retry = recordingBackend();
-    await deleteConversationFromListener(retry, "conv-1", { listener });
-    expect(retry.deleted).toEqual(["conv-1"]);
+    expect(await approvalRejected).toBeInstanceOf(Error);
+    expect(runtime.queueRuntime.length).toBe(0);
+    expect(runtime.turnLifecycle.kind).toBe("idle");
+    expect(listener.conversationRuntimes.has(runtime.key)).toBe(false);
   });
 
   test("drops subscriptions to the deleted conversation only", async () => {

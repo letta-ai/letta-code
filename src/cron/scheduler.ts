@@ -4,6 +4,7 @@ import type { ConversationCreateBody } from "@/backend/backend";
 import type { CronPromptQueueItem, DequeuedBatch } from "@/queue/queue-runtime";
 import { debugWarn } from "@/utils/debug";
 import { TO_SUBSCRIBERS } from "@/websocket/listener/connection";
+import { isConversationDeletePending } from "@/websocket/listener/conversation-delete-pending";
 import { ensureConversationQueueRuntime } from "@/websocket/listener/conversation-runtime";
 import { emitProtocolV2Message } from "@/websocket/listener/protocol-outbound";
 import { scheduleQueuePump } from "@/websocket/listener/queue";
@@ -331,23 +332,26 @@ async function fireCronTask(
     return false;
   }
 
-  if (
-    isSidebandOnlyScope(
-      listener,
-      getConversationRuntimeKey(task.agent_id, targetConversationId),
-    )
-  ) {
+  const unavailableError = isSidebandOnlyScope(
+    listener,
+    getConversationRuntimeKey(task.agent_id, targetConversationId),
+  )
+    ? "Conversation is only held for remote worker control"
+    : isConversationDeletePending(listener, targetConversationId)
+      ? "Conversation is being deleted"
+      : null;
+  if (unavailableError) {
     setLastRunOutcome(task.id, {
       outcome: "failed",
       reason: "runtime_unavailable",
       runAt: timing.schedulerNow,
-      error: "Conversation is only held for remote worker control",
+      error: unavailableError,
     });
     safeAppendCronRunLogForTask(task, {
       status: "error",
       outcome: "failed",
       reason: "runtime_unavailable",
-      error: "Conversation is only held for remote worker control",
+      error: unavailableError,
       runAtMs: timing.schedulerNow.getTime(),
       scheduledFor: task.scheduled_for,
     });

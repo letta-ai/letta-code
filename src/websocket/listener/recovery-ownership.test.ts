@@ -3,6 +3,7 @@ import type {
   AgentRuntimeStatusEntry,
   AgentRuntimeStatusSnapshot,
 } from "@/backend/api/agents";
+import { markConversationDeletePending } from "./conversation-delete-pending";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime, stopRuntime } from "./lifecycle";
 import {
@@ -120,6 +121,29 @@ describe("recovery ownership", () => {
     expect(
       await canRecoverConversation(replaced, async () => {
         replaced.listener.connectionId = "conn-new";
+        return snapshot({});
+      }),
+    ).toBe(false);
+  });
+
+  test("a conversation delete before or during lookup prevents recovery", async () => {
+    const before = runtime();
+    markConversationDeletePending(
+      before.listener,
+      "conv-1",
+      new Promise<void>(() => {}),
+    );
+    expect(await canRecoverConversation(before, async () => snapshot({}))).toBe(
+      false,
+    );
+    const during = runtime();
+    expect(
+      await canRecoverConversation(during, async () => {
+        markConversationDeletePending(
+          during.listener,
+          "conv-1",
+          new Promise<void>(() => {}),
+        );
         return snapshot({});
       }),
     ).toBe(false);
