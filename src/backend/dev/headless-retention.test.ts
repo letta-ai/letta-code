@@ -6,30 +6,32 @@ import type { Backend } from "@/backend/backend";
 import { localConversationKey } from "@/backend/local/local-conversation-key";
 import { FakeHeadlessBackend } from "./fake-headless-backend";
 
-test("completed turns bound replay, records and disk-backed conversation residency", async () => {
+const agentId = "agent-retention";
+
+async function start(backend: FakeHeadlessBackend) {
+  const conversation = await backend.createConversation({
+    agent_id: agentId,
+  });
+  const stream = await backend.createConversationMessageStream(
+    conversation.id,
+    {
+      agent_id: agentId,
+      messages: [{ role: "user", content: conversation.id }],
+    },
+  );
+  const run = await backend.latestConversationRun(conversation.id);
+  if (!run) throw new Error("missing run");
+  return { stream, run, conversation };
+}
+
+test("completed turns bound replay and disk-backed conversation residency", async () => {
   const storageDir = mkdtempSync(join(tmpdir(), "headless-retention-"));
-  const agentId = "agent-retention";
   const backend = new FakeHeadlessBackend(agentId, undefined, { storageDir });
   const store = backend["store"];
   const windows = store["localMessagesByConversationKey"];
   const api: Backend = backend;
-  async function start() {
-    const conversation = await backend.createConversation({
-      agent_id: agentId,
-    });
-    const stream = await backend.createConversationMessageStream(
-      conversation.id,
-      {
-        agent_id: agentId,
-        messages: [{ role: "user", content: conversation.id }],
-      },
-    );
-    const run = await backend.latestConversationRun(conversation.id);
-    if (!run) throw new Error("missing run");
-    return { stream, run, conversation };
-  }
   try {
-    const busy = await start();
+    const busy = await start(backend);
     const busyIterator = busy.stream[Symbol.asyncIterator]();
     await busyIterator.next();
     const busyWindow = windows.get(
@@ -37,8 +39,8 @@ test("completed turns bound replay, records and disk-backed conversation residen
     );
     expect(busyWindow).toBeDefined();
     const turns = [];
-    for (let i = 0; i < 1026; i++) {
-      const { stream, run, conversation } = await start();
+    for (let i = 0; i < 34; i++) {
+      const { stream, run, conversation } = await start(backend);
       for await (const _ of stream) void _;
       turns.push({ run, conversation });
     }
@@ -46,7 +48,6 @@ test("completed turns bound replay, records and disk-backed conversation residen
     const last = turns.at(-1);
     if (!first || !last) throw new Error("missing completed turns");
     expect(backend["runChunksByRunId"].size).toBe(33);
-    expect(backend["runs"].size).toBe(1025);
     expect(windows.size).toBe(24);
     expect(
       windows.has(localConversationKey(first.conversation.id, agentId)),
@@ -71,4 +72,18 @@ test("completed turns bound replay, records and disk-backed conversation residen
   } finally {
     rmSync(storageDir, { recursive: true, force: true });
   }
+});
+
+test("completed run records are bounded while an older run is active", async () => {
+  const backend = new FakeHeadlessBackend(agentId);
+  const busy = await start(backend);
+  for (let i = 0; i < 1026; i++) {
+    const { stream } = await start(backend);
+    for await (const chunk of stream) void chunk;
+  }
+  expect(backend["runs"].size).toBe(1025);
+  expect(
+    (await backend.latestConversationRun(busy.conversation.id))?.status,
+  ).toBe("running");
+  for await (const chunk of busy.stream) void chunk;
 });
