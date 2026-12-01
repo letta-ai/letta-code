@@ -244,6 +244,6 @@ export class ConversationSelector extends ListDialog<Row> {
   }
 
   protected hint(): string {
-    return `Enter select · ↑↓ navigate · Esc clear/cancel${this.loading ? " (loading…)" : ""}`;
+    return `Enter select · ↑↓ navigate · Esc cancel${this.loading ? " (loading…)" : ""}`;
   }
 }

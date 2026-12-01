@@ -119,15 +119,21 @@ export async function openEmbeddedTerminal(
     ),
   });
   const store = new TerminalSession(
-    (canUseTool, target) =>
-      client.resumeSession(
+    (canUseTool, target) => {
+      const session = client.resumeSession(
         target ?? (conversationId === "default" ? agentId : conversationId),
-        {
-          canUseTool,
-          permissionMode: permissionMode.getMode(),
-          cwd: process.cwd(),
-        },
-      ),
+        { canUseTool, cwd: process.cwd() },
+      );
+      void session
+        .ready()
+        .then(() =>
+          session.changeDeviceState({
+            permissionMode: permissionMode.getMode(),
+          }),
+        )
+        .catch(() => {});
+      return session;
+    },
     client,
     async () => {
       const settings = await settingsManager.getSettingsWithSecureTokens();

@@ -20,6 +20,8 @@ const SPINNER = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", 
 export class QueueBanner implements Component {
   private rows: QueueRow[] = [];
 
+  constructor(private readonly hidden: () => boolean = () => false) {}
+
   setRows(rows: QueueRow[]): void {
     this.rows = rows;
   }
@@ -27,7 +29,7 @@ export class QueueBanner implements Component {
   invalidate(): void {}
 
   render(width: number): string[] {
-    if (!this.rows.length) return [];
+    if (!this.rows.length || this.hidden()) return [];
     const paused = this.rows.some((row) => row.paused);
     const room = QUEUE_MAX_ROWS - 1;
     const shown = this.rows.slice(0, this.rows.length > room ? room - 1 : room);
@@ -71,7 +73,10 @@ export class StatusLine implements Component {
   private model?: StatusModel;
   private frame = 0;
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(
+    private readonly hidden: () => boolean = () => false,
+    private readonly now: () => number = Date.now,
+  ) {}
 
   setModel(model: StatusModel | undefined): void {
     this.model = model;
@@ -85,7 +90,7 @@ export class StatusLine implements Component {
 
   render(width: number): string[] {
     const model = this.model;
-    if (!model) return [];
+    if (!model || this.hidden()) return [];
     if (!model.streaming && !model.interrupting) {
       return model.activity
         ? [theme.dim(truncateToWidth(sanitizeLine(model.activity), width, "…"))]
@@ -144,7 +149,9 @@ export class Footer implements Component {
         ? theme.dim("Connecting…")
         : model.status === "offline"
           ? theme.warning("Disconnected · r to reconnect")
-          : `${permissionModeLabel(model.permissionMode)}${theme.faint(" (shift+tab to cycle)")}`;
+          : model.permissionMode
+            ? `${permissionModeLabel(model.permissionMode)}${theme.faint(" (shift+tab to cycle)")}`
+            : "";
     const modelText = model.model
       ? sanitizeLine(model.model) + (model.effort ? ` (${model.effort})` : "")
       : "";
@@ -163,7 +170,7 @@ export class Footer implements Component {
     const leftFit =
       visibleWidth(left) > leftRoom
         ? truncateToWidth(
-            this.hint || model.status !== "online"
+            this.hint || model.status !== "online" || !model.permissionMode
               ? left
               : permissionModeLabel(model.permissionMode),
             leftRoom,

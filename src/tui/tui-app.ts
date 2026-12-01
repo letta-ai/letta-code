@@ -10,6 +10,7 @@ import { sessionCommands } from "@/cli/app/terminal-commands";
 import type { Approval, Snapshot } from "@/cli/app/terminal-snapshot";
 import { copyToClipboard } from "@/cli/helpers/clipboard";
 import { getRandomThinkingVerb } from "@/cli/helpers/thinking-messages";
+import type { PermissionMode } from "@/permissions/mode";
 import { settingsManager } from "@/settings-manager";
 import { AgentSelector } from "@/tui/agent-selector";
 import { ApprovalDialog } from "@/tui/approval-dialog";
@@ -50,12 +51,15 @@ import type { DiffPreview } from "@/types/protocol_v2";
 const SERVER_DIFF_CACHE = 200;
 const SPINNER_MS = 100;
 const HINT_MS = 3000;
+const COMPACT_DOCK_ROWS = 16;
+const MODE_SETTLE_MS = 5000;
 
 export type TuiAppOptions = TuiHostOptions & {
   terminal?: Terminal;
   openUrl?: (url: string) => void;
   loginFlow?: LoginFlow;
   effortCycleEnabled?: () => boolean;
+  onPermissionModeChange?: (mode: PermissionMode) => void;
 };
 
 class Rendered implements Component {
@@ -102,8 +106,8 @@ export class TuiApp {
   readonly tui: TuiAltScreen;
   readonly editor: ComposerEditor;
   private readonly transcript: TranscriptView;
-  private readonly queue = new QueueBanner();
-  private readonly status = new StatusLine();
+  private readonly queue = new QueueBanner(() => this.dockIsTight());
+  private readonly status = new StatusLine(() => this.dockIsTight());
   private readonly footer = new Footer();
   private readonly slot: DockSlot;
   private readonly prefs: ViewPrefs = {
@@ -117,6 +121,8 @@ export class TuiApp {
   private unsubscribe?: () => void;
   private spinner?: ReturnType<typeof setInterval>;
   private hintTimer?: ReturnType<typeof setTimeout>;
+  private modeTimer?: ReturnType<typeof setTimeout>;
+  private requestedMode?: PermissionMode;
   private epoch = -1;
   private streamStart = 0;
   private verb = "";
@@ -225,12 +231,7 @@ export class TuiApp {
             this.tui.requestRender();
           },
           interrupt: () => void this.session.interrupt(),
-          cyclePermissionMode: () =>
-            void this.session.setPermissionMode(
-              nextPermissionMode(
-                this.session.snapshot().device?.permissionMode ?? "standard",
-              ),
-            ),
+          cyclePermissionMode: () => this.cyclePermissionMode(),
           cycleEffort: () => void this.session.selectModel(),
           toggleReasoning: () => this.toggle("reasoningExpanded"),
           toggleReminders: () => this.toggle("remindersExpanded"),
@@ -246,6 +247,13 @@ export class TuiApp {
     );
   }
 
+  private dockIsTight(): boolean {
+    return (
+      this.slot.current !== this.editor &&
+      this.tui.terminal.rows < COMPACT_DOCK_ROWS
+    );
+  }
+
   private slotRows(): number {
     const { rows, columns } = this.tui.terminal;
     const reserved =
@@ -253,6 +261,22 @@ export class TuiApp {
       this.status.render(columns).length +
       this.queue.render(columns).length;
     return slotBudget(rows, reserved);
+  }
+
+  private cyclePermissionMode(): void {
+    const current =
+      this.requestedMode ?? this.session.snapshot().device?.permissionMode;
+    if (!current) return;
+    const next = nextPermissionMode(current);
+    this.requestedMode = next;
+    clearTimeout(this.modeTimer);
+    this.modeTimer = setTimeout(() => {
+      this.requestedMode = undefined;
+      if (this.running) this.sync();
+    }, MODE_SETTLE_MS);
+    this.options.onPermissionModeChange?.(next);
+    void this.session.setPermissionMode(next);
+    this.sync();
   }
 
   private toggle(key: keyof ViewPrefs): void {
@@ -290,6 +314,7 @@ export class TuiApp {
     this.unsubscribe?.();
     clearInterval(this.spinner);
     clearTimeout(this.hintTimer);
+    clearTimeout(this.modeTimer);
     this.spinner = undefined;
     for (const { dialog } of this.dialogs.values()) dialog.dispose?.();
     this.dialogs.clear();
@@ -539,7 +564,8 @@ export class TuiApp {
     );
     this.queue.setRows(presentQueue(state));
     const streaming = isStreaming(state);
-    const interrupting = state.activity === "Interrupt requested";
+    const interrupting =
+      state.turnActive && state.activity === "Interrupt requested";
     if (streaming && !this.streamStart) {
       this.streamStart = Date.now();
       this.verb = getRandomThinkingVerb();
@@ -551,17 +577,21 @@ export class TuiApp {
       verb: this.verb,
       startedAt: this.streamStart || Date.now(),
       bytes: state.turnBytes,
-      activity:
-        state.activity && !state.activity.startsWith("Working")
-          ? state.activity
-          : undefined,
+      activity: state.activity?.startsWith("Resumed")
+        ? state.activity
+        : undefined,
     });
+    if (state.device?.permissionMode === this.requestedMode)
+      this.requestedMode = undefined;
+    const footer = presentFooter(
+      state,
+      this.session.modelDisplayName,
+      this.options.initialName,
+    );
     this.footer.setModel(
-      presentFooter(
-        state,
-        this.session.modelDisplayName,
-        this.options.initialName,
-      ),
+      this.requestedMode
+        ? { ...footer, permissionMode: this.requestedMode }
+        : footer,
     );
     const target = this.activeDialog(state) ?? this.editor;
     if (this.slot.current !== target) {

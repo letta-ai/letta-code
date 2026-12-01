@@ -76,10 +76,7 @@ export abstract class ListDialog<T> extends DialogFrame {
       return;
     }
     if (matchesKey(data, "escape")) {
-      if (this.searchable && this.search.getValue()) {
-        this.search.setValue("");
-        this.onQueryChange("");
-      } else this.cancel();
+      this.cancel();
       return;
     }
     if (kb.matches(data, "tui.select.up")) {

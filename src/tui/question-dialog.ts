@@ -32,6 +32,7 @@ export class QuestionDialog extends DialogFrame {
 
   private createOther(): Input {
     const input = new Input({
+      prompt: "",
       placeholder: "Type something.",
       placeholderStyle: theme.dim,
     });

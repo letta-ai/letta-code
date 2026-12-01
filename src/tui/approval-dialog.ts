@@ -55,6 +55,7 @@ export class ApprovalDialog extends DialogFrame {
   private selected = 0;
   private decided = false;
   private readonly reason = new Input({
+    prompt: "",
     placeholder: DENY_PLACEHOLDER,
     placeholderStyle: theme.dim,
   });
@@ -62,7 +63,7 @@ export class ApprovalDialog extends DialogFrame {
 
   constructor(
     readonly request: Approval,
-    private readonly session: Pick<TuiSession, "decide">,
+    private readonly session: Pick<TuiSession, "decide" | "snapshot">,
     private readonly workingDirectory: string,
     private readonly pending: () => number = () => 0,
   ) {
@@ -92,7 +93,8 @@ export class ApprovalDialog extends DialogFrame {
   }
 
   private decide(response: Parameters<TuiSession["decide"]>[1]): void {
-    if (this.decided) return;
+    if (this.decided || this.session.snapshot().approvals[0] !== this.request)
+      return;
     this.decided = true;
     this.session.decide(this.request, response);
   }

@@ -98,14 +98,18 @@ All files are `kebab-case.ts`, at most 1,000 lines, tests collocated.
   from the slot, never recreated or re-seeded, so drafts, paste markers, and
   undo history survive every dialog.
 - `transcriptMin = rows >= 16 ? 4 : 2`.
-- `slotBudget(rows) = max(3, rows - transcriptMin - footerRows - statusRows)`.
+- `slotBudget(rows) = max(3, rows - transcriptMin - footerRows - statusRows - queueRows)`.
   Every dialog renders through `DialogFrame`, which is given the budget before
   each frame and never returns more lines than it. Content that does not fit
   (diff previews, lists, help text, memory previews) scrolls inside the frame
   and the frame consumes wheel events. The frame keeps its title row and its
   option/hint rows and gives the remainder to the scrollable body, so controls
   are never clipped.
-- The queue banner is capped at 3 rows and collapses first.
+- The queue banner is capped at 3 rows. On terminals shorter than 16 rows the
+  queue banner and status line are hidden while a dialog owns the slot, so the
+  dialog keeps its title and controls.
+- `slotBudget` also caps a dialog at `max(8, floor(rows * 0.6))` rows so the
+  transcript keeps context above it on tall terminals.
 - Verified by headless tests at 80x24 and 60x10: the transcript keeps at
   least `transcriptMin` rows and the first and last dock rows are visible.
 - Exit uses `tui.stop({ preserveScreen: true })`, which leaves the alternate

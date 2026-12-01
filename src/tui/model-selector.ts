@@ -53,7 +53,7 @@ export function buildModelRows(
       key,
       handle: entry.handle,
       label: sanitizeLine(modelLabelWithoutEffort(entry.label) ?? entry.handle),
-      description: sanitizeLine(entry.description),
+      description: describe(entry),
       provider: sanitizeLine(entry.handle.split("/")[0] ?? ""),
       variants: [entry],
       current: false,
@@ -85,6 +85,20 @@ export function buildModelRows(
     .map((row, index) => ({ row, index }))
     .sort((a, b) => rank(a.row) - rank(b.row) || a.index - b.index)
     .map(({ row }) => row);
+}
+
+const TIER_ORDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+function tierRank(entry: LettaCodeModelEntry): number {
+  const effort = sessionModelEffort(entry.updateArgs);
+  return effort === null ? -1 : TIER_ORDER.indexOf(effort);
+}
+
+function describe(entry: LettaCodeModelEntry): string {
+  return sanitizeLine(entry.description).replace(
+    /\s*\((?:no|minimal|low|medium|high|xhigh|extra high|max)[^)]*reasoning\)/i,
+    "",
+  );
 }
 
 export function tierLabel(
@@ -191,25 +205,23 @@ export class ModelSelector extends ListDialog<PickerRow> {
     const hasMax = row.variants.some(
       (entry) => sessionModelEffort(entry.updateArgs) === "max",
     );
-    const rows = row.variants.map(
-      (entry): TierRow => ({
-        kind: "tier",
-        entry,
-        label: tierLabel(entry, hasMax),
-      }),
-    );
+    const rows = row.variants
+      .map(
+        (entry): TierRow => ({
+          kind: "tier",
+          entry,
+          label: tierLabel(entry, hasMax),
+        }),
+      )
+      .sort((a, b) => tierRank(a.entry) - tierRank(b.entry));
     this.tiers = { model: row, rows };
     this.searchable = false;
     this.search.focused = false;
-    const currentId = this.state.modelEntry?.id;
-    this.setVisible(
-      rows,
-      (tier) =>
-        "kind" in tier &&
-        (currentId
-          ? tier.entry.id === currentId
-          : tier.entry.isDefault === true),
-    );
+    const preferred =
+      rows.find((tier) => tier.entry.id === this.state.modelEntry?.id) ??
+      rows.find((tier) => tier.entry.isDefault) ??
+      rows.find((tier) => sessionModelEffort(tier.entry.updateArgs) === "high");
+    this.setVisible(rows, (tier) => tier === preferred);
   }
 
   protected cancel(): void {
@@ -255,6 +267,6 @@ export class ModelSelector extends ListDialog<PickerRow> {
 
   protected hint(): string {
     if (this.tiers) return "Enter select · ↑↓ navigate · Esc back";
-    return `Enter select · ↑↓ navigate · Ctrl+R ${this.refreshing ? "refreshing…" : "refresh"} · Esc cancel`;
+    return `${this.visible.length} models · Enter select · ↑↓ navigate · Ctrl+R ${this.refreshing ? "refreshing…" : "refresh"} · Esc cancel`;
   }
 }

@@ -1,13 +1,13 @@
-import type { Terminal } from "@earendil-works/pi-tui";
 import open from "open";
 import { refreshModelCatalog } from "@/agent/remote-model-catalog";
 import { createAttachedClient } from "@/cli/app/attached-client";
 import { openEmbeddedTerminal } from "@/cli/app/embedded-terminal";
 import { terminalSocket } from "@/cli/app/terminal-runtime-events";
 import { TerminalSession } from "@/cli/app/terminal-session";
+import { permissionMode } from "@/permissions/mode";
 import { installConsoleSink } from "@/tui/console-sink";
-import type { TuiHostOptions, TuiSession } from "@/tui/session-port";
-import { TuiApp } from "@/tui/tui-app";
+import type { TuiSession } from "@/tui/session-port";
+import { TuiApp, type TuiAppOptions } from "@/tui/tui-app";
 
 function openUrl(url: string): void {
   void open(url, { wait: false }).catch(() => {});
@@ -15,10 +15,10 @@ function openUrl(url: string): void {
 
 export async function runTuiSession(
   session: TuiSession,
-  options: TuiHostOptions & { terminal?: Terminal },
+  options: TuiAppOptions,
   onStart?: (app: TuiApp) => void,
 ): Promise<void> {
-  const app = new TuiApp(session, { ...options, openUrl });
+  const app = new TuiApp(session, { openUrl, ...options });
   const stop = () => app.exit();
   process.once("SIGTERM", stop);
   process.once("SIGHUP", stop);
@@ -110,6 +110,7 @@ export async function runEmbeddedTui(options: {
           embeddedCloud: options.cloud,
           initialName: options.name,
           updateNotification: options.updateNotification,
+          onPermissionModeChange: (mode) => permissionMode.setMode(mode),
         },
         (started) => {
           app = started;

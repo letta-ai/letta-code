@@ -261,7 +261,7 @@ export type FooterModel = {
   agentName?: string;
   model?: string;
   effort?: string;
-  permissionMode: PermissionMode;
+  permissionMode?: PermissionMode;
   status: Snapshot["status"];
 };
 
@@ -275,7 +275,7 @@ export function presentFooter(
     agentName: state.agentName ?? initialName,
     model: modelDisplayName,
     effort: effort && effort !== "none" ? effort : undefined,
-    permissionMode: state.device?.permissionMode ?? "standard",
+    permissionMode: state.device?.permissionMode,
     status: state.status,
   };
 }
