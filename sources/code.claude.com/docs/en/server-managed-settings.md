@@ -145,9 +145,9 @@ Under **Check effective settings** at the bottom of the page, search for a membe
 
 Click **Switch to group-based configurations** in the banner at the top of the page and confirm. Members receive their configurations within about an hour, apart from the [keys that apply only at the next launch](#fetch-and-caching-behavior). To go back, switch to organization-wide mode from the same banner: the organization-wide configuration applies again, if you have one, and your group configurations are kept.
 
-A group's model limits hold in local Claude Code sessions. Cloud sessions are held to the [`availableModels`](https://code.claude.com/docs/en/model-config#restrict-model-selection) list in the catch-all. claude.ai applies it to Cowork and unified conversations until Anthropic [turns that off](https://code.claude.com/docs/en/model-config.md#when-the-allowlist-limits-cowork).
+A group's model limits hold in local Claude Code sessions. Cloud sessions are held to the [`availableModels`](https://code.claude.com/docs/en/model-config#restrict-model-selection) list in the catch-all. Without a catch-all, that list comes from your organization-wide configuration, even after you switch to group-based mode. If you omit `availableModels` from the catch-all, members aren't limited by that list in cloud sessions.
 
-Without a catch-all, that list comes from your organization-wide configuration, even after you switch to group-based mode. If you omit `availableModels` from the catch-all, members aren't limited by that list in cloud sessions, Cowork, or unified conversations.
+On Enterprise plans, claude.ai [doesn't apply an `availableModels` list from server-managed settings to Cowork](https://code.claude.com/docs/en/model-config#when-the-allowlist-limits-cowork), whichever mode you use.
 
 If you use a group's configuration to set where API requests go, that applies only to Claude Code, not to other tools that call the API.
 

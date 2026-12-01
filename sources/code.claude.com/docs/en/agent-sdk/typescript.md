@@ -3431,7 +3431,7 @@ type AskUserQuestionInput = {
 
 Asks the user clarifying questions during execution. See [Handle approvals and user input](https://code.claude.com/docs/en/agent-sdk/user-input.md#handle-clarifying-questions) for usage details.
 
-When a user skips a question, describe the skip in `answers`. To tell a skip from an answer in [`tool_use_result`](#sdkusermessage), also set [`unanswered`](#askuserquestion-2) on that question's entry in `updatedInput.annotations`. Set `unanswered` only when [`SDKSystemMessage.capabilities`](#sdksystemmessage) lists `ask_user_question_unanswered_v1`.
+When a user skips a question, describe the skip in the `answers` field. To tell a skip from an answer in the [`tool_use_result`](#sdkusermessage) field, also set the [`unanswered`](#askuserquestion-2) field on the skipped question's entry in `updatedInput.annotations`. Set `unanswered` only when [`SDKSystemMessage.capabilities`](#sdksystemmessage) lists `ask_user_question_unanswered_v1`.
 
 This `canUseTool` return value sets `answers` and `unanswered`:
 
