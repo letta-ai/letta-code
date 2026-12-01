@@ -17,6 +17,7 @@ import { pathToFileURL } from "node:url";
 import { claimMemoryOperation } from "@/agent/memory-operation";
 import {
   awaitMemorySyncBounded,
+  resetPostTurnMemorySyncNotices,
   runPostTurnMemorySync,
 } from "@/agent/memory-post-turn-sync";
 import { readRepairMarkerUnlocked } from "@/agent/memory-repair";
@@ -120,6 +121,7 @@ function commitFile(
 }
 
 afterEach(() => {
+  resetPostTurnMemorySyncNotices();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }

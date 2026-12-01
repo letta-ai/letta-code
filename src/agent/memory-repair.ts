@@ -109,13 +109,13 @@ export async function checkAndClaimRepairMarkerUnlocked(
 async function markRepairGaveUpUnlocked(
   liveDir: string,
   signature: string,
-): Promise<void> {
+): Promise<boolean> {
   const existing = await readRepairMarkerUnlocked(liveDir);
   if (
     existing &&
     (existing.signature !== signature || existing.pid !== process.pid)
   ) {
-    return;
+    return false;
   }
   const started = await getOwnProcessStartTime();
   const next: MemoryRepairMarker = {
@@ -129,6 +129,7 @@ async function markRepairGaveUpUnlocked(
     JSON.stringify(next),
     "utf-8",
   );
+  return true;
 }
 
 async function clearRepairMarkerUnlocked(
@@ -157,6 +158,7 @@ export interface LaunchMemoryRepairParams {
   repositoryName?: string;
   actingUserId?: string | null;
   onLanded?: () => Promise<{ pushed?: boolean } | undefined>;
+  onGaveUp?: (reason: string) => void | Promise<void>;
   onMemoryPushed?: () => void;
   recompile?: typeof recompileAgentSystemPrompt;
   spawn?: (args: SpawnBackgroundSubagentTaskArgs) => unknown;
@@ -246,6 +248,7 @@ export async function launchMemoryRepair(
     }
 
     let landed = false;
+    let gaveUpReason: string | null = null;
     try {
       await withMemoryOperation(params.liveDir, async () => {
         const conflictSummary = await getMemoryConflictSummary(
@@ -256,12 +259,19 @@ export async function launchMemoryRepair(
           ["status", "--porcelain"],
         );
         if (conflictSummary || statusOut.trim().length > 0) {
+          const detail = conflictSummary ?? "uncommitted files";
           debugWarn(
             "memory-repair",
-            `Repair worker left unresolved state in ${params.worktree.worktreeDir}: ${conflictSummary ?? "uncommitted files"}`,
+            `Repair worker left unresolved state in ${params.worktree.worktreeDir}: ${detail}`,
           );
-          await markRepairGaveUpUnlocked(params.liveDir, params.signature);
+          const marked = await markRepairGaveUpUnlocked(
+            params.liveDir,
+            params.signature,
+          );
           await cleanupMemoryWorktree(params.worktree, { force: true });
+          if (marked) {
+            gaveUpReason = `Repair worker left unresolved state: ${detail}`;
+          }
           return;
         }
 
@@ -283,8 +293,14 @@ export async function launchMemoryRepair(
               "memory-repair",
               `Repair worker did not merge ${params.remoteHead.slice(0, 7)} in ${params.worktree.worktreeDir}`,
             );
-            await markRepairGaveUpUnlocked(params.liveDir, params.signature);
+            const marked = await markRepairGaveUpUnlocked(
+              params.liveDir,
+              params.signature,
+            );
             await cleanupMemoryWorktree(params.worktree, { force: true });
+            if (marked) {
+              gaveUpReason = `Repair worker did not merge ${params.remoteHead.slice(0, 7)}.`;
+            }
             return;
           }
         }
@@ -300,7 +316,13 @@ export async function launchMemoryRepair(
             "memory-repair",
             `Repair worker tree still fails validation for ${params.liveDir}: ${landResult.summary}`,
           );
-          await markRepairGaveUpUnlocked(params.liveDir, params.signature);
+          const marked = await markRepairGaveUpUnlocked(
+            params.liveDir,
+            params.signature,
+          );
+          if (marked) {
+            gaveUpReason = `Repair worker tree still fails validation: ${landResult.summary}`;
+          }
           return;
         }
 
@@ -327,6 +349,20 @@ export async function launchMemoryRepair(
         await clearRepairMarkerUnlocked(params.liveDir, params.signature);
         await cleanupMemoryWorktree(params.worktree, { force: true });
       }).catch(() => {});
+      return;
+    }
+
+    if (gaveUpReason) {
+      try {
+        await params.onGaveUp?.(gaveUpReason);
+      } catch (error) {
+        debugWarn(
+          "memory-repair",
+          `Repair gave-up notification failed for ${params.liveDir}: ${
+            error instanceof Error ? error.message : String(error)
+          }`,
+        );
+      }
       return;
     }
 
