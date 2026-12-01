@@ -51,7 +51,9 @@ describe("expandDreamCommand", () => {
     expect(prompt).toContain(resolve("trajectories"));
     expect(prompt).toContain("Your budget is $250 (USD)");
     expect(prompt).toContain("`wrap_up` (at 85% of budget)");
-    expect(prompt).toContain("You are the orchestrator.");
+    expect(prompt).toContain(
+      "lightest structure that covers every file cleanly",
+    );
     expect(prompt).toContain("maxCostUsd");
     expect(prompt).not.toContain("worktree add");
     expect(prompt).not.toMatch(/\{\{\w+\}\}/);
@@ -68,7 +70,9 @@ describe("expandDreamCommand", () => {
       "opus",
     ]);
     expect(rest.slice(-2)).toEqual(["--model", "opus"]);
-    expect(prompt).toContain("You are the orchestrator.");
+    expect(prompt).toContain(
+      "lightest structure that covers every file cleanly",
+    );
     expect(prompt).not.toMatch(/budget|maxCostUsd|wrap_up/i);
     expect(prompt).not.toMatch(/\{\{\w+\}\}/);
     expect(prompt).not.toMatch(/\n\n$/);
