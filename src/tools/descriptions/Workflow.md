@@ -4,7 +4,7 @@ Workflows run in the background: this tool returns immediately with a task ID, a
 
 Scripts that call `agent()` or `decide()` spend money on subagents and model calls. Run one only when the user explicitly asked for a workflow or multi-agent orchestration ("use a workflow", "fan out agents") or a skill's instructions call this tool; otherwise describe the workflow and ask first. For scripts that only call tools, use CodeMode instead.
 
-Every `agent()` call spawns a full model session and multiplies cost; do single lookups, small edits, and sequential work inline. Scale spawns to the task (simple: inline or 1 agent; small or comparison: 2-4; larger fan-out only for many independent items), and add no roster of extra solvers, checkers, voters, critics, or auditors that redo or grade the same answer unless the user asks.
+Every `agent()` call spawns a full model session and multiplies cost, so do single lookups, small edits, and sequential work inline. Keep spawns proportional to the independent work that genuinely needs separate context, and add no extra solvers, checkers, voters, critics, or auditors that redo or grade the same answer unless the user asks.
 
 Pass `maxCostUsd` when the user gives a spending limit. Reaching it stops the run and the failure reports what was spent; in-flight model steps finish first, and completed results are saved to the journal. Scripts can read `budget.spent`, `budget.limit`, and `budget.remaining` (USD; limit and remaining are null without a budget, and spent and remaining are null once any usage had no cost estimate) to scale back before the limit.
 
