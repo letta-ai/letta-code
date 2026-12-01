@@ -67,7 +67,9 @@ test("file-backed credentials survive reopen and rotation and clear with the key
   const files = await readdir(directory, { recursive: true });
   const credential = files.find((path) => path.endsWith(key));
   if (!credential) throw new Error("missing credential file");
-  expect((await stat(join(directory, credential))).mode & 0o777).toBe(0o600);
+  if (process.platform !== "win32") {
+    expect((await stat(join(directory, credential))).mode & 0o777).toBe(0o600);
+  }
   delete process.env.LETTA_SKIP_KEYCHAIN_CHECK;
   process.env.DBUS_SESSION_BUS_ADDRESS = "test";
   const get = spyOn(Bun.secrets, "get").mockResolvedValue(null);
