@@ -73,7 +73,6 @@ import {
 } from "./cli/startup-flag-validation";
 import { hideHeadlessPrompt, isHeadlessStartup } from "./cli/startup-mode";
 import * as startupReflection from "./cli/startup-reflection-settings";
-import { expandDreamCommand } from "./cli/subcommands/dream";
 import {
   runSubcommand,
   subcommandNeedsEarlyBackendMode,
@@ -541,8 +540,11 @@ async function main(): Promise<void> {
   markMilestone("CLI_START");
   await initializeDesktopCredentials();
   startOrphanDetection();
-
-  const rawCliArgs = expandDreamCommand(process.argv.slice(2));
+  let rawCliArgs = process.argv.slice(2);
+  if (rawCliArgs[0] === "dream") {
+    const { expandDreamCommand } = await import("./cli/subcommands/dream");
+    rawCliArgs = expandDreamCommand(rawCliArgs);
+  }
   let subcommandArgs = rawCliArgs;
   let explicitBackendMode: BackendMode | undefined;
   try {
@@ -563,7 +565,6 @@ async function main(): Promise<void> {
     );
     process.exit(1);
   }
-
   const localBackendEnvValue = process.env[LOCAL_BACKEND_EXPERIMENTAL_ENV];
   const envBackendMode =
     localBackendEnvValue === undefined
@@ -589,7 +590,6 @@ async function main(): Promise<void> {
       configureBackendMode(backendMode);
     }
   }
-
   const subcommandResult = await runSubcommand(subcommandArgs);
   if (subcommandResult !== null) {
     process.channel?.unref();
