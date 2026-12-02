@@ -1,4 +1,7 @@
-import { getSnapshot as getSubagentSnapshot } from "@/agent/subagent-state";
+import {
+  getSnapshot as getSubagentSnapshot,
+  type SubagentState,
+} from "@/agent/subagent-state";
 import { sleep } from "@/utils/sleep";
 
 const BACKGROUND_STARTUP_POLL_MS = 50;
@@ -11,6 +14,32 @@ function deadlineReached(deadline: number | null): boolean {
   return deadline !== null && Date.now() >= deadline;
 }
 
+export async function waitForBackgroundSubagentField(
+  subagentId: string,
+  pick: (agent: SubagentState) => string | null | undefined,
+  timeoutMs: number | null = null,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const deadline = deadlineFor(timeoutMs);
+  while (!signal?.aborted) {
+    const agent = getSubagentSnapshot().agents.find(
+      (entry) => entry.id === subagentId,
+    );
+    if (!agent) return null;
+    const value = pick(agent);
+    if (
+      value ||
+      agent.status === "error" ||
+      agent.status === "completed" ||
+      deadlineReached(deadline)
+    ) {
+      return value ?? null;
+    }
+    await sleep(BACKGROUND_STARTUP_POLL_MS);
+  }
+  return null;
+}
+
 export function waitForBackgroundSubagentLink(
   subagentId: string,
   timeoutMs: number | null = null,
@@ -19,50 +48,28 @@ export function waitForBackgroundSubagentLink(
   return waitForBackgroundSubagentConversationId(subagentId, timeoutMs, signal);
 }
 
-export async function waitForBackgroundSubagentAgentId(
+export function waitForBackgroundSubagentAgentId(
   subagentId: string,
   timeoutMs: number | null = null,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  const deadline = deadlineFor(timeoutMs);
-  while (!signal?.aborted) {
-    const agent = getSubagentSnapshot().agents.find(
-      (entry) => entry.id === subagentId,
-    );
-    if (!agent) return null;
-    if (
-      agent.agentId ||
-      agent.status === "error" ||
-      agent.status === "completed" ||
-      deadlineReached(deadline)
-    ) {
-      return agent.agentId ?? null;
-    }
-    await sleep(BACKGROUND_STARTUP_POLL_MS);
-  }
-  return null;
+  return waitForBackgroundSubagentField(
+    subagentId,
+    (agent) => agent.agentId,
+    timeoutMs,
+    signal,
+  );
 }
 
-export async function waitForBackgroundSubagentConversationId(
+export function waitForBackgroundSubagentConversationId(
   subagentId: string,
   timeoutMs: number | null = null,
   signal?: AbortSignal,
 ): Promise<string | null> {
-  const deadline = deadlineFor(timeoutMs);
-  while (!signal?.aborted) {
-    const agent = getSubagentSnapshot().agents.find(
-      (entry) => entry.id === subagentId,
-    );
-    if (!agent) return null;
-    if (
-      agent.conversationId ||
-      agent.status === "error" ||
-      agent.status === "completed" ||
-      deadlineReached(deadline)
-    ) {
-      return agent.conversationId ?? null;
-    }
-    await sleep(BACKGROUND_STARTUP_POLL_MS);
-  }
-  return null;
+  return waitForBackgroundSubagentField(
+    subagentId,
+    (agent) => agent.conversationId,
+    timeoutMs,
+    signal,
+  );
 }
