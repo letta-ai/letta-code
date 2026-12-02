@@ -31,7 +31,7 @@
     },
     "reasoning_effort": {
       "type": "string",
-      "description": "Set reasoning effort for Letta, Codex, Claude Code, OpenCode, or Antigravity (for example, high), or set a Cursor model parameter such as reasoning=high if the model uses a name other than effort. When omitted, new Letta subagents inherit the parent’s effort and external workers use the harness’s own default."
+      "description": "Reasoning level passed to the chosen harness (for example, high). When omitted, the harness uses its default or inherits the parent's level."
     },
     "agent_id": {
       "type": "string",

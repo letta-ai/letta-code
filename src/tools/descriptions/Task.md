@@ -5,7 +5,7 @@ On a connected desktop computer, harnesses with built-in computer use (such as C
 
 Use SendAgentMessage to steer the worker. Continue your own work until the result arrives, then relay it to the user. Report pending work as still running.
 
-Use `reasoning_effort` to set Letta model effort, Codex or Claude Code effort, an OpenCode variant, an Antigravity thinking level, or a Cursor model parameter such as `reasoning=high`.
+Set `reasoning_effort` to choose the harness's reasoning level. Prompt text does not change this setting.
 
 Progress and history:
 - `Output file`: readable progress log.
