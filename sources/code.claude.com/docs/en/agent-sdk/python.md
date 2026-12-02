@@ -1854,9 +1854,9 @@ class ConversationResetMessage:
 
 | Field | Type | Description |
 | :- | :- | :- |
-| `new_conversation_id` | `str` | Opaque identifier for the fresh conversation. Not the `session_id` of subsequent messages; read that from the next message |
+| `new_conversation_id` | `str` | Opaque identifier for the fresh conversation, separate from the new `session_id` |
 | `uuid` | `str` | Unique message identifier |
-| `session_id` | `str` | ID of the session that was reset. Messages after the reset carry a new `session_id` |
+| `session_id` | `str` | ID of the session that was reset. Read the new `session_id` from the `ResultMessage` of the `/clear` turn |
 
 ### `TaskStartedMessage`
 

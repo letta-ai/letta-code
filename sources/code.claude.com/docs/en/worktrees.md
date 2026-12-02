@@ -159,7 +159,6 @@ When you [background](https://code.claude.com/docs/en/agent-view.md#send-the-ses
 * The worktree still holds work: changed or untracked files, or unpushed commits. Your gitignored files don't count, so copy out any you need.
 * A checked-out submodule in the worktree holds changed or untracked files, or Claude Code can't inspect the worktree's submodules. This check requires Claude Code v2.1.274 or later.
 * One of the [git config errors that block worktree creation](#git-lfs-content-is-missing-from-a-worktree-claude-code-created) applies.
-* The worktree belongs to a `--worktree` session you haven't backgrounded, whatever its age.
 * You created the worktree with `git worktree add` outside `.claude/worktrees/`.
 
 #### Worktree locks and manual removal
