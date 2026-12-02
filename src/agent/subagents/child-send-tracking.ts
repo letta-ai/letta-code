@@ -57,7 +57,10 @@ export async function resolveChildSubagent(
 export interface TrackChildSendInput {
   receipt: EnqueueReceipt;
   child: ChildSubagentIdentity;
-  persistRun?: (change: { status: "completed" | "failed" }) => void;
+  persistRun?: (change: {
+    status: "completed" | "failed";
+    report?: string;
+  }) => void;
   prompt: string;
   parentScope: { agentId: string; conversationId: string };
   signal?: AbortSignal;
@@ -71,7 +74,7 @@ function waitForChildRun(
   receipt: EnqueueReceipt,
   signal: AbortSignal,
   onIdle: (text: string, count: number) => void,
-): Promise<unknown> {
+) {
   const backend = getBackend();
   return waitForAcceptedSuperRun(receipt, signal, {
     exact: getExactSuperRun,
@@ -90,14 +93,14 @@ export function trackPersistedChildSend(
   void writer.found.then(async (found) => {
     if (!found) return;
     try {
-      await waitForChildRun(
+      const reply = await waitForChildRun(
         receipt,
         new AbortController().signal,
         () => undefined,
       );
-      writer.update({ status: "completed" });
-    } catch {
-      writer.update({ status: "failed" });
+      writer.update({ status: "completed", report: reply.text });
+    } catch (error) {
+      writer.update({ status: "failed", report: getErrorMessage(error) });
     }
   });
 }
@@ -130,12 +133,19 @@ export function trackChildSend(input: TrackChildSendInput): string {
     input.waitForRun ??
     ((receipt, signal) => waitForChildRun(receipt, signal, onIdle))
   )(receipt, input.signal ?? new AbortController().signal).then(
-    () => {
-      input.persistRun?.({ status: "completed" });
+    (reply) => {
+      const report =
+        typeof reply === "object" &&
+        reply !== null &&
+        "text" in reply &&
+        typeof reply.text === "string"
+          ? reply.text
+          : undefined;
+      input.persistRun?.({ status: "completed", report });
       completeSubagent(subagentId, { success: true });
     },
     (error) => {
-      input.persistRun?.({ status: "failed" });
+      input.persistRun?.({ status: "failed", report: getErrorMessage(error) });
       completeSubagent(subagentId, {
         success: false,
         error: getErrorMessage(error),
