@@ -19,6 +19,21 @@ export function readAgentRecordFiles(
   return records;
 }
 
+export function listAgentRecordIds(storageDir?: string): string[] {
+  if (!storageDir) return [];
+  let files: string[];
+  try {
+    files = readdirSync(join(storageDir, "agents"));
+  } catch {
+    return [];
+  }
+  return files
+    .filter((file) => file.endsWith(".json") && !file.startsWith("._"))
+    .map((file) =>
+      Buffer.from(file.slice(0, -5), "base64url").toString("utf8"),
+    );
+}
+
 function quarantineUnreadableAgentRecord(filePath: string, error: unknown) {
   const reason = error instanceof Error ? error.message : String(error);
   const quarantinePath = `${filePath}.corrupt`;

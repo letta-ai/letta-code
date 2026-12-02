@@ -216,6 +216,7 @@ export async function launchListenerConversation(
     onMessage?: (message: MessageDelta) => void;
     signal?: AbortSignal;
     noWait?: boolean;
+    handleProcessSignals?: boolean;
   },
   deps: {
     client?: AppServerClient;
@@ -251,8 +252,10 @@ export async function launchListenerConversation(
     interrupted = true;
     interruptReads.abort();
   };
-  process.once("SIGTERM", onSignal);
-  process.once("SIGINT", onSignal);
+  if (params.handleProcessSignals !== false) {
+    process.once("SIGTERM", onSignal);
+    process.once("SIGINT", onSignal);
+  }
   params.signal?.addEventListener("abort", onSignal, { once: true });
   const detach = client.onMessage((message) => {
     const seq = Reflect.get(message, "seq");

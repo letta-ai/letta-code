@@ -115,6 +115,31 @@ function workerKind(): "agent" | "subagent" {
   return process.env.LETTA_PARENT_AGENT_ID ? "subagent" : "agent";
 }
 
+export function reportDiskCleanupIneffective(options: {
+  usedFraction: number;
+  agentId?: string | null;
+  cwd?: string;
+  readSize?: (path?: string) => MachineSize;
+}): void {
+  try {
+    if (!shouldReportFailure(`${SANDBOX_DISK_FULL}:disk_cleanup`)) return;
+    const size = (options.readSize ?? readMachineSize)(options.cwd);
+    telemetry.trackError(
+      SANDBOX_DISK_FULL,
+      "Sandbox disk cleanup did not reclaim enough space",
+      JSON.stringify({
+        tool_name: "disk_cleanup",
+        worker_kind: workerKind(),
+        agent_id: safeId(options.agentId),
+        ...size,
+        disk_used_percent: Math.round(options.usedFraction * 100),
+      }),
+      { omitDebugLogTail: true },
+    );
+    void telemetry.flush().catch(() => {});
+  } catch {}
+}
+
 export function reportFilesystemDiskFull(
   error: unknown,
   scope: { agentId: string | null; conversationId: string },
