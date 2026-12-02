@@ -439,6 +439,7 @@ async function launchSession(
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
     IS_SANDBOX: "1",
+    CLAUDE_CODE_MAX_RETRIES: "0",
   });
   const abortController = new AbortController();
   const abortFromUpstream = () =>

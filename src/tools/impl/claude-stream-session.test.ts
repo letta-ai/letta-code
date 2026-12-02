@@ -51,6 +51,37 @@ describe("Claude stream sessions", () => {
     await running;
   });
 
+  test("fails the first rate-limited request without CLI retries", async () => {
+    const fixture = transportFixture();
+    const env = { CLAUDE_CODE_MAX_RETRIES: "4" };
+    let spawnedEnv: NodeJS.ProcessEnv | undefined;
+    const running = runClaudeTurn(
+      { ...base, prompt: "work", sessionId: SESSION_ID },
+      {
+        env,
+        createTransport: (options) => {
+          spawnedEnv = options.env;
+          return fixture.transport;
+        },
+      },
+    );
+    await Bun.sleep(0);
+    const error =
+      "API Error: Request rejected (429) · This request would exceed your account's rate limit";
+    fixture.emit({
+      type: "result",
+      subtype: "success",
+      terminal_reason: "api_error",
+      api_error_status: 429,
+      is_error: true,
+      result: error,
+    });
+
+    expect(await running).toMatchObject({ success: false, error });
+    expect(spawnedEnv?.CLAUDE_CODE_MAX_RETRIES).toBe("0");
+    expect(env.CLAUDE_CODE_MAX_RETRIES).toBe("4");
+  });
+
   test("keeps the original task alive through the exact interrupt event sequence", async () => {
     const fixture = transportFixture();
     let completed = false;
