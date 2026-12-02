@@ -12,6 +12,7 @@ export class FakeCodexTransport {
   private threadId = "thread-1";
   private turnId = "turn-1";
   steerRace = false;
+  onSteer?: (requestId: number) => boolean;
   completeBeforeTurnStartSettles = false;
   initializeError = false;
   failNextTurns = 0;
@@ -124,6 +125,7 @@ export class FakeCodexTransport {
       }
     }
     if (method === "turn/steer") {
+      if (this.onSteer?.(request.id)) return;
       if (this.steerRace) {
         this.complete("first turn done");
         this.turnId = "turn-2";

@@ -187,7 +187,7 @@ It reports sessions analyzed, unread, excluded, export errors, and any dropped f
 ### 10. Commit, then report
 **Uncommitted memory is not part of your future system prompt.** If a commit is blocked, report initialization as incomplete rather than describing working-tree files as live memory.
 
-Review `git status`, then commit with [Commit memory changes](#commit-memory-changes), adding `--author="${AGENT_NAME:-$AGENT_ID} <$AGENT_ID@letta.com>"`. Commit each topic you wrote (identity, preferences, a project) separately, and list the repositories, files, and `sessionId`s its findings came from under `Sources:`. Then confirm the result:
+Review `git status`, then commit with [Commit memory changes](#commit-memory-changes). Commit each topic you wrote (identity, preferences, a project) separately, and list the repositories, files, and `sessionId`s its findings came from under `Sources:`. Then confirm the result:
 
 ```bash
 cd "$MEMORY_DIR"

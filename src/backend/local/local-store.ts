@@ -61,6 +61,12 @@ import {
   localToolArgumentsFromUnknown,
 } from "./local-message";
 import {
+  localImageContentFromLegacyImage,
+  normalizeContent,
+  textContent,
+  textFromContent,
+} from "./local-message-content";
+import {
   getCursor,
   getIncludedMessageTypes,
   getListLimit,
@@ -142,6 +148,7 @@ import type {
 import type { LocalCompiledSystemPrompt } from "./system-prompt-compilation";
 export type { LocalAgentRecord, StoredMessage };
 
+const RESIDENT_WINDOW_LIMIT = 24;
 const DEFAULT_LOCAL_AGENT_NAME = "Letta Code";
 const DEFAULT_LOCAL_MODEL = "local/default";
 const LEGACY_LOCAL_CONTEXT_WINDOW_LIMIT = 128000;
@@ -157,47 +164,6 @@ function optionalString(value: unknown): string | undefined {
 
 function currentIsoTimestamp(): string {
   return new Date().toISOString();
-}
-
-function textContent(text: string) {
-  return [{ type: "text" as const, text }];
-}
-
-function normalizeContent(content: unknown): unknown {
-  if (typeof content === "string") {
-    return textContent(content);
-  }
-  return content;
-}
-
-function localImageContentFromLegacyImage(
-  part: Record<string, unknown>,
-): LocalImageContent | null {
-  if (part.type !== "image" || !isRecord(part.source)) return null;
-  const source = part.source;
-  if (source.type !== "base64") return null;
-  const mediaType = source.media_type;
-  const data = source.data;
-  if (typeof mediaType !== "string" || typeof data !== "string") return null;
-  return { type: "image", mimeType: mediaType, data };
-}
-
-function textFromContent(content: unknown): string {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => {
-        if (!isRecord(part)) return "";
-        if (part.type === "text" && typeof part.text === "string") {
-          return part.text;
-        }
-        return "";
-      })
-      .filter((text) => text.length > 0)
-      .join("\n");
-  }
-  if (content === undefined || content === null) return "";
-  return JSON.stringify(content);
 }
 
 function parseToolInput(input: unknown): unknown {
@@ -235,6 +201,7 @@ export interface LocalStoreOptions {
   storedMessageIdPrefix?: string;
   localMessageIdPrefix?: string;
   residentMessageTailLimit?: number;
+  isConversationBusy?: (key: string) => boolean;
 }
 
 export class LocalBackendNotFoundError extends Error {
@@ -298,6 +265,7 @@ function projectLocalMessageAtSourceIndex(
 }
 
 export class LocalStore {
+  private readonly isConversationBusy?: (key: string) => boolean;
   private readonly storageDir?: string;
   private readonly strictAgentAccess: boolean;
   private readonly strictConversationAccess: boolean;
@@ -363,6 +331,7 @@ export class LocalStore {
     options: LocalStoreOptions = {},
   ) {
     this.storageDir = options.storageDir;
+    this.isConversationBusy = options.isConversationBusy;
     this.strictAgentAccess = options.strictAgentAccess === true;
     this.strictConversationAccess =
       options.strictConversationAccess ?? this.strictAgentAccess;
@@ -449,18 +418,11 @@ export class LocalStore {
     this.loadConversationRecordsFromStorage();
     for (const [key, conversation] of [...this.conversations.entries()]) {
       if (conversation.agent_id === agentId) {
+        this.releaseResidentWindow(key);
         this.conversations.delete(key);
-        this.localMessagesByConversationKey.delete(key);
-        this.loadedConversationKeys.delete(key);
-        this.tailResidentConversationKeys.delete(key);
-        this.residentTailStartIndexByConversationKey.delete(key);
         this.loadRepairedConversationKeys.delete(key);
         this.transcriptMetadataByConversationKey.delete(key);
         this.conversationRecordJsonByKey.delete(key);
-        this.sessionEntryIdsByConversationKey.delete(key);
-        this.sessionEntryIdByMessageIdByConversationKey.delete(key);
-        this.persistedMessageByMessageIdByConversationKey.delete(key);
-        this.lastSessionEntryIdByConversationKey.delete(key);
         if (this.storageDir) {
           rmSync(
             join(this.storageDir, "conversations", encodePathSegment(key)),
@@ -2065,6 +2027,7 @@ export class LocalStore {
     }
     const messages = this.localMessagesByConversationKey.get(key) ?? [];
     this.localMessagesByConversationKey.set(key, messages);
+    this.touchResidentWindow(key);
     return messages;
   }
 
@@ -2148,12 +2111,44 @@ export class LocalStore {
     this.loadedConversationKeys.add(key);
   }
 
+  private touchResidentWindow(key: string): void {
+    const resident = this.tailResidentConversationKeys;
+    if (!resident.delete(key)) return;
+    resident.add(key);
+    for (const candidate of resident) {
+      if (resident.size <= RESIDENT_WINDOW_LIMIT) break;
+      if (
+        candidate === key ||
+        this.isConversationBusy?.(candidate) ||
+        this.loadRepairedConversationKeys.has(candidate)
+      )
+        continue;
+      this.releaseResidentWindow(candidate);
+    }
+  }
+
+  private releaseResidentWindow(key: string): void {
+    const messages = this.localMessagesByConversationKey.get(key) ?? [];
+    this.evictResidentHeadMessages(key, messages);
+    this.localMessagesByConversationKey.delete(key);
+    this.loadedConversationKeys.delete(key);
+    this.tailResidentConversationKeys.delete(key);
+    this.residentTailStartIndexByConversationKey.delete(key);
+    this.unreadTranscriptHeadBytesByKey.delete(key);
+    this.sessionEntryIdsByConversationKey.delete(key);
+    this.sessionEntryIdByMessageIdByConversationKey.delete(key);
+    this.persistedMessageByMessageIdByConversationKey.delete(key);
+    this.lastSessionEntryIdByConversationKey.delete(key);
+    this.compiledSystemPromptByConversationKey.delete(key);
+  }
+
   private markNewConversationResident(key: string): void {
     this.localMessagesByConversationKey.set(key, []);
     if (this.storageDir) {
       this.loadedConversationKeys.delete(key);
       this.tailResidentConversationKeys.add(key);
       this.residentTailStartIndexByConversationKey.set(key, 0);
+      this.touchResidentWindow(key);
       return;
     }
     this.markConversationFullyResident(key);
@@ -2295,6 +2290,7 @@ export class LocalStore {
     const persistedById =
       this.persistedMessageByMessageIdByConversationKey.get(key);
     for (const message of evicted) {
+      this.settledLocalMessageIds.delete(message.id);
       persistedById?.delete(message.id);
       if (!conversation) continue;
       const projected = projectLocalMessageToStoredMessages(
@@ -2598,15 +2594,7 @@ export class LocalStore {
       );
       if (loadedKey !== key) return existing;
       if (existing && cachedJson !== undefined) {
-        this.evictResidentHeadMessages(
-          key,
-          this.localMessagesByConversationKey.get(key) ?? [],
-        );
-        this.localMessagesByConversationKey.delete(key);
-        this.loadedConversationKeys.delete(key);
-        this.tailResidentConversationKeys.delete(key);
-        this.residentTailStartIndexByConversationKey.delete(key);
-        this.unreadTranscriptHeadBytesByKey.delete(key);
+        this.releaseResidentWindow(key);
       }
       return this.cacheConversationRecord(conversationDir, conversation, {
         forceRefresh: true,
