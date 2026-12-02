@@ -550,7 +550,7 @@ describe("TUI memory sync waiting and exit behavior", () => {
         expect(payload).not.toContain("hook-reject-turn-1");
       }
     } finally {
-      rmSync(home, { recursive: true, force: true });
+      await removeTestDir(home);
     }
   }, 30_000);
 });
