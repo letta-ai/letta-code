@@ -35,7 +35,7 @@ import {
 } from "@/cli/app/terminal-commands";
 import {
   projectTranscript,
-  streamBytes,
+  streamActivity,
   TerminalRowLifecycle,
 } from "@/cli/app/terminal-row-lifecycle";
 import type { Approval, Skill, Snapshot } from "@/cli/app/terminal-snapshot";
@@ -124,6 +124,7 @@ export class TerminalSession {
 
   private update(patch: Partial<Snapshot>) {
     this.state = { ...this.state, ...patch };
+    if (!this.state.turnActive) this.state.executionPhase = undefined;
     for (const notify of this.listeners) notify();
   }
 
@@ -317,12 +318,10 @@ export class TerminalSession {
               )
             )
               this.update({ turnBytes: 0 });
-            const bytes = previous === after ? undefined : streamBytes(message);
-            if (bytes !== undefined)
-              this.update({
-                turnActive: true,
-                turnBytes: this.state.turnBytes + bytes,
-              });
+            if (previous !== after) {
+              const activity = streamActivity(message, this.state.turnBytes);
+              if (activity) this.update(activity);
+            }
             this.project(after);
           }
         }

@@ -1,4 +1,4 @@
-import { colors } from "@/cli/components/colors.js";
+import { brandColors } from "@/cli/helpers/brand-colors";
 
 export type ExecutionPhase =
   | "requesting"
@@ -27,16 +27,16 @@ const DEFAULT_TWO_SIDED_OVERLAY_PERIOD_MS = 3000;
 const REQUESTING: PhaseVisual = {
   tickMs: 50,
   direction: "ltr",
-  baseColor: colors.status.processing,
-  shimmerColor: colors.status.processingShimmer,
+  baseColor: brandColors.primaryAccent,
+  shimmerColor: brandColors.primaryAccentLight,
   overlay: null,
 };
 
 const THINKING: PhaseVisual = {
   tickMs: 200,
   direction: "ltr",
-  baseColor: colors.status.processing,
-  shimmerColor: colors.status.processingShimmer,
+  baseColor: brandColors.primaryAccent,
+  shimmerColor: brandColors.primaryAccentLight,
   overlay: "two-sided",
   overlayPeriodMs: 6000,
   hasSweep: false,
@@ -47,24 +47,24 @@ const THINKING: PhaseVisual = {
 const TOOL_USE: PhaseVisual = {
   tickMs: 200,
   direction: "rtl",
-  baseColor: colors.status.processing,
-  shimmerColor: colors.status.processingShimmer,
+  baseColor: brandColors.primaryAccent,
+  shimmerColor: brandColors.primaryAccentLight,
   overlay: "sin-pulse",
 };
 
 const RESPONDING: PhaseVisual = {
   tickMs: 100,
   direction: "rtl",
-  baseColor: colors.status.processing,
-  shimmerColor: colors.status.processingShimmer,
+  baseColor: brandColors.primaryAccent,
+  shimmerColor: brandColors.primaryAccentLight,
   overlay: null,
 };
 
 const DEFAULT_VISUAL: PhaseVisual = {
   tickMs: 120,
   direction: "ltr",
-  baseColor: colors.status.processing,
-  shimmerColor: colors.status.processingShimmer,
+  baseColor: brandColors.primaryAccent,
+  shimmerColor: brandColors.primaryAccentLight,
   overlay: null,
 };
 

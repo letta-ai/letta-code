@@ -40,6 +40,7 @@ export type Snapshot = {
   }[];
   turnBytes: number;
   turnActive: boolean;
+  executionPhase?: import("@/cli/helpers/phase-visuals").ExecutionPhase;
   epoch: number;
   queue: readonly SDKQueueItem[];
   pausedQueueIds?: readonly string[];
