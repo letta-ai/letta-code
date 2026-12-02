@@ -864,6 +864,9 @@ async function connectWithRetry(
   });
 
   socket.on("message", (data: WebSocket.RawData) => {
+    if (data.toString().includes('"app_server_info"')) {
+      logStartupDiagnostic(`control received info frame; currentPair=${isCurrentSocketPair(runtime, socket, streamSocket)}`);
+    }
     if (parseServerLifecycleMessage(data)?.type === "pong") {
       recordListenerPong(runtime, socket);
       return;

@@ -230,7 +230,7 @@ export async function runListenSubcommand(
   telemetry.init({ handleSigint: false });
 
   const logStartup = (event: string) =>
-    writeDiagnostic(2, `teleport diag cli pid=${process.pid} ${event} resources=${process.getActiveResourcesInfo().join(",")}\n`);
+    writeDiagnostic(2, `teleport diag cli pid=${process.pid} ppid=${process.ppid} ${event} resources=${process.getActiveResourcesInfo().join(",")}\n`);
   process.on("beforeExit", (code) => logStartup(`beforeExit ${code}`));
   process.on("exit", (code) => logStartup(`exit ${code}`));
   const originalExit = process.exit.bind(process);

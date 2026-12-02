@@ -454,6 +454,9 @@ export class AppServerClient {
       handler(command);
     }
     this.socket.send(JSON.stringify(command));
+    if ("type" in command && command.type === "app_server_info") {
+      console.info(`teleport diag status send returned at=${Date.now()} state=${this.socket.readyState}`);
+    }
   }
 
   sendRaw(command: AppServerRawCommand): void {
