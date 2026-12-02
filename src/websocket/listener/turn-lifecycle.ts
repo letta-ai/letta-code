@@ -225,6 +225,11 @@ export class TurnLifecycle {
     return true;
   }
 
+  setWorkingDirectory(lease: TurnLease, workingDirectory: string): void {
+    if (this.#state.kind === "active" && this.isCurrent(lease))
+      this.#state = { ...this.#state, workingDirectory };
+  }
+
   setRunId(lease: TurnLease, runId: string | null): boolean {
     if (this.#state.kind !== "active" || !this.isCurrent(lease)) {
       return false;

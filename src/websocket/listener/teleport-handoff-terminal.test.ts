@@ -455,12 +455,16 @@ test("a teleported batch restores its tools and settings and routes approvals an
       runDetachedListenerTask: (_name, task) => {
         tasks.push(task());
       },
-      processIncomingMessage: async (input) => {
-        const lease = runtime.turnLifecycle.begin({
-          origin: "message",
-          workingDirectory: process.cwd(),
-          routingContexts: input.routingContexts,
-        });
+      processIncomingMessage: async (
+        _input,
+        _socket,
+        _runtime,
+        _status,
+        _connection,
+        _batch,
+        lease,
+      ) => {
+        if (!lease) throw new Error("Missing admitted teleport lease");
         const approval = requestApprovalOverWS(
           runtime,
           transport,

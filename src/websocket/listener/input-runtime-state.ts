@@ -13,12 +13,15 @@ export function restoreInputRuntimeState(
     InputCreateMessagePayload,
     "external_tools" | "runtime_settings"
   >,
+  assertTurnOwner?: () => void,
 ): Promise<void> | undefined {
+  assertTurnOwner?.();
   const scope = {
     agent_id: scopedRuntime.agentId,
     conversation_id: scopedRuntime.conversationId,
   };
   const register = () => {
+    assertTurnOwner?.();
     const tools = fields.external_tools;
     if (tools)
       registerRuntimeExternalTools(
@@ -37,7 +40,7 @@ export function restoreInputRuntimeState(
   ) {
     const applying = applyInputRuntimeSettings(
       settings,
-      { runtime: scopedRuntime.listener, socket },
+      { runtime: scopedRuntime.listener, socket, assertTurnOwner },
       scope,
       scopedRuntime,
     )

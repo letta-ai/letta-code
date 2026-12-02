@@ -53,6 +53,7 @@ import type {
 } from "./types";
 
 type RuntimeSettingsContext = {
+  assertTurnOwner?: () => void;
   runtime: ListenerRuntime;
   socket: import("@/websocket/listener/transport").ListenerTransport;
 };
@@ -362,7 +363,8 @@ async function applyRuntimeStartState(
 ): Promise<void> {
   if (parsed.execution_settings !== undefined) {
     if (
-      (scopedRuntime.turnLifecycle.kind !== "idle" ||
+      ((scopedRuntime.turnLifecycle.kind !== "idle" &&
+        !context.assertTurnOwner) ||
         scopedRuntime.queueRuntime.length > 0) &&
       JSON.stringify(scopedRuntime.executionSettings) !==
         JSON.stringify(parsed.execution_settings)
@@ -462,6 +464,7 @@ async function applyRuntimeStartState(
       emitStatus: false,
       statusRuntime: scopedRuntime,
       statusSocket: context.socket,
+      assertTurnOwner: context.assertTurnOwner,
     });
   }
 }
@@ -480,9 +483,12 @@ export async function applyInputRuntimeSettings(
     const conversation = await getBackend().retrieveConversation(
       scope.conversation_id,
     );
+    context.assertTurnOwner?.();
     await applyRuntimeStartConversationSourceTags(settings, conversation);
   }
+  context.assertTurnOwner?.();
   await applyRuntimeStartState(settings, context, scope, scopedRuntime);
+  context.assertTurnOwner?.();
   scopedRuntime.inputRuntimeSettings = settings;
 }
 
