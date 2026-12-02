@@ -3,26 +3,26 @@
   "properties": {
     "description": {
       "type": "string",
-      "description": "A short title for the errand, which the user sees."
+      "description": "Short title shown to the user."
     },
     "prompt": {
       "type": "string",
-      "description": "What to do. When forking, you can omit this and use the description as the assignment."
+      "description": "Instructions for the parallel work. When forking, omit to use the title as the assignment."
     },
     "subagent_type": {
       "type": "string",
-      "description": "A preset from Available Agents, such as recall. The preset decides whether the helper forks. Omit it for a general helper."
+      "description": "Choose a preset from Available Agents or omit for a general worker. The preset decides whether to fork."
     },
     "fork_context": {
       "type": "boolean",
       "default": true,
-      "description": "Whether the helper starts from a copy of this conversation. Ignored when subagent_type is set."
+      "description": "Set false to start a fresh worker. Presets decide their own fork behavior."
     },
     "timeout_seconds": {
       "type": "integer",
       "enum": [120, 300],
       "default": 120,
-      "description": "Wall-clock limit for the errand in seconds, including startup. Use 300 for errands you expect to run long, such as a large download."
+      "description": "Wall-clock limit in seconds, including startup. Choose 300 if the work needs longer."
     }
   },
   "required": ["description"],

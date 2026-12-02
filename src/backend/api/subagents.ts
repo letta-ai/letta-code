@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { debugLog } from "@/utils/debug";
 import { apiRequest } from "./request";
@@ -19,7 +20,11 @@ export interface SubagentLinks {
 interface SubagentUpdate extends SubagentLinks {
   status: PersistedSubagentStatus;
   archived?: boolean;
+  report?: string;
+  run_start?: true;
 }
+
+const MAX_RUN_REPORT_CHARS = 4_000;
 
 export interface SubagentSpawn extends SubagentLinks {
   description: string;
@@ -38,6 +43,7 @@ export interface SubagentSpawn extends SubagentLinks {
 }
 
 interface SubagentRecord extends SubagentUpdate {
+  run_id?: string | null;
   subagent_id: string;
   description: string;
   harness: string;
@@ -126,25 +132,44 @@ export function createSubagentWriter(
       actingUserId,
       signal: AbortSignal.timeout(15_000),
     },
-  ).then((row) => row.subagent_id);
-  return subagentWriter(record, actingUserId);
+  );
+  return subagentRunWriter(record, actingUserId, false);
 }
 
-function subagentWriter(
-  record: Promise<string | undefined>,
-  actingUserId?: string | null,
+function subagentRunWriter(
+  record: Promise<SubagentRecord | undefined>,
+  actingUserId: string | null | undefined,
+  reopen: boolean,
 ): (change: SubagentUpdate) => void {
-  return queueSubagentUpdates(record, (id, change) =>
-    apiRequest(
-      "PATCH",
-      `/v1/subagents/${encodeURIComponent(id)}`,
-      { ...change },
-      {
-        actingUserId,
-        signal: AbortSignal.timeout(15_000),
-      },
-    ),
+  const runId = randomUUID();
+  const update = queueSubagentUpdates(
+    record.then((row) => row?.subagent_id),
+    async (id, { report, ...change }) => {
+      const previousRunId = change.run_start
+        ? (await record)?.run_id
+        : undefined;
+      return apiRequest(
+        "PATCH",
+        `/v1/subagents/${encodeURIComponent(id)}`,
+        {
+          ...change,
+          run_id: runId,
+          ...(change.run_start && { expected_run_id: previousRunId ?? null }),
+          ...(report ? { report: report.slice(0, MAX_RUN_REPORT_CHARS) } : {}),
+        },
+        {
+          actingUserId,
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+    },
   );
+  update({
+    status: "running",
+    run_start: true,
+    ...(reopen ? { archived: false } : {}),
+  });
+  return update;
 }
 
 export function resumeSubagentWriter(
@@ -172,11 +197,10 @@ export function resumeSubagentWriter(
       const match = records
         .filter(matches)
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
-      if (match) return match.subagent_id;
+      if (match) return match;
     }
     return undefined;
   })();
-  const update = subagentWriter(record, actingUserId);
-  update({ status: "running", archived: false });
+  const update = subagentRunWriter(record, actingUserId, true);
   return { update, found: record.then(Boolean, () => false) };
 }

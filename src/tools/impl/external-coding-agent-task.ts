@@ -53,10 +53,10 @@ export function trackExternalFollowupCompletion(args: {
               : args.parentScope.actingUserId,
           );
           let stopped = false;
-          return (state) => {
+          return (state, report) => {
             const status = stopped ? "stopped" : persistedSubagentStatus(state);
             stopped = status === "stopped";
-            writer?.update({ status, worker_session_id: args.agentId });
+            writer?.update({ status, worker_session_id: args.agentId, report });
           };
         },
     taskId: args.taskId,
