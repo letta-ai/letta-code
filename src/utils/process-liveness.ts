@@ -65,6 +65,7 @@ export async function getProcessStartTime(pid: number): Promise<string | null> {
 export function getProcessStartTimeSync(pid: number): string | null {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   const { command, args, env } = buildStartTimeCommand(pid);
+  const start = Date.now();
   try {
     const stdout = execFileSync(command, args, {
       ...(env ? { env } : {}),
@@ -74,8 +75,11 @@ export function getProcessStartTimeSync(pid: number): string | null {
       windowsHide: true,
     });
     const started = stdout.trim();
+    console.error("DIAGNOSTIC sync", {elapsed: Date.now()-start, length: stdout.length, pid});
     return started.length > 0 ? started : null;
-  } catch {
+  } catch (error) {
+    const e = error as NodeJS.ErrnoException & {status?: number; signal?: string};
+    console.error("DIAGNOSTIC sync error", {elapsed: Date.now()-start, message: e.message, code:e.code, signal:e.signal, status:e.status});
     return null;
   }
 }

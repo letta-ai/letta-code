@@ -1,0 +1,22 @@
+name: Diagnose Windows start time
+on:
+  push:
+    branches: [debug/windows-start-time-971b9c63]
+permissions:
+  contents: read
+jobs:
+  reproduce:
+    runs-on: windows-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Compare independent Bun processes
+        shell: bash
+        run: |
+          set +e
+          bun test src/agent/memory-filesystem-subagent.test.ts src/agent/models-auto.integration.test.ts src/agent/send-message-stream-cloud-shutdown-retry.test.ts src/channels/discord-config.test.ts src/channels/interactive.test.ts src/channels/whatsapp-session.test.ts src/channels/xml-discord.test.ts src/cli/reflection-transcript.test.ts src/cli/tui-memory-sync.test.ts src/tools/bash-background.test.ts src/tools/external-tool-background.test.ts src/tools/send-agent-message.test.ts src/utils/disk-reserve.test.ts src/utils/process-liveness.test.ts --timeout 15000
+          bun test src/utils/process-liveness.test.ts --timeout 15000
+          bun test src/cli/tui-memory-sync.test.ts src/utils/process-liveness.test.ts --timeout 15000
