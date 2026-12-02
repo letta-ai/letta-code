@@ -2356,6 +2356,8 @@ Set how full the context window gets before Claude Code [compacts automatically]
 
 The [`/autocompact`](https://code.claude.com/docs/en/commands#all-commands) command saves a window for the current model under [`modelSettings`](#modelsettings), which takes precedence over this key in the same file for that model. [Set the auto-compact window](https://code.claude.com/docs/en/model-config.md#set-the-auto-compact-window) covers how the command, flag, variable, and setting interact.
 
+To change the current model's window from a terminal session, you can also run `/config` and pick a size in the **Auto-compact window** row. Claude Code saves your choice for that model under [`modelSettings`](#modelsettings). The row requires Claude Code v2.1.334 or later.
+
 ### `autoMemoryDirectory`
 
 Store [auto memory](https://code.claude.com/docs/en/memory.md#storage-location) in a directory of your choice instead of the per-project default.

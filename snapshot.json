@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "candidate_id": "claude@2.1.334:docs:41aa49c2c3cc3964d95c13c185d613bf4a3edc1b330f8d8febd292521399889f:runtime:14cc7a4d3e6bc69a881e84d7a56a38c8bc056243256305ba42cff778d74680ba",
+  "candidate_id": "claude@2.1.334:docs:e4297000903c7eb86dfbc5b07dd8badf41b70121e2d63d1b9017cd41951c5815:runtime:0286c0aca572f3db694884c5a5017167b5ae6a9d005fcb1a38b47bbb138bcd3d",
   "package_version": "2.1.334",
   "npm_integrity": "sha512-yMCkuvXBNicF9La9cXZyo2J1Szz1tbiihk5Bu9bGf5+QkC+xvd7ECx5UEuHVFY/f8w+pVN90HRKyWYtyMZuHRw==",
   "npm_published_at": "2026-12-01T18:55:49.579Z",
@@ -722,7 +722,7 @@
       },
       "https://code.claude.com/docs/en/hooks.md": {
         "url": "https://code.claude.com/docs/en/hooks.md",
-        "hash": "29f0ff4e32329d542c5523c7af0142613255f6e56a74516343b47b563a87188b",
+        "hash": "a45168df9cadfa9de2d07f35fd887b09f73133b2364e747767b156ff5d64c3a9",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/hooks.md"
       },
@@ -1214,7 +1214,7 @@
       },
       "https://code.claude.com/docs/en/settings-reference.md": {
         "url": "https://code.claude.com/docs/en/settings-reference.md",
-        "hash": "5957af26e4caecdde14af01ace05b0496bff8461a16595e2f5024997b8902ae6",
+        "hash": "f23bc840d2771a789ad06379a6d6cfdeda900d580733838634e33e60967535d3",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/settings-reference.md"
       },
@@ -1280,7 +1280,7 @@
       },
       "https://code.claude.com/docs/en/tools-reference.md": {
         "url": "https://code.claude.com/docs/en/tools-reference.md",
-        "hash": "085163b701fcca1c5d93e61b85ac79bc534ec602bb9ee03f3a1365e3fa0a9ab2",
+        "hash": "57449e49aef768429a3b0c2c83626d68ef0a2c0b21c777b2e99da923af3ee8dd",
         "watched": true,
         "source_path": "sources/code.claude.com/docs/en/tools-reference.md"
       },
@@ -1345,7 +1345,7 @@
         "source_path": "sources/raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md"
       }
     },
-    "digest": "41aa49c2c3cc3964d95c13c185d613bf4a3edc1b330f8d8febd292521399889f"
+    "digest": "e4297000903c7eb86dfbc5b07dd8badf41b70121e2d63d1b9017cd41951c5815"
   },
   "runtime": {
     "probe_contract_version": 2,
@@ -1355,7 +1355,7 @@
     "help_hash": "79dff27faa3cc2062ff5bdc5e744fc66f27c1ac1345760113bc394de2c34c472",
     "doctor": {
       "exit_code": 0,
-      "summary": "Claude Code doctor\nRunning: npm-global (<version>)\nCommit: <commit>\nPlatform: linux-x64\nPath: /watch/install/node_modules/@anthropic-ai/claude-code/bin/claude.exe\nConfig install method: not set\nSearch: OK (bundled)\nAuto-updates: disabled (set by env: DISABLE_UPDATES)\nAuto-update channel: latest\nLast update attempt: none recorded\nManaged settings (remote): not fetched — no usable credentials for the settings fetch\nOrganization policy: not fetched: no API key or claude.ai sign-in for the policy lookup (apiKeyHelper keys are not used for it)\nAPI connectivity\n- API (api.anthropic.com): answered HTTP 200 in 30 ms\n- Sign-in (platform.claude.com): answered HTTP 200 in 38 ms\n- ANTHROPIC_BASE_URL: not set · NODE_EXTRA_CA_CERTS: not set · CLAUDE_CODE_CLIENT_CERT: not set\nRemote Control\nRemote Control requires a claude.ai subscription. Run claude auth login to sign in with your claude.ai account.\n- Not signed in to claude.ai\n- claude.ai subscription auth not active\n- Sign-in is missing the user:profile scope\n- Organization not found\n- Remote Control availability could not be verified (no server response this session)\nNo installation issues found.\nFor a full setup checkup that can also fix issues, run /doctor in a Claude Code session on this machine."
+      "summary": "Claude Code doctor\nRunning: npm-global (<version>)\nCommit: <commit>\nPlatform: linux-x64\nPath: /watch/install/node_modules/@anthropic-ai/claude-code/bin/claude.exe\nConfig install method: not set\nSearch: OK (bundled)\nAuto-updates: disabled (set by env: DISABLE_UPDATES)\nAuto-update channel: latest\nLast update attempt: none recorded\nManaged settings (remote): not fetched — no usable credentials for the settings fetch\nOrganization policy: not fetched: no API key or claude.ai sign-in for the policy lookup (apiKeyHelper keys are not used for it)\nAPI connectivity\n- API (api.anthropic.com): answered HTTP 200 in 110 ms\n- Sign-in (platform.claude.com): answered HTTP 200 in 113 ms\n- ANTHROPIC_BASE_URL: not set · NODE_EXTRA_CA_CERTS: not set · CLAUDE_CODE_CLIENT_CERT: not set\nRemote Control\nRemote Control requires a claude.ai subscription. Run claude auth login to sign in with your claude.ai account.\n- Not signed in to claude.ai\n- claude.ai subscription auth not active\n- Sign-in is missing the user:profile scope\n- Organization not found\n- Remote Control availability could not be verified (no server response this session)\nNo installation issues found.\nFor a full setup checkup that can also fix issues, run /doctor in a Claude Code session on this machine."
     },
     "auto_mode_defaults": {
       "allow": [
@@ -1585,7 +1585,7 @@
           {
             "name": "TaskCreate",
             "input": {
-              "description": "Probe task for exercising task tools.",
+              "description": "Probe task for exercising task tool metadata handling.",
               "metadata": {
                 "keep": "yes",
                 "probe": "remove"
@@ -1636,7 +1636,7 @@
         "tool_results": [
           "Task #1 created successfully: probe-task",
           "Updated task #1 metadata",
-          "Task #1: probe-task\nStatus: pending\nDescription: Probe task for exercising task tools.",
+          "Task #1: probe-task\nStatus: pending\nDescription: Probe task for exercising task tool metadata handling.",
           "Updated task #1 deleted",
           "Task not found",
           "No tasks found"
@@ -1645,10 +1645,10 @@
         "error": null
       }
     ],
-    "digest": "14cc7a4d3e6bc69a881e84d7a56a38c8bc056243256305ba42cff778d74680ba"
+    "digest": "0286c0aca572f3db694884c5a5017167b5ae6a9d005fcb1a38b47bbb138bcd3d"
   },
-  "fetched_at": "2026-12-02T12:33:17.536Z",
-  "workflow_run_url": "https://github.com/letta-ai/letta-code/actions/runs/46882042768",
-  "state_commit_parent": "4e08f417255334b3a07666e33eae5b5463eb1060",
-  "analysis_parent_sha": "4e08f417255334b3a07666e33eae5b5463eb1060"
+  "fetched_at": "2026-12-02T14:28:21.818Z",
+  "workflow_run_url": "https://github.com/letta-ai/letta-code/actions/runs/46902643895",
+  "state_commit_parent": "8aecbb2158c8d70df2d91b7131a55680bbec98af",
+  "analysis_parent_sha": "8aecbb2158c8d70df2d91b7131a55680bbec98af"
 }
