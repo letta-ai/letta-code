@@ -1,9 +1,17 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getMemoryConflictSummary } from "@/agent/memory-git";
 import { claimMemoryOperation } from "@/agent/memory-operation";
+import { syncMemoryRepo } from "@/agent/memory-sync";
 import {
   createReflectionMemoryWorktree,
   type ReflectionMemoryWorktree,
@@ -14,6 +22,10 @@ import {
   isAutomaticReflectionSuppressed,
 } from "@/cli/helpers/reflection-launcher";
 import { telemetry } from "@/telemetry";
+
+const REMOTE_BACKEND = {
+  capabilities: { remoteMemfs: true, localMemfs: false },
+};
 
 let tempDir: string;
 let memoryDir: string;
@@ -103,7 +115,7 @@ afterEach(() => {
 });
 
 describe("reflection worktree completion messaging", () => {
-  test("explicit integration can edit, commit, and merge in its conversation", async () => {
+  test("explicit integration edits in the worktree and lets the harness land into live memory", async () => {
     const worktree = await createReflectionMemoryWorktree({
       parentMemoryDir: memoryDir,
     });
@@ -122,12 +134,6 @@ describe("reflection worktree completion messaging", () => {
         );
         git(worktree.worktreeDir, ["add", "reflection.md"]);
         git(worktree.worktreeDir, ["commit", "-m", "review reflection"]);
-        git(memoryDir, [
-          "merge",
-          worktree.branchName,
-          "-m",
-          "merge reflection",
-        ]);
         return {
           success: true,
           conversationId: "conv-review",
@@ -137,6 +143,9 @@ describe("reflection worktree completion messaging", () => {
 
     expect(result.integration.status).toBe("merged");
     expect(result.integration.commitCount).toBe(2);
+    expect(readFileSync(join(memoryDir, "reflection.md"), "utf-8")).toBe(
+      "reviewed\n",
+    );
     expect(result.integrationConversationId).toBe("conv-review");
     expect(updateIntegrationConversation).toHaveBeenCalledWith("conv-review", {
       summary: "Reflection integration (reflection agent-reflection-test)",
@@ -145,7 +154,7 @@ describe("reflection worktree completion messaging", () => {
     expect(existsSync(worktree.worktreeDir)).toBe(false);
   });
 
-  test("explicit integration pushes its merge from the lease holder", async () => {
+  test("explicit integration approves without extra commits and pushes after releasing the lease", async () => {
     const worktree = await createReflectionMemoryWorktree({
       parentMemoryDir: memoryDir,
     });
@@ -158,16 +167,10 @@ describe("reflection worktree completion messaging", () => {
     let leaseFreeAtSync = false;
     const result = await finalizeLaunch(worktree, true, {
       mergePolicy: "explicit",
-      runExplicitIntegration: async () => {
-        git(memoryDir, [
-          "merge",
-          "--no-ff",
-          worktree.branchName,
-          "-m",
-          "merge reflection",
-        ]);
-        return { success: true, conversationId: "conv-review" };
-      },
+      runExplicitIntegration: async () => ({
+        success: true,
+        conversationId: "conv-review",
+      }),
       syncIntegratedMemory: async (agentId, options) => {
         synced.push(`${agentId}:${options?.memoryDir}`);
         worktreeGoneAtSync = !existsSync(worktree.worktreeDir);
@@ -182,12 +185,15 @@ describe("reflection worktree completion messaging", () => {
     });
 
     expect(result.integration.status).toBe("merged");
+    expect(readFileSync(join(memoryDir, "reflection.md"), "utf-8")).toBe(
+      "draft\n",
+    );
     expect(synced).toEqual([`agent-test:${memoryDir}`]);
     expect(worktreeGoneAtSync).toBe(true);
     expect(leaseFreeAtSync).toBe(true);
   });
 
-  test("explicit integration failure cleans up for transcript retry", async () => {
+  test("explicit integration failure cleans up for transcript retry without mutating live memory", async () => {
     const worktree = await createReflectionMemoryWorktree({
       parentMemoryDir: memoryDir,
     });
@@ -207,15 +213,23 @@ describe("reflection worktree completion messaging", () => {
     });
 
     expect(result.integration.status).toBe("failed");
+    expect(result.integration.failurePhase).toBe("integration");
     expect(result.completionSuccess).toBe(false);
     expect(result.completionMessage).toContain("integration interrupted");
     expect(result.completionMessage).toContain("transcript can be retried");
+    expect(existsSync(join(memoryDir, "reflection.md"))).toBe(false);
     expect(existsSync(worktree.worktreeDir)).toBe(false);
     expect(updateIntegrationConversation).not.toHaveBeenCalled();
     expect(telemetryState.events).toHaveLength(1);
   });
 
-  test("verified agent merge succeeds even if its process reports an error", async () => {
+  test("explicit integration does not hold the memory lock while running and merges concurrent live commits", async () => {
+    const remoteDir = join(tempDir, "remote.git");
+    git(tempDir, ["init", "--bare", "-b", "main", remoteDir]);
+    git(memoryDir, ["remote", "add", "origin", remoteDir]);
+    git(memoryDir, ["push", "-q", "-u", "origin", "main"]);
+    git(remoteDir, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+
     const worktree = await createReflectionMemoryWorktree({
       parentMemoryDir: memoryDir,
     });
@@ -223,22 +237,211 @@ describe("reflection worktree completion messaging", () => {
     git(worktree.worktreeDir, ["add", "reflection.md"]);
     git(worktree.worktreeDir, ["commit", "-m", "reflection"]);
 
-    const result = await finalizeLaunch(worktree, true, {
+    let markEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+    let releaseIntegration!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseIntegration = resolve;
+    });
+
+    const pending = finalizeLaunch(worktree, true, {
       mergePolicy: "explicit",
+      syncIntegratedMemory: async () => ({
+        status: "pushed",
+        summary: "Pushed",
+      }),
       runExplicitIntegration: async () => {
-        git(memoryDir, [
-          "merge",
-          worktree.branchName,
-          "-m",
-          "merge reflection",
-        ]);
-        return { success: false, error: "output stream closed" };
+        markEntered();
+        await gate;
+        writeFileSync(
+          join(worktree.worktreeDir, "reflection.md"),
+          "reviewed\n",
+        );
+        git(worktree.worktreeDir, ["add", "reflection.md"]);
+        git(worktree.worktreeDir, ["commit", "-m", "review reflection"]);
+        return { success: true, conversationId: "conv-review" };
       },
     });
 
+    await entered;
+
+    const release = await claimMemoryOperation(memoryDir);
+    expect(release).not.toBeNull();
+    await release?.();
+
+    writeParentMemoryFile("foreground.md", "mid-integration\n");
+    git(memoryDir, ["add", "foreground.md"]);
+    git(memoryDir, ["commit", "-m", "foreground update"]);
+    const foregroundSha = git(memoryDir, ["rev-parse", "HEAD"]).trim();
+
+    const syncResult = await syncMemoryRepo({
+      agentId: "agent-test",
+      repoDir: memoryDir,
+      backend: REMOTE_BACKEND,
+      token: "test-token",
+    });
+    expect(syncResult.status).toBe("pushed");
+    expect(git(remoteDir, ["rev-parse", "main"]).trim()).toBe(foregroundSha);
+
+    releaseIntegration();
+    const result = await pending;
+
     expect(result.integration.status).toBe("merged");
     expect(result.completionSuccess).toBe(true);
+    expect(readFileSync(join(memoryDir, "reflection.md"), "utf-8")).toBe(
+      "reviewed\n",
+    );
+    expect(readFileSync(join(memoryDir, "foreground.md"), "utf-8")).toBe(
+      "mid-integration\n",
+    );
+    expect(git(memoryDir, ["rev-parse", "HEAD^1"]).trim()).toBe(foregroundSha);
+    expect(git(memoryDir, ["status", "--porcelain"]).trim()).toBe("");
+    expect(await getMemoryConflictSummary(memoryDir)).toBeNull();
     expect(existsSync(worktree.worktreeDir)).toBe(false);
+  });
+
+  test("concurrent conflicting commit on live main during explicit integration fails cleanly without leaving live mid-merge", async () => {
+    const worktree = await createReflectionMemoryWorktree({
+      parentMemoryDir: memoryDir,
+    });
+    writeFileSync(join(worktree.worktreeDir, "persona.md"), "reflection\n");
+    git(worktree.worktreeDir, ["add", "persona.md"]);
+    git(worktree.worktreeDir, ["commit", "-m", "reflection"]);
+
+    let markEntered!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      markEntered = resolve;
+    });
+    let releaseIntegration!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseIntegration = resolve;
+    });
+
+    const pending = finalizeLaunch(worktree, true, {
+      mergePolicy: "explicit",
+      runExplicitIntegration: async () => {
+        markEntered();
+        await gate;
+        writeFileSync(
+          join(worktree.worktreeDir, "persona.md"),
+          "reviewed reflection\n",
+        );
+        git(worktree.worktreeDir, ["add", "persona.md"]);
+        git(worktree.worktreeDir, ["commit", "-m", "review reflection"]);
+        return { success: true, conversationId: "conv-review" };
+      },
+    });
+
+    await entered;
+    writeParentMemoryFile("persona.md", "concurrent main\n");
+    git(memoryDir, ["add", "persona.md"]);
+    git(memoryDir, ["commit", "-m", "concurrent main edit"]);
+    const concurrentSha = git(memoryDir, ["rev-parse", "HEAD"]).trim();
+
+    releaseIntegration();
+    const result = await pending;
+
+    expect(result.integration.status).toBe("merge_conflict");
+    expect(result.completionSuccess).toBe(false);
+    expect(git(memoryDir, ["rev-parse", "HEAD"]).trim()).toBe(concurrentSha);
+    expect(readFileSync(join(memoryDir, "persona.md"), "utf-8")).toBe(
+      "concurrent main\n",
+    );
+    expect(git(memoryDir, ["status", "--porcelain"]).trim()).toBe("");
+    expect(await getMemoryConflictSummary(memoryDir)).toBeNull();
+    expect(existsSync(worktree.worktreeDir)).toBe(false);
+  });
+
+  test("explicit integration prepares pre-existing main conflict in the worktree, runs unlocked, and lands the resolution", async () => {
+    const worktree = await createReflectionMemoryWorktree({
+      parentMemoryDir: memoryDir,
+    });
+    writeFileSync(join(worktree.worktreeDir, "persona.md"), "reflection\n");
+    git(worktree.worktreeDir, ["add", "persona.md"]);
+    git(worktree.worktreeDir, ["commit", "-m", "reflection"]);
+
+    writeParentMemoryFile("persona.md", "parent\n");
+    git(memoryDir, ["add", "persona.md"]);
+    git(memoryDir, ["commit", "-m", "parent"]);
+    const parentSha = git(memoryDir, ["rev-parse", "HEAD"]).trim();
+
+    let sawConflictSummary = false;
+    let leaseFreeDuringIntegration = false;
+    let liveCleanDuringIntegration = false;
+    const result = await finalizeLaunch(worktree, true, {
+      mergePolicy: "explicit",
+      syncIntegratedMemory: async () => ({
+        status: "pushed",
+        summary: "Pushed",
+      }),
+      runExplicitIntegration: async ({ prepared }) => {
+        sawConflictSummary = Boolean(prepared?.conflictSummary);
+        const release = await claimMemoryOperation(memoryDir);
+        leaseFreeDuringIntegration = release !== null;
+        await release?.();
+        liveCleanDuringIntegration =
+          (await getMemoryConflictSummary(memoryDir)) === null &&
+          git(memoryDir, ["status", "--porcelain"]).trim() === "";
+        writeFileSync(
+          join(worktree.worktreeDir, "persona.md"),
+          "resolved parent and reflection\n",
+        );
+        git(worktree.worktreeDir, ["add", "persona.md"]);
+        git(worktree.worktreeDir, ["commit", "-m", "resolve conflict"]);
+        return { success: true, conversationId: "conv-review" };
+      },
+    });
+
+    expect(sawConflictSummary).toBe(true);
+    expect(leaseFreeDuringIntegration).toBe(true);
+    expect(liveCleanDuringIntegration).toBe(true);
+    expect(result.integration.status).toBe("merged");
+    expect(result.completionSuccess).toBe(true);
+    expect(readFileSync(join(memoryDir, "persona.md"), "utf-8")).toBe(
+      "resolved parent and reflection\n",
+    );
+    expect(git(memoryDir, ["rev-parse", "HEAD^1"]).trim()).toBe(parentSha);
+    expect(existsSync(worktree.worktreeDir)).toBe(false);
+  });
+
+  test("explicit integration returns merge_conflict if a prepared conflict is left unresolved or aborted", async () => {
+    for (const action of ["leave", "abort"] as const) {
+      const worktree = await createReflectionMemoryWorktree({
+        parentMemoryDir: memoryDir,
+      });
+      writeFileSync(
+        join(worktree.worktreeDir, "persona.md"),
+        `reflection-${action}\n`,
+      );
+      git(worktree.worktreeDir, ["add", "persona.md"]);
+      git(worktree.worktreeDir, ["commit", "-m", `reflection ${action}`]);
+
+      writeParentMemoryFile("persona.md", `parent-${action}\n`);
+      git(memoryDir, ["add", "persona.md"]);
+      git(memoryDir, ["commit", "-m", `parent ${action}`]);
+      const parentSha = git(memoryDir, ["rev-parse", "HEAD"]).trim();
+
+      const result = await finalizeLaunch(worktree, true, {
+        mergePolicy: "explicit",
+        runExplicitIntegration: async () => {
+          if (action === "abort") {
+            git(worktree.worktreeDir, ["merge", "--abort"]);
+          }
+          return { success: true };
+        },
+      });
+
+      expect(result.integration.status).toBe("merge_conflict");
+      expect(result.completionSuccess).toBe(false);
+      expect(git(memoryDir, ["rev-parse", "HEAD"]).trim()).toBe(parentSha);
+      expect(readFileSync(join(memoryDir, "persona.md"), "utf-8")).toBe(
+        `parent-${action}\n`,
+      );
+      expect(await getMemoryConflictSummary(memoryDir)).toBeNull();
+      expect(existsSync(worktree.worktreeDir)).toBe(false);
+    }
   });
 
   test("explicit integration cleans up uncommitted edits for retry", async () => {
@@ -264,22 +467,25 @@ describe("reflection worktree completion messaging", () => {
     expect(telemetryState.events).toHaveLength(1);
   });
 
-  test("explicit integration cleans up when the agent did not merge", async () => {
+  test("explicit integration preserves overlapping uncommitted parent edits as parent_dirty", async () => {
     const worktree = await createReflectionMemoryWorktree({
       parentMemoryDir: memoryDir,
     });
     writeFileSync(join(worktree.worktreeDir, "reflection.md"), "draft\n");
     git(worktree.worktreeDir, ["add", "reflection.md"]);
     git(worktree.worktreeDir, ["commit", "-m", "reflection"]);
+    writeParentMemoryFile("reflection.md", "uncommitted parent edit\n");
 
     const result = await finalizeLaunch(worktree, true, {
       mergePolicy: "explicit",
       runExplicitIntegration: async () => ({ success: true }),
     });
 
-    expect(result.integration.status).toBe("failed");
+    expect(result.integration.status).toBe("parent_dirty");
     expect(result.completionSuccess).toBe(false);
-    expect(result.completionMessage).toContain("did not merge");
+    expect(readFileSync(join(memoryDir, "reflection.md"), "utf-8")).toBe(
+      "uncommitted parent edit\n",
+    );
     expect(existsSync(worktree.worktreeDir)).toBe(false);
   });
 
