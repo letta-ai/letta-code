@@ -31,6 +31,7 @@ import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { LISTENER_CONNECTION_ENV } from "@/utils/subagent-launch-marker";
+import { applyMemoryGitIdentityEnv } from "./memory-git-identity";
 import { getRipgrepBinDir } from "./ripgrep-manager.js";
 
 function getPackageNodeModulesDir(): string | undefined {
@@ -482,6 +483,28 @@ export function getShellEnv(): NodeJS.ProcessEnv {
         }
       }
     } catch {}
+
+    const memoryIdentityDirs: string[] = [];
+    if (env.MEMORY_DIR) {
+      memoryIdentityDirs.push(env.MEMORY_DIR);
+    }
+    const parentAgentIdForGit = executionEnv.LETTA_PARENT_AGENT_ID?.trim();
+    if (parentAgentIdForGit) {
+      try {
+        memoryIdentityDirs.push(
+          getScopedMemoryFilesystemRoot(parentAgentIdForGit),
+        );
+      } catch {}
+    }
+    if (memoryIdentityDirs.length > 0) {
+      applyMemoryGitIdentityEnv({
+        env,
+        authorName: agentName || exportedAgentId,
+        authorEmail: `${exportedAgentId}@letta.com`,
+        memoryDirs: memoryIdentityDirs,
+        appendGitConfig: appendGitConfigEnv,
+      });
+    }
   }
   let convId: string | undefined;
   try {
