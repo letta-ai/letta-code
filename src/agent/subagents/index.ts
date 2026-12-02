@@ -58,6 +58,7 @@ export interface SubagentResult {
   report: string;
   success: boolean;
   error?: string;
+  errorCode?: string;
   totalTokens?: number;
   stepCount?: number;
   durationMs?: number;

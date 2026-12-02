@@ -20,6 +20,7 @@ import {
   readString,
   TOOL_ITEM_TYPES,
   textInput,
+  turnFailureCode,
   turnFailureMessage,
   turnReport,
 } from "./codex-app-server-payloads";
@@ -472,7 +473,10 @@ function settleTurn(
       success: completed,
       ...(completed
         ? {}
-        : { error: failure ?? `Codex turn ${status ?? "failed"}` }),
+        : {
+            error: failure ?? `Codex turn ${status ?? "failed"}`,
+            errorCode: turnFailureCode(turnError, waiter.errors),
+          }),
       durationMs: Date.now() - waiter.startedAt,
     },
     capacityFailure:
