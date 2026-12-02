@@ -1,3 +1,4 @@
+import { writeSync as writeDiagnostic } from "node:fs";
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import { render } from "ink";
@@ -228,6 +229,15 @@ export async function runListenSubcommand(
   telemetry.setSurface(getListenerTelemetrySurface());
   telemetry.init({ handleSigint: false });
 
+  const logStartup = (event: string) =>
+    writeDiagnostic(2, `teleport diag cli pid=${process.pid} ${event} resources=${process.getActiveResourcesInfo().join(",")}\n`);
+  process.on("beforeExit", (code) => logStartup(`beforeExit ${code}`));
+  process.on("exit", (code) => logStartup(`exit ${code}`));
+  const originalExit = process.exit.bind(process);
+  process.exit = (...args) => {
+    logStartup(`explicit exit ${args[0]} ${new Error().stack}`);
+    return originalExit(...args);
+  };
   let isShuttingDown = false;
   let manualListenerLock: ManualListenerLockHandle | null = null;
   let channelGatewaySupervisor: ChannelGatewaySupervisor | null = null;
@@ -260,6 +270,7 @@ export async function runListenSubcommand(
   const handleShutdownSignal = async (
     signal: "SIGINT" | "SIGHUP" | "SIGTERM",
   ): Promise<void> => {
+    logStartup(`shutdown signal ${signal}`);
     if (isShuttingDown) return;
     isShuttingDown = true;
     try {
@@ -681,6 +692,7 @@ export async function runListenSubcommand(
       },
     });
 
+    logStartup(`registered ${connectionId}`);
     sessionLog.log(`Registered: connectionId=${connectionId}`);
     sessionLog.log(`wsUrl: ${wsUrl}`);
 
@@ -692,7 +704,9 @@ export async function runListenSubcommand(
       console.log("");
     }
 
+    logStartup("before listener import");
     const { startListenerClient } = await import("@/websocket/listen-client");
+    logStartup("after listener import");
 
     const reregister = async (): Promise<RegisterResult> => {
       sessionLog.log("Re-registering with retry...");
@@ -845,6 +859,7 @@ export async function runListenSubcommand(
           },
         });
       };
+      logStartup("before noninteractive start");
       await startNonInteractiveClient(
         connectionId,
         wsUrl,
@@ -963,6 +978,7 @@ export async function runListenSubcommand(
       );
     }
 
+    logStartup("waiting for listener lifetime");
     return new Promise<number>(() => {});
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);

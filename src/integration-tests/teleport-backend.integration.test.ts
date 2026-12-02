@@ -59,7 +59,13 @@ async function connectStatusWebSocket(url: string): Promise<AppServerClient> {
       requestTimeoutMs: 30_000,
     });
     try {
-      return await client.connect();
+      const start = performance.now();
+      await client.connect();
+      console.info(`teleport diag status upgraded after ${Math.round(performance.now() - start)}ms`);
+      client.onSend((command) => console.info(`teleport diag status send type=${command.type} at=${Date.now()}`));
+      client.onMessage((message) => console.info(`teleport diag status recv type=${message.type} at=${Date.now()}`));
+      client.onDisconnect(() => console.info(`teleport diag status disconnected at=${Date.now()}`));
+      return client;
     } catch (error) {
       if (
         attempt === 3 ||

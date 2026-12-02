@@ -1,3 +1,4 @@
+import { writeSync as writeDiagnostic } from "node:fs";
 import WebSocket from "ws";
 import { clearMcpOriginatorTokens } from "@/agent/mcp-originator-tokens";
 import {
@@ -552,6 +553,10 @@ export async function attachOpenListenerSocket(
   );
 }
 
+function logStartupDiagnostic(event: string): void {
+  writeDiagnostic(2, `teleport diag runtime pid=${process.pid} ${event} resources=${process.getActiveResourcesInfo().join(",")}\n`);
+}
+
 export async function startListenerClient(
   opts: StartListenerOptions,
 ): Promise<void> {
@@ -575,7 +580,9 @@ export async function startListenerClient(
   telemetry.init();
   setExplicitOrganizationId(opts.organizationId);
 
+  logStartupDiagnostic("before mod adapter reload");
   if (!resumedRuntime) await reloadListenerModAdapter(runtime);
+  logStartupDiagnostic("after mod adapter reload");
   await connectWithRetry(runtime, opts);
 }
 
@@ -686,10 +693,14 @@ async function connectWithRetry(
   clearRuntimeTimers(runtime);
 
   if (attempt === 0) {
+    logStartupDiagnostic("before loadTools");
     await loadTools();
+    logStartupDiagnostic("after loadTools");
   }
 
+  logStartupDiagnostic("before auth");
   const auth = await resolveListenerReconnectAuth(opts);
+  logStartupDiagnostic(`after auth ${auth.kind}`);
   if (auth.kind === "retry")
     return connectWithRetry(runtime, opts, attempt + 1, startTime);
   if (runtime !== getActiveRuntime() || runtime.intentionallyClosed) {
@@ -713,7 +724,9 @@ async function connectWithRetry(
 
   const streamUrl = supportsSplitStatusChannels ? new URL(url) : null;
   if (streamUrl) streamUrl.searchParams.set("channel", "stream");
+  logStartupDiagnostic("before WebSocket construction");
   const socket = createListenerSocket(url, apiKey);
+  logStartupDiagnostic("after WebSocket construction");
   let streamSocket =
     streamUrl && !pairIdentity ? createListenerSocket(streamUrl, apiKey) : null;
 
@@ -772,6 +785,7 @@ async function connectWithRetry(
     });
   }
   socket.on("open", () => {
+    logStartupDiagnostic("control WebSocket open");
     void (async () => {
       const streamOpen = pairIdentity
         ? await preparePairedListenerTransport({
@@ -859,6 +873,7 @@ async function connectWithRetry(
   });
 
   socket.on("close", (code: number, reason: Buffer) => {
+    logStartupDiagnostic(`control WebSocket close ${code}`);
     lifecycleLog(formatListenerSocketClose("control", code, reason));
     abortStartupIngress();
     if (
@@ -949,6 +964,7 @@ async function connectWithRetry(
     });
   });
   socket.on("error", (error: Error) => {
+    logStartupDiagnostic(`control WebSocket error ${error.name}`);
     if (runtime.socket !== socket) return;
     trackListenerError("listener_websocket_error", error, "listener_socket");
     lifecycleLog(`control socket error: ${error.message}`);

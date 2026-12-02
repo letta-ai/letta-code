@@ -1,0 +1,34 @@
+name: Teleport Windows diagnostics
+on:
+  push:
+    branches: [diag/teleport-windows-startup]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: windows-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Repeat original readiness scenarios
+        shell: bash
+        env:
+          LETTA_API_KEY: ${{ secrets.LETTA_API_KEY }}
+        run: |
+          test -n "$LETTA_API_KEY"
+          early_exit=0
+          lost_info=0
+          for attempt in {1..12}; do
+            echo "::group::Teleport diagnostic iteration $attempt"
+            bun run scripts/run-api-integration-tests.ts src/integration-tests/teleport-backend.integration.test.ts --timeout 15000 > "teleport-$attempt.log" 2>&1 || true
+            cat "teleport-$attempt.log"
+            echo "::endgroup::"
+            if grep -q 'listener exited before registration' "teleport-$attempt.log"; then early_exit=1; fi
+            if grep -q 'Timed out waiting for app-server-info' "teleport-$attempt.log"; then lost_info=1; fi
+            if [[ "$early_exit" = 1 && "$lost_info" = 1 ]]; then break; fi
+            if grep -q 'stage=fixture creation; HTTP=402' "teleport-$attempt.log"; then break; fi
+          done
+          echo "Observed listener exit: $early_exit; observed missing info: $lost_info"
