@@ -19,15 +19,11 @@
         "opencode",
         "antigravity"
       ],
-      "description": "The harness that executes the task. Defaults to letta (a Letta subagent). Set to override the harness that runs the subagent worker (requires the harness to be installed on the computer)."
-    },
-    "subagent_type": {
-      "type": "string",
-      "description": "A preset from Available Agents (for example recall, or a custom agent). Supply description and prompt alongside it, and optionally computer and cloud to choose where the preset runs. The preset determines launch settings; all other optional fields are ignored. Omit subagent_type to configure the launch yourself."
+      "description": "The harness that executes the task: letta for a Letta Code agent, or one of the coding agent CLIs. The harness must be installed on the computer the agent runs on."
     },
     "fork_context": {
       "type": "boolean",
-      "description": "Whether the new agent starts from this conversation. A fork gives it the source: what people actually said, the evidence gathered so far, and the decisions and corrections made along the way. A brief is your retelling of that, and anything you leave out or reword never reaches the worker. So fork whenever the task comes out of this conversation, however long or noisy it is; the fork is trimmed to fit. If you notice yourself writing a brief to explain the conversation, that's the cue to fork. Skip forking only when the task has nothing to do with this conversation, or the worker shouldn't see what's in it. Applies when creating a Letta Code subagent without subagent_type. Cannot be applied to existing agents or threads. Defaults to true for new default Letta agents and external workers; existing agent or conversation targets resume without forking."
+      "description": "Whether the new agent starts from this conversation. A fork gives it the source: what people actually said, the evidence gathered so far, and the decisions and corrections made along the way. A brief is your retelling of that, and anything you leave out or reword never reaches the worker. So fork whenever the task comes out of this conversation, however long or noisy it is; the fork is trimmed to fit. If you notice yourself writing a brief to explain the conversation, that's the cue to fork. Skip forking only when the task has nothing to do with this conversation, or the worker shouldn't see what's in it. Cannot be applied to existing agents or threads. Defaults to true for new default Letta agents and external workers; existing agent or conversation targets resume without forking."
     },
     "model": {
       "type": "string",
@@ -84,7 +80,7 @@
       "additionalProperties": false
     }
   },
-  "required": ["description"],
+  "required": ["description", "harness"],
   "additionalProperties": false,
   "$schema": "http://json-schema.org/draft-07/schema#"
 }

@@ -16,9 +16,6 @@ test("describes where an Agent launch with no computer will run", () => {
   expect(cloud).toContain(
     "Omitting computer sends subagents to a fresh Cloud sandbox, where this machine's files are unavailable",
   );
-  expect(cloud).toContain(
-    "memory and recall subagents always stay on this machine",
-  );
   expect(cloud).toContain('Pass "local" to stay on this machine');
   expect(cloud).toContain("Fails fast if the device is offline");
 
@@ -50,7 +47,7 @@ test("requires an external harness in the Agent schema only when enabled", () =>
   );
 
   const disabled = buildTaskSchema({ LETTA_EXTERNAL_AGENT_HARNESS_ONLY: "0" });
-  expect(disabled.required).toEqual(["description"]);
+  expect(disabled.required).toEqual(["description", "harness"]);
   expect(disabled.properties.harness.enum).toContain("letta");
-  expect(disabled.properties).toHaveProperty("subagent_type");
+  expect(disabled.properties).not.toHaveProperty("subagent_type");
 });

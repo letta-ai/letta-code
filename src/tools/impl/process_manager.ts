@@ -55,7 +55,7 @@ export interface BackgroundTask {
   subagentType: string;
   displayType?: string;
   subagentId: string;
-  status: "running" | "completed" | "failed";
+  status: "running" | "completed" | "failed" | "timed_out";
   error?: string;
   startTime: Date;
   outputFile: string;
@@ -168,7 +168,7 @@ export function unrefTimer(timer: TimerHandle): void {
 
 function scheduleCompletedEntryCleanup<
   T extends {
-    status: "running" | "completed" | "failed";
+    status: string;
     cleanupTimer?: TimerHandle;
   },
 >(entries: Map<string, T>, id: string): void {
@@ -242,9 +242,9 @@ export function clearBackgroundTaskCleanup(id: string): void {
   }
 }
 
-function countRunningEntries<
-  T extends { status: "running" | "completed" | "failed" },
->(entries: Map<string, T>): number {
+function countRunningEntries<T extends { status: string }>(
+  entries: Map<string, T>,
+): number {
   let count = 0;
   for (const entry of entries.values()) {
     if (entry.status === "running") {

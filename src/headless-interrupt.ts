@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
+import { getConversationId, getCurrentAgentId } from "@/agent/context";
 import { writeWireMessageAsync } from "@/stream-json-writer";
 import { waitForForegroundBashCleanup } from "@/tools/impl/bash";
+import { stopDispatchScope } from "@/tools/impl/dispatch-timeout";
 import { createProcessAbortSignal } from "@/utils/sigint-abort";
+import { DISPATCH_WORKER_ENV } from "@/utils/subagent-launch-marker";
 
 type ExitHeadless = (code: number, reason: string) => Promise<never>;
 
@@ -40,6 +43,18 @@ async function exitInterruptedHeadless(
 ): Promise<never> {
   const term = interruptSignal.reason?.message === "SIGTERM";
   const message = term ? "Interrupted by SIGTERM" : "Interrupted by SIGINT";
+  if (process.env[DISPATCH_WORKER_ENV] === "1") {
+    const conversationId = getConversationId();
+    if (conversationId) {
+      await waitForTerminationOutput(
+        stopDispatchScope(
+          { agentId: getCurrentAgentId(), conversationId },
+          message,
+        ),
+        1000,
+      );
+    }
+  }
   await waitForForegroundBashCleanup();
   if (outputFormat === "stream-json") {
     const write = writeWireMessageAsync({
@@ -62,13 +77,14 @@ async function exitInterruptedHeadless(
 
 export async function waitForTerminationOutput(
   write: Promise<unknown>,
+  timeoutMs = 250,
 ): Promise<void> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     await Promise.race([
       write,
       new Promise<void>((resolve) => {
-        timer = setTimeout(resolve, 250);
+        timer = setTimeout(resolve, timeoutMs);
       }),
     ]);
   } finally {

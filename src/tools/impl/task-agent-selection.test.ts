@@ -3,6 +3,7 @@ import { EXTERNAL_CODING_AGENT_TYPES } from "./external-coding-agent";
 import {
   isExternalAgentHarnessOnly,
   resolveTaskAgentSelection,
+  resolveTaskLaunchPath,
 } from "./task-agent-selection";
 
 const flag = "LETTA_EXTERNAL_AGENT_HARNESS_ONLY";
@@ -59,5 +60,26 @@ describe("external-only Agent harness selection", () => {
     expect(resolveTaskAgentSelection({ subagent_type: "recall" })).toEqual({
       selection: { kind: "letta", subagentType: "recall" },
     });
+  });
+});
+
+test("legacy tool calls use the local errand path when placement allows", () => {
+  process.env[flag] = "0";
+  for (const args of [{}, { subagent_type: "recall" }, { harness: "letta" }]) {
+    expect(resolveTaskLaunchPath(args)).toBe("dispatch");
+    expect(resolveTaskLaunchPath(args, "cloud")).toBe("legacy");
+    for (const placement of [
+      { agent_id: "agent-existing" },
+      { conversation_id: "conv-existing" },
+      { computer: "local" },
+      { computer: "cloud" },
+    ])
+      expect(resolveTaskLaunchPath({ ...args, ...placement })).toBe("legacy");
+  }
+  expect(resolveTaskLaunchPath({ harness: "codex" })).toBe("legacy");
+  process.env[flag] = "1";
+  expect(resolveTaskLaunchPath({ harness: "letta" })).toBe("legacy");
+  expect(resolveTaskAgentSelection({ subagent_type: "recall" }, true)).toEqual({
+    selection: { kind: "letta", subagentType: "recall" },
   });
 });
