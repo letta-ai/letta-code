@@ -481,6 +481,7 @@ export type ListenerRuntime = {
   connectionId: string | null;
   connectionGeneration?: string | null;
   connectionName: string | null;
+  recentlyDeletedConversationIds: Set<string>;
   conversationRuntimes: Map<string, ConversationRuntime>;
   acceptedInputDispositionLedger: AcceptedInputDispositionLedger;
   activeRecoveryClaims?: Set<ActiveRecoveryClaim>;

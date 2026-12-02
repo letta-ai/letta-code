@@ -11,7 +11,7 @@ import {
   conversationHasRecoveryWork,
   conversationHasWork,
   getActiveRuntime,
-  invalidateConversationLookup,
+  recordConversationDeletion,
   removeConversationRuntime,
   reserveConversationDeletion,
 } from "./runtime";
@@ -42,8 +42,10 @@ export async function deleteConversationFromListener(
     )
       throw new ConversationBusyError("Conversation has pending work");
     await backend.deleteConversation(id);
-    invalidateConversationLookup(id);
-    if (listener) forgetConversationSubscriptions(listener, id);
+    if (listener) {
+      recordConversationDeletion(listener, id);
+      forgetConversationSubscriptions(listener, id);
+    }
     const remainingRuntimes = runtimes();
     for (const runtime of [...initialRuntimes, ...remainingRuntimes]) {
       runtime.conversationDeleted = true;

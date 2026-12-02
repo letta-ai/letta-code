@@ -3112,7 +3112,7 @@ export class LocalStore {
     }
   }
 
-  findConversation(
+  private findConversation(
     conversationId: string,
     agentId?: string,
   ): StoredConversation | undefined {

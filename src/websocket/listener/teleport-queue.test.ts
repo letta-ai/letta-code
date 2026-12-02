@@ -802,7 +802,9 @@ test("a late persistent monitor event cannot recreate a deleted conversation", a
     queueMonitorEvent({ taskId, event: "buffered output", scope, secrets: {} });
     await new Promise((resolve) => setImmediate(resolve));
     expect(listener.conversationRuntimes.has(runtime.key)).toBe(false);
-    expect(backend.hasLocalConversation(conversationId)).toBe(false);
+    expect(
+      backend.listAllLocalConversations(agentId).map((c) => c.id),
+    ).not.toContain(conversationId);
     expect(processQueuedTurn).not.toHaveBeenCalled();
   } finally {
     backgroundProcesses.delete(taskId);
@@ -811,14 +813,14 @@ test("a late persistent monitor event cannot recreate a deleted conversation", a
   }
 });
 
-test("an evicted conversation can receive notifications unless deletion overtakes its lookup", async () => {
+test("idle conversation notifications survive backend unavailability while deletion blocks late events", async () => {
   const listener = createRuntime();
-  const read = Promise.withResolvers<{ id: string }>();
+  const finish = Promise.withResolvers<void>();
   const backend = {
-    async retrieveConversation(id: string) {
-      return id === "deleted" ? read.promise : { id };
-    },
-    async deleteConversation() {},
+    retrieveConversation: mock(async () => {
+      throw new Error("backend unavailable");
+    }),
+    deleteConversation: () => finish.promise,
   };
   const processQueuedTurn = mock(async (_incoming: IncomingMessage) => {});
   setActiveRuntime(listener);
@@ -831,6 +833,11 @@ test("an evicted conversation can receive notifications unless deletion overtake
     processQueuedTurn,
   });
   try {
+    const deleting = deleteConversationFromListener(
+      backend,
+      "deleted",
+      listener,
+    );
     for (const conversationId of ["deleted", "live"]) {
       addToMessageQueue({
         kind: "task_notification",
@@ -839,8 +846,15 @@ test("an evicted conversation can receive notifications unless deletion overtake
         conversationId,
       });
     }
-    await deleteConversationFromListener(backend, "deleted", listener);
-    read.resolve({ id: "deleted" });
+    finish.resolve();
+    await deleting;
+    addToMessageQueue({
+      kind: "task_notification",
+      text: "late",
+      agentId: "agent-1",
+      conversationId: "deleted",
+    });
+    expect(backend.retrieveConversation).not.toHaveBeenCalled();
     await new Promise((resolve) => setImmediate(resolve));
     expect(
       [...listener.conversationRuntimes.values()].map((r) => r.conversationId),

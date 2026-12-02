@@ -304,10 +304,6 @@ export class HeadlessBackend implements Backend {
     return this.store.retrievePublicConversation(conversationId);
   }
 
-  hasLocalConversation(conversationId: string): boolean {
-    return !!this.store.findConversation(conversationId);
-  }
-
   listAllLocalConversations(agentId?: string): Conversation[] {
     return this.store.listConversations({
       agent_id: agentId,

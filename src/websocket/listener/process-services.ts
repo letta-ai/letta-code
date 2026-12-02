@@ -4,7 +4,6 @@ import {
   subscribe as subscribeToSubagentState,
   subscribeToStreamEvents as subscribeToSubagentStreamEvents,
 } from "@/agent/subagent-state";
-import { getBackend } from "@/backend";
 import { stopScheduler as stopCronScheduler } from "@/cron/scheduler";
 import {
   deliverDiskSpaceReminder,
@@ -12,7 +11,6 @@ import {
 } from "@/reminders/disk-space";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { subscribeToBackgroundProcessState } from "@/tools/impl/process_manager";
-import { debugWarn } from "@/utils/debug";
 import { setMessageQueueAdder } from "@/utils/message-queue-bridge";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { TO_SUBSCRIBERS } from "./connection";
@@ -32,7 +30,6 @@ import {
   getConversationRuntimeKey,
   isConversationDeleting,
   isSidebandOnlyScope,
-  withNotificationConversation,
 } from "./runtime";
 import { clearSubagentSnapshotCache } from "./subagent-state-cache";
 import { isRuntimeTeleportPending } from "./teleport";
@@ -161,76 +158,38 @@ export function installProcessEventRouting(params: {
       }
     });
 
-  const routingSubscription = runtime._unsubscribeBackgroundProcessState;
   setMessageQueueAdder((queuedMessage) => {
     if (!queuedMessage.agentId || !queuedMessage.conversationId) return;
     const { agentId, conversationId } = queuedMessage;
     const key = getConversationRuntimeKey(agentId, conversationId);
-    const canDeliver = () =>
-      !isConversationDeleting(conversationId) &&
-      !isSidebandOnlyScope(runtime, key) &&
-      !isRuntimeTeleportPending(runtime, agentId, conversationId);
-    if (!canDeliver()) return;
-    const deliver = () => {
-      const targetRuntime = getOrCreateScopedRuntime(
-        runtime,
-        agentId,
-        conversationId,
-      );
-      if (!targetRuntime?.queueRuntime) return;
-
-      targetRuntime.queueRuntime.enqueue({
-        kind: "task_notification",
-        source: "task_notification",
-        text: queuedMessage.text,
-        content: queuedMessage.content,
-        actingUserId: queuedMessage.actingUserId,
-        clientMessageIds: queuedMessage.clientMessageIds,
-        agentId,
-        conversationId,
-      } as Omit<
-        import("@/queue/queue-runtime").TaskNotificationQueueItem,
-        "id" | "enqueuedAt"
-      >);
-      scheduleQueuePump(
-        targetRuntime,
-        processTransport,
-        opts,
-        processQueuedTurn,
-      );
-    };
-    if (conversationId === "default" || runtime.conversationRuntimes.has(key)) {
-      deliver();
+    if (
+      isConversationDeleting(conversationId) ||
+      runtime.recentlyDeletedConversationIds.has(conversationId) ||
+      isSidebandOnlyScope(runtime, key) ||
+      isRuntimeTeleportPending(runtime, agentId, conversationId)
+    )
       return;
-    }
-    void withNotificationConversation(
+    const targetRuntime = getOrCreateScopedRuntime(
+      runtime,
+      agentId,
       conversationId,
-      async () => {
-        const backend = getBackend();
-        if (backend.hasLocalConversation)
-          return backend.hasLocalConversation(conversationId);
-        return (
-          (await backend.retrieveConversation(conversationId)).id ===
-          conversationId
-        );
-      },
-      () => {
-        if (
-          runtime === getActiveRuntime() &&
-          !runtime.intentionallyClosed &&
-          routingSubscription === runtime._unsubscribeBackgroundProcessState &&
-          canDeliver()
-        )
-          deliver();
-      },
-    ).catch((error) => {
-      if ((error as { status?: number } | null)?.status !== 404)
-        debugWarn(
-          "listener",
-          "Failed to deliver background notification",
-          error,
-        );
-    });
+    );
+    if (!targetRuntime?.queueRuntime) return;
+
+    targetRuntime.queueRuntime.enqueue({
+      kind: "task_notification",
+      source: "task_notification",
+      text: queuedMessage.text,
+      content: queuedMessage.content,
+      actingUserId: queuedMessage.actingUserId,
+      clientMessageIds: queuedMessage.clientMessageIds,
+      agentId,
+      conversationId,
+    } as Omit<
+      import("@/queue/queue-runtime").TaskNotificationQueueItem,
+      "id" | "enqueuedAt"
+    >);
+    scheduleQueuePump(targetRuntime, processTransport, opts, processQueuedTurn);
   });
 
   runtime._stopDiskSpaceWatch?.();

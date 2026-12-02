@@ -192,6 +192,7 @@ export function createRuntime(): ListenerRuntime {
     connectionId: null,
     connectionGeneration: null,
     connectionName: null,
+    recentlyDeletedConversationIds: new Set(),
     conversationRuntimes: new Map(),
     acceptedInputDispositionLedger: createAcceptedInputDispositionLedger(),
     activeRecoveryClaims: new Set(),
