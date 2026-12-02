@@ -75,6 +75,7 @@ export interface SubagentConfig {
   fork: boolean;
   launchProfile: SubagentLaunchProfile;
   dispatchWorker?: boolean;
+  detachedWorker?: boolean;
 }
 
 export interface SubagentDiscoveryResult {
