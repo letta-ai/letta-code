@@ -53,7 +53,7 @@ import {
   RemoteFollowUpTimeoutError,
   sendRemoteFollowUpWithReconnect,
 } from "./remote-follow-up-retry";
-import { followRemoteSubagentEvents } from "./remote-subagent-events";
+import { followRemoteTask } from "./remote-subagent-events";
 import { isExternalAgentHarnessOnly } from "./task-agent-selection";
 export const REMOTE_EXTERNAL_WORKER_STOPPED = Symbol(
   "remote external worker stopped",
@@ -657,18 +657,8 @@ export async function launchRemoteExternalCodingAgent(
       spawnSubagentImpl: async (_type, _prompt, model, subagentId, signal) => {
         const startedAt = Date.now();
         updateSubagent(subagentId, { status: "running" });
-        const progress = followRemoteSubagentEvents(subagentId, (afterSeq) =>
-          follower.readEvents(afterSeq),
-        );
         try {
-          const final = await follower.waitForTerminal(signal, (snapshot) => {
-            updateSubagent(subagentId, {
-              toolCalls: snapshot.tool_calls,
-              totalTokens: snapshot.total_tokens,
-            });
-            progress.recordSnapshot(snapshot);
-          });
-          await progress.finish(final);
+          const final = await followRemoteTask(follower, subagentId, signal);
           return {
             agentId: workerAgentId(),
             model: final.model ?? model,
@@ -914,14 +904,7 @@ async function deliverRemoteExternalCodingAgentMessage(
   const localTask = Promise.withResolvers<string>();
   const completion = localTask.promise
     .then(async (subagentId): Promise<SubagentResult> => {
-      const progress = followRemoteSubagentEvents(subagentId, (afterSeq) =>
-        follower.readEvents(afterSeq),
-      );
-      const final = await follower.waitForTerminal(
-        undefined,
-        progress.recordSnapshot,
-      );
-      await progress.finish(final);
+      const final = await followRemoteTask(follower, subagentId);
       return {
         agentId: bareAgentId,
         model: final.model,
