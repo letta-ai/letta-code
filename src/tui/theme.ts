@@ -49,6 +49,7 @@ function installPalette() {
     success: PALETTE.success[at],
     selectedBg: PALETTE.userBg[at],
     userMessageBg: PALETTE.userBg[at],
+    toolOutput: PALETTE.muted[at],
     toolErrorBg: PALETTE.errorBg[at],
     toolSuccessBg: PALETTE.successBg[at],
     toolPendingBg: PALETTE.pendingBg[at],

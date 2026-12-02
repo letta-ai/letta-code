@@ -8,8 +8,8 @@ import {
   getKeybindings,
   type SelectItem,
   SettingsList,
+  Text,
   type TUI,
-  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { CanUseToolResponse } from "@letta-ai/letta-agent-sdk";
 import { isLocalAgentId } from "@/agent/agent-id";
@@ -436,9 +436,7 @@ function memoryDialog({ session }: DialogHost, state: Snapshot): HostedDialog {
     ).split("\n");
   };
   let file: SelectItem | undefined;
-  let lines: string[] = [];
-  let wrapped: string[] = [];
-  let wrappedWidth = 0;
+  const preview = new Text("", 0, 0);
   let offset = 0;
   let height = 1;
   class MemoryPicker extends Picker {
@@ -457,10 +455,7 @@ function memoryDialog({ session }: DialogHost, state: Snapshot): HostedDialog {
     }
     override render(width: number) {
       if (!file) return super.render(width);
-      if (wrappedWidth !== width) {
-        wrapped = lines.flatMap((line) => wrapTextWithAnsi(line, width));
-        wrappedWidth = width;
-      }
+      const wrapped = preview.render(width);
       offset = Math.max(0, Math.min(offset, wrapped.length - height));
       return [
         rule(file.label, width),
@@ -476,8 +471,7 @@ function memoryDialog({ session }: DialogHost, state: Snapshot): HostedDialog {
       body: () => content(picker.selected?.value).map(theme.dim),
       onSelect: (entry) => {
         file = entry;
-        lines = content(entry.value);
-        wrappedWidth = 0;
+        preview.setText(content(entry.value).join("\n"));
         offset = 0;
       },
       onCancel: () => session.closeMemory(),

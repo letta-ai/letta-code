@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import {
   isKittyProtocolActive,
   setKittyProtocolActive,
@@ -585,4 +585,53 @@ test("file autocomplete keeps the full active prefix through spaces", async () =
   ui.terminal.send("\t");
   await Bun.sleep(120);
   expect(ui.app.editor.getText()).toContain("read @nested/file with spaces.md");
+});
+
+test("chat preserves pi's single separator at message and tool boundaries", async () => {
+  const ui = mount(86, 36);
+  ui.session.setRows([
+    { key: "u1", kind: "user", text: "First question" },
+    { key: "a", kind: "assistant", text: "Assistant reply" },
+    { key: "u2", kind: "user", text: "Next question" },
+    { key: "r", kind: "reasoning", text: "Check the directory" },
+    {
+      key: "t",
+      kind: "tool_call",
+      toolName: "Bash",
+      toolCallId: "t",
+      toolInput: { command: "pwd" },
+      argumentsComplete: true,
+      status: "ready",
+      result: { content: "/work", isError: false },
+    },
+  ]);
+  const screen = await ui.screen();
+  const at = (text: string) =>
+    screen.findIndex((line) => line.trim().startsWith(text));
+  expect(at("Assistant reply") - at("First question")).toBe(3);
+  expect(at("Next question") - at("Assistant reply")).toBe(3);
+  expect(at("Thought") - at("Next question")).toBe(3);
+  expect(at("$ pwd") - at("Thought")).toBe(3);
+  expect(at("/work") - at("$ pwd")).toBe(2);
+});
+
+test("the editor embeds the shared context-tier spinner and removes it when idle", async () => {
+  const ui = mount(86, 28, {
+    tokens: 80,
+    modelEntry: {
+      updateArgs: { context_window: 100 },
+    } as Snapshot["modelEntry"],
+  });
+  const intervals = spyOn(globalThis, "setInterval");
+  try {
+    ui.session.update({ turnActive: true });
+    // First turn, fourth context tier selects waverows.
+    const border = Bun.stripANSI(ui.app.editor.render(86)[0] ?? "");
+    expect(border).toContain("── ⠖⠉⠉⠑ Test Agent is ");
+    expect(intervals).toHaveBeenCalledWith(expect.any(Function), 90);
+  } finally {
+    intervals.mockRestore();
+  }
+  ui.session.update({ turnActive: false });
+  expect((await ui.screen()).join("\n")).not.toContain("Test Agent is ");
 });

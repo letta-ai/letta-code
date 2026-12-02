@@ -49,7 +49,9 @@ export class ComposerEditor extends CustomEditor {
   private readonly commands: SlashCommand[] = [];
 
   constructor(tui: TUI, searchFiles: (query: string) => Promise<string[]>) {
-    super(tui, getEditorTheme(), new KeybindingsManager(), { paddingX: 1 });
+    super(tui, getEditorTheme(), new KeybindingsManager(), {
+      embedWorkingStatus: true,
+    });
     this.disableSubmit = true;
     this.setAutocompleteProvider(
       new SessionAutocomplete(this.commands, searchFiles),

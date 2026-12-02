@@ -1,5 +1,5 @@
 import { FooterComponent } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/footer.js";
-import { StatusIndicator } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/status-indicator.js";
+import { WorkingStatusIndicator } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/status-indicator.js";
 
 import {
   type Component,
@@ -22,6 +22,12 @@ import {
 } from "@/cli/app/terminal-view-model";
 import { copyToClipboard } from "@/cli/helpers/clipboard";
 import { formatCompact } from "@/cli/helpers/format";
+import {
+  BRAILLE_ANIMATIONS,
+  type BrailleAnimationKey,
+  contextTierFromRatio,
+  resolveAnimationKey,
+} from "@/cli/helpers/spinner-animations";
 import { getRandomThinkingVerb } from "@/cli/helpers/thinking-messages";
 import type { PermissionMode } from "@/permissions/mode";
 import { settingsManager } from "@/settings-manager";
@@ -62,15 +68,24 @@ const lines = (render: (width: number) => string[]): Component => ({
   invalidate: () => {},
 });
 
+function contextUsage({ tokens, modelEntry }: Snapshot) {
+  const contextWindow = modelEntry?.updateArgs?.context_window;
+  if (
+    !contextWindow ||
+    !tokens ||
+    contextWindow <= 0 ||
+    tokens <= 0 ||
+    !Number.isFinite(contextWindow) ||
+    !Number.isFinite(tokens)
+  )
+    return undefined;
+  return { tokens, contextWindow, percent: 100 * (tokens / contextWindow) };
+}
+
 export class TuiApp {
   readonly tui: TuiAltScreen;
   readonly editor: ComposerEditor;
   private readonly transcript: Transcript;
-  private readonly bars = [
-    lines(() => this.queueLines()),
-    lines(() => this.statusLines()),
-    lines((width) => this.footerLines(width)),
-  ] as const;
   private readonly prefs: ViewPrefs = {
     reasoning: false,
     reminders: false,
@@ -81,8 +96,9 @@ export class TuiApp {
   private readonly host: DialogHost;
   private slot: HostedDialog;
   private unsubscribe?: () => void;
-  private indicator?: StatusIndicator;
-  private indicatorMessage?: string;
+  private indicator?: WorkingStatusIndicator;
+  private animation?: BrailleAnimationKey;
+  private streamSeed = 0;
   private hintTimer?: ReturnType<typeof setTimeout>;
   private hintText?: string;
   private modeRequests: { mode: PermissionMode }[] = [];
@@ -144,10 +160,10 @@ export class TuiApp {
         return this.slot.render(width);
       },
     };
-    const [queue, status, footer] = this.bars;
+    const queue = lines(() => this.queueLines());
+    const footer = lines((width) => this.footerLines(width));
     const dock = new VStack([
       { component: queue, shrink: 99, minSize: 0, maxSize: 3 },
-      { component: status, shrink: 99, minSize: 0 },
       { component: slot, shrink: 0, minSize: 3 },
       { component: footer, shrink: 1, minSize: 0 },
     ]);
@@ -235,25 +251,6 @@ export class TuiApp {
     return rows.length ? [...shown.map(theme.dim), more] : [];
   }
 
-  private statusLines(): string[] {
-    const state = this.session.snapshot();
-    if (state.approvals.length) return [theme.dim("Waiting for approval…")];
-    const stopping = state.activity === "Interrupt requested";
-    if (!state.turnActive || state.activity === "Interrupted") return [];
-    const seconds = Math.floor((Date.now() - this.streamStart) / 1000);
-    const detail = stopping
-      ? "interrupting…"
-      : `esc to interrupt · ${seconds}s`;
-    const message = `${this.name(state)} ${this.verb} (${detail})`;
-    if (this.indicator && this.indicatorMessage !== message) {
-      this.indicatorMessage = message;
-      this.indicator.setMessage(message);
-    }
-    return this.indicator
-      ? [this.indicator.renderInBorder(this.tui.terminal.columns)]
-      : [];
-  }
-
   private footerLines(width: number): string[] {
     const state = this.session.snapshot();
     const { device, status, tokens } = state;
@@ -275,33 +272,19 @@ export class TuiApp {
       },
       state: { model, thinkingLevel: effort },
       modelRuntime: { isUsingSubscription: () => false },
-      getContextUsage: () => {
-        const contextWindow = state.modelEntry?.updateArgs?.context_window;
-        if (
-          typeof contextWindow !== "number" ||
-          !Number.isFinite(contextWindow) ||
-          contextWindow <= 0 ||
-          tokens == null ||
-          !Number.isFinite(tokens) ||
-          tokens <= 0
-        )
-          return undefined;
-        return {
-          tokens,
-          contextWindow,
-          percent: (tokens / contextWindow) * 100,
-        };
-      },
+      getContextUsage: () => contextUsage(state),
     };
     const notes = [
       theme.fg(color, label),
       tokens ? `${formatCompact(tokens)} tokens` : "",
-      this.hintText ??
-        {
-          connecting: "Connecting…",
-          offline: "Disconnected · r to reconnect",
-          online: "",
-        }[status],
+      state.approvals.length
+        ? "Waiting for approval…"
+        : (this.hintText ??
+          {
+            connecting: "Connecting…",
+            offline: "Disconnected · r to reconnect",
+            online: "",
+          }[status]),
     ].filter(Boolean);
     const provider = {
       onBranchChange: () => () => {},
@@ -375,7 +358,8 @@ export class TuiApp {
     this.indicator?.dispose();
     clearTimeout(this.hintTimer);
     this.indicator = undefined;
-    this.indicatorMessage = undefined;
+    this.animation = undefined;
+    this.editor.setWorkingStatusIndicator(undefined);
     for (const [, dialog] of this.dialogs.values()) dialog.dispose?.();
     this.dialogs.clear();
     this.tui.stop({ preserveScreen: true });
@@ -465,6 +449,7 @@ export class TuiApp {
     if (!busy) this.streamStart = 0;
     else if (!this.streamStart) {
       this.streamStart = Date.now();
+      this.streamSeed++;
       this.verb = getRandomThinkingVerb();
     }
     const mode = state.device?.permissionMode ?? "standard";
@@ -475,19 +460,38 @@ export class TuiApp {
     const target = this.activeDialog(state) ?? this.editor;
     if (this.slot !== target) this.tui.setFocus(target);
     this.slot = target;
-    const animate = this.running && busy && !state.approvals.length;
-    if (animate)
-      this.indicator ??= new StatusIndicator(
-        "working",
-        this.tui,
-        theme.accent,
-        theme.dim,
-        "",
-      );
-    else {
+    const tier = contextTierFromRatio(
+      (contextUsage(state)?.percent ?? 0) / 100,
+    );
+    const animation =
+      this.running && busy && !state.approvals.length
+        ? resolveAnimationKey(undefined, tier, this.streamSeed)
+        : undefined;
+    if (animation !== this.animation) {
       this.indicator?.dispose();
-      this.indicator = undefined;
-      this.indicatorMessage = undefined;
+      this.animation = animation;
+      const frames = animation && BRAILLE_ANIMATIONS[animation];
+      this.indicator = frames
+        ? new WorkingStatusIndicator(
+            this.tui,
+            `${theme.bold(this.name(state))} ${this.verb}…`,
+            {
+              frames: frames.frames.map(theme.accent),
+              intervalMs: frames.intervalMs,
+            },
+            (text) => {
+              const elapsed = Math.floor(
+                (Date.now() - this.streamStart) / 1000,
+              );
+              const hint =
+                this.session.snapshot().activity === "Interrupt requested"
+                  ? "interrupting…"
+                  : `esc to interrupt · ${elapsed}s`;
+              return theme.accent(text) + theme.dim(` (${hint})`);
+            },
+          )
+        : undefined;
+      this.editor.setWorkingStatusIndicator(this.indicator);
     }
     if (this.running) this.tui.requestRender();
   }
