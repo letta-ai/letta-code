@@ -19,7 +19,7 @@
         "opencode",
         "antigravity"
       ],
-      "description": "The harness that executes the task. The harness must be installed on the computer."
+      "description": "The harness that executes the task: letta for a Letta Code agent, or one of the coding agent CLIs. The harness must be installed on the computer the agent runs on."
     },
     "fork_context": {
       "type": "boolean",

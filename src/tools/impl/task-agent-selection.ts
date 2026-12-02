@@ -82,7 +82,7 @@ export function resolveTaskAgentSelection(
       TASK_HARNESSES.some((h) => h === name)
     ) {
       return {
-        error: `"${name}" is not a selectable subagent_type. Omit subagent_type to use harness and fork_context, or choose a preset from Available Agents.`,
+        error: `"${name}" is not a selectable subagent_type. Choose a preset from Available Agents in the Dispatch tool, or omit subagent_type.`,
       };
     }
     return { selection: { kind: "letta", subagentType: name } };
