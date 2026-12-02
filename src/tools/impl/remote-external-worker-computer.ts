@@ -2,9 +2,13 @@ import { getClient } from "@/backend/api/client";
 import {
   type AgentSandboxOptions,
   ComputerResolutionError,
+  type EnvironmentConnection,
+  getEnvironmentConnection,
+  isEnvironmentOnline,
   resolveAgentSandboxConnectionId,
   resolveEnvironmentConnectionId,
 } from "@/backend/api/environments";
+import { ApiRequestError } from "@/backend/api/request";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
 
 export async function resolveExternalWorkerComputer(
@@ -56,4 +60,51 @@ export async function resolveExternalWorkerComputer(
     ...cloudOptions,
     conversationId,
   });
+}
+
+export async function resolveQualifiedComputer(
+  deviceId: string,
+  scope: { agentId: string },
+  resumeOnly = false,
+) {
+  const prefix = `sandbox-${scope.agentId}-`;
+  const suffix = deviceId.startsWith(prefix)
+    ? deviceId
+        .slice(prefix.length)
+        .match(
+          /^(conv-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-linux-vm$/i,
+        )
+    : null;
+  let environment: EnvironmentConnection | undefined;
+  try {
+    environment = await getEnvironmentConnection(deviceId);
+  } catch (error) {
+    if (
+      !(
+        resumeOnly &&
+        suffix &&
+        error instanceof ApiRequestError &&
+        error.status === 404
+      )
+    )
+      return resolveEnvironmentConnectionId(deviceId);
+  }
+
+  if (
+    environment &&
+    isEnvironmentOnline(environment) &&
+    environment.connectionId
+  )
+    return { connectionId: environment.connectionId, environment };
+
+  if (suffix && (!environment || environment.deviceId === deviceId)) {
+    const resolved = await resolveAgentSandboxConnectionId(scope.agentId, {
+      conversationId: suffix[1],
+      resumeOnly,
+    });
+    if (resolved.environment.deviceId !== deviceId)
+      throw new Error("Cloud sandbox device changed while waking worker");
+    return resolved;
+  }
+  throw new Error(`Computer "${deviceId}" is offline`);
 }
