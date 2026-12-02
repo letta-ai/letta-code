@@ -663,3 +663,56 @@ test("the visible startup header owns its trailing spacer for every first entry"
     expect(firstText - headerEnd).toBe(entry.kind === "tool_call" ? 4 : 3);
   }
 });
+
+test.each(["0", "1"])(
+  "editor uses a single cursor in hardware mode %s",
+  async (mode) => {
+    const previous = process.env.PI_HARDWARE_CURSOR;
+    process.env.PI_HARDWARE_CURSOR = mode;
+    try {
+      const ui = mount(86, 25);
+      for (const column of [0, 6]) {
+        if (column) {
+          ui.type("alpha beta");
+          for (let i = 0; i < 4; i++) ui.terminal.send("\x1b[D");
+        }
+        await ui.screen();
+        const draw = ui.terminal.writes.at(-1) ?? "";
+        expect(draw).toContain(
+          `;${column + 1}H\x1b[?25${mode === "1" ? "h" : "l"}`,
+        );
+        expect(draw.includes(`\x1b[7m${column ? "b" : " "}\x1b[27m`)).toBe(
+          mode === "0",
+        );
+      }
+    } finally {
+      if (previous === undefined) delete process.env.PI_HARDWARE_CURSOR;
+      else process.env.PI_HARDWARE_CURSOR = previous;
+    }
+  },
+);
+
+test("phase transitions use Ink's shimmer clock independently of the braille timer", () => {
+  const ui = mount(86, 25);
+  const intervals = spyOn(globalThis, "setInterval");
+  const now = spyOn(performance, "now").mockReturnValue(0);
+  try {
+    ui.session.update({ turnActive: true });
+    expect(intervals).toHaveBeenCalledWith(expect.any(Function), 50);
+    const draw = () => ui.app.editor.render(86)[0];
+    const first = draw();
+    now.mockReturnValue(200);
+    const tick = intervals.mock.calls.find(([, ms]) => ms === 50)?.[0];
+    if (typeof tick !== "function") throw new Error("Missing shimmer tick");
+    tick();
+    expect(draw()).not.toEqual(first);
+    expect(Bun.stripANSI(draw() ?? "")).toEqual(Bun.stripANSI(first ?? ""));
+    ui.session.update({ executionPhase: "thinking" });
+    expect(intervals).toHaveBeenCalledWith(expect.any(Function), 200);
+    ui.session.update({ executionPhase: "responding" });
+    expect(intervals).toHaveBeenCalledWith(expect.any(Function), 100);
+  } finally {
+    now.mockRestore();
+    intervals.mockRestore();
+  }
+});

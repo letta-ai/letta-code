@@ -25,6 +25,15 @@ import {
 import { copyToClipboard } from "@/cli/helpers/clipboard";
 import { formatCompact } from "@/cli/helpers/format";
 import {
+  type ExecutionPhase,
+  getPhaseVisual,
+} from "@/cli/helpers/phase-visuals";
+import {
+  formatShimmer,
+  SHIMMER_OFFSCREEN,
+  startShimmer,
+} from "@/cli/helpers/shimmer";
+import {
   BRAILLE_ANIMATIONS,
   type BrailleAnimationKey,
   contextTierFromRatio,
@@ -98,6 +107,9 @@ export class TuiApp {
   private readonly host: DialogHost;
   private slot: HostedDialog;
   private unsubscribe?: () => void;
+  private stopShimmer?: () => void;
+  private shimmerPhase?: ExecutionPhase;
+  private shimmerPosition = { current: SHIMMER_OFFSCREEN };
   private indicator?: WorkingStatusIndicator;
   private animation?: BrailleAnimationKey;
   private streamSeed = 0;
@@ -123,11 +135,16 @@ export class TuiApp {
     const rows = () => this.tui.terminal.rows;
     const draft = (text: string) => this.draft(text);
 
-    this.tui = new TuiAltScreen(terminal, false, undefined, {
-      mouse: true,
-      openUrl,
-      copySelection: async (text) => copyToClipboard(text),
-    });
+    this.tui = new TuiAltScreen(
+      terminal,
+      process.env.PI_HARDWARE_CURSOR === "1",
+      undefined,
+      {
+        mouse: true,
+        openUrl,
+        copySelection: async (text) => copyToClipboard(text),
+      },
+    );
     this.host = { session, render, draft, openUrl, rows, tui: this.tui };
     if (options.updateNotification)
       this.notices.push(`Update available: ${options.updateNotification}`);
@@ -356,6 +373,9 @@ export class TuiApp {
     if (!this.running) return;
     this.running = false;
     this.unsubscribe?.();
+    this.stopShimmer?.();
+    this.stopShimmer = undefined;
+    this.shimmerPhase = undefined;
     this.indicator?.dispose();
     clearTimeout(this.hintTimer);
     this.indicator = undefined;
@@ -468,6 +488,9 @@ export class TuiApp {
       this.running && busy && !state.approvals.length
         ? resolveAnimationKey(undefined, tier, this.streamSeed)
         : undefined;
+    const phase = animation
+      ? (state.executionPhase ?? "requesting")
+      : undefined;
     if (animation !== this.animation) {
       this.indicator?.dispose();
       this.animation = animation;
@@ -475,24 +498,48 @@ export class TuiApp {
       this.indicator = frames
         ? new WorkingStatusIndicator(
             this.tui,
-            `${theme.bold(this.name(state))} ${this.verb}…`,
+            "",
             {
               frames: frames.frames.map(theme.accent),
               intervalMs: frames.intervalMs,
             },
-            (text) => {
-              const elapsed = Math.floor(
-                (Date.now() - this.streamStart) / 1000,
-              );
-              const hint =
-                this.session.snapshot().activity === "Interrupt requested"
-                  ? "interrupting…"
-                  : `esc to interrupt · ${elapsed}s`;
-              return theme.accent(text) + theme.dim(` (${hint})`);
-            },
+            (text) => text,
           )
         : undefined;
       this.editor.setWorkingStatusIndicator(this.indicator);
+    }
+    if (phase !== this.shimmerPhase) {
+      this.stopShimmer?.();
+      this.stopShimmer = undefined;
+      if (!phase || !this.shimmerPhase)
+        this.shimmerPosition.current = SHIMMER_OFFSCREEN;
+      this.shimmerPhase = phase;
+      if (this.indicator && phase) {
+        const visual = getPhaseVisual(phase);
+        const name = this.name(state);
+        const length = name.length + (name ? 1 : 0) + this.verb.length + 1;
+        this.stopShimmer = startShimmer(
+          visual,
+          length,
+          this.shimmerPosition,
+          ({ offset, baseColor }) => {
+            const status = formatShimmer(
+              name,
+              this.verb,
+              offset,
+              baseColor,
+              visual.shimmerColor,
+              theme.color,
+            );
+            const seconds = Math.floor((Date.now() - this.streamStart) / 1000);
+            const hint =
+              this.session.snapshot().activity === "Interrupt requested"
+                ? "interrupting…"
+                : `esc to interrupt · ${seconds}s`;
+            this.indicator?.setMessage(status + theme.dim(` (${hint})`));
+          },
+        );
+      }
     }
     if (this.running) this.tui.requestRender();
   }

@@ -88,6 +88,8 @@ export const theme = {
     piTheme.fg(name === "faint" ? "dim" : name, text),
   hex: (hex: string, text: string) =>
     piTheme.style(text, { bg: parseColor(hex) }),
+  color: (text: string, hex: string, bold: boolean) =>
+    piTheme.style(text, { fg: parseColor(hex), bold }),
   bold: (text: string) => piTheme.bold(text),
   dim: fg("muted"),
   faint: fg("dim"),
