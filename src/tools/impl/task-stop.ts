@@ -218,6 +218,9 @@ export async function task_stop(
       } catch (error) {
         return { killed: false, output: getErrorMessage(error) };
       }
+      if (backgroundTasks.get(task_id)?.status === "timed_out") {
+        return { killed: true };
+      }
       if (task.stop && task.stop !== initialStop) {
         try {
           const result = await withTimeout(

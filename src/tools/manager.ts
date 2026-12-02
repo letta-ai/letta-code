@@ -112,7 +112,10 @@ import {
   applySubagentToolPolicy,
   resolvedModelForm,
 } from "./subagent-tool-policy";
-import { resolveBackendSpecificToolAssets } from "./task-tool-assets";
+import {
+  injectSubagentsIntoDispatchDescription,
+  resolveBackendSpecificToolAssets,
+} from "./task-tool-assets";
 import { TOOL_DEFINITIONS, type ToolName } from "./tool-definitions";
 import { getInternalToolName, getServerToolName } from "./tool-name-mapping";
 
@@ -127,8 +130,19 @@ const STREAMING_SHELL_TOOLS = new Set([
   "Monitor",
   "Workflow",
 ]);
-const SCOPED_BACKGROUND_TOOLS = new Set(["Monitor", "Workflow", "CodeMode"]);
-const TOOL_CALL_ID_TOOLS = new Set(["Task", "Skill", "Monitor", "WatchPR"]);
+const SCOPED_BACKGROUND_TOOLS = new Set([
+  "Monitor",
+  "Workflow",
+  "CodeMode",
+  "Dispatch",
+]);
+const TOOL_CALL_ID_TOOLS = new Set([
+  "Task",
+  "Dispatch",
+  "Skill",
+  "Monitor",
+  "WatchPR",
+]);
 const FILE_MUTATING_TOOLS = new Set(["Edit", "Write"]);
 
 function matchesClientToolAllowlistEntry(
@@ -1044,10 +1058,13 @@ async function buildToolRegistry(
     );
     let { description } = resolvedAssets;
     const { inputSchema } = resolvedAssets;
-    if (internalName === "Task" && inputSchema.properties?.subagent_type) {
+    if (internalName === "Dispatch") {
       const subagents =
         await getModelFacingSubagentDescriptors(workingDirectory);
-      description = injectSubagentsIntoTaskDescription(description, subagents);
+      description = injectSubagentsIntoDispatchDescription(
+        description,
+        subagents,
+      );
     }
 
     const toolSchema: ToolSchema = {
@@ -1151,39 +1168,6 @@ export function isOpenAIModel(modelIdentifier: string): boolean {
     modelIdentifier.startsWith(`${OPENAI_CODEX_PROVIDER_NAME}/`) ||
     modelIdentifier.startsWith("chatgpt_oauth/")
   );
-}
-
-function injectSubagentsIntoTaskDescription(
-  baseDescription: string,
-  subagents: Array<{
-    name: string;
-    description: string;
-    recommendedModel: string;
-  }>,
-): string {
-  if (subagents.length === 0) {
-    return baseDescription;
-  }
-
-  const agentsSection = subagents
-    .map((agent) => {
-      return `### ${agent.name}
-- **Purpose**: ${agent.description}
-- **Recommended model**: ${agent.recommendedModel}`;
-    })
-    .join("\n\n");
-
-  const usageMarker = "## Usage";
-  const usageIndex = baseDescription.indexOf(usageMarker);
-
-  if (usageIndex === -1) {
-    return `${baseDescription}\n\n## Available Agents\n\n${agentsSection}`;
-  }
-
-  const before = baseDescription.slice(0, usageIndex);
-  const after = baseDescription.slice(usageIndex);
-
-  return `${before}## Available Agents\n\n${agentsSection}\n\n${after}`;
 }
 
 export function clipToolReturn(
@@ -2058,7 +2042,7 @@ async function executeToolInner(
       if (
         parentScope &&
         (STREAMING_SHELL_TOOLS.has(internalName) ||
-          ["Task", "Skill", "CodeMode"].includes(internalName))
+          ["Task", "Dispatch", "Skill", "CodeMode"].includes(internalName))
       ) {
         enhancedArgs = { ...enhancedArgs, parentScope };
       }

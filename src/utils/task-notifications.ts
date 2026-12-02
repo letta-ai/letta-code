@@ -19,7 +19,7 @@ export interface NotificationScope {
 
 export interface TaskNotification {
   taskId: string;
-  status: "completed" | "failed" | "running";
+  status: "completed" | "failed" | "running" | "timed_out";
   summary: string;
   result: string;
   outputFile?: string;
