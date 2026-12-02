@@ -876,6 +876,7 @@ export async function launchSubagent(
         parentConversationId,
         config,
         model,
+        reasoningEffort: isDispatch ? undefined : (reasoning_effort ?? null),
         signal: forkSignal,
       });
       forkSignal?.throwIfAborted();
@@ -917,7 +918,8 @@ export async function launchSubagent(
     prompt: inputPrompt,
     description,
     model,
-    reasoningEffort: isDispatch ? undefined : (reasoning_effort ?? null),
+    reasoningEffort:
+      isDispatch || config.fork ? undefined : (reasoning_effort ?? null),
     toolCallId,
     openPersistence,
     existingAgentId: effectiveAgentId,

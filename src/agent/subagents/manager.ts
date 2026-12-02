@@ -872,13 +872,13 @@ async function spawnSubagentInContext(
 
   const effectiveReasoningEffort =
     reasoningEffort === null
-      ? !isDeployingExisting || forkedContext
+      ? !isDeployingExisting
         ? parentEffort
         : undefined
       : reasoningEffort;
   if (
-    effectiveReasoningEffort === undefined &&
-    (forkedContext || type === "custom") &&
+    (forkedContext ||
+      (type === "custom" && effectiveReasoningEffort === undefined)) &&
     existingConversationId
   ) {
     const forkAgentURL = existingAgentId
