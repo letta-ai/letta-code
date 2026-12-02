@@ -386,7 +386,7 @@ async function executeSubagent(
       signal,
     });
     if (receipt) {
-      updateSubagent(subagentId, { status: "running" });
+      if (!signal?.aborted) updateSubagent(subagentId, { status: "running" });
       return withModel(
         await collectRemoteTurnResult(
           receipt,
