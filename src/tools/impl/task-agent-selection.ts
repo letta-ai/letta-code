@@ -12,6 +12,11 @@ export const TASK_HARNESSES = [
   ...EXTERNAL_CODING_AGENT_TYPES,
 ] as const;
 
+export function isExternalAgentHarnessOnly(env = process.env): boolean {
+  const value = env.LETTA_EXTERNAL_AGENT_HARNESS_ONLY?.toLowerCase();
+  return value === "1" || value === "true";
+}
+
 export function applySubagentPreset<T extends Partial<SubagentLaunchArgs>>(
   args: T,
 ): T {
@@ -53,6 +58,17 @@ export function resolveTaskAgentSelection(args: {
   agent_id?: unknown;
   conversation_id?: unknown;
 }): { selection: TaskAgentSelection } | { error: string } {
+  const harness = args.harness === undefined ? "letta" : args.harness;
+  const name = typeof harness === "string" ? harness.trim() : "";
+  if (
+    isExternalAgentHarnessOnly() &&
+    (args.subagent_type !== undefined || !isExternalCodingAgentType(name))
+  ) {
+    return {
+      error: `Agent requires an external harness and does not accept subagent_type. Use one of: ${EXTERNAL_CODING_AGENT_TYPES.join(", ")}`,
+    };
+  }
+
   if (args.subagent_type !== undefined) {
     if (typeof args.subagent_type !== "string" || !args.subagent_type.trim())
       return { error: "subagent_type must be a non-empty string" };
@@ -69,10 +85,7 @@ export function resolveTaskAgentSelection(args: {
   }
   if (args.fork_context !== undefined && typeof args.fork_context !== "boolean")
     return { error: "fork_context must be a boolean" };
-  const harness = args.harness === undefined ? "letta" : args.harness;
-  if (typeof harness !== "string" || !harness.trim())
-    return { error: "harness must be a non-empty string" };
-  const name = harness.trim();
+  if (!name) return { error: "harness must be a non-empty string" };
   if (isExternalCodingAgentType(name))
     return { selection: { kind: "external", type: name } };
   if (name !== "letta")
