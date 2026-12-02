@@ -594,6 +594,7 @@ export function createSdkSpawner(
             config,
             request.callIndex,
             modelSettings,
+            inheritParent,
           ),
           ...(resumeId ? { conversationId: resumeId } : {}),
         },

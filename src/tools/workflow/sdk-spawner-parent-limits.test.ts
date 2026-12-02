@@ -42,7 +42,10 @@ describe("SDK worker parent limits", () => {
   test("an explicit alias for the same model retains parent budgets and child effort", async () => {
     expect(await queryOptions({ model: "same", effort: "low" })).toMatchObject({
       model: MODEL,
-      modelSettings: { max_output_tokens: 24000, reasoning_effort: "low" },
+      modelSettings: {
+        max_output_tokens: 24000,
+        reasoning: { reasoning_effort: "low" },
+      },
       contextWindowLimit: 256000,
     });
   });
