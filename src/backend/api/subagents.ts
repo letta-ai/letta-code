@@ -43,6 +43,7 @@ export interface SubagentSpawn extends SubagentLinks {
 }
 
 interface SubagentRecord extends SubagentUpdate {
+  run_id?: string | null;
   subagent_id: string;
   description: string;
   harness: string;
@@ -131,30 +132,37 @@ export function createSubagentWriter(
       actingUserId,
       signal: AbortSignal.timeout(15_000),
     },
-  ).then((row) => row.subagent_id);
+  );
   return subagentRunWriter(record, actingUserId, false);
 }
 
 function subagentRunWriter(
-  record: Promise<string | undefined>,
+  record: Promise<SubagentRecord | undefined>,
   actingUserId: string | null | undefined,
   reopen: boolean,
 ): (change: SubagentUpdate) => void {
   const runId = randomUUID();
-  const update = queueSubagentUpdates(record, (id, { report, ...change }) =>
-    apiRequest(
-      "PATCH",
-      `/v1/subagents/${encodeURIComponent(id)}`,
-      {
-        ...change,
-        run_id: runId,
-        ...(report ? { report: report.slice(0, MAX_RUN_REPORT_CHARS) } : {}),
-      },
-      {
-        actingUserId,
-        signal: AbortSignal.timeout(15_000),
-      },
-    ),
+  const update = queueSubagentUpdates(
+    record.then((row) => row?.subagent_id),
+    async (id, { report, ...change }) => {
+      const previousRunId = change.run_start
+        ? (await record)?.run_id
+        : undefined;
+      return apiRequest(
+        "PATCH",
+        `/v1/subagents/${encodeURIComponent(id)}`,
+        {
+          ...change,
+          run_id: runId,
+          ...(change.run_start && { expected_run_id: previousRunId ?? null }),
+          ...(report ? { report: report.slice(0, MAX_RUN_REPORT_CHARS) } : {}),
+        },
+        {
+          actingUserId,
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+    },
   );
   update({
     status: "running",
@@ -189,7 +197,7 @@ export function resumeSubagentWriter(
       const match = records
         .filter(matches)
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
-      if (match) return match.subagent_id;
+      if (match) return match;
     }
     return undefined;
   })();
