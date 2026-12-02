@@ -108,6 +108,7 @@ function spawnDetached(command: string, args: string[]): void {
     ),
     detached: true,
     stdio: "ignore",
+    windowsHide: true,
   });
   child.on("error", (error) =>
     debugLog("SendAgentMessage", "Local send failed to start", error),

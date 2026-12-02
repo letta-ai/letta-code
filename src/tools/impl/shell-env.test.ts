@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import * as childProcess from "node:child_process";
 import { execFile } from "node:child_process";
 import {
   existsSync,
@@ -328,4 +329,21 @@ describe("getShellEnv MemFS git authentication", () => {
     expect(existsSync(fixture.helperMarker)).toBe(false);
     expect(existsSync(fixture.askpassMarker)).toBe(false);
   });
+});
+
+test("Bash environment setup hides Windows consoles during ripgrep probes", () => {
+  const spawnSpy = spyOn(childProcess, "spawnSync");
+  try {
+    getShellEnv();
+    const versionProbes = spawnSpy.mock.calls.filter(
+      ([, args]) => Array.isArray(args) && args[0] === "--version",
+    );
+    expect(versionProbes.length).toBeGreaterThan(0);
+    for (const [, , options] of versionProbes) {
+      expect(options?.windowsHide).toBe(true);
+      expect(options?.stdio).toBe("pipe");
+    }
+  } finally {
+    spawnSpy.mockRestore();
+  }
 });
