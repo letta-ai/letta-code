@@ -772,19 +772,18 @@ export function useApprovalFlow(ctx: ApprovalFlowContext) {
           }),
         );
 
-        const nowAutoAllowed = recheckResults.filter(
-          (r) => r.permission.decision === "allow",
-        );
-        const stillNeedAsking = recheckResults.filter(
-          (r) =>
-            r.permission.decision === "ask" ||
-            r.permission.decision === "alwaysAsk",
-        );
-
-        if (stillNeedAsking.length === 0 && nowAutoAllowed.length > 0) {
-          const currentApproval = pendingApprovals[currentIndex];
-          if (!currentApproval) return;
-
+        const settingsError = recheckResults.find(
+          ({ permission }) => permission.settingsError,
+        )?.permission.settingsError;
+        if (settingsError) {
+          appendError(settingsError);
+          return;
+        }
+        if (
+          recheckResults.every(
+            ({ permission }) => permission.decision === "allow",
+          )
+        ) {
           if (diffs) {
             for (const [key, diff] of diffs) {
               precomputedDiffsRef.current.set(key, diff);
@@ -803,7 +802,7 @@ export function useApprovalFlow(ctx: ApprovalFlowContext) {
           > = [
             ...approvalResultsSnapshot,
             { type: "approve", approval: currentApproval },
-            ...nowAutoAllowed.map((r) => ({
+            ...recheckResults.map((r) => ({
               type: "approve" as const,
               approval: r.approval,
             })),

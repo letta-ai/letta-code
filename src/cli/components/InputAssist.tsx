@@ -1,6 +1,7 @@
 import { Box } from "ink";
 import { useEffect } from "react";
 import type { ModelReasoningEffort } from "@/agent/model";
+import { catalogHasDistinctMaxTier } from "@/agent/reasoning-effort-label";
 import { AgentInfoBar } from "./AgentInfoBar";
 import { FileAutocomplete } from "./FileAutocomplete";
 import { SlashCommandAutocomplete } from "./SlashCommandAutocomplete";
@@ -86,6 +87,9 @@ export function InputAssist({
           agentName={agentName}
           currentModel={currentModel}
           currentReasoningEffort={currentReasoningEffort}
+          hasDistinctMaxTier={catalogHasDistinctMaxTier({
+            modelLabel: currentModel ?? undefined,
+          })}
           serverUrl={serverUrl}
           conversationId={conversationId}
         />

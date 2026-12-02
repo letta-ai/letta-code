@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { resolve } from "node:path";
 import type { TokenResponse } from "@/auth/oauth";
 import type { ProviderStorageTarget } from "@/providers/byok-providers";
 import {
@@ -22,6 +24,7 @@ import {
   retryAfterMs,
   retryAfterMsFromBody,
 } from "@/providers/chatgpt-provider-auth";
+import { getLocalBackendStorageDir } from "@/utils/local-backend-paths";
 
 const CHATGPT_USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
 const CLOUD_CHATGPT_USAGE_PATH = "/v1/providers/chatgpt-usage";
@@ -82,11 +85,21 @@ export interface ReadChatGPTUsageInput {
 }
 
 type CachedUsage = {
+  credentialHash: string;
   expiresAt: number;
   result: Extract<ChatGPTUsageReadResult, { success: true }>;
 };
 
 const usageCache = new Map<string, CachedUsage>();
+
+function localUsageCredentialHash(
+  authorization: string | undefined,
+  accountId?: string,
+): string {
+  return createHash("sha256")
+    .update(JSON.stringify([authorization, accountId || null]))
+    .digest("hex");
+}
 
 function getRecord(
   record: JsonRecord | undefined,
@@ -602,12 +615,6 @@ async function readCloudChatGPTUsage(
   const { settings } = credentialSettings;
 
   const baseUrl = cloudBaseUrl(settings);
-  const cacheKey = `api:${baseUrl}:${providerName}`;
-  const cached = usageCache.get(cacheKey);
-  if (!input.forceRefresh && cached && cached.expiresAt > now) {
-    return cached.result;
-  }
-
   const auth = await resolveCloudApiKey({
     settings,
     now,
@@ -615,6 +622,17 @@ async function readCloudChatGPTUsage(
     refreshAccessToken: input.refreshAccessToken,
   });
   if (!auth.success) return auth;
+
+  const cacheKey = JSON.stringify(["api", baseUrl, providerName]);
+  const credentialHash = createHash("sha256").update(auth.apiKey).digest("hex");
+  const cached = usageCache.get(cacheKey);
+  if (
+    !input.forceRefresh &&
+    cached?.credentialHash === credentialHash &&
+    cached.expiresAt > now
+  ) {
+    return cached.result;
+  }
 
   const url = new URL(`${baseUrl}${CLOUD_CHATGPT_USAGE_PATH}`);
   url.searchParams.set("provider_name", providerName);
@@ -751,6 +769,7 @@ async function readCloudChatGPTUsage(
       usage,
     };
     usageCache.set(cacheKey, {
+      credentialHash,
       expiresAt: now + CHATGPT_PROVIDER_CACHE_TTL_MS,
       result,
     });
@@ -775,10 +794,8 @@ export async function readChatGPTUsage(
     );
   }
 
-  const record = findLocalChatGPTOAuthRecord(
-    input.providerName,
-    input.storageDir,
-  );
+  const storageDir = resolve(input.storageDir ?? getLocalBackendStorageDir());
+  const record = findLocalChatGPTOAuthRecord(input.providerName, storageDir);
 
   if (!record) {
     return chatGPTProviderError(
@@ -787,16 +804,21 @@ export async function readChatGPTUsage(
     );
   }
 
-  const cacheKey = `${target}:${record.name}`;
+  const cacheKey = JSON.stringify([target, storageDir, record.name]);
+  const credentialHash = localUsageCredentialHash(
+    `Bearer ${record.auth.access}`,
+    record.auth.accountId,
+  );
   const cached = usageCache.get(cacheKey);
-  if (!input.forceRefresh && cached && cached.expiresAt > now) {
+  if (
+    !input.forceRefresh &&
+    cached?.credentialHash === credentialHash &&
+    cached.expiresAt > now
+  ) {
     return cached.result;
   }
 
-  const localHeaders = await localChatGPTRequestHeaders(
-    record,
-    input.storageDir,
-  );
+  const localHeaders = await localChatGPTRequestHeaders(record, storageDir);
   if (!localHeaders.success) return localHeaders;
 
   const controller = new AbortController();
@@ -873,6 +895,10 @@ export async function readChatGPTUsage(
       }),
     };
     usageCache.set(cacheKey, {
+      credentialHash: localUsageCredentialHash(
+        localHeaders.headers.Authorization,
+        localHeaders.headers["chatgpt-account-id"],
+      ),
       expiresAt: now + CHATGPT_PROVIDER_CACHE_TTL_MS,
       result,
     });

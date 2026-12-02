@@ -1,8 +1,13 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APIError } from "@letta-ai/letta-client/error";
+import { telemetry } from "@/telemetry";
+import {
+  resetFailureRateLimitForTest,
+  SANDBOX_DISK_FULL,
+} from "@/telemetry/sandbox-failure-reporting";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { readInterruptedTurnAuthorityRevision } from "./interrupted-turn-read";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
@@ -402,4 +407,46 @@ test("consumer terminal errors hide Cloud API shutdown metadata", () => {
     "Service temporarily unavailable. Please retry your request.",
   );
   expect(message).not.toContain("cloud_api_shutting_down");
+});
+
+test("terminal filesystem failures report disk-full without leaking the error path", () => {
+  resetFailureRateLimitForTest();
+  const trackError = spyOn(telemetry, "trackError").mockImplementation(
+    () => {},
+  );
+  const flush = spyOn(telemetry, "flush").mockResolvedValue(undefined);
+  const listener = createRuntime();
+  const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
+  try {
+    for (const code of ["EACCES", "ENOSPC"]) {
+      const lease = runtime.turnLifecycle.begin({
+        origin: "message",
+        workingDirectory: process.cwd(),
+      });
+      const message = "mkdir /private/test-ledger";
+      const error = Object.assign(new Error(message), { code });
+      expect(
+        finishListenerTurn(runtime, lease, {
+          stopReason: "error",
+          conversationId: "conv-1",
+          errorNotice: { message, error },
+        }).finished,
+      ).toBe(true);
+    }
+    const reports = trackError.mock.calls.filter(
+      ([type]) => type === SANDBOX_DISK_FULL,
+    );
+    expect(reports).toHaveLength(1);
+    expect(JSON.parse(reports[0]?.[2] ?? "{}")).toMatchObject({
+      reason: "disk_full",
+      tool_name: "listener_turn",
+      agent_id: "agent-1",
+      conversation_id: "conv-1",
+    });
+    expect(JSON.stringify(reports)).not.toContain("/private/test-ledger");
+  } finally {
+    trackError.mockRestore();
+    flush.mockRestore();
+    resetFailureRateLimitForTest();
+  }
 });

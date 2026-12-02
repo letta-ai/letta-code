@@ -7,7 +7,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
 
 type TimerHandle = ReturnType<typeof setTimeout>;
@@ -55,7 +55,7 @@ export interface BackgroundTask {
   subagentType: string;
   displayType?: string;
   subagentId: string;
-  status: "running" | "completed" | "failed";
+  status: "running" | "completed" | "failed" | "timed_out";
   error?: string;
   startTime: Date;
   outputFile: string;
@@ -64,6 +64,7 @@ export interface BackgroundTask {
   stop?: () => Promise<void>;
   cancelPendingWakes?: () => Promise<void>;
   remote?: boolean;
+  remoteFollower?: boolean;
   cleanupTimer?: TimerHandle;
   runtimeScope?: BackgroundRuntimeScope;
   actingUserId?: string | null;
@@ -167,7 +168,7 @@ export function unrefTimer(timer: TimerHandle): void {
 
 function scheduleCompletedEntryCleanup<
   T extends {
-    status: "running" | "completed" | "failed";
+    status: string;
     cleanupTimer?: TimerHandle;
   },
 >(entries: Map<string, T>, id: string): void {
@@ -241,9 +242,9 @@ export function clearBackgroundTaskCleanup(id: string): void {
   }
 }
 
-function countRunningEntries<
-  T extends { status: "running" | "completed" | "failed" },
->(entries: Map<string, T>): number {
+function countRunningEntries<T extends { status: string }>(
+  entries: Map<string, T>,
+): number {
   let count = 0;
   for (const entry of entries.values()) {
     if (entry.status === "running") {
@@ -262,11 +263,34 @@ export function assertBackgroundProcessCapacity(): void {
   }
 }
 
-export function assertBackgroundTaskCapacity(): void {
-  const runningCount = countRunningEntries(backgroundTasks);
-  if (runningCount >= backgroundRetentionConfig.maxRunningTasks) {
+let pendingRemoteTasks = 0;
+
+export function reserveRemoteBackgroundTask(): () => void {
+  assertBackgroundTaskCapacity(true);
+  pendingRemoteTasks++;
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    pendingRemoteTasks--;
+  };
+}
+
+export function assertBackgroundTaskCapacity(remote = false): void {
+  const limit = remote
+    ? Number(process.env.LETTA_MAX_REMOTE_RUNNING_TASKS)
+    : backgroundRetentionConfig.maxRunningTasks;
+  if (remote && (!Number.isSafeInteger(limit) || limit <= 0)) return;
+
+  let runningCount = remote ? pendingRemoteTasks : 0;
+  for (const task of backgroundTasks.values()) {
+    if (task.status === "running" && (task.remote === true) === remote) {
+      runningCount++;
+    }
+  }
+  if (runningCount >= limit) {
     throw new Error(
-      `Too many background tasks already running (${runningCount}/${backgroundRetentionConfig.maxRunningTasks}). Wait for one to finish before starting another.`,
+      `Too many background tasks already running (${runningCount}/${limit}). Wait for one to finish before starting another.`,
     );
   }
 }
@@ -309,6 +333,26 @@ export function appendBackgroundProcessOutput(
   ]);
 }
 
+export function isActiveBackgroundOutputDir(path: string): boolean {
+  const scratchpad = process.env.LETTA_SCRATCHPAD;
+  if (
+    path === backgroundOutputDir ||
+    (scratchpad && path === resolve(scratchpad))
+  ) {
+    return true;
+  }
+  const owner = /^letta-background-(\d+)-/.exec(basename(path));
+  if (!owner) return false;
+  const pid = Number(owner[1]);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
 export function getBackgroundOutputDir(): string {
   const scratchpad = process.env.LETTA_SCRATCHPAD;
   if (scratchpad) {
@@ -316,7 +360,9 @@ export function getBackgroundOutputDir(): string {
   }
 
   if (!backgroundOutputDir) {
-    backgroundOutputDir = mkdtempSync(join(tmpdir(), "letta-background-"));
+    backgroundOutputDir = mkdtempSync(
+      join(tmpdir(), `letta-background-${process.pid}-`),
+    );
     chmodSync(backgroundOutputDir, 0o700);
   }
 

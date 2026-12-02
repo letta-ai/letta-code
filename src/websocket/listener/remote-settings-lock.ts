@@ -9,6 +9,14 @@ import {
 import { link, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import path from "node:path";
 import { isDebugEnabled } from "@/utils/debug";
+import {
+  getOwnProcessStartTime,
+  getOwnProcessStartTimeSync,
+  isSameProcessRunning,
+  isSameProcessRunningSync,
+  type ProcessIdentity,
+  processIdentityOf,
+} from "@/utils/process-liveness";
 
 export interface RemoteSettingsLockHandle {
   lockPath: string;
@@ -34,8 +42,17 @@ function hasErrorCode(error: unknown, code: string): boolean {
   );
 }
 
-function createOwnerToken(): string {
-  return `${process.pid}-${randomUUID()}`;
+function formatOwnerToken(started: string | null): string {
+  const token = `${process.pid}-${randomUUID()}`;
+  return started ? `${token}\n${started}` : token;
+}
+
+function createOwnerTokenSync(): string {
+  return formatOwnerToken(getOwnProcessStartTimeSync());
+}
+
+async function createOwnerToken(): Promise<string> {
+  return formatOwnerToken(await getOwnProcessStartTime());
 }
 
 function lockHandlesEqual(
@@ -47,25 +64,34 @@ function lockHandlesEqual(
   );
 }
 
-function isLockOwnerProcessAlive(ownerToken: string): boolean {
-  const separatorIndex = ownerToken.indexOf("-");
+function parseOwnerIdentity(ownerToken: string): ProcessIdentity | null {
+  const newlineIndex = ownerToken.indexOf("\n");
+  const header =
+    newlineIndex === -1 ? ownerToken : ownerToken.slice(0, newlineIndex);
+  const started =
+    newlineIndex === -1 ? undefined : ownerToken.slice(newlineIndex + 1).trim();
+  const separatorIndex = header.indexOf("-");
   const ownerPid = Number(
-    separatorIndex === -1 ? ownerToken : ownerToken.slice(0, separatorIndex),
+    separatorIndex === -1 ? header : header.slice(0, separatorIndex),
   );
-  if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0) return false;
+  if (!Number.isSafeInteger(ownerPid) || ownerPid <= 0) return null;
+  return processIdentityOf({ pid: ownerPid, started });
+}
 
-  try {
-    process.kill(ownerPid, 0);
-    return true;
-  } catch (error) {
-    return !hasErrorCode(error, "ESRCH");
-  }
+function isLockOwnerProcessAliveSync(ownerToken: string): boolean {
+  const identity = parseOwnerIdentity(ownerToken);
+  return identity !== null && isSameProcessRunningSync(identity);
+}
+
+async function isLockOwnerProcessAlive(ownerToken: string): Promise<boolean> {
+  const identity = parseOwnerIdentity(ownerToken);
+  return identity !== null && (await isSameProcessRunning(identity));
 }
 
 function getRecoverableLockTokenSync(lockPath: string): string | null {
   try {
     const ownerToken = readFileSync(lockPath, "utf-8");
-    return isLockOwnerProcessAlive(ownerToken) ? null : ownerToken;
+    return isLockOwnerProcessAliveSync(ownerToken) ? null : ownerToken;
   } catch {
     return null;
   }
@@ -76,7 +102,7 @@ async function getRecoverableLockToken(
 ): Promise<string | null> {
   try {
     const ownerToken = await readFile(lockPath, "utf-8");
-    return isLockOwnerProcessAlive(ownerToken) ? null : ownerToken;
+    return (await isLockOwnerProcessAlive(ownerToken)) ? null : ownerToken;
   } catch {
     return null;
   }
@@ -186,7 +212,7 @@ function recoverStaleLockSync(
         ownedClaimDepth = depth;
         break;
       }
-      if (isLockOwnerProcessAlive(claimOwner)) return false;
+      if (isLockOwnerProcessAliveSync(claimOwner)) return false;
     }
     if (ownedClaimDepth === -1) {
       if (isDebugEnabled()) {
@@ -235,7 +261,7 @@ async function recoverStaleLock(
         ownedClaimDepth = depth;
         break;
       }
-      if (isLockOwnerProcessAlive(claimOwner)) return false;
+      if (await isLockOwnerProcessAlive(claimOwner)) return false;
     }
     if (ownedClaimDepth === -1) {
       if (isDebugEnabled()) {
@@ -337,7 +363,7 @@ function attemptAcquireLockSync(
     return null;
   }
 
-  const ownerToken = createOwnerToken();
+  const ownerToken = createOwnerTokenSync();
   for (let attempt = 0; attempt < 2; attempt++) {
     const acquisitionError = createInitializedTokenLinkSync(
       lockPath,
@@ -376,7 +402,7 @@ async function attemptAcquireLock(
     return null;
   }
 
-  const ownerToken = createOwnerToken();
+  const ownerToken = await createOwnerToken();
   for (let attempt = 0; attempt < 2; attempt++) {
     const acquisitionError = await createInitializedTokenLink(
       lockPath,

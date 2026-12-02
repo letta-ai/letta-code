@@ -25,10 +25,23 @@ show_permissions() {
   echo -e "${color}${BOLD}$label${RESET}"
   echo -e "${DIM}$file${RESET}"
 
-  if [ -f "$file" ]; then
-    local allow=$(jq -r '.permissions.allow // [] | .[]' "$file" 2>/dev/null)
-    local deny=$(jq -r '.permissions.deny // [] | .[]' "$file" 2>/dev/null)
-    local ask=$(jq -r '.permissions.ask // [] | .[]' "$file" 2>/dev/null)
+  if [ -e "$file" ] || [ -L "$file" ]; then
+    local permissions allow deny ask
+    if ! [ -f "$file" ] || ! permissions=$(jq -ces '
+      select(length == 1) | .[0] | select(type == "object")
+      | .permissions | if . == null then {} else . end
+      | select(type == "object")
+      | select(all(to_entries[] | select(.key == "allow" or .key == "deny" or .key == "ask");
+          .value | type == "array" and all(.[]; type == "string")))
+    ' "$file" 2>/dev/null); then
+      echo -e "  ${RED}Unable to read permissions (invalid or unreadable settings)${RESET}"
+      echo ""
+      return
+    fi
+
+    allow=$(jq -r '.allow[]?' <<< "$permissions")
+    deny=$(jq -r '.deny[]?' <<< "$permissions")
+    ask=$(jq -r '.ask[]?' <<< "$permissions")
 
     if [ -n "$allow" ] || [ -n "$deny" ] || [ -n "$ask" ]; then
       if [ -n "$allow" ]; then

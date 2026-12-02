@@ -40,7 +40,7 @@ import type {
 } from "@/mods/types";
 import { expandPathArgs } from "@/permissions/file-path-args";
 import type {
-  PermissionDecision,
+  PermissionCheckResult,
   PermissionRuleType,
 } from "@/permissions/types";
 import { OPENAI_CODEX_PROVIDER_NAME } from "@/providers/openai-codex-provider";
@@ -63,6 +63,7 @@ import type {
 } from "@/tools/external-tool-types";
 import { autoBackgroundRemoteExternalTool } from "@/tools/remote-external-tool-background";
 import * as contextRetention from "@/tools/tool-context-retention";
+import { trackToolOutcome } from "@/tools/tool-outcome-telemetry";
 
 export type {
   ClientTool,
@@ -72,6 +73,7 @@ export type {
 
 import { waitForToolCheckouts } from "@/utils/checkout-readiness";
 import { debugLog } from "@/utils/debug";
+import { getErrorMessage } from "@/utils/error";
 import { refreshAndListSecrets } from "@/utils/secrets-store";
 import { readSubagentDepth } from "@/utils/subagent-depth-env";
 import { isRecord } from "@/utils/type-guards";
@@ -110,7 +112,10 @@ import {
   applySubagentToolPolicy,
   resolvedModelForm,
 } from "./subagent-tool-policy";
-import { resolveBackendSpecificToolAssets } from "./task-tool-assets";
+import {
+  injectSubagentsIntoDispatchDescription,
+  resolveBackendSpecificToolAssets,
+} from "./task-tool-assets";
 import { TOOL_DEFINITIONS, type ToolName } from "./tool-definitions";
 import { getInternalToolName, getServerToolName } from "./tool-name-mapping";
 
@@ -125,8 +130,19 @@ const STREAMING_SHELL_TOOLS = new Set([
   "Monitor",
   "Workflow",
 ]);
-const SCOPED_BACKGROUND_TOOLS = new Set(["Monitor", "Workflow", "CodeMode"]);
-const TOOL_CALL_ID_TOOLS = new Set(["Task", "Skill", "Monitor", "WatchPR"]);
+const SCOPED_BACKGROUND_TOOLS = new Set([
+  "Monitor",
+  "Workflow",
+  "CodeMode",
+  "Dispatch",
+]);
+const TOOL_CALL_ID_TOOLS = new Set([
+  "Task",
+  "Dispatch",
+  "Skill",
+  "Monitor",
+  "WatchPR",
+]);
 const FILE_MUTATING_TOOLS = new Set(["Edit", "Write"]);
 
 function matchesClientToolAllowlistEntry(
@@ -897,19 +913,14 @@ export async function checkToolPermission(
   agentIdArg?: string,
   toolContextIdArg?: string | null,
   toolCallIdArg?: string | null,
-): Promise<{
-  decision: PermissionDecision;
-  matchedRule?: string;
-  reason?: string;
-}> {
+): Promise<PermissionCheckResult & { settingsError?: string }> {
   const { checkPermissionWithHooks } = await import("@/permissions/checker");
   const { loadPermissions } = await import("@/permissions/loader");
 
   const context = toolContextIdArg
     ? getExecutionContextById(toolContextIdArg)
     : undefined;
-  const effectiveWorkingDirectory =
-    workingDirectory ?? context?.workingDirectory ?? process.cwd();
+  const cwd = workingDirectory ?? context?.workingDirectory ?? process.cwd();
   const effectivePermissionModeState =
     permissionModeStateArg ?? context?.permissionModeState;
   const effectiveAgentId =
@@ -919,22 +930,24 @@ export async function checkToolPermission(
     buildModInvocationContext({
       conversationId: context?.runtimeContext.conversationId ?? null,
       permissionMode: effectivePermissionModeState?.mode ?? null,
-      workingDirectory: effectiveWorkingDirectory,
+      workingDirectory: cwd,
     });
-  const permissions = await loadPermissions(effectiveWorkingDirectory);
+  const rules = await loadPermissions(cwd).catch(getErrorMessage);
+  if (typeof rules === "string")
+    return { decision: "deny", reason: rules, settingsError: rules };
   return runWithRuntimeContext(
     {
       ...(context?.runtimeContext ?? {}),
       ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),
-      workingDirectory: effectiveWorkingDirectory,
+      workingDirectory: cwd,
       permissionMode: effectivePermissionModeState?.mode,
     },
     () =>
       checkPermissionWithHooks(
         toolName,
         toolArgs,
-        permissions,
-        effectiveWorkingDirectory,
+        rules,
+        cwd,
         effectivePermissionModeState,
         effectiveAgentId,
         context?.modPermissions ??
@@ -1045,10 +1058,13 @@ async function buildToolRegistry(
     );
     let { description } = resolvedAssets;
     const { inputSchema } = resolvedAssets;
-    if (internalName === "Task") {
+    if (internalName === "Dispatch") {
       const subagents =
         await getModelFacingSubagentDescriptors(workingDirectory);
-      description = injectSubagentsIntoTaskDescription(description, subagents);
+      description = injectSubagentsIntoDispatchDescription(
+        description,
+        subagents,
+      );
     }
 
     const toolSchema: ToolSchema = {
@@ -1152,39 +1168,6 @@ export function isOpenAIModel(modelIdentifier: string): boolean {
     modelIdentifier.startsWith(`${OPENAI_CODEX_PROVIDER_NAME}/`) ||
     modelIdentifier.startsWith("chatgpt_oauth/")
   );
-}
-
-function injectSubagentsIntoTaskDescription(
-  baseDescription: string,
-  subagents: Array<{
-    name: string;
-    description: string;
-    recommendedModel: string;
-  }>,
-): string {
-  if (subagents.length === 0) {
-    return baseDescription;
-  }
-
-  const agentsSection = subagents
-    .map((agent) => {
-      return `### ${agent.name}
-- **Purpose**: ${agent.description}
-- **Recommended model**: ${agent.recommendedModel}`;
-    })
-    .join("\n\n");
-
-  const usageMarker = "## Usage";
-  const usageIndex = baseDescription.indexOf(usageMarker);
-
-  if (usageIndex === -1) {
-    return `${baseDescription}\n\n## Available Agents\n\n${agentsSection}`;
-  }
-
-  const before = baseDescription.slice(0, usageIndex);
-  const after = baseDescription.slice(usageIndex);
-
-  return `${before}## Available Agents\n\n${agentsSection}\n\n${after}`;
 }
 
 export function clipToolReturn(
@@ -2059,7 +2042,7 @@ async function executeToolInner(
       if (
         parentScope &&
         (STREAMING_SHELL_TOOLS.has(internalName) ||
-          ["Task", "Skill", "CodeMode"].includes(internalName))
+          ["Task", "Dispatch", "Skill", "CodeMode"].includes(internalName))
       ) {
         enhancedArgs = { ...enhancedArgs, parentScope };
       }
@@ -2125,15 +2108,11 @@ async function executeToolInner(
         internalName,
       );
 
-      const responseSize =
-        typeof flattenedResponse === "string"
-          ? flattenedResponse.length
-          : JSON.stringify(flattenedResponse).length;
-      telemetry.trackToolUsage(
+      trackToolOutcome(
         internalName,
         toolStatus === "success",
         duration,
-        responseSize,
+        flattenedResponse,
         toolStatus === "error" ? "tool_error" : undefined,
         stderr ? stderr.join("\n") : undefined,
       );
@@ -2187,11 +2166,11 @@ async function executeToolInner(
             invocationRedactions,
           );
 
-      telemetry.trackToolUsage(
+      trackToolOutcome(
         internalName,
         false,
         duration,
-        errorMessage.length,
+        errorMessage,
         errorType,
         errorMessage,
       );

@@ -230,14 +230,17 @@ export async function ensureLocalMemfsCheckout(
     return;
   }
 
-  const { isGitRepo, cloneMemoryRepo, pullMemory } = await import(
+  const { ensureLocalMemfsGitConfig, isGitRepo } = await import(
     "@/agent/memory-git"
   );
+  const { cloneMemoryRepo, pullMemory } = await import("@/agent/memory-sync");
   if (isGitRepo(agentId)) {
     if (options.pullOnExistingRepo) {
       await pullMemory(agentId, { throwOnFailure: true });
     } else {
-      installMemoryGitHooks(getScopedMemoryFilesystemRoot(agentId));
+      const memoryDir = getScopedMemoryFilesystemRoot(agentId);
+      installMemoryGitHooks(memoryDir);
+      await ensureLocalMemfsGitConfig(memoryDir, agentId);
     }
     return;
   }
@@ -493,8 +496,8 @@ export async function applyMemfsFlags(
 
   let pullSummary: string | undefined;
   if (isEnabled) {
-    const { addGitMemoryTag, isGitRepo, cloneMemoryRepo, pullMemory } =
-      await import("@/agent/memory-git");
+    const { addGitMemoryTag, isGitRepo } = await import("@/agent/memory-git");
+    const { cloneMemoryRepo, pullMemory } = await import("@/agent/memory-sync");
     await addGitMemoryTag(
       agentId,
       options?.agentTags ? { tags: options.agentTags } : undefined,

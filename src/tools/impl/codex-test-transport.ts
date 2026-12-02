@@ -12,6 +12,7 @@ export class FakeCodexTransport {
   private threadId = "thread-1";
   private turnId = "turn-1";
   steerRace = false;
+  onSteer?: (requestId: number) => boolean;
   completeBeforeTurnStartSettles = false;
   initializeError = false;
   failNextTurns = 0;
@@ -21,6 +22,7 @@ export class FakeCodexTransport {
   };
   completeAfterFailures?: string;
   onTurnStarted?: () => void;
+  resumedModel?: string;
   private failedTurns = 0;
   account: Record<string, unknown> | null = {
     account: { type: "chatgpt" },
@@ -96,7 +98,10 @@ export class FakeCodexTransport {
     if (method === "thread/start" || method === "thread/resume") {
       const params = request.params as Record<string, unknown>;
       if (typeof params.threadId === "string") this.threadId = params.threadId;
-      this.reply(request.id, { thread: { id: this.threadId } });
+      this.reply(request.id, {
+        thread: { id: this.threadId },
+        model: method === "thread/resume" ? this.resumedModel : params.model,
+      });
     }
     if (method === "turn/start" && this.failNextTurns > 0) {
       this.failNextTurns--;
@@ -120,6 +125,7 @@ export class FakeCodexTransport {
       }
     }
     if (method === "turn/steer") {
+      if (this.onSteer?.(request.id)) return;
       if (this.steerRace) {
         this.complete("first turn done");
         this.turnId = "turn-2";

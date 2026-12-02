@@ -1,11 +1,19 @@
-import { createInterface } from "node:readline";
 import type { SubagentResult } from "@/agent/subagents";
-import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
+import { permissionMode } from "@/permissions/mode";
+import { getRuntimeContext } from "@/runtime-context";
 import {
   createSecretStreamScrubber,
   scrubSecretsFromString,
 } from "@/tools/secret-substitution";
 import { isRecord } from "@/utils/type-guards";
+import {
+  AntigravityRpcError,
+  antigravityConfig,
+  openAntigravitySession,
+  withAntigravityAcp,
+} from "./antigravity-acp";
+import { traceAntigravityLaunch } from "./external-llm-trace-launch";
+import type { ExternalTraceContext } from "./external-llm-trace-session";
 import {
   type ExternalWorkerListeners,
   emitProgress,
@@ -17,9 +25,17 @@ import {
   readNativeSessionOwner,
 } from "./native-session-owner";
 
-const sessions = new Map<string, { queue: string[]; closing: boolean }>();
+interface ActiveSession {
+  queue: string[];
+  closing: boolean;
+  steer?: (prompt: string) => boolean;
+}
+
+const sessions = new Map<string, ActiveSession>();
 const sessionPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+
 interface Options extends ExternalWorkerListeners {
+  traceContext?: ExternalTraceContext;
   cwd: string;
   parentAgentId: string;
   parentConversationId?: string;
@@ -31,6 +47,72 @@ interface Options extends ExternalWorkerListeners {
   onStarted?: (agentId: string) => void;
 }
 
+function requireOwner(id: string, agentId: string) {
+  const owner = sessionPattern.test(id)
+    ? readNativeSessionOwner("antigravity", id)
+    : undefined;
+  if (owner?.agentId !== agentId)
+    throw new Error("Antigravity session does not belong to this agent");
+  return owner;
+}
+
+function createTurnProgress(options: Options, secrets: Record<string, string>) {
+  const text = createSecretStreamScrubber(secrets);
+  const scrub = (value: string) => scrubSecretsFromString(value, secrets);
+  const tools = new Map<string, string>();
+  const completedTools = new Set<string>();
+  let report = "";
+  return {
+    update(update: Record<string, unknown>) {
+      if (
+        update.sessionUpdate === "agent_message_chunk" &&
+        isRecord(update.content) &&
+        update.content.type === "text" &&
+        typeof update.content.text === "string"
+      ) {
+        report += update.content.text;
+        const delta = text.push(update.content.text);
+        if (delta) emitProgress(options.onText, delta);
+      }
+      const id = update.toolCallId;
+      if (typeof id !== "string") return;
+      if (update.sessionUpdate === "tool_call" && !tools.has(id)) {
+        const label = update.name ?? update.title;
+        const name =
+          typeof label === "string" ? scrub(label) : "Antigravity tool";
+        tools.set(id, name);
+        emitProgress(options.onToolCall, {
+          id,
+          name,
+          args: scrub(formatExternalToolCallArgs(update.rawInput)),
+        });
+      }
+      if (
+        (update.status === "completed" || update.status === "failed") &&
+        !completedTools.has(id) &&
+        tools.has(id)
+      ) {
+        completedTools.add(id);
+        emitProgress(options.onToolResult, {
+          id,
+          name: tools.get(id),
+          isError:
+            update.status === "failed" ||
+            (isRecord(update.rawOutput) &&
+              typeof update.rawOutput.exit_code === "number" &&
+              update.rawOutput.exit_code !== 0),
+          output: scrub(toolOutputText(update.rawOutput ?? update.content)),
+        });
+      }
+    },
+    finish() {
+      const tail = text.flush();
+      if (tail) emitProgress(options.onText, tail);
+      return scrub(report);
+    },
+  };
+}
+
 export async function runAntigravityTurn(
   options: Options,
   env: NodeJS.ProcessEnv,
@@ -40,212 +122,243 @@ export async function runAntigravityTurn(
   if (env.GEMINI_API_KEY)
     secrets = { ...secrets, GEMINI_API_KEY: env.GEMINI_API_KEY };
   let sessionId = options.resumeSessionId;
-  const state = { queue: [] as string[], closing: false };
-  const controller = new AbortController();
-  const signal = options.signal
-    ? AbortSignal.any([controller.signal, options.signal])
-    : controller.signal;
-  const base = {
-    model: options.model,
-    report: "",
-    agentId: options.parentAgentId,
-  };
+  const state: ActiveSession = { queue: [], closing: false };
+  const { signal } = options;
+  let trace: Awaited<ReturnType<typeof traceAntigravityLaunch>>;
   try {
-    signal.throwIfAborted();
-    const args = [
-      "--mode",
-      "accept-edits",
-      "--input-format",
-      "stream-json",
-      "--output-format",
-      "stream-json",
-      "--disable-slash-commands",
-    ];
-    if (env.GEMINI_API_KEY)
-      args.push("--settings", '{"modelProvider":"gemini"}');
+    signal?.throwIfAborted();
+    const unrestricted =
+      (getRuntimeContext()?.permissionMode ?? permissionMode.getMode()) ===
+      "unrestricted";
     if (sessionId) {
-      const owner = readNativeSessionOwner("antigravity", sessionId);
-      if (
-        !sessionPattern.test(sessionId) ||
-        owner?.agentId !== options.parentAgentId
-      )
-        throw new Error("Antigravity session does not belong to this agent");
+      const owner = requireOwner(sessionId, options.parentAgentId);
       if (sessions.has(sessionId))
         throw new Error("Antigravity session is already running");
       sessions.set(sessionId, state);
-      args.push("--conversation", sessionId);
       options = {
         ...options,
         cwd: owner.cwd ?? options.cwd,
         model: options.model ?? owner.model,
       };
     }
-    if (options.model) args.push("--model", options.model);
-    const running = spawnManagedWorkloadProcess("agy", args, {
-      cwd: options.cwd,
-      env,
-      signal,
-    });
-    const child = running.process;
-    let diagnostic = "";
-    let spawnError: Error | undefined;
-    child.once("error", (error) => {
-      spawnError = error;
-    });
-    child.stderr.on("data", (chunk) => {
-      diagnostic = (diagnostic + chunk).slice(-2048);
-    });
-    child.stdin.on("error", () => {});
-    const lines = createInterface({ input: child.stdout });
-    const send = (content: string) =>
-      child.stdin.write(
-        `${JSON.stringify({ event: "user", message: { content } })}\n`,
+
+    const launchEnv = { ...env };
+    trace = await traceAntigravityLaunch(
+      options.traceContext,
+      launchEnv,
+      sessionId,
+    );
+    signal?.throwIfAborted();
+    return await withAntigravityAcp(options.cwd, launchEnv, async (client) => {
+      const { setup, liveSteering, canClose } = await openAntigravitySession(
+        client,
+        options.cwd,
+        !!env.GEMINI_API_KEY,
+        sessionId,
       );
-    send([options.mcpReminder, options.prompt].filter(Boolean).join("\n\n"));
-    let report: string | undefined;
-    let error: string | undefined;
-    let initialized = false;
-    const text = createSecretStreamScrubber(secrets);
-    const tools = new Set<number>();
-    try {
-      for await (const line of lines) {
-        if (!line.trim()) continue;
-        const event: unknown = JSON.parse(line);
-        if (!isRecord(event)) throw new Error("Invalid Antigravity event");
-        if (event.event === "init") {
-          const id = event.conversation_id;
-          if (
-            initialized ||
-            typeof id !== "string" ||
-            !sessionPattern.test(id) ||
-            (sessionId && id !== sessionId) ||
-            (!sessionId && sessions.has(id))
+      const id = sessionId ?? setup.sessionId;
+      if (
+        typeof id !== "string" ||
+        !sessionPattern.test(id) ||
+        (setup.sessionId !== undefined && id !== setup.sessionId) ||
+        (sessions.has(id) && sessions.get(id) !== state)
+      )
+        throw new Error("Invalid Antigravity conversation ID");
+      sessionId = id;
+      trace?.setSessionId(id);
+
+      let cancelTimer: ReturnType<typeof setTimeout> | undefined;
+      let rejectCancelled: (reason: unknown) => void = () => {};
+      const cancelled = new Promise<never>((_, reject) => {
+        rejectCancelled = reject;
+      });
+      const cancel = () => {
+        state.closing = true;
+        client.notify("session/cancel", { sessionId: id });
+        cancelTimer = setTimeout(() => rejectCancelled(signal?.reason), 3_000);
+      };
+
+      try {
+        signal?.throwIfAborted();
+        if (!options.resumeSessionId) {
+          persistNativeSessionOwner("antigravity", id, {
+            agentId: options.parentAgentId,
+            conversationId: options.parentConversationId ?? "default",
+            cwd: options.cwd,
+            model: options.model,
+          });
+          requireOwner(id, options.parentAgentId);
+        }
+        sessions.set(id, state);
+        const mode = antigravityConfig(setup, "mode");
+        if (
+          !unrestricted &&
+          Array.isArray(mode?.options) &&
+          mode.options.some(
+            (entry) => isRecord(entry) && entry.value === "accept-edits",
           )
-            throw new Error("Invalid Antigravity conversation ID");
-          sessionId = id;
-          if (!options.resumeSessionId)
-            persistNativeSessionOwner("antigravity", id, {
-              agentId: options.parentAgentId,
-              conversationId: options.parentConversationId ?? "default",
-              cwd: options.cwd,
-              model: options.model,
-            });
-          if (
-            readNativeSessionOwner("antigravity", id)?.agentId !==
-            options.parentAgentId
-          )
-            throw new Error("Antigravity session owner mismatch");
-          sessions.set(id, state);
-          initialized = true;
-          options.onStarted?.(`antigravity_${id}`);
-        } else if (
-          event.event === "step_update" &&
-          isRecord(event.step_update)
         ) {
-          const step = event.step_update;
-          if (!initialized || step.conversation_id !== sessionId)
-            throw new Error("Unexpected Antigravity step conversation");
-          if (
-            step.step_type === "agent_response" &&
-            typeof step.text_delta === "string"
-          ) {
-            const delta = text.push(step.text_delta);
-            if (delta) emitProgress(options.onText, delta);
-          }
-          if (
-            step.step_type === "tool" &&
-            typeof step.step_index === "number" &&
-            typeof step.tool_name === "string"
-          ) {
-            const info = isRecord(step.tool_info) ? step.tool_info : {};
-            const id = `step-${step.step_index}`;
-            if (!tools.has(step.step_index)) {
-              tools.add(step.step_index);
-              emitProgress(options.onToolCall, {
-                id,
-                name: step.tool_name,
-                args: formatExternalToolCallArgs(info.parameters),
-              });
-            }
-            if (step.state === "DONE")
-              emitProgress(options.onToolResult, {
-                id,
-                name: step.tool_name,
-                isError: !!info.error,
-                output: toolOutputText(info.error ?? info.output),
-              });
-          }
-        } else if (event.event === "result" && isRecord(event.result)) {
-          const result = event.result;
-          const tail = text.flush();
-          if (tail) emitProgress(options.onText, tail);
-          if (result.status !== "SUCCESS")
-            error =
-              typeof result.error === "string"
-                ? result.error
-                : "Antigravity turn failed";
-          else if (
-            !initialized ||
-            result.conversation_id !== sessionId ||
-            typeof result.response !== "string" ||
-            state.closing
-          )
-            throw new Error("Invalid Antigravity result");
-          const next = !error && state.queue.shift();
-          if (next) {
-            tools.clear();
-            send(next);
+          await client.request("session/set_config_option", {
+            sessionId: id,
+            configId: mode.id,
+            value: "accept-edits",
+          });
+        }
+        if (options.model) {
+          const model = antigravityConfig(setup, "model");
+          const legacyModels = isRecord(setup.models)
+            ? setup.models.availableModels
+            : undefined;
+          const useLegacy =
+            !model ||
+            (Array.isArray(legacyModels) &&
+              legacyModels.some(
+                (entry) => isRecord(entry) && entry.modelId === options.model,
+              ) &&
+              !(
+                Array.isArray(model.options) &&
+                model.options.some(
+                  (entry) => isRecord(entry) && entry.value === options.model,
+                )
+              ));
+          if (useLegacy) {
+            await client.request("session/set_model", {
+              sessionId: id,
+              modelId: options.model,
+            });
           } else {
-            state.closing = true;
-            report =
-              typeof result.response === "string" ? result.response : undefined;
-            child.stdin.end();
+            await client.request("session/set_config_option", {
+              sessionId: id,
+              configId: model.id,
+              value: options.model,
+            });
           }
         }
-      }
-      const { exitCode } = await running.completion;
-      signal.throwIfAborted();
-      if ((spawnError as NodeJS.ErrnoException | undefined)?.code === "ENOENT")
-        throw new Error("Required executable 'agy' was not found on PATH");
-      if (
-        !initialized &&
-        /authentication required|authentication failed/i.test(
-          `${diagnostic}\n${error}`,
-        )
-      )
-        throw new Error(
-          "Antigravity is not signed in: run agy to authenticate",
-        );
-      if (
-        spawnError ||
-        error ||
-        exitCode !== 0 ||
-        report === undefined ||
-        !sessionId
-      )
-        throw (
-          spawnError ??
-          new Error(
-            error || diagnostic.trim() || "Antigravity exited without a result",
+        signal?.throwIfAborted();
+
+        let progress = createTurnProgress(options, secrets);
+        let denied = false;
+        client.onUpdate = (params) => {
+          if (params.sessionId === id && isRecord(params.update))
+            progress.update(params.update);
+        };
+        client.onPermission = (params) => {
+          if (params.sessionId !== id || signal?.aborted)
+            return { outcome: "cancelled" };
+          if (
+            isRecord(params.toolCall) &&
+            typeof params.toolCall.toolCallId === "string" &&
+            params.toolCall.toolCallId.startsWith("interaction_")
           )
-        );
-      return {
-        ...base,
-        agentId: `antigravity_${sessionId}`,
-        runtimeSessionId: sessionId,
-        report: scrubSecretsFromString(report, secrets),
-        success: true,
-        durationMs: Date.now() - start,
-      };
-    } finally {
-      lines.close();
-      if (child.exitCode === null && child.signalCode === null)
-        controller.abort();
-      await running.completion;
-    }
+            return { outcome: "cancelled" };
+          const choices = Array.isArray(params.options)
+            ? params.options.filter(isRecord)
+            : [];
+          const kind = unrestricted ? "allow_once" : "reject_once";
+          const choice = choices.find(
+            (entry) =>
+              entry.kind === kind && typeof entry.optionId === "string",
+          );
+          denied ||= !unrestricted || !choice;
+          return choice
+            ? { outcome: "selected", optionId: choice.optionId }
+            : { outcome: "cancelled" };
+        };
+
+        const prompt = (value: string) =>
+          client.request(
+            "session/prompt",
+            {
+              sessionId: id,
+              prompt: [{ type: "text", text: value }],
+            },
+            0,
+          );
+        let next = [options.mcpReminder, options.prompt]
+          .filter(Boolean)
+          .join("\n\n");
+        let report = "";
+        let supportsSteering = liveSteering;
+        signal?.addEventListener("abort", cancel, { once: true });
+        let started = false;
+        while (true) {
+          let steering:
+            | Promise<Record<string, unknown> | undefined>
+            | undefined;
+          const turn = prompt(next);
+          state.steer = (value) => {
+            if (!supportsSteering || steering || state.queue.length)
+              return false;
+            steering = prompt(value).catch((error: unknown) => {
+              if (
+                error instanceof AntigravityRpcError &&
+                (error.code === -32601 ||
+                  /already (running|in progress)|busy|waiting for a permission or question answer|steering.*not supported/i.test(
+                    error.message,
+                  ))
+              ) {
+                if (
+                  error.code === -32601 ||
+                  /steering.*not supported/i.test(error.message)
+                )
+                  supportsSteering = false;
+                state.queue.unshift(value);
+                return undefined;
+              }
+              throw error;
+            });
+            void steering.catch(() => {});
+            return true;
+          };
+          if (!started) {
+            started = true;
+            emitProgress(options.onStarted, `antigravity_${id}`);
+          }
+          const result = await Promise.race([turn, cancelled]);
+          state.steer = undefined;
+          const steered =
+            steering && (await Promise.race([steering, cancelled]));
+          signal?.throwIfAborted();
+          if (
+            (result.stopReason === "cancelled" && !steered) ||
+            steered?.stopReason === "cancelled"
+          )
+            throw new Error("Antigravity turn cancelled");
+          report = progress.finish();
+          if (!report.trim() && denied)
+            throw new Error("Antigravity tool permission denied");
+          const queued = state.queue.shift();
+          if (queued === undefined) break;
+          next = queued;
+          denied = false;
+          progress = createTurnProgress(options, secrets);
+        }
+        state.closing = true;
+        return {
+          model: options.model,
+          agentId: `antigravity_${id}`,
+          runtimeSessionId: id,
+          report,
+          success: true,
+          durationMs: Date.now() - start,
+        };
+      } finally {
+        state.closing = true;
+        signal?.removeEventListener("abort", cancel);
+        clearTimeout(cancelTimer);
+        client.onUpdate = undefined;
+        client.onPermission = undefined;
+        if (canClose)
+          await client
+            .request("session/close", { sessionId: id }, 1_000)
+            .catch(() => {});
+      }
+    });
   } catch (error) {
     return {
-      ...base,
+      model: options.model,
+      report: "",
+      agentId: options.parentAgentId,
       success: false,
       error: scrubSecretsFromString(
         error instanceof Error ? error.message : String(error),
@@ -256,7 +369,16 @@ export async function runAntigravityTurn(
   } finally {
     if (sessionId && sessions.get(sessionId) === state)
       sessions.delete(sessionId);
+    await trace?.close().catch(() => {});
   }
+}
+
+export function hasActiveAntigravityTurn(
+  parentAgentId: string,
+  sessionId: string,
+): boolean {
+  requireOwner(sessionId, parentAgentId);
+  return sessions.has(sessionId);
 }
 
 export function sendAntigravityMessage(
@@ -265,18 +387,17 @@ export function sendAntigravityMessage(
   secrets: Record<string, string>,
 ) {
   const id = options.resumeSessionId;
-  if (
-    readNativeSessionOwner("antigravity", id)?.agentId !== options.parentAgentId
-  )
-    throw new Error("Antigravity session does not belong to this agent");
+  requireOwner(id, options.parentAgentId);
   const active = sessions.get(id);
   if (active) {
     if (active.closing)
       throw new Error(
         "Antigravity session is finishing; retry after completion",
       );
-    active.queue.push(options.prompt);
-    return { mode: "steered" as const, queued: true };
+    options.signal?.throwIfAborted();
+    const queued = !active.steer?.(options.prompt);
+    if (queued) active.queue.push(options.prompt);
+    return { mode: "steered" as const, queued };
   }
   const controller = new AbortController();
   const signal = options.signal
