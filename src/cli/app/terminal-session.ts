@@ -550,11 +550,14 @@ export class TerminalSession {
     if (
       type !== "update_subagent_state" &&
       type !== "turn_finished" &&
-      type !== "update_queue"
+      type !== "update_queue" &&
+      type !== "memory_sync_warning"
     )
       return;
     if (event.event_seq <= (this.eventSeq.get(type) ?? -1)) return;
     this.eventSeq.set(type, event.event_seq);
+    if (type === "memory_sync_warning" && typeof event.message === "string")
+      this.notice(event.message);
     if (type === "update_queue" && Array.isArray(event.queue))
       this.update({
         pausedQueueIds: event.queue.flatMap((item) =>

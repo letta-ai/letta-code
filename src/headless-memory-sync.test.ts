@@ -473,6 +473,8 @@ describe("headless memory sync waiting and exit behavior", () => {
             LETTA_DISABLE_MODS: "1",
             TEST_AGENT_ID: AGENT_ID,
             TEST_MEMORY_DIR: memoryDir,
+            LETTA_DEBUG: "0",
+            DEBUG: "0",
             TEST_REMOTE_DIR: remote,
           }),
           stdio: ["pipe", "pipe", "pipe"],

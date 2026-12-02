@@ -9,6 +9,7 @@ import {
 } from "./permission-mode";
 import {
   emitDeviceStatusIfOpen,
+  emitMemorySyncWarning,
   emitProtocolV2Message,
 } from "./protocol-outbound";
 import { isListenerTransportOpen } from "./transport";
@@ -54,6 +55,8 @@ export async function runListenerTurnCleanup(params: {
       isEnabled: (id) =>
         !isMemoryUnavailable(id) && settingsManager.isMemfsEnabled(id),
       debugLabel: "Post-turn listener memory sync",
+      emitWarning: (message) =>
+        emitMemorySyncWarning(runtime, agentId, conversationId, message),
       onMemoryPushed: () => {
         const transport = runtime.listener.transport ?? runtime.listener.socket;
         if (!transport || !isListenerTransportOpen(transport)) return;

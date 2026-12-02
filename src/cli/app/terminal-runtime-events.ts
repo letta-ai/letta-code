@@ -13,7 +13,8 @@ export function terminalSocket(
           !text.includes('"update_subagent_state"') &&
           !text.includes('"turn_finished"') &&
           !text.includes('"update_queue"') &&
-          !text.includes('"skills_updated"')
+          !text.includes('"skills_updated"') &&
+          !text.includes('"memory_sync_warning"')
         )
           return;
         let event: unknown;
@@ -22,7 +23,19 @@ export function terminalSocket(
         } catch {
           return;
         }
-        if (isRecord(event)) receive(event);
+        if (!isRecord(event)) return;
+        const delta = event.delta;
+        if (
+          event.type === "stream_delta" &&
+          isRecord(delta) &&
+          delta.message_type === "status" &&
+          delta.kind === "memory_sync_warning" &&
+          typeof delta.message === "string"
+        ) {
+          receive({ ...event, type: delta.kind, message: delta.message });
+        } else {
+          receive(event);
+        }
       });
     }
   };
