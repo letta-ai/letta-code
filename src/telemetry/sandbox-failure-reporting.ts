@@ -75,9 +75,9 @@ export function scrubErrorSnippet(message: string): string | undefined {
   const scrubbed = message
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>")
     .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<email>")
-    .replace(/\bBearer\s+\S+/gi, "Bearer <redacted>")
+    .replace(/\b(Bearer|Basic|Digest)\s+\S+/gi, "$1 <redacted>")
     .replace(
-      /\b(\w*(?:key|token|secret|password|auth)\w*)(["']?\s*[:=]\s*["']?)(?!Bearer\b|<)[^\s"',;&]+/gi,
+      /\b(\w*(?:key|token|secret|password|auth)\w*)(["']?\s*[:=]\s*["']?)(?!(?:Bearer|Basic|Digest)\b|<)[^\s"',;&]+/gi,
       "$1$2<redacted>",
     )
     .replace(/\b[a-zA-Z]:\\[^\s"'`]*/g, "<path>")

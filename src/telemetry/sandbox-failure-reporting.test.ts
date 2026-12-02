@@ -90,6 +90,10 @@ describe("sandbox failure reporting", () => {
       '{"api_key": "<redacted>"} rejected',
     ],
     ["token=abc123&x failed", "token=<redacted>&x failed"],
+    [
+      "Authorization: Basic dXNlcjpwYXNz rejected",
+      "Authorization: Basic <redacted> rejected",
+    ],
     ["failed with sk_test_51HxYzAbCdEfGhIjKlMnOp9", "failed with <redacted>"],
     ["cannot open C:\\Users\\bob\\repo\\a.ts", "cannot open <path>"],
     ["cannot open ~/work/repo and ./src/a.ts", "cannot open <path> and <path>"],
