@@ -34,7 +34,6 @@ function panel(
     },
     input: toolInput,
     complete: true,
-    live: false,
     expanded: false,
   };
   const output = toolPanel(view, tui).render(80).join("\n");
@@ -56,7 +55,6 @@ test("tool output cannot smuggle terminal control sequences", () => {
       },
       input: { command: "echo \x1b[2Jhi" },
       complete: true,
-      live: false,
       expanded: true,
     },
     tui,

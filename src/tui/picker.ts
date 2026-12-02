@@ -8,7 +8,6 @@ import {
   type SelectItem,
   SelectList,
   truncateToWidth,
-  visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { rule, selectListTheme, theme } from "@/tui/theme";
@@ -125,9 +124,8 @@ export class Picker implements Dialog, Focusable {
       this.listRows = listRows;
       this.setItems(this.items);
     }
-    const clipped = (line: string) => visibleWidth(line) >= width - 2;
     const list = count
-      ? this.list.render(width).map((row) => (clipped(row) ? `${row}…` : row))
+      ? this.list.render(width)
       : [theme.dim("  Nothing to show")];
     const bodyRoom = Math.max(0, room - list.length);
     const body = (options.body?.() ?? []).flatMap((line) =>

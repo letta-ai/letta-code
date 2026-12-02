@@ -1,11 +1,11 @@
 import { generateDiffString } from "@earendil-works/pi-coding-agent/dist/core/tools/edit-diff.js";
+import { createShellRenderers } from "@earendil-works/pi-coding-agent/dist/core/tools/renderers/bash.js";
 import { renderDiff } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/diff.js";
 import { ToolExecutionComponent } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/tool-execution.js";
 import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
 import type { TranscriptToolCallRow } from "@letta-ai/letta-agent-sdk";
 import {
   formatArgsDisplay,
-  parsePatchInput,
   parsePatchOperations,
 } from "@/cli/helpers/format-args-display";
 import {
@@ -15,14 +15,13 @@ import {
 import * as names from "@/cli/helpers/tool-name-mapping";
 import { formatUnifiedExecOutputForTui } from "@/cli/helpers/unified-exec-output";
 import { sanitizeLine, sanitizeText } from "@/tui/sanitize";
-import { type Paint, theme } from "@/tui/theme";
+import { theme } from "@/tui/theme";
 import { isRecord } from "@/utils/type-guards";
 
 export type ToolView = {
   row: TranscriptToolCallRow;
   input: Record<string, unknown>;
   complete: boolean;
-  live: boolean;
   expanded: boolean;
   pending?: boolean;
   previews?: readonly unknown[];
@@ -106,23 +105,18 @@ function header({ row, input, complete }: ToolView): string {
     args = sanitizeLine(shown.display);
   }
   if (names.isPatchTool(tool)) {
-    const paths = [
-      ...new Set(
-        parsePatchOperations(str(input.input ?? input.patch)).map(
-          (op) => op.path,
-        ),
-      ),
-    ];
+    const ops = parsePatchOperations(str(input.input ?? input.patch));
+    const paths = [...new Set(ops.map((op) => op.path))];
     if (paths.length > 1)
       return (
         theme.bold(`Patch ${paths.length} files`) +
         theme.dim(` (${paths.map(sanitizeLine).join(", ")})`)
       );
-  }
-  const patch = names.isPatchTool(tool) && parsePatchInput(str(input.input));
-  if (patch) {
-    name = { add: "Write", delete: "Delete", update: "Update" }[patch.kind];
-    args = sanitizeLine(patch.path);
+    const patch = ops[0];
+    if (patch) {
+      name = { add: "Write", delete: "Delete", update: "Update" }[patch.kind];
+      args = sanitizeLine(patch.path);
+    }
   }
   if (args.toLowerCase().startsWith(`${name.toLowerCase()} `))
     args = args.slice(name.length + 1);
@@ -146,69 +140,69 @@ function memorySummary(tool: string, content: string): string | undefined {
   return summary ? sanitizeLine(formatMemoryReadSummary(summary)) : undefined;
 }
 
-function body(view: ToolView, isError: boolean): string[] {
-  const { row, expanded } = view;
-  const { toolName: tool, result } = row;
-  const note = view.pending ? [theme.warning("⧗ Awaiting approval")] : [];
-  const content = result?.content ?? "";
-  const shell = names.isShellTool(tool) || names.isShellOutputTool(tool);
-  const text = sanitizeText(
-    shell
-      ? formatUnifiedExecOutputForTui(content, { hideEmptyCompletion: true })
-      : unwrap(content),
-  ).trimEnd();
-  const output = (style: Paint) => {
-    const lines = text ? text.split("\n") : [];
-    const shown = expanded ? lines : lines.map((line) => line.slice(0, 400));
-    return clip(shown.map(style), expanded ? 200 : 3, expanded);
-  };
-  if (isError) return output(theme.error);
-  const changes = isFileChangeTool(tool) && view.complete;
-  const diff = changes
-    ? paintDiff(rawDiff(tool, view.input, view.previews))
-    : [];
-  if (diff.length)
-    return [...note, ...clip(diff, expanded ? 200 : 40, expanded)];
-  if (!result)
-    return note.length || !view.live || !shell ? note : [theme.dim("Running…")];
-  const count = expanded ? undefined : memorySummary(tool, content);
-  return count ? [theme.dim(count)] : output(theme.dim);
-}
+const bash = createShellRenderers("$");
 
 export function toolPanel(view: ToolView, tui: TUI): Component {
-  const { row } = view;
-  const shell =
-    names.isShellTool(row.toolName) || names.isShellOutputTool(row.toolName);
+  const { row, input, expanded } = view;
+  const { toolName, result } = row;
+  const shell = names.isShellOutputTool(toolName);
+  const output = result?.content ?? "";
+  const text = sanitizeText(
+    shell
+      ? formatUnifiedExecOutputForTui(output, { hideEmptyCompletion: true })
+      : unwrap(output),
+  );
   const isError =
-    !!row.result?.isError ||
-    (shell &&
-      /^Exit code:\s*[1-9]\d*\b/im.test(
-        formatUnifiedExecOutputForTui(row.result?.content ?? ""),
-      ));
-  const lines = body(view, isError);
+    !!result?.isError || (shell && /^Exit code:\s*[1-9]\d*\b/im.test(text));
+  const command = input.command ?? input.cmd;
+  const useBash =
+    names.isShellTool(toolName) &&
+    typeof command === "string" &&
+    !input.description &&
+    !view.pending;
+  const args = useBash
+    ? {
+        command: sanitizeText(command),
+        timeout: typeof input.timeout === "number" ? input.timeout : undefined,
+      }
+    : input;
+  const diff =
+    view.complete && !isError && isFileChangeTool(toolName)
+      ? paintDiff(rawDiff(toolName, input, view.previews))
+      : [];
+  const preview = diff.length
+    ? clip(diff, expanded ? 200 : 40, expanded).join("\n")
+    : "";
+  const call = () => {
+    const lines = [header(view)];
+    if (view.pending) lines.push(theme.warning("⧗ Awaiting approval"));
+    if (!result && preview) lines.push(preview);
+    return new Text(lines.join("\n"), 0, 0);
+  };
   const component = new ToolExecutionComponent(
-    row.toolName,
+    toolName,
     row.toolCallId,
-    view.input,
+    args,
     { showImages: false },
     {
-      renderCall: () =>
-        new Text(
-          [header(view), ...(!row.result ? lines : [])].join("\n"),
-          0,
-          0,
-        ),
-      renderResult: () => new Text(lines.join("\n"), 0, 0),
+      renderCall: useBash ? bash.renderCall : call,
+      renderResult: preview
+        ? () => new Text(preview, 0, 0)
+        : shell
+          ? bash.renderResult
+          : undefined,
     },
     tui,
     "",
   );
   component.setExpanded(view.expanded);
   if (view.complete) component.setArgsComplete();
-  if (row.result)
+  if (result) {
+    const summary = !expanded && !isError && memorySummary(toolName, output);
     component.updateResult({
-      content: [{ type: "text", text: sanitizeText(row.result.content) }],
+      content: [{ type: "text", text: summary || text }],
       isError,
     });
+  }
   return component;
 }

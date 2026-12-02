@@ -81,13 +81,12 @@ function* entries(
       const view = {
         row,
         ...input,
-        live,
         expanded: prefs.tools,
         pending,
         previews,
       };
       const deps: unknown[] = [row.status, row.result, row.rawArguments];
-      deps.push(row.toolInput, approved, live, pending, previews);
+      deps.push(row.toolInput, approved, pending, previews);
       return [row.key, deps, () => toolPanel(view, tui)];
     }
     const { text, key } = row;
@@ -143,7 +142,7 @@ function* entries(
 export class Transcript extends Container {
   private previews = new Map<string, readonly unknown[]>();
   private lifecycle?: Session["rowLifecycle"];
-  private cache = new Map<string, { deps: unknown[]; view: Component[] }>();
+  private cache = new Map<string, { deps: unknown[]; view: Component }>();
 
   constructor(
     private readonly header: Component,
@@ -170,6 +169,7 @@ export class Transcript extends Container {
         this.previews.set(context.toolCallId, context.diffs);
     }
     const next: typeof this.cache = new Map();
+    const rows: Component[] = [];
     for (const [key, deps, make] of entries(
       state,
       this.prefs,
@@ -181,11 +181,14 @@ export class Transcript extends Container {
       const fresh =
         hit?.deps.length === deps.length &&
         hit.deps.every((dep, index) => dep === deps[index]);
-      const view = fresh && hit ? hit.view : [new Spacer(1), make()];
-      if (!next.has(key)) next.set(key, { deps, view });
+      if (next.has(key)) continue;
+      const view = fresh && hit ? hit.view : make();
+      if (rows.length && view instanceof UserMessageComponent)
+        rows.push(new Spacer(1));
+      rows.push(view);
+      next.set(key, { deps, view });
     }
     this.cache = next;
-    const rows = [...next.values()].flatMap((entry) => entry.view);
     this.children = [this.header, ...rows, this.footer];
   }
 }
