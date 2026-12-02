@@ -10,11 +10,6 @@ export function isApprovalDeliveryReady(
   getDeliveryOwnerId: () => string | null,
 ): boolean {
   const listener = runtime.listener;
-  if (
-    originConnectionCanResume === false &&
-    socket === listener.processTransport
-  )
-    return scopedSubscribers.length > 0;
   const deliveryOwnerId = runtime.activeConnectionId ?? originConnectionId;
   if (deliveryOwnerId) {
     if (!listener.connections.has(deliveryOwnerId))
@@ -23,7 +18,11 @@ export function isApprovalDeliveryReady(
       (connection) => connection.id === deliveryOwnerId,
     );
   }
-  return scopedSubscribers.length > 0 || isListenerTransportOpen(socket);
+  return (
+    scopedSubscribers.length > 0 ||
+    ((originConnectionCanResume || socket !== listener.processTransport) &&
+      isListenerTransportOpen(socket))
+  );
 }
 
 export type ApprovalTransportOpenResult = "open" | "interrupted";

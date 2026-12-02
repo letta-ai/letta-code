@@ -2,7 +2,10 @@ import { describe, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
+import { isApprovalDeliveryReady } from "./approval-transport-wait";
 import {
+  getOrCreateProcessTransport,
+  getSubscribedListenerConnections,
   markListenerConnectionInitialized,
   openListenerConnection,
   subscribeListenerConnection,
@@ -289,6 +292,54 @@ describe("listener connection lifecycle", () => {
     cleanupListenerConnection(listener, "origin");
     expect(lease.signal.aborted).toBe(false);
     expect(scoped.activeConnectionId).toBeNull();
+  });
+
+  test("a non-resumable turn waits for its selected replacement while a peer is subscribed", () => {
+    const listener = createRuntime();
+    const socket = getOrCreateProcessTransport(listener);
+    const scope = { agent_id: "agent", conversation_id: "conv" };
+    const scoped = getOrCreateScopedRuntime(listener, "agent", "conv");
+    scoped.turnLifecycle.begin({
+      origin: "message",
+      workingDirectory: process.cwd(),
+    });
+    const replacement = new MockSocket();
+    for (const id of ["origin", "replacement", "peer"]) {
+      openListenerConnection({
+        runtime: listener,
+        connectionId: id,
+        writer: (id === "replacement"
+          ? replacement
+          : new MockSocket()) as never,
+        options: { ...makeOptions(id), connectionIdCanResume: false },
+      });
+      markListenerConnectionInitialized(listener, id);
+      subscribeListenerConnection(listener, id, scope);
+    }
+    scoped.activeConnectionId = "origin";
+    cleanupListenerConnection(listener, "origin");
+    expect(scoped.activeConnectionId).toBe("replacement");
+    const isReady = () =>
+      isApprovalDeliveryReady(
+        scoped,
+        socket,
+        "origin",
+        false,
+        getSubscribedListenerConnections(listener, scope),
+        () => "peer",
+      );
+    expect(isReady()).toBe(true);
+    replacement.isOpen = () => false;
+    expect(listener.connections.has("replacement")).toBe(true);
+    expect(
+      getSubscribedListenerConnections(listener, scope).map(({ id }) => id),
+    ).toEqual(["peer"]);
+    expect(isReady()).toBe(false);
+    cleanupListenerConnection(listener, "replacement");
+    expect(scoped.activeConnectionId).toBe("peer");
+    expect(isReady()).toBe(true);
+    cleanupListenerConnection(listener, "peer");
+    expect(isReady()).toBe(false);
   });
 
   test("connection cleanup preserves other subscribers", () => {
