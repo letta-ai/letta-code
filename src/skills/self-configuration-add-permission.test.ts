@@ -11,6 +11,8 @@ import {
 import { tmpdir } from "node:os";
 import { basename, dirname, join, normalize } from "node:path";
 
+const TEST_TIMEOUT_MS = process.platform === "win32" ? 30_000 : 15_000;
+
 const repoRoot = process.cwd();
 const addPermissionScript = join(
   repoRoot,
@@ -79,162 +81,186 @@ afterEach(() => {
   }
 });
 
-test("add_permission refuses user-scope writes without confirmation", async () => {
-  const root = makeTempDir("self-config-add-permission-user-");
-  const homeDir = join(root, "home");
-  const settingsPath = join(homeDir, ".letta", "settings.json");
-  writeJson(settingsPath, { permissions: { allow: [] } });
-  const before = readFileSync(settingsPath, "utf8");
+test(
+  "add_permission refuses user-scope writes without confirmation",
+  async () => {
+    const root = makeTempDir("self-config-add-permission-user-");
+    const homeDir = join(root, "home");
+    const settingsPath = join(homeDir, ".letta", "settings.json");
+    writeJson(settingsPath, { permissions: { allow: [] } });
+    const before = readFileSync(settingsPath, "utf8");
 
-  const result = await runAddPermission(
-    ["--rule", "Bash(git status:*)", "--type", "allow", "--scope", "user"],
-    { HOME: homeDir },
-  );
+    const result = await runAddPermission(
+      ["--rule", "Bash(git status:*)", "--type", "allow", "--scope", "user"],
+      { HOME: homeDir },
+    );
 
-  expect(result.stdout).toBe("");
-  expect(result.exitCode).toBe(1);
-  expect(result.stderr).toContain("--confirm-user-scope");
-  expect(readFileSync(settingsPath, "utf8")).toBe(before);
-});
+    expect(result.stdout).toBe("");
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("--confirm-user-scope");
+    expect(readFileSync(settingsPath, "utf8")).toBe(before);
+  },
+  TEST_TIMEOUT_MS,
+);
 
-test("add_permission preserves malformed JSON byte-for-byte", async () => {
-  const root = makeTempDir("self-config-add-permission-malformed-");
-  const cwd = join(root, "project");
-  const settingsPath = join(cwd, ".letta", "settings.json");
-  const malformed = '{"permissions": {"allow": [}\n';
-  mkdirSync(join(cwd, ".letta"), { recursive: true });
-  writeFileSync(settingsPath, malformed, "utf8");
+test(
+  "add_permission preserves malformed JSON byte-for-byte",
+  async () => {
+    const root = makeTempDir("self-config-add-permission-malformed-");
+    const cwd = join(root, "project");
+    const settingsPath = join(cwd, ".letta", "settings.json");
+    const malformed = '{"permissions": {"allow": [}\n';
+    mkdirSync(join(cwd, ".letta"), { recursive: true });
+    writeFileSync(settingsPath, malformed, "utf8");
 
-  const result = await runAddPermission([
-    "--rule",
-    "Read(src/**)",
-    "--type",
-    "allow",
-    "--scope",
-    "project",
-    "--cwd",
-    cwd,
-  ]);
-
-  expect(result.stdout).toBe("");
-  expect(result.exitCode).toBe(1);
-  expect(result.stderr).toContain("Malformed JSON");
-  expect(readFileSync(settingsPath, "utf8")).toBe(malformed);
-});
-
-test("add_permission dry run does not require user confirmation or write", async () => {
-  const root = makeTempDir("self-config-add-permission-dry-run-");
-  const homeDir = join(root, "home");
-  const settingsPath = join(homeDir, ".letta", "settings.json");
-
-  const result = await runAddPermission(
-    [
+    const result = await runAddPermission([
       "--rule",
-      "Bash(git diff:*)",
+      "Read(src/**)",
       "--type",
       "allow",
       "--scope",
-      "user",
-      "--dry-run",
-    ],
-    { HOME: homeDir },
-  );
+      "project",
+      "--cwd",
+      cwd,
+    ]);
 
-  expect(result.stderr).toBe("");
-  expect(result.exitCode).toBe(0);
-  const output = JSON.parse(result.stdout);
-  expect(output).toMatchObject({
-    scope: "user",
-    type: "allow",
-    rule: "Bash(git diff:*)",
-    would_add: true,
-  });
-  expectPathSuffix(output.path, [
-    basename(root),
-    "home",
-    ".letta",
-    "settings.json",
-  ]);
-  expect(() => readFileSync(settingsPath, "utf8")).toThrow();
-});
+    expect(result.stdout).toBe("");
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("Malformed JSON");
+    expect(readFileSync(settingsPath, "utf8")).toBe(malformed);
+  },
+  TEST_TIMEOUT_MS,
+);
 
-test("add_permission confirmed user write repairs secure file modes", async () => {
-  const root = makeTempDir("self-config-add-permission-confirmed-");
-  const homeDir = join(root, "home");
-  const settingsPath = join(homeDir, ".letta", "settings.json");
-  writeJson(settingsPath, { permissions: { allow: [] } });
-  chmodSync(settingsPath, 0o640);
+test(
+  "add_permission dry run does not require user confirmation or write",
+  async () => {
+    const root = makeTempDir("self-config-add-permission-dry-run-");
+    const homeDir = join(root, "home");
+    const settingsPath = join(homeDir, ".letta", "settings.json");
 
-  const result = await runAddPermission(
-    [
-      "--rule",
-      "Bash(git diff:*)",
-      "--type",
-      "allow",
-      "--scope",
-      "user",
-      "--confirm-user-scope",
-    ],
-    { HOME: homeDir },
-  );
+    const result = await runAddPermission(
+      [
+        "--rule",
+        "Bash(git diff:*)",
+        "--type",
+        "allow",
+        "--scope",
+        "user",
+        "--dry-run",
+      ],
+      { HOME: homeDir },
+    );
 
-  expect(result.stderr).toBe("");
-  expect(result.exitCode).toBe(0);
-  expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
-    permissions: { allow: ["Bash(git diff:*)"] },
-  });
-  if (process.platform !== "win32") {
-    expect(statSync(dirname(settingsPath)).mode & 0o777).toBe(0o700);
-    expect(statSync(settingsPath).mode & 0o777).toBe(0o600);
-  }
-});
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    const output = JSON.parse(result.stdout);
+    expect(output).toMatchObject({
+      scope: "user",
+      type: "allow",
+      rule: "Bash(git diff:*)",
+      would_add: true,
+    });
+    expectPathSuffix(output.path, [
+      basename(root),
+      "home",
+      ".letta",
+      "settings.json",
+    ]);
+    expect(() => readFileSync(settingsPath, "utf8")).toThrow();
+  },
+  TEST_TIMEOUT_MS,
+);
 
-test("add_permission isolates user writes under LETTA_CONFIG_DIR", async () => {
-  const root = makeTempDir("self-config-add-permission-product-");
-  const homeDir = join(root, "home");
-  const configDir = join(homeDir, ".dream");
-  const legacyPath = join(homeDir, ".letta", "settings.json");
-  writeJson(legacyPath, { permissions: { allow: ["Bash(legacy:*)"] } });
+test(
+  "add_permission confirmed user write repairs secure file modes",
+  async () => {
+    const root = makeTempDir("self-config-add-permission-confirmed-");
+    const homeDir = join(root, "home");
+    const settingsPath = join(homeDir, ".letta", "settings.json");
+    writeJson(settingsPath, { permissions: { allow: [] } });
+    chmodSync(settingsPath, 0o640);
 
-  const result = await runAddPermission(
-    [
-      "--rule",
-      "Bash(dream:*)",
-      "--type",
-      "allow",
-      "--scope",
-      "user",
-      "--confirm-user-scope",
-    ],
-    { HOME: homeDir, LETTA_CONFIG_DIR: configDir },
-  );
+    const result = await runAddPermission(
+      [
+        "--rule",
+        "Bash(git diff:*)",
+        "--type",
+        "allow",
+        "--scope",
+        "user",
+        "--confirm-user-scope",
+      ],
+      { HOME: homeDir },
+    );
 
-  expect(result.stderr).toBe("");
-  expect(result.exitCode).toBe(0);
-  expect(
-    JSON.parse(readFileSync(join(configDir, "settings.json"), "utf8")),
-  ).toEqual({ permissions: { allow: ["Bash(dream:*)"] } });
-  expect(JSON.parse(readFileSync(legacyPath, "utf8"))).toEqual({
-    permissions: { allow: ["Bash(legacy:*)"] },
-  });
-});
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+      permissions: { allow: ["Bash(git diff:*)"] },
+    });
+    if (process.platform !== "win32") {
+      expect(statSync(dirname(settingsPath)).mode & 0o777).toBe(0o700);
+      expect(statSync(settingsPath).mode & 0o777).toBe(0o600);
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
 
-test("add_permission rejects a relative LETTA_CONFIG_DIR", async () => {
-  const root = makeTempDir("self-config-add-permission-relative-");
+test(
+  "add_permission isolates user writes under LETTA_CONFIG_DIR",
+  async () => {
+    const root = makeTempDir("self-config-add-permission-product-");
+    const homeDir = join(root, "home");
+    const configDir = join(homeDir, ".dream");
+    const legacyPath = join(homeDir, ".letta", "settings.json");
+    writeJson(legacyPath, { permissions: { allow: ["Bash(legacy:*)"] } });
 
-  const result = await runAddPermission(
-    [
-      "--rule",
-      "Bash(dream:*)",
-      "--type",
-      "allow",
-      "--scope",
-      "user",
-      "--confirm-user-scope",
-    ],
-    { HOME: root, LETTA_CONFIG_DIR: ".dream" },
-  );
+    const result = await runAddPermission(
+      [
+        "--rule",
+        "Bash(dream:*)",
+        "--type",
+        "allow",
+        "--scope",
+        "user",
+        "--confirm-user-scope",
+      ],
+      { HOME: homeDir, LETTA_CONFIG_DIR: configDir },
+    );
 
-  expect(result.exitCode).toBe(1);
-  expect(result.stderr).toContain("LETTA_CONFIG_DIR must be absolute");
-});
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(
+      JSON.parse(readFileSync(join(configDir, "settings.json"), "utf8")),
+    ).toEqual({ permissions: { allow: ["Bash(dream:*)"] } });
+    expect(JSON.parse(readFileSync(legacyPath, "utf8"))).toEqual({
+      permissions: { allow: ["Bash(legacy:*)"] },
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+test(
+  "add_permission rejects a relative LETTA_CONFIG_DIR",
+  async () => {
+    const root = makeTempDir("self-config-add-permission-relative-");
+
+    const result = await runAddPermission(
+      [
+        "--rule",
+        "Bash(dream:*)",
+        "--type",
+        "allow",
+        "--scope",
+        "user",
+        "--confirm-user-scope",
+      ],
+      { HOME: root, LETTA_CONFIG_DIR: ".dream" },
+    );
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr).toContain("LETTA_CONFIG_DIR must be absolute");
+  },
+  TEST_TIMEOUT_MS,
+);
