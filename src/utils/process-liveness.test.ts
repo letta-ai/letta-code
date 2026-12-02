@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
+import { promisify } from "node:util";
 import {
   getOwnProcessStartTime,
   getOwnProcessStartTimeSync,
@@ -94,6 +95,42 @@ test("a process start time is readable and stable", async () => {
   expect(await getProcessStartTime(0)).toBeNull();
   expect(getProcessStartTimeSync(0)).toBeNull();
 });
+
+test.skipIf(
+  process.platform !== "win32" || !["x64", "arm64"].includes(process.arch),
+)(
+  "Windows lookup matches the start time in existing lock records without PowerShell on PATH",
+  async () => {
+    const child = spawn(process.execPath, [
+      "-e",
+      "setInterval(() => {}, 1000)",
+    ]);
+    const exited = new Promise<void>((resolve) =>
+      child.once("exit", () => resolve()),
+    );
+    const originalPath = process.env.PATH;
+    try {
+      const pid = child.pid;
+      if (!pid) throw new Error("Missing child PID");
+      const { stdout } = await promisify(execFile)("powershell", [
+        "-NoProfile",
+        "-Command",
+        `(Get-Process -Id ${pid}).StartTime.ToFileTimeUtc()`,
+      ]);
+      const recorded = stdout.trim();
+      process.env.PATH = "";
+      expect(getProcessStartTimeSync(pid)).toBe(recorded);
+      expect(await getProcessStartTime(pid)).toBe(recorded);
+      child.kill();
+      await exited;
+      expect(getProcessStartTimeSync(pid)).toBeNull();
+    } finally {
+      process.env.PATH = originalPath;
+      child.kill();
+      await exited;
+    }
+  },
+);
 
 test.skipIf(process.platform === "win32")(
   "a hung start-time lookup reports unknown instead of stalling",

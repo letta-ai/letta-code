@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
 import { basename } from "node:path";
 import { promisify } from "node:util";
 
@@ -25,6 +26,32 @@ export function isProcessGroupAlive(pgid: number): boolean {
 
 const PROCESS_START_LOOKUP_TIMEOUT_MS = 5_000;
 
+type WindowsStartTimeLookup = (pid: number) => string | null;
+let windowsStartTimeLookup: WindowsStartTimeLookup | null | undefined;
+
+function getWindowsStartTimeLookup(): WindowsStartTimeLookup | null {
+  if (windowsStartTimeLookup === undefined) {
+    try {
+      const { getProcessStartTime } = createRequire(import.meta.url)(
+        "napi-windows-process-start-time",
+      );
+      const fileTimeEpochTicks = 504911232000000000n;
+      windowsStartTimeLookup = (pid) => {
+        if (pid > 0xffffffff) return null;
+        const token: string | null = getProcessStartTime(pid);
+        return token === null
+          ? null
+          : (
+              BigInt(token.slice("win32:".length)) - fileTimeEpochTicks
+            ).toString();
+      };
+    } catch {
+      windowsStartTimeLookup = null;
+    }
+  }
+  return windowsStartTimeLookup;
+}
+
 function buildStartTimeCommand(pid: number): {
   command: string;
   args: string[];
@@ -48,6 +75,10 @@ function buildStartTimeCommand(pid: number): {
 
 export async function getProcessStartTime(pid: number): Promise<string | null> {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  if (process.platform === "win32") {
+    const lookup = getWindowsStartTimeLookup();
+    if (lookup) return lookup(pid);
+  }
   const { command, args, env } = buildStartTimeCommand(pid);
   try {
     const { stdout } = await promisify(execFile)(command, args, {
@@ -64,6 +95,10 @@ export async function getProcessStartTime(pid: number): Promise<string | null> {
 
 export function getProcessStartTimeSync(pid: number): string | null {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  if (process.platform === "win32") {
+    const lookup = getWindowsStartTimeLookup();
+    if (lookup) return lookup(pid);
+  }
   const { command, args, env } = buildStartTimeCommand(pid);
   try {
     const stdout = execFileSync(command, args, {
