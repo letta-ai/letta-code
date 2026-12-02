@@ -9,7 +9,6 @@ test("fresh local ChatGPT login emits an authorization URL for this installation
     const child = Bun.spawnSync(
       [
         process.execPath,
-        "--no-env-file",
         "src/index.ts",
         "--backend",
         "local",
@@ -19,31 +18,24 @@ test("fresh local ChatGPT login emits an authorization URL for this installation
       {
         cwd: resolve(import.meta.dir, "../../.."),
         env: {
-          SystemRoot: process.env.SystemRoot,
+          ...process.env,
           HOME: directory,
-          USERPROFILE: directory,
-          TMP: directory,
-          TEMP: directory,
-          TMPDIR: directory,
-          LETTA_CODE_TELEM: "0",
           LETTA_CONFIG_DIR: directory,
           LETTA_LOCAL_BACKEND_DIR: join(directory, "backend"),
-          LETTA_SKIP_KEYCHAIN_CHECK: "1",
           PATH: directory,
+          DISPLAY: "",
+          WAYLAND_DISPLAY: "",
         },
         stdin: "ignore",
         timeout: 10000,
       },
     );
-    const stdout = child.stdout.toString();
-    const url = stdout.split("\n").find((line) => line.startsWith("https://"));
-    if (!url) {
-      throw new Error(
-        `Missing authorization URL (exit code ${child.exitCode}, signal ${child.signalCode ?? "none"})\n` +
-          `stdout: ${stdout.trim() || "(empty)"}\n` +
-          `stderr: ${child.stderr.toString().trim() || "(empty)"}`,
-      );
-    }
+    const url = child.stdout
+      .toString()
+      .split("\n")
+      .find((line) => line.startsWith("https://"));
+    if (!url)
+      throw new Error(child.stderr.toString() || "Missing authorization URL");
     const { searchParams } = new URL(url);
     const settings = JSON.parse(
       await readFile(join(directory, "settings.json"), "utf8"),
