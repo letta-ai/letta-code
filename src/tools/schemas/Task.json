@@ -31,8 +31,7 @@
     },
     "reasoning_effort": {
       "type": "string",
-      "enum": ["low", "medium", "high", "xhigh", "max"],
-      "description": "Set reasoning effort for Codex or Claude Code. Use this field when the task calls for a specific level. Codex accepts low, medium, high, or xhigh if the model supports it. Claude Code also accepts max and applies the closest supported level at or below your choice. New workers prefer high when supported."
+      "description": "Set reasoning effort for Codex or Claude Code (for example, high or xhigh). The harness interprets the value. New workers default to high."
     },
     "agent_id": {
       "type": "string",

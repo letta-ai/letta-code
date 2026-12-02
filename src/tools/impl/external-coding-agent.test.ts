@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -393,9 +393,11 @@ describe("external coding agent output and preflight", () => {
     expect(result.report).toContain("configured provider");
   });
 
-  test("reports the real Codex turn's provider failure instead of declaring login success", async () => {
+  test("keeps a Codex provider rejection in startup after turn/start acknowledges", async () => {
+    const onStarted = mock(() => {});
+    const error = "Invalid value for reasoning.effort";
     const result = await runExternalCodingAgent(
-      { type: "codex", prompt: "test", parentAgentId: "parent" },
+      { type: "codex", prompt: "test", parentAgentId: "parent", onStarted },
       {
         resolveSecretEnv: async () => ({}),
         runPreflight: async () => ({
@@ -403,16 +405,19 @@ describe("external coding agent output and preflight", () => {
           stdout: "codex-cli 0.151.0",
           stderr: "",
         }),
-        runCodexTurn: async () => ({
-          agentId: "parent",
-          report: "",
-          success: false,
-          error: "No ChatGPT connection is available",
-        }),
+        runCodexTurn: async (options) => {
+          options.onStarted?.("thread-1", "turn-1");
+          return {
+            agentId: "codex_thread-1",
+            report: "",
+            success: false,
+            error,
+          };
+        },
       },
     );
-    expect(result.success).toBe(false);
-    expect(result.error).toContain("No ChatGPT connection");
+    expect(result).toMatchObject({ success: false, error });
+    expect(onStarted).not.toHaveBeenCalled();
   });
 
   test("a failed new Codex start settles its thread capture admission", async () => {

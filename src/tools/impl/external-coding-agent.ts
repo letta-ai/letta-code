@@ -749,40 +749,46 @@ export async function runExternalCodingAgent(
       if (scope && options.resumeSessionId) {
         await reserveCapture(options.resumeSessionId);
       }
-      return capture(
-        await (deps.runCodexTurn ?? runCodexTurn)(
-          {
-            traceContext,
-            prompt: options.prompt,
-            parentAgentId: options.parentAgentId,
-            cwd,
-            skillRoots,
-            model: options.model,
-            reasoningEffort: options.reasoningEffort,
-            mcpReminder: options.mcpReminder,
-            signal: options.signal,
-            resumeThreadId: options.resumeSessionId,
-            threadName: options.description,
-            ...modelOutputListeners(options, () =>
-              options.lifecycle?.handle({ type: "model_output" }),
-            ),
-            beforeStart: async (threadId) => {
-              if (scope && !captureReservation) {
-                if (!options.resumeSessionId) {
-                  rememberNativeSession("codex", threadId, scope);
-                }
-                await reserveCapture(threadId);
+      let threadId: string | undefined;
+      const publishStarted = () => {
+        if (!threadId) return;
+        const agentId = formatExternalCodingAgentId("codex", threadId);
+        threadId = undefined;
+        options.onStarted?.(agentId);
+      };
+      const result = await (deps.runCodexTurn ?? runCodexTurn)(
+        {
+          traceContext,
+          prompt: options.prompt,
+          parentAgentId: options.parentAgentId,
+          cwd,
+          skillRoots,
+          model: options.model,
+          reasoningEffort: options.reasoningEffort,
+          mcpReminder: options.mcpReminder,
+          signal: options.signal,
+          resumeThreadId: options.resumeSessionId,
+          threadName: options.description,
+          ...modelOutputListeners(options, () => {
+            publishStarted();
+            options.lifecycle?.handle({ type: "model_output" });
+          }),
+          beforeStart: async (threadId) => {
+            if (scope && !captureReservation) {
+              if (!options.resumeSessionId) {
+                rememberNativeSession("codex", threadId, scope);
               }
-            },
-            onStarted: (threadId) => {
-              options.onStarted?.(
-                formatExternalCodingAgentId("codex", threadId),
-              );
-            },
+              await reserveCapture(threadId);
+            }
           },
-          { env },
-        ),
+          onStarted: (nativeThreadId) => {
+            threadId = nativeThreadId;
+          },
+        },
+        { env },
       );
+      if (result.success) publishStarted();
+      return capture(result);
     } catch (error) {
       return capture({
         agentId: options.parentAgentId,

@@ -559,23 +559,6 @@ export async function launchSubagent(
     return { success: false, error: resolvedSelection.error };
   const { selection } = resolvedSelection;
   const { model, reasoning_effort, toolCallId, signal } = args;
-  if (reasoning_effort !== undefined) {
-    const harness = selection.kind === "external" ? selection.type : undefined;
-    if (harness !== "codex" && harness !== "claude-code") {
-      return {
-        success: false,
-        error: "reasoning_effort is only supported for Codex and Claude Code.",
-      };
-    }
-    const levels = ["low", "medium", "high", "xhigh"];
-    if (harness === "claude-code") levels.push("max");
-    if (!levels.includes(reasoning_effort)) {
-      return {
-        success: false,
-        error: `reasoning_effort for ${harness} must be one of: ${levels.join(", ")}.`,
-      };
-    }
-  }
   if (
     args.client_message_id !== undefined &&
     (typeof args.client_message_id !== "string" ||
@@ -840,7 +823,7 @@ export async function launchSubagent(
     const failed = getSubagentSnapshot().agents.find(
       (a) => a.id === subagentId && a.status === "error",
     );
-    if (args.notifyCaller && !agentId && failed) {
+    if (!agentId && failed) {
       const error = failed.error ?? `${configName} failed to start`;
       const code = classifyExternalCodingAgentStartupError(error);
       return { success: false, error, ...(code ? { error_code: code } : {}) };
