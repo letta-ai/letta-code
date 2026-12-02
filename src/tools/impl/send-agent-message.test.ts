@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import type { Backend } from "@/backend";
 import { ApiRequestError } from "@/backend/api/request";
 import { runWithRuntimeContext } from "@/runtime-context";
@@ -245,4 +245,98 @@ test("cancelling an in-flight submission preserves uncertain acceptance without 
   expect(outcome.status).toBe("error");
   expect(JSON.parse(outcome.content).status).toBe("acceptance_unknown");
   expect(attempts).toBe(1);
+});
+
+describe("external-only SendAgentMessage", () => {
+  async function send(
+    args: Omit<Parameters<typeof send_agent_message>[0], "message">,
+    targetAgentId = caller.agentId,
+    flag = "1",
+  ) {
+    const oldFlag = process.env.LETTA_EXTERNAL_AGENT_HARNESS_ONLY;
+    process.env.LETTA_EXTERNAL_AGENT_HARNESS_ONLY = flag;
+    try {
+      const f = fixture();
+      f.backend.retrieveConversation = async (id) =>
+        ({ id, agent_id: targetAgentId }) as Awaited<
+          ReturnType<Backend["retrieveConversation"]>
+        >;
+      const result = await runWithRuntimeContext(caller, () =>
+        send_agent_message({ message: "Please check the tests.", ...args }, f),
+      );
+      return { result, created: f.created, submissions: f.submissions };
+    } finally {
+      if (oldFlag === undefined)
+        delete process.env.LETTA_EXTERNAL_AGENT_HARNESS_ONLY;
+      else process.env.LETTA_EXTERNAL_AGENT_HARNESS_ONLY = oldFlag;
+    }
+  }
+
+  test.each([
+    {},
+    { computer: "device-1" },
+    { conversation_id: "" },
+    { conversation_id: "default" },
+    { conversation_id: "default", computer: "cloud" },
+  ])("rejects launching the caller's own agent with %j", async (args) => {
+    const { result, created, submissions } = await send({
+      agent_id: caller.agentId,
+      ...args,
+    });
+    expect(result.status).toBe("error");
+    expect(JSON.parse(result.content)).toMatchObject({
+      status: "submission_failed",
+      error: expect.stringContaining("Use Handoff with an external harness"),
+    });
+    expect(created).toHaveLength(0);
+    expect(submissions).toHaveLength(0);
+  });
+
+  test.each([undefined, "agent-other"])(
+    "rejects a computer override for an existing conversation of the caller, with agent_id %s",
+    async (agent_id) => {
+      const { result, created, submissions } = await send({
+        agent_id,
+        conversation_id: message.conversation_id,
+        computer: "device-1",
+      });
+      expect(result.status).toBe("error");
+      expect(result.content).toContain("Omit computer");
+      expect(created).toHaveLength(0);
+      expect(submissions).toHaveLength(0);
+    },
+  );
+
+  test.each([
+    { conversation_id: message.conversation_id },
+    {
+      agent_id: caller.agentId,
+      conversation_id: message.conversation_id,
+      computer: " ",
+    },
+    { agent_id: "agent-other" },
+    { agent_id: "agent-other", conversation_id: "default" },
+    { conversation_id: message.conversation_id, computer: "device-1" },
+  ])("allows delivery with %j", async (args) => {
+    const { result, created, submissions } = await send(
+      args,
+      "computer" in args && args.computer === "device-1"
+        ? "agent-other"
+        : caller.agentId,
+    );
+    expect(result.status).toBe("success");
+    expect(created).toHaveLength(args.conversation_id ? 0 : 1);
+    expect(submissions).toHaveLength(1);
+  });
+
+  test("allows a new conversation of the caller when the flag is off", async () => {
+    const { result, created, submissions } = await send(
+      { agent_id: caller.agentId, computer: "device-1" },
+      caller.agentId,
+      "0",
+    );
+    expect(result.status).toBe("success");
+    expect(created).toHaveLength(1);
+    expect(submissions).toHaveLength(1);
+  });
 });
