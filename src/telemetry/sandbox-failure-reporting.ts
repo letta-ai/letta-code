@@ -69,6 +69,28 @@ export function classifyWorkerFailure(
   return "unknown";
 }
 
+const ERROR_SNIPPET_MAX_LENGTH = 160;
+
+export function scrubErrorSnippet(message: string): string | undefined {
+  const scrubbed = message
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>")
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<email>")
+    .replace(/\bBearer\s+\S+/gi, "Bearer <redacted>")
+    .replace(
+      /\b(\w*(?:key|token|secret|password|auth)\w*)(["']?\s*[:=]\s*["']?)(?!Bearer\b|<)[^\s"',;&]+/gi,
+      "$1$2<redacted>",
+    )
+    .replace(/\b[a-zA-Z]:\\[^\s"'`]*/g, "<path>")
+    .replace(/(^|[\s"'`(=:])(?:~|\.{1,2})?\/[^\s"'`)]*/g, "$1<path>")
+    .replace(/\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}\b/g, "<redacted>")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!scrubbed) return undefined;
+  return scrubbed.length > ERROR_SNIPPET_MAX_LENGTH
+    ? `${scrubbed.slice(0, ERROR_SNIPPET_MAX_LENGTH - 1)}…`
+    : scrubbed;
+}
+
 function isAbortMessage(message: string): boolean {
   return (
     /\babort(ed)?\b|interrupted by user|cancelled/i.test(message) ||
@@ -81,6 +103,7 @@ function isAbortMessage(message: string): boolean {
 export function reportExternalWorkerTurnFailure(options: {
   harness: string;
   error: string;
+  errorCode?: string;
   agentId?: string;
   conversationId?: string;
   taskId?: string;
@@ -99,6 +122,11 @@ export function reportExternalWorkerTurnFailure(options: {
         harness: /^[a-z-]{1,32}$/.test(options.harness)
           ? options.harness
           : undefined,
+        error_code:
+          options.errorCode && /^[a-zA-Z0-9_.:-]{1,64}$/.test(options.errorCode)
+            ? options.errorCode
+            : undefined,
+        error_snippet: scrubErrorSnippet(options.error),
         worker_kind: workerKind(),
         agent_id: safeId(options.agentId),
         conversation_id: conversationId,
