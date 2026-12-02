@@ -349,6 +349,7 @@ export function spawnBackgroundSubagentTask(
           : {}),
       },
       outcome.persistedState,
+      outcome.report,
     );
 
     try {

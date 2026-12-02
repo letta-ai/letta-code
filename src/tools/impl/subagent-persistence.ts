@@ -19,7 +19,7 @@ export function createLaunchSubagentObserver(
   forkContext: boolean,
   computer?: string,
   cloud?: AgentSandboxOptions,
-): (() => (state: SubagentState) => void) | undefined {
+): (() => (state: SubagentState, report?: string) => void) | undefined {
   if (!scope || scope.conversationId === "default" || !usesCloudSubagents())
     return;
   const actingUserId = getRuntimeActingUserAttribution();
@@ -53,7 +53,7 @@ export function createLaunchSubagentObserver(
     let previous: string | undefined;
     let stopped = false;
     let resolvedLinks: SubagentLinks = {};
-    return (state) => {
+    return (state, report) => {
       const links: SubagentLinks =
         harness === "letta"
           ? {
@@ -70,7 +70,11 @@ export function createLaunchSubagentObserver(
         : persistedSubagentStatus(state);
       stopped = status === "stopped";
       resolvedLinks = { ...resolvedLinks, ...links };
-      const change = { ...resolvedLinks, status };
+      const change = {
+        ...resolvedLinks,
+        status,
+        ...(report ? { report } : {}),
+      };
       const serialized = JSON.stringify(change);
       if (serialized === previous) return;
       previous = serialized;

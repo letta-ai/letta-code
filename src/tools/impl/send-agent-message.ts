@@ -214,13 +214,6 @@ export async function send_agent_message(
       }
       args.signal?.throwIfAborted();
       const parentScope = sender;
-      const steerActingUserId = getRuntimeActingUserAttribution();
-      const recordSteer = () =>
-        resumeSubagentWriter(
-          parentScope.conversationId,
-          { worker_session_id: args.agent_id },
-          steerActingUserId,
-        );
       if (externalTarget.computer) {
         const receipt = await (
           deps.sendRemoteExternalMessage ?? sendRemoteExternalCodingAgentMessage
@@ -238,7 +231,6 @@ export async function send_agent_message(
               deps.trackExternalFollowup ?? trackExternalFollowupCompletion,
           },
         );
-        if (receipt.delivery !== "resumed") recordSteer();
         return {
           content: JSON.stringify({
             status: "accepted",
@@ -308,7 +300,6 @@ export async function send_agent_message(
               )
             : await sendOpenCodeMessage(messageOptions);
         if (receipt.mode === "steered") {
-          recordSteer();
           return {
             content: JSON.stringify({
               status: "accepted",
@@ -408,7 +399,6 @@ export async function send_agent_message(
           throw error;
         }
         if (receipt.mode === "steered") {
-          recordSteer();
           return {
             content: JSON.stringify({
               status: "accepted",
@@ -500,7 +490,6 @@ export async function send_agent_message(
         throw error;
       }
       if (receipt.mode === "steered") {
-        recordSteer();
         return {
           content: JSON.stringify({
             status: "accepted",
