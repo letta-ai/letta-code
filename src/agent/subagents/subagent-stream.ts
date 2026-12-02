@@ -15,6 +15,7 @@ import { getErrorMessage } from "@/utils/error";
 import type { SubagentResult } from ".";
 
 export interface ExecutionState {
+  parentAgentId?: string | null;
   agentId: string | null;
   conversationId: string | null;
   finalResult: string | null;
@@ -100,7 +101,7 @@ function handleTextChunk(
 }
 
 function handleInitEvent(
-  event: { agent_id?: string; conversation_id?: string },
+  event: { agent_id?: string | null; conversation_id?: string },
   state: ExecutionState,
   subagentId: string,
 ): void {
@@ -118,7 +119,15 @@ function handleInitEvent(
   if (event.conversation_id) {
     state.conversationId = event.conversation_id;
     if (!event.agent_id) {
-      updateSubagent(subagentId, { conversationId: event.conversation_id });
+      const agentURL = state.parentAgentId
+        ? buildAgentReference(state.parentAgentId, {
+            conversationId: event.conversation_id,
+          })
+        : undefined;
+      updateSubagent(subagentId, {
+        conversationId: event.conversation_id,
+        ...(agentURL ? { agentURL } : {}),
+      });
     }
   }
 }

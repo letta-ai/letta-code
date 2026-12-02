@@ -3,6 +3,12 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  clearSubagentsByIds,
+  generateSubagentId,
+  getSubagentByToolCallId,
+  registerSubagent,
+} from "@/agent/subagent-state";
+import {
   closeTaskProgressLog,
   openTaskProgressLog,
 } from "@/tools/impl/task-transcript";
@@ -26,8 +32,9 @@ const resultLine = JSON.stringify({
   is_error: false,
 });
 
-function createState(): ExecutionState {
+function createState(parentAgentId?: string): ExecutionState {
   return {
+    parentAgentId,
     agentId: null,
     conversationId: null,
     finalResult: null,
@@ -45,6 +52,64 @@ function processEvent(
 ): void {
   processStreamEvent(JSON.stringify(event), state, "subagent-1");
 }
+
+describe("ephemeral conversation init", () => {
+  test.each([
+    {
+      type: "explore",
+      parentAgentId: "agent-parent",
+      identity: {},
+      label: "subagent with a parent",
+    },
+    {
+      type: "reflection",
+      parentAgentId: "agent-parent",
+      identity: { agent_id: null },
+      label: "reflection with a parent",
+    },
+    {
+      type: "explore",
+      parentAgentId: undefined,
+      identity: { agent_id: null },
+      label: "subagent without a parent",
+    },
+  ])(
+    "records the conversation for a $label",
+    ({ type, parentAgentId, identity }) => {
+      const id = generateSubagentId();
+      registerSubagent(id, type, "Run a task", id, true, true, {
+        agentId: parentAgentId,
+      });
+      try {
+        const state = createState(parentAgentId);
+        processStreamEvent(
+          JSON.stringify({
+            type: "system",
+            subtype: "init",
+            ...identity,
+            conversation_id: "conv-child",
+          }),
+          state,
+          id,
+        );
+
+        const subagent = getSubagentByToolCallId(id);
+        expect(state.agentId).toBeNull();
+        expect(subagent?.agentId).toBeNull();
+        expect(subagent?.conversationId).toBe("conv-child");
+        if (parentAgentId) {
+          const url = new URL(subagent?.agentURL ?? "");
+          expect(url.pathname).toBe(`/chat/${parentAgentId}`);
+          expect(url.searchParams.get("conversation")).toBe("conv-child");
+        } else {
+          expect(subagent?.agentURL).toBeNull();
+        }
+      } finally {
+        clearSubagentsByIds([id]);
+      }
+    },
+  );
+});
 
 describe("hasSuccessfulToolCall", () => {
   test("rejects a final report after every tool call failed", () => {
