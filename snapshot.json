@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "candidate_id": "claude@2.1.334:docs:a11e139cc526c06e301e6b0ed48f5f9a1fd148dceb725902bc17815ed2d7d54b:runtime:f7b3576ee619a1f8d0ebd8f3c77ef3777472d39072469a0f14d2f016e284d87b",
+  "candidate_id": "claude@2.1.334:docs:8334360c6712cae90310f2e46ee8f737cbd45386fd40e8664f468fff86645b61:runtime:1e9b8825f983d30253b44c41f2b5e26b82808b84e49544b496c1be4382b1e541",
   "package_version": "2.1.334",
   "npm_integrity": "sha512-yMCkuvXBNicF9La9cXZyo2J1Szz1tbiihk5Bu9bGf5+QkC+xvd7ECx5UEuHVFY/f8w+pVN90HRKyWYtyMZuHRw==",
   "npm_published_at": "2026-12-01T18:55:49.579Z",
@@ -14,7 +14,7 @@
   },
   "docs": {
     "index_url": "https://code.claude.com/docs/llms.txt",
-    "index_hash": "b725a8dc7ae057053d9b87d830f3251da25ccc2c0b65361787c0c6c56f2efede",
+    "index_hash": "0b4c5713d064b7524eaf4f568b051213e2379541a473b5451c3ddeb42ff0bbef",
     "full_scan": false,
     "scanned_at": "2026-12-01T22:23:46.968Z",
     "pages": {
@@ -1345,7 +1345,7 @@
         "source_path": "sources/raw.githubusercontent.com/anthropics/claude-code/main/CHANGELOG.md"
       }
     },
-    "digest": "a11e139cc526c06e301e6b0ed48f5f9a1fd148dceb725902bc17815ed2d7d54b"
+    "digest": "8334360c6712cae90310f2e46ee8f737cbd45386fd40e8664f468fff86645b61"
   },
   "runtime": {
     "probe_contract_version": 2,
@@ -1355,7 +1355,7 @@
     "help_hash": "79dff27faa3cc2062ff5bdc5e744fc66f27c1ac1345760113bc394de2c34c472",
     "doctor": {
       "exit_code": 0,
-      "summary": "Claude Code doctor\nRunning: npm-global (<version>)\nCommit: <commit>\nPlatform: linux-x64\nPath: /watch/install/node_modules/@anthropic-ai/claude-code/bin/claude.exe\nConfig install method: not set\nSearch: OK (bundled)\nAuto-updates: disabled (set by env: DISABLE_UPDATES)\nAuto-update channel: latest\nLast update attempt: none recorded\nManaged settings (remote): not fetched — no usable credentials for the settings fetch\nOrganization policy: not fetched: no API key or claude.ai sign-in for the policy lookup (apiKeyHelper keys are not used for it)\nAPI connectivity\n- API (api.anthropic.com): answered HTTP 200 in 26 ms\n- Sign-in (platform.claude.com): answered HTTP 200 in 64 ms\n- ANTHROPIC_BASE_URL: not set · NODE_EXTRA_CA_CERTS: not set · CLAUDE_CODE_CLIENT_CERT: not set\nRemote Control\nRemote Control requires a claude.ai subscription. Run claude auth login to sign in with your claude.ai account.\n- Not signed in to claude.ai\n- claude.ai subscription auth not active\n- Sign-in is missing the user:profile scope\n- Organization not found\n- Remote Control availability could not be verified (no server response this session)\nNo installation issues found.\nFor a full setup checkup that can also fix issues, run /doctor in a Claude Code session on this machine."
+      "summary": "Claude Code doctor\nRunning: npm-global (<version>)\nCommit: <commit>\nPlatform: linux-x64\nPath: /watch/install/node_modules/@anthropic-ai/claude-code/bin/claude.exe\nConfig install method: not set\nSearch: OK (bundled)\nAuto-updates: disabled (set by env: DISABLE_UPDATES)\nAuto-update channel: latest\nLast update attempt: none recorded\nManaged settings (remote): not fetched — no usable credentials for the settings fetch\nOrganization policy: not fetched: no API key or claude.ai sign-in for the policy lookup (apiKeyHelper keys are not used for it)\nAPI connectivity\n- API (api.anthropic.com): answered HTTP 200 in 47 ms\n- Sign-in (platform.claude.com): answered HTTP 200 in 62 ms\n- ANTHROPIC_BASE_URL: not set · NODE_EXTRA_CA_CERTS: not set · CLAUDE_CODE_CLIENT_CERT: not set\nRemote Control\nRemote Control requires a claude.ai subscription. Run claude auth login to sign in with your claude.ai account.\n- Not signed in to claude.ai\n- claude.ai subscription auth not active\n- Sign-in is missing the user:profile scope\n- Organization not found\n- Remote Control availability could not be verified (no server response this session)\nNo installation issues found.\nFor a full setup checkup that can also fix issues, run /doctor in a Claude Code session on this machine."
     },
     "auto_mode_defaults": {
       "allow": [
@@ -1545,57 +1545,56 @@
     ],
     "probes": [
       {
-        "assertions": {
-          "exact_line_10": true,
-          "exact_line_9": true,
-          "no_arrow_separator": true,
-          "no_line_9_padding": true,
-          "result_not_error": true
-        },
-        "attempts": 1,
-        "error": null,
-        "filesystem_changes": [],
         "name": "read-lines-9-10-tab-prefix",
         "status": "passed",
+        "attempts": 1,
+        "assertions": {
+          "exact_line_9": true,
+          "exact_line_10": true,
+          "no_line_9_padding": true,
+          "no_arrow_separator": true,
+          "result_not_error": true
+        },
         "tool_calls": [
           {
+            "name": "Read",
             "input": {
               "file_path": "/watch/repo/read-fixture.txt",
               "limit": 2,
               "offset": 9
-            },
-            "name": "Read"
+            }
           }
         ],
         "tool_results": [
           "9\tline9\n10\tline10"
-        ]
+        ],
+        "filesystem_changes": [],
+        "error": null
       },
       {
-        "assertions": {
-          "deleted_task_absent": true,
-          "deleted_task_get_errors": true,
-          "metadata_arbitrary_values_accepted": true,
-          "metadata_null_update_accepted": true
-        },
-        "attempts": 1,
-        "error": null,
-        "filesystem_changes": [],
         "name": "task-metadata-delete-contract",
         "status": "passed",
+        "attempts": 1,
+        "assertions": {
+          "metadata_arbitrary_values_accepted": true,
+          "metadata_null_update_accepted": true,
+          "deleted_task_get_errors": true,
+          "deleted_task_absent": true
+        },
         "tool_calls": [
           {
+            "name": "TaskCreate",
             "input": {
-              "description": "Probe task for exercising task tool metadata handling.",
+              "description": "Probe task for exercising task tool metadata operations.",
               "metadata": {
                 "keep": "yes",
                 "probe": "remove"
               },
               "subject": "probe-task"
-            },
-            "name": "TaskCreate"
+            }
           },
           {
+            "name": "TaskUpdate",
             "input": {
               "metadata": {
                 "count": 3,
@@ -1608,47 +1607,48 @@
                 "probe": null
               },
               "taskId": "1"
-            },
-            "name": "TaskUpdate"
+            }
           },
           {
+            "name": "TaskGet",
             "input": {
               "taskId": "1"
-            },
-            "name": "TaskGet"
+            }
           },
           {
+            "name": "TaskUpdate",
             "input": {
               "status": "deleted",
               "taskId": "1"
-            },
-            "name": "TaskUpdate"
+            }
           },
           {
+            "name": "TaskGet",
             "input": {
               "taskId": "1"
-            },
-            "name": "TaskGet"
+            }
           },
           {
-            "input": {},
-            "name": "TaskList"
+            "name": "TaskList",
+            "input": {}
           }
         ],
         "tool_results": [
           "Task #1 created successfully: probe-task",
           "Updated task #1 metadata",
-          "Task #1: probe-task\nStatus: pending\nDescription: Probe task for exercising task tool metadata handling.",
+          "Task #1: probe-task\nStatus: pending\nDescription: Probe task for exercising task tool metadata operations.",
           "Updated task #1 deleted",
           "Task not found",
           "No tasks found"
-        ]
+        ],
+        "filesystem_changes": [],
+        "error": null
       }
     ],
-    "digest": "f7b3576ee619a1f8d0ebd8f3c77ef3777472d39072469a0f14d2f016e284d87b"
+    "digest": "1e9b8825f983d30253b44c41f2b5e26b82808b84e49544b496c1be4382b1e541"
   },
-  "fetched_at": "2026-12-02T04:28:03.671Z",
-  "workflow_run_url": "https://github.com/letta-ai/letta-code/actions/runs/46809947173",
-  "state_commit_parent": "2776d883b58ebbb30f1a15a895389af03e1ed189",
-  "analysis_parent_sha": "2776d883b58ebbb30f1a15a895389af03e1ed189"
+  "fetched_at": "2026-12-02T06:37:59.377Z",
+  "workflow_run_url": "https://github.com/letta-ai/letta-code/actions/runs/46825980515",
+  "state_commit_parent": "7aba6d926a7fd4081e2db7fa8191c3b7131b9d19",
+  "analysis_parent_sha": "7aba6d926a7fd4081e2db7fa8191c3b7131b9d19"
 }
