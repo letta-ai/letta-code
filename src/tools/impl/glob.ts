@@ -79,6 +79,7 @@ export async function glob(args: GlobArgs): Promise<GlobResult> {
     const { stdout } = await execFileAsync(rgPath, rgArgs, {
       maxBuffer: 50 * 1024 * 1024,
       cwd: userCwd,
+      windowsHide: true,
       signal,
     });
 
