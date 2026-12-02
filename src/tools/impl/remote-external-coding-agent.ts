@@ -16,11 +16,9 @@ import {
   type EnvironmentConnection,
   getEnvironmentConnection,
   isEnvironmentOnline,
-  resolveAgentSandboxConnectionId,
-  resolveEnvironmentConnectionId,
   WorkerSandboxExpiredError,
 } from "@/backend/api/environments";
-import { ApiRequestError, getApiRequestConfig } from "@/backend/api/request";
+import { getApiRequestConfig } from "@/backend/api/request";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
 import { listenerControlUrl } from "@/headless-listener-launch";
 import {
@@ -46,7 +44,10 @@ import {
 } from "./external-coding-agent";
 import { prependParentContext } from "./external-fork-context";
 import { connectRemoteWorkerWithRetry } from "./remote-connect-retry";
-import { resolveExternalWorkerComputer } from "./remote-external-worker-computer";
+import {
+  resolveExternalWorkerComputer,
+  resolveQualifiedComputer,
+} from "./remote-external-worker-computer";
 import {
   RemoteFollowUpSocketClosedError,
   RemoteFollowUpTimeoutError,
@@ -163,53 +164,6 @@ async function defaultConnect(connectionId: string, scope: ParentScope) {
     client.close();
     throw error;
   }
-}
-
-async function resolveQualifiedComputer(
-  deviceId: string,
-  scope: ParentScope,
-  resumeOnly = false,
-) {
-  const prefix = `sandbox-${scope.agentId}-`;
-  const suffix = deviceId.startsWith(prefix)
-    ? deviceId
-        .slice(prefix.length)
-        .match(
-          /^(conv-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-linux-vm$/i,
-        )
-    : null;
-  let environment: EnvironmentConnection | undefined;
-  try {
-    environment = await getEnvironmentConnection(deviceId);
-  } catch (error) {
-    if (
-      !(
-        resumeOnly &&
-        suffix &&
-        error instanceof ApiRequestError &&
-        error.status === 404
-      )
-    )
-      return resolveEnvironmentConnectionId(deviceId);
-  }
-
-  if (
-    environment &&
-    isEnvironmentOnline(environment) &&
-    environment.connectionId
-  )
-    return { connectionId: environment.connectionId, environment };
-
-  if (suffix && (!environment || environment.deviceId === deviceId)) {
-    const resolved = await resolveAgentSandboxConnectionId(scope.agentId, {
-      conversationId: suffix[1],
-      resumeOnly,
-    });
-    if (resolved.environment.deviceId !== deviceId)
-      throw new Error("Cloud sandbox device changed while waking worker");
-    return resolved;
-  }
-  throw new Error(`Computer "${deviceId}" is offline`);
 }
 
 function errorMessage(error: unknown): string {
