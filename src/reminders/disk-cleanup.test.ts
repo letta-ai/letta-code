@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, mock, test } from "bun:test";
 import {
   mkdir,
   mkdtemp,
@@ -61,6 +61,7 @@ test.each([false, true])(
       tmp: join(directory, "tmp"),
       usedFraction: async () => usage.shift() ?? 0,
       nowMs,
+      onIneffectiveCleanup: () => {},
       isActiveBackgroundDir: (path) =>
         path === join(directory, "tmp/letta-background-live"),
     });
@@ -118,6 +119,7 @@ test("removes workspace package caches and preserves workspace configuration", a
     tmp: join(directory, "tmp"),
     usedFraction: async () => 0.9,
     nowMs: Date.now(),
+    onIneffectiveCleanup: () => {},
   });
 
   for (const cache of caches) {
@@ -130,6 +132,41 @@ test("removes workspace package caches and preserves workspace configuration", a
     expect(await readFile(join(workspace, entry), "utf8")).toBe("sample");
   }
 });
+
+test.each([
+  { after: 0.74, reports: false },
+  { after: 0.75, reports: true },
+  { after: 0.89, reports: true },
+])(
+  "reports only when usage remains at or above threshold after the sweep ($after)",
+  async ({ after, reports }) => {
+    const directory = await mkdtemp(
+      join(await realpath(tmpdir()), "disk-cleanup-test-"),
+    );
+    root = directory;
+    const onIneffectiveCleanup = mock(() => {});
+    const usage = [0.9, after];
+    await cleanSandboxDisk({
+      threshold: 0.75,
+      root: directory,
+      tmp: join(directory, "tmp"),
+      nowMs: Date.now(),
+      usedFraction: async () => usage.shift() ?? 0,
+      agentId: "agent-1",
+      onIneffectiveCleanup,
+    });
+
+    if (reports) {
+      expect(onIneffectiveCleanup).toHaveBeenCalledTimes(1);
+      expect(onIneffectiveCleanup).toHaveBeenCalledWith({
+        usedFraction: after,
+        agentId: "agent-1",
+      });
+    } else {
+      expect(onIneffectiveCleanup).not.toHaveBeenCalled();
+    }
+  },
+);
 
 test("disk checks apply opt-in cleanup at the threshold with a non-reentrant cooldown", async () => {
   const pending = Promise.withResolvers<void>();

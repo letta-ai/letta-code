@@ -173,6 +173,7 @@ export async function checkDiskSpaceNow(
             return usedFraction(sample);
           },
           nowMs,
+          agentId: resolveNotificationScope()?.agentId,
         });
         sample = await readSample();
       } catch {

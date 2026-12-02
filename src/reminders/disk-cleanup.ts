@@ -1,5 +1,6 @@
 import { lstat, readdir, realpath, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { reportDiskCleanupIneffective } from "@/telemetry/sandbox-failure-reporting";
 import { isActiveBackgroundOutputDir } from "@/tools/impl/process_manager";
 import { debugLog } from "@/utils/debug";
 
@@ -20,6 +21,8 @@ export async function cleanSandboxDisk({
   root = "/root",
   tmp = "/tmp",
   nowMs,
+  agentId,
+  onIneffectiveCleanup = reportDiskCleanupIneffective,
   isActiveBackgroundDir = isActiveBackgroundOutputDir,
 }: {
   threshold: number;
@@ -27,6 +30,8 @@ export async function cleanSandboxDisk({
   root?: string;
   tmp?: string;
   nowMs: number;
+  agentId?: string;
+  onIneffectiveCleanup?: typeof reportDiskCleanupIneffective;
   isActiveBackgroundDir?: (path: string) => boolean;
 }): Promise<void> {
   let removed = 0;
@@ -92,9 +97,13 @@ export async function cleanSandboxDisk({
 
     const hidden = (name: string) => name.startsWith(".");
     await prune(workspace, nowMs - 15 * MINUTE_MS, hidden);
-    if ((await usedFraction()) >= Math.min(0.9, threshold + 0.1)) {
+    let after = await usedFraction();
+    if (after >= Math.min(0.9, threshold + 0.1)) {
       await prune(workspace, Infinity, hidden);
+      after = await usedFraction();
     }
+    if (after >= threshold)
+      onIneffectiveCleanup({ usedFraction: after, agentId });
   } finally {
     debugLog(
       "disk-space",
