@@ -12,7 +12,7 @@
   "src/cli/components/ModelSelector.tsx": 1177,
   "src/cli/components/ProviderSelector.tsx": 1483,
   "src/cli/helpers/accumulator.ts": 1384,
-  "src/cli/helpers/reflection-transcript.ts": 1905,
+  "src/cli/helpers/reflection-transcript.ts": 1878,
   "src/cli/reflection-transcript.test.ts": 1081,
   "src/cli/subcommands/skills.ts": 1238,
   "src/headless.ts": 4436,
@@ -30,7 +30,7 @@
   "src/tools/manager.ts": 2346,
   "src/tools/tool-execution-context.test.ts": 1025,
   "src/types/protocol_v2.ts": 2128,
-  "src/websocket/listen-client-concurrency.test.ts": 2471,
+  "src/websocket/listen-client-concurrency.test.ts": 2469,
   "src/websocket/listener/commands/memory.ts": 1047,
   "src/websocket/listener/protocol-inbound.ts": 2041
 }
