@@ -11,7 +11,7 @@ import {
   VStack,
 } from "@earendil-works/pi-tui";
 import { sessionDisplayEffort } from "@/cli/app/session-model-selection";
-import { sessionCommands } from "@/cli/app/terminal-commands";
+import { sessionCommands, targetPickerKind } from "@/cli/app/terminal-commands";
 import type { Snapshot } from "@/cli/app/terminal-snapshot";
 import {
   isStreaming,
@@ -401,7 +401,12 @@ export class TuiApp {
     }
     if (intent.type === "none") return;
     if (intent.type === "exit") return this.exit();
-    if (state.status !== "online")
+    const openingPicker =
+      intent.type === "send" && targetPickerKind(intent.text);
+    if (
+      state.status !== "online" &&
+      !(state.status === "connecting" && openingPicker)
+    )
       return this.hint("Not connected. Your draft is kept.");
     if (intent.type !== "send") return this.session.send("/queue resume");
     const unknown = unsupportedCommand(intent.text, state.device?.raw);
@@ -428,6 +433,8 @@ export class TuiApp {
         this.dialogs.delete(name);
       }
       if (key === undefined) continue;
+      // A new target picker needs a connected session to load its first page.
+      if (name === "picker" && !cached && state.status !== "online") continue;
       if (!this.dialogs.has(name))
         this.dialogs.set(name, [key, make(this.host, state)]);
       active ??= this.dialogs.get(name)?.[1];

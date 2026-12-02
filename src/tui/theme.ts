@@ -22,6 +22,7 @@ import { getTerminalTheme } from "@/cli/helpers/terminal-theme";
 
 export const PALETTE = {
   accent: ["#8C8CF9", "#3939BD"],
+  syntaxIndigo: ["#7272E5", "#5252C2"],
   muted: ["#A5A8AB", "#52565B"],
   faint: ["#6B6E71", "#63666B"],
   success: ["#64CF64", "#15692D"],
@@ -58,7 +59,8 @@ function installPalette() {
     mdLink: PALETTE.accent[at],
     syntaxKeyword: PALETTE.accent[at],
     syntaxComment: PALETTE.faint[at],
-    syntaxFunction: "#7272E5",
+    syntaxFunction: PALETTE.syntaxIndigo[at],
+    syntaxType: light ? PALETTE.syntaxIndigo[at] : "",
     syntaxString: PALETTE.success[at],
     syntaxNumber: PALETTE.warning[at],
   };

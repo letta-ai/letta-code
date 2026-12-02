@@ -31,6 +31,7 @@ import { sessionSubagents } from "@/cli/app/session-subagents";
 import {
   isSessionSkillCommand,
   projectAvailableSkills,
+  targetPickerKind,
 } from "@/cli/app/terminal-commands";
 import {
   projectTranscript,
@@ -195,8 +196,8 @@ export class TerminalSession {
     return page;
   }
 
-  async connect() {
-    this.close();
+  async connect(keepPicker = false) {
+    this.close(keepPicker);
     this.update({
       status: "connecting",
       error: undefined,
@@ -351,7 +352,7 @@ export class TerminalSession {
     });
   }
 
-  private switchTarget(target: string) {
+  private switchTarget(target: string, keepPicker = false) {
     this.approvedArguments.clear();
     this.rowLifecycle = new TerminalRowLifecycle();
     this.eventSeq.clear();
@@ -365,7 +366,7 @@ export class TerminalSession {
       committed: 0,
       epoch: this.state.epoch + 1,
       notices: [],
-      picker: undefined,
+      ...(keepPicker ? {} : { picker: undefined }),
       skills: undefined,
       commandOutput: undefined,
       model: undefined,
@@ -374,7 +375,7 @@ export class TerminalSession {
       tokens: undefined,
       subagents: undefined,
     });
-    void this.connect();
+    void this.connect(keepPicker);
   }
 
   async answer(
@@ -681,6 +682,9 @@ export class TerminalSession {
 
   async send(text: string, content?: MessageContentItem[]) {
     const session = this.session;
+    const kind = targetPickerKind(text);
+    if (kind && this.state.status !== "offline")
+      return this.update({ picker: { kind } });
     if (!session || this.state.status !== "online") return;
     const otid = crypto.randomUUID();
     try {
@@ -791,19 +795,18 @@ export class TerminalSession {
         });
         return;
       }
-      if (text === "/agents" || text === "/resume") {
-        this.update({
-          picker: { kind: text === "/agents" ? "agents" : "resume" },
-        });
-        return;
-      }
       if (text === "/new" || text === "/clear") {
         if (!session.agentId || !this.management)
           throw new Error("Select an agent first");
+        const originalPicker = this.state.picker;
         const conversation = await this.management.conversations.create({
           agentId: session.agentId,
         });
-        if (this.session === session) this.switchTarget(conversation.id);
+        if (this.session === session)
+          this.switchTarget(
+            conversation.id,
+            this.state.picker !== originalPicker,
+          );
         return;
       }
       if (text === "/help") {
@@ -967,7 +970,7 @@ export class TerminalSession {
     }
   }
 
-  close() {
+  close(keepPicker = false) {
     const session = this.session;
     this.session = undefined;
     this.modelCatalog = undefined;
@@ -980,7 +983,7 @@ export class TerminalSession {
       status: "offline",
       turnActive: false,
       turnBytes: 0,
-      picker: undefined,
+      ...(keepPicker ? {} : { picker: undefined }),
       skills: undefined,
       question: undefined,
       login: false,

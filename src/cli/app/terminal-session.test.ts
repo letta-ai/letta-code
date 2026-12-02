@@ -950,3 +950,45 @@ test("embedded first turn waits for permission mode acknowledgement", async () =
   store.close();
   await connectionTask;
 });
+
+test("a later resume picker survives conversation creation and reconnect", async () => {
+  const first = connection().session;
+  Object.defineProperty(first, "agentId", { value: "agent-test" });
+  const second = connection().session;
+  let create!: (value: { id: string }) => void;
+  const created = new Promise<{ id: string }>((resolve) => {
+    create = resolve;
+  });
+  let ready!: () => void;
+  const connected = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  second.ready = async () => {
+    await connected;
+    return { agentId: "agent-test", conversationId: "next", model: undefined };
+  };
+  const store = new TerminalSession(
+    (_approve, target) => (target ? second : first),
+    { conversations: { create: () => created } } as never,
+  );
+  void store.connect();
+  await Bun.sleep(0);
+  await store.send("/agents");
+  const switching = store.send("/new");
+  await store.send("/resume");
+  const picker = store.snapshot().picker;
+  expect(picker?.kind).toBe("resume");
+  create({ id: "next" });
+  await switching;
+  expect(store.snapshot().status).toBe("connecting");
+  expect(store.snapshot().picker).toBe(picker);
+  store.closePicker();
+  await store.send("/resume");
+  const reopened = store.snapshot().picker;
+  expect(reopened?.kind).toBe("resume");
+  ready();
+  await Bun.sleep(0);
+  expect(store.snapshot().status).toBe("online");
+  expect(store.snapshot().picker).toBe(reopened);
+  store.close();
+});

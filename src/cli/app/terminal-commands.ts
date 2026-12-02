@@ -104,3 +104,9 @@ export function projectAvailableSkills(
     };
   });
 }
+
+export function targetPickerKind(text: string) {
+  if (text === "/agents") return "agents";
+  if (text === "/resume") return "resume";
+  return undefined;
+}
