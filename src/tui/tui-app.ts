@@ -193,6 +193,7 @@ export class TuiApp {
 
   private dockRows(): number {
     const { rows } = this.tui.terminal;
+    if (rows >= 22) return rows - 6;
     const free = rows - (rows >= 16 ? 6 : 4);
     return Math.max(3, Math.min(free, Math.max(8, Math.floor(rows * 0.6))));
   }
@@ -271,10 +272,23 @@ export class TuiApp {
       },
       state: { model, thinkingLevel: effort },
       modelRuntime: { isUsingSubscription: () => false },
-      getContextUsage: () => ({
-        percent: null,
-        contextWindow: state.modelEntry?.updateArgs?.context_window ?? 0,
-      }),
+      getContextUsage: () => {
+        const contextWindow = state.modelEntry?.updateArgs?.context_window;
+        if (
+          typeof contextWindow !== "number" ||
+          !Number.isFinite(contextWindow) ||
+          contextWindow <= 0 ||
+          tokens == null ||
+          !Number.isFinite(tokens) ||
+          tokens <= 0
+        )
+          return undefined;
+        return {
+          tokens,
+          contextWindow,
+          percent: (tokens / contextWindow) * 100,
+        };
+      },
     };
     const notes = [
       theme.fg(color, label),

@@ -181,8 +181,23 @@ function modelDialog(
         !picker?.handles?.length || picker.handles.includes(entry.handle),
     );
   };
-  const snapshot = () =>
-    catalog().map(
+  const snapshot = () => {
+    const entries = catalog();
+    const seen = new Set<(typeof entries)[number]>();
+    const activeId = session.snapshot().modelEntry?.id;
+    const representatives = [];
+    for (const entry of entries) {
+      if (seen.has(entry)) continue;
+      const variants = sessionModelVariants(entries, entry);
+      if (variants.some((variant) => seen.has(variant))) continue;
+      for (const variant of variants) seen.add(variant);
+      representatives.push(
+        variants.find((variant) => variant.id === activeId) ??
+          variants.find((variant) => variant.isDefault) ??
+          entry,
+      );
+    }
+    return representatives.map(
       (entry) =>
         ({
           id: sanitizeLine(entry.id),
@@ -190,6 +205,7 @@ function modelDialog(
           provider: sanitizeLine(entry.handle.split("/")[0]),
         }) as Model,
     );
+  };
   const runtime = {
     getAvailableSnapshot: snapshot,
     getError: () => undefined,
