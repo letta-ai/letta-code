@@ -17,10 +17,8 @@ import type { ResumeData } from "@/agent/check-approval";
 import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
 import { STALE_APPROVAL_RECOVERY_DENIAL_REASON } from "@/agent/turn-recovery-policy";
 import { getChannelRegistry } from "@/channels/registry";
-import {
-  getReflectionTranscriptPaths,
-  getReflectionTranscriptState,
-} from "@/cli/helpers/reflection-transcript";
+import { getReflectionTranscriptState } from "@/cli/helpers/reflection-transcript";
+import { getReflectionTranscriptPaths } from "@/cli/helpers/reflection-transcript-paths";
 import { permissionMode } from "@/permissions/mode";
 import type {
   MessageQueueItem,

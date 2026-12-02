@@ -46,6 +46,7 @@ import {
   buildReflectionSubagentPrompt,
   getReflectionTranscriptState,
 } from "@/cli/helpers/reflection-transcript";
+import { removeAutoReflectionPayload } from "@/cli/helpers/reflection-transcript-paths";
 import { isAutoReflectionEnabled } from "@/reflection-settings";
 import { type ReflectionWorktreeCleanupOutcome, telemetry } from "@/telemetry";
 import { maybeSendReflectionThresholdFeedback } from "@/telemetry/reflection-threshold-feedback";
@@ -820,6 +821,7 @@ export async function launchReflectionSubagent(
   }
 
   let releaseOnComplete = false;
+  let removePayload: (() => Promise<void>) | undefined;
   let preparedWorktree: ReflectionMemoryWorktree | undefined;
   try {
     const autoPayload = await buildAutoReflectionPayload(
@@ -835,6 +837,12 @@ export async function launchReflectionSubagent(
       return { launched: false, reason: "no_payload" };
     }
 
+    removePayload = () =>
+      removeAutoReflectionPayload(
+        agentId,
+        conversationId,
+        autoPayload.payloadPath,
+      );
     const { worktree, reflectionPrompt } =
       await prepareReflectionMemoryWorktreeLaunch({
         agentId,
@@ -930,6 +938,9 @@ export async function launchReflectionSubagent(
               integrationConversationId,
             });
           }
+        } catch (error) {
+          await removePayload?.();
+          throw error;
         } finally {
           releaseReflectionLaunch(agentId);
         }
@@ -969,6 +980,7 @@ export async function launchReflectionSubagent(
       }).catch(() => {});
     }
     if (!releaseOnComplete) {
+      await removePayload?.();
       releaseReflectionLaunch(agentId);
     }
     debugWarn(
