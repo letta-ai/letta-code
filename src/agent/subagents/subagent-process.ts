@@ -1,5 +1,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { getCommandProcessFactory } from "@/utils/package-manager-spawn";
+import { isProcessGroupAlive } from "@/utils/process-liveness";
 import { wrapManagedWorkloadLauncher } from "@/utils/systemd-workload-scope";
 
 const DEFAULT_FORCE_KILL_GRACE_MS = 2_000;
@@ -39,21 +40,12 @@ function signalProcessGroup(
   }
 }
 
-function processGroupExists(pid: number): boolean {
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 async function waitForProcessGroupExit(
   pid: number,
   timeoutMs: number,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
-  while (processGroupExists(pid)) {
+  while (isProcessGroupAlive(pid)) {
     if (Date.now() >= deadline) return false;
     await new Promise((resolve) => setTimeout(resolve, PROCESS_EXIT_POLL_MS));
   }

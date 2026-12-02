@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -13,6 +13,7 @@ import {
   getWhatsAppConnectionState,
   setWhatsAppConnectionState,
 } from "@/channels/whatsapp/state";
+import { getOwnProcessStartTimeSync } from "@/utils/process-liveness";
 
 function createSocketRuntimeHarness() {
   const handlers = new Map<
@@ -151,6 +152,69 @@ describe("WhatsApp session", () => {
         isProcessAlive: () => false,
       });
       lease.release();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("reclaims a session lease whose live pid was reused and records start time", () => {
+    const root = join(
+      tmpdir(),
+      `letta-whatsapp-session-reused-${Date.now()}-${Math.random()}`,
+    );
+    mkdirSync(root, { recursive: true });
+    const lockDir = join(root, "lock");
+    mkdirSync(lockDir);
+    writeFileSync(
+      join(lockDir, "owner.json"),
+      JSON.stringify({
+        pid: process.pid,
+        started: "1970-01-01",
+        command: "old server",
+      }),
+    );
+
+    try {
+      const lease = acquireWhatsAppSessionLease("reused-account", { lockDir });
+      const persisted = JSON.parse(
+        readFileSync(join(lockDir, "owner.json"), "utf8"),
+      ) as { pid?: number; started?: string };
+      expect(persisted.pid).toBe(process.pid);
+      expect(persisted.started).toBe(getOwnProcessStartTimeSync() ?? undefined);
+      lease.release();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  test("rejects acquisition when a live lease matches start time or uses legacy format", () => {
+    const root = join(
+      tmpdir(),
+      `letta-whatsapp-session-live-${Date.now()}-${Math.random()}`,
+    );
+    mkdirSync(root, { recursive: true });
+    const lockDir = join(root, "lock");
+    mkdirSync(lockDir);
+
+    try {
+      const started = getOwnProcessStartTimeSync();
+      if (started) {
+        writeFileSync(
+          join(lockDir, "owner.json"),
+          JSON.stringify({ pid: process.pid, started, command: "live server" }),
+        );
+        expect(() =>
+          acquireWhatsAppSessionLease("live-account", { lockDir }),
+        ).toThrow(/already connected by PID/);
+      }
+
+      writeFileSync(
+        join(lockDir, "owner.json"),
+        JSON.stringify({ pid: process.pid, command: "legacy server" }),
+      );
+      expect(() =>
+        acquireWhatsAppSessionLease("legacy-live-account", { lockDir }),
+      ).toThrow(/already connected by PID/);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
