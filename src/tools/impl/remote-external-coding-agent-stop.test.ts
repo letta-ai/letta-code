@@ -209,54 +209,58 @@ describe("remote fork context", () => {
     expect(connect).not.toHaveBeenCalled();
   });
 
-  test("does not resend source history to a replacement computer", async () => {
-    const backend = getBackend();
-    spyOn(backend, "retrieveConversation").mockRejectedValue(
-      new Error("No context IDs"),
-    );
-    spyOn(backend, "listConversationMessages").mockResolvedValue({
-      getPaginatedItems: () => [
+  test.each([
+    ["conn-2", "env-2", environment.deviceId],
+    ["conn-1", "env-2", environment.deviceId],
+    ["conn-1", environment.id, "device-2"],
+  ])(
+    "does not resend source history after resolving %s, %s, %s",
+    async (connectionId, id, deviceId) => {
+      const backend = getBackend();
+      spyOn(backend, "retrieveConversation").mockRejectedValue(
+        new Error("No context IDs"),
+      );
+      spyOn(backend, "listConversationMessages").mockResolvedValue({
+        getPaginatedItems: () => [
+          {
+            id: "message-1",
+            message_type: "user_message",
+            content: "Source-only context",
+          },
+        ],
+      } as Awaited<ReturnType<typeof backend.listConversationMessages>>);
+      const selected = new DroppableComputer(
+        new Error("App-server socket closed"),
+      );
+      const replacement = new DroppableComputer();
+      const connect = mock(async (connectionId: string) =>
+        (connectionId === "conn-1" ? selected : replacement).asClient(),
+      );
+      const resolveComputer = mock(async (selector: string) =>
+        selector === "build-box"
+          ? { connectionId: "conn-1", environment }
+          : { connectionId, environment: { ...environment, id, deviceId } },
+      );
+      const result = await launchRemoteExternalCodingAgent(
         {
-          id: "message-1",
-          message_type: "user_message",
-          content: "Source-only context",
+          type: "claude-code",
+          computer: "build-box",
+          prompt: "Continue the task",
+          forkContext: true,
+          description: "Continue the task",
+          parentScope: scope,
         },
-      ],
-    } as Awaited<ReturnType<typeof backend.listConversationMessages>>);
-    const selected = new DroppableComputer(new Error("Connection closed"));
-    const replacement = new DroppableComputer();
-    const connect = mock(async (connectionId: string) =>
-      (connectionId === "conn-1" ? selected : replacement).asClient(),
-    );
-    const result = await launchRemoteExternalCodingAgent(
-      {
-        type: "claude-code",
-        computer: "build-box",
-        prompt: "Continue the task",
-        forkContext: true,
-        description: "Continue the task",
-        parentScope: scope,
-      },
-      {
-        spawn,
-        resolveComputer: async (selector) =>
-          selector === "build-box"
-            ? { connectionId: "conn-1", environment }
-            : {
-                connectionId: "conn-2",
-                environment: {
-                  ...environment,
-                  id: "env-2",
-                  deviceId: "device-2",
-                },
-              },
-        connect,
-      },
-    );
-    expect(result.success).toBe(false);
-    expect(selected.lastLaunch?.args.prompt).toContain("Source-only context");
-    expect(connect).toHaveBeenCalledTimes(1);
-  });
+        { spawn, resolveComputer, connect },
+      );
+      expect(resolveComputer.mock.calls.map(([selector]) => selector)).toEqual([
+        "build-box",
+        environment.deviceId,
+      ]);
+      expect(result.success).toBe(false);
+      expect(selected.lastLaunch?.args.prompt).toContain("Source-only context");
+      expect(connect).toHaveBeenCalledTimes(1);
+    },
+  );
 });
 
 describe("TaskStop while a remote follower is reconnecting", () => {

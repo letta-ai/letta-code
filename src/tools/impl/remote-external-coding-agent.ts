@@ -574,7 +574,11 @@ export async function launchRemoteExternalCodingAgent(
           );
         throw error;
       }
-      if (params.forkContext && resolved.environment.id !== environmentId)
+      if (
+        params.forkContext &&
+        (resolved.environment.deviceId !== deviceId ||
+          resolved.environment.id !== environmentId)
+      )
         throw error;
       if (resolved.connectionId === connectionId) {
         if (errorMessage(error) !== "App-server socket closed") throw error;
