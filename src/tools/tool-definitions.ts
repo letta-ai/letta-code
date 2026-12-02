@@ -12,6 +12,7 @@ import ExitWorktreeDescription from "./descriptions/ExitWorktree.md";
 import GlobDescription from "./descriptions/Glob.md";
 import GrepDescription from "./descriptions/Grep.md";
 import ListAgentsDescription from "./descriptions/ListAgents.md";
+import ListSubagentsDescription from "./descriptions/ListSubagents.md";
 import LSDescription from "./descriptions/LS.md";
 import MemoryDescription from "./descriptions/Memory.md";
 import MonitorDescription from "./descriptions/Monitor.md";
@@ -49,6 +50,7 @@ import { EXTERNAL_CODING_AGENT_TYPES } from "./impl/external-coding-agent";
 import { glob } from "./impl/glob";
 import { grep } from "./impl/grep";
 import { list_agents } from "./impl/list-agents";
+import { list_subagents } from "./impl/list-subagents";
 import { ls } from "./impl/ls";
 import { memory } from "./impl/memory";
 import { monitor } from "./impl/monitor";
@@ -84,6 +86,7 @@ import ExitWorktreeSchema from "./schemas/ExitWorktree.json";
 import GlobSchema from "./schemas/Glob.json";
 import GrepSchema from "./schemas/Grep.json";
 import ListAgentsSchema from "./schemas/ListAgents.json";
+import ListSubagentsSchema from "./schemas/ListSubagents.json";
 import LSSchema from "./schemas/LS.json";
 import MemorySchema from "./schemas/Memory.json";
 import MonitorSchema from "./schemas/Monitor.json";
@@ -263,6 +266,11 @@ const toolDefinitions = {
     schema: ListAgentsSchema,
     description: ListAgentsDescription.trim(),
     impl: list_agents,
+  }),
+  ListSubagents: defineTool({
+    schema: ListSubagentsSchema,
+    description: ListSubagentsDescription.trim(),
+    impl: list_subagents,
   }),
   SendAgentMessage: defineTool({
     schema: SendAgentMessageSchema,
