@@ -278,11 +278,9 @@ To keep Edit, Write, and NotebookEdit from overwriting read-only files in a Perf
 
 ### Non-UTF-8 files
 
-Claude can't use [NotebookEdit](#notebookedit-tool-behavior) on a file that isn't valid UTF-8. The same goes for Edit, unless the file starts with a little-endian UTF-16 byte-order mark. When Claude tries, the tool refuses the change and leaves the file untouched. Refused files include non-ASCII text saved in a legacy encoding such as Windows-1252 or Shift-JIS, binary files, and UTF-8 with an invalid byte sequence.
+The Edit, Write, and [NotebookEdit](#notebookedit-tool-behavior) tools refuse to change a file that isn't valid UTF-8 and lacks a little-endian UTF-16 byte-order mark. Refused files include non-ASCII text saved in a legacy encoding such as Windows-1252 or Shift-JIS, binary files, and UTF-8 with an invalid byte sequence.
 
-The tools refuse because they save the whole file back as UTF-8, which would replace every byte they can't decode with the replacement character `U+FFFD`. Instead, the [error Claude receives](https://code.claude.com/docs/en/errors.md#file-is-not-valid-utf-8) tells it to make the change with a shell command that keeps the file's encoding, or to ask you about converting it to UTF-8 first.
-
-Claude can still replace such a file with Write, unless the new content contains `U+FFFD`, the character Read shows Claude in place of bytes it can't decode. That guard stops Claude from writing back the garbled text it read. When Write does replace the file, it saves the new content as UTF-8, so the file's original encoding is lost.
+The [error message](https://code.claude.com/docs/en/errors.md#file-is-not-valid-utf-8) tells Claude to make the change with a shell command that keeps the file's encoding, or to ask you about converting the file to UTF-8 first. Claude can still replace a refused file by deleting it and creating it again with Write. The new file is UTF-8, so the original encoding is lost.
 
 ## EndConversation tool behavior
 
@@ -456,7 +454,7 @@ Three edit modes control what happens to the target cell:
 * `insert`: add a new cell after the target. With no `cell_id`, the new cell goes at the start of the notebook. Requires `cell_type` set to `code` or `markdown`.
 * `delete`: remove the target cell.
 
-NotebookEdit refuses a notebook file that doesn't decode as UTF-8, under the [same rule as Edit](#non-utf-8-files), and writes nothing.
+NotebookEdit refuses to change some [non-UTF-8 files](#non-utf-8-files), such as a Windows-1252 notebook.
 
 Permission rules use the `Edit(...)` path format. A rule like `Edit(notebooks/**)` covers NotebookEdit calls on files in that directory.
 
@@ -826,7 +824,7 @@ In [non-interactive mode](https://code.claude.com/docs/en/headless.md) with `-p`
 
 ## Write tool behavior
 
-The Write tool creates a new file or overwrites an existing one with the full content provided. It doesn't append or merge. Write also overwrites an existing file whose bytes don't decode and saves the new content as UTF-8, as described under [non-UTF-8 files](#non-utf-8-files).
+The Write tool creates a new file or overwrites an existing one with the full content provided. Write refuses to overwrite some [non-UTF-8 files](#non-utf-8-files), such as Shift-JIS text.
 
 Whether Claude must read an existing file in the current conversation before overwriting it depends on the model and the file:
 

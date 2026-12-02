@@ -81,7 +81,7 @@ This example runs an audit script after `Edit` and `Write` tool calls across the
 }
 ```
 
-Because hooks execute shell commands, users in interactive sessions see a [security approval dialog](#security-approval-dialogs) before Claude Code applies them.
+Because hooks execute shell commands, users approve them first when Claude Code [asks for approval](#security-approval-dialogs).
 
 To configure the [auto mode](https://code.claude.com/docs/en/permission-modes.md#eliminate-prompts-with-auto-mode) classifier so it knows which repos, buckets, and domains your organization trusts, deliver an `autoMode` block the same way; see [Configure auto mode](https://code.claude.com/docs/en/auto-mode-config.md) for how the `autoMode` entries affect what the classifier blocks and important warnings about the `environment`, `allow`, `soft_deny`, and `hard_deny` fields.
 
@@ -95,7 +95,7 @@ The schema [can lag behind the newest releases](https://code.claude.com/docs/en/
 
 ### Verify settings delivery
 
-To confirm that settings are being applied, ask a user to restart Claude Code. If the configuration includes settings that trigger the [security approval dialog](#security-approval-dialogs), the user sees a prompt describing the managed settings the next time Claude Code fetches them: at the next start, or within an hour in a running interactive session. You can also verify that managed permission rules are active by having a user run `/permissions` to view their effective permission rules.
+To confirm that managed permission rules are active, have a user restart Claude Code and run `/permissions` to view their effective permission rules.
 
 In a session, have the user run `/status`. The [`Setting sources` line](https://code.claude.com/docs/en/managed-settings#read-the-source-in-/status) lists `Enterprise managed settings` with `remote` in parentheses when server-managed settings apply.
 
@@ -329,17 +329,25 @@ The `claude auth` subcommands such as `claude auth login` are exempt from this c
 
 ### Security approval dialogs
 
-Certain settings that could pose security risks require explicit user approval before Claude Code applies them in an interactive session:
+In an interactive session that can show the approval dialog, Claude Code v2.1.315 or later skips it and applies delivered settings without asking when both of these apply:
+
+* Claude Code fetches the settings from `api.anthropic.com` with a Team or Enterprise claude.ai login saved by `/login` or `claude auth login`
+* The [`forceLoginOrgUUID`](https://code.claude.com/docs/en/settings-reference#forceloginorguuid) setting in the machine's [MDM policy or managed settings file](https://code.claude.com/docs/en/managed-settings.md#which-managed-source-supplies-login-keys) is unset or includes the login's organization
+
+In other interactive sessions that can show the dialog, Claude Code asks the user before it applies settings that need approval. That includes sessions that fetch the settings with an API key, the `CLAUDE_CODE_OAUTH_TOKEN` variable, or a [Claude apps gateway](https://code.claude.com/docs/en/claude-apps-gateway) sign-in. Where these docs say the dialog appears, they describe these sessions.
+
+In those sessions, settings such as these need the user's approval, and Claude Code exits if the user rejects them:
 
 * **Shell command settings**: settings that execute shell commands, such as `apiKeyHelper`, `statusLine`, and `otelHeadersHelper`
 * **Sandbox binary settings**: `sandbox.bwrapPath`, `sandbox.socatPath`, and `sandbox.ripgrep`. Each of these settings points at an executable, and Claude Code runs that executable
 * **Sandbox network and isolation settings**: [sandbox](https://code.claude.com/docs/en/sandboxing.md) settings that let the sandbox proxy read, reroute, or authenticate traffic, or that weaken the sandbox's isolation: `sandbox.network.tlsTerminate`, `sandbox.network.httpProxyPort`, `sandbox.network.socksProxyPort`, `sandbox.credentials`, `sandbox.allowAppleEvents`, `sandbox.allowNestedUserNamespaces`, `sandbox.enableWeakerNestedSandbox`, `sandbox.enableWeakerNetworkIsolation`, `sandbox.filesystem.disabled`, `sandbox.network.allowAllUnixSockets`, `sandbox.network.allowUnixSockets`, and `sandbox.network.allowMachLookup`. A `sandbox.credentials` block that contains only `deny` rules doesn't need approval, since it restricts the sandbox without giving the proxy a credential. Before v2.1.251, Claude Code applied these settings without approval
 * **Custom environment variables**: delivered `env` variables that require the user's approval, such as proxy and base-URL variables; see [Environment variables and the approval dialog](#environment-variables-and-the-approval-dialog)
 * **Hook configurations**: any hook definition
-
-When these settings are present, users see a security dialog explaining what is being configured. Users must approve to proceed. If a user rejects the settings, Claude Code exits.
+* **Plugins**: a marketplace plugin listed in the `prependPlugins` or `appendPlugins` setting
 
 A managed CLAUDE.md delivered through the [`claudeMd`](https://code.claude.com/docs/en/settings-reference#claudemd) key doesn't require approval, because it's instruction text for Claude rather than a command Claude Code runs. Claude Code still checks [permissions](https://code.claude.com/docs/en/permissions.md) for the tools Claude uses while following those instructions. Before v2.1.260, a `claudeMd` value required approval too.
+
+If you see `Your organization may apply global configuration to Claude Code`, keep working: it's a notice for Team and Enterprise users.
 
 #### Approval memory
 
@@ -355,7 +363,7 @@ Claude Code records your approval in your configuration directory, `~/.claude` u
 
 An approval for `sandbox.credentials` or `sandbox.network.tlsTerminate` also covers the [`sandbox.network.allowedDomains`](https://code.claude.com/docs/en/settings-reference#sandbox-network-alloweddomains) entries in those same delivered settings, because both settings act on that allowlist. The dialog appears again when your administrator adds or removes one of those entries, even though `sandbox.network.allowedDomains` doesn't require approval on its own.
 
-With a saved claude.ai login:
+With a saved claude.ai login in a session where Claude Code asks for approval, such as on a version before v2.1.315:
 
 * If you sign out and back in, or switch to another organization and later return, Claude Code doesn't show the dialog again while those settings are unchanged, unless another account approved them for that organization in the same configuration directory in between.
 * If you sign in to the same organization with a different account, Claude Code shows the dialog again even when the settings are unchanged. That account's approval replaces the previous one, so when you switch back, Claude Code shows the dialog once more.
@@ -382,7 +390,7 @@ Claude Code applies some delivered `env` variables without showing the user the 
 * Terminal UI and accessibility options
 * Numeric limits, budgets, and timeouts
 
-Other delivered variables can require the user's approval before they take effect. For example, in interactive sessions these always do, at any non-empty value:
+Other delivered variables can require the user's approval before they take effect. For example, in sessions where Claude Code asks for approval, it asks about these variables at any non-empty value:
 
 * A proxy or base-URL variable
 * `OTEL_EXPORTER_OTLP_ENDPOINT`

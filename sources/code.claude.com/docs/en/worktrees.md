@@ -237,21 +237,14 @@ This applies to every worktree Claude Code creates with git: `--worktree` worktr
 
 If a worktree with the name you pass to `--worktree` already exists, Claude Code opens it instead of creating a new one. If Claude Code stops with an error containing `belongs to a different repository` or `is a leftover worktree`, see [The worktree directory `belongs to a different repository`](#belongs-to-a-different-repository).
 
-With the default `"fresh"` [base](#choose-the-base-branch), a reopened worktree resets to the repository's default branch instead of continuing at its old tip when all of the following hold:
+Claude Code reopens the worktree at its old tip or resets it to the repository's default branch. A reset needs the default `"fresh"` [base](#choose-the-base-branch) and all of these conditions:
 
 * The [sandbox](https://code.claude.com/docs/en/sandboxing.md#filesystem-isolation) isn't restricting file writes in your session, and neither the worktree's nor the main checkout's `.claude` settings files enable the sandbox.
-* The worktree has no uncommitted changes or untracked files.
+* The worktree has no uncommitted changes or untracked files that git reports. Gitignored files don't count.
 * It is still on the branch Claude Code created for it.
-* It has no commits of its own, or its pull request or merge request was merged and its remote branch deleted.
+* It has no commits of its own, or its work was merged: its remote branch is deleted and its non-merge commits are already on the default branch.
 
-Claude Code detects the merged case from git state alone: the remote branch the worktree pushed to no longer exists, and every commit in the worktree is already on the default branch.
-
-In every other case, Claude Code reopens the worktree at its old tip:
-
-* The worktree or session fails any of the conditions.
-* Claude Code can't verify the worktree's state.
-* `worktree.baseRef` is `"head"`.
-* The name is a pull request or merge request reference.
+Claude Code skips the reset in other cases too, such as when it can't verify the worktree's state or the name is a pull request or merge request reference.
 
 If you use the sandbox with the `"fresh"` base, run `git fetch origin`, then pass a new name to `--worktree` to start from the latest default branch.
 
