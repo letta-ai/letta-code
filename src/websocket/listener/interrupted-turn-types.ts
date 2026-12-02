@@ -48,5 +48,6 @@ export interface InterruptedTurnRecord {
   requestOtid: string;
   workingDirectory: string;
   durableInputIdentities?: InputIdentity[];
+  routingContexts?: import("@/types/external-tool-protocol").InputRoutingContext[];
   terminalConsumerIds?: string[];
 }

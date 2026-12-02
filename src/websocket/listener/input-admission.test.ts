@@ -4,6 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type WebSocket from "ws";
 import {
+  getExecutionContextById,
+  prepareToolExecutionContextForModel,
+} from "@/tools/manager";
+import type { InputCreateMessagePayload } from "@/types/input-create-message";
+import { getAppServerInfoResponse } from "./commands/app-server-info";
+import {
   markListenerConnectionInitialized,
   openListenerConnection,
   subscribeListenerConnection,
@@ -12,6 +18,7 @@ import {
   getOrCreateScopedRuntime,
   restoreDurableQueuedInputs,
 } from "./conversation-runtime";
+import { resolveRuntimeToolContextOptions } from "./external-tools";
 import { dispatchInboundMessageWhenReady } from "./inbound-dispatch";
 import {
   createAcceptedInputDispositionLedger,
@@ -259,6 +266,86 @@ test("dequeued input remains refill-suppressed until turn ownership", async () =
     await Bun.sleep(1);
   }
   expect(runtime.dequeuedInputIdentitiesByBatchId.size).toBe(0);
+});
+
+test("admission installs changed tool hashes, preserves warm settings and clears an empty list", async () => {
+  const scope = { agent_id: "agent-input", conversation_id: "conv-input" };
+  const listener = createRuntime();
+  const runtime = getOrCreateScopedRuntime(
+    listener,
+    scope.agent_id,
+    scope.conversation_id,
+  );
+  const sent: unknown[] = [];
+  const handle = setupRouter({
+    listener,
+    runtime,
+    sent,
+    tasks: [],
+    trackListenerError: () => {},
+    processIncomingMessage: async () => {},
+  });
+  const input = async (fields: Partial<InputCreateMessagePayload> = {}) => {
+    const frame = JSON.parse(
+      createMessageFrame("input", crypto.randomUUID()).toString(),
+    );
+    await handle(
+      Buffer.from(
+        JSON.stringify({
+          ...frame,
+          runtime: scope,
+          payload: { ...frame.payload, ...fields },
+        }),
+      ),
+    );
+    expect(sent.at(-1)).toMatchObject({
+      type: "input_accepted",
+      accepted: true,
+    });
+    const prepared = await prepareToolExecutionContextForModel(
+      "anthropic/claude-sonnet-4",
+      {
+        ...resolveRuntimeToolContextOptions(listener, scope, "conn-admission"),
+        runtimeContext: {
+          agentId: scope.agent_id,
+          conversationId: scope.conversation_id,
+        },
+      },
+    );
+    return getExecutionContextById(prepared.contextId)?.externalTools;
+  };
+  expect(
+    getAppServerInfoResponse("info").capabilities.input_external_tools,
+  ).toBe(true);
+  const tool = { name: "first", description: "First", parameters: {} };
+  const tools = [tool];
+  const settings = { skill_sources: ["bundled"] as const };
+  const first = (
+    await input({
+      external_tools: { hash: "1", tools },
+      runtime_settings: settings,
+    })
+  )?.get("first");
+  expect(first).toBeDefined();
+  const sources = runtime.skillSources;
+  expect(
+    (
+      await input({
+        external_tools: { hash: "1", tools: [] },
+        runtime_settings: settings,
+      })
+    )?.get("first"),
+  ).toBe(first);
+  expect(runtime.skillSources).toBe(sources);
+  expect((await input())?.get("first")).toBe(first);
+  const replaced = await input({
+    external_tools: { hash: "2", tools: [{ ...tool, name: "second" }] },
+  });
+  expect(replaced?.has("first")).toBe(false);
+  expect(replaced?.has("second")).toBe(true);
+  expect(
+    (await input({ external_tools: { hash: "3", tools: [] } }))?.size,
+  ).toBe(0);
 });
 
 test("ordinary and teleport identities never share a ledger key", () => {

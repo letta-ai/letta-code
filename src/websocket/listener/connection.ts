@@ -95,6 +95,7 @@ export function openListenerConnection(params: {
   streamWriter?: ListenerTransport | null;
   cancellation?: AbortController;
   options: StartListenerOptions;
+  cloudRelay?: boolean;
   startupOwner?: StartupIngressOwner;
 }): ListenerConnectionState {
   const existing = params.runtime.connections.get(params.connectionId);
@@ -118,6 +119,7 @@ export function openListenerConnection(params: {
     });
   const connection: ListenerConnectionState = {
     id: params.connectionId,
+    cloudRelay: params.cloudRelay,
     ordinal: resumed?.ordinal ?? params.runtime.nextConnectionOrdinal,
     startupOwner,
     writer: params.writer,

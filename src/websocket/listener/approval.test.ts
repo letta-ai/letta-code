@@ -15,9 +15,13 @@ import {
 import { cleanupListenerConnection } from "./connection-lifecycle";
 import { handleApprovalResponseInput } from "./control-inputs";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import { createIncomingMessage } from "./inbound-dispatch";
+import { enqueueInboundUserMessage } from "./inbound-queue";
 import { createRuntime, stopRuntime } from "./lifecycle";
 import { buildLoopStatus } from "./protocol-outbound";
+import { consumeQueuedTurn } from "./queue";
 import { clearConversationRuntimeState } from "./runtime";
+import { finishListenerTurn } from "./turn-terminal";
 import type { ConversationRuntime } from "./types";
 
 class MockSocket {
@@ -128,6 +132,84 @@ test.each([
 });
 
 describe("listener approval lifecycle", () => {
+  test("routes approvals and terminal outcomes to batched and steered senders in order", async () => {
+    const runtime = createScopedRuntime();
+    const socket = new MockSocket();
+    const scope = {
+      agent_id: runtime.agentId,
+      conversation_id: runtime.conversationId,
+    };
+    const contexts = ["one", "two", "three"].map((sender) => ({
+      client_message_id: sender,
+      routing_context: { sender },
+    }));
+    const enqueue = (index: number) => {
+      const entry = contexts[index];
+      if (!entry) throw new Error("Missing test input");
+      enqueueInboundUserMessage(
+        runtime,
+        createIncomingMessage(scope, {
+          kind: "create_message",
+          messages: [
+            {
+              role: "user",
+              content: "message",
+              client_message_id: entry.client_message_id,
+            },
+          ],
+          routing_context: entry.routing_context,
+        }),
+      );
+    };
+    enqueue(0);
+    enqueue(1);
+    const batch = consumeQueuedTurn(runtime);
+    expect(batch?.queuedTurn.routingContexts).toEqual(contexts.slice(0, 2));
+    const lease = runtime.turnLifecycle.begin({
+      origin: "message",
+      workingDirectory: process.cwd(),
+      routingContexts: batch?.queuedTurn.routingContexts,
+    });
+    const pending = requestApprovalOverWS(
+      runtime,
+      socket,
+      lease,
+      "perm-route",
+      makeControlRequest("perm-route"),
+    );
+    expect(
+      socket.sentPayloads.map((frame) => JSON.parse(frame)),
+    ).toContainEqual(
+      expect.objectContaining({
+        type: "control_request",
+        routing_contexts: contexts.slice(0, 2),
+      }),
+    );
+    resolvePendingApprovalResolver(
+      runtime,
+      makeSuccessResponse("perm-route"),
+      "legacy",
+    );
+    await pending;
+    enqueue(2);
+    consumeQueuedTurn(runtime, { continuation: true });
+    finishListenerTurn(runtime, lease, {
+      socket,
+      turnId: "turn-route",
+      stopReason: "error",
+      conversationId: runtime.conversationId,
+      forgetWork: () => {},
+    });
+    expect(
+      socket.sentPayloads.map((frame) => JSON.parse(frame)),
+    ).toContainEqual(
+      expect.objectContaining({
+        type: "turn_finished",
+        routing_contexts: contexts,
+      }),
+    );
+  });
+
   test("CLI-launched children deny interactive permission requests like one-shot headless", async () => {
     const runtime = createScopedRuntime();
     runtime.executionSettings = {

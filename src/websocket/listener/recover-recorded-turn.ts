@@ -816,6 +816,7 @@ export async function recoverRecordedTurns(
         continuationLease = runtime.turnLifecycle.begin({
           origin: "approval_recovery",
           workingDirectory: recoveryRecord.workingDirectory,
+          routingContexts: recoveryRecord.routingContexts,
         });
         const activeContinuationLease = continuationLease;
         const hasRecoveryOwnership = () =>

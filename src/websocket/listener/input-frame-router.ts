@@ -1,6 +1,9 @@
+import { isDeepStrictEqual } from "node:util";
 import type { ApprovalCreate } from "@letta-ai/letta-client/resources/agents/messages";
 import { gateMcpOriginatorDeliveryAdmission } from "@/agent/mcp-originator-tokens";
 import type { InputCommand } from "@/types/protocol_v2";
+import { applyInputRuntimeSettings } from "./commands/runtime-start";
+import { registerRuntimeExternalTools } from "./external-tools";
 import {
   createIncomingMessage,
   dispatchInboundMessageWhenReady,
@@ -48,6 +51,7 @@ export interface InputFrameRouterDeps
     | "runDetachedListenerTask"
     | "trackListenerError"
   > {
+  subscribeToScope?: () => void;
   connectionId: ListenerConnectionId;
   parsed: InputCommand;
   processIncomingMessage: NonNullable<
@@ -93,6 +97,7 @@ export async function routeInputFrame(
     return;
   }
   const gateInputOriginatorAdmission = (): boolean => {
+    if (ackExtras?.preGated !== undefined) return true;
     const gate = gateMcpOriginatorDeliveryAdmission(parsed);
     if (gate.verdict === "denied_retryable") {
       console.error(
@@ -208,6 +213,48 @@ export async function routeInputFrame(
     incoming.conversationId,
   );
 
+  while (scopedRuntime.applyingInputSettings)
+    await scopedRuntime.applyingInputSettings.catch(() => {});
+  if (inputPayload.runtime_settings || inputPayload.external_tools) {
+    if (!gateInputOriginatorAdmission()) return;
+    try {
+      const settings = inputPayload.runtime_settings;
+      if (
+        settings &&
+        !isDeepStrictEqual(scopedRuntime.inputRuntimeSettings, settings)
+      ) {
+        scopedRuntime.applyingInputSettings = applyInputRuntimeSettings(
+          settings,
+          deps,
+          parsed.runtime,
+          scopedRuntime,
+        );
+        try {
+          await scopedRuntime.applyingInputSettings;
+        } finally {
+          scopedRuntime.applyingInputSettings = undefined;
+        }
+      }
+      const tools = inputPayload.external_tools;
+      if (tools)
+        registerRuntimeExternalTools(
+          runtime,
+          connectionId,
+          parsed.runtime,
+          [{ tools: tools.tools }],
+          undefined,
+          tools.hash,
+        );
+    } catch (error) {
+      acknowledgeInput(
+        false,
+        error instanceof Error ? error.message : String(error),
+      );
+      return;
+    }
+  }
+
+  deps.subscribeToScope?.();
   const dispatchNonContentMessage = (
     nonContentIncoming: IncomingMessage,
   ): void => {

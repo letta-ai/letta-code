@@ -85,6 +85,8 @@ export type SyncReplayOptions = {
 };
 
 export interface IncomingMessage {
+  routingContext?: Record<string, unknown>;
+  routingContexts?: import("@/types/external-tool-protocol").InputRoutingContext[];
   receivedAt?: number;
   type: "message";
   connectionId?: ListenerConnectionId;
@@ -331,6 +333,8 @@ export type ListenerClientReplacement = Readonly<{
 }>;
 
 export type ConversationRuntime = {
+  applyingInputSettings?: Promise<void>;
+  inputRuntimeSettings?: import("@/types/input-create-message").InputRuntimeSettings;
   listener: ListenerRuntime;
   key: string;
   agentId: string | null;
@@ -400,6 +404,7 @@ export type ListenerMessageRouting =
     };
 
 export type ListenerConnectionState = {
+  cloudRelay?: boolean;
   id: ListenerConnectionId;
   ordinal: number;
   startupOwner: StartupIngressOwner;

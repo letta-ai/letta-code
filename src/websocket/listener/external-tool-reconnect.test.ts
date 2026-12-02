@@ -74,10 +74,12 @@ function createSocket(runtime: ListenerRuntime, respond: boolean): FakeSocket {
 async function connect(
   runtime: ListenerRuntime,
   socket: FakeSocket,
+  register = true,
 ): Promise<void> {
   openListenerConnection({
     runtime,
     connectionId: CONNECTION_ID,
+    cloudRelay: true,
     writer: socket,
     options,
   });
@@ -88,6 +90,7 @@ async function connect(
     async () => {},
     { startHeartbeat: false, startCronScheduler: false },
   );
+  if (!register) return;
   registerRuntimeExternalTools(runtime, CONNECTION_ID, RUNTIME_SCOPE, [
     {
       tools: [
@@ -157,20 +160,41 @@ describe("external tool calls across a websocket reconnect", () => {
 
   test("resends a request lost to a socket close once the new socket is ready", async () => {
     const first = createSocket(runtime, false);
-    await connect(runtime, first);
+    await connect(runtime, first, false);
 
+    const contexts = [
+      { client_message_id: "first", routing_context: { sender: "one" } },
+    ];
+    runtime.conversationRuntimes
+      .values()
+      .next()
+      .value?.turnLifecycle.currentLease?.routingContexts.push(...contexts);
+    registerRuntimeExternalTools(
+      runtime,
+      CONNECTION_ID,
+      RUNTIME_SCOPE,
+      [{ tools: [{ name: "reply", description: "Reply", parameters: {} }] }],
+      undefined,
+      "hash",
+    );
     const call = callReply("call-reply");
     await waitFor(() => first.sent.length === 1);
     dropSocket(runtime, first);
 
     const second = createSocket(runtime, true);
-    await connect(runtime, second);
+    await connect(runtime, second, false);
     const result = await call;
 
     expect(result.status).toBe("success");
     expect(result.toolReturn).toBe("posted");
     expect(second.sent).toHaveLength(1);
     expect(second.sent[0]).toEqual(first.sent[0] as never);
+    expect(second.sent[0]).toMatchObject({
+      runtime: RUNTIME_SCOPE,
+      routing_contexts: contexts,
+    });
+    expect((await callReply("after-reconnect")).status).toBe("success");
+    expect(second.sent[1]?.routing_contexts).toEqual(contexts);
     expect(runtime.pendingExternalToolCalls.size).toBe(0);
   });
 
@@ -226,6 +250,28 @@ describe("external tool calls across a websocket reconnect", () => {
     expect(Date.now() - startedAt).toBeLessThan(1_000);
     expect(first.sent).toHaveLength(0);
     expect(runtime.pendingExternalToolCalls.size).toBe(0);
+  });
+
+  test("another cloud connection can return the pending request ID", async () => {
+    const socket = createSocket(runtime, false);
+    await connect(runtime, socket);
+    const call = callReply("call-other");
+    await waitFor(() => socket.sent.length === 1);
+    openListenerConnection({
+      runtime,
+      cloudRelay: true,
+      connectionId: "second",
+      writer: createSocket(runtime, false),
+      options: { ...options, connectionId: "second" },
+    });
+    expect(
+      handleExternalToolCallResponseCommand(runtime, "second", {
+        type: "external_tool_call_response",
+        request_id: socket.sent[0]?.request_id ?? "",
+        result: { content: [] },
+      }),
+    ).toBe(true);
+    expect((await call).status).toBe("success");
   });
 
   test("a call answered on the same socket is sent exactly once", async () => {

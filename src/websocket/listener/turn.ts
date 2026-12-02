@@ -164,6 +164,7 @@ async function handleIncomingMessageInner(
     existingTurnLease ??
     runtime.turnLifecycle.begin({
       origin: "message",
+      routingContexts: msg.routingContexts,
       workingDirectory: turnWorkingDirectory,
     });
   if (connectionId) {

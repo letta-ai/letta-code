@@ -1,3 +1,4 @@
+import type { InputRoutingContext } from "@/types/external-tool-protocol";
 import type { LoopStatus, StopReasonType } from "@/types/protocol_v2";
 
 export type ActiveTurnLoopStatus = Exclude<
@@ -11,6 +12,7 @@ export type TurnInterruptionCause = "explicit_user" | "transport";
 export type TurnLease = Readonly<{
   id: string;
   signal: AbortSignal;
+  routingContexts: InputRoutingContext[];
 }>;
 
 type IdleTurnState = {
@@ -172,6 +174,7 @@ export class TurnLifecycle {
   begin(options: {
     origin: TurnOrigin;
     workingDirectory: string;
+    routingContexts?: InputRoutingContext[];
     initialStatus?: ActiveTurnLoopStatus;
     abortController?: AbortController;
     executingToolCallIds?: readonly string[];
@@ -186,6 +189,7 @@ export class TurnLifecycle {
     const lease = Object.freeze({
       id: this.#createId(),
       signal: abortController.signal,
+      routingContexts: [...(options.routingContexts ?? [])],
     });
     this.#state = {
       kind: "active",

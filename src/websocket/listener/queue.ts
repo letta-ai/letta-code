@@ -104,12 +104,23 @@ function buildQueuedTurnMessage(
   let template: IncomingMessage | undefined;
   const messages: IncomingMessage["messages"] = [];
   const durableInputIdentities: InputIdentity[] = [];
+  const routingContexts: NonNullable<IncomingMessage["routingContexts"]> = [];
   const terminalConsumerIds = new Set<string>();
   const messageOriginatorIds: Array<string | undefined> = [];
   const originatorVotes: Array<string | null> = [];
   for (const item of batch.items) {
     const incoming = runtime.queuedMessagesByItemId.get(item.id);
     if (item.kind === "message" && incoming) {
+      if (incoming.routingContext) {
+        const ids = getInboundClientMessageIds(incoming);
+        for (const id of ids.length ? ids : [item.clientMessageId]) {
+          if (id)
+            routingContexts.push({
+              client_message_id: id,
+              routing_context: incoming.routingContext,
+            });
+        }
+      }
       messageOriginatorIds.push(incoming.mcpOriginatorSuperRunId);
       originatorVotes.push(
         incoming.mcpOriginatorSuperRunId
@@ -181,6 +192,7 @@ function buildQueuedTurnMessage(
     agentId: scopeItem?.agentId ?? runtime.agentId ?? undefined,
     conversationId: scopeItem?.conversationId ?? runtime.conversationId,
     ...template,
+    ...(routingContexts.length && { routingContexts }),
     imageFailureMode,
     mcpOriginatorSuperRunId,
     ...(processOwnedTurn ? { processOwnedTurn: true } : {}),
@@ -365,6 +377,10 @@ export function consumeQueuedTurn(
   if (!queuedTurn) {
     return null;
   }
+  if (queuedTurn.routingContexts)
+    runtime.turnLifecycle.currentLease?.routingContexts.push(
+      ...queuedTurn.routingContexts,
+    );
   if (clientMessageIds.length > 0) {
     runtime.dequeuedClientMessageIdsByBatchId.set(
       dequeuedBatch.batchId,

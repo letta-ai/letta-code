@@ -38,6 +38,7 @@ export function buildAppServerInfoResponse(
       launch_subagent_notify_caller: true,
       subagent_message: true,
       runtime_workspace_sandbox: true,
+      input_external_tools: true,
       runtime_external_tools_update: true,
       runtime_tool_policy: true,
       runtime_tool_policy_foreground_yield: true,

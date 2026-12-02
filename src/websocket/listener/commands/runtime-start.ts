@@ -20,6 +20,7 @@ import { canonicalizeRoot } from "@/permissions/sandbox-policy";
 import { resolveWorkspaceSandbox } from "@/permissions/workspace-sandbox";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
+import type { InputRuntimeSettings } from "@/types/input-create-message";
 import type { RuntimeScope, RuntimeStartCommand } from "@/types/protocol_v2";
 import {
   getOrCreateProcessTransport,
@@ -321,7 +322,7 @@ function removeMatchingSourcePrefix(
 }
 
 async function applyRuntimeStartConversationSourceTags(
-  parsed: RuntimeStartCommand,
+  parsed: InputRuntimeSettings,
   conversation: Conversation,
 ): Promise<Conversation> {
   const sourceTags = parsed.conversation_source_tags;
@@ -349,8 +350,8 @@ async function applyRuntimeStartConversationSourceTags(
 }
 
 async function applyRuntimeStartState(
-  parsed: RuntimeStartCommand,
-  context: RuntimeStartCommandContext,
+  parsed: InputRuntimeSettings,
+  context: Pick<RuntimeStartCommandContext, "runtime" | "socket">,
   scope: RuntimeStartScope,
   scopedRuntime: ConversationRuntime,
 ): Promise<void> {
@@ -460,6 +461,26 @@ async function applyRuntimeStartState(
   }
 }
 
+export async function applyInputRuntimeSettings(
+  settings: InputRuntimeSettings,
+  context: Pick<RuntimeStartCommandContext, "runtime" | "socket">,
+  scope: RuntimeStartScope,
+  scopedRuntime: ConversationRuntime,
+): Promise<void> {
+  scopedRuntime.inputRuntimeSettings = undefined;
+  if (
+    settings.conversation_source_tags?.length &&
+    scope.conversation_id !== "default"
+  ) {
+    const conversation = await getBackend().retrieveConversation(
+      scope.conversation_id,
+    );
+    await applyRuntimeStartConversationSourceTags(settings, conversation);
+  }
+  await applyRuntimeStartState(settings, context, scope, scopedRuntime);
+  scopedRuntime.inputRuntimeSettings = settings;
+}
+
 export async function handleRuntimeStartCommand(
   parsed: RuntimeStartCommand,
   context: RuntimeStartCommandContext,
@@ -526,6 +547,7 @@ export async function handleRuntimeStartCommand(
       runtimeScope.agent_id,
       runtimeScope.conversation_id,
     );
+    scopedRuntime.inputRuntimeSettings = undefined;
     await applyRuntimeStartState(parsed, context, runtimeScope, scopedRuntime);
     if (parsed.teleport_id) {
       expectInboundTeleport(scopedRuntime, parsed.teleport_id);

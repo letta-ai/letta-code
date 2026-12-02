@@ -170,7 +170,10 @@ export function createListenerMessageHandler(
 
       logV2Command(opts, `Received ${summarizeV2Command(parsed)}`);
 
-      if (parsedScope) {
+      if (
+        parsedScope &&
+        !(parsed.type === "input" && parsed.payload.kind === "create_message")
+      ) {
         subscribeListenerConnection(runtime, connectionId, parsedScope);
       }
 
@@ -353,6 +356,14 @@ export function createListenerMessageHandler(
 
       if (parsed.type === "input") {
         await routeInputFrame({
+          subscribeToScope: parsedScope
+            ? () =>
+                subscribeListenerConnection(
+                  runtime,
+                  connectionId,
+                  parsed.runtime,
+                )
+            : undefined,
           runtime,
           socket,
           connectionId,

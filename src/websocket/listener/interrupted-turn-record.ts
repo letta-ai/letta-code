@@ -843,6 +843,9 @@ export function recordListenerWork(
     actingUserId: previous?.actingUserId,
     recoveryClaimCompletion: inheritedCompletion,
     durableInputIdentities: previous?.durableInputIdentities,
+    routingContexts:
+      runtime.turnLifecycle.currentLease?.routingContexts ??
+      previous?.routingContexts,
     terminalConsumerIds: previous?.terminalConsumerIds,
     teleport: consumesInheritedTeleport ? undefined : previous?.teleport,
     workingDirectory:

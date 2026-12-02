@@ -114,6 +114,7 @@ export function finishListenerTurn(
     options.socket && options.turnId
       ? {
           type: "turn_finished",
+          routing_contexts: [...lease.routingContexts],
           turn_id: options.turnId,
           stop_reason: options.stopReason,
           ...(options.terminalConsumerIds?.length

@@ -1,7 +1,9 @@
 import { isClientPreferences } from "@/tools/client-preferences";
 import { isToolsetPreference } from "@/tools/toolset-catalog";
 import type { ClientToolsetConfig } from "@/types/protocol_v2";
+import { isRuntimeStartExternalToolsGroup } from "./external-tool-protocol";
 import { isObjectRecord, isStringArray } from "./protocol-validation";
+import { isInputRuntimeSettings } from "./runtime-start-validation";
 
 export function isClientToolsetConfig(
   value: unknown,
@@ -16,6 +18,24 @@ export function isClientToolsetConfig(
 export function getInputToolSelectionError(
   payload: Record<string, unknown>,
 ): string | null {
+  const tools = payload.external_tools;
+  if (
+    tools !== undefined &&
+    (!isObjectRecord(tools) ||
+      typeof tools.hash !== "string" ||
+      !isRuntimeStartExternalToolsGroup(tools))
+  )
+    return "Protocol violation: invalid input.payload.external_tools";
+  if (
+    payload.runtime_settings !== undefined &&
+    !isInputRuntimeSettings(payload.runtime_settings)
+  )
+    return "Protocol violation: invalid input.payload.runtime_settings";
+  if (
+    payload.routing_context !== undefined &&
+    !isObjectRecord(payload.routing_context)
+  )
+    return "Protocol violation: invalid input.payload.routing_context";
   if (
     payload.client_tool_allowlist !== undefined &&
     !isStringArray(payload.client_tool_allowlist)

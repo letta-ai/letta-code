@@ -408,6 +408,10 @@ export function requestApprovalOverWS(
   ) {
     connectionIds.add(runtime.listener.connectionId ?? "legacy");
   }
+  controlRequest = {
+    ...controlRequest,
+    routing_contexts: [...turnLease.routingContexts],
+  };
   const abortSignal = turnLease.signal;
   const isInterrupted = () =>
     !runtime.turnLifecycle.isCurrent(turnLease) || abortSignal.aborted;

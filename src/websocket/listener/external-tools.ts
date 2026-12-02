@@ -36,6 +36,8 @@ import type {
 
 const EXTERNAL_TOOL_CALL_TIMEOUT_MS = 5 * 60 * 1000;
 interface RuntimeToolRegistration {
+  hash?: string;
+  controllerId: ListenerConnectionId;
   connectionId: ListenerConnectionId;
   runtimeKey: string;
   tools: ExternalToolDefinition[];
@@ -54,7 +56,7 @@ const lastSubmittingConnectionByRuntime = new WeakMap<
 let nextRegistrationSequence = 0;
 const connectionIdByRegistrationKey = new WeakMap<
   ListenerRuntime,
-  Map<string, ListenerConnectionId>
+  Map<string, RuntimeToolRegistration>
 >();
 
 export function createExternalToolNotificationState(): Pick<
@@ -100,7 +102,7 @@ function getConnectionIdsByRegistrationKey(runtime: ListenerRuntime) {
 }
 
 function getRuntimeKey(runtime: RuntimeScope<string | null>): string {
-  return `${runtime.agent_id}:${runtime.conversation_id}`;
+  return JSON.stringify(["input", runtime.agent_id, runtime.conversation_id]);
 }
 
 function getToolRegistrationKey(
@@ -210,6 +212,7 @@ export function installExternalToolBridge(
     const registrationKey = context?.tool.registrationKey;
     const connectionId = registrationKey
       ? getConnectionIdsByRegistrationKey(runtime).get(registrationKey)
+          ?.controllerId
       : undefined;
     const connection = connectionId
       ? runtime.connections.get(connectionId)
@@ -226,7 +229,9 @@ export function installExternalToolBridge(
     const writer = connection.writer;
 
     const requestId = `external-tool-${crypto.randomUUID()}`;
-    const requestKey = createConnectionRequestKey(connection.id, requestId);
+    const requestKey = connection.cloudRelay
+      ? requestId
+      : createConnectionRequestKey(connection.id, requestId);
     const toolRuntime = context?.tool.runtime;
     const requestRuntime = toolRuntime?.conversationId
       ? {
@@ -255,6 +260,7 @@ export function installExternalToolBridge(
       ...(context?.turnStartedAt !== undefined
         ? { turn_started_at: context.turnStartedAt }
         : {}),
+      routing_contexts: lease?.routingContexts ?? [],
       tool_call_id: toolCallId,
       tool_name: toolName,
       input,
@@ -391,6 +397,7 @@ export function registerRuntimeExternalTools(
   runtimeScope: RuntimeScope<string | null>,
   groups?: readonly RuntimeStartExternalToolsGroup[],
   toolPolicy?: RuntimeToolPolicy,
+  hash?: string,
 ): void {
   const resolvedGroups = groups ?? [];
   if (resolvedGroups.some((group) => Object.hasOwn(group, "scope_id"))) {
@@ -398,17 +405,31 @@ export function registerRuntimeExternalTools(
   }
   const registeredTools = getRegisteredTools(runtime);
   const runtimeKey = getRuntimeKey(runtimeScope);
-  const registrationScope = createConnectionRequestKey(
-    connectionId,
-    runtimeKey,
-  );
-  const previousTools = registeredTools.get(registrationScope)?.tools ?? [];
-  unregisterExternalTools(previousTools);
+  const legacyKey = createConnectionRequestKey(connectionId, runtimeKey);
+  const inline = registeredTools.get(runtimeKey);
+  if (hash !== undefined && inline?.hash === hash) {
+    inline.controllerId = connectionId;
+    return;
+  }
+  const registrationScope = hash === undefined ? legacyKey : runtimeKey;
+  const ownerId = hash === undefined ? connectionId : runtimeKey;
+  const controllers = getConnectionIdsByRegistrationKey(runtime);
+  const remove = (key: string) => {
+    const registration = registeredTools.get(key);
+    if (!registration) return;
+    unregisterExternalTools(registration.tools);
+    for (const tool of registration.tools)
+      if (tool.registrationKey) controllers.delete(tool.registrationKey);
+    registeredTools.delete(key);
+  };
+  remove(legacyKey);
+  if (hash !== undefined || inline?.controllerId === connectionId)
+    remove(runtimeKey);
 
   const tools = resolvedGroups.flatMap((group) =>
     group.tools.map((tool) =>
       Object.assign(
-        toExternalToolDefinition(runtime, tool, connectionId, runtimeScope),
+        toExternalToolDefinition(runtime, tool, ownerId, runtimeScope),
         {
           supportsCancellation:
             group.capabilities?.external_tool_call_cancel === true,
@@ -416,27 +437,21 @@ export function registerRuntimeExternalTools(
       ),
     ),
   );
-  const controllers = getConnectionIdsByRegistrationKey(runtime);
-  for (const tool of previousTools) {
-    if (tool.registrationKey) {
-      controllers.delete(tool.registrationKey);
-    }
-  }
   registerExternalTools(tools);
-  for (const tool of tools) {
-    if (tool.registrationKey) {
-      controllers.set(tool.registrationKey, connectionId);
-    }
-  }
-  registeredTools.delete(registrationScope);
-  if (tools.length > 0 || toolPolicy !== undefined) {
-    registeredTools.set(registrationScope, {
-      connectionId,
+  if (tools.length || toolPolicy !== undefined || hash !== undefined) {
+    const registration = {
+      connectionId: ownerId,
+      controllerId: connectionId,
       runtimeKey,
       tools,
-      ...(toolPolicy !== undefined ? { toolPolicy } : {}),
+      toolPolicy,
+      hash,
       sequence: ++nextRegistrationSequence,
-    });
+    };
+    registeredTools.set(registrationScope, registration);
+    for (const tool of tools)
+      if (tool.registrationKey)
+        controllers.set(tool.registrationKey, registration);
   }
 }
 
@@ -445,10 +460,11 @@ export function recordRuntimeSubmittingConnection(
   runtimeScope: RuntimeScope<string | null>,
   connectionId: ListenerConnectionId,
 ): void {
-  getLastSubmittingConnections(runtime).set(
-    getRuntimeKey(runtimeScope),
-    connectionId,
-  );
+  const key = getRuntimeKey(runtimeScope);
+  getLastSubmittingConnections(runtime).set(key, connectionId);
+  const inline = registeredToolsByRuntime.get(runtime)?.get(key);
+  if (inline && runtime.connections.get(connectionId)?.cloudRelay)
+    inline.controllerId = connectionId;
 }
 
 export function resolveRuntimeToolOwner(
@@ -471,6 +487,8 @@ export function resolveRuntimeToolOwner(
       ...(toolPolicy ? { toolPolicy } : {}),
     };
   }
+  const inline = registeredTools?.get(runtimeKey);
+  if (inline) return { connectionId: inline.connectionId };
   const lastSubmitter = lastSubmittingConnectionByRuntime
     .get(runtime)
     ?.get(runtimeKey);
@@ -504,7 +522,11 @@ export function resolveRuntimeToolContextOptions(
   overrides: TurnToolSelection = {},
 ) {
   const owner = resolveRuntimeToolOwner(runtime, scope, connectionId);
-  const selection = resolveTurnToolSelection(overrides, owner.toolPolicy);
+  const toolPolicy =
+    runtime.conversationRuntimes?.get(
+      getConversationRuntimeKey(scope.agent_id, scope.conversation_id),
+    )?.inputRuntimeSettings?.tool_policy ?? owner.toolPolicy;
+  const selection = resolveTurnToolSelection(overrides, toolPolicy);
   return {
     externalToolOwnerConnectionId: owner.connectionId,
     clientToolset: selection.clientToolset,
@@ -512,7 +534,7 @@ export function resolveRuntimeToolContextOptions(
     ...(selection.excludeInteractiveTools
       ? { exclude: [...INTERACTIVE_USER_INPUT_TOOL_NAMES] }
       : {}),
-    foregroundYieldMs: owner.toolPolicy?.foreground_yield_ms,
+    foregroundYieldMs: toolPolicy?.foreground_yield_ms,
   };
 }
 
@@ -523,6 +545,14 @@ export function updateRuntimeExternalTools(
 ): void {
   for (const update of updates) {
     for (const runtimeScope of update.runtimes) {
+      const conversation = runtime.conversationRuntimes?.get(
+        getConversationRuntimeKey(
+          runtimeScope.agent_id,
+          runtimeScope.conversation_id,
+        ),
+      );
+      if (conversation?.inputRuntimeSettings?.tool_policy)
+        conversation.inputRuntimeSettings = undefined;
       registerRuntimeExternalTools(
         runtime,
         connectionId,
@@ -539,10 +569,9 @@ export function handleExternalToolCallResponseCommand(
   connectionId: ListenerConnectionId,
   command: ExternalToolCallResponseCommand,
 ): boolean {
-  const requestKey = createConnectionRequestKey(
-    connectionId,
-    command.request_id,
-  );
+  const requestKey = runtime.connections.get(connectionId)?.cloudRelay
+    ? command.request_id
+    : createConnectionRequestKey(connectionId, command.request_id);
   const pending = getPendingExternalToolCalls(runtime).get(requestKey);
   if (!pending) {
     return false;
@@ -618,7 +647,10 @@ export function rejectPendingExternalToolCallsForConnection(
   }
   const controllers = getConnectionIdsByRegistrationKey(runtime);
   for (const [registrationScope, registration] of registeredTools) {
-    if (registration.connectionId !== connectionId) {
+    if (
+      registration.hash !== undefined ||
+      registration.connectionId !== connectionId
+    ) {
       continue;
     }
     unregisterExternalTools(registration.tools);

@@ -403,6 +403,27 @@ export function emitProtocolV2Message(
       ),
     );
   if (!runtimeScope) return delivery([]);
+  if (
+    message.type === "update_loop_status" ||
+    message.type === "update_device_status" ||
+    message.type === "update_queue"
+  ) {
+    const lease =
+      listener &&
+      getConversationRuntime(
+        listener,
+        runtimeScope.agent_id,
+        runtimeScope.conversation_id,
+      )?.turnLifecycle.currentLease;
+    message = {
+      ...message,
+      routing_contexts: message.routing_contexts ?? [
+        ...(lease?.routingContexts ?? []),
+      ],
+    };
+  } else if (message.type === "turn_finished" && !message.routing_contexts) {
+    message = { ...message, routing_contexts: [] };
+  }
   if (notifyObservers) notifyStreamObservers(listener, message, runtimeScope);
   const frameClass = classifyOutboundFrame(message);
   const targets = resolveListenerConnectionTargets({
