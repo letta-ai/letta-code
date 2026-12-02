@@ -260,7 +260,7 @@
   },
   "lettaLifecycleProtocol": 1,
   "lettaRuntimeGraphProtocol": 1,
-  "lettaRuntimeGraphSha512": "sha512-KC83MUPyDY4nrAlw1k1XlBu3vtZKkvRvZ6hSD8xHhdD+EpvtpyRhQUCzntfQINp322axetoqaAhIn0NUckMuBw==",
+  "lettaRuntimeGraphSha512": "sha512-UIGCdV5S3Y/aq6uX/OoczMU7vH9q875zPpwOtR1xhCXr8JjFLcWKzwApc+Pw09WKZeGIyI//Ca3fvzR6RyKPwg==",
   "patchedDependencies": {
     "@earendil-works/pi-ai@1.6.0": "patches/@earendil-works%2Fpi-ai@1.6.0.patch",
     "@earendil-works/pi-coding-agent@1.7.0": "patches/@earendil-works%2Fpi-coding-agent@1.7.0.patch"

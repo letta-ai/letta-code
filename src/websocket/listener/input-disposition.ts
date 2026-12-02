@@ -13,6 +13,7 @@ import {
 } from "node:fs";
 import { dirname } from "node:path";
 import { getServerUrl } from "@/backend/api/server-url";
+import { reportFilesystemDiskFull } from "@/telemetry/sandbox-failure-reporting";
 import { withDiskReserveRetry } from "@/utils/disk-reserve";
 import { renameSyncWithRetry } from "@/utils/rename-sync-with-retry";
 import {
@@ -531,9 +532,10 @@ export type InputDispositionAdmission =
 
 function reserveDurably(
   ledger: AcceptedInputDispositionLedger,
-  runtimeKey: string,
+  runtime: ConversationRuntime,
   key: string,
 ): InputDispositionAdmission {
+  const runtimeKey = runtime.key;
   try {
     if (!ledger.persistentPath) throw new Error("Missing persistent path");
     const result = durableTransaction<InputDispositionAdmission>(
@@ -601,6 +603,12 @@ function reserveDurably(
     if (result.kind === "reserved") ledger.abandonedReservations.delete(key);
     return result;
   } catch (error) {
+    reportFilesystemDiskFull(
+      error,
+      runtime,
+      "listener_input_ledger",
+      ledger.persistentPath ? dirname(ledger.persistentPath) : undefined,
+    );
     const message = error instanceof Error ? error.message : String(error);
     return { kind: "full", reason: `Input ledger unavailable: ${message}` };
   }
@@ -613,7 +621,7 @@ export function reserveInputDisposition(
   if (!identity) return { kind: "untracked" };
   const ledger = getLedger(runtime.listener);
   const key = dispositionKey(runtime.key, identity);
-  if (ledger.persistentPath) return reserveDurably(ledger, runtime.key, key);
+  if (ledger.persistentPath) return reserveDurably(ledger, runtime, key);
 
   const now = Date.now();
   expireAcceptedInputDispositions(ledger, now);

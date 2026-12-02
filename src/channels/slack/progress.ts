@@ -23,7 +23,13 @@ export function sanitizeSlackStatusText(
 }
 
 export function formatSlackToolNameForDisplay(toolName: string): string {
-  if (toolName === "Task" || toolName === "task" || toolName === "Agent") {
+  if (
+    toolName === "Dispatch" ||
+    toolName === "dispatch" ||
+    toolName === "Task" ||
+    toolName === "task" ||
+    toolName === "Agent"
+  ) {
     return "Subagent";
   }
   if (
