@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import {
   __resetClaudeSessionsForTests,
   hasActiveClaudeTurn,
@@ -316,4 +317,73 @@ describe("Claude stream session lifecycle", () => {
     },
     BACKGROUND_TEST_TIMEOUT_MS,
   );
+});
+
+function launchObservedChild() {
+  const fixture = trackedFixture();
+  const statuses: string[] = [];
+  const lifecycle = new SubagentLifecycle({
+    taskId: "task-1",
+    description: "research",
+    format: (notification) => notification.status,
+    deliver: (status) => statuses.push(status),
+  });
+  const running = runClaudeTurn(
+    { ...base, prompt: "research", sessionId: SESSION_ID, lifecycle },
+    { createTransport: () => fixture.transport },
+  );
+  return { fixture, lifecycle, statuses, running };
+}
+
+test("a startup API error never announces activation", async () => {
+  const { fixture, lifecycle, statuses, running } = launchObservedChild();
+  await Bun.sleep(0);
+  fixture.emit({ type: "stream_event", event: { type: "message_start" } });
+  fixture.emit({
+    type: "assistant",
+    error: "rate_limit",
+    message: { content: [{ type: "text", text: "429" }] },
+  });
+  expect(lifecycle.status).toBe("starting");
+  fixture.emit({ type: "result", is_error: true, result: "429" });
+  expect((await running).success).toBe(false);
+  expect(lifecycle.status).toBe("failed");
+  lifecycle.deliverTerminal();
+  expect(statuses).toEqual(["failed"]);
+});
+
+test.each([
+  {
+    type: "assistant",
+    message: { content: [{ type: "text", text: "hello" }] },
+  },
+  {
+    type: "assistant",
+    message: { content: [{ type: "thinking", thinking: "considering" }] },
+  },
+  {
+    type: "assistant",
+    message: { content: [{ type: "tool_use", name: "Read", id: "call-1" }] },
+  },
+  {
+    type: "stream_event",
+    event: {
+      type: "content_block_delta",
+      delta: { type: "text_delta", text: "h" },
+    },
+  },
+])("first model output activates a child once", async (first) => {
+  const { fixture, lifecycle, statuses, running } = launchObservedChild();
+  await Bun.sleep(0);
+  expect(lifecycle.status).toBe("starting");
+  fixture.emit(first);
+  expect(lifecycle.status).toBe("active");
+  fixture.emit({
+    type: "assistant",
+    message: { content: [{ type: "text", text: "hello again" }] },
+  });
+  fixture.emit({ type: "result", is_error: false, result: "done" });
+  await running;
+  lifecycle.deliverTerminal();
+  expect(statuses).toEqual(["active", "completed"]);
 });

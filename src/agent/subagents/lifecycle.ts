@@ -18,6 +18,7 @@ export interface SubagentBackgroundJob {
 }
 
 export type SubagentLifecycleEvent =
+  | { type: "model_output" }
   | { type: "turn_ended"; text: string; turnId?: string; isError?: boolean }
   | { type: "background_changed"; jobs: SubagentBackgroundJob[] }
   | { type: "woke" }
@@ -36,6 +37,7 @@ export interface SubagentLifecycleOptions {
   description: string;
   outputFile?: string;
   waitTimeoutMs?: number;
+  onActive?: () => void;
   deliver?: (notification: string) => void;
   format?: (notification: TaskNotification) => string;
 }
@@ -69,6 +71,7 @@ export class SubagentLifecycle {
   private readonly turnIds = new Set<string>();
   private readonly listeners: Array<(outcome: SubagentOutcome) => void> = [];
   private jobs: SubagentBackgroundJob[] = [];
+  private hasModelOutput = false;
   private seq = 0;
   private isWaiting = false;
   private timer?: ReturnType<typeof setTimeout>;
@@ -76,6 +79,12 @@ export class SubagentLifecycle {
   private terminalDelivered = false;
 
   constructor(private readonly options: SubagentLifecycleOptions) {}
+
+  get status(): SubagentTerminalStatus | "starting" | "active" | "waiting" {
+    if (this.outcome) return this.outcome.status;
+    if (this.isWaiting) return "waiting";
+    return this.hasModelOutput ? "active" : "starting";
+  }
 
   get waiting(): boolean {
     return this.isWaiting;
@@ -98,6 +107,17 @@ export class SubagentLifecycle {
   handle(event: SubagentLifecycleEvent): void {
     if (this.outcome) return;
     switch (event.type) {
+      case "model_output":
+        if (!this.hasModelOutput) {
+          this.hasModelOutput = true;
+          this.options.onActive?.();
+          this.emit({
+            status: "active",
+            summary: `Agent "${this.options.description}" is active`,
+            result: "",
+          });
+        }
+        return;
       case "turn_ended":
         this.turnEnded(event);
         return;

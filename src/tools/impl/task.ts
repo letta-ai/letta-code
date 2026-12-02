@@ -290,6 +290,7 @@ export function spawnBackgroundSubagentTask(
     taskId,
     description,
     outputFile,
+    onActive: () => updateSubagent(subagentId, { hasModelOutput: true }),
     format: formatTaskNotificationFn,
     deliver: shouldEmitCompletionNotification
       ? (notification) =>

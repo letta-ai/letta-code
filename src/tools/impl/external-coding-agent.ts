@@ -37,7 +37,10 @@ import { runAntigravityTurn } from "./antigravity-session";
 import { runClaudeTurn } from "./claude-stream-session";
 import { CODEX_NOT_SIGNED_IN_ERROR, runCodexTurn } from "./codex-app-server";
 import { runCursorTurn } from "./cursor-session";
-import type { ExternalWorkerListeners } from "./external-tool-call";
+import {
+  type ExternalWorkerListeners,
+  modelOutputListeners,
+} from "./external-tool-call";
 import {
   captureNativeSession,
   type NativeSessionCaptureReservation,
@@ -737,10 +740,9 @@ export async function runExternalCodingAgent(
             signal: options.signal,
             resumeThreadId: options.resumeSessionId,
             threadName: options.description,
-            onToolCall: options.onToolCall,
-            onText: options.onText,
-            onToolResult: options.onToolResult,
-            onReasoning: options.onReasoning,
+            ...modelOutputListeners(options, () =>
+              options.lifecycle?.handle({ type: "model_output" }),
+            ),
             beforeStart: async (threadId) => {
               if (scope && !captureReservation) {
                 if (!options.resumeSessionId) {

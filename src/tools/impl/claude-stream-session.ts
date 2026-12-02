@@ -33,6 +33,7 @@ import { traceClaudeLaunch } from "./external-llm-trace-launch";
 import {
   emitProgress,
   formatExternalToolCallArgs,
+  modelOutputListeners,
   toolOutputText,
 } from "./external-tool-call";
 
@@ -279,6 +280,27 @@ function handleControlResponse(
   }
 }
 
+function hasStreamModelOutput(event: Record<string, unknown>): boolean {
+  const block =
+    event.type === "content_block_start"
+      ? readRecord(event.content_block)
+      : event.type === "content_block_delta"
+        ? readRecord(event.delta)
+        : undefined;
+  switch (block?.type) {
+    case "text":
+    case "text_delta":
+      return typeof block.text === "string" && block.text.length > 0;
+    case "thinking":
+    case "thinking_delta":
+      return typeof block.thinking === "string" && block.thinking.length > 0;
+    case "tool_use":
+      return typeof block.id === "string" && typeof block.name === "string";
+    default:
+      return false;
+  }
+}
+
 function reportText(
   session: ClaudeSession,
   messageId: unknown,
@@ -490,6 +512,7 @@ async function launchSession(
       description: options.sessionName ?? "Claude Code",
       waitTimeoutMs: deps.backgroundTaskWaitCapMs,
     });
+  const modelOutput = () => lifecycle.handle({ type: "model_output" });
   const session: ClaudeSession = {
     sessionId,
     transport,
@@ -522,12 +545,9 @@ async function launchSession(
     pendingControls: new Map(),
     abortController,
     removeUpstreamAbort,
-    onToolCall: options.onToolCall,
+    ...modelOutputListeners(options, modelOutput),
     seenToolCallIds: new Set(),
-    onText: options.onText,
     seenTextBlocks: new Set(),
-    onToolResult: options.onToolResult,
-    onReasoning: options.onReasoning,
     toolNames: new Map(),
   };
   sessions.set(sessionId, session);
@@ -559,13 +579,16 @@ async function launchSession(
         value.subtype === "background_tasks_changed"
       ) {
         handleBackgroundTasksChanged(session, value);
-      } else if (value.type === "assistant") {
-        handleAssistant(session, value);
       } else if (
-        value.type === "stream_event" &&
-        readRecord(value.event)?.type === "message_start"
+        value.type === "assistant" &&
+        !value.error &&
+        readRecord(value.message)?.model !== "<synthetic>"
       ) {
-        markTurnStarted(session);
+        handleAssistant(session, value);
+      } else if (value.type === "stream_event") {
+        const event = readRecord(value.event);
+        if (event?.type === "message_start") markTurnStarted(session);
+        if (event && hasStreamModelOutput(event)) modelOutput();
       }
     } catch (error) {
       session.protocolError ??= `${errorMessage(error)}: ${line.slice(0, 500)}`;
