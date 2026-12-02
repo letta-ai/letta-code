@@ -1,85 +1,22 @@
-import { execFile as execFileCb } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { promisify } from "node:util";
+import { mkdir } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
 import { validateMemoryConstraintsHead } from "@/agent/memory-constraints-audit";
-import { GIT_DISABLE_COMMIT_SIGNING_ARGS } from "@/agent/memory-git-signing";
+import { getMemoryConflictSummary } from "@/agent/memory-git";
 import { withMemoryOperation } from "@/agent/memory-operation";
-import { debugLog } from "@/utils/debug";
 import {
-  getOwnProcessStartTime,
-  isSameProcessRunning,
-  type ProcessIdentity,
-  processIdentityOf,
-} from "@/utils/process-liveness";
-
-const execFile = promisify(execFileCb);
-
-const GIT_TIMEOUT_MS = 30_000;
-const WORKTREE_OWNER_FILE = "letta-worktree-owner.json";
-const HARNESS_GIT_ENV = {
-  GIT_AUTHOR_NAME: "Letta Code",
-  GIT_AUTHOR_EMAIL: "noreply@letta.com",
-  GIT_COMMITTER_NAME: "Letta Code",
-  GIT_COMMITTER_EMAIL: "noreply@letta.com",
-};
-
-interface GitResult {
-  stdout: string;
-  stderr: string;
-}
-
-async function runGit(cwd: string, args: string[]): Promise<GitResult> {
-  try {
-    const allArgs = [...GIT_DISABLE_COMMIT_SIGNING_ARGS, ...args];
-    const { stdout, stderr } = await execFile("git", allArgs, {
-      cwd,
-      env: {
-        ...process.env,
-        ...HARNESS_GIT_ENV,
-      },
-      encoding: "utf-8",
-      timeout: GIT_TIMEOUT_MS,
-      maxBuffer: 1024 * 1024 * 5,
-      windowsHide: true,
-    });
-    return {
-      stdout: stdout?.toString() ?? "",
-      stderr: stderr?.toString() ?? "",
-    };
-  } catch (error) {
-    const err = error as Error & {
-      stdout?: string;
-      stderr?: string;
-      code?: string | number;
-    };
-    const details = [err.message, err.stderr, err.stdout]
-      .filter((part): part is string => Boolean(part?.trim()))
-      .join("\n");
-    throw new Error(
-      `git ${args.join(" ")} failed in ${cwd}${details ? `: ${details}` : ""}`,
-    );
-  }
-}
-
-async function tryRunGit(
-  cwd: string,
-  args: string[],
-): Promise<GitResult | null> {
-  try {
-    return await runGit(cwd, args);
-  } catch {
-    return null;
-  }
-}
-
-function normalizeGitPath(path: string, cwd: string): string {
-  const trimmed = path.trim();
-  if (!trimmed) return trimmed;
-  return isAbsolute(trimmed) ? trimmed : resolve(cwd, trimmed);
-}
+  buildReflectionMergeMessage,
+  isManagedWorktreeEntry,
+  normalizeGitPath,
+  parseWorktreeListPorcelain,
+  readWorktreeOwner,
+  runWorktreeGit as runGit,
+  tryRunWorktreeGit as tryRunGit,
+  writeWorktreeOwner,
+} from "@/agent/memory-worktree-git";
+import { debugLog } from "@/utils/debug";
+import { isSameProcessRunning } from "@/utils/process-liveness";
 
 function buildReflectionWorktreeId(now: Date = new Date()): string {
   const timestamp = now
@@ -87,28 +24,6 @@ function buildReflectionWorktreeId(now: Date = new Date()): string {
     .replace(/[^0-9]/g, "")
     .slice(0, 14);
   return `${timestamp}-${randomUUID().slice(0, 8)}`;
-}
-
-function summarizeReflectionCommitSubject(subject: string): string {
-  const summary = subject
-    .trim()
-    .replace(/^[a-z]+(?:\([^)]+\))?!?:\s*/i, "")
-    .trim();
-  return summary || "reflection memory updates";
-}
-
-async function buildReflectionMergeMessage(
-  parentMemoryDir: string,
-  branchName: string,
-): Promise<string> {
-  const result = await tryRunGit(parentMemoryDir, [
-    "log",
-    "-1",
-    "--pretty=%s",
-    branchName,
-  ]);
-  const summary = summarizeReflectionCommitSubject(result?.stdout ?? "");
-  return `merge(reflection): ${summary}`;
 }
 
 export interface ReflectionMemoryWorktree {
@@ -125,96 +40,6 @@ export interface CreateReflectionMemoryWorktreeOptions {
   parentMemoryDir: string;
   now?: Date;
   label?: string;
-}
-
-interface WorktreeListEntry {
-  path: string;
-  branch?: string;
-  prunable: boolean;
-}
-
-function parseWorktreeListPorcelain(output: string): WorktreeListEntry[] {
-  const entries: WorktreeListEntry[] = [];
-  let current: WorktreeListEntry | null = null;
-  for (const rawLine of output.split(/\r?\n/)) {
-    const line = rawLine.trim();
-    if (!line) {
-      if (current) {
-        entries.push(current);
-        current = null;
-      }
-      continue;
-    }
-    if (line.startsWith("worktree ")) {
-      if (current) entries.push(current);
-      current = {
-        path: line.slice("worktree ".length).trim(),
-        prunable: false,
-      };
-    } else if (current && line.startsWith("branch ")) {
-      const ref = line.slice("branch ".length).trim();
-      current.branch = ref.startsWith("refs/heads/")
-        ? ref.slice("refs/heads/".length)
-        : ref;
-    } else if (current && line.startsWith("prunable")) {
-      current.prunable = true;
-    }
-  }
-  if (current) entries.push(current);
-  return entries;
-}
-
-function isManagedWorktreeEntry(
-  parentMemoryDir: string,
-  entry: WorktreeListEntry,
-): boolean {
-  if (entry.branch?.startsWith("letta/")) return true;
-  const worktreeBaseDir = join(
-    dirname(resolve(parentMemoryDir)),
-    "memory-worktrees",
-  );
-  const rel = relative(worktreeBaseDir, resolve(entry.path));
-  return Boolean(rel && !rel.startsWith("..") && !isAbsolute(rel));
-}
-
-async function resolveWorktreeGitDir(
-  worktreeDir: string,
-): Promise<string | null> {
-  const result = await tryRunGit(worktreeDir, ["rev-parse", "--git-dir"]);
-  if (!result) return null;
-  const gitDir = normalizeGitPath(result.stdout, worktreeDir);
-  return gitDir || null;
-}
-
-async function writeWorktreeOwner(worktreeDir: string): Promise<void> {
-  const gitDir = await resolveWorktreeGitDir(worktreeDir);
-  if (!gitDir) return;
-  const owner = processIdentityOf({
-    pid: process.pid,
-    started: await getOwnProcessStartTime(),
-  });
-  await writeFile(
-    join(gitDir, WORKTREE_OWNER_FILE),
-    JSON.stringify(owner),
-    "utf-8",
-  );
-}
-
-async function readWorktreeOwner(
-  worktreeDir: string,
-): Promise<ProcessIdentity | null> {
-  const gitDir = await resolveWorktreeGitDir(worktreeDir);
-  if (!gitDir) return null;
-  try {
-    const raw = await readFile(join(gitDir, WORKTREE_OWNER_FILE), "utf-8");
-    const identity = processIdentityOf(JSON.parse(raw) as unknown);
-    if (!identity || !Number.isInteger(identity.pid)) {
-      return null;
-    }
-    return identity;
-  } catch {
-    return null;
-  }
 }
 
 export async function sweepAbandonedMemoryWorktrees(
@@ -364,15 +189,7 @@ export function buildReflectionMemoryScope(
 export function buildReflectionIntegrationMemoryScope(
   worktree: ReflectionMemoryWorktree,
 ): ReflectionMemoryScope {
-  return {
-    primaryRoot: worktree.worktreeDir,
-    writableRoots: [
-      worktree.worktreeDir,
-      worktree.parentMemoryDir,
-      worktree.gitCommonDir,
-    ],
-    readonlyRoots: [],
-  };
+  return buildReflectionMemoryScope(worktree);
 }
 
 export type ReflectionMemoryWorktreeFinalizeStatus =
@@ -407,9 +224,13 @@ export function reflectionIntegrationShouldRecompile(
   return result.status === "merged";
 }
 
-async function getStatusPorcelain(cwd: string): Promise<string> {
+async function getStatusPorcelainRaw(cwd: string): Promise<string> {
   const { stdout } = await runGit(cwd, ["status", "--porcelain"]);
-  return stdout.trim();
+  return stdout;
+}
+
+async function getStatusPorcelain(cwd: string): Promise<string> {
+  return (await getStatusPorcelainRaw(cwd)).trim();
 }
 
 async function getCommitCount(
@@ -623,6 +444,132 @@ export async function landMemoryWorktreeUnlocked(
   };
 }
 
+export interface PrepareReflectionIntegrationWorktreeResult {
+  proposalHead?: string;
+  liveHead?: string;
+  mergedLiveHead: boolean;
+  conflictSummary?: string;
+}
+
+export async function prepareReflectionIntegrationWorktreeUnlocked(
+  worktree: ReflectionMemoryWorktree,
+): Promise<PrepareReflectionIntegrationWorktreeResult> {
+  if (!existsSync(worktree.worktreeDir)) {
+    return { mergedLiveHead: false };
+  }
+  const state = await inspectReflectionMemoryWorktree(worktree);
+  if (state.dirty || state.commitCount === 0 || !state.head) {
+    return { proposalHead: state.head, mergedLiveHead: false };
+  }
+
+  const liveHead = await getHead(worktree.parentMemoryDir);
+  if (!liveHead || liveHead === state.head) {
+    return { proposalHead: state.head, liveHead, mergedLiveHead: false };
+  }
+
+  const liveIsAncestor = await tryRunGit(worktree.worktreeDir, [
+    "merge-base",
+    "--is-ancestor",
+    liveHead,
+    state.head,
+  ]);
+  if (liveIsAncestor) {
+    return { proposalHead: state.head, liveHead, mergedLiveHead: false };
+  }
+
+  const proposalIsAncestor = await tryRunGit(worktree.worktreeDir, [
+    "merge-base",
+    "--is-ancestor",
+    state.head,
+    liveHead,
+  ]);
+  if (proposalIsAncestor) {
+    return { proposalHead: state.head, liveHead, mergedLiveHead: false };
+  }
+
+  const mergeMessage = await buildReflectionMergeMessage(
+    worktree.parentMemoryDir,
+    state.head,
+  );
+  const checkoutResult = await tryRunGit(worktree.worktreeDir, [
+    "checkout",
+    "-B",
+    worktree.branchName,
+    liveHead,
+  ]);
+  if (!checkoutResult) {
+    return { proposalHead: state.head, liveHead, mergedLiveHead: false };
+  }
+
+  const mergeResult = await tryRunGit(worktree.worktreeDir, [
+    "merge",
+    state.head,
+    "-m",
+    mergeMessage,
+  ]);
+  if (mergeResult) {
+    debugLog(
+      "memfs-git",
+      "reflection integration prepared id=%s branch=%s liveHead=%s proposalHead=%s conflict=false",
+      worktree.id,
+      worktree.branchName,
+      liveHead,
+      state.head,
+    );
+    return { proposalHead: state.head, liveHead, mergedLiveHead: true };
+  }
+
+  const conflictSummary = await getMemoryConflictSummary(worktree.worktreeDir);
+  if (conflictSummary) {
+    debugLog(
+      "memfs-git",
+      "reflection integration prepared id=%s branch=%s liveHead=%s proposalHead=%s conflict=true",
+      worktree.id,
+      worktree.branchName,
+      liveHead,
+      state.head,
+    );
+    return {
+      proposalHead: state.head,
+      liveHead,
+      mergedLiveHead: true,
+      conflictSummary,
+    };
+  }
+
+  await tryRunGit(worktree.worktreeDir, ["merge", "--abort"]);
+  await tryRunGit(worktree.worktreeDir, [
+    "checkout",
+    "-B",
+    worktree.branchName,
+    state.head,
+  ]);
+  return { proposalHead: state.head, liveHead, mergedLiveHead: false };
+}
+
+export async function prepareReflectionIntegrationWorktree(
+  worktree: ReflectionMemoryWorktree,
+): Promise<PrepareReflectionIntegrationWorktreeResult> {
+  return withMemoryOperation(worktree.parentMemoryDir, () =>
+    prepareReflectionIntegrationWorktreeUnlocked(worktree),
+  );
+}
+
+function buildFinalizeResult(
+  worktree: ReflectionMemoryWorktree,
+  fields: Omit<
+    ReflectionMemoryWorktreeFinalizeResult,
+    "parentMemoryDir" | "reflectionWorktreeDir" | "reflectionBranch"
+  >,
+): ReflectionMemoryWorktreeFinalizeResult {
+  return {
+    parentMemoryDir: worktree.parentMemoryDir,
+    reflectionWorktreeDir: worktree.worktreeDir,
+    reflectionBranch: worktree.branchName,
+    ...fields,
+  };
+}
+
 export async function finalizeReflectionMemoryWorktreeUnlocked(
   worktree: ReflectionMemoryWorktree,
   options: ReflectionMemoryWorktreeFinalizeOptions,
@@ -651,20 +598,68 @@ export async function finalizeReflectionMemoryWorktreeUnlocked(
       "reflection finalized id=%s status=no_changes worktreeMissing=true cleanedUp=true",
       worktree.id,
     );
-    return {
+    return buildFinalizeResult(worktree, {
       status: "no_changes",
-      parentMemoryDir: worktree.parentMemoryDir,
-      reflectionWorktreeDir: worktree.worktreeDir,
-      reflectionBranch: worktree.branchName,
       commitCount: 0,
       head: worktree.baseHead,
       summary: "Reflection made no memory commits.",
-    };
+    });
   }
 
   const commitCount = await getCommitCount(worktree);
-  const status = await getStatusPorcelain(worktree.worktreeDir);
+  const statusRaw = await getStatusPorcelainRaw(worktree.worktreeDir);
+  const status = statusRaw.trim();
   const head = await getHead(worktree.worktreeDir);
+
+  if (!options.shouldMerge && options.failurePhase === "integration") {
+    await cleanupWorktreeAndBranch(
+      worktree.parentMemoryDir,
+      worktree.worktreeDir,
+      worktree.branchName,
+      { force: true },
+    );
+    debugLog(
+      "memfs-git",
+      "reflection finalized id=%s status=failed phase=integration commitCount=%d cleanedUp=true retryable=true",
+      worktree.id,
+      commitCount,
+    );
+    return buildFinalizeResult(worktree, {
+      status: "failed",
+      commitCount,
+      head,
+      failurePhase: "integration",
+      summary:
+        options.failureSummary ??
+        "Reflection integration did not complete; the worktree was cleaned up so the transcript can be retried.",
+    });
+  }
+
+  const conflictSummary = await getMemoryConflictSummary(
+    worktree.worktreeDir,
+    statusRaw,
+  );
+  if (conflictSummary) {
+    await cleanupWorktreeAndBranch(
+      worktree.parentMemoryDir,
+      worktree.worktreeDir,
+      worktree.branchName,
+      { force: true },
+    );
+    debugLog(
+      "memfs-git",
+      "reflection finalized id=%s status=merge_conflict commitCount=%d cleanedUp=true retryable=true",
+      worktree.id,
+      commitCount,
+    );
+    return buildFinalizeResult(worktree, {
+      status: "merge_conflict",
+      commitCount,
+      head,
+      summary:
+        "Reflection produced memory updates, but merging them into the parent memory repo conflicted; the worktree was cleaned up so the transcript can be retried.",
+    });
+  }
 
   if (status.length > 0) {
     await cleanupWorktreeAndBranch(
@@ -679,16 +674,13 @@ export async function finalizeReflectionMemoryWorktreeUnlocked(
       worktree.id,
       commitCount,
     );
-    return {
+    return buildFinalizeResult(worktree, {
       status: "dirty_uncommitted",
-      parentMemoryDir: worktree.parentMemoryDir,
-      reflectionWorktreeDir: worktree.worktreeDir,
-      reflectionBranch: worktree.branchName,
       commitCount,
       head,
       summary:
         "Reflection memory worktree had uncommitted changes; it was cleaned up so the transcript can be retried.",
-    };
+    });
   }
 
   if (!options.shouldMerge) {
@@ -704,16 +696,54 @@ export async function finalizeReflectionMemoryWorktreeUnlocked(
       worktree.id,
       commitCount,
     );
-    return {
+    return buildFinalizeResult(worktree, {
       status: "failed",
-      parentMemoryDir: worktree.parentMemoryDir,
-      reflectionWorktreeDir: worktree.worktreeDir,
-      reflectionBranch: worktree.branchName,
       commitCount,
       head,
       summary:
         "Reflection subagent did not complete successfully; the worktree was cleaned up so the transcript can be retried.",
-    };
+    });
+  }
+
+  if (options.requiredAncestorHead) {
+    const preservedProposal = await tryRunGit(worktree.worktreeDir, [
+      "merge-base",
+      "--is-ancestor",
+      options.requiredAncestorHead,
+      "HEAD",
+    ]);
+    if (!preservedProposal) {
+      await cleanupWorktreeAndBranch(
+        worktree.parentMemoryDir,
+        worktree.worktreeDir,
+        worktree.branchName,
+        { force: true },
+      );
+      if (options.hadPreparedConflict) {
+        debugLog(
+          "memfs-git",
+          "reflection finalized id=%s status=merge_conflict commitCount=%d cleanedUp=true retryable=true",
+          worktree.id,
+          commitCount,
+        );
+        return buildFinalizeResult(worktree, {
+          status: "merge_conflict",
+          commitCount,
+          head,
+          summary:
+            "Reflection produced memory updates, but merging them into the parent memory repo conflicted; the worktree was cleaned up so the transcript can be retried.",
+        });
+      }
+      return buildFinalizeResult(worktree, {
+        status: "failed",
+        commitCount,
+        head,
+        failurePhase: "integration",
+        summary:
+          options.failureSummary ??
+          "Reflection integration did not preserve the reflection proposal; the worktree was cleaned up so the transcript can be retried.",
+      });
+    }
   }
 
   if (commitCount === 0) {
@@ -727,67 +757,12 @@ export async function finalizeReflectionMemoryWorktreeUnlocked(
       "reflection finalized id=%s status=no_changes cleanedUp=true",
       worktree.id,
     );
-    return {
+    return buildFinalizeResult(worktree, {
       status: "no_changes",
-      parentMemoryDir: worktree.parentMemoryDir,
-      reflectionWorktreeDir: worktree.worktreeDir,
-      reflectionBranch: worktree.branchName,
       commitCount,
       head,
       summary: "Reflection made no memory commits.",
-    };
-  }
-
-  if (options.requireAlreadyMerged) {
-    const alreadyMerged = await tryRunGit(worktree.parentMemoryDir, [
-      "merge-base",
-      "--is-ancestor",
-      worktree.branchName,
-      "HEAD",
-    ]);
-    if (!alreadyMerged) {
-      await cleanupWorktreeAndBranch(
-        worktree.parentMemoryDir,
-        worktree.worktreeDir,
-        worktree.branchName,
-        { force: true },
-      );
-      return {
-        status: "failed",
-        parentMemoryDir: worktree.parentMemoryDir,
-        reflectionWorktreeDir: worktree.worktreeDir,
-        reflectionBranch: worktree.branchName,
-        commitCount,
-        head,
-        failurePhase: "integration",
-        summary:
-          options.failureSummary ??
-          "The primary-agent integration conversation did not merge the reflection branch; the worktree was cleaned up so the transcript can be retried.",
-      };
-    }
-
-    const mergedHead = await getHead(worktree.parentMemoryDir);
-    await cleanupWorktreeAndBranch(
-      worktree.parentMemoryDir,
-      worktree.worktreeDir,
-      worktree.branchName,
-    );
-    debugLog(
-      "memfs-git",
-      "reflection finalized id=%s status=merged integration=primary_agent commitCount=%d parentHead=%s cleanedUp=true",
-      worktree.id,
-      commitCount,
-      mergedHead ?? "<none>",
-    );
-    return {
-      status: "merged",
-      parentMemoryDir: worktree.parentMemoryDir,
-      reflectionWorktreeDir: worktree.worktreeDir,
-      reflectionBranch: worktree.branchName,
-      commitCount,
-      head: mergedHead,
-      summary: `Primary agent integrated ${commitCount} reflection memory commit(s).`,
-    };
+    });
   }
 
   debugLog(
@@ -800,7 +775,7 @@ export async function finalizeReflectionMemoryWorktreeUnlocked(
   );
   const mergeMessage = await buildReflectionMergeMessage(
     worktree.parentMemoryDir,
-    worktree.branchName,
+    head ?? worktree.branchName,
   );
   const landed = await landMemoryWorktreeUnlocked(worktree, {
     mergeMessage,
@@ -815,16 +790,13 @@ export async function finalizeReflectionMemoryWorktreeUnlocked(
       worktree.id,
       commitCount,
     );
-    return {
+    return buildFinalizeResult(worktree, {
       status: "merge_conflict",
-      parentMemoryDir: worktree.parentMemoryDir,
-      reflectionWorktreeDir: worktree.worktreeDir,
-      reflectionBranch: worktree.branchName,
       commitCount,
       head,
       summary:
         "Reflection produced memory updates, but merging them into the parent memory repo conflicted; the worktree was cleaned up so the transcript can be retried.",
-    };
+    });
   }
 
   if (landed.status === "blocked") {
@@ -834,16 +806,13 @@ export async function finalizeReflectionMemoryWorktreeUnlocked(
       worktree.id,
       commitCount,
     );
-    return {
+    return buildFinalizeResult(worktree, {
       status: "parent_dirty",
-      parentMemoryDir: worktree.parentMemoryDir,
-      reflectionWorktreeDir: worktree.worktreeDir,
-      reflectionBranch: worktree.branchName,
       commitCount,
       head,
       summary:
         "Reflection produced memory updates, but the parent memory repo had uncommitted changes overlapping the update; the worktree was cleaned up so the transcript can be retried.",
-    };
+    });
   }
 
   if (landed.status !== "landed") {
@@ -854,17 +823,14 @@ export async function finalizeReflectionMemoryWorktreeUnlocked(
       commitCount,
       landed.summary,
     );
-    return {
+    return buildFinalizeResult(worktree, {
       status: "failed",
-      parentMemoryDir: worktree.parentMemoryDir,
-      reflectionWorktreeDir: worktree.worktreeDir,
-      reflectionBranch: worktree.branchName,
       commitCount,
       head,
       failurePhase: "integration",
       error: landed.summary,
       summary: `Reflection produced memory updates, but landing failed (${landed.summary}); the worktree was cleaned up so the transcript can be retried.`,
-    };
+    });
   }
 
   debugLog(
@@ -874,15 +840,12 @@ export async function finalizeReflectionMemoryWorktreeUnlocked(
     commitCount,
     landed.head ?? "<none>",
   );
-  return {
+  return buildFinalizeResult(worktree, {
     status: "merged",
-    parentMemoryDir: worktree.parentMemoryDir,
-    reflectionWorktreeDir: worktree.worktreeDir,
-    reflectionBranch: worktree.branchName,
     commitCount,
     head: landed.head,
     summary: `Merged ${commitCount} reflection memory commit(s) into parent memory main.`,
-  };
+  });
 }
 
 export async function finalizeReflectionMemoryWorktree(
@@ -898,5 +861,7 @@ export interface ReflectionMemoryWorktreeFinalizeOptions {
   shouldMerge: boolean;
   knownNoChanges?: boolean;
   failureSummary?: string;
-  requireAlreadyMerged?: boolean;
+  failurePhase?: "reflection" | "integration";
+  requiredAncestorHead?: string;
+  hadPreparedConflict?: boolean;
 }
