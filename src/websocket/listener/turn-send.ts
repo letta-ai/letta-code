@@ -31,7 +31,6 @@ import {
   sendApprovalContinuationWithRetry,
   sendMessageStreamWithRetry,
 } from "./send";
-import { injectQueuedSkillContent } from "./skill-injection";
 import type { ListenerTransport } from "./transport";
 import type { TurnCorrelation } from "./turn-correlation";
 import {
@@ -39,7 +38,6 @@ import {
   ensureTurnInputMessageOtids,
   refreshTurnInputOtidsForNewRequest,
   type TurnInputState,
-  updateTurnInputMessagesPreservingOtids,
 } from "./turn-input-state";
 import type { TurnFinishTransition, TurnLease } from "./turn-lifecycle";
 import { setTurnLoopStatus } from "./turn-status";
@@ -102,12 +100,11 @@ export async function startTurnInput(
   };
   const sender = createTurnInputSender(sendParams);
   const input = params.getInput();
-  const withSkills = injectQueuedSkillContent(input.messages, params);
-  const result = await sender.send(withSkills);
+  const result = await sender.send(input.messages);
   return {
     sender,
     buildSendOptions: sendParams.buildSendOptions,
-    input: updateTurnInputMessagesPreservingOtids(input, withSkills),
+    input,
     stream: sender.accept(result),
   };
 }
@@ -221,11 +218,8 @@ export async function sendPostStopRetry(
     agent_id: agentId,
     conversation_id: conversationId,
   });
-  const messages = params.deploymentInterrupted
-    ? input.messages
-    : injectQueuedSkillContent(input.messages, params);
-  params.setInput(updateTurnInputMessagesPreservingOtids(input, messages));
-  const result = await params.sender.send(messages);
+  params.setInput(input);
+  const result = await params.sender.send(input.messages);
   return params.finishIfInterrupted(runId)
     ? { kind: "interrupted" }
     : { kind: "sent", result };

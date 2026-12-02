@@ -1623,31 +1623,10 @@ export async function handleHeadlessCommand(
         otid: randomUUID(),
       };
 
-      const approvalMessages: Array<
-        | import("@letta-ai/letta-client/resources/agents/agents").MessageCreate
-        | import("@letta-ai/letta-client/resources/agents/messages").ApprovalCreate
-      > = [approvalInput];
-      {
-        const { consumeQueuedSkillContent } = await import(
-          "@/tools/impl/skill-content-registry"
-        );
-        const skillContents = consumeQueuedSkillContent();
-        if (skillContents.length > 0) {
-          approvalMessages.push({
-            role: "user" as const,
-            content: skillContents.map((sc) => ({
-              type: "text" as const,
-              text: sc.content,
-            })),
-            otid: randomUUID(),
-          });
-        }
-      }
-
       const approvalStream = await sendScopedApprovalMessages({
         agentId: agent.id,
         conversationId,
-        approvalMessages,
+        approvalMessages: [approvalInput],
         modContext: createHeadlessModContext({
           agent,
           conversationId,
@@ -1963,26 +1942,6 @@ export async function handleHeadlessCommand(
 
       if (!hasApprovalContinuation) {
         await runLimits.checkMaxTurns();
-      }
-
-      {
-        const { consumeQueuedSkillContent } = await import(
-          "@/tools/impl/skill-content-registry"
-        );
-        const skillContents = consumeQueuedSkillContent();
-        if (skillContents.length > 0) {
-          currentInput = [
-            ...currentInput,
-            {
-              role: "user" as const,
-              content: skillContents.map((sc) => ({
-                type: "text" as const,
-                text: sc.content,
-              })),
-              otid: randomUUID(),
-            },
-          ];
-        }
       }
 
       let stream: Awaited<ReturnType<typeof sendMessageStream>>;
@@ -3071,32 +3030,10 @@ async function runBidirectionalMode(
         otid: randomUUID(),
       };
 
-      const approvalMessages: Array<
-        | import("@letta-ai/letta-client/resources/agents/agents").MessageCreate
-        | import("@letta-ai/letta-client/resources/agents/messages").ApprovalCreate
-      > = [approvalInput];
-
-      {
-        const { consumeQueuedSkillContent } = await import(
-          "@/tools/impl/skill-content-registry"
-        );
-        const skillContents = consumeQueuedSkillContent();
-        if (skillContents.length > 0) {
-          approvalMessages.push({
-            role: "user" as const,
-            content: skillContents.map((sc) => ({
-              type: "text" as const,
-              text: sc.content,
-            })),
-            otid: randomUUID(),
-          });
-        }
-      }
-
       const approvalStream = await sendScopedApprovalMessages({
         agentId: agent.id,
         conversationId,
-        approvalMessages,
+        approvalMessages: [approvalInput],
         modContext: createHeadlessModContext({
           agent,
           conversationId,
@@ -3917,25 +3854,6 @@ async function runBidirectionalMode(
 
           if (currentAbortController?.signal.aborted) {
             break;
-          }
-
-          {
-            const { consumeQueuedSkillContent } = await import(
-              "@/tools/impl/skill-content-registry"
-            );
-            const skillContents = consumeQueuedSkillContent();
-            if (skillContents.length > 0) {
-              currentInput = [
-                ...currentInput,
-                {
-                  role: "user" as const,
-                  content: skillContents.map((sc) => ({
-                    type: "text" as const,
-                    text: sc.content,
-                  })),
-                },
-              ];
-            }
           }
 
           let stream: Awaited<ReturnType<typeof sendMessageStream>>;

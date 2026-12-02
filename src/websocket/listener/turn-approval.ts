@@ -74,15 +74,10 @@ import {
   markAwaitingAcceptedApprovalContinuationRunId,
   sendApprovalContinuationWithRetry,
 } from "./send";
-import { injectQueuedSkillContent } from "./skill-injection";
 import { claimPendingTeleportAtBoundary } from "./teleport";
 import { isListenerTransportOpen, type ListenerTransport } from "./transport";
 import type { TurnCorrelation } from "./turn-correlation";
-import {
-  createTurnInputState,
-  type TurnInputState,
-  updateTurnInputMessagesPreservingOtids,
-} from "./turn-input-state";
+import { createTurnInputState, type TurnInputState } from "./turn-input-state";
 import type { TurnLease } from "./turn-lifecycle";
 import { setTurnLoopStatus } from "./turn-status";
 import type {
@@ -881,15 +876,6 @@ export async function handleApprovalStop(params: {
     emitDequeuedUserMessage(socket, runtime, queuedTurn, dequeuedBatch);
   }
 
-  const nextInputWithSkillContent = injectQueuedSkillContent(
-    nextTurnInput.messages,
-    { socket, runtime, agentId, conversationId },
-  );
-  nextTurnInput = updateTurnInputMessagesPreservingOtids(
-    nextTurnInput,
-    nextInputWithSkillContent,
-  );
-
   if (shouldInterrupt()) {
     return interruptTermination(nextTurnInput, continuationBatchId);
   }
@@ -911,7 +897,7 @@ export async function handleApprovalStop(params: {
     );
     sendResult = await sendApprovalContinuation(
       conversationId,
-      nextInputWithSkillContent,
+      nextTurnInput.messages,
       {
         ...sendOptions,
         ...(imageFailureModesByMessageOtid

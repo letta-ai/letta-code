@@ -726,24 +726,6 @@ export function useConversationLoop(ctx: ConversationLoopContext) {
             return;
           }
 
-          const { consumeQueuedSkillContent } = await import(
-            "@/tools/impl/skill-content-registry"
-          );
-          const skillContents = consumeQueuedSkillContent();
-          if (skillContents.length > 0) {
-            currentInput = [
-              ...currentInput,
-              {
-                role: "user",
-                content: skillContents.map((sc) => ({
-                  type: "text" as const,
-                  text: sc.content,
-                })),
-                otid: randomUUID(),
-              },
-            ];
-          }
-
           let stream: Awaited<ReturnType<typeof sendMessageStream>> | null =
             null;
           let turnToolContextId: string | null = null;

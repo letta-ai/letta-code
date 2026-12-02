@@ -29,7 +29,6 @@ import type {
 } from "@/queue/queue-runtime";
 import { sharedReminderProviders } from "@/reminders/engine";
 import { settingsManager } from "@/settings-manager";
-import { queueSkillContent } from "@/tools/impl/skill-content-registry";
 import { clearTools, loadSpecificTools } from "@/tools/manager";
 import {
   __testOverrideSecretsBackend,
@@ -39,7 +38,6 @@ import { handleSecretsCommand } from "@/websocket/listener/commands/secrets";
 import { enqueueInboundUserMessage } from "@/websocket/listener/inbound-queue";
 import { startRecoveredApprovalContinuation } from "@/websocket/listener/recovery";
 import { clearConversationRuntimeState } from "@/websocket/listener/runtime";
-import { injectQueuedSkillContent } from "@/websocket/listener/skill-injection";
 import type {
   ConversationRuntime,
   IncomingMessage,
@@ -429,8 +427,6 @@ describe("listen-client multi-worker concurrency", () => {
       >) as typeof settingsManager.getSettings;
     (settingsManager as typeof settingsManager).getLocalProjectSettings = () =>
       ({}) as ReturnType<typeof settingsManager.getLocalProjectSettings>;
-    queueSkillContent("__test-cleanup__", "__test-cleanup__");
-    injectQueuedSkillContent([]);
     agentModelById.clear();
     conversationModelById.clear();
     clearTools();
@@ -1165,11 +1161,6 @@ describe("listen-client multi-worker concurrency", () => {
       throw new Error("Expected stale recovery queued task item");
     }
 
-    queueSkillContent(
-      "tool-call-1",
-      "<searching-messages>stale recovery skill content</searching-messages>",
-    );
-
     const recoveryPromise = __listenClientTestUtils.resolveStaleApprovals(
       runtime,
       socket as unknown as WebSocket,
@@ -1183,7 +1174,7 @@ describe("listen-client multi-worker concurrency", () => {
     const continuationMessages = sendMessageStreamMock.mock.calls[0]?.[1] as
       | Array<Record<string, unknown>>
       | undefined;
-    expect(continuationMessages).toHaveLength(2);
+    expect(continuationMessages).toHaveLength(1);
     expect(continuationMessages?.[0]).toEqual(
       expect.objectContaining({
         type: "approval",
@@ -1198,16 +1189,6 @@ describe("listen-client multi-worker concurrency", () => {
         otid: expect.any(String),
       }),
     );
-    expect(continuationMessages?.[1]).toEqual({
-      role: "user",
-      content: [
-        {
-          type: "text",
-          text: "<searching-messages>stale recovery skill content</searching-messages>",
-        },
-      ],
-      otid: expect.any(String),
-    });
     expect(runtime.loopStatus as string).toBe("PROCESSING_API_RESPONSE");
     expect(runtime.queueRuntime.peek().map((item) => item.id)).toEqual([
       queuedMessageItem.id,
@@ -1243,76 +1224,7 @@ describe("listen-client multi-worker concurrency", () => {
     expect(runtime.queueRuntime.length).toBe(0);
   });
 
-  test("interrupt-queue approval continuation appends skill content as trailing user message", async () => {
-    const listener = __listenClientTestUtils.createListenerRuntime();
-    __listenClientTestUtils.setActiveRuntime(listener);
-    const runtime = __listenClientTestUtils.getOrCreateScopedRuntime(
-      listener,
-      "agent-1",
-      "conv-int",
-    );
-    const socket = new MockSocket();
-
-    runtime.pendingInterruptedResults = [
-      {
-        type: "approval",
-        tool_call_id: "call-int",
-        approve: false,
-        reason: "Interrupted by user",
-      },
-    ] as never;
-    runtime.pendingInterruptedContext = {
-      agentId: "agent-1",
-      conversationId: "conv-int",
-      continuationEpoch: runtime.continuationEpoch,
-    };
-    runtime.pendingInterruptedToolCallIds = ["call-int"];
-
-    queueSkillContent(
-      "call-int",
-      "<searching-messages>interrupt path skill content</searching-messages>",
-    );
-
-    await __listenClientTestUtils.handleIncomingMessage(
-      {
-        type: "message",
-        agentId: "agent-1",
-        conversationId: "conv-int",
-        messages: [],
-      } as unknown as IncomingMessage,
-      socket as unknown as WebSocket,
-      runtime,
-    );
-
-    expect(sendMessageStreamMock.mock.calls.length).toBeGreaterThan(0);
-    const firstSendMessages = sendMessageStreamMock.mock.calls[0]?.[1] as
-      | Array<Record<string, unknown>>
-      | undefined;
-
-    expect(firstSendMessages).toHaveLength(3);
-    expect(firstSendMessages?.[0]).toMatchObject({
-      type: "approval",
-      approvals: [
-        {
-          tool_call_id: "call-int",
-          approve: false,
-          reason: "Interrupted by user",
-        },
-      ],
-    });
-    expect(firstSendMessages?.[2]).toEqual({
-      role: "user",
-      content: [
-        {
-          type: "text",
-          text: "<searching-messages>interrupt path skill content</searching-messages>",
-        },
-      ],
-      otid: expect.any(String),
-    });
-  });
-
-  test("recovered approval replay keeps approval-only routing and appends skill content at send boundary", async () => {
+  test("recovered approval replay keeps approval-only routing", async () => {
     const listener = __listenClientTestUtils.createListenerRuntime();
     __listenClientTestUtils.setActiveRuntime(listener);
     const runtime = __listenClientTestUtils.getOrCreateScopedRuntime(
@@ -1330,10 +1242,6 @@ describe("listen-client multi-worker concurrency", () => {
       toolArgs: '{"file_path":"foo.ts"}',
     });
 
-    queueSkillContent(
-      "tool-call-recovered-1",
-      "<searching-messages>recovered skill content</searching-messages>",
-    );
     const denialResults = [
       {
         type: "approval",
@@ -1356,20 +1264,10 @@ describe("listen-client multi-worker concurrency", () => {
       | Array<Record<string, unknown>>
       | undefined;
 
-    expect(firstSendMessages).toHaveLength(2);
+    expect(firstSendMessages).toHaveLength(1);
     expect(firstSendMessages?.[0]).toMatchObject({
       type: "approval",
       approvals: denialResults,
-      otid: expect.any(String),
-    });
-    expect(firstSendMessages?.[1]).toEqual({
-      role: "user",
-      content: [
-        {
-          type: "text",
-          text: "<searching-messages>recovered skill content</searching-messages>",
-        },
-      ],
       otid: expect.any(String),
     });
   });

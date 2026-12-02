@@ -54,7 +54,6 @@ import {
 } from "./runtime";
 import { normalizeCwdAgentId } from "./scope";
 import { markAwaitingAcceptedApprovalContinuationRunId } from "./send";
-import { injectQueuedSkillContent } from "./skill-injection";
 import { emitStreamRecoveryStatusDeltas } from "./stream-recovery-status";
 import * as tp from "./teleport";
 import type { ListenerTransport } from "./transport";
@@ -493,16 +492,8 @@ async function handleIncomingMessageInner(
             agent_id: agentId,
             conversation_id: conversationId,
           });
-          const retryInputWithSkillContent = injectQueuedSkillContent(
-            turnInput.messages,
-            { socket, runtime, agentId, conversationId },
-          );
           const retrySendResult = await turnInputSender.send(
-            retryInputWithSkillContent,
-          );
-          turnInput = updateTurnInputMessagesPreservingOtids(
-            turnInput,
-            retryInputWithSkillContent,
+            turnInput.messages,
           );
           const retryStream = turnInputSender.accept(retrySendResult);
           if (!retryStream) {
@@ -572,16 +563,8 @@ async function handleIncomingMessageInner(
             agent_id: agentId,
             conversation_id: conversationId,
           });
-          const retryInputWithSkillContent = injectQueuedSkillContent(
-            turnInput.messages,
-            { socket, runtime, agentId, conversationId },
-          );
           const retrySendResult = await turnInputSender.send(
-            retryInputWithSkillContent,
-          );
-          turnInput = updateTurnInputMessagesPreservingOtids(
-            turnInput,
-            retryInputWithSkillContent,
+            turnInput.messages,
           );
           const retryStream = turnInputSender.accept(retrySendResult);
           if (!retryStream) {
@@ -638,16 +621,8 @@ async function handleIncomingMessageInner(
               agent_id: agentId,
               conversation_id: conversationId,
             });
-            const retryInputWithSkillContent = injectQueuedSkillContent(
-              turnInput.messages,
-              { socket, runtime, agentId, conversationId },
-            );
             const retrySendResult = await turnInputSender.send(
-              retryInputWithSkillContent,
-            );
-            turnInput = updateTurnInputMessagesPreservingOtids(
-              turnInput,
-              retryInputWithSkillContent,
+              turnInput.messages,
             );
             const retryStream = turnInputSender.accept(retrySendResult);
             if (!retryStream) {

@@ -24,25 +24,13 @@ import {
   SKILLS_DIR,
 } from "@/agent/skills";
 import { SKILL_CONTENT_TAG } from "@/constants";
-import {
-  getCurrentWorkingDirectory,
-  getRuntimeContext,
-} from "@/runtime-context";
+import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { parseFrontmatter } from "@/utils/frontmatter";
-import {
-  queueSkillContent,
-  type SkillContentScope,
-} from "./skill-content-registry";
 import { validateRequiredParams } from "./validation.js";
 
 interface SkillArgs {
   skill: string;
-  toolCallId?: string;
   parentScope?: { agentId: string; conversationId: string };
-}
-
-interface SkillResult {
-  message: string;
 }
 
 export interface ReadSkillContentOptions {
@@ -245,20 +233,6 @@ function getResolvedAgentId(args: SkillArgs): string | undefined {
   }
 }
 
-function getSkillContentScope(args: SkillArgs): SkillContentScope | undefined {
-  if (args.parentScope) {
-    return args.parentScope;
-  }
-  const runtimeContext = getRuntimeContext();
-  if (!runtimeContext?.agentId && !runtimeContext?.conversationId) {
-    return undefined;
-  }
-  return {
-    agentId: runtimeContext.agentId ?? null,
-    conversationId: runtimeContext.conversationId ?? null,
-  };
-}
-
 export interface RenderSkillContentOptions {
   allowDisabledModelInvocation?: boolean;
 }
@@ -343,9 +317,9 @@ export function wrapSkillPrompt(
 export async function skill(
   args: SkillArgs,
   dependencies: ReadSkillContentOptions = {},
-): Promise<SkillResult> {
+): Promise<string> {
   validateRequiredParams(args, ["skill"], "Skill");
-  const { skill: skillName, toolCallId } = args;
+  const { skill: skillName } = args;
 
   if (!skillName || typeof skillName !== "string") {
     throw new Error(
@@ -363,15 +337,7 @@ export async function skill(
       skillsDir,
     });
 
-    if (toolCallId) {
-      queueSkillContent(
-        toolCallId,
-        wrapSkillContent(skillName, fullContent),
-        getSkillContentScope(args),
-      );
-    }
-
-    return { message: `Launching skill: ${skillName}` };
+    return wrapSkillContent(skillName, fullContent);
   } catch (error) {
     if (error instanceof Error) {
       throw error;

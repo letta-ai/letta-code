@@ -2,13 +2,19 @@ import type {
   ImageContent,
   TextContent,
 } from "@letta-ai/letta-client/resources/agents/messages";
+import { SKILL_CONTENT_TAG } from "@/constants";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { LIMITS, truncateByChars } from "./truncation.js";
 
 type ClampableToolReturn = string | Array<TextContent | ImageContent>;
 
 export function clampToolReturnText(text: string, toolName: string): string {
-  if (text.length <= LIMITS.TOOL_RETURN_MAX_CHARS) {
+  if (
+    text.length <= LIMITS.TOOL_RETURN_MAX_CHARS ||
+    (toolName === "Skill" &&
+      text.startsWith(`<${SKILL_CONTENT_TAG} name="`) &&
+      text.endsWith(`</${SKILL_CONTENT_TAG}>`))
+  ) {
     return text;
   }
   return truncateByChars(text, LIMITS.TOOL_RETURN_MAX_CHARS, toolName, {

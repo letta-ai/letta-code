@@ -137,13 +137,7 @@ const SCOPED_BACKGROUND_TOOLS = new Set([
   "CodeMode",
   "Dispatch",
 ]);
-const TOOL_CALL_ID_TOOLS = new Set([
-  "Task",
-  "Dispatch",
-  "Skill",
-  "Monitor",
-  "WatchPR",
-]);
+const TOOL_CALL_ID_TOOLS = new Set(["Task", "Dispatch", "Monitor", "WatchPR"]);
 const FILE_MUTATING_TOOLS = new Set(["Edit", "Write"]);
 
 function matchesClientToolAllowlistEntry(

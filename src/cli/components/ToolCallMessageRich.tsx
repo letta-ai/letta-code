@@ -13,6 +13,7 @@ import {
   formatMemoryReadSummary,
   summarizeMemoryRead,
 } from "@/cli/helpers/memory-read-summary";
+import { stripSkillContentBlocks } from "@/cli/helpers/skill-content-display";
 import {
   getDisplayToolName,
   isFileEditTool,
@@ -300,7 +301,10 @@ export const ToolCallMessage = memo(
       const getResultElement = () => {
         if (!line.resultText) return null;
 
-        const extractedText = extractMessageFromResult(line.resultText);
+        const result = extractMessageFromResult(line.resultText);
+        const extractedText =
+          rawName === "Skill" ? stripSkillContentBlocks(result) : result;
+        if (!extractedText) return null;
         const prefix = `  ${CLI_GLYPHS.result}  `;
         const prefixWidth = 5;
         const contentWidth = Math.max(0, columns - prefixWidth);

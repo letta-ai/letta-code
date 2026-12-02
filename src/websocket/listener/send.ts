@@ -57,7 +57,6 @@ import {
 } from "./recovery";
 import { getRecoveryEligibility } from "./recovery-ownership";
 import { retryApprovalRecoveryRead } from "./recovery-read";
-import { injectQueuedSkillContent } from "./skill-injection";
 import type { ListenerTransport } from "./transport";
 import type { TurnCorrelation } from "./turn-correlation";
 import { createTurnInputState } from "./turn-input-state";
@@ -468,18 +467,9 @@ export async function resolveStaleApprovals(
         },
       ]);
       let recoveryTurnCorrelation: TurnCorrelation | undefined;
-      const continuationMessagesWithSkillContent = injectQueuedSkillContent(
-        continuationInput.messages,
-        {
-          socket,
-          runtime,
-          agentId: runtime.agentId,
-          conversationId: recoveryConversationId,
-        },
-      );
       const recoverySendResult = await sendApprovalContinuation(
         recoveryConversationId,
-        continuationMessagesWithSkillContent,
+        continuationInput.messages,
         {
           agentId: runtime.agentId ?? undefined,
           streamTokens: true,

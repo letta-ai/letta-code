@@ -1060,15 +1060,9 @@ export function onChunk(
             : undefined) ||
           ("tool_return" in toolReturn ? toolReturn.tool_return : undefined);
 
-        const resultText = clampRawToolReturn(
-          rawResult,
-          toolCallId ? b.serverToolCalls.get(toolCallId)?.toolName : undefined,
-        );
         const status = toolReturn.status;
-
-        const id = toolCallId
-          ? b.toolCallIdToLineId.get(toolCallId)
-          : undefined;
+        if (!toolCallId) continue;
+        const id = b.toolCallIdToLineId.get(toolCallId);
         if (!id) continue;
 
         let line = ensure<ToolCallLine>(b, id, () => ({
@@ -1078,6 +1072,12 @@ export function onChunk(
         }));
 
         line = annotateWriteStdinCommandDisplay(b, line);
+
+        const serverToolInfo = b.serverToolCalls.get(toolCallId);
+        const resultText = clampRawToolReturn(
+          rawResult,
+          serverToolInfo?.toolName ?? line.name,
+        );
 
         const updatedLine = {
           ...line,
@@ -1097,39 +1097,36 @@ export function onChunk(
           }
         }
 
-        if (toolCallId) {
-          const serverToolInfo = b.serverToolCalls.get(toolCallId);
-          if (serverToolInfo) {
-            let parsedArgs: Record<string, unknown> = {};
-            try {
-              if (serverToolInfo.toolArgs) {
-                parsedArgs = JSON.parse(serverToolInfo.toolArgs);
-              }
-            } catch {}
+        if (serverToolInfo) {
+          let parsedArgs: Record<string, unknown> = {};
+          try {
+            if (serverToolInfo.toolArgs) {
+              parsedArgs = JSON.parse(serverToolInfo.toolArgs);
+            }
+          } catch {}
 
-            const precedingReasoning = b.lastReasoning;
-            const precedingAssistantMessage = b.lastAssistantMessage;
-            b.lastReasoning = undefined;
-            b.lastAssistantMessage = undefined;
+          const precedingReasoning = b.lastReasoning;
+          const precedingAssistantMessage = b.lastAssistantMessage;
+          b.lastReasoning = undefined;
+          b.lastAssistantMessage = undefined;
 
-            runPostToolUseHooks(
-              serverToolInfo.toolName,
-              parsedArgs,
-              {
-                status: status === "success" ? "success" : "error",
-                output: resultText,
-              },
-              toolCallId,
-              undefined,
-              b.agentId,
-              precedingReasoning,
-              precedingAssistantMessage,
-            ).catch((error) => {
-              debugLog("hooks", "PostToolUse hook error (accumulator)", error);
-            });
+          runPostToolUseHooks(
+            serverToolInfo.toolName,
+            parsedArgs,
+            {
+              status: status === "success" ? "success" : "error",
+              output: resultText,
+            },
+            toolCallId,
+            undefined,
+            b.agentId,
+            precedingReasoning,
+            precedingAssistantMessage,
+          ).catch((error) => {
+            debugLog("hooks", "PostToolUse hook error (accumulator)", error);
+          });
 
-            b.serverToolCalls.delete(toolCallId);
-          }
+          b.serverToolCalls.delete(toolCallId);
         }
       }
       break;
