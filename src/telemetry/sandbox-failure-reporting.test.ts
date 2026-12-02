@@ -91,6 +91,14 @@ describe("sandbox failure reporting", () => {
     ],
     ["token=abc123&x failed", "token=<redacted>&x failed"],
     [
+      'login failed: password="correct horse battery staple" for admin',
+      'login failed: password="<redacted>" for admin',
+    ],
+    [
+      "auth error: secret='two words and an unclosed quote",
+      "auth error: secret='<redacted>'",
+    ],
+    [
       "Authorization: Basic dXNlcjpwYXNz rejected",
       "Authorization: Basic <redacted> rejected",
     ],
