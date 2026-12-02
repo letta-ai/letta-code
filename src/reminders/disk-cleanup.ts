@@ -67,8 +67,12 @@ export async function cleanSandboxDisk({
     }
   }
 
+  const workspace = join(root, "workspace");
   try {
-    for (const cache of PACKAGE_CACHES) await remove(join(root, cache));
+    for (const cache of PACKAGE_CACHES) {
+      await remove(join(root, cache));
+      await remove(join(workspace, cache));
+    }
 
     await prune(
       join(root, "downloads"),
@@ -86,7 +90,6 @@ export async function cleanSandboxDisk({
         (name.startsWith("letta-background-") && isActiveBackgroundDir(path)),
     );
 
-    const workspace = join(root, "workspace");
     const hidden = (name: string) => name.startsWith(".");
     await prune(workspace, nowMs - 15 * MINUTE_MS, hidden);
     if ((await usedFraction()) >= Math.min(0.9, threshold + 0.1)) {

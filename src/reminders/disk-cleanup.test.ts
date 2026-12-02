@@ -3,8 +3,10 @@ import {
   mkdir,
   mkdtemp,
   readdir,
+  readFile,
   realpath,
   rm,
+  stat,
   utimes,
   writeFile,
 } from "node:fs/promises";
@@ -78,6 +80,56 @@ test.each([false, true])(
     );
   },
 );
+
+test("removes workspace package caches and preserves workspace configuration", async () => {
+  const directory = await mkdtemp(
+    join(await realpath(tmpdir()), "disk-cleanup-test-"),
+  );
+  root = directory;
+  const workspace = join(directory, "workspace");
+  const caches = [
+    ".npm/_cacache",
+    ".cache/pip",
+    ".cache/uv",
+    ".cache/bun",
+    ".cache/pnpm",
+    ".bun/install/cache",
+    ".local/share/pnpm/store",
+  ];
+  const settings = [
+    ".letta/config",
+    ".gitconfig",
+    ".claude/settings.json",
+    ".codex/config.toml",
+  ];
+
+  for (const entry of [
+    ...caches.map((cache) => join(cache, "data")),
+    ...settings,
+  ]) {
+    const path = join(workspace, entry);
+    await mkdir(dirname(path), { recursive: true });
+    await writeFile(path, "sample");
+  }
+
+  await cleanSandboxDisk({
+    threshold: 0.75,
+    root: directory,
+    tmp: join(directory, "tmp"),
+    usedFraction: async () => 0.9,
+    nowMs: Date.now(),
+  });
+
+  for (const cache of caches) {
+    await expect(stat(join(workspace, cache))).rejects.toHaveProperty(
+      "code",
+      "ENOENT",
+    );
+  }
+  for (const entry of settings) {
+    expect(await readFile(join(workspace, entry), "utf8")).toBe("sample");
+  }
+});
 
 test("disk checks apply opt-in cleanup at the threshold with a non-reentrant cooldown", async () => {
   const pending = Promise.withResolvers<void>();
