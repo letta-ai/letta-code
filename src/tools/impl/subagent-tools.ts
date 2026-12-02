@@ -27,7 +27,7 @@ function invalidArgument(
   );
 }
 
-function toLaunchArgs(
+export function toLaunchArgs(
   args: SubagentToolArgs,
 ): { args: LaunchArgs } | { error: string } {
   const { title, task, ...rest } = args;
