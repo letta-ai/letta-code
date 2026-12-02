@@ -1,0 +1,31 @@
+{
+  "type": "object",
+  "properties": {
+    "description": {
+      "type": "string",
+      "description": "A short title for the errand."
+    },
+    "prompt": {
+      "type": "string",
+      "description": "What to do. When forking, you can omit this and use the description as the assignment."
+    },
+    "subagent_type": {
+      "type": "string",
+      "description": "A preset from Available Agents, such as recall."
+    },
+    "fork_context": {
+      "type": "boolean",
+      "default": true,
+      "description": "Start from this conversation. A preset determines forking when subagent_type is set."
+    },
+    "timeout_seconds": {
+      "type": "integer",
+      "enum": [120, 300],
+      "default": 120,
+      "description": "Wall-clock limit for the errand in seconds."
+    }
+  },
+  "required": ["description"],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

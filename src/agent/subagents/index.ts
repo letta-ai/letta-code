@@ -73,6 +73,7 @@ export interface SubagentConfig {
   skills: string[];
   fork: boolean;
   launchProfile: SubagentLaunchProfile;
+  dispatchWorker?: boolean;
 }
 
 export interface SubagentDiscoveryResult {
