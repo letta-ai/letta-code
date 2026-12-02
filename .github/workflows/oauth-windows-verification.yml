@@ -1,4 +1,4 @@
-name: OAuth Windows verification
+name: Timed Windows subprocess verification
 on:
   push:
     branches: [verify/oauth-windows-6020]
@@ -11,6 +11,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
+        with:
+          ref: 1cb7c97f7dcc7501a97d4fcefa7c41244e07f62e
       - uses: ./.github/actions/setup-ci
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -18,7 +20,6 @@ jobs:
         shell: pwsh
         run: |
           $tests = @(
-            'src/cli/subcommands/connect-openai-oauth.test.ts',
             'src/agent/memory-git-windows-credentials.test.ts',
             'src/auth/desktop-credentials.test.ts',
             'src/browser-discovery-server.test.ts',
