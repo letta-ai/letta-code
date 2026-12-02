@@ -16,6 +16,7 @@ import {
   nextPermissionMode,
   queueRows,
   submissionIntent,
+  unsupportedCommand,
 } from "@/cli/app/terminal-view-model";
 import { copyToClipboard } from "@/cli/helpers/clipboard";
 import { formatCompact } from "@/cli/helpers/format";
@@ -36,7 +37,7 @@ const LOGO = ["▗▄▄▄▖", "▐ ■ ▌", "▝▀▀▀▘"];
 const KEYS =
   "esc interrupt · shift+tab mode · ctrl+t thinking · ctrl+o tools · / commands · @ files";
 const MODES: Record<string, [label: string, color: ThemeColor]> = {
-  unrestricted: ["⚡ unrestricted", "success"],
+  unrestricted: ["↯ unrestricted", "success"],
   acceptEdits: ["⏵⏵ accept edits", "accent"],
   standard: ["▶ standard (asks for approval)", "muted"],
   strict: ["🔒 strict", "error"],
@@ -326,6 +327,8 @@ export class TuiApp {
     if (state.status !== "online")
       return this.hint("Not connected. Your draft is kept.");
     if (intent.type !== "send") return this.session.send("/queue resume");
+    const unknown = unsupportedCommand(intent.text, state.device?.raw);
+    if (unknown) return this.hint(`/${unknown} is not available here`);
     this.editor.addToHistory(raw.trim());
     this.draft("");
     await this.session.send(intent.text, intent.content);

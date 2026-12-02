@@ -2,6 +2,7 @@ import type {
   MessageContentItem,
   TranscriptToolCallRow,
 } from "@letta-ai/letta-agent-sdk";
+import { sessionCommands } from "@/cli/app/terminal-commands";
 import type { Snapshot } from "@/cli/app/terminal-snapshot";
 import {
   buildMessageContentFromDisplay,
@@ -74,4 +75,16 @@ const MODE_CYCLE: PermissionMode[] = [
 export function nextPermissionMode(mode: PermissionMode): PermissionMode {
   const index = MODE_CYCLE.indexOf(mode);
   return MODE_CYCLE[(index + 1) % MODE_CYCLE.length] ?? "standard";
+}
+
+export function unsupportedCommand(
+  text: string,
+  raw: Record<string, unknown> | undefined,
+): string | undefined {
+  const id = /^\/([a-z][\w-]*)(?:\s|$)/i.exec(text)?.[1];
+  if (!id || !raw || !Array.isArray(raw.supported_commands)) return undefined;
+  const known = sessionCommands(raw).some(
+    (command) => command.cmd === `/${id}`,
+  );
+  return known || raw.supported_commands.includes(id) ? undefined : id;
 }

@@ -78,3 +78,19 @@ test("Memory tool reads keep their Read memory header and summary", () => {
   expect(shown).toContain("people/ada.md");
   expect(shown).not.toContain("memory_content");
 });
+
+test("a single-file patch does not repeat its file name under the header", () => {
+  const patch = [
+    "*** Begin Patch",
+    "*** Update File: demo.ts",
+    "@@",
+    "-old",
+    "+new",
+    "*** End Patch",
+  ].join("\n");
+  expect(rawDiff("ApplyPatch", { input: patch })).toEqual([
+    "@@",
+    "-old",
+    "+new",
+  ]);
+});

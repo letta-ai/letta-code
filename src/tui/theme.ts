@@ -9,6 +9,7 @@ import {
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
+import { highlightCode } from "@/cli/helpers/syntax-highlight";
 import { getTerminalTheme } from "@/cli/helpers/terminal-theme";
 
 const PALETTE = {
@@ -39,6 +40,8 @@ export const theme = {
   fg: (name: ThemeColor, text: string) => fg(name)(text),
   bg: (name: ThemeColor, text: string) =>
     paint(() => ({ bg: color(name) }))(text),
+  hex: (hex: string, text: string) =>
+    paint(() => ({ fg: parseColor(hex) }))(text),
   bold: paint(() => ({ bold: true })),
   italic: paint(() => ({ italic: true })),
   underline: paint(() => ({ underline: true })),
@@ -73,8 +76,17 @@ export function settingsListTheme(): SettingsListTheme {
   };
 }
 
+function highlight(code: string, lang?: string): string[] {
+  const lines = lang ? highlightCode(code, lang) : undefined;
+  if (!lines) return code.split("\n");
+  return lines.map((spans) =>
+    spans.map((span) => theme.hex(span.color, span.text)).join(""),
+  );
+}
+
 export function markdownTheme(): MarkdownTheme {
   return {
+    highlightCode: highlight,
     heading: theme.accentBold,
     link: (text) => theme.underline(theme.accent(text)),
     linkUrl: theme.faint,

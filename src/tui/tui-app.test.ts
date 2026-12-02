@@ -233,7 +233,7 @@ test("an approval preempts an open picker and the picker returns with its search
       ],
     },
   });
-  expect((await ui.screen()).join("\n")).toContain("Search:  type to filter");
+  expect((await ui.screen()).join("\n")).toContain("Search: type to filter");
   expect((await ui.screen()).join("\n")).toContain("Alpha");
   ui.type("bet");
   expect((await ui.screen()).join("\n")).toContain("Search: bet");
@@ -292,4 +292,16 @@ test("stopping restores the main screen without replaying the transcript", () =>
   const tail = ui.terminal.writes.slice(before).join("");
   expect(tail).toContain("\x1b[?1049l");
   expect(tail).not.toContain("transcript line");
+});
+
+test("an unsupported command keeps the draft and is not sent", async () => {
+  const ui = mount(80, 24, {
+    device: { ...DEVICE, raw: { supported_commands: ["init", "compact"] } },
+  });
+  ui.type("/search foo");
+  ui.terminal.send("\r");
+  await Bun.sleep(0);
+  expect(ui.session.sent).toEqual([]);
+  expect(ui.app.editor.getText()).toBe("/search foo");
+  expect((await ui.screen()).at(-1)).toContain("/search is not available");
 });

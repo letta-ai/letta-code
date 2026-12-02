@@ -35,13 +35,14 @@ export function rawDiff(
   tool: string,
   input: Record<string, unknown>,
 ): string[] {
+  const ops = parsePatchOperations(str(input.input ?? input.patch));
   if (names.isPatchTool(tool))
-    return parsePatchOperations(str(input.input ?? input.patch)).flatMap(
-      (op) =>
-        op.kind === "delete"
-          ? [`@ ${op.path} (deleted)`]
-          : [`@ ${op.path}`, ...op.patchLines],
-    );
+    return ops.flatMap((op) => {
+      if (op.kind === "delete") return [`@ ${op.path} (deleted)`];
+      return ops.length > 1
+        ? [`@ ${op.path}`, ...op.patchLines]
+        : op.patchLines;
+    });
   const side = (text: unknown, mark: string) =>
     str(text)
       ? str(text)
