@@ -5,19 +5,17 @@ import { openEmbeddedTerminal } from "@/cli/app/embedded-terminal";
 import { terminalSocket } from "@/cli/app/terminal-runtime-events";
 import { TerminalSession } from "@/cli/app/terminal-session";
 import { permissionMode } from "@/permissions/mode";
-import { installConsoleSink } from "@/tui/console-sink";
 import type { TuiSession } from "@/tui/session-port";
 import { TuiApp, type TuiAppOptions } from "@/tui/tui-app";
-
-function openUrl(url: string): void {
-  void open(url, { wait: false }).catch(() => {});
-}
+import { installConsoleSink } from "@/utils/console-sink";
 
 export async function runTuiSession(
   session: TuiSession,
   options: TuiAppOptions,
   onStart?: (app: TuiApp) => void,
 ): Promise<void> {
+  const openUrl = (url: string) =>
+    void open(url, { wait: false }).catch(() => {});
   const app = new TuiApp(session, { openUrl, ...options });
   const stop = () => app.exit();
   process.once("SIGTERM", stop);
@@ -44,34 +42,25 @@ export async function runAttachedTui(values: {
   if (values.cloud && values.connect && values.connect !== "cloud")
     throw new Error("Choose either --cloud or --connect <ws-url>");
   const address = values.connect ?? "cloud";
-  const target =
-    values.conversation === "default"
-      ? values.agent
-      : (values.conversation ?? values.agent);
-  let activeStore: TerminalSession | undefined;
-  const client = await createAttachedClient(
-    address,
-    terminalSocket((event) => activeStore?.receiveRuntimeEvent(event)),
-  );
+  const cloud = address === "cloud";
+  const { conversation, agent } = values;
+  const target = conversation === "default" ? agent : (conversation ?? agent);
+  let store: TerminalSession | undefined;
+  const socket = terminalSocket((event) => store?.receiveRuntimeEvent(event));
+  const client = await createAttachedClient(address, socket);
   const restoreConsole = installConsoleSink();
   try {
     const id = target ?? (await client.agents.list({ limit: 1 }))[0]?.id;
     if (!id) throw new Error("No agents available on this app server");
-    if (address === "cloud") await refreshModelCatalog().catch(() => false);
-    const catalog =
-      address === "cloud"
-        ? await client.models.list().catch(() => undefined)
-        : undefined;
-    const store = new TerminalSession(
+    if (cloud) await refreshModelCatalog().catch(() => false);
+    const catalog = cloud ? await client.models.list().catch(() => null) : null;
+    store = new TerminalSession(
       (canUseTool, next) => client.resumeSession(next ?? id, { canUseTool }),
       client,
       undefined,
       catalog?.entries,
     );
-    activeStore = store;
-    await runTuiSession(store, {
-      connectionMode: address === "cloud" ? "cloud" : "remote",
-    });
+    await runTuiSession(store, { connectionMode: cloud ? "cloud" : "remote" });
   } finally {
     restoreConsole();
     await client.close();
@@ -87,37 +76,31 @@ export async function runEmbeddedTui(options: {
 }): Promise<void> {
   const restoreConsole = installConsoleSink();
   const controller = new AbortController();
+  const { agentId, conversationId, cloud, name, updateNotification } = options;
+  const notices = new Set<string>();
   let app: TuiApp | undefined;
-  let cloudError: string | undefined;
-  const reportCloud = (error?: string) => {
-    if (!error || error === cloudError) return;
-    cloudError = error;
-    app?.addNotice(`Cloud registration unavailable: ${error}`);
+  const report = (error?: string) => {
+    const notice = `Cloud registration unavailable: ${error}`;
+    if (!error || notices.has(notice)) return;
+    notices.add(notice);
+    app?.addNotice(notice);
   };
   try {
-    const embedded = await openEmbeddedTerminal(
-      options.agentId,
-      options.conversationId,
-      options.cloud,
-      controller.signal,
-      reportCloud,
-    );
+    const { signal } = controller;
+    const start = [agentId, conversationId, cloud, signal, report] as const;
+    const embedded = await openEmbeddedTerminal(...start);
+    const host: TuiAppOptions = {
+      connectionMode: "embedded",
+      embeddedCloud: cloud,
+      initialName: name,
+      updateNotification,
+      onPermissionModeChange: (mode) => permissionMode.setMode(mode),
+    };
     try {
-      await runTuiSession(
-        embedded.store,
-        {
-          connectionMode: "embedded",
-          embeddedCloud: options.cloud,
-          initialName: options.name,
-          updateNotification: options.updateNotification,
-          onPermissionModeChange: (mode) => permissionMode.setMode(mode),
-        },
-        (started) => {
-          app = started;
-          if (cloudError)
-            started.addNotice(`Cloud registration unavailable: ${cloudError}`);
-        },
-      );
+      await runTuiSession(embedded.store, host, (started) => {
+        app = started;
+        for (const notice of notices) started.addNotice(notice);
+      });
     } finally {
       controller.abort();
       await embedded.close();

@@ -7,7 +7,7 @@ import type {
 } from "@letta-ai/letta-agent-sdk";
 import { TerminalSession } from "@/cli/app/terminal-session";
 import { TuiVirtualTerminal } from "@/test-utils/tui-virtual-terminal";
-import { ApprovalDialog, DENIED_BY_USER } from "@/tui/approval-dialog";
+import { approvalDialog, DENIED_BY_USER } from "@/tui/dialogs";
 import { TuiApp } from "@/tui/tui-app";
 
 async function connected() {
@@ -56,14 +56,14 @@ test("a dialog can only answer the request it was built for", async () => {
   const second = ask("Bash", { command: "echo ok" }, "second");
   const [head, next] = store.snapshot().approvals;
   if (!head || !next) throw new Error("expected two approvals");
-  const stale = new ApprovalDialog(next, store, "/work");
+  const stale = approvalDialog(next, store);
   stale.handleInput("\r");
   await Bun.sleep(0);
   expect(first()).toBeUndefined();
   expect(second()).toBeUndefined();
   expect(store.snapshot().approvals).toHaveLength(2);
 
-  new ApprovalDialog(head, store, "/work").handleInput("\x1b");
+  approvalDialog(head, store).handleInput("\x1b");
   await Bun.sleep(0);
   expect(first()).toEqual({ behavior: "deny", message: DENIED_BY_USER });
   expect(second()).toBeUndefined();
@@ -76,7 +76,11 @@ test("a dialog can only answer the request it was built for", async () => {
 test("one keypress resolves one approval when several arrive together", async () => {
   const { store, ask } = await connected();
   const terminal = new TuiVirtualTerminal(80, 24);
-  const app = new TuiApp(store, { connectionMode: "remote", terminal });
+  const app = new TuiApp(store, {
+    connectionMode: "remote",
+    terminal,
+    effortCycleEnabled: () => false,
+  });
   app.start();
   try {
     const first = ask("Bash", { command: "echo one" }, "one");
@@ -101,7 +105,11 @@ test("one keypress resolves one approval when several arrive together", async ()
 test("a disconnect denies pending approvals and returns the dock to the editor", async () => {
   const { store, ask } = await connected();
   const terminal = new TuiVirtualTerminal(80, 24);
-  const app = new TuiApp(store, { connectionMode: "remote", terminal });
+  const app = new TuiApp(store, {
+    connectionMode: "remote",
+    terminal,
+    effortCycleEnabled: () => false,
+  });
   app.start();
   try {
     const pending = ask("Bash", { command: "sleep 60" }, "slow");
@@ -137,7 +145,7 @@ test("allow always sends the server suggestion id", async () => {
     decide: (_request: unknown, response: CanUseToolResponse) =>
       request.resolve(response),
   };
-  new ApprovalDialog(request, fake, "/work").handleInput("2");
+  approvalDialog(request, fake).handleInput("2");
   expect(answer).toEqual({ behavior: "allow", updatedPermissions: ["rule-7"] });
   store.close();
 });

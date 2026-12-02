@@ -1,5 +1,6 @@
 import {
   isKeyRelease,
+  type KeyId,
   matchesKey,
   type TuiInputListener,
 } from "@earendil-works/pi-tui";
@@ -17,21 +18,20 @@ export type KeyRouterState = {
   effortCycle: boolean;
 };
 
-export type KeyRouterActions = {
-  exit(): void;
-  armExit(): void;
-  clearEditor(): void;
-  interrupt(): void;
-  cyclePermissionMode(): void;
-  cycleEffort(): void;
-  toggleReasoning(): void;
-  toggleReminders(): void;
-  toggleToolOutput(): void;
-  recallQueued(): void;
-  reconnect(): void;
-};
-
-const CONSUME = { consume: true } as const;
+export type KeyRouterActions = Record<
+  | "exit"
+  | "armExit"
+  | "clearEditor"
+  | "interrupt"
+  | "cyclePermissionMode"
+  | "cycleEffort"
+  | "toggleReasoning"
+  | "toggleReminders"
+  | "toggleToolOutput"
+  | "recallQueued"
+  | "reconnect",
+  () => void
+>;
 
 export function createKeyRouter(
   state: () => KeyRouterState,
@@ -40,69 +40,35 @@ export function createKeyRouter(
 ): TuiInputListener {
   let armedAt = Number.NEGATIVE_INFINITY;
   return (data) => {
-    if (isKeyRelease(data)) return undefined;
-    if (data.includes("\x1b[200~") || data.startsWith("\x1b[<"))
-      return undefined;
+    const passthrough = data.includes("\x1b[200~") || data.startsWith("\x1b[<");
+    if (isKeyRelease(data) || passthrough) return undefined;
     const current = state();
     if (current.dialogActive) return undefined;
-    if (matchesKey(data, "ctrl+c")) {
-      if (!current.online) actions.exit();
-      else if (!current.editorEmpty) actions.clearEditor();
-      else if (now() - armedAt <= EXIT_ARM_MS) actions.exit();
-      else {
-        armedAt = now();
-        actions.armExit();
-      }
-      return CONSUME;
+    const key = (id: KeyId) => matchesKey(data, id);
+    const idle = current.editorEmpty && !current.autocompleteOpen;
+    let action: keyof KeyRouterActions | undefined;
+    if (key("ctrl+c")) {
+      if (!current.online) action = "exit";
+      else if (!current.editorEmpty) action = "clearEditor";
+      else action = now() - armedAt <= EXIT_ARM_MS ? "exit" : "armExit";
+      if (action === "armExit") armedAt = now();
+      actions[action]();
+      return { consume: true };
     }
     armedAt = Number.NEGATIVE_INFINITY;
-    if (matchesKey(data, "ctrl+d") && current.editorEmpty) {
-      actions.exit();
-      return CONSUME;
-    }
-    if (matchesKey(data, "escape")) {
-      if (current.autocompleteOpen || !current.turnActive) return undefined;
-      actions.interrupt();
-      return CONSUME;
-    }
-    if (matchesKey(data, "shift+tab")) {
-      actions.cyclePermissionMode();
-      return CONSUME;
-    }
-    if (
-      matchesKey(data, "tab") &&
-      current.editorEmpty &&
-      current.effortCycle &&
-      !current.autocompleteOpen
-    ) {
-      actions.cycleEffort();
-      return CONSUME;
-    }
-    if (matchesKey(data, "ctrl+t")) {
-      actions.toggleReasoning();
-      return CONSUME;
-    }
-    if (matchesKey(data, "ctrl+r")) {
-      actions.toggleReminders();
-      return CONSUME;
-    }
-    if (matchesKey(data, "ctrl+o")) {
-      actions.toggleToolOutput();
-      return CONSUME;
-    }
-    if (
-      matchesKey(data, "up") &&
-      current.editorEmpty &&
-      current.queuedRecall &&
-      !current.autocompleteOpen
-    ) {
-      actions.recallQueued();
-      return CONSUME;
-    }
-    if (current.offline && current.editorEmpty && data === "r") {
-      actions.reconnect();
-      return CONSUME;
-    }
-    return undefined;
+    if (key("ctrl+d") && current.editorEmpty) action = "exit";
+    else if (key("escape")) {
+      if (!current.autocompleteOpen && current.turnActive) action = "interrupt";
+    } else if (key("shift+tab")) action = "cyclePermissionMode";
+    else if (key("tab") && idle && current.effortCycle) action = "cycleEffort";
+    else if (key("ctrl+t")) action = "toggleReasoning";
+    else if (key("ctrl+r")) action = "toggleReminders";
+    else if (key("ctrl+o")) action = "toggleToolOutput";
+    else if (key("up") && idle && current.queuedRecall) action = "recallQueued";
+    else if (data === "r" && current.offline && current.editorEmpty)
+      action = "reconnect";
+    if (!action) return undefined;
+    actions[action]();
+    return { consume: true };
   };
 }

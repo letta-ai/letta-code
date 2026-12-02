@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { installConsoleSink } from "@/tui/console-sink";
+import { installConsoleSink } from "@/utils/console-sink";
 
 test("console output goes to the log file while installed and is restored after", () => {
   const dir = mkdtempSync(join(tmpdir(), "tui-console-"));

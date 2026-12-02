@@ -70,7 +70,7 @@ describe.skipIf(!bundle)("built letta.js in a real PTY", () => {
               LETTA_SKIP_KEYCHAIN_CHECK: "1",
             }),
             steps: [
-              { waitFor: "shift\\+tab to cycle", timeout: 60000 },
+              { waitFor: "unrestricted|standard", timeout: 60000 },
               { wait: 300, snap: "ready" },
               { send: "   /exit" },
               { send: "\r" },
@@ -81,7 +81,7 @@ describe.skipIf(!bundle)("built letta.js in a real PTY", () => {
               { resize: [90, 26] },
               { send: "/help" },
               { send: "\r" },
-              { waitFor: "Shortcuts \\(", timeout: 10000 },
+              { waitFor: "enter use command", timeout: 10000 },
               { send: "\x1b" },
               { wait: 300 },
               { send: "\x03" },
@@ -97,7 +97,7 @@ describe.skipIf(!bundle)("built letta.js in a real PTY", () => {
         expect(result.snaps.turn).toContain("/exit");
         expect(result.snaps.turn).toContain("pong");
         expect(result.snaps.small).toContain("pong");
-        expect(result.snaps.small).toContain("mode");
+        expect(result.snaps.small).toContain("unrestricted");
         expect(result.exitCode).toBe(0);
         expect(result.orphans).toEqual([]);
         const enter = result.raw.lastIndexOf("\x1b[?1049h");

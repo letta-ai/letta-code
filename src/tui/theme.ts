@@ -1,6 +1,4 @@
 import {
-  type Color,
-  type EditorTheme,
   getTerminalColorMode,
   type MarkdownTheme,
   parseColor,
@@ -8,124 +6,50 @@ import {
   type SettingsListTheme,
   styleText,
   type TextStyle,
+  truncateToWidth,
+  visibleWidth,
 } from "@earendil-works/pi-tui";
 import { getTerminalTheme } from "@/cli/helpers/terminal-theme";
 
-type Palette = {
-  accent: string;
-  accentLight: string;
-  text: string;
-  muted: string;
-  disabled: string;
-  success: string;
-  warning: string;
-  error: string;
-  addedBg: string;
-  removedBg: string;
-  userBg: string;
-  selectedBg: string;
+const PALETTE = {
+  accent: ["#8C8CF9", "#3939BD"],
+  muted: ["#A5A8AB", "#797B7D"],
+  faint: ["#6B6E71", "#A5A8AB"],
+  success: ["#64CF64", "#28A428"],
+  warning: ["#FEE19C", "#B98813"],
+  error: ["#F1689F", "#BA024C"],
+  userBg: ["#2B2B52", "#E4E4FA"],
+  pendingBg: ["#2A2C30", "#ECEDEF"],
+  successBg: ["#1E3325", "#E0F3E3"],
+  errorBg: ["#43212C", "#FBE2E8"],
+} as const;
+
+export type ThemeColor = keyof typeof PALETTE;
+export type Paint = (text: string) => string;
+
+const paint = (style: () => TextStyle): Paint => {
+  return (text) => text && styleText(text, style(), getTerminalColorMode());
 };
-
-const DARK: Palette = {
-  accent: "#8C8CF9",
-  accentLight: "#BEBEEE",
-  text: "#DEE1E4",
-  muted: "#A5A8AB",
-  disabled: "#6B6E71",
-  success: "#64CF64",
-  warning: "#FEE19C",
-  error: "#F1689F",
-  addedBg: "#213A2B",
-  removedBg: "#4A221D",
-  userBg: "#2A2C30",
-  selectedBg: "#33355C",
-};
-
-const LIGHT: Palette = {
-  accent: "#3939BD",
-  accentLight: "#6F6FD0",
-  text: "#202020",
-  muted: "#797B7D",
-  disabled: "#A5A8AB",
-  success: "#28A428",
-  warning: "#B98813",
-  error: "#BA024C",
-  addedBg: "#DDF4E1",
-  removedBg: "#FBE0DC",
-  userBg: "#ECEDEF",
-  selectedBg: "#DADAF5",
-};
-
-export type ThemeColor = keyof Palette;
-
-const parsed = new Map<string, Color>();
-
-function color(hex: string): Color {
-  let value = parsed.get(hex);
-  if (!value) {
-    value = parseColor(hex);
-    parsed.set(hex, value);
-  }
-  return value;
-}
-
-function palette(): Palette {
-  return getTerminalTheme() === "light" ? LIGHT : DARK;
-}
-
-function style(text: string, options: TextStyle): string {
-  return text ? styleText(text, options, getTerminalColorMode()) : text;
-}
+const color = (name: ThemeColor) =>
+  parseColor(PALETTE[name][getTerminalTheme() === "light" ? 1 : 0]);
+const fg = (name: ThemeColor, bold = false) =>
+  paint(() => ({ fg: color(name), bold }));
 
 export const theme = {
-  fg(name: ThemeColor, text: string): string {
-    return style(text, { fg: color(palette()[name]) });
-  },
-  bg(name: ThemeColor, text: string): string {
-    return style(text, { bg: color(palette()[name]) });
-  },
-  hex(hex: string, text: string): string {
-    return style(text, { fg: color(hex) });
-  },
-  bold(text: string): string {
-    return style(text, { bold: true });
-  },
-  dim(text: string): string {
-    return style(text, { fg: color(palette().muted) });
-  },
-  faint(text: string): string {
-    return style(text, { fg: color(palette().disabled) });
-  },
-  italic(text: string): string {
-    return style(text, { italic: true });
-  },
-  underline(text: string): string {
-    return style(text, { underline: true });
-  },
-  inverse(text: string): string {
-    return style(text, { inverse: true });
-  },
-  strikethrough(text: string): string {
-    return style(text, { strikethrough: true });
-  },
-  accent(text: string): string {
-    return style(text, { fg: color(palette().accent) });
-  },
-  accentBold(text: string): string {
-    return style(text, { fg: color(palette().accent), bold: true });
-  },
-  success(text: string): string {
-    return style(text, { fg: color(palette().success) });
-  },
-  warning(text: string): string {
-    return style(text, { fg: color(palette().warning) });
-  },
-  error(text: string): string {
-    return style(text, { fg: color(palette().error) });
-  },
-  border(text: string): string {
-    return style(text, { fg: color(palette().disabled) });
-  },
+  fg: (name: ThemeColor, text: string) => fg(name)(text),
+  bg: (name: ThemeColor, text: string) =>
+    paint(() => ({ bg: color(name) }))(text),
+  bold: paint(() => ({ bold: true })),
+  italic: paint(() => ({ italic: true })),
+  underline: paint(() => ({ underline: true })),
+  strikethrough: paint(() => ({ strikethrough: true })),
+  dim: fg("muted"),
+  faint: fg("faint"),
+  accent: fg("accent"),
+  accentBold: fg("accent", true),
+  success: fg("success"),
+  warning: fg("warning"),
+  error: fg("error"),
 };
 
 export function selectListTheme(): SelectListTheme {
@@ -136,10 +60,6 @@ export function selectListTheme(): SelectListTheme {
     scrollInfo: theme.faint,
     noMatch: theme.dim,
   };
-}
-
-export function editorTheme(): EditorTheme {
-  return { borderColor: theme.border, selectList: selectListTheme() };
 }
 
 export function settingsListTheme(): SettingsListTheme {
@@ -153,12 +73,10 @@ export function settingsListTheme(): SettingsListTheme {
   };
 }
 
-export function markdownTheme(
-  highlightCode?: MarkdownTheme["highlightCode"],
-): MarkdownTheme {
+export function markdownTheme(): MarkdownTheme {
   return {
     heading: theme.accentBold,
-    link: (text) => theme.underline(theme.fg("accentLight", text)),
+    link: (text) => theme.underline(theme.accent(text)),
     linkUrl: theme.faint,
     code: theme.success,
     codeBlock: (text) => text,
@@ -171,15 +89,20 @@ export function markdownTheme(
     italic: theme.italic,
     strikethrough: theme.strikethrough,
     underline: theme.underline,
-    highlightCode,
   };
 }
 
-/**
- * pi-tui's `Input` draws its block cursor on top of the first placeholder
- * character. A leading space gives the cursor its own cell so the hint text
- * stays fully legible while the field is empty.
- */
-export function inputPlaceholder(text: string): string {
-  return ` ${text}`;
+export function rule(label: string, width: number, style: Paint = theme.dim) {
+  const room = Math.max(0, width - 4);
+  const text = label ? truncateToWidth(` ${label} `, room, "…") : "";
+  const fill = Math.max(0, width - 2 - visibleWidth(text));
+  return theme.faint("──") + style(text) + theme.faint("─".repeat(fill));
+}
+
+export function justify(left: string, right: string, width: number): string {
+  const room = width - visibleWidth(right) - 2;
+  if (room < 4) return truncateToWidth(left || right, width, "…");
+  const fit = truncateToWidth(left, room, "…");
+  const gap = width - visibleWidth(fit) - visibleWidth(right);
+  return fit + " ".repeat(gap) + right;
 }

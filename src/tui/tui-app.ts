@@ -1,301 +1,284 @@
+import { homedir } from "node:os";
 import {
   type Component,
-  Container,
   ProcessTerminal,
+  ScrollView,
   type Terminal,
   TuiAltScreen,
+  truncateToWidth,
+  VStack,
 } from "@earendil-works/pi-tui";
-import { isAskUserQuestions } from "@/ask-user-question";
+import { sessionDisplayEffort } from "@/cli/app/session-model-selection";
 import { sessionCommands } from "@/cli/app/terminal-commands";
-import type { Approval, Snapshot } from "@/cli/app/terminal-snapshot";
-import { copyToClipboard } from "@/cli/helpers/clipboard";
-import { getRandomThinkingVerb } from "@/cli/helpers/thinking-messages";
-import type { PermissionMode } from "@/permissions/mode";
-import { settingsManager } from "@/settings-manager";
-import { AgentSelector } from "@/tui/agent-selector";
-import { ApprovalDialog } from "@/tui/approval-dialog";
-import { createChatLayout, slotBudget } from "@/tui/chat-layout";
-import { ComposerEditor } from "@/tui/composer";
-import { ConversationSelector } from "@/tui/conversation-selector";
-import type { DockDialog } from "@/tui/dialog-frame";
-import { type FileDiff, previewDiffs } from "@/tui/diff-view";
-import { HelpDialog } from "@/tui/help-dialog";
-import { createKeyRouter, EXIT_ARM_MS } from "@/tui/key-router";
-import {
-  defaultLoginFlow,
-  LoginDialog,
-  type LoginFlow,
-} from "@/tui/login-dialog";
-import { MemoryViewer } from "@/tui/memory-viewer";
-import { renderWelcome } from "@/tui/message-rows";
-import { ModelSelector } from "@/tui/model-selector";
+import type { Snapshot } from "@/cli/app/terminal-snapshot";
 import {
   isStreaming,
   nextPermissionMode,
-  presentFooter,
-  presentQueue,
-  presentTranscript,
+  queueRows,
   submissionIntent,
-  unsupportedCommand,
-} from "@/tui/presenter";
-import { QuestionDialog } from "@/tui/question-dialog";
-import { SessionAutocompleteProvider } from "@/tui/session-autocomplete";
+} from "@/cli/app/terminal-view-model";
+import { copyToClipboard } from "@/cli/helpers/clipboard";
+import { formatCompact } from "@/cli/helpers/format";
+import { getRandomThinkingVerb } from "@/cli/helpers/thinking-messages";
+import type { PermissionMode } from "@/permissions/mode";
+import { settingsManager } from "@/settings-manager";
+import { ComposerEditor } from "@/tui/composer";
+import { DIALOGS, type DialogHost, type HostedDialog } from "@/tui/dialogs";
+import { createKeyRouter, EXIT_ARM_MS } from "@/tui/key-router";
+import { sanitizeLine } from "@/tui/sanitize";
 import type { TuiHostOptions, TuiSession } from "@/tui/session-port";
-import { SkillsDialog } from "@/tui/skills-dialog";
-import { Footer, QueueBanner, StatusLine } from "@/tui/status-bar";
-import { renderLiveSubagents } from "@/tui/subagent-rows";
-import { editorTheme, theme } from "@/tui/theme";
-import { TranscriptView, type ViewPrefs } from "@/tui/transcript-view";
-import type { DiffPreview } from "@/types/protocol_v2";
+import { justify, type ThemeColor, theme } from "@/tui/theme";
+import { Transcript, type ViewPrefs } from "@/tui/transcript";
+import { getVersion } from "@/version";
 
-const SERVER_DIFF_CACHE = 200;
-const SPINNER_MS = 100;
-const HINT_MS = 3000;
-const COMPACT_DOCK_ROWS = 16;
-const MODE_SETTLE_MS = 5000;
-
+const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
+const LOGO = ["▗▄▄▄▖", "▐ ■ ▌", "▝▀▀▀▘"];
+const KEYS =
+  "esc interrupt · shift+tab mode · ctrl+t thinking · ctrl+o tools · / commands · @ files";
+const MODES: Record<string, [label: string, color: ThemeColor]> = {
+  unrestricted: ["⚡ unrestricted", "success"],
+  acceptEdits: ["⏵⏵ accept edits", "accent"],
+  standard: ["▶ standard (asks for approval)", "muted"],
+  strict: ["🔒 strict", "error"],
+};
 export type TuiAppOptions = TuiHostOptions & {
   terminal?: Terminal;
   openUrl?: (url: string) => void;
-  loginFlow?: LoginFlow;
   effortCycleEnabled?: () => boolean;
   onPermissionModeChange?: (mode: PermissionMode) => void;
 };
 
-class Rendered implements Component {
-  constructor(private readonly build: (width: number) => string[]) {}
-
-  invalidate(): void {}
-
-  render(width: number): string[] {
-    return this.build(width);
-  }
-}
-
-class DockSlot extends Container {
-  constructor(private readonly budget: () => number) {
-    super();
-  }
-
-  get current(): Component | undefined {
-    return this.children[0];
-  }
-
-  set(component: Component): void {
-    this.children = [component];
-  }
-
-  override render(width: number): readonly string[] {
-    const current = this.current as Partial<DockDialog> | undefined;
-    current?.setMaxRows?.(this.budget());
-    return super.render(width);
-  }
-}
-
-type CachedDialog = { key: unknown; dialog: DockDialog };
-
-function readEffortCycle(): boolean {
-  try {
-    return settingsManager.getSettings().reasoningTabCycleEnabled === true;
-  } catch {
-    return false;
-  }
-}
+const fit = (line: string, width: number) => truncateToWidth(line, width, "…");
+const lines = (render: (width: number) => string[]): Component => ({
+  render: (width) => render(width).map((line) => fit(line, width)),
+  invalidate: () => {},
+});
 
 export class TuiApp {
   readonly tui: TuiAltScreen;
   readonly editor: ComposerEditor;
-  private readonly transcript: TranscriptView;
-  private readonly queue = new QueueBanner(() => this.dockIsTight());
-  private readonly status = new StatusLine(() => this.dockIsTight());
-  private readonly footer = new Footer();
-  private readonly slot: DockSlot;
+  private readonly transcript: Transcript;
+  private readonly bars = [
+    lines(() => this.queueLines()),
+    lines(() => this.statusLines()),
+    lines((width) => this.footerLines(width)),
+  ] as const;
   private readonly prefs: ViewPrefs = {
-    reasoningExpanded: false,
-    remindersExpanded: false,
-    toolsExpanded: false,
+    reasoning: false,
+    reminders: false,
+    tools: false,
   };
-  private readonly serverDiffs = new Map<string, FileDiff[]>();
-  private readonly dialogs = new Map<string, CachedDialog>();
+  private readonly dialogs = new Map<string, [key: unknown, HostedDialog]>();
   private readonly notices: string[] = [];
+  private readonly host: DialogHost;
+  private slot: HostedDialog;
   private unsubscribe?: () => void;
   private spinner?: ReturnType<typeof setInterval>;
   private hintTimer?: ReturnType<typeof setTimeout>;
-  private modeTimer?: ReturnType<typeof setTimeout>;
-  private requestedMode?: PermissionMode;
+  private hintText?: string;
   private epoch = -1;
   private streamStart = 0;
   private verb = "";
   private running = false;
   private resolveExit?: () => void;
-  private readonly exited: Promise<void>;
+  private readonly exited = new Promise<void>((resolve) => {
+    this.resolveExit = resolve;
+  });
 
   constructor(
     private readonly session: TuiSession,
     private readonly options: TuiAppOptions,
   ) {
-    const terminal = options.terminal ?? new ProcessTerminal();
-    this.exited = new Promise((resolve) => {
-      this.resolveExit = resolve;
-    });
+    const { terminal = new ProcessTerminal(), openUrl = () => {} } = options;
+    const render = () => this.tui.requestRender();
+    const rows = () => this.tui.terminal.rows;
+    const draft = (text: string) => this.draft(text);
+    this.host = { session, render, draft, openUrl, rows };
     this.tui = new TuiAltScreen(terminal, false, undefined, {
       mouse: true,
-      wheelScrollLines: "auto",
-      openUrl: options.openUrl,
-      searchMatchStyle: theme.underline,
-      searchCurrentMatchStyle: (text) => theme.bold(theme.inverse(text)),
-      scrollToEndIndicator: () =>
-        theme.bg("selectedBg", " ↓ Jump to latest message · ctrl+end "),
-      copySelection: async (text) => {
-        try {
-          return copyToClipboard(text);
-        } catch (error) {
-          return error instanceof Error ? error.message : String(error);
-        }
-      },
+      openUrl,
+      copySelection: async (text) => copyToClipboard(text),
     });
     if (options.updateNotification)
       this.notices.push(`Update available: ${options.updateNotification}`);
-    this.editor = new ComposerEditor(this.tui, editorTheme(), { paddingX: 1 });
-    this.editor.setAutocompleteProvider(
-      new SessionAutocompleteProvider(
-        () => sessionCommands(this.session.snapshot().device?.raw),
-        (query) => this.session.searchFiles(query),
-      ),
-    );
+    const search = (query: string) => session.searchFiles(query);
+    this.editor = this.slot = new ComposerEditor(this.tui, search);
     this.editor.onSubmitText = (text) => void this.submit(text);
-    const welcome = new Rendered((width) => {
-      const state = this.session.snapshot();
-      return renderWelcome(
-        {
-          model: this.session.modelDisplayName,
-          connection:
-            options.connectionMode === "remote"
-              ? "Remote"
-              : options.embeddedCloud || options.connectionMode === "cloud"
-                ? "Cloud"
-                : "Local",
-          location: state.device?.workingDirectory ?? undefined,
-          connecting: state.status === "connecting",
-          notices: this.notices,
-        },
-        width,
+    const live = lines(() => {
+      const agents = session.snapshot().subagents ?? [];
+      const rows = agents.map(
+        (agent) => ` ${agent.description} · ${agent.status}`,
       );
+      return agents.length
+        ? ["", ...rows.map(sanitizeLine).map(theme.dim)]
+        : [];
     });
-    const live = new Rendered((width) =>
-      renderLiveSubagents(
-        this.session.snapshot().subagents ?? [],
-        width,
-        this.prefs.toolsExpanded,
-      ),
-    );
-    this.transcript = new TranscriptView(
-      welcome,
-      {
-        prefs: this.prefs,
-        serverDiffs: (id) => this.serverDiffs.get(id),
+    const welcome = lines(() => this.welcomeLines());
+    this.transcript = new Transcript(welcome, live, this.prefs, session);
+    const document = new ScrollView(this.transcript, {
+      follow: "end",
+      primary: true,
+    });
+    const slot: Component = {
+      invalidate: () => this.slot.invalidate(),
+      render: (width) => {
+        this.slot.setMaxRows?.(this.dockRows());
+        return this.slot.render(width);
       },
-      live,
-    );
-    this.slot = new DockSlot(() => this.slotRows());
-    this.slot.set(this.editor);
-    const layout = createChatLayout({
-      document: this.transcript,
-      queue: this.queue,
-      status: this.status,
-      slot: this.slot,
-      footer: this.footer,
-    });
-    this.tui.setLayoutRoot(layout.root);
+    };
+    const [queue, status, footer] = this.bars;
+    const dock = new VStack([
+      { component: queue, shrink: 99, minSize: 0, maxSize: 3 },
+      { component: status, shrink: 99, minSize: 0 },
+      { component: slot, shrink: 0, minSize: 3 },
+      { component: footer, shrink: 1, minSize: 0 },
+    ]);
+    const root = new VStack([
+      { component: document, basis: 0, grow: 1, shrink: 1, minSize: 1 },
+      { component: dock, basis: "auto", grow: 0, shrink: 1, minSize: 1 },
+    ]);
+    this.tui.setLayoutRoot(root);
     this.tui.setFocus(this.editor);
-    this.tui.addInputListener(
-      createKeyRouter(
-        () => {
-          const state = this.session.snapshot();
-          return {
-            dialogActive: this.slot.current !== this.editor,
-            online: state.status === "online",
-            offline: state.status === "offline",
-            turnActive: isStreaming(state),
-            editorEmpty: this.editor.isEmpty(),
-            autocompleteOpen: this.editor.isShowingAutocomplete(),
-            queuedRecall: this.session.queuedInput !== undefined,
-            effortCycle: (options.effortCycleEnabled ?? readEffortCycle)(),
-          };
-        },
-        {
-          exit: () => this.exit(),
-          armExit: () => this.hint("Press Ctrl+C again to exit", EXIT_ARM_MS),
-          clearEditor: () => {
-            this.editor.takeDraft();
-            this.tui.requestRender();
-          },
-          interrupt: () => void this.session.interrupt(),
-          cyclePermissionMode: () => this.cyclePermissionMode(),
-          cycleEffort: () => void this.session.selectModel(),
-          toggleReasoning: () => this.toggle("reasoningExpanded"),
-          toggleReminders: () => this.toggle("remindersExpanded"),
-          toggleToolOutput: () => this.toggle("toolsExpanded"),
-          recallQueued: () =>
-            void this.session.recallQueued().then((text) => {
-              if (text && this.editor.isEmpty()) this.editor.setText(text);
-              this.tui.requestRender();
-            }),
-          reconnect: () => void this.session.connect(),
-        },
-      ),
-    );
+    const setting = () =>
+      settingsManager.getSettings().reasoningTabCycleEnabled === true;
+    const cycle = options.effortCycleEnabled ?? setting;
+    const keyState = () => {
+      const state = session.snapshot();
+      return {
+        dialogActive: this.slot !== this.editor,
+        online: state.status === "online",
+        offline: state.status === "offline",
+        turnActive: isStreaming(state),
+        editorEmpty: !this.editor.getText(),
+        autocompleteOpen: this.editor.isShowingAutocomplete(),
+        queuedRecall: session.queuedInput !== undefined,
+        effortCycle: cycle(),
+      };
+    };
+    const recall = async () => {
+      const text = await session.recallQueued();
+      if (text && !this.editor.getText()) this.draft(text);
+    };
+    const keys = createKeyRouter(keyState, {
+      exit: () => this.exit(),
+      armExit: () => this.hint("Press Ctrl+C again to exit", EXIT_ARM_MS),
+      clearEditor: () => this.draft(""),
+      interrupt: () => void session.interrupt(),
+      cyclePermissionMode: () => this.cyclePermissionMode(),
+      cycleEffort: () => void session.selectModel(),
+      toggleReasoning: () => this.toggle("reasoning"),
+      toggleReminders: () => this.toggle("reminders"),
+      toggleToolOutput: () => this.toggle("tools"),
+      recallQueued: () => void recall(),
+      reconnect: () => void session.connect(),
+    });
+    this.tui.addInputListener(keys);
   }
 
-  private dockIsTight(): boolean {
-    return (
-      this.slot.current !== this.editor &&
-      this.tui.terminal.rows < COMPACT_DOCK_ROWS
-    );
+  private dockRows(): number {
+    const { rows } = this.tui.terminal;
+    const free = rows - (rows >= 16 ? 6 : 4);
+    return Math.max(3, Math.min(free, Math.max(8, Math.floor(rows * 0.6))));
   }
 
-  private slotRows(): number {
-    const { rows, columns } = this.tui.terminal;
-    const reserved =
-      this.footer.render(columns).length +
-      this.status.render(columns).length +
-      this.queue.render(columns).length;
-    return slotBudget(rows, reserved);
+  private name(state: Snapshot): string {
+    return sanitizeLine(state.agentName ?? this.options.initialName ?? "");
+  }
+
+  private welcomeLines(): string[] {
+    const state = this.session.snapshot();
+    const { connectionMode: mode, embeddedCloud } = this.options;
+    const cloud = embeddedCloud || mode === "cloud";
+    const where = mode === "remote" ? "Remote" : cloud ? "Cloud" : "Local";
+    const model = sanitizeLine(this.session.modelDisplayName || "…");
+    const chat = state.resumedHistory ? "resumed" : "new";
+    const info = [
+      `${theme.bold("Letta Code")} ${theme.dim(`v${getVersion()}`)}`,
+      theme.dim(`${model} · ${where} · ${chat} chat with ${this.name(state)}`),
+      theme.faint(KEYS),
+    ];
+    const logo = LOGO.map((row, at) => ` ${theme.accent(row)}  ${info[at]}`);
+    return [
+      "",
+      ...logo,
+      ...this.notices.map((text) => theme.warning(` ${text}`)),
+    ];
+  }
+
+  private queueLines(): string[] {
+    const rows = queueRows(this.session.snapshot());
+    const note = "↑ to edit · enter resumes a paused queue";
+    const shown = rows.slice(0, 2).map((row) => ` › ${sanitizeLine(row.text)}`);
+    const more = theme.faint(`   ${rows.length} queued · ${note}`);
+    return rows.length ? [...shown.map(theme.dim), more] : [];
+  }
+
+  private statusLines(): string[] {
+    const state = this.session.snapshot();
+    const stopping = state.activity === "Interrupt requested";
+    if (!state.turnActive || state.activity === "Interrupted") return [];
+    const seconds = Math.floor((Date.now() - this.streamStart) / 1000);
+    const detail = stopping
+      ? "interrupting…"
+      : `esc to interrupt · ${seconds}s`;
+    const frame = SPINNER[Math.floor(Date.now() / 100) % SPINNER.length];
+    const label = theme.accent(`${frame} ${this.name(state)} ${this.verb}`);
+    return [` ${label} ${theme.faint(`(${detail})`)}`];
+  }
+
+  private footerLines(width: number): string[] {
+    const state = this.session.snapshot();
+    const { device, status, tokens } = state;
+    const room = Math.max(1, width - 2);
+    const git = device?.raw?.git_context as { branch?: string } | undefined;
+    const cwd = (device?.workingDirectory ?? "").replace(homedir(), "~");
+    const where = sanitizeLine(git?.branch ? `${cwd} (${git.branch})` : cwd);
+    const [label, color] = MODES[device?.permissionMode ?? ""] ?? ["", "muted"];
+    const effort = sessionDisplayEffort(state);
+    const tag = effort && effort !== "none" ? ` (${effort})` : "";
+    const model = sanitizeLine(this.session.modelDisplayName ?? "");
+    const agent = theme.accent(fit(this.name(state), Math.max(6, width >> 2)));
+    const right = `${agent}${theme.dim(model && ` · ${model}${tag}`)}`;
+    const notes = {
+      connecting: theme.dim("Connecting…"),
+      offline: theme.warning("Disconnected · r to reconnect"),
+      online: theme.dim(tokens ? `${formatCompact(tokens)} tokens` : ""),
+    };
+    const left = this.hintText ? theme.dim(this.hintText) : notes[status];
+    const top = justify(theme.dim(where), theme.fg(color, label), room);
+    return [top, justify(left, right, room)].map((line) => ` ${line}`);
   }
 
   private cyclePermissionMode(): void {
-    const current =
-      this.requestedMode ?? this.session.snapshot().device?.permissionMode;
+    const current = this.session.snapshot().device?.permissionMode;
     if (!current) return;
     const next = nextPermissionMode(current);
-    this.requestedMode = next;
-    clearTimeout(this.modeTimer);
-    this.modeTimer = setTimeout(() => {
-      this.requestedMode = undefined;
-      if (this.running) this.sync();
-    }, MODE_SETTLE_MS);
     this.options.onPermissionModeChange?.(next);
     void this.session.setPermissionMode(next);
-    this.sync();
   }
 
   private toggle(key: keyof ViewPrefs): void {
     this.prefs[key] = !this.prefs[key];
-    this.transcript.refresh();
+    this.transcript.reset();
+    this.sync();
+  }
+
+  private draft(text: string): void {
+    this.editor.setText(text);
     this.tui.requestRender();
   }
 
   addNotice(text: string): void {
-    this.notices.push(text);
+    this.notices.push(sanitizeLine(text));
     this.tui.requestRender();
   }
 
-  hint(text: string, durationMs = HINT_MS): void {
+  hint(text: string, durationMs = 3000): void {
     clearTimeout(this.hintTimer);
-    this.footer.setHint(text);
+    this.hintText = text;
     this.tui.requestRender();
     this.hintTimer = setTimeout(() => {
-      this.footer.setHint(undefined);
+      this.hintText = undefined;
       if (this.running) this.tui.requestRender();
     }, durationMs);
   }
@@ -314,9 +297,8 @@ export class TuiApp {
     this.unsubscribe?.();
     clearInterval(this.spinner);
     clearTimeout(this.hintTimer);
-    clearTimeout(this.modeTimer);
     this.spinner = undefined;
-    for (const { dialog } of this.dialogs.values()) dialog.dispose?.();
+    for (const [, dialog] of this.dialogs.values()) dialog.dispose?.();
     this.dialogs.clear();
     this.tui.stop({ preserveScreen: true });
   }
@@ -334,280 +316,71 @@ export class TuiApp {
     const state = this.session.snapshot();
     let intent: ReturnType<typeof submissionIntent>;
     try {
-      intent = submissionIntent(
-        raw,
-        presentQueue(state).some((row) => row.paused),
-      );
+      const paused = queueRows(state).some((row) => row.paused);
+      intent = submissionIntent(raw, paused);
     } catch (error) {
-      this.hint(error instanceof Error ? error.message : String(error));
-      return;
+      return this.hint(error instanceof Error ? error.message : String(error));
     }
     if (intent.type === "none") return;
-    if (intent.type === "exit") {
-      this.exit();
-      return;
-    }
-    if (state.status !== "online") {
-      this.hint("Not connected. Your draft is kept.");
-      return;
-    }
-    if (intent.type === "resume_queue") {
-      await this.session.send("/queue resume");
-      return;
-    }
-    const unsupported = unsupportedCommand(intent.text, state.device?.raw);
-    if (unsupported) {
-      this.hint(`/${unsupported} is not available in this terminal yet`);
-      return;
-    }
+    if (intent.type === "exit") return this.exit();
+    if (state.status !== "online")
+      return this.hint("Not connected. Your draft is kept.");
+    if (intent.type !== "send") return this.session.send("/queue resume");
     this.editor.addToHistory(raw.trim());
-    this.editor.takeDraft();
-    this.tui.requestRender();
-    const before = state.error;
+    this.draft("");
     await this.session.send(intent.text, intent.content);
     const after = this.session.snapshot();
-    if (
-      after.status !== "online" ||
-      (after.error !== undefined && after.error !== before)
-    ) {
-      this.editor.restoreDraft(raw);
-      this.tui.requestRender();
-    }
+    const failed = after.error !== undefined && after.error !== state.error;
+    if ((after.status !== "online" || failed) && !this.editor.getText())
+      this.draft(raw);
   }
 
-  private dialog<T extends DockDialog>(
-    name: string,
-    key: unknown,
-    create: () => T,
-  ): T {
-    const cached = this.dialogs.get(name);
-    if (cached && cached.key === key) return cached.dialog as T;
-    cached?.dialog.dispose?.();
-    const dialog = create();
-    this.dialogs.set(name, { key, dialog });
-    return dialog;
-  }
-
-  private drop(name: string): void {
-    const cached = this.dialogs.get(name);
-    if (!cached) return;
-    cached.dialog.dispose?.();
-    this.dialogs.delete(name);
-  }
-
-  private approvalDialog(request: Approval, state: Snapshot): DockDialog {
-    return this.dialog("approval", request, () =>
-      request.name === "AskUserQuestion" &&
-      isAskUserQuestions(request.input.questions)
-        ? new QuestionDialog(
-            request.input.questions,
-            (answers) =>
-              this.session.decide(request, {
-                behavior: "allow",
-                updatedInput: { ...request.input, answers },
-              }),
-            () =>
-              this.session.decide(request, {
-                behavior: "deny",
-                message: "Question dismissed",
-              }),
-          )
-        : new ApprovalDialog(
-            request,
-            this.session,
-            state.device?.workingDirectory ?? "",
-            () => Math.max(0, this.session.snapshot().approvals.length - 1),
-          ),
-    );
-  }
-
-  private activeDialog(state: Snapshot): DockDialog | undefined {
-    const render = () => this.tui.requestRender();
-    const [request] = state.approvals;
-    const question = state.question;
-    const picker = state.picker;
-    let active: DockDialog | undefined;
-    const claim = (dialog: DockDialog) => {
-      active ??= dialog;
-    };
-    if (request) claim(this.approvalDialog(request, state));
-    else this.drop("approval");
-    if (question)
-      claim(
-        this.dialog(
-          "question",
-          question.toolCallId,
-          () =>
-            new QuestionDialog(
-              question.questions,
-              (answers) => void this.session.answer(question, answers),
-              () => void this.session.answer(question),
-            ),
-        ),
-      );
-    else this.drop("question");
-    if (state.login)
-      claim(
-        this.dialog(
-          "login",
-          true,
-          () =>
-            new LoginDialog(
-              this.options.loginFlow ??
-                defaultLoginFlow(this.options.openUrl ?? (() => {})),
-              () => this.session.closeLogin(),
-              render,
-            ),
-        ),
-      );
-    else this.drop("login");
-    if (state.help)
-      claim(
-        this.dialog(
-          "help",
-          true,
-          () =>
-            new HelpDialog(sessionCommands(state.device?.raw), () =>
-              this.session.closeHelp(),
-            ),
-        ),
-      );
-    else this.drop("help");
-    if (picker?.kind === "model") {
-      const selector = this.dialog(
-        "picker",
-        "model",
-        () =>
-          new ModelSelector({
-            select: (selection) => void this.session.selectModel(selection),
-            cancel: () => this.session.closePicker(),
-            refresh: () => this.session.refreshModelPicker(),
-          }),
-      );
-      selector.update(state);
-      claim(selector);
-    } else if (picker?.kind === "agents")
-      claim(
-        this.dialog(
-          "picker",
-          "agents",
-          () => new AgentSelector(this.session, state.agentId ?? "", render),
-        ),
-      );
-    else if (picker?.kind === "resume")
-      claim(
-        this.dialog(
-          "picker",
-          "resume",
-          () =>
-            new ConversationSelector(
-              this.session,
-              state.agentId ?? "",
-              state.agentName,
-              render,
-            ),
-        ),
-      );
-    else this.drop("picker");
-    if (state.skills) {
-      const skills = this.dialog(
-        "skills",
-        true,
-        () => new SkillsDialog(this.session),
-      );
-      skills.update(state.skills);
-      claim(skills);
-    } else this.drop("skills");
-    const memory = state.memory;
-    if (memory)
-      claim(
-        this.dialog(
-          "memory",
-          memory.entries,
-          () =>
-            new MemoryViewer(memory.entries, () => this.session.closeMemory()),
-        ),
-      );
-    else this.drop("memory");
-    return active;
-  }
-
-  private rememberDiffs(state: Snapshot): void {
-    for (const approval of state.approvals) {
-      const id = approval.context?.toolCallId;
-      const previews = approval.context?.diffs as DiffPreview[] | undefined;
-      if (!id || !previews?.length || this.serverDiffs.has(id)) continue;
-      this.serverDiffs.set(id, previewDiffs(previews));
-      if (this.serverDiffs.size > SERVER_DIFF_CACHE) {
-        const oldest = this.serverDiffs.keys().next().value;
-        if (oldest !== undefined) this.serverDiffs.delete(oldest);
+  private activeDialog(state: Snapshot): HostedDialog | undefined {
+    let active: HostedDialog | undefined;
+    for (const [name, keyOf, make] of DIALOGS) {
+      const key = keyOf(state);
+      const cached = this.dialogs.get(name);
+      if (cached && cached[0] !== key) {
+        cached[1].dispose?.();
+        this.dialogs.delete(name);
       }
+      if (key === undefined) continue;
+      if (!this.dialogs.has(name))
+        this.dialogs.set(name, [key, make(this.host, state)]);
+      active ??= this.dialogs.get(name)?.[1];
     }
+    active?.update?.(state);
+    return active;
   }
 
   private sync(): void {
     const state = this.session.snapshot();
-    if (state.epoch !== this.epoch) {
-      if (this.epoch !== -1) {
-        this.transcript.reset();
-        this.tui.resetTextSelection();
-      }
-      this.epoch = state.epoch;
+    if (state.epoch !== this.epoch && this.epoch !== -1) {
+      this.transcript.reset();
+      this.tui.resetTextSelection();
     }
-    this.rememberDiffs(state);
-    this.transcript.setItems(
-      presentTranscript(state, {
-        lifecycle: this.session.rowLifecycle,
-        approvedArguments: this.session.approvedArguments,
-        initialName: this.options.initialName,
-      }),
-    );
-    this.queue.setRows(presentQueue(state));
-    const streaming = isStreaming(state);
-    const interrupting =
-      state.turnActive && state.activity === "Interrupt requested";
-    if (streaming && !this.streamStart) {
+    this.epoch = state.epoch;
+    this.transcript.sync(state);
+    this.editor.setCommands(sessionCommands(state.device?.raw));
+    const busy = state.turnActive && state.activity !== "Interrupted";
+    if (!busy) this.streamStart = 0;
+    else if (!this.streamStart) {
       this.streamStart = Date.now();
       this.verb = getRandomThinkingVerb();
-    } else if (!streaming && !interrupting) this.streamStart = 0;
-    this.status.setModel({
-      streaming,
-      interrupting,
-      agentName: state.agentName ?? this.options.initialName,
-      verb: this.verb,
-      startedAt: this.streamStart || Date.now(),
-      bytes: state.turnBytes,
-      activity: state.activity?.startsWith("Resumed")
-        ? state.activity
-        : undefined,
-    });
-    if (state.device?.permissionMode === this.requestedMode)
-      this.requestedMode = undefined;
-    const footer = presentFooter(
-      state,
-      this.session.modelDisplayName,
-      this.options.initialName,
-    );
-    this.footer.setModel(
-      this.requestedMode
-        ? { ...footer, permissionMode: this.requestedMode }
-        : footer,
-    );
+    }
+    const mode = state.device?.permissionMode ?? "standard";
+    const high = /high|max/.test(sessionDisplayEffort(state) ?? "");
+    const effort = high ? "accent" : "faint";
+    const border = mode === "standard" ? effort : (MODES[mode]?.[1] ?? effort);
+    this.editor.borderColor = (text) => theme.fg(border, text);
     const target = this.activeDialog(state) ?? this.editor;
-    if (this.slot.current !== target) {
-      this.slot.set(target);
-      this.tui.setFocus(target);
-    }
-    const animate = this.running && (streaming || interrupting);
+    if (this.slot !== target) this.tui.setFocus(target);
+    this.slot = target;
+    const animate = this.running && busy;
     if (animate && !this.spinner)
-      this.spinner = setInterval(() => {
-        this.status.tick();
-        this.tui.requestRender();
-      }, SPINNER_MS);
-    else if (!animate && this.spinner) {
-      clearInterval(this.spinner);
-      this.spinner = undefined;
-    }
+      this.spinner = setInterval(() => this.tui.requestRender(), 100);
+    else if (!animate) clearInterval(this.spinner);
+    if (!animate) this.spinner = undefined;
     if (this.running) this.tui.requestRender();
   }
 }
