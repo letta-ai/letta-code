@@ -21,6 +21,7 @@ import {
   isExternalCodingAgentType,
   parseExternalCodingAgentId,
   resolveExternalCodingAgentSecretEnv,
+  resolveExternalSkillRoots,
   scrubExternalWorkerResult,
 } from "@/tools/impl/external-coding-agent";
 import { trackExternalFollowupCompletion } from "@/tools/impl/external-coding-agent-task";
@@ -177,6 +178,15 @@ export async function handleSubagentMessageCommand(
       const cloudSkillRepositories = nativeSessionOwner(
         command.agent_id,
       )?.cloudSkillRepositories;
+      const cwd = getCurrentWorkingDirectory();
+      const skillRoots =
+        target.type === "codex" || target.type === "claude-code"
+          ? resolveExternalSkillRoots(
+              cwd,
+              parent.agentId,
+              cloudSkillRepositories,
+            )
+          : undefined;
       const traceContext = {
         parent_agent_id: parent.agentId,
         parent_conversation_id: parent.conversationId,
@@ -224,9 +234,9 @@ export async function handleSubagentMessageCommand(
                     sessionId: target.sessionId,
                     prompt: command.message,
                     parentAgentId: command.runtime.agent_id,
-                    cwd: getCurrentWorkingDirectory(),
+                    cwd,
                     mcpReminder: worker?.mcpReminder,
-                    cloudSkillRepositories,
+                    skillRoots,
                     beforeStart: async () => {
                       captureReservation = await (
                         deps.reserveCapture ?? reserveNativeSessionCapture
@@ -248,9 +258,9 @@ export async function handleSubagentMessageCommand(
                     threadId: target.sessionId,
                     prompt: command.message,
                     parentAgentId: command.runtime.agent_id,
-                    cwd: getCurrentWorkingDirectory(),
+                    cwd,
                     mcpReminder: worker?.mcpReminder,
-                    cloudSkillRepositories,
+                    skillRoots,
                     beforeStart: async () => {
                       captureReservation = await (
                         deps.reserveCapture ?? reserveNativeSessionCapture

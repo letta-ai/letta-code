@@ -28,6 +28,42 @@ const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 beforeAll(() => settingsManager.initialize());
 afterEach(() => clearNativeSessionCaptureForTests());
 
+test("Codex receives only configured repository and parent memory roots", async () => {
+  const parentAgentId = `agent-${randomUUID()}`;
+  const memory = getScopedMemoryFilesystemRoot(parentAgentId);
+  mkdirSync(memory, { recursive: true });
+  try {
+    const result = await runExternalCodingAgent(
+      {
+        type: "codex",
+        parentAgentId,
+        cloudSkillRepositories: ["checkout"],
+        prompt: "inspect",
+      },
+      {
+        runPreflight: async () => ({
+          exitCode: 0,
+          stdout: "codex-cli 0.151.0",
+          stderr: "",
+        }),
+        runCodexTurn: async ({ skillRoots }) => ({
+          agentId: parentAgentId,
+          report: JSON.stringify(skillRoots),
+          success: true,
+        }),
+      },
+    );
+    expect(result.success).toBe(true);
+    expect(JSON.parse(result.report)).toEqual([
+      "/root/workspace/checkout/.agents/skills",
+      "/root/workspace/checkout/.skills",
+      join(memory, "skills"),
+    ]);
+  } finally {
+    rmSync(memory, { recursive: true, force: true });
+  }
+});
+
 describe("external coding agent commands", () => {
   test("builds Claude Code JSON invocation with safe root-compatible permissions", () => {
     const command = buildExternalCodingAgentCommand({

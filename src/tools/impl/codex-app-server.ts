@@ -3,7 +3,6 @@ import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { SubagentResult } from "@/agent/subagents";
 import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
-import { cloudRepositoryRoots } from "@/utils/cloud-repository-roots";
 import { confirmProcessExit } from "@/utils/confirm-process-exit";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import {
@@ -19,7 +18,7 @@ import {
   turnFailureMessage,
   turnReport,
 } from "./codex-app-server-payloads";
-import { registerCodexRepositorySkills } from "./codex-repository-skills";
+import { registerCodexSkillRoots } from "./codex-repository-skills";
 import {
   waitForRejectedCodexSteer,
   withCodexSteerReceipt,
@@ -108,7 +107,7 @@ export interface CodexTurnOptions
   prompt: string;
   parentAgentId: string;
   cwd: string;
-  cloudSkillRepositories?: string[];
+  skillRoots?: readonly string[];
   model?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
@@ -631,8 +630,8 @@ async function createSession(
       void transport.exited
         ?.finally(() => trace?.close())
         .catch(() => undefined);
-    refreshRepositorySkills = await registerCodexRepositorySkills(
-      cloudRepositoryRoots(options.cloudSkillRepositories),
+    refreshRepositorySkills = await registerCodexSkillRoots(
+      options.skillRoots ?? [],
       (extraRoots) => client.request("skills/extraRoots/set", { extraRoots }),
     );
     const method = options.resumeThreadId ? "thread/resume" : "thread/start";

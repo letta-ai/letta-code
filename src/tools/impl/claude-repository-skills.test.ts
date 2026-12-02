@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stageClaudeRepositorySkills } from "./claude-repository-skills";
+import { stageClaudeSkillRoots } from "./claude-repository-skills";
 
 test.skipIf(process.platform === "win32")(
   "Claude skill overlays resolve after a late checkout",
@@ -10,18 +10,18 @@ test.skipIf(process.platform === "win32")(
     const scratch = await mkdtemp(join(tmpdir(), "claude-late-repo-"));
     const repo = join(scratch, "repo");
     try {
-      const staged = await stageClaudeRepositorySkills([repo]);
+      const target = join(repo, ".agents", "skills");
+      const staged = await stageClaudeSkillRoots([target]);
       try {
-        const target = join(repo, ".agents", "skills");
         const links = staged.directories.map((dir) =>
           join(dir, ".claude", "skills"),
         );
-        expect(links).toHaveLength(2);
+        expect(links).toHaveLength(1);
         await mkdir(target, { recursive: true });
         const resolved = await Promise.allSettled(
           links.map((link) => realpath(link)),
         );
-        expect(resolved[1]).toEqual({
+        expect(resolved[0]).toEqual({
           status: "fulfilled",
           value: await realpath(target),
         });
@@ -39,7 +39,7 @@ test("Claude skips missing skills directories on Windows", async () => {
   const platform = process.platform;
   try {
     Object.defineProperty(process, "platform", { value: "win32" });
-    const staged = await stageClaudeRepositorySkills([join(scratch, "repo")]);
+    const staged = await stageClaudeSkillRoots([join(scratch, "repo")]);
     try {
       expect(staged.directories).toEqual([]);
     } finally {

@@ -1,4 +1,3 @@
-import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { MessageCreateParams as ConversationMessageCreateParams } from "@letta-ai/letta-client/resources/conversations/messages";
 import { getRuntimeContext } from "@/runtime-context";
@@ -15,7 +14,7 @@ import {
   getSkillSources,
   getSkillsDirectory,
 } from "./context";
-import { resolveScopedMemoryDir } from "./memory-filesystem";
+import { getMemorySkillsDirs } from "./memory-skill-roots";
 import {
   discoverSharedMemorySkills,
   invalidateAttachedRepositoriesCache,
@@ -280,30 +279,6 @@ export function buildClientSkillsUpdateReminder(
       : ["(none)"]),
     "</system-reminder>",
   ].join("\n");
-}
-
-function getMemorySkillsDirs(agentId?: string): string[] {
-  const dirs = new Set<string>();
-
-  const scopedMemoryDir = resolveScopedMemoryDir({ agentId });
-  if (
-    scopedMemoryDir &&
-    scopedMemoryDir.trim().length > 0 &&
-    existsSync(scopedMemoryDir)
-  ) {
-    dirs.add(join(scopedMemoryDir.trim(), "skills"));
-  } else {
-    const fallbackMemoryDir = (
-      process.env.LETTA_MEMORY_DIR ||
-      process.env.MEMORY_DIR ||
-      ""
-    ).trim();
-    if (fallbackMemoryDir) {
-      dirs.add(join(fallbackMemoryDir, "skills"));
-    }
-  }
-
-  return Array.from(dirs);
 }
 
 async function discoverMemorySkills(

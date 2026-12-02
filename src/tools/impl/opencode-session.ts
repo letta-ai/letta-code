@@ -14,6 +14,7 @@ interface OpenCodeTurnOptions {
   prompt: string;
   parentAgentId: string;
   cwd: string;
+  skillRoots?: readonly string[];
   model?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
@@ -167,8 +168,17 @@ async function createSession(
   env: NodeJS.ProcessEnv,
 ): Promise<Session> {
   const model = parseOpenCodeModel(options.model);
+  let inlineConfig = env.OPENCODE_CONFIG_CONTENT;
+  if (options.skillRoots?.length) {
+    const parse = typeof Bun === "undefined" ? JSON.parse : Bun.JSONC.parse;
+    inlineConfig = JSON.stringify({
+      ...(parse(inlineConfig || "{}") as object),
+      skills: { paths: options.skillRoots },
+    });
+  }
   const server = new OpenCodeServer(options.cwd, {
     ...env,
+    OPENCODE_CONFIG_CONTENT: inlineConfig,
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
     LETTA_PARENT_AGENT_ID: options.parentAgentId,

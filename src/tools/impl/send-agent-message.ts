@@ -38,10 +38,12 @@ import {
   type ExternalWorkerResumeEnvDependencies,
   parseExternalCodingAgentId,
   resolveExternalCodingAgentSecretEnv,
+  resolveExternalSkillRoots,
   scrubExternalWorkerResult,
 } from "./external-coding-agent";
 import { trackExternalFollowupCompletion } from "./external-coding-agent-task";
 import {
+  getNativeSessionOwner,
   type NativeSessionCaptureReservation,
   reportNativeSessionCaptureFailure,
   reserveNativeSessionCapture,
@@ -245,6 +247,21 @@ export async function send_agent_message(
           status: "success",
         };
       }
+      const cwd = getCurrentWorkingDirectory();
+      const source =
+        externalTarget.type === "claude-code" ? "claude_code" : "codex";
+      const owner =
+        externalTarget.type === "claude-code" || externalTarget.type === "codex"
+          ? getNativeSessionOwner(source, externalTarget.sessionId)
+          : undefined;
+      const skillRoots =
+        externalTarget.type === "cursor"
+          ? undefined
+          : resolveExternalSkillRoots(
+              cwd,
+              parentScope.agentId,
+              owner?.cloudSkillRepositories,
+            );
       if (
         externalTarget.type === "opencode" ||
         externalTarget.type === "cursor"
@@ -253,7 +270,8 @@ export async function send_agent_message(
           sessionId: externalTarget.sessionId,
           prompt: args.message,
           parentAgentId: parentScope.agentId,
-          cwd: getCurrentWorkingDirectory(),
+          cwd,
+          skillRoots,
           signal: args.signal,
         };
         const secrets =
@@ -338,7 +356,8 @@ export async function send_agent_message(
               threadId: externalTarget.sessionId,
               prompt: args.message,
               parentAgentId: parentScope.agentId,
-              cwd: getCurrentWorkingDirectory(),
+              cwd,
+              skillRoots,
               mcpReminder: worker.mcpReminder,
               signal: args.signal,
               beforeStart: async () => {
@@ -429,7 +448,8 @@ export async function send_agent_message(
             sessionId: externalTarget.sessionId,
             prompt: args.message,
             parentAgentId: parentScope.agentId,
-            cwd: getCurrentWorkingDirectory(),
+            cwd,
+            skillRoots,
             mcpReminder: worker.mcpReminder,
             signal: args.signal,
             beforeStart: async () => {

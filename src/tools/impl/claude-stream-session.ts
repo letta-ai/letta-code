@@ -6,10 +6,9 @@ import {
   type RunningSubagentProcess,
   spawnManagedWorkloadProcess,
 } from "@/agent/subagents/subagent-process";
-import { cloudRepositoryRoots } from "@/utils/cloud-repository-roots";
 import { confirmProcessExit } from "@/utils/confirm-process-exit";
 import { withNativeCliPath } from "@/utils/native-cli-env";
-import { stageClaudeRepositorySkills } from "./claude-repository-skills";
+import { stageClaudeSkillRoots } from "./claude-repository-skills";
 import {
   CLAUDE_CONTROL_RESPONSE_TIMEOUT_MS,
   CLAUDE_INTERRUPT_ACK_TIMEOUT_ERROR,
@@ -449,14 +448,10 @@ async function launchSession(
   const trace = deps.createTransport
     ? undefined
     : await traceClaudeLaunch(options.traceContext, env, sessionId);
-  let skills:
-    | Awaited<ReturnType<typeof stageClaudeRepositorySkills>>
-    | undefined;
+  let skills: Awaited<ReturnType<typeof stageClaudeSkillRoots>> | undefined;
   let transport: ClaudeSessionTransport;
   try {
-    skills = await stageClaudeRepositorySkills(
-      cloudRepositoryRoots(options.cloudSkillRepositories),
-    );
+    skills = await stageClaudeSkillRoots(options.skillRoots ?? []);
     transport = (deps.createTransport ?? createTransport)({
       args: buildClaudeStreamArgs({
         model: options.model,

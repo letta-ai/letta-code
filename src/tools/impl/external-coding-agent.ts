@@ -1,8 +1,12 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { existsSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { ACTING_USER_ID_ENV } from "@/agent/acting-user";
 import { getConversationId } from "@/agent/context";
+import { getMemorySkillsDirs } from "@/agent/memory-skill-roots";
 import { buildParentMemoryNote } from "@/agent/parent-memory-note";
+import { PROJECT_SKILLS_DIR, SKILLS_DIR } from "@/agent/skills";
 import type { SubagentConfig, SubagentResult } from "@/agent/subagents";
 import { getCurrentSubagentDepth } from "@/agent/subagents/subagent-depth";
 import {
@@ -28,6 +32,7 @@ import {
   scrubSecretsFromString,
 } from "@/tools/secret-substitution";
 import type { SubagentStartupErrorCode } from "@/types/subagent-protocol";
+import { cloudRepositoryRoots } from "@/utils/cloud-repository-roots";
 import { debugLog } from "@/utils/debug";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
@@ -574,6 +579,36 @@ export function scrubWorkerListeners(
   };
 }
 
+export function resolveExternalSkillRoots(
+  cwd: string,
+  parentAgentId: string,
+  cloudSkillRepositories?: readonly string[],
+): string[] {
+  const repositories = cloudRepositoryRoots(cloudSkillRepositories);
+  if (repositories.length === 0) {
+    let directory = resolve(cwd);
+    while (!existsSync(join(directory, ".git"))) {
+      const parent = dirname(directory);
+      if (parent === directory) {
+        directory = resolve(cwd);
+        break;
+      }
+      directory = parent;
+    }
+    repositories.push(directory);
+  }
+  return [
+    ...new Set([
+      ...repositories.flatMap((repo) =>
+        [PROJECT_SKILLS_DIR, SKILLS_DIR].map((directory) =>
+          join(repo, directory),
+        ),
+      ),
+      ...getMemorySkillsDirs(parentAgentId),
+    ]),
+  ];
+}
+
 export async function runExternalCodingAgent(
   options: ExternalCodingAgentRunOptions,
   deps: ExternalCodingAgentDependencies = {},
@@ -589,6 +624,14 @@ export async function runExternalCodingAgent(
     mcpReminder,
   };
   const cwd = options.cwd ?? getCurrentWorkingDirectory();
+  const skillRoots =
+    options.type === "cursor"
+      ? []
+      : resolveExternalSkillRoots(
+          cwd,
+          options.parentAgentId,
+          options.cloudSkillRepositories,
+        );
   const captureActingUserId =
     options.actingUserId !== undefined
       ? options.actingUserId
@@ -699,7 +742,7 @@ export async function runExternalCodingAgent(
             prompt: options.prompt,
             parentAgentId: options.parentAgentId,
             cwd,
-            cloudSkillRepositories: options.cloudSkillRepositories,
+            skillRoots,
             model: options.model,
             mcpReminder: options.mcpReminder,
             signal: options.signal,
@@ -767,7 +810,7 @@ export async function runExternalCodingAgent(
             prompt: options.prompt,
             parentAgentId: options.parentAgentId,
             cwd,
-            cloudSkillRepositories: options.cloudSkillRepositories,
+            skillRoots,
             model: options.model,
             mcpReminder: options.mcpReminder,
             signal: options.signal,
