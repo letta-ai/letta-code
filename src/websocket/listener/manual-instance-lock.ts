@@ -7,6 +7,9 @@ import {
   getProcessCommand,
   getProcessStartTime,
   isPidReusedByNonLetta,
+  isProcessAlive,
+  isSameProcessRunning,
+  processIdentityOf,
 } from "@/utils/process-liveness";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 
@@ -75,15 +78,6 @@ function hasErrorCode(error: unknown, code: string): boolean {
   );
 }
 
-function defaultIsProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return !hasErrorCode(error, "ESRCH");
-  }
-}
-
 function getDefaultBootTimeMs(): number {
   return Date.now() - uptime() * 1000;
 }
@@ -92,11 +86,15 @@ async function isOwnerAlive(
   record: ManualListenerLockRecord,
   deps: ManualListenerLockDeps,
 ): Promise<boolean> {
-  if (!deps.isProcessAlive(record.pid)) return false;
-  if (record.started) {
-    const started = await deps.getProcessStartTime(record.pid);
-    return started === null || started === record.started;
+  if (
+    !(await isSameProcessRunning(processIdentityOf(record), {
+      isProcessAlive: deps.isProcessAlive,
+      getProcessStartTime: deps.getProcessStartTime,
+    }))
+  ) {
+    return false;
   }
+  if (record.started) return true;
   const acquiredAtMs = Date.parse(record.acquiredAt);
   if (
     !Number.isFinite(acquiredAtMs) ||
@@ -297,7 +295,7 @@ export async function acquireManualListenerLock(
     lockRoot: getManualListenerLockRoot(),
     processId: process.pid,
     ownerToken: randomUUID(),
-    isProcessAlive: defaultIsProcessAlive,
+    isProcessAlive,
     bootTimeMs: getDefaultBootTimeMs(),
     getProcessCommand,
     getOwnProcessStartTime,
@@ -306,14 +304,13 @@ export async function acquireManualListenerLock(
   };
   const listenerLockDir = path.join(deps.lockRoot, "listeners");
   const lockPath = path.join(listenerLockDir, `manual-${scopeHash}.lock`);
-  const started = (await deps.getOwnProcessStartTime()) ?? undefined;
+  const started = await deps.getOwnProcessStartTime();
   const ownerRecord: ManualListenerLockRecord = {
     version: 1,
-    pid: deps.processId,
+    ...processIdentityOf({ pid: deps.processId, started }),
     ownerToken: deps.ownerToken,
     acquiredAt: new Date().toISOString(),
     scopeHash,
-    ...(started ? { started } : {}),
   };
   const ownerContents = JSON.stringify(ownerRecord);
 

@@ -653,7 +653,7 @@ async function main(): Promise<void> {
   }
   if (values.cloud || values.connect) {
     await initTerminalTheme().catch(() => undefined);
-    const { runAttachedTui } = await import("@/tui/run-tui");
+    const { runAttachedTui } = await import("@/cli/app/run-tui");
     return runAttachedTui(values).catch((error: Error) => {
       console.error(error.message);
       process.exitCode = 1;

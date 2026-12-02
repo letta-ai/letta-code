@@ -35,6 +35,7 @@ export interface CloudSchedule {
   message: { messages?: CloudScheduleMessage[] } & Record<string, unknown>;
   schedule: CloudScheduleSpec;
   next_scheduled_time: string | null;
+  status?: "active" | "paused" | "completed";
   use_sandbox: boolean;
   target_device_id?: string | null;
   created_at?: string;

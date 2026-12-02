@@ -19,6 +19,23 @@ const CONFIG: SdkSpawnerConfig = {
   resolveModel: (id) => (id === "sonnet" ? "anthropic/claude-sonnet-5" : null),
 };
 
+const GOOGLE_HIGH_EFFORT = {
+  reasoning: { reasoning_effort: "high" },
+  thinking_config: { thinking_level: "HIGH" },
+};
+
+function usage(total: number, promptTokens?: number): SdkStreamMessage {
+  return {
+    type: "stream_event",
+    event: {
+      message_type: "usage_statistics",
+      total_tokens: total,
+      prompt_tokens: promptTokens,
+      completion_tokens: 0,
+    },
+  };
+}
+
 function request(options: SubagentRequest["options"] = {}): SubagentRequest {
   return { prompt: "inspect the repository", options, callIndex: 0 };
 }
@@ -117,13 +134,22 @@ describe("createSdkSpawner", () => {
     const client = fakeClient([
       { type: "result", success: true, result: "done" },
     ]);
-    const outcome = await createSdkSpawner(client, {
+    const parentModelSettings = {
+      temperature: 0.2,
+      reasoning_effort: "medium",
+      effort: "high",
+      reasoning: Object.freeze({ reasoning_effort: "max" }),
+      thinking: { type: "disabled" },
+    };
+    const spawner = createSdkSpawner(client, {
       ...CONFIG,
       cwd: "/repo",
       permissionMode: "strict",
-      parentModelSettings: { temperature: 0.2, reasoning_effort: "medium" },
+      localModelCatalog: true,
+      parentModelSettings: Object.freeze(parentModelSettings),
       parentContextWindowLimit: 64_000,
-    })(
+    });
+    const outcome = await spawner(
       request({
         label: "review:a",
         effort: "low",
@@ -148,14 +174,57 @@ describe("createSdkSpawner", () => {
       toolset: { base: "none", include: ["Read"] },
       skillSources: [],
       cwd: "/repo",
-      modelSettings: { temperature: 0.2, reasoning_effort: "low" },
       contextWindowLimit: 64_000,
       disableMemoryGuard: true,
+    });
+    expect(client.calls[0]?.options.modelSettings).toEqual({
+      temperature: 0.2,
+      reasoning_effort: "low",
     });
     expect(String(client.calls[0]?.options.system)).toContain(
       "Only look at src/.",
     );
+    await spawner(request(), new AbortController().signal);
+    expect(client.calls[1]?.options.modelSettings).toEqual(parentModelSettings);
   });
+
+  test.each([
+    ["anthropic/claude-sonnet-5", "anthropic", { effort: "high" }],
+    ["lc-bedrock/claude-sonnet-5", "bedrock", { effort: "high" }],
+    ["lc-moonshot/kimi-k2.5", "moonshot", { reasoning_effort: "high" }],
+    ["lc-zai/glm-5.3", "zai", { reasoning_effort: "high" }],
+    ["lc-zai-coding/glm-5.3", "zai_coding", { reasoning_effort: "high" }],
+    ["lc-xai/grok-4", "xai", { reasoning: { reasoning_effort: "high" } }],
+    [
+      "openai/gpt-5.6-luna",
+      "openai",
+      { reasoning: { reasoning_effort: "high" } },
+    ],
+    [
+      "lc-openrouter/anthropic/claude-sonnet-5",
+      "openrouter",
+      { reasoning: { reasoning_effort: "high" } },
+    ],
+    ["lc-gemini/gemini-2.5-pro", "google_ai", GOOGLE_HIGH_EFFORT],
+    ["google_vertex/gemini-2.5-pro", "google_vertex", GOOGLE_HIGH_EFFORT],
+  ])(
+    "uses the SDK settings for %s",
+    async (model, provider, effortSettings) => {
+      const client = fakeClient([
+        { type: "result", success: true, result: "" },
+      ]);
+      await createSdkSpawner(client, {
+        ...CONFIG,
+        resolveModel: () => model,
+        parentModelSettings: { temperature: 0.2, effort: "low" },
+      })(request({ model, effort: "high" }), new AbortController().signal);
+      expect(client.calls[0]?.options.modelSettings).toEqual({
+        provider_type: provider,
+        parallel_tool_calls: true,
+        ...effortSettings,
+      });
+    },
+  );
 
   test("requests guard bypass for every SDK worker without changing parent settings", async () => {
     const client = fakeClient([{ type: "result", success: true, result: "" }]);
@@ -496,34 +565,48 @@ describe("createSdkSpawner", () => {
       allowedTools: [],
       outputFormat: { type: "json_schema", schema },
     });
-  });
-
-  test("schema returns the validated SDK value and takes precedence over json", async () => {
-    const schema = {
-      type: "object",
-      required: ["findings"],
-      properties: {
-        findings: { type: "array", items: { type: "string" } },
-      },
-    };
-    const client = fakeClient([
-      {
-        type: "result",
-        success: true,
-        result: '{"bugs":["wrong shape"]}',
-        structuredOutput: { findings: ["real"] },
-      },
-    ]);
-    const result = await createSdkSpawner(client, CONFIG)(
-      request({ schema, json: true }),
-      new AbortController().signal,
-    );
-    expect(result.value).toEqual({ findings: ["real"] });
-    expect(client.calls[0]?.options).toMatchObject({
-      outputFormat: { type: "json_schema", schema },
-    });
     expect(client.calls[0]?.options.system).not.toContain("single JSON value");
   });
+
+  test.each([undefined, true, false])(
+    "preserves the completed text or validated schema value (budget case=%s)",
+    async (budgetCase) => {
+      const schema = budgetCase === false ? undefined : { type: "object" };
+      const budget = new AbortController();
+      const value = { findings: ["real"] };
+      const client = fakeClient([
+        ...(schema
+          ? streamedToolCall("out", "StructuredOutput", JSON.stringify(value))
+          : []),
+        usage(100_000, 100_000),
+        {
+          type: "result",
+          success: true,
+          result: "done",
+          structuredOutput: value,
+        },
+      ]);
+      const outcome = await createSdkSpawner(client, {
+        ...CONFIG,
+        model: "anthropic/claude-sonnet-4-5",
+      })(
+        request({ schema, json: Boolean(schema) }),
+        new AbortController().signal,
+        budgetCase === undefined
+          ? undefined
+          : {
+              budgetSignal: budget.signal,
+              onUsage: () => budget.abort(new Error("budget exceeded")),
+            },
+      );
+      expect(outcome).toMatchObject({
+        failed: false,
+        value: schema ? value : "done",
+        totalTokens: 100_000,
+        costUsd: 0.3,
+      });
+    },
+  );
 
   test("schema exhaustion records validation detail as a failed outcome", async () => {
     const client = fakeClient([
@@ -560,10 +643,6 @@ describe("createSdkSpawner", () => {
   });
 
   test("sums usage_statistics stream events into totalTokens, even on an early stop", async () => {
-    const usage = (total: number) => ({
-      type: "stream_event",
-      event: { message_type: "usage_statistics", total_tokens: total },
-    });
     const done = await createSdkSpawner(
       fakeClient([
         usage(1_000),
@@ -596,10 +675,6 @@ describe("createSdkSpawner", () => {
   });
 
   test("reports cumulative usage live through the onUsage hook", async () => {
-    const usage = (total: number) => ({
-      type: "stream_event",
-      event: { message_type: "usage_statistics", total_tokens: total },
-    });
     const seen: number[] = [];
     const outcome = await createSdkSpawner(
       fakeClient([

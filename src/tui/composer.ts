@@ -1,55 +1,86 @@
 import {
+  type AutocompleteSuggestions,
+  CombinedAutocompleteProvider,
   Editor,
-  type EditorOptions,
-  type EditorTheme,
   getKeybindings,
+  type SlashCommand,
   type TUI,
 } from "@earendil-works/pi-tui";
+import { sanitizeLine } from "@/tui/sanitize";
+import { selectListTheme, theme } from "@/tui/theme";
+
+const FILE_TOKEN = /(?:^|\s)@([^\s]*)$/;
+
+class SessionAutocomplete extends CombinedAutocompleteProvider {
+  constructor(
+    commands: SlashCommand[],
+    private readonly searchFiles: (query: string) => Promise<string[]>,
+  ) {
+    super(commands, process.cwd(), null);
+  }
+
+  override async getSuggestions(
+    lines: string[],
+    line: number,
+    col: number,
+    options: { signal: AbortSignal; force?: boolean },
+  ): Promise<AutocompleteSuggestions | null> {
+    const query = FILE_TOKEN.exec((lines[line] ?? "").slice(0, col))?.[1];
+    if (query === undefined) {
+      const before = (lines[line] ?? "").slice(0, col);
+      return /^\/\S*$/.test(before) && line === 0
+        ? super.getSuggestions(lines, line, col, options)
+        : null;
+    }
+    const paths = await this.searchFiles(query).catch(() => []);
+    if (options.signal.aborted || !paths.length) return null;
+    const items = paths.map(sanitizeLine).map((path) => ({
+      value: `@${path}`,
+      label: path.split("/").at(-1) || path,
+      description: path,
+    }));
+    return { prefix: `@${query}`, items };
+  }
+}
 
 export class ComposerEditor extends Editor {
   onSubmitText?: (text: string) => void;
+  private readonly commands: SlashCommand[] = [];
 
-  constructor(tui: TUI, theme: EditorTheme, options?: EditorOptions) {
-    super(tui, theme, options);
+  constructor(tui: TUI, searchFiles: (query: string) => Promise<string[]>) {
+    const editorTheme = {
+      borderColor: theme.faint,
+      selectList: selectListTheme(),
+    };
+    super(tui, editorTheme, { paddingX: 1 });
     this.disableSubmit = true;
+    this.setAutocompleteProvider(
+      new SessionAutocomplete(this.commands, searchFiles),
+    );
+  }
+
+  setCommands(commands: readonly { cmd: string; desc: string }[]): void {
+    const next = commands.map(({ cmd, desc }) => ({
+      name: cmd.replace(/^\//, ""),
+      description: sanitizeLine(desc),
+    }));
+    this.commands.splice(0, this.commands.length, ...next);
   }
 
   override handleInput(data: string): void {
-    if (
+    const submit =
       !data.includes("\x1b[200~") &&
-      getKeybindings().matches(data, "tui.input.submit")
-    ) {
-      const { line, col } = this.getCursor();
-      const current = this.getLines()[line] ?? "";
-      if (col > 0 && current[col - 1] === "\\") {
-        this.disableSubmit = false;
-        try {
-          super.handleInput(data);
-        } finally {
-          this.disableSubmit = true;
-        }
-        return;
-      }
-      if (
-        this.isShowingAutocomplete() &&
-        this.confirmAutocomplete() === "applied"
-      )
-        return;
+      getKeybindings().matches(data, "tui.input.submit");
+    const { line, col } = this.getCursor();
+    if (!submit) super.handleInput(data);
+    else if (col > 0 && this.getLines()[line]?.[col - 1] === "\\") {
+      this.disableSubmit = false;
+      super.handleInput(data);
+      this.disableSubmit = true;
+    } else if (
+      !this.isShowingAutocomplete() ||
+      this.confirmAutocomplete() !== "applied"
+    )
       this.onSubmitText?.(this.getExpandedText());
-      return;
-    }
-    super.handleInput(data);
-  }
-
-  isEmpty(): boolean {
-    return this.getText().length === 0;
-  }
-
-  takeDraft(): void {
-    this.setText("");
-  }
-
-  restoreDraft(text: string): void {
-    if (this.isEmpty()) this.setText(text);
   }
 }

@@ -1,8 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { initGitRepo } from "@/test-utils/temp-git-repo";
 import {
   startCheckout,
   waitForCheckouts,
@@ -37,23 +38,12 @@ async function fixture() {
   const directory = await mkdtemp(join(tmpdir(), "letta-checkout-real-"));
   directories.push(directory);
   const source = join(directory, "source");
-  await git(["init", "-b", "main", source]);
+  await mkdir(source, { recursive: true });
+  const repo = initGitRepo(source);
   await writeFile(join(source, ".gitattributes"), "memory.txt text eol=lf\n");
   await writeFile(join(source, "memory.txt"), "complete memory\n");
-  await git(["-C", source, "add", ".gitattributes", "memory.txt"]);
-  await git([
-    "-C",
-    source,
-    "-c",
-    "user.name=Test",
-    "-c",
-    "user.email=test@example.com",
-    "-c",
-    "commit.gpgsign=false",
-    "commit",
-    "-m",
-    "fixture",
-  ]);
+  repo.git("add", ".gitattributes", "memory.txt");
+  repo.git("commit", "-m", "fixture");
   return {
     directory,
     source,

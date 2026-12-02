@@ -5,7 +5,10 @@ import {
   getCachedAvailableModels,
   getCachedModelReasoningCapabilities,
 } from "@/agent/available-models";
-import { getReasoningTierOptionsFromCapabilities } from "@/agent/model";
+import {
+  getByokOpenAIReasoningTierOptions,
+  getReasoningTierOptionsFromCapabilities,
+} from "@/agent/model";
 import {
   type CatalogModel,
   models,
@@ -20,6 +23,7 @@ import {
 import { initializeModelCatalog } from "@/agent/remote-model-catalog";
 import { getBackend } from "@/backend";
 import { settingsManager } from "@/settings-manager";
+import { isOpenAICompatibleProxyModel } from "@/utils/openai-endpoint";
 import { isRecord } from "@/utils/type-guards";
 
 function printUsage(): void {
@@ -37,7 +41,7 @@ Options:
   --default            Use the agent default instead of the current conversation
   --agent <id>          Agent defaults; ignore the session conversation
   --conversation <id>   One conversation's model override (--conv is an alias)
-  --reasoning <level>   Use a level advertised by model list for this model
+  --reasoning <level>   Set a reasoning level supported by the selected model
   --model-settings <json>
                         Shallow-merge a JSON object into the target's current
                         model_settings, e.g. '{"temperature":0.2}'.
@@ -343,7 +347,21 @@ async function resolveSelection(model: string, reasoning?: string) {
     };
   }
   if (reasoning !== undefined) {
-    const levels = reasoningLevels(handle, updateArgs.context_window);
+    const contextWindow = updateArgs.context_window;
+    const advertisedLevels = reasoningLevels(handle, contextWindow);
+    const available = availableModel(handle);
+    const levels =
+      advertisedLevels.length === 0 &&
+      isOpenAICompatibleProxyModel(
+        available?.providerType,
+        available?.openAICompatibleProxy,
+      ) &&
+      !getCachedModelReasoningCapabilities()?.has(handle)
+        ? getByokOpenAIReasoningTierOptions(handle, {
+            contextWindow:
+              typeof contextWindow === "number" ? contextWindow : undefined,
+          }).flatMap(({ effort }) => (effort === null ? [] : [effort]))
+        : advertisedLevels;
     if (!levels.includes(reasoning)) {
       throw new Error(
         `Unsupported reasoning level '${reasoning}' for ${handle}. Supported: ${levels.join(", ") || "none advertised"}`,

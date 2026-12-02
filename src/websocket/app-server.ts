@@ -59,7 +59,7 @@ export interface AppServerListeningInfo {
 }
 
 export interface AppServerHandle extends AppServerListeningInfo {
-  close: () => Promise<void>;
+  close: (options?: { waitForHttpDrain?: boolean }) => Promise<void>;
 }
 
 export interface ParsedAppServerListenUrl {
@@ -403,7 +403,7 @@ export async function startAppServer(
 
   return {
     ...resolvedInfo,
-    close: async () => {
+    close: async ({ waitForHttpDrain = true } = {}) => {
       clearInterval(heartbeatInterval);
       if (options.openaiApi) {
         closeOpenAiBridgeRuntime();
@@ -415,8 +415,12 @@ export async function startAppServer(
         stopRuntime(runtime, true);
         setActiveRuntime(null);
       }
+      wss.close();
+      if (!waitForHttpDrain) {
+        server.close();
+        return;
+      }
       await new Promise<void>((resolve, reject) => {
-        wss.close();
         const timeout = setTimeout(resolve, 1000);
         server.close((serverError) => {
           clearTimeout(timeout);

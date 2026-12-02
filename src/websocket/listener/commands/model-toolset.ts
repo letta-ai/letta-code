@@ -2,9 +2,11 @@ import type WebSocket from "ws";
 import {
   getAvailableModelHandles,
   getCachedAvailableModels,
+  getCachedModelReasoningCapabilities,
 } from "@/agent/available-models";
 import {
   contextWindowToPreserveForModelSelection,
+  getByokOpenAIReasoningTierOptions,
   getModelInfo,
   models,
 } from "@/agent/model";
@@ -34,11 +36,15 @@ import {
 import { formatToolsetName } from "@/tools/toolset-labels";
 import type {
   ListModelsResponseMessage,
+  ListModelsResponseModelEntry,
   UpdateModelPayload,
   UpdateModelResponseMessage,
   UpdateToolsetResponseMessage,
 } from "@/types/protocol_v2";
-import { OPENAI_COMPATIBLE_PROXY_UPDATE_ARG } from "@/utils/openai-endpoint";
+import {
+  isOpenAICompatibleProxyModel,
+  OPENAI_COMPATIBLE_PROXY_UPDATE_ARG,
+} from "@/utils/openai-endpoint";
 import {
   createListenerAgentModContext,
   createListenerModEvents,
@@ -337,10 +343,49 @@ function resolveModelForUpdateBase(
   return null;
 }
 
+const PROXY_REASONING_ID_PREFIX = "proxy-reasoning:";
+
+function proxyReasoningVariants(
+  entry: ResolvedModelForUpdate,
+  proxyProviders: ReadonlySet<string>,
+  capabilities: ReturnType<typeof getCachedModelReasoningCapabilities>,
+) {
+  const providerName = entry.handle.split("/")[0];
+  if (
+    !isOpenAICompatibleProxyModel(
+      entry.updateArgs?.provider_type,
+      entry.updateArgs?.[OPENAI_COMPATIBLE_PROXY_UPDATE_ARG],
+    ) &&
+    !(providerName && proxyProviders.has(providerName))
+  ) {
+    return [];
+  }
+  const contextWindow = entry.updateArgs?.context_window;
+  return getByokOpenAIReasoningTierOptions(entry.handle, {
+    contextWindow:
+      typeof contextWindow === "number" ? contextWindow : undefined,
+    reasoningCapabilities: capabilities?.get(entry.handle),
+  }).map(({ effort }) => ({
+    ...entry,
+    id: `${PROXY_REASONING_ID_PREFIX}${effort ?? "default"}:${entry.id}`,
+    updateArgs: {
+      ...entry.updateArgs,
+      provider_type: "openai",
+      [OPENAI_COMPATIBLE_PROXY_UPDATE_ARG]: true,
+      reasoning_effort: effort,
+    },
+  }));
+}
+
 export async function resolveModelForUpdateWithInventory(
   payload: UpdateModelPayload,
 ): Promise<ResolvedModelForUpdate | null> {
-  const handle = payload.model_handle ?? payload.model_id;
+  const variantId = payload.model_id?.startsWith(PROXY_REASONING_ID_PREFIX)
+    ? payload.model_id
+    : undefined;
+  const baseId = variantId?.split(":").slice(2).join(":");
+  if (variantId && !baseId) return null;
+  const handle = payload.model_handle ?? baseId ?? payload.model_id;
   if (
     resolveBackendMode() === "api" &&
     isCloudServerUrl() &&
@@ -350,7 +395,18 @@ export async function resolveModelForUpdateWithInventory(
   ) {
     await getAvailableModelHandles();
   }
-  return resolveModelForUpdate(payload);
+  if (!variantId) return resolveModelForUpdate(payload);
+  const base = resolveModelForUpdateBase({ model_id: baseId });
+  if (!base || (payload.model_handle && payload.model_handle !== base.handle))
+    return null;
+  const providers = await listModelProviders().catch(() => []);
+  return (
+    proxyReasoningVariants(
+      base,
+      buildOpenAICompatibleProxyProviderNames(providers),
+      getCachedModelReasoningCapabilities(),
+    ).find(({ id }) => id === variantId) ?? null
+  );
 }
 
 export function resolveModelForUpdate(
@@ -654,40 +710,40 @@ export async function buildListModelsResponse(
   options: { forceRefresh?: boolean } = {},
 ): Promise<ListModelsResponseMessage> {
   const cloud = resolveBackendMode() === "api" && isCloudServerUrl();
+  const handles = getAvailableModelHandles(
+    options.forceRefresh === true ? { forceRefresh: true } : undefined,
+  );
+  const catalogRefresh = refreshModelCatalog(
+    options.forceRefresh === true ? { force: true } : undefined,
+  );
+  const providersRequest = options.forceRefresh
+    ? Promise.allSettled([handles, catalogRefresh]).then(() =>
+        listModelProviders(true),
+      )
+    : listModelProviders();
   const [handlesResult, providersResult] = await Promise.allSettled([
-    getAvailableModelHandles(
-      options.forceRefresh === true ? { forceRefresh: true } : undefined,
-    ),
-    listModelProviders(options.forceRefresh),
-    refreshModelCatalog(
-      options.forceRefresh === true ? { force: true } : undefined,
-    ),
+    handles,
+    providersRequest,
+    catalogRefresh,
   ]);
 
   const providers =
     providersResult.status === "fulfilled" ? providersResult.value : [];
   const byokProviderAliases = buildByokProviderAliases(providers);
-  const openAICompatibleProxyProviders =
-    buildOpenAICompatibleProxyProviderNames(providers);
+  const proxyProviders = buildOpenAICompatibleProxyProviderNames(providers);
+  const capabilities = getCachedModelReasoningCapabilities();
   const entries = buildListModelsEntries(
     handlesResult.status === "fulfilled" ? handlesResult.value.models : [],
     { cloud },
-  ).map((entry) => {
-    const providerName = entry.handle.split("/")[0];
-    if (
-      providerName === undefined ||
-      !openAICompatibleProxyProviders.has(providerName)
-    ) {
-      return entry;
-    }
-    return {
-      ...entry,
-      updateArgs: {
-        ...(entry.updateArgs ?? {}),
-        provider_type: "openai",
-        [OPENAI_COMPATIBLE_PROXY_UPDATE_ARG]: true,
-      },
-    };
+  ).flatMap((entry): ListModelsResponseModelEntry[] => {
+    const variants = proxyReasoningVariants(
+      entry,
+      proxyProviders,
+      capabilities,
+    );
+    return variants.length > 0
+      ? variants.map((variant) => ({ ...entry, ...variant }))
+      : [entry];
   });
 
   const availableHandles: string[] | null = cloud

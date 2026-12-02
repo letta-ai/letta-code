@@ -1,31 +1,17 @@
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { platform } from "node:os";
 import { dirname, join } from "node:path";
-import { invalidPendingMemory } from "@/agent/memory-constraints-audit";
 import { getMemoryGitDir } from "@/agent/memory-git-dir";
 import { execGit } from "@/agent/memory-git-process";
-import { getDesktopAccessToken } from "@/auth/desktop-credentials";
+import { withMemoryOperation } from "@/agent/memory-operation";
+import { peekSessionAccessToken } from "@/auth/org-credentials-session";
 import {
   getMemfsGitProxyRewriteConfig,
   getMemfsServerUrl,
 } from "@/backend/api/memfs-git-proxy";
-import {
-  retainCheckouts,
-  startCheckout,
-  trackCheckoutDiscovery,
-} from "@/utils/checkout-readiness";
 import { debugLog, debugWarn } from "@/utils/debug";
-import { withRepositoryCheckout } from "@/utils/repository-checkout";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { GIT_MEMORY_ENABLED_TAG } from "./agent-tags";
-import { listAttachedAgentRepositories } from "./attached-repositories";
 import { getAuthToken } from "./memory-auth";
 import { getScopedMemoryFilesystemRoot } from "./memory-filesystem";
 import { withSerializedGitConfigMutation } from "./memory-git-config-lock";
@@ -37,7 +23,6 @@ import {
 } from "./memory-git-hooks";
 import { GIT_DISABLE_COMMIT_SIGNING_ARGS } from "./memory-git-signing";
 import { writeWindowsCredentialHelper } from "./memory-git-windows-credentials";
-import { resolveEffectiveAgentId } from "./subagents/ephemeral-subagent";
 
 const RETRYABLE_GIT_HTTP_ERROR_RE =
   /(?:\bHTTP\s+(?:503|520|521|522|523|524)\b|The requested URL returned error:\s*(?:503|520|521|522|523|524))/i;
@@ -47,14 +32,8 @@ const RETRYABLE_GIT_NETWORK_ERROR_RE =
 const MISSING_CWD_GIT_ERROR_RE =
   /(Unable to read current working directory: No such file or directory|\buv_cwd\b|\bcwd\b.*\bENOENT\b)/i;
 
-const NON_FAST_FORWARD_PUSH_ERROR_RE =
-  /(non-fast-forward|fetch first|failed to push some refs|updates were rejected|remote contains work that you do not have locally|tip of your current branch is behind)/i;
-
-const UNRELATED_HISTORY_PULL_ERROR_RE =
-  /(no common commits|refusing to merge unrelated histories)/i;
-
-const NO_UPSTREAM_PULL_ERROR_RE =
-  /(there is no tracking information for the current branch|no upstream configured|no tracking branch)/i;
+const GIT_TIMEOUT_ERROR_RE =
+  /(operation timed out|timed out|SIGTERM|ETIMEDOUT)/i;
 
 const AGENT_DISPLAY_NAME_TIMEOUT_MS = 3_000;
 
@@ -266,7 +245,7 @@ async function maybeUpdateRepositoryRemoteOrigin(args: {
   }
 }
 
-interface RepositoryMountGitArgs {
+export interface RepositoryMountGitArgs {
   agentId: string;
   repositoryName: string;
   directory: string;
@@ -285,35 +264,7 @@ export async function prepareAttachedRepositoryForGitOps(
     args.publishedDirectory,
   );
   await ensureLocalMemfsGitConfig(args.directory, args.agentId);
-}
-
-async function syncRepoMount(args: RepositoryMountGitArgs): Promise<void> {
-  await withRepositoryCheckout(args.directory, async (directory, fresh) => {
-    args = { ...args, publishedDirectory: args.directory, directory };
-    if (fresh) {
-      await runGitWithRetry(
-        directory,
-        ["clone", "--depth", "1", args.remoteUrl, "."],
-        args.token,
-        {
-          operation: `clone repository ${args.repositoryName}`,
-          timeoutMs: GIT_CLONE_TIMEOUT_MS,
-        },
-      );
-    } else if (!existsSync(join(directory, ".git"))) {
-      throw new Error(
-        `repository mount path already exists and is not a git repository: ${args.directory}`,
-      );
-    } else {
-      await prepareAttachedRepositoryForGitOps(args);
-      await runGitWithRetry(args.directory, ["pull", "--ff-only"], args.token, {
-        operation: `pull repository ${args.repositoryName}`,
-      });
-    }
-
-    await prepareAttachedRepositoryForGitOps(args);
-    installSharedMemoryPreCommitHook(args.directory);
-  });
+  installSharedMemoryPreCommitHook(args.directory);
 }
 
 export async function maybeUpdateMemoryRemoteOrigin(
@@ -402,10 +353,6 @@ async function clearOriginPushUrl(
   );
 }
 
-function getMemoryRemoteUrl(agentId: string): string {
-  return getGitRemoteUrl(agentId);
-}
-
 const HOSTED_BACKEND_HEADER = "x-letta-memfs-backend";
 const HOSTED_BACKEND_VALUE = "hosted";
 
@@ -460,7 +407,7 @@ export function shouldConfigurePersistentMemfsCredentialHelper(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return (
-    getDesktopAccessToken() === undefined &&
+    peekSessionAccessToken() === undefined &&
     getMemfsGitProxyRewriteConfig(env) === null
   );
 }
@@ -478,7 +425,7 @@ export function buildNonInteractiveGitEnv(
 }
 
 const GIT_DEFAULT_TIMEOUT_MS = 60_000;
-const GIT_CLONE_TIMEOUT_MS = 180_000;
+export const GIT_CLONE_TIMEOUT_MS = 180_000;
 
 export async function runGit(
   cwd: string,
@@ -898,20 +845,12 @@ function normalizePathspecs(pathspecs: string[]): string[] {
   );
 }
 
-export function isNonFastForwardPushError(error: unknown): boolean {
+export function isGitTimeoutError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return NON_FAST_FORWARD_PUSH_ERROR_RE.test(message);
+  return GIT_TIMEOUT_ERROR_RE.test(message);
 }
 
-function isRecoverableMemoryPullHistoryError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return (
-    UNRELATED_HISTORY_PULL_ERROR_RE.test(message) ||
-    NO_UPSTREAM_PULL_ERROR_RE.test(message)
-  );
-}
-
-async function prepareMemoryRepoForGitOps(
+export async function prepareMemoryRepoForGitOps(
   memoryDir: string,
   agentId: string,
   token: string,
@@ -922,7 +861,18 @@ async function prepareMemoryRepoForGitOps(
   await ensureLocalMemfsGitConfig(memoryDir, agentId);
 }
 
-async function recoverMemoryPullByResettingToRemote(
+export async function prepareClonedMemoryRepo(
+  memoryDir: string,
+  agentId: string,
+  token: string,
+  publishedDirectory = memoryDir,
+): Promise<void> {
+  await configureLocalCredentialHelper(memoryDir, token, publishedDirectory);
+  installMemoryGitHooks(memoryDir);
+  await ensureLocalMemfsGitConfig(memoryDir, agentId);
+}
+
+export async function recoverMemoryPullByResettingToRemote(
   memoryDir: string,
   token: string,
 ): Promise<string> {
@@ -974,15 +924,6 @@ async function recoverMemoryPullByResettingToRemote(
   return backupRef
     ? `Recovered memory repo by resetting to origin/main (${remoteSha.slice(0, 7)}). Previous local HEAD was preserved at ${backupRef}.`
     : `Recovered memory repo by resetting to origin/main (${remoteSha.slice(0, 7)}).`;
-}
-
-async function hasMergeBaseWithUpstream(memoryDir: string): Promise<boolean> {
-  try {
-    await runGit(memoryDir, ["merge-base", "HEAD", "@{u}"]);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 async function prepareLocalOnlyMemoryRepoForGitOps(
@@ -1088,37 +1029,42 @@ export async function commitMemoryWrite(
     return { committed: false };
   }
 
-  if (params.syncMode === "local") {
-    await prepareLocalOnlyMemoryRepoForGitOps(params.memoryDir, params.author);
-    return commitMemoryPaths(
+  return withMemoryOperation(params.memoryDir, async () => {
+    if (params.syncMode === "local") {
+      await prepareLocalOnlyMemoryRepoForGitOps(
+        params.memoryDir,
+        params.author,
+      );
+      return commitMemoryPaths(
+        params.memoryDir,
+        normalizedPathspecs,
+        params.reason,
+        params.author,
+      );
+    }
+
+    const token = await getAuthToken();
+    await prepareMemoryRepoForGitOps(
+      params.memoryDir,
+      params.author.agentId,
+      token,
+    );
+
+    const commitResult = await commitMemoryPaths(
       params.memoryDir,
       normalizedPathspecs,
       params.reason,
       params.author,
     );
-  }
+    if (!commitResult.committed || !commitResult.sha) {
+      return { committed: false };
+    }
 
-  const token = await getAuthToken();
-  await prepareMemoryRepoForGitOps(
-    params.memoryDir,
-    params.author.agentId,
-    token,
-  );
-
-  const commitResult = await commitMemoryPaths(
-    params.memoryDir,
-    normalizedPathspecs,
-    params.reason,
-    params.author,
-  );
-  if (!commitResult.committed || !commitResult.sha) {
-    return { committed: false };
-  }
-
-  return {
-    committed: true,
-    sha: commitResult.sha,
-  };
+    return {
+      committed: true,
+      sha: commitResult.sha,
+    };
+  });
 }
 
 export function isGitRepo(agentId: string): boolean {
@@ -1226,313 +1172,20 @@ export async function initializeLocalMemoryRepo(
   ]);
 }
 
-export interface SyncAgentRepositoriesResult {
-  mounted: number;
-  skipped: number;
-  failed: number;
-  summaries: string[];
-}
-
-function startAttachedAgentRepositories(agentId: string): void {
-  void syncAttachedAgentRepositories(agentId).catch((error) => {
-    debugWarn(
-      "memfs-git",
-      `Background repository sync failed: ${String(error)}`,
-    );
-  });
-}
-
-async function syncAttachedRepository(args: {
-  agentId: string;
-  repositoryName: string;
-  token: string;
-}): Promise<string> {
-  const repositoryName = validateAgentRepositoryName(args.repositoryName);
-  const directory = getRepositoryMountDir(args.agentId, repositoryName);
-  const remoteUrl = getRepositoryRemoteUrl(args.agentId, repositoryName);
-  await startCheckout(
-    args.agentId,
-    directory,
-    () =>
-      syncRepoMount({
-        agentId: args.agentId,
-        repositoryName,
-        directory,
-        remoteUrl,
-        token: args.token,
-      }),
-    true,
-  );
-  return `${repositoryName}: ${directory}`;
-}
-
-export async function syncAttachedAgentRepositories(
-  agentId: string,
-): Promise<SyncAgentRepositoriesResult> {
-  let repositories: Awaited<ReturnType<typeof listAttachedAgentRepositories>> =
-    [];
-  let jobs: Promise<string>[] = [];
-  try {
-    const registered = trackCheckoutDiscovery(agentId, async () => {
-      const effectiveAgentId = resolveEffectiveAgentId(agentId);
-      repositories = await listAttachedAgentRepositories(effectiveAgentId);
-      retainCheckouts(
-        agentId,
-        repositories.map((repository) =>
-          getRepositoryMountDir(
-            agentId,
-            validateAgentRepositoryName(repository.name),
-          ),
-        ),
-      );
-      const token = await getAuthToken();
-      jobs = repositories.map((repository) =>
-        syncAttachedRepository({
-          agentId,
-          repositoryName: repository.name,
-          token,
-        }),
-      );
-      for (const job of jobs) void job.catch(() => {});
-    });
-    await registered;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    debugWarn(
-      "memfs-git",
-      `Failed to list attached repositories for ${agentId}: ${message}`,
-    );
-    return {
-      mounted: 0,
-      skipped: 0,
-      failed: 1,
-      summaries: [`Failed to list attached repositories: ${message}`],
-    };
-  }
-
-  if (repositories.length === 0) {
-    return { mounted: 0, skipped: 0, failed: 0, summaries: [] };
-  }
-
-  const results = await Promise.allSettled(jobs);
-
-  const summaries: string[] = [];
-  let mounted = 0;
-  let failed = 0;
-
-  for (let index = 0; index < results.length; index += 1) {
-    const repository = repositories[index];
-    if (!repository) continue;
-    const result = results[index];
-    if (!result) continue;
-    if (result.status === "fulfilled") {
-      mounted += 1;
-      summaries.push(result.value);
-    } else {
-      failed += 1;
-      const message =
-        result.reason instanceof Error
-          ? result.reason.message
-          : String(result.reason);
-      summaries.push(`${repository.name}: failed: ${message}`);
-      debugWarn(
-        "memfs-git",
-        `Failed to sync attached repository ${repository.name}: ${message}`,
-      );
-    }
-  }
-
-  return { mounted, skipped: 0, failed, summaries };
-}
-
-export async function cloneMemoryRepo(agentId: string): Promise<void> {
-  startAttachedAgentRepositories(agentId);
-  const token = await getAuthToken();
-  const url = getMemoryRemoteUrl(agentId);
-  await withRepositoryCheckout(
-    getMemoryRepoDir(agentId),
-    async (dir, fresh) => {
-      if (fresh) {
-        await runGitWithRetry(dir, ["clone", url, "."], token, {
-          operation: "clone memory repo",
-          timeoutMs: GIT_CLONE_TIMEOUT_MS,
-        });
-      } else if (!existsSync(join(dir, ".git"))) {
-        const tmpDir = `${dir}-git-clone-tmp`;
-        try {
-          if (existsSync(tmpDir)) {
-            rmSync(tmpDir, { recursive: true, force: true });
-          }
-          mkdirSync(tmpDir, { recursive: true });
-          await runGitWithRetry(tmpDir, ["clone", url, "."], token, {
-            operation: "clone memory repo (tmp migration)",
-            timeoutMs: GIT_CLONE_TIMEOUT_MS,
-          });
-
-          renameSync(join(tmpDir, ".git"), join(dir, ".git"));
-
-          try {
-            await runGit(dir, ["rev-parse", "--verify", "HEAD"], token);
-            await runGit(dir, ["checkout", "--", "."], token);
-          } catch (checkoutErr) {
-            const msg =
-              checkoutErr instanceof Error
-                ? checkoutErr.message
-                : String(checkoutErr);
-            debugLog(
-              "memfs-git",
-              `Skipping checkout (likely empty remote, no HEAD yet): ${msg}`,
-            );
-          }
-
-          debugLog(
-            "memfs-git",
-            "Migrated existing memory directory to git repo",
-          );
-        } finally {
-          if (existsSync(tmpDir)) {
-            rmSync(tmpDir, { recursive: true, force: true });
-          }
-        }
-      }
-
-      await configureLocalCredentialHelper(
-        dir,
-        token,
-        getMemoryRepoDir(agentId),
-      );
-
-      installMemoryGitHooks(dir);
-
-      await ensureLocalMemfsGitConfig(dir, agentId);
-    },
-  );
-}
-
-export interface PullMemoryOptions {
-  throwOnFailure?: boolean;
-}
-
-export async function pullMemory(
-  agentId: string,
-  options: PullMemoryOptions = {},
-): Promise<{ updated: boolean; summary: string }> {
-  startAttachedAgentRepositories(agentId);
-  const token = await getAuthToken();
-  const dir = getMemoryRepoDir(agentId);
-
-  await maybeUpdateMemoryRemoteOrigin(dir, agentId);
-
-  await configureLocalCredentialHelper(dir, token);
-  installMemoryGitHooks(dir);
-  await ensureLocalMemfsGitConfig(dir, agentId);
-
-  try {
-    const { stdout, stderr } = await runGitWithRetry(
-      dir,
-      ["pull", "--ff-only"],
-      token,
-      { operation: "pull --ff-only" },
-    );
-    const output = stdout + stderr;
-    const updated = !output.includes("Already up to date");
-    return {
-      updated,
-      summary: updated ? output.trim() : "Already up to date",
-    };
-  } catch {
-    if (!(await hasMergeBaseWithUpstream(dir))) {
-      try {
-        const summary = await recoverMemoryPullByResettingToRemote(dir, token);
-        return {
-          updated: true,
-          summary,
-        };
-      } catch (recoverErr) {
-        const recoverMsg =
-          recoverErr instanceof Error ? recoverErr.message : String(recoverErr);
-        debugWarn(
-          "memfs-git",
-          `Automatic memory repo reset failed: ${recoverMsg}`,
-        );
-      }
-    }
-
-    debugWarn("memfs-git", "Fast-forward pull failed, trying rebase");
-    try {
-      const { stdout, stderr } = await runGitWithRetry(
-        dir,
-        ["pull", "--rebase"],
-        token,
-        { operation: "pull --rebase" },
-      );
-      return { updated: true, summary: (stdout + stderr).trim() };
-    } catch (rebaseErr) {
-      if (isRecoverableMemoryPullHistoryError(rebaseErr)) {
-        try {
-          const summary = await recoverMemoryPullByResettingToRemote(
-            dir,
-            token,
-          );
-          return {
-            updated: true,
-            summary,
-          };
-        } catch (recoverErr) {
-          const recoverMsg =
-            recoverErr instanceof Error
-              ? recoverErr.message
-              : String(recoverErr);
-          debugWarn(
-            "memfs-git",
-            `Automatic memory repo reset failed: ${recoverMsg}`,
-          );
-        }
-      }
-
-      const msg =
-        rebaseErr instanceof Error ? rebaseErr.message : String(rebaseErr);
-      const failureSummary = `Pull failed: ${msg}\nHint: verify remote and auth:\n- git -C ${dir} remote -v\n- git -C ${dir} config --get-regexp '^credential\\..*\\.helper$'`;
-      debugWarn("memfs-git", `Pull failed: ${msg}`);
-      if (options.throwOnFailure) {
-        throw new Error(failureSummary);
-      }
-      return {
-        updated: false,
-        summary: failureSummary,
-      };
-    }
-  }
-}
-
 export async function pushMemory(agentId: string): Promise<void> {
   const token = await getAuthToken();
   const dir = getMemoryRepoDir(agentId);
 
-  await prepareMemoryRepoForGitOps(dir, agentId, token);
-  await runGit(dir, ["push", "-u", "origin", "main"], token);
+  await withMemoryOperation(dir, async () => {
+    await prepareMemoryRepoForGitOps(dir, agentId, token);
+    await runGit(dir, ["push", "-u", "origin", "main"], token);
+  });
 }
 
 export interface MemoryGitStatus {
   dirty: boolean;
   aheadOfRemote: boolean;
   summary: string;
-}
-
-export type MemoryPostTurnSyncStatus =
-  | "clean"
-  | "pushed"
-  | "dirty"
-  | "conflict"
-  | "invalid"
-  | "push_failed"
-  | "skipped";
-
-export interface MemoryPostTurnSyncResult {
-  status: MemoryPostTurnSyncStatus;
-  summary: string;
-  memoryDir: string;
-  localOnly: boolean;
 }
 
 export async function getMemoryGitStatus(
@@ -1593,6 +1246,10 @@ export async function getMemoryConflictSummary(
       existsSync(join(gitDir, "rebase-apply"))
     ) {
       operation = "rebase in progress";
+    } else if (existsSync(join(gitDir, "CHERRY_PICK_HEAD"))) {
+      operation = "cherry-pick in progress";
+    } else if (existsSync(join(gitDir, "REVERT_HEAD"))) {
+      operation = "revert in progress";
     }
   } catch {
     operation = null;
@@ -1625,172 +1282,6 @@ export async function getMemoryConflictSummary(
     );
   }
   return parts.join("; ");
-}
-
-export async function getMemoryAheadBehind(
-  memoryDir: string,
-): Promise<{ ahead: number; behind: number } | null> {
-  try {
-    const { stdout } = await runGit(memoryDir, [
-      "rev-list",
-      "--left-right",
-      "--count",
-      "HEAD...@{u}",
-    ]);
-    const [aheadRaw, behindRaw] = stdout.trim().split(/\s+/);
-    return {
-      ahead: Number.parseInt(aheadRaw ?? "0", 10) || 0,
-      behind: Number.parseInt(behindRaw ?? "0", 10) || 0,
-    };
-  } catch {
-    return null;
-  }
-}
-
-export async function syncPendingMemoryCommitsAfterTurn(
-  agentId: string,
-  options: { memoryDir?: string } = {},
-): Promise<MemoryPostTurnSyncResult> {
-  const { getBackend } = await import("@/backend");
-  const backend = getBackend();
-  const localOnly =
-    backend.capabilities.localMemfs && !backend.capabilities.remoteMemfs;
-  const memoryDir = options.memoryDir ?? getScopedMemoryFilesystemRoot(agentId);
-
-  if (!existsSync(join(memoryDir, ".git"))) {
-    return {
-      status: "skipped",
-      summary: "Memory repo is not initialized.",
-      memoryDir,
-      localOnly,
-    };
-  }
-
-  const { stdout: statusOut } = await runGit(memoryDir, [
-    "status",
-    "--porcelain",
-  ]);
-  const conflictSummary = await getMemoryConflictSummary(memoryDir, statusOut);
-  if (conflictSummary) {
-    return {
-      status: "conflict",
-      summary: conflictSummary,
-      memoryDir,
-      localOnly,
-    };
-  }
-
-  if (statusOut.trim().length > 0) {
-    const changedCount = statusOut
-      .split("\n")
-      .filter((line) => line.trim().length > 0).length;
-    return {
-      status: "dirty",
-      summary: `${changedCount} uncommitted memory change(s).`,
-      memoryDir,
-      localOnly,
-    };
-  }
-
-  if (!backend.capabilities.remoteMemfs) {
-    return {
-      status: "skipped",
-      summary: localOnly
-        ? "Local backend MemFS has no Letta remote to push."
-        : "Active backend does not support remote MemFS pushes.",
-      memoryDir,
-      localOnly,
-    };
-  }
-
-  const token = await getAuthToken();
-  await prepareMemoryRepoForGitOps(memoryDir, agentId, token);
-  const divergence = await getMemoryAheadBehind(memoryDir);
-  if (!divergence || divergence.ahead <= 0) {
-    return {
-      status: "clean",
-      summary: "Memory repo is clean and has no pending commits to push.",
-      memoryDir,
-      localOnly,
-    };
-  }
-
-  const initialValidation = invalidPendingMemory(memoryDir, localOnly);
-  if (initialValidation) return initialValidation;
-
-  try {
-    await runGitWithRetry(memoryDir, ["push", "-u", "origin", "main"], token, {
-      operation: "post-turn push pending memory commits",
-    });
-    return {
-      status: "pushed",
-      summary: `Pushed ${divergence.ahead} pending memory commit(s).`,
-      memoryDir,
-      localOnly,
-    };
-  } catch (pushError) {
-    if (!isNonFastForwardPushError(pushError)) {
-      return {
-        status: "push_failed",
-        summary:
-          pushError instanceof Error ? pushError.message : String(pushError),
-        memoryDir,
-        localOnly,
-      };
-    }
-
-    try {
-      await runGitWithRetry(memoryDir, ["pull", "--rebase"], token, {
-        operation: "post-turn rebase memory before push",
-      });
-      const postRebaseConflictSummary =
-        await getMemoryConflictSummary(memoryDir);
-      if (postRebaseConflictSummary) {
-        return {
-          status: "conflict",
-          summary: postRebaseConflictSummary,
-          memoryDir,
-          localOnly,
-        };
-      }
-      const rebasedValidation = invalidPendingMemory(memoryDir, localOnly);
-      if (rebasedValidation) return rebasedValidation;
-      await runGitWithRetry(
-        memoryDir,
-        ["push", "-u", "origin", "main"],
-        token,
-        {
-          operation: "post-turn push rebased memory commits",
-        },
-      );
-      return {
-        status: "pushed",
-        summary: `Rebased and pushed ${divergence.ahead} pending memory commit(s).`,
-        memoryDir,
-        localOnly,
-      };
-    } catch (rebaseOrPushError) {
-      const postFailureConflictSummary =
-        await getMemoryConflictSummary(memoryDir);
-      if (postFailureConflictSummary) {
-        return {
-          status: "conflict",
-          summary: postFailureConflictSummary,
-          memoryDir,
-          localOnly,
-        };
-      }
-      return {
-        status: "push_failed",
-        summary:
-          rebaseOrPushError instanceof Error
-            ? rebaseOrPushError.message
-            : String(rebaseOrPushError),
-        memoryDir,
-        localOnly,
-      };
-    }
-  }
 }
 
 export async function addGitMemoryTag(

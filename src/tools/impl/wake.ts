@@ -206,7 +206,7 @@ function cloudWakeRecord(schedule: CloudSchedule): WakeRecord {
       schedule.schedule.type === "recurring"
         ? schedule.schedule.cron_expression
         : null,
-    status: "active",
+    status: schedule.status ?? "active",
   };
 }
 

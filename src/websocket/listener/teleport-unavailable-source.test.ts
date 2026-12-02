@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
-import * as repositorySync from "@/agent/attached-repository-git-sync";
+import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
 import { __testSetBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local/local-backend";
 import { settingsManager } from "@/settings-manager";
@@ -40,9 +40,9 @@ afterEach(() => setActiveRuntime(null));
 test("a real local turn persists its reply after an unsent teleport is cleared", async () => {
   const storageDir = await mkdtemp(join(tmpdir(), "teleport-next-turn-"));
   const sync = spyOn(
-    repositorySync,
-    "syncPendingAttachedRepositoryCommitsAfterTurn",
-  ).mockResolvedValue({ results: [] });
+    memoryPostTurnSync,
+    "syncAttachedRepositoriesAfterTurn",
+  ).mockResolvedValue([]);
   try {
     const backend = new LocalBackend({
       storageDir,

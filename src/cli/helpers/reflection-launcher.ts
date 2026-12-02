@@ -3,8 +3,8 @@ import {
   isLettaCloud,
 } from "@/agent/memory-filesystem";
 import { detectMemoryFormat } from "@/agent/memory-format";
-import { syncPendingMemoryCommitsAfterTurn } from "@/agent/memory-git";
 import { withMemoryOperation } from "@/agent/memory-operation";
+import { type MemorySyncResult, syncMemoryRepo } from "@/agent/memory-sync";
 import {
   buildReflectionIntegrationMemoryScope,
   buildReflectionMemoryScope,
@@ -16,7 +16,6 @@ import {
   type ReflectionMemoryWorktreeFinalizeResult,
   reflectionIntegrationConsumesTranscript,
   reflectionIntegrationShouldRecompile,
-  reflectionMemoryParentHasChanges,
 } from "@/agent/memory-worktree";
 import { getSubagents } from "@/agent/subagent-state";
 import { getBackend } from "@/backend";
@@ -87,7 +86,6 @@ export type ReflectionLaunchSkippedReason =
   | "already_active"
   | "configuration_error"
   | "retry_backoff"
-  | "parent_dirty"
   | "no_payload"
   | "error";
 
@@ -112,8 +110,6 @@ export function getReflectionLaunchSkippedMessage(
       return surface === "listener"
         ? "No new transcript content to reflect on for this conversation."
         : "No new transcript content to reflect on.";
-    case "parent_dirty":
-      return "Parent memory has uncommitted changes; commit or discard them before reflecting.";
     case "error":
     case "windows_disabled":
     case "retry_backoff":
@@ -574,7 +570,10 @@ export async function finalizeReflectionMemoryWorktreeLaunch(params: {
   mergePolicy?: "auto" | "explicit";
   mergeInstructions?: string;
   runExplicitIntegration?: RunExplicitReflectionIntegration;
-  syncIntegratedMemory?: typeof syncPendingMemoryCommitsAfterTurn;
+  syncIntegratedMemory?: (
+    agentId: string,
+    options?: { memoryDir?: string },
+  ) => Promise<Pick<MemorySyncResult, "status" | "summary">>;
   updateIntegrationConversation?: (
     conversationId: string,
     body: { summary: string; archived: boolean },
@@ -632,31 +631,34 @@ export async function finalizeReflectionMemoryWorktreeLaunch(params: {
           instructions: params.mergeInstructions,
           reflectionSubagentId: params.subagentAgentId,
         });
-        const result = await finalizeReflectionMemoryWorktreeUnlocked(
+        return finalizeReflectionMemoryWorktreeUnlocked(
           params.worktree,
           finalizeOptions(),
         );
-        if (result.status === "merged") {
-          try {
-            const sync = await (
-              params.syncIntegratedMemory ?? syncPendingMemoryCommitsAfterTurn
-            )(params.agentId, { memoryDir: params.worktree.parentMemoryDir });
-            if (sync.status !== "clean" && sync.status !== "pushed") {
-              debugWarn("reflection", `Integration sync: ${sync.summary}`);
-            }
-          } catch (error) {
-            debugWarn(
-              "reflection",
-              `Integration sync failed: ${String(error)}`,
-            );
-          }
-        }
-        return result;
       })
     : await finalizeReflectionMemoryWorktree(
         params.worktree,
         finalizeOptions(),
       );
+  if (explicitIntegration && integration.status === "merged") {
+    try {
+      const sync = params.syncIntegratedMemory
+        ? await params.syncIntegratedMemory(params.agentId, {
+            memoryDir: params.worktree.parentMemoryDir,
+          })
+        : await syncMemoryRepo({
+            agentId: params.agentId,
+            conversationId: params.conversationId,
+            repoDir: params.worktree.parentMemoryDir,
+            fetchFirst: false,
+          });
+      if (sync.status !== "clean" && sync.status !== "pushed") {
+        debugWarn("reflection", `Integration sync: ${sync.summary}`);
+      }
+    } catch (error) {
+      debugWarn("reflection", `Integration sync failed: ${String(error)}`);
+    }
+  }
   const completionSuccess =
     params.subagentSuccess &&
     reflectionIntegrationConsumesTranscript(integration);
@@ -820,16 +822,6 @@ export async function launchReflectionSubagent(
   let releaseOnComplete = false;
   let preparedWorktree: ReflectionMemoryWorktree | undefined;
   try {
-    const memoryDir = getScopedMemoryFilesystemRoot(agentId);
-    if (await reflectionMemoryParentHasChanges(memoryDir)) {
-      debugLog(
-        "memory",
-        `Skipping reflection launch (${triggerSource}) because parent memory has uncommitted changes`,
-      );
-      releaseReflectionLaunch(agentId);
-      return { launched: false, reason: "parent_dirty" };
-    }
-
     const autoPayload = await buildAutoReflectionPayload(
       agentId,
       conversationId,

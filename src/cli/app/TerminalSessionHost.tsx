@@ -17,7 +17,7 @@ export function TerminalSessionHost(props: {
     exit();
     setImmediate(() => {
       process.stdin.ref();
-      void import("@/tui/run-tui")
+      void import("@/cli/app/run-tui")
         .then(({ runEmbeddedTui }) => runEmbeddedTui(props))
         .then(
           () => process.exit(0),
