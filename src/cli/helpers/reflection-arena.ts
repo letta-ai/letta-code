@@ -30,6 +30,7 @@ import {
   tryReserveReflectionLaunch,
 } from "@/cli/helpers/reflection-launcher";
 import type { AutoReflectionPayload } from "@/cli/helpers/reflection-transcript";
+import { removeAutoReflectionPayload } from "@/cli/helpers/reflection-transcript-paths";
 import { telemetry } from "@/telemetry";
 import { debugWarn } from "@/utils/debug";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
@@ -545,6 +546,9 @@ async function uploadChoiceRecordToHf(params: {
   run: ReflectionArenaRun;
   memoryBaseCommit: string | null;
   memoryCandidateCommit: string | null;
+  transcriptTelemetry: Awaited<
+    ReturnType<typeof readTranscriptPayloadForTelemetry>
+  >;
 }): Promise<string | undefined> {
   const { run, memoryBaseCommit, memoryCandidateCommit } = params;
   const choice = run.choice;
@@ -585,9 +589,7 @@ async function uploadChoiceRecordToHf(params: {
     memoryBaseCommit,
     memoryCandidateCommit,
   });
-  const transcriptTelemetry = await readTranscriptPayloadForTelemetry(
-    run.payloadPath,
-  );
+  const { transcriptTelemetry } = params;
   telemetry.trackReflectionArenaVote({
     ...row,
     transcript_payload: transcriptTelemetry.transcriptPayload,
@@ -651,11 +653,20 @@ async function markCandidateComplete(params: {
 export async function startReflectionArenaRun(
   options: StartReflectionArenaRunOptions,
 ): Promise<ReflectionArenaRun> {
+  const removePayload = () =>
+    removeAutoReflectionPayload(
+      options.agentId,
+      options.conversationId,
+      options.payload.payloadPath,
+    );
   if (!tryReserveReflectionLaunch(options.agentId)) {
+    await removePayload();
     throw new Error("A reflection agent is already running in the background.");
   }
 
   let releaseReservation = true;
+  let launchAborted = false;
+  let activeAttempts = 0;
   try {
     const runId = randomUUID().slice(0, 8);
     const labels = shuffledLabels();
@@ -750,6 +761,7 @@ export async function startReflectionArenaRun(
               });
 
               if (
+                !launchAborted &&
                 !success &&
                 model !== REFLECTION_ARENA_MODEL_A_DEFAULT &&
                 isRetryableReflectionArenaModelError(error)
@@ -797,9 +809,15 @@ export async function startReflectionArenaRun(
                 "memory",
                 `Failed to finish reflection arena candidate ${candidate.label}: ${completionError instanceof Error ? completionError.message : String(completionError)}`,
               );
+            } finally {
+              activeAttempts -= 1;
+              if (launchAborted && activeAttempts === 0) {
+                await removePayload();
+              }
             }
           },
         });
+        activeAttempts += 1;
         void waitForBackgroundSubagentAgentId(
           subagentId,
           REFLECTION_AGENT_ID_WAIT_MS,
@@ -829,6 +847,10 @@ export async function startReflectionArenaRun(
     await saveReflectionArenaRun(updatedRun);
     return updatedRun;
   } catch (error) {
+    launchAborted = true;
+    if (activeAttempts === 0) {
+      await removePayload();
+    }
     if (releaseReservation) {
       releaseReflectionLaunch(options.agentId);
     }
@@ -895,6 +917,9 @@ export async function finalizeReflectionArenaChoice(
     });
   }
 
+  const transcriptTelemetry = await readTranscriptPayloadForTelemetry(
+    run.payloadPath,
+  );
   await finalizeAutoReflectionCompletion(
     run.agentId,
     run.conversationId,
@@ -921,6 +946,7 @@ export async function finalizeReflectionArenaChoice(
     run: completedRun,
     memoryBaseCommit,
     memoryCandidateCommit,
+    transcriptTelemetry,
   })
     .then((message) => {
       if (message) {
