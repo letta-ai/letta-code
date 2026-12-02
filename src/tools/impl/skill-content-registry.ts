@@ -39,8 +39,12 @@ export function consumeQueuedSkillContent(
     queuedContentByScope.clear();
     return consumed;
   }
-  const key = scopeKey(scope);
-  const consumed = queuedContentByScope.get(key) ?? [];
-  queuedContentByScope.delete(key);
+  const keys = [scopeKey(undefined), scopeKey(scope)];
+  const consumed = [...new Set(keys)].flatMap(
+    (key) => queuedContentByScope.get(key) ?? [],
+  );
+  for (const key of keys) {
+    queuedContentByScope.delete(key);
+  }
   return consumed;
 }
