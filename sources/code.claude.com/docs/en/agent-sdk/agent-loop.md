@@ -263,7 +263,7 @@ Large tool outputs consume significant context. Reading a big file or running a 
 
 ### Automatic compaction
 
-When the context window approaches its limit, the SDK automatically compacts the conversation: it summarizes older history to free space, keeping your most recent exchanges and key decisions intact. The SDK emits a message with `type: "system"` and `subtype: "compact_boundary"` in the stream when this happens (in Python this is a `SystemMessage`; in TypeScript it is a separate `SDKCompactBoundaryMessage` type).
+When the conversation approaches the [auto-compact window](https://code.claude.com/docs/en/model-config.md#default-auto-compact-thresholds), the SDK automatically compacts it, summarizing older history to free space and keeping your most recent exchanges and key decisions intact. The SDK emits a message with `type: "system"` and `subtype: "compact_boundary"` in the stream when this happens. In Python this is a `SystemMessage`, and in TypeScript it is a separate `SDKCompactBoundaryMessage` type.
 
 Compaction replaces older messages with a summary, so specific instructions from early in the conversation may not be preserved. Persistent rules belong in CLAUDE.md (loaded via [`settingSources`](https://code.claude.com/docs/en/agent-sdk/claude-code-features)) rather than in the initial prompt, because CLAUDE.md content is re-injected on every request.
 

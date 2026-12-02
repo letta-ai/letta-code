@@ -900,7 +900,7 @@ To change the token limit, set the [`MAX_MCP_OUTPUT_TOKENS`](https://code.claude
 ## Related resources
 
 * **[Custom tools guide](https://code.claude.com/docs/en/agent-sdk/custom-tools.md)**: Build your own MCP server that runs in-process with your SDK application
-* **[Permissions](https://code.claude.com/docs/en/agent-sdk/permissions.md)**: Control which MCP tools your agent can use with `allowedTools` and `disallowedTools`
+* **[Permissions](https://code.claude.com/docs/en/agent-sdk/permissions.md)**: Pre-approve MCP tools with `allowedTools` and deny them with `disallowedTools`
 * **[TypeScript SDK reference](https://code.claude.com/docs/en/agent-sdk/typescript.md)**: Full API reference including MCP configuration options
 * **[Python SDK reference](https://code.claude.com/docs/en/agent-sdk/python.md)**: Full API reference including MCP configuration options
 * **[MCP server directory](https://github.com/modelcontextprotocol/servers)**: Browse available MCP servers for databases, APIs, and more
