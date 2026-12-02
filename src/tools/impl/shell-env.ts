@@ -32,6 +32,7 @@ import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { LISTENER_CONNECTION_ENV } from "@/utils/subagent-launch-marker";
+import { applyMemoryGitIdentityEnv } from "./memory-git-identity";
 import { getRipgrepBinDir } from "./ripgrep-manager.js";
 
 function getPackageNodeModulesDir(): string | undefined {
@@ -390,15 +391,6 @@ export function getShellEnv(): NodeJS.ProcessEnv {
       env.AGENT_NAME = agentName;
     }
 
-    if (env.LETTA_SUBAGENT_LAUNCH_PROFILE === "memory-subagent") {
-      const authorName = agentName || exportedAgentId;
-      const authorEmail = `${exportedAgentId}@letta.com`;
-      env.GIT_AUTHOR_NAME = authorName;
-      env.GIT_AUTHOR_EMAIL = authorEmail;
-      env.GIT_COMMITTER_NAME = authorName;
-      env.GIT_COMMITTER_EMAIL = authorEmail;
-    }
-
     try {
       const localBackendNoMemfs = isLocalBackendMemfsDisabledForProcess();
       const localBackendEnabled =
@@ -463,6 +455,28 @@ export function getShellEnv(): NodeJS.ProcessEnv {
         }
       }
     } catch {}
+
+    const memoryIdentityDirs: string[] = [];
+    if (env.MEMORY_DIR) {
+      memoryIdentityDirs.push(env.MEMORY_DIR);
+    }
+    const parentAgentIdForGit = executionEnv.LETTA_PARENT_AGENT_ID?.trim();
+    if (parentAgentIdForGit) {
+      try {
+        memoryIdentityDirs.push(
+          getScopedMemoryFilesystemRoot(parentAgentIdForGit),
+        );
+      } catch {}
+    }
+    if (memoryIdentityDirs.length > 0) {
+      applyMemoryGitIdentityEnv({
+        env,
+        authorName: agentName || exportedAgentId,
+        authorEmail: `${exportedAgentId}@letta.com`,
+        memoryDirs: memoryIdentityDirs,
+        appendGitConfig: appendGitConfigEnv,
+      });
+    }
   }
   let convId: string | undefined;
   try {
