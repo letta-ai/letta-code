@@ -584,12 +584,21 @@ export function clearSubagentAbortHook(id: string): void {
 
 export function interruptActiveSubagents(
   errorMessage: string,
-  scope?: { agentId?: string; conversationId?: string },
+  scope?: {
+    agentId?: string;
+    conversationId?: string;
+    exactConversation?: boolean;
+  },
 ): void {
   let anyInterrupted = false;
   for (const [id, agent] of store.agents.entries()) {
     if (agent.status === "pending" || agent.status === "running") {
       if (scope && !subagentMatchesScope(agent, scope)) continue;
+      if (
+        scope?.exactConversation &&
+        agent.parentConversationId !== scope.conversationId
+      )
+        continue;
       const hook = subagentAbortHooks.get(id);
       hook?.();
       subagentAbortHooks.delete(id);

@@ -768,7 +768,7 @@ function getDefaultDecision(
     return "allow";
   }
 
-  if (canonicalToolName(toolName) === "Task") {
+  if (["Task", "Dispatch"].includes(canonicalToolName(toolName))) {
     const subagentType =
       typeof toolArgs?.subagent_type === "string" ? toolArgs.subagent_type : "";
     if (SAFE_AUTO_APPROVE_SUBAGENT_TYPES.has(subagentType)) {

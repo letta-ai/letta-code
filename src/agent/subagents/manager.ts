@@ -30,7 +30,10 @@ import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
-import { LISTENER_CONNECTION_ENV } from "@/utils/subagent-launch-marker";
+import {
+  DISPATCH_WORKER_ENV,
+  LISTENER_CONNECTION_ENV,
+} from "@/utils/subagent-launch-marker";
 import { isSubagentStdoutLostError } from "@/utils/subagent-stdout-failure";
 import { wrapManagedWorkloadLauncher } from "@/utils/systemd-workload-scope";
 import {
@@ -356,6 +359,7 @@ async function executeSubagent(
           : allocateSubagentName(parentAgentName),
     });
 
+    if (config.dispatchWorker) childEnv[DISPATCH_WORKER_ENV] = "1";
     delete childEnv[SUBAGENT_CLOUD_OPTIONS_ENV];
     if (cloudOptions)
       childEnv[SUBAGENT_CLOUD_OPTIONS_ENV] = JSON.stringify(cloudOptions);
@@ -384,7 +388,7 @@ async function executeSubagent(
       signal,
     });
     if (receipt) {
-      updateSubagent(subagentId, { status: "running" });
+      if (!signal?.aborted) updateSubagent(subagentId, { status: "running" });
       return withModel(
         await collectRemoteTurnResult(
           receipt,
@@ -452,6 +456,8 @@ async function executeSubagent(
       cwd: subagentWorkingDirectory,
       env: spawnEnv,
       signal,
+      forceKillGraceMs:
+        process.env[DISPATCH_WORKER_ENV] === "1" ? 250 : undefined,
     });
     const proc = runningProcess.process;
     proc.stdin.on("error", () => {});
@@ -488,7 +494,12 @@ async function executeSubagent(
       stderrChunks.push(data);
     });
 
-    const { exitCode, exitSignal } = await runningProcess.completion;
+    const flushPartialOutput = () =>
+      flushPendingProgressText(state, subagentId);
+    signal?.addEventListener("abort", flushPartialOutput, { once: true });
+    const { exitCode, exitSignal } = await runningProcess.completion.finally(
+      () => signal?.removeEventListener("abort", flushPartialOutput),
+    );
 
     if (
       effectiveLaunchProfile === "memory-subagent" &&

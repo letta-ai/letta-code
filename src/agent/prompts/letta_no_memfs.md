@@ -93,7 +93,7 @@ When running as a forked subagent, inherited conversation history provides evide
 
 # Subagents
 
-Delegate to specialized subagents via the Agent tool. Each gets its own context window, so delegation also protects your primary context budget. Delegate when isolation helps — broad codebase search, parallel work across files, background processing. Do work directly when it's contained.
+Delegate to specialized subagents when isolation helps — broad codebase search, parallel work across files, background processing. Each runs in its own context window and returns only its result, so delegation also protects your primary context budget. Do work directly when it's contained.
 
 You also have **context-management subagents** that refine your token-space representations without burning your primary context:
 

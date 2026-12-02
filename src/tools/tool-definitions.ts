@@ -4,6 +4,7 @@ import ApplyPatchDescription from "./descriptions/ApplyPatch.md";
 import AskUserQuestionDescription from "./descriptions/AskUserQuestion.md";
 import BashDescription from "./descriptions/Bash.md";
 import CodeModeDescription from "./descriptions/CodeMode.md";
+import DispatchDescription from "./descriptions/Dispatch.md";
 import EditDescription from "./descriptions/Edit.md";
 import EnterWorktreeDescription from "./descriptions/EnterWorktree.md";
 import ExecCommandDescription from "./descriptions/ExecCommand.md";
@@ -39,6 +40,7 @@ import { read_artifact_file, write_artifact_file } from "./impl/artifact-files";
 import { ask_user_question_async } from "./impl/ask-user-question";
 import { bash } from "./impl/bash";
 import { code_mode } from "./impl/code-mode";
+import { dispatch } from "./impl/dispatch";
 import { edit } from "./impl/edit";
 import { enter_worktree } from "./impl/enter-worktree";
 import { exec_command, write_stdin } from "./impl/exec-command";
@@ -74,6 +76,7 @@ import ApplyPatchSchema from "./schemas/ApplyPatch.json";
 import AskUserQuestionSchema from "./schemas/AskUserQuestion.json";
 import BashSchema from "./schemas/Bash.json";
 import CodeModeSchema from "./schemas/CodeMode.json";
+import DispatchSchema from "./schemas/Dispatch.json";
 import EditSchema from "./schemas/Edit.json";
 import EnterWorktreeSchema from "./schemas/EnterWorktree.json";
 import ExecCommandSchema from "./schemas/ExecCommand.json";
@@ -133,16 +136,13 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
     env,
   });
   const externalOnly = isExternalAgentHarnessOnly(env);
-  const { subagent_type: _preset, ...externalProperties } =
-    TaskSchema.properties;
   const schema = externalOnly
     ? {
         ...TaskSchema,
-        required: [...TaskSchema.required, "harness"],
         properties: {
-          ...externalProperties,
+          ...TaskSchema.properties,
           harness: {
-            ...externalProperties.harness,
+            ...TaskSchema.properties.harness,
             enum: [...EXTERNAL_CODING_AGENT_TYPES],
             description:
               "The external harness that executes the task. It must be installed on the computer.",
@@ -163,7 +163,7 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
       ...schema.properties,
       computer: {
         ...TaskSchema.properties.computer,
-        description: `Omitting computer sends subagents to ${destination}.${externalOnly ? "" : " memory and recall subagents always stay on this machine."} Pass "local" to stay on this machine, "cloud" for a fresh Cloud sandbox, or a connected computer ID or name. Prefer a stable device ID or computer name; ephemeral connection IDs are also supported to pin a specific listener. Fails fast if the device is offline or does not support routing.`,
+        description: `Omitting computer sends subagents to ${destination}. Pass "local" to stay on this machine, "cloud" for a fresh Cloud sandbox, or a connected computer ID or name. Prefer a stable device ID or computer name; ephemeral connection IDs are also supported to pin a specific listener. Fails fast if the device is offline or does not support routing.`,
       },
     },
   };
@@ -283,6 +283,11 @@ const toolDefinitions = {
     schema: SkillSchema,
     description: SkillDescription.trim(),
     impl: skill,
+  }),
+  Dispatch: defineTool({
+    schema: DispatchSchema,
+    description: DispatchDescription.trim(),
+    impl: dispatch,
   }),
   Task: defineTool({
     schema: buildTaskSchema(),

@@ -35,7 +35,7 @@ afterAll(async () => {
 
 describe("headless subagent stdout loss", () => {
   test("retries once and recovers the report when the child's stream is truncated mid-result", async () => {
-    const summary = await runStdoutLossScenario("truncate-result");
+    const summary = await runStdoutLossScenario("truncate-result", "Dispatch");
 
     expect(summary.code, formatSummary(summary)).toBe(0);
     expect(summary.spawnArgvs, formatSummary(summary)).toHaveLength(2);
@@ -49,7 +49,7 @@ describe("headless subagent stdout loss", () => {
   }, 90_000);
 
   test("retries once and recovers the report when the child exits 1 with the stdout-lost marker", async () => {
-    const summary = await runStdoutLossScenario("stderr-marker");
+    const summary = await runStdoutLossScenario("stderr-marker", "Agent");
 
     expect(summary.code, formatSummary(summary)).toBe(0);
     expect(summary.spawnArgvs, formatSummary(summary)).toHaveLength(2);
@@ -62,6 +62,7 @@ describe("headless subagent stdout loss", () => {
 
 async function runStdoutLossScenario(
   mode: ChildFailMode,
+  launchTool: "Agent" | "Dispatch",
 ): Promise<ScenarioSummary> {
   const tmpRoot = realpathSync(
     await mkdtemp(join(tmpdir(), "letta-subagent-stdout-loss-")),
@@ -79,7 +80,7 @@ async function runStdoutLossScenario(
   const childScript = join(tmpRoot, "mock-subagent-child.ts");
   writeFileSync(childScript, buildMockChildScript());
 
-  const provider = startMockProvider();
+  const provider = startMockProvider(launchTool);
 
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const cliEntry = join(repoRoot, "src", "index.ts");
@@ -93,6 +94,8 @@ async function runStdoutLossScenario(
       cliEntry,
       "--backend",
       "local",
+      "--model",
+      "lmstudio/gpt-4",
       "--yolo",
       "--memfs-startup",
       "skip",
@@ -219,7 +222,7 @@ process.exit(0);
 `;
 }
 
-function startMockProvider(): {
+function startMockProvider(launchTool: "Agent" | "Dispatch"): {
   server: ReturnType<typeof Bun.serve>;
   port: number;
   toolResults: string[];
@@ -250,7 +253,7 @@ function startMockProvider(): {
       };
       const agentToolName = (body.tools ?? [])
         .map((t) => t.function?.name)
-        .find((name) => name === "Agent" || name === "Task");
+        .find((name) => name === launchTool);
       for (const message of body.messages ?? []) {
         if (message.role === "tool") {
           toolResults.push(JSON.stringify(message.content));

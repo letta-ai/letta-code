@@ -99,15 +99,22 @@ describe("subagent depth", () => {
     expect(launchChild(listenerTurnEnv)[SUBAGENT_DEPTH_ENV]).toBe("2");
   });
 
-  test("general-purpose children get Agent only above the leaf depth, and SendAgentMessage always", () => {
+  test("general-purpose children get Agent and Dispatch only above the leaf depth, and SendAgentMessage always", () => {
     expect(scopedToolsFlag(0)).toEqual(
-      expect.arrayContaining(["Bash", "Read", "SendAgentMessage", "Agent"]),
+      expect.arrayContaining([
+        "Bash",
+        "Read",
+        "SendAgentMessage",
+        "Agent",
+        "Dispatch",
+      ]),
     );
     const leaf = scopedToolsFlag(1);
     expect(leaf).toEqual(
       expect.arrayContaining(["Bash", "Read", "SendAgentMessage"]),
     );
     expect(leaf).not.toContain("Agent");
+    expect(leaf).not.toContain("Dispatch");
   });
 
   test("restricted and memory workers do not gain Agent", () => {
