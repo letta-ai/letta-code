@@ -20,7 +20,10 @@ import {
   type QueuedMessage,
   setMessageQueueAdder,
 } from "@/utils/message-queue-bridge";
-import { collectRemoteTurnResult } from "./remote-turn-wait";
+import {
+  collectRemoteTurnResult,
+  reportAcrossWakeups,
+} from "./remote-turn-wait";
 import type { ExecutionState } from "./subagent-stream";
 
 beforeEach(clearPendingMessages);
@@ -120,7 +123,10 @@ test("streams a remote Letta subagent's progress into the output file while it r
       },
     );
 
-    expect(result).toMatchObject({ success: true, report: "Build passed." });
+    expect(result).toMatchObject({
+      success: true,
+      report: "Build is running.\n\nBuild passed.",
+    });
     expect(midRun[3]).toBe(
       "[2026-11-01T10:00:01.000Z] text: Listing the checkout first.\n" +
         '[2026-11-01T10:00:01.000Z] tool: Bash {"cmd":1}\n' +
@@ -258,4 +264,33 @@ test("does not notify a foreground Task's parent, which is blocked in this wait"
     setMessageQueueAdder(null);
     clearSubagentsByIds([SUBAGENT]);
   }
+});
+
+test("keeps each turn's last reply when background completions wake the child", () => {
+  const wake = (id: string, second: number) =>
+    ({
+      id,
+      date: `2026-11-01T10:00:0${second}.000Z`,
+      message_type: "user_message",
+      content: [
+        { type: "text", text: "<task-notification>done</task-notification>" },
+      ],
+    }) as Message;
+  const report = say("m2", 2, "Full report.");
+  const runs = new Map<string, Message[]>([
+    ["run-1", [say("m1", 1, "Checking."), report]],
+    ["run-2", [report, wake("u1", 3)]],
+    ["run-3", [wake("u2", 4)]],
+    ["run-4", [wake("u2", 4), say("m5", 5, "Nothing changes.")]],
+  ]);
+  expect(
+    reportAcrossWakeups(
+      "Nothing changes.",
+      ["run-4", "run-3", "run-2", "run-1"],
+      runs,
+    ),
+  ).toBe("Full report.\n\nNothing changes.");
+  expect(reportAcrossWakeups("Full report.", ["run-2", "run-1"], runs)).toBe(
+    "Full report.",
+  );
 });

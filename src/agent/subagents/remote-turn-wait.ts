@@ -128,6 +128,35 @@ function recordRemoteRunProgress(
   }
 }
 
+export function reportAcrossWakeups(
+  finalText: string,
+  runIds: string[],
+  runMessages: Map<string, Message[]>,
+): string {
+  const seen = new Set<string>();
+  const earlier: string[] = [];
+  let lastText: string | undefined;
+  for (const runId of [...runIds].reverse()) {
+    for (const message of runMessages.get(runId) ?? []) {
+      const key = `${message.id}:${message.message_type}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (message.message_type === "assistant_message") {
+        const text = messageText(message.content);
+        if (text.trim()) lastText = text;
+      } else if (
+        message.message_type === "user_message" &&
+        messageText(message.content).includes("<task-notification>")
+      ) {
+        if (lastText && lastText.trim() !== finalText.trim())
+          earlier.push(lastText);
+        lastText = undefined;
+      }
+    }
+  }
+  return [...earlier, finalText].join("\n\n");
+}
+
 export async function collectRemoteTurnResult(
   receipt: EnqueueReceipt,
   state: ExecutionState,
@@ -158,6 +187,7 @@ export async function collectRemoteTurnResult(
     const backend = getBackend();
     const listMessages = deps.listMessages ?? listEnqueuedRunMessages;
     const finishedRuns = new Set<string>();
+    const runMessages = new Map<string, Message[]>();
     const reply = await waitForAcceptedSuperRun(receipt, signal, {
       exact: deps.exact ?? getExactSuperRun,
       runtimeStatus: deps.runtimeStatus ?? readConversationRuntimeStatus,
@@ -170,6 +200,7 @@ export async function collectRemoteTurnResult(
           backend.retrieveRun(runId, { signal: readSignal })),
       messages: async (runId, readSignal) => {
         const messages = await listMessages(runId, readSignal);
+        runMessages.set(runId, messages);
         recordRemoteRunProgress(messages, state, subagentId);
         return messages;
       },
@@ -177,11 +208,9 @@ export async function collectRemoteTurnResult(
         const [newest] = runIds;
         for (const runId of [...runIds].reverse()) {
           if (finishedRuns.has(runId)) continue;
-          recordRemoteRunProgress(
-            await listMessages(runId, readSignal),
-            state,
-            subagentId,
-          );
+          const messages = await listMessages(runId, readSignal);
+          runMessages.set(runId, messages);
+          recordRemoteRunProgress(messages, state, subagentId);
           if (runId !== newest) finishedRuns.add(runId);
         }
       },
@@ -192,7 +221,7 @@ export async function collectRemoteTurnResult(
     return {
       agentId: receipt.agent_id ?? "",
       conversationId: receipt.conversation_id,
-      report: reply.text,
+      report: reportAcrossWakeups(reply.text, reply.runIds, runMessages),
       success: true,
       durationMs: Date.now() - startedAt,
     };

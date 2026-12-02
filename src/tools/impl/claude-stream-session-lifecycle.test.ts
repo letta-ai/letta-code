@@ -313,4 +313,42 @@ describe("Claude stream session lifecycle", () => {
     },
     BACKGROUND_TEST_TIMEOUT_MS,
   );
+
+  test(
+    "keeps the held report when Claude wakes for each finished background task",
+    async () => {
+      const fixture = trackedFixture();
+      const running = runClaudeTurn(
+        { ...base, prompt: "work", sessionId: SESSION_ID },
+        { createTransport: () => fixture.transport },
+      );
+      await Bun.sleep(0);
+      const tasks = (ids: string[]) =>
+        fixture.emit({
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: ids.map((task_id) => ({ task_id, task_type: "local_bash" })),
+        });
+      const wake = (result: string, remaining: string[]) => {
+        tasks(remaining);
+        fixture.emit({
+          type: "stream_event",
+          event: { type: "message_start" },
+        });
+        fixture.emit({ type: "result", is_error: false, result });
+      };
+      tasks(["bg1", "bg2"]);
+      fixture.emit({ type: "result", is_error: false, result: "FULL REPORT" });
+      await Bun.sleep(0);
+      wake("bg1 changes nothing.", ["bg2"]);
+      await Bun.sleep(0);
+      wake("bg2 changes nothing.", []);
+      const result = await awaitWithLiveLoop(running);
+      expect(result).toMatchObject({ success: true });
+      expect(result.report).toBe(
+        "FULL REPORT\n\nbg1 changes nothing.\n\nbg2 changes nothing.",
+      );
+    },
+    BACKGROUND_TEST_TIMEOUT_MS,
+  );
 });

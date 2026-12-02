@@ -210,6 +210,8 @@ function writeInput(session: ClaudeSession, prompt: string): Promise<void> {
   const uuid = randomUUID();
   session.latestInputUuid = uuid;
   session.latestInputStarted = false;
+  session.earlierReports = [];
+  session.heldReport = undefined;
   return writeRaw(
     session.transport.process.stdin,
     `${JSON.stringify({ type: "user", uuid, message: { role: "user", content: [{ type: "text", text: prompt }] } })}\n`,
@@ -348,12 +350,20 @@ function handleToolResults(
   }
 }
 
+function combinedReport(session: ClaudeSession, latest: string): string {
+  const earlier = session.earlierReports.filter(
+    (report) => report.trim() !== latest.trim(),
+  );
+  return [...earlier, latest].filter((part) => part.trim()).join("\n\n");
+}
+
 function settleResult(
   session: ClaudeSession,
   value: Record<string, unknown>,
 ): void {
   if (session.settled) return;
-  if (typeof value.result === "string") session.report = value.result;
+  if (typeof value.result === "string")
+    session.report = combinedReport(session, value.result);
   closeInput(session);
   if (value.is_error === true) {
     settle(session, failResult(session, value.result ?? "Claude Code failed"));
@@ -375,8 +385,10 @@ function holdResult(
 ): void {
   if (session.settled) return;
   const capMs = session.backgroundCapMs;
-  if (typeof value.result === "string") session.report = value.result;
+  if (typeof value.result === "string")
+    session.report = combinedReport(session, value.result);
   session.provisionalResult = value;
+  if (typeof value.result === "string") session.heldReport = value.result;
   session.idleOnBackgroundTasks = true;
   resolveTurnWaiters(session);
   clearBackgroundCap(session);
@@ -385,8 +397,7 @@ function holdResult(
     if (session.settled) return;
     const minutes = Math.round(capMs / 60_000);
     const note = `[Claude Code background tasks were still running ${minutes} minute(s) after its last result; reporting that result.]`;
-    const text =
-      typeof value.result === "string" ? value.result : session.report;
+    const text = typeof value.result === "string" ? value.result : "";
     settleResult(session, {
       ...value,
       result: text ? `${text}\n\n${note}` : note,
@@ -398,6 +409,9 @@ function finishResult(
   session: ClaudeSession,
   value: Record<string, unknown>,
 ): void {
+  if (session.heldReport?.trim())
+    session.earlierReports.push(session.heldReport);
+  session.heldReport = undefined;
   if (session.backgroundTasks.length > 0) holdResult(session, value);
   else settleResult(session, value);
 }
@@ -494,6 +508,7 @@ async function launchSession(
     startedAt: Date.now(),
     stderr: "",
     report: "",
+    earlierReports: [],
     protocolError: undefined,
     settled: false,
     exited: false,

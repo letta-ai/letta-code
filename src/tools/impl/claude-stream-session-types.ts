@@ -33,6 +33,8 @@ export interface ClaudeSession {
   startedAt: number;
   stderr: string;
   report: string;
+  earlierReports: string[];
+  heldReport?: string;
   protocolError?: string;
   settled: boolean;
   exited: boolean;

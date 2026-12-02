@@ -226,7 +226,7 @@ describe("Claude stream sessions", () => {
         fixture.emit({ type: "result", is_error: false, result: "FINISHED" });
         expect(await running).toMatchObject({
           success: true,
-          report: "FINISHED",
+          report: "WAITING\n\nFINISHED",
         });
         expect(fixture.ended()).toBe(true);
       } finally {
