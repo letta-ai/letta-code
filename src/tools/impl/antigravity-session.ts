@@ -43,6 +43,7 @@ interface Options extends ExternalWorkerListeners {
   parentConversationId?: string;
   prompt: string;
   model?: string;
+  reasoningEffort?: string;
   resumeSessionId?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
@@ -247,6 +248,18 @@ export async function runAntigravityTurn(
               value: options.model,
             });
           }
+        }
+        if (options.reasoningEffort !== undefined) {
+          const thinking = antigravityConfig(setup, "thought_level");
+          if (!thinking)
+            throw new Error(
+              "This Antigravity ACP session does not support reasoning_effort",
+            );
+          await client.request("session/set_config_option", {
+            sessionId: id,
+            configId: thinking.id,
+            value: options.reasoningEffort,
+          });
         }
         signal?.throwIfAborted();
 

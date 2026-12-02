@@ -123,6 +123,7 @@ export interface SpawnBackgroundSubagentTaskArgs {
   prompt: string;
   description: string;
   model?: string;
+  reasoningEffort?: string | null;
   systemPromptOverride?: string;
   toolCallId?: string;
   existingAgentId?: string;
@@ -337,6 +338,7 @@ export function spawnBackgroundSubagentTask(
       args.clientMessageId,
       args.cloudOptions,
       onSpawn,
+      args.reasoningEffort,
     );
   const subagentExecution =
     args.timeoutMs === undefined
@@ -915,6 +917,7 @@ export async function launchSubagent(
     prompt: inputPrompt,
     description,
     model,
+    reasoningEffort: isDispatch ? undefined : (reasoning_effort ?? null),
     toolCallId,
     openPersistence,
     existingAgentId: effectiveAgentId,

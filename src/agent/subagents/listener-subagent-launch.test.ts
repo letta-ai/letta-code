@@ -46,6 +46,8 @@ function fixture() {
         }) as Awaited<ReturnType<Backend["createConversation"]>>,
     ),
     retrieveRun: mock<Backend["retrieveRun"]>(),
+    updateAgent: mock<Backend["updateAgent"]>(),
+    updateConversation: mock<Backend["updateConversation"]>(),
   };
   const launch = mock<typeof launchListenerConversation>(async () => ({
     status: "queued",
@@ -274,4 +276,29 @@ test("rejects an explicit computer for an ephemeral launch", () => {
       computer: "other-device",
     }),
   ).toThrow("Ephemeral conversations cannot be routed to a Cloud computer");
+});
+
+test("applies reasoning to the child conversation before listener enqueue", async () => {
+  const { backend, options, launch } = fixture();
+  backend.retrieveConversation.mockResolvedValue({
+    id: conversationId,
+    agent_id: agentId,
+    model: "openai/gpt-5.4",
+    model_settings: { provider_type: "openai", reasoning: { summary: "auto" } },
+  } as Awaited<ReturnType<Backend["retrieveConversation"]>>);
+  options.env.LETTA_SUBAGENT_REASONING_EFFORT = "xhigh";
+  backend.updateConversation.mockImplementation(async () => {
+    expect(launch).not.toHaveBeenCalled();
+    return backend.retrieveConversation(conversationId);
+  });
+  expect(await launchSameComputerListenerSubagent(options, launch)).toEqual(
+    receipt,
+  );
+  expect(backend.updateConversation).toHaveBeenCalledWith(conversationId, {
+    model_settings: {
+      provider_type: "openai",
+      reasoning: { summary: "auto", reasoning_effort: "xhigh" },
+    },
+  });
+  expect(backend.updateAgent).not.toHaveBeenCalled();
 });

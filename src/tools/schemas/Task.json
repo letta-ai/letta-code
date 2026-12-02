@@ -31,7 +31,7 @@
     },
     "reasoning_effort": {
       "type": "string",
-      "description": "Set reasoning effort for Codex or Claude Code (for example, high or xhigh). The harness interprets the value. New workers default to high."
+      "description": "Set reasoning effort for Letta, Codex, Claude Code, OpenCode, or Antigravity (for example, high), or set a Cursor model parameter such as reasoning=high if the model uses a name other than effort."
     },
     "agent_id": {
       "type": "string",

@@ -27,6 +27,7 @@ export interface CursorWorkerStart {
   parentAgentId: string;
   cloudSkillRepositories?: string[];
   model?: string;
+  reasoningEffort?: string;
   reminder?: string;
   mcpServers?: AgentOptions["mcpServers"];
   prompt: string;
@@ -65,6 +66,7 @@ async function start(command: CursorWorkerStart): Promise<void> {
     model: string;
     reminder?: string;
     cloudSkillRepositories?: string[];
+    reasoningEffort?: string;
   } = command.resume
     ? JSON.parse(await readFile(configPath, "utf8"))
     : {
@@ -72,6 +74,7 @@ async function start(command: CursorWorkerStart): Promise<void> {
         model: command.model,
         reminder: command.reminder,
         cloudSkillRepositories: command.cloudSkillRepositories,
+        reasoningEffort: command.reasoningEffort,
       };
   if (!config.model)
     throw new Error(
@@ -92,6 +95,17 @@ async function start(command: CursorWorkerStart): Promise<void> {
     ),
     ".cursor",
   );
+  const effort = command.reasoningEffort ?? config.reasoningEffort;
+  const separator = effort?.indexOf("=") ?? -1;
+  const params =
+    effort === undefined
+      ? undefined
+      : [
+          {
+            id: separator < 0 ? "effort" : effort.slice(0, separator),
+            value: effort.slice(separator + 1),
+          },
+        ];
   const options: AgentOptions = {
     mcpServers: Object.fromEntries(
       Object.entries(command.mcpServers ?? {}).map(([name, config]) => [
@@ -100,7 +114,7 @@ async function start(command: CursorWorkerStart): Promise<void> {
       ]),
     ),
     apiKey: process.env.CURSOR_API_KEY,
-    model: { id: command.model ?? config.model },
+    model: { id: command.model ?? config.model, params },
     tools: [
       "shell",
       "read",
@@ -128,17 +142,25 @@ async function start(command: CursorWorkerStart): Promise<void> {
   if (cancelled) throw new Error("Cursor startup cancelled");
   const seen = new Set<string>();
   let notified = false;
+  const notifyStarted = () => {
+    if (notified) return;
+    notified = true;
+    emit({ type: "started", sessionId: command.sessionId });
+  };
   const result = await retryCursorStart(
     async () => {
       run = await agent.send(
         [config.reminder, command.prompt].filter(Boolean).join("\n\n"),
       );
       if (cancelled) await run.cancel();
-      if (!notified) {
-        emit({ type: "started", sessionId: command.sessionId });
-        notified = true;
-      }
+      if (effort === undefined) notifyStarted();
       for await (const event of run.stream()) {
+        if (
+          event.type === "assistant" ||
+          event.type === "thinking" ||
+          event.type === "tool_call"
+        )
+          notifyStarted();
         if (event.type === "tool_call" && !seen.has(event.call_id)) {
           seen.add(event.call_id);
           emit({
@@ -150,6 +172,7 @@ async function start(command: CursorWorkerStart): Promise<void> {
         }
       }
       const result = await run.wait();
+      if (result.status === "finished") notifyStarted();
       if (result.status !== "finished" && result.error) {
         const error = new Error(result.error.message);
         if (isCursorModelRejection(error)) throw error;
