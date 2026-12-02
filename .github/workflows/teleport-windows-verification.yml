@@ -1,0 +1,24 @@
+name: Teleport Windows verification
+on:
+  push:
+    branches: [verify/teleport-windows-readiness]
+permissions:
+  contents: read
+jobs:
+  integration:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: 855c64748d31a7618c1639b3946456baccce70c6
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run teleport API integration scenarios
+        shell: bash
+        env:
+          LETTA_API_KEY: ${{ secrets.LETTA_API_KEY }}
+        run: |
+          test -n "$LETTA_API_KEY"
+          bun run scripts/run-api-integration-tests.ts src/integration-tests/teleport-backend.integration.test.ts --timeout 15000
