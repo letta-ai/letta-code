@@ -1,5 +1,5 @@
 import type { Message } from "@letta-ai/letta-client/resources/agents/messages";
-import { getSubagents, updateSubagent } from "@/agent/subagent-state.js";
+import { updateSubagent } from "@/agent/subagent-state.js";
 import type { SubagentResult } from "@/agent/subagents";
 import { getBackend } from "@/backend";
 import {
@@ -22,17 +22,15 @@ import {
 import { backgroundTasks } from "@/tools/impl/process_manager";
 import { recordTaskEvent } from "@/tools/impl/task-transcript";
 import { getErrorMessage } from "@/utils/error";
-import { addToMessageQueue } from "@/utils/message-queue-bridge";
-import {
-  formatTaskNotification,
-  resolveNotificationScope,
-  taskNotificationMessage,
-} from "@/utils/task-notifications";
 import {
   type ExecutionState,
   processStreamEvent,
   recordToolReturnProgress,
 } from "./subagent-stream";
+import {
+  hasSubagentTurnNotifications,
+  notifySubagentTurnEnd,
+} from "./turn-notifications";
 
 export interface RemoteTurnWaitDeps
   extends Partial<
@@ -42,36 +40,6 @@ export interface RemoteTurnWaitDeps
     >
   > {
   listMessages?: (runId: string, signal: AbortSignal) => Promise<Message[]>;
-}
-
-export function createRemoteIdleNotifier(
-  subagentId: string,
-  parentScope?: { agentId: string; conversationId: string },
-): (text: string, count: number) => void {
-  const entry = getSubagents().find((agent) => agent.id === subagentId);
-  const scope = resolveNotificationScope(
-    parentScope ??
-      (entry?.parentAgentId
-        ? {
-            agentId: entry.parentAgentId,
-            conversationId: entry.parentConversationId ?? "default",
-          }
-        : undefined),
-  );
-  return (text, count) => {
-    addToMessageQueue({
-      kind: "task_notification",
-      ...scope,
-      ...taskNotificationMessage(
-        formatTaskNotification({
-          taskId: subagentId,
-          status: "running",
-          summary: `Agent loop stopped with ${count} background process${count === 1 ? "" : "es"} still running`,
-          result: `${text}\n\nThe child agent's loop has stopped with ${count} background process${count === 1 ? "" : "es"} still running. It will resume when they finish, and a final notification will follow.`,
-        }),
-      ),
-    });
-  };
 }
 
 function messageText(content: unknown): string {
@@ -128,14 +96,13 @@ function recordRemoteRunProgress(
   }
 }
 
-export function reportAcrossWakeups(
-  finalText: string,
+export function turnEndsBeforeWakeups(
   runIds: string[],
   runMessages: Map<string, Message[]>,
-): string {
+): Array<{ key: string; text: string }> {
   const seen = new Set<string>();
-  const earlier: string[] = [];
-  let lastText: string | undefined;
+  const turnEnds: Array<{ key: string; text: string }> = [];
+  let last: { key: string; text: string } | undefined;
   for (const runId of [...runIds].reverse()) {
     for (const message of runMessages.get(runId) ?? []) {
       const key = `${message.id}:${message.message_type}`;
@@ -143,17 +110,27 @@ export function reportAcrossWakeups(
       seen.add(key);
       if (message.message_type === "assistant_message") {
         const text = messageText(message.content);
-        if (text.trim()) lastText = text;
+        if (text.trim()) last = { key, text };
       } else if (
         message.message_type === "user_message" &&
         messageText(message.content).includes("<task-notification>")
       ) {
-        if (lastText && lastText.trim() !== finalText.trim())
-          earlier.push(lastText);
-        lastText = undefined;
+        if (last) turnEnds.push(last);
+        last = undefined;
       }
     }
   }
+  return turnEnds;
+}
+
+export function reportAcrossWakeups(
+  finalText: string,
+  runIds: string[],
+  runMessages: Map<string, Message[]>,
+): string {
+  const earlier = turnEndsBeforeWakeups(runIds, runMessages)
+    .map((turn) => turn.text)
+    .filter((text) => text.trim() !== finalText.trim());
   return [...earlier, finalText].join("\n\n");
 }
 
@@ -188,11 +165,24 @@ export async function collectRemoteTurnResult(
     const listMessages = deps.listMessages ?? listEnqueuedRunMessages;
     const finishedRuns = new Set<string>();
     const runMessages = new Map<string, Message[]>();
+    const notifies = hasSubagentTurnNotifications(subagentId);
+    const reportedTurnEnds = new Set<string>();
+    const reportTurnEnds = (runIds: string[]) => {
+      if (!notifies) return;
+      for (const turn of turnEndsBeforeWakeups(runIds, runMessages)) {
+        if (reportedTurnEnds.has(turn.key)) continue;
+        reportedTurnEnds.add(turn.key);
+        notifySubagentTurnEnd(subagentId, { text: turn.text });
+      }
+    };
     const reply = await waitForAcceptedSuperRun(receipt, signal, {
       exact: deps.exact ?? getExactSuperRun,
       runtimeStatus: deps.runtimeStatus ?? readConversationRuntimeStatus,
-      ...(getSubagents().find((agent) => agent.id === subagentId)?.isBackground
-        ? { onIdle: createRemoteIdleNotifier(subagentId) }
+      ...(notifies
+        ? {
+            onIdle: (text: string, waitingOn: string[]) =>
+              void notifySubagentTurnEnd(subagentId, { text, waitingOn }),
+          }
         : {}),
       run:
         deps.run ??
@@ -213,6 +203,7 @@ export async function collectRemoteTurnResult(
           recordRemoteRunProgress(messages, state, subagentId);
           if (runId !== newest) finishedRuns.add(runId);
         }
+        reportTurnEnds(runIds);
       },
       ...(deps.pollMs !== undefined ? { pollMs: deps.pollMs } : {}),
       ...(deps.progressMs !== undefined ? { progressMs: deps.progressMs } : {}),
@@ -221,7 +212,9 @@ export async function collectRemoteTurnResult(
     return {
       agentId: receipt.agent_id ?? "",
       conversationId: receipt.conversation_id,
-      report: reportAcrossWakeups(reply.text, reply.runIds, runMessages),
+      report: notifies
+        ? reply.text
+        : reportAcrossWakeups(reply.text, reply.runIds, runMessages),
       success: true,
       durationMs: Date.now() - startedAt,
     };

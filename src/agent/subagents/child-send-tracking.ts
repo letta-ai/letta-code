@@ -18,7 +18,12 @@ import {
   waitForAcceptedSuperRun,
 } from "@/headless-super-run-wait";
 import { getErrorMessage } from "@/utils/error";
-import { createRemoteIdleNotifier } from "./remote-turn-wait";
+import { resolveNotificationScope } from "@/utils/task-notifications";
+import {
+  forgetSubagentTurnNotifications,
+  notifySubagentTurnEnd,
+  registerSubagentTurnNotifications,
+} from "./turn-notifications";
 
 export interface ChildSubagentIdentity {
   name: string;
@@ -70,7 +75,7 @@ export interface TrackChildSendInput {
 function waitForChildRun(
   receipt: EnqueueReceipt,
   signal: AbortSignal,
-  onIdle: (text: string, count: number) => void,
+  onIdle: (text: string, backgroundJobs: string[]) => void,
 ): Promise<unknown> {
   const backend = getBackend();
   return waitForAcceptedSuperRun(receipt, signal, {
@@ -125,16 +130,24 @@ export function trackChildSend(input: TrackChildSendInput): string {
     }),
   });
 
-  const onIdle = createRemoteIdleNotifier(subagentId, parentScope);
+  registerSubagentTurnNotifications(subagentId, {
+    taskId: subagentId,
+    description: child.name,
+    scope: resolveNotificationScope(parentScope),
+  });
+  const onIdle = (text: string, waitingOn: string[]) =>
+    void notifySubagentTurnEnd(subagentId, { text, waitingOn });
   void (
     input.waitForRun ??
     ((receipt, signal) => waitForChildRun(receipt, signal, onIdle))
   )(receipt, input.signal ?? new AbortController().signal).then(
     () => {
+      forgetSubagentTurnNotifications(subagentId);
       input.persistRun?.({ status: "completed" });
       completeSubagent(subagentId, { success: true });
     },
     (error) => {
+      forgetSubagentTurnNotifications(subagentId);
       input.persistRun?.({ status: "failed" });
       completeSubagent(subagentId, {
         success: false,

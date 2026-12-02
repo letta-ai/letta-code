@@ -35,6 +35,31 @@ test("registers Codex repository skills before thread startup", async () => {
   expect(thread?.method).toBe("thread/start");
 });
 describe("Codex app-server lifecycle", () => {
+  test("reports turns Codex starts after the requested turn settled", async () => {
+    const fake = new FakeCodexTransport();
+    const turnEnds: string[] = [];
+    const handle = await startCodexTurn(
+      {
+        prompt: "Investigate",
+        parentAgentId: "parent",
+        cwd: "/repo",
+        onTurnEnd: ({ text }) => turnEnds.push(text) > 0,
+      },
+      { createTransport: () => fake.transport() },
+    );
+    fake.complete("Full report.");
+    expect(await handle.completion).toMatchObject({ report: "Full report." });
+    fake.useTurn("turn-2");
+    fake.complete("The export finished; nothing changed.", false);
+    fake.useTurn("turn-3");
+    fake.complete("Second job done; still nothing changed.");
+    await Bun.sleep(10);
+    expect(turnEnds).toEqual([
+      "The export finished; nothing changed.",
+      "Second job done; still nothing changed.",
+    ]);
+  });
+
   test("starts a native thread and turn, then resolves completion", async () => {
     const fake = new FakeCodexTransport();
     let started: string | undefined;

@@ -25,6 +25,10 @@ import {
   reportAcrossWakeups,
 } from "./remote-turn-wait";
 import type { ExecutionState } from "./subagent-stream";
+import {
+  forgetSubagentTurnNotifications,
+  registerSubagentTurnNotifications,
+} from "./turn-notifications";
 
 beforeEach(clearPendingMessages);
 afterEach(clearPendingMessages);
@@ -154,6 +158,10 @@ test.each([
     clearPendingMessages();
     setMessageQueueAdder((message) => queued.push(message));
     registerSubagent(SUBAGENT, "general-purpose", "test", undefined, true);
+    registerSubagentTurnNotifications(SUBAGENT, {
+      taskId: "task_1",
+      description: "test",
+    });
     let poll = 0;
     let settled = false;
     try {
@@ -190,14 +198,10 @@ test.each([
             expect(settled).toBe(false);
             expect(queued).toHaveLength(1);
             expect(queued[0]).toMatchObject({ kind: "task_notification" });
-            expect(queued[0]?.text).toContain("<status>running</status>");
+            expect(queued[0]?.text).toContain("<task-id>task_1</task-id>");
+            expect(queued[0]?.text).toContain("<status>waiting</status>");
             expect(queued[0]?.text).toContain("Build is running.");
-            expect(queued[0]?.text).toContain(
-              "loop has stopped with 4 background processes still running",
-            );
-            expect(queued[0]?.text).toContain(
-              "It will resume when they finish, and a final notification will follow.",
-            );
+            expect(queued[0]?.text).toContain("Waiting on:\n- ");
           },
           progressMs: 0,
         },
@@ -213,6 +217,7 @@ test.each([
       expect(queued).toHaveLength(1);
     } finally {
       setMessageQueueAdder(null);
+      forgetSubagentTurnNotifications(SUBAGENT);
       clearSubagentsByIds([SUBAGENT]);
     }
   },

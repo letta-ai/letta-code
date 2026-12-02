@@ -59,6 +59,40 @@ export function turnReport(params: Record<string, unknown>): string {
   return "";
 }
 
+export function reportLateCodexTurn(
+  session: {
+    activeTurnId?: string;
+    startingTurn: boolean;
+    onTurnEnd?: (turn: { text: string }) => boolean;
+    pendingNotifications: Array<{
+      method?: string;
+      params?: Record<string, unknown>;
+    }>;
+  },
+  params: Record<string, unknown>,
+): boolean {
+  const turnId = readString(asRecord(params.turn), "id");
+  if (!turnId || !session.onTurnEnd) return false;
+  if (session.activeTurnId || session.startingTurn) return false;
+  let latestText = "";
+  session.pendingNotifications = session.pendingNotifications.filter(
+    (message) => {
+      if (readString(message.params, "turnId") !== turnId) return true;
+      const item = asRecord(message.params?.item);
+      if (
+        message.method === "item/completed" &&
+        item?.type === "agentMessage" &&
+        typeof item.text === "string"
+      )
+        latestText = item.text;
+      return false;
+    },
+  );
+  const text = turnReport(params) || latestText;
+  if (text.trim()) session.onTurnEnd({ text });
+  return true;
+}
+
 export function describeCodexToolItem(
   item: Record<string, unknown> | undefined,
 ): ExternalToolCall | undefined {

@@ -30,7 +30,7 @@ export interface SuperRunWaitDeps {
     conversationId: string,
     signal: AbortSignal,
   ) => Promise<AgentRuntimeStatusEntry | null>;
-  onIdle?: (text: string, backgroundCount: number) => void;
+  onIdle?: (text: string, backgroundJobs: string[]) => void;
   progressMs?: number;
   pollMs?: number;
   runLinkGraceMs?: number;
@@ -186,9 +186,9 @@ export async function waitForAcceptedSuperRun(
         idleNotified = false;
         return;
       }
-      const count =
-        (status.active_bash_count ?? 0) +
-        (status.active_non_persistent_monitor_count ?? 0);
+      const shells = status.active_bash_count ?? 0;
+      const monitors = status.active_non_persistent_monitor_count ?? 0;
+      const count = shells + monitors;
       if (
         idleNotified ||
         status.loop_state?.status !== "WAITING_ON_INPUT" ||
@@ -200,7 +200,14 @@ export async function waitForAcceptedSuperRun(
         return;
       const text = assistantText(await deps.messages(runId, readSignal));
       if (!text) return;
-      deps.onIdle(text, count);
+      deps.onIdle(text, [
+        ...(shells > 0
+          ? [`${shells} background shell command${shells === 1 ? "" : "s"}`]
+          : []),
+        ...(monitors > 0
+          ? [`${monitors} monitor${monitors === 1 ? "" : "s"}`]
+          : []),
+      ]);
       idleNotified = true;
     } catch {
       signal.throwIfAborted();

@@ -572,8 +572,10 @@ export function scrubWorkerListeners(
   if (Object.keys(secretEnv).length === 0) return listeners;
   const redactions = captureSecretRedactions(undefined, secretEnv);
   const scrub = <T>(value: T) => scrubSecretsDeep(value, redactions);
-  const { onToolCall, onText, onToolResult, onReasoning } = listeners;
+  const { onToolCall, onText, onToolResult, onReasoning, onTurnEnd } =
+    listeners;
   return {
+    onTurnEnd: onTurnEnd && ((turn) => onTurnEnd(scrub(turn))),
     onToolCall: onToolCall && ((call) => onToolCall(scrub(call))),
     onText: onText && ((text) => onText(scrub(text))),
     onToolResult: onToolResult && ((result) => onToolResult(scrub(result))),
@@ -738,6 +740,7 @@ export async function runExternalCodingAgent(
             onText: options.onText,
             onToolResult: options.onToolResult,
             onReasoning: options.onReasoning,
+            onTurnEnd: options.onTurnEnd,
             beforeStart: async (threadId) => {
               if (scope && !captureReservation) {
                 if (!options.resumeSessionId) {
@@ -800,6 +803,7 @@ export async function runExternalCodingAgent(
             onText: options.onText,
             onToolResult: options.onToolResult,
             onReasoning: options.onReasoning,
+            onTurnEnd: options.onTurnEnd,
           },
           { env },
         ),

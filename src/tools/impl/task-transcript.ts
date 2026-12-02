@@ -12,6 +12,7 @@ import {
   updateSubagent,
 } from "@/agent/subagent-state";
 import type { SubagentResult } from "@/agent/subagents";
+import { notifySubagentTurnEnd } from "@/agent/subagents/turn-notifications";
 import {
   captureSecretRedactions,
   scrubSecretsDeep,
@@ -313,6 +314,7 @@ export function externalWorkerProgressListeners(
   subagentId: string,
 ): Required<ExternalWorkerListeners> {
   return {
+    onTurnEnd: (turn) => notifySubagentTurnEnd(subagentId, turn),
     onToolCall: (call) => {
       addToolCall(subagentId, call.id, call.name, call.args);
       recordTaskProgressToolCall(subagentId, call);

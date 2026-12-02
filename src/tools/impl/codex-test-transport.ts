@@ -55,6 +55,10 @@ export class FakeCodexTransport {
     };
   }
 
+  useTurn(turnId: string): void {
+    this.turnId = turnId;
+  }
+
   complete(text = "done", items = true): void {
     if (!items) {
       this.send({

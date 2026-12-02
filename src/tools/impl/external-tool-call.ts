@@ -16,7 +16,14 @@ export interface ExternalToolResult {
   output: string;
 }
 
+export interface ExternalTurnEnd {
+  text: string;
+  waitingOn?: string[];
+  timeoutMs?: number;
+}
+
 export interface ExternalWorkerListeners {
+  onTurnEnd?: (turn: ExternalTurnEnd) => boolean;
   onToolCall?: ExternalToolCallListener;
   onText?: ExternalTextListener;
   onToolResult?: (result: ExternalToolResult) => void;

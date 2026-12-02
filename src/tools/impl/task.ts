@@ -25,6 +25,10 @@ import { resolveEffectiveAgentId } from "@/agent/subagents/ephemeral-subagent";
 import { forkParentConversation } from "@/agent/subagents/fork-conversation";
 import { spawnSubagent } from "@/agent/subagents/manager";
 import { formatSubagentError } from "@/agent/subagents/subagent-refusal";
+import {
+  completionReport,
+  registerSubagentTurnNotifications,
+} from "@/agent/subagents/turn-notifications";
 import { getBackend } from "@/backend";
 import type { AgentSandboxOptions } from "@/backend/api/environments";
 import { runSubagentStopHooks } from "@/hooks";
@@ -271,6 +275,15 @@ export function spawnBackgroundSubagentTask(
     actingUserId,
   };
   backgroundTasks.set(taskId, bgTask);
+  if (shouldEmitCompletionNotification)
+    registerSubagentTurnNotifications(subagentId, {
+      taskId,
+      description,
+      scope: resolvedParentScope && {
+        ...resolvedParentScope,
+        actingUserId,
+      },
+    });
   registerSubagentAbortHook(
     subagentId,
     buildBackgroundTaskAbortHook(taskId, abortController),
@@ -449,7 +462,7 @@ export function spawnBackgroundSubagentTask(
           : undefined,
         buildNotificationResult: () => {
           const fullResult = result.success
-            ? `${header}\n\n${result.report || ""}`
+            ? `${header}\n\n${completionReport(subagentId, result.report || "")}`
             : `${header}\n\n${formatSubagentError(result.error || "Subagent execution failed")}`;
           return truncateByChars(fullResult, LIMITS.TASK_OUTPUT_CHARS, "Task", {
             workingDirectory: getCurrentWorkingDirectory(),

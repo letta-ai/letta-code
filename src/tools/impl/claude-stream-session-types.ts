@@ -35,6 +35,8 @@ export interface ClaudeSession {
   report: string;
   earlierReports: string[];
   heldReport?: string;
+  heldReportDelivered: boolean;
+  onTurnEnd?: ExternalWorkerListeners["onTurnEnd"];
   protocolError?: string;
   settled: boolean;
   exited: boolean;
@@ -71,7 +73,10 @@ export interface ClaudeSession {
 }
 
 export interface ClaudeTurnOptions
-  extends Pick<ExternalWorkerListeners, "onToolResult" | "onReasoning"> {
+  extends Pick<
+    ExternalWorkerListeners,
+    "onToolResult" | "onReasoning" | "onTurnEnd"
+  > {
   traceContext?: ExternalTraceContext;
   prompt: string;
   parentAgentId: string;

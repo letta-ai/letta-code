@@ -212,6 +212,7 @@ function writeInput(session: ClaudeSession, prompt: string): Promise<void> {
   session.latestInputStarted = false;
   session.earlierReports = [];
   session.heldReport = undefined;
+  session.heldReportDelivered = false;
   return writeRaw(
     session.transport.process.stdin,
     `${JSON.stringify({ type: "user", uuid, message: { role: "user", content: [{ type: "text", text: prompt }] } })}\n`,
@@ -379,6 +380,15 @@ function handleBackgroundTasksChanged(
   if (Array.isArray(value.tasks)) session.backgroundTasks = value.tasks;
 }
 
+function backgroundTaskLabel(task: unknown): string {
+  const record = readRecord(task);
+  for (const key of ["description", "task_type", "task_id"]) {
+    const value = record?.[key];
+    if (typeof value === "string" && value.trim()) return value;
+  }
+  return "background task";
+}
+
 function holdResult(
   session: ClaudeSession,
   value: Record<string, unknown>,
@@ -389,6 +399,14 @@ function holdResult(
     session.report = combinedReport(session, value.result);
   session.provisionalResult = value;
   if (typeof value.result === "string") session.heldReport = value.result;
+  session.heldReportDelivered =
+    typeof value.result === "string" &&
+    (session.onTurnEnd?.({
+      text: value.result,
+      waitingOn: session.backgroundTasks.map(backgroundTaskLabel),
+      timeoutMs: capMs,
+    }) ??
+      false);
   session.idleOnBackgroundTasks = true;
   resolveTurnWaiters(session);
   clearBackgroundCap(session);
@@ -396,8 +414,12 @@ function holdResult(
     session.backgroundCapTimer = undefined;
     if (session.settled) return;
     const minutes = Math.round(capMs / 60_000);
-    const note = `[Claude Code background tasks were still running ${minutes} minute(s) after its last result; reporting that result.]`;
-    const text = typeof value.result === "string" ? value.result : "";
+    const delivered = session.heldReportDelivered;
+    const note = delivered
+      ? `[Claude Code background tasks were still running ${minutes} minute(s) after its last turn; that turn is its result.]`
+      : `[Claude Code background tasks were still running ${minutes} minute(s) after its last result; reporting that result.]`;
+    const text =
+      !delivered && typeof value.result === "string" ? value.result : "";
     settleResult(session, {
       ...value,
       result: text ? `${text}\n\n${note}` : note,
@@ -409,9 +431,10 @@ function finishResult(
   session: ClaudeSession,
   value: Record<string, unknown>,
 ): void {
-  if (session.heldReport?.trim())
+  if (session.heldReport?.trim() && !session.heldReportDelivered)
     session.earlierReports.push(session.heldReport);
   session.heldReport = undefined;
+  session.heldReportDelivered = false;
   if (session.backgroundTasks.length > 0) holdResult(session, value);
   else settleResult(session, value);
 }
@@ -509,6 +532,7 @@ async function launchSession(
     stderr: "",
     report: "",
     earlierReports: [],
+    heldReportDelivered: false,
     protocolError: undefined,
     settled: false,
     exited: false,
@@ -543,6 +567,7 @@ async function launchSession(
     seenTextBlocks: new Set(),
     onToolResult: options.onToolResult,
     onReasoning: options.onReasoning,
+    onTurnEnd: options.onTurnEnd,
     toolNames: new Map(),
   };
   sessions.set(sessionId, session);

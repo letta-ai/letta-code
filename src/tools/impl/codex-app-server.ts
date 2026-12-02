@@ -18,6 +18,7 @@ import {
   errorMessage,
   isCapacityError,
   readString,
+  reportLateCodexTurn,
   TOOL_ITEM_TYPES,
   textInput,
   turnFailureMessage,
@@ -99,13 +100,18 @@ interface CodexSession {
   activeWaiter?: TurnWaiter;
   startLock: Promise<void>;
   pendingNotifications: JsonRpcMessage[];
+  startingTurn: boolean;
+  onTurnEnd?: ExternalWorkerListeners["onTurnEnd"];
   idleTimer?: ReturnType<typeof setTimeout>;
   idleTimeoutMs: number;
   sleep: (ms: number) => Promise<unknown>;
 }
 
 export interface CodexTurnOptions
-  extends Pick<ExternalWorkerListeners, "onToolResult" | "onReasoning"> {
+  extends Pick<
+    ExternalWorkerListeners,
+    "onToolResult" | "onReasoning" | "onTurnEnd"
+  > {
   traceContext?: ExternalTraceContext;
   prompt: string;
   parentAgentId: string;
@@ -512,7 +518,8 @@ function handleNotification(
     return recordItem(session, message.params, true);
   }
   if (message.method === "turn/completed") {
-    return settleTurn(session, message.params);
+    const { params } = message;
+    return settleTurn(session, params) || reportLateCodexTurn(session, params);
   }
   if (message.method === "error") {
     return recordError(session, message.params);
@@ -679,6 +686,8 @@ async function createSession(
     model: readString(response, "model") ?? options.model,
     startLock: Promise.resolve(),
     pendingNotifications,
+    startingTurn: false,
+    onTurnEnd: options.onTurnEnd,
     idleTimeoutMs: deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
     sleep: deps.sleep ?? sleep,
   };
@@ -710,13 +719,18 @@ async function startTurnAttempt(
     throw new Error("Codex thread already has an active turn");
   }
   clearIdleSessionCleanup(session);
-  const response = await session.client.request("turn/start", {
-    threadId: session.threadId,
-    input: textInput(prompt),
-    cwd: session.cwd,
-    approvalPolicy: "never",
-    sandboxPolicy: { type: "dangerFullAccess" },
-  });
+  session.startingTurn = true;
+  const response = await session.client
+    .request("turn/start", {
+      threadId: session.threadId,
+      input: textInput(prompt),
+      cwd: session.cwd,
+      approvalPolicy: "never",
+      sandboxPolicy: { type: "dangerFullAccess" },
+    })
+    .finally(() => {
+      session.startingTurn = false;
+    });
   const turn = asRecord(response.turn);
   const turnId = readString(turn, "id");
   if (!turnId) throw new Error("Codex app-server returned no native turn ID");
