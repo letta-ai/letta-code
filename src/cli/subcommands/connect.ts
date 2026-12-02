@@ -260,8 +260,8 @@ export async function runConnectSubcommand(
 
   if (isConnectOAuthProvider(provider)) {
     try {
+      await io.ensureSettingsReady();
       if (provider.target !== "local") {
-        await io.ensureSettingsReady();
         if (isXaiOAuthProvider(provider.byokProvider)) {
           const result = await io.runCloudXaiOAuthConnectFlow(
             provider.byokProvider,

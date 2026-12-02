@@ -102,7 +102,7 @@ In plan mode, you should:
 1. Thoroughly explore the codebase to understand existing patterns
 2. Identify similar features and architectural approaches
 3. Consider multiple approaches and their trade-offs
-4. Use direct read-only tools for exploration. Do not launch coding, general-purpose, or fork subagents in plan mode; they may mutate files and should be denied. Only recall-style subagents are allowed if available.
+4. Use direct read-only tools for exploration. Do not launch coding, general-purpose, or fork subagents in plan mode; they may mutate files and should be denied. Use Dispatch with `subagent_type: "recall"` if recall is available.
 5. Use AskUserQuestion if you need to clarify the approach
 6. Design a concrete implementation strategy
 7. When ready, write the plan to the plan file, read the plan file, use AskUserQuestion to present the full current plan text for approval, and call exit_plan_mode after the user approves
@@ -163,7 +163,7 @@ Plan mode is active. The user indicated that they do not want you to execute yet
 1. Answer the user's query comprehensively, using the AskUserQuestion tool if you need to ask the user clarifying questions.
 2. Write your implementation plan to the plan file. Plan file path: ${session.planFilePath}
 3. If using ApplyPatch, use this exact relative path in patch headers: ${relativePatchPath}
-4. Use direct read-only tools for exploration. Do not launch coding, general-purpose, or fork subagents in plan mode; they may mutate files and should be denied. Only recall-style subagents are allowed if available.
+4. Use direct read-only tools for exploration. Do not launch coding, general-purpose, or fork subagents in plan mode; they may mutate files and should be denied. Use Dispatch with `subagent_type: "recall"` if recall is available.
 5. When the plan is complete, read the plan file and present the full current plan text to the user with AskUserQuestion. The question body must include the entire plan, not a summary. The question should offer at least "Approve" and "Revise" options.
 6. If the user approves, call exit_plan_mode immediately. If the user asks to revise, stay in plan mode, update the plan file, then read and present the full revised plan again.
 Do NOT make any file changes outside the plan file or run any tools that modify the system state until the user has approved the plan and you have called exit_plan_mode.
@@ -247,7 +247,7 @@ if (letta.capabilities.permissions) {
       if (isPlanningToolName(toolName)) return { decision: "allow", reason: "planning" };
 
       const normalized = normalizedToolName(toolName);
-      if ((normalized === "agent" || normalized === "task") && isAllowedReadOnlySubagent(args)) {
+      if ((["dispatch", "agent", "task"].includes(normalized)) && isAllowedReadOnlySubagent(args)) {
         return { decision: "allow", reason: "read-only subagent" };
       }
 

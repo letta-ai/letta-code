@@ -33,26 +33,33 @@ export function resolveSubagentComputer(input: {
   subagentType: string;
   config: Pick<SubagentConfig, "fork" | "launchProfile">;
   env?: NodeJS.ProcessEnv;
+  externalHarness?: boolean;
 }): ResolvedSubagentComputer {
   const requested =
     typeof input.requested === "string" ? input.requested.trim() : "";
-  if (requested) {
-    return isLocalComputerSelector(requested)
-      ? { computer: undefined, source: "explicit" }
-      : { computer: requested, source: "explicit" };
-  }
-
-  if (
-    !acceptsDefaultComputer({
-      subagentType: input.subagentType,
-      config: input.config,
-    })
-  ) {
-    return { computer: undefined, source: "none" };
-  }
-
   const env = input.env ?? process.env;
   const fallback = (env[DEFAULT_SUBAGENT_COMPUTER_ENV_VAR] ?? "").trim();
+  const acceptsDefault = acceptsDefaultComputer(input);
+  if (requested) {
+    if (!isLocalComputerSelector(requested)) {
+      return { computer: requested, source: "explicit" };
+    }
+    const mode = env.LETTA_FORBID_LOCAL_SUBAGENTS?.trim().toLowerCase();
+    const forbidLocal =
+      mode === "1" ||
+      mode === "true" ||
+      mode === "all" ||
+      (mode === "external" && input.externalHarness);
+    if (acceptsDefault && forbidLocal) {
+      return {
+        computer:
+          fallback && !isLocalComputerSelector(fallback) ? fallback : "cloud",
+        source: "default",
+      };
+    }
+    return { computer: undefined, source: "explicit" };
+  }
+  if (!acceptsDefault) return { computer: undefined, source: "none" };
   if (!fallback || isLocalComputerSelector(fallback)) {
     return { computer: undefined, source: "none" };
   }
@@ -76,6 +83,7 @@ export function resolveLaunchComputer(input: {
   requested: unknown;
   subagentType: string;
   config: Pick<SubagentConfig, "fork" | "launchProfile">;
+  externalHarness?: boolean;
   hasEnvironmentRouting?: () => boolean;
   env?: NodeJS.ProcessEnv;
 }): { computer?: string; error?: string } {
@@ -86,5 +94,7 @@ export function resolveLaunchComputer(input: {
   const hasRouting =
     input.hasEnvironmentRouting ?? backendSupportsEnvironmentRouting;
   if (hasRouting()) return { computer: resolved.computer };
-  return resolved.source === "explicit" ? { error: NO_ROUTING_ERROR } : {};
+  const explicit =
+    typeof input.requested === "string" && input.requested.trim();
+  return explicit ? { error: NO_ROUTING_ERROR } : {};
 }

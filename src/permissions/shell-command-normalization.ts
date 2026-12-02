@@ -1,4 +1,5 @@
 import {
+  splitShellDenyCandidates,
   splitShellSegmentsAllowCommandSubstitution,
   tokenizeShellWords,
 } from "./shell-analysis";
@@ -253,6 +254,27 @@ export function extractPrimaryShellCommand(command: string): string {
   }
 
   return unwrapped.trim();
+}
+
+export function extractShellDenyCandidates(command: string): string[] {
+  const candidates = new Set<string>();
+  const addScript = (script: string, depth: number) => {
+    for (const segment of splitShellDenyCandidates(script)) {
+      const command = segment.replace(
+        /^(?:(?:if|then|elif|else|while|until|do|!|time|\{)[ \t]+)+/,
+        "",
+      );
+      const normalized = extractCommandAfterEnvPrefixes(command) ?? command;
+      candidates.add(segment);
+      if (command) candidates.add(command);
+      if (normalized) candidates.add(normalized);
+      const unwrapped = unwrapShellLauncherCommand(normalized);
+      if (depth < 5 && unwrapped !== normalized)
+        addScript(unwrapped, depth + 1);
+    }
+  };
+  addScript(command, 0);
+  return [...candidates];
 }
 
 export function normalizeBashRulePayload(payload: string): string {

@@ -44,3 +44,28 @@ test.each([
     }
   },
 );
+
+test("launch redirects explicit local for external harnesses before validating cloud options", async () => {
+  const original = process.env.LETTA_FORBID_LOCAL_SUBAGENTS;
+  const spy = withRouting();
+  try {
+    delete process.env[DEFAULT_SUBAGENT_COMPUTER_ENV_VAR];
+    process.env.LETTA_FORBID_LOCAL_SUBAGENTS = "external";
+    expect(
+      await launchSubagent({
+        harness: "claude-code",
+        description: "Fix the bug",
+        prompt: "Fix the bug",
+        computer: "self",
+        cloud: { sandbox_size: "huge" },
+      }),
+    ).toEqual({
+      success: false,
+      error: "cloud.sandbox_size must be regular, large, or xlarge",
+    });
+  } finally {
+    if (original === undefined) delete process.env.LETTA_FORBID_LOCAL_SUBAGENTS;
+    else process.env.LETTA_FORBID_LOCAL_SUBAGENTS = original;
+    spy.mockRestore();
+  }
+});

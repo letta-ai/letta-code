@@ -11,7 +11,7 @@ runs:
       run: |
         install_packages() {
           timeout -k 10 140 sudo DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=a \
-            apt-get install -y --no-install-recommends -o Dpkg::Use-Pty=0 \
+            apt-get install -y --fix-broken --no-install-recommends -o Dpkg::Use-Pty=0 \
             -o Acquire::http::Timeout=20 \
             -o Acquire::Retries=3 -o DPkg::Lock::Timeout=60 \
             dbus-x11 gnome-keyring

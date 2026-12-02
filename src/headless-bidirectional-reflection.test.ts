@@ -76,7 +76,7 @@ describe("headless bidirectional auto-reflection", () => {
     );
 
     expect(summary.reflectionLaunchCount, formatSummary(summary)).toBe(3);
-    expect(summary.payloadFiles.length, formatSummary(summary)).toBe(3);
+    expect(summary.payloadFiles, formatSummary(summary)).toHaveLength(0);
     expect(summary.state?.total_completed_steps, formatSummary(summary)).toBe(
       3,
     );
@@ -194,7 +194,6 @@ async function runBidirectionalReflectionScenario(): Promise<BidirectionalReflec
     closeScheduled = true;
     void waitForReflectionProgress(transcriptDir, {
       reflectedCompletedSteps: 3,
-      payloadCount: 3,
       timeoutMs: reflectionWaitTimeoutMs,
     }).finally(() => {
       child.stdin.end();
@@ -246,13 +245,11 @@ async function runBidirectionalReflectionScenario(): Promise<BidirectionalReflec
         if (resultCount === 1) {
           void waitForReflectionProgress(transcriptDir, {
             reflectedCompletedSteps: 1,
-            payloadCount: 1,
             timeoutMs: reflectionWaitTimeoutMs,
           }).finally(() => sendUser("hello two"));
         } else if (resultCount === 2) {
           void waitForReflectionProgress(transcriptDir, {
             reflectedCompletedSteps: 2,
-            payloadCount: 2,
             timeoutMs: reflectionWaitTimeoutMs,
           }).finally(() => sendUser("hello three"));
         } else if (resultCount === 3) {
@@ -317,7 +314,6 @@ async function waitForReflectionProgress(
   getTranscriptDir: () => string | null,
   options: {
     reflectedCompletedSteps: number;
-    payloadCount: number;
     timeoutMs: number;
   },
 ): Promise<void> {
@@ -329,7 +325,7 @@ async function waitForReflectionProgress(
     if (
       (state?.reflected_completed_steps ?? 0) >=
         options.reflectedCompletedSteps &&
-      payloadCount >= options.payloadCount
+      payloadCount === 0
     ) {
       return;
     }

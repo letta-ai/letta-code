@@ -7,7 +7,6 @@ import {
   readdir,
   readFile,
   rm,
-  stat,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -31,12 +30,6 @@ interface ReflectionTranscriptState {
   last_reflection_succeeded_at?: string;
 }
 
-interface PayloadFile {
-  name: string;
-  path: string;
-  mtimeMs: number;
-}
-
 interface LiveReflectionSummary {
   code: number | null;
   signal: NodeJS.Signals | null;
@@ -48,7 +41,6 @@ interface LiveReflectionSummary {
   reflectionLaunchCount: number;
   transcriptDir: string | null;
   transcriptLines: string[];
-  payloadFiles: PayloadFile[];
   firstPayloadText: string;
   state: ReflectionTranscriptState | null;
   stdout: string;
@@ -202,6 +194,7 @@ async function runLiveBidirectionalCli(paths: {
     let agentId: string | null = null;
     let conversationId: string | null = null;
     let resultCount = 0;
+    let firstPayloadText = "";
     let closing = false;
     let scenarioSatisfiedBeforeTermination = false;
     let phase: "first" | "second" = "first";
@@ -250,7 +243,7 @@ async function runLiveBidirectionalCli(paths: {
       closing = true;
       void terminateAfterScenarioSatisfied({
         waitForScenarioSatisfied: () =>
-          waitForLaunchArtifacts(transcriptDir, 2, 90_000),
+          waitForReflectionState(transcriptDir, 2, 90_000),
         terminate: (signal) => {
           scenarioSatisfiedBeforeTermination = true;
           proc.kill(signal);
@@ -302,12 +295,13 @@ async function runLiveBidirectionalCli(paths: {
           if (!sawAssistantMessage) {
             retryCurrentTurn();
           } else if (phase === "first") {
-            void waitForLaunchArtifacts(transcriptDir, 1, 10_000).then(
-              (launched) => {
-                if (!launched) {
+            void waitForReflectionPayload(transcriptDir, 10_000).then(
+              (payload) => {
+                if (!payload) {
                   endInput();
                   return;
                 }
+                firstPayloadText = payload;
                 phase = "second";
                 phaseAttempt = 0;
                 sendCurrentTurn();
@@ -355,6 +349,7 @@ async function runLiveBidirectionalCli(paths: {
         agentId,
         conversationId,
         resultCount,
+        firstPayloadText,
         stdout,
         stderr,
       })
@@ -364,7 +359,7 @@ async function runLiveBidirectionalCli(paths: {
   });
 }
 
-async function waitForLaunchArtifacts(
+async function waitForReflectionState(
   getTranscriptDir: () => string | null,
   minimumCompletedSteps: number,
   timeoutMs: number,
@@ -373,11 +368,9 @@ async function waitForLaunchArtifacts(
   while (Date.now() - startedAt < timeoutMs) {
     const dir = getTranscriptDir();
     const state = dir ? await readReflectionState(dir) : null;
-    const payloadFiles = dir ? await readPayloadFiles(dir) : [];
     if (
       (state?.total_completed_steps ?? 0) >= minimumCompletedSteps &&
-      state?.last_reflection_started_at &&
-      payloadFiles.length >= 1
+      state?.last_reflection_started_at
     ) {
       return true;
     }
@@ -395,6 +388,7 @@ async function buildSummary(args: {
   agentId: string | null;
   conversationId: string | null;
   resultCount: number;
+  firstPayloadText: string;
   stdout: string;
   stderr: string;
 }): Promise<LiveReflectionSummary> {
@@ -404,13 +398,6 @@ async function buildSummary(args: {
   const transcriptLines = args.transcriptDir
     ? await readTranscriptLines(args.transcriptDir)
     : [];
-  const payloadFiles = args.transcriptDir
-    ? await readPayloadFiles(args.transcriptDir)
-    : [];
-  const firstPayloadText = payloadFiles[0]
-    ? await readFile(payloadFiles[0].path, "utf-8")
-    : "";
-
   return {
     code: args.code,
     signal: args.signal,
@@ -425,8 +412,7 @@ async function buildSummary(args: {
     ),
     transcriptDir: args.transcriptDir,
     transcriptLines,
-    payloadFiles,
-    firstPayloadText,
+    firstPayloadText: args.firstPayloadText,
     state,
     stdout: tail(args.stdout),
     stderr: tail(args.stderr),
@@ -456,22 +442,28 @@ async function readTranscriptLines(dir: string): Promise<string[]> {
   }
 }
 
-async function readPayloadFiles(dir: string): Promise<PayloadFile[]> {
-  try {
-    const names = await readdir(dir);
-    const payloads = names.filter(
-      (name) => name.startsWith("payload-auto-") && name.endsWith(".json"),
-    );
-    const withStats = await Promise.all(
-      payloads.map(async (name) => {
-        const path = join(dir, name);
-        return { name, path, mtimeMs: (await stat(path)).mtimeMs };
-      }),
-    );
-    return withStats.sort((a, b) => a.mtimeMs - b.mtimeMs);
-  } catch {
-    return [];
+async function waitForReflectionPayload(
+  getTranscriptDir: () => string | null,
+  timeoutMs: number,
+): Promise<string | null> {
+  const startedAt = Date.now();
+  while (Date.now() - startedAt < timeoutMs) {
+    const dir = getTranscriptDir();
+    if (dir) {
+      const names = await readdir(dir).catch(() => []);
+      const name = names.find(
+        (name) => name.startsWith("payload-auto-") && name.endsWith(".json"),
+      );
+      if (name) {
+        const payload = await readFile(join(dir, name), "utf-8").catch(
+          () => "",
+        );
+        if (payload.endsWith("\n]")) return payload;
+      }
+    }
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
+  return null;
 }
 
 function parsePayload(payloadText: string): { roles: string[]; text: string } {
@@ -516,7 +508,6 @@ function formatSummary(summary: LiveReflectionSummary): string {
       reflectionLaunchCount: summary.reflectionLaunchCount,
       transcriptDir: summary.transcriptDir,
       transcriptLines: summary.transcriptLines,
-      payloadFiles: summary.payloadFiles.map((file) => file.name),
       state: summary.state,
       firstPayloadText: summary.firstPayloadText.slice(0, 2_000),
       stdout: summary.stdout,
@@ -562,7 +553,7 @@ function assertScenario(summary: LiveReflectionSummary): void {
     `Transcript missing second marker.\n${details}`,
   );
   assertTrue(
-    summary.payloadFiles.length >= 1,
+    summary.firstPayloadText.length > 0,
     `Expected at least one auto reflection payload.\n${details}`,
   );
   assertTrue(
