@@ -154,7 +154,7 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
 
   const destination =
     computer.toLowerCase() === "cloud"
-      ? "a fresh Cloud sandbox, where this machine's files are unavailable"
+      ? "a fresh Cloud sandbox"
       : `the connected computer ${JSON.stringify(computer)}`;
 
   return {
@@ -163,7 +163,7 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
       ...schema.properties,
       computer: {
         ...TaskSchema.properties.computer,
-        description: `Defaults to ${destination}. Use "local" for this machine, a connected computer name or ID, or "cloud" for a fresh sandbox without access to this machine's files.`,
+        description: `Defaults to ${destination}. Use "local" for this machine, a connected computer name or ID, or "cloud" for a fresh sandbox. Other machines cannot access this machine's files.`,
       },
     },
   };

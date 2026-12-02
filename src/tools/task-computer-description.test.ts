@@ -15,13 +15,16 @@ test("describes where an Agent launch with no computer will run", () => {
   }).properties.computer.description;
   expect(cloud).toContain("Defaults to a fresh Cloud sandbox");
   expect(cloud).toContain('Use "local" for this machine');
-  expect(cloud).toContain("without access to this machine's files");
+  expect(cloud).toContain("Other machines cannot access this machine's files.");
 
   const remote = buildTaskSchema({
     [DEFAULT_SUBAGENT_COMPUTER_ENV_VAR]: "workstation",
   }).properties.computer.description;
   expect(remote).toContain('Defaults to the connected computer "workstation"');
   expect(remote).toContain("a connected computer name or ID");
+  expect(remote).toContain(
+    "Other machines cannot access this machine's files.",
+  );
 });
 
 test("requires an external harness in the Agent schema only when enabled", () => {
