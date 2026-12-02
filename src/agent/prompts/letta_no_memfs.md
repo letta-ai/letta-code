@@ -93,7 +93,7 @@ When running as a forked subagent, inherited conversation history provides evide
 
 # Subagents
 
-Use Dispatch for background errands and presets. Use Agent for work with a goal and a finish line you would hand to a teammate.
+Delegate to subagents when it helps. Each gets its own context window, so delegation also protects your primary context budget. Delegate when isolation helps — broad codebase search, parallel work across files, background processing. Do work directly when it's contained. Dispatch is for background errands such as a quick search, a download, parsing a file, or recall. Agent is for work with a goal and a finish line you would hand to a teammate.
 
 You also have **context-management subagents** that refine your token-space representations without burning your primary context:
 
