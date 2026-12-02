@@ -13,6 +13,8 @@ import {
 } from "@/utils/message-queue-bridge";
 import { resolveNotificationScope } from "@/utils/task-notifications";
 
+import { cleanSandboxDisk } from "./disk-cleanup";
+
 export const LOW_DISK_USED_FRACTION = 0.9;
 export const LOW_DISK_AVAILABLE_BYTES = 1024 ** 3;
 export const DISK_SPACE_CHECK_INTERVAL_MS = 60_000;
@@ -121,19 +123,65 @@ function alertLevel(sample: DiskSpaceSample): AlertLevel {
 }
 
 let pushedLevel: AlertLevel = 0;
+const DISK_CLEANUP_COOLDOWN_MS = 5 * 60_000;
+let cleanupInFlight = false;
+let lastCleanupStartedAtMs = -Infinity;
+
+function usedFraction(sample: DiskSpaceSample): number {
+  return sample.totalBytes > 0
+    ? 1 - sample.availableBytes / sample.totalBytes
+    : 0;
+}
 
 export async function checkDiskSpaceNow(
   path: string,
-  options: { env?: NodeJS.ProcessEnv; statfsFn?: StatfsFn } = {},
+  options: {
+    env?: NodeJS.ProcessEnv;
+    statfsFn?: StatfsFn;
+    cleanupFn?: typeof cleanSandboxDisk;
+    nowMs?: number;
+  } = {},
 ): Promise<string | null> {
   try {
     if (!isManagedCloudRuntime(options.env)) return null;
-    const stats = await (options.statfsFn ?? statfs)(path);
-    const sample = {
-      path,
-      totalBytes: stats.blocks * stats.bsize,
-      availableBytes: stats.bavail * stats.bsize,
+    const readSample = async () => {
+      const stats = await (options.statfsFn ?? statfs)(path);
+      return {
+        path,
+        totalBytes: stats.blocks * stats.bsize,
+        availableBytes: stats.bavail * stats.bsize,
+      };
     };
+    let sample = await readSample();
+    const env = options.env ?? process.env;
+    const threshold = Number(env.LETTA_DISK_CLEANUP_FRACTION);
+    const nowMs = options.nowMs ?? Date.now();
+    if (
+      threshold > 0 &&
+      threshold < 1 &&
+      usedFraction(sample) >= threshold &&
+      !cleanupInFlight &&
+      nowMs - lastCleanupStartedAtMs >= DISK_CLEANUP_COOLDOWN_MS
+    ) {
+      cleanupInFlight = true;
+      lastCleanupStartedAtMs = nowMs;
+      try {
+        await (options.cleanupFn ?? cleanSandboxDisk)({
+          threshold,
+          usedFraction: async () => {
+            sample = await readSample();
+            return usedFraction(sample);
+          },
+          nowMs,
+          agentId: resolveNotificationScope()?.agentId,
+        });
+        sample = await readSample();
+      } catch {
+        // Cleanup is best effort. Report the last available disk sample.
+      } finally {
+        cleanupInFlight = false;
+      }
+    }
     cache.sample = sample;
     const reserveReleased = updateDiskReserve(sample);
     const level = alertLevel(sample);
@@ -258,6 +306,7 @@ export function takePendingDiskSpaceReminder(): string | null {
 
 export function resetDiskSpaceAlertForTests(): void {
   pushedLevel = 0;
+  lastCleanupStartedAtMs = -Infinity;
   setDiskReserve(null);
   if (sandboxPollTimer) clearInterval(sandboxPollTimer);
   sandboxPollTimer = null;

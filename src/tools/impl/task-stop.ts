@@ -174,7 +174,10 @@ export async function task_stop(
             output: `Couldn't stop the remote external subagent: ${getErrorMessage(error)}`,
           };
         }
-      } else if (task.remote || (!external && child?.conversationId)) {
+      } else if (
+        !task.remoteFollower &&
+        (task.remote || (!external && child?.conversationId))
+      ) {
         remote = await cancelRemoteRun(task.subagentId, !task.remote);
       }
       if (remote && !remote.killed) return remote;
