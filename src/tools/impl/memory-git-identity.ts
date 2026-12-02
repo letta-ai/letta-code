@@ -10,7 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import {
   canonicalizeRoot,
   deriveSelfAgentRootsForTrees,
@@ -81,16 +81,34 @@ function isPathCoveredByRoots(
   return false;
 }
 
+function resolveNativeRealpath(rawPath: string): string | null {
+  if (typeof realpathSync.native !== "function") {
+    return null;
+  }
+  const abs = resolve(rawPath);
+  let current = abs;
+  const tail: string[] = [];
+  while (!existsSync(current)) {
+    const parent = dirname(current);
+    if (parent === current) {
+      return null;
+    }
+    tail.unshift(basename(current));
+    current = parent;
+  }
+  try {
+    const real = realpathSync.native(current);
+    return tail.length > 0 ? join(real, ...tail) : real;
+  } catch {
+    return null;
+  }
+}
+
 function addPathVariants(out: Set<string>, rawPath: string): void {
   const candidates = [canonicalizeRoot(rawPath), resolve(rawPath)];
-  if (existsSync(rawPath)) {
-    try {
-      const nativeReal =
-        typeof realpathSync.native === "function"
-          ? realpathSync.native(rawPath)
-          : realpathSync(rawPath);
-      candidates.push(nativeReal);
-    } catch {}
+  const nativeReal = resolveNativeRealpath(rawPath);
+  if (nativeReal) {
+    candidates.push(nativeReal);
   }
 
   for (const candidate of candidates) {
@@ -106,17 +124,28 @@ function resolveMemoryGitdirRoots(
   env: NodeJS.ProcessEnv,
 ): string[] {
   const fallbackHome = env.HOME || env.USERPROFILE || homedir();
-  const agentsTreeRoots = getCrossBackendAgentsTreeRoots({
+  const baseAgentsTreeRoots = getCrossBackendAgentsTreeRoots({
     env,
     homeDir: fallbackHome,
   });
+  const agentsTreeRoots = new Set<string>(baseAgentsTreeRoots);
+  for (const root of baseAgentsTreeRoots) {
+    const nativeReal = resolveNativeRealpath(root);
+    if (nativeReal) {
+      agentsTreeRoots.add(nativeReal);
+    }
+  }
+  const agentsTreeRootList = [...agentsTreeRoots];
   const out = new Set<string>();
 
   for (const rawDir of memoryDirs) {
     const trimmed = rawDir.trim();
     if (!trimmed) continue;
 
-    const selfRoots = deriveSelfAgentRootsForTrees([trimmed], agentsTreeRoots);
+    const selfRoots = deriveSelfAgentRootsForTrees(
+      [trimmed],
+      agentsTreeRootList,
+    );
     for (const root of selfRoots) {
       addPathVariants(out, root);
     }
