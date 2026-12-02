@@ -46,6 +46,7 @@ import type {
 } from "@/types/agent-picker";
 import type { MemoryFileEntry } from "@/types/protocol_v2";
 import { isRecord } from "@/utils/type-guards";
+import { listPickerAgents } from "./session-agent-picker";
 
 const PICKER_AGENT_TAGS = ["origin:letta-code", "git-memory-enabled"];
 
@@ -89,6 +90,7 @@ export class TerminalSession {
     >,
     private readonly logout?: () => Promise<string>,
     private readonly catalog?: LettaCodeModelEntry[],
+    private readonly initialPermissionMode?: () => PermissionMode,
   ) {}
 
   get modelDisplayName() {
@@ -239,12 +241,25 @@ export class TerminalSession {
           });
       };
       this.unsubscribeDevice = session.onDeviceStatus(receiveDevice);
-      void session
-        .getDeviceStatus()
-        .then(receiveDevice)
-        .catch((error) => {
-          if (session === this.session) this.fail(error);
-        });
+      if (this.initialPermissionMode) {
+        const permissionMode = this.initialPermissionMode();
+        await session.changeDeviceState({ permissionMode });
+        // changeDeviceState sends the update. Read back the runtime scope before enabling input.
+        const device = await session.getDeviceStatus();
+        if (this.session !== session) return;
+        if (device.permissionMode !== permissionMode)
+          throw new Error(
+            `Device did not confirm permission mode ${permissionMode} (reported ${device.permissionMode}).`,
+          );
+        receiveDevice(device);
+      } else {
+        void session
+          .getDeviceStatus()
+          .then(receiveDevice)
+          .catch((error) => {
+            if (session === this.session) this.fail(error);
+          });
+      }
       const page = await this.history(session);
       if (this.session !== session) return;
       this.rebase(page);
@@ -508,28 +523,8 @@ export class TerminalSession {
       }
     }
   };
-  listAgents = async (after?: string | null, query?: string) => {
-    if (!this.management) throw new Error("Session management unavailable");
-    const agents = await this.management.agents.list({
-      limit: 20,
-      after: after ?? undefined,
-      query,
-      order: "desc",
-      orderBy: "lastRunCompletion",
-    });
-    return {
-      agents: agents.map(
-        ({ id, name, description, model, last_run_completion }) => ({
-          id,
-          name,
-          description,
-          model,
-          last_run_completion,
-        }),
-      ),
-      nextCursor: agents.length === 20 ? (agents.at(-1)?.id ?? null) : null,
-    };
-  };
+  listAgents = (after?: string | null, query?: string) =>
+    listPickerAgents(this.management, after, query);
 
   refreshModelPicker = async () => {
     await this.modelCatalog?.load(true);
@@ -949,11 +944,13 @@ export class TerminalSession {
 
   async setPermissionMode(permissionMode: PermissionMode) {
     const session = this.session;
-    if (!session) return;
+    if (!session) return false;
     try {
       await session.changeDeviceState({ permissionMode });
+      return true;
     } catch (error) {
       if (session === this.session) this.fail(error);
+      return false;
     }
   }
 

@@ -26,3 +26,25 @@ diff --git a/dist/modes/interactive/components/model-selector.js b/dist/modes/in
 +            this.addChild(new Text(theme.fg("dim", `  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("tui.select.cancel")} to cancel`), 0, 0));
          }
          // Add bottom border
+diff --git a/dist/modes/interactive/components/thinking-selector.js b/dist/modes/interactive/components/thinking-selector.js
+--- a/dist/modes/interactive/components/thinking-selector.js
++++ b/dist/modes/interactive/components/thinking-selector.js
+@@ -50,6 +50,9 @@
+         this.addChild(new Text("Thinking Level", 0, 0));
+         this.addChild(new Spacer(1));
+-        this.addChild(new Text(`${keyDisplayText("app.thinking.cycle")} cycles thinking levels in-session`, 0, 0));
+-        this.addChild(new Spacer(1));
++        const cycle = keyDisplayText("app.thinking.cycle");
++        if (cycle) {
++            this.addChild(new Text(`${cycle} cycles thinking levels in-session`, 0, 0));
++            this.addChild(new Spacer(1));
++        }
+         this.searchInput = new Input();
+         this.searchInput.onSubmit = () => this.selectList.handleInput("\r");
+@@ -61,5 +64,5 @@
+         this.addChild(this.selectList);
+         this.addChild(new Spacer(1));
+-        this.addChild(new Text(theme.fg("dim", `  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("app.thinking.save")} to set as default · ${keyDisplayText("tui.select.cancel")} to cancel`), 0, 0));
++        this.addChild(new Text(theme.fg("dim", `  ${keyDisplayText("tui.select.confirm")} to select · ${this.onSelectAsDefault && keyDisplayText("app.thinking.save") ? keyDisplayText("app.thinking.save") + " to set as default · " : ""}${keyDisplayText("tui.select.cancel")} to cancel`), 0, 0));
+         // Add bottom border
+         this.addChild(new DynamicBorder());

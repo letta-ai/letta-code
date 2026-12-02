@@ -64,7 +64,9 @@ export function rawDiff(
   if (names.isPatchTool(tool))
     return ops.flatMap((op) => {
       if (op.kind === "delete") return [`@ ${op.path} (deleted)`];
-      const lines = op.patchLines.map((line) => line.replace(/^([+-])/, "$1 "));
+      const lines = op.patchLines.map((line) =>
+        line.trim() === "@@" ? "     ..." : line.replace(/^([+-])/, "$1 "),
+      );
       return ops.length > 1 ? [`@ ${op.path}`, ...lines] : lines;
     });
   const edits = names.isFileWriteTool(tool)
@@ -103,6 +105,20 @@ function header({ row, input, complete }: ToolView): string {
     name = shell?.label ?? shown.displayName ?? name;
     args = sanitizeLine(shown.display);
   }
+  if (names.isPatchTool(tool)) {
+    const paths = [
+      ...new Set(
+        parsePatchOperations(str(input.input ?? input.patch)).map(
+          (op) => op.path,
+        ),
+      ),
+    ];
+    if (paths.length > 1)
+      return (
+        theme.bold(`Patch ${paths.length} files`) +
+        theme.dim(` (${paths.map(sanitizeLine).join(", ")})`)
+      );
+  }
   const patch = names.isPatchTool(tool) && parsePatchInput(str(input.input));
   if (patch) {
     name = { add: "Write", delete: "Delete", update: "Update" }[patch.kind];
@@ -130,7 +146,7 @@ function memorySummary(tool: string, content: string): string | undefined {
   return summary ? sanitizeLine(formatMemoryReadSummary(summary)) : undefined;
 }
 
-function body(view: ToolView): string[] {
+function body(view: ToolView, isError: boolean): string[] {
   const { row, expanded } = view;
   const { toolName: tool, result } = row;
   const note = view.pending ? [theme.warning("⧗ Awaiting approval")] : [];
@@ -146,7 +162,7 @@ function body(view: ToolView): string[] {
     const shown = expanded ? lines : lines.map((line) => line.slice(0, 400));
     return clip(shown.map(style), expanded ? 200 : 3, expanded);
   };
-  if (result?.isError) return output(theme.error);
+  if (isError) return output(theme.error);
   const changes = isFileChangeTool(tool) && view.complete;
   const diff = changes
     ? paintDiff(rawDiff(tool, view.input, view.previews))
@@ -161,7 +177,15 @@ function body(view: ToolView): string[] {
 
 export function toolPanel(view: ToolView, tui: TUI): Component {
   const { row } = view;
-  const lines = body(view);
+  const shell =
+    names.isShellTool(row.toolName) || names.isShellOutputTool(row.toolName);
+  const isError =
+    !!row.result?.isError ||
+    (shell &&
+      /^Exit code:\s*[1-9]\d*\b/im.test(
+        formatUnifiedExecOutputForTui(row.result?.content ?? ""),
+      ));
+  const lines = body(view, isError);
   const component = new ToolExecutionComponent(
     row.toolName,
     row.toolCallId,
@@ -184,7 +208,7 @@ export function toolPanel(view: ToolView, tui: TUI): Component {
   if (row.result)
     component.updateResult({
       content: [{ type: "text", text: sanitizeText(row.result.content) }],
-      isError: !!row.result.isError,
+      isError,
     });
   return component;
 }

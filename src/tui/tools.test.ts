@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { theme as piTheme } from "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 import { TuiAltScreen } from "@earendil-works/pi-tui";
 import { TuiVirtualTerminal } from "@/test-utils/tui-virtual-terminal";
 import { rawDiff, toolPanel } from "@/tui/tools";
@@ -18,6 +19,7 @@ function panel(
   toolName: string,
   toolInput: Record<string, unknown>,
   content: string,
+  raw = false,
 ): string {
   const view = {
     row: {
@@ -35,7 +37,8 @@ function panel(
     live: false,
     expanded: false,
   };
-  return Bun.stripANSI(toolPanel(view, tui).render(80).join("\n"));
+  const output = toolPanel(view, tui).render(80).join("\n");
+  return raw ? output : Bun.stripANSI(output);
 }
 
 test("tool output cannot smuggle terminal control sequences", () => {
@@ -96,7 +99,7 @@ test("a single-file patch does not repeat its file name under the header", () =>
     "*** End Patch",
   ].join("\n");
   expect(rawDiff("ApplyPatch", { input: patch })).toEqual([
-    "@@",
+    "     ...",
     "- old",
     "+ new",
   ]);
@@ -118,4 +121,22 @@ test("approval diffs prefer numbered server hunks over argument fragments", () =
       { mode: "advanced", fileName: "remote.ts", hunks },
     ]),
   ).toEqual(["remote.ts", "-10 old", "+12 new"]);
+});
+
+test("shell exit status selects the error background independently of the SDK flag", () => {
+  for (const tool of ["Bash", "exec_command"]) {
+    expect(panel(tool, { command: "false" }, "Exit code: 1", true)).toContain(
+      piTheme.getBgAnsi("toolErrorBg"),
+    );
+    expect(panel(tool, { command: "true" }, "Exit code: 0", true)).toContain(
+      piTheme.getBgAnsi("toolSuccessBg"),
+    );
+  }
+});
+test("multi-file patch names each path in its header", () => {
+  const input =
+    "*** Begin Patch\n*** Update File: demo.ts\n@@\n-old\n+new\n*** Add File: new.ts\n+hello\n*** End Patch";
+  expect(panel("ApplyPatch", { input }, "done")).toContain(
+    "Patch 2 files (demo.ts, new.ts)",
+  );
 });

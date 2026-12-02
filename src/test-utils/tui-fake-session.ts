@@ -134,7 +134,10 @@ export class FakeTuiSession implements TuiSession {
     this.calls.push("refreshModelPicker");
   };
 
-  listAgents = async () => ({ agents: [], nextCursor: null });
+  listAgents: TuiSession["listAgents"] = async () => ({
+    agents: [],
+    nextCursor: null,
+  });
 
   listAgentCollection = async () => ({ agents: [], nextCursor: null });
 
@@ -171,11 +174,12 @@ export class FakeTuiSession implements TuiSession {
     return text;
   }
 
-  async searchFiles() {
+  async searchFiles(_query: string): Promise<string[]> {
     return [];
   }
 
   async setPermissionMode(mode: string) {
     this.calls.push(`permission:${mode}`);
+    return true;
   }
 }

@@ -10,7 +10,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { sanitizeLine } from "@/tui/sanitize";
 
-const FILE_TOKEN = /(?:^|\s)@([^\s]*)$/;
+const FILE_TOKEN = /(?:^|\s)@((?:(?!\s@)[^\n])*)$/;
 
 class SessionAutocomplete extends CombinedAutocompleteProvider {
   constructor(
