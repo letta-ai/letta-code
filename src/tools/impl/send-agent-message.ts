@@ -30,6 +30,7 @@ import {
   getRuntimeExecutionEnv,
   type RuntimeExecutionSettings,
 } from "@/runtime-execution-settings";
+import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import { debugLog } from "@/utils/debug";
 import { readSubagentDepth } from "@/utils/subagent-depth-env";
 import { sendAntigravityMessage } from "./antigravity-session";
@@ -44,6 +45,7 @@ import {
   scrubExternalWorkerResult,
 } from "./external-coding-agent";
 import { trackExternalFollowupCompletion } from "./external-coding-agent-task";
+import { modelOutputListeners } from "./external-tool-call";
 import {
   type NativeSessionCaptureReservation,
   reportNativeSessionCaptureFailure,
@@ -52,6 +54,7 @@ import {
 import { sendOpenCodeMessage } from "./opencode-session";
 import { getNextTaskId } from "./process_manager";
 import { sendRemoteExternalCodingAgentMessage } from "./remote-external-coding-agent";
+import { openExternalResumePersistence } from "./subagent-persistence";
 
 const QUEUED_NOTE =
   "The worker is in a long tool call and hasn't stopped yet. Your message is queued and will be handled when it does; don't resend it.";
@@ -249,12 +252,18 @@ export async function send_agent_message(
           status: "success",
         };
       }
+      const firstModelOutput = Promise.withResolvers<void>();
+      const outputListeners = modelOutputListeners(
+        {},
+        firstModelOutput.resolve,
+      );
       if (
         externalTarget.type === "antigravity" ||
         externalTarget.type === "opencode" ||
         externalTarget.type === "cursor"
       ) {
         const messageOptions = {
+          ...outputListeners,
           sessionId: externalTarget.sessionId,
           prompt: args.message,
           parentAgentId: parentScope.agentId,
@@ -333,6 +342,7 @@ export async function send_agent_message(
               ...parentScope,
               actingUserId: getRuntimeActingUserAttribution(),
             },
+            firstModelOutput: firstModelOutput.promise,
             completion: receipt.completion,
             interrupt: receipt.interrupt,
           });
@@ -372,6 +382,7 @@ export async function send_agent_message(
           receipt = await (deps.sendCodexMessage ?? sendCodexMessage)(
             {
               traceContext,
+              ...outputListeners,
               threadId: externalTarget.sessionId,
               prompt: args.message,
               parentAgentId: parentScope.agentId,
@@ -431,6 +442,7 @@ export async function send_agent_message(
               ...parentScope,
               actingUserId: getRuntimeActingUserAttribution(),
             },
+            firstModelOutput: firstModelOutput.promise,
             completion,
             interrupt: receipt.interrupt,
             captureReservation,
@@ -463,6 +475,13 @@ export async function send_agent_message(
         receipt = await (deps.sendClaudeMessage ?? sendClaudeMessage)(
           {
             traceContext,
+            ...outputListeners,
+            openStatusWriter: openExternalResumePersistence(
+              parentScope.conversationId,
+              args.agent_id as string,
+              getRuntimeActingUserAttribution(),
+            ),
+            scrubText: (text) => scrubSecretsFromString(text, worker.secretEnv),
             sessionId: externalTarget.sessionId,
             prompt: args.message,
             parentAgentId: parentScope.agentId,
@@ -516,12 +535,14 @@ export async function send_agent_message(
         )({
           taskId: traceContext.task_id,
           type: "claude-code",
+          sessionPersistsStatus: true,
           agentId: args.agent_id as string,
           message: args.message,
           parentScope: {
             ...parentScope,
             actingUserId: getRuntimeActingUserAttribution(),
           },
+          firstModelOutput: firstModelOutput.promise,
           completion,
           interrupt: receipt.interrupt,
           captureReservation,

@@ -911,10 +911,18 @@ async function deliverRemoteExternalCodingAgentMessage(
     return { delivery: response.delivery };
   }
   follower.markLaunched();
-  const completion = follower
-    .waitForTerminal(undefined, () => undefined)
-    .then(
-      (final): SubagentResult => ({
+  const localTask = Promise.withResolvers<string>();
+  const completion = localTask.promise
+    .then(async (subagentId): Promise<SubagentResult> => {
+      const progress = followRemoteSubagentEvents(subagentId, (afterSeq) =>
+        follower.readEvents(afterSeq),
+      );
+      const final = await follower.waitForTerminal(
+        undefined,
+        progress.recordSnapshot,
+      );
+      await progress.finish(final);
+      return {
         agentId: bareAgentId,
         model: final.model,
         report: final.result ?? "",
@@ -924,8 +932,8 @@ async function deliverRemoteExternalCodingAgentMessage(
           : {}),
         totalTokens: final.total_tokens,
         durationMs: final.duration_ms,
-      }),
-    )
+      };
+    })
     .finally(() => follower.close());
   const interrupt = async () => {
     const resolved = await (deps.resolveComputer ?? resolveQualifiedComputer)(
@@ -963,12 +971,14 @@ async function deliverRemoteExternalCodingAgentMessage(
       completion,
       interrupt,
     });
+    localTask.resolve(tracked.subagentId);
   } catch (error) {
+    localTask.reject(error);
+    void completion.catch(() => undefined);
     try {
       await interrupt();
     } catch {}
     follower.close();
-    void completion.catch(() => undefined);
     throw error;
   }
   return {
