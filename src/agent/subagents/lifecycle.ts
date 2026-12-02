@@ -1,0 +1,258 @@
+import { clampToolReturnText } from "@/tools/impl/tool-return-clamp";
+import {
+  formatTaskNotification,
+  type TaskNotification,
+} from "@/utils/task-notifications";
+
+export const SUBAGENT_WAIT_TIMEOUT_MS = 35 * 60_000;
+
+export type SubagentTerminalStatus =
+  | "completed"
+  | "failed"
+  | "stopped"
+  | "timed_out";
+
+export interface SubagentBackgroundJob {
+  id: string;
+  label: string;
+}
+
+export type SubagentLifecycleEvent =
+  | { type: "turn_ended"; text: string; turnId?: string; isError?: boolean }
+  | { type: "background_changed"; jobs: SubagentBackgroundJob[] }
+  | { type: "woke" }
+  | { type: "exited"; clean: boolean; error?: string }
+  | { type: "error"; error: string }
+  | { type: "stopped"; reason: string };
+
+export interface SubagentOutcome {
+  status: SubagentTerminalStatus;
+  error?: string;
+  exited: boolean;
+}
+
+export interface SubagentLifecycleOptions {
+  taskId: string;
+  description: string;
+  outputFile?: string;
+  waitTimeoutMs?: number;
+  deliver?: (notification: string) => void;
+  format?: (notification: TaskNotification) => string;
+}
+
+export interface SubagentTerminalDelivery {
+  summary?: string;
+  header?: string;
+  error?: string;
+  usage?: TaskNotification["usage"];
+}
+
+function plural(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+function utcClock(time: number): string {
+  return `${new Date(time).toISOString().slice(11, 16)} UTC`;
+}
+
+export function subagentTerminalSummary(
+  description: string,
+  status: SubagentTerminalStatus,
+  label: "Agent" | "Dispatch" = "Agent",
+): string {
+  return `${label} "${description}" ${status === "timed_out" ? "timed out" : status}`;
+}
+
+export class SubagentLifecycle {
+  outcome?: SubagentOutcome;
+  private readonly turns: string[] = [];
+  private readonly turnIds = new Set<string>();
+  private readonly listeners: Array<(outcome: SubagentOutcome) => void> = [];
+  private jobs: SubagentBackgroundJob[] = [];
+  private seq = 0;
+  private isWaiting = false;
+  private timer?: ReturnType<typeof setTimeout>;
+  private note?: string;
+  private terminalDelivered = false;
+
+  constructor(private readonly options: SubagentLifecycleOptions) {}
+
+  get waiting(): boolean {
+    return this.isWaiting;
+  }
+
+  get hasTurns(): boolean {
+    return this.turns.length > 0;
+  }
+
+  onTerminal(listener: (outcome: SubagentOutcome) => void): void {
+    this.listeners.push(listener);
+  }
+
+  assembledReport(): string {
+    return [...this.turns, this.note ?? ""]
+      .filter((part) => part.trim())
+      .join("\n\n");
+  }
+
+  handle(event: SubagentLifecycleEvent): void {
+    if (this.outcome) return;
+    switch (event.type) {
+      case "turn_ended":
+        this.turnEnded(event);
+        return;
+      case "background_changed":
+        this.jobs = event.jobs;
+        return;
+      case "woke":
+        this.stopWaiting();
+        return;
+      case "exited":
+        if (event.clean && this.isWaiting)
+          this.finish({ status: "completed", exited: true });
+        else
+          this.finish({
+            status: "failed",
+            error: event.error ?? "Agent exited before a final result",
+            exited: true,
+          });
+        return;
+      case "error":
+        this.finish({ status: "failed", error: event.error, exited: false });
+        return;
+      case "stopped":
+        this.finish({ status: "stopped", error: event.reason, exited: true });
+        return;
+    }
+  }
+
+  settle(result: {
+    success: boolean;
+    report: string;
+    error?: string;
+    stopped?: boolean;
+    timedOut?: boolean;
+  }): SubagentOutcome {
+    if (this.outcome) return this.outcome;
+    if (result.report.trim() && this.turns.length === 0)
+      this.turns.push(result.report);
+    return this.finish({
+      status: result.timedOut
+        ? "timed_out"
+        : result.success
+          ? "completed"
+          : result.stopped
+            ? "stopped"
+            : "failed",
+      ...(result.success ? {} : { error: result.error }),
+      exited: true,
+    });
+  }
+
+  terminalResult(delivery: Pick<SubagentTerminalDelivery, "header" | "error">) {
+    return [
+      delivery.header ?? "",
+      this.assembledReport(),
+      delivery.error ?? this.outcome?.error ?? "",
+    ]
+      .filter((part) => part.trim())
+      .join("\n\n");
+  }
+
+  deliverTerminal(delivery: SubagentTerminalDelivery = {}): boolean {
+    if (!this.outcome || this.terminalDelivered) return false;
+    this.terminalDelivered = true;
+    this.emit({
+      status: this.outcome.status,
+      summary:
+        delivery.summary ??
+        subagentTerminalSummary(this.options.description, this.outcome.status),
+      result: this.terminalResult(delivery),
+      usage: delivery.usage,
+    });
+    return true;
+  }
+
+  private turnEnded(event: {
+    text: string;
+    turnId?: string;
+    isError?: boolean;
+  }): void {
+    if (event.turnId !== undefined) {
+      if (this.turnIds.has(event.turnId)) return;
+      this.turnIds.add(event.turnId);
+    }
+    if (event.isError) {
+      this.finish({
+        status: "failed",
+        error: event.text || "Agent turn failed",
+        exited: false,
+      });
+      return;
+    }
+    if (event.text.trim()) this.turns.push(event.text);
+    if (this.jobs.length === 0) {
+      this.finish({ status: "completed", exited: false });
+      return;
+    }
+    const timeoutMs = this.options.waitTimeoutMs ?? SUBAGENT_WAIT_TIMEOUT_MS;
+    const jobs = this.jobs;
+    this.stopWaiting();
+    this.isWaiting = true;
+    this.timer = setTimeout(
+      () => this.waitTimedOut(jobs, timeoutMs),
+      timeoutMs,
+    );
+    const deadline = utcClock(Date.now() + timeoutMs);
+    this.emit({
+      status: "waiting",
+      summary: `Agent "${this.options.description}" is waiting on ${plural(jobs.length, "background job")}`,
+      waitingOn: jobs.map(
+        (job) => `${job.id}: ${job.label} (deadline ${deadline})`,
+      ),
+      result: event.text,
+    });
+  }
+
+  private waitTimedOut(jobs: SubagentBackgroundJob[], timeoutMs: number): void {
+    this.timer = undefined;
+    if (this.outcome) return;
+    const minutes = Math.round(timeoutMs / 60_000);
+    this.note = `[Timed out after waiting ${plural(minutes, "minute")} on ${plural(jobs.length, "background job")} (${jobs.map((job) => job.id).join(", ")}). The jobs were left running; this is the report so far.]`;
+    this.finish({ status: "timed_out", exited: false });
+  }
+
+  private stopWaiting(): void {
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = undefined;
+    this.isWaiting = false;
+  }
+
+  private finish(outcome: SubagentOutcome): SubagentOutcome {
+    this.stopWaiting();
+    this.outcome = outcome;
+    for (const listener of this.listeners) listener(outcome);
+    return outcome;
+  }
+
+  private emit(
+    notification: Pick<
+      TaskNotification,
+      "status" | "summary" | "result" | "waitingOn" | "usage"
+    >,
+  ): void {
+    const { deliver, taskId, outputFile } = this.options;
+    if (!deliver) return;
+    const seq = ++this.seq;
+    const prefix = `${taskId}-seq${seq}`.replace(/[^a-zA-Z0-9_-]/g, "_");
+    deliver(
+      (this.options.format ?? formatTaskNotification)({
+        ...notification,
+        taskId,
+        seq,
+        result: clampToolReturnText(notification.result, prefix),
+        outputFile,
+      }),
+    );
+  }
+}

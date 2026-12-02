@@ -4,6 +4,7 @@ import { runWithRuntimeContext } from "@/runtime-context";
 import { autoBackgroundExternalTool } from "@/tools/external-tool-background";
 import { appendToOutputFile } from "@/tools/impl/process_manager";
 import { scrubAmbientSecrets } from "@/tools/secret-substitution";
+import { getServerToolName } from "@/tools/tool-name-mapping";
 
 const FOREGROUND_TOOLS = new Set([
   "Edit",
@@ -99,15 +100,20 @@ export function autoBackgroundClientTool<
     return withForegroundTimeout(name, pending, controller);
   if (SELF_BACKGROUNDING_TOOLS.has(name)) return pending;
   return runWithRuntimeContext(options.runtimeScope ?? {}, () =>
-    autoBackgroundExternalTool(name, { autoBackground: true }, pending, {
-      ...options,
-      signal: controller.signal,
-      abortController: controller,
-      onBackground: (file) => {
-        outputFile = file;
+    autoBackgroundExternalTool(
+      getServerToolName(name),
+      { autoBackground: true },
+      pending,
+      {
+        ...options,
+        signal: controller.signal,
+        abortController: controller,
+        onBackground: (file) => {
+          outputFile = file;
+        },
+        canBackground: () =>
+          !events || events.hasHandlers?.("tool_end") === false,
       },
-      canBackground: () =>
-        !events || events.hasHandlers?.("tool_end") === false,
-    }),
+    ),
   );
 }

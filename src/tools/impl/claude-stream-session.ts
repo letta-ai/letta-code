@@ -3,6 +3,12 @@ import { createInterface } from "node:readline";
 import type { Writable } from "node:stream";
 import type { SubagentResult } from "@/agent/subagents";
 import {
+  SUBAGENT_WAIT_TIMEOUT_MS,
+  type SubagentBackgroundJob,
+  SubagentLifecycle,
+  type SubagentOutcome,
+} from "@/agent/subagents/lifecycle";
+import {
   type RunningSubagentProcess,
   spawnManagedWorkloadProcess,
 } from "@/agent/subagents/subagent-process";
@@ -39,7 +45,7 @@ export type {
 
 const sessions = new Map<string, ClaudeSession>();
 const pendingResumes = new Map<string, Promise<ClaudeSession>>();
-export const BACKGROUND_TASK_WAIT_CAP_MS = 35 * 60_000;
+export const BACKGROUND_TASK_WAIT_CAP_MS = SUBAGENT_WAIT_TIMEOUT_MS;
 export const SETTLED_EXIT_GRACE_MS = 10_000;
 
 function errorMessage(error: unknown): string {
@@ -92,7 +98,7 @@ function successResult(session: ClaudeSession): SubagentResult {
     agentId: `claude_${session.sessionId}`,
     runtimeSessionId: session.sessionId,
     model: session.model,
-    report: session.report,
+    report: session.lifecycle.assembledReport(),
     success: true,
     durationMs: Date.now() - session.startedAt,
   };
@@ -103,7 +109,7 @@ function failResult(session: ClaudeSession, error: unknown): SubagentResult {
     agentId: `claude_${session.sessionId}`,
     runtimeSessionId: session.sessionId,
     model: session.model,
-    report: session.report,
+    report: session.lifecycle.assembledReport(),
     success: false,
     error: errorMessage(error),
     durationMs: Date.now() - session.startedAt,
@@ -120,15 +126,10 @@ function rejectTurnWaiters(session: ClaudeSession, error: Error): void {
   session.turnWaiters.clear();
 }
 
-function clearBackgroundCap(session: ClaudeSession): void {
-  if (session.backgroundCapTimer) clearTimeout(session.backgroundCapTimer);
-  session.backgroundCapTimer = undefined;
-}
-
 function markTurnStarted(session: ClaudeSession): void {
   session.interruptible = true;
   session.idleOnBackgroundTasks = false;
-  clearBackgroundCap(session);
+  session.lifecycle.handle({ type: "woke" });
   if (session.awaitingReplacementStart) {
     session.awaitingReplacementStart = false;
     session.pendingSteers = 0;
@@ -188,7 +189,6 @@ function settle(session: ClaudeSession, result: SubagentResult): void {
   if (session.settled) return;
   session.settled = true;
   session.idleOnBackgroundTasks = false;
-  clearBackgroundCap(session);
   const completedError = new Error("Claude Code session completed");
   rejectControls(session, completedError);
   rejectTurnWaiters(session, completedError);
@@ -348,58 +348,54 @@ function handleToolResults(
   }
 }
 
-function settleResult(
-  session: ClaudeSession,
-  value: Record<string, unknown>,
-): void {
-  if (session.settled) return;
-  if (typeof value.result === "string") session.report = value.result;
-  closeInput(session);
-  if (value.is_error === true) {
-    settle(session, failResult(session, value.result ?? "Claude Code failed"));
-  } else {
-    settle(session, successResult(session));
-  }
+function settleOutcome(session: ClaudeSession, outcome: SubagentOutcome): void {
+  if (!outcome.exited) closeInput(session);
+  settle(
+    session,
+    outcome.status === "completed" || outcome.status === "timed_out"
+      ? successResult(session)
+      : failResult(session, outcome.error ?? "Claude Code failed"),
+  );
+}
+
+function backgroundJob(task: unknown): SubagentBackgroundJob {
+  const record = readRecord(task);
+  const text = (key: string) =>
+    typeof record?.[key] === "string" && record[key].trim()
+      ? record[key]
+      : undefined;
+  return {
+    id: text("task_id") ?? "background",
+    label: text("description") ?? text("task_type") ?? "background task",
+  };
 }
 
 function handleBackgroundTasksChanged(
   session: ClaudeSession,
   value: Record<string, unknown>,
 ): void {
-  if (Array.isArray(value.tasks)) session.backgroundTasks = value.tasks;
-}
-
-function holdResult(
-  session: ClaudeSession,
-  value: Record<string, unknown>,
-): void {
-  if (session.settled) return;
-  const capMs = session.backgroundCapMs;
-  if (typeof value.result === "string") session.report = value.result;
-  session.provisionalResult = value;
-  session.idleOnBackgroundTasks = true;
-  resolveTurnWaiters(session);
-  clearBackgroundCap(session);
-  session.backgroundCapTimer = setTimeout(() => {
-    session.backgroundCapTimer = undefined;
-    if (session.settled) return;
-    const minutes = Math.round(capMs / 60_000);
-    const note = `[Claude Code background tasks were still running ${minutes} minute(s) after its last result; reporting that result.]`;
-    const text =
-      typeof value.result === "string" ? value.result : session.report;
-    settleResult(session, {
-      ...value,
-      result: text ? `${text}\n\n${note}` : note,
+  if (Array.isArray(value.tasks))
+    session.lifecycle.handle({
+      type: "background_changed",
+      jobs: value.tasks.map(backgroundJob),
     });
-  }, capMs);
 }
 
 function finishResult(
   session: ClaudeSession,
   value: Record<string, unknown>,
 ): void {
-  if (session.backgroundTasks.length > 0) holdResult(session, value);
-  else settleResult(session, value);
+  if (session.settled) return;
+  const text = typeof value.result === "string" ? value.result : "";
+  session.lifecycle.handle({
+    type: "turn_ended",
+    text: session.scrubText?.(text) ?? text,
+    turnId: typeof value.uuid === "string" ? value.uuid : undefined,
+    isError: value.is_error === true,
+  });
+  if (!session.lifecycle.waiting) return;
+  session.idleOnBackgroundTasks = true;
+  resolveTurnWaiters(session);
 }
 
 function handleResult(
@@ -487,13 +483,22 @@ async function launchSession(
   const exit = new Promise<void>((done) => {
     resolveExit = done;
   });
+  const lifecycle =
+    options.lifecycle ??
+    new SubagentLifecycle({
+      taskId: sessionId,
+      description: options.sessionName ?? "Claude Code",
+      waitTimeoutMs: deps.backgroundTaskWaitCapMs,
+    });
   const session: ClaudeSession = {
     sessionId,
     transport,
     model: options.model,
     startedAt: Date.now(),
     stderr: "",
-    report: "",
+    lifecycle,
+    scrubText: options.scrubText,
+    stopRequested: false,
     protocolError: undefined,
     settled: false,
     exited: false,
@@ -507,14 +512,9 @@ async function launchSession(
     awaitingReplacementStart: false,
     suppressedResult: undefined,
     resultCount: 0,
-    backgroundTasks: [],
-    provisionalResult: undefined,
     idleOnBackgroundTasks: false,
-    backgroundCapMs:
-      deps.backgroundTaskWaitCapMs ?? BACKGROUND_TASK_WAIT_CAP_MS,
     controlResponseTimeoutMs:
       deps.controlResponseTimeoutMs ?? CLAUDE_CONTROL_RESPONSE_TIMEOUT_MS,
-    backgroundCapTimer: undefined,
     turnWaiters: new Set(),
     writeLock: Promise.resolve(),
     completion,
@@ -531,6 +531,7 @@ async function launchSession(
     toolNames: new Map(),
   };
   sessions.set(sessionId, session);
+  lifecycle.onTerminal((outcome) => settleOutcome(session, outcome));
   transport.process.stderr.setEncoding("utf8");
   transport.process.stderr.on("data", (chunk: string) => {
     session.stderr += chunk;
@@ -576,12 +577,9 @@ async function launchSession(
   transport.completion
     .then(({ exitCode, exitSignal }) => {
       if (session.settled) return;
-      if (
-        session.provisionalResult &&
-        exitCode === 0 &&
-        !transport.wasAborted()
-      ) {
-        settleResult(session, session.provisionalResult);
+      const clean = exitCode === 0 && !transport.wasAborted();
+      if (clean && lifecycle.waiting) {
+        lifecycle.handle({ type: "exited", clean });
         return;
       }
       const detail = session.stderr.trim();
@@ -596,11 +594,20 @@ async function launchSession(
         ? (abortController.signal.reason ?? "Claude Code turn cancelled")
         : `Claude Code exited before a final result with ${exitCode ?? exitSignal ?? "unknown status"}${oomDetail}${detail ? `: ${detail}` : ""}${protocolDetail}`;
       rejectControls(session, new Error(errorMessage(error)));
-      settle(session, failResult(session, error));
+      lifecycle.handle(
+        transport.wasAborted() &&
+          (options.signal?.aborted || session.stopRequested)
+          ? { type: "stopped", reason: errorMessage(error) }
+          : { type: "exited", clean: false, error: errorMessage(error) },
+      );
     })
     .catch((error) => {
       rejectControls(session, new Error(errorMessage(error)));
-      settle(session, failResult(session, error));
+      lifecycle.handle({
+        type: "exited",
+        clean: false,
+        error: errorMessage(error),
+      });
     })
     .finally(() => {
       session.exited = true;
@@ -611,7 +618,7 @@ async function launchSession(
   try {
     await writeInput(session, options.prompt);
   } catch (error) {
-    settle(session, failResult(session, error));
+    lifecycle.handle({ type: "error", error: errorMessage(error) });
     abortController.abort(error);
     await transport.completion.catch(() => undefined);
     throw error;
@@ -899,6 +906,7 @@ export async function sendClaudeMessage(
 export async function stopClaudeSession(sessionId: string): Promise<boolean> {
   const session = sessions.get(sessionId);
   if (!session) return false;
+  session.stopRequested = true;
   session.abortController.abort(new Error("Stopped by parent"));
   await confirmProcessExit(session.exit, "Claude Code");
   return true;

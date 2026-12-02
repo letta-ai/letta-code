@@ -23,6 +23,10 @@ import {
 } from "@/agent/subagents/background-link";
 import { resolveEffectiveAgentId } from "@/agent/subagents/ephemeral-subagent";
 import { forkParentConversation } from "@/agent/subagents/fork-conversation";
+import {
+  SubagentLifecycle,
+  subagentTerminalSummary,
+} from "@/agent/subagents/lifecycle";
 import { spawnSubagent } from "@/agent/subagents/manager";
 import { formatSubagentError } from "@/agent/subagents/subagent-refusal";
 import { getBackend } from "@/backend";
@@ -93,7 +97,7 @@ import {
   writeTaskTranscriptResult,
   writeTaskTranscriptStart,
 } from "./task-transcript";
-import { LIMITS, truncateByChars } from "./truncation.js";
+import { clampToolReturnText } from "./tool-return-clamp";
 
 interface TaskArgs extends Partial<SubagentLaunchArgs> {
   command?: "run" | "refresh";
@@ -282,6 +286,24 @@ export function spawnBackgroundSubagentTask(
     runtimeScope: resolvedParentScope,
     actingUserId,
   };
+  const lifecycle = new SubagentLifecycle({
+    taskId,
+    description,
+    outputFile,
+    format: formatTaskNotificationFn,
+    deliver: shouldEmitCompletionNotification
+      ? (notification) =>
+          addToMessageQueueFn({
+            kind: "task_notification",
+            ...taskNotificationMessage(notification),
+            agentId: resolvedParentScope?.agentId,
+            conversationId: resolvedParentScope?.conversationId,
+            actingUserId: bgTask.actingUserId,
+            clientMessageIds: resolvedParentScope?.clientMessageIds,
+          })
+      : undefined,
+  });
+  bgTask.lifecycle = lifecycle;
   backgroundTasks.set(taskId, bgTask);
   registerSubagentAbortHook(
     subagentId,
@@ -326,6 +348,7 @@ export function spawnBackgroundSubagentTask(
         );
   const settleBackgroundTask = async (outcome: {
     timedOut?: boolean;
+    partialOutput?: string;
     success: boolean;
     error?: string;
     agentId?: string;
@@ -336,9 +359,16 @@ export function spawnBackgroundSubagentTask(
     report?: string;
     totalTokens?: number;
     persistedState?: { agentId?: string; conversationId?: string };
-    buildNotificationResult: () => string;
+    header: string;
   }) => {
     if (bgTask.status !== "running") return;
+    const terminal = lifecycle.settle({
+      success: outcome.success,
+      report: outcome.report ?? "",
+      error: outcome.error,
+      timedOut: outcome.timedOut,
+      stopped: abortController.signal.aborted,
+    });
     const status = outcome.timedOut
       ? "timed_out"
       : outcome.success
@@ -363,12 +393,10 @@ export function spawnBackgroundSubagentTask(
         ...(publishResult ? { published: true } : {}),
         ...(publishResult && outcome.success
           ? {
-              result: truncateByChars(
-                outcome.report || "",
-                LIMITS.TASK_OUTPUT_CHARS,
-                "Task",
-                { workingDirectory: getCurrentWorkingDirectory() },
-              ).content,
+              result: clampToolReturnText(
+                lifecycle.assembledReport(),
+                `${taskId}-result`,
+              ),
             }
           : {}),
       },
@@ -401,19 +429,26 @@ export function spawnBackgroundSubagentTask(
         (agent) => agent.id === subagentId,
       );
       const durationMs = Math.max(0, Date.now() - bgTask.startTime.getTime());
-      const defaultSummary = `${displayType === "Dispatch" ? "Dispatch" : "Agent"} "${description}" ${status.replace("_", " ")}`;
+      const defaultSummary = subagentTerminalSummary(
+        description,
+        terminal.status,
+        displayType === "Dispatch" ? "Dispatch" : "Agent",
+      );
       const summary = await resolveCompletionSummary(
         defaultSummary,
         completionSummary,
         { success: outcome.success, error: outcome.error },
       );
 
-      const notificationXml = formatTaskNotificationFn({
-        taskId,
-        status,
+      lifecycle.deliverTerminal({
         summary,
-        result: outcome.buildNotificationResult(),
-        outputFile,
+        header: outcome.header,
+        error: outcome.success
+          ? undefined
+          : formatSubagentError(outcome.error || "Subagent execution failed") +
+            (outcome.partialOutput
+              ? `\n\nPartial output:\n${outcome.partialOutput}`
+              : ""),
         usage: {
           ...(outcome.totalTokens !== undefined
             ? { totalTokens: outcome.totalTokens }
@@ -424,14 +459,6 @@ export function spawnBackgroundSubagentTask(
               : getSubagentToolCount(subagentEntry),
           durationMs,
         },
-      });
-      addToMessageQueueFn({
-        kind: "task_notification",
-        ...taskNotificationMessage(notificationXml),
-        agentId: resolvedParentScope?.agentId,
-        conversationId: resolvedParentScope?.conversationId,
-        actingUserId: bgTask.actingUserId,
-        clientMessageIds: resolvedParentScope?.clientMessageIds,
       });
     }
 
@@ -477,14 +504,7 @@ export function spawnBackgroundSubagentTask(
               conversationId: result.conversationId || existingConversationId,
             }
           : undefined,
-        buildNotificationResult: () => {
-          const fullResult = result.success
-            ? `${header}\n\n${result.report || ""}`
-            : `${header}\n\n${formatSubagentError(result.error || "Subagent execution failed")}`;
-          return truncateByChars(fullResult, LIMITS.TASK_OUTPUT_CHARS, "Task", {
-            workingDirectory: getCurrentWorkingDirectory(),
-          }).content;
-        },
+        header,
       });
     })
     .catch(async (error) => {
@@ -505,21 +525,16 @@ export function spawnBackgroundSubagentTask(
         timedOut,
         agentId: existingAgentId,
         conversationId: existingConversationId,
-        buildNotificationResult: () => {
-          const header = buildTaskResultHeader(
-            subagentType,
-            subagentId,
-            {
-              agentId: existingAgentId ?? "",
-              conversationId: existingConversationId,
-            },
-            "error",
-          );
-          const details = partialOutput
-            ? `\n\nPartial output:\n${partialOutput}`
-            : "";
-          return `${header}\n\n${formatSubagentError(errorMessage)}${details}`;
-        },
+        partialOutput,
+        header: buildTaskResultHeader(
+          subagentType,
+          subagentId,
+          {
+            agentId: existingAgentId ?? "",
+            conversationId: existingConversationId,
+          },
+          "error",
+        ),
       });
     });
 
@@ -779,6 +794,9 @@ export async function launchSubagent(
             cloudSkillRepositories,
             mcpReminder,
             signal: childSignal,
+            lifecycle: [...backgroundTasks.values()].find(
+              (task) => task.subagentId === workerSubagentId,
+            )?.lifecycle,
             onStarted: (agentId) =>
               updateSubagent(subagentId, { agentId, status: "running" }),
             ...externalWorkerProgressListeners(workerSubagentId),

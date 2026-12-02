@@ -237,7 +237,10 @@ describe("Claude stream session lifecycle", () => {
       fixture.echo(1);
       fixture.emit({ type: "stream_event", event: { type: "message_start" } });
       fixture.emit({ type: "result", is_error: false, result: "ANSWER" });
-      expect(await running).toMatchObject({ success: true, report: "ANSWER" });
+      expect(await running).toMatchObject({
+        success: true,
+        report: "STARTED\n\nANSWER",
+      });
     },
     BACKGROUND_TEST_TIMEOUT_MS,
   );
@@ -289,7 +292,7 @@ describe("Claude stream session lifecycle", () => {
       fixture.emit({ type: "result", is_error: false, result: "second" });
       expect(await receipt.completion).toMatchObject({
         success: true,
-        report: "second",
+        report: "WAITING\n\nsecond",
       });
     },
     BACKGROUND_TEST_TIMEOUT_MS,
