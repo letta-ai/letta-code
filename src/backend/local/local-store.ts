@@ -37,7 +37,10 @@ import {
   shouldPersistSubagentHiddenBackfill,
   shouldUseDefaultLocalModel,
 } from "./local-agent-record";
-import { readAgentRecordFiles } from "./local-agent-record-file";
+import {
+  listAgentRecordIds,
+  readAgentRecordFiles,
+} from "./local-agent-record-file";
 import { selectLocalMessagesForFork } from "./local-conversation-fork";
 import { localConversationKey } from "./local-conversation-key";
 import { listLocalConversations } from "./local-conversation-list";
@@ -361,7 +364,7 @@ export class LocalStore {
   }
 
   retrieveAgent(agentId: string): AgentState {
-    const existing = this.refreshAgentRecordFromStorage(agentId);
+    const existing = this.loadAgentRecord(agentId);
     if (!existing && !this.strictAgentAccess) return this.ensureAgent(agentId);
     if (!existing) {
       throw new LocalBackendNotFoundError("Agent", agentId);
@@ -370,7 +373,9 @@ export class LocalStore {
   }
 
   listAgents(body?: AgentListBody): { items: AgentState[] } {
-    this.refreshLoadedAgentRecordsFromStorage();
+    for (const agentId of listAgentRecordIds(this.storageDir)) {
+      this.loadAgentRecord(agentId);
+    }
     const bodyRecord = (body ?? {}) as Record<string, unknown>;
     const name = optionalString(bodyRecord.name);
     const queryText = optionalString(bodyRecord.query_text)?.toLowerCase();
@@ -410,7 +415,7 @@ export class LocalStore {
   }
 
   deleteAgent(agentId: string): void {
-    if (this.strictAgentAccess && !this.agents.has(agentId)) {
+    if (this.strictAgentAccess && !this.loadAgentRecord(agentId)) {
       throw new LocalBackendNotFoundError("Agent", agentId);
     }
     this.agents.delete(agentId);
@@ -443,7 +448,7 @@ export class LocalStore {
   }
 
   retrieveAgentRecord(agentId: string): LocalAgentRecord {
-    let existing = this.refreshAgentRecordFromStorage(agentId);
+    let existing = this.loadAgentRecord(agentId);
     if (!existing && !this.strictAgentAccess) {
       this.ensureAgent(agentId);
       existing = this.agents.get(agentId);
@@ -455,7 +460,7 @@ export class LocalStore {
   }
 
   ensureAgent(agentId: string): AgentState {
-    const existing = this.refreshAgentRecordFromStorage(agentId);
+    const existing = this.loadAgentRecord(agentId);
     if (existing) return this.projectAgent(existing);
     const agent = this.createDefaultAgentRecord(agentId);
     this.agents.set(agentId, agent);
@@ -465,7 +470,7 @@ export class LocalStore {
   }
 
   updateAgent(agentId: string, body: AgentUpdateBody): AgentState {
-    const currentRecord = this.refreshAgentRecordFromStorage(agentId);
+    const currentRecord = this.loadAgentRecord(agentId);
     if (!currentRecord) {
       if (this.strictAgentAccess) {
         throw new LocalBackendNotFoundError("Agent", agentId);
@@ -529,7 +534,7 @@ export class LocalStore {
     agentId: string,
     settings: Record<string, unknown> | null,
   ): AgentState {
-    const existing = this.refreshAgentRecordFromStorage(agentId);
+    const existing = this.loadAgentRecord(agentId);
     if (!existing) {
       throw new LocalBackendNotFoundError("Agent", agentId);
     }
@@ -657,7 +662,7 @@ export class LocalStore {
 
   createConversation(body: ConversationCreateBody): Conversation {
     const agentId = body.agent_id ?? this.defaultAgentId;
-    if (this.strictAgentAccess && !this.agents.has(agentId)) {
+    if (this.strictAgentAccess && !this.loadAgentRecord(agentId)) {
       throw new LocalBackendNotFoundError("Agent", agentId);
     }
     this.ensureAgent(agentId);
@@ -802,7 +807,7 @@ export class LocalStore {
       throw new LocalBackendNotFoundError("Conversation", conversationId);
     }
     const targetAgentId = options.agentId ?? source.agent_id;
-    if (this.strictAgentAccess && !this.agents.has(targetAgentId)) {
+    if (this.strictAgentAccess && !this.loadAgentRecord(targetAgentId)) {
       throw new LocalBackendNotFoundError("Agent", targetAgentId);
     }
     this.ensureAgent(targetAgentId);
@@ -858,7 +863,7 @@ export class LocalStore {
       bodyWithAgent.agent_id ?? this.agentIdForConversation(conversationId);
     const isAgentFree = existingConversation?.agent_free === true;
     if (!isAgentFree) {
-      if (this.strictAgentAccess && !this.agents.has(agentId)) {
+      if (this.strictAgentAccess && !this.loadAgentRecord(agentId)) {
         throw new LocalBackendNotFoundError("Agent", agentId);
       }
       this.ensureAgent(agentId);
@@ -1036,7 +1041,7 @@ export class LocalStore {
     if (
       this.strictAgentAccess &&
       !conversation?.agent_free &&
-      !this.agents.has(agentId)
+      !this.loadAgentRecord(agentId)
     ) {
       throw new LocalBackendNotFoundError("Agent", agentId);
     }
@@ -1064,7 +1069,7 @@ export class LocalStore {
     agentId: string,
     body?: AgentMessageListBody,
   ): StoredMessage[] {
-    if (this.strictAgentAccess && !this.agents.has(agentId)) {
+    if (this.strictAgentAccess && !this.loadAgentRecord(agentId)) {
       throw new LocalBackendNotFoundError("Agent", agentId);
     }
     const conversationId =
@@ -2686,11 +2691,9 @@ export class LocalStore {
     this.agentRecordMtimeMsById.set(agentId, recordedMtimeMs);
   }
 
-  private refreshAgentRecordFromStorage(
-    agentId: string,
-  ): LocalAgentRecord | undefined {
+  private loadAgentRecord(agentId: string): LocalAgentRecord | undefined {
     const existing = this.agents.get(agentId);
-    if (!this.storageDir || !existing) return existing;
+    if (!this.storageDir) return existing;
     const mtimeMs = this.agentRecordFileMtimeMs(agentId);
     if (mtimeMs === undefined) return existing;
     if (this.agentRecordMtimeMsById.get(agentId) === mtimeMs) return existing;
@@ -2706,12 +2709,6 @@ export class LocalStore {
       return agent;
     } catch {
       return existing;
-    }
-  }
-
-  private refreshLoadedAgentRecordsFromStorage(): void {
-    for (const agentId of this.agents.keys()) {
-      this.refreshAgentRecordFromStorage(agentId);
     }
   }
 

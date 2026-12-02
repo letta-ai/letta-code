@@ -3,6 +3,7 @@ import { telemetry } from "./index";
 import {
   classifyWorkerFailure,
   EXTERNAL_WORKER_TURN_FAILED,
+  reportDiskCleanupIneffective,
   reportDiskFullIfDetected,
   reportExternalWorkerTurnFailure,
   resetFailureRateLimitForTest,
@@ -102,6 +103,59 @@ describe("sandbox failure reporting", () => {
       disk_total_gb: 10,
     });
     expect(JSON.stringify(trackError.mock.calls[0])).not.toContain("npm ERR");
+  });
+
+  test("reports ineffective disk cleanup using the usage measured after the sweep", () => {
+    const readSize = spyOn(
+      {
+        read: (_path?: string) => ({
+          disk_total_gb: 20,
+          disk_used_percent: 98,
+        }),
+      },
+      "read",
+    );
+    reportDiskCleanupIneffective({
+      usedFraction: 0.756,
+      agentId: "agent-1",
+      cwd: "/workspace",
+      readSize,
+    });
+    expect(readSize).toHaveBeenCalledWith("/workspace");
+    expect(trackError).toHaveBeenCalledTimes(1);
+    expect(trackError.mock.calls[0]?.[0]).toBe(SANDBOX_DISK_FULL);
+    expect(trackError.mock.calls[0]?.[3]).toEqual({ omitDebugLogTail: true });
+    expect(reportedContext()).toMatchObject({
+      tool_name: "disk_cleanup",
+      agent_id: "agent-1",
+      disk_used_percent: 76,
+      disk_total_gb: 20,
+    });
+    expect(telemetry.flush).toHaveBeenCalledTimes(1);
+  });
+
+  test("rate limits repeated cleanup reports for ten minutes separately from tool failures", () => {
+    const now = spyOn(Date, "now").mockReturnValue(0);
+    try {
+      const cleanup = { usedFraction: 0.8, readSize: () => ({}) };
+      reportDiskCleanupIneffective(cleanup);
+      now.mockReturnValue(599_999);
+      reportDiskCleanupIneffective({ ...cleanup, agentId: "agent-2" });
+      expect(trackError).toHaveBeenCalledTimes(1);
+
+      reportDiskFullIfDetected({
+        toolName: "Bash",
+        errorCode: "ENOSPC",
+        readSize: () => ({}),
+      });
+      expect(trackError).toHaveBeenCalledTimes(2);
+      now.mockReturnValue(600_000);
+      reportDiskCleanupIneffective(cleanup);
+      expect(trackError).toHaveBeenCalledTimes(3);
+      expect(reportedContext(2).tool_name).toBe("disk_cleanup");
+    } finally {
+      now.mockRestore();
+    }
   });
 
   test("ignores tool output without a disk-full error", () => {

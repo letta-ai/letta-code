@@ -46,7 +46,12 @@ export function getDisplayToolName(rawName: string): string {
 
 export function isTaskTool(name: string): boolean {
   return (
-    name === "Task" || name === "task" || name === "Agent" || name === "agent"
+    name === "Dispatch" ||
+    name === "dispatch" ||
+    name === "Task" ||
+    name === "task" ||
+    name === "Agent" ||
+    name === "agent"
   );
 }
 

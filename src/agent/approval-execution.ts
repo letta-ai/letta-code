@@ -104,6 +104,7 @@ const PARALLEL_SAFE_TOOLS = new Set([
   "web_search",
   "fetch_webpage",
   "Task",
+  "Dispatch",
   "Agent",
 ]);
 
