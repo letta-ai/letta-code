@@ -135,6 +135,7 @@ function formatCloudScheduleOutput(
     schedule: schedule.schedule,
     recurring: schedule.schedule.type === "recurring",
     next_scheduled_time: schedule.next_scheduled_time,
+    status: schedule.status ?? "active",
     created_at: schedule.created_at ?? null,
   };
 }

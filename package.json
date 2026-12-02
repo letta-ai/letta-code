@@ -140,10 +140,12 @@
     "@letta-ai/letta-agent-sdk": "0.8.38",
     "@letta-ai/letta-client": "^1.10.2",
     "@letta-ai/trajectory": "0.2.0",
+    "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@pierre/diffs": "1.2.2",
     "@scarf/scarf": "^1.4.0",
     "@shikijs/langs": "4.0.2",
+    "ajv": "8.20.0",
     "cron-parser": "^5.6.1",
     "cross-spawn": "^7.0.6",
     "glob": "^13.0.0",
@@ -155,7 +157,8 @@
     "sharp": "^0.35.5",
     "shiki": "^4.0.2",
     "strip-ansi": "^7.2.0",
-    "ws": "^8.19.0"
+    "ws": "^8.19.0",
+    "zod": "4.6.7"
   },
   "optionalDependencies": {
     "@vscode/ripgrep": "^1.17.0"
@@ -256,7 +259,7 @@
   },
   "lettaLifecycleProtocol": 1,
   "lettaRuntimeGraphProtocol": 1,
-  "lettaRuntimeGraphSha512": "sha512-4qdnjUGFwYt9hqSNwFcba561uEhn0Pvn00Joe6I+99sSwB33NTLV7OvB9EvMrwcp09b2XRVEmCOS8p+21XJNpg==",
+  "lettaRuntimeGraphSha512": "sha512-KC83MUPyDY4nrAlw1k1XlBu3vtZKkvRvZ6hSD8xHhdD+EpvtpyRhQUCzntfQINp322axetoqaAhIn0NUckMuBw==",
   "patchedDependencies": {
     "@earendil-works/pi-ai@1.6.0": "patches/@earendil-works%2Fpi-ai@1.6.0.patch"
   }

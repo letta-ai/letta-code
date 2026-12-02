@@ -7,6 +7,7 @@ import {
   createProvider,
   deleteProvider,
   listModelProviders,
+  refreshByokProviders,
   removeProviderByName,
   updateProvider,
 } from "@/backend/api/providers";
@@ -17,7 +18,10 @@ import {
 } from "@/backend/backend";
 import { settingsManager } from "@/settings-manager";
 import { setupRuntimeModelCatalogFixture } from "@/test-utils/runtime-model-catalog";
-import { buildListModelsResponse } from "@/websocket/listener/commands/model-toolset";
+import {
+  buildListModelsResponse,
+  resolveModelForUpdateWithInventory,
+} from "@/websocket/listener/commands/model-toolset";
 
 setupRuntimeModelCatalogFixture();
 
@@ -25,6 +29,17 @@ test("list_models shares provider requests and reloads aliases on forced refresh
   let providerRequests = 0;
   let providerName = "first-provider";
   let providerBaseUrl: string | undefined;
+  const proxyModels = [
+    { handle: "other-provider/example" },
+    {
+      handle: "other-provider/restricted",
+      reasoning_capabilities: { supported_efforts: [] },
+    },
+  ].map((model) => ({
+    provider_category: "byok",
+    provider_type: "openai",
+    ...model,
+  }));
   const provider = () => ({
     id: providerName,
     name: providerName,
@@ -37,8 +52,13 @@ test("list_models shares provider requests and reloads aliases on forced refresh
     port: 0,
     async fetch(request) {
       const url = new URL(request.url);
+      if (url.pathname.endsWith("/v1/models/"))
+        return Response.json(proxyModels);
       if (!url.pathname.includes("/v1/providers")) return Response.json([]);
-      if (url.pathname.endsWith("/refresh")) return Response.json(provider());
+      if (url.pathname.endsWith("/refresh")) {
+        providerBaseUrl = "https://proxy.example.com/v1";
+        return Response.json(provider());
+      }
       if (request.method === "DELETE") {
         providerName = "";
         return new Response(null, { status: 204 });
@@ -103,6 +123,30 @@ test("list_models shares provider requests and reloads aliases on forced refresh
       other.byok_provider_aliases?.["replacement-provider"],
     ).toBeUndefined();
     expect(providerRequests).toBe(countAfterRefresh + 1);
+
+    await refreshByokProviders();
+    expect((await listModelProviders())[0]?.base_url).toBe(
+      "https://proxy.example.com/v1",
+    );
+    const { entries } = await buildListModelsResponse("proxy-reasoning");
+    const handle = proxyModels[0]?.handle;
+    const high = entries?.find(
+      (entry) =>
+        entry.handle === handle &&
+        entry.updateArgs?.reasoning_effort === "high",
+    );
+    if (!high) throw new Error("Missing proxy reasoning tier");
+    expect(
+      await resolveModelForUpdateWithInventory({
+        model_id: high.id,
+        model_handle: high.handle,
+      }),
+    ).toMatchObject({ handle, updateArgs: { reasoning_effort: "high" } });
+    expect(
+      entries
+        ?.filter((entry) => entry.handle === proxyModels[1]?.handle)
+        .map((entry) => entry.updateArgs?.reasoning_effort),
+    ).toEqual([null]);
 
     const created = await createProvider(
       "openai",

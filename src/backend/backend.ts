@@ -6,6 +6,7 @@ import type {
   Message,
   Run,
 } from "@letta-ai/letta-client/resources/agents/messages";
+import type { Conversation } from "@letta-ai/letta-client/resources/conversations/conversations";
 import { isManagedCloudRuntime } from "@/managed-cloud-runtime";
 import {
   type ChatGPTUsageSnapshot,
@@ -194,6 +195,7 @@ export interface Backend {
   retrieveAgent(
     agentId: string,
     options?: AgentRetrieveOptions,
+    requestOptions?: AgentRetrieveParams[2],
   ): Promise<Awaited<ReturnType<APIClient["agents"]["retrieve"]>>>;
 
   listAgents(
@@ -233,6 +235,8 @@ export interface Backend {
     conversationId: string,
     options?: ConversationRetrieveOptions,
   ): Promise<Awaited<ReturnType<APIClient["conversations"]["retrieve"]>>>;
+
+  listAllLocalConversations?(agentId?: string): Conversation[];
 
   listConversations(
     body?: ConversationListBody,
@@ -401,8 +405,14 @@ export class APIBackend implements Backend {
     return resolveClient();
   }
 
-  async retrieveAgent(agentId: string, options?: AgentRetrieveOptions) {
+  async retrieveAgent(
+    agentId: string,
+    options?: AgentRetrieveOptions,
+    requestOptions?: AgentRetrieveParams[2],
+  ) {
     const client = await this.getClient();
+    if (requestOptions)
+      return client.agents.retrieve(agentId, options, requestOptions);
     if (options !== undefined) {
       return client.agents.retrieve(agentId, options);
     }

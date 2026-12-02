@@ -1,8 +1,12 @@
 import { readFileSync } from "node:fs";
 import { uptime } from "node:os";
 import {
+  getOwnProcessStartTimeSync,
   getProcessCommand,
+  getProcessStartTimeSync,
   isPidReusedByNonLetta,
+  isSameProcessRunningSync,
+  processIdentityOf,
 } from "@/utils/process-liveness";
 
 interface ProcessIdentity {
@@ -14,6 +18,8 @@ interface PidReuseProbe {
   platform: NodeJS.Platform;
   bootTimeMs: () => number;
   getProcessCommand: (pid: number) => string | null;
+  getOwnProcessStartTime: () => string | null;
+  getProcessStartTime?: (pid: number) => string | null;
 }
 
 const BOOT_TIME_SLACK_MS = 60_000;
@@ -22,6 +28,7 @@ const defaultPidReuseProbe: PidReuseProbe = {
   platform: process.platform,
   bootTimeMs: () => Date.now() - uptime() * 1000,
   getProcessCommand,
+  getOwnProcessStartTime: getOwnProcessStartTimeSync,
 };
 
 let pidReuseProbe: PidReuseProbe = defaultPidReuseProbe;
@@ -69,49 +76,63 @@ function readProcessIdentity(pid: number): ProcessIdentity | null {
 export function captureProcessIdentity(pid: number): {
   process_start_ticks: string | null;
   boot_id: string | null;
+  started?: string;
 } {
   const identity = readProcessIdentity(pid);
+  const started = pidReuseProbe.getProcessStartTime
+    ? pidReuseProbe.getProcessStartTime(pid)
+    : pid === process.pid
+      ? pidReuseProbe.getOwnProcessStartTime()
+      : getProcessStartTimeSync(pid);
   return {
     process_start_ticks: identity?.startTicks ?? null,
     boot_id: identity?.bootId ?? null,
+    ...(started ? { started } : {}),
   };
 }
 
 export function isProcessAlive(
   pid: number,
   owner?: {
+    started?: string | null;
     process_start_ticks?: string | null;
     boot_id?: string | null;
     started_at?: string;
   } | null,
 ): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch {
+  const identity = processIdentityOf({ pid, started: owner?.started });
+  if (
+    !isSameProcessRunningSync(
+      identity,
+      pidReuseProbe.getProcessStartTime
+        ? { getProcessStartTime: pidReuseProbe.getProcessStartTime }
+        : undefined,
+    )
+  ) {
     return false;
   }
 
   if (owner) {
-    const identity = readProcessIdentity(pid);
-    if (identity) {
+    const procIdentity = readProcessIdentity(pid);
+    if (procIdentity) {
       if (
         owner.boot_id &&
-        identity.bootId &&
-        owner.boot_id !== identity.bootId
+        procIdentity.bootId &&
+        owner.boot_id !== procIdentity.bootId
       ) {
         return false;
       }
       if (
         owner.process_start_ticks &&
-        identity.startTicks &&
-        owner.process_start_ticks !== identity.startTicks
+        procIdentity.startTicks &&
+        owner.process_start_ticks !== procIdentity.startTicks
       ) {
         return false;
       }
     }
   }
 
-  if (owner && pidReuseProbe.platform !== "linux") {
+  if (owner && !identity.started && pidReuseProbe.platform !== "linux") {
     return !isPidReusedSinceBoot(pid, owner.started_at);
   }
 

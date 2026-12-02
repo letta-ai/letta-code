@@ -49,7 +49,10 @@ const followupControllers = new Set<AbortController>();
 const locks = new Map<string, Promise<unknown>>();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-function key(options: CursorTurnOptions, id: string): string {
+function key(
+  options: Pick<CursorTurnOptions, "parentAgentId">,
+  id: string,
+): string {
   if (!UUID.test(id) || !/^[\w-]+$/.test(options.parentAgentId))
     throw new Error("Invalid Cursor session or parent ID");
   return `${options.parentAgentId}/${id}`;
@@ -252,6 +255,14 @@ export async function runCursorTurn(
     if (sessionKey && active && sessions.get(sessionKey) === active)
       sessions.delete(sessionKey);
   }
+}
+
+export function hasActiveCursorTurn(
+  parentAgentId: string,
+  sessionId: string,
+): boolean {
+  const sessionKey = key({ parentAgentId }, sessionId);
+  return sessions.has(sessionKey) || queued.has(sessionKey);
 }
 
 export async function sendCursorMessage(

@@ -173,7 +173,7 @@ export async function openEmbeddedTerminal(
         await client.close();
       } finally {
         try {
-          await handle.close();
+          await handle.close({ waitForHttpDrain: false });
         } finally {
           stopListener();
         }

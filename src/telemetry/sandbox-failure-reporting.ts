@@ -70,7 +70,12 @@ export function classifyWorkerFailure(
 }
 
 function isAbortMessage(message: string): boolean {
-  return /\babort(ed)?\b|interrupted by user|cancelled/i.test(message);
+  return (
+    /\babort(ed)?\b|interrupted by user|cancelled/i.test(message) ||
+    /^(?:stopped by parent|claude code process replaced by a new turn|codex turn interrupted)$/i.test(
+      message,
+    )
+  );
 }
 
 export function reportExternalWorkerTurnFailure(options: {

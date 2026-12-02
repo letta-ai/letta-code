@@ -1,10 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { once } from "node:events";
 import { spawnSubagentProcess } from "@/agent/subagents/subagent-process";
-import {
-  cancelBackgroundMemoryTasks,
-  shutdownBackgroundMemoryTasks,
-} from "./memory-task-lifecycle";
+import { shutdownBackgroundMemoryTasks } from "./memory-task-lifecycle";
 import { backgroundTasks } from "./process_manager";
 
 afterEach(() => backgroundTasks.clear());
@@ -80,44 +77,3 @@ test.skipIf(process.platform === "win32")(
     }
   },
 );
-
-function runningMemoryTask(
-  controller: AbortController,
-  completion: Promise<void>,
-) {
-  backgroundTasks.set("memory", {
-    description: "test",
-    subagentType: "memory",
-    subagentId: "memory",
-    status: "running",
-    outputFile: "",
-    startTime: new Date(),
-    runtimeScope: { agentId: "agent-parent", conversationId: "conv" },
-    abortController: controller,
-    completion,
-  });
-}
-
-test("interactive exit lets a quick worker finish without cancelling it", async () => {
-  const controller = new AbortController();
-  runningMemoryTask(controller, Bun.sleep(20));
-  await cancelBackgroundMemoryTasks(1_000);
-  expect(controller.signal.aborted).toBe(false);
-});
-
-test("interactive exit cancels a worker that outlives the grace period", async () => {
-  const controller = new AbortController();
-  let settled = false;
-  runningMemoryTask(
-    controller,
-    new Promise<void>((resolve) => {
-      controller.signal.addEventListener("abort", () => {
-        settled = true;
-        resolve();
-      });
-    }),
-  );
-  await cancelBackgroundMemoryTasks(50);
-  expect(controller.signal.aborted).toBe(true);
-  expect(settled).toBe(true);
-});

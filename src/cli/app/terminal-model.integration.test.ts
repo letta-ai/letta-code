@@ -8,7 +8,10 @@ import { models } from "@/agent/model-catalog";
 import { __testResetRemoteModelCatalog } from "@/agent/remote-model-catalog";
 import { __testSetBackend, type Backend, getBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local";
-import { sessionDisplayEffort } from "@/cli/app/session-model-selection";
+import {
+  sessionDisplayEffort,
+  sessionModelVariants,
+} from "@/cli/app/session-model-selection";
 import { TerminalSession } from "@/cli/app/terminal-session";
 import { waitFor } from "@/test-utils/listener-auth-fixture";
 import {
@@ -118,6 +121,40 @@ test("applies cross-model and same-model reasoning presets through the app serve
       });
       expect(sessionDisplayEffort(store.snapshot())).toBe(shown);
     }
+    const proxyHandle = "custom/example-model";
+    backend.listModels = async () => [
+      {
+        handle: proxyHandle,
+        model: "example-model",
+        provider_category: "byok",
+        provider_type: "openai",
+        model_endpoint_type: "openai",
+        model_endpoint: "https://proxy.example.com/v1",
+        context_window: 64_000,
+        max_context_window: 64_000,
+        name: "Example Model",
+      },
+    ];
+    await store.refreshModelPicker();
+    await store.send("/model");
+    await waitFor(
+      () => store?.snapshot().picker?.models !== undefined,
+      "Proxy model catalog did not finish loading",
+    );
+    const entries = store.snapshot().picker?.models ?? [];
+    const proxy = entries.find((entry) => entry.handle === proxyHandle);
+    if (!proxy) throw new Error("Missing proxy model");
+    const high = sessionModelVariants(entries, {
+      ...proxy,
+      description: proxy.description ?? "",
+      registryHandle: "openai/example-model",
+    }).find((entry) => entry.updateArgs?.reasoning_effort === "high");
+    if (!high) throw new Error("Missing proxy reasoning tier");
+    await store.selectModel({ entry: high, handle: proxyHandle });
+    expect(await backend.retrieveAgent(agent.id)).toMatchObject({
+      model: `openai/${proxyHandle}`,
+      model_settings: { reasoning: { reasoning_effort: "high" } },
+    });
   } finally {
     store?.close();
     await reading;

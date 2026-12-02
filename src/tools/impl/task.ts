@@ -1,5 +1,4 @@
 import { getConversationId, getCurrentAgentId } from "@/agent/context";
-import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import {
   clearSubagentAbortHook,
   completeSubagent,
@@ -54,10 +53,6 @@ import {
 import { prepareExternalWorkerPrompt } from "./external-fork-context";
 import { validateForkPrompt } from "./fork-prompt";
 import { copyGitHubPullRequestTags } from "./github-pull-request-tracker.js";
-import {
-  ensureMemoryRepair,
-  runBackgroundMemoryTask,
-} from "./memory-task-lifecycle";
 import {
   appendToOutputFile,
   assertBackgroundTaskCapacity,
@@ -130,7 +125,6 @@ export interface SpawnBackgroundSubagentTaskArgs {
   environment?: string;
   cloudOptions?: AgentSandboxOptions;
   silentCompletion?: boolean;
-  memoryRepairToken?: string;
   emitCompletionNotification?: boolean;
   claimsParentRuntime?: boolean;
   publishResult?: boolean;
@@ -194,14 +188,6 @@ async function resolveCompletionSummary(
 export function spawnBackgroundSubagentTask(
   args: SpawnBackgroundSubagentTaskArgs,
 ): SpawnBackgroundSubagentTaskResult {
-  if (args.subagentType === "memory" && args.environment?.trim()) {
-    throw new Error(
-      "Memory workers must run on the current machine; omit computer.",
-    );
-  }
-  if (args.subagentType === "memory" && !args.memoryRepairToken) {
-    throw new Error("Memory repair requires an attempt token");
-  }
   assertBackgroundTaskCapacity();
 
   const {
@@ -229,11 +215,9 @@ export function spawnBackgroundSubagentTask(
     environment,
     deps,
   } = args;
-  const silentCompletion =
-    subagentType === "memory" || requestedSilentCompletion;
+  const silentCompletion = requestedSilentCompletion;
   const shouldEmitCompletionNotification =
-    subagentType !== "memory" &&
-    (emitCompletionNotification ?? !silentCompletion);
+    emitCompletionNotification ?? !silentCompletion;
 
   const resolvedParentScope = resolveNotificationScope(parentScope);
   const actingUserId =
@@ -297,72 +281,140 @@ export function spawnBackgroundSubagentTask(
   if (args.observePersistedState)
     observeSubagentState(subagentId, args.observePersistedState());
   const parentAgentIdForSpawn = resolvedParentScope?.agentId;
-  const workerMemoryDir =
-    subagentType === "memory" && resolvedParentScope
-      ? (memoryScope?.primaryRoot ??
-        getScopedMemoryFilesystemRoot(resolvedParentScope.agentId))
-      : undefined;
-  const effectiveMemoryScope =
-    memoryScope ??
-    (workerMemoryDir
-      ? { primaryRoot: workerMemoryDir, writableRoots: [workerMemoryDir] }
-      : undefined);
-  const execute = (
-    assignment = prompt,
-    parentTranscript = transcriptPath,
-    scope = effectiveMemoryScope,
-  ) => {
-    return spawnSubagentFn(
-      subagentType,
-      assignment,
-      model,
+  const subagentExecution = spawnSubagentFn(
+    subagentType,
+    prompt,
+    model,
+    subagentId,
+    abortController.signal,
+    existingAgentId,
+    existingConversationId,
+    maxTurns,
+    forkedContext,
+    parentAgentIdForSpawn,
+    transcriptPath,
+    resolvedParentScope?.conversationId,
+    memoryScope,
+    systemPromptOverride,
+    environment,
+    actingUserId,
+    args.config,
+    args.clientMessageId,
+    args.cloudOptions,
+  );
+  const settleBackgroundTask = async (outcome: {
+    success: boolean;
+    error?: string;
+    agentId?: string;
+    conversationId?: string;
+    model?: string;
+    stepCount?: number;
+    durationMs?: number;
+    report?: string;
+    totalTokens?: number;
+    persistedState?: { agentId?: string; conversationId?: string };
+    buildNotificationResult: () => string;
+  }) => {
+    bgTask.status = outcome.success ? "completed" : "failed";
+    if (outcome.error) {
+      bgTask.error = outcome.error;
+    }
+
+    scheduleBackgroundTaskCleanup(taskId);
+    clearSubagentAbortHook(subagentId);
+
+    completeSubagentFn(
       subagentId,
-      abortController.signal,
-      existingAgentId,
-      existingConversationId,
-      maxTurns,
-      forkedContext,
-      parentAgentIdForSpawn,
-      parentTranscript,
-      resolvedParentScope?.conversationId,
-      scope,
-      systemPromptOverride,
-      environment,
-      actingUserId,
-      args.config,
-      args.clientMessageId,
-      args.cloudOptions,
+      {
+        success: outcome.success,
+        error: outcome.error,
+        ...(outcome.totalTokens !== undefined
+          ? { totalTokens: outcome.totalTokens }
+          : {}),
+        ...(publishResult ? { published: true } : {}),
+        ...(publishResult && outcome.success
+          ? {
+              result: truncateByChars(
+                outcome.report || "",
+                LIMITS.TASK_OUTPUT_CHARS,
+                "Task",
+                { workingDirectory: getCurrentWorkingDirectory() },
+              ).content,
+            }
+          : {}),
+      },
+      outcome.persistedState,
     );
+
+    try {
+      await onComplete?.({
+        success: outcome.success,
+        error: outcome.error,
+        agentId: outcome.agentId,
+        conversationId: outcome.conversationId,
+        model: outcome.model,
+        stepCount: outcome.stepCount,
+        durationMs: outcome.durationMs,
+        report: outcome.report,
+      });
+    } catch (callbackError) {
+      const callbackMessage =
+        callbackError instanceof Error
+          ? callbackError.message
+          : String(callbackError);
+      appendToOutputFile(outputFile, `[onComplete error] ${callbackMessage}\n`);
+    }
+
+    if (shouldEmitCompletionNotification) {
+      const subagentSnapshot = getSubagentSnapshotFn();
+      const subagentEntry = subagentSnapshot.agents.find(
+        (agent) => agent.id === subagentId,
+      );
+      const durationMs = Math.max(0, Date.now() - bgTask.startTime.getTime());
+      const defaultSummary = `Agent "${description}" ${outcome.success ? "completed" : "failed"}`;
+      const summary = await resolveCompletionSummary(
+        defaultSummary,
+        completionSummary,
+        { success: outcome.success, error: outcome.error },
+      );
+
+      const notificationXml = formatTaskNotificationFn({
+        taskId,
+        status: outcome.success ? "completed" : "failed",
+        summary,
+        result: outcome.buildNotificationResult(),
+        outputFile,
+        usage: {
+          ...(outcome.totalTokens !== undefined
+            ? { totalTokens: outcome.totalTokens }
+            : {}),
+          toolUses:
+            subagentEntry === undefined
+              ? undefined
+              : getSubagentToolCount(subagentEntry),
+          durationMs,
+        },
+      });
+      addToMessageQueueFn({
+        kind: "task_notification",
+        ...taskNotificationMessage(notificationXml),
+        agentId: resolvedParentScope?.agentId,
+        conversationId: resolvedParentScope?.conversationId,
+        actingUserId: bgTask.actingUserId,
+        clientMessageIds: resolvedParentScope?.clientMessageIds,
+      });
+    }
+
+    runSubagentStopHooksFn(
+      subagentType,
+      subagentId,
+      outcome.success,
+      outcome.error,
+      outcome.agentId,
+      outcome.conversationId,
+    ).catch(() => {});
   };
-  const memoryTask =
-    subagentType === "memory" && resolvedParentScope && workerMemoryDir
-      ? runBackgroundMemoryTask({
-          ...resolvedParentScope,
-          memoryDir: workerMemoryDir,
-          assignment: prompt,
-          repairToken: args.memoryRepairToken as string,
-          signal: abortController.signal,
-          subagentId,
-          outputFile,
-          formatHeader: (identity) =>
-            buildTaskResultHeader(subagentType, subagentId, identity),
-          execute,
-          repair: (result) =>
-            ensureMemoryRepair(
-              { ...resolvedParentScope, actingUserId, result },
-              spawnBackgroundSubagentTask,
-            ),
-          getSnapshot: getSubagentSnapshotFn,
-        })
-      : undefined;
-  const unsubscribe = memoryTask?.unsubscribe ?? (() => {});
-  const subagentExecution =
-    memoryTask?.execution ??
-    (subagentType === "memory"
-      ? Promise.reject(
-          new Error("Memory tasks require a parent conversation scope"),
-        )
-      : execute());
+
   const taskLifecycle = subagentExecution
     .then(async (result) => {
       closeTaskProgressLog(subagentId);
@@ -371,221 +423,70 @@ export function spawnBackgroundSubagentTask(
         resolvedParentScope?.conversationId,
       );
 
-      bgTask.status = result.success ? "completed" : "failed";
-      if (result.error) {
-        bgTask.error = result.error;
-      }
-
       const header = buildTaskResultHeader(
         subagentType,
         subagentId,
         result,
         result.success ? "success" : "error",
       );
-      writeTaskTranscriptResult(outputFile, result, header, !!memoryTask);
-      scheduleBackgroundTaskCleanup(taskId);
-      clearSubagentAbortHook(subagentId);
+      writeTaskTranscriptResult(outputFile, result, header);
 
-      completeSubagentFn(
-        subagentId,
-        {
-          success: result.success,
-          error: result.error,
-          totalTokens: result.totalTokens,
-          ...(publishResult ? { published: true } : {}),
-          ...(publishResult && result.success
-            ? {
-                result: truncateByChars(
-                  result.report || "",
-                  LIMITS.TASK_OUTPUT_CHARS,
-                  "Task",
-                  { workingDirectory: getCurrentWorkingDirectory() },
-                ).content,
-              }
-            : {}),
-        },
-        args.observePersistedState
+      await settleBackgroundTask({
+        success: result.success,
+        error: result.error,
+        agentId: result.agentId,
+        conversationId: result.conversationId,
+        model: result.model,
+        stepCount: result.stepCount,
+        durationMs: result.durationMs,
+        report: result.report,
+        totalTokens: result.totalTokens,
+        persistedState: args.observePersistedState
           ? {
               agentId: result.agentId || existingAgentId,
               conversationId: result.conversationId || existingConversationId,
             }
           : undefined,
-      );
-
-      try {
-        await onComplete?.({
-          success: result.success,
-          error: result.error,
-          agentId: result.agentId,
-          conversationId: result.conversationId,
-          model: result.model,
-          stepCount: result.stepCount,
-          durationMs: result.durationMs,
-          report: result.report,
-        });
-      } catch (error) {
-        const errorMessage =
-          error instanceof Error ? error.message : String(error);
-        appendToOutputFile(outputFile, `[onComplete error] ${errorMessage}\n`);
-      }
-
-      if (shouldEmitCompletionNotification) {
-        const subagentSnapshot = getSubagentSnapshotFn();
-        const subagentEntry = subagentSnapshot.agents.find(
-          (agent) => agent.id === subagentId,
-        );
-        const durationMs = Math.max(0, Date.now() - bgTask.startTime.getTime());
-
-        const fullResult = result.success
-          ? `${header}\n\n${result.report || ""}`
-          : `${header}\n\n${formatSubagentError(result.error || "Subagent execution failed")}`;
-        const userCwd = getCurrentWorkingDirectory();
-        const { content: truncatedResult } = truncateByChars(
-          fullResult,
-          LIMITS.TASK_OUTPUT_CHARS,
-          "Task",
-          { workingDirectory: userCwd },
-        );
-
-        const defaultSummary = `Agent "${description}" ${result.success ? "completed" : "failed"}`;
-        const summary = await resolveCompletionSummary(
-          defaultSummary,
-          completionSummary,
-          { success: result.success, error: result.error },
-        );
-
-        const notificationXml = formatTaskNotificationFn({
-          taskId,
-          status: result.success ? "completed" : "failed",
-          summary,
-          result: truncatedResult,
-          outputFile,
-          usage: {
-            totalTokens: result.totalTokens,
-            toolUses:
-              subagentEntry === undefined
-                ? undefined
-                : getSubagentToolCount(subagentEntry),
-            durationMs,
-          },
-        });
-        addToMessageQueueFn({
-          kind: "task_notification",
-          ...taskNotificationMessage(notificationXml),
-          agentId: resolvedParentScope?.agentId,
-          conversationId: resolvedParentScope?.conversationId,
-          actingUserId: bgTask.actingUserId,
-          clientMessageIds: resolvedParentScope?.clientMessageIds,
-        });
-      }
-
-      runSubagentStopHooksFn(
-        subagentType,
-        subagentId,
-        result.success,
-        result.error,
-        result.agentId,
-        result.conversationId,
-      ).catch(() => {});
+        buildNotificationResult: () => {
+          const fullResult = result.success
+            ? `${header}\n\n${result.report || ""}`
+            : `${header}\n\n${formatSubagentError(result.error || "Subagent execution failed")}`;
+          return truncateByChars(fullResult, LIMITS.TASK_OUTPUT_CHARS, "Task", {
+            workingDirectory: getCurrentWorkingDirectory(),
+          }).content;
+        },
+      });
     })
     .catch(async (error) => {
       closeTaskProgressLog(subagentId);
       const errorMessage =
         error instanceof Error ? error.message : String(error);
-      bgTask.status = "failed";
-      bgTask.error = errorMessage;
       appendToOutputFile(
         outputFile,
         `[error] ${errorMessage}\n\n[Task failed]\n`,
       );
-      scheduleBackgroundTaskCleanup(taskId);
-      clearSubagentAbortHook(subagentId);
-      completeSubagentFn(subagentId, {
+      await settleBackgroundTask({
         success: false,
         error: errorMessage,
-        ...(publishResult ? { published: true } : {}),
+        agentId: existingAgentId,
+        conversationId: existingConversationId,
+        buildNotificationResult: () => {
+          const header = buildTaskResultHeader(
+            subagentType,
+            subagentId,
+            {
+              agentId: existingAgentId ?? "",
+              conversationId: existingConversationId,
+            },
+            "error",
+          );
+          return `${header}\n\n${formatSubagentError(errorMessage)}`;
+        },
       });
-
-      try {
-        await onComplete?.({
-          success: false,
-          error: errorMessage,
-          agentId: existingAgentId,
-          conversationId: existingConversationId,
-        });
-      } catch (onCompleteError) {
-        const callbackMessage =
-          onCompleteError instanceof Error
-            ? onCompleteError.message
-            : String(onCompleteError);
-        appendToOutputFile(
-          outputFile,
-          `[onComplete error] ${callbackMessage}\n`,
-        );
-      }
-
-      if (shouldEmitCompletionNotification) {
-        const subagentSnapshot = getSubagentSnapshotFn();
-        const subagentEntry = subagentSnapshot.agents.find(
-          (agent) => agent.id === subagentId,
-        );
-        const durationMs = Math.max(0, Date.now() - bgTask.startTime.getTime());
-        const header = buildTaskResultHeader(
-          subagentType,
-          subagentId,
-          {
-            agentId: existingAgentId ?? "",
-            conversationId: existingConversationId,
-          },
-          "error",
-        );
-        const defaultSummary = `Agent "${description}" failed`;
-        const summary = await resolveCompletionSummary(
-          defaultSummary,
-          completionSummary,
-          { success: false, error: errorMessage },
-        );
-
-        const notificationXml = formatTaskNotificationFn({
-          taskId,
-          status: "failed",
-          summary,
-          result: `${header}\n\n${formatSubagentError(errorMessage)}`,
-          outputFile,
-          usage: {
-            toolUses:
-              subagentEntry === undefined
-                ? undefined
-                : getSubagentToolCount(subagentEntry),
-            durationMs,
-          },
-        });
-        addToMessageQueueFn({
-          kind: "task_notification",
-          ...taskNotificationMessage(notificationXml),
-          agentId: resolvedParentScope?.agentId,
-          conversationId: resolvedParentScope?.conversationId,
-          actingUserId: bgTask.actingUserId,
-          clientMessageIds: resolvedParentScope?.clientMessageIds,
-        });
-      }
-
-      runSubagentStopHooksFn(
-        subagentType,
-        subagentId,
-        false,
-        errorMessage,
-        existingAgentId,
-        existingConversationId,
-      ).catch(() => {});
-    })
-    .finally(unsubscribe);
+    });
 
   const swallow = () => undefined;
-  bgTask.completion =
-    subagentType === "memory"
-      ? taskLifecycle
-      : subagentExecution.then(swallow, swallow);
+  bgTask.completion = taskLifecycle.then(swallow, swallow);
   return { taskId, outputFile, subagentId };
 }
 

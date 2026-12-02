@@ -18,8 +18,7 @@ import {
   warmOrganizationId,
 } from "@/agent/organization-id";
 import { resolveDetachedSubagentEnvAgentId } from "@/agent/subagents/ephemeral-subagent";
-import { getDesktopAccessToken } from "@/auth/desktop-credentials";
-import { peekOrgAccessToken } from "@/auth/org-credentials-session";
+import { peekSessionAccessToken } from "@/auth/org-credentials-session";
 import { getServerUrl } from "@/backend/api/server-url";
 import { isLocalBackendMemfsDisabledForProcess } from "@/backend/local/paths";
 import {
@@ -32,6 +31,7 @@ import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { LISTENER_CONNECTION_ENV } from "@/utils/subagent-launch-marker";
+import { applyMemoryGitIdentityEnv } from "./memory-git-identity";
 import { getRipgrepBinDir } from "./ripgrep-manager.js";
 
 function getPackageNodeModulesDir(): string | undefined {
@@ -265,6 +265,13 @@ function appendGitConfigEnv(
   env.GIT_CONFIG_COUNT = String(count + 1);
 }
 
+function applyNonInteractiveGitPromptEnv(env: NodeJS.ProcessEnv): void {
+  env.GIT_TERMINAL_PROMPT = "0";
+  env.GCM_INTERACTIVE = "never";
+  env.GIT_ASKPASS = "";
+  env.SSH_ASKPASS = "";
+}
+
 function applyMemfsGitProxyEnv(env: NodeJS.ProcessEnv): void {
   const rewrite = getShellMemfsGitProxyRewriteConfig(env);
   if (!rewrite) {
@@ -272,10 +279,32 @@ function applyMemfsGitProxyEnv(env: NodeJS.ProcessEnv): void {
   }
 
   appendGitConfigEnv(env, rewrite.configKey, rewrite.configValue);
-  env.GIT_TERMINAL_PROMPT = "0";
-  env.GCM_INTERACTIVE = "never";
-  env.GIT_ASKPASS = "";
-  env.SSH_ASKPASS = "";
+  appendGitConfigEnv(env, `credential.${rewrite.proxyPrefix}.helper`, "");
+  applyNonInteractiveGitPromptEnv(env);
+}
+
+function applySessionMemfsGitAuthEnv(
+  env: NodeJS.ProcessEnv,
+  sessionAccessToken: string,
+): void {
+  const memfsPrefix = `${trimBaseUrl(getShellMemfsBaseUrl(env))}/v1/git/`;
+  const encoded = Buffer.from(`letta:${sessionAccessToken}`).toString("base64");
+  const headerValue = `Authorization: Basic ${encoded}`;
+
+  appendGitConfigEnv(env, `credential.${memfsPrefix}.helper`, "");
+  appendGitConfigEnv(env, `http.${memfsPrefix}.extraHeader`, headerValue);
+
+  const rewrite = getShellMemfsGitProxyRewriteConfig(env);
+  if (rewrite) {
+    appendGitConfigEnv(env, `credential.${rewrite.proxyPrefix}.helper`, "");
+    appendGitConfigEnv(
+      env,
+      `http.${rewrite.proxyPrefix}.extraHeader`,
+      headerValue,
+    );
+  }
+
+  applyNonInteractiveGitPromptEnv(env);
 }
 
 function isHostedMemfsBackendRequested(env: NodeJS.ProcessEnv): boolean {
@@ -308,7 +337,7 @@ export function getShellEnv(): NodeJS.ProcessEnv {
     getRuntimeContext()?.executionSettings,
   );
   const env = { ...executionEnv };
-  const sessionAccessToken = peekOrgAccessToken() ?? getDesktopAccessToken();
+  const sessionAccessToken = peekSessionAccessToken();
   if (sessionAccessToken) env.LETTA_API_KEY = sessionAccessToken;
   const pathKey =
     Object.keys(env).find((k) => k.toUpperCase() === "PATH") || "PATH";
@@ -454,6 +483,28 @@ export function getShellEnv(): NodeJS.ProcessEnv {
         }
       }
     } catch {}
+
+    const memoryIdentityDirs: string[] = [];
+    if (env.MEMORY_DIR) {
+      memoryIdentityDirs.push(env.MEMORY_DIR);
+    }
+    const parentAgentIdForGit = executionEnv.LETTA_PARENT_AGENT_ID?.trim();
+    if (parentAgentIdForGit) {
+      try {
+        memoryIdentityDirs.push(
+          getScopedMemoryFilesystemRoot(parentAgentIdForGit),
+        );
+      } catch {}
+    }
+    if (memoryIdentityDirs.length > 0) {
+      applyMemoryGitIdentityEnv({
+        env,
+        authorName: agentName || exportedAgentId,
+        authorEmail: `${exportedAgentId}@letta.com`,
+        memoryDirs: memoryIdentityDirs,
+        appendGitConfig: appendGitConfigEnv,
+      });
+    }
   }
   let convId: string | undefined;
   try {
@@ -501,17 +552,7 @@ export function getShellEnv(): NodeJS.ProcessEnv {
 
   applyMemfsGitProxyEnv(env);
   if (sessionAccessToken) {
-    const memfsPrefix = `${trimBaseUrl(getShellMemfsBaseUrl(env))}/v1/git/`;
-    const encoded = Buffer.from(`letta:${sessionAccessToken}`).toString(
-      "base64",
-    );
-    appendGitConfigEnv(env, `credential.${memfsPrefix}.helper`, "");
-    appendGitConfigEnv(
-      env,
-      `http.${memfsPrefix}.extraHeader`,
-      `Authorization: Basic ${encoded}`,
-    );
-    env.GIT_TERMINAL_PROMPT = "0";
+    applySessionMemfsGitAuthEnv(env, sessionAccessToken);
   }
   applyHostedMemfsGitHeaderEnv(env);
 

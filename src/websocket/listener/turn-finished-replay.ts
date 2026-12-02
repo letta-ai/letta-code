@@ -339,6 +339,8 @@ export function createTurnFinishedStore(
       release();
     }
   };
+  const isRetained = (terminal: PersistedTurnFinished, now: number) =>
+    now - terminal.createdAt < TURN_FINISHED_REPLAY_TTL_MS;
   const readPrunedRecord = (
     agentId: string | null,
     conversationId: string,
@@ -346,8 +348,8 @@ export function createTurnFinishedStore(
     const record = readRecord(agentId, conversationId);
     if (!record) return null;
     const now = Date.now();
-    const retained = record.terminals.filter(
-      (terminal) => now - terminal.createdAt < TURN_FINISHED_REPLAY_TTL_MS,
+    const retained = record.terminals.filter((terminal) =>
+      isRetained(terminal, now),
     );
     if (retained.length === record.terminals.length) return record;
     record.terminals = retained;
@@ -355,14 +357,27 @@ export function createTurnFinishedStore(
     else write(record);
     return retained.length === 0 ? null : record;
   };
+  const readOrThrow = (
+    agentId: string | null,
+    conversationId: string,
+  ): PersistedTurnFinishedRecord | null => {
+    const record = readRecord(agentId, conversationId);
+    const now = Date.now();
+    if (
+      !record ||
+      record.terminals.every((terminal) => isRetained(terminal, now))
+    )
+      return record;
+    return withRecordLock(agentId, conversationId, () =>
+      readPrunedRecord(agentId, conversationId),
+    );
+  };
   const read = (
     agentId: string | null,
     conversationId: string,
   ): PersistedTurnFinishedRecord | null => {
     try {
-      return withRecordLock(agentId, conversationId, () =>
-        readPrunedRecord(agentId, conversationId),
-      );
+      return readOrThrow(agentId, conversationId);
     } catch (error) {
       debugWarn("recovery", "Ignoring unreadable turn-finished record", error);
       return null;
@@ -398,14 +413,7 @@ export function createTurnFinishedStore(
 
   return {
     read,
-    readOrThrow(
-      agentId: string | null,
-      conversationId: string,
-    ): PersistedTurnFinishedRecord | null {
-      return withRecordLock(agentId, conversationId, () =>
-        readPrunedRecord(agentId, conversationId),
-      );
-    },
+    readOrThrow,
     put(
       agentId: string | null,
       conversationId: string,
