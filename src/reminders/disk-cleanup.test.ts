@@ -1,0 +1,113 @@
+import { afterEach, expect, test } from "bun:test";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  realpath,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { MANAGED_CLOUD_RUNTIME_ENV } from "@/managed-cloud-runtime";
+import { cleanSandboxDisk } from "./disk-cleanup";
+import { checkDiskSpaceNow, resetDiskSpaceAlertForTests } from "./disk-space";
+
+let root: string | undefined;
+
+afterEach(async () => {
+  if (root) await rm(root, { recursive: true, force: true });
+  root = undefined;
+  resetDiskSpaceAlertForTests();
+});
+
+test.each([false, true])(
+  "cleans the sandbox in stages (emergency=%s)",
+  async (emergency) => {
+    const directory = await mkdtemp(
+      join(await realpath(tmpdir()), "disk-cleanup-test-"),
+    );
+    root = directory;
+    const nowMs = Date.now();
+    const create = async (name: string, ageMinutes: number) => {
+      const file = join(directory, name);
+      const mtime = new Date(nowMs - ageMinutes * 60_000);
+      await mkdir(dirname(file), { recursive: true });
+      await writeFile(file, "sample");
+      await utimes(file, mtime, mtime);
+    };
+    await Promise.all([
+      create(".cache/pip/cache-file", 0),
+      create("downloads/oldest", 40),
+      create("downloads/old", 20),
+      create("downloads/recent", 5),
+      create("tmp/old", 40),
+      create("tmp/recent", 20),
+      create("tmp/letta-code.log.1", 40),
+      create("tmp/letta-desktop-state", 40),
+      create("tmp/letta-background-live", 40),
+      create("tmp/letta-background-stale", 40),
+      create("workspace/old", 20),
+      create("workspace/recent", 5),
+      create("workspace/.settings", 60),
+    ]);
+    const usage = [0.7, 0.5, emergency ? 0.9 : 0.8];
+    await cleanSandboxDisk({
+      threshold: 0.75,
+      root: directory,
+      tmp: join(directory, "tmp"),
+      usedFraction: async () => usage.shift() ?? 0,
+      nowMs,
+      isActiveBackgroundDir: (path) =>
+        path === join(directory, "tmp/letta-background-live"),
+    });
+    expect(await readdir(join(directory, ".cache"))).toEqual([]);
+    expect((await readdir(join(directory, "downloads"))).sort()).toEqual([
+      "old",
+      "recent",
+    ]);
+    expect((await readdir(join(directory, "tmp"))).sort()).toEqual([
+      "letta-background-live",
+      "letta-code.log.1",
+      "letta-desktop-state",
+      "recent",
+    ]);
+    expect((await readdir(join(directory, "workspace"))).sort()).toEqual(
+      emergency ? [".settings"] : [".settings", "recent"],
+    );
+  },
+);
+
+test("disk checks apply opt-in cleanup at the threshold with a non-reentrant cooldown", async () => {
+  const pending = Promise.withResolvers<void>();
+  const started = Promise.withResolvers<void>();
+  let cleanups = 0;
+  let available = 2;
+  const options = {
+    env: { [MANAGED_CLOUD_RUNTIME_ENV]: "1" },
+    statfsFn: async () => ({ bsize: 1024 ** 3, blocks: 8, bavail: available }),
+    cleanupFn: async () => {
+      cleanups++;
+      started.resolve();
+      await pending.promise;
+      available = 4;
+    },
+  };
+  await checkDiskSpaceNow("/", options);
+  expect(cleanups).toBe(0);
+  const enabled = {
+    ...options,
+    env: { ...options.env, LETTA_DISK_CLEANUP_FRACTION: "0.75" },
+  };
+  const first = checkDiskSpaceNow("/", { ...enabled, nowMs: 0 });
+  await started.promise;
+  await checkDiskSpaceNow("/", { ...enabled, nowMs: 300_000 });
+  pending.resolve();
+  expect(await first).toBeNull();
+  available = 2;
+  await checkDiskSpaceNow("/", { ...enabled, nowMs: 299_999 });
+  expect(cleanups).toBe(1);
+  await checkDiskSpaceNow("/", { ...enabled, nowMs: 300_000 });
+  expect(cleanups).toBe(2);
+});
