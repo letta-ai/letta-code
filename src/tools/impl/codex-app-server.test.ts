@@ -35,6 +35,61 @@ test("registers Codex repository skills before thread startup", async () => {
   expect(thread?.method).toBe("thread/start");
 });
 describe("Codex app-server lifecycle", () => {
+  test.each([
+    { requested: undefined, supported: ["low", "high"], expected: "high" },
+    { requested: "xhigh", supported: ["high", "xhigh"], expected: "xhigh" },
+    { requested: undefined, supported: ["low"], expected: undefined },
+  ])(
+    "sends the selected model effort $expected",
+    async ({ requested, supported, expected }) => {
+      const fake = new FakeCodexTransport();
+      const model = "gpt-5.4";
+      fake.models = [
+        {
+          model,
+          supportedReasoningEfforts: supported.map((reasoningEffort) => ({
+            reasoningEffort,
+          })),
+        },
+      ];
+      await startCodexTurn(
+        {
+          prompt: "Work",
+          parentAgentId: "parent",
+          cwd: "/repo",
+          model,
+          reasoningEffort: requested,
+        },
+        { createTransport: () => fake.transport() },
+      );
+      const turn = fake.requests.find(({ method }) => method === "turn/start");
+      expect((turn?.params as Record<string, unknown>).effort).toBe(expected);
+    },
+  );
+
+  test("rejects an unsupported effort before starting a turn", async () => {
+    const fake = new FakeCodexTransport();
+    const model = "gpt-5.4";
+    fake.models = [
+      { model, supportedReasoningEfforts: [{ reasoningEffort: "high" }] },
+    ];
+    await expect(
+      startCodexTurn(
+        {
+          prompt: "Work",
+          parentAgentId: "parent",
+          cwd: "/repo",
+          model,
+          reasoningEffort: "xhigh",
+        },
+        { createTransport: () => fake.transport() },
+      ),
+    ).rejects.toThrow('does not support reasoning_effort "xhigh"');
+    expect(fake.requests.map(({ method }) => method)).not.toContain(
+      "turn/start",
+    );
+  });
+
   test("starts a native thread and turn, then resolves completion", async () => {
     const fake = new FakeCodexTransport();
     let started: string | undefined;

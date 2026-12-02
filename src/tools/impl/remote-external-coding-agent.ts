@@ -84,6 +84,7 @@ export interface RemoteExternalCodingAgentLaunch {
   forkContext?: boolean;
   description: string;
   model?: string;
+  reasoningEffort?: string;
   mcp?: ExternalCodingAgentMcpOptions;
   toolCallId?: string;
   parentScope: ParentScope;
@@ -539,6 +540,7 @@ export async function launchRemoteExternalCodingAgent(
         prompt: launchPrompt,
         description: params.description,
         ...(params.model ? { model: params.model } : {}),
+        reasoning_effort: params.reasoningEffort,
         ...(params.mcp ? { mcp: params.mcp } : {}),
         ...((type === "claude-code" ||
           type === "codex" ||

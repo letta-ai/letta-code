@@ -29,6 +29,11 @@
       "type": "string",
       "description": "Optional except for new cursor sessions, which require a Cursor model ID (list IDs with `letta model list --worker cursor`). When omitted, Letta subagents inherit the parent's model and other harnesses use their own default model."
     },
+    "reasoning_effort": {
+      "type": "string",
+      "enum": ["low", "medium", "high", "xhigh", "max"],
+      "description": "Set reasoning effort for Codex or Claude Code. Use this field when the task calls for a specific level. Codex accepts low, medium, high, or xhigh if the model supports it. Claude Code also accepts max and applies the closest supported level at or below your choice. New workers prefer high when supported."
+    },
     "agent_id": {
       "type": "string",
       "description": "Start a new conversation with an existing agent."

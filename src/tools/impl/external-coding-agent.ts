@@ -77,6 +77,7 @@ export interface ExternalCodingAgentRunOptions extends ExternalWorkerListeners {
   /** Agent task description: the native session name and owner record. */
   description?: string;
   model?: string;
+  reasoningEffort?: string;
   parentAgentId: string;
   parentConversationId?: string;
   taskId?: string;
@@ -266,7 +267,13 @@ export async function resolveExternalCodingAgentMcpReminder(
 export function buildExternalCodingAgentCommand(
   options: Pick<
     ExternalCodingAgentRunOptions,
-    "type" | "prompt" | "model" | "resumeSessionId" | "cwd" | "mcpReminder"
+    | "type"
+    | "prompt"
+    | "model"
+    | "reasoningEffort"
+    | "resumeSessionId"
+    | "cwd"
+    | "mcpReminder"
   >,
 ): ExternalCodingAgentCommand {
   if (options.type === "opencode") {
@@ -289,6 +296,7 @@ export function buildExternalCodingAgentCommand(
       "Bash,Edit,Write,Read,Glob,Grep,WebFetch,WebSearch",
     ];
     if (options.model) args.push("--model", options.model);
+    if (options.reasoningEffort) args.push("--effort", options.reasoningEffort);
     if (options.resumeSessionId) {
       args.push("--resume", options.resumeSessionId);
     }
@@ -598,6 +606,12 @@ export async function runExternalCodingAgent(
   );
   if (options.type === "antigravity" && env.GEMINI_API_KEY)
     secretEnv.GEMINI_API_KEY = env.GEMINI_API_KEY;
+  if (options.type === "claude-code") {
+    const reasoningEffort =
+      options.reasoningEffort ?? (options.resumeSessionId ? undefined : "high");
+    if (reasoningEffort) delete env.CLAUDE_CODE_EFFORT_LEVEL;
+    options = { ...options, reasoningEffort };
+  }
   options = {
     ...options,
     ...scrubWorkerListeners(options, secretEnv),
@@ -744,6 +758,7 @@ export async function runExternalCodingAgent(
             cwd,
             skillRoots,
             model: options.model,
+            reasoningEffort: options.reasoningEffort,
             mcpReminder: options.mcpReminder,
             signal: options.signal,
             resumeThreadId: options.resumeSessionId,
@@ -804,6 +819,7 @@ export async function runExternalCodingAgent(
             cwd,
             skillRoots,
             model: options.model,
+            reasoningEffort: options.reasoningEffort,
             mcpReminder: options.mcpReminder,
             signal: options.signal,
             resumeSessionId: options.resumeSessionId,

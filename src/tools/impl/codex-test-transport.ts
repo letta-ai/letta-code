@@ -23,6 +23,7 @@ export class FakeCodexTransport {
   completeAfterFailures?: string;
   onTurnStarted?: () => void;
   resumedModel?: string;
+  models: unknown[] = [];
   private failedTurns = 0;
   account: Record<string, unknown> | null = {
     account: { type: "chatgpt" },
@@ -94,6 +95,7 @@ export class FakeCodexTransport {
       if (this.account) this.reply(request.id, this.account);
       else this.send({ id: request.id, error: { message: "unknown method" } });
     }
+    if (method === "model/list") this.reply(request.id, { data: this.models });
     if (method === "skills/extraRoots/set") this.reply(request.id, {});
     if (method === "thread/start" || method === "thread/resume") {
       const params = request.params as Record<string, unknown>;

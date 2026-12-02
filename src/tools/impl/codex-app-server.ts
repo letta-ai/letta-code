@@ -26,6 +26,10 @@ import {
   turnReport,
 } from "./codex-app-server-payloads";
 import {
+  readCodexModelCatalog,
+  resolveCodexReasoningEffort,
+} from "./codex-model-catalog";
+import {
   waitForRejectedCodexSteer,
   withCodexSteerReceipt,
   withSessionLock,
@@ -97,6 +101,7 @@ interface CodexSession {
   cwd: string;
   parentAgentId: string;
   model?: string;
+  reasoningEffort?: string;
   activeTurnId?: string;
   activeWaiter?: TurnWaiter;
   startLock: Promise<void>;
@@ -114,6 +119,7 @@ export interface CodexTurnOptions
   cwd: string;
   skillRoots?: string[];
   model?: string;
+  reasoningEffort?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
   resumeThreadId?: string;
@@ -194,21 +200,7 @@ export async function listCodexModels(
   const timer = setTimeout(() => client.dispose(), 30_000);
   try {
     await client.initialize();
-    const models: unknown[] = [];
-    const cursors = new Set<string>();
-    let cursor: string | undefined;
-    do {
-      const page = await client.request("model/list", { cursor, limit: 100 });
-      if (!Array.isArray(page.data))
-        throw new Error("Codex did not return a model catalog");
-      models.push(...page.data);
-      cursor =
-        typeof page.nextCursor === "string" ? page.nextCursor : undefined;
-      if (cursor && cursors.has(cursor))
-        throw new Error("Codex repeated a model catalog cursor");
-      if (cursor) cursors.add(cursor);
-    } while (cursor);
-    return models;
+    return await readCodexModelCatalog(client);
   } catch (error) {
     client.dispose();
     await running.completion;
@@ -618,6 +610,8 @@ async function createSession(
   let client = makeClient();
   let trace: Awaited<ReturnType<typeof traceCodexLaunch>>;
   let response: Record<string, unknown>;
+  let model: string | undefined;
+  let reasoningEffort: string | undefined;
   try {
     await client.initialize();
     await assertCodexSignedIn(client);
@@ -669,6 +663,15 @@ async function createSession(
           developerInstructions: options.mcpReminder,
         };
     response = await client.request(method, params);
+    model = readString(response, "model") ?? options.model;
+    if (!options.resumeThreadId || options.reasoningEffort) {
+      reasoningEffort = await resolveCodexReasoningEffort(
+        client,
+        model,
+        options.reasoningEffort,
+        readString(response, "modelProvider"),
+      );
+    }
   } catch (error) {
     void trace?.close();
     client.dispose();
@@ -690,7 +693,8 @@ async function createSession(
     client,
     cwd: readString(thread, "cwd") ?? options.cwd,
     parentAgentId: options.parentAgentId,
-    model: readString(response, "model") ?? options.model,
+    model,
+    reasoningEffort,
     startLock: Promise.resolve(),
     pendingNotifications,
     idleTimeoutMs: deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
@@ -727,6 +731,7 @@ async function startTurnAttempt(
   const response = await session.client.request("turn/start", {
     threadId: session.threadId,
     input: textInput(prompt),
+    effort: session.reasoningEffort,
     cwd: session.cwd,
     approvalPolicy: "never",
     sandboxPolicy: { type: "dangerFullAccess" },

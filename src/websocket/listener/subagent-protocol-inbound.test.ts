@@ -61,6 +61,7 @@ describe("launch_subagent protocol", () => {
     { args: [] },
     { args: { ...command.args, prompt: "" } },
     { args: { ...command.args, computer: 3 } },
+    { args: { ...command.args, reasoning_effort: 3 } },
     { args: { ...command.args, max_turns: 1.5 } },
     { args: { ...command.args, max_turns: -1 } },
     { args: { ...command.args, parentScope: { agentId: "someone-else" } } },
@@ -78,7 +79,7 @@ describe("launch_subagent protocol", () => {
     expect(isLaunchSubagentCommand({ ...command, ...fields })).toBe(false);
   });
   test.each([
-    { harness: "codex", fork_context: true },
+    { harness: "codex", fork_context: true, reasoning_effort: "xhigh" },
     { harness: "letta", subagent_type: "recall" },
     { subagent_type: "custom", fork_context: false },
   ])("accepts the current selection fields %j", (selection) => {

@@ -558,7 +558,24 @@ export async function launchSubagent(
   if ("error" in resolvedSelection)
     return { success: false, error: resolvedSelection.error };
   const { selection } = resolvedSelection;
-  const { model, toolCallId, signal } = args;
+  const { model, reasoning_effort, toolCallId, signal } = args;
+  if (reasoning_effort !== undefined) {
+    const harness = selection.kind === "external" ? selection.type : undefined;
+    if (harness !== "codex" && harness !== "claude-code") {
+      return {
+        success: false,
+        error: "reasoning_effort is only supported for Codex and Claude Code.",
+      };
+    }
+    const levels = ["low", "medium", "high", "xhigh"];
+    if (harness === "claude-code") levels.push("max");
+    if (!levels.includes(reasoning_effort)) {
+      return {
+        success: false,
+        error: `reasoning_effort for ${harness} must be one of: ${levels.join(", ")}.`,
+      };
+    }
+  }
   if (
     args.client_message_id !== undefined &&
     (typeof args.client_message_id !== "string" ||
@@ -715,6 +732,7 @@ export async function launchSubagent(
             forkContext: shouldForkTaskContext(args),
             description,
             model,
+            reasoningEffort: reasoning_effort,
             mcp: args.mcp,
             cloudOptions: cloud.options,
             toolCallId,
@@ -787,6 +805,7 @@ export async function launchSubagent(
             prompt,
             description,
             model,
+            reasoningEffort: reasoning_effort,
             parentAgentId,
             parentConversationId: resolvedParentScope?.conversationId,
             actingUserId: resolvedParentScope?.actingUserId,
