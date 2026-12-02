@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { ACTING_USER_ID_ENV } from "@/agent/acting-user";
 import { getConversationId } from "@/agent/context";
 import { resolveScopedMemoryDir } from "@/agent/memory-filesystem";
@@ -100,7 +100,7 @@ export function resolveExternalCodingAgentSkillRoots(
       const path = relative(root, cwd);
       return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
     }) ??
-    (roots.length === 1 && roots[0] && dirname(roots[0]) === resolve(cwd)
+    (roots.length === 1 && roots[0] && relative(dirname(roots[0]), cwd) === ""
       ? roots[0]
       : undefined);
   const memory = resolveScopedMemoryDir({ agentId: parentAgentId, env });
