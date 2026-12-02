@@ -336,22 +336,22 @@ export async function handleApprovalStop(params: {
   );
   let lastExecutionResults: ApprovalResult[] | null = null;
   let lastExecutingToolCallIds: string[] = [];
-  const isDeliveryReady = (): boolean => {
-    const listener = runtime.listener;
-    const scopedSubscribers = getSubscribedListenerConnections(listener, {
+  const listener = runtime.listener;
+  const getScopedSubscribers = () =>
+    getSubscribedListenerConnections(listener, {
       agent_id: runtime.agentId,
       conversation_id: runtime.conversationId,
     });
-    const deliveryOwnerId = runtime.activeConnectionId ?? originConnectionId;
-    if (deliveryOwnerId) {
-      return scopedSubscribers.some(
-        (connection) => connection.id === deliveryOwnerId,
-      );
-    }
-    return scopedSubscribers.length > 0 || isListenerTransportOpen(socket);
+  const isDeliveryReady = (): boolean => {
+    const subscribers = getScopedSubscribers();
+    const preferred = runtime.activeConnectionId ?? originConnectionId;
+    if (!preferred)
+      return subscribers.length > 0 || isListenerTransportOpen(socket);
+    if (listener.connections.has(preferred))
+      return subscribers.some(({ id }) => id === preferred);
+    return subscribers.length > 0 && getDeliveryOwnerId() !== null;
   };
   const getDeliveryOwnerId = (): string | null => {
-    const listener = runtime.listener;
     if (
       listener.connections.size === 0 &&
       isListenerTransportOpen(socket) &&
@@ -376,19 +376,17 @@ export async function handleApprovalStop(params: {
         return originConnectionId;
       }
     }
-    const scopedSubscribers = getSubscribedListenerConnections(listener, {
-      agent_id: runtime.agentId,
-      conversation_id: runtime.conversationId,
-    }).filter(
+    const scopedSubscribers = getScopedSubscribers().filter(
       (connection) =>
         !getOutboundQueueStats(connection.streamWriter ?? connection.writer)
           .killed,
     );
     const preferred = runtime.activeConnectionId ?? originConnectionId;
-    if (preferred && scopedSubscribers.some(({ id }) => id === preferred)) {
+    if (preferred && scopedSubscribers.some(({ id }) => id === preferred))
       return preferred;
-    }
-    if (originConnectionCanResume && originConnectionId) return null;
+    const original =
+      originConnectionId && listener.connections.has(originConnectionId);
+    if (originConnectionCanResume && original) return null;
     const replacementId = scopedSubscribers[0]?.id ?? null;
     if (replacementId && originConnectionCanResume === false) {
       runtime.activeConnectionId = replacementId;
@@ -737,7 +735,11 @@ export async function handleApprovalStop(params: {
 
     emitToolExecutionOutput.flush();
     if (!shouldInterrupt() && !processOwnedTurn && !isDeliveryReady()) {
-      await waitForTransportOpen(isDeliveryReady, shouldInterrupt);
+      if (
+        (await waitForTransportOpen(isDeliveryReady, shouldInterrupt)) ===
+        "interrupted"
+      )
+        throw error;
     }
     if (!shouldInterrupt()) {
       const abortedDeliveries = emitToolExecutionAbortedEvents(
