@@ -66,7 +66,6 @@ async function start(command: CursorWorkerStart): Promise<void> {
     model: string;
     reminder?: string;
     cloudSkillRepositories?: string[];
-    reasoningEffort?: string;
   } = command.resume
     ? JSON.parse(await readFile(configPath, "utf8"))
     : {
@@ -74,7 +73,6 @@ async function start(command: CursorWorkerStart): Promise<void> {
         model: command.model,
         reminder: command.reminder,
         cloudSkillRepositories: command.cloudSkillRepositories,
-        reasoningEffort: command.reasoningEffort,
       };
   if (!config.model)
     throw new Error(
@@ -95,7 +93,7 @@ async function start(command: CursorWorkerStart): Promise<void> {
     ),
     ".cursor",
   );
-  const effort = command.reasoningEffort ?? config.reasoningEffort;
+  const effort = command.reasoningEffort;
   const separator = effort?.indexOf("=") ?? -1;
   const params =
     effort === undefined

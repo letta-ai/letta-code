@@ -87,7 +87,8 @@ export function buildClaudeStreamArgs(options: {
       JSON.stringify({ mcpServers: options.mcpServers }),
     );
   if (options.model) args.push("--model", options.model);
-  if (options.reasoningEffort) args.push("--effort", options.reasoningEffort);
+  if (options.reasoningEffort !== undefined)
+    args.push("--effort", options.reasoningEffort);
   if (options.resumeSessionId) args.push("--resume", options.resumeSessionId);
   else if (options.sessionId) args.push("--session-id", options.sessionId);
   if (options.sessionName && !options.resumeSessionId)

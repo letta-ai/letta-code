@@ -693,8 +693,7 @@ async function createSession(
     cwd: readString(thread, "cwd") ?? options.cwd,
     parentAgentId: options.parentAgentId,
     model: readString(response, "model") ?? options.model,
-    reasoningEffort:
-      options.reasoningEffort ?? (options.resumeThreadId ? undefined : "high"),
+    reasoningEffort: options.reasoningEffort,
     startLock: Promise.resolve(),
     pendingNotifications,
     idleTimeoutMs: deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
@@ -723,6 +722,7 @@ async function startTurnAttempt(
   prompt: string,
   startedAt: number,
   listeners: TurnListeners,
+  reasoningEffort: string | undefined,
 ): Promise<TurnAttempt> {
   if (session.activeTurnId) {
     throw new Error("Codex thread already has an active turn");
@@ -731,7 +731,7 @@ async function startTurnAttempt(
   const response = await session.client.request("turn/start", {
     threadId: session.threadId,
     input: textInput(prompt),
-    effort: session.reasoningEffort,
+    effort: reasoningEffort,
     cwd: session.cwd,
     approvalPolicy: "never",
     sandboxPolicy: { type: "dangerFullAccess" },
@@ -776,7 +776,15 @@ async function startTurnUnlocked(
     onReasoning,
     reportedText: { itemIds: new Set(), texts: new Set() },
   };
-  const first = await startTurnAttempt(session, prompt, startedAt, listeners);
+  const reasoningEffort = session.reasoningEffort;
+  session.reasoningEffort = undefined;
+  const first = await startTurnAttempt(
+    session,
+    prompt,
+    startedAt,
+    listeners,
+    reasoningEffort,
+  );
   let currentTurnId = first.turnId;
   let interrupted = false;
   onStarted?.(session.threadId, first.turnId);
@@ -814,6 +822,7 @@ async function startTurnUnlocked(
             prompt,
             startedAt,
             listeners,
+            reasoningEffort,
           );
           currentTurnId = next.turnId;
           replayPendingNotifications(session);

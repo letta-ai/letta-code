@@ -296,7 +296,8 @@ export function buildExternalCodingAgentCommand(
       "Bash,Edit,Write,Read,Glob,Grep,WebFetch,WebSearch",
     ];
     if (options.model) args.push("--model", options.model);
-    if (options.reasoningEffort) args.push("--effort", options.reasoningEffort);
+    if (options.reasoningEffort !== undefined)
+      args.push("--effort", options.reasoningEffort);
     if (options.resumeSessionId) {
       args.push("--resume", options.resumeSessionId);
     }
@@ -606,12 +607,8 @@ export async function runExternalCodingAgent(
   );
   if (options.type === "antigravity" && env.GEMINI_API_KEY)
     secretEnv.GEMINI_API_KEY = env.GEMINI_API_KEY;
-  if (options.type === "claude-code") {
-    const reasoningEffort =
-      options.reasoningEffort ?? (options.resumeSessionId ? undefined : "high");
-    if (reasoningEffort) delete env.CLAUDE_CODE_EFFORT_LEVEL;
-    options = { ...options, reasoningEffort };
-  }
+  if (options.type === "claude-code" && options.reasoningEffort !== undefined)
+    delete env.CLAUDE_CODE_EFFORT_LEVEL;
   options = {
     ...options,
     ...scrubWorkerListeners(options, secretEnv),
@@ -749,6 +746,7 @@ export async function runExternalCodingAgent(
       if (scope && options.resumeSessionId) {
         await reserveCapture(options.resumeSessionId);
       }
+      const waitForModelOutput = options.reasoningEffort !== undefined;
       let threadId: string | undefined;
       const publishStarted = () => {
         if (!threadId) return;
@@ -783,6 +781,7 @@ export async function runExternalCodingAgent(
           },
           onStarted: (nativeThreadId) => {
             threadId = nativeThreadId;
+            if (!waitForModelOutput) publishStarted();
           },
         },
         { env },

@@ -36,7 +36,7 @@ test("registers Codex repository skills before thread startup", async () => {
 });
 describe("Codex app-server lifecycle", () => {
   test.each([
-    [undefined, "high"],
+    [undefined, undefined],
     ["xhigh", "xhigh"],
   ])("passes effort %s to Codex as %s", async (reasoningEffort, effort) => {
     const fake = new FakeCodexTransport();
@@ -49,11 +49,10 @@ describe("Codex app-server lifecycle", () => {
       },
       { createTransport: () => fake.transport() },
     );
-    expect(
-      fake.requests.find(({ method }) => method === "turn/start"),
-    ).toMatchObject({
-      params: { effort },
-    });
+    const turn = fake.requests.find(({ method }) => method === "turn/start");
+    expect(turn).toBeDefined();
+    if (effort === undefined) expect(turn?.params).not.toHaveProperty("effort");
+    else expect(turn).toMatchObject({ params: { effort } });
   });
 
   test("starts a native thread and turn, then resolves completion", async () => {
@@ -502,7 +501,12 @@ describe("Codex app-server lifecycle", () => {
   test("falls back exactly once when completion races steering rejection", async () => {
     const fake = new FakeCodexTransport();
     await startCodexTurn(
-      { prompt: "Initial", parentAgentId: "parent", cwd: "/repo" },
+      {
+        prompt: "Initial",
+        parentAgentId: "parent",
+        cwd: "/repo",
+        reasoningEffort: "xhigh",
+      },
       { createTransport: () => fake.transport() },
     );
     fake.steerRace = true;
@@ -513,6 +517,10 @@ describe("Codex app-server lifecycle", () => {
       cwd: "/repo",
     });
     expect(receipt.mode).toBe("new_turn");
+    const turns = fake.requests.filter(({ method }) => method === "turn/start");
+    expect(turns[0]?.params).toMatchObject({ effort: "xhigh" });
+    expect(turns[1]?.params).not.toHaveProperty("effort");
+
     expect(
       fake.requests.filter((request) => request.method === "turn/steer"),
     ).toHaveLength(1);
