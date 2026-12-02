@@ -52,3 +52,26 @@ export async function resolveBackendSpecificToolAssets(
     inputSchema: stripComputerFromTaskSchema(inputSchema),
   };
 }
+
+export function injectSubagentsIntoDispatchDescription(
+  baseDescription: string,
+  subagents: Array<{
+    name: string;
+    description: string;
+    recommendedModel: string;
+  }>,
+): string {
+  if (subagents.length === 0) {
+    return baseDescription;
+  }
+
+  const agentsSection = subagents
+    .map((agent) => {
+      return `### ${agent.name}
+- **Purpose**: ${agent.description}
+- **Recommended model**: ${agent.recommendedModel}`;
+    })
+    .join("\n\n");
+
+  return `${baseDescription}\n\n## Available Agents\n\n${agentsSection}`;
+}

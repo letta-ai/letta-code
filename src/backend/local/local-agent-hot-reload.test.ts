@@ -75,6 +75,34 @@ async function patchAgentFile(
 }
 
 describe("local agent hot-reload", () => {
+  test.each([true, false])(
+    "discovers agents created by another store (strict access: %s)",
+    async (strictAgentAccess) => {
+      const storageDir = await mkdtemp(
+        join(tmpdir(), "local-agent-discovery-"),
+      );
+      try {
+        const options = {
+          storageDir,
+          seedDefaultAgent: false,
+          strictAgentAccess,
+        };
+        const listReader = new LocalStore("agent-local-default", options);
+        const retrieveReader = new LocalStore("agent-local-default", options);
+        const writer = createStore(storageDir);
+        const agent = writer.createAgent({ name: "Externally created" });
+        const expected = { id: agent.id, name: agent.name };
+
+        expect(listReader.listAgents().items).toEqual([
+          expect.objectContaining(expected),
+        ]);
+        expect(retrieveReader.retrieveAgent(agent.id)).toMatchObject(expected);
+      } finally {
+        await rm(storageDir, { recursive: true, force: true });
+      }
+    },
+  );
+
   test("refreshes public retrieval and listings after an external edit", async () => {
     const fixture = await createAgentFixture();
     try {

@@ -51,16 +51,20 @@ type TaskAgentSelection =
   | { kind: "external"; type: ExternalCodingAgentType }
   | { kind: "letta"; subagentType: string };
 
-export function resolveTaskAgentSelection(args: {
-  harness?: unknown;
-  subagent_type?: unknown;
-  fork_context?: unknown;
-  agent_id?: unknown;
-  conversation_id?: unknown;
-}): { selection: TaskAgentSelection } | { error: string } {
+export function resolveTaskAgentSelection(
+  args: {
+    harness?: unknown;
+    subagent_type?: unknown;
+    fork_context?: unknown;
+    agent_id?: unknown;
+    conversation_id?: unknown;
+  },
+  dispatch = false,
+): { selection: TaskAgentSelection } | { error: string } {
   const harness = args.harness === undefined ? "letta" : args.harness;
   const name = typeof harness === "string" ? harness.trim() : "";
   if (
+    !dispatch &&
     isExternalAgentHarnessOnly() &&
     (args.subagent_type !== undefined || !isExternalCodingAgentType(name))
   ) {
@@ -78,7 +82,7 @@ export function resolveTaskAgentSelection(args: {
       TASK_HARNESSES.some((h) => h === name)
     ) {
       return {
-        error: `"${name}" is not a selectable subagent_type. Omit subagent_type to use harness and fork_context, or choose a preset from Available Agents.`,
+        error: `"${name}" is not a selectable subagent_type. Choose a preset from Available Agents in the Dispatch tool, or omit subagent_type.`,
       };
     }
     return { selection: { kind: "letta", subagentType: name } };
@@ -119,4 +123,28 @@ export function preparedConversationConfig(): SubagentConfig {
     fork: false,
     launchProfile: "default",
   };
+}
+
+export function resolveTaskLaunchPath(
+  args: {
+    harness?: unknown;
+    subagent_type?: unknown;
+    agent_id?: unknown;
+    conversation_id?: unknown;
+    computer?: unknown;
+  },
+  resolvedComputer?: string,
+): "dispatch" | "legacy" {
+  if (
+    !isExternalAgentHarnessOnly() &&
+    (args.subagent_type !== undefined ||
+      args.harness === undefined ||
+      (typeof args.harness === "string" && args.harness.trim() === "letta")) &&
+    args.agent_id === undefined &&
+    args.conversation_id === undefined &&
+    args.computer === undefined &&
+    resolvedComputer === undefined
+  )
+    return "dispatch";
+  return "legacy";
 }
