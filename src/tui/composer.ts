@@ -1,13 +1,14 @@
+import { KeybindingsManager } from "@earendil-works/pi-coding-agent/dist/core/keybindings.js";
+import { CustomEditor } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/custom-editor.js";
+import { getEditorTheme } from "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 import {
   type AutocompleteSuggestions,
   CombinedAutocompleteProvider,
-  Editor,
   getKeybindings,
   type SlashCommand,
   type TUI,
 } from "@earendil-works/pi-tui";
 import { sanitizeLine } from "@/tui/sanitize";
-import { selectListTheme, theme } from "@/tui/theme";
 
 const FILE_TOKEN = /(?:^|\s)@([^\s]*)$/;
 
@@ -43,16 +44,12 @@ class SessionAutocomplete extends CombinedAutocompleteProvider {
   }
 }
 
-export class ComposerEditor extends Editor {
+export class ComposerEditor extends CustomEditor {
   onSubmitText?: (text: string) => void;
   private readonly commands: SlashCommand[] = [];
 
   constructor(tui: TUI, searchFiles: (query: string) => Promise<string[]>) {
-    const editorTheme = {
-      borderColor: theme.faint,
-      selectList: selectListTheme(),
-    };
-    super(tui, editorTheme, { paddingX: 1 });
+    super(tui, getEditorTheme(), new KeybindingsManager(), { paddingX: 1 });
     this.disableSubmit = true;
     this.setAutocompleteProvider(
       new SessionAutocomplete(this.commands, searchFiles),

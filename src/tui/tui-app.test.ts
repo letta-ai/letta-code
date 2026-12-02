@@ -126,7 +126,7 @@ for (const [columns, rows] of [
     expect(title).toBeGreaterThan(transcript);
     for (const control of ["1. Yes", "2. Yes, always", "3. No, and tell"])
       expect(screen.some((line) => line.includes(control))).toBe(true);
-    expect(screen.at(-1)).toContain("Test Model");
+    expect(screen.slice(-3).join("\n")).toContain("Test Model");
   });
 }
 
@@ -233,10 +233,10 @@ test("an approval preempts an open picker and the picker returns with its search
       ],
     },
   });
-  expect((await ui.screen()).join("\n")).toContain("Search: type to filter");
+  expect((await ui.screen()).join("\n")).toContain("Only showing models");
   expect((await ui.screen()).join("\n")).toContain("Alpha");
   ui.type("bet");
-  expect((await ui.screen()).join("\n")).toContain("Search: bet");
+  expect((await ui.screen()).join("\n")).toContain("> bet");
   const request = ui.session.approval("Bash", { command: "ls" });
   ui.session.update({ approvals: [request] });
   expect((await ui.screen()).join("\n")).toContain("Run this command?");
@@ -245,8 +245,26 @@ test("an approval preempts an open picker and the picker returns with its search
     { request, response: { behavior: "allow" } },
   ]);
   const restored = (await ui.screen()).join("\n");
-  expect(restored).toContain("Search: bet");
+  expect(restored).toContain("> bet");
   expect(restored).not.toContain("Alpha");
+});
+
+test("reasoning selection sends the exact catalog entry on a short terminal", async () => {
+  const models = ["low", "high"].map((level) => ({
+    id: level,
+    handle: "p/model",
+    label: "Model",
+    description: "",
+    updateArgs: { reasoning_effort: level },
+  }));
+  const ui = mount(60, 10, { picker: { kind: "model", models } });
+  ui.terminal.send("\r");
+  ui.type("high");
+  expect((await ui.screen()).join("\n")).toContain("high");
+  ui.terminal.send("\r");
+  expect(ui.session.calls).toContain(
+    `selectModel:${JSON.stringify({ entry: models[1], handle: "p/model" })}`,
+  );
 });
 
 test("a blocking question answers by question text and a posted question uses answer()", async () => {
@@ -304,4 +322,54 @@ test("an unsupported command keeps the draft and is not sent", async () => {
   expect(ui.session.sent).toEqual([]);
   expect(ui.app.editor.getText()).toBe("/search foo");
   expect((await ui.screen()).at(-1)).toContain("/search is not available");
+});
+
+test("footer only reports context usage when both counts are available", async () => {
+  const ui = mount(90, 28, { tokens: 2000 });
+  const footer = async () => (await ui.screen()).slice(-3).join("\n");
+  expect(await footer()).not.toMatch(/[%?]\/0/);
+  const modelEntry = {
+    id: "current",
+    handle: "p/current",
+    label: "Current",
+    description: "",
+    updateArgs: { context_window: 200000 },
+  };
+  ui.session.update({ modelEntry, tokens: undefined });
+  expect(await footer()).not.toContain("/200k");
+  ui.session.update({ tokens: 50000 });
+  expect(await footer()).toContain("25.0%/200k");
+});
+
+test("28-row model picker keeps both rules and hint around one row per model", async () => {
+  const variants = ["low", "medium", "high"].map((level) => ({
+    id: `sample-${level}`,
+    handle: "p/sample",
+    label: "Sample",
+    description: "",
+    updateArgs: { reasoning_effort: level },
+  }));
+  const other = Array.from({ length: 9 }, (_, index) => ({
+    id: `other-${index}`,
+    handle: `p/other-${index}`,
+    label: `Other ${index}`,
+    description: "",
+  }));
+  const ui = mount(100, 28, {
+    modelEntry: variants[2],
+    picker: { kind: "model", models: [...variants, ...other] },
+  });
+  const screen = await ui.screen();
+  const hint = screen.findIndex((line) =>
+    /enter to select.*to cancel/i.test(line),
+  );
+  expect(hint).toBeGreaterThan(0);
+  expect(screen.slice(0, hint).some((line) => /^─{90,}/.test(line))).toBe(true);
+  expect(screen[hint + 1]).toMatch(/^─{90,}/);
+  expect(
+    screen.filter((line) => /sample-(low|medium|high).*\[p\]/.test(line)),
+  ).toHaveLength(1);
+  expect(screen.join("\n")).toContain("sample-high");
+  ui.terminal.send("\r");
+  expect((await ui.screen()).join("\n")).toContain("Thinking Level");
 });

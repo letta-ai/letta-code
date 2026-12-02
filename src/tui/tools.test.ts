@@ -1,5 +1,9 @@
 import { expect, test } from "bun:test";
+import { TuiAltScreen } from "@earendil-works/pi-tui";
+import { TuiVirtualTerminal } from "@/test-utils/tui-virtual-terminal";
 import { rawDiff, toolPanel } from "@/tui/tools";
+
+const tui = new TuiAltScreen(new TuiVirtualTerminal());
 
 test("argument diffs come from tool input and never from disk", () => {
   const input = {
@@ -7,7 +11,7 @@ test("argument diffs come from tool input and never from disk", () => {
     old_string: "a\nb",
     new_string: "c",
   };
-  expect(rawDiff("Edit", input)).toEqual(["-a", "-b", "+c"]);
+  expect(rawDiff("Edit", input)).toEqual(["-1 a", "-2 b", "+1 c"]);
 });
 
 function panel(
@@ -31,26 +35,29 @@ function panel(
     live: false,
     expanded: false,
   };
-  return Bun.stripANSI(toolPanel(view).render(80).join("\n"));
+  return Bun.stripANSI(toolPanel(view, tui).render(80).join("\n"));
 }
 
 test("tool output cannot smuggle terminal control sequences", () => {
-  const shown = toolPanel({
-    row: {
-      key: "t",
-      kind: "tool_call",
-      toolCallId: "t",
-      toolName: "Bash",
-      toolInput: { command: "echo \x1b[2Jhi" },
-      argumentsComplete: true,
-      status: "ready",
-      result: { content: "\x1b[2Jowned\x07", isError: false },
+  const shown = toolPanel(
+    {
+      row: {
+        key: "t",
+        kind: "tool_call",
+        toolCallId: "t",
+        toolName: "Bash",
+        toolInput: { command: "echo \x1b[2Jhi" },
+        argumentsComplete: true,
+        status: "ready",
+        result: { content: "\x1b[2Jowned\x07", isError: false },
+      },
+      input: { command: "echo \x1b[2Jhi" },
+      complete: true,
+      live: false,
+      expanded: true,
     },
-    input: { command: "echo \x1b[2Jhi" },
-    complete: true,
-    live: false,
-    expanded: true,
-  })
+    tui,
+  )
     .render(40)
     .join("\n");
   expect(shown).not.toContain("\x1b[2J");
@@ -90,7 +97,25 @@ test("a single-file patch does not repeat its file name under the header", () =>
   ].join("\n");
   expect(rawDiff("ApplyPatch", { input: patch })).toEqual([
     "@@",
-    "-old",
-    "+new",
+    "- old",
+    "+ new",
   ]);
+});
+
+test("approval diffs prefer numbered server hunks over argument fragments", () => {
+  const hunks = [
+    {
+      oldStart: 10,
+      newStart: 12,
+      lines: [
+        { type: "remove", content: "old" },
+        { type: "add", content: "new" },
+      ],
+    },
+  ];
+  expect(
+    rawDiff("Edit", { old_string: "local" }, [
+      { mode: "advanced", fileName: "remote.ts", hunks },
+    ]),
+  ).toEqual(["remote.ts", "-10 old", "+12 new"]);
 });

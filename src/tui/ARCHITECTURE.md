@@ -5,9 +5,10 @@
 the React-free session core in `src/cli/app/`. It serves local `letta`,
 `letta --cloud`, and `letta --connect <ws-url>`.
 
-The directory is deliberately thin: it composes pi-tui's own components
-(`Editor`, `Markdown`, `Box`, `Text`, `SelectList`, `Input`, `SettingsList`,
-`ScrollView`, `VStack`) and adds only what is specific to Letta Code.
+Chat composes the message, tool execution, editor, model and thinking selector,
+and footer components from the pinned pi-coding-agent development dependency.
+The build bundles the imported modules. The Letta session supplies model
+catalog entries, approvals, tool arguments, and snapshots.
 
 ## Session boundary
 
@@ -39,12 +40,12 @@ Files under `src/tui/` must not import `ink`, `react`, `@/cli/components/*`,
 
 | File | Responsibility |
 | --- | --- |
-| `tui-app.ts` | `TuiApp`: layout (`ScrollView` transcript over a `VStack` dock), welcome header, queue and status lines, two-line footer, submit, and the sync loop from snapshot to screen. |
-| `transcript.ts` | One cached component per transcript row: padded `Box` user messages, `Markdown` prose and thinking, tool panels, notices. |
-| `tools.ts` | Tool panels: a `Box` tinted by status (pending, success, error), headers, clipped output, and diffs built from tool arguments. |
-| `picker.ts` | `Picker`: the single dialog every command shares. Top and bottom rules around an optional body, an `Input`, and a `SelectList`. |
-| `dialogs.ts` | Every dialog as a `Picker` (approvals, questions, `/model`, `/agents`, `/resume`, `/memory`, `/help`, `/login`) plus `/skills` on `SettingsList`, and the priority-ordered registry the app walks. |
-| `composer.ts` | `ComposerEditor` on pi-tui's `Editor`, with `CombinedAutocompleteProvider` for slash commands and session-backed `@` file search. |
+| `tui-app.ts` | `TuiApp`: layout (`ScrollView` transcript over a `VStack` dock), welcome header, queue and status lines, session-backed footer, submit, and the sync loop from snapshot to screen. |
+| `transcript.ts` | One cached component per transcript row: upstream user and assistant message components for prose and thinking, tool panels, notices. |
+| `tools.ts` | Tool panels: `ToolExecutionComponent` tinted by status (pending, success, error), headers, clipped output, and diffs from server previews or tool arguments. |
+| `picker.ts` | `Picker`: the dialog for Letta-specific choices. Top and bottom rules around an optional body, an `Input`, and a `SelectList`. |
+| `dialogs.ts` | Upstream model and reasoning selectors plus Letta pickers (approvals, questions, `/agents`, `/resume`, `/memory`, `/help`, `/login`) plus `/skills` on `SettingsList`, and the priority-ordered registry the app walks. |
+| `composer.ts` | `ComposerEditor` on pi-coding-agent's `CustomEditor`, with `CombinedAutocompleteProvider` for slash commands and session-backed `@` file search. |
 | `key-router.ts` | Global shortcuts as a pure input listener; key releases never act. |
 | `theme.ts` | Letta palette for dark and light terminals and the pi-tui component themes. |
 | `sanitize.ts` | Strips terminal control sequences from untrusted text. |

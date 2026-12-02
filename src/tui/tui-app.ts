@@ -1,4 +1,6 @@
-import { homedir } from "node:os";
+import { FooterComponent } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/footer.js";
+import { StatusIndicator } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/status-indicator.js";
+
 import {
   type Component,
   ProcessTerminal,
@@ -28,12 +30,17 @@ import { DIALOGS, type DialogHost, type HostedDialog } from "@/tui/dialogs";
 import { createKeyRouter, EXIT_ARM_MS } from "@/tui/key-router";
 import { sanitizeLine } from "@/tui/sanitize";
 import type { TuiHostOptions, TuiSession } from "@/tui/session-port";
-import { justify, type ThemeColor, theme } from "@/tui/theme";
+import { type ThemeColor, theme } from "@/tui/theme";
 import { Transcript, type ViewPrefs } from "@/tui/transcript";
 import { getVersion } from "@/version";
 
-const SPINNER = "⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏";
-const LOGO = ["▗▄▄▄▖", "▐ ■ ▌", "▝▀▀▀▘"];
+const LOGO = [
+  "  DFFFFF  ",
+  "DF      DF",
+  "DF  DF  DF",
+  "DF      DF",
+  "  DFFFFF  ",
+];
 const KEYS =
   "esc interrupt · shift+tab mode · ctrl+t thinking · ctrl+o tools · / commands · @ files";
 const MODES: Record<string, [label: string, color: ThemeColor]> = {
@@ -74,7 +81,8 @@ export class TuiApp {
   private readonly host: DialogHost;
   private slot: HostedDialog;
   private unsubscribe?: () => void;
-  private spinner?: ReturnType<typeof setInterval>;
+  private indicator?: StatusIndicator;
+  private indicatorMessage?: string;
   private hintTimer?: ReturnType<typeof setTimeout>;
   private hintText?: string;
   private epoch = -1;
@@ -94,12 +102,13 @@ export class TuiApp {
     const render = () => this.tui.requestRender();
     const rows = () => this.tui.terminal.rows;
     const draft = (text: string) => this.draft(text);
-    this.host = { session, render, draft, openUrl, rows };
+
     this.tui = new TuiAltScreen(terminal, false, undefined, {
       mouse: true,
       openUrl,
       copySelection: async (text) => copyToClipboard(text),
     });
+    this.host = { session, render, draft, openUrl, rows, tui: this.tui };
     if (options.updateNotification)
       this.notices.push(`Update available: ${options.updateNotification}`);
     const search = (query: string) => session.searchFiles(query);
@@ -115,7 +124,13 @@ export class TuiApp {
         : [];
     });
     const welcome = lines(() => this.welcomeLines());
-    this.transcript = new Transcript(welcome, live, this.prefs, session);
+    this.transcript = new Transcript(
+      welcome,
+      live,
+      this.prefs,
+      session,
+      this.tui,
+    );
     const document = new ScrollView(this.transcript, {
       follow: "end",
       primary: true,
@@ -178,6 +193,7 @@ export class TuiApp {
 
   private dockRows(): number {
     const { rows } = this.tui.terminal;
+    if (rows >= 22) return rows - 6;
     const free = rows - (rows >= 16 ? 6 : 4);
     return Math.max(3, Math.min(free, Math.max(8, Math.floor(rows * 0.6))));
   }
@@ -198,7 +214,10 @@ export class TuiApp {
       theme.dim(`${model} · ${where} · ${chat} chat with ${this.name(state)}`),
       theme.faint(KEYS),
     ];
-    const logo = LOGO.map((row, at) => ` ${theme.accent(row)}  ${info[at]}`);
+    const logo = LOGO.map(
+      (row, at) =>
+        ` ${row.replace(/[DF]/g, (cell) => theme.hex(cell === "F" ? "#8C8CF9" : "#7272E5", " "))}  ${info[at - 1] ?? ""}`,
+    );
     return [
       "",
       ...logo,
@@ -222,32 +241,77 @@ export class TuiApp {
     const detail = stopping
       ? "interrupting…"
       : `esc to interrupt · ${seconds}s`;
-    const frame = SPINNER[Math.floor(Date.now() / 100) % SPINNER.length];
-    const label = theme.accent(`${frame} ${this.name(state)} ${this.verb}`);
-    return [` ${label} ${theme.faint(`(${detail})`)}`];
+    const message = `${this.name(state)} ${this.verb} (${detail})`;
+    if (this.indicator && this.indicatorMessage !== message) {
+      this.indicatorMessage = message;
+      this.indicator.setMessage(message);
+    }
+    return this.indicator
+      ? [this.indicator.renderInBorder(this.tui.terminal.columns)]
+      : [];
   }
 
   private footerLines(width: number): string[] {
     const state = this.session.snapshot();
     const { device, status, tokens } = state;
-    const room = Math.max(1, width - 2);
     const git = device?.raw?.git_context as { branch?: string } | undefined;
-    const cwd = (device?.workingDirectory ?? "").replace(homedir(), "~");
-    const where = sanitizeLine(git?.branch ? `${cwd} (${git.branch})` : cwd);
-    const [label, color] = MODES[device?.permissionMode ?? ""] ?? ["", "muted"];
     const effort = sessionDisplayEffort(state);
-    const tag = effort && effort !== "none" ? ` (${effort})` : "";
-    const model = sanitizeLine(this.session.modelDisplayName ?? "");
-    const agent = theme.accent(fit(this.name(state), Math.max(6, width >> 2)));
-    const right = `${agent}${theme.dim(model && ` · ${model}${tag}`)}`;
-    const notes = {
-      connecting: theme.dim("Connecting…"),
-      offline: theme.warning("Disconnected · r to reconnect"),
-      online: theme.dim(tokens ? `${formatCompact(tokens)} tokens` : ""),
+    const [label, color] = MODES[device?.permissionMode ?? ""] ?? ["", "muted"];
+    const model = {
+      id: sanitizeLine(this.session.modelDisplayName ?? "…"),
+      reasoning: !!effort,
     };
-    const left = this.hintText ? theme.dim(this.hintText) : notes[status];
-    const top = justify(theme.dim(where), theme.fg(color, label), room);
-    return [top, justify(left, right, room)].map((line) => ` ${line}`);
+    const adapter = {
+      sessionManager: {
+        getEntryCount: () => 0,
+        getEntries: () => [],
+        getSessionId: () => state.agentId,
+        getLeafId: () => null,
+        getCwd: () => sanitizeLine(device?.workingDirectory ?? ""),
+        getSessionName: () => this.name(state),
+      },
+      state: { model, thinkingLevel: effort },
+      modelRuntime: { isUsingSubscription: () => false },
+      getContextUsage: () => {
+        const contextWindow = state.modelEntry?.updateArgs?.context_window;
+        if (
+          typeof contextWindow !== "number" ||
+          !Number.isFinite(contextWindow) ||
+          contextWindow <= 0 ||
+          tokens == null ||
+          !Number.isFinite(tokens) ||
+          tokens <= 0
+        )
+          return undefined;
+        return {
+          tokens,
+          contextWindow,
+          percent: (tokens / contextWindow) * 100,
+        };
+      },
+    };
+    const notes = [
+      theme.fg(color, label),
+      tokens ? `${formatCompact(tokens)} tokens` : "",
+      this.hintText ??
+        {
+          connecting: "Connecting…",
+          offline: "Disconnected · r to reconnect",
+          online: "",
+        }[status],
+    ].filter(Boolean);
+    const provider = {
+      onBranchChange: () => () => {},
+      getGitBranch: () => sanitizeLine(git?.branch ?? ""),
+      getAvailableProviderCount: () => 1,
+      getExtensionStatuses: () => new Map([["letta", notes.join(" · ")]]),
+    };
+    const footer = new FooterComponent(
+      adapter as unknown as ConstructorParameters<typeof FooterComponent>[0],
+      provider,
+    );
+    footer.setAutoCompactEnabled(false);
+    return footer.render(width);
   }
 
   private cyclePermissionMode(): void {
@@ -296,9 +360,10 @@ export class TuiApp {
     if (!this.running) return;
     this.running = false;
     this.unsubscribe?.();
-    clearInterval(this.spinner);
+    this.indicator?.dispose();
     clearTimeout(this.hintTimer);
-    this.spinner = undefined;
+    this.indicator = undefined;
+    this.indicatorMessage = undefined;
     for (const [, dialog] of this.dialogs.values()) dialog.dispose?.();
     this.dialogs.clear();
     this.tui.stop({ preserveScreen: true });
@@ -374,16 +439,25 @@ export class TuiApp {
     const mode = state.device?.permissionMode ?? "standard";
     const high = /high|max/.test(sessionDisplayEffort(state) ?? "");
     const effort = high ? "accent" : "faint";
-    const border = mode === "standard" ? effort : (MODES[mode]?.[1] ?? effort);
+    const border = mode === "standard" ? effort : "accent";
     this.editor.borderColor = (text) => theme.fg(border, text);
     const target = this.activeDialog(state) ?? this.editor;
     if (this.slot !== target) this.tui.setFocus(target);
     this.slot = target;
     const animate = this.running && busy;
-    if (animate && !this.spinner)
-      this.spinner = setInterval(() => this.tui.requestRender(), 100);
-    else if (!animate) clearInterval(this.spinner);
-    if (!animate) this.spinner = undefined;
+    if (animate)
+      this.indicator ??= new StatusIndicator(
+        "working",
+        this.tui,
+        theme.accent,
+        theme.dim,
+        "",
+      );
+    else {
+      this.indicator?.dispose();
+      this.indicator = undefined;
+      this.indicatorMessage = undefined;
+    }
     if (this.running) this.tui.requestRender();
   }
 }

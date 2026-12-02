@@ -1,0 +1,28 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -14,1 +14,3 @@
+-	"exports": {
++	"sideEffects": false,
++	"exports": {
++		"./dist/*": "./dist/*",
+diff --git a/dist/modes/interactive/components/footer.js b/dist/modes/interactive/components/footer.js
+--- a/dist/modes/interactive/components/footer.js
++++ b/dist/modes/interactive/components/footer.js
+@@ -183,5 +183,5 @@
+             contextPercentStr = contextPercentDisplay;
+         }
+-        statsParts.push(contextPercentStr);
++        if (contextUsage) statsParts.push(contextPercentStr);
+         if (areExperimentalFeaturesEnabled()) {
+             statsParts.push(`${theme.fg("dim", "•")} ${theme.bold(theme.fg("warning", "xp"))}`);
+diff --git a/dist/modes/interactive/components/model-selector.js b/dist/modes/interactive/components/model-selector.js
+--- a/dist/modes/interactive/components/model-selector.js
++++ b/dist/modes/interactive/components/model-selector.js
+@@ -91,4 +91,6 @@
+         if (this.onSelectAsDefaultCallback) {
+             this.addChild(new Text(theme.fg("dim", `  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("app.models.save")} to set as default · ${keyDisplayText("tui.select.cancel")} to cancel`), 0, 0));
++        } else {
++            this.addChild(new Text(theme.fg("dim", `  ${keyDisplayText("tui.select.confirm")} to select · ${keyDisplayText("tui.select.cancel")} to cancel`), 0, 0));
+         }
+         // Add bottom border

@@ -1,10 +1,12 @@
+import type { AssistantMessage } from "@earendil-works/pi-ai";
+import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/assistant-message.js";
+import { UserMessageComponent } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/user-message.js";
 import {
   type Component,
   Container,
-  type DefaultTextStyle,
-  Markdown,
   Spacer,
   Text,
+  type TUI,
 } from "@earendil-works/pi-tui";
 import type { TranscriptRow } from "@letta-ai/letta-agent-sdk";
 import { stripSystemReminders } from "@/cli/app/system-reminders";
@@ -13,34 +15,52 @@ import { toolInput } from "@/cli/app/terminal-view-model";
 import { sanitizeLine, sanitizeText } from "@/tui/sanitize";
 import type { TuiSession } from "@/tui/session-port";
 import { markdownTheme, theme } from "@/tui/theme";
-import { panel, toolPanel } from "@/tui/tools";
+import { toolPanel } from "@/tui/tools";
 
 export type ViewPrefs = Record<"reasoning" | "reminders" | "tools", boolean>;
 type Entry = [key: string, deps: unknown[], make: () => Component];
 type Session = Pick<TuiSession, "rowLifecycle" | "approvedArguments">;
 
-const markdown = (text: string, style?: DefaultTextStyle) =>
-  new Markdown(sanitizeText(text), 1, 0, markdownTheme(), style);
+function assistant(
+  text: string,
+  thinking = false,
+  hidden = false,
+  label?: string,
+) {
+  const message = {
+    content: thinking
+      ? [{ type: "thinking", thinking: sanitizeText(text) }]
+      : [{ type: "text", text: sanitizeText(text) }],
+    stopReason: "stop",
+  };
+  // The renderer reads content and stopReason. Session-level metadata lives on the snapshot.
+  return new AssistantMessageComponent(
+    message as AssistantMessage,
+    hidden,
+    markdownTheme(),
+    label,
+  );
+}
 const note = (text: string) => new Text(text, 1, 0);
 
 function reasoning(text: string, live: boolean, ms = 0, open = false) {
   const took = ms ? ` for ${Math.max(1, Math.round(ms / 1000))}s` : "";
   const state = live ? "Thinking…" : `Thought${took}`;
   const label = `${state} (ctrl+t to ${open ? "collapse" : "expand"})`;
-  const style = { color: theme.dim, italic: true };
-  return open
-    ? markdown(`${label}\n\n${text}`, style)
-    : note(theme.italic(theme.dim(label)));
+  return assistant(text, true, !open, label);
 }
 
 function* entries(
   state: Snapshot,
   prefs: ViewPrefs,
   session: Session,
+  tui: TUI,
 ): Generator<Entry> {
   if (state.status === "connecting" && !state.rows.length) return;
   const { finished, durations } = session.rowLifecycle;
-  const waiting = new Set(state.approvals.map((a) => a.context?.toolCallId));
+  const waiting = new Map(
+    state.approvals.map((a) => [a.context?.toolCallId, a.context?.diffs]),
+  );
   const queued = new Set(state.queue.map((item) => item.clientMessageId));
   function* notices(index: number): Generator<Entry> {
     for (const notice of state.notices) {
@@ -56,19 +76,32 @@ function* entries(
       const approved = session.approvedArguments.get(row.toolCallId);
       const pending = waiting.has(row.toolCallId) && !row.result;
       const input = toolInput(row, session.approvedArguments);
-      const view = { row, ...input, live, expanded: prefs.tools, pending };
+      const previews = waiting.get(row.toolCallId);
+      const view = {
+        row,
+        ...input,
+        live,
+        expanded: prefs.tools,
+        pending,
+        previews,
+      };
       const deps: unknown[] = [row.status, row.result, row.rawArguments];
-      deps.push(row.toolInput, approved, live, pending);
-      return [row.key, deps, () => toolPanel(view)];
+      deps.push(row.toolInput, approved, live, pending, previews);
+      return [row.key, deps, () => toolPanel(view, tui)];
     }
     const { text, key } = row;
     if (row.kind === "user") {
       if (index >= state.committed && row.otid && queued.has(row.otid)) return;
       const shown = prefs.reminders ? text : stripSystemReminders(text);
       const body = sanitizeText(shown);
-      return [key, [text], () => (body ? panel([body], "userBg") : note(""))];
+      return [
+        key,
+        [text],
+        () =>
+          body ? new UserMessageComponent(body, markdownTheme()) : note(""),
+      ];
     }
-    if (row.kind === "assistant") return [key, [text], () => markdown(text)];
+    if (row.kind === "assistant") return [key, [text], () => assistant(text)];
     if (row.kind !== "reasoning")
       return [key, [text], () => note(theme.dim(sanitizeText(text)))];
     const ms = durations.get(key);
@@ -96,6 +129,7 @@ export class Transcript extends Container {
     private readonly footer: Component,
     private readonly prefs: ViewPrefs,
     private readonly session: Session,
+    private readonly tui: TUI,
   ) {
     super();
     this.children = [header, footer];
@@ -107,7 +141,12 @@ export class Transcript extends Container {
 
   sync(state: Snapshot): void {
     const next: typeof this.cache = new Map();
-    for (const [key, deps, make] of entries(state, this.prefs, this.session)) {
+    for (const [key, deps, make] of entries(
+      state,
+      this.prefs,
+      this.session,
+      this.tui,
+    )) {
       const hit = this.cache.get(key);
       const fresh =
         hit?.deps.length === deps.length &&
