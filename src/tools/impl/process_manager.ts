@@ -277,14 +277,11 @@ export function reserveRemoteBackgroundTask(): () => void {
 }
 
 export function assertBackgroundTaskCapacity(remote = false): void {
-  const configuredLimit = Number(process.env.LETTA_MAX_REMOTE_RUNNING_TASKS);
-  const remoteLimit =
-    Number.isSafeInteger(configuredLimit) && configuredLimit > 0
-      ? configuredLimit
-      : 256;
   const limit = remote
-    ? remoteLimit
+    ? Number(process.env.LETTA_MAX_REMOTE_RUNNING_TASKS)
     : backgroundRetentionConfig.maxRunningTasks;
+  if (remote && (!Number.isSafeInteger(limit) || limit <= 0)) return;
+
   let runningCount = remote ? pendingRemoteTasks : 0;
   for (const task of backgroundTasks.values()) {
     if (task.status === "running" && (task.remote === true) === remote) {
