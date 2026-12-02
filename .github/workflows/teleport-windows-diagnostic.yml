@@ -1,7 +1,7 @@
-name: Teleport Windows shard 4 diagnostics
+name: Teleport Windows startup stress diagnostics
 on:
   push:
-    branches: [diag/teleport-windows-shard4]
+    branches: [diag/teleport-windows-startup-stress]
 permissions:
   contents: read
 jobs:
@@ -16,14 +16,15 @@ jobs:
       - name: Repeat original readiness scenarios
         shell: bash
         env:
+          LETTA_DIAG_STARTUP_ONLY: "1"
           LETTA_API_KEY: ${{ secrets.LETTA_API_KEY }}
         run: |
           test -n "$LETTA_API_KEY"
           early_exit=0
           lost_info=0
-          for attempt in {1..6}; do
+          for attempt in {1..24}; do
             echo "::group::Teleport diagnostic iteration $attempt"
-            bun run scripts/run-api-integration-tests.ts src/integration-tests --timeout 15000 --shard=4/8 > "teleport-$attempt.log" 2>&1 || true
+            bun run scripts/run-api-integration-tests.ts src/integration-tests/teleport-backend.integration.test.ts --timeout 15000 -t "destination lookup" > "teleport-$attempt.log" 2>&1 || true
             cat "teleport-$attempt.log"
             echo "::endgroup::"
             if grep -q 'listener exited before registration' "teleport-$attempt.log"; then early_exit=1; fi

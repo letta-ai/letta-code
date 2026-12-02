@@ -325,6 +325,10 @@ testWithAPI.each([
         return { client, connectionId };
       }
 
+      if (process.env.LETTA_DIAG_STARTUP_ONLY === "1") {
+        await listener("source");
+        await listener("destination");
+      } else {
       stage = "fixture creation";
       const agent = await createCloudFixture(() =>
         sdk.agents.create({
@@ -507,6 +511,7 @@ testWithAPI.each([
             conversation: false,
           });
         }
+      }
       }
     } catch (error) {
       const httpStatus =
