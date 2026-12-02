@@ -172,6 +172,7 @@ export function resolveCreatedAgentMemfsConfig(
 }
 
 export interface CreateAgentOptions {
+  isSubagent?: boolean;
   name?: string;
   description?: string;
   model?: string;
@@ -218,13 +219,16 @@ export async function createAgent(
 
   const embeddingModelVal = options.embeddingModel;
   const parallelToolCallsVal = options.parallelToolCalls ?? true;
-  const isSubagent = process.env.LETTA_CODE_AGENT_ROLE === "subagent";
+  const isSubagent =
+    options.isSubagent ?? process.env.LETTA_CODE_AGENT_ROLE === "subagent";
   const name = resolveCreatedAgentName(
     options.name,
     isSubagent,
-    process.env[SUBAGENT_NAME_ENV],
+    options.isSubagent === undefined
+      ? process.env[SUBAGENT_NAME_ENV]
+      : undefined,
   );
-  delete process.env[SUBAGENT_NAME_ENV];
+  if (options.isSubagent === undefined) delete process.env[SUBAGENT_NAME_ENV];
 
   let modelHandle: string;
   if (options.model) {

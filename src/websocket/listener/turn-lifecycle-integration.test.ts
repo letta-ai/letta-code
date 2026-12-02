@@ -16,7 +16,12 @@ import {
   prepareToolExecutionContextForSpecificTools,
   releaseToolExecutionContext,
 } from "@/tools/manager";
-import { openListenerConnection } from "./connection";
+import {
+  markListenerConnectionInitialized,
+  openListenerConnection,
+  subscribeListenerConnection,
+  suspendListenerConnection,
+} from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import {
@@ -73,6 +78,16 @@ async function waitForPendingApproval(
     await Bun.sleep(1);
   }
   throw new Error("Approval request was not registered");
+}
+
+function beginApprovalTestTurn(
+  runtime: ReturnType<typeof getOrCreateScopedRuntime>,
+) {
+  return runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: process.cwd(),
+    initialStatus: "PROCESSING_API_RESPONSE",
+  });
 }
 
 function startToolApproval(
@@ -164,11 +179,7 @@ describe("listener turn lifecycle integration", () => {
   test("publishes classification outcome before waiting for user approval", async () => {
     const listener = createRuntime();
     const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-    const turnLease = runtime.turnLifecycle.begin({
-      origin: "message",
-      workingDirectory: process.cwd(),
-      initialStatus: "PROCESSING_API_RESPONSE",
-    });
+    const turnLease = beginApprovalTestTurn(runtime);
     runtime.turnLifecycle.setRunId(turnLease, "run-1");
     const sentPayloads: string[] = [];
 
@@ -206,11 +217,7 @@ describe("listener turn lifecycle integration", () => {
   test("disconnect cleanup during a live approval cannot leave stale processing ownership", async () => {
     const listener = createRuntime();
     const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-    const turnLease = runtime.turnLifecycle.begin({
-      origin: "message",
-      workingDirectory: process.cwd(),
-      initialStatus: "PROCESSING_API_RESPONSE",
-    });
+    const turnLease = beginApprovalTestTurn(runtime);
 
     const approvalResultPromise = startToolApproval(runtime, turnLease);
 
@@ -258,11 +265,7 @@ describe("listener turn lifecycle integration", () => {
       "agent-1",
       "conv-1",
     );
-    const turnLease = runtime.turnLifecycle.begin({
-      origin: "message",
-      workingDirectory: process.cwd(),
-      initialStatus: "PROCESSING_API_RESPONSE",
-    });
+    const turnLease = beginApprovalTestTurn(runtime);
     const approval = {
       toolCallId: "call-process",
       toolName: "Bash",
@@ -683,11 +686,7 @@ describe("listener turn lifecycle integration", () => {
       "agent-1",
       "conv-1",
     );
-    const turnLease = runtime.turnLifecycle.begin({
-      origin: "message",
-      workingDirectory: process.cwd(),
-      initialStatus: "PROCESSING_API_RESPONSE",
-    });
+    const turnLease = beginApprovalTestTurn(runtime);
     const approval = {
       toolCallId: "call-relay",
       toolName: "Bash",
@@ -741,6 +740,55 @@ describe("listener turn lifecycle integration", () => {
     expect(result.kind).toBe("terminal");
     expect(waitForApprovalTransportOpen).toHaveBeenCalledTimes(2);
     expect(executionStartedAtWait).toEqual([false, true]);
+    expect(executeApprovalBatch).toHaveBeenCalledTimes(1);
+  });
+
+  test("approval proceeds when a scoped subscriber reconnects with a new ID", async () => {
+    const listener = createRuntime();
+    const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
+    const connect = (id: string) => {
+      openTestConnection(listener, id);
+      markListenerConnectionInitialized(listener, id);
+      subscribeListenerConnection(listener, id, {
+        agent_id: "agent-1",
+        conversation_id: "conv-1",
+      });
+    };
+    connect("conn-original");
+    runtime.activeConnectionId = "conn-original";
+    const turnLease = beginApprovalTestTurn(runtime);
+    const executeApprovalBatch = mock(async () => [
+      {
+        type: "tool" as const,
+        tool_call_id: "call-1",
+        status: "success" as const,
+        tool_return: "contents",
+      },
+    ]);
+    const result = await startToolApproval(runtime, turnLease, {
+      originConnectionId: "conn-original",
+      dependencies: {
+        classifyApprovals: async ([approval]: Parameters<
+          typeof handleApprovalStop
+        >[0]["approvals"]) => {
+          suspendListenerConnection(listener, "conn-original");
+          connect("conn-reconnected");
+          return {
+            autoAllowed: [{ approval, parsedArgs: {}, context: null }],
+            autoDenied: [],
+            needsUserInput: [],
+          };
+        },
+        executeApprovalBatch,
+        ensureSecretsHydrated: async () => {},
+        waitForApprovalTransportOpen: async () => "interrupted" as const,
+        sendApprovalContinuation: async () => ({
+          kind: "terminal" as const,
+          drainResult: { stopReason: "end_turn" as const, apiDurationMs: 0 },
+        }),
+      } as never,
+    });
+    expect(result.kind).toBe("terminal");
     expect(executeApprovalBatch).toHaveBeenCalledTimes(1);
   });
 

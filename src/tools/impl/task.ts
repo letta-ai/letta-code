@@ -36,6 +36,7 @@ import type {
   SubagentLaunchArgs,
   SubagentLaunchResult,
 } from "@/types/subagent-protocol";
+import { getErrorMessage } from "@/utils/error";
 import { addToMessageQueue } from "@/utils/message-queue-bridge.js";
 import {
   formatTaskNotification,
@@ -60,6 +61,7 @@ import {
   backgroundTasks,
   createBackgroundOutputFile,
   getNextTaskId,
+  reserveRemoteBackgroundTask,
   scheduleBackgroundTaskCleanup,
 } from "./process_manager.js";
 import { launchRemoteExternalCodingAgent } from "./remote-external-coding-agent";
@@ -123,6 +125,7 @@ export interface SpawnBackgroundSubagentTaskArgs {
   transcriptPath?: string;
   memoryScope?: SubagentMemoryScope;
   environment?: string;
+  remoteFollower?: boolean;
   cloudOptions?: AgentSandboxOptions;
   silentCompletion?: boolean;
   emitCompletionNotification?: boolean;
@@ -188,7 +191,8 @@ async function resolveCompletionSummary(
 export function spawnBackgroundSubagentTask(
   args: SpawnBackgroundSubagentTaskArgs,
 ): SpawnBackgroundSubagentTaskResult {
-  assertBackgroundTaskCapacity();
+  const remote = args.remoteFollower === true || Boolean(args.environment);
+  assertBackgroundTaskCapacity(remote);
 
   const {
     subagentType,
@@ -266,7 +270,8 @@ export function spawnBackgroundSubagentTask(
     startTime: new Date(),
     outputFile,
     abortController,
-    remote: Boolean(environment),
+    remote,
+    remoteFollower: args.remoteFollower,
     runtimeScope: resolvedParentScope,
     actingUserId,
   };
@@ -588,6 +593,7 @@ export async function launchSubagent(
   }
   const resolvedComputer = resolveLaunchComputer({
     requested: args.computer,
+    externalHarness: isExternalCodingAgent,
     subagentType: configName,
     config,
   });
@@ -629,29 +635,45 @@ export async function launchSubagent(
       };
     }
     if (resolvedComputer.computer) {
-      return launchRemoteExternalCodingAgent(
-        {
-          type: externalCodingAgentType,
-          computer: resolvedComputer.computer,
-          prompt: inputPrompt,
-          forkContext: shouldForkTaskContext(args),
-          description,
-          model,
-          mcp: args.mcp,
-          cloudOptions: cloud.options,
-          toolCallId,
-          parentScope: {
-            conversationId: getConversationId() ?? "default",
-            ...resolvedParentScope,
-            agentId: parentAgentId,
+      let release: () => void;
+      try {
+        release = reserveRemoteBackgroundTask();
+      } catch (error) {
+        return { success: false, error: getErrorMessage(error) };
+      }
+      try {
+        return await launchRemoteExternalCodingAgent(
+          {
+            type: externalCodingAgentType,
+            computer: resolvedComputer.computer,
+            prompt: inputPrompt,
+            forkContext: shouldForkTaskContext(args),
+            description,
+            model,
+            mcp: args.mcp,
+            cloudOptions: cloud.options,
+            toolCallId,
+            parentScope: {
+              conversationId: getConversationId() ?? "default",
+              ...resolvedParentScope,
+              agentId: parentAgentId,
+            },
+            signal,
           },
-          signal,
-        },
-        {
-          spawn: (task) =>
-            spawnBackgroundSubagentTask({ ...task, observePersistedState }),
-        },
-      );
+          {
+            spawn: (task) => {
+              release();
+              return spawnBackgroundSubagentTask({
+                ...task,
+                remoteFollower: true,
+                observePersistedState,
+              });
+            },
+          },
+        );
+      } finally {
+        release();
+      }
     }
     const worker = await prepareExternalWorkerPrompt({
       prompt: inputPrompt,

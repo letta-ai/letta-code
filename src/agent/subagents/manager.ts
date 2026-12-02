@@ -30,6 +30,7 @@ import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
+import { LISTENER_CONNECTION_ENV } from "@/utils/subagent-launch-marker";
 import { isSubagentStdoutLostError } from "@/utils/subagent-stdout-failure";
 import { wrapManagedWorkloadLauncher } from "@/utils/systemd-workload-scope";
 import {
@@ -45,8 +46,10 @@ import {
   resolveEffectiveAgentId,
   shouldRunSubagentEphemerally,
 } from "./ephemeral-subagent";
+import { launchAgentBackedListenerSubagent } from "./listener-subagent-launch";
 import { allocateSubagentName } from "./names";
 import { collectRemoteTurnResult } from "./remote-turn-wait";
+import { NO_BASE_TOOL_SUBAGENT_TYPES } from "./subagent-conversation";
 import { resolveSubagentHarnessTools } from "./subagent-depth";
 import {
   composeSubagentChildEnv,
@@ -74,8 +77,6 @@ import {
   parseResultFromStdout,
   processStreamEvent,
 } from "./subagent-stream";
-
-const NO_BASE_TOOL_SUBAGENT_TYPES = new Set(["reflection", "memory", "init"]);
 
 function isProviderNotSupportedError(errorOutput: string): boolean {
   return (
@@ -209,6 +210,24 @@ export function buildSubagentArgs(
   return args;
 }
 
+function newExecutionState(
+  agentId: string | null,
+  conversationId: string | null,
+  parentAgentId?: string | null,
+): ExecutionState {
+  return {
+    parentAgentId,
+    agentId: agentId,
+    conversationId: conversationId,
+    finalResult: null,
+    finalError: null,
+    enqueueReceipt: null,
+    resultStats: null,
+    displayedToolCalls: new Set(),
+    toolCallStatuses: new Map(),
+  };
+}
+
 async function executeSubagent(
   type: string,
   config: SubagentConfig,
@@ -261,33 +280,13 @@ async function executeSubagent(
       } catch {}
     }
 
-    const cliArgs = buildSubagentArgs(
-      type,
-      config,
-      model,
-      userPrompt,
+    const ephemeral = shouldRunSubagentEphemerally({
+      backendMode,
       existingAgentId,
       existingConversationId,
-      maxTurns,
-      {
-        backendMode,
-        promptTransport: "stdin",
-        extraTools: resolveSubagentHarnessTools(type, config),
-        parentAgentId,
-        systemPromptOverride,
-        environment,
-        clientMessageId,
-        ephemeral: shouldRunSubagentEphemerally({
-          backendMode,
-          existingAgentId,
-          existingConversationId,
-          environment,
-        }),
-      },
-    );
-
-    const launcher = resolveSubagentLauncher(cliArgs);
-
+      environment,
+    });
+    const extraTools = resolveSubagentHarnessTools(type, config);
     const settings = await settingsManager.getSettingsWithSecureTokens();
     const inheritedApiKey =
       (await getSessionAccessToken()) ||
@@ -361,6 +360,62 @@ async function executeSubagent(
     if (cloudOptions)
       childEnv[SUBAGENT_CLOUD_OPTIONS_ENV] = JSON.stringify(cloudOptions);
 
+    const receipt = await launchAgentBackedListenerSubagent({
+      backend: activeBackend,
+      connectionId: childEnv[LISTENER_CONNECTION_ENV],
+      environment,
+      launchProfile: effectiveLaunchProfile,
+      ephemeral,
+      existingAgentId,
+      existingConversationId,
+      type,
+      model,
+      systemPromptOverride,
+      parentAgentId,
+      parentConversationId,
+      allowedTools: config.allowedTools,
+      extraTools,
+      skills: config.skills,
+      maxTurns,
+      cwd: subagentWorkingDirectory,
+      env: childEnv,
+      prompt: boundedUserPrompt,
+      clientMessageId,
+      signal,
+    });
+    if (receipt) {
+      updateSubagent(subagentId, { status: "running" });
+      return withModel(
+        await collectRemoteTurnResult(
+          receipt,
+          newExecutionState(receipt.agent_id, receipt.conversation_id),
+          subagentId,
+          signal,
+        ),
+      );
+    }
+
+    const cliArgs = buildSubagentArgs(
+      type,
+      config,
+      model,
+      userPrompt,
+      existingAgentId,
+      existingConversationId,
+      maxTurns,
+      {
+        backendMode,
+        promptTransport: "stdin",
+        extraTools,
+        parentAgentId,
+        systemPromptOverride,
+        environment,
+        clientMessageId,
+        ephemeral,
+      },
+    );
+
+    const launcher = resolveSubagentLauncher(cliArgs);
     const sandbox = wrapSubagentLauncher({
       launcher,
       launchProfile: effectiveLaunchProfile,
@@ -409,16 +464,11 @@ async function executeSubagent(
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
 
-    const state: ExecutionState = {
-      agentId: existingAgentId || null,
-      conversationId: existingConversationId || null,
-      finalResult: null,
-      finalError: null,
-      enqueueReceipt: null,
-      resultStats: null,
-      displayedToolCalls: new Set(),
-      toolCallStatuses: new Map(),
-    };
+    const state = newExecutionState(
+      existingAgentId ?? null,
+      existingConversationId ?? null,
+      parentAgentId,
+    );
 
     let stdoutBuffer = "";
     proc.stdout.on("data", (data: Buffer | string) => {
@@ -650,7 +700,7 @@ async function executeSubagent(
       agentId: "",
       report: "",
       success: false,
-      error: getErrorMessage(error),
+      error: signal?.aborted ? INTERRUPTED_BY_USER : getErrorMessage(error),
     });
   }
 }
