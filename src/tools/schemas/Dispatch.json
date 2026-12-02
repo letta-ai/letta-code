@@ -7,7 +7,7 @@
     },
     "prompt": {
       "type": "string",
-      "description": "What to do. When forking, you can omit this and use the description as the assignment."
+      "description": "Errand instructions. When forking, omit to use the title as the assignment."
     },
     "subagent_type": {
       "type": "string",
@@ -16,7 +16,7 @@
     "fork_context": {
       "type": "boolean",
       "default": true,
-      "description": "Whether the helper starts from a copy of this conversation. Ignored when subagent_type is set."
+      "description": "Set false to start without this conversation. Presets choose their own fork behavior."
     },
     "timeout_seconds": {
       "type": "integer",
