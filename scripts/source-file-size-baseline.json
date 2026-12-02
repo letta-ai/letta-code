@@ -4,7 +4,7 @@
   "src/cli/app/AppCoordinator.tsx": 4743,
   "src/cli/app/AppView.tsx": 1661,
   "src/cli/app/use-approval-flow.ts": 1030,
-  "src/cli/app/use-configuration-handlers.ts": 1381,
+  "src/cli/app/use-configuration-handlers.ts": 1377,
   "src/cli/app/use-conversation-loop.ts": 2540,
   "src/cli/app/use-submit-handler.ts": 3638,
   "src/cli/components/AgentSelector.tsx": 1032,
