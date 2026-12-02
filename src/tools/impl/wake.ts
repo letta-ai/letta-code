@@ -1,5 +1,6 @@
 import { CronExpressionParser } from "cron-parser";
 import { isLocalAgentId } from "@/agent/agent-id";
+import { resolveEffectiveAgentId } from "@/agent/subagents/ephemeral-subagent";
 import { ApiRequestError } from "@/backend/api/request";
 import {
   type CloudSchedule,
@@ -86,7 +87,7 @@ function result(
 
 function requireScope(): WakeScope {
   const context = getRuntimeContext();
-  const agentId = context?.agentId?.trim();
+  const agentId = resolveEffectiveAgentId(context?.agentId?.trim());
   const conversationId = context?.conversationId?.trim();
   if (!agentId || !conversationId) {
     throw new Error("Wake requires the current agent and conversation.");

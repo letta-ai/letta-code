@@ -730,7 +730,7 @@ export async function handleHeadlessCommand(
   const usesRemoteEnvironment = shouldLaunchThroughListener({
     launchProfile,
     cloudBackend: backend.capabilities.environmentRouting,
-    connectionId: inheritedListenerConnectionId,
+    connectionId: values.ephemeral ? undefined : inheritedListenerConnectionId,
     computer: explicitEnvironmentSelector,
     ephemeral: values.ephemeral,
   });

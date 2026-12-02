@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,11 +6,19 @@ import type {
   Message,
   Run,
 } from "@letta-ai/letta-client/resources/agents/messages";
-import { clearSubagentsByIds, registerSubagent } from "@/agent/subagent-state";
+import {
+  clearSubagentsByIds,
+  getSubagents,
+  registerSubagent,
+} from "@/agent/subagent-state";
 import type {
   EnqueueReceipt,
   ExactSuperRun,
 } from "@/backend/api/conversation-enqueue";
+import * as enqueueApi from "@/backend/api/conversation-enqueue";
+import { backgroundTasks } from "@/tools/impl/process_manager";
+import { registerLocalSubagentStop } from "@/tools/impl/subagent-stop-bridge";
+import { task_stop } from "@/tools/impl/task-stop";
 import {
   closeTaskProgressLog,
   openTaskProgressLog,
@@ -20,6 +28,7 @@ import {
   type QueuedMessage,
   setMessageQueueAdder,
 } from "@/utils/message-queue-bridge";
+import { stopListenerConversation } from "@/websocket/listener/commands/stop-conversation";
 import { collectRemoteTurnResult } from "./remote-turn-wait";
 import type { ExecutionState } from "./subagent-stream";
 
@@ -257,5 +266,93 @@ test("does not notify a foreground Task's parent, which is blocked in this wait"
   } finally {
     setMessageQueueAdder(null);
     clearSubagentsByIds([SUBAGENT]);
+  }
+});
+
+test("TaskStop aborts a detached listener turn and cleans up by conversation", async () => {
+  const subagentId = "subagent-detached-stop";
+  const taskId = "task-detached-stop";
+  const parentAgentId = "agent-parent";
+  const conversationId = "conv-detached";
+  const abortController = new AbortController();
+  const dequeue = spyOn(
+    enqueueApi,
+    "dequeueConversationMessage",
+  ).mockResolvedValue({
+    status: "dequeued",
+  } as Awaited<ReturnType<typeof enqueueApi.dequeueConversationMessage>>);
+  const abortScopes: unknown[] = [];
+  const wakeScopes: unknown[] = [];
+  const unregister = registerLocalSubagentStop("conn-detached", (command) =>
+    stopListenerConversation(
+      command,
+      async (scope) => {
+        abortScopes.push(scope);
+        return true;
+      },
+      {
+        cancelWakes: async (scope) => {
+          wakeScopes.push(scope);
+        },
+      },
+    ),
+  );
+  try {
+    registerSubagent(subagentId, "explore", "detached stop", undefined, true);
+    const task = {
+      description: "detached stop",
+      subagentType: "explore",
+      subagentId,
+      status: "running" as const,
+      startTime: new Date(),
+      outputFile: "",
+      abortController,
+    };
+    backgroundTasks.set(taskId, task);
+    const result = collectRemoteTurnResult(
+      {
+        status: "queued",
+        agent_id: null,
+        parent_agent_id: parentAgentId,
+        connection_id: "conn-detached",
+        conversation_id: conversationId,
+        client_message_id: "message-detached",
+        workflow_id: "workflow-detached",
+        super_run_id: "sr-1",
+      },
+      { displayedToolCalls: new Set() } as ExecutionState,
+      subagentId,
+      abortController.signal,
+      {
+        exact: async () => superRun([]),
+      },
+    );
+    const active = backgroundTasks.get(taskId);
+    if (!active) throw new Error("Missing background task");
+    active.completion = result.then(() => {});
+    expect(
+      getSubagents().find((child) => child.id === subagentId),
+    ).toMatchObject({
+      agentId: null,
+      conversationId,
+    });
+    expect(await task_stop({ task_id: taskId })).toEqual({ killed: true });
+    expect(await result).toMatchObject({ success: false, conversationId });
+    expect(abortScopes).toEqual([
+      {
+        agent_id: null,
+        conversation_id: conversationId,
+        acting_user_id: undefined,
+      },
+    ]);
+    expect(wakeScopes).toEqual([{ agentId: parentAgentId, conversationId }]);
+    expect(dequeue).toHaveBeenCalledTimes(1);
+    expect(active.status).toBe("failed");
+  } finally {
+    abortController.abort();
+    unregister();
+    dequeue.mockRestore();
+    backgroundTasks.delete(taskId);
+    clearSubagentsByIds([subagentId]);
   }
 });

@@ -148,7 +148,7 @@ export async function collectRemoteTurnResult(
   }
   const startedAt = Date.now();
   updateSubagent(subagentId, {
-    agentId: receipt.agent_id ?? undefined,
+    agentId: receipt.agent_id,
     conversationId: receipt.conversation_id,
     agentURL: buildAgentReference(getEnqueueAgentId(receipt), {
       conversationId: receipt.conversation_id,
