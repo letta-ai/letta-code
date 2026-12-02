@@ -194,7 +194,7 @@ Every key below links to its entry. Scope lists the [files](https://code.claude.
 | [`sandbox.excludedCommands`](#sandbox-excludedcommands) | Name commands Claude Code can run outside the [sandbox](https://code.claude.com/docs/en/sandboxing.md) | Sandbox settings | Any file |
 | [`sandbox.failIfUnavailable`](#sandbox-failifunavailable) | Refuse to start when the [sandbox](https://code.claude.com/docs/en/sandboxing.md) can't, instead of running unsandboxed, except in an Anthropic-hosted environment | Sandbox settings | Any file |
 | [`sandbox.filesystem`](#sandbox-filesystem) | Control which paths [sandboxed](https://code.claude.com/docs/en/sandboxing.md#filesystem-isolation) commands can read and write | Sandbox settings | Any file |
-| [`sandbox.filesystem.allowManagedReadPathsOnly`](#sandbox-filesystem-allowmanagedreadpathsonly) | Stop developers from re-opening [read paths your organization blocked](https://code.claude.com/docs/en/sandboxing.md#keep-developers-from-widening-the-policy) | Sandbox settings | Managed |
+| [`sandbox.filesystem.allowManagedReadPathsOnly`](#sandbox-filesystem-allowmanagedreadpathsonly) | Honor `allowRead` entries only from [managed settings](https://code.claude.com/docs/en/sandboxing.md#keep-developers-from-widening-the-policy) | Sandbox settings | Managed |
 | [`sandbox.filesystem.allowRead`](#sandbox-filesystem-allowread) | Re-open reading inside a region [`denyRead`](#sandbox-filesystem-denyread) blocks | Sandbox settings | Any file |
 | [`sandbox.filesystem.allowWrite`](#sandbox-filesystem-allowwrite) | Add paths [sandboxed](https://code.claude.com/docs/en/sandboxing.md) commands can write to | Sandbox settings | Any file |
 | [`sandbox.filesystem.denyRead`](#sandbox-filesystem-denyread) | Block [sandboxed](https://code.claude.com/docs/en/sandboxing.md) commands from reading specific paths | Sandbox settings | Any file |
@@ -339,7 +339,7 @@ Choose how [`availableModels`](#availablemodels) entries match model IDs. By def
 * **Scope**: [`Managed`](#scopes). Claude Code ignores the key in user, project, and local settings and in `--settings`, with a warning
 * **Type**: string, one of:
   * `"prefix"`: a model ID entry permits its version and any model ID that extends it with another segment
-  * `"exact"`: a model ID entry permits only the version it names, so `"claude-opus-5"` permits Opus 5 but not `claude-opus-5-5`. An entry such as `"claude-opus-4-5"` also permits its dated Anthropic model ID `claude-opus-4-5-20251101`. A family alias such as `"opus"` still permits the whole family, and `best`, `opusplan`, and `default` entries are ignored
+  * `"exact"`: a model ID entry permits only the version it names, so `"claude-opus-5"` permits Opus 5 but not `claude-opus-5-5`. An entry such as `"claude-opus-4-5"` also permits its dated Anthropic model ID `claude-opus-4-5-20251101`. A family alias such as `"opus"` still permits the whole family unless [another entry names a model in that family](https://code.claude.com/docs/en/model-config.md#merge-behavior). Claude Code ignores `best`, `opusplan`, and `default` entries
 * **Default**: `"prefix"`
 
 This example permits Opus 5 and Sonnet 5 and no later release of either:
@@ -1609,7 +1609,7 @@ Claude Code resolves a `.` entry to the project root in project settings and to 
 
 ### `sandbox.filesystem.allowManagedReadPathsOnly`
 
-Honor only the [`allowRead`](#sandbox-filesystem-allowread) entries that come from managed settings, so developers can't re-open read access to paths your organization blocked. Claude Code still merges `denyRead` entries from every settings scope the session loads.
+Honor only the [`allowRead`](#sandbox-filesystem-allowread) entries that come from managed settings. Claude Code still merges `denyRead` entries from every settings scope the session loads.
 
 * **Scope**: [`Managed`](#scopes)
 * **Type**: Boolean
@@ -1617,7 +1617,7 @@ Honor only the [`allowRead`](#sandbox-filesystem-allowread) entries that come fr
   * `false`: `allowRead` entries from other settings files can merge in
 * **Default**: `false`
 
-This blocks reads of the home directory, re-opens `~/work`, and stops developers from re-opening anything else:
+This example blocks sandboxed commands from reading the home directory, re-opens `~/work`, and ignores `allowRead` entries from other settings files:
 
 ```json managed-settings.json theme={null}
 {
@@ -1635,7 +1635,7 @@ See [Keep developers from widening the policy](https://code.claude.com/docs/en/s
 
 ### `sandbox.filesystem.disabled`
 
-Skip filesystem isolation while keeping network isolation. Sandboxed commands get unrestricted read and write access to the host filesystem, and their network egress stays confined to [`network.allowedDomains`](#sandbox-network-alloweddomains). Use it when you sandbox to control where commands connect rather than what they write.
+Skip filesystem isolation while keeping network isolation. Sandboxed commands get unrestricted read and write access to the host filesystem.
 
 * **Scope**: [`User or managed`](#scopes). When managed settings configure `sandbox.filesystem` at all, or list a `sandbox.credentials.files` entry with `"mode": "deny"`, only managed settings can set it.
 * **Type**: Boolean
@@ -1643,7 +1643,7 @@ Skip filesystem isolation while keeping network isolation. Sandboxed commands ge
   * `false`: filesystem isolation stays on
 * **Default**: `false`, so filesystem isolation stays on
 
-This leaves the filesystem open and confines network egress to GitHub and npm:
+This leaves the filesystem open and [pre-allows](#sandbox-network-alloweddomains) GitHub and npm:
 
 ```json settings.json theme={null}
 {
@@ -3360,7 +3360,7 @@ Set the transcript view Claude Code starts in: `"default"`, `"verbose"`, or `"fo
 * **Type**: string, one of:
   * `"default"`: the normal transcript with truncated tool output
   * `"verbose"`: the transcript with full tool output
-  * `"focus"`: only your last prompt, a one-line summary of tool calls with edit diffstats, and the final response. Focus view needs the [fullscreen renderer](#tui)
+  * `"focus"`: only your last prompt, a one-line summary of tool calls with edit diffstats, and the final response. In the terminal, focus view needs the [fullscreen renderer](#tui)
 * **Default**: unset, so the `verbose` setting and your last `/focus` choice apply
 * **Per-session overrides**: [`--verbose`](https://code.claude.com/docs/en/cli-reference#cli-flags) takes precedence over this key for one session
 

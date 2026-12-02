@@ -1558,7 +1558,9 @@ class ContextUsageResponse(TypedDict):
     apiUsage: NotRequired[dict[str, Any] | None]
 ```
 
-Each `ContextUsageCategory` entry carries `name`, `tokens`, `color`, and an optional `isDeferred` flag. `totalTokens` is the session's current context usage, and `maxTokens` is the window that usage is measured against. That window is the model's context window, or the lower auto-compaction window when one applies, and `rawMaxTokens` carries the same value as `maxTokens`. `apiUsage` holds the usage from the latest API response, not a running total for the session. Claude Code leaves the optional `deferredBuiltinTools`, `systemTools`, and `systemPromptSections` keys unset, so expect them to be absent even though the type declares them.
+Each `ContextUsageCategory` entry carries `name`, `tokens`, `color`, and an optional `isDeferred` flag. `totalTokens` is the session's current context usage, and `maxTokens` is the window that usage is measured against. That window is the model's context window, or the lower auto-compaction window when one applies, and `rawMaxTokens` carries the same value as `maxTokens`.
+
+`apiUsage` holds the usage from the latest API response, not a running total for the session. The optional `deferredBuiltinTools`, `systemTools`, and `systemPromptSections` keys are absent from the response.
 
 ### `SdkPluginConfig`
 
@@ -3656,7 +3658,7 @@ class SandboxNetworkConfig(TypedDict, total=False):
 
 | Property | Type | Default | Description |
 | :- | :- | :- | :- |
-| `allowedDomains` | `list[str]` | `[]` | Domain names that sandboxed processes can access |
+| `allowedDomains` | `list[str]` | `[]` | Domain names that sandboxed processes can access [without approval](https://code.claude.com/docs/en/sandboxing.md#hosts-outside-your-allowed-domains) |
 | `deniedDomains` | `list[str]` | `[]` | Domain names that sandboxed processes cannot access. Takes precedence over `allowedDomains` |
 | `allowManagedDomainsOnly` | `bool` | `False` | Managed-settings only: when set in managed settings, ignore `allowedDomains` and `WebFetch(domain:...)` allow rules from non-managed settings sources. Has no effect when set via SDK options |
 | `allowUnixSockets` | `list[str]` | `[]` | macOS only: Unix socket paths that processes can access, such as the Docker socket. Ignored on Linux |
@@ -3680,11 +3682,11 @@ SandboxIgnoreViolations = dict[str, list[str]]
 
 ### Permissions Fallback for Unsandboxed Commands
 
-When `allowUnsandboxedCommands` is enabled, the model can request to run commands outside the sandbox by setting `dangerouslyDisableSandbox: True` in the tool input. These requests fall back to the existing permissions system, meaning your `can_use_tool` handler is invoked, allowing you to implement custom authorization logic.
+When the `allowUnsandboxedCommands` option is enabled, the model can request to run commands outside the sandbox by setting `dangerouslyDisableSandbox: True` in the tool input. Claude Code [evaluates permissions](https://code.claude.com/docs/en/agent-sdk/permissions.md#how-permissions-are-evaluated) for these requests, and some skip your `can_use_tool` handler. For example, Claude Code skips the handler when an [allow rule like `Bash(curl *)`](https://code.claude.com/docs/en/sandboxing#the-unsandboxed-retry-escape-hatch) approves the command.
 
 Your `excludedCommands` entries instead take a call out of the sandbox with no model involvement; [`sandbox.excludedCommands`](https://code.claude.com/docs/en/settings-reference#sandbox-excludedcommands) covers when an entry applies.
 
-The following example logs each unsandboxed request and denies it unless your own authorization logic allows it:
+This example's handler denies the unsandboxed Bash requests it receives unless your `is_command_authorized` function approves them:
 
 ```python theme={null}
 import asyncio
