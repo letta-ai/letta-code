@@ -126,7 +126,7 @@ for (const [columns, rows] of [
     expect(title).toBeGreaterThan(transcript);
     for (const control of ["1. Yes", "2. Yes, always", "3. No, and tell"])
       expect(screen.some((line) => line.includes(control))).toBe(true);
-    expect(screen.at(-1)).toContain("Test Model");
+    expect(screen.slice(-3).join("\n")).toContain("Test Model");
   });
 }
 
@@ -233,10 +233,10 @@ test("an approval preempts an open picker and the picker returns with its search
       ],
     },
   });
-  expect((await ui.screen()).join("\n")).toContain("Search: type to filter");
+  expect((await ui.screen()).join("\n")).toContain("Only showing models");
   expect((await ui.screen()).join("\n")).toContain("Alpha");
   ui.type("bet");
-  expect((await ui.screen()).join("\n")).toContain("Search: bet");
+  expect((await ui.screen()).join("\n")).toContain("> bet");
   const request = ui.session.approval("Bash", { command: "ls" });
   ui.session.update({ approvals: [request] });
   expect((await ui.screen()).join("\n")).toContain("Run this command?");
@@ -245,8 +245,26 @@ test("an approval preempts an open picker and the picker returns with its search
     { request, response: { behavior: "allow" } },
   ]);
   const restored = (await ui.screen()).join("\n");
-  expect(restored).toContain("Search: bet");
+  expect(restored).toContain("> bet");
   expect(restored).not.toContain("Alpha");
+});
+
+test("reasoning selection sends the exact catalog entry on a short terminal", async () => {
+  const models = ["low", "high"].map((level) => ({
+    id: level,
+    handle: "p/model",
+    label: "Model",
+    description: "",
+    updateArgs: { reasoning_effort: level },
+  }));
+  const ui = mount(60, 10, { picker: { kind: "model", models } });
+  ui.terminal.send("\r");
+  ui.type("high");
+  expect((await ui.screen()).join("\n")).toContain("high");
+  ui.terminal.send("\r");
+  expect(ui.session.calls).toContain(
+    `selectModel:${JSON.stringify({ entry: models[1], handle: "p/model" })}`,
+  );
 });
 
 test("a blocking question answers by question text and a posted question uses answer()", async () => {

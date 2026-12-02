@@ -1,0 +1,8 @@
+diff --git a/package.json b/package.json
+--- a/package.json
++++ b/package.json
+@@ -14,1 +14,3 @@
+-	"exports": {
++	"sideEffects": false,
++	"exports": {
++		"./dist/*": "./dist/*",

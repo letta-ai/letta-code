@@ -1,10 +1,23 @@
 import { hostname } from "node:os";
-import { type SelectItem, SettingsList } from "@earendil-works/pi-tui";
+import { BorderedLoader } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/bordered-loader.js";
+import { ModelSelectorComponent } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/model-selector.js";
+import { ThinkingSelectorComponent } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/thinking-selector.js";
+import { theme as piTheme } from "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
+import {
+  type Focusable,
+  type SelectItem,
+  SettingsList,
+  type TUI,
+} from "@earendil-works/pi-tui";
 import type { CanUseToolResponse } from "@letta-ai/letta-agent-sdk";
 import { isLocalAgentId } from "@/agent/agent-id";
 import { type AskUserQuestion, isAskUserQuestions } from "@/ask-user-question";
 import { completeLettaLogin } from "@/auth/complete-letta-login";
 import { pollForToken, requestDeviceCode } from "@/auth/oauth";
+import {
+  sessionModelEffort,
+  sessionModelVariants,
+} from "@/cli/app/session-model-selection";
 import { sessionCommands } from "@/cli/app/terminal-commands";
 import type { Approval, Skill, Snapshot } from "@/cli/app/terminal-snapshot";
 import { isShellTool } from "@/cli/helpers/tool-name-mapping";
@@ -18,6 +31,7 @@ import { getVersion } from "@/version";
 
 export type DialogHost = {
   session: TuiSession;
+  tui: TUI;
   render: () => void;
   draft: (text: string) => void;
   openUrl: (url: string) => void;
@@ -76,7 +90,9 @@ export function approvalDialog(
       body: () => {
         if (isShellTool(name))
           return [`${theme.accent("$")} ${sanitizeText(shell)}`];
-        const diff = isFileChangeTool(name) ? rawDiff(name, input) : [];
+        const diff = isFileChangeTool(name)
+          ? rawDiff(name, input, context?.diffs)
+          : [];
         const json = sanitizeText(JSON.stringify(input, null, 2));
         return diff.length ? paintDiff(diff) : [theme.dim(json)];
       },
@@ -146,29 +162,120 @@ export function questionDialog(
   return picker;
 }
 
-function modelDialog({ session }: DialogHost): HostedDialog {
-  const models = () => session.snapshot().picker?.models ?? [];
-  const picker: Picker = new Picker({
-    title: () => "Select model and reasoning effort",
-    filter: true,
-    onSelect: ({ value }) => {
-      const entry = models().find((model) => model.id === value);
-      if (entry) void session.selectModel({ entry, handle: entry.handle });
-    },
-    onCancel: () => session.closePicker(),
-  });
-  const update = (state: Snapshot) => {
-    const current = state.modelEntry?.id;
-    const handles = state.picker?.handles;
-    const offered = models().filter(
-      (entry) => !handles?.length || handles.includes(entry.handle),
+function modelDialog(
+  { session, tui }: DialogHost,
+  state: Snapshot,
+): HostedDialog {
+  const close = () => session.closePicker();
+  if (state.picker?.loading) {
+    const loader = new BorderedLoader(tui, piTheme, "Loading models…");
+    loader.onAbort = close;
+    return loader;
+  }
+  type Params = ConstructorParameters<typeof ModelSelectorComponent>;
+  type Model = NonNullable<Params[1]>;
+  const catalog = () => {
+    const picker = session.snapshot().picker;
+    return (picker?.models ?? []).filter(
+      (entry) =>
+        !picker?.handles?.length || picker.handles.includes(entry.handle),
     );
-    const items = offered.map(({ id, label, handle, description }) =>
-      item(id, mark(id === current, label), `[${handle}] ${description}`),
-    );
-    picker.setItems(items, picker.selected?.value ?? current);
   };
-  return Object.assign(picker, { update });
+  const snapshot = () =>
+    catalog().map(
+      (entry) =>
+        ({
+          id: sanitizeLine(entry.id),
+          name: sanitizeLine(entry.label),
+          provider: sanitizeLine(entry.handle.split("/")[0]),
+        }) as Model,
+    );
+  const runtime = {
+    getAvailableSnapshot: snapshot,
+    getError: () => undefined,
+    refresh: async ({ signal }: { signal: AbortSignal }) => {
+      await session.refreshModelPicker();
+      return { errors: new Map(), aborted: signal.aborted };
+    },
+  };
+  const current = snapshot().find((model) => model.id === state.modelEntry?.id);
+  let active: ModelSelectorComponent | ThinkingSelectorComponent;
+  const selector = new ModelSelectorComponent(
+    tui,
+    current,
+    runtime as unknown as Params[2],
+    [],
+    (model) => {
+      const entries = catalog();
+      const entry = entries.find(
+        (candidate) =>
+          sanitizeLine(candidate.id) === model.id &&
+          sanitizeLine(candidate.handle.split("/")[0]) === model.provider,
+      );
+      if (!entry) return;
+      const variants = sessionModelVariants(entries, entry);
+      type Level = ConstructorParameters<typeof ThinkingSelectorComponent>[0];
+      const levels = new Map<Level, typeof entry>();
+      for (const variant of variants) {
+        const level = sessionModelEffort(variant.updateArgs);
+        if (level) levels.set(level === "none" ? "off" : level, variant);
+      }
+      const select = (choice: typeof entry) =>
+        void session.selectModel({ entry: choice, handle: choice.handle });
+      if (levels.size < 2) return select(entry);
+      const level = sessionModelEffort(entry.updateArgs);
+      active = new ThinkingSelectorComponent(
+        level && level !== "none" ? level : "off",
+        [...levels.keys()],
+        (picked) => {
+          const choice = levels.get(picked);
+          if (choice) select(choice);
+        },
+        close,
+      );
+      active.focused = true;
+      tui.requestRender();
+    },
+    close,
+  );
+  active = selector;
+  let maxRows = Infinity;
+  const view: HostedDialog & Focusable = {
+    get focused() {
+      return active.focused;
+    },
+    set focused(value) {
+      active.focused = value;
+    },
+    invalidate: () => active.invalidate(),
+    setMaxRows: (rows) => {
+      maxRows = rows;
+    },
+    render: (width) => {
+      const lines = active.render(width);
+      if (lines.length <= maxRows) return lines;
+      const compact = lines.filter((line) => sanitizeLine(line));
+      if (compact.length <= maxRows) return compact;
+      const search = compact.findIndex((line) =>
+        sanitizeLine(line).startsWith(">"),
+      );
+      const selected = compact.findIndex((line) =>
+        sanitizeLine(line).startsWith("→"),
+      );
+      if (search < 0 || selected <= search) return compact.slice(0, maxRows);
+      const start = Math.max(
+        search + 1,
+        selected - Math.floor((maxRows - 2) / 2),
+      );
+      return [
+        compact[search] ?? "",
+        ...compact.slice(start, start + maxRows - 1),
+      ];
+    },
+    handleInput: (key) => active.handleInput(key),
+    dispose: () => selector.dispose(),
+  };
+  return view;
 }
 
 const ago = (value?: string | null) =>
@@ -378,7 +485,10 @@ export const DIALOGS: [name: string, key: (s: Snapshot) => unknown, Make][] = [
   ["help", (state) => state.help || undefined, helpDialog],
   [
     "picker",
-    (state) => state.picker?.kind,
+    (state) =>
+      state.picker?.kind === "model" && state.picker.loading
+        ? "model-loading"
+        : state.picker?.kind,
     (host, state) => {
       const kind = state.picker?.kind;
       const make = { model: modelDialog, agents: agentsDialog }[String(kind)];

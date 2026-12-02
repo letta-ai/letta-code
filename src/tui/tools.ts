@@ -1,4 +1,7 @@
-import { Box, type Component, Text } from "@earendil-works/pi-tui";
+import { generateDiffString } from "@earendil-works/pi-coding-agent/dist/core/tools/edit-diff.js";
+import { renderDiff } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/diff.js";
+import { ToolExecutionComponent } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/tool-execution.js";
+import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
 import type { TranscriptToolCallRow } from "@letta-ai/letta-agent-sdk";
 import {
   formatArgsDisplay,
@@ -12,7 +15,7 @@ import {
 import * as names from "@/cli/helpers/tool-name-mapping";
 import { formatUnifiedExecOutputForTui } from "@/cli/helpers/unified-exec-output";
 import { sanitizeLine, sanitizeText } from "@/tui/sanitize";
-import { type Paint, type ThemeColor, theme } from "@/tui/theme";
+import { type Paint, theme } from "@/tui/theme";
 import { isRecord } from "@/utils/type-guards";
 
 export type ToolView = {
@@ -22,6 +25,7 @@ export type ToolView = {
   live: boolean;
   expanded: boolean;
   pending?: boolean;
+  previews?: readonly unknown[];
 };
 
 const str = (value: unknown) => (typeof value === "string" ? value : "");
@@ -34,39 +38,50 @@ export function isFileChangeTool(name: string): boolean {
 export function rawDiff(
   tool: string,
   input: Record<string, unknown>,
+  previews?: readonly unknown[],
 ): string[] {
+  const preview = previews?.filter(isRecord).flatMap((file) => {
+    if (file.mode !== "advanced" || !Array.isArray(file.hunks))
+      return typeof file.reason === "string"
+        ? [str(file.fileName), file.reason]
+        : [];
+    const rows = file.hunks.filter(isRecord).flatMap((hunk) => {
+      if (!Array.isArray(hunk.lines)) return [];
+      let old = Number(hunk.oldStart),
+        next = Number(hunk.newStart);
+      return hunk.lines.filter(isRecord).map((line) => {
+        const content = str(line.content);
+        if (line.type === "remove") return `-${old++} ${content}`;
+        if (line.type === "add") return `+${next++} ${content}`;
+        old++;
+        return ` ${next++} ${content}`;
+      });
+    });
+    return rows.length ? [str(file.fileName), ...rows] : [];
+  });
+  if (preview?.length) return preview;
   const ops = parsePatchOperations(str(input.input ?? input.patch));
   if (names.isPatchTool(tool))
     return ops.flatMap((op) => {
       if (op.kind === "delete") return [`@ ${op.path} (deleted)`];
-      return ops.length > 1
-        ? [`@ ${op.path}`, ...op.patchLines]
-        : op.patchLines;
+      const lines = op.patchLines.map((line) => line.replace(/^([+-])/, "$1 "));
+      return ops.length > 1 ? [`@ ${op.path}`, ...lines] : lines;
     });
-  const side = (text: unknown, mark: string) =>
-    str(text)
-      ? str(text)
-          .split("\n")
-          .map((line) => mark + line)
-      : [];
   const edits = names.isFileWriteTool(tool)
     ? [{ new_string: input.content ?? input.contents }]
     : Array.isArray(input.edits)
       ? input.edits.filter(isRecord)
       : [input];
-  return edits.flatMap((edit) => [
-    ...side(edit.old_string ?? edit.old_str ?? edit.oldString, "-"),
-    ...side(edit.new_string ?? edit.new_str ?? edit.newString, "+"),
-  ]);
+  return edits.flatMap((edit) => {
+    const before = str(edit.old_string ?? edit.old_str ?? edit.oldString);
+    const after = str(edit.new_string ?? edit.new_str ?? edit.newString);
+    const diff = generateDiffString(before, after).diff;
+    return diff ? diff.split("\n") : [];
+  });
 }
 
 export function paintDiff(lines: readonly string[]): string[] {
-  return lines.map((raw) => {
-    const line = sanitizeText(raw);
-    if (raw.startsWith("@ ")) return theme.bold(line.slice(2));
-    const style = { "+": theme.success, "-": theme.error }[raw[0] ?? ""];
-    return (style ?? theme.dim)(line);
-  });
+  return renderDiff(lines.map(sanitizeText).join("\n")).split("\n");
 }
 
 export function clip(lines: string[], limit: number, expanded = false) {
@@ -133,7 +148,9 @@ function body(view: ToolView): string[] {
   };
   if (result?.isError) return output(theme.error);
   const changes = isFileChangeTool(tool) && view.complete;
-  const diff = changes ? paintDiff(rawDiff(tool, view.input)) : [];
+  const diff = changes
+    ? paintDiff(rawDiff(tool, view.input, view.previews))
+    : [];
   if (diff.length)
     return [...note, ...clip(diff, expanded ? 200 : 40, expanded)];
   if (!result)
@@ -142,19 +159,32 @@ function body(view: ToolView): string[] {
   return count ? [theme.dim(count)] : output(theme.dim);
 }
 
-export function panel(lines: string[], tint: ThemeColor): Component {
-  const box = new Box(1, 1, (text) => theme.bg(tint, text));
-  box.addChild(new Text(lines.join("\n"), 0, 0));
-  return box;
-}
-
-export function toolPanel(view: ToolView): Component {
-  const { result, status } = view.row;
-  const pending = !result && (view.live || status === "streaming");
-  const tint = result?.isError
-    ? "errorBg"
-    : pending
-      ? "pendingBg"
-      : "successBg";
-  return panel([header(view), ...body(view)], tint);
+export function toolPanel(view: ToolView, tui: TUI): Component {
+  const { row } = view;
+  const lines = body(view);
+  const component = new ToolExecutionComponent(
+    row.toolName,
+    row.toolCallId,
+    view.input,
+    { showImages: false },
+    {
+      renderCall: () =>
+        new Text(
+          [header(view), ...(!row.result ? lines : [])].join("\n"),
+          0,
+          0,
+        ),
+      renderResult: () => new Text(lines.join("\n"), 0, 0),
+    },
+    tui,
+    "",
+  );
+  component.setExpanded(view.expanded);
+  if (view.complete) component.setArgsComplete();
+  if (row.result)
+    component.updateResult({
+      content: [{ type: "text", text: sanitizeText(row.result.content) }],
+      isError: !!row.result.isError,
+    });
+  return component;
 }

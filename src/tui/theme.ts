@@ -1,15 +1,23 @@
+import { DynamicBorder } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/dynamic-border.js";
+import {
+  getMarkdownTheme as markdownTheme,
+  type ThemeColor as PiColor,
+  theme as piTheme,
+  getSelectListTheme as selectListTheme,
+  setThemeInstance,
+  getSettingsListTheme as settingsListTheme,
+  Theme,
+} from "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
+import { THEME_TOKENS } from "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme-tokens.js";
+export { markdownTheme, selectListTheme, settingsListTheme };
+
 import {
   getTerminalColorMode,
-  type MarkdownTheme,
   parseColor,
-  type SelectListTheme,
-  type SettingsListTheme,
-  styleText,
-  type TextStyle,
   truncateToWidth,
   visibleWidth,
 } from "@earendil-works/pi-tui";
-import { highlightCode } from "@/cli/helpers/syntax-highlight";
+
 import { getTerminalTheme } from "@/cli/helpers/terminal-theme";
 
 const PALETTE = {
@@ -25,96 +33,74 @@ const PALETTE = {
   errorBg: ["#43212C", "#FBE2E8"],
 } as const;
 
-export type ThemeColor = keyof typeof PALETTE;
+function installPalette() {
+  const light = getTerminalTheme() === "light";
+  const at = light ? 1 : 0;
+  const colors: Record<string, string> = {
+    accent: PALETTE.accent[at],
+    borderAccent: PALETTE.accent[at],
+    border: "#7272E5",
+    borderMuted: PALETTE.faint[at],
+    muted: PALETTE.muted[at],
+    dim: PALETTE.faint[at],
+    error: PALETTE.error[at],
+    warning: PALETTE.warning[at],
+    success: PALETTE.success[at],
+    selectedBg: PALETTE.userBg[at],
+    userMessageBg: PALETTE.userBg[at],
+    toolErrorBg: PALETTE.errorBg[at],
+    toolSuccessBg: PALETTE.successBg[at],
+    toolPendingBg: PALETTE.pendingBg[at],
+    toolDiffAdded: PALETTE.success[at],
+    toolDiffRemoved: PALETTE.error[at],
+    thinkingText: PALETTE.muted[at],
+    mdHeading: PALETTE.accent[at],
+    mdLink: PALETTE.accent[at],
+    syntaxKeyword: PALETTE.accent[at],
+    syntaxComment: PALETTE.faint[at],
+    syntaxFunction: "#7272E5",
+    syntaxString: PALETTE.success[at],
+    syntaxNumber: PALETTE.warning[at],
+  };
+  const values = Object.fromEntries(
+    Object.keys(THEME_TOKENS).map((key) => [key, colors[key] ?? ""]),
+  ) as Record<keyof typeof THEME_TOKENS, string>;
+  setThemeInstance(
+    new Theme(values, values, getTerminalColorMode(), {
+      name: "Letta",
+      appearance: light ? "light" : "dark",
+    }),
+  );
+}
+installPalette();
+
+export type ThemeColor = "muted" | "faint" | "accent" | "success" | "error";
 export type Paint = (text: string) => string;
-
-const paint = (style: () => TextStyle): Paint => {
-  return (text) => text && styleText(text, style(), getTerminalColorMode());
-};
-const color = (name: ThemeColor) =>
-  parseColor(PALETTE[name][getTerminalTheme() === "light" ? 1 : 0]);
-const fg = (name: ThemeColor, bold = false) =>
-  paint(() => ({ fg: color(name), bold }));
-
+const fg =
+  (color: PiColor): Paint =>
+  (text) =>
+    piTheme.fg(color, text);
 export const theme = {
-  fg: (name: ThemeColor, text: string) => fg(name)(text),
-  bg: (name: ThemeColor, text: string) =>
-    paint(() => ({ bg: color(name) }))(text),
+  fg: (name: ThemeColor, text: string) =>
+    piTheme.fg(name === "faint" ? "dim" : name, text),
   hex: (hex: string, text: string) =>
-    paint(() => ({ fg: parseColor(hex) }))(text),
-  bold: paint(() => ({ bold: true })),
-  italic: paint(() => ({ italic: true })),
-  underline: paint(() => ({ underline: true })),
-  strikethrough: paint(() => ({ strikethrough: true })),
+    piTheme.style(text, { bg: parseColor(hex) }),
+  bold: (text: string) => piTheme.bold(text),
   dim: fg("muted"),
-  faint: fg("faint"),
+  faint: fg("dim"),
   accent: fg("accent"),
-  accentBold: fg("accent", true),
+  accentBold: (text: string) => piTheme.bold(piTheme.fg("accent", text)),
   success: fg("success"),
   warning: fg("warning"),
   error: fg("error"),
 };
-
-export function selectListTheme(): SelectListTheme {
-  return {
-    selectedPrefix: theme.accent,
-    selectedText: theme.accentBold,
-    description: theme.dim,
-    scrollInfo: theme.faint,
-    noMatch: theme.dim,
-  };
-}
-
-export function settingsListTheme(): SettingsListTheme {
-  return {
-    label: (text, selected) => (selected ? theme.accentBold(text) : text),
-    value: (text, selected) =>
-      selected ? theme.accent(text) : theme.dim(text),
-    description: theme.dim,
-    cursor: theme.accent("› "),
-    hint: theme.faint,
-  };
-}
-
-function highlight(code: string, lang?: string): string[] {
-  const lines = lang ? highlightCode(code, lang) : undefined;
-  if (!lines) return code.split("\n");
-  return lines.map((spans) =>
-    spans.map((span) => theme.hex(span.color, span.text)).join(""),
-  );
-}
-
-export function markdownTheme(): MarkdownTheme {
-  return {
-    highlightCode: highlight,
-    heading: theme.accentBold,
-    link: (text) => theme.underline(theme.accent(text)),
-    linkUrl: theme.faint,
-    code: theme.success,
-    codeBlock: (text) => text,
-    codeBlockBorder: theme.faint,
-    quote: theme.dim,
-    quoteBorder: theme.faint,
-    hr: theme.faint,
-    listBullet: theme.accent,
-    bold: theme.bold,
-    italic: theme.italic,
-    strikethrough: theme.strikethrough,
-    underline: theme.underline,
-  };
-}
-
 export function rule(label: string, width: number, style: Paint = theme.dim) {
   const room = Math.max(0, width - 4);
   const text = label ? truncateToWidth(` ${label} `, room, "…") : "";
   const fill = Math.max(0, width - 2 - visibleWidth(text));
-  return theme.faint("──") + style(text) + theme.faint("─".repeat(fill));
-}
-
-export function justify(left: string, right: string, width: number): string {
-  const room = width - visibleWidth(right) - 2;
-  if (room < 4) return truncateToWidth(left || right, width, "…");
-  const fit = truncateToWidth(left, room, "…");
-  const gap = width - visibleWidth(fit) - visibleWidth(right);
-  return fit + " ".repeat(gap) + right;
+  return (
+    theme.faint("──") +
+    style(text) +
+    (new DynamicBorder(theme.faint).render(fill)[0] ?? "")
+  );
 }
