@@ -235,7 +235,7 @@ log="$(git rev-parse --git-dir)/memory-repository-push.log"
 (
   {
     printf '\\n--- %s %s on %s ---\\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$(git rev-parse --short HEAD)" "$branch"
-    git push --quiet "$url" "$branch":"$branch" 2>&1
+    GIT_TERMINAL_PROMPT=0 GCM_INTERACTIVE=never GIT_ASKPASS= SSH_ASKPASS= git push --quiet "$url" "$branch":"$branch" 2>&1
     echo "exit=$?"
   } >> "$log" 2>&1
 ) &

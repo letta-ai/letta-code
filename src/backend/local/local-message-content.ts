@@ -1,5 +1,6 @@
 import { isRecord } from "@/utils/type-guards";
 import type { LocalImageContent } from "./local-message";
+
 export function textContent(text: string) {
   return [{ type: "text" as const, text }];
 }
@@ -39,13 +40,4 @@ export function textFromContent(content: unknown): string {
   }
   if (content === undefined || content === null) return "";
   return JSON.stringify(content);
-}
-
-export function parseToolInput(input: unknown): unknown {
-  if (typeof input !== "string") return input ?? {};
-  try {
-    return JSON.parse(input) as unknown;
-  } catch {
-    return input;
-  }
 }

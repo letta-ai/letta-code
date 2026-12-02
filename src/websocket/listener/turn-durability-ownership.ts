@@ -55,15 +55,23 @@ export function createTurnDurabilityOwnership() {
   const executingToolCallIds = new Set<string>();
   const needsUserInputToolCallIds = new Set<string>();
   const durableInputIdentities = new Map<string, InputIdentity>();
+  let actingUserId: string | null | undefined;
   const terminalConsumerIds = new Set<string>();
   return {
     terminalTurnId: `turn-${randomUUID()}`,
     recordInput(
       input: Pick<
         IncomingMessage,
-        "durableInputIdentities" | "terminalConsumerIds"
+        | "durableInputIdentities"
+        | "terminalConsumerIds"
+        | "actingUserId"
+        | "suppressActingUserFallback"
       >,
+      inputActor: string | null | undefined = input.suppressActingUserFallback
+        ? null
+        : input.actingUserId,
     ): void {
+      actingUserId = inputActor;
       for (const identity of input.durableInputIdentities ?? []) {
         durableInputIdentities.set(
           `${identity.domain}\0${identity.id}`,
@@ -73,6 +81,9 @@ export function createTurnDurabilityOwnership() {
       for (const consumerId of input.terminalConsumerIds ?? []) {
         terminalConsumerIds.add(consumerId);
       }
+    },
+    get actingUserId() {
+      return actingUserId;
     },
     get durableInputIdentities(): InputIdentity[] {
       return [...durableInputIdentities.values()];

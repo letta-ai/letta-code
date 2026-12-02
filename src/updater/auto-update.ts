@@ -25,6 +25,7 @@ import { trackBoundaryError } from "@/telemetry/error-reporting";
 import {
   getOwnProcessStartTime,
   isSameProcessRunning,
+  processIdentityOf,
 } from "@/utils/process-liveness";
 import { getVersion } from "@/version";
 
@@ -412,15 +413,11 @@ function readUpdateLockOwner(
     const raw = readFileSync(lockPath, "utf8");
     try {
       const parsed = JSON.parse(raw) as Partial<UpdateLockOwner>;
-      if (
-        typeof parsed.pid === "number" &&
-        typeof parsed.createdAt === "number"
-      ) {
+      const identity = processIdentityOf(parsed);
+      if (identity && typeof parsed.createdAt === "number") {
         return {
           owner: {
-            pid: parsed.pid,
-            started:
-              typeof parsed.started === "string" ? parsed.started : undefined,
+            ...identity,
             createdAt: parsed.createdAt,
           },
           raw,
@@ -478,10 +475,11 @@ function takeOverStaleLock(lockPath: string, staleRaw: string): boolean {
 export async function acquireUpdateLock(
   lockPath: string,
 ): Promise<(() => void) | null> {
-  const started = (await getOwnProcessStartTime()) ?? undefined;
   const contents = JSON.stringify({
-    pid: process.pid,
-    started,
+    ...processIdentityOf({
+      pid: process.pid,
+      started: await getOwnProcessStartTime(),
+    }),
     createdAt: Date.now(),
     nonce: randomUUID(),
   });
