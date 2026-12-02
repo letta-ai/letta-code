@@ -1,4 +1,4 @@
-import { runPostTurnMemorySync } from "@/reminders/memory-git-sync";
+import { runPostTurnMemorySyncBounded } from "@/agent/memory-post-turn-sync";
 import { settingsManager } from "@/settings-manager";
 import { isMemoryUnavailable } from "@/utils/memory-access";
 import { releaseChannelRuntimeToolsForTurn } from "./channel-runtime-tools";
@@ -48,7 +48,7 @@ export async function runListenerTurnCleanup(params: {
   });
 
   if (agentId) {
-    await runPostTurnMemorySync({
+    await runPostTurnMemorySyncBounded({
       conversationId,
       agentId,
       isEnabled: (id) =>
@@ -57,8 +57,6 @@ export async function runListenerTurnCleanup(params: {
       onMemoryPushed: () => {
         const transport = runtime.listener.transport ?? runtime.listener.socket;
         if (!transport || !isListenerTransportOpen(transport)) return;
-        // Direct file edits bypass the memory tool's notification. Wait for
-        // the push so readers fetch the new remote contents, not the old ones.
         emitProtocolV2Message(
           transport,
           runtime,

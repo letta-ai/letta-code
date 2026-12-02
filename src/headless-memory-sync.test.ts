@@ -1,0 +1,347 @@
+import { describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import {
+  chmodSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { initGitRepo, runTestGit } from "@/test-utils/temp-git-repo";
+import { createIsolatedCliTestEnv } from "@/test-utils/test-process-env";
+
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const AGENT_ID = "agent-headless-memory-sync-test";
+
+const FIXTURE = `
+import { writeFileSync } from "node:fs";
+import { __testSetBackend } from "./src/backend";
+import { __testOverrideGetClient } from "./src/backend/api/client";
+import { setConfiguredBackendMode } from "./src/backend/backend-mode";
+import { FakeHeadlessBackend } from "./src/backend/dev/fake-headless-backend";
+import { createAssistantMessageStream } from "./src/backend/dev/headless-turn-executor";
+import { parseCliArgs } from "./src/cli/args";
+import { handleHeadlessCommand } from "./src/headless";
+import { settingsManager } from "./src/settings-manager";
+import { backgroundTasks } from "./src/tools/impl/process_manager";
+
+await settingsManager.reset();
+await settingsManager.initialize();
+const agentId = process.env.TEST_AGENT_ID;
+const mode = process.env.TEST_MODE;
+const markerPath = process.env.TEST_MARKER_PATH;
+settingsManager.setMemfsEnabled(agentId, true);
+__testOverrideGetClient(async () => ({
+  apiKey: "test-token",
+  agents: {
+    retrieve: async () => ({ id: agentId, tags: ["git-memory-enabled"] }),
+    update: async () => ({ id: agentId, tags: ["git-memory-enabled"] }),
+    recompile: async () => "",
+  },
+}));
+globalThis.fetch = async (input) => {
+  if (String(input).endsWith("/repositories")) {
+    return Response.json({ repositories: [] });
+  }
+  throw new Error("Unexpected fetch: " + String(input));
+};
+
+const backend = new FakeHeadlessBackend(agentId, {
+  async execute() {
+    return createAssistantMessageStream();
+  },
+});
+Object.assign(backend.capabilities, {
+  remoteMemfs: true,
+  localMemfs: false,
+  promptRecompile: false,
+});
+setConfiguredBackendMode("api");
+__testSetBackend(backend);
+
+const controller = new AbortController();
+const state = { memoryTaskFinished: false, memoryTaskAborted: false };
+controller.signal.addEventListener("abort", () => {
+  state.memoryTaskAborted = true;
+  writeFileSync(markerPath, JSON.stringify(state));
+});
+const completion =
+  mode === "one-shot"
+    ? new Promise((resolve) => {
+        setTimeout(() => {
+          state.memoryTaskFinished = true;
+          writeFileSync(markerPath, JSON.stringify(state));
+          resolve();
+        }, 250);
+      })
+    : new Promise(() => {});
+
+backgroundTasks.set("memory-sync-test-task", {
+  description: "Background memory repair",
+  subagentType: "memory",
+  subagentId: "memory-sync-test-task",
+  status: "running",
+  outputFile: "",
+  startTime: new Date(),
+  runtimeScope: { agentId, conversationId: "default" },
+  abortController: controller,
+  completion,
+});
+writeFileSync(markerPath, JSON.stringify(state));
+
+const argv =
+  mode === "one-shot"
+    ? [
+        "bun",
+        "letta",
+        "--agent",
+        agentId,
+        "--conversation",
+        "default",
+        "-p",
+        "Say hello",
+        "--output-format",
+        "text",
+        "--memfs-startup",
+        "skip",
+        "--no-mods",
+      ]
+    : [
+        "bun",
+        "letta",
+        "--agent",
+        agentId,
+        "--conversation",
+        "default",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--memfs-startup",
+        "skip",
+        "--no-mods",
+      ];
+
+await handleHeadlessCommand(parseCliArgs(argv, true), undefined, undefined, undefined, false);
+`;
+
+function git(cwd: string, args: string[]): string {
+  return runTestGit(cwd, args);
+}
+
+function setupMemoryRepo(home: string, agentId: string) {
+  const remote = join(home, "remote.git");
+  const memoryDir = join(home, ".letta", "agents", agentId, "memory");
+  mkdirSync(memoryDir, { recursive: true });
+  git(home, ["init", "--bare", remote]);
+  const repo = initGitRepo(memoryDir);
+  writeFileSync(join(memoryDir, "note.md"), "base\n", "utf8");
+  repo.git("add", "note.md");
+  repo.git("commit", "-m", "initial");
+  repo.git("remote", "add", "origin", remote);
+  repo.git("push", "-u", "origin", "main");
+  git(remote, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+
+  writeFileSync(join(memoryDir, "pending.md"), "pending commit\n", "utf8");
+  repo.git("add", "pending.md");
+  repo.git("commit", "-m", "pending memory commit");
+  return { remote, memoryDir };
+}
+
+describe("headless memory sync waiting and exit behavior", () => {
+  test("one-shot headless waits for sync and running repairs and prints plain-text stderr on failure", async () => {
+    const home = mkdtempSync(join(tmpdir(), "letta-headless-oneshot-sync-"));
+    try {
+      const { remote } = setupMemoryRepo(home, AGENT_ID);
+      const countFile = join(remote, "pre-receive-count");
+      const hookPath = join(remote, "hooks", "pre-receive");
+      writeFileSync(
+        hookPath,
+        `#!/bin/sh\necho x >> "${countFile.replace(/\\/g, "/")}"\necho "rejected by remote" >&2\nexit 1\n`,
+        "utf8",
+      );
+      chmodSync(hookPath, 0o755);
+
+      const markerPath = join(home, "task-state.json");
+      const child = spawn(
+        process.execPath,
+        [
+          "--loader=.md:text",
+          "--loader=.mdx:text",
+          "--loader=.txt:text",
+          "--eval",
+          FIXTURE,
+        ],
+        {
+          cwd: REPO_ROOT,
+          env: createIsolatedCliTestEnv({
+            HOME: home,
+            LETTA_CONFIG_DIR: join(home, ".letta"),
+            USER_CWD: home,
+            LETTA_API_KEY: "test-token",
+            LETTA_SKIP_KEYCHAIN_CHECK: "1",
+            LETTA_DISABLE_MODS: "1",
+            TEST_AGENT_ID: AGENT_ID,
+            TEST_MODE: "one-shot",
+            TEST_MARKER_PATH: markerPath,
+          }),
+          stdio: ["ignore", "pipe", "pipe"],
+        },
+      );
+
+      let stderr = "";
+      child.stderr.setEncoding("utf8").on("data", (chunk) => {
+        stderr += chunk;
+      });
+      const exitCode = await new Promise<number | null>((resolveExit) => {
+        child.once("close", (code) => resolveExit(code));
+      });
+
+      expect(exitCode).toBe(0);
+      expect(stderr).toContain("push_failed");
+      expect(stderr).not.toContain("<system-reminder>");
+      expect(readFileSync(countFile, "utf8").trim().split("\n")).toHaveLength(
+        1,
+      );
+      const marker = JSON.parse(readFileSync(markerPath, "utf8")) as {
+        memoryTaskFinished: boolean;
+        memoryTaskAborted: boolean;
+      };
+      expect(marker.memoryTaskFinished).toBe(true);
+      expect(marker.memoryTaskAborted).toBe(false);
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  test("bidirectional headless caps hanging sync at 8 seconds and exits without cancelling running repairs", async () => {
+    const home = mkdtempSync(join(tmpdir(), "letta-headless-bidi-sync-"));
+    let pushRequests = 0;
+    const sockets = new Set<import("node:net").Socket>();
+    const server = createServer((req, _res) => {
+      if (req.url?.includes("git-receive-pack")) pushRequests += 1;
+    });
+    server.on("connection", (socket) => {
+      sockets.add(socket);
+      socket.once("close", () => sockets.delete(socket));
+    });
+    await new Promise<void>((resolveListen, reject) => {
+      server.once("error", reject);
+      server.listen(0, "127.0.0.1", resolveListen);
+    });
+
+    try {
+      const address = server.address();
+      if (!address || typeof address === "string") {
+        throw new Error("Expected TCP address");
+      }
+      const { memoryDir } = setupMemoryRepo(home, AGENT_ID);
+      git(memoryDir, [
+        "remote",
+        "set-url",
+        "origin",
+        `http://127.0.0.1:${address.port}/repo.git`,
+      ]);
+
+      const markerPath = join(home, "task-state.json");
+      const startedAt = Date.now();
+      const child = spawn(
+        process.execPath,
+        [
+          "--loader=.md:text",
+          "--loader=.mdx:text",
+          "--loader=.txt:text",
+          "--eval",
+          FIXTURE,
+        ],
+        {
+          cwd: REPO_ROOT,
+          env: createIsolatedCliTestEnv({
+            HOME: home,
+            LETTA_CONFIG_DIR: join(home, ".letta"),
+            USER_CWD: home,
+            LETTA_API_KEY: "test-token",
+            LETTA_SKIP_KEYCHAIN_CHECK: "1",
+            LETTA_DISABLE_MODS: "1",
+            TEST_AGENT_ID: AGENT_ID,
+            TEST_MODE: "bidirectional",
+            TEST_MARKER_PATH: markerPath,
+          }),
+          stdio: ["pipe", "pipe", "pipe"],
+        },
+      );
+
+      let stdout = "";
+      let stderr = "";
+      let sentFirst = false;
+      let results = 0;
+      let buffer = "";
+      child.stdout.setEncoding("utf8").on("data", (chunk) => {
+        stdout += chunk;
+        buffer += chunk;
+        while (buffer.includes("\n")) {
+          const idx = buffer.indexOf("\n");
+          const line = buffer.slice(0, idx);
+          buffer = buffer.slice(idx + 1);
+          try {
+            const event = JSON.parse(line) as {
+              type?: string;
+              subtype?: string;
+            };
+            if (
+              !sentFirst &&
+              event.type === "system" &&
+              event.subtype === "init"
+            ) {
+              sentFirst = true;
+              child.stdin.write(
+                `${JSON.stringify({ type: "user", message: { role: "user", content: "Turn 1" } })}\n`,
+              );
+            } else if (event.type === "result") {
+              results += 1;
+              if (results === 1) {
+                child.stdin.write(
+                  `${JSON.stringify({ type: "user", message: { role: "user", content: "Turn 2" } })}\n`,
+                );
+              } else if (results === 2) {
+                child.stdin.end();
+              }
+            }
+          } catch {}
+        }
+      });
+      child.stderr.setEncoding("utf8").on("data", (chunk) => {
+        stderr += chunk;
+      });
+
+      const exitCode = await new Promise<number | null>((resolveExit) => {
+        child.once("close", (code) => resolveExit(code));
+      });
+      const elapsedMs = Date.now() - startedAt;
+
+      expect(exitCode, stdout + stderr).toBe(0);
+      expect(results).toBe(2);
+      expect(pushRequests).toBeGreaterThanOrEqual(1);
+      expect(elapsedMs).toBeGreaterThanOrEqual(7_000);
+      expect(elapsedMs).toBeLessThan(25_000);
+      expect(stderr).not.toContain("push_failed");
+      const marker = JSON.parse(readFileSync(markerPath, "utf8")) as {
+        memoryTaskFinished: boolean;
+        memoryTaskAborted: boolean;
+      };
+      expect(marker.memoryTaskAborted).toBe(false);
+      expect(marker.memoryTaskFinished).toBe(false);
+    } finally {
+      for (const socket of sockets) socket.destroy();
+      await new Promise<void>((resolveClose) =>
+        server.close(() => resolveClose()),
+      );
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 30_000);
+});

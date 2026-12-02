@@ -449,6 +449,48 @@ function pendingRead() {
   };
 }
 
+test.each([false, true])(
+  "listener failure before any run reports available detail (detail present: %s)",
+  async (hasDetail) => {
+    const wire = transport();
+    await expect(
+      launchListenerConversation(
+        {
+          connectionId: "conn-target",
+          scope,
+          content: "hello",
+          settings,
+          mode: "standard",
+          backend,
+        },
+        {
+          client: wire.client,
+          enqueue: async (input) => receipt(input.clientMessageId),
+          latestSuperRun: async () => ({
+            id: "sr",
+            status: "ERR",
+            cancelled_at: null,
+            errored_at: "now",
+            completed_at: null,
+            ...(hasDetail
+              ? {
+                  error: {
+                    code: "delivery_failed",
+                    message: "Listener unavailable",
+                  },
+                }
+              : {}),
+          }),
+        },
+      ),
+    ).rejects.toThrow(
+      hasDetail
+        ? /^Accepted send sr failed before a run was observed: Listener unavailable$/
+        : /^Accepted send sr failed before a run was observed$/,
+    );
+  },
+);
+
 test.each(["run", "messages", "super-run"] as const)(
   "cancel interrupts a pending %s read without aborting cancellation requests",
   async (stage) => {
@@ -459,8 +501,6 @@ test.each(["run", "messages", "super-run"] as const)(
       async (input: { clientMessageId: string }, signal?: AbortSignal) => {
         expect(signal?.aborted).toBe(false);
         expect(signal).not.toBe(stop.signal);
-        // A final answer is already complete when its message read stalls. Prove
-        // cancellation reaches the server, even if that request itself fails.
         if (stage === "messages") throw new Error("cancel request reached");
         return {
           client_message_id: input.clientMessageId,
@@ -641,8 +681,6 @@ test("initial assignment identity survives enqueue without leaking into later la
 });
 
 test("noWait returns a receipt for a tracked Agent launch", async () => {
-  // The Agent tool's child uses this: it configures the listener, submits,
-  // and exits. The parent process follows the remote turn from the receipt.
   const wire = transport();
   const retrieveRun = mock(backend.retrieveRun);
   const listRunMessages = mock(async () => [] as Message[]);

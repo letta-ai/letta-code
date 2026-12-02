@@ -99,8 +99,6 @@ export function cleanupListenerConnection(
           (turn.kind === "active" && turn.origin === "message") ||
           conversationRuntime.pendingTerminalDeliveryCount > 0)
       ) {
-        // An App Server client can close immediately after input_accepted.
-        // Its message turn keeps running even when the delivery route is gone.
         conversationRuntime.activeConnectionId = replacement?.id ?? null;
       } else if (!replacement) {
         conversationRuntime.turnLifecycle.requestCancellation({
@@ -113,9 +111,6 @@ export function cleanupListenerConnection(
       queuedMessage,
     ] of conversationRuntime.queuedMessagesByItemId) {
       if (queuedMessage.connectionId === connectionId) {
-        // The accepted payload is process-owned once queued. Detach only the
-        // vanished delivery route; the queue pump will wait for a subscribed
-        // replacement and the durable ledger remains replayable meanwhile.
         conversationRuntime.queuedMessagesByItemId.set(itemId, {
           ...queuedMessage,
           connectionId: undefined,
@@ -186,7 +181,6 @@ export function closeListenerRuntimeConnections(
         typeof socket.once === "function" &&
         typeof socket.removeListener === "function"
       ) {
-        // ws can emit an error after close() while a handshake is still pending.
         const ignoreError = () => {};
         socket.on("error", ignoreError);
         socket.once("close", () => {

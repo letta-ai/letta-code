@@ -1,8 +1,12 @@
 import { readFileSync } from "node:fs";
 import { uptime } from "node:os";
 import {
+  getOwnProcessStartTimeSync,
   getProcessCommand,
+  getProcessStartTimeSync,
   isPidReusedByNonLetta,
+  isSameProcessRunningSync,
+  processIdentityOf,
 } from "@/utils/process-liveness";
 
 interface ProcessIdentity {
@@ -12,19 +16,19 @@ interface ProcessIdentity {
 
 interface PidReuseProbe {
   platform: NodeJS.Platform;
-  /** Epoch ms of the current OS boot. */
   bootTimeMs: () => number;
-  /** The pid's command line, or null when it cannot be determined. */
   getProcessCommand: (pid: number) => string | null;
+  getOwnProcessStartTime: () => string | null;
+  getProcessStartTime?: (pid: number) => string | null;
 }
 
-// Tolerates clock jitter between `started_at` and the uptime-derived boot time.
 const BOOT_TIME_SLACK_MS = 60_000;
 
 const defaultPidReuseProbe: PidReuseProbe = {
   platform: process.platform,
   bootTimeMs: () => Date.now() - uptime() * 1000,
   getProcessCommand,
+  getOwnProcessStartTime: getOwnProcessStartTimeSync,
 };
 
 let pidReuseProbe: PidReuseProbe = defaultPidReuseProbe;
@@ -41,9 +45,6 @@ function readLinuxProcessIdentity(pid: number): ProcessIdentity | null {
       return null;
     }
 
-    // /proc/<pid>/stat wraps the command name in parentheses as field #2.
-    // Everything after that begins at field #3 ("state"), so starttime
-    // (field #22) is offset 19 in the remaining array.
     const fields = stat
       .slice(endCommand + 2)
       .trim()
@@ -57,9 +58,7 @@ function readLinuxProcessIdentity(pid: number): ProcessIdentity | null {
     try {
       bootId =
         readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || null;
-    } catch {
-      // Best effort: boot_id is helpful but not required.
-    }
+    } catch {}
 
     return { startTicks, bootId };
   } catch {
@@ -77,63 +76,69 @@ function readProcessIdentity(pid: number): ProcessIdentity | null {
 export function captureProcessIdentity(pid: number): {
   process_start_ticks: string | null;
   boot_id: string | null;
+  started?: string;
 } {
   const identity = readProcessIdentity(pid);
+  const started = pidReuseProbe.getProcessStartTime
+    ? pidReuseProbe.getProcessStartTime(pid)
+    : pid === process.pid
+      ? pidReuseProbe.getOwnProcessStartTime()
+      : getProcessStartTimeSync(pid);
   return {
     process_start_ticks: identity?.startTicks ?? null,
     boot_id: identity?.bootId ?? null,
+    ...(started ? { started } : {}),
   };
 }
 
 export function isProcessAlive(
   pid: number,
   owner?: {
+    started?: string | null;
     process_start_ticks?: string | null;
     boot_id?: string | null;
     started_at?: string;
   } | null,
 ): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch {
+  const identity = processIdentityOf({ pid, started: owner?.started });
+  if (
+    !isSameProcessRunningSync(
+      identity,
+      pidReuseProbe.getProcessStartTime
+        ? { getProcessStartTime: pidReuseProbe.getProcessStartTime }
+        : undefined,
+    )
+  ) {
     return false;
   }
 
-  // On Linux, compare the persisted process identity as well. This lets us
-  // distinguish "same PID, different process" across container restarts.
   if (owner) {
-    const identity = readProcessIdentity(pid);
-    if (identity) {
+    const procIdentity = readProcessIdentity(pid);
+    if (procIdentity) {
       if (
         owner.boot_id &&
-        identity.bootId &&
-        owner.boot_id !== identity.bootId
+        procIdentity.bootId &&
+        owner.boot_id !== procIdentity.bootId
       ) {
         return false;
       }
       if (
         owner.process_start_ticks &&
-        identity.startTicks &&
-        owner.process_start_ticks !== identity.startTicks
+        procIdentity.startTicks &&
+        owner.process_start_ticks !== procIdentity.startTicks
       ) {
         return false;
       }
     }
   }
 
-  if (owner && pidReuseProbe.platform !== "linux") {
+  if (owner && !identity.started && pidReuseProbe.platform !== "linux") {
     return !isPidReusedSinceBoot(pid, owner.started_at);
   }
 
   return true;
 }
 
-/**
- * Without /proc identity (macOS, Windows), a live pid recorded before the
- * current boot may belong to an unrelated process after a reboot. The boot
- * estimate moves with the wall clock, so it only prompts a closer look: the
- * owner is stale only when its pid is positively identified as non-letta.
- */
 function isPidReusedSinceBoot(pid: number, startedAt?: string): boolean {
   const startedAtMs = startedAt ? Date.parse(startedAt) : Number.NaN;
   if (

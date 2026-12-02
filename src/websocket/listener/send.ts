@@ -35,7 +35,10 @@ import {
   MAX_PRE_STREAM_RECOVERY,
 } from "./constants";
 import { getConversationWorkingDirectory } from "./cwd";
-import { captureNotificationWait } from "./external-tools";
+import {
+  captureNotificationWait,
+  resolveRuntimeToolContextOptions,
+} from "./external-tools";
 import { readInterruptedTurn } from "./interrupted-turn-read";
 import {
   createListenerAgentModContext,
@@ -52,6 +55,7 @@ import {
   drainRecoveryStreamWithEmission,
   isApprovalToolCallDesyncError,
 } from "./recovery";
+import { getRecoveryEligibility } from "./recovery-ownership";
 import { retryApprovalRecoveryRead } from "./recovery-read";
 import { injectQueuedSkillContent } from "./skill-injection";
 import type { ListenerTransport } from "./transport";
@@ -282,14 +286,6 @@ async function tryResumeBusyConversationStream(params: {
   }
 }
 
-/**
- * Attempt to resolve stale pending approvals by fetching them from the backend.
- * Calls whose result was already checkpointed in the interrupted-turn record are
- * resolved with that result; only calls with no recorded result are auto-denied.
- * This is the Phase 3 bounded recovery mechanism. Reusing recorded results also
- * drops any parked pendingInterruptedResults, as recover-recorded-turn does, so
- * stale denials for the same calls are not sent afterward.
- */
 export async function resolveStaleApprovals(
   runtime: ConversationRuntime,
   socket: ListenerTransport,
@@ -371,8 +367,6 @@ export async function resolveStaleApprovals(
   assertCurrentTurnLease();
   let pendingApprovals = resumeData.pendingApprovals || [];
   if (pendingApprovals.length === 0) return null;
-  // Another client may resolve these calls while we prepare or send the
-  // denial; re-read the server and keep only the calls still pending.
   const filterStillPending = async (approvals: typeof pendingApprovals) => {
     const fresh = await getResumeDataImpl(agent, requestedConversationId, {
       includeMessageHistory: false,
@@ -397,6 +391,7 @@ export async function resolveStaleApprovals(
     agent_id: runtime.agentId,
     conversation_id: recoveryConversationId,
   } as const;
+  if ((await getRecoveryEligibility(runtime)) !== "owned") return null;
   const modAdapters = runtime.agentId
     ? await ensureListenerModAdaptersForAgent(runtime.listener, runtime.agentId)
     : [];
@@ -406,6 +401,7 @@ export async function resolveStaleApprovals(
       scope,
       runtime.activeConnectionId ?? undefined,
     ),
+    ...resolveRuntimeToolContextOptions(runtime.listener, scope),
     agentId: runtime.agentId,
     conversationId: recoveryConversationId,
     workingDirectory: recoveryWorkingDirectory,
@@ -432,6 +428,7 @@ export async function resolveStaleApprovals(
   const recoveryActingUserId = recoveryRecord?.actingUserId;
   pendingApprovals = await filterStillPending(pendingApprovals);
   while (pendingApprovals.length > 0) {
+    if ((await getRecoveryEligibility(runtime)) !== "owned") return null;
     assertCurrentTurnLease();
     const recoveryBatchId = resolveRecoveryBatchId(runtime, pendingApprovals);
     if (!recoveryBatchId) {
@@ -440,8 +437,6 @@ export async function resolveStaleApprovals(
       );
     }
     rememberPendingApprovalBatchIds(runtime, pendingApprovals, recoveryBatchId);
-    // A call may have executed before its continuation was lost. Send its
-    // checkpointed result instead of claiming no result was recorded.
     const pendingToolCallIds = pendingApprovals.map(
       (approval) => approval.toolCallId,
     );
@@ -460,7 +455,6 @@ export async function resolveStaleApprovals(
         pendingToolCallIds.includes(result.tool_call_id),
       )
     ) {
-      // These saved results replace any parked stale denials for the batch.
       runtime.pendingInterruptedResults = null;
       runtime.pendingInterruptedContext = null;
       runtime.pendingInterruptedToolCallIds = null;
@@ -508,8 +502,6 @@ export async function resolveStaleApprovals(
           authorityGuard: deps.authorityGuard,
         },
       ).catch(async (sendError: unknown) => {
-        // If the server rejected the denial because nothing is pending
-        // anymore, recovery is done; otherwise surface the original error.
         assertCurrentTurnLease();
         const stillPending = await filterStillPending(pendingApprovals).catch(
           () => null,
@@ -546,8 +538,6 @@ export async function resolveStaleApprovals(
       if (drainResult.stopReason !== "requires_approval") {
         return drainResult;
       }
-      // This round is resolved; drop its batch mapping so the next round's
-      // approvals get their own batch instead of looking ambiguous.
       clearPendingApprovalBatchIds(runtime, pendingApprovals);
       pendingApprovals = drainResult.approvals || [];
     } finally {
@@ -556,10 +546,6 @@ export async function resolveStaleApprovals(
   }
   return null;
 }
-/**
- * Wrap sendMessageStream with pre-stream error handling (retry/recovery).
- * Mirrors headless bidirectional mode's pre-stream error handling.
- */
 export async function sendMessageStreamWithRetry(
   conversationId: string,
   messages: Parameters<typeof sendMessageStream>[1],

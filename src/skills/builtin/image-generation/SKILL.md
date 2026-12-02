@@ -88,16 +88,23 @@ read `billing.credits_charged` from the saved response.
 | `markup_image` | string | Optional (OpenAI edits). Base64 data URL of a transparent annotation layer marking where to change the first input image. |
 | `seed` | int | Optional. |
 
-| Provider | Default model | Use for |
-|----------|---------------|---------|
-| `flux` | `flux-2-pro` | Default for normal text-to-image. High-quality general image generation; commonly returns signed URLs. |
-| `gemini` | `gemini-3-pro-image` | Strong prompt adherence, image editing/remix. |
-| `openai` | `gpt-image-2.6-flare` | Photoreal output, explicit `size`/`quality`, animated GIFs, SVG vectors, markup-guided edits. Use `gpt-image-2.6-sunburst` for detailed work and consistency across edits. |
+## Choose a model for the task
 
-Default to `flux` for normal text-to-image requests. Use `gemini` when the user
-provides input images or wants image editing/remix. Use `openai` when the user
-wants photoreal output, a specific size/quality, an animated GIF, an SVG, or an
-edit guided by a marked-up region.
+These choices reflect models tested as of November 2026; image models change often.
+
+- For fast, general text-to-image work, use `openai` with
+  `model: "gpt-image-2.6-flare"` (the OpenAI default). `quality: "low"` is the
+  quickest and cheapest; `"medium"` is sharper and follows constraints such as
+  "no text" more reliably.
+- For edits, multiple reference images, a real person's face, or dense detail,
+  use `openai` with `model: "gpt-image-2.6-sunburst"` (`quality: "high"`, or
+  `"xhigh"` when fine skin and hair detail matter). It holds identity across
+  edits best.
+- `flux` (`model: "flux-2-pro"`) and `gemini` (`model: "gemini-3-pro-image"`)
+  are optional alternatives when face consistency isn't needed; both can drift
+  faces.
+- Explicit size and quality, animated GIFs, SVG vectors and markup-guided
+  edits are `openai` only.
 
 ## Response
 
@@ -118,8 +125,18 @@ your local image file immediately because signed URLs expire. If OpenAI returns 
 ## Editing / remixing images
 
 Pass source images in `input_images` as base64 **data URLs**
-(`data:<mime>;base64,<data>`) and describe the edit in `prompt`. Gemini handles
-multi-image edits well. To build a data URL from a local file:
+(`data:<mime>;base64,<data>`) and describe the edit in `prompt`.
+
+Treat an edit as one full generation and post the model's whole output. Never
+paste or blend a generated piece onto the original: lighting and scale can
+mismatch. To fix one part, run another full edit with the previous output as
+the input and say what to keep.
+
+For a picture of yourself, pass your canonical headshot and full-body reference
+images (often shipped in another skill's `assets/` folder), even if that skill
+isn't loaded.
+
+To build a data URL from a local file:
 
 ```bash
 DATA_URL="data:image/png;base64,$(base64 < input.png | tr -d '\n')"
@@ -138,6 +155,19 @@ and refine one thing at a time.
    texture. Say "photorealistic" or "real photograph" when that's the goal.
    Camera terms ("35mm film, 50mm lens, shallow depth of field") are appearance
    cues. For moody scenes, give scale, atmosphere and color, not just mood words.
+   For a candid photo or selfie of a real person, a camera name alone is a loose
+   cue and a minimal prompt falls back to glossy HDR, warm golden grading and a
+   posed stare. Name a current flagship phone camera ("shot on an iPhone 18 Pro
+   Max front camera") but skip sharpness hype ("razor-sharp focus", "crisp clean
+   skin detail"), which pushes the model back toward a glossy 3D-render look. Ask
+   for lighting that matches the real sources in that setting (window, lamps,
+   overheads, street light) with their natural contrast, uneven shadows and true
+   color temperature. Shadows, exposure and backlighting must follow the visible
+   sources, with no invisible front fill: a window or lamp behind the subject
+   leaves the face backlit and shadowed, and overhead fixtures cast real
+   downward shadows. Exclude studio fill, over-lifted HDR shadows, golden color
+   grading and harsh direct flash. Ask for a relaxed, slightly off-axis pose
+   and a natural expression rather than a stiff straight-on stare.
 3. **Specify people and actions.** Body framing, scale, gaze and interaction:
    "full body visible, feet included", "looking down at the open book".
 4. **Exact text goes in quotes**, with position, typography and how many times

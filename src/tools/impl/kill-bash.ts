@@ -7,10 +7,11 @@ import {
   scheduleBackgroundProcessCleanup,
 } from "./process_manager.js";
 
-export function killBackgroundProcess(shell_id: string): boolean {
+export function killBackgroundProcess(
+  shell_id: string,
+  onMonitorStopped?: () => void,
+): boolean {
   const proc = backgroundProcesses.get(shell_id);
-  // Monitors and workflows keep their entry after a stop so their status and
-  // output file remain available; only a running one can be killed.
   const retainsEntry =
     proc?.kind === "monitor" ||
     proc?.kind === "workflow" ||
@@ -21,8 +22,6 @@ export function killBackgroundProcess(shell_id: string): boolean {
   const previousStatus = proc.status;
   const previousNotificationSuppression = proc.completionNotificationSuppressed;
   try {
-    // The kill below still fires the child's "exit" event; suppress the
-    // completion notification so a deliberate stop does not wake the agent.
     proc.completionNotificationSuppressed = true;
     if (proc.kind === "monitor") proc.monitorEndStatus = "stopped";
     if (retainsEntry) {
@@ -37,12 +36,22 @@ export function killBackgroundProcess(shell_id: string): boolean {
     } else {
       backgroundProcesses.delete(shell_id);
     }
-    notifyBackgroundProcessStateChanged(proc.runtimeScope);
-    return true;
+    if (proc.kind !== "monitor") {
+      notifyBackgroundProcessStateChanged(proc.runtimeScope);
+      return true;
+    }
   } catch {
     proc.monitorEndStatus = undefined;
     proc.status = previousStatus;
     proc.completionNotificationSuppressed = previousNotificationSuppression;
     return false;
   }
+  try {
+    onMonitorStopped?.();
+  } finally {
+    queueMicrotask(() =>
+      notifyBackgroundProcessStateChanged(proc.runtimeScope),
+    );
+  }
+  return true;
 }

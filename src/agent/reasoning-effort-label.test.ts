@@ -1,44 +1,31 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
+import { models } from "@/agent/model-catalog";
+import { setupRuntimeModelCatalogFixture } from "@/test-utils/runtime-model-catalog";
 import {
   catalogHasDistinctMaxTier,
-  formatXhighEffortLabel,
-} from "@/agent/reasoning-effort-label";
-import { setupRuntimeModelCatalogFixture } from "@/test-utils/runtime-model-catalog";
+  formatReasoningEffortTag,
+} from "./reasoning-effort-label";
 
 setupRuntimeModelCatalogFixture();
 
-describe("catalogHasDistinctMaxTier", () => {
-  test("is true for GPT-5.6 Sol ChatGPT which has a max tier", () => {
-    expect(
-      catalogHasDistinctMaxTier({
-        modelLabel: "GPT-5.6 Sol (ChatGPT)",
-        modelHandle: "chatgpt-plus-pro/gpt-5.6-sol",
-      }),
-    ).toBe(true);
-  });
-
-  test("is false for Opus 4.6 which only exposes xhigh", () => {
-    expect(
-      catalogHasDistinctMaxTier({
-        modelLabel: "Opus 4.6",
-        modelHandle: "anthropic/claude-opus-4-6",
-      }),
-    ).toBe(false);
-  });
-
-  test("is true for Fable 5 and Opus 4.7+ which have a max tier", () => {
-    expect(catalogHasDistinctMaxTier({ modelLabel: "Fable 5" })).toBe(true);
-    expect(catalogHasDistinctMaxTier({ modelLabel: "Opus 4.7" })).toBe(true);
-    expect(catalogHasDistinctMaxTier({ modelLabel: "Opus 4.8" })).toBe(true);
-  });
+test("labels xhigh as max only when the model has no distinct max tier", () => {
+  expect(formatReasoningEffortTag("xhigh", false)).toBe("max");
+  expect(formatReasoningEffortTag("xhigh", true)).toBe("xhigh");
+  expect(formatReasoningEffortTag("xhigh")).toBe("xhigh");
+  expect(formatReasoningEffortTag("max", true)).toBe("max");
+  expect(formatReasoningEffortTag("high", false)).toBe("high");
 });
 
-describe("formatXhighEffortLabel", () => {
-  test("uses Extra High when max is a distinct tier", () => {
-    expect(formatXhighEffortLabel(true)).toBe("Extra High");
+test("recognizes a distinct max tier by either catalog display label", () => {
+  models.push({
+    id: "test-model-max",
+    handle: "provider/test-model",
+    label: "Test Model",
+    shortLabel: "Test",
+    description: "Test model with a distinct max tier",
+    updateArgs: { reasoning_effort: "max" },
   });
-
-  test("uses Max when xhigh is the top tier", () => {
-    expect(formatXhighEffortLabel(false)).toBe("Max");
-  });
+  expect(catalogHasDistinctMaxTier({ modelLabel: "Test Model" })).toBe(true);
+  expect(catalogHasDistinctMaxTier({ modelLabel: "Test" })).toBe(true);
+  expect(catalogHasDistinctMaxTier({ modelLabel: "Unknown" })).toBe(false);
 });

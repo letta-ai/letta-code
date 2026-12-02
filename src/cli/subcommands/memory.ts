@@ -3,7 +3,8 @@ import { readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { parseArgs } from "node:util";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
-import { getMemoryGitStatus, isGitRepo, pullMemory } from "@/agent/memory-git";
+import { getMemoryGitStatus, isGitRepo } from "@/agent/memory-git";
+import { pullMemory } from "@/agent/memory-sync";
 import { isLocalBackendEnvEnabled } from "@/backend/local/paths";
 import { settingsManager } from "@/settings-manager";
 import { runMemoryTokensAction } from "./memory-tokens";
@@ -151,8 +152,6 @@ export async function runMemorySubcommand(
 
   const agentId = getAgentId(parsed.values.agent, parsed.values["agent-id"]);
 
-  // `tokens` has its own input resolution (--memory-dir / $MEMORY_DIR first,
-  // then falls back to agent id). Short-circuit before the agent-id hard check.
   if (action === "tokens") {
     return runMemoryTokensAction({
       memoryDir: parsed.values["memory-dir"],
@@ -221,9 +220,6 @@ export async function runMemorySubcommand(
         );
         return 0;
       }
-      // Subcommands run before the main CLI bootstrap, so settings are not yet
-      // initialized. `pullMemory` resolves the backend auth token through
-      // `getSettings()`, which throws "Settings not initialized" otherwise.
       await (deps.initializeSettings ?? (() => settingsManager.initialize()))();
       const result = await (deps.pullMemory ?? pullMemory)(agentId);
       console.log(JSON.stringify(result, null, 2));

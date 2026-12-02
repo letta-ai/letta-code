@@ -19,6 +19,23 @@ const CONFIG: SdkSpawnerConfig = {
   resolveModel: (id) => (id === "sonnet" ? "anthropic/claude-sonnet-5" : null),
 };
 
+const GOOGLE_HIGH_EFFORT = {
+  reasoning: { reasoning_effort: "high" },
+  thinking_config: { thinking_level: "HIGH" },
+};
+
+function usage(total: number, promptTokens?: number): SdkStreamMessage {
+  return {
+    type: "stream_event",
+    event: {
+      message_type: "usage_statistics",
+      total_tokens: total,
+      prompt_tokens: promptTokens,
+      completion_tokens: 0,
+    },
+  };
+}
+
 function request(options: SubagentRequest["options"] = {}): SubagentRequest {
   return { prompt: "inspect the repository", options, callIndex: 0 };
 }
@@ -38,7 +55,6 @@ function completedQuery(
   };
 }
 
-/** A client that records query options and answers with `messages`. */
 function fakeClient(messages: SdkStreamMessage[]): SdkClient & {
   calls: Array<{ prompt: string; options: Record<string, unknown> }>;
 } {
@@ -52,12 +68,6 @@ function fakeClient(messages: SdkStreamMessage[]): SdkClient & {
   };
 }
 
-/**
- * Mirror the SDK's `toolInputFromArguments()`: a fragment that is already an
- * object (or parses as one) passes through, otherwise the raw fragment is
- * wrapped as `{ raw }`. This is the partial `toolInput` the guard sees on every
- * streamed `tool_call` message.
- */
 function partialToolInput(fragment: string): Record<string, unknown> {
   try {
     const parsed = JSON.parse(fragment);
@@ -68,12 +78,6 @@ function partialToolInput(fragment: string): Record<string, unknown> {
   return { raw: fragment };
 }
 
-/**
- * Replay the real streamed shape: the SDK emits one `tool_call` message per
- * argument fragment (see `transformStreamDelta`), each carrying a *partial*
- * `toolInput` plus the raw fragment. Concatenating the raw fragments yields the
- * complete argument JSON.
- */
 function streamedToolCall(
   id: string,
   name: string,
@@ -130,13 +134,22 @@ describe("createSdkSpawner", () => {
     const client = fakeClient([
       { type: "result", success: true, result: "done" },
     ]);
-    const outcome = await createSdkSpawner(client, {
+    const parentModelSettings = {
+      temperature: 0.2,
+      reasoning_effort: "medium",
+      effort: "high",
+      reasoning: Object.freeze({ reasoning_effort: "max" }),
+      thinking: { type: "disabled" },
+    };
+    const spawner = createSdkSpawner(client, {
       ...CONFIG,
       cwd: "/repo",
       permissionMode: "strict",
-      parentModelSettings: { temperature: 0.2, reasoning_effort: "medium" },
+      localModelCatalog: true,
+      parentModelSettings: Object.freeze(parentModelSettings),
       parentContextWindowLimit: 64_000,
-    })(
+    });
+    const outcome = await spawner(
       request({
         label: "review:a",
         effort: "low",
@@ -161,14 +174,56 @@ describe("createSdkSpawner", () => {
       toolset: { base: "none", include: ["Read"] },
       skillSources: [],
       cwd: "/repo",
-      modelSettings: { temperature: 0.2, reasoning_effort: "low" },
       contextWindowLimit: 64_000,
       disableMemoryGuard: true,
+    });
+    expect(client.calls[0]?.options.modelSettings).toEqual({
+      temperature: 0.2,
+      reasoning_effort: "low",
     });
     expect(String(client.calls[0]?.options.system)).toContain(
       "Only look at src/.",
     );
+    await spawner(request(), new AbortController().signal);
+    expect(client.calls[1]?.options.modelSettings).toEqual(parentModelSettings);
   });
+
+  test.each([
+    ["anthropic/claude-sonnet-5", "anthropic", { effort: "high" }],
+    ["lc-bedrock/claude-sonnet-5", "bedrock", { effort: "high" }],
+    ["lc-moonshot/kimi-k2.5", "moonshot", { reasoning_effort: "high" }],
+    ["lc-zai/glm-5.3", "zai", { reasoning_effort: "high" }],
+    ["lc-xai/grok-4", "xai", { reasoning: { reasoning_effort: "high" } }],
+    [
+      "openai/gpt-5.6-luna",
+      "openai",
+      { reasoning: { reasoning_effort: "high" } },
+    ],
+    [
+      "lc-openrouter/anthropic/claude-sonnet-5",
+      "openrouter",
+      { reasoning: { reasoning_effort: "high" } },
+    ],
+    ["lc-gemini/gemini-2.5-pro", "google_ai", GOOGLE_HIGH_EFFORT],
+    ["google_vertex/gemini-2.5-pro", "google_vertex", GOOGLE_HIGH_EFFORT],
+  ])(
+    "uses the SDK settings for %s",
+    async (model, provider, effortSettings) => {
+      const client = fakeClient([
+        { type: "result", success: true, result: "" },
+      ]);
+      await createSdkSpawner(client, {
+        ...CONFIG,
+        resolveModel: () => model,
+        parentModelSettings: { temperature: 0.2, effort: "low" },
+      })(request({ model, effort: "high" }), new AbortController().signal);
+      expect(client.calls[0]?.options.modelSettings).toEqual({
+        provider_type: provider,
+        parallel_tool_calls: true,
+        ...effortSettings,
+      });
+    },
+  );
 
   test("requests guard bypass for every SDK worker without changing parent settings", async () => {
     const client = fakeClient([{ type: "result", success: true, result: "" }]);
@@ -509,34 +564,48 @@ describe("createSdkSpawner", () => {
       allowedTools: [],
       outputFormat: { type: "json_schema", schema },
     });
-  });
-
-  test("schema returns the validated SDK value and takes precedence over json", async () => {
-    const schema = {
-      type: "object",
-      required: ["findings"],
-      properties: {
-        findings: { type: "array", items: { type: "string" } },
-      },
-    };
-    const client = fakeClient([
-      {
-        type: "result",
-        success: true,
-        result: '{"bugs":["wrong shape"]}',
-        structuredOutput: { findings: ["real"] },
-      },
-    ]);
-    const result = await createSdkSpawner(client, CONFIG)(
-      request({ schema, json: true }),
-      new AbortController().signal,
-    );
-    expect(result.value).toEqual({ findings: ["real"] });
-    expect(client.calls[0]?.options).toMatchObject({
-      outputFormat: { type: "json_schema", schema },
-    });
     expect(client.calls[0]?.options.system).not.toContain("single JSON value");
   });
+
+  test.each([undefined, true, false])(
+    "preserves the completed text or validated schema value (budget case=%s)",
+    async (budgetCase) => {
+      const schema = budgetCase === false ? undefined : { type: "object" };
+      const budget = new AbortController();
+      const value = { findings: ["real"] };
+      const client = fakeClient([
+        ...(schema
+          ? streamedToolCall("out", "StructuredOutput", JSON.stringify(value))
+          : []),
+        usage(100_000, 100_000),
+        {
+          type: "result",
+          success: true,
+          result: "done",
+          structuredOutput: value,
+        },
+      ]);
+      const outcome = await createSdkSpawner(client, {
+        ...CONFIG,
+        model: "anthropic/claude-sonnet-4-5",
+      })(
+        request({ schema, json: Boolean(schema) }),
+        new AbortController().signal,
+        budgetCase === undefined
+          ? undefined
+          : {
+              budgetSignal: budget.signal,
+              onUsage: () => budget.abort(new Error("budget exceeded")),
+            },
+      );
+      expect(outcome).toMatchObject({
+        failed: false,
+        value: schema ? value : "done",
+        totalTokens: 100_000,
+        costUsd: 0.3,
+      });
+    },
+  );
 
   test("schema exhaustion records validation detail as a failed outcome", async () => {
     const client = fakeClient([
@@ -573,10 +642,6 @@ describe("createSdkSpawner", () => {
   });
 
   test("sums usage_statistics stream events into totalTokens, even on an early stop", async () => {
-    const usage = (total: number) => ({
-      type: "stream_event",
-      event: { message_type: "usage_statistics", total_tokens: total },
-    });
     const done = await createSdkSpawner(
       fakeClient([
         usage(1_000),
@@ -609,10 +674,6 @@ describe("createSdkSpawner", () => {
   });
 
   test("reports cumulative usage live through the onUsage hook", async () => {
-    const usage = (total: number) => ({
-      type: "stream_event",
-      event: { message_type: "usage_statistics", total_tokens: total },
-    });
     const seen: number[] = [];
     const outcome = await createSdkSpawner(
       fakeClient([
@@ -766,10 +827,6 @@ describe("createSdkSpawner", () => {
   });
 
   test("does not stop distinct commands streamed as argument fragments", async () => {
-    // Regression: the SDK streams one `tool_call` message per argument delta,
-    // each carrying a PARTIAL `toolInput`. Reading that partial as the call's
-    // identity collapsed every distinct command onto the same key and tripped
-    // the identical-call guard on the third call.
     const messages: SdkStreamMessage[] = [];
     for (let i = 0; i < 4; i++) {
       const id = `call_${i}`;
@@ -811,9 +868,6 @@ describe("createSdkSpawner", () => {
   });
 
   test("does not stop distinct calls that share an identical fragment tail", async () => {
-    // The last streamed fragment of every JSON tool call is `"}`, so a guard
-    // that keys on the last partial fragment sees an identical value for
-    // distinct commands. Accumulation must use the whole running arguments.
     const messages: SdkStreamMessage[] = [];
     for (let i = 0; i < 4; i++) {
       const id = `call_${i}`;
@@ -848,9 +902,6 @@ describe("createSdkSpawner", () => {
   });
 
   test("does not stop when a terminal empty-arguments delta follows each call", async () => {
-    // Some streams re-send a terminal `tool_call` message with no parsed
-    // arguments (`toolInputFromArguments("")` === `{}`). That trailing empty
-    // delta must not overwrite an already-complete call identity.
     const messages: SdkStreamMessage[] = [];
     for (let i = 0; i < 4; i++) {
       const id = `call_${i}`;
@@ -913,8 +964,6 @@ describe("createSdkSpawner", () => {
   });
 
   test("judges duplicate results for one call once", async () => {
-    // A call can surface more than one result message (local execution plus the
-    // server's tool return). Those must not inflate the repeat counter.
     const messages: SdkStreamMessage[] = [
       ...streamedToolCall("call_0", "Bash", bashArgs(4412)),
       { type: "tool_result", toolCallId: "call_0" },
@@ -930,8 +979,6 @@ describe("createSdkSpawner", () => {
   });
 
   test("counts streamed fragments as one call for the tool-call budget", async () => {
-    // Many argument fragments for a few unique ids must not trip the call
-    // budget, which counts calls (unique toolCallIds), not messages.
     const messages: SdkStreamMessage[] = [];
     for (let i = 0; i < 30; i++) {
       const id = `call_${i}`;

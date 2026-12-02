@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, join, normalize, resolve, sep } from "node:path";
 import { parseArgs, TextDecoder, TextEncoder } from "node:util";
 import { isLocalAgentId } from "@/agent/agent-id";
-import type { MemoryPostTurnSyncResult } from "@/agent/memory-git";
+import type { MemorySyncResult } from "@/agent/memory-sync";
 import {
   type InstallLocalManagedModPackageResult,
   installGitManagedModPackage,
@@ -43,14 +43,14 @@ interface DirectSkillFileSourceLocation {
 }
 
 interface SkillMemorySyncResult {
-  status: MemoryPostTurnSyncResult["status"];
+  status: MemorySyncResult["status"];
   summary: string;
 }
 
 type SkillMemorySyncFn = (
   agentId: string,
   options: { memoryDir?: string },
-) => Promise<MemoryPostTurnSyncResult>;
+) => Promise<Pick<MemorySyncResult, "status" | "summary">>;
 
 interface InstallResult {
   agentId: string;
@@ -753,9 +753,7 @@ export async function listSkillDirectories(params: {
       ) {
         description = frontmatter.description.trim();
       }
-    } catch {
-      // Keep listing valid skill directories even if their frontmatter is malformed.
-    }
+    } catch {}
 
     skills.push({ name, path: normalize(skillDir), description });
   }
@@ -785,10 +783,9 @@ export async function deleteSkillDirectory(params: {
 }
 
 async function loadSkillMemorySyncFn(): Promise<SkillMemorySyncFn> {
-  const { syncPendingMemoryCommitsAfterTurn } = await import(
-    "@/agent/memory-git"
-  );
-  return syncPendingMemoryCommitsAfterTurn;
+  const { syncMemoryRepo } = await import("@/agent/memory-sync");
+  return (agentId, { memoryDir: repoDir }) =>
+    syncMemoryRepo({ agentId, repoDir, fetchFirst: false, allowRepair: false });
 }
 
 export async function syncCommittedRemoteSkillMemoryChange(params: {
@@ -904,9 +901,7 @@ async function commitSkillMemoryChange(params: {
     if (agent.name?.trim()) {
       authorName = agent.name.trim();
     }
-  } catch {
-    // Best effort only; committing should not depend on fetching display name.
-  }
+  } catch {}
 
   const result = await commitMemoryWrite({
     memoryDir: params.memoryDir,

@@ -19,6 +19,7 @@ interface Args {
   resume?: string;
   toolCallId?: string;
   url?: string;
+  note?: string;
   notify_on?: PullRequestEventKind[];
   parentScope?: { agentId: string; conversationId: string };
 }
@@ -27,7 +28,6 @@ interface Deps {
   request?: typeof apiRequest;
 }
 
-/** Register a durable watch without starting a sandbox process or timer. */
 export async function startCloudPullRequestWatch(args: Args, deps: Deps = {}) {
   const resuming = Boolean(args.resume && isCloudMonitorId(args.resume));
   if (args.resume && !resuming) return undefined;
@@ -39,7 +39,6 @@ export async function startCloudPullRequestWatch(args: Args, deps: Deps = {}) {
       resolveBackendMode() === "api" &&
       isCloudServerUrl());
   if (!resuming && !enabled()) return undefined;
-  // Workflow-run watches keep their existing implementation.
   if (!resuming && args.url?.includes("/actions/runs/")) return undefined;
   const scope = resolveNotificationScope(args.parentScope);
   if (!scope || scope.conversationId === "default") return undefined;
@@ -74,6 +73,7 @@ export async function startCloudPullRequestWatch(args: Args, deps: Deps = {}) {
   }
   if (typeof args.url !== "string") throw new Error("WatchPR url is required");
   const ref = parseGitHubPullRequestUrl(args.url);
+  const note = args.note?.trim();
   let created: { id: string; initial_snapshot?: CloudPullRequestSnapshot };
   try {
     created = await request<typeof created>(
@@ -88,6 +88,7 @@ export async function startCloudPullRequestWatch(args: Args, deps: Deps = {}) {
           number: ref.number,
           ...(args.notify_on && { notify_on: args.notify_on }),
         },
+        ...(note && { note }),
         timeout_ms: getMonitorMaxTimeoutMs(),
         ...(args.toolCallId && { tool_call_id: args.toolCallId }),
       },
@@ -98,9 +99,7 @@ export async function startCloudPullRequestWatch(args: Args, deps: Deps = {}) {
       let body: { errorCode?: string } = {};
       try {
         body = JSON.parse(error.responseText);
-      } catch {
-        /* Preserve malformed errors. */
-      }
+      } catch {}
       if (
         body.errorCode === "REPOSITORY_INACCESSIBLE" ||
         body.errorCode === "CLOUD_WATCH_PR_DISABLED"

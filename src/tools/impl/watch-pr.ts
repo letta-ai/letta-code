@@ -16,6 +16,7 @@ import {
   getRuntimeActingUserAttribution,
   getRuntimeContext,
 } from "@/runtime-context";
+import WatchPRSchema from "@/tools/schemas/WatchPR.json";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { resolveNotificationScope } from "@/utils/task-notifications";
@@ -76,6 +77,7 @@ interface WatchPullRequestArgs {
   toolCallId?: string;
   resume?: string;
   url?: string;
+  note?: string;
   notify_on?: PullRequestEventKind[];
   parentScope?: { agentId: string; conversationId: string };
   signal?: AbortSignal;
@@ -118,7 +120,6 @@ async function defaultWait(
   await delay(milliseconds, undefined, { signal });
 }
 
-// Cache failures must never prevent a watch from starting or polling.
 function saveSnapshot(
   path: string | undefined,
   snapshot: GitHubPullRequestSnapshot,
@@ -131,7 +132,6 @@ function saveSnapshot(
       return;
     }
     mkdirSync(dirname(path), { recursive: true });
-    // Previous discussion bodies and authors are not needed by the diff.
     const compact = {
       ...snapshot,
       ref: undefined,
@@ -166,13 +166,10 @@ function saveSnapshot(
     );
     renameSync(temporary, path);
   } catch {
-    // Best effort: GitHub remains the source of truth.
   } finally {
     try {
       rmSync(temporary, { force: true });
-    } catch {
-      /* Best effort cleanup. */
-    }
+    } catch {}
   }
 }
 
@@ -192,7 +189,6 @@ function resumedChanges(
       notifyOn,
     ).events;
     if (!changes.length) return "";
-    // Use the same line and notification limits as live monitor events.
     let text = changes
       .map((line) =>
         line.length > MONITOR_EVENT_LINE_CHARS
@@ -212,6 +208,15 @@ export async function watch_pr(
   args: WatchPullRequestArgs,
   deps: WatchPullRequestDeps = {},
 ): Promise<WatchPullRequestResult> {
+  const maxNoteLength = WatchPRSchema.properties.note.maxLength;
+  if (
+    args.note !== undefined &&
+    (typeof args.note !== "string" || [...args.note].length > maxNoteLength)
+  ) {
+    throw new Error(
+      `WatchPR note must be a string of at most ${maxNoteLength} characters.`,
+    );
+  }
   const cloud = await startCloudPullRequestWatch(args);
   if (cloud) return cloud;
   const resumeRecord = args.resume
@@ -227,6 +232,7 @@ export async function watch_pr(
       signal: args.signal,
     };
   }
+  const note = typeof args.note === "string" ? args.note.trim() : "";
   args.signal?.throwIfAborted();
   if (typeof args.url !== "string") {
     throw new Error("WatchPR url is required");
@@ -279,9 +285,7 @@ export async function watch_pr(
               .digest("hex")}.json`,
           )
         : undefined;
-  } catch {
-    // Invalid config paths disable persistence, not the watch.
-  }
+  } catch {}
   const initial = await fetchSnapshot(ref, { cwd, signal: args.signal });
   args.signal?.throwIfAborted();
   const changesSincePreviousWatch = resumedChanges(
@@ -325,6 +329,7 @@ export async function watch_pr(
       timeoutMs: persistent ? 0 : getMonitorMaxTimeoutMs(),
       args: {
         url: args.url,
+        ...(note && { note }),
         ...(args.notify_on ? { notify_on: args.notify_on } : {}),
       },
       command: ref.url,
@@ -357,16 +362,19 @@ export async function watch_pr(
         : getMonitorMaxTimeoutMs();
       let timeout: ReturnType<typeof setTimeout> | undefined;
 
+      const notify = (event: string) => {
+        queueMonitorEvent({
+          taskId,
+          event: note
+            ? `${event}\n\nNote from when this watch was created (re-check current state before acting, as plans may have changed): ${note}`
+            : event,
+          scope,
+          actingUserId,
+          secrets,
+        });
+      };
       const events = createMonitorEventStream({
-        emit(event) {
-          queueMonitorEvent({
-            taskId,
-            event,
-            scope,
-            actingUserId,
-            secrets,
-          });
-        },
+        emit: notify,
         stopSource() {
           if (!processState || processState.status !== "running") return;
           processState.completionNotificationSuppressed = true;
@@ -419,7 +427,7 @@ export async function watch_pr(
           if (processState.status !== "running") return;
           const event = getMonitorTimeoutEvent(maxTimeoutMs, "WatchPR");
           output.append(`\n${event}\n`);
-          queueMonitorEvent({ taskId, event, scope, actingUserId, secrets });
+          notify(event);
           processState.completionNotificationSuppressed = true;
           markMonitorFinished(taskId, processState, "expired", null);
           processState.process.kill();

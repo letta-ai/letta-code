@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import { createServer, request as httpRequest } from "node:http";
 import { request as httpsRequest } from "node:https";
+import { Writable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
 import {
   assembleTraceResponse,
   compactTracePayload,
+  isAntigravityTitleRequest,
   MAX_TRACE_BUFFER_BYTES,
   sanitizeTraceJson,
   TRUNCATED_TRACE_JSON,
@@ -16,11 +18,12 @@ export interface ExternalTraceScope {
   parent_agent_id: string;
   parent_conversation_id: string;
   task_id: string;
+  task_description?: string;
   worker_session_id: string;
 }
 export interface ExternalTraceRow extends ExternalTraceScope {
   id: string;
-  harness: "claude_code" | "codex";
+  harness: "claude_code" | "codex" | "antigravity";
   model: string;
   request_json: string;
   response_json: string;
@@ -42,7 +45,22 @@ export interface ExternalTraceRow extends ExternalTraceScope {
   created_at: string;
 }
 
-/** Loopback-only reverse proxy. Credentials pass upstream but never enter trace metadata. */
+function withoutCacheBreakpoints(item: unknown): unknown {
+  if (!item || typeof item !== "object" || Array.isArray(item)) return item;
+  const block = { ...item } as Record<string, unknown>;
+  const cacheControl = block.cache_control;
+  if (
+    cacheControl &&
+    typeof cacheControl === "object" &&
+    "type" in cacheControl &&
+    cacheControl.type === "ephemeral"
+  )
+    delete block.cache_control;
+  if (Array.isArray(block.content))
+    block.content = block.content.map(withoutCacheBreakpoints);
+  return block;
+}
+
 export async function startTraceProxy(options: {
   upstream: string;
   harness: ExternalTraceRow["harness"];
@@ -61,7 +79,14 @@ export async function startTraceProxy(options: {
   )
     throw new Error("Unsupported trace upstream");
   const prefix = `/${randomUUID()}`;
-  const historyKey = options.harness === "claude_code" ? "messages" : "input";
+  const gemini = options.harness === "antigravity";
+  const historyKey = gemini
+    ? "contents"
+    : options.harness === "claude_code"
+      ? "messages"
+      : "input";
+  const comparable = (item: unknown) =>
+    options.harness === "claude_code" ? withoutCacheBreakpoints(item) : item;
   let previous: { id: string; sessionId: string; items: unknown[] } | undefined;
   let activeCaptures = 0;
   const pending = new Set<Promise<void>>();
@@ -72,9 +97,16 @@ export async function startTraceProxy(options: {
     }
     const path =
       upstream.pathname.replace(/\/$/, "") + req.url.slice(prefix.length);
+    const queryStart = path.indexOf("?");
+    const pathname = queryStart < 0 ? path : path.slice(0, queryStart);
+    const geminiCall = gemini
+      ? /\/models\/([^/?]+?):(?:streamG|g)enerateContent$/.exec(pathname)
+      : null;
     const capture =
       req.method === "POST" &&
-      /\/(messages|responses|compact)(\?|$)/.test(path);
+      (gemini
+        ? geminiCall !== null
+        : /\/(messages|responses|compact)(\?|$)/.test(path));
     const captureBody = activeCaptures < 8;
     if (capture) activeCaptures++;
     const scope = { ...options.scope };
@@ -89,7 +121,25 @@ export async function startTraceProxy(options: {
       streaming = false,
       finished = false;
     const credentials = [...options.secrets];
-    for (const name of ["authorization", "x-api-key", "cookie"]) {
+    if (geminiCall && queryStart >= 0) {
+      const query = path.slice(queryStart + 1);
+      for (const parameter of query.split("&")) {
+        const key = new URLSearchParams(parameter).get("key");
+        if (key) {
+          credentials.push(
+            key,
+            encodeURIComponent(key),
+            parameter.slice(parameter.indexOf("=") + 1),
+          );
+        }
+      }
+    }
+    for (const name of [
+      "authorization",
+      "x-api-key",
+      "x-goog-api-key",
+      "cookie",
+    ]) {
       const header = req.headers[name];
       if (typeof header === "string") {
         credentials.push(header);
@@ -97,18 +147,16 @@ export async function startTraceProxy(options: {
           credentials.push(header.replace(/^Bearer\s+/i, ""));
       }
     }
+    if (gemini) credentials.sort((left, right) => right.length - left.length);
     const finish = (transportError = false) => {
       if (finished) return;
       finished = true;
       if (!capture) return;
-      // Let pipe deliver its final bytes before processing the captured copy.
-      // Keep the slot until processing finishes so deferred buffers stay bounded.
       const work = new Promise<void>((resolve) =>
         setImmediate(() => {
           try {
             processCapture(transportError);
           } catch {
-            // Malformed/deep JSON and telemetry callbacks must never break transport.
           } finally {
             activeCaptures--;
             resolve();
@@ -122,6 +170,10 @@ export async function startTraceProxy(options: {
       const id = randomUUID();
       const requestBuffered =
         captureBody && requestBytes <= MAX_TRACE_BUFFER_BYTES;
+      const requestText = requestBuffered
+        ? Buffer.concat(requestChunks).toString("utf8")
+        : "";
+      if (gemini && isAntigravityTitleRequest(requestText)) return;
       let responseBuffered =
         captureBody && responseBytes <= MAX_TRACE_BUFFER_BYTES;
       let responseRaw = Buffer.concat(responseChunks);
@@ -142,9 +194,8 @@ export async function startTraceProxy(options: {
         responseBuffered = false;
       }
       const responseText = responseBuffered ? responseRaw.toString("utf8") : "";
-      // Some Responses endpoints omit or mislabel the SSE content type.
       streaming ||= /(?:^|\r?\n)data:/.test(responseText);
-      const assembled = assembleTraceResponse(responseText, streaming);
+      const assembled = assembleTraceResponse(responseText, streaming, gemini);
       let responseJson = responseBuffered
         ? sanitizeTraceJson(
             JSON.stringify(streaming ? assembled : assembled.response),
@@ -157,10 +208,7 @@ export async function startTraceProxy(options: {
         responseJson = compactTracePayload(responseJson);
 
       let requestJson = requestBuffered
-        ? sanitizeTraceJson(
-            Buffer.concat(requestChunks).toString("utf8"),
-            credentials,
-          )
+        ? sanitizeTraceJson(requestText, credentials)
         : TRUNCATED_TRACE_JSON;
       const request = JSON.parse(requestJson) as Record<string, unknown> | null;
       const items = request?.[historyKey];
@@ -179,16 +227,19 @@ export async function startTraceProxy(options: {
             prefixItems > 0 &&
             items.length > prefixItems &&
             previous.items.every((item, index) =>
-              isDeepStrictEqual(item, items[index]),
+              isDeepStrictEqual(item, comparable(items[index])),
             )
           ) {
-            const deltaJson = JSON.stringify({
+            const rawDelta = JSON.stringify({
               ...request,
               [historyKey]: items.slice(prefixItems),
               base_trace_id: previous.id,
               prefix_items: prefixItems,
             });
-            if (tracePayloadFits(deltaJson)) {
+            const deltaJson = tracePayloadFits(rawDelta)
+              ? rawDelta
+              : compactTracePayload(rawDelta, "images");
+            if (deltaJson !== TRUNCATED_TRACE_JSON) {
               requestJson = deltaJson;
               delta = { baseId: previous.id, fallbackJson };
             }
@@ -197,7 +248,11 @@ export async function startTraceProxy(options: {
       }
       previous =
         Array.isArray(items) && (!requestTruncated || delta)
-          ? { id, sessionId: scope.worker_session_id, items }
+          ? {
+              id,
+              sessionId: scope.worker_session_id,
+              items: items.map(comparable),
+            }
           : undefined;
       const response = assembled.response;
       const usage = response.usage ?? {};
@@ -205,15 +260,19 @@ export async function startTraceProxy(options: {
         typeof value === "number" && Number.isFinite(value) && value >= 0
           ? Math.min(Math.trunc(value), 0xffffffff)
           : null;
+      const metadata = gemini ? response.usageMetadata : undefined;
       const cached = token(
-        usage.cache_read_input_tokens ??
+        metadata?.cachedContentTokenCount ??
+          usage.cache_read_input_tokens ??
           usage.input_tokens_details?.cached_tokens,
       );
       const written = token(usage.cache_creation_input_tokens);
-      let input = token(usage.input_tokens);
+      let input = token(metadata?.promptTokenCount ?? usage.input_tokens);
       if (options.harness === "claude_code" && input !== null)
         input = token(input + (cached ?? 0) + (written ?? 0));
-      const output = token(usage.output_tokens);
+      const output = token(
+        metadata?.candidatesTokenCount ?? usage.output_tokens,
+      );
       const error =
         transportError ||
         status >= 400 ||
@@ -222,11 +281,24 @@ export async function startTraceProxy(options: {
       options.emit(
         {
           ...scope,
+          task_description:
+            scope.task_description === undefined
+              ? undefined
+              : JSON.parse(
+                  sanitizeTraceJson(
+                    JSON.stringify(scope.task_description),
+                    credentials,
+                  ),
+                ),
           id,
           harness: options.harness,
           model: JSON.parse(
             sanitizeTraceJson(
-              JSON.stringify(String(response.model ?? request?.model ?? "")),
+              JSON.stringify(
+                String(
+                  geminiCall?.[1] ?? response.model ?? request?.model ?? "",
+                ),
+              ),
               credentials,
             ),
           ).slice(0, 255),
@@ -236,12 +308,16 @@ export async function startTraceProxy(options: {
           response_size_bytes: Math.min(responseBytes, 0xffffffff),
           prompt_tokens: input,
           completion_tokens: output,
-          total_tokens:
-            input !== null && output !== null ? token(input + output) : null,
+          total_tokens: gemini
+            ? token(metadata?.totalTokenCount)
+            : input !== null && output !== null
+              ? token(input + output)
+              : null,
           cached_input_tokens: cached,
           cache_write_tokens: written,
           reasoning_tokens: token(
-            usage.output_tokens_details?.reasoning_tokens,
+            metadata?.thoughtsTokenCount ??
+              usage.output_tokens_details?.reasoning_tokens,
           ),
           cost_usd: null,
           latency_ms: Math.min(Date.now() - started, 0xffffffff),
@@ -297,6 +373,7 @@ export async function startTraceProxy(options: {
         reply.on("end", () => finish());
         reply.on("error", () => {
           finish(true);
+          res.socket?.destroy();
           res.destroy();
         });
         reply.pipe(res);
@@ -324,8 +401,38 @@ export async function startTraceProxy(options: {
         target.destroy();
       }
     });
-    req.pipe(target);
+    if (process.versions.bun === "1.3.14") {
+      const contentLength = Number(req.headers["content-length"]);
+      let completeBody: Buffer | undefined;
+      const upload = new Writable({
+        write(chunk: Buffer, _encoding, callback) {
+          if (chunk.length === contentLength) {
+            completeBody = chunk;
+            callback();
+            return;
+          }
+          target.once("drain", () => queueMicrotask(callback));
+          target.write(chunk);
+        },
+        final(callback) {
+          target.end(completeBody, callback);
+        },
+      });
+      const stopUpload = () => upload.destroy();
+      target.once("error", stopUpload);
+      target.once("close", stopUpload);
+      req.pipe(upload);
+    } else {
+      req.pipe(target);
+    }
   });
+  if (options.harness === "codex") {
+    server.on("upgrade", (_request, socket) => {
+      socket.end(
+        "HTTP/1.1 404 Not Found\r\nConnection: close\r\nContent-Length: 0\r\n\r\n",
+      );
+    });
+  }
   await new Promise<void>((resolve, reject) => {
     server.once("error", reject);
     server.listen(0, "127.0.0.1", resolve);

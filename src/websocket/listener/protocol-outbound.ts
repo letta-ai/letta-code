@@ -4,6 +4,10 @@ import { getSubagents } from "@/agent/subagent-state";
 import { getReflectionSettings } from "@/cli/helpers/memory-reminder";
 import { getSystemPromptDoctorState } from "@/cli/helpers/system-prompt-warning";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
+import {
+  scheduledTaskPromptDisplayText,
+  stripNonScheduledSystemReminders,
+} from "@/cron/scheduled-task-prompt";
 import { experimentManager } from "@/experiments/manager";
 import { permissionMode } from "@/permissions/mode";
 import type { DequeuedBatch } from "@/queue/queue-runtime";
@@ -28,14 +32,16 @@ import type {
 } from "@/types/protocol_v2";
 import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
 import { debugLog, debugWarn } from "@/utils/debug";
-import { buildBackgroundProcessSnapshot } from "./background-process-snapshot";
+import {
+  buildBackgroundProcessSnapshot,
+  countNonPersistentMonitors,
+} from "./background-process-snapshot";
 import {
   nextListenerConnectionEventSeq,
   resolveListenerConnectionTargets,
   TO_SUBSCRIBERS,
   toListenerConnection,
 } from "./connection";
-import { SYSTEM_REMINDER_RE } from "./constants";
 import { getConversationWorkingDirectory, getExportedCwdMap } from "./cwd";
 import { deviceGitContextCache } from "./device-git-context";
 import {
@@ -84,16 +90,8 @@ type PartialRuntimeScope = {
   conversation_id?: string | null;
 };
 
-/**
- * Frozen copy of the supported commands list. Avoids allocating it for every
- * device-status update. (LET-8948)
- */
 const FROZEN_SUPPORTED_COMMANDS: string[] = [...SUPPORTED_REMOTE_COMMANDS];
 
-/**
- * Mod-contributed commands for the device status, omitted entirely when no mods
- * register commands so the common case adds no field.
- */
 function buildModCommandsField(
   listener: ListenerRuntime,
   agentId?: string | null,
@@ -239,6 +237,10 @@ export function buildDeviceStatus(
     ? getSystemPromptDoctorState(agentId)
     : null;
   const transport = listener.transport ?? listener.socket;
+  const backgroundProcesses = buildBackgroundProcessSnapshot(
+    agentId,
+    conversationId,
+  );
   return {
     current_connection_id: listener.connectionId,
     connection_name: listener.connectionName,
@@ -251,10 +253,9 @@ export function buildDeviceStatus(
     ...buildDeviceToolsetStatus(agentId, conversationId, conversationRuntime),
     current_loaded_tools: conversationRuntime?.currentLoadedTools ?? [],
     current_available_skills: conversationRuntime?.currentAvailableSkills ?? [],
-    background_processes: buildBackgroundProcessSnapshot(
-      agentId,
-      conversationId,
-    ),
+    background_processes: backgroundProcesses,
+    active_non_persistent_monitor_count:
+      countNonPersistentMonitors(backgroundProcesses),
     pending_control_requests: interruptedCacheActive
       ? []
       : getPendingControlRequests(listener, scope),
@@ -325,8 +326,6 @@ export function buildLoopStatus(
       scopedAgentId,
       scopedConversationId,
     ),
-    // Gate on the *reported* status so downgrades (interrupted cache) also clear
-    // the executing set and stale state never leaks into non-executing frames.
     executing_tool_call_ids:
       status === "EXECUTING_CLIENT_SIDE_TOOL" && conversationRuntime
         ? [...conversationRuntime.turnLifecycle.executingToolCallIds]
@@ -599,15 +598,6 @@ function isTextContentPart(
   );
 }
 
-export function isSystemReminderPart(part: unknown): boolean {
-  if (!isTextContentPart(part)) return false;
-  const trimmed = part.text.trim();
-  return (
-    trimmed.startsWith(SYSTEM_REMINDER_OPEN) &&
-    trimmed.endsWith(SYSTEM_REMINDER_CLOSE)
-  );
-}
-
 function unwrapSystemReminderText(text: string): string | null {
   const trimmed = text.trim();
   if (
@@ -670,7 +660,6 @@ export function emitDequeuedUserMessage(
   incoming: IncomingMessage,
   batch: DequeuedBatch,
 ): void {
-  // Mod-only continuations do not render optimistic user messages.
   if (
     batch.items.length > 0 &&
     batch.items.every((item) => item.kind === "mod_continue")
@@ -684,18 +673,18 @@ export function emitDequeuedUserMessage(
     let content: MessageCreate["content"];
 
     if (typeof rawContent === "string") {
-      content = replaceCronPromptsForDisplay(rawContent, batch)
-        .replace(SYSTEM_REMINDER_RE, "")
-        .trim();
+      content = stripNonScheduledSystemReminders(
+        replaceCronPromptsForDisplay(rawContent, batch),
+      ).trim();
     } else if (Array.isArray(rawContent)) {
       content = rawContent.flatMap((part) => {
-        if (isTextContentPart(part)) {
-          const cronDisplay = getCronPromptDisplayForText(part.text, batch);
-          if (cronDisplay !== null) {
-            return [{ ...part, text: cronDisplay }];
-          }
-        }
-        return isSystemReminderPart(part) ? [] : [part];
+        if (!isTextContentPart(part)) return [part];
+        const cronDisplay =
+          getCronPromptDisplayForText(part.text, batch) ??
+          scheduledTaskPromptDisplayText(part.text);
+        const display =
+          cronDisplay ?? stripNonScheduledSystemReminders(part.text);
+        return display.trim() ? [{ ...part, text: display }] : [];
       }) as MessageCreate["content"];
     } else {
       continue;
@@ -706,7 +695,6 @@ export function emitDequeuedUserMessage(
         ? content.length > 0
         : Array.isArray(content) && content.length > 0;
     if (!hasContent) continue;
-    // The outgoing request shares this payload; retain the echo's identity.
     payload.otid ??= payload.client_message_id ?? crypto.randomUUID();
     const otid = payload.otid;
 
@@ -796,8 +784,6 @@ export function emitStateSync(
   emitSubagentStateUpdate(socket, runtime, scope, routing);
 }
 
-// Subagent state
-
 function resolveSubagentScopeForSnapshot(
   runtime: RuntimeCarrier,
   scope?: {
@@ -820,8 +806,6 @@ export function buildSubagentSnapshot(
 
   return getSubagents()
     .filter((a) => {
-      // Include every status so the web UI gets the final state, tool calls
-      // and agent URL before the subagent is cleaned up from the store.
       if (a.silent && a.isBackground !== true) {
         return false;
       }
@@ -830,8 +814,6 @@ export function buildSubagentSnapshot(
         return true;
       }
 
-      // Scope listener-mode snapshots to the launching parent runtime so
-      // reflection/task state does not bleed across agent/conversation tabs.
       if (!a.parentAgentId || a.parentAgentId !== runtimeScope.agent_id) {
         return false;
       }

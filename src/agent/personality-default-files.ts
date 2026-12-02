@@ -96,7 +96,7 @@ async function hasMemoryFileHistory(
     const { stdout } = await execFile(
       "git",
       ["log", "-1", "--format=%H", "--all", "--", relativePath],
-      { cwd: memoryDir, timeout: 10_000 },
+      { cwd: memoryDir, timeout: 10_000, windowsHide: true },
     );
     return stdout.trim().length > 0;
   } catch {
@@ -111,17 +111,14 @@ async function discardUncommittedFile(
 ): Promise<void> {
   try {
     unlinkSync(absolutePath);
-  } catch {
-    // The file may already have been removed by another cleanup path.
-  }
+  } catch {}
   try {
     await execFile("git", ["reset", "--quiet", "--", relativePath], {
       cwd: memoryDir,
       timeout: 10_000,
+      windowsHide: true,
     });
-  } catch {
-    // A new file is not always staged when the write fails.
-  }
+  } catch {}
 }
 
 export async function seedPersonalityDefaultMemoryFiles(
@@ -189,7 +186,6 @@ export async function seedPersonalityDefaultMemoryFiles(
         reason: file.commitMessage,
         author: {
           agentId: params.agentId,
-          // Defaults belong to the preset, even when the agent was renamed.
           authorName: personality.label,
           authorEmail: `${params.agentId}@letta.com`,
         },

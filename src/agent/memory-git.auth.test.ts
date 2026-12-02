@@ -21,12 +21,11 @@ import {
   isRepairableMemfsRemoteUrl,
   maybeUpdateMemoryRemoteOrigin,
   normalizeCredentialBaseUrl,
-  pullMemory,
   redactGitAuthInText,
   shouldConfigurePersistentMemfsCredentialHelper,
-  syncPendingMemoryCommitsAfterTurn,
 } from "@/agent/memory-git";
 import { formatGitCredentialHelperPath } from "@/agent/memory-git-windows-credentials";
+import { pullMemory, syncMemoryRepo } from "@/agent/memory-sync";
 import { __testSetBackend, type Backend } from "@/backend";
 import {
   __testOverrideGetClient,
@@ -619,16 +618,16 @@ describe("credential helper reset", () => {
       apiKey: "fresh-token",
     }));
 
-    await syncPendingMemoryCommitsAfterTurn("agent-123", {
-      memoryDir: repo,
+    await syncMemoryRepo({
+      agentId: "agent-123",
+      repoDir: repo,
+      allowRepair: false,
     });
   }
 
   test("resets inherited helpers before the repo-local Letta helper", async () => {
     const { repo } = makeSyncedRepo();
 
-    // Run twice to prove the two-entry write is idempotent rather than
-    // accumulating another helper on every sync.
     await refreshCredentialConfig(repo);
     await refreshCredentialConfig(repo);
 
@@ -640,8 +639,6 @@ describe("credential helper reset", () => {
     expect(helpers).toHaveLength(2);
     expect(helpers[0]).toBe("");
 
-    // Model a system/global helper such as osxkeychain returning a stale Letta
-    // identity. Git must skip it after seeing the host-scoped empty reset.
     const globalConfig = join(repo, "global.gitconfig");
     const systemConfig = join(repo, "system.gitconfig");
     writeFileSync(
@@ -672,8 +669,6 @@ describe("credential helper reset", () => {
     const { repo } = makeSyncedRepo();
     const key = "credential.https://api.letta.com.helper";
     git(repo, `config --local --add ${key} ""`);
-    // Argv array instead of a shell string: cmd.exe on Windows does not strip
-    // single quotes, so a quoted helper value would split into extra args.
     execFileSync(
       "git",
       [
@@ -692,7 +687,7 @@ describe("credential helper reset", () => {
   });
 });
 
-describe("syncPendingMemoryCommitsAfterTurn", () => {
+describe("syncMemoryRepo", () => {
   test("pushes clean pending memory commits after a turn", async () => {
     const { repo, remote } = makeSyncedRepo();
     const localSha = commitFile(repo, "local.md", "local");
@@ -701,8 +696,10 @@ describe("syncPendingMemoryCommitsAfterTurn", () => {
       apiKey: "test-token",
     }));
 
-    const result = await syncPendingMemoryCommitsAfterTurn("agent-123", {
-      memoryDir: repo,
+    const result = await syncMemoryRepo({
+      agentId: "agent-123",
+      repoDir: repo,
+      allowRepair: false,
     });
 
     expect(result.status).toBe("pushed");
@@ -714,7 +711,7 @@ describe("syncPendingMemoryCommitsAfterTurn", () => {
     ).toBe(localSha);
   });
 
-  test("validates the combined memory tree after rebasing concurrent commits", async () => {
+  test("validates the combined memory tree in a worktree without touching live checkout", async () => {
     const remote = makeBareGitRepo();
     const repo = makeGitRepo();
     git(repo, "config user.name Test");
@@ -729,22 +726,24 @@ describe("syncPendingMemoryCommitsAfterTurn", () => {
     git(repo, "commit -m initial-memory");
     git(repo, "push -u origin main");
 
-    commitFile(repo, "local.md", "l\n");
+    const localSha = commitFile(repo, "local.md", "l\n");
     const other = cloneRepo(remote);
     const remoteSha = commitFile(other, "remote.md", "r\n");
     git(other, "push origin main");
     process.env.LETTA_API_KEY = "test-token";
     __testOverrideGetClient(async () => ({ apiKey: "test-token" }));
 
-    const result = await syncPendingMemoryCommitsAfterTurn("agent-123", {
-      memoryDir: repo,
+    const result = await syncMemoryRepo({
+      agentId: "agent-123",
+      repoDir: repo,
+      allowRepair: false,
     });
 
-    expect(result.status).toBe("invalid");
+    expect(result.status).toBe("push_failed");
     expect(result.summary).toContain(
       "core memory: 13 characters exceeds 12 from maxCoreMemoryCharacters",
     );
-    expect(git(repo, "rev-list --count @{u}..HEAD").trim()).toBe("1");
+    expect(git(repo, "rev-parse HEAD").trim()).toBe(localSha);
     expect(
       execSync(`git --git-dir ${remote} rev-parse main`, {
         encoding: "utf-8",
@@ -771,11 +770,13 @@ describe("syncPendingMemoryCommitsAfterTurn", () => {
     process.env.LETTA_API_KEY = "test-token";
     __testOverrideGetClient(async () => ({ apiKey: "test-token" }));
 
-    const result = await syncPendingMemoryCommitsAfterTurn("agent-123", {
-      memoryDir: repo,
+    const result = await syncMemoryRepo({
+      agentId: "agent-123",
+      repoDir: repo,
+      allowRepair: false,
     });
 
-    expect(result.status).toBe("invalid");
+    expect(result.status).toBe("push_failed");
     expect(result.summary).toContain(
       "core memory: 11 characters exceeds 10 from maxCoreMemoryCharacters",
     );
@@ -805,8 +806,10 @@ describe("syncPendingMemoryCommitsAfterTurn", () => {
     process.env.LETTA_API_KEY = "test-token";
     __testOverrideGetClient(async () => ({ apiKey: "test-token" }));
 
-    const result = await syncPendingMemoryCommitsAfterTurn("agent-123", {
-      memoryDir: repo,
+    const result = await syncMemoryRepo({
+      agentId: "agent-123",
+      repoDir: repo,
+      allowRepair: false,
     });
 
     expect(result.status).toBe("pushed");
@@ -822,23 +825,31 @@ describe("syncPendingMemoryCommitsAfterTurn", () => {
     ).toBe(invalidSha);
   });
 
-  test("returns a dirty reminder state without pushing", async () => {
-    const { repo } = makeSyncedRepo();
-    writeFileSync(join(repo, "dirty.md"), "dirty", "utf-8");
+  test("pushes committed work even when an untracked file is present", async () => {
+    const { repo, remote } = makeSyncedRepo();
+    const localSha = commitFile(repo, "committed.md", "saved");
+    writeFileSync(join(repo, "stray.md"), "untracked", "utf-8");
     process.env.LETTA_API_KEY = "test-token";
     __testOverrideGetClient(async () => ({
       apiKey: "test-token",
     }));
 
-    const result = await syncPendingMemoryCommitsAfterTurn("agent-123", {
-      memoryDir: repo,
+    const result = await syncMemoryRepo({
+      agentId: "agent-123",
+      repoDir: repo,
+      allowRepair: false,
     });
 
-    expect(result.status).toBe("dirty");
-    expect(git(repo, "rev-list --count @{u}..HEAD").trim()).toBe("0");
+    expect(result.status).toBe("pushed");
+    expect(
+      execSync(`git --git-dir ${remote} rev-parse main`, {
+        encoding: "utf-8",
+      }).trim(),
+    ).toBe(localSha);
+    expect(readFileSync(join(repo, "stray.md"), "utf-8")).toBe("untracked");
   });
 
-  test("returns a conflict reminder state without pushing", async () => {
+  test("aborts an unfinished merge in the live directory and returns clean when synced", async () => {
     const { repo } = makeSyncedRepo();
     const head = git(repo, "rev-parse HEAD").trim();
     writeFileSync(join(repo, ".git", "MERGE_HEAD"), `${head}\n`, "utf-8");
@@ -847,12 +858,14 @@ describe("syncPendingMemoryCommitsAfterTurn", () => {
       apiKey: "test-token",
     }));
 
-    const result = await syncPendingMemoryCommitsAfterTurn("agent-123", {
-      memoryDir: repo,
+    const result = await syncMemoryRepo({
+      agentId: "agent-123",
+      repoDir: repo,
+      allowRepair: false,
     });
 
-    expect(result.status).toBe("conflict");
-    expect(result.summary).toContain("merge in progress");
+    expect(result.status).toBe("clean");
+    expect(existsSync(join(repo, ".git", "MERGE_HEAD"))).toBe(false);
   });
 
   test("skips remote push for local backend memory repos", async () => {
@@ -862,28 +875,13 @@ describe("syncPendingMemoryCommitsAfterTurn", () => {
       capabilities: { localMemfs: true, remoteMemfs: false },
     } as unknown as Backend);
 
-    const result = await syncPendingMemoryCommitsAfterTurn("agent-local", {
-      memoryDir: repo,
+    const result = await syncMemoryRepo({
+      agentId: "agent-local",
+      repoDir: repo,
+      allowRepair: false,
     });
 
     expect(result.status).toBe("skipped");
     expect(git(repo, "rev-list --count @{u}..HEAD").trim()).toBe("1");
-  });
-});
-
-describe("attached repository mount depth", () => {
-  test("uses shallow clones and normal fast-forward refreshes", () => {
-    const source = readFileSync(
-      new URL("./memory-git.ts", import.meta.url),
-      "utf8",
-    );
-    const mountSync = source.slice(
-      source.indexOf("async function syncRepoMount("),
-      source.indexOf("export async function maybeUpdateMemoryRemoteOrigin("),
-    );
-    expect(mountSync).toContain(
-      '["clone", "--depth", "1", args.remoteUrl, "."]',
-    );
-    expect(mountSync).toContain('["pull", "--ff-only"]');
   });
 });

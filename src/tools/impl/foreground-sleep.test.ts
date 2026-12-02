@@ -1,51 +1,37 @@
-import { describe, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { commandRunsForegroundSleep } from "./foreground-sleep";
 
-describe("commandRunsForegroundSleep", () => {
-  test("blocks a bare sleep", () => {
-    expect(commandRunsForegroundSleep("sleep 5")).toBe(true);
-  });
+test.each([
+  "sleep 3",
+  'python -c "import time; time.sleep(2.5)"',
+  "python3 -c 'import time\nwhile True: time.sleep(2)'",
+  'python3 -c "from time import sleep; sleep(.5)"',
+  "python3 -c 'import time\nfor _ in range(3):\n    time.sleep(1)'",
+  'node -e "setTimeout(() => {}, 1000)"',
+  'node --eval "new Promise(resolve => setTimeout(resolve, 1000))"',
+  'bash -c "sleep 3"',
+  'sh -c "until test -f ready; do sleep 1; done"',
+  "bash -lc 'python3 -c \"import time; time.sleep(3)\"'",
+  'perl -e "sleep 1"',
+  'perl -e "sleep 1 while 1"',
+])("blocks foreground delay in %s", (command) => {
+  expect(commandRunsForegroundSleep(command)).toBe(true);
+});
 
-  test("blocks sleep chained with other commands", () => {
-    expect(commandRunsForegroundSleep("sleep 5 && npm test")).toBe(true);
-    expect(commandRunsForegroundSleep("npm run build; sleep 2; ls")).toBe(true);
-  });
-
-  test("blocks sleep inside a foreground poll loop", () => {
-    expect(commandRunsForegroundSleep("while true; do sleep 1; done")).toBe(
-      true,
-    );
-    expect(
-      commandRunsForegroundSleep(
-        'until grep -q "Ready in" dev.log; do sleep 0.5; done',
-      ),
-    ).toBe(true);
-  });
-
-  test("blocks sleep invoked by path or with an env assignment prefix", () => {
-    expect(commandRunsForegroundSleep("/bin/sleep 5")).toBe(true);
-    expect(commandRunsForegroundSleep("FOO=bar sleep 5")).toBe(true);
-  });
-
-  test("allows sleep in argument position", () => {
-    expect(commandRunsForegroundSleep("grep sleep file.txt")).toBe(false);
-    expect(commandRunsForegroundSleep("echo sleep 5")).toBe(false);
-  });
-
-  test("allows sleep inside quoted strings", () => {
-    expect(commandRunsForegroundSleep("git commit -m 'fix; sleep well'")).toBe(
-      false,
-    );
-  });
-
-  test("allows commands without sleep", () => {
-    expect(commandRunsForegroundSleep("npm test")).toBe(false);
-    expect(commandRunsForegroundSleep("tail -f app.log | grep ERROR")).toBe(
-      false,
-    );
-  });
-
-  test("lets unanalyzable commands through (nudge, not security boundary)", () => {
-    expect(commandRunsForegroundSleep("sleep 5 > out.txt")).toBe(false);
-  });
+test.each([
+  "grep sleep sleep.log",
+  "cat /tmp/sleep",
+  "python3 sleep.py",
+  'python3 sleep.py -c "import time; time.sleep(5)"',
+  "python -c 'print(\"import time; time.sleep(5)\")'",
+  'python3 -c "import time; time.sleep(1); print(time.time())"',
+  "node -e 'console.log(\"setTimeout(() => {}, 1000)\")'",
+  'node -e "setTimeout(() => console.log(Date.now()), 10)"',
+  'bash -c "grep sleep sleep.log"',
+  "sh -c 'echo \"sleep 5\"'",
+  "bash -c 'cat <<EOF\nsleep 5\nEOF'",
+  "perl -e 'print \"sleep 5\"'",
+  'perl -e "sleep 1; print time"',
+])("allows ordinary command %s", (command) => {
+  expect(commandRunsForegroundSleep(command)).toBe(false);
 });

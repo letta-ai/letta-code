@@ -1,6 +1,13 @@
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getChannelDir } from "@/channels/config";
+import {
+  isProcessAlive as defaultIsProcessAlive,
+  getOwnProcessStartTimeSync,
+  getProcessStartTimeSync,
+  isSameProcessRunningSync,
+  processIdentityOf,
+} from "@/utils/process-liveness";
 import type { QrCodeTerminalModule } from "./runtime";
 import { loadQrCodeTerminalModule, loadWhatsAppModule } from "./runtime";
 import { setWhatsAppConnectionState } from "./state";
@@ -116,27 +123,22 @@ function getWhatsAppSessionLockDir(accountId: string): string {
   return join(getWhatsAppAuthDir(accountId), ".session-lock");
 }
 
-function defaultIsProcessAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    const code = (error as { code?: unknown })?.code;
-    return code === "EPERM";
-  }
-}
-
-function readLeaseOwner(lockDir: string): { pid?: number; command?: string } {
+function readLeaseOwner(lockDir: string): {
+  pid?: number;
+  started?: string;
+  command?: string;
+} {
   try {
     const owner = JSON.parse(
       readFileSync(join(lockDir, "owner.json"), "utf8"),
     ) as {
       pid?: unknown;
+      started?: unknown;
       command?: unknown;
     };
+    const identity = processIdentityOf(owner);
     return {
-      pid: typeof owner.pid === "number" ? owner.pid : undefined,
+      ...identity,
       command: typeof owner.command === "string" ? owner.command : undefined,
     };
   } catch {
@@ -149,7 +151,9 @@ export function acquireWhatsAppSessionLease(
   options: {
     lockDir?: string;
     pid?: number;
+    started?: string | null;
     isProcessAlive?: (pid: number) => boolean;
+    getProcessStartTime?: (pid: number) => string | null;
   } = {},
 ): WhatsAppSessionLease {
   const lockDir = options.lockDir ?? getWhatsAppSessionLockDir(accountId);
@@ -165,12 +169,18 @@ export function acquireWhatsAppSessionLease(
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       mkdirSync(lockDir);
+      const started =
+        options.started !== undefined
+          ? options.started
+          : pid === process.pid
+            ? getOwnProcessStartTimeSync()
+            : (options.getProcessStartTime ?? getProcessStartTimeSync)(pid);
       writeFileSync(
         join(lockDir, "owner.json"),
         `${JSON.stringify(
           {
             accountId,
-            pid,
+            ...processIdentityOf({ pid, started }),
             command: process.argv.join(" "),
             createdAt: new Date().toISOString(),
           },
@@ -196,7 +206,14 @@ export function acquireWhatsAppSessionLease(
         throw error;
       }
       const owner = readLeaseOwner(lockDir);
-      if (owner.pid && !isProcessAlive(owner.pid)) {
+      const ownerIdentity = processIdentityOf(owner);
+      if (
+        ownerIdentity &&
+        !isSameProcessRunningSync(ownerIdentity, {
+          isProcessAlive,
+          getProcessStartTime: options.getProcessStartTime,
+        })
+      ) {
         rmSync(lockDir, { recursive: true, force: true });
         continue;
       }

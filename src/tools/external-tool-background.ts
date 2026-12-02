@@ -1,5 +1,4 @@
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
-import { buildExternalToolNotificationContent } from "@/queue/turn-queue-runtime";
 import { resolveForegroundYieldMs } from "@/tools/foreground-yield";
 import {
   appendToOutputFile,
@@ -17,6 +16,7 @@ import {
   type QueuedMessage,
 } from "@/utils/message-queue-bridge";
 import {
+  formatMultimodalTaskNotification,
   formatTaskNotification,
   type NotificationScope,
 } from "@/utils/task-notifications";
@@ -26,7 +26,6 @@ type ExternalResult = {
   toolReturn: MessageCreate["content"];
   cancellation?: "cancelled" | "timeout";
 };
-/** An external tool unwound early because the turn's abort signal fired. */
 export type InterruptedExternalResult = {
   status: "error";
   toolReturn: string;
@@ -35,28 +34,15 @@ type Settled<T> =
   | { kind: "result"; result: T }
   | { kind: "error"; error: unknown };
 
-/**
- * Build the fulfilled error result for an external tool whose turn was
- * cancelled mid-flight. Mirrors the bridge-timeout wording: the remote tool
- * was already dispatched and may still take effect, so the model must not
- * assume the call was rolled back.
- */
 export function interruptedExternalToolResult(
   toolName: string,
 ): InterruptedExternalResult {
   return {
     status: "error",
-    toolReturn: `External tool call interrupted by user: ${toolName}. The remote tool may still finish; its outcome is unknown. Check the destination before retrying a write.`,
+    toolReturn: `Tool call interrupted by user: ${toolName}. The remote tool may still finish; its outcome is unknown. Check the destination before retrying a write.`,
   };
 }
 
-/**
- * Settle a blocking external-tool operation when the turn's abort signal
- * fires so a cancelled turn stops waiting for the remote result. The
- * underlying operation keeps running; once the turn is unwound its eventual
- * result has no consumer (the notification path is only wired after a
- * yield), so it is dropped rather than surfaced.
- */
 function raceExternalOperationAbort<T extends ExternalResult>(
   operation: Promise<T>,
   signal: AbortSignal,
@@ -89,7 +75,6 @@ function notificationText(toolReturn: unknown): string {
   return scrubAmbientSecrets(String(toolReturn));
 }
 
-/** Yield an external result as a scoped notification without starting a second request. */
 export async function autoBackgroundExternalTool<T extends ExternalResult>(
   toolName: string,
   tool: { autoBackground?: boolean } | undefined,
@@ -114,7 +99,6 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
 ): Promise<
   T | { status: "success"; toolReturn: string } | InterruptedExternalResult
 > {
-  const label = options?.abortController ? "Tool" : "External tool";
   const signal = options?.signal;
   const runtime = options?.runtimeScope;
   const scope =
@@ -128,8 +112,6 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
             : runtime.actingUserId,
         }
       : undefined);
-  // Only listener tools opt in. Headless SDK tools share one stdin reader, and
-  // tool_end mods must see the real result before the model does.
   const canBackground = () =>
     typeof options?.canBackground === "function"
       ? options.canBackground()
@@ -172,16 +154,12 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
   if (onAbort !== undefined && signal) {
     signal.removeEventListener("abort", onAbort);
   }
-  // Built-ins receive the same signal directly and own their cancellation result.
-  // Do not replace it with remote-operation wording or create a late receipt.
   if (first.kind === "aborted")
     return options?.abortController
       ? operation
       : interruptedExternalToolResult(toolName);
   if (first.kind === "result") return first.result;
   if (first.kind === "error") throw first.error;
-  // A mod may reload while the operation is in the foreground window.
-  // If a tool_end handler became active, wait for the real result inline.
   if (!canBackground()) {
     return signal && !options?.abortController
       ? raceExternalOperationAbort(operation, signal, toolName)
@@ -193,7 +171,7 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
   const entry: BackgroundProcess = {
     process: { kill: () => options?.abortController?.abort() },
     command: toolName,
-    description: `${label} ${toolName}`,
+    description: `Tool ${toolName}`,
     kind: "tool",
     remote: !options?.abortController,
     status: "running",
@@ -247,7 +225,7 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
       : undefined;
     let raw = result
       ? richContent
-        ? "The tool result follows this notification as text and image parts."
+        ? "See the attached tool result."
         : notificationText(result.toolReturn)
       : scrubAmbientSecrets(
           String(outcome.kind === "error" ? outcome.error : "Unknown error"),
@@ -262,6 +240,15 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
     ) {
       raw +=
         " The remote tool may still finish; its outcome is unknown. Check the destination before retrying a write.";
+    }
+    if (
+      status === "failed" &&
+      raw.startsWith("External tool execution error:")
+    ) {
+      raw = raw.replace(
+        /^External tool execution error:/,
+        "Tool execution error:",
+      );
     }
     appendToOutputFile(
       outputFile,
@@ -286,29 +273,29 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
       (await options?.shouldEnqueue?.()) === false
     )
       return;
-    // executeExternalTool has already clamped the result to 32K plus an
-    // overflow-file notice. A smaller notification cap would hide that path.
     const content = truncateByChars(
       raw,
       LIMITS.TOOL_RETURN_MAX_CHARS + 1_000,
       toolName,
     );
-    const text = formatTaskNotification({
+    const notification = {
       taskId,
       status,
-      summary: `${label} ${toolName} ${status}`,
-      result: content.content,
+      summary: `Tool ${toolName} ${status}`,
       usage: { durationMs: Date.now() - startedAt },
-    });
+    } as const;
     enqueue({
       kind: "task_notification",
-      text,
+      text: formatTaskNotification({
+        ...notification,
+        result: content.content,
+      }),
       ...(richContent
         ? {
-            content: buildExternalToolNotificationContent({
-              text,
-              content: richContent,
-            }),
+            content: formatMultimodalTaskNotification(
+              notification,
+              richContent,
+            ),
           }
         : {}),
       ...scope,

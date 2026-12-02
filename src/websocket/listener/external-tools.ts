@@ -1,12 +1,19 @@
 import type { ListenerExternalToolNotificationGuard } from "@/tools/external-tool-background-eligibility";
 import { enableListenerExternalToolBackground } from "@/tools/external-tool-background-eligibility";
 import { EXTERNAL_TOOL_FOREGROUND_INTERRUPTED } from "@/tools/external-tool-types";
+import { clampForegroundYieldMs } from "@/tools/foreground-yield";
+import { INTERACTIVE_USER_INPUT_TOOL_NAMES } from "@/tools/interactive-policy";
 import {
   type ExternalToolDefinition,
+  getExecutionContextById,
   registerExternalTools,
   setExternalToolExecutor,
   unregisterExternalTools,
 } from "@/tools/manager";
+import {
+  resolveTurnToolSelection,
+  type TurnToolSelection,
+} from "@/tools/tool-policy";
 import type {
   ExternalToolCallCancelMessage,
   ExternalToolCallRequestMessage,
@@ -28,17 +35,14 @@ import type {
 } from "@/websocket/listener/types";
 
 const EXTERNAL_TOOL_CALL_TIMEOUT_MS = 5 * 60 * 1000;
-/** One connection's tools and tool policy for one conversation. */
 interface RuntimeToolRegistration {
   connectionId: ListenerConnectionId;
   runtimeKey: string;
   tools: ExternalToolDefinition[];
   toolPolicy?: RuntimeToolPolicy;
-  /** Monotonic registration order; the newest registration wins ties. */
   sequence: number;
 }
 
-// Listener-level so conversation-runtime eviction keeps registrations alive.
 const registeredToolsByRuntime = new WeakMap<
   ListenerRuntime,
   Map<string, RuntimeToolRegistration>
@@ -192,6 +196,9 @@ function toExternalToolDefinition(
   return enableListenerExternalToolBackground(toolDefinition, {
     createNotificationGuard: () =>
       captureExternalToolNotificationGuard(listener, runtimeScope),
+    ...(tool.foreground_yield_ms !== undefined
+      ? { yieldMs: clampForegroundYieldMs(tool.foreground_yield_ms) }
+      : {}),
   });
 }
 
@@ -312,8 +319,6 @@ export function installExternalToolBridge(
             try {
               connection.writer.send(pending.requestFrame);
               pending.sentOn = connection.writer;
-              // A foreground interrupt has no result consumer left. Send cancel,
-              // then release local state without waiting for confirmation.
               if (
                 context.signal?.reason === EXTERNAL_TOOL_FOREGROUND_INTERRUPTED
               ) {
@@ -369,6 +374,17 @@ export function installExternalToolBridge(
   });
 }
 
+export function isRemoteExternalTool(
+  toolName: string,
+  contextId: string | null,
+): boolean {
+  const context = contextId ? getExecutionContextById(contextId) : undefined;
+  const external = context?.externalTools.get(toolName);
+  return Boolean(
+    external && !external.executor && !context?.modTools.has(toolName),
+  );
+}
+
 export function registerRuntimeExternalTools(
   runtime: ListenerRuntime,
   connectionId: ListenerConnectionId,
@@ -412,7 +428,6 @@ export function registerRuntimeExternalTools(
       controllers.set(tool.registrationKey, connectionId);
     }
   }
-  // Delete first so a replacement moves to the end in registration order.
   registeredTools.delete(registrationScope);
   if (tools.length > 0 || toolPolicy !== undefined) {
     registeredTools.set(registrationScope, {
@@ -425,7 +440,6 @@ export function registerRuntimeExternalTools(
   }
 }
 
-/** Remember which connection last submitted input on a runtime. */
 export function recordRuntimeSubmittingConnection(
   runtime: ListenerRuntime,
   runtimeScope: RuntimeScope<string | null>,
@@ -449,11 +463,6 @@ export function getConnectionToolRegistration(
     );
 }
 
-/**
- * A client turn prefers its submitter. A process-started turn prefers the
- * last submitter. If the preferred connection has no registration for this
- * runtime, use the newest registration for the runtime.
- */
 export function resolveRuntimeToolOwner(
   runtime: ListenerRuntime,
   runtimeScope: RuntimeScope<string | null>,
@@ -490,6 +499,28 @@ export function resolveRuntimeToolOwner(
   return {
     connectionId: owner.connectionId,
     ...(owner.toolPolicy ? { toolPolicy: owner.toolPolicy } : {}),
+  };
+}
+
+export function resolveRuntimeToolContextOptions(
+  runtime: ListenerRuntime,
+  scope: RuntimeScope<string | null>,
+  connectionId?: ListenerConnectionId,
+  overrides: TurnToolSelection = {},
+  disconnectedSubmitter?: Readonly<RuntimeToolRegistration>,
+) {
+  const owner =
+    disconnectedSubmitter ??
+    resolveRuntimeToolOwner(runtime, scope, connectionId);
+  const selection = resolveTurnToolSelection(overrides, owner.toolPolicy);
+  return {
+    externalToolOwnerConnectionId: owner.connectionId,
+    clientToolset: selection.clientToolset,
+    clientToolAllowlist: selection.clientToolAllowlist,
+    ...(selection.excludeInteractiveTools
+      ? { exclude: [...INTERACTIVE_USER_INPUT_TOOL_NAMES] }
+      : {}),
+    foregroundYieldMs: owner.toolPolicy?.foreground_yield_ms,
   };
 }
 
@@ -542,13 +573,6 @@ export function handleExternalToolCallResponseCommand(
   return true;
 }
 
-/**
- * Resend requests still awaiting a response after the connection's socket was
- * replaced. A transient close (e.g. code 1001) can drop a frame that was
- * written just before it; without a resend the call waits out its timeout.
- * The server dedupes by request_id, so a request that did arrive is not
- * executed twice.
- */
 export function resendPendingExternalToolCallsForConnection(
   runtime: ListenerRuntime,
   connection: Pick<ListenerConnectionState, "id" | "writer">,

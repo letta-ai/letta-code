@@ -206,7 +206,7 @@ function cloudWakeRecord(schedule: CloudSchedule): WakeRecord {
       schedule.schedule.type === "recurring"
         ? schedule.schedule.cron_expression
         : null,
-    status: "active",
+    status: schedule.status ?? "active",
   };
 }
 
@@ -453,7 +453,6 @@ export async function wake(
   }
 }
 
-/** Cancel only schedules belonging to the stopped conversation. */
 export async function cancelConversationWakes(
   scope: WakeScope,
   deps: WakeDeps = {},

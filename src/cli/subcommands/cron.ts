@@ -1,18 +1,3 @@
-/**
- * `letta cron` CLI subcommand.
- *
- * Usage:
- *   letta cron add --prompt <text> --every <interval> [--agent <id>] [--conversation <id>]
- *   letta cron add --prompt <text> --at <time> [--once] [--agent <id>]
- *   letta cron add --prompt <text> --cron <expr> [--agent <id>]
- *   letta cron list [--agent <id>] [--conversation <id>]
- *   letta cron get <id|name>
- *   letta cron runs --id <id>
- *   letta cron delete <id|name>   (alias: remove)
- *   letta cron delete --all [--agent <id>]
- *
- */
-
 import { parseArgs } from "node:util";
 import { ApiRequestError } from "@/backend/api/request";
 import {
@@ -53,15 +38,13 @@ import {
   resolveTaskName,
 } from "./cron-task-ref";
 
-// ── Usage ───────────────────────────────────────────────────────────
-
 function printUsage(): void {
   console.log(
     `
 Usage:
-  letta cron add --prompt <text> --every <interval> [options]
-  letta cron add --prompt <text> --at <time> [--once] [options]
-  letta cron add --prompt <text> --cron <expr> [options]
+  letta cron add --name <name> --description <text> --prompt <text> --every <interval> [options]
+  letta cron add --name <name> --description <text> --prompt <text> --at <time> [--once] [options]
+  letta cron add --name <name> --description <text> --prompt <text> --cron <expr> [options]
   letta cron list [options]
   letta cron get <id|name>
   letta cron runs --id <id> [--limit <n>]
@@ -69,6 +52,8 @@ Usage:
   letta cron delete --all [--agent <id>]
 
 Add options:
+  --name <name>          Schedule name (required)
+  --description <text>   Schedule description (required)
   --prompt <text>        Prompt to send to the agent (required)
   --every <interval>     Recurring interval (e.g. 5m, 2h, 1d)
   --at <time>            Scheduled time (e.g. "in 45m", "3:00pm", or an
@@ -94,8 +79,6 @@ Output is JSON.
 `.trim(),
   );
 }
-
-// ── Args ────────────────────────────────────────────────────────────
 
 const CRON_OPTIONS = {
   help: { type: "boolean", short: "h" },
@@ -126,8 +109,6 @@ function parseCronArgs(argv: string[]) {
   });
 }
 
-// ── Cloud output mapping ────────────────────────────────────────────
-
 function extractPromptFromCloudSchedule(
   schedule: CloudSchedule,
 ): string | null {
@@ -154,11 +135,10 @@ function formatCloudScheduleOutput(
     schedule: schedule.schedule,
     recurring: schedule.schedule.type === "recurring",
     next_scheduled_time: schedule.next_scheduled_time,
+    status: schedule.status ?? "active",
     created_at: schedule.created_at ?? null,
   };
 }
-
-// ── Handlers ────────────────────────────────────────────────────────
 
 async function handleAdd(values: CronArgValues): Promise<number> {
   const name = values.name;
@@ -188,7 +168,6 @@ async function handleAdd(values: CronArgValues): Promise<number> {
   const conversationId = resolveCronAddConversationTarget(values.conversation);
   if (conversationId === null) return 1;
 
-  // Determine schedule type
   const everyValue = values.every;
   const atValue = values.at;
   const cronValue = values.cron;
@@ -389,8 +368,6 @@ async function handleCloudAdd(params: CloudAddParams): Promise<number> {
     );
     return 0;
   } catch (err) {
-    // Deliberately no fallback to the local runner: silently degrading to an
-    // ephemeral device-local schedule is the failure mode LET-9692 fixes.
     console.error(
       `Error: failed to create schedule: ${err instanceof Error ? err.message : String(err)}`,
     );
@@ -490,9 +467,7 @@ async function handleGet(
       const schedule = await getCloudSchedule(agentId, resolved.id);
       console.log(JSON.stringify(formatCloudScheduleOutput(schedule), null, 2));
       return 0;
-    } catch {
-      // fall through to not-found
-    }
+    } catch {}
   }
 
   console.error(`Error: task ${taskRef} not found.`);
@@ -587,8 +562,6 @@ async function handleDelete(
   if (agentId && canManageCloudSchedules(agentId)) {
     try {
       await ensureSettingsForCloud();
-      // Verify existence first: the cloud delete endpoint is a soft-delete
-      // update that reports success even for unknown IDs.
       await getCloudSchedule(agentId, taskRef);
       await deleteCloudSchedule(agentId, taskRef);
       console.log(JSON.stringify({ deleted: taskRef }));
@@ -600,12 +573,9 @@ async function handleDelete(
         );
         return 1;
       }
-      // 404 → not an ID; fall through to name resolution.
     }
   }
 
-  // Not an ID in either store — try it as a task name (LET-10492): `add`
-  // requires --name, so the name is the handle users actually remember.
   const resolved = await resolveTaskName(taskRef, { agentId });
   if (resolved && "ambiguous" in resolved) {
     printAmbiguousTaskName(taskRef, resolved.ambiguous);
@@ -672,8 +642,6 @@ async function handleDeleteAll(values: CronArgValues): Promise<number> {
   return 0;
 }
 
-// ── Entry ───────────────────────────────────────────────────────────
-
 export async function runCronSubcommand(argv: string[]): Promise<number> {
   let parsed: ReturnType<typeof parseCronArgs>;
   try {
@@ -700,9 +668,6 @@ export async function runCronSubcommand(argv: string[]): Promise<number> {
     case "runs":
       return handleRuns(parsed.values);
     case "delete":
-    // "remove" reads naturally enough that agents/scripts reach for it, and
-    // the old "Unknown action" + usage dump was easy to misread as success
-    // in captured output (LET-10492).
     case "remove":
       return handleDelete(parsed.values, parsed.positionals);
     default:

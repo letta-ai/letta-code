@@ -24,6 +24,7 @@ export type {
 type PiProviderRegistryListener = () => void;
 
 const registeredProviders = new Map<string, RegisteredPiProvider>();
+const providerOwners = new Map<string, object>();
 const registryListeners = new Set<PiProviderRegistryListener>();
 const providerRevisions = new Map<string, number>();
 let revisionCounter = 0;
@@ -37,11 +38,6 @@ function bumpProviderRevision(providerName: string): void {
   providerRevisions.set(providerName, revisionCounter);
 }
 
-/**
- * Monotonic per-provider registration revision. Bumps on every register or
- * unregister of that provider name, letting per-backend Models runtimes
- * detect that a registration changed and rebuild only that provider.
- */
 export function getRegisteredPiProviderRevision(providerName: string): number {
   return providerRevisions.get(providerName) ?? 0;
 }
@@ -50,10 +46,7 @@ function notifyRegistryListeners(): void {
   for (const listener of [...registryListeners]) {
     try {
       listener();
-    } catch {
-      // Registry listeners are observers; a UI refresh failure should not make
-      // mod provider registration fail.
-    }
+    } catch {}
   }
 }
 
@@ -79,6 +72,8 @@ export function registerPiProvider(
     ...(owner?.path ? { path: owner.path } : {}),
   };
   registeredProviders.set(providerName, registered);
+  if (owner) providerOwners.set(providerName, owner);
+  else providerOwners.delete(providerName);
   bumpProviderRevision(providerName);
   notifyRegistryListeners();
   return getRegisteredPiProvider(providerName) as RegisteredPiProvider;
@@ -87,20 +82,28 @@ export function registerPiProvider(
 export function unregisterPiProvider(
   providerName: string,
   ownerId?: string,
+  owner?: object,
 ): void {
   const existing = registeredProviders.get(providerName);
   if (!existing) return;
+  if (owner && providerOwners.get(providerName) !== owner) return;
   if (ownerId && existing.ownerId && existing.ownerId !== ownerId) return;
   registeredProviders.delete(providerName);
+  providerOwners.delete(providerName);
   bumpProviderRevision(providerName);
   notifyRegistryListeners();
 }
 
-export function unregisterPiProvidersForOwner(ownerId: string): void {
+export function unregisterPiProvidersForOwner(owner: string | object): void {
   let changed = false;
   for (const [providerName, provider] of registeredProviders.entries()) {
-    if (provider.ownerId === ownerId) {
+    if (
+      typeof owner === "string"
+        ? provider.ownerId === owner
+        : providerOwners.get(providerName) === owner
+    ) {
       registeredProviders.delete(providerName);
+      providerOwners.delete(providerName);
       bumpProviderRevision(providerName);
       changed = true;
     }
@@ -114,6 +117,7 @@ export function clearRegisteredPiProviders(): void {
     bumpProviderRevision(providerName);
   }
   registeredProviders.clear();
+  providerOwners.clear();
   notifyRegistryListeners();
 }
 

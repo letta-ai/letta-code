@@ -2,7 +2,7 @@ import { isCloudServerUrl } from "@/backend/api/server-url";
 
 export const MAX_TRACE_PAYLOAD_BYTES = 2 * 1024 * 1024;
 const SENSITIVE =
-  /^(authorization|proxy-authorization|x-api-key|api[_-]?key|cookies?|set-cookie|x-auth-token|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|secret)$/i;
+  /^(authorization|proxy-authorization|x-api-key|x-goog-api-key|api[_-]?key|cookies?|set-cookie|x-auth-token|access[_-]?token|refresh[_-]?token|client[_-]?secret|password|secret)$/i;
 type JsonObject = Record<string, any>;
 
 export function traceCaptureEnabled(
@@ -19,7 +19,6 @@ export function traceCaptureEnabled(
   );
 }
 
-/** Headers are never captured. Also redact credential fields and known values in bodies. */
 export function sanitizeTraceJson(raw: string, secrets: string[]): string {
   let value: unknown;
   try {
@@ -37,10 +36,56 @@ export function sanitizeTraceJson(raw: string, secrets: string[]): string {
   });
 }
 
-/** Preserve every SSE JSON event as well as the assembled provider response. */
+export function isAntigravityTitleRequest(raw: string): boolean {
+  try {
+    const instruction = JSON.parse(raw)?.systemInstruction;
+    return (
+      Array.isArray(instruction?.parts) &&
+      instruction.parts.some(
+        (part: JsonObject | null) =>
+          typeof part?.text === "string" &&
+          part.text.startsWith(
+            "You are a conversation title generator. The message provided is a transcript of a USER's request",
+          ),
+      )
+    );
+  } catch {
+    return false;
+  }
+}
+
+function assembleGeminiEvent(
+  response: JsonObject,
+  event: JsonObject,
+  candidates: Map<number, JsonObject>,
+): void {
+  const { candidates: updates, usageMetadata, ...metadata } = event;
+  Object.assign(response, metadata);
+  if (usageMetadata)
+    response.usageMetadata = { ...response.usageMetadata, ...usageMetadata };
+  if (!Array.isArray(updates)) return;
+  for (const [position, update] of updates.entries()) {
+    if (!update || typeof update !== "object") continue;
+    const index = Number.isInteger(update.index) ? update.index : position;
+    const { content, ...fields } = update;
+    const candidate = candidates.get(index) ?? {};
+    Object.assign(candidate, fields);
+    if (content && typeof content === "object") {
+      const { parts, ...contentFields } = content;
+      candidate.content ??= { parts: [] };
+      Object.assign(candidate.content, contentFields);
+      if (Array.isArray(parts)) {
+        for (const part of parts) candidate.content.parts.push(part);
+      }
+    }
+    candidates.set(index, candidate);
+  }
+}
+
 function assembleResponse(
   raw: string,
   streaming: boolean,
+  gemini: boolean,
 ): { response: JsonObject; events: JsonObject[]; complete: boolean } {
   if (!streaming) {
     try {
@@ -56,6 +101,7 @@ function assembleResponse(
   let response: JsonObject = {};
   let complete = false;
   const inputs = new Map<number, string>();
+  const candidates = new Map<number, JsonObject>();
   for (const frame of raw.replace(/\r\n/g, "\n").split("\n\n")) {
     const data = frame
       .split("\n")
@@ -71,6 +117,10 @@ function assembleResponse(
     }
     if (!event || typeof event !== "object" || Array.isArray(event)) continue;
     events.push(event);
+    if (gemini) {
+      assembleGeminiEvent(response, event, candidates);
+      continue;
+    }
     if (
       event.type === "response.completed" ||
       event.type === "response.failed" ||
@@ -118,6 +168,19 @@ function assembleResponse(
       complete = true;
     }
   }
+  if (gemini) {
+    if (candidates.size) {
+      response.candidates = [...candidates.entries()]
+        .sort(([left], [right]) => left - right)
+        .map(([, candidate]) => candidate);
+    }
+    complete =
+      Boolean(response.error || response.promptFeedback?.blockReason) ||
+      (candidates.size > 0 &&
+        [...candidates.values()].every((candidate) =>
+          Boolean(candidate.finishReason),
+        ));
+  }
   for (const [index, input] of inputs) {
     try {
       response.content[index].input = JSON.parse(input);
@@ -131,9 +194,10 @@ function assembleResponse(
 export function assembleTraceResponse(
   raw: string,
   streaming: boolean,
+  gemini = false,
 ): ReturnType<typeof assembleResponse> {
   try {
-    return assembleResponse(raw, streaming);
+    return assembleResponse(raw, streaming, gemini);
   } catch {
     return {
       response: { omitted: "malformed_response" },
@@ -143,14 +207,12 @@ export function assembleTraceResponse(
   }
 }
 
-// Allow room to parse and compact payloads without retaining unbounded traffic.
 export const MAX_TRACE_BUFFER_BYTES = 16 * 1024 * 1024;
 const MAX_ENCODED_PAYLOAD_BYTES = 3 * 1024 * 1024;
 const truncated = { truncated: "size_limit" };
 export const TRUNCATED_TRACE_JSON = JSON.stringify(truncated);
 
 function traceJsonFits(bytes: number, encodedBytes: number): boolean {
-  // The payload is a JSON string inside the upload body.
   return (
     bytes <= MAX_TRACE_PAYLOAD_BYTES &&
     encodedBytes <= MAX_ENCODED_PAYLOAD_BYTES
@@ -164,10 +226,29 @@ export function tracePayloadFits(json: string): boolean {
   );
 }
 
-export function compactTracePayload(json: string): string {
+function isInlineImage(value: JsonObject): boolean {
+  if (value.type === "image")
+    return (
+      value.source?.type === "base64" && typeof value.source.data === "string"
+    );
+  const url =
+    typeof value.image_url === "string"
+      ? value.image_url
+      : value.image_url?.url;
+  return (
+    (value.type === "input_image" || value.type === "image_url") &&
+    typeof url === "string" &&
+    /^data:image\/[^;,]+;base64,/i.test(url)
+  );
+}
+
+export function compactTracePayload(
+  json: string,
+  mode: "full" | "images" = "full",
+): string {
   const payload: unknown = JSON.parse(json);
   if (!payload || typeof payload !== "object") return TRUNCATED_TRACE_JSON;
-  if (!Array.isArray(payload)) {
+  if (mode === "full" && !Array.isArray(payload)) {
     const object = payload as Record<string, unknown>;
     delete object.system;
     delete object.tools;
@@ -184,46 +265,54 @@ export function compactTracePayload(json: string): string {
   let encodedBytes = Buffer.byteLength(JSON.stringify(initial));
   if (traceJsonFits(bytes, encodedBytes)) return initial;
 
-  // Measure each candidate once. Replacing a value changes the serialized size
-  // by exactly the difference between that value and its replacement.
-  const candidates: {
-    bytes: number;
-    encodedBytes: number;
-    replace: () => void;
-  }[] = [];
-  function collect(container: Record<string, unknown> | unknown[]) {
-    for (const [key, value] of Object.entries(container)) {
-      if (
-        Array.isArray(value) ||
-        (key === "response" && value && typeof value === "object")
-      ) {
-        collect(value as Record<string, unknown>);
-        continue;
-      }
-      const serialized = JSON.stringify(value);
-      const bytes =
-        Buffer.byteLength(serialized) - Buffer.byteLength(TRUNCATED_TRACE_JSON);
-      const encodedBytes =
-        Buffer.byteLength(JSON.stringify(serialized)) -
-        Buffer.byteLength(JSON.stringify(TRUNCATED_TRACE_JSON));
-      if (bytes > 0 && encodedBytes > 0) {
-        candidates.push({
-          bytes,
-          encodedBytes,
-          replace: () => {
-            (container as Record<string, unknown>)[key] = truncated;
-          },
-        });
+  function shrink(imagesOnly: boolean) {
+    const candidates: {
+      bytes: number;
+      encodedBytes: number;
+      replace: () => void;
+    }[] = [];
+    function collect(container: Record<string, unknown> | unknown[]) {
+      for (const [key, value] of Object.entries(container)) {
+        const isObject = value !== null && typeof value === "object";
+        if (imagesOnly && (!isObject || !isInlineImage(value as JsonObject))) {
+          if (isObject) collect(value as Record<string, unknown>);
+          continue;
+        }
+        if (
+          !imagesOnly &&
+          (Array.isArray(value) || (key === "response" && isObject))
+        ) {
+          collect(value as Record<string, unknown>);
+          continue;
+        }
+        const serialized = JSON.stringify(value);
+        const bytes =
+          Buffer.byteLength(serialized) -
+          Buffer.byteLength(TRUNCATED_TRACE_JSON);
+        const encodedBytes =
+          Buffer.byteLength(JSON.stringify(serialized)) -
+          Buffer.byteLength(JSON.stringify(TRUNCATED_TRACE_JSON));
+        if (bytes > 0 && encodedBytes > 0) {
+          candidates.push({
+            bytes,
+            encodedBytes,
+            replace: () => {
+              (container as Record<string, unknown>)[key] = truncated;
+            },
+          });
+        }
       }
     }
+    collect(payload as Record<string, unknown>);
+    candidates.sort((a, b) => b.bytes - a.bytes);
+    for (const candidate of candidates) {
+      if (traceJsonFits(bytes, encodedBytes)) break;
+      candidate.replace();
+      bytes -= candidate.bytes;
+      encodedBytes -= candidate.encodedBytes;
+    }
   }
-  collect(payload as Record<string, unknown>);
-  candidates.sort((a, b) => b.bytes - a.bytes);
-  for (const candidate of candidates) {
-    if (traceJsonFits(bytes, encodedBytes)) break;
-    candidate.replace();
-    bytes -= candidate.bytes;
-    encodedBytes -= candidate.encodedBytes;
-  }
+  shrink(true);
+  if (mode === "full" && !traceJsonFits(bytes, encodedBytes)) shrink(false);
   return traceJsonFits(bytes, encodedBytes) ? marked() : TRUNCATED_TRACE_JSON;
 }

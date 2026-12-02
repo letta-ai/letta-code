@@ -3,7 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
-import * as repositorySync from "@/agent/attached-repository-git-sync";
+import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
 import { __testSetBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local/local-backend";
 import { settingsManager } from "@/settings-manager";
@@ -29,9 +29,9 @@ test("queued input cannot report completion before its first model request", asy
     memfsEnabled: false,
   });
   const sync = spyOn(
-    repositorySync,
-    "syncPendingAttachedRepositoryCommitsAfterTurn",
-  ).mockResolvedValue({ results: [] });
+    memoryPostTurnSync,
+    "syncAttachedRepositoriesAfterTurn",
+  ).mockResolvedValue([]);
   let releaseRequest!: () => void;
   const requestBlocked = new Promise<void>((resolve) => {
     releaseRequest = resolve;
@@ -53,8 +53,6 @@ test("queued input cannot report completion before its first model request", asy
   let echoed = false;
   let prematureCompletion = false;
   let requestFinished = false;
-  // Remote listeners have a subscribed WebSocket; no local transport or HTTP
-  // processOwnedTurn exemption participates in this turn.
   const socket = {
     readyState: WebSocket.OPEN,
     bufferedAmount: 0,
@@ -67,9 +65,6 @@ test("queued input cannot report completion before its first model request", asy
       ) {
         echoed = true;
       }
-      // A user echo is delivery evidence. An idle frame after that echo tells
-      // a remote consumer that the accepted turn has finished, even if there
-      // has never been a model run to correlate with it.
       if (
         echoed &&
         frame.type === "update_loop_status" &&

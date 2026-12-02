@@ -179,12 +179,21 @@ describe("external tool auto-backgrounding", () => {
     await Bun.sleep(0);
     expect(notifications).toHaveLength(1);
     expect(notifications[0]?.content).toEqual([
-      { type: "text", text: notifications[0]?.text },
-      { type: "text", text: "\n<external-tool-result>" },
-      { type: "text", text: "<text>before</text>" },
+      {
+        type: "text",
+        text: expect.stringMatching(
+          /^<task-notification>[\s\S]*<summary>Tool fetch_file completed<\/summary>\n<result>$/,
+        ),
+      },
+      richResult[0],
       richResult[1],
-      { type: "text", text: "<text>after</text>" },
-      { type: "text", text: "</external-tool-result>" },
+      richResult[2],
+      {
+        type: "text",
+        text: expect.stringMatching(
+          /^<\/result>\n<usage>duration_ms: \d+<\/usage>\n<\/task-notification>$/,
+        ),
+      },
     ]);
     const [, entry] = backgroundEntry(receipt);
     expect(readFileSync(entry?.outputFile as string, "utf8")).toBe(
@@ -322,6 +331,7 @@ describe("external tool auto-backgrounding", () => {
     await Bun.sleep(0);
     expect(notifications[0]?.text).toContain("outcome is unknown");
     expect(notifications[0]?.text).toContain("before retrying a write");
+    expect(notifications[0]?.text).toContain("<result>Tool execution error:");
   });
 
   test("drops a detached completion after its listener scope is invalidated", async () => {
@@ -355,9 +365,6 @@ describe("external tool auto-backgrounding", () => {
 
 describe("external tool cancel racing (turn abort signal)", () => {
   test("non-backgroundable tool settles immediately when the turn aborts", async () => {
-    // Regression: a cancelled turn used to block on the remote tool result
-    // until the bridge timeout (up to 5 minutes) because nothing raced the
-    // wait against the turn's abort signal.
     const controller = new AbortController();
     let settleOperation!: () => void;
     const operation = new Promise<{ status: "success"; toolReturn: string }>(
@@ -378,8 +385,6 @@ describe("external tool cancel racing (turn abort signal)", () => {
     expect(result.status).toBe("error");
     expect(String(result.toolReturn)).toContain("interrupted by user");
     expect(String(result.toolReturn)).toContain("outcome is unknown");
-    // The underlying operation keeps running; settling it later must not
-    // produce an unhandled rejection through the raced wrapper.
     settleOperation();
     await Bun.sleep(0);
   });
@@ -426,9 +431,6 @@ describe("external tool cancel racing (turn abort signal)", () => {
   });
 
   test("backgroundable tool that already yielded ignores a later abort", async () => {
-    // Post-yield the turn is no longer blocked on the tool, so the abort must
-    // NOT race the detached operation: the real result still arrives as a
-    // task notification.
     const controller = new AbortController();
     let settleOperation!: () => void;
     const notifications: Array<{ text: string }> = [];

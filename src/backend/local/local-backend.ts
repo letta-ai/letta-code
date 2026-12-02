@@ -26,6 +26,7 @@ import { toPiTools } from "@/backend/dev/pi-messages";
 import { LocalPiModelsRuntime } from "@/backend/dev/pi-models-runtime";
 import type {
   LocalContextPressure,
+  LocalTurnCompaction,
   PiStreamFunction,
 } from "@/backend/dev/pi-stream-adapter";
 import {
@@ -101,12 +102,6 @@ export interface LocalBackendOptions {
   memfsEnabled?: boolean;
   modelsRuntime?: LocalPiModelsRuntime;
 }
-/**
- * Hooks the harness installs (via {@link LocalBackend.setModEventHooks}) so
- * mods can observe backend-internal lifecycle that only the local backend owns
- * (compaction and provider calls). The backend stays mod-agnostic: it invokes
- * these plain callbacks and never touches mod state.
- */
 export interface LocalBackendModEventHooks {
   onCompactStart?: (info: {
     agentId: string;
@@ -155,7 +150,6 @@ export class LocalBackend extends HeadlessBackend {
 
   constructor(options: LocalBackendOptions) {
     const localBackendRef: { current?: LocalBackend } = {};
-    // One runtime per backend: listing/turns/compaction share Models state.
     const runtime =
       options.modelsRuntime ??
       new LocalPiModelsRuntime({ storageDir: options.storageDir });
@@ -205,11 +199,6 @@ export class LocalBackend extends HeadlessBackend {
     this.piModelsRuntime = runtime;
   }
 
-  /**
-   * Late-bound because the backend is a process-global singleton constructed
-   * before the harness mod adapter exists. The harness calls this once the
-   * registry is ready to forward backend-internal events to local mods.
-   */
   setModEventHooks(hooks: LocalBackendModEventHooks | undefined): void {
     this.modEventHooks = hooks;
   }
@@ -223,9 +212,7 @@ export class LocalBackend extends HeadlessBackend {
     if (!hook) return;
     try {
       await hook({ agentId, conversationId, trigger });
-    } catch {
-      // Mod event hooks must never break compaction.
-    }
+    } catch {}
   }
 
   private async emitCompactEnd(
@@ -246,9 +233,7 @@ export class LocalBackend extends HeadlessBackend {
         contextTokensBefore: stats.context_tokens_before ?? 0,
         contextTokensAfter: stats.context_tokens_after ?? 0,
       });
-    } catch {
-      // Mod event hooks must never break compaction.
-    }
+    } catch {}
   }
 
   private async emitLlmStart(info: LlmStartInfo): Promise<void> {
@@ -256,9 +241,7 @@ export class LocalBackend extends HeadlessBackend {
     if (!hook) return;
     try {
       await hook(info);
-    } catch {
-      // Mod event hooks must never break a provider request.
-    }
+    } catch {}
   }
 
   private async emitLlmEnd(info: LlmEndInfo): Promise<void> {
@@ -266,9 +249,7 @@ export class LocalBackend extends HeadlessBackend {
     if (!hook) return;
     try {
       await hook(info);
-    } catch {
-      // Mod event hooks must never break a provider request.
-    }
+    } catch {}
   }
 
   getLocalStorageDir(): string {
@@ -288,7 +269,6 @@ export class LocalBackend extends HeadlessBackend {
     const memfsExplicitlyDisabled = isMemfsOptOutCreateTags(
       (body as Record<string, unknown>).tags,
     );
-    // Stamp local memfs agents so downstream tag checks enable memory sync.
     if (this.isLocalMemfsEnabled() && !memfsExplicitlyDisabled) {
       body = stampRootMemoryOnCreateBody(body);
       const bodyRecord = body as Record<string, unknown>;
@@ -503,11 +483,7 @@ export class LocalBackend extends HeadlessBackend {
   private async compactAfterContextOverflow(
     input: ProviderTurnInput,
     _error: unknown,
-  ): Promise<{
-    uiMessages: LocalMessage[];
-    summary: string;
-    stats?: LocalCompactionStats;
-  } | null> {
+  ): Promise<LocalTurnCompaction | null> {
     const result = await this.compactLocalConversation(
       input.conversationId,
       input.agentId,
@@ -515,24 +491,13 @@ export class LocalBackend extends HeadlessBackend {
       undefined,
       input,
     );
-    return {
-      uiMessages: this.store.listLocalMessages(
-        input.conversationId,
-        input.agentId,
-      ),
-      summary: result.summary,
-      stats: result.stats,
-    };
+    return this.turnCompaction(input, result);
   }
 
   private async compactForContextPressure(
     input: ProviderTurnInput,
     pressure: LocalContextPressure,
-  ): Promise<{
-    uiMessages: LocalMessage[];
-    summary: string;
-    stats?: LocalCompactionStats;
-  } | null> {
+  ): Promise<LocalTurnCompaction | null> {
     const messageTokens = estimateLocalMessageTokens(
       this.store.listLocalMessages(input.conversationId, input.agentId),
     );
@@ -548,6 +513,13 @@ export class LocalBackend extends HeadlessBackend {
       ),
     );
     if (!result) return null;
+    return this.turnCompaction(input, result);
+  }
+
+  private turnCompaction(
+    input: ProviderTurnInput,
+    result: LocalCompactionResult & { systemPrompt?: string },
+  ): LocalTurnCompaction {
     return {
       uiMessages: this.store.listLocalMessages(
         input.conversationId,
@@ -555,6 +527,14 @@ export class LocalBackend extends HeadlessBackend {
       ),
       summary: result.summary,
       stats: result.stats,
+      ...(result.systemPrompt !== undefined
+        ? {
+            systemPrompt: appendAvailableSkillsBlock(
+              result.systemPrompt,
+              input.clientSkills,
+            ),
+          }
+        : {}),
     };
   }
 
@@ -589,15 +569,6 @@ export class LocalBackend extends HeadlessBackend {
       : undefined;
   }
 
-  /**
-   * Resolve the model that compaction should use for a conversation.
-   *
-   * A normal turn runs on the conversation's model override (set via `/model`),
-   * but compaction previously read only the agent's base model — so switching
-   * a conversation's model never changed which model compaction (and its
-   * summarizer) used. This overlays the conversation's `model` / `model_settings`
-   * onto the agent record so compaction mirrors the turn path.
-   */
   private effectiveAgentForConversation(
     conversationId: string,
     agentId: string,
@@ -639,7 +610,7 @@ export class LocalBackend extends HeadlessBackend {
     body?: ConversationMessageCompactBody,
     turn?: ProviderTurnInput,
     maxMessageTokens?: number,
-  ): Promise<LocalCompactionResult> {
+  ): Promise<LocalCompactionResult & { systemPrompt?: string }> {
     await this.emitCompactStart(conversationId, agentId, trigger);
     const result = await this.compactLocalConversationInner(
       conversationId,
@@ -649,8 +620,30 @@ export class LocalBackend extends HeadlessBackend {
       turn,
       maxMessageTokens,
     );
+    const systemPrompt = await this.recompileMemoryAfterCompaction(
+      conversationId,
+      agentId,
+    );
     await this.emitCompactEnd(conversationId, agentId, trigger, result.stats);
-    return result;
+    return systemPrompt === undefined ? result : { ...result, systemPrompt };
+  }
+
+  private async recompileMemoryAfterCompaction(
+    conversationId: string,
+    agentId: string,
+  ): Promise<string | undefined> {
+    if (
+      this.store.isAgentFreeConversation(conversationId) ||
+      !this.isMemfsEnabledForAgent(agentId)
+    ) {
+      return undefined;
+    }
+    const compiled = await this.compileAndMaybePersistSystemPrompt(
+      conversationId,
+      agentId,
+      { dryRun: false },
+    );
+    return compiled.content;
   }
 
   private async compactLocalConversationInner(
@@ -684,20 +677,13 @@ export class LocalBackend extends HeadlessBackend {
           result.stats.context_tokens_after === undefined ||
           result.stats.context_tokens_after < result.stats.context_window
         ) {
-          await this.compileAndMaybePersistSystemPrompt(
-            conversationId,
-            agentId,
-            {
-              dryRun: false,
-            },
-          );
           return result;
         }
       } catch (error) {
         if (!isLocalSlidingWindowCompactionPlanningError(error)) throw error;
       }
     }
-    const result = await this.compactLocalConversationPass(
+    return this.compactLocalConversationPass(
       conversationId,
       agentId,
       agent,
@@ -705,17 +691,12 @@ export class LocalBackend extends HeadlessBackend {
       {
         ...settings,
         mode: self ? "self_compact_all" : "all",
-        prompt: settings.prompt, // not a user mode switch: keep it (#3955)
+        prompt: settings.prompt,
       },
       self,
     );
-    await this.compileAndMaybePersistSystemPrompt(conversationId, agentId, {
-      dryRun: false,
-    });
-    return result;
   }
 
-  /** One compaction pass in the mode `settings` names. */
   private async compactLocalConversationPass(
     conversationId: string,
     agentId: string,
@@ -753,8 +734,6 @@ export class LocalBackend extends HeadlessBackend {
       modelsRuntime: this.piModelsRuntime,
       self,
     });
-    // Built per pass, so a sliding-window → full fallback reports the pass
-    // whose summary is stored.
     const stats: LocalCompactionStats = {
       trigger,
       context_tokens_before: estimateLocalMessageTokens(messages),
@@ -807,7 +786,6 @@ export class LocalBackend extends HeadlessBackend {
       stats,
     };
   }
-  /** The turn's request context, or the compiled prompt for manual compaction (which has no tools). */
   private async selfCompactionContext(
     conversationId: string,
     agentId: string,
@@ -885,7 +863,6 @@ export class LocalBackend extends HeadlessBackend {
     const compiled = compileLocalSystemPrompt({
       agent,
       conversationId,
-      // Scans the transcript, so only when <memory_metadata> is rendered.
       previousMessageCount: () =>
         this.store.countMessagesOutsideContext(conversationId, agentId),
       memoryDir: memfsEnabled ? this.memoryDirForAgent(agentId) : undefined,

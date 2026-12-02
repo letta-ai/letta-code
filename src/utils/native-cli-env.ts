@@ -1,15 +1,35 @@
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { posix, win32 } from "node:path";
 
-/** Preserve configured wrappers while finding native CLI installs from a daemon. */
 export function withNativeCliPath(
   env: NodeJS.ProcessEnv,
   platform: NodeJS.Platform = process.platform,
 ): NodeJS.ProcessEnv {
-  if (platform === "win32") return { ...env };
-  // Desktop/daemon launches don't source login-shell startup files. Append the
-  // native installer directory without executing shell startup files with secrets.
-  const nativeBin = join(env.HOME || homedir(), ".local", "bin");
+  if (platform === "win32") {
+    const pathKeys = Object.keys(env).filter(
+      (key) => key.toLowerCase() === "path",
+    );
+    const pathKey = pathKeys[0] ?? "Path";
+    const home = env.USERPROFILE || env.HOME || homedir();
+    const localAppData =
+      env.LOCALAPPDATA || win32.join(home, "AppData", "Local");
+    const paths = [
+      ...(env[pathKey] ?? "").split(";").filter(Boolean),
+      win32.join(home, ".local", "bin"),
+      win32.join(localAppData, "agy", "bin"),
+    ];
+    const seen = new Set<string>();
+    const uniquePaths = paths.filter((entry) => {
+      const key = entry.toLowerCase();
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    const result = { ...env, [pathKey]: uniquePaths.join(";") };
+    for (const duplicate of pathKeys.slice(1)) delete result[duplicate];
+    return result;
+  }
+  const nativeBin = posix.join(env.HOME || homedir(), ".local", "bin");
   const paths = (env.PATH ?? "/usr/bin:/bin").split(":");
   if (!paths.includes(nativeBin)) paths.push(nativeBin);
   return { ...env, PATH: paths.join(":") };

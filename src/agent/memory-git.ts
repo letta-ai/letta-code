@@ -1,35 +1,17 @@
-/**
- * Git operations for agent memory. The remote defaults to api.letta.com;
- * Desktop may proxy transport through localhost but never persists that URL.
- */
-import {
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { platform } from "node:os";
 import { dirname, join } from "node:path";
-import { invalidPendingMemory } from "@/agent/memory-constraints-audit";
 import { getMemoryGitDir } from "@/agent/memory-git-dir";
 import { execGit } from "@/agent/memory-git-process";
+import { withMemoryOperation } from "@/agent/memory-operation";
 import { getDesktopAccessToken } from "@/auth/desktop-credentials";
 import {
   getMemfsGitProxyRewriteConfig,
   getMemfsServerUrl,
 } from "@/backend/api/memfs-git-proxy";
-import {
-  retainCheckouts,
-  startCheckout,
-  trackCheckoutDiscovery,
-} from "@/utils/checkout-readiness";
 import { debugLog, debugWarn } from "@/utils/debug";
-import { withRepositoryCheckout } from "@/utils/repository-checkout";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { GIT_MEMORY_ENABLED_TAG } from "./agent-tags";
-import { listAttachedAgentRepositories } from "./attached-repositories";
 import { getAuthToken } from "./memory-auth";
 import { getScopedMemoryFilesystemRoot } from "./memory-filesystem";
 import { withSerializedGitConfigMutation } from "./memory-git-config-lock";
@@ -41,7 +23,6 @@ import {
 } from "./memory-git-hooks";
 import { GIT_DISABLE_COMMIT_SIGNING_ARGS } from "./memory-git-signing";
 import { writeWindowsCredentialHelper } from "./memory-git-windows-credentials";
-import { resolveEffectiveAgentId } from "./subagents/ephemeral-subagent";
 
 const RETRYABLE_GIT_HTTP_ERROR_RE =
   /(?:\bHTTP\s+(?:503|520|521|522|523|524)\b|The requested URL returned error:\s*(?:503|520|521|522|523|524))/i;
@@ -51,14 +32,8 @@ const RETRYABLE_GIT_NETWORK_ERROR_RE =
 const MISSING_CWD_GIT_ERROR_RE =
   /(Unable to read current working directory: No such file or directory|\buv_cwd\b|\bcwd\b.*\bENOENT\b)/i;
 
-const NON_FAST_FORWARD_PUSH_ERROR_RE =
-  /(non-fast-forward|fetch first|failed to push some refs|updates were rejected|remote contains work that you do not have locally|tip of your current branch is behind)/i;
-
-const UNRELATED_HISTORY_PULL_ERROR_RE =
-  /(no common commits|refusing to merge unrelated histories)/i;
-
-const NO_UPSTREAM_PULL_ERROR_RE =
-  /(there is no tracking information for the current branch|no upstream configured|no tracking branch)/i;
+const GIT_TIMEOUT_ERROR_RE =
+  /(operation timed out|timed out|SIGTERM|ETIMEDOUT)/i;
 
 const AGENT_DISPLAY_NAME_TIMEOUT_MS = 3_000;
 
@@ -82,12 +57,10 @@ export interface CommitMemoryWriteResult {
   committed: boolean;
   sha?: string;
 }
-/** Get the agent root directory below the active product config root. */
 export function getAgentRootDir(agentId: string): string {
   return join(resolveGlobalConfigDir(), "agents", agentId);
 }
 
-/** Get the git repo directory for memory. */
 export function getMemoryRepoDir(agentId: string): string {
   return join(getAgentRootDir(agentId), "memory");
 }
@@ -96,21 +69,12 @@ function getMemoryRepositoryRepoDir(agentId: string): string {
   return getScopedMemoryFilesystemRoot(agentId);
 }
 
-/**
- * Normalize a configured server URL for use in git credential config keys.
- *
- * Git credential config lookup is sensitive to URL key shape. We normalize to
- * origin form (scheme + host + optional port) and remove trailing slashes so
- * pull/push flows remain resilient when LETTA_MEMFS_BASE_URL /
- * LETTA_BASE_URL has path/trailing-slash variations.
- */
 export function normalizeCredentialBaseUrl(serverUrl: string): string {
   const trimmed = serverUrl.trim().replace(/\/+$/, "");
   try {
     const parsed = new URL(trimmed);
     return parsed.origin;
   } catch {
-    // Fall back to a conservative slash-trimmed value if URL parsing fails.
     return trimmed;
   }
 }
@@ -129,13 +93,6 @@ function redactCredentialedHttpsUrl(value: string): string {
   );
 }
 
-/**
- * Redact git auth material from command/error text before it reaches logs.
- *
- * Node's child_process errors include the full command line in `message`/`cmd`.
- * MemFS git operations pass API keys through `-c http.extraHeader=...`, so a
- * failed clone/fetch/pull/push can otherwise print a reusable credential.
- */
 export function redactGitAuthInText(value: string): string {
   return value
     .replace(
@@ -174,9 +131,6 @@ function redactGitAuthError(error: unknown): Error {
   return new Error(redactGitAuthInText(String(error)));
 }
 
-/**
- * Returns true when a remote URL points to this agent's memfs git endpoint.
- */
 export function isMemfsRemoteUrlForAgent(
   remoteUrl: string,
   agentId: string,
@@ -189,10 +143,6 @@ export function isMemfsRemoteUrlForAgent(
   ).test(normalized);
 }
 
-/**
- * Returns true when an origin URL is clearly intended to be a Letta MemFS
- * remote for this agent, including older/broken forms we can safely repair.
- */
 export function isRepairableMemfsRemoteUrl(
   remoteUrl: string,
   agentId: string,
@@ -204,9 +154,6 @@ export function isRepairableMemfsRemoteUrl(
     return true;
   }
 
-  // Legacy remote shape: /v1/git/{agent_id}. Git appends /info/refs to this,
-  // which server-side compatibility now handles, but the persisted origin
-  // should still be repaired to the canonical /state.git URL.
   if (
     new RegExp(`^https?://[^\\s]+/v1/git/${escapedAgentId}$`, "i").test(
       normalized,
@@ -215,13 +162,9 @@ export function isRepairableMemfsRemoteUrl(
     return true;
   }
 
-  // Broken Desktop/local proxy shape observed in the wild: origin is just the
-  // git proxy prefix (/v1/git) with no agent or repo suffix. The CLI knows the
-  // active agent, so repair this before trying to sync.
   return /^https?:\/\/[^\s]+\/v1\/git$/i.test(normalized);
 }
 
-/** Git remote URL for the agent's state repo */
 export function getGitRemoteUrl(agentId: string, baseUrl?: string): string {
   const resolvedBaseUrl = (baseUrl ?? getMemfsServerUrl())
     .trim()
@@ -302,7 +245,7 @@ async function maybeUpdateRepositoryRemoteOrigin(args: {
   }
 }
 
-interface RepositoryMountGitArgs {
+export interface RepositoryMountGitArgs {
   agentId: string;
   repositoryName: string;
   directory: string;
@@ -321,43 +264,9 @@ export async function prepareAttachedRepositoryForGitOps(
     args.publishedDirectory,
   );
   await ensureLocalMemfsGitConfig(args.directory, args.agentId);
+  installSharedMemoryPreCommitHook(args.directory);
 }
 
-async function syncRepoMount(args: RepositoryMountGitArgs): Promise<void> {
-  await withRepositoryCheckout(args.directory, async (directory, fresh) => {
-    args = { ...args, publishedDirectory: args.directory, directory };
-    if (fresh) {
-      await runGitWithRetry(
-        directory,
-        ["clone", "--depth", "1", args.remoteUrl, "."],
-        args.token,
-        {
-          operation: `clone repository ${args.repositoryName}`,
-          timeoutMs: GIT_CLONE_TIMEOUT_MS,
-        },
-      );
-    } else if (!existsSync(join(directory, ".git"))) {
-      throw new Error(
-        `repository mount path already exists and is not a git repository: ${args.directory}`,
-      );
-    } else {
-      await prepareAttachedRepositoryForGitOps(args);
-      await runGitWithRetry(args.directory, ["pull", "--ff-only"], args.token, {
-        operation: `pull repository ${args.repositoryName}`,
-      });
-    }
-
-    await prepareAttachedRepositoryForGitOps(args);
-    installSharedMemoryPreCommitHook(args.directory);
-  });
-}
-
-/**
- * Keep the local repo's `origin` URL aligned with the current server base URL.
- *
- * Best-effort: if origin is missing or not a memfs endpoint for this agent,
- * this function is a no-op.
- */
 export async function maybeUpdateMemoryRemoteOrigin(
   repoDir: string,
   agentId: string,
@@ -367,7 +276,6 @@ export async function maybeUpdateMemoryRemoteOrigin(
     const { stdout } = await runGit(repoDir, ["remote", "get-url", "origin"]);
     currentOrigin = stdout.trim();
   } catch {
-    // No origin remote configured — create one so pushes have a destination.
     const expectedOrigin = normalizeRemoteUrl(getGitRemoteUrl(agentId));
     await runGit(repoDir, ["remote", "add", "origin", expectedOrigin]);
     console.warn(
@@ -381,7 +289,6 @@ export async function maybeUpdateMemoryRemoteOrigin(
   }
 
   if (!currentOrigin) {
-    // origin key exists but value is empty — set it.
     const expectedOrigin = normalizeRemoteUrl(getGitRemoteUrl(agentId));
     await runGit(repoDir, ["remote", "set-url", "origin", expectedOrigin]);
     console.warn(
@@ -413,14 +320,6 @@ export async function maybeUpdateMemoryRemoteOrigin(
   await clearOriginPushUrl(repoDir, agentId);
 }
 
-/**
- * Git prefers `remote.origin.pushurl` over `remote.origin.url` for pushes.
- * Desktop/local proxy sessions can leave an ephemeral localhost pushurl behind,
- * causing later `git push` calls to fail even after origin.url is repaired.
- *
- * For memfs repos, origin should always push to origin.url; mirrors are managed
- * separately through `letta.memoryRepository.url` and the post-commit hook.
- */
 async function clearOriginPushUrl(
   repoDir: string,
   agentId: string,
@@ -438,7 +337,6 @@ async function clearOriginPushUrl(
       .map((url) => url.trim())
       .filter(Boolean);
   } catch {
-    // No pushurl configured — origin.url will be used for pushes.
     return;
   }
 
@@ -455,19 +353,6 @@ async function clearOriginPushUrl(
   );
 }
 
-/** Git remote URL for the agent's state repo */
-function getMemoryRemoteUrl(agentId: string): string {
-  return getGitRemoteUrl(agentId);
-}
-
-/**
- * Header sent on every git smart-HTTP request so cloud-api can route this
- * agent's repo through hosted MemFS instead of the default memfs-py path.
- *
- * Opt-in via `LETTA_MEMFS_BACKEND=hosted` in the letta-code process env.
- * If unset (or set to anything else), no header is added and cloud-api
- * falls through to the existing Python proxy.
- */
 const HOSTED_BACKEND_HEADER = "x-letta-memfs-backend";
 const HOSTED_BACKEND_VALUE = "hosted";
 
@@ -539,9 +424,8 @@ export function buildNonInteractiveGitEnv(
   };
 }
 
-/** Run git in the given directory, passing a token as an auth header when provided. */
-const GIT_DEFAULT_TIMEOUT_MS = 60_000; // 60s
-const GIT_CLONE_TIMEOUT_MS = 180_000; // 3min — clone can be slow on cold CI runners
+const GIT_DEFAULT_TIMEOUT_MS = 60_000;
+export const GIT_CLONE_TIMEOUT_MS = 180_000;
 
 export async function runGit(
   cwd: string,
@@ -557,7 +441,6 @@ export async function runGit(
     ...args,
   ];
 
-  // Redact credential helper values to avoid leaking tokens in debug logs.
   let loggableArgs = args;
   if (
     args[0] === "config" &&
@@ -590,12 +473,6 @@ export async function runGit(
   };
 }
 
-/**
- * Returns true when a git error looks transient/retryable (network/edge).
- *
- * These failures are commonly seen during HTTP 503 outages or Cloudflare 52x
- * errors during memfs clone/pull operations.
- */
 export function isRetryableGitTransientError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
 
@@ -603,9 +480,6 @@ export function isRetryableGitTransientError(error: unknown): boolean {
     return true;
   }
 
-  // Git often emits both lines together:
-  // - "error: RPC failed; HTTP 520 ..."
-  // - "fatal: the remote end hung up unexpectedly"
   if (
     message.includes("RPC failed") &&
     RETRYABLE_GIT_NETWORK_ERROR_RE.test(message)
@@ -621,7 +495,6 @@ export function isMissingCwdGitError(error: unknown): boolean {
   return MISSING_CWD_GIT_ERROR_RE.test(message);
 }
 
-/** `git config` write, serialized per repo. See memory-git-config-lock. */
 const gitConfig = (dir: string, args: string[]) =>
   withSerializedGitConfigMutation(dir, () => runGit(dir, args));
 
@@ -642,7 +515,6 @@ export async function runGitWithRetry(
 
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      // Self-heal against transient cwd removal races.
       if (!existsSync(cwd)) {
         mkdirSync(cwd, { recursive: true });
       }
@@ -651,7 +523,6 @@ export async function runGitWithRetry(
       });
     } catch (error) {
       if (isMissingCwdGitError(error)) {
-        // Recreate cwd and retry once through the normal loop.
         mkdirSync(cwd, { recursive: true });
         if (attempt < attempts) {
           continue;
@@ -675,20 +546,9 @@ export async function runGitWithRetry(
     }
   }
 
-  // Should never be reached (loop either returns or throws).
   throw new Error(`Unexpected retry loop exit for ${operation}`);
 }
 
-/**
- * Configure a local credential helper in the repo's .git/config
- * so plain `git push` / `git pull` work without auth prefixes.
- * Skipped in Desktop proxy transport mode because the listener only has a
- * local session token; persisting that token under api.letta.com would break
- * normal CLI/TUI sessions that share the same memory repo.
- *
- * On Windows, we write a batch script because the bash-style inline
- * helper (`!f() { ... }; f`) doesn't work in PowerShell/cmd.
- */
 async function configureLocalCredentialHelper(
   dir: string,
   token: string,
@@ -712,19 +572,14 @@ async function configureLocalCredentialHelper(
     helper = writeWindowsCredentialHelper(dir, token, publishedDirectory);
     debugLog("memfs-git", `Wrote Windows credential helper script`);
   } else {
-    // Unix/macOS: use inline bash helper
     helper = `!f() { echo "username=letta"; echo "password=${token}"; }; f`;
   }
 
-  // Reset inherited helpers (for example, a stale macOS osxkeychain entry)
-  // for this host before installing Letta's repo-local helper.
   const writeHelperWithReset = async (key: string) => {
     await gitConfig(dir, ["config", "--local", "--replace-all", key, ""]);
     await gitConfig(dir, ["config", "--local", "--add", key, helper]);
   };
-  // Primary config: normalized origin key (most robust for git's credential lookup)
   await writeHelperWithReset(`credential.${normalizedBaseUrl}.helper`);
-  // Backcompat: also set raw configured URL key if it differs (older repos/configs)
   if (rawBaseUrl !== normalizedBaseUrl) {
     await writeHelperWithReset(`credential.${rawBaseUrl}.helper`);
   }
@@ -747,13 +602,10 @@ async function clearLocalCredentialHelper(
   for (const key of keys) {
     try {
       await gitConfig(dir, ["config", "--local", "--unset-all", key]);
-    } catch {
-      // Already unset — ignore.
-    }
+    } catch {}
   }
 }
 
-/** Read a local-scoped git config value. Null when unset; reads take no lock. */
 export async function getLocalGitConfig(
   dir: string,
   key: string,
@@ -763,12 +615,10 @@ export async function getLocalGitConfig(
     const value = stdout.trim();
     return value.length > 0 ? value : null;
   } catch {
-    // Unset keys cause git to exit non-zero — treat as "null".
     return null;
   }
 }
 
-/** Set a local-scoped git config value. Serialized per repo. */
 export async function setLocalGitConfig(
   dir: string,
   key: string,
@@ -777,20 +627,12 @@ export async function setLocalGitConfig(
   await gitConfig(dir, ["config", "--local", "--replace-all", key, value]);
 }
 
-/** Unset a local-scoped git config value. Ignores "not set" errors. */
 async function unsetLocalGitConfig(dir: string, key: string): Promise<void> {
   try {
     await gitConfig(dir, ["config", "--local", "--unset", key]);
-  } catch {
-    // Already unset — ignore.
-  }
+  } catch {}
 }
 
-/**
- * Best-effort lookup of the agent's display name via the API.
- * Returns null if the call fails for any reason — we don't want config setup
- * to block memfs startup.
- */
 async function fetchAgentDisplayName(agentId: string): Promise<string | null> {
   let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
@@ -826,7 +668,6 @@ async function fetchAgentDisplayName(agentId: string): Promise<string | null> {
   }
 }
 
-/** Ensure local main tracks only origin/main and direct commits use the agent identity. */
 export async function ensureLocalMemfsGitConfig(
   dir: string,
   agentId: string,
@@ -836,17 +677,14 @@ export async function ensureLocalMemfsGitConfig(
   }
 
   try {
-    // Always reconcile — cheap and idempotent.
     const currentAgentId = await getLocalGitConfig(dir, "letta.agentId");
     if (currentAgentId !== agentId) {
       await setLocalGitConfig(dir, "letta.agentId", agentId);
     }
 
-    // Duplicate merge values make both pull modes fail.
     await setLocalGitConfig(dir, "branch.main.remote", "origin");
     await setLocalGitConfig(dir, "branch.main.merge", "refs/heads/main");
 
-    // Respect user overrides: only set identity when unset locally.
     const currentEmail = await getLocalGitConfig(dir, "user.email");
     if (!currentEmail) {
       await setLocalGitConfig(dir, "user.email", `${agentId}@letta.com`);
@@ -859,16 +697,11 @@ export async function ensureLocalMemfsGitConfig(
       await setLocalGitConfig(dir, "user.name", displayName);
     }
 
-    // Default commit signing off (only when unset locally): the agent's
-    // committer identity has no signing key, so a global
-    // `commit.gpgsign=true` would break direct `git commit` runs inside
-    // the memory repo with "gpg: signing failed: No secret key".
     const currentGpgSign = await getLocalGitConfig(dir, "commit.gpgsign");
     if (currentGpgSign === null) {
       await setLocalGitConfig(dir, "commit.gpgsign", "false");
     }
   } catch (err) {
-    // Identity config is nice-to-have; never block memfs startup on it.
     debugWarn(
       "memfs-git",
       `Failed to ensure local memfs git config: ${err instanceof Error ? err.message : String(err)}`,
@@ -876,19 +709,9 @@ export async function ensureLocalMemfsGitConfig(
   }
 }
 
-/* ------------------------------------------------------------------ *
- * Memory repository (/memory-repository slash command helpers)
- *
- * The remote URL lives in each repo's local `.git/config` under
- * `letta.memoryRepository.url`. The post-commit hook reads that key and
- * pushes to it in the background after every commit.
- * See `POST_COMMIT_HOOK_SCRIPT` in memory-git-hooks.ts.
- * ------------------------------------------------------------------ */
-
 const MEMORY_REPOSITORY_CONFIG_KEY = "letta.memoryRepository.url";
 const MEMORY_REPOSITORY_PUSH_LOG = "memory-repository-push.log";
 
-/** Return the currently-configured memory-repository URL for this agent, or null. */
 export async function getMemoryRepositoryUrl(
   agentId: string,
 ): Promise<string | null> {
@@ -899,11 +722,6 @@ export async function getMemoryRepositoryUrl(
   return await getLocalGitConfig(dir, MEMORY_REPOSITORY_CONFIG_KEY);
 }
 
-/**
- * Configure a memory-repository URL for this agent's memfs repo.
- * Re-installs the post-commit hook defensively so that prior manual edits
- * or stale state don't cause silent push drops.
- */
 export async function setMemoryRepositoryUrl(
   agentId: string,
   url: string,
@@ -918,7 +736,6 @@ export async function setMemoryRepositoryUrl(
   installPostCommitHook(dir);
 }
 
-/** Remove the memory-repository URL configuration for this agent. */
 export async function unsetMemoryRepositoryUrl(agentId: string): Promise<void> {
   const dir = getMemoryRepositoryRepoDir(agentId);
   if (!existsSync(join(dir, ".git"))) {
@@ -934,11 +751,6 @@ export interface MemoryRepositoryPushResult {
   output: string;
 }
 
-/**
- * One-shot push to the memory-repository remote. Used by
- * `/memory-repository push` to retry after a failure or to do an initial push
- * without waiting for the next commit.
- */
 export async function pushToMemoryRepository(
   agentId: string,
 ): Promise<MemoryRepositoryPushResult> {
@@ -957,7 +769,6 @@ export async function pushToMemoryRepository(
   try {
     await runGit(dir, ["rev-parse", "--verify", "HEAD"]);
   } catch {
-    // Fresh repo with no commits — nothing to push.
     return {
       ok: false,
       url,
@@ -1007,10 +818,6 @@ export async function pushToMemoryRepository(
   }
 }
 
-/**
- * Return the tail of the memory-repository push log.
- * Used by `/memory-repository status`.
- */
 export function readMemoryRepositoryPushLog(
   agentId: string,
   tailLines: number = 20,
@@ -1038,20 +845,12 @@ function normalizePathspecs(pathspecs: string[]): string[] {
   );
 }
 
-export function isNonFastForwardPushError(error: unknown): boolean {
+export function isGitTimeoutError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error);
-  return NON_FAST_FORWARD_PUSH_ERROR_RE.test(message);
+  return GIT_TIMEOUT_ERROR_RE.test(message);
 }
 
-function isRecoverableMemoryPullHistoryError(error: unknown): boolean {
-  const message = error instanceof Error ? error.message : String(error);
-  return (
-    UNRELATED_HISTORY_PULL_ERROR_RE.test(message) ||
-    NO_UPSTREAM_PULL_ERROR_RE.test(message)
-  );
-}
-
-async function prepareMemoryRepoForGitOps(
+export async function prepareMemoryRepoForGitOps(
   memoryDir: string,
   agentId: string,
   token: string,
@@ -1062,7 +861,18 @@ async function prepareMemoryRepoForGitOps(
   await ensureLocalMemfsGitConfig(memoryDir, agentId);
 }
 
-async function recoverMemoryPullByResettingToRemote(
+export async function prepareClonedMemoryRepo(
+  memoryDir: string,
+  agentId: string,
+  token: string,
+  publishedDirectory = memoryDir,
+): Promise<void> {
+  await configureLocalCredentialHelper(memoryDir, token, publishedDirectory);
+  installMemoryGitHooks(memoryDir);
+  await ensureLocalMemfsGitConfig(memoryDir, agentId);
+}
+
+export async function recoverMemoryPullByResettingToRemote(
   memoryDir: string,
   token: string,
 ): Promise<string> {
@@ -1099,9 +909,7 @@ async function recoverMemoryPullByResettingToRemote(
       backupRef = `refs/letta-backup/pre-sync-${Date.now()}`;
       await runGit(memoryDir, ["update-ref", backupRef, localSha]);
     }
-  } catch {
-    // No local HEAD to preserve.
-  }
+  } catch {}
 
   await runGit(memoryDir, ["reset", "--hard", "refs/remotes/origin/main"]);
   try {
@@ -1111,22 +919,11 @@ async function recoverMemoryPullByResettingToRemote(
       "origin/main",
       "main",
     ]);
-  } catch {
-    // Non-fatal; future explicit git commands can still name origin/main.
-  }
+  } catch {}
 
   return backupRef
     ? `Recovered memory repo by resetting to origin/main (${remoteSha.slice(0, 7)}). Previous local HEAD was preserved at ${backupRef}.`
     : `Recovered memory repo by resetting to origin/main (${remoteSha.slice(0, 7)}).`;
-}
-
-async function hasMergeBaseWithUpstream(memoryDir: string): Promise<boolean> {
-  try {
-    await runGit(memoryDir, ["merge-base", "HEAD", "@{u}"]);
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 async function prepareLocalOnlyMemoryRepoForGitOps(
@@ -1144,7 +941,6 @@ async function prepareLocalOnlyMemoryRepoForGitOps(
       await setLocalGitConfig(memoryDir, key, value);
     }
   }
-  // Signing off when unset locally; see ensureLocalMemfsGitConfig.
   if ((await getLocalGitConfig(memoryDir, "commit.gpgsign")) === null) {
     await setLocalGitConfig(memoryDir, "commit.gpgsign", "false");
   }
@@ -1222,9 +1018,7 @@ async function unstageMemoryPaths(
 
   try {
     await runGit(memoryDir, ["reset", "HEAD", "--", ...pathspecs]);
-  } catch {
-    // Best-effort cleanup only.
-  }
+  } catch {}
 }
 
 export async function commitMemoryWrite(
@@ -1235,37 +1029,42 @@ export async function commitMemoryWrite(
     return { committed: false };
   }
 
-  if (params.syncMode === "local") {
-    await prepareLocalOnlyMemoryRepoForGitOps(params.memoryDir, params.author);
-    return commitMemoryPaths(
+  return withMemoryOperation(params.memoryDir, async () => {
+    if (params.syncMode === "local") {
+      await prepareLocalOnlyMemoryRepoForGitOps(
+        params.memoryDir,
+        params.author,
+      );
+      return commitMemoryPaths(
+        params.memoryDir,
+        normalizedPathspecs,
+        params.reason,
+        params.author,
+      );
+    }
+
+    const token = await getAuthToken();
+    await prepareMemoryRepoForGitOps(
+      params.memoryDir,
+      params.author.agentId,
+      token,
+    );
+
+    const commitResult = await commitMemoryPaths(
       params.memoryDir,
       normalizedPathspecs,
       params.reason,
       params.author,
     );
-  }
+    if (!commitResult.committed || !commitResult.sha) {
+      return { committed: false };
+    }
 
-  const token = await getAuthToken();
-  await prepareMemoryRepoForGitOps(
-    params.memoryDir,
-    params.author.agentId,
-    token,
-  );
-
-  const commitResult = await commitMemoryPaths(
-    params.memoryDir,
-    normalizedPathspecs,
-    params.reason,
-    params.author,
-  );
-  if (!commitResult.committed || !commitResult.sha) {
-    return { committed: false };
-  }
-
-  return {
-    committed: true,
-    sha: commitResult.sha,
-  };
+    return {
+      committed: true,
+      sha: commitResult.sha,
+    };
+  });
 }
 
 export function isGitRepo(agentId: string): boolean {
@@ -1373,350 +1172,22 @@ export async function initializeLocalMemoryRepo(
   ]);
 }
 
-export interface SyncAgentRepositoriesResult {
-  mounted: number;
-  skipped: number;
-  failed: number;
-  summaries: string[];
-}
-
-function startAttachedAgentRepositories(agentId: string): void {
-  void syncAttachedAgentRepositories(agentId).catch((error) => {
-    debugWarn(
-      "memfs-git",
-      `Background repository sync failed: ${String(error)}`,
-    );
-  });
-}
-
-async function syncAttachedRepository(args: {
-  agentId: string;
-  repositoryName: string;
-  token: string;
-}): Promise<string> {
-  const repositoryName = validateAgentRepositoryName(args.repositoryName);
-  const directory = getRepositoryMountDir(args.agentId, repositoryName);
-  const remoteUrl = getRepositoryRemoteUrl(args.agentId, repositoryName);
-  await startCheckout(
-    args.agentId,
-    directory,
-    () =>
-      syncRepoMount({
-        agentId: args.agentId,
-        repositoryName,
-        directory,
-        remoteUrl,
-        token: args.token,
-      }),
-    true,
-  );
-  return `${repositoryName}: ${directory}`;
-}
-
-export async function syncAttachedAgentRepositories(
-  agentId: string,
-): Promise<SyncAgentRepositoriesResult> {
-  let repositories: Awaited<ReturnType<typeof listAttachedAgentRepositories>> =
-    [];
-  let jobs: Promise<string>[] = [];
-  try {
-    const registered = trackCheckoutDiscovery(agentId, async () => {
-      const effectiveAgentId = resolveEffectiveAgentId(agentId);
-      repositories = await listAttachedAgentRepositories(effectiveAgentId);
-      retainCheckouts(
-        agentId,
-        repositories.map((repository) =>
-          getRepositoryMountDir(
-            agentId,
-            validateAgentRepositoryName(repository.name),
-          ),
-        ),
-      );
-      const token = await getAuthToken();
-      jobs = repositories.map((repository) =>
-        syncAttachedRepository({
-          agentId,
-          repositoryName: repository.name,
-          token,
-        }),
-      );
-      for (const job of jobs) void job.catch(() => {});
-    });
-    await registered;
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    debugWarn(
-      "memfs-git",
-      `Failed to list attached repositories for ${agentId}: ${message}`,
-    );
-    return {
-      mounted: 0,
-      skipped: 0,
-      failed: 1,
-      summaries: [`Failed to list attached repositories: ${message}`],
-    };
-  }
-
-  if (repositories.length === 0) {
-    return { mounted: 0, skipped: 0, failed: 0, summaries: [] };
-  }
-
-  const results = await Promise.allSettled(jobs);
-
-  const summaries: string[] = [];
-  let mounted = 0;
-  let failed = 0;
-
-  for (let index = 0; index < results.length; index += 1) {
-    const repository = repositories[index];
-    if (!repository) continue;
-    const result = results[index];
-    if (!result) continue;
-    if (result.status === "fulfilled") {
-      mounted += 1;
-      summaries.push(result.value);
-    } else {
-      failed += 1;
-      const message =
-        result.reason instanceof Error
-          ? result.reason.message
-          : String(result.reason);
-      summaries.push(`${repository.name}: failed: ${message}`);
-      debugWarn(
-        "memfs-git",
-        `Failed to sync attached repository ${repository.name}: ${message}`,
-      );
-    }
-  }
-
-  return { mounted, skipped: 0, failed, summaries };
-}
-
-/**
- * Clone the agent's state repo into the memory directory.
- *
- * Git root is ~/.letta/agents/{id}/memory/ (not the agent root).
- */
-export async function cloneMemoryRepo(agentId: string): Promise<void> {
-  startAttachedAgentRepositories(agentId);
-  const token = await getAuthToken();
-  const url = getMemoryRemoteUrl(agentId);
-  await withRepositoryCheckout(
-    getMemoryRepoDir(agentId),
-    async (dir, fresh) => {
-      if (fresh) {
-        await runGitWithRetry(dir, ["clone", url, "."], token, {
-          operation: "clone memory repo",
-          timeoutMs: GIT_CLONE_TIMEOUT_MS,
-        });
-      } else if (!existsSync(join(dir, ".git"))) {
-        // Directory exists but isn't a git repo (legacy local layout)
-        // Clone to temp, move .git/ into existing dir, then checkout files.
-        const tmpDir = `${dir}-git-clone-tmp`;
-        try {
-          if (existsSync(tmpDir)) {
-            rmSync(tmpDir, { recursive: true, force: true });
-          }
-          mkdirSync(tmpDir, { recursive: true });
-          await runGitWithRetry(tmpDir, ["clone", url, "."], token, {
-            operation: "clone memory repo (tmp migration)",
-            timeoutMs: GIT_CLONE_TIMEOUT_MS,
-          });
-
-          // Move .git into the existing memory directory
-          renameSync(join(tmpDir, ".git"), join(dir, ".git"));
-
-          // Reset to match remote state. Skip when the remote has no HEAD
-          // yet (empty repo, e.g. a freshly-allocated training agent) —
-          // `git checkout -- .` fails with "pathspec '.' did not match any
-          // file(s) known to git" in that case, which is fatal here. When
-          // there's nothing on the remote there's nothing to restore, so
-          // leaving the existing local files in place is the right move.
-          try {
-            await runGit(dir, ["rev-parse", "--verify", "HEAD"], token);
-            await runGit(dir, ["checkout", "--", "."], token);
-          } catch (checkoutErr) {
-            const msg =
-              checkoutErr instanceof Error
-                ? checkoutErr.message
-                : String(checkoutErr);
-            debugLog(
-              "memfs-git",
-              `Skipping checkout (likely empty remote, no HEAD yet): ${msg}`,
-            );
-          }
-
-          debugLog(
-            "memfs-git",
-            "Migrated existing memory directory to git repo",
-          );
-        } finally {
-          if (existsSync(tmpDir)) {
-            rmSync(tmpDir, { recursive: true, force: true });
-          }
-        }
-      }
-
-      // Configure local credential helper so the agent can do plain
-      // `git push` / `git pull` without auth prefixes.
-      await configureLocalCredentialHelper(
-        dir,
-        token,
-        getMemoryRepoDir(agentId),
-      );
-
-      // Install commit hooks (pre-commit validates frontmatter; post-commit mirrors)
-      installMemoryGitHooks(dir);
-
-      // Set canonical local git identity (letta.agentId, user.email, user.name)
-      await ensureLocalMemfsGitConfig(dir, agentId);
-    },
-  );
-}
-
-/**
- * Pull latest changes from the server.
- * Called on startup to ensure local state is current.
- */
-export interface PullMemoryOptions {
-  throwOnFailure?: boolean;
-}
-
-export async function pullMemory(
-  agentId: string,
-  options: PullMemoryOptions = {},
-): Promise<{ updated: boolean; summary: string }> {
-  startAttachedAgentRepositories(agentId);
-  const token = await getAuthToken();
-  const dir = getMemoryRepoDir(agentId);
-
-  await maybeUpdateMemoryRemoteOrigin(dir, agentId);
-
-  // Self-healing: ensure credential helper, hooks, and identity config are current
-  await configureLocalCredentialHelper(dir, token);
-  installMemoryGitHooks(dir);
-  await ensureLocalMemfsGitConfig(dir, agentId);
-
-  try {
-    const { stdout, stderr } = await runGitWithRetry(
-      dir,
-      ["pull", "--ff-only"],
-      token,
-      { operation: "pull --ff-only" },
-    );
-    const output = stdout + stderr;
-    const updated = !output.includes("Already up to date");
-    return {
-      updated,
-      summary: updated ? output.trim() : "Already up to date",
-    };
-  } catch {
-    if (!(await hasMergeBaseWithUpstream(dir))) {
-      try {
-        const summary = await recoverMemoryPullByResettingToRemote(dir, token);
-        return {
-          updated: true,
-          summary,
-        };
-      } catch (recoverErr) {
-        const recoverMsg =
-          recoverErr instanceof Error ? recoverErr.message : String(recoverErr);
-        debugWarn(
-          "memfs-git",
-          `Automatic memory repo reset failed: ${recoverMsg}`,
-        );
-      }
-    }
-
-    // If ff-only fails (diverged), try rebase
-    debugWarn("memfs-git", "Fast-forward pull failed, trying rebase");
-    try {
-      const { stdout, stderr } = await runGitWithRetry(
-        dir,
-        ["pull", "--rebase"],
-        token,
-        { operation: "pull --rebase" },
-      );
-      return { updated: true, summary: (stdout + stderr).trim() };
-    } catch (rebaseErr) {
-      if (isRecoverableMemoryPullHistoryError(rebaseErr)) {
-        try {
-          const summary = await recoverMemoryPullByResettingToRemote(
-            dir,
-            token,
-          );
-          return {
-            updated: true,
-            summary,
-          };
-        } catch (recoverErr) {
-          const recoverMsg =
-            recoverErr instanceof Error
-              ? recoverErr.message
-              : String(recoverErr);
-          debugWarn(
-            "memfs-git",
-            `Automatic memory repo reset failed: ${recoverMsg}`,
-          );
-        }
-      }
-
-      const msg =
-        rebaseErr instanceof Error ? rebaseErr.message : String(rebaseErr);
-      const failureSummary = `Pull failed: ${msg}\nHint: verify remote and auth:\n- git -C ${dir} remote -v\n- git -C ${dir} config --get-regexp '^credential\\..*\\.helper$'`;
-      debugWarn("memfs-git", `Pull failed: ${msg}`);
-      if (options.throwOnFailure) {
-        throw new Error(failureSummary);
-      }
-      return {
-        updated: false,
-        summary: failureSummary,
-      };
-    }
-  }
-}
-
-/**
- * Push local memory commits to the server.
- * Keeps remote writes explicit: no automatic pull --rebase.
- */
 export async function pushMemory(agentId: string): Promise<void> {
   const token = await getAuthToken();
   const dir = getMemoryRepoDir(agentId);
 
-  await prepareMemoryRepoForGitOps(dir, agentId, token);
-  await runGit(dir, ["push", "-u", "origin", "main"], token);
+  await withMemoryOperation(dir, async () => {
+    await prepareMemoryRepoForGitOps(dir, agentId, token);
+    await runGit(dir, ["push", "-u", "origin", "main"], token);
+  });
 }
 
 export interface MemoryGitStatus {
-  /** Uncommitted changes in working tree */
   dirty: boolean;
-  /** Local commits not pushed to remote */
   aheadOfRemote: boolean;
-  /** Human-readable summary for system reminder */
   summary: string;
 }
 
-export type MemoryPostTurnSyncStatus =
-  | "clean"
-  | "pushed"
-  | "dirty"
-  | "conflict"
-  | "invalid"
-  | "push_failed"
-  | "skipped";
-
-export interface MemoryPostTurnSyncResult {
-  status: MemoryPostTurnSyncStatus;
-  summary: string;
-  memoryDir: string;
-  localOnly: boolean;
-}
-
-/**
- * Check git status of the memory directory.
- * Used to decide whether to inject a sync reminder.
- */
 export async function getMemoryGitStatus(
   agentId: string,
 ): Promise<MemoryGitStatus> {
@@ -1775,6 +1246,10 @@ export async function getMemoryConflictSummary(
       existsSync(join(gitDir, "rebase-apply"))
     ) {
       operation = "rebase in progress";
+    } else if (existsSync(join(gitDir, "CHERRY_PICK_HEAD"))) {
+      operation = "cherry-pick in progress";
+    } else if (existsSync(join(gitDir, "REVERT_HEAD"))) {
+      operation = "revert in progress";
     }
   } catch {
     operation = null;
@@ -1809,177 +1284,6 @@ export async function getMemoryConflictSummary(
   return parts.join("; ");
 }
 
-export async function getMemoryAheadBehind(
-  memoryDir: string,
-): Promise<{ ahead: number; behind: number } | null> {
-  try {
-    const { stdout } = await runGit(memoryDir, [
-      "rev-list",
-      "--left-right",
-      "--count",
-      "HEAD...@{u}",
-    ]);
-    const [aheadRaw, behindRaw] = stdout.trim().split(/\s+/);
-    return {
-      ahead: Number.parseInt(aheadRaw ?? "0", 10) || 0,
-      behind: Number.parseInt(behindRaw ?? "0", 10) || 0,
-    };
-  } catch {
-    // No upstream configured or unable to inspect divergence.
-    return null;
-  }
-}
-
-export async function syncPendingMemoryCommitsAfterTurn(
-  agentId: string,
-  options: { memoryDir?: string } = {},
-): Promise<MemoryPostTurnSyncResult> {
-  const { getBackend } = await import("@/backend");
-  const backend = getBackend();
-  const localOnly =
-    backend.capabilities.localMemfs && !backend.capabilities.remoteMemfs;
-  const memoryDir = options.memoryDir ?? getScopedMemoryFilesystemRoot(agentId);
-
-  if (!existsSync(join(memoryDir, ".git"))) {
-    return {
-      status: "skipped",
-      summary: "Memory repo is not initialized.",
-      memoryDir,
-      localOnly,
-    };
-  }
-
-  const { stdout: statusOut } = await runGit(memoryDir, [
-    "status",
-    "--porcelain",
-  ]);
-  const conflictSummary = await getMemoryConflictSummary(memoryDir, statusOut);
-  if (conflictSummary) {
-    return {
-      status: "conflict",
-      summary: conflictSummary,
-      memoryDir,
-      localOnly,
-    };
-  }
-
-  if (statusOut.trim().length > 0) {
-    const changedCount = statusOut
-      .split("\n")
-      .filter((line) => line.trim().length > 0).length;
-    return {
-      status: "dirty",
-      summary: `${changedCount} uncommitted memory change(s).`,
-      memoryDir,
-      localOnly,
-    };
-  }
-
-  if (!backend.capabilities.remoteMemfs) {
-    return {
-      status: "skipped",
-      summary: localOnly
-        ? "Local backend MemFS has no Letta remote to push."
-        : "Active backend does not support remote MemFS pushes.",
-      memoryDir,
-      localOnly,
-    };
-  }
-
-  const token = await getAuthToken();
-  await prepareMemoryRepoForGitOps(memoryDir, agentId, token);
-  const divergence = await getMemoryAheadBehind(memoryDir);
-  if (!divergence || divergence.ahead <= 0) {
-    return {
-      status: "clean",
-      summary: "Memory repo is clean and has no pending commits to push.",
-      memoryDir,
-      localOnly,
-    };
-  }
-
-  const initialValidation = invalidPendingMemory(memoryDir, localOnly);
-  if (initialValidation) return initialValidation;
-
-  try {
-    await runGitWithRetry(memoryDir, ["push", "-u", "origin", "main"], token, {
-      operation: "post-turn push pending memory commits",
-    });
-    return {
-      status: "pushed",
-      summary: `Pushed ${divergence.ahead} pending memory commit(s).`,
-      memoryDir,
-      localOnly,
-    };
-  } catch (pushError) {
-    if (!isNonFastForwardPushError(pushError)) {
-      return {
-        status: "push_failed",
-        summary:
-          pushError instanceof Error ? pushError.message : String(pushError),
-        memoryDir,
-        localOnly,
-      };
-    }
-
-    try {
-      await runGitWithRetry(memoryDir, ["pull", "--rebase"], token, {
-        operation: "post-turn rebase memory before push",
-      });
-      const postRebaseConflictSummary =
-        await getMemoryConflictSummary(memoryDir);
-      if (postRebaseConflictSummary) {
-        return {
-          status: "conflict",
-          summary: postRebaseConflictSummary,
-          memoryDir,
-          localOnly,
-        };
-      }
-      const rebasedValidation = invalidPendingMemory(memoryDir, localOnly);
-      if (rebasedValidation) return rebasedValidation;
-      await runGitWithRetry(
-        memoryDir,
-        ["push", "-u", "origin", "main"],
-        token,
-        {
-          operation: "post-turn push rebased memory commits",
-        },
-      );
-      return {
-        status: "pushed",
-        summary: `Rebased and pushed ${divergence.ahead} pending memory commit(s).`,
-        memoryDir,
-        localOnly,
-      };
-    } catch (rebaseOrPushError) {
-      const postFailureConflictSummary =
-        await getMemoryConflictSummary(memoryDir);
-      if (postFailureConflictSummary) {
-        return {
-          status: "conflict",
-          summary: postFailureConflictSummary,
-          memoryDir,
-          localOnly,
-        };
-      }
-      return {
-        status: "push_failed",
-        summary:
-          rebaseOrPushError instanceof Error
-            ? rebaseOrPushError.message
-            : String(rebaseOrPushError),
-        memoryDir,
-        localOnly,
-      };
-    }
-  }
-}
-
-/**
- * Add the git-memory-enabled tag to an agent.
- * This triggers the backend to create the git repo.
- */
 export async function addGitMemoryTag(
   agentId: string,
   prefetchedAgent?: { tags?: string[] | null },
@@ -1987,9 +1291,6 @@ export async function addGitMemoryTag(
   try {
     const { getBackend } = await import("@/backend");
     const backend = getBackend();
-    // Always request tags explicitly: without `include: ["agent.tags"]` the
-    // API can omit tags, and writing back an incomplete list would wipe the
-    // agent's other tags.
     const agent =
       prefetchedAgent ??
       (await backend.retrieveAgent(agentId, { include: ["agent.tags"] }));

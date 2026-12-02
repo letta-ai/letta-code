@@ -21,8 +21,6 @@ import { buildListenReminderContext } from "@/reminders/listen-context";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import { replaceClientPreferences } from "@/tools/client-preferences";
-import { INTERACTIVE_USER_INPUT_TOOL_NAMES } from "@/tools/interactive-policy";
-import { resolveTurnToolSelection } from "@/tools/tool-policy";
 import { prepareToolExecutionContextForScope } from "@/tools/toolset";
 import { debugWarn, isDebugEnabled } from "@/utils/debug";
 import { detectShellContext } from "@/utils/shell-context";
@@ -32,7 +30,7 @@ import {
   captureNotificationWait,
   getConnectionToolRegistration,
   recordRuntimeSubmittingConnection,
-  resolveRuntimeToolOwner,
+  resolveRuntimeToolContextOptions,
 } from "./external-tools";
 import { getInboundImageFailureModes } from "./image-policy";
 import { consumeInterruptQueue } from "./interrupts";
@@ -45,7 +43,7 @@ import {
 } from "./mod-adapter";
 import type { ConversationPermissionModeState } from "./permission-mode";
 import { retryApprovalRecoveryRead } from "./recovery-read";
-import { hasInterruptedCacheForScope } from "./runtime";
+import { hasInterruptedCacheForScope, markLocalTurnScope } from "./runtime";
 import { emitListenerTurnStart } from "./turn-events";
 import {
   createTurnInputState,
@@ -117,8 +115,6 @@ export async function prepareListenerTurn(params: {
   const submitter = connectionId
     ? runtime.listener.connections.get(connectionId)
     : undefined;
-  // Disconnect removes the submitter's own registration during warmup.
-  // Other registrations are resolved after the gateway publishes its tools.
   const submitterRegistration =
     submitter?.options.connectionIdCanResume === false
       ? getConnectionToolRegistration(
@@ -135,6 +131,7 @@ export async function prepareListenerTurn(params: {
     return { kind: "interrupted" };
   }
 
+  markLocalTurnScope(runtime);
   setCurrentAgentId(agentId);
   setCurrentAgentName(listenAgentMetadata?.name ?? null);
   setConversationId(conversationId);
@@ -322,9 +319,7 @@ export async function prepareListenerTurn(params: {
         },
       );
       overrideModel = conversation.model ?? undefined;
-    } catch {
-      // Model refresh is best-effort; mod failures must not block the turn.
-    }
+    } catch {}
   }
 
   const currentInput = ensureTurnInputMessageOtids(turnStartEmission.input);
@@ -370,24 +365,6 @@ export async function prepareListenerTurn(params: {
       connectionId,
     );
   }
-  // Connection-level tools and policy apply to every turn on the runtime;
-  // this input's own fields override them for this turn only.
-  const toolOwner =
-    submitterRegistration && submitter?.cancellation.signal.aborted
-      ? submitterRegistration
-      : resolveRuntimeToolOwner(
-          runtime.listener,
-          toolRuntimeScope,
-          connectionId,
-        );
-  const toolSelection = resolveTurnToolSelection(
-    {
-      clientToolset: msg.clientToolset,
-      clientToolAllowlist: msg.clientToolAllowlist,
-      excludeInteractiveTools: msg.excludeInteractiveTools,
-    },
-    toolOwner.toolPolicy,
-  );
   const preparedToolContext = await prepareToolExecutionContextForScope({
     readScopeState: (read) =>
       retryApprovalRecoveryRead(
@@ -406,13 +383,15 @@ export async function prepareListenerTurn(params: {
     mcpOriginatorSuperRunId: getEffectiveMcpOriginatorId(msg),
     resolveClientMessageIds,
     turnStartedAt: msg.receivedAt,
-    externalToolOwnerConnectionId: toolOwner.connectionId,
-    clientToolset: toolSelection.clientToolset,
-    clientToolAllowlist: toolSelection.clientToolAllowlist,
-    // Honor explicit client exclusions; headless execution does not block questions.
-    ...(toolSelection.excludeInteractiveTools
-      ? { exclude: [...INTERACTIVE_USER_INPUT_TOOL_NAMES] }
-      : {}),
+    ...resolveRuntimeToolContextOptions(
+      runtime.listener,
+      toolRuntimeScope,
+      connectionId,
+      msg,
+      submitter?.cancellation.signal.aborted
+        ? submitterRegistration
+        : undefined,
+    ),
     workingDirectory,
     permissionModeState,
     skillsDirectory: listenerOptions?.skillsDirectory,
@@ -420,7 +399,6 @@ export async function prepareListenerTurn(params: {
     bundledSkills: runtime.bundledSkills,
     workspaceSandbox: runtime.workspaceSandbox,
     executionSettings: runtime.executionSettings,
-    foregroundYieldMs: toolOwner.toolPolicy?.foreground_yield_ms,
     cachedAgent,
     ...(agentId ? { modContext: createListenerAgentModContext(agentId) } : {}),
     modAdapters,
@@ -454,7 +432,7 @@ export async function prepareListenerTurn(params: {
   runtime.currentLoadedTools =
     preparedToolContext.preparedToolContext.loadedToolNames;
   runtime.currentAvailableSkills = availableSkills;
-  const preloaded = await loadPreloadedSkills(
+  const { content: preloaded } = await loadPreloadedSkills(
     runtime.executionSettings?.preload_skills ?? [],
     {
       ...(agentId ? { agentId } : {}),

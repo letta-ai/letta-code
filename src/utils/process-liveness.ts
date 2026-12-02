@@ -2,51 +2,77 @@ import { execFile, execFileSync } from "node:child_process";
 import { basename } from "node:path";
 import { promisify } from "node:util";
 
-/** Signal 0 checks existence without delivering anything; EPERM means alive but not ours. */
 export function isProcessAlive(pid: number): boolean {
-  if (!Number.isInteger(pid) || pid <= 0) return false;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return false;
   try {
     process.kill(pid, 0);
     return true;
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
+    const code = (error as NodeJS.ErrnoException)?.code;
+    return code !== "ESRCH" && code !== "ERR_INVALID_ARG_TYPE";
   }
 }
 
-/**
- * PowerShell can take many seconds to start on a busy Windows machine. Lock
- * owners record this value before they can proceed, so give up and report
- * "unknown" (pid liveness then decides) instead of stalling the caller.
- */
+export function isProcessGroupAlive(pgid: number): boolean {
+  if (!Number.isSafeInteger(pgid) || pgid <= 0) return false;
+  try {
+    process.kill(-pgid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException)?.code === "EPERM";
+  }
+}
+
 const PROCESS_START_LOOKUP_TIMEOUT_MS = 5_000;
 
-/**
- * Start time of a process as the OS reports it, or null when it cannot be
- * read. Rendered in UTC with the C locale so every process on the machine
- * produces the same string for the same pid regardless of its own TZ.
- */
+function buildStartTimeCommand(pid: number): {
+  command: string;
+  args: string[];
+  env?: NodeJS.ProcessEnv;
+} {
+  return process.platform === "win32"
+    ? {
+        command: "powershell",
+        args: [
+          "-NoProfile",
+          "-Command",
+          `(Get-Process -Id ${pid}).StartTime.ToFileTimeUtc()`,
+        ],
+      }
+    : {
+        command: "ps",
+        args: ["-o", "lstart=", "-p", String(pid)],
+        env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
+      };
+}
+
 export async function getProcessStartTime(pid: number): Promise<string | null> {
-  if (!Number.isInteger(pid) || pid <= 0) return null;
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const { command, args, env } = buildStartTimeCommand(pid);
   try {
-    const { stdout } =
-      process.platform === "win32"
-        ? await promisify(execFile)(
-            "powershell",
-            [
-              "-NoProfile",
-              "-Command",
-              `(Get-Process -Id ${pid}).StartTime.ToFileTimeUtc()`,
-            ],
-            { timeout: PROCESS_START_LOOKUP_TIMEOUT_MS, windowsHide: true },
-          )
-        : await promisify(execFile)(
-            "ps",
-            ["-o", "lstart=", "-p", String(pid)],
-            {
-              env: { ...process.env, TZ: "UTC", LC_ALL: "C" },
-              timeout: PROCESS_START_LOOKUP_TIMEOUT_MS,
-            },
-          );
+    const { stdout } = await promisify(execFile)(command, args, {
+      ...(env ? { env } : {}),
+      timeout: PROCESS_START_LOOKUP_TIMEOUT_MS,
+      windowsHide: true,
+    });
+    const started = stdout.trim();
+    return started.length > 0 ? started : null;
+  } catch {
+    return null;
+  }
+}
+
+export function getProcessStartTimeSync(pid: number): string | null {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const { command, args, env } = buildStartTimeCommand(pid);
+  try {
+    const stdout = execFileSync(command, args, {
+      ...(env ? { env } : {}),
+      encoding: "utf-8",
+      timeout: PROCESS_START_LOOKUP_TIMEOUT_MS,
+      stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
+    });
     const started = stdout.trim();
     return started.length > 0 ? started : null;
   } catch {
@@ -55,51 +81,104 @@ export async function getProcessStartTime(pid: number): Promise<string | null> {
 }
 
 let ownStartTime: Promise<string | null> | undefined;
+let ownStartTimeValue: string | undefined;
 
-/**
- * This process's own start time, resolved once; it cannot change. A null
- * result (lookup failed or timed out, e.g. a slow PowerShell start on Windows)
- * is not cached, so the next caller retries instead of recording "unknown"
- * for the rest of the process's life.
- */
 export function getOwnProcessStartTime(): Promise<string | null> {
+  if (ownStartTimeValue !== undefined) {
+    return Promise.resolve(ownStartTimeValue);
+  }
   if (!ownStartTime) {
     const lookup = getProcessStartTime(process.pid);
     ownStartTime = lookup;
     void lookup.then((started) => {
-      if (started === null && ownStartTime === lookup) {
+      if (ownStartTime !== lookup) return;
+      if (started === null) {
         ownStartTime = undefined;
+      } else {
+        ownStartTimeValue = started;
       }
     });
   }
   return ownStartTime;
 }
 
+export function getOwnProcessStartTimeSync(): string | null {
+  if (ownStartTimeValue !== undefined) {
+    return ownStartTimeValue;
+  }
+  const started = getProcessStartTimeSync(process.pid);
+  if (started !== null) {
+    ownStartTimeValue = started;
+    ownStartTime = Promise.resolve(started);
+  }
+  return started;
+}
+
 export function resetOwnProcessStartTimeForTests(): void {
   ownStartTime = undefined;
+  ownStartTimeValue = undefined;
 }
 
 export interface ProcessIdentity {
   pid: number;
-  /** Start time from getProcessStartTime, so a reused pid is not mistaken for the original. */
   started?: string;
 }
 
-/**
- * Is the recorded process still the one running under that pid? Liveness
- * alone is not enough because pids are recycled; a recorded start time settles
- * it. Without one, or when the OS cannot report it, liveness decides.
- */
+export interface ProcessLivenessProbes {
+  isProcessAlive?: (pid: number) => boolean;
+  getProcessStartTime?: (pid: number) => Promise<string | null>;
+}
+
+export interface ProcessLivenessSyncProbes {
+  isProcessAlive?: (pid: number) => boolean;
+  getProcessStartTime?: (pid: number) => string | null;
+}
+
+export function processIdentityOf(record: {
+  pid: number;
+  started?: unknown;
+}): ProcessIdentity;
+export function processIdentityOf(record: unknown): ProcessIdentity | null;
+export function processIdentityOf(record: unknown): ProcessIdentity | null {
+  if (typeof record !== "object" || record === null) return null;
+  const { pid, started } = record as { pid?: unknown; started?: unknown };
+  if (typeof pid !== "number") return null;
+  return {
+    pid,
+    ...(typeof started === "string" && started.length > 0 ? { started } : {}),
+  };
+}
+
 export async function isSameProcessRunning(
   identity: ProcessIdentity,
+  probes?: ProcessLivenessProbes,
 ): Promise<boolean> {
-  if (!isProcessAlive(identity.pid)) return false;
+  const checkAlive = probes?.isProcessAlive ?? isProcessAlive;
+  if (!checkAlive(identity.pid)) return false;
   if (!identity.started) return true;
-  const started = await getProcessStartTime(identity.pid);
+  const started = probes?.getProcessStartTime
+    ? await probes.getProcessStartTime(identity.pid)
+    : identity.pid === process.pid
+      ? await getOwnProcessStartTime()
+      : await getProcessStartTime(identity.pid);
   return started === null || started === identity.started;
 }
 
-/** The pid's command line via `ps`, or null on Windows or when ps fails. */
+export function isSameProcessRunningSync(
+  identity: ProcessIdentity,
+  probes?: ProcessLivenessSyncProbes,
+): boolean {
+  const checkAlive = probes?.isProcessAlive ?? isProcessAlive;
+  if (!checkAlive(identity.pid)) return false;
+  if (!identity.started) return true;
+  const started = probes?.getProcessStartTime
+    ? probes.getProcessStartTime(identity.pid)
+    : identity.pid === process.pid
+      ? getOwnProcessStartTimeSync()
+      : getProcessStartTimeSync(identity.pid);
+  return started === null || started === identity.started;
+}
+
 export function getProcessCommand(pid: number): string | null {
   if (process.platform === "win32") return null;
   try {
@@ -107,18 +186,13 @@ export function getProcessCommand(pid: number): string | null {
       encoding: "utf-8",
       timeout: 1000,
       stdio: ["ignore", "pipe", "ignore"],
+      windowsHide: true,
     }).trim();
   } catch {
     return null;
   }
 }
 
-/**
- * True only when a live pid is positively identified as non-letta, i.e. its
- * command neither mentions letta nor runs this process's entry script or
- * runtime (dev/bun-run instances). Our own pid, Windows, and a failed `ps`
- * lookup all report false so the owner stays held.
- */
 export function isPidReusedByNonLetta(
   pid: number,
   getCommand: (pid: number) => string | null = getProcessCommand,

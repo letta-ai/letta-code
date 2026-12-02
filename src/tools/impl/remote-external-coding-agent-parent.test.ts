@@ -1,4 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import type { AppServerClient } from "@/app-server-client";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import { launchRemoteExternalCodingAgent } from "./remote-external-coding-agent";
@@ -14,22 +15,64 @@ afterEach(() => {
   else process.env.LETTA_BASE_URL = originalBaseUrl;
 });
 
-test.each([
+const cloudResolutionCases: {
+  parent: string;
+  status: number;
+  attempts: number;
+  connects: boolean;
+  sandboxStatus?: number;
+  pollStatus?: number;
+  offline?: boolean;
+  errorCode?: string;
+  httpStatus?: number;
+}[] = [
   { parent: "conv-parent", status: 200, attempts: 1, connects: true },
   { parent: "conv-parent", status: 403, attempts: 2, connects: true },
   { parent: "default", status: 200, attempts: 1, connects: true },
   { parent: "default", status: 403, attempts: 1, connects: false },
   { parent: "conv-parent", status: 400, attempts: 1, connects: false },
   { parent: "conv-parent", status: 403, attempts: 2, connects: false },
-])(
-  "cloud conversation ancestry and authorization fallback (%j)",
+  {
+    parent: "default",
+    status: 200,
+    attempts: 1,
+    connects: false,
+    sandboxStatus: 503,
+    errorCode: "cloud_sandbox_create_failed",
+    httpStatus: 503,
+  },
+  {
+    parent: "default",
+    status: 200,
+    attempts: 1,
+    connects: false,
+    pollStatus: 404,
+    errorCode: "cloud_sandbox_register_timeout",
+    httpStatus: 404,
+  },
+  {
+    parent: "default",
+    status: 200,
+    attempts: 1,
+    connects: false,
+    offline: true,
+    errorCode: "cloud_sandbox_online_timeout",
+  },
+];
+
+test.each(cloudResolutionCases)(
+  "cloud worker resolution and conversation authorization fallback (%j)",
   async (options) => {
     await settingsManager.initialize();
     process.env.LETTA_API_KEY = "test-key";
     process.env.LETTA_BASE_URL = "https://api.example.test";
-    spyOn(telemetry, "trackError").mockImplementation(() => {});
+    const trackError = spyOn(telemetry, "trackError").mockImplementation(
+      () => {},
+    );
     spyOn(telemetry, "flush").mockResolvedValue(undefined);
     const bodies: unknown[] = [];
+    let now = Date.now();
+    spyOn(Date, "now").mockImplementation(() => now);
     const fetch = (async (input, init) => {
       const request =
         input instanceof Request
@@ -50,14 +93,29 @@ test.each([
       }
       if (path === "/v1/agents/agent-parent/sandboxes") {
         expect(await request.json()).toEqual({ conversationId: "conv-worker" });
-        return Response.json({ deviceId: "device-worker" });
-      }
-      if (path === "/v1/environments/device-worker")
+        if (options.sandboxStatus)
+          return Response.json(
+            { detail: "private: 418" },
+            { status: options.sandboxStatus },
+          );
         return Response.json({
-          connectionId: "conn-worker",
+          deviceId: "device-worker",
+          connectionName: "worker: 418",
+        });
+      }
+      if (path === "/v1/environments/device-worker") {
+        now += 180_000;
+        if (options.pollStatus)
+          return Response.json(
+            { detail: "private: 418" },
+            { status: options.pollStatus },
+          );
+        return Response.json({
+          connectionId: options.offline ? null : "conn-worker",
           lastHeartbeat: Date.now(),
           metadata: { launch_subagent_notify_caller: true },
         });
+      }
       throw new Error(`Unexpected request: ${path}`);
     }) as typeof globalThis.fetch;
     spyOn(globalThis, "fetch").mockImplementation(fetch);
@@ -101,6 +159,112 @@ test.each([
         success: false,
         error: "Can't reach cloud: Reached worker",
       });
+    } else {
+      expect(trackError.mock.calls).toEqual([
+        [
+          "external_worker_launch_failed",
+          "External worker launch failed",
+          JSON.stringify({
+            stage: "resolve_computer",
+            harness: "codex",
+            error_code: options.errorCode ?? "cloud_conversation_create_failed",
+            agent_id: "agent-parent",
+            conversation_id: options.parent,
+          }),
+          {
+            httpStatus: options.errorCode ? options.httpStatus : options.status,
+            omitDebugLogTail: true,
+          },
+        ],
+      ]);
     }
+  },
+);
+
+test.each([200, 404])(
+  "cloud launch retry looks up the same sandbox by device ID (HTTP %i)",
+  async (status) => {
+    await settingsManager.initialize();
+    process.env.LETTA_API_KEY = "test-key";
+    process.env.LETTA_BASE_URL = "https://api.example.test";
+    spyOn(telemetry, "trackError").mockImplementation(() => {});
+    spyOn(telemetry, "flush").mockResolvedValue(undefined);
+    const environment = {
+      id: "env-worker",
+      deviceId: "sandbox-worker",
+      connectionId: "conn-original",
+      connectionName: "worker",
+      organizationId: "org-example",
+      podId: "pod-example",
+      connectedAt: 1,
+      lastHeartbeat: Date.now(),
+      lastSeenAt: 1,
+      firstSeenAt: 1,
+      metadata: { launch_subagent_notify_caller: true },
+    };
+    const fetch = spyOn(globalThis, "fetch").mockImplementation((async (
+      input,
+    ) => {
+      const url = new URL(input instanceof Request ? input.url : input);
+      if (url.pathname === "/v1/environments/sandbox-worker") {
+        return status === 200
+          ? Response.json({ ...environment, connectionId: "conn-new" })
+          : Response.json({ detail: "Sandbox not found" }, { status });
+      }
+      return Response.json({ connections: [], hasNextPage: false });
+    }) as typeof globalThis.fetch);
+    const launchSubagent = mock(async () => ({
+      success: true,
+      task_id: "remote-task",
+      output_file: "/remote/output",
+    })).mockRejectedValueOnce(new Error("Launch socket closed"));
+    const client = {
+      onMessage: () => () => {},
+      onDisconnect: () => () => {},
+      close: () => {},
+      launchSubagent,
+    } as unknown as AppServerClient;
+    const connect = mock(async (_connectionId: string) => client);
+    const result = await launchRemoteExternalCodingAgent(
+      {
+        type: "codex",
+        computer: "cloud",
+        prompt: "Fix the bug",
+        description: "Fix the bug",
+        parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+      },
+      {
+        resolveComputer: async (selector) => {
+          if (selector !== "cloud") throw new Error("Computer not found");
+          return { connectionId: environment.connectionId, environment };
+        },
+        connect,
+        spawn: () => ({
+          taskId: "local-task",
+          outputFile: "/local/output",
+          subagentId: "local-subagent",
+        }),
+      },
+    );
+
+    if (status === 200) {
+      expect(result.success).toBe(true);
+      expect(launchSubagent).toHaveBeenCalledTimes(2);
+      expect(connect.mock.calls.map(([id]) => id)).toEqual([
+        "conn-original",
+        "conn-new",
+      ]);
+    } else {
+      expect(result).toEqual({
+        success: false,
+        error: "Couldn't launch codex on cloud: Launch socket closed",
+      });
+      expect(launchSubagent).toHaveBeenCalledTimes(1);
+      expect(connect).toHaveBeenCalledTimes(1);
+    }
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(String(fetch.mock.calls[0]?.[0])).toBe(
+      "https://api.example.test/v1/environments/sandbox-worker",
+    );
   },
 );

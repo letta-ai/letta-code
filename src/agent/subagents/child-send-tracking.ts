@@ -11,6 +11,7 @@ import {
   getExactSuperRun,
   listEnqueuedRunMessages,
 } from "@/backend/api/conversation-enqueue";
+import type { resumeSubagentWriter } from "@/backend/api/subagents";
 import { buildAgentReference } from "@/cli/helpers/app-urls";
 import {
   readConversationRuntimeStatus,
@@ -21,7 +22,6 @@ import { createRemoteIdleNotifier } from "./remote-turn-wait";
 
 export interface ChildSubagentIdentity {
   name: string;
-  /** The `type:<subagent_type>` tag written at spawn, when present. */
   type: string;
 }
 
@@ -35,19 +35,12 @@ function readTag(tags: unknown, prefix: string): string | undefined {
   return undefined;
 }
 
-/**
- * Resolves `agentId` as a subagent spawned by `parentAgentId`, or null. Spawned
- * subagents carry a `parent:<id>` tag (see manager.ts); peers messaged over
- * A2A carry no such tag and never enter the parent's subagent state.
- */
 export async function resolveChildSubagent(
   backend: Pick<Backend, "retrieveAgent">,
   agentId: string,
   parentAgentId: string,
 ): Promise<ChildSubagentIdentity | null> {
   try {
-    // Cloud omits tags unless asked; without this a tagged child looks like a
-    // peer and is silently never tracked (same footgun as memfs-sync.ts).
     const agent = await backend.retrieveAgent(agentId, {
       include: ["agent.tags"],
     });
@@ -64,10 +57,10 @@ export async function resolveChildSubagent(
 export interface TrackChildSendInput {
   receipt: EnqueueReceipt;
   child: ChildSubagentIdentity;
+  persistRun?: (change: { status: "completed" | "failed" }) => void;
   prompt: string;
   parentScope: { agentId: string; conversationId: string };
   signal?: AbortSignal;
-  /** Test seam; follows the Cloud Super Run feed by default. */
   waitForRun?: (
     receipt: EnqueueReceipt,
     signal: AbortSignal,
@@ -90,19 +83,28 @@ function waitForChildRun(
   });
 }
 
-/**
- * A `SendAgentMessage` to a child subagent is fire-and-forget for the model,
- * but the child is still doing this parent's work. Register it in the parent's
- * subagent state (feeding the TUI group, the listener snapshot, and Cloud's
- * `active_subagent_count`) and follow the enqueue receipt until that specific
- * Super Run settles. Tracking is bound to the receipt, so a later direct chat
- * with the child never keeps the parent's indicator lit.
- */
+export function trackPersistedChildSend(
+  receipt: EnqueueReceipt,
+  writer: NonNullable<ReturnType<typeof resumeSubagentWriter>>,
+): void {
+  void writer.found.then(async (found) => {
+    if (!found) return;
+    try {
+      await waitForChildRun(
+        receipt,
+        new AbortController().signal,
+        () => undefined,
+      );
+      writer.update({ status: "completed" });
+    } catch {
+      writer.update({ status: "failed" });
+    }
+  });
+}
+
 export function trackChildSend(input: TrackChildSendInput): string {
   const { receipt, child, parentScope } = input;
   const subagentId = generateSubagentId();
-  // Keep background TUI grouping, but do not retain the parent runtime for work
-  // executing in the child's own Super Run.
   registerSubagent(
     subagentId,
     child.type,
@@ -128,12 +130,17 @@ export function trackChildSend(input: TrackChildSendInput): string {
     input.waitForRun ??
     ((receipt, signal) => waitForChildRun(receipt, signal, onIdle))
   )(receipt, input.signal ?? new AbortController().signal).then(
-    () => completeSubagent(subagentId, { success: true }),
-    (error) =>
+    () => {
+      input.persistRun?.({ status: "completed" });
+      completeSubagent(subagentId, { success: true });
+    },
+    (error) => {
+      input.persistRun?.({ status: "failed" });
       completeSubagent(subagentId, {
         success: false,
         error: getErrorMessage(error),
-      }),
+      });
+    },
   );
 
   return subagentId;
