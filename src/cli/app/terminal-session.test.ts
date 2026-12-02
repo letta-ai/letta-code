@@ -918,3 +918,35 @@ test("dismisses the model picker and shows pending feedback before the update co
     await reading;
   }
 });
+
+test("embedded first turn waits for permission mode acknowledgement", async () => {
+  const transport = connection();
+  let acknowledge!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    acknowledge = resolve;
+  });
+  const change = mock(async () => {});
+  transport.session.getDeviceStatus = async () => {
+    await gate;
+    return { permissionMode: "strict" } as never;
+  };
+  transport.session.changeDeviceState = change;
+  const store = new TerminalSession(
+    () => transport.session,
+    undefined,
+    undefined,
+    undefined,
+    () => "strict",
+  );
+  const connectionTask = store.connect();
+  await Bun.sleep(0);
+  expect(change).toHaveBeenCalledWith({ permissionMode: "strict" });
+  await store.send("early");
+  expect(transport.send).not.toHaveBeenCalled();
+  acknowledge();
+  await Bun.sleep(0);
+  await store.send("ready");
+  expect(transport.send).toHaveBeenCalledTimes(1);
+  store.close();
+  await connectionTask;
+});

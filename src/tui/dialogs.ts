@@ -5,9 +5,11 @@ import { ThinkingSelectorComponent } from "@earendil-works/pi-coding-agent/dist/
 import { theme as piTheme } from "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 import {
   type Focusable,
+  getKeybindings,
   type SelectItem,
   SettingsList,
   type TUI,
+  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { CanUseToolResponse } from "@letta-ai/letta-agent-sdk";
 import { isLocalAgentId } from "@/agent/agent-id";
@@ -297,93 +299,187 @@ function modelDialog(
 const ago = (value?: string | null) =>
   value ? new Date(value).toLocaleDateString() : "never";
 
+type PickerPage = { items: SelectItem[]; nextCursor: string | null };
+type LoadPage = (cursor: string | null) => Promise<PickerPage>;
+
 function switcher(
   host: DialogHost,
   title: string,
-  pages: Promise<SelectItem[]>[],
+  sources: LoadPage[],
+  items: SelectItem[] = [],
 ) {
-  const { session } = host;
-  const items: SelectItem[] = [];
-  let pending = pages.length;
-  const picker = new Picker({
-    title: () => title + (pending ? " · loading…" : ""),
-    filter: true,
-    onSelect: ({ value }) => value && session.select(value),
-    onCancel: () => session.closePicker(),
-  });
-  const add = (rows: SelectItem[]) => {
-    const known = new Set(items.map((row) => row.value));
-    items.push(...rows.filter((row) => !known.has(row.value)));
-    pending--;
-    picker.setItems(items);
-    host.render();
-  };
-  for (const page of pages)
-    void page.then(add, (error) => add([item("", `Error: ${reason(error)}`)]));
+  const known = new Set(items.map((item) => item.value));
+  let disposed = false;
+  let pending = 0;
+  const more = new Set<() => void>();
+  class Switcher extends Picker {
+    dispose() {
+      disposed = true;
+      more.clear();
+    }
+    override handleInput(key: string) {
+      super.handleInput(key);
+      const kb = getKeybindings();
+      if (
+        this.query ||
+        kb.matches(key, "tui.select.pageDown") ||
+        this.selected === items.at(-1)
+      )
+        for (const next of [...more]) next();
+    }
+  }
+  const picker = new Switcher(
+    {
+      title: () => title + (pending ? " · loading…" : ""),
+      filter: true,
+      onSelect: ({ value }) => value && host.session.select(value),
+      onCancel: () => host.session.closePicker(),
+    },
+    items,
+  );
+  for (const load of sources) {
+    let cursor: string | null = null;
+    const visited = new Set<string | null>();
+    async function next() {
+      if (disposed || visited.has(cursor)) return;
+      visited.add(cursor);
+      more.delete(next);
+      pending++;
+      try {
+        const page = await load(cursor);
+        if (disposed) return;
+        for (const row of page.items)
+          if (!known.has(row.value)) {
+            items.push(row);
+            known.add(row.value);
+          }
+        cursor = page.nextCursor;
+        if (cursor && !visited.has(cursor)) more.add(next);
+      } catch (error) {
+        if (!disposed) items.push(item("", `Error: ${reason(error)}`));
+      } finally {
+        pending--;
+      }
+      if (disposed) return;
+      picker.setItems(items);
+      host.render();
+      if (picker.query && more.has(next)) void next();
+    }
+    void next();
+  }
   return picker;
 }
-
 function agentsDialog(host: DialogHost, state: Snapshot): HostedDialog {
   const { session } = host;
   const current = state.agentId ?? "";
   const kinds = ["pinned", "cloud", "shared", "local"] as const;
-  const pages = kinds
-    .filter((kind) => !isLocalAgentId(current) || kind !== "cloud")
-    .map(async (kind) => {
-      const { agents } = await (kind === "cloud"
-        ? session.listAgents(null)
-        : session.listAgentCollection(kind, null));
-      return agents.map(({ id, name, last_run_completion: ran }) =>
-        item(
-          id,
-          mark(id === current, name || id),
-          `${kind} · ${ago(ran)} · ${id}`,
-        ),
-      );
-    });
-  return switcher(host, "Switch agent", pages);
+  return switcher(
+    host,
+    "Switch agent",
+    kinds
+      .filter((kind) => kind !== "cloud" || !isLocalAgentId(current))
+      .map((kind) => async (cursor) => {
+        const { agents, nextCursor } = await (kind === "cloud"
+          ? session.listAgents(cursor)
+          : session.listAgentCollection(kind, cursor));
+        return {
+          nextCursor,
+          items: agents.map(({ id, name, last_run_completion }) =>
+            item(
+              id,
+              mark(id === current, name || id),
+              `${kind} · ${ago(last_run_completion)} · ${id}`,
+            ),
+          ),
+        };
+      }),
+  );
 }
-
 function resumeDialog(host: DialogHost, state: Snapshot): HostedDialog {
   const { conversations, conversationId } = host.session;
   const row = (id: string, about: string) =>
     item(id, mark(id === conversationId, id), about);
-  const query = {
-    agent_id: state.agentId ?? "",
-    limit: 50,
-    order: "desc",
-  } as const;
-  const page = conversations
-    .listConversations(query)
-    .then((rows) =>
-      rows.map(({ id, summary, last_message_at, updated_at }) =>
-        row(id, `${ago(last_message_at ?? updated_at)} · ${summary ?? ""}`),
-      ),
-    );
-  const first = [row("default", "the agent's default conversation")];
-  return switcher(host, "Resume a conversation", [
-    Promise.resolve(first),
-    page,
-  ]);
+  return switcher(
+    host,
+    "Resume a conversation",
+    [
+      async (cursor) => {
+        const rows = await conversations.listConversations({
+          agent_id: state.agentId ?? "",
+          limit: 50,
+          order: "desc",
+          after: cursor ?? undefined,
+        });
+        return {
+          items: rows.map(({ id, summary, last_message_at, updated_at }) =>
+            row(id, `${ago(last_message_at ?? updated_at)} · ${summary ?? ""}`),
+          ),
+          nextCursor: rows.length === 50 ? (rows.at(-1)?.id ?? null) : null,
+        };
+      },
+    ],
+    [row("default", "the agent's default conversation")],
+  );
 }
 
 function memoryDialog({ session }: DialogHost, state: Snapshot): HostedDialog {
   const entries = state.memory?.entries ?? [];
-  const items = entries.map((entry) =>
-    item(entry.relative_path, entry.relative_path, entry.description),
-  );
-  items.sort((a, b) => a.value.localeCompare(b.value));
-  const picker: Picker = new Picker(
+  const items = entries
+    .map((entry) =>
+      item(entry.relative_path, entry.relative_path, entry.description),
+    )
+    .sort((a, b) => a.value.localeCompare(b.value));
+  const content = (path?: string) => {
+    const entry = entries.find((file) => file.relative_path === path);
+    return sanitizeText(
+      entry?.kind === "image" ? "(image)" : entry?.content,
+    ).split("\n");
+  };
+  let file: SelectItem | undefined;
+  let lines: string[] = [];
+  let wrapped: string[] = [];
+  let wrappedWidth = 0;
+  let offset = 0;
+  let height = 1;
+  class MemoryPicker extends Picker {
+    override setMaxRows(rows: number) {
+      super.setMaxRows(rows);
+      height = Math.max(1, rows - 2);
+    }
+    override handleInput(key: string) {
+      if (!file) return super.handleInput(key);
+      const kb = getKeybindings();
+      if (kb.matches(key, "tui.select.cancel")) file = undefined;
+      else if (kb.matches(key, "tui.select.down")) offset++;
+      else if (kb.matches(key, "tui.select.up")) offset--;
+      else if (kb.matches(key, "tui.select.pageDown")) offset += height;
+      else if (kb.matches(key, "tui.select.pageUp")) offset -= height;
+    }
+    override render(width: number) {
+      if (!file) return super.render(width);
+      if (wrappedWidth !== width) {
+        wrapped = lines.flatMap((line) => wrapTextWithAnsi(line, width));
+        wrappedWidth = width;
+      }
+      offset = Math.max(0, Math.min(offset, wrapped.length - height));
+      return [
+        rule(file.label, width),
+        ...wrapped.slice(offset, offset + height),
+        rule("↑↓ scroll · pgup/pgdn page · esc back", width),
+      ];
+    }
+  }
+  const picker: MemoryPicker = new MemoryPicker(
     {
       title: () => "Agent memory",
       filter: true,
-      body: () => {
-        const path = picker.selected?.value;
-        const entry = entries.find((file) => file.relative_path === path);
-        const text = entry?.kind === "image" ? "(image)" : entry?.content;
-        return sanitizeText(text).trim().split("\n").map(theme.dim);
+      body: () => content(picker.selected?.value).map(theme.dim),
+      onSelect: (entry) => {
+        file = entry;
+        lines = content(entry.value);
+        wrappedWidth = 0;
+        offset = 0;
       },
-      onSelect: () => session.closeMemory(),
       onCancel: () => session.closeMemory(),
     },
     items,
@@ -421,10 +517,12 @@ function loginDialog(host: DialogHost): HostedDialog {
     if (process.env.LETTA_API_KEY)
       throw new Error("LETTA_API_KEY is set; unset it to sign in with OAuth.");
     const device = await requestDeviceCode();
+    if (abort.signal.aborted) return;
     url = device.verification_uri_complete;
+    if (url) picker.setItems([item("open", "Open the browser again")]);
     const code = theme.warning(theme.bold(sanitizeLine(device.user_code)));
     show(`Your authorization code: ${code}`, theme.dim(sanitizeLine(url)));
-    host.openUrl(url);
+    if (url) host.openUrl(url);
     const { device_code, interval, expires_in } = device;
     const id = settingsManager.getOrCreateDeviceId();
     const wait = [device_code, interval, expires_in, id, hostname()] as const;
@@ -440,8 +538,8 @@ function loginDialog(host: DialogHost): HostedDialog {
     onSelect: () => host.openUrl(url),
     onCancel: close,
   };
+  const picker = new Picker(options);
   void run().catch((error) => show(theme.error(`✗ ${reason(error)}`)));
-  const picker = new Picker(options, [item("open", "Open the browser again")]);
   return Object.assign(picker, { dispose: () => abort.abort() });
 }
 

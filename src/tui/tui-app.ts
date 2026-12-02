@@ -85,6 +85,8 @@ export class TuiApp {
   private indicatorMessage?: string;
   private hintTimer?: ReturnType<typeof setTimeout>;
   private hintText?: string;
+  private modeRequests: { mode: PermissionMode }[] = [];
+  private confirmedMode?: PermissionMode;
   private epoch = -1;
   private streamStart = 0;
   private verb = "";
@@ -235,6 +237,7 @@ export class TuiApp {
 
   private statusLines(): string[] {
     const state = this.session.snapshot();
+    if (state.approvals.length) return [theme.dim("Waiting for approval…")];
     const stopping = state.activity === "Interrupt requested";
     if (!state.turnActive || state.activity === "Interrupted") return [];
     const seconds = Math.floor((Date.now() - this.streamStart) / 1000);
@@ -315,11 +318,20 @@ export class TuiApp {
   }
 
   private cyclePermissionMode(): void {
-    const current = this.session.snapshot().device?.permissionMode;
+    const current =
+      this.modeRequests.at(-1)?.mode ??
+      this.session.snapshot().device?.permissionMode;
     if (!current) return;
     const next = nextPermissionMode(current);
+    const request = { mode: next };
+    this.modeRequests.push(request);
     this.options.onPermissionModeChange?.(next);
-    void this.session.setPermissionMode(next);
+    void this.session.setPermissionMode(next).then((applied) => {
+      if (!applied)
+        this.modeRequests = this.modeRequests.filter(
+          (sent) => sent !== request,
+        );
+    });
   }
 
   private toggle(key: keyof ViewPrefs): void {
@@ -399,7 +411,10 @@ export class TuiApp {
     await this.session.send(intent.text, intent.content);
     const after = this.session.snapshot();
     const failed = after.error !== undefined && after.error !== state.error;
-    if ((after.status !== "online" || failed) && !this.editor.getText())
+    if (
+      ((after.status !== "online" && !intent.text.startsWith("/")) || failed) &&
+      !this.editor.getText()
+    )
       this.draft(raw);
   }
 
@@ -427,6 +442,15 @@ export class TuiApp {
       this.transcript.reset();
       this.tui.resetTextSelection();
     }
+    const confirmed = state.device?.permissionMode;
+    if (state.status !== "online") this.modeRequests = [];
+    else if (confirmed !== this.confirmedMode) {
+      const match = this.modeRequests.findIndex(
+        (request) => request.mode === confirmed,
+      );
+      this.modeRequests = match < 0 ? [] : this.modeRequests.slice(match + 1);
+    }
+    this.confirmedMode = confirmed;
     this.epoch = state.epoch;
     this.transcript.sync(state);
     this.editor.setCommands(sessionCommands(state.device?.raw));
@@ -444,7 +468,7 @@ export class TuiApp {
     const target = this.activeDialog(state) ?? this.editor;
     if (this.slot !== target) this.tui.setFocus(target);
     this.slot = target;
-    const animate = this.running && busy;
+    const animate = this.running && busy && !state.approvals.length;
     if (animate)
       this.indicator ??= new StatusIndicator(
         "working",

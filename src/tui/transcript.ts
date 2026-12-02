@@ -55,6 +55,7 @@ function* entries(
   prefs: ViewPrefs,
   session: Session,
   tui: TUI,
+  previewsByCall: ReadonlyMap<string, readonly unknown[]>,
 ): Generator<Entry> {
   if (state.status === "connecting" && !state.rows.length) return;
   const { finished, durations } = session.rowLifecycle;
@@ -76,7 +77,7 @@ function* entries(
       const approved = session.approvedArguments.get(row.toolCallId);
       const pending = waiting.has(row.toolCallId) && !row.result;
       const input = toolInput(row, session.approvedArguments);
-      const previews = waiting.get(row.toolCallId);
+      const previews = previewsByCall.get(row.toolCallId);
       const view = {
         row,
         ...input,
@@ -117,11 +118,31 @@ function* entries(
   const { commandOutput: output, error } = state;
   if (output)
     yield ["output", [output], () => note(theme.dim(sanitizeText(output)))];
-  const failure = theme.warning(`⚠ ${sanitizeText(error)}`);
-  if (error) yield ["error", [error], () => note(failure)];
+  if (error)
+    yield [
+      "error",
+      [error],
+      () => {
+        let message = error;
+        try {
+          const data = JSON.parse(error);
+          const detail =
+            data?.error?.message ??
+            data?.message ??
+            data?.detail ??
+            data?.error;
+          if (typeof detail === "string") message = detail;
+        } catch {
+          /* Plain-text errors are already displayable. */
+        }
+        return note(theme.warning(`⚠ ${sanitizeText(message)}`));
+      },
+    ];
 }
 
 export class Transcript extends Container {
+  private previews = new Map<string, readonly unknown[]>();
+  private lifecycle?: Session["rowLifecycle"];
   private cache = new Map<string, { deps: unknown[]; view: Component[] }>();
 
   constructor(
@@ -140,12 +161,21 @@ export class Transcript extends Container {
   }
 
   sync(state: Snapshot): void {
+    if (this.lifecycle !== this.session.rowLifecycle) {
+      this.lifecycle = this.session.rowLifecycle;
+      this.previews.clear();
+    }
+    for (const { context } of state.approvals) {
+      if (context?.toolCallId && context.diffs?.length)
+        this.previews.set(context.toolCallId, context.diffs);
+    }
     const next: typeof this.cache = new Map();
     for (const [key, deps, make] of entries(
       state,
       this.prefs,
       this.session,
       this.tui,
+      this.previews,
     )) {
       const hit = this.cache.get(key);
       const fresh =

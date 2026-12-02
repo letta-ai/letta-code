@@ -20,12 +20,12 @@ import {
 
 import { getTerminalTheme } from "@/cli/helpers/terminal-theme";
 
-const PALETTE = {
+export const PALETTE = {
   accent: ["#8C8CF9", "#3939BD"],
-  muted: ["#A5A8AB", "#797B7D"],
-  faint: ["#6B6E71", "#A5A8AB"],
-  success: ["#64CF64", "#28A428"],
-  warning: ["#FEE19C", "#B98813"],
+  muted: ["#A5A8AB", "#52565B"],
+  faint: ["#6B6E71", "#63666B"],
+  success: ["#64CF64", "#15692D"],
+  warning: ["#FEE19C", "#875900"],
   error: ["#F1689F", "#BA024C"],
   userBg: ["#2B2B52", "#E4E4FA"],
   pendingBg: ["#2A2C30", "#ECEDEF"],

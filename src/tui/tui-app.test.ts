@@ -373,3 +373,216 @@ test("28-row model picker keeps both rules and hint around one row per model", a
   ui.terminal.send("\r");
   expect((await ui.screen()).join("\n")).toContain("Thinking Level");
 });
+
+test("a successful /new switch leaves the new target's composer empty", async () => {
+  const ui = mount(80, 24);
+  ui.session.send = async () =>
+    ui.session.update({ status: "connecting", epoch: 1 });
+  await ui.app.submit("/new");
+  expect(ui.app.editor.getText()).toBe("");
+});
+test("rapid mode presses advance past an unconfirmed request", () => {
+  const ui = mount(80, 24);
+  ui.terminal.send("\x1b[9;2u");
+  ui.terminal.send("\x1b[9;2u");
+  expect(ui.session.calls).toEqual([
+    "permission:unrestricted",
+    "permission:acceptEdits",
+  ]);
+  ui.session.update({ device: { ...DEVICE, permissionMode: "acceptEdits" } });
+  ui.session.update({ device: { ...DEVICE, permissionMode: "standard" } });
+  ui.terminal.send("\x1b[9;2u");
+  expect(ui.session.calls.at(-1)).toBe("permission:unrestricted");
+});
+test("completed tool retains its approved numbered hunk", async () => {
+  const ui = mount(110, 40);
+  const toolInput = {
+    input:
+      "*** Begin Patch\n*** Update File: demo.ts\n@@\n-old\n+new\n*** End Patch",
+  };
+  const request = ui.session.approval("ApplyPatch", toolInput, {
+    toolCallId: "patch",
+    diffs: [
+      {
+        mode: "advanced",
+        fileName: "demo.ts",
+        hunks: [
+          {
+            oldStart: 21,
+            newStart: 21,
+            lines: [{ type: "add", content: "numbered" }],
+          },
+        ],
+      },
+    ],
+  });
+  ui.session.update({ approvals: [request] });
+  ui.session.decide(request, { behavior: "allow" });
+  ui.session.setRows([
+    {
+      kind: "tool_call",
+      key: "patch",
+      toolCallId: "patch",
+      toolName: "ApplyPatch",
+      toolInput,
+      argumentsComplete: true,
+      status: "complete",
+      result: { content: "done", isError: false },
+    },
+  ]);
+  expect((await ui.screen()).join("\n")).toContain("+21 numbered");
+});
+test("error envelopes display one message and no run metadata", async () => {
+  const ui = mount(100, 30);
+  for (const obj of [
+    { error: { message: "Read failed" } },
+    { message: "Read failed", detail: "Read failed", run_id: "secret-id" },
+  ]) {
+    ui.session.update({ error: JSON.stringify(obj) });
+    const screen = (await ui.screen()).join("\n");
+    expect(screen.match(/Read failed/g)).toHaveLength(1);
+    expect(screen).not.toMatch(/run_id|\{"error"/);
+  }
+});
+test("approval replaces the streaming status", async () => {
+  const ui = mount(100, 35, { turnActive: true });
+  ui.session.update({
+    approvals: [ui.session.approval("Bash", { command: "pwd" })],
+  });
+  expect((await ui.screen()).join("\n")).toContain("Waiting for approval…");
+});
+test("thinking selector only shows supported key hints", async () => {
+  const models = ["low", "high"].map((level) => ({
+    id: level,
+    handle: "p/model",
+    label: "Model",
+    description: "",
+    updateArgs: { reasoning_effort: level },
+  }));
+  const ui = mount(100, 35, { picker: { kind: "model", models } });
+  ui.terminal.send("\r");
+  const screen = (await ui.screen()).join("\n");
+  expect(screen).toContain("Enter to select");
+  expect(screen).not.toMatch(/to set as default|^\s*cycles thinking/m);
+});
+test("memory reader pages to the end and escapes back to the same file", async () => {
+  const content = Array.from({ length: 80 }, (_, i) => `memory line ${i}`).join(
+    "\n",
+  );
+  const ui = mount(100, 28, {
+    memory: {
+      agentId: "agent-test",
+      entries: [
+        {
+          relative_path: "notes.md",
+          description: "notes",
+          is_system: false,
+          content,
+          size: content.length,
+        },
+      ],
+    },
+  });
+  ui.terminal.send("\r");
+  for (let i = 0; i < 10; i++) {
+    await ui.screen();
+    ui.terminal.send("\x1b[6~");
+  }
+  expect((await ui.screen()).join("\n")).toContain("memory line 79");
+  ui.terminal.send("\x1b");
+  expect((await ui.screen()).join("\n")).toContain("Agent memory");
+});
+test("API-key login guard has no browser action", async () => {
+  const before = process.env.LETTA_API_KEY;
+  try {
+    process.env.LETTA_API_KEY = "test";
+    const ui = mount(90, 28, { login: true });
+    await Bun.sleep(0);
+    const screen = (await ui.screen()).join("\n");
+    expect(screen).toContain("unset it");
+    expect(screen).not.toContain("Open the browser again");
+  } finally {
+    if (before === undefined) delete process.env.LETTA_API_KEY;
+    else process.env.LETTA_API_KEY = before;
+  }
+});
+
+test("agent and conversation pickers search beyond the first page", async () => {
+  const agents = mount(110, 35);
+  const cursors: (string | null | undefined)[] = [];
+  agents.session.listAgents = async (cursor) => {
+    cursors.push(cursor);
+    return {
+      agents: [
+        {
+          id: cursor ? "agent-older" : "agent-recent",
+          name: cursor ? "Older project" : "Recent",
+          last_run_completion: null,
+          description: null,
+          model: null,
+        },
+      ],
+      nextCursor: cursor ? null : "cursor",
+    };
+  };
+  agents.session.update({ picker: { kind: "agents" } });
+  await Bun.sleep(0);
+  agents.type("agent-older");
+  await Bun.sleep(0);
+  expect(cursors).toEqual([null, "cursor"]);
+  expect((await agents.screen()).join("\n")).toContain("Older project");
+  const conv = mount(110, 35);
+  conv.session.conversations.listConversations = async (query) =>
+    (query?.after
+      ? [{ id: "conv-older", summary: "Research notes" }]
+      : Array.from({ length: 50 }, (_, i) => ({ id: `conv-${i}` }))) as never;
+  conv.session.update({ picker: { kind: "resume" } });
+  await Bun.sleep(0);
+  conv.type("Research");
+  await Bun.sleep(0);
+  expect((await conv.screen()).join("\n")).toContain("conv-older");
+});
+test("dismissed pagination ignores a late page and stops following cursors", async () => {
+  for (const kind of ["agents", "resume"] as const) {
+    const ui = mount(90, 28);
+    let resolve!: () => void;
+    let calls = 0;
+    const load = async () => {
+      calls++;
+      await new Promise<void>((done) => {
+        resolve = done;
+      });
+    };
+    ui.session.listAgents = async () => {
+      await load();
+      return { agents: [], nextCursor: "next" };
+    };
+    ui.session.conversations.listConversations = async () => {
+      await load();
+      return Array.from({ length: 50 }, (_, i) => ({ id: String(i) })) as never;
+    };
+    ui.session.update({ picker: { kind } });
+    ui.type("older");
+    ui.terminal.send("\x1b");
+    resolve();
+    await Bun.sleep(0);
+    expect(calls).toBe(1);
+    expect(ui.session.snapshot().picker).toBeUndefined();
+  }
+});
+test("file autocomplete keeps the full active prefix through spaces", async () => {
+  const ui = mount(100, 30);
+  const queries: string[] = [];
+  ui.session.searchFiles = async (query) => {
+    queries.push(query);
+    return ["nested/file with spaces.md"];
+  };
+  ui.type("read @nested/file");
+  await Bun.sleep(120);
+  ui.type(" with");
+  await Bun.sleep(120);
+  expect(queries).toContain("nested/file with");
+  ui.terminal.send("\t");
+  await Bun.sleep(120);
+  expect(ui.app.editor.getText()).toContain("read @nested/file with spaces.md");
+});
