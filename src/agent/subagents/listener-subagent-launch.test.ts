@@ -1,0 +1,201 @@
+import { expect, mock, test } from "bun:test";
+import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
+import type { createAgent } from "@/agent/create";
+import type { Backend } from "@/backend";
+import type { EnqueueReceipt } from "@/backend/api/conversation-enqueue";
+import type { launchListenerConversation } from "@/headless-listener-launch";
+import { launchAgentBackedListenerSubagent } from "./listener-subagent-launch";
+
+const agentId = "agent-child";
+const conversationId = "conv-child";
+const receipt: EnqueueReceipt = {
+  connection_id: "conn-device",
+  agent_id: agentId,
+  conversation_id: conversationId,
+  client_message_id: "message-child",
+  workflow_id: "workflow-child",
+  super_run_id: "super-run-child",
+  status: "queued",
+};
+
+function fixture() {
+  const backend = {
+    capabilities: {
+      environmentRouting: true,
+      localModelCatalog: false,
+    } as Backend["capabilities"],
+    retrieveAgent: mock<Backend["retrieveAgent"]>(
+      async () =>
+        ({
+          id: agentId,
+          tools: [],
+        }) as unknown as AgentState,
+    ),
+    retrieveConversation: mock<Backend["retrieveConversation"]>(
+      async () =>
+        ({
+          agent_id: agentId,
+        }) as Awaited<ReturnType<Backend["retrieveConversation"]>>,
+    ),
+    createConversation: mock<Backend["createConversation"]>(
+      async () =>
+        ({
+          id: conversationId,
+        }) as Awaited<ReturnType<Backend["createConversation"]>>,
+    ),
+    retrieveRun: mock<Backend["retrieveRun"]>(),
+  };
+  const launch = mock<typeof launchListenerConversation>(async () => ({
+    status: "queued",
+    receipt,
+  }));
+  const options: Parameters<typeof launchAgentBackedListenerSubagent>[0] = {
+    backend,
+    connectionId: "conn-device",
+    ephemeral: false,
+    existingConversationId: conversationId,
+    type: "explore",
+    model: null,
+    cwd: "/workspace/project",
+    env: {
+      LETTA_CODE_AGENT_ROLE: "subagent",
+      LETTA_PARENT_AGENT_ID: "agent-parent",
+      LETTA_PARENT_CONVERSATION_ID: "conv-parent",
+      LETTA_ACTING_USER_ID: "user-actor",
+      TRANSCRIPT_PATH: "/tmp/child.jsonl",
+    },
+    prompt: "Inspect the fixtures.",
+    allowedTools: ["Read"],
+    extraTools: ["TaskStop"],
+    skills: ["fixture-review"],
+    maxTurns: 4,
+    clientMessageId: "message-child",
+  };
+  return { backend, launch, options };
+}
+
+test("launches a fork directly on the listener with scoped settings and returns the receipt", async () => {
+  const { backend, options, launch } = fixture();
+  expect(await launchAgentBackedListenerSubagent(options, launch)).toEqual(
+    receipt,
+  );
+  expect(backend.retrieveConversation).toHaveBeenCalledWith(conversationId);
+  expect(backend.createConversation).not.toHaveBeenCalled();
+  expect(launch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      connectionId: "conn-device",
+      scope: {
+        agent_id: agentId,
+        conversation_id: conversationId,
+        acting_user_id: "user-actor",
+      },
+      cwd: "/workspace/project",
+      mode: "unrestricted",
+      clientMessageId: "message-child",
+      noWait: true,
+      handleProcessSignals: false,
+      settings: expect.objectContaining({
+        tools: ["Read", "TaskStop"],
+        allowed_tools: expect.arrayContaining(["Read(**)"]),
+        max_turns: 4,
+        preload_skills: ["fixture-review"],
+        parent_agent_id: "agent-parent",
+        parent_conversation_id: "conv-parent",
+        agent_role: "subagent",
+        transcript_path: "/tmp/child.jsonl",
+      }),
+    }),
+  );
+});
+
+test("creates a conversation when launching an existing agent without a conversation", async () => {
+  const { backend, options, launch } = fixture();
+  expect(
+    await launchAgentBackedListenerSubagent(
+      {
+        ...options,
+        existingAgentId: agentId,
+        existingConversationId: undefined,
+      },
+      launch,
+    ),
+  ).toEqual(receipt);
+  expect(backend.createConversation).toHaveBeenCalledWith({
+    agent_id: agentId,
+  });
+});
+
+test.each([
+  { connectionId: undefined },
+  { connectionId: "listener" },
+  { launchProfile: "memory-subagent" },
+  { environment: "other-device" },
+  { ephemeral: true },
+])("leaves %o on the subprocess path", async (overrides) => {
+  const { backend, options, launch } = fixture();
+  expect(
+    await launchAgentBackedListenerSubagent(
+      { ...options, ...overrides },
+      launch,
+    ),
+  ).toBeNull();
+  expect(backend.retrieveConversation).not.toHaveBeenCalled();
+  expect(launch).not.toHaveBeenCalled();
+});
+
+test("leaves local backend launches on the subprocess path", async () => {
+  const { backend, options, launch } = fixture();
+  backend.capabilities.environmentRouting = false;
+  expect(await launchAgentBackedListenerSubagent(options, launch)).toBeNull();
+  expect(launch).not.toHaveBeenCalled();
+});
+
+test("creates a fresh agent-backed child with skills disabled for reflection", async () => {
+  const { backend, options, launch } = fixture();
+  const create = mock<typeof createAgent>(async () => ({
+    agent: await backend.retrieveAgent(agentId),
+    provenance: { isNew: true, blocks: [] },
+  }));
+  expect(
+    await launchAgentBackedListenerSubagent(
+      {
+        ...options,
+        existingConversationId: undefined,
+        type: "reflection",
+        parentAgentId: "agent-parent",
+        parentConversationId: "conv-parent",
+        env: { ...options.env, LETTA_SUBAGENT_NAME: "Child" },
+      },
+      launch,
+      create,
+    ),
+  ).toEqual(receipt);
+  expect(create).toHaveBeenCalledWith(
+    expect.objectContaining({
+      isSubagent: true,
+      systemPromptPreset: "reflection",
+      tags: ["type:reflection", "parent:agent-parent"],
+      baseTools: [],
+    }),
+  );
+  expect(backend.createConversation).toHaveBeenCalledWith({
+    agent_id: agentId,
+    parent_conversation_id: "conv-parent",
+    is_subagent: true,
+  });
+  expect(launch).toHaveBeenCalledWith(
+    expect.objectContaining({ skillSources: [] }),
+  );
+});
+
+test("leaves existing detached conversations on the existing path", async () => {
+  const { backend, options, launch } = fixture();
+  backend.retrieveConversation.mockResolvedValue({
+    agent_id: null,
+    id: conversationId,
+    model: "provider/model",
+  } as unknown as Awaited<ReturnType<Backend["retrieveConversation"]>>);
+  expect(await launchAgentBackedListenerSubagent(options, launch)).toBeNull();
+  expect(backend.retrieveAgent).not.toHaveBeenCalled();
+  expect(launch).not.toHaveBeenCalled();
+});
