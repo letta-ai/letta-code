@@ -15,4 +15,19 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Run changed test files
-        run: bun test --timeout 15000 src/cli/subcommands/connect-openai-oauth.test.ts src/agent/memory-git-windows-credentials.test.ts src/auth/desktop-credentials.test.ts src/browser-discovery-server.test.ts src/memory-frontmatter.test.ts src/utils/headless-stdout-guard.test.ts
+        shell: pwsh
+        run: |
+          $tests = @(
+            'src/cli/subcommands/connect-openai-oauth.test.ts',
+            'src/agent/memory-git-windows-credentials.test.ts',
+            'src/auth/desktop-credentials.test.ts',
+            'src/browser-discovery-server.test.ts',
+            'src/memory-frontmatter.test.ts',
+            'src/utils/headless-stdout-guard.test.ts'
+          )
+          foreach ($test in $tests) {
+            $env:LETTA_TEST_HOME = Join-Path $env:RUNNER_TEMP ([guid]::NewGuid().ToString())
+            New-Item -ItemType Directory -Path $env:LETTA_TEST_HOME | Out-Null
+            bun test --timeout 15000 $test
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
