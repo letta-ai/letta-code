@@ -12,6 +12,7 @@ import {
   getOwnProcessStartTime,
   isSameProcessRunning,
   type ProcessIdentity,
+  processIdentityOf,
 } from "@/utils/process-liveness";
 
 const execFile = promisify(execFileCb);
@@ -188,11 +189,10 @@ async function resolveWorktreeGitDir(
 async function writeWorktreeOwner(worktreeDir: string): Promise<void> {
   const gitDir = await resolveWorktreeGitDir(worktreeDir);
   if (!gitDir) return;
-  const started = await getOwnProcessStartTime();
-  const owner: ProcessIdentity = {
+  const owner = processIdentityOf({
     pid: process.pid,
-    ...(started ? { started } : {}),
-  };
+    started: await getOwnProcessStartTime(),
+  });
   await writeFile(
     join(gitDir, WORKTREE_OWNER_FILE),
     JSON.stringify(owner),
@@ -207,16 +207,11 @@ async function readWorktreeOwner(
   if (!gitDir) return null;
   try {
     const raw = await readFile(join(gitDir, WORKTREE_OWNER_FILE), "utf-8");
-    const parsed = JSON.parse(raw) as Partial<ProcessIdentity>;
-    if (typeof parsed.pid !== "number" || !Number.isInteger(parsed.pid)) {
+    const identity = processIdentityOf(JSON.parse(raw) as unknown);
+    if (!identity || !Number.isInteger(identity.pid)) {
       return null;
     }
-    return {
-      pid: parsed.pid,
-      ...(typeof parsed.started === "string"
-        ? { started: parsed.started }
-        : {}),
-    };
+    return identity;
   } catch {
     return null;
   }

@@ -410,10 +410,14 @@ export async function launchListenerConversation(
           if (
             latest.id === accepted.super_run_id &&
             (latest.errored_at || latest.cancelled_at)
-          )
+          ) {
+            const detail = latest.errored_at
+              ? latest.error?.message
+              : undefined;
             throw new Error(
-              `Accepted send ${latest.id} ${latest.errored_at ? "failed" : "was cancelled"} before a run was observed`,
+              `Accepted send ${latest.id} ${latest.errored_at ? "failed" : "was cancelled"} before a run was observed${detail ? `: ${detail}` : ""}`,
             );
+          }
         }
         if (runId) {
           const run = await read((signal) =>

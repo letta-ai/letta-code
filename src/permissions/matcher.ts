@@ -3,6 +3,7 @@ import { minimatch } from "minimatch";
 import { canonicalToolName } from "./canonical";
 import {
   extractPrimaryShellCommand,
+  extractShellDenyCandidates,
   normalizeBashRulePayload,
   unwrapShellLauncherCommand,
 } from "./shell-command-normalization";
@@ -10,6 +11,7 @@ import {
 export interface MatcherOptions {
   canonicalizeToolNames?: boolean;
   allowBareToolFallback?: boolean;
+  matchAllShellSegments?: boolean;
 }
 
 function toolForMatch(toolName: string, options?: MatcherOptions): string {
@@ -227,19 +229,27 @@ export function matchesBashPattern(
     legacyRawCommand,
   ];
 
+  const matchesCommand = (matches: (candidate: string) => boolean) =>
+    commandCandidates.some(matches) ||
+    (options?.matchAllShellSegments === true &&
+      extractShellDenyCandidates(rawCommand).some(
+        (candidate) =>
+          matches(candidate) || matches(normalizeBashRulePayload(candidate)),
+      ));
+
   if (commandPattern.endsWith(":*")) {
     const prefix = commandPattern.slice(0, -2);
     const legacyPrefix = legacyCommandPattern.endsWith(":*")
       ? legacyCommandPattern.slice(0, -2)
       : null;
-    return commandCandidates.some(
+    return matchesCommand(
       (candidate) =>
         candidate.startsWith(prefix) ||
         (legacyPrefix !== null && candidate.startsWith(legacyPrefix)),
     );
   }
 
-  return commandCandidates.some(
+  return matchesCommand(
     (candidate) =>
       candidate === commandPattern || candidate === legacyCommandPattern,
   );

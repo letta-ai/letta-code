@@ -16,6 +16,7 @@ export interface ProviderResponse {
 }
 
 export interface ProviderListOptions {
+  actingUserId?: string | null;
   name?: string;
   providerType?: string;
 }
@@ -35,6 +36,7 @@ async function listProviderPages(
       "/v1/providers",
       undefined,
       {
+        actingUserId: options.actingUserId,
         query: {
           after,
           limit: PROVIDER_PAGE_LIMIT,
@@ -86,8 +88,9 @@ export async function listModelProviders(
   force = false,
 ): Promise<ProviderResponse[]> {
   const config = await getApiRequestConfig();
+  const actingUserId = process.env.LETTA_ACTING_USER_ID?.trim() || null;
   const scope = createHash("sha256")
-    .update(JSON.stringify(config))
+    .update(JSON.stringify({ ...config, actingUserId }))
     .digest("hex");
   const cached = modelProviderCache;
   if (
@@ -98,7 +101,7 @@ export async function listModelProviders(
     return cached.pending;
 
   const request: typeof apiRequest = (method, path, body, options) =>
-    apiRequest(method, path, body, { ...options, ...config });
+    apiRequest(method, path, body, { ...options, ...config, actingUserId });
   const pending = listProviderPages({}, request).then(
     (providers) => {
       if (modelProviderCache?.pending === pending) {
@@ -271,6 +274,7 @@ export async function refreshByokProviders(): Promise<void> {
             "PATCH",
             `/v1/providers/${provider.id}/refresh`,
           );
+          clearModelProviderCache();
         } catch (error) {
           debugWarn(
             "available-models",

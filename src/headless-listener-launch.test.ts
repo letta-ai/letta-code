@@ -449,6 +449,48 @@ function pendingRead() {
   };
 }
 
+test.each([false, true])(
+  "listener failure before any run reports available detail (detail present: %s)",
+  async (hasDetail) => {
+    const wire = transport();
+    await expect(
+      launchListenerConversation(
+        {
+          connectionId: "conn-target",
+          scope,
+          content: "hello",
+          settings,
+          mode: "standard",
+          backend,
+        },
+        {
+          client: wire.client,
+          enqueue: async (input) => receipt(input.clientMessageId),
+          latestSuperRun: async () => ({
+            id: "sr",
+            status: "ERR",
+            cancelled_at: null,
+            errored_at: "now",
+            completed_at: null,
+            ...(hasDetail
+              ? {
+                  error: {
+                    code: "delivery_failed",
+                    message: "Listener unavailable",
+                  },
+                }
+              : {}),
+          }),
+        },
+      ),
+    ).rejects.toThrow(
+      hasDetail
+        ? /^Accepted send sr failed before a run was observed: Listener unavailable$/
+        : /^Accepted send sr failed before a run was observed$/,
+    );
+  },
+);
+
 test.each(["run", "messages", "super-run"] as const)(
   "cancel interrupts a pending %s read without aborting cancellation requests",
   async (stage) => {

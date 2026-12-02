@@ -230,13 +230,17 @@ export async function ensureLocalMemfsCheckout(
     return;
   }
 
-  const { isGitRepo } = await import("@/agent/memory-git");
+  const { ensureLocalMemfsGitConfig, isGitRepo } = await import(
+    "@/agent/memory-git"
+  );
   const { cloneMemoryRepo, pullMemory } = await import("@/agent/memory-sync");
   if (isGitRepo(agentId)) {
     if (options.pullOnExistingRepo) {
       await pullMemory(agentId, { throwOnFailure: true });
     } else {
-      installMemoryGitHooks(getScopedMemoryFilesystemRoot(agentId));
+      const memoryDir = getScopedMemoryFilesystemRoot(agentId);
+      installMemoryGitHooks(memoryDir);
+      await ensureLocalMemfsGitConfig(memoryDir, agentId);
     }
     return;
   }

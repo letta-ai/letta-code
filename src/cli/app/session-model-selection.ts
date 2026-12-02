@@ -11,6 +11,10 @@ import {
   baseHandleForByokAlias,
   type ModelSelectorSelection,
 } from "@/cli/components/model-selector-helpers";
+import {
+  isOpenAICompatibleProxyModel,
+  OPENAI_COMPATIBLE_PROXY_UPDATE_ARG,
+} from "@/utils/openai-endpoint";
 import { isRecord } from "@/utils/type-guards";
 
 export type SessionModelSelection = {
@@ -22,18 +26,31 @@ export function sessionModelVariants(
   entries: readonly LettaCodeModelEntry[],
   model: ModelSelectorSelection,
 ) {
-  const variants = entries.filter(
+  const proxyVariants = entries.filter(
     (entry) =>
-      entry.handle === (model.registryHandle ?? model.handle) &&
+      entry.handle === model.handle &&
+      isOpenAICompatibleProxyModel(
+        entry.updateArgs?.provider_type,
+        entry.updateArgs?.[OPENAI_COMPATIBLE_PROXY_UPDATE_ARG],
+      ),
+  );
+  const handle = proxyVariants.length
+    ? model.handle
+    : (model.registryHandle ?? model.handle);
+  const variants = (proxyVariants.length ? proxyVariants : entries).filter(
+    (entry) =>
+      entry.handle === handle &&
       entry.updateArgs?.context_window === model.updateArgs?.context_window &&
       (entry.updateArgs?.service_tier ?? null) ===
         (model.updateArgs?.service_tier ?? null),
   );
   return variants.length > 0
     ? variants
-    : entries.filter(
-        (entry) => entry.id === model.id && entry.handle === model.handle,
-      );
+    : proxyVariants.length
+      ? proxyVariants
+      : entries.filter(
+          (entry) => entry.id === model.id && entry.handle === model.handle,
+        );
 }
 
 export function sessionModelEffort(
@@ -213,10 +230,19 @@ function findCurrentModelEntry(catalog: ListModelsResult, state: Snapshot) {
       (entry.handle === handle || entry.handle === registryHandle) &&
       (entry.updateArgs?.service_tier ?? null) === (serviceTier ?? null),
   );
-  const exactWindow = candidates.filter(
+  const exactProxy = candidates.filter(
+    (entry) =>
+      entry.handle === handle &&
+      isOpenAICompatibleProxyModel(
+        entry.updateArgs?.provider_type,
+        entry.updateArgs?.[OPENAI_COMPATIBLE_PROXY_UPDATE_ARG],
+      ),
+  );
+  const modelCandidates = exactProxy.length ? exactProxy : candidates;
+  const exactWindow = modelCandidates.filter(
     (entry) => entry.updateArgs?.context_window === contextWindow,
   );
-  const variants = exactWindow.length ? exactWindow : candidates;
+  const variants = exactWindow.length ? exactWindow : modelCandidates;
   return (
     (effort &&
       variants.find(

@@ -5,37 +5,42 @@ const CODEX_STEER_GRACE_MS = 10_000;
 
 interface SteerDelivery<T> {
   queued: boolean;
-  wait: (request: Promise<unknown>, receipt: T) => Promise<unknown>;
+  startWaiting: (receipt: T) => void;
+  stopWaiting: () => void;
 }
 
 export function withCodexSteerReceipt<T>(
   operation: (delivery: SteerDelivery<T>) => Promise<T>,
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let queuedReceipt: T;
     const delivery: SteerDelivery<T> = {
       queued: false,
-      async wait(request, receipt) {
-        const timer = setTimeout(() => {
+      startWaiting(receipt) {
+        queuedReceipt = receipt;
+        timer ??= setTimeout(() => {
           delivery.queued = true;
-          resolve(receipt);
+          resolve(queuedReceipt);
         }, CODEX_STEER_GRACE_MS);
-        try {
-          return await request;
-        } finally {
-          clearTimeout(timer);
-        }
+      },
+      stopWaiting() {
+        clearTimeout(timer);
+        timer = undefined;
       },
     };
-    operation(delivery).then(resolve, (error: unknown) => {
-      if (delivery.queued) {
-        telemetry.trackError(
-          "codex_queued_steer_failed",
-          error instanceof Error ? error.message : String(error),
-        );
-      } else {
-        reject(error);
-      }
-    });
+    operation(delivery)
+      .finally(delivery.stopWaiting)
+      .then(resolve, (error: unknown) => {
+        if (delivery.queued) {
+          telemetry.trackError(
+            "codex_queued_steer_failed",
+            error instanceof Error ? error.message : String(error),
+          );
+        } else {
+          reject(error);
+        }
+      });
   });
 }
 

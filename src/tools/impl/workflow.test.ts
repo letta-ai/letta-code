@@ -629,6 +629,29 @@ throw new Error('boom')`,
     expect(cleanupCalls).toBe(2);
   });
 
+  test("waits by default only when no queue drains task notifications", async () => {
+    installSpawner(async (request) => ({
+      value: `done:${request.prompt}`,
+      failed: false,
+      durationMs: 1,
+    }));
+    const background = await workflow({ script: SCRIPT });
+    expect(background.toolReturn).toContain("Task ID");
+    await waitFor(() => queuedMessages.length === 1);
+
+    setMessageQueueAdder(null);
+    const before = backgroundProcesses.size;
+    const singleShot = await workflow({ script: SCRIPT });
+    expect(singleShot.status).toBe("success");
+    expect(singleShot.toolReturn).toContain('"count": 2');
+    expect(singleShot.toolReturn).not.toContain("Task ID");
+    expect(backgroundProcesses.size).toBe(before);
+
+    const explicit = await workflow({ script: SCRIPT, wait: false });
+    expect(explicit.toolReturn).toContain("Task ID");
+    await waitFor(() => cleanupCalls === 3);
+  });
+
   test("wait: true aborts the run when the tool call is interrupted", async () => {
     installSpawner(gatedSpawner());
     const controller = new AbortController();

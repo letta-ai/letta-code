@@ -52,128 +52,282 @@ function tryConsumeSafeRedirect(input: string, pos: number): number {
   return target === "/dev/null" ? cursor - pos : 0;
 }
 
-export function splitShellSegments(input: string): string[] | null {
+type SegmentPurpose = "read-only" | "scoped" | "heredoc-header" | "deny";
+
+interface ShellHeredoc {
+  delimiter: string;
+  stripTabs: boolean;
+  expand: boolean;
+}
+
+interface ShellSegmentFrame {
+  start: number;
+  segmentStart: number;
+  end?: ")" | "`";
+  quote: "'" | '"' | null;
+  segment: string;
+  redirectTarget: boolean;
+  heredocs: ShellHeredoc[];
+}
+
+function newFrame(
+  start: number,
+  segmentStart: number,
+  end?: ShellSegmentFrame["end"],
+): ShellSegmentFrame {
+  return {
+    start,
+    segmentStart,
+    end,
+    quote: null,
+    segment: "",
+    redirectTarget: false,
+    heredocs: [],
+  };
+}
+
+function scanShellSegments(
+  input: string,
+  purpose: SegmentPurpose,
+  heredocBody = false,
+): string[] | null {
   const segments: string[] = [];
-  let current = "";
-  let i = 0;
-  let quote: "single" | "double" | null = null;
+  const parents: ShellSegmentFrame[] = [];
+  const redirect = /(?:&>>?|<<<|<<-?|>>|<>|>\||[<>]&|[<>])[ \t]*/y;
+  const heredocWord =
+    /(?:[^\s;|&<>()"'\\]+|"(?:(?:\\.)|[^"\\])*"|'[^']*'|\\[^\n])+/y;
+  const fd = /(?:^|\s)\d+$/;
+  let frame = newFrame(0, 0);
 
-  while (i < input.length) {
-    const ch = input[i];
+  const append = (value: string) => {
+    if (!frame.redirectTarget && !(heredocBody && !frame.end)) {
+      frame.segment += value;
+    }
+  };
+  const finish = (end: number) => {
+    const segment = frame.segment.trim();
+    if (segment) {
+      segments.push(segment);
+      const raw = input.slice(frame.segmentStart, end).trim();
+      if (purpose === "deny" && raw !== segment) segments.push(raw);
+    }
+    frame.segment = "";
+    frame.redirectTarget = false;
+  };
 
-    if (!ch) {
+  for (let i = 0; i < input.length; ) {
+    const ch = input.charAt(i);
+    const next = input.charAt(i + 1);
+    if (ch === "\\" && frame.quote !== "'" && next) {
+      if (next !== "\n") append(input.slice(i, i + 2));
+      i += 2;
+      continue;
+    }
+
+    if (!frame.quote && ch === frame.end) {
+      finish(i);
+      const start = frame.start;
+      const parent = parents.pop();
+      if (!parent) return null;
+      frame = parent;
+      append(input.slice(start, ++i));
+      continue;
+    }
+
+    const literalBody = heredocBody && !frame.end;
+    const processSubstitution =
+      !literalBody &&
+      !frame.quote &&
+      (ch === "<" || ch === ">") &&
+      next === "(";
+    const commandSubstitution =
+      frame.quote !== "'" && (ch === "`" || (ch === "$" && next === "("));
+    const subshell =
+      purpose === "deny" &&
+      !literalBody &&
+      !frame.quote &&
+      ch === "(" &&
+      (frame.end === ")" || !frame.segment.trim());
+    if (processSubstitution || commandSubstitution || subshell) {
+      if (purpose !== "deny") return null;
+      parents.push(frame);
+      const start = i;
+      i += ch === "`" || ch === "(" ? 1 : 2;
+      frame = newFrame(start, i, ch === "`" ? "`" : ")");
+      continue;
+    }
+
+    if (literalBody) {
+      i += 1;
+      continue;
+    }
+    if (frame.quote) {
+      append(ch);
+      if (ch === frame.quote) frame.quote = null;
+      i += 1;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      frame.quote = ch;
+      append(ch);
       i += 1;
       continue;
     }
 
-    if (quote === "single") {
-      current += ch;
-      if (ch === "'") {
-        quote = null;
-      }
-      i += 1;
+    if (
+      purpose === "deny" &&
+      ch === "#" &&
+      !frame.redirectTarget &&
+      /(?:^|(?<!\\)(?:\\\\)*\s)$/.test(frame.segment)
+    ) {
+      while (i < input.length && input[i] !== "\n") i += 1;
       continue;
     }
 
-    if (quote === "double") {
-      if (ch === "\\" && i + 1 < input.length) {
-        current += input.slice(i, i + 2);
-        i += 2;
+    redirect.lastIndex = i;
+    const operator = redirect.exec(input)?.[0];
+    if (operator) {
+      if (purpose === "heredoc-header") {
+        append(operator);
+        i += operator.length;
         continue;
       }
-
-      if (ch === "`" || input.startsWith("$(", i)) {
-        return null;
-      }
-
-      current += ch;
-      if (ch === '"') {
-        quote = null;
-      }
-      i += 1;
-      continue;
-    }
-
-    if (ch === "'") {
-      quote = "single";
-      current += ch;
-      i += 1;
-      continue;
-    }
-
-    if (ch === '"') {
-      quote = "double";
-      current += ch;
-      i += 1;
-      continue;
-    }
-
-    if (ch === "\\" && i + 1 < input.length) {
-      current += input.slice(i, i + 2);
-      i += 2;
-      continue;
-    }
-
-    if (input.startsWith(">>", i) || ch === ">") {
-      const skipLen = tryConsumeSafeRedirect(input, i);
-      if (skipLen > 0) {
-        i += skipLen;
+      if (purpose === "deny") {
+        if (ch !== "&") frame.segment = frame.segment.replace(fd, " ");
+        frame.redirectTarget = true;
+        i += operator.length;
+        if (["<<", "<<-"].includes(operator.trimEnd())) {
+          heredocWord.lastIndex = i;
+          const word = heredocWord.exec(input)?.[0];
+          if (word) {
+            const delimiter = word.replace(
+              /'([^']*)'|"((?:\\.|[^"\\])*)"|\\(.)/g,
+              (
+                _match,
+                single: string | undefined,
+                double: string | undefined,
+                escaped: string | undefined,
+              ) =>
+                single ??
+                double?.replace(/\\([$"`\\])/g, "$1") ??
+                escaped ??
+                "",
+            );
+            frame.heredocs.push({
+              delimiter,
+              stripTabs: operator.startsWith("<<-"),
+              expand: !/['"\\]/.test(word),
+            });
+            i += word.length;
+            frame.redirectTarget = false;
+          }
+        }
         continue;
       }
-      return null;
-    }
-
-    if (ch === "`" || input.startsWith("$(", i)) {
-      return null;
-    }
-
-    if (input.startsWith("&&", i)) {
-      if (i + 2 >= input.length || input.slice(i + 2).trim() === "") {
+      if (ch === "<" && !["<&", "<>"].includes(operator.trimEnd())) {
+        append(operator);
+        i += operator.length;
+        continue;
+      }
+      const target = input
+        .slice(i + operator.length)
+        .match(/^[^\s;|&<>()]+/)?.[0];
+      const duplicatesFd = /^[<>]&$/.test(operator.trimEnd());
+      if (
+        !target ||
+        (duplicatesFd
+          ? !/^\d+$/.test(target)
+          : !/^(?:&?>>?)$/.test(operator.trimEnd()) || target !== "/dev/null")
+      ) {
         return null;
       }
-      segments.push(current);
-      current = "";
-      i += 2;
+      if (ch !== "&") frame.segment = frame.segment.replace(fd, " ");
+      append(" ");
+      i += operator.length + target.length;
       continue;
     }
 
-    if (input.startsWith("||", i)) {
-      if (i + 2 >= input.length || input.slice(i + 2).trim() === "") {
-        return null;
+    if (";&|\n\r".includes(ch)) {
+      const connector =
+        ((ch === "&" || ch === "|") && ch === next) ||
+        (ch === "|" && next === "&");
+      if (purpose === "scoped" || purpose === "heredoc-header") {
+        if ((ch === "&" && !connector) || (ch === "|" && next === "&"))
+          return null;
       }
-      segments.push(current);
-      current = "";
-      i += 2;
+      if (purpose === "read-only" || purpose === "scoped") {
+        if (connector && !input.slice(i + 2).trim()) return null;
+      }
+      finish(i);
+      i += connector ? 2 : 1;
+      if (ch === "\n" && frame.heredocs.length > 0) {
+        for (const heredoc of frame.heredocs) {
+          const bodyStart = i;
+          let bodyEnd = i;
+          while (i < input.length) {
+            bodyEnd = i;
+            const lineEnd = input.indexOf("\n", i);
+            i = lineEnd < 0 ? input.length : lineEnd + 1;
+            const line = input.slice(bodyEnd, lineEnd < 0 ? i : lineEnd);
+            if (
+              (heredoc.stripTabs ? line.replace(/^\t+/, "") : line) ===
+              heredoc.delimiter
+            ) {
+              break;
+            }
+            bodyEnd = i;
+          }
+          if (heredoc.expand) {
+            const commands = scanShellSegments(
+              input.slice(bodyStart, bodyEnd),
+              "deny",
+              true,
+            );
+            if (commands) {
+              for (const command of commands) segments.push(command);
+            }
+          }
+        }
+        frame.heredocs = [];
+      }
+      frame.segmentStart = i;
       continue;
     }
 
-    if (ch === ";") {
-      segments.push(current);
-      current = "";
-      i += 1;
-      continue;
+    if (frame.redirectTarget && /[ \t]/.test(ch)) {
+      frame.redirectTarget = false;
+      if (/\s$/.test(frame.segment)) {
+        while (i < input.length && /[ \t]/.test(input.charAt(i))) i += 1;
+        continue;
+      }
     }
-
-    if (ch === "\n" || ch === "\r") {
-      segments.push(current);
-      current = "";
-      i += 1;
-      continue;
-    }
-
-    if (ch === "|") {
-      segments.push(current);
-      current = "";
-      i += 1;
-      continue;
-    }
-
-    current += ch;
+    append(ch);
     i += 1;
   }
 
-  segments.push(current);
-  return segments.map((segment) => segment.trim()).filter(Boolean);
+  finish(input.length);
+  while (parents.length > 0) {
+    const parent = parents.pop();
+    if (!parent) break;
+    frame = parent;
+    finish(input.length);
+  }
+  return segments;
+}
+
+export function splitShellSegments(
+  input: string,
+  sequential = false,
+): string[] | null {
+  return scanShellSegments(input, sequential ? "scoped" : "read-only");
+}
+
+export function splitShellHeredocHeader(input: string): string[] | null {
+  return scanShellSegments(input, "heredoc-header");
+}
+
+export function splitShellDenyCandidates(input: string): string[] {
+  return scanShellSegments(input, "deny") ?? [];
 }
 
 export function splitShellSegmentsAllowCommandSubstitution(
