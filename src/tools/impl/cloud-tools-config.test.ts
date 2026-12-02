@@ -58,3 +58,12 @@ test("does not configure a server for denied discovery or an invalid cloud name"
     ).toBeNull();
   }
 });
+
+test("falls back when cloud tool discovery never responds", async () => {
+  expect(
+    await discoverCloudToolsConfig(
+      {},
+      { get: async () => null, post: () => new Promise(() => {}) },
+    ),
+  ).toBeNull();
+}, 6_000);

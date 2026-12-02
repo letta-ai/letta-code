@@ -1,6 +1,7 @@
 import { getCloudToolsClient, listCloudTools } from "@/backend/api/cloud-tools";
 import type { UnifiedMcpClient } from "@/backend/api/unified-mcp";
 import type { StdioMcpServerConfig } from "@/mcp-client";
+import { debugLog } from "@/utils/debug";
 import { getMcpRelayEnv, MCP_RELAY_ENV_NAMES } from "@/utils/mcp-relay-env";
 import { resolveLettaInvocation } from "./shell-env";
 
@@ -9,11 +10,19 @@ export async function discoverCloudToolsConfig(
   env: NodeJS.ProcessEnv = process.env,
   client?: UnifiedMcpClient,
 ): Promise<StdioMcpServerConfig | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    const catalog = await listCloudTools(
-      client ?? (await getCloudToolsClient(env)),
-    );
-    if (!catalog.tools.length) return null;
+    const catalog = await Promise.race([
+      (async () =>
+        listCloudTools(client ?? (await getCloudToolsClient(env))))(),
+      new Promise<null>((resolve) => {
+        timer = setTimeout(() => {
+          debugLog("mcp", "Cloud tool discovery timed out after 3 seconds");
+          resolve(null);
+        }, 3_000);
+      }),
+    ]);
+    if (!catalog?.tools.length) return null;
     const invocation = resolveLettaInvocation(env) ?? {
       command: "letta",
       args: [],
@@ -26,8 +35,10 @@ export async function discoverCloudToolsConfig(
       env: getMcpRelayEnv(env),
     };
   } catch {
-    // Unsupported hosts and callers without proof have no additional server.
+    debugLog("mcp", "Cloud tool discovery unavailable");
     return null;
+  } finally {
+    clearTimeout(timer);
   }
 }
 
