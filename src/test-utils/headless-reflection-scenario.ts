@@ -458,7 +458,7 @@ async function waitForReflectionPayload(
         const payload = await readFile(join(dir, name), "utf-8").catch(
           () => "",
         );
-        if (payload.endsWith("\n")) return payload;
+        if (payload.endsWith("\n]")) return payload;
       }
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
