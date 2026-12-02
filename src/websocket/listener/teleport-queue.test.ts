@@ -1,5 +1,12 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import WebSocket from "ws";
+import { __testSetBackend, type Backend } from "@/backend";
+import { HeadlessBackend } from "@/backend/dev/fake-headless-backend";
+import { queueMonitorEvent } from "@/tools/impl/monitor";
+import {
+  type BackgroundProcess,
+  backgroundProcesses,
+} from "@/tools/impl/process_manager";
 import type { TeleportContinuation } from "@/types/protocol_v2";
 import {
   addToMessageQueue,
@@ -9,6 +16,7 @@ import {
   markListenerConnectionInitialized,
   openListenerConnection,
 } from "./connection";
+import { deleteConversationFromListener } from "./conversation-delete";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { dispatchInboundMessageWhenReady } from "./inbound-dispatch";
 import {
@@ -750,5 +758,98 @@ test("background completions skip pending teleports but still run for other conv
   } finally {
     clearProcessServices(listener);
     clearPendingMessages();
+  }
+});
+
+test("a late persistent monitor event cannot recreate a deleted conversation", async () => {
+  const listener = createRuntime();
+  const agentId = "agent-monitor";
+  const backend = new HeadlessBackend(agentId);
+  const { id: conversationId } = await backend.createConversation({
+    agent_id: agentId,
+  });
+  const scope = { agentId, conversationId };
+  const taskId = "late-monitor-event";
+  const monitor: BackgroundProcess = {
+    kind: "monitor",
+    persistent: true,
+    command: "watch",
+    process: { kill() {} },
+    status: "running",
+    exitCode: null,
+    runtimeScope: scope,
+  };
+  const processQueuedTurn = mock(async (_incoming: IncomingMessage) => {});
+  setActiveRuntime(listener);
+  openSource(listener, new MockSocket());
+  __testSetBackend(backend);
+  installProcessEventRouting({
+    runtime: listener,
+    processTransport: new LocalListenerTransport(),
+    opts: makeOptions(),
+    processQueuedTurn,
+  });
+  try {
+    backgroundProcesses.set(taskId, monitor);
+    // Persistent monitors can outlive even an ordinary idle runtime eviction.
+    await expect(
+      deleteConversationFromListener(backend, conversationId, listener),
+    ).rejects.toThrow("pending work");
+    const runtime = getOrCreateScopedRuntime(listener, agentId, conversationId);
+    runtime.workspaceSandbox = { root: "/workspace", isolationRoot: "/" };
+    monitor.status = "completed";
+    await deleteConversationFromListener(backend, conversationId, listener);
+    queueMonitorEvent({ taskId, event: "buffered output", scope, secrets: {} });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(listener.conversationRuntimes.has(runtime.key)).toBe(false);
+    expect(backend.hasLocalConversation(conversationId)).toBe(false);
+    expect(processQueuedTurn).not.toHaveBeenCalled();
+  } finally {
+    backgroundProcesses.delete(taskId);
+    clearProcessServices(listener);
+    __testSetBackend(null);
+  }
+});
+
+test("an evicted conversation can receive notifications unless deletion overtakes its lookup", async () => {
+  const listener = createRuntime();
+  const read = Promise.withResolvers<{ id: string }>();
+  const backend = {
+    async retrieveConversation(id: string) {
+      return id === "deleted" ? read.promise : { id };
+    },
+    async deleteConversation() {},
+  };
+  const processQueuedTurn = mock(async (_incoming: IncomingMessage) => {});
+  setActiveRuntime(listener);
+  openSource(listener, new MockSocket());
+  __testSetBackend(backend as unknown as Backend);
+  installProcessEventRouting({
+    runtime: listener,
+    processTransport: new LocalListenerTransport(),
+    opts: makeOptions(),
+    processQueuedTurn,
+  });
+  try {
+    for (const conversationId of ["deleted", "live"]) {
+      addToMessageQueue({
+        kind: "task_notification",
+        text: "done",
+        agentId: "agent-1",
+        conversationId,
+      });
+    }
+    await deleteConversationFromListener(backend, "deleted", listener);
+    read.resolve({ id: "deleted" });
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(
+      [...listener.conversationRuntimes.values()].map((r) => r.conversationId),
+    ).not.toContain("deleted");
+    expect(
+      processQueuedTurn.mock.calls.map(([msg]) => msg.conversationId),
+    ).toEqual(["live"]);
+  } finally {
+    clearProcessServices(listener);
+    __testSetBackend(null);
   }
 });

@@ -1,5 +1,9 @@
 import type { Backend } from "@/backend";
 import { ConversationBusyError } from "@/backend/conversation-busy";
+import {
+  backgroundProcesses,
+  backgroundTasks,
+} from "@/tools/impl/process_manager";
 import { rejectPendingApprovalResolvers } from "./approval";
 import { forgetConversationSubscriptions } from "./connection";
 import {
@@ -7,6 +11,7 @@ import {
   conversationHasRecoveryWork,
   conversationHasWork,
   getActiveRuntime,
+  invalidateConversationLookup,
   removeConversationRuntime,
   reserveConversationDeletion,
 } from "./runtime";
@@ -29,10 +34,15 @@ export async function deleteConversationFromListener(
     const initialRuntimes = runtimes();
     if (
       (listener && conversationHasRecoveryWork(listener, id)) ||
-      initialRuntimes.some(conversationHasWork)
+      initialRuntimes.some(conversationHasWork) ||
+      [...backgroundProcesses.values(), ...backgroundTasks.values()].some(
+        (work) =>
+          work.status === "running" && work.runtimeScope?.conversationId === id,
+      )
     )
       throw new ConversationBusyError("Conversation has pending work");
     await backend.deleteConversation(id);
+    invalidateConversationLookup(id);
     if (listener) forgetConversationSubscriptions(listener, id);
     const remainingRuntimes = runtimes();
     for (const runtime of [...initialRuntimes, ...remainingRuntimes]) {

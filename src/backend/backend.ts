@@ -236,6 +236,7 @@ export interface Backend {
     options?: ConversationRetrieveOptions,
   ): Promise<Awaited<ReturnType<APIClient["conversations"]["retrieve"]>>>;
 
+  hasLocalConversation?(conversationId: string): boolean;
   listAllLocalConversations?(agentId?: string): Conversation[];
 
   listConversations(

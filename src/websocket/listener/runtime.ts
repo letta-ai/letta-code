@@ -440,6 +440,34 @@ export function getConversationRuntime(
   );
 }
 
+// Only in-flight notification lookups hold entries. A successful delete
+// invalidates even a backend read that returns an older snapshot afterward.
+const conversationLookups = new Map<
+  string,
+  { exists: Promise<boolean>; waiters: number }
+>();
+
+export function invalidateConversationLookup(id: string): void {
+  conversationLookups.delete(id);
+}
+
+export async function withNotificationConversation(
+  id: string,
+  read: () => Promise<boolean>,
+  deliver: () => void,
+): Promise<void> {
+  const lookup = conversationLookups.get(id) ?? { exists: read(), waiters: 0 };
+  conversationLookups.set(id, lookup);
+  lookup.waiters++;
+  try {
+    if ((await lookup.exists) && conversationLookups.get(id) === lookup)
+      deliver();
+  } finally {
+    if (--lookup.waiters === 0 && conversationLookups.get(id) === lookup)
+      conversationLookups.delete(id);
+  }
+}
+
 const deletingConversations = new Set<string>();
 
 export function isConversationDeleting(id?: string | null): boolean {
