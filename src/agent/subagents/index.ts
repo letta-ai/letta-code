@@ -81,6 +81,7 @@ export interface SubagentConfig {
   launchProfile: SubagentLaunchProfile;
   sandbox: SubagentSandboxProfile;
   dispatchWorker?: boolean;
+  detachedWorker?: boolean;
 }
 
 export interface SubagentDiscoveryResult {

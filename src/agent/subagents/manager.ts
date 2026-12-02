@@ -18,7 +18,11 @@ import {
   SUBAGENT_CLOUD_OPTIONS_ENV,
 } from "@/backend/api/environments";
 import { buildAgentReference } from "@/cli/helpers/app-urls";
-import { INTERRUPTED_BY_USER } from "@/constants";
+import {
+  INTERRUPTED_BY_USER,
+  SYSTEM_REMINDER_CLOSE,
+  SYSTEM_REMINDER_OPEN,
+} from "@/constants";
 import { cliPermissions } from "@/permissions/cli-permissions-instance";
 import { resolveAllowedMemoryRoots } from "@/permissions/memory-paths";
 import { sessionPermissions } from "@/permissions/session";
@@ -57,6 +61,10 @@ import {
   resolveEffectiveAgentId,
   shouldRunSubagentEphemerally,
 } from "./ephemeral-subagent";
+import {
+  createDetachedWorkerConversation,
+  createDispatchConversation,
+} from "./fresh-worker-conversation";
 import { launchSameComputerListenerSubagent } from "./listener-subagent-launch";
 import { allocateSubagentName } from "./names";
 import { SUBAGENT_REASONING_EFFORT_ENV } from "./reasoning-effort";
@@ -391,12 +399,16 @@ async function executeSubagent(
     }
     if (config.dispatchWorker) childEnv[DISPATCH_WORKER_ENV] = "1";
     else delete childEnv[DISPATCH_WORKER_ENV];
+    if (config.detachedWorker) {
+      delete childEnv.MEMORY_DIR;
+      delete childEnv.LETTA_MEMORY_DIR;
+    }
     delete childEnv[SUBAGENT_CLOUD_OPTIONS_ENV];
     if (cloudOptions)
       childEnv[SUBAGENT_CLOUD_OPTIONS_ENV] = JSON.stringify(cloudOptions);
 
     delete childEnv[SUBAGENT_REASONING_EFFORT_ENV];
-    if (reasoningEffort !== undefined)
+    if (reasoningEffort !== undefined && !config.detachedWorker)
       childEnv[SUBAGENT_REASONING_EFFORT_ENV] = reasoningEffort;
 
     delete childEnv[SUBAGENT_FILE_PATHS_ENV];
@@ -411,6 +423,7 @@ async function executeSubagent(
       sandbox: effectiveSandbox,
       ephemeral,
       fork: config.fork,
+      preparedDetached: config.detachedWorker,
       existingAgentId,
       existingConversationId,
       type,
@@ -593,6 +606,8 @@ async function executeSubagent(
       if (
         !isRetry &&
         !filePaths &&
+        !(config.dispatchWorker && !config.fork) &&
+        !config.detachedWorker &&
         (type !== "custom" || !existingConversationId) &&
         isProviderNotSupportedError(stderr)
       ) {
@@ -883,7 +898,50 @@ async function spawnSubagentInContext(
         subagentType: type,
         backendMode,
       });
+  const effectiveReasoningEffort =
+    reasoningEffort === null
+      ? !isDeployingExisting
+        ? parentEffort
+        : undefined
+      : reasoningEffort;
+  const newDispatch =
+    config.dispatchWorker && !config.fork && !isDeployingExisting;
+  if (newDispatch || config.detachedWorker) {
+    if (!resolvedParentAgentId) {
+      throw new Error("A worker conversation requires a parent agent");
+    }
+    if (newDispatch) {
+      const dispatchAgentId = parentAgentId ?? resolvedParentAgentId;
+      existingConversationId = await createDispatchConversation(
+        activeBackend,
+        dispatchAgentId,
+        model,
+        signal,
+      );
+      existingAgentId = dispatchAgentId;
+    } else {
+      existingConversationId = await createDetachedWorkerConversation(
+        activeBackend,
+        {
+          parentAgentId: resolvedParentAgentId,
+          type,
+          model,
+          reasoningEffort: effectiveReasoningEffort,
+          systemPromptOverride: effectiveSystemPromptOverride,
+          signal,
+          actingUserId: launchActingUserId,
+        },
+      );
+    }
+  }
   let finalPrompt = prompt;
+  if (newDispatch && type !== "general-purpose" && config.systemPrompt) {
+    finalPrompt = `${SYSTEM_REMINDER_OPEN}
+${config.systemPrompt}
+${SYSTEM_REMINDER_CLOSE}
+
+${prompt}`;
+  }
   if (
     (type !== "custom" || forkedContext) &&
     isDeployingExisting &&
@@ -911,12 +969,6 @@ async function spawnSubagentInContext(
     } catch {}
   }
 
-  const effectiveReasoningEffort =
-    reasoningEffort === null
-      ? !isDeployingExisting
-        ? parentEffort
-        : undefined
-      : reasoningEffort;
   if (
     !environment &&
     (forkedContext ||

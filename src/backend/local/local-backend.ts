@@ -7,6 +7,7 @@ import {
   type InitializeLocalMemoryRepoFile,
   initializeLocalMemoryRepo,
 } from "@/agent/memory-git";
+import type { EphemeralConversationCreateBody } from "@/backend/api/ephemeral-conversations";
 import type {
   Backend,
   BackendCapabilities,
@@ -354,15 +355,9 @@ export class LocalBackend extends HeadlessBackend {
     return conversation;
   }
 
-  async createEphemeralConversation(body: {
-    model: string;
-    system: string;
-    model_settings?: Record<string, unknown>;
-    context_window_limit?: number | null;
-    parent_agent_id?: string | null;
-    name?: string;
-    is_subagent?: boolean;
-  }): Promise<
+  async createEphemeralConversation(
+    body: EphemeralConversationCreateBody,
+  ): Promise<
     Awaited<ReturnType<NonNullable<Backend["createEphemeralConversation"]>>>
   > {
     return this.store.createEphemeralConversation(body) as unknown as Awaited<

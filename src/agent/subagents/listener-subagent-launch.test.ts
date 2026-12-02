@@ -251,3 +251,42 @@ test.each(["memory-write", "read-only", "cross-agent"] as const)(
     expect(launch).not.toHaveBeenCalled();
   },
 );
+
+test("reuses a prepared detached worker directly on the shared listener", async () => {
+  const { backend, options, launch } = fixture();
+  options.env.LETTA_SUBAGENT_REASONING_EFFORT = "xhigh";
+  backend.retrieveConversation.mockResolvedValue({
+    agent_id: null,
+    id: conversationId,
+    model: "openai/gpt-5.4",
+    parent_agent_id: "agent-parent",
+  } as unknown as Awaited<ReturnType<Backend["retrieveConversation"]>>);
+  backend.updateConversation.mockRejectedValue(
+    new Error("403: model configuration updates are forbidden"),
+  );
+  const detachedReceipt = {
+    ...receipt,
+    agent_id: null,
+    parent_agent_id: "agent-parent",
+  };
+  launch.mockResolvedValue({ status: "queued", receipt: detachedReceipt });
+  expect(
+    await launchSameComputerListenerSubagent(
+      { ...options, preparedDetached: true },
+      launch,
+    ),
+  ).toEqual(detachedReceipt);
+  expect(backend.retrieveAgent).not.toHaveBeenCalled();
+  expect(backend.updateConversation).not.toHaveBeenCalled();
+  expect(launch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      connectionId: options.connectionId,
+      parentAgentId: "agent-parent",
+      scope: {
+        agent_id: null,
+        conversation_id: conversationId,
+        acting_user_id: "user-actor",
+      },
+    }),
+  );
+});
