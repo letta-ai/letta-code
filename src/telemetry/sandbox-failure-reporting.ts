@@ -77,7 +77,7 @@ export function scrubErrorSnippet(message: string): string | undefined {
     .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<email>")
     .replace(/\b(Bearer|Basic|Digest)\s+\S+/gi, "$1 <redacted>")
     .replace(
-      /\b(\w*(?:key|token|secret|password|auth)\w*)(["']?\s*[:=]\s*)(?:(["'])(?:(?!\3)[\s\S])*(?:\3|$)|(?!(?:Bearer|Basic|Digest)\b|<)[^\s"',;&]+)/gi,
+      /\b(\w*(?:key|token|secret|password|auth)\w*)(["']?\s*[:=]\s*)(?:(["'])(?:\\[\s\S]|(?!\3)[^\\])*(?:\3|$)|(?!(?:Bearer|Basic|Digest)\b|<)[^\s"',;&]+)/gi,
       (_match: string, key: string, separator: string, quote?: string) =>
         `${key}${separator}${quote ? `${quote}<redacted>${quote}` : "<redacted>"}`,
     )
