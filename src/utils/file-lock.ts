@@ -3,6 +3,7 @@ import { link, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import {
   getOwnProcessStartTime,
   isSameProcessRunning,
+  processIdentityOf,
 } from "@/utils/process-liveness";
 import { sleep } from "@/utils/sleep";
 
@@ -61,8 +62,10 @@ export async function tryAcquireFileLock(
 
 async function ownerRecord(): Promise<string> {
   return JSON.stringify({
-    pid: process.pid,
-    started: await getOwnProcessStartTime(),
+    ...processIdentityOf({
+      pid: process.pid,
+      started: await getOwnProcessStartTime(),
+    }),
     acquiredAt: Date.now(),
     token: randomUUID(),
   });
@@ -143,12 +146,9 @@ async function tryReapStaleLock(
     return removeIfUnchanged(lockPath, raw);
   }
   if (opts.reapOnlyDeadOwner) {
-    if (typeof owner.pid !== "number") return false;
-    const running = await isSameProcessRunning({
-      pid: owner.pid,
-      ...(typeof owner.started === "string" && { started: owner.started }),
-    });
-    if (running) return false;
+    const identity = processIdentityOf(owner);
+    if (!identity) return false;
+    if (await isSameProcessRunning(identity)) return false;
   } else if (Date.now() - acquiredAt <= opts.staleMs) {
     return false;
   }
@@ -202,12 +202,8 @@ async function acquireReapMarker(
   try {
     owner = JSON.parse(raw) as { pid?: unknown; started?: unknown };
   } catch {}
-  const alive =
-    typeof owner.pid === "number" &&
-    (await isSameProcessRunning({
-      pid: owner.pid,
-      ...(typeof owner.started === "string" && { started: owner.started }),
-    }));
+  const identity = processIdentityOf(owner);
+  const alive = identity !== null && (await isSameProcessRunning(identity));
   if (alive) return null;
   try {
     if ((await readFile(reapPath, "utf-8")) === raw) await unlink(reapPath);

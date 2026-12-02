@@ -4,7 +4,7 @@ import { dirname, join } from "node:path";
 import { getMemoryGitDir } from "@/agent/memory-git-dir";
 import { execGit } from "@/agent/memory-git-process";
 import { withMemoryOperation } from "@/agent/memory-operation";
-import { getDesktopAccessToken } from "@/auth/desktop-credentials";
+import { peekSessionAccessToken } from "@/auth/org-credentials-session";
 import {
   getMemfsGitProxyRewriteConfig,
   getMemfsServerUrl,
@@ -407,7 +407,7 @@ export function shouldConfigurePersistentMemfsCredentialHelper(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   return (
-    getDesktopAccessToken() === undefined &&
+    peekSessionAccessToken() === undefined &&
     getMemfsGitProxyRewriteConfig(env) === null
   );
 }

@@ -19,6 +19,7 @@ import { debugLog, debugWarn } from "@/utils/debug";
 import {
   getOwnProcessStartTime,
   isSameProcessRunning,
+  processIdentityOf,
 } from "@/utils/process-liveness";
 
 const REPAIR_MARKER_FILE = "letta-memory-repair.json";
@@ -51,19 +52,17 @@ export async function readRepairMarkerUnlocked(
   try {
     const raw = await readFile(await repairMarkerPath(liveDir), "utf-8");
     const parsed = JSON.parse(raw) as Partial<MemoryRepairMarker>;
+    const identity = processIdentityOf(parsed);
     if (
       typeof parsed.signature !== "string" ||
-      typeof parsed.pid !== "number" ||
+      !identity ||
       (parsed.state !== "running" && parsed.state !== "gave_up")
     ) {
       return null;
     }
     return {
       signature: parsed.signature,
-      pid: parsed.pid,
-      ...(typeof parsed.started === "string"
-        ? { started: parsed.started }
-        : {}),
+      ...identity,
       state: parsed.state,
     };
   } catch {
@@ -82,20 +81,18 @@ export async function checkAndClaimRepairMarkerUnlocked(
     }
     if (
       existing.state === "running" &&
-      (await isSameProcessRunning({
-        pid: existing.pid,
-        started: existing.started,
-      }))
+      (await isSameProcessRunning(processIdentityOf(existing)))
     ) {
       return "running";
     }
   }
 
-  const started = await getOwnProcessStartTime();
   const next: MemoryRepairMarker = {
     signature,
-    pid: process.pid,
-    ...(started ? { started } : {}),
+    ...processIdentityOf({
+      pid: process.pid,
+      started: await getOwnProcessStartTime(),
+    }),
     state: "running",
   };
   await writeFile(
@@ -117,11 +114,12 @@ async function markRepairGaveUpUnlocked(
   ) {
     return false;
   }
-  const started = await getOwnProcessStartTime();
   const next: MemoryRepairMarker = {
     signature,
-    pid: process.pid,
-    ...(started ? { started } : {}),
+    ...processIdentityOf({
+      pid: process.pid,
+      started: await getOwnProcessStartTime(),
+    }),
     state: "gave_up",
   };
   await writeFile(

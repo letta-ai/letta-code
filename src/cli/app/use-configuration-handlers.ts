@@ -37,7 +37,10 @@ import { settingsManager } from "@/settings-manager";
 import { getToolNames } from "@/tools/manager";
 import type { ToolsetName, ToolsetPreference } from "@/tools/toolset";
 import { formatToolsetName } from "@/tools/toolset-labels";
-import { OPENAI_COMPATIBLE_PROXY_UPDATE_ARG } from "@/utils/openai-endpoint";
+import {
+  isOpenAICompatibleProxyModel,
+  OPENAI_COMPATIBLE_PROXY_UPDATE_ARG,
+} from "@/utils/openai-endpoint";
 
 import {
   deriveReasoningEffort,
@@ -334,20 +337,13 @@ export function useConfigurationHandlers(ctx: ConfigurationHandlersContext) {
           model.registryHandle ??
           normalizeModelHandleForRegistry(modelHandle) ??
           modelHandle;
-        const modelUpdateArgs = model.updateArgs as
-          | {
-              reasoning_effort?: unknown;
-              enable_reasoner?: unknown;
-              service_tier?: unknown;
-              provider_category?: unknown;
-              openai_compatible_proxy?: unknown;
-            }
-          | undefined;
+        const modelUpdateArgs = model.updateArgs;
         const rawReasoningEffort = modelUpdateArgs?.reasoning_effort;
         const providerType = providerTypeFromUpdateArgs(modelUpdateArgs);
-        const isOpenAICompatibleProxy =
-          modelUpdateArgs?.[OPENAI_COMPATIBLE_PROXY_UPDATE_ARG] === true &&
-          providerType === "openai";
+        const isOpenAICompatibleProxy = isOpenAICompatibleProxyModel(
+          providerType,
+          modelUpdateArgs?.[OPENAI_COMPATIBLE_PROXY_UPDATE_ARG],
+        );
         const usesDistinctXHighLabel =
           /Fable 5|Opus 4\.[78]|Opus 5|Sonnet 5|GPT-5\.6/.test(model.label);
         const reasoningLevel =
