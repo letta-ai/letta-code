@@ -1,4 +1,5 @@
 import type { Buffers } from "@/cli/helpers/accumulator";
+import { reportFilesystemDiskFull } from "@/telemetry/sandbox-failure-reporting";
 import type { UsageStatistics } from "@/types/protocol";
 import type { StopReasonType } from "@/types/protocol_v2";
 import { debugWarn } from "@/utils/debug";
@@ -144,6 +145,12 @@ export function finishListenerTurn(
   ) {
     return rejectedCommit();
   }
+  reportFilesystemDiskFull(
+    options.errorNotice?.error,
+    runtime,
+    "listener_turn",
+    runtime.activeWorkingDirectory ?? undefined,
+  );
   const ownsInterruptedRevision = () => {
     if (options.canCommit && !options.canCommit()) return false;
     return (
