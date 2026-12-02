@@ -606,6 +606,7 @@ With fetching off, you can't:
 * Run [`/restart`](https://code.claude.com/docs/en/commands) on Pro, Max, and Ultra plans
 * Run [`/ship` or `/steward`](https://code.claude.com/docs/en/ship-command), except with Claude Code v2.1.331 or later on a third-party provider or in a Claude apps gateway session
 * Run [`/claude-approvals`](https://code.claude.com/docs/en/commands)
+* Run [`/access`](https://code.claude.com/docs/en/commands)
 * Automatically sync the [skills](https://code.claude.com/docs/en/skills.md#where-synced-skills-load) and [plugins](https://code.claude.com/docs/en/plugins/loading.md#synced-plugins) enabled for your claude.ai account into your terminal sessions
 * Turn on the [You should know mod](https://code.claude.com/docs/en/interactive-mode.md#you-should-know-suggestions)
 * Use [the advisor tool](https://code.claude.com/docs/en/advisor.md#requirements), except with Claude Code v2.1.300 or later on Claude Platform on AWS or [Claude Models on Google Cloud (Anthropic managed)](https://code.claude.com/docs/en/feature-availability.md#availability-by-model-provider)
