@@ -1,7 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
+import { statSync } from "node:fs";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { ACTING_USER_ID_ENV } from "@/agent/acting-user";
 import { getConversationId } from "@/agent/context";
+import { resolveScopedMemoryDir } from "@/agent/memory-filesystem";
 import { buildParentMemoryNote } from "@/agent/parent-memory-note";
 import type { SubagentConfig, SubagentResult } from "@/agent/subagents";
 import { getCurrentSubagentDepth } from "@/agent/subagents/subagent-depth";
@@ -29,6 +32,7 @@ import {
   scrubSecretsFromString,
 } from "@/tools/secret-substitution";
 import type { SubagentStartupErrorCode } from "@/types/subagent-protocol";
+import { cloudRepositoryRoots } from "@/utils/cloud-repository-roots";
 import { debugLog } from "@/utils/debug";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
@@ -82,6 +86,33 @@ export interface ExternalCodingAgentRunOptions extends ExternalWorkerListeners {
   mcpReminder?: string;
   signal?: AbortSignal;
   onStarted?: (agentId: string) => void;
+}
+
+export function resolveExternalCodingAgentSkillRoots(
+  cwd: string,
+  parentAgentId: string,
+  repositories: readonly string[] | undefined,
+  env: NodeJS.ProcessEnv,
+): string[] {
+  const roots = cloudRepositoryRoots(repositories);
+  const repo =
+    roots.find((root) => {
+      const path = relative(root, cwd);
+      return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+    }) ??
+    (roots.length === 1 && roots[0] && dirname(roots[0]) === resolve(cwd)
+      ? roots[0]
+      : undefined);
+  const memory = resolveScopedMemoryDir({ agentId: parentAgentId, env });
+  const skillRoots = repo
+    ? [join(repo, ".agents", "skills"), join(repo, ".skills")]
+    : [];
+  if (memory) {
+    const skills = join(memory, "skills");
+    if (statSync(skills, { throwIfNoEntry: false })?.isDirectory())
+      skillRoots.push(skills);
+  }
+  return skillRoots;
 }
 
 export interface ExternalCodingAgentCommand {
@@ -683,12 +714,19 @@ export async function runExternalCodingAgent(
       durationMs: Date.now() - startedAt,
     };
   }
+  const skillRoots = resolveExternalCodingAgentSkillRoots(
+    cwd,
+    options.parentAgentId,
+    options.cloudSkillRepositories,
+    deps.env ?? process.env,
+  );
   if (options.type === "opencode") {
     return runOpenCodeTurn(
       {
         ...options,
         cwd,
         sessionName: options.description,
+        skillRoots,
         onStarted: (sessionId) =>
           options.onStarted?.(
             formatExternalCodingAgentId("opencode", sessionId),
@@ -729,7 +767,7 @@ export async function runExternalCodingAgent(
             prompt: options.prompt,
             parentAgentId: options.parentAgentId,
             cwd,
-            cloudSkillRepositories: options.cloudSkillRepositories,
+            skillRoots,
             model: options.model,
             mcpReminder: options.mcpReminder,
             signal: options.signal,
@@ -790,7 +828,7 @@ export async function runExternalCodingAgent(
             prompt: options.prompt,
             parentAgentId: options.parentAgentId,
             cwd,
-            cloudSkillRepositories: options.cloudSkillRepositories,
+            skillRoots,
             model: options.model,
             mcpReminder: options.mcpReminder,
             signal: options.signal,

@@ -535,7 +535,9 @@ export async function launchRemoteExternalCodingAgent(
         description: params.description,
         ...(params.model ? { model: params.model } : {}),
         ...(params.mcp ? { mcp: params.mcp } : {}),
-        ...((type === "claude-code" || type === "codex") &&
+        ...((type === "claude-code" ||
+          type === "codex" ||
+          type === "opencode") &&
           params.cloudOptions?.githubRepositories?.length && {
             cloud_skill_repositories:
               params.cloudOptions.githubRepositories.map(({ repo }) => repo),
