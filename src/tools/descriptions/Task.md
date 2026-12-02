@@ -1,6 +1,6 @@
 # Agent
 
-Launch a background agent for a task with a goal and a finish line. Use Dispatch for short errands such as search, download, or recall.
+Delegate a specific task with a verifiable finish line to a worker that can run on another computer. External harnesses use their own sessions and memory.
 
 Use SendAgentMessage to steer the worker. Continue your own work until the result arrives, then relay it to the user. Report pending work as still running.
 

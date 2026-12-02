@@ -23,7 +23,7 @@
     },
     "fork_context": {
       "type": "boolean",
-      "description": "Defaults to true for new workers. Set false for unrelated work or to withhold this conversation. Omit when using agent_id or conversation_id."
+      "description": "Defaults to true for new workers. A Letta fork shares this agent’s memory. Set false for a fresh session without this conversation. Omit when targeting an existing agent or conversation."
     },
     "model": {
       "type": "string",
