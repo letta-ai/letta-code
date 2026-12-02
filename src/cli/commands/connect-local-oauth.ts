@@ -19,6 +19,7 @@ import {
   checkProviderApiKey,
   createOrUpdateProvider,
 } from "@/providers/byok-providers";
+import { settingsManager } from "@/settings-manager";
 import { openOAuthBrowser } from "./connect-oauth-core";
 
 export interface LocalOAuthConnectCallbacks {
@@ -130,7 +131,10 @@ export async function runProviderOAuthLogin(
     },
   };
 
-  const credential = await oauth.login(interaction);
+  const credential = await oauth.login(interaction, {
+    agentName: "Letta Code",
+    getDeviceId: () => settingsManager.getOrCreateDeviceId(),
+  });
   if (credential.type !== "oauth") {
     throw new Error(`${oauth.name} returned invalid OAuth credentials.`);
   }
