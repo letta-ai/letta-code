@@ -1300,13 +1300,14 @@ The matcher value corresponds to how the session was initiated:
 | `compact` | Auto or manual compaction |
 | `fork` | A new session forked from an existing one: `--fork-session` with `--resume` or `--continue`, the `/fork` background copy, `/branch`, or a conversation you [move to the background](https://code.claude.com/docs/en/agent-view.md#from-inside-a-session) |
 
-When you start an interactive session, resume a conversation at launch with `--continue` or `--resume`, or run `/clear`, SessionStart hooks run in the background. You can type right away, and a conversation you resumed appears without waiting for the hooks. Claude's first response still waits for the hooks to finish, so their context reaches Claude.
+When you start an interactive session, resume a conversation at launch with `--continue` or `--resume`, or run `/clear`, you can type while SessionStart hooks run. A conversation you resumed at launch appears without waiting for the hooks. When you run `/resume` inside a terminal session, you see the resumed conversation after its synchronous hooks finish. SessionStart hooks are [synchronous by default](#run-hooks-in-the-background).
 
-When you switch conversations with `/resume` inside a session, the switch waits for the hooks to finish instead. If you run `/clear` or switch to another conversation while background hooks are still running, nothing they return applies to the session.
+While synchronous hooks are still running after launch or `/clear` in an interactive terminal session, Claude Code waits to send your prompt or discards their output:
 
-The same wait applies at launch, including a resumed session: a prompt you send while SessionStart hooks are still running doesn't reach Claude until they finish.
+* **You send a prompt**: Claude Code sends the prompt after the hooks finish, so their context reaches Claude. To take the waiting prompt back into the input, press `Esc`. The hooks keep running.
+* **You run `/clear`**: Claude Code discards what the hooks return.
 
-During either wait, press `Esc` to take the prompt back into the input without sending it. The hooks keep running.
+If a plugin finishes loading after the session starts, your prompt can reach Claude without the context from that plugin's hooks.
 
 #### SessionStart input
 
@@ -2813,7 +2814,9 @@ SubagentStop hooks also receive the `background_tasks` and `session_crons` array
 }
 ```
 
-SubagentStop hooks use the same decision control format as [Stop hooks](#stop-decision-control), including the `hookSpecificOutput.additionalContext` field with the `hookEventName` field set to `"SubagentStop"`, for non-error feedback that keeps the subagent running. Returning `decision: "block"` with a `reason` keeps the subagent running and delivers `reason` to the subagent. To inject context into the parent session after a subagent returns, use a [`PostToolUse`](#posttooluse) hook on the `Agent` tool instead.
+To keep the subagent running, return `decision: "block"` with a `reason` field, or return a `hookSpecificOutput.additionalContext` field, as for [Stop hooks](#stop-decision-control). The subagent receives that text. In the `hookSpecificOutput` object, also set the `hookEventName` field to `"SubagentStop"`.
+
+To add context to the parent session after a foreground subagent returns, use a [`PostToolUse`](#posttooluse) hook on the `Agent` tool.
 
 ### TaskCreated
 

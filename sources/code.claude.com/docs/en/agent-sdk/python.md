@@ -2944,7 +2944,7 @@ The output takes one of the following shapes depending on what Claude read. Chec
         "filePath": str,  # The PDF that was read
         "originalSize": int,  # File size in bytes
         "count": int,  # Number of pages extracted as images
-        "outputDir": str,  # Directory containing the extracted page images
+        "outputDir": str,  # Extraction directory; read the page images from the ToolResultBlock content
     },
     "firstPage": int | None,  # Optional document page number of the first extracted page
 }
