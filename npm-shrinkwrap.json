@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.77",
+  "version": "0.34.78",
   "lockfileVersion": 3,
   "packages": {
     "node_modules/@alcalzone/ansi-tokenize": {
@@ -96,9 +96,9 @@
       }
     },
     "node_modules/@aws-sdk/credential-provider-http": {
-      "version": "3.972.88",
-      "resolved": "https://registry.npmjs.org/@aws-sdk/credential-provider-http/-/credential-provider-http-3.972.88.tgz",
-      "integrity": "sha512-92dpM3lwCyDjcDI3R+olUI2IG8R+qfUdnMQgxWZB4XM37P+N+oBaRd5xGc7uOH7FqMQY03XsrVKQeuWbPfIrKg==",
+      "version": "3.972.89",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/credential-provider-http/-/credential-provider-http-3.972.89.tgz",
+      "integrity": "sha512-vxYNKrLdpHz7PF6grBBAC9QIC5bK7sP7/SFdx0PewJwbQbjpjiR/JuNDzXQQr+ix9Pb5ABRm6HcO68Vu401JuQ==",
       "license": "Apache-2.0",
       "dependencies": {
         "@aws-sdk/core": "^3.981.2",
@@ -128,14 +128,14 @@
       }
     },
     "node_modules/@aws-sdk/credential-provider-ini": {
-      "version": "3.973.32",
-      "resolved": "https://registry.npmjs.org/@aws-sdk/credential-provider-ini/-/credential-provider-ini-3.973.32.tgz",
-      "integrity": "sha512-MdIAf70d701Hj04Yo7AKqI1RfjTW5dFf+tEvUirYFMbs3NRHWiwqQj/C9wGFptZtmX+z/c57H3gQfzTt5Bsn8A==",
+      "version": "3.973.33",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/credential-provider-ini/-/credential-provider-ini-3.973.33.tgz",
+      "integrity": "sha512-5h3d9kIhkUBWgzOMcmDSpnPxOKVWivwrdJe2K4E7D7n5sSJsYuBFkK6D5m2/KBnPpfcqYc/HIYfeRpQDFGVnOg==",
       "license": "Apache-2.0",
       "dependencies": {
         "@aws-sdk/core": "^3.981.2",
         "@aws-sdk/credential-provider-env": "^3.972.86",
-        "@aws-sdk/credential-provider-http": "^3.972.88",
+        "@aws-sdk/credential-provider-http": "^3.972.89",
         "@aws-sdk/credential-provider-login": "^3.972.94",
         "@aws-sdk/credential-provider-process": "^3.972.86",
         "@aws-sdk/credential-provider-sso": "^3.973.30",
@@ -5121,7 +5121,7 @@
     },
     "": {
       "name": "@letta-ai/letta-code",
-      "version": "0.34.77",
+      "version": "0.34.78",
       "dependencies": {
         "@cursor/sdk": "1.1.0",
         "@earendil-works/pi-ai": "^1.6.0",
