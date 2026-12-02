@@ -47,7 +47,10 @@ import {
   DEFAULT_MAX_CONCURRENT,
   executeWorkflow,
 } from "@/tools/workflow/workflow-engine";
-import { addToMessageQueue } from "@/utils/message-queue-bridge";
+import {
+  addToMessageQueue,
+  isQueueBridgeConnected,
+} from "@/utils/message-queue-bridge";
 import {
   formatTaskNotification,
   resolveNotificationScope,
@@ -190,6 +193,7 @@ export async function createSdkSpawnerHandle(
     resolveModel,
     allowedTools: args.allowedTools,
     verifyPersistedRuns: resolveBackendMode() === "api",
+    localModelCatalog: resolveBackendMode() === "local",
     ...(await captureInvokingContext(args, parentAgentId, setStage)),
   };
   setStage("loading Agent SDK");
@@ -335,7 +339,13 @@ function formatCompletionResult(
   ].join("\n");
 }
 
-export async function workflow(args: WorkflowArgs): Promise<WorkflowResult> {
+export async function workflow(
+  requestedArgs: WorkflowArgs,
+): Promise<WorkflowResult> {
+  const args: WorkflowArgs = {
+    ...requestedArgs,
+    wait: requestedArgs.wait ?? !isQueueBridgeConnected(),
+  };
   let script = typeof args.script === "string" ? args.script : undefined;
   if (typeof args.scriptPath === "string" && args.scriptPath) {
     try {

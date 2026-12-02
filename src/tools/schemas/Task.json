@@ -3,7 +3,7 @@
   "properties": {
     "description": {
       "type": "string",
-      "description": "The task this agent owns, in a few words, like a conversation title (for example \"Fix websocket reconnect hang\"). Saved as the new conversation's summary."
+      "description": "The task this agent owns, in a few words, like a conversation title under ~50 characters (for example \"Fix websocket reconnect hang\"). Saved as the new conversation's summary."
     },
     "prompt": {
       "type": "string",
@@ -11,7 +11,14 @@
     },
     "harness": {
       "type": "string",
-      "enum": ["letta", "claude-code", "codex", "cursor", "opencode"],
+      "enum": [
+        "letta",
+        "claude-code",
+        "codex",
+        "cursor",
+        "opencode",
+        "antigravity"
+      ],
       "description": "The harness that executes the task. Defaults to letta (a Letta subagent). Set to override the harness that runs the subagent worker (requires the harness to be installed on the computer)."
     },
     "subagent_type": {

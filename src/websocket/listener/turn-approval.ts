@@ -13,6 +13,7 @@ import type {
   ApprovalResponseDecision,
   ControlRequest,
 } from "@/types/protocol_v2";
+import { debugLog } from "@/utils/debug";
 import { mergeImageFailureModesByMessageOtid } from "@/utils/message-image-normalization";
 import {
   clearPendingApprovalBatchIds,
@@ -33,6 +34,7 @@ import {
 } from "./approval-transport-wait";
 import { getSubscribedListenerConnections, TO_SUBSCRIBERS } from "./connection";
 import { appendQueuedTurnToInput } from "./continuation-input";
+import { isRemoteExternalTool } from "./external-tools";
 import { readInterruptedTurn } from "./interrupted-turn-read";
 import {
   type recordListenerWork,
@@ -334,22 +336,22 @@ export async function handleApprovalStop(params: {
   );
   let lastExecutionResults: ApprovalResult[] | null = null;
   let lastExecutingToolCallIds: string[] = [];
-  const isDeliveryReady = (): boolean => {
-    const listener = runtime.listener;
-    const scopedSubscribers = getSubscribedListenerConnections(listener, {
+  const listener = runtime.listener;
+  const getScopedSubscribers = () =>
+    getSubscribedListenerConnections(listener, {
       agent_id: runtime.agentId,
       conversation_id: runtime.conversationId,
     });
-    const deliveryOwnerId = runtime.activeConnectionId ?? originConnectionId;
-    if (deliveryOwnerId) {
-      return scopedSubscribers.some(
-        (connection) => connection.id === deliveryOwnerId,
-      );
-    }
-    return scopedSubscribers.length > 0 || isListenerTransportOpen(socket);
+  const isDeliveryReady = (): boolean => {
+    const subscribers = getScopedSubscribers();
+    const preferred = runtime.activeConnectionId ?? originConnectionId;
+    if (!preferred)
+      return subscribers.length > 0 || isListenerTransportOpen(socket);
+    if (listener.connections.has(preferred))
+      return subscribers.some(({ id }) => id === preferred);
+    return subscribers.length > 0 && getDeliveryOwnerId() !== null;
   };
   const getDeliveryOwnerId = (): string | null => {
-    const listener = runtime.listener;
     if (
       listener.connections.size === 0 &&
       isListenerTransportOpen(socket) &&
@@ -374,19 +376,17 @@ export async function handleApprovalStop(params: {
         return originConnectionId;
       }
     }
-    const scopedSubscribers = getSubscribedListenerConnections(listener, {
-      agent_id: runtime.agentId,
-      conversation_id: runtime.conversationId,
-    }).filter(
+    const scopedSubscribers = getScopedSubscribers().filter(
       (connection) =>
         !getOutboundQueueStats(connection.streamWriter ?? connection.writer)
           .killed,
     );
     const preferred = runtime.activeConnectionId ?? originConnectionId;
-    if (preferred && scopedSubscribers.some(({ id }) => id === preferred)) {
+    if (preferred && scopedSubscribers.some(({ id }) => id === preferred))
       return preferred;
-    }
-    if (originConnectionCanResume && originConnectionId) return null;
+    const original =
+      originConnectionId && listener.connections.has(originConnectionId);
+    if (originConnectionCanResume && original) return null;
     const replacementId = scopedSubscribers[0]?.id ?? null;
     if (replacementId && originConnectionCanResume === false) {
       runtime.activeConnectionId = replacementId;
@@ -603,9 +603,6 @@ export async function handleApprovalStop(params: {
   if (shouldInterrupt()) {
     return interruptTermination();
   }
-  lastExecutingToolCallIds = approvedDecisions.map(
-    (decision) => decision.approval.toolCallId,
-  );
   const effectBoundary = createRecoveredApprovalEffectBoundary({
     decisions,
     ownsClaim: () => !shouldInterrupt(),
@@ -628,28 +625,6 @@ export async function handleApprovalStop(params: {
     () => !shouldInterrupt(),
   );
   if (shouldInterrupt()) return interruptTermination();
-  runtime.turnLifecycle.setExecutingToolCallIds(
-    turnLease,
-    lastExecutingToolCallIds,
-  );
-  setTurnLoopStatus(runtime, turnLease, "EXECUTING_CLIENT_SIDE_TOOL", {
-    agent_id: agentId,
-    conversation_id: conversationId,
-  });
-  emitRuntimeStateUpdates(runtime, {
-    agent_id: agentId,
-    conversation_id: conversationId,
-  });
-  emitToolExecutionStartedEvents(socket, runtime, {
-    toolCalls: approvedDecisions.map((decision) => ({
-      toolCallId: decision.approval.toolCallId,
-      toolName: decision.approval.toolName,
-      toolArgs: decision.approval.toolArgs,
-    })),
-    runId: executionRunId,
-    agentId,
-    conversationId,
-  });
   const emitToolExecutionOutput = createToolExecutionOutputEmitter(
     socket,
     runtime,
@@ -690,12 +665,43 @@ export async function handleApprovalStop(params: {
 
   let executionResults: Awaited<ReturnType<typeof executeApprovalBatch>>;
   try {
-    if (agentId) {
+    if (
+      agentId &&
+      approvedDecisions.some(
+        ({ approval }) =>
+          !isRemoteExternalTool(approval.toolName, turnToolContextId),
+      )
+    ) {
       await ensureSecretsHydrated(runtime.listener, agentId);
     }
     if (shouldInterrupt()) {
       return interruptTermination();
     }
+    lastExecutingToolCallIds = approvedDecisions.map(
+      (decision) => decision.approval.toolCallId,
+    );
+    runtime.turnLifecycle.setExecutingToolCallIds(
+      turnLease,
+      lastExecutingToolCallIds,
+    );
+    setTurnLoopStatus(runtime, turnLease, "EXECUTING_CLIENT_SIDE_TOOL", {
+      agent_id: agentId,
+      conversation_id: conversationId,
+    });
+    emitRuntimeStateUpdates(runtime, {
+      agent_id: agentId,
+      conversation_id: conversationId,
+    });
+    emitToolExecutionStartedEvents(socket, runtime, {
+      toolCalls: approvedDecisions.map((decision) => ({
+        toolCallId: decision.approval.toolCallId,
+        toolName: decision.approval.toolName,
+        toolArgs: decision.approval.toolArgs,
+      })),
+      runId: executionRunId,
+      agentId,
+      conversationId,
+    });
     executionResults = await executeApprovals(decisions, params.onChunk, {
       toolContextId: turnToolContextId ?? undefined,
       abortSignal,
@@ -729,7 +735,11 @@ export async function handleApprovalStop(params: {
 
     emitToolExecutionOutput.flush();
     if (!shouldInterrupt() && !processOwnedTurn && !isDeliveryReady()) {
-      await waitForTransportOpen(isDeliveryReady, shouldInterrupt);
+      if (
+        (await waitForTransportOpen(isDeliveryReady, shouldInterrupt)) ===
+        "interrupted"
+      )
+        throw error;
     }
     if (!shouldInterrupt()) {
       const abortedDeliveries = emitToolExecutionAbortedEvents(
@@ -888,6 +898,11 @@ export async function handleApprovalStop(params: {
     agent_id: agentId,
     conversation_id: conversationId,
   });
+  debugLog(
+    "Listen",
+    "approval_continuation_send conversation_id=%s",
+    conversationId,
+  );
   let sendResult: ApprovalContinuationSendResult;
   try {
     const imageFailureModesByMessageOtid = mergeImageFailureModesByMessageOtid(

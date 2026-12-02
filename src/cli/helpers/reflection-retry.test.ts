@@ -1,5 +1,4 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -21,6 +20,7 @@ import {
   getReflectionTranscriptState,
 } from "@/cli/helpers/reflection-transcript";
 import { createSharedReminderState } from "@/reminders/state";
+import { initGitRepo, runTestGit } from "@/test-utils/temp-git-repo";
 import * as task from "@/tools/impl/task";
 
 const cleanup: Array<() => void> = [];
@@ -29,17 +29,7 @@ afterEach(() => {
 });
 
 function git(cwd: string, args: string[]) {
-  return execFileSync("git", ["-c", "commit.gpgsign=false", ...args], {
-    cwd,
-    encoding: "utf8",
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: "Test",
-      GIT_AUTHOR_EMAIL: "test@example.com",
-      GIT_COMMITTER_NAME: "Test",
-      GIT_COMMITTER_EMAIL: "test@example.com",
-    },
-  });
+  return runTestGit(cwd, args);
 }
 
 async function fixture() {
@@ -62,11 +52,11 @@ async function fixture() {
   const conversationId = "conv-retry";
   const memory = join(root, "memfs", agentId, "memory");
   mkdirSync(memory, { recursive: true });
-  git(memory, ["init", "-b", "main"]);
+  const repo = initGitRepo(memory);
   writeFileSync(join(memory, "MEMORY.md"), "Before\n");
-  git(memory, ["add", "MEMORY.md"]);
-  git(memory, ["commit", "-m", "Initial"]);
-  git(memory, ["remote", "add", "origin", join(root, "missing-origin")]);
+  repo.git("add", "MEMORY.md");
+  repo.git("commit", "-m", "Initial");
+  repo.git("remote", "add", "origin", join(root, "missing-origin"));
   await appendTranscriptDeltaJsonl(agentId, conversationId, [
     { kind: "user", id: "u1", text: "Remember this", messageId: "msg-u1" },
     {
@@ -132,6 +122,7 @@ async function fixture() {
       writeFileSync(join(dir, "MEMORY.md"), "After\n");
       git(dir, ["add", "MEMORY.md"]);
       git(dir, ["commit", "-m", "Reflection"]);
+      writeFileSync(join(memory, "MEMORY.md"), "Uncommitted parent edit\n");
     }
     await args.onComplete({
       success: true,
@@ -156,9 +147,7 @@ test("failed integration defers repeated turns and queued launches without consu
   expect(await f.postTurn()).toBe(true);
   await f.complete();
   expect(f.notifications).toHaveLength(1);
-  expect(f.notifications[0]).toContain(
-    "parent memory repo could not be refreshed",
-  );
+  expect(f.notifications[0]).toContain("parent memory had uncommitted changes");
   expect(await shouldRunQueuedReflectionLaunch(f.options)).toBe(false);
   expect(
     await shouldRunQueuedReflectionLaunch({

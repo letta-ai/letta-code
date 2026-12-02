@@ -40,10 +40,14 @@ async function apiDryRunRecompileWithMemory(agentId: string): Promise<string> {
   let compiled = "";
   for (let attempt = 0; attempt < 5; attempt += 1) {
     compiled = String(
-      await client.conversations.recompile("default", {
-        agent_id: agentId,
-        dry_run: true,
-      }),
+      await client.conversations.recompile(
+        "default",
+        {
+          agent_id: agentId,
+          dry_run: true,
+        },
+        { timeout: 15_000 },
+      ),
     );
     if (MEMORY_BLOCKS.every((block) => compiled.includes(block.value))) {
       return compiled;
@@ -75,6 +79,7 @@ describe("local/API system prompt parity", () => {
         memory_blocks: MEMORY_BLOCKS,
         tags: ["origin:letta-code", GIT_MEMORY_ENABLED_TAG],
       } as AgentCreateBody),
+      { timeout: 15_000 },
     );
 
     const storageDir = await mkdtemp(join(tmpdir(), "local-parity-"));
@@ -105,7 +110,9 @@ describe("local/API system prompt parity", () => {
       expect(normalizedLocal).toContain("<memory>\n# Memory\n</memory>");
     } finally {
       await rm(storageDir, { recursive: true, force: true });
-      await client.agents.delete(apiAgent.id).catch(() => undefined);
+      await client.agents
+        .delete(apiAgent.id, { timeout: 10_000, maxRetries: 0 })
+        .catch(() => undefined);
     }
-  }, 60000);
+  }, 90_000);
 });

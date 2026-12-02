@@ -3,6 +3,11 @@ import * as fs from "node:fs";
 import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { telemetry } from "@/telemetry";
+import {
+  resetFailureRateLimitForTest,
+  SANDBOX_DISK_FULL,
+} from "@/telemetry/sandbox-failure-reporting";
 import { DiskReserve, setDiskReserve } from "@/utils/disk-reserve";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
@@ -102,17 +107,37 @@ test.each([false, true])(
       }
       return Reflect.apply(original, fs, args);
     });
-    let result: ReturnType<typeof reserveInputDisposition>;
+    resetFailureRateLimitForTest();
+    const trackError = spyOn(telemetry, "trackError").mockImplementation(
+      () => {},
+    );
+    const flush = spyOn(telemetry, "flush").mockResolvedValue(undefined);
     try {
-      result = reserveInputDisposition(
-        runtime,
-        ordinaryInputIdentity("input-1"),
+      const identity = ordinaryInputIdentity("input-1");
+      const result = reserveInputDisposition(runtime, identity);
+      expect(attempts).toBe(2);
+      expect(result.kind).toBe(alwaysFail ? "full" : "reserved");
+      expect(existsSync(join(root, "reserve"))).toBe(false);
+      if (alwaysFail) {
+        expect(reserveInputDisposition(runtime, identity).kind).toBe("full");
+      }
+      const reports = trackError.mock.calls.filter(
+        ([type]) => type === SANDBOX_DISK_FULL,
       );
+      expect(reports).toHaveLength(alwaysFail ? 1 : 0);
+      if (alwaysFail) {
+        expect(JSON.parse(reports[0]?.[2] ?? "{}")).toMatchObject({
+          reason: "disk_full",
+          tool_name: "listener_input_ledger",
+          agent_id: "agent",
+          conversation_id: "conversation",
+        });
+      }
     } finally {
       mkdir.mockRestore();
+      trackError.mockRestore();
+      flush.mockRestore();
+      resetFailureRateLimitForTest();
     }
-    expect(attempts).toBe(2);
-    expect(result.kind).toBe(alwaysFail ? "full" : "reserved");
-    expect(existsSync(join(root, "reserve"))).toBe(false);
   },
 );

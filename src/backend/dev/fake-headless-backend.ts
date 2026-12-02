@@ -182,6 +182,9 @@ export interface HeadlessBackendOptions {
   runMetadataBackend?: string;
 }
 
+const COMPLETED_REPLAY_LIMIT = 32;
+const COMPLETED_RUN_LIMIT = 1024;
+
 const FAKE_HEADLESS_MODEL = "dev/fake-headless";
 
 export const HEADLESS_BACKEND_CAPABILITIES: BackendCapabilities = {
@@ -211,6 +214,7 @@ export class HeadlessBackend implements Backend {
   private readonly modelHandle: string;
   private readonly runIdPrefix: string;
   private readonly runMetadataBackend: string;
+  private readonly completedRunIds: string[] = [];
   private runSeq = 0;
 
   constructor(
@@ -229,6 +233,7 @@ export class HeadlessBackend implements Backend {
       storedMessageIdPrefix: "msg-fake-headless-",
       localMessageIdPrefix: "provider-msg-fake-headless-",
       ...storeOptions,
+      isConversationBusy: (key) => this.activeRunByConversation.has(key),
     });
     this.executor = executor;
   }
@@ -260,6 +265,13 @@ export class HeadlessBackend implements Backend {
 
   async retrieveConversation(conversationId: string): Promise<Conversation> {
     return this.store.retrievePublicConversation(conversationId);
+  }
+
+  listAllLocalConversations(agentId?: string): Conversation[] {
+    return this.store.listConversations({
+      agent_id: agentId,
+      limit: Number.MAX_SAFE_INTEGER,
+    });
   }
 
   async listConversations(...args: Parameters<Backend["listConversations"]>) {
@@ -684,6 +696,7 @@ export class HeadlessBackend implements Backend {
       },
     } as Run;
     this.runs.set(run.id, run);
+    this.runChunksByRunId.set(run.id, []);
     this.activeRunByConversation.set(
       localConversationKey(conversationId, agentId),
       run.id,
@@ -770,6 +783,13 @@ export class HeadlessBackend implements Backend {
   }
 
   private releaseActiveRun(run: Run): void {
+    this.completedRunIds.push(run.id);
+    const expiredReplay = this.completedRunIds.at(-1 - COMPLETED_REPLAY_LIMIT);
+    if (expiredReplay) this.runChunksByRunId.delete(expiredReplay);
+    if (this.completedRunIds.length > COMPLETED_RUN_LIMIT) {
+      const oldest = this.completedRunIds.shift();
+      if (oldest) this.runs.delete(oldest);
+    }
     if (!run.conversation_id) return;
     const key = localConversationKey(run.conversation_id, run.agent_id);
     if (this.activeRunByConversation.get(key) === run.id) {
@@ -794,7 +814,6 @@ export class HeadlessBackend implements Backend {
       (recorded as { seq_id?: number }).seq_id = chunks.length + 1;
     }
     chunks.push(recorded);
-    this.runChunksByRunId.set(runId, chunks);
     return recorded;
   }
 

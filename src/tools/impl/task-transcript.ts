@@ -64,11 +64,12 @@ export function writeTaskTranscriptResult(
   outputFile: string,
   result: SubagentResult,
   header: string,
-  reportAlreadyWritten = false,
 ): void {
   if (result.success) {
-    const report = reportAlreadyWritten ? "" : `${result.report}\n\n`;
-    appendToOutputFile(outputFile, `${header}\n\n${report}[Task completed]\n`);
+    appendToOutputFile(
+      outputFile,
+      `${header}\n\n${result.report}\n\n[Task completed]\n`,
+    );
     return;
   }
 

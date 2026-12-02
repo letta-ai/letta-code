@@ -11,6 +11,10 @@ import { getConversationWorkingDirectory } from "@/websocket/listener/cwd";
 import { toSubagentLaunchArgs } from "@/websocket/listener/subagent-protocol-inbound";
 import type { ConversationRuntime } from "@/websocket/listener/types";
 
+const LAUNCH_DEDUPE_TTL_MS = 30_000;
+const LAUNCH_TIMEOUT_ERROR = "Subagent launch timed out";
+const launchResponses = new Map<string, Promise<LaunchSubagentResponse>>();
+
 export async function handleLaunchSubagentCommand(
   command: LaunchSubagentCommand,
   parent: ConversationRuntime,
@@ -26,31 +30,93 @@ export async function handleLaunchSubagentCommand(
       conversation_id: command.runtime.conversation_id,
     },
   };
-  const controller = new AbortController();
+  if (parent.listener.intentionallyClosed)
+    return {
+      ...response,
+      success: false,
+      error: "Runtime is no longer active",
+    };
+  if (
+    parent.agentId !== command.runtime.agent_id ||
+    parent.conversationId !== command.runtime.conversation_id
+  ) {
+    return {
+      ...response,
+      success: false,
+      error: "Parent runtime does not match the launch request",
+    };
+  }
+  const key = JSON.stringify([
+    command.runtime.agent_id,
+    command.runtime.conversation_id,
+    command.request_id,
+  ]);
+  const cached = launchResponses.get(key);
+  if (cached) {
+    const result = await cached;
+    if (launchResponses.get(key) === cached) return result;
+    return handleLaunchSubagentCommand(
+      command,
+      parent,
+      connectionId,
+      launch,
+      startupTimeoutMs,
+    );
+  }
+
   const connectionSignal = connectionId
     ? parent.listener.connections.get(connectionId)?.cancellation.signal
     : undefined;
+  const pending = runLaunch(
+    command,
+    parent,
+    connectionId,
+    launch,
+    startupTimeoutMs,
+    connectionSignal,
+    response,
+  ).then((result) => {
+    if (
+      !result.success &&
+      result.error !== LAUNCH_TIMEOUT_ERROR &&
+      connectionSignal?.aborted
+    ) {
+      launchResponses.delete(key);
+    } else {
+      setTimeout(
+        () => launchResponses.delete(key),
+        LAUNCH_DEDUPE_TTL_MS,
+      ).unref();
+    }
+    return result;
+  });
+  launchResponses.set(key, pending);
+  return pending;
+}
+
+async function runLaunch(
+  command: LaunchSubagentCommand,
+  parent: ConversationRuntime,
+  connectionId: string | undefined,
+  launch: typeof launchSubagent,
+  startupTimeoutMs: number,
+  connectionSignal: AbortSignal | undefined,
+  response: Pick<LaunchSubagentResponse, "type" | "request_id" | "runtime">,
+): Promise<LaunchSubagentResponse> {
+  const controller = new AbortController();
   const signal = connectionSignal
     ? AbortSignal.any([controller.signal, connectionSignal])
     : controller.signal;
-  const aborted = Promise.withResolvers<never>();
-  const onAbort = () => aborted.reject(signal.reason);
-  signal.addEventListener("abort", onAbort, { once: true });
+  const timedOut = Promise.withResolvers<never>();
   const timeout = setTimeout(() => {
-    controller.abort(new Error("Subagent launch timed out"));
+    const error = new Error(LAUNCH_TIMEOUT_ERROR);
+    controller.abort(error);
+    timedOut.reject(error);
   }, startupTimeoutMs);
   try {
     signal.throwIfAborted();
-    if (parent.listener.intentionallyClosed)
-      throw new Error("Runtime is no longer active");
-    if (
-      parent.agentId !== command.runtime.agent_id ||
-      parent.conversationId !== command.runtime.conversation_id
-    ) {
-      throw new Error("Parent runtime does not match the launch request");
-    }
     const result = await Promise.race([
-      aborted.promise,
+      timedOut.promise,
       runOutsideRuntimeContext(() =>
         runWithRuntimeContext(
           {
@@ -99,6 +165,5 @@ export async function handleLaunchSubagentCommand(
     };
   } finally {
     clearTimeout(timeout);
-    signal.removeEventListener("abort", onAbort);
   }
 }

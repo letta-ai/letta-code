@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.70",
+  "version": "0.34.79",
   "lettaStartupLogProtocol": 1,
   "lettaConfigDirProtocol": 1,
   "description": "Letta Code is a CLI tool for interacting with stateful Letta agents from the terminal.",
@@ -42,12 +42,6 @@
     "dist/ask-user-question.js.map",
     "dist/ask-user-question.cjs",
     "dist/ask-user-question.cjs.map",
-    "dist/channels-public.js",
-    "dist/channels-public.js.map",
-    "dist/gateway-core.js",
-    "dist/gateway-core.js.map",
-    "dist/channels-slack.js",
-    "dist/channels-slack.js.map",
     "dist/channels-telegram.js",
     "dist/channels-telegram.js.map",
     "dist/types",
@@ -115,24 +109,6 @@
       "import": "./dist/schedules.js",
       "default": "./dist/schedules.js"
     },
-    "./channels": {
-      "types": "./dist/types/channels-public.d.ts",
-      "browser": "./dist/channels-public.js",
-      "import": "./dist/channels-public.js",
-      "default": "./dist/channels-public.js"
-    },
-    "./gateway-core": {
-      "types": "./dist/types/gateway-core.d.ts",
-      "browser": "./dist/gateway-core.js",
-      "import": "./dist/gateway-core.js",
-      "default": "./dist/gateway-core.js"
-    },
-    "./channels/slack": {
-      "types": "./dist/types/channels-slack.d.ts",
-      "browser": "./dist/channels-slack.js",
-      "import": "./dist/channels-slack.js",
-      "default": "./dist/channels-slack.js"
-    },
     "./channels/telegram": {
       "types": "./dist/types/channels-telegram.d.ts",
       "browser": "./dist/channels-telegram.js",
@@ -159,14 +135,16 @@
   },
   "dependencies": {
     "@cursor/sdk": "1.1.0",
-    "@earendil-works/pi-ai": "^1.5.2",
+    "@earendil-works/pi-ai": "^1.6.0",
     "@letta-ai/letta-agent-sdk": "0.8.38",
     "@letta-ai/letta-client": "^1.10.2",
     "@letta-ai/trajectory": "0.2.0",
+    "@modelcontextprotocol/client": "2.4.0",
     "@modelcontextprotocol/sdk": "1.32.2",
     "@pierre/diffs": "1.2.2",
     "@scarf/scarf": "^1.4.0",
     "@shikijs/langs": "4.0.2",
+    "ajv": "8.20.0",
     "cron-parser": "^5.6.1",
     "cross-spawn": "^7.0.6",
     "glob": "^13.0.0",
@@ -178,7 +156,8 @@
     "sharp": "^0.35.5",
     "shiki": "^4.0.2",
     "strip-ansi": "^7.2.0",
-    "ws": "^8.19.0"
+    "ws": "^8.19.0",
+    "zod": "4.6.7"
   },
   "optionalDependencies": {
     "@vscode/ripgrep": "^1.17.0"
@@ -265,15 +244,6 @@
       "mcp-oauth": [
         "./dist/types/mcp-oauth-public.d.ts"
       ],
-      "channels": [
-        "./dist/types/channels-public.d.ts"
-      ],
-      "gateway-core": [
-        "./dist/types/gateway-core.d.ts"
-      ],
-      "channels/slack": [
-        "./dist/types/channels-slack.d.ts"
-      ],
       "channels/telegram": [
         "./dist/types/channels-telegram.d.ts"
       ],
@@ -287,8 +257,8 @@
   },
   "lettaLifecycleProtocol": 1,
   "lettaRuntimeGraphProtocol": 1,
-  "lettaRuntimeGraphSha512": "sha512-CTLf4WYRYSuRg7EHRwPqT+Pn4zKpkZ0x/1eEdhxqa/gMYFqilj78CiHQEtP6nKQuLVzweBGOVrLtoDKnvu5Z3A==",
+  "lettaRuntimeGraphSha512": "sha512-BxVUxsEJrukMvXqphpT96T1xM17y/SCrrNcDxsploeKDWrUA8GJzchgHMznScjdRNKbwXbBLVqcMVnDni/KHbQ==",
   "patchedDependencies": {
-    "@earendil-works/pi-ai@1.5.2": "patches/@earendil-works%2Fpi-ai@1.5.2.patch"
+    "@earendil-works/pi-ai@1.6.0": "patches/@earendil-works%2Fpi-ai@1.6.0.patch"
   }
 }

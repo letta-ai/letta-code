@@ -24,6 +24,7 @@ import {
   ensureMemoryFilesystemDirs,
   getScopedMemoryFilesystemRoot,
 } from "@/agent/memory-filesystem";
+import { runPostTurnMemorySyncBounded } from "@/agent/memory-post-turn-sync";
 import {
   getActiveMemoryDirectory,
   isActiveMemfsEnabled,
@@ -131,7 +132,6 @@ import {
   buildSharedReminderParts,
   prependReminderPartsToContent,
 } from "@/reminders/engine";
-import { runPostTurnMemorySync } from "@/reminders/memory-git-sync";
 import {
   markPostCompactionContextRemindersPending,
   markSecretsInfoReminderPending,
@@ -2497,7 +2497,7 @@ export function useSubmitHandler(ctx: SubmitHandlerContext) {
             setCommandRunning(true);
 
             try {
-              const { pullMemory } = await import("@/agent/memory-git");
+              const { pullMemory } = await import("@/agent/memory-sync");
               const result = await pullMemory(agentId);
               updateMemorySyncCommand(cmdId, result.summary, true, msg);
             } catch (error) {
@@ -3586,7 +3586,7 @@ ${SYSTEM_REMINDER_CLOSE}
         transcriptStartLineIndex,
       });
 
-      await runPostTurnMemorySync({
+      await runPostTurnMemorySyncBounded({
         conversationId,
         agentId,
         isEnabled: isActiveMemfsEnabled,

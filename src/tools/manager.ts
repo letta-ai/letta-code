@@ -40,7 +40,7 @@ import type {
 } from "@/mods/types";
 import { expandPathArgs } from "@/permissions/file-path-args";
 import type {
-  PermissionDecision,
+  PermissionCheckResult,
   PermissionRuleType,
 } from "@/permissions/types";
 import { OPENAI_CODEX_PROVIDER_NAME } from "@/providers/openai-codex-provider";
@@ -63,6 +63,7 @@ import type {
 } from "@/tools/external-tool-types";
 import { autoBackgroundRemoteExternalTool } from "@/tools/remote-external-tool-background";
 import * as contextRetention from "@/tools/tool-context-retention";
+import { trackToolOutcome } from "@/tools/tool-outcome-telemetry";
 
 export type {
   ClientTool,
@@ -72,6 +73,7 @@ export type {
 
 import { waitForToolCheckouts } from "@/utils/checkout-readiness";
 import { debugLog } from "@/utils/debug";
+import { getErrorMessage } from "@/utils/error";
 import { refreshAndListSecrets } from "@/utils/secrets-store";
 import { readSubagentDepth } from "@/utils/subagent-depth-env";
 import { isRecord } from "@/utils/type-guards";
@@ -897,19 +899,14 @@ export async function checkToolPermission(
   agentIdArg?: string,
   toolContextIdArg?: string | null,
   toolCallIdArg?: string | null,
-): Promise<{
-  decision: PermissionDecision;
-  matchedRule?: string;
-  reason?: string;
-}> {
+): Promise<PermissionCheckResult & { settingsError?: string }> {
   const { checkPermissionWithHooks } = await import("@/permissions/checker");
   const { loadPermissions } = await import("@/permissions/loader");
 
   const context = toolContextIdArg
     ? getExecutionContextById(toolContextIdArg)
     : undefined;
-  const effectiveWorkingDirectory =
-    workingDirectory ?? context?.workingDirectory ?? process.cwd();
+  const cwd = workingDirectory ?? context?.workingDirectory ?? process.cwd();
   const effectivePermissionModeState =
     permissionModeStateArg ?? context?.permissionModeState;
   const effectiveAgentId =
@@ -919,22 +916,24 @@ export async function checkToolPermission(
     buildModInvocationContext({
       conversationId: context?.runtimeContext.conversationId ?? null,
       permissionMode: effectivePermissionModeState?.mode ?? null,
-      workingDirectory: effectiveWorkingDirectory,
+      workingDirectory: cwd,
     });
-  const permissions = await loadPermissions(effectiveWorkingDirectory);
+  const rules = await loadPermissions(cwd).catch(getErrorMessage);
+  if (typeof rules === "string")
+    return { decision: "deny", reason: rules, settingsError: rules };
   return runWithRuntimeContext(
     {
       ...(context?.runtimeContext ?? {}),
       ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),
-      workingDirectory: effectiveWorkingDirectory,
+      workingDirectory: cwd,
       permissionMode: effectivePermissionModeState?.mode,
     },
     () =>
       checkPermissionWithHooks(
         toolName,
         toolArgs,
-        permissions,
-        effectiveWorkingDirectory,
+        rules,
+        cwd,
         effectivePermissionModeState,
         effectiveAgentId,
         context?.modPermissions ??
@@ -1045,7 +1044,7 @@ async function buildToolRegistry(
     );
     let { description } = resolvedAssets;
     const { inputSchema } = resolvedAssets;
-    if (internalName === "Task") {
+    if (internalName === "Task" && inputSchema.properties?.subagent_type) {
       const subagents =
         await getModelFacingSubagentDescriptors(workingDirectory);
       description = injectSubagentsIntoTaskDescription(description, subagents);
@@ -2125,15 +2124,11 @@ async function executeToolInner(
         internalName,
       );
 
-      const responseSize =
-        typeof flattenedResponse === "string"
-          ? flattenedResponse.length
-          : JSON.stringify(flattenedResponse).length;
-      telemetry.trackToolUsage(
+      trackToolOutcome(
         internalName,
         toolStatus === "success",
         duration,
-        responseSize,
+        flattenedResponse,
         toolStatus === "error" ? "tool_error" : undefined,
         stderr ? stderr.join("\n") : undefined,
       );
@@ -2187,11 +2182,11 @@ async function executeToolInner(
             invocationRedactions,
           );
 
-      telemetry.trackToolUsage(
+      trackToolOutcome(
         internalName,
         false,
         duration,
-        errorMessage.length,
+        errorMessage,
         errorType,
         errorMessage,
       );

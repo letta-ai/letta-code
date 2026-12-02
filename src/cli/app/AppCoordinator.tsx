@@ -3232,13 +3232,12 @@ export function App({
           return;
         }
 
-        const { isGitRepo, cloneMemoryRepo, pullMemory } = await import(
-          "@/agent/memory-git"
-        );
+        const { isGitRepo } = await import("@/agent/memory-git");
+        const memorySync = await import("@/agent/memory-sync");
         if (!isGitRepo(agentId)) {
-          await cloneMemoryRepo(agentId);
+          await memorySync.cloneMemoryRepo(agentId);
         } else {
-          await pullMemory(agentId);
+          await memorySync.pullMemory(agentId);
         }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);

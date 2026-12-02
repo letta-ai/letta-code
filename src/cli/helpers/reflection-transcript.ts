@@ -17,10 +17,16 @@ import {
   type ConversationSearchResult,
   searchConversationsForBackend,
 } from "@/backend/conversation-search";
+import {
+  buildPayloadPath,
+  getAgentTranscriptRoot,
+  getReflectionTranscriptPaths,
+  type ReflectionTranscriptPaths,
+  removeAutoReflectionPayload,
+} from "@/cli/helpers/reflection-transcript-paths";
 import { getDirectoryLimits } from "@/utils/directory-limits";
 import { withFileLock } from "@/utils/file-lock";
 import { parseFrontmatter } from "@/utils/frontmatter";
-import { getTranscriptRoot } from "@/utils/transcript-paths";
 import type { Line } from "./accumulator";
 import { safeJsonParseOr } from "./safe-json-parse";
 
@@ -69,12 +75,6 @@ type TranscriptEntry =
       source_line_id?: string;
       source_message_id?: string;
     };
-
-export interface ReflectionTranscriptPaths {
-  rootDir: string;
-  transcriptPath: string;
-  statePath: string;
-}
 
 export interface AutoReflectionPayload {
   payloadPath: string;
@@ -571,11 +571,6 @@ export async function buildParentMemorySnapshot(
   return lines.join("\n");
 }
 
-function sanitizePathSegment(segment: string): string {
-  const sanitized = segment.replace(/[^a-zA-Z0-9._-]/g, "_").trim();
-  return sanitized.length > 0 ? sanitized : "unknown";
-}
-
 const stateMutexes = new Map<string, Promise<unknown>>();
 
 function withStateLock<T>(
@@ -886,34 +881,6 @@ async function writeState(
     `${JSON.stringify(state, null, 2)}\n`,
     "utf-8",
   );
-}
-
-function buildPayloadPath(
-  rootDir: string,
-  kind: "auto" | "candidates" | "multi" | "slice",
-): string {
-  const nonce = Math.random().toString(36).slice(2, 8);
-  return join(rootDir, `payload-${kind}-${nonce}.json`);
-}
-
-function getAgentTranscriptRoot(agentId: string): string {
-  return join(getTranscriptRoot(), sanitizePathSegment(agentId));
-}
-
-export function getReflectionTranscriptPaths(
-  agentId: string,
-  conversationId: string,
-): ReflectionTranscriptPaths {
-  const rootDir = join(
-    getTranscriptRoot(),
-    sanitizePathSegment(agentId),
-    sanitizePathSegment(conversationId),
-  );
-  return {
-    rootDir,
-    transcriptPath: join(rootDir, "transcript.jsonl"),
-    statePath: join(rootDir, "state.json"),
-  };
 }
 
 export async function appendTranscriptDeltaJsonl(
@@ -1643,10 +1610,14 @@ export async function buildAutoReflectionPayload(
     const transcript = normalizeReflectionTranscript(entries);
 
     const payloadPath = buildPayloadPath(paths.rootDir, "auto");
-    await writeFile(payloadPath, transcript, "utf-8");
-
-    state.last_reflection_started_at = new Date().toISOString();
-    await writeState(paths, state);
+    try {
+      await writeFile(payloadPath, transcript, "utf-8");
+      state.last_reflection_started_at = new Date().toISOString();
+      await writeState(paths, state);
+    } catch (error) {
+      await removeAutoReflectionPayload(agentId, conversationId, payloadPath);
+      throw error;
+    }
 
     return {
       payloadPath,
@@ -1849,7 +1820,7 @@ export async function buildMultiReflectionPayload(
 export async function finalizeAutoReflectionPayload(
   agentId: string,
   conversationId: string,
-  _payloadPath: string,
+  payloadPath: string,
   endSnapshotLine: number,
   success: boolean,
 ): Promise<void> {
@@ -1878,7 +1849,9 @@ export async function finalizeAutoReflectionPayload(
       state.last_reflection_succeeded_at = nowIso;
     }
     await writeState(paths, state);
-  });
+  }).finally(() =>
+    removeAutoReflectionPayload(agentId, conversationId, payloadPath),
+  );
 }
 
 export async function finalizeMultiReflectionPayload(

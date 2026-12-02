@@ -1,7 +1,6 @@
 import { isAgentIdCompatibleWithBackend } from "@/agent/agent-id";
 import { getCurrentAgentId } from "@/agent/context";
 import { settingsManager } from "@/settings-manager";
-import { cancelBackgroundMemoryTasks } from "@/tools/impl/memory-task-lifecycle";
 import { shutdownMonitors } from "@/tools/impl/monitor";
 
 export function saveLastSessionBeforeExit(conversationId?: string | null) {
@@ -22,6 +21,5 @@ export async function prepareSessionExit(
   conversationId?: string | null,
 ): Promise<void> {
   saveLastSessionBeforeExit(conversationId);
-  await cancelBackgroundMemoryTasks();
   await shutdownMonitors();
 }

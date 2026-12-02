@@ -129,9 +129,10 @@ export async function resolveSharedMemorySkillsContext(options: {
       ...repository,
     }));
   } else {
+    const { getBackend } = await import("@/backend");
     const { isLettaCloud } = await import("./memory-filesystem");
     try {
-      if (!(await isLettaCloud())) {
+      if (!getBackend().capabilities.remoteMemfs || !(await isLettaCloud())) {
         return { skillsDirs: [], errors: [] };
       }
     } catch {

@@ -2,6 +2,7 @@ import type { Message } from "@letta-ai/letta-client/resources/agents/messages";
 import type { Backend, ConversationMessageListBody } from "@/backend";
 import { summarizeConversation } from "@/backend/api/conversations";
 import { DEFAULT_TITLE_SUMMARIZATION_MODEL } from "@/constants";
+import { stripNonScheduledSystemReminders } from "@/cron/scheduled-task-prompt";
 import { settingsManager } from "@/settings-manager";
 import { isDebugEnabled } from "@/utils/debug";
 
@@ -90,15 +91,9 @@ function extractAssistantText(content: unknown): string {
   return "";
 }
 
-function stripSystemReminders(content: string): string {
-  return content
-    .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "")
-    .trim();
-}
-
 function extractUserText(content: unknown): string {
   if (typeof content === "string") {
-    return stripSystemReminders(content);
+    return stripNonScheduledSystemReminders(content);
   }
   if (Array.isArray(content)) {
     const parts: string[] = [];
@@ -111,7 +106,7 @@ function extractUserText(content: unknown): string {
         parts.push("[image]");
       }
     }
-    return stripSystemReminders(parts.join("\n"));
+    return stripNonScheduledSystemReminders(parts.join("\n"));
   }
   return "";
 }
@@ -148,12 +143,17 @@ const CONVERSATION_TITLE_MESSAGE_LIMIT = 10_000;
 export async function listConversationTitleMessages(
   backend: Pick<Backend, "listConversationMessages">,
   conversationId: string,
+  options?: Parameters<Backend["listConversationMessages"]>[2],
 ): Promise<ConversationTitleMessage[]> {
-  const page = await backend.listConversationMessages(conversationId, {
-    limit: CONVERSATION_TITLE_MESSAGE_LIMIT,
-    order: "desc",
-    include_return_message_types: ["user_message", "assistant_message"],
-  } as ConversationMessageListBody);
+  const page = await backend.listConversationMessages(
+    conversationId,
+    {
+      limit: CONVERSATION_TITLE_MESSAGE_LIMIT,
+      order: "desc",
+      include_return_message_types: ["user_message", "assistant_message"],
+    } as ConversationMessageListBody,
+    options,
+  );
 
   return buildConversationTitleMessages(
     paginatedItems(page as PaginatedItems<Message>).reverse(),
@@ -164,6 +164,7 @@ export async function generateConversationTitleFromSummary(
   conversationId: string,
   messages: ConversationTitleMessage[],
   model: string = DEFAULT_TITLE_SUMMARIZATION_MODEL,
+  actingUserId?: string | null,
 ): Promise<string | null> {
   if (messages.length === 0) {
     return null;
@@ -185,6 +186,7 @@ export async function generateConversationTitleFromSummary(
       },
       {
         signal: abortController.signal,
+        actingUserId,
       },
     );
     return normalizeConversationTitle(response.summary);

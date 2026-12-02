@@ -611,7 +611,12 @@ async function createSession(
     await assertCodexSignedIn(client);
     trace = deps.createTransport
       ? undefined
-      : await traceCodexLaunch(options.traceContext, env, client);
+      : await traceCodexLaunch(
+          options.traceContext,
+          env,
+          client,
+          options.resumeThreadId,
+        );
     if (trace) {
       client.dispose();
       transport = spawnTransport({
@@ -637,6 +642,7 @@ async function createSession(
     const params = options.resumeThreadId
       ? {
           threadId: options.resumeThreadId,
+          model: options.model,
           ...(options.mcpReminder
             ? { developerInstructions: options.mcpReminder }
             : {}),
@@ -648,7 +654,7 @@ async function createSession(
           sandbox: "danger-full-access",
           developerInstructions: options.mcpReminder,
         };
-    response = await client.request(method, { ...params, ...trace?.params });
+    response = await client.request(method, params);
   } catch (error) {
     void trace?.close();
     client.dispose();
@@ -670,7 +676,7 @@ async function createSession(
     client,
     cwd: readString(thread, "cwd") ?? options.cwd,
     parentAgentId: options.parentAgentId,
-    model: options.model,
+    model: readString(response, "model") ?? options.model,
     startLock: Promise.resolve(),
     pendingNotifications,
     idleTimeoutMs: deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
@@ -708,7 +714,6 @@ async function startTurnAttempt(
     threadId: session.threadId,
     input: textInput(prompt),
     cwd: session.cwd,
-    model: session.model,
     approvalPolicy: "never",
     sandboxPolicy: { type: "dangerFullAccess" },
   });
@@ -873,24 +878,28 @@ export async function sendCodexMessage(
 ): Promise<CodexMessageReceipt> {
   const session = await resumeSession(options.threadId, options, deps);
   try {
-    return await withCodexSteerReceipt<CodexMessageReceipt>((delivery) =>
-      withSessionLock(session, async () => {
+    return await withCodexSteerReceipt<CodexMessageReceipt>((delivery) => {
+      const initialTurnId = session.activeTurnId;
+      const queuedReceipt = (turnId: string): CodexMessageReceipt => ({
+        mode: "steered",
+        threadId: session.threadId,
+        turnId,
+        queued: true,
+      });
+      if (initialTurnId) delivery.startWaiting(queuedReceipt(initialTurnId));
+      return withSessionLock(session, async () => {
+        options.signal?.throwIfAborted();
         const activeTurnId = session.activeTurnId;
+        if (delivery.queued && activeTurnId !== initialTurnId)
+          throw new Error("Turn ended before queued message could steer it");
         if (activeTurnId) {
+          delivery.startWaiting(queuedReceipt(activeTurnId));
           try {
-            await delivery.wait(
-              session.client.request("turn/steer", {
-                threadId: session.threadId,
-                expectedTurnId: activeTurnId,
-                input: textInput(options.prompt),
-              }),
-              {
-                mode: "steered",
-                threadId: session.threadId,
-                turnId: activeTurnId,
-                queued: true,
-              },
-            );
+            await session.client.request("turn/steer", {
+              threadId: session.threadId,
+              expectedTurnId: activeTurnId,
+              input: textInput(options.prompt),
+            });
             if (session.activeWaiter?.turnId === activeTurnId) {
               session.activeWaiter.steered = true;
             }
@@ -901,12 +910,15 @@ export async function sendCodexMessage(
             };
           } catch (error) {
             if (delivery.queued) throw error;
+            delivery.stopWaiting();
             await waitForRejectedCodexSteer(session, activeTurnId, error);
           }
         }
+        delivery.stopWaiting();
         options.signal?.throwIfAborted();
         updateExternalTraceTask(session.threadId, options.traceContext);
         await options.beforeStart?.(session.threadId);
+        options.signal?.throwIfAborted();
         const handle = await startTurnUnlocked(
           session,
           options.prompt,
@@ -925,8 +937,8 @@ export async function sendCodexMessage(
           completion: handle.completion,
           interrupt: handle.interrupt,
         };
-      }),
-    );
+      });
+    });
   } catch (error) {
     if (!session.activeTurnId && sessions.get(session.threadId) === session) {
       scheduleIdleSessionCleanup(session);
