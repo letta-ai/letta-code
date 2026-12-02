@@ -75,7 +75,7 @@ export function deriveToolsetFromModel(
     options?.openAICompatibleProxy ||
     isCachedOpenAICompatibleProxyHandle(resolvedModel)
   ) {
-    return "default";
+    return isOpenAIModel(resolvedModel) ? "codex" : "default";
   }
   const effectiveProvider =
     providerType && providerType !== "openai"

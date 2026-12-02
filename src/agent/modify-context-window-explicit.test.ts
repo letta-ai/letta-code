@@ -2,8 +2,14 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Backend } from "@/backend";
 import { __testSetBackend } from "@/backend/backend";
 import { setupRuntimeModelCatalogFixture } from "@/test-utils/runtime-model-catalog";
-import { prepareToolExecutionContextForScope } from "@/tools/toolset";
-import { clearAvailableModelsCache } from "./available-models";
+import {
+  deriveToolsetFromModel,
+  prepareToolExecutionContextForScope,
+} from "@/tools/toolset";
+import {
+  clearAvailableModelsCache,
+  getAvailableModelHandles,
+} from "./available-models";
 import { preservableContextWindow } from "./model";
 import { updateAgentLLMConfig, updateConversationLLMConfig } from "./modify";
 import { prepareResumedAgentModel } from "./resumed-agent-model";
@@ -212,6 +218,34 @@ describe("hosted model settings and resumed toolsets", () => {
       });
 
       expect(prepared.toolset).toBe(toolset);
+    },
+  );
+
+  test.each([
+    ["openai/gpt-4o", "codex"],
+    ["meta/muse-spark-1.3", "default"],
+    ["deepseek/deepseek-v4-pro", "default"],
+  ] as const)(
+    "%s selects %s tools through an OpenAI-compatible proxy",
+    async (handle, toolset) => {
+      useBackend({
+        listedModels: [
+          {
+            handle,
+            provider_type: "openai",
+            provider_category: "byok",
+            model_endpoint: "https://example.openai.azure.com/openai/v1",
+          },
+        ],
+      });
+      expect(
+        deriveToolsetFromModel(handle, "openai", {
+          openAICompatibleProxy: true,
+        }),
+      ).toBe(toolset);
+
+      await getAvailableModelHandles();
+      expect(deriveToolsetFromModel(handle, "openai")).toBe(toolset);
     },
   );
 
