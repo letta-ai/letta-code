@@ -74,8 +74,10 @@ export function getProcessStartTimeSync(pid: number): string | null {
       windowsHide: true,
     });
     const started = stdout.trim();
+    if (!started && process.platform === "win32") console.error("liveness diagnostic: empty stdout");
     return started.length > 0 ? started : null;
-  } catch {
+  } catch (error) {
+    if (process.platform === "win32") console.error("liveness diagnostic:", error);
     return null;
   }
 }

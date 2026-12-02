@@ -1,0 +1,26 @@
+name: Windows liveness diagnostic
+on:
+  push:
+    branches: [diag/windows-liveness-5998]
+permissions:
+  contents: read
+jobs:
+  shard:
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Original shard with child diagnostics
+        shell: bash
+        run: node scripts/run-unit-tests.cjs --shard 2/8 --base 4045e8bb02203b907988be10339b8931a6aad0a0 --head 971b9c638883cda96420583125f1de95c12d0dc8
+      - name: Same shard with the retry from PR 6008
+        if: always()
+        shell: bash
+        run: |
+          git show origin/fix/windows-process-start-time:src/utils/process-liveness.ts > src/utils/process-liveness.ts
+          node scripts/run-unit-tests.cjs --shard 2/8 --base 4045e8bb02203b907988be10339b8931a6aad0a0 --head 971b9c638883cda96420583125f1de95c12d0dc8
