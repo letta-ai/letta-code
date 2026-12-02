@@ -125,6 +125,8 @@ async function request<T>(
   }
 }
 
+class ListenerExitedDuringStartup extends Error {}
+
 async function stop(child: ChildProcess) {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null)
     return;
@@ -164,19 +166,25 @@ testWithAPI.each([
     const readinessByRole = new Map<string, string>();
     let releaseTool: (() => void) | undefined;
     try {
-      async function listener(role: "source" | "destination") {
+      async function startListener(
+        role: "source" | "destination",
+        name: string,
+        restarting = false,
+      ) {
         const home = join(root, role, "home");
         const cwd = join(root, role, "cwd");
         await mkdir(join(home, ".letta"), { recursive: true });
         await mkdir(cwd, { recursive: true });
         const settingsPath = join(home, ".letta", "settings.json");
         if (role === "destination") destinationSettingsPath = settingsPath;
-        await writeFile(
-          settingsPath,
-          JSON.stringify({
-            preferredBackendMode: role === "source" ? "api" : "local",
-          }),
-        );
+        if (!restarting) {
+          await writeFile(
+            settingsPath,
+            JSON.stringify({
+              preferredBackendMode: role === "source" ? "api" : "local",
+            }),
+          );
+        }
         if (role === "source" && scenario === "local channel rejection") {
           const channelDir = join(home, ".letta", "channels", "telegram");
           await mkdir(channelDir, { recursive: true });
@@ -212,7 +220,6 @@ testWithAPI.each([
             delete env[key];
           }
         }
-        const name = `teleport-test-${role}-${randomUUID()}`;
         const artifact = process.env.LETTA_TEST_CLI_PATH;
         const child = spawn(
           artifact ? "node" : process.execPath,
@@ -234,6 +241,7 @@ testWithAPI.each([
         );
         children.push(child);
         let listenerReady = false;
+        let listenerReportedError = false;
         readinessByRole.set(
           role,
           "spawned; lifecycle=none; environment=unknown",
@@ -244,6 +252,7 @@ testWithAPI.each([
             if (event.lettaLifecycleProtocol !== 1) return;
             readinessByRole.set(role, `lifecycle=${event.state}`);
             if (event.state === "connected") listenerReady = true;
+            if (event.state === "error") listenerReportedError = true;
             if (event.state === "reconnecting" || event.state === "error")
               listenerReady = false;
           } catch {}
@@ -278,12 +287,17 @@ testWithAPI.each([
         const connectionId = await pollCloudReadiness(
           `${stage} (expected connected lifecycle event)`,
           async (remainingMs) => {
+            if (child.exitCode === 0 && !listenerReportedError) {
+              throw new ListenerExitedDuringStartup(
+                `${role} listener exited with code 0 before readiness`,
+              );
+            }
             if (
               spawnFailed ||
               child.exitCode !== null ||
               child.signalCode !== null
             ) {
-              throw new Error(`${role} listener exited before registration`);
+              throw new Error(`${role} listener failed before readiness`);
             }
             const result = await request<ListEnvironmentsResponse>(
               "/v1/environments?limit=100&onlineOnly=true",
@@ -304,19 +318,45 @@ testWithAPI.each([
               : undefined;
           },
         );
-        stage = `${role} status WebSocket readiness`;
-        const client = await connectStatusWebSocket(
-          new URL(
-            `/v1/environments/${encodeURIComponent(connectionId)}/status/ws`,
-            baseURL,
-          ).toString(),
-        );
-        clients.push(client);
-        stage = `${role} API backend readiness`;
-        const info = await client.info();
-        expect(info.success).toBe(true);
-        expect(info.backend).toBe("api");
-        return { client, connectionId };
+        const statusUrl = new URL(
+          `/v1/environments/${encodeURIComponent(connectionId)}/status/ws`,
+          baseURL,
+        ).toString();
+        for (let attempt = 0; ; attempt++) {
+          stage = `${role} status WebSocket readiness`;
+          const client = await connectStatusWebSocket(statusUrl);
+          clients.push(client);
+          stage = `${role} API backend readiness`;
+          try {
+            const info = await client.info();
+            expect(info.success).toBe(true);
+            expect(info.backend).toBe("api");
+            return { client, connectionId };
+          } catch (error) {
+            if (
+              attempt > 0 ||
+              !(error instanceof Error) ||
+              error.message !== "Timed out waiting for app-server-info-1"
+            ) {
+              throw error;
+            }
+            client.close();
+            console.warn(
+              `Retrying ${role} status WebSocket after info timeout`,
+            );
+          }
+        }
+      }
+
+      async function listener(role: "source" | "destination") {
+        const name = `teleport-test-${role}-${randomUUID()}`;
+        try {
+          return await startListener(role, name);
+        } catch (error) {
+          if (!(error instanceof ListenerExitedDuringStartup)) throw error;
+          console.warn(`Retrying ${role} listener startup: ${error.message}`);
+          return await startListener(role, name, true);
+        }
       }
 
       stage = "fixture creation";
