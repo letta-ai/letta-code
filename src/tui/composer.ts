@@ -1,55 +1,24 @@
-import {
-  Editor,
-  type EditorOptions,
-  type EditorTheme,
-  getKeybindings,
-  type TUI,
-} from "@earendil-works/pi-tui";
+import { Editor, getKeybindings } from "@earendil-works/pi-tui";
 
 export class ComposerEditor extends Editor {
   onSubmitText?: (text: string) => void;
-
-  constructor(tui: TUI, theme: EditorTheme, options?: EditorOptions) {
-    super(tui, theme, options);
-    this.disableSubmit = true;
-  }
-
-  override handleInput(data: string): void {
+  override handleInput(data: string) {
     if (
-      !data.includes("\x1b[200~") &&
-      getKeybindings().matches(data, "tui.input.submit")
-    ) {
-      const { line, col } = this.getCursor();
-      const current = this.getLines()[line] ?? "";
-      if (col > 0 && current[col - 1] === "\\") {
-        this.disableSubmit = false;
-        try {
-          super.handleInput(data);
-        } finally {
-          this.disableSubmit = true;
-        }
-        return;
-      }
-      if (
-        this.isShowingAutocomplete() &&
-        this.confirmAutocomplete() === "applied"
-      )
-        return;
-      this.onSubmitText?.(this.getExpandedText());
+      data.includes("\x1b[200~") ||
+      !getKeybindings().matches(data, "tui.input.submit")
+    )
+      return super.handleInput(data);
+    const { line, col } = this.getCursor();
+    if (col > 0 && this.getLines()[line]?.[col - 1] === "\\")
+      return super.handleInput(data);
+    if (
+      this.isShowingAutocomplete() &&
+      this.confirmAutocomplete() === "applied"
+    )
       return;
-    }
-    super.handleInput(data);
+    this.onSubmitText?.(this.getExpandedText());
   }
-
-  isEmpty(): boolean {
-    return this.getText().length === 0;
-  }
-
-  takeDraft(): void {
-    this.setText("");
-  }
-
-  restoreDraft(text: string): void {
-    if (this.isEmpty()) this.setText(text);
+  restoreDraft(text: string) {
+    if (!this.getText()) this.setText(text);
   }
 }

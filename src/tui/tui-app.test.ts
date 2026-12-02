@@ -46,7 +46,6 @@ function mount(columns: number, rows: number, patch: Partial<Snapshot> = {}) {
   const app = new TuiApp(session, {
     connectionMode: "embedded",
     terminal,
-    effortCycleEnabled: () => false,
   });
   apps.push(app);
   app.start();
@@ -304,4 +303,12 @@ test("stopping restores the main screen without replaying the transcript", () =>
   const tail = ui.terminal.writes.slice(before).join("");
   expect(tail).toContain("\x1b[?1049l");
   expect(tail).not.toContain("transcript line");
+});
+
+test("blank input resumes a paused queue and trailing whitespace still exits", async () => {
+  const ui = mount(80, 24, { pausedQueueIds: ["q"] });
+  await ui.app.submit("   ");
+  expect(ui.session.sent).toEqual(["/queue resume"]);
+  await ui.app.submit("/exit  \n");
+  expect(ui.exited()).toBe(true);
 });

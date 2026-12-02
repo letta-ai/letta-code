@@ -16,12 +16,3 @@ export function sanitizeLine(value: unknown): string {
     .replace(/\s*\n\s*/g, " ")
     .trim();
 }
-
-export function clipLines(
-  text: string,
-  maxLines: number,
-): { lines: string[]; hidden: number } {
-  const all = text.split("\n");
-  if (all.length <= maxLines) return { lines: all, hidden: 0 };
-  return { lines: all.slice(0, maxLines), hidden: all.length - maxLines };
-}

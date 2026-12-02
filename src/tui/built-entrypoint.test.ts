@@ -70,7 +70,7 @@ describe.skipIf(!bundle)("built letta.js in a real PTY", () => {
               LETTA_SKIP_KEYCHAIN_CHECK: "1",
             }),
             steps: [
-              { waitFor: "shift\\+tab to cycle", timeout: 60000 },
+              { waitFor: "online", timeout: 60000 },
               { wait: 300, snap: "ready" },
               { send: "   /exit" },
               { send: "\r" },

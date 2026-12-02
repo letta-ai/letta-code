@@ -1,20 +1,19 @@
 import { expect, test } from "bun:test";
 import type { TranscriptRow } from "@letta-ai/letta-agent-sdk";
 import { fakeSnapshot } from "@/test-utils/tui-fake-session";
-import { argumentDiffs } from "@/tui/diff-view";
-import { buildMemoryTree } from "@/tui/memory-viewer";
-import type { ToolItem } from "@/tui/presenter";
-import {
-  presentTranscript,
-  submissionIntent,
-  unsupportedCommand,
-} from "@/tui/presenter";
-import { renderToolRow } from "@/tui/tool-row";
+import { unsupportedCommand } from "@/tui/presenter";
+import { MemoryViewer } from "@/tui/session-pickers";
+import { argumentDiffs, toolPanel, transcriptRows } from "@/tui/transcript";
 
-const options = {
-  lifecycle: { finished: new Set<string>(), durations: new Map() },
-  approvedArguments: new Map<string, Record<string, unknown>>(),
-};
+function rendered(
+  state: ReturnType<typeof fakeSnapshot>,
+  approved = new Map<string, Record<string, unknown>>(),
+) {
+  return transcriptRows(state, {}, approved, new Map())
+    .flatMap((c) => c.render(100))
+    .map((s) => Bun.stripANSI(s).trim())
+    .filter(Boolean);
+}
 
 const rows: TranscriptRow[] = [
   { key: "u1", kind: "user", text: "first" },
@@ -23,7 +22,7 @@ const rows: TranscriptRow[] = [
 ];
 
 test("notices keep their position between committed rows", () => {
-  const items = presentTranscript(
+  const items = rendered(
     fakeSnapshot({
       rows,
       committed: 2,
@@ -32,15 +31,14 @@ test("notices keep their position between committed rows", () => {
         { id: "n2", index: 9, text: "dismissed", input: "/memory" },
       ],
     }),
-    options,
   );
-  expect(items.map((item) => item.key)).toEqual([
-    "session-start",
-    "u1",
-    "notice:n1",
-    "a1",
-    "notice:n2",
-    "u2",
+  expect(items).toEqual([
+    "first",
+    "Interrupted",
+    "reply",
+    "/memory",
+    "dismissed",
+    "queued",
   ]);
 });
 
@@ -55,16 +53,10 @@ test("a queued echo is hidden until the server commits it", () => {
       enqueuedAt: "now",
     },
   ];
-  const live = presentTranscript(
-    fakeSnapshot({ rows, committed: 2, queue }),
-    options,
-  );
-  expect(live.some((item) => item.key === "u2")).toBe(false);
-  const committed = presentTranscript(
-    fakeSnapshot({ rows, committed: 3, queue }),
-    options,
-  );
-  expect(committed.some((item) => item.key === "u2")).toBe(true);
+  const live = rendered(fakeSnapshot({ rows, committed: 2, queue }));
+  expect(live.includes("queued")).toBe(false);
+  const committed = rendered(fakeSnapshot({ rows, committed: 3, queue }));
+  expect(committed.includes("queued")).toBe(true);
 });
 
 test("approved arguments replace streamed arguments for the same tool call", () => {
@@ -77,25 +69,12 @@ test("approved arguments replace streamed arguments for the same tool call", () 
     argumentsComplete: true,
     status: "ready",
   };
-  const [, item] = presentTranscript(fakeSnapshot({ rows: [tool] }), {
-    ...options,
-    approvedArguments: new Map([["call", { command: "echo approved" }]]),
-  });
-  expect(item).toMatchObject({
-    kind: "tool",
-    input: { command: "echo approved" },
-  });
-});
-
-test("only an exact /exit exits and an empty submit resumes a paused queue", () => {
-  expect(submissionIntent("/exit", false)).toEqual({ type: "exit" });
-  expect(submissionIntent("/exit  \n", false)).toEqual({ type: "exit" });
-  expect(submissionIntent("  /exit", false)).toMatchObject({
-    type: "send",
-    text: "  /exit",
-  });
-  expect(submissionIntent("   ", true)).toEqual({ type: "resume_queue" });
-  expect(submissionIntent("", false)).toEqual({ type: "none" });
+  const screen = rendered(
+    fakeSnapshot({ rows: [tool] }),
+    new Map([["call", { command: "echo approved" }]]),
+  ).join("\n");
+  expect(screen).toContain("echo approved");
+  expect(screen).not.toContain("streamed");
 });
 
 test("commands the server does not list are reported as unsupported", () => {
@@ -118,17 +97,15 @@ test("commands the server does not list are reported as unsupported", () => {
 });
 
 test("argument diffs come from tool input and never from disk", () => {
-  const [edit] = argumentDiffs("Edit", {
+  const edit = argumentDiffs("Edit", {
     file_path: "/definitely/not/a/real/file.ts",
     old_string: "a\nb",
     new_string: "c",
   });
-  expect(
-    edit && "diff" in edit ? edit.diff.hunks[0]?.lines : undefined,
-  ).toEqual([{ raw: "-a" }, { raw: "-b" }, { raw: "+c" }]);
+  expect(edit).toEqual(["-a", "-b", "+c"]);
 });
 
-test("memory paths build a tree without escaping it", () => {
+test("memory paths remain display-only and cannot inject terminal sequences", () => {
   const entry = (relative_path: string) => ({
     relative_path,
     is_system: false,
@@ -136,41 +113,33 @@ test("memory paths build a tree without escaping it", () => {
     content: "",
     size: 0,
   });
-  const nodes = buildMemoryTree([
-    entry("system/persona.md"),
-    entry("notes/../\x1b[2Jevil.md"),
-    entry("/abs.md"),
-  ]);
-  expect(nodes.map((node) => node.label)).toEqual([
-    "abs.md",
-    "notes/",
-    "../",
-    "evil.md",
-    "system/",
-    "persona.md",
-  ]);
-  expect(nodes.filter((node) => node.entry)).toHaveLength(3);
+  const picker = new MemoryViewer(
+    [
+      entry("system/persona.md"),
+      entry("notes/../\x1b[2Jevil.md"),
+      entry("/abs.md"),
+    ],
+    () => {},
+  );
+  const screen = picker.render(80).join("\n");
+  expect(screen).not.toContain("\x1b[2J");
+  for (const path of ["system/persona.md", "notes/../evil.md", "/abs.md"])
+    expect(screen).toContain(path);
 });
 
 function memoryRead(path: string, content: string, isError = false): string {
-  const item: ToolItem = {
-    kind: "tool",
-    key: "memory-1",
-    row: {
-      key: "memory-1",
-      kind: "tool_call",
-      toolCallId: "memory-1",
-      toolName: "Memory",
-      toolInput: { path },
-      argumentsComplete: true,
-      status: "ready",
-      result: { content, isError },
-    },
-    input: { path },
-    inputComplete: true,
-    live: false,
-  };
-  return Bun.stripANSI(renderToolRow(item, 80, { expanded: false }).join("\n"));
+  const input = { path };
+  const row = {
+    kind: "tool_call",
+    key: "memory",
+    toolName: "Memory",
+    toolCallId: "call",
+    toolInput: input,
+    argumentsComplete: true,
+    status: "ready",
+    result: { content, isError },
+  } as const;
+  return Bun.stripANSI(toolPanel(row, input).render(80).join("\n"));
 }
 
 test("Memory tool reads render as a Read memory summary", () => {
