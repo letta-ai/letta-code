@@ -1,6 +1,8 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, mock, test } from "bun:test";
 import { isAppServerInfoResponseMessage } from "@/types/app-server-info";
+import type { SubagentLaunchResult } from "@/types/subagent-protocol";
 import { buildAppServerInfoResponse } from "./commands/app-server-info";
+import { handleLaunchSubagentCommand } from "./commands/subagents";
 import { parseServerMessage } from "./protocol-inbound";
 import {
   isLaunchSubagentCommand,
@@ -8,6 +10,7 @@ import {
   isSubagentStopCommand,
   toSubagentLaunchArgs,
 } from "./subagent-protocol-inbound";
+import type { ConversationRuntime } from "./types";
 
 const command = {
   type: "launch_subagent" as const,
@@ -185,3 +188,88 @@ describe("subagent control protocol", () => {
     ).toBe(false);
   });
 });
+
+test("launch duplicates share the pending and settled result", async () => {
+  const parent = {
+    agentId: command.runtime.agent_id,
+    conversationId: command.runtime.conversation_id,
+    listener: {
+      bootWorkingDirectory: process.cwd(),
+      workingDirectoryByConversation: new Map(),
+    },
+  } as ConversationRuntime;
+  const pending = Promise.withResolvers<SubagentLaunchResult>();
+  const launch = mock(() => pending.promise);
+
+  const first = handleLaunchSubagentCommand(command, parent, undefined, launch);
+  const duplicate = handleLaunchSubagentCommand(
+    command,
+    parent,
+    undefined,
+    launch,
+  );
+  pending.resolve({
+    success: true,
+    task_id: "worker-task",
+    output_file: "/tmp/worker-output",
+    agent_id: null,
+    conversation_id: null,
+  });
+
+  const response = await first;
+  expect(response.success).toBe(true);
+  expect(await duplicate).toEqual(response);
+  expect(
+    await handleLaunchSubagentCommand(command, parent, undefined, launch),
+  ).toEqual(response);
+  expect(launch).toHaveBeenCalledTimes(1);
+});
+
+test.each(["before launch", "during launch"])(
+  "can retry the same request ID after a connection aborts %s",
+  async (when) => {
+    const cancellation = new AbortController();
+    const connections = new Map([
+      ["first", { cancellation, options: {} }],
+      ["retry", { cancellation: new AbortController(), options: {} }],
+    ]);
+    const parent = {
+      agentId: command.runtime.agent_id,
+      conversationId: command.runtime.conversation_id,
+      listener: {
+        connections,
+        bootWorkingDirectory: process.cwd(),
+        workingDirectoryByConversation: new Map(),
+      },
+    } as unknown as ConversationRuntime;
+    const input = { ...command, request_id: `aborted-launch-${when}` };
+    const launch = mock(
+      async (): Promise<SubagentLaunchResult> => ({
+        success: true,
+        task_id: "worker-task",
+        output_file: "/tmp/worker-output",
+        agent_id: null,
+        conversation_id: null,
+      }),
+    );
+    const reason = new Error("Connection closed");
+    const inFlight = when === "during launch";
+    const pending = Promise.withResolvers<SubagentLaunchResult>();
+    if (inFlight) launch.mockReturnValueOnce(pending.promise);
+    else cancellation.abort(reason);
+
+    const first = handleLaunchSubagentCommand(input, parent, "first", launch);
+    const retry = handleLaunchSubagentCommand(input, parent, "retry", launch);
+    if (inFlight) {
+      cancellation.abort(reason);
+      expect(launch).toHaveBeenCalledTimes(1);
+      pending.reject(reason);
+    }
+    expect(await first).toMatchObject({
+      success: false,
+      error: reason.message,
+    });
+    expect(await retry).toMatchObject({ success: true });
+    expect(launch).toHaveBeenCalledTimes(inFlight ? 2 : 1);
+  },
+);

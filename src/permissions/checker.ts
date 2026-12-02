@@ -227,13 +227,18 @@ function checkPermissionForEngine(
     permissionToolName === toolName
       ? query
       : buildPermissionQuery(originalQueryTool, toolArgs);
-  const matchesRule = (pattern: string, includeOriginal = false): boolean =>
+  const matchesRule = (
+    pattern: string,
+    includeOriginal = false,
+    matchAllShellSegments = false,
+  ): boolean =>
     matchesPattern(
       permissionToolName,
       query,
       pattern,
       workingDirectory,
       engine,
+      matchAllShellSegments,
     ) ||
     (includeOriginal &&
       permissionToolName !== toolName &&
@@ -243,6 +248,7 @@ function checkPermissionForEngine(
         pattern,
         workingDirectory,
         engine,
+        matchAllShellSegments,
       ));
   const trace = createTrace(engine, toolName, canonicalTool, query);
   const sessionRules = sessionPermissions.getRules();
@@ -285,7 +291,7 @@ function checkPermissionForEngine(
 
   if (permissions.deny) {
     for (const pattern of permissions.deny) {
-      const matched = matchesRule(pattern, true);
+      const matched = matchesRule(pattern, true, true);
       traceEvent(trace, "deny-rule", undefined, pattern, matched);
       if (matched) {
         return {
@@ -302,7 +308,7 @@ function checkPermissionForEngine(
 
   const disallowedTools = cliPermissions.getDisallowedTools();
   for (const pattern of disallowedTools) {
-    const matched = matchesRule(pattern, true);
+    const matched = matchesRule(pattern, true, true);
     traceEvent(trace, "cli-disallow-rule", undefined, pattern, matched);
     if (matched) {
       return {
@@ -680,6 +686,7 @@ function matchesPattern(
   pattern: string,
   workingDirectory: string,
   engine: PermissionEngine,
+  matchAllShellSegments: boolean,
 ): boolean {
   const matcherOptions: MatcherOptions =
     engine === "v2"
@@ -690,9 +697,22 @@ function matchesPattern(
     return matchesFilePattern(query, pattern, workingDirectory, matcherOptions);
   }
 
-  const v2ShellTool = engine === "v2" && isShellToolName(toolName);
-  if (toolForMatch === "Bash" || v2ShellTool) {
-    return matchesBashPattern(query, pattern, matcherOptions);
+  const shellTool = isShellToolName(toolName);
+  if (toolForMatch === "Bash" || (engine === "v2" && shellTool)) {
+    return matchesBashPattern(query, pattern, {
+      ...matcherOptions,
+      matchAllShellSegments,
+    });
+  }
+  if (
+    matchAllShellSegments &&
+    shellTool &&
+    matchesBashPattern(query, pattern, {
+      ...matcherOptions,
+      matchAllShellSegments,
+    })
+  ) {
+    return true;
   }
 
   return matchesToolPattern(toolForMatch, pattern, matcherOptions);

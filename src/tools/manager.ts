@@ -1044,7 +1044,7 @@ async function buildToolRegistry(
     );
     let { description } = resolvedAssets;
     const { inputSchema } = resolvedAssets;
-    if (internalName === "Task") {
+    if (internalName === "Task" && inputSchema.properties?.subagent_type) {
       const subagents =
         await getModelFacingSubagentDescriptors(workingDirectory);
       description = injectSubagentsIntoTaskDescription(description, subagents);

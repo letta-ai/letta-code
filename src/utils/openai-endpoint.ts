@@ -1,5 +1,12 @@
 export const OPENAI_COMPATIBLE_PROXY_UPDATE_ARG = "openai_compatible_proxy";
 
+export function isOpenAICompatibleProxyModel(
+  providerType: unknown,
+  proxy: unknown,
+): boolean {
+  return providerType === "openai" && proxy === true;
+}
+
 export function isOfficialOpenAIEndpoint(
   endpoint: string | null | undefined,
 ): boolean {

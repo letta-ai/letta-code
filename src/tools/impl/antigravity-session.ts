@@ -12,6 +12,8 @@ import {
   openAntigravitySession,
   withAntigravityAcp,
 } from "./antigravity-acp";
+import { traceAntigravityLaunch } from "./external-llm-trace-launch";
+import type { ExternalTraceContext } from "./external-llm-trace-session";
 import {
   type ExternalWorkerListeners,
   emitProgress,
@@ -33,6 +35,7 @@ const sessions = new Map<string, ActiveSession>();
 const sessionPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 
 interface Options extends ExternalWorkerListeners {
+  traceContext?: ExternalTraceContext;
   cwd: string;
   parentAgentId: string;
   parentConversationId?: string;
@@ -121,6 +124,7 @@ export async function runAntigravityTurn(
   let sessionId = options.resumeSessionId;
   const state: ActiveSession = { queue: [], closing: false };
   const { signal } = options;
+  let trace: Awaited<ReturnType<typeof traceAntigravityLaunch>>;
   try {
     signal?.throwIfAborted();
     const unrestricted =
@@ -138,7 +142,14 @@ export async function runAntigravityTurn(
       };
     }
 
-    return await withAntigravityAcp(options.cwd, env, async (client) => {
+    const launchEnv = { ...env };
+    trace = await traceAntigravityLaunch(
+      options.traceContext,
+      launchEnv,
+      sessionId,
+    );
+    signal?.throwIfAborted();
+    return await withAntigravityAcp(options.cwd, launchEnv, async (client) => {
       const { setup, liveSteering, canClose } = await openAntigravitySession(
         client,
         options.cwd,
@@ -154,6 +165,7 @@ export async function runAntigravityTurn(
       )
         throw new Error("Invalid Antigravity conversation ID");
       sessionId = id;
+      trace?.setSessionId(id);
 
       let cancelTimer: ReturnType<typeof setTimeout> | undefined;
       let rejectCancelled: (reason: unknown) => void = () => {};
@@ -357,7 +369,16 @@ export async function runAntigravityTurn(
   } finally {
     if (sessionId && sessions.get(sessionId) === state)
       sessions.delete(sessionId);
+    await trace?.close().catch(() => {});
   }
+}
+
+export function hasActiveAntigravityTurn(
+  parentAgentId: string,
+  sessionId: string,
+): boolean {
+  requireOwner(sessionId, parentAgentId);
+  return sessions.has(sessionId);
 }
 
 export function sendAntigravityMessage(

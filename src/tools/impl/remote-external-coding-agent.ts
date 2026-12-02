@@ -331,6 +331,20 @@ class RemoteSubagentFollower {
     return page;
   }
 
+  hasSnapshot(): boolean {
+    return this.latest !== undefined;
+  }
+
+  sync(client: AppServerClient) {
+    return client.sync({
+      runtime: {
+        agent_id: this.scope.agentId,
+        conversation_id: this.scope.conversationId,
+      },
+      recover_approvals: false,
+    });
+  }
+
   latestAgentId(): string | undefined {
     return this.latest?.agent_id ?? undefined;
   }
@@ -428,16 +442,7 @@ class RemoteSubagentFollower {
               throw new Error("Stopped following the subagent");
             }
             this.attach(client);
-            await this.untilStopped(
-              client.sync({
-                runtime: {
-                  agent_id: this.scope.agentId,
-                  conversation_id: this.scope.conversationId,
-                },
-                recover_approvals: false,
-              }),
-              signal,
-            );
+            await this.untilStopped(this.sync(client), signal);
             failedReconnects = 0;
             disconnectedSince = undefined;
           } catch (error) {
@@ -545,9 +550,9 @@ export async function launchRemoteExternalCodingAgent(
     return next;
   };
   let follower = createFollower();
-  const launch = () =>
+  const launch = (requestId = `launch-subagent-${randomUUID()}`) =>
     client.launchSubagent({
-      request_id: `launch-subagent-${randomUUID()}`,
+      request_id: requestId,
       runtime: {
         agent_id: parentScope.agentId,
         conversation_id: parentScope.conversationId,
@@ -573,32 +578,51 @@ export async function launchRemoteExternalCodingAgent(
       notify: "caller",
     });
 
-  let launched: Awaited<ReturnType<AppServerClient["launchSubagent"]>>;
+  const requestId = `launch-subagent-${randomUUID()}`;
+  let launched:
+    | Awaited<ReturnType<AppServerClient["launchSubagent"]>>
+    | undefined;
   try {
     try {
-      launched = await launch();
+      launched = await launch(requestId);
     } catch (error) {
       follower.close();
       let resolved: Awaited<ReturnType<typeof resolveComputer>>;
       try {
-        resolved = await resolveComputer(
-          isCloudEnvironmentSelector(computer) ? deviceId : computer,
-          parentScope,
-        );
+        if (isCloudEnvironmentSelector(computer)) {
+          const environment = await getEnvironmentConnection(deviceId);
+          if (!isEnvironmentOnline(environment) || !environment.connectionId)
+            throw new Error(`Computer "${deviceId}" is offline`);
+          resolved = { connectionId: environment.connectionId, environment };
+        } else {
+          resolved = await resolveComputer(computer, parentScope);
+        }
       } catch (resolveError) {
         if (/\boffline\b/i.test(errorMessage(resolveError)))
           throw new Error(
             `${computer} disconnected during the launch: ${errorMessage(resolveError)}`,
           );
-        throw resolveError;
+        throw error;
       }
-      if (resolved.connectionId === connectionId) throw error;
-      const outdated = configureComputer(resolved);
-      if (outdated) throw new Error(outdated);
-      params.signal?.throwIfAborted();
-      client = await connect();
-      follower = createFollower();
-      launched = await launch();
+      if (resolved.connectionId === connectionId) {
+        if (errorMessage(error) !== "App-server socket closed") throw error;
+        client = await connectRemoteWorkerWithRetry(connect, params.signal);
+        follower = createFollower();
+        const synced = await follower.sync(client);
+        params.signal?.throwIfAborted();
+        if (!synced.success)
+          throw new Error(
+            synced.error ?? "Could not recover remote launch state",
+          );
+        if (!follower.hasSnapshot()) launched = await launch(requestId);
+      } else {
+        const outdated = configureComputer(resolved);
+        if (outdated) throw new Error(outdated);
+        params.signal?.throwIfAborted();
+        client = await connect();
+        follower = createFollower();
+        launched = await launch();
+      }
     }
   } catch (error) {
     follower.close();
@@ -607,7 +631,7 @@ export async function launchRemoteExternalCodingAgent(
       `Couldn't launch ${type} on ${computer}: ${errorMessage(error)}`,
     );
   }
-  if (!launched.success) {
+  if (launched && !launched.success) {
     follower.close();
     return fail(
       "launch_rejected",
@@ -627,7 +651,7 @@ export async function launchRemoteExternalCodingAgent(
       ? formatExternalCodingAgentId(parsed.type, parsed.sessionId, deviceId)
       : null;
   };
-  const launchedAgentId = qualify(launched.agent_id);
+  const launchedAgentId = qualify(launched?.agent_id);
   const qualifiedAgentId = supportsSteering
     ? (launchedAgentId ??
       qualify(await follower.waitForAgentId(deps.agentIdWaitMs ?? 2_000)))

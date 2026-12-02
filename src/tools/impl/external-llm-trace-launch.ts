@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import {
   createTraceSession,
   type ExternalTraceContext,
@@ -30,6 +31,24 @@ export async function traceClaudeLaunch(
       await Promise.all([direct.close(), managed?.close()]);
     },
   };
+}
+
+export async function traceAntigravityLaunch(
+  context: ExternalTraceContext | undefined,
+  env: NodeJS.ProcessEnv,
+  sessionId?: string,
+  createTrace: typeof createTraceSession = createTraceSession,
+) {
+  if (!env.GEMINI_API_KEY) return undefined;
+  const trace = await createTrace(
+    "antigravity",
+    context,
+    env,
+    env.GOOGLE_GEMINI_BASE_URL ?? "https://generativelanguage.googleapis.com",
+    sessionId ?? randomUUID(),
+  );
+  if (trace) env.GOOGLE_GEMINI_BASE_URL = trace.url;
+  return trace;
 }
 
 interface ConfigClient {

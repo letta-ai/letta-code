@@ -9,12 +9,21 @@ export interface TempGitRepo {
   cleanup: () => void;
 }
 
+export function runTestGit(cwd: string, args: string[]): string {
+  return execFileSync("git", ["-C", cwd, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+    env: {
+      ...process.env,
+      GIT_TERMINAL_PROMPT: "0",
+      GCM_INTERACTIVE: "never",
+    },
+  }).trim();
+}
+
 export function initGitRepo(dir: string): TempGitRepo {
-  const git = (...args: string[]): string =>
-    execFileSync("git", ["-C", dir, ...args], {
-      encoding: "utf8",
-      stdio: ["ignore", "pipe", "pipe"],
-    }).trim();
+  const git = (...args: string[]): string => runTestGit(dir, args);
   git("init", "-q", "-b", "main");
   git("config", "user.name", "Letta Test");
   git("config", "user.email", "test@example.test");

@@ -43,6 +43,7 @@ import { edit } from "./impl/edit";
 import { enter_worktree } from "./impl/enter-worktree";
 import { exec_command, write_stdin } from "./impl/exec-command";
 import { exit_worktree } from "./impl/exit-worktree";
+import { EXTERNAL_CODING_AGENT_TYPES } from "./impl/external-coding-agent";
 import { glob } from "./impl/glob";
 import { grep } from "./impl/grep";
 import { list_agents } from "./impl/list-agents";
@@ -57,6 +58,7 @@ import { set_working_directory } from "./impl/set-working-directory";
 import { skill } from "./impl/skill";
 import { resolveSubagentComputer } from "./impl/subagent-computer";
 import { task } from "./impl/task";
+import { isExternalAgentHarnessOnly } from "./impl/task-agent-selection";
 import { task_create } from "./impl/task-create";
 import { task_get } from "./impl/task-get";
 import { task_list } from "./impl/task-list";
@@ -130,7 +132,25 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
     config: { fork: false, launchProfile: "default" },
     env,
   });
-  if (!computer) return TaskSchema;
+  const externalOnly = isExternalAgentHarnessOnly(env);
+  const { subagent_type: _preset, ...externalProperties } =
+    TaskSchema.properties;
+  const schema = externalOnly
+    ? {
+        ...TaskSchema,
+        required: [...TaskSchema.required, "harness"],
+        properties: {
+          ...externalProperties,
+          harness: {
+            ...externalProperties.harness,
+            enum: [...EXTERNAL_CODING_AGENT_TYPES],
+            description:
+              "The external harness that executes the task. It must be installed on the computer.",
+          },
+        },
+      }
+    : TaskSchema;
+  if (!computer) return schema;
 
   const destination =
     computer.toLowerCase() === "cloud"
@@ -138,12 +158,12 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
       : `the connected computer ${JSON.stringify(computer)}; unless that is this machine, this machine's files are unavailable there`;
 
   return {
-    ...TaskSchema,
+    ...schema,
     properties: {
-      ...TaskSchema.properties,
+      ...schema.properties,
       computer: {
         ...TaskSchema.properties.computer,
-        description: `Omitting computer sends subagents to ${destination}. memory and recall subagents always stay on this machine. Pass "local" to stay on this machine, "cloud" for a fresh Cloud sandbox, or a connected computer ID or name. Prefer a stable device ID or computer name; ephemeral connection IDs are also supported to pin a specific listener. Fails fast if the device is offline or does not support routing.`,
+        description: `Omitting computer sends subagents to ${destination}.${externalOnly ? "" : " memory and recall subagents always stay on this machine."} Pass "local" to stay on this machine, "cloud" for a fresh Cloud sandbox, or a connected computer ID or name. Prefer a stable device ID or computer name; ephemeral connection IDs are also supported to pin a specific listener. Fails fast if the device is offline or does not support routing.`,
       },
     },
   };

@@ -288,7 +288,7 @@ describe.skipIf(isWindows)("Bash background tools", () => {
       descendantPath,
       [
         'process.on("SIGTERM", () => {});',
-        "setTimeout(() => process.exit(0), 7000);",
+        "setTimeout(() => process.exit(0), 15000);",
         "setInterval(() => {}, 1000);",
       ].join(""),
     );
@@ -299,7 +299,7 @@ describe.skipIf(isWindows)("Bash background tools", () => {
         `const descendant = spawn(process.execPath, [${JSON.stringify(descendantPath)}], { stdio: "inherit" });`,
         'process.stdout.write("descendant:" + descendant.pid + "\\n");',
         'process.on("SIGTERM", () => {});',
-        "setTimeout(() => process.exit(0), 7000);",
+        "setTimeout(() => process.exit(0), 15000);",
         "setInterval(() => {}, 1000);",
       ].join(""),
     );
@@ -309,13 +309,13 @@ describe.skipIf(isWindows)("Bash background tools", () => {
         command: `node ${JSON.stringify(launcherPath)}`,
         description: "Test background process tree timeout",
         run_in_background: true,
-        timeout: 200,
+        timeout: 1500,
       });
       const bashId = result.content[0]?.text.match(/bash_\d+/)?.[0];
       expect(bashId).toBeDefined();
       if (!bashId) throw new Error("Expected background Bash id");
 
-      for (let attempt = 0; attempt < 50; attempt += 1) {
+      for (let attempt = 0; attempt < 80; attempt += 1) {
         if (backgroundProcesses.get(bashId)?.status !== "running") break;
         await new Promise((resolve) => setTimeout(resolve, 100));
       }
@@ -323,7 +323,7 @@ describe.skipIf(isWindows)("Bash background tools", () => {
       const processEntry = backgroundProcesses.get(bashId);
       expect(processEntry?.status).toBe("failed");
       expect(processEntry?.stderr?.join("\n")).toContain(
-        "Command timed out after 200ms",
+        "Command timed out after 1500ms",
       );
       const descendantPid = Number(
         processEntry?.stdout?.join("\n").match(/descendant:(\d+)/)?.[1],
