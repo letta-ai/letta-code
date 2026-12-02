@@ -19,8 +19,16 @@ export interface NotificationScope {
 
 export interface TaskNotification {
   taskId: string;
-  status: "completed" | "failed" | "running" | "timed_out";
+  seq?: number;
+  status:
+    | "completed"
+    | "failed"
+    | "running"
+    | "waiting"
+    | "stopped"
+    | "timed_out";
   summary: string;
+  waitingOn?: string[];
   result: string;
   outputFile?: string;
   usage?: {
@@ -92,8 +100,14 @@ function taskNotificationEnvelope(
     ? `\n<transcript>${escapeXml(notification.outputFile)}</transcript>`
     : "";
 
+  const seqBlock =
+    notification.seq === undefined ? "" : `\n<seq>${notification.seq}</seq>`;
+  const waitingBlock = (notification.waitingOn ?? [])
+    .map((job) => `\n<waiting-on>${escapeXml(job)}</waiting-on>`)
+    .join("");
+
   return {
-    open: `${TASK_NOTIFICATION_OPEN}\n<task-id>${escapeXml(notification.taskId)}</task-id>\n<status>${notification.status}</status>\n<summary>${escapedSummary}</summary>\n<result>`,
+    open: `${TASK_NOTIFICATION_OPEN}\n<task-id>${escapeXml(notification.taskId)}</task-id>${seqBlock}\n<status>${notification.status}</status>\n<summary>${escapedSummary}</summary>${waitingBlock}\n<result>`,
     close: `</result>${usageBlock}${transcriptBlock}\n${TASK_NOTIFICATION_CLOSE}`,
   };
 }

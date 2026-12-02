@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
 
 type TimerHandle = ReturnType<typeof setTimeout>;
@@ -68,6 +69,7 @@ export interface BackgroundTask {
   cleanupTimer?: TimerHandle;
   runtimeScope?: BackgroundRuntimeScope;
   actingUserId?: string | null;
+  lifecycle?: SubagentLifecycle;
 }
 
 export const backgroundProcesses = new Map<string, BackgroundProcess>();

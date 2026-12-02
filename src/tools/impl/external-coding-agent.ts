@@ -4,6 +4,7 @@ import { ACTING_USER_ID_ENV } from "@/agent/acting-user";
 import { getConversationId } from "@/agent/context";
 import { buildParentMemoryNote } from "@/agent/parent-memory-note";
 import type { SubagentConfig, SubagentResult } from "@/agent/subagents";
+import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { getCurrentSubagentDepth } from "@/agent/subagents/subagent-depth";
 import {
   spawnManagedWorkloadProcess,
@@ -82,6 +83,7 @@ export interface ExternalCodingAgentRunOptions extends ExternalWorkerListeners {
   mcpReminder?: string;
   signal?: AbortSignal;
   onStarted?: (agentId: string) => void;
+  lifecycle?: SubagentLifecycle;
 }
 
 export interface ExternalCodingAgentCommand {
@@ -800,6 +802,8 @@ export async function runExternalCodingAgent(
             onText: options.onText,
             onToolResult: options.onToolResult,
             onReasoning: options.onReasoning,
+            lifecycle: options.lifecycle,
+            scrubText: (text) => scrubSecretsFromString(text, secretEnv),
           },
           { env },
         ),
