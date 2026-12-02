@@ -13,8 +13,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { APIError } from "@letta-ai/letta-client/error";
 import WebSocket from "ws";
+import * as attachedRepositories from "@/agent/attached-repositories";
 import type { ResumeData } from "@/agent/check-approval";
 import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
+import { invalidateAttachedRepositoriesCache } from "@/agent/shared-memory-skills";
 import { STALE_APPROVAL_RECOVERY_DENIAL_REASON } from "@/agent/turn-recovery-policy";
 import { getChannelRegistry } from "@/channels/registry";
 import { getReflectionTranscriptState } from "@/cli/helpers/reflection-transcript";
@@ -402,19 +404,21 @@ const originalGetLocalProjectSettings = settingsManager.getLocalProjectSettings;
 const originalGetSettings = settingsManager.getSettings;
 const originalTranscriptRoot = process.env.LETTA_TRANSCRIPT_ROOT;
 let testTranscriptRoot: string | null = null;
-
 describe("listen-client multi-worker concurrency", () => {
+  let repositoryListSpy: ReturnType<typeof spyOn>;
   let repositorySyncSpy: ReturnType<typeof spyOn>;
   beforeEach(async () => {
+    invalidateAttachedRepositoriesCache();
+    repositoryListSpy = spyOn(
+      attachedRepositories,
+      "listAttachedAgentRepositories",
+    ).mockResolvedValue([]);
     repositorySyncSpy = spyOn(
       memoryPostTurnSync,
       "syncAttachedRepositoriesAfterTurn",
     ).mockResolvedValue([]);
-    testTranscriptRoot = await mkdtemp(
-      join(tmpdir(), "letta-listen-transcript-"),
-    );
+    testTranscriptRoot = await mkdtemp(join(tmpdir(), "letta-listen-"));
     process.env.LETTA_TRANSCRIPT_ROOT = testTranscriptRoot;
-
     sharedReminderProviders["session-context"] = async () => null;
     sharedReminderProviders["agent-info"] = async () => null;
     (settingsManager as typeof settingsManager).getSettings = (() =>
@@ -425,7 +429,6 @@ describe("listen-client multi-worker concurrency", () => {
       >) as typeof settingsManager.getSettings;
     (settingsManager as typeof settingsManager).getLocalProjectSettings = () =>
       ({}) as ReturnType<typeof settingsManager.getLocalProjectSettings>;
-
     queueSkillContent("__test-cleanup__", "__test-cleanup__");
     injectQueuedSkillContent([]);
     agentModelById.clear();
@@ -452,8 +455,8 @@ describe("listen-client multi-worker concurrency", () => {
     drainHandlers.clear();
     __listenClientTestUtils.setActiveRuntime(null);
   });
-
   afterEach(() => {
+    repositoryListSpy.mockRestore();
     repositorySyncSpy.mockRestore();
     sharedReminderProviders["session-context"] = origSessionContext;
     sharedReminderProviders["agent-info"] = origAgentInfo;
@@ -465,7 +468,6 @@ describe("listen-client multi-worker concurrency", () => {
     clearSecretsCache("agent-secret-payload");
     clearTools();
   });
-
   afterEach(async () => {
     if (originalTranscriptRoot === undefined) {
       delete process.env.LETTA_TRANSCRIPT_ROOT;
@@ -477,12 +479,10 @@ describe("listen-client multi-worker concurrency", () => {
       testTranscriptRoot = null;
     }
   });
-
   afterEach(() => {
     permissionMode.reset();
     __listenClientTestUtils.setActiveRuntime(null);
   });
-
   afterEach(async () => {
     const registry = getChannelRegistry();
     if (registry) {
