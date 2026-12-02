@@ -635,3 +635,31 @@ test("the editor embeds the shared context-tier spinner and removes it when idle
   ui.session.update({ turnActive: false });
   expect((await ui.screen()).join("\n")).not.toContain("Test Agent is ");
 });
+
+test("the visible startup header owns its trailing spacer for every first entry", async () => {
+  const ui = mount(86, 32, { resumedHistory: true });
+  const entries: TranscriptRow[] = [
+    { key: "u", kind: "user", text: "First user" },
+    { key: "a", kind: "assistant", text: "First assistant" },
+    {
+      key: "t",
+      kind: "tool_call",
+      toolName: "Bash",
+      toolCallId: "t",
+      toolInput: { command: "pwd" },
+      argumentsComplete: true,
+      status: "ready",
+    },
+  ];
+  for (const entry of entries) {
+    ui.session.setRows([entry]);
+    const screen = await ui.screen();
+    const headerEnd =
+      screen.findIndex((line) => line.includes("Letta Code")) + 3;
+    const firstText = screen.findIndex((line) =>
+      line.includes(entry.kind === "tool_call" ? "$ pwd" : entry.text),
+    );
+    // User and tool panels also have one colored padding row inside their box.
+    expect(firstText - headerEnd).toBe(entry.kind === "tool_call" ? 4 : 3);
+  }
+});

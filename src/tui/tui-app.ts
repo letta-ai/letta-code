@@ -3,8 +3,10 @@ import { WorkingStatusIndicator } from "@earendil-works/pi-coding-agent/dist/mod
 
 import {
   type Component,
+  Container,
   ProcessTerminal,
   ScrollView,
+  Spacer,
   type Terminal,
   TuiAltScreen,
   truncateToWidth,
@@ -141,7 +143,10 @@ export class TuiApp {
         ? ["", ...rows.map(sanitizeLine).map(theme.dim)]
         : [];
     });
-    const welcome = lines(() => this.welcomeLines());
+    const welcome = new Container();
+    welcome.addChild(new Spacer(1));
+    welcome.addChild(lines(() => this.welcomeLines()));
+    welcome.addChild(new Spacer(1));
     this.transcript = new Transcript(
       welcome,
       live,
@@ -236,11 +241,7 @@ export class TuiApp {
       (row, at) =>
         ` ${row.replace(/[DF]/g, (cell) => theme.hex(cell === "F" ? "#8C8CF9" : "#7272E5", " "))}  ${info[at - 1] ?? ""}`,
     );
-    return [
-      "",
-      ...logo,
-      ...this.notices.map((text) => theme.warning(` ${text}`)),
-    ];
+    return [...logo, ...this.notices.map((text) => theme.warning(` ${text}`))];
   }
 
   private queueLines(): string[] {
