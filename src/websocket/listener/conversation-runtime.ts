@@ -45,9 +45,6 @@ import type {
   ListenerRuntime,
 } from "./types";
 
-const discardQueuedItem = (runtime: ConversationRuntime, item: QueueItem) => {
-  runtime.queuedMessagesByItemId.delete(item.id);
-};
 function itemIdentities(
   runtime: ConversationRuntime,
   items: readonly QueueItem[],
@@ -214,6 +211,8 @@ function queueRemovalTransition(
     client_message_id: item.clientMessageId ?? `cm-${item.id}`,
     disposition,
     source: item.source,
+    ...(item.kind === "message" &&
+      item.routingContext && { routing_context: item.routingContext }),
   };
 }
 export function ensureConversationQueueRuntime(
@@ -264,13 +263,8 @@ export function ensureConversationQueueRuntime(
       },
       onCleared: (reason, _clearedCount, items) => {
         runtime.pendingTurns = 0;
-        if (reason === "shutdown") {
-          for (const item of items) {
-            runtime.queuedMessagesByItemId.delete(item.id);
-          }
-        } else {
-          for (const item of items) discardQueuedItem(runtime, item);
-        }
+        for (const item of items)
+          runtime.queuedMessagesByItemId.delete(item.id);
         scheduleQueueEmit(
           listener,
           getQueueItemsScope(items),
@@ -281,7 +275,7 @@ export function ensureConversationQueueRuntime(
       },
       onDropped: (item, _reason, queueLen) => {
         runtime.pendingTurns = queueLen;
-        discardQueuedItem(runtime, item);
+        runtime.queuedMessagesByItemId.delete(item.id);
         scheduleQueueEmit(listener, getQueueItemScope(item), [
           queueRemovalTransition(item, "cancelled"),
         ]);
@@ -289,7 +283,7 @@ export function ensureConversationQueueRuntime(
       },
       onRemoved: (item, queueLen) => {
         runtime.pendingTurns = queueLen;
-        discardQueuedItem(runtime, item);
+        runtime.queuedMessagesByItemId.delete(item.id);
         scheduleQueueEmit(listener, getQueueItemScope(item), [
           queueRemovalTransition(item, "cancelled"),
         ]);

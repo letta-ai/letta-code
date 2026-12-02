@@ -14,6 +14,7 @@ import {
   resolveTurnToolSelection,
   type TurnToolSelection,
 } from "@/tools/tool-policy";
+import type { InputCreateMessagePayload } from "@/types/input-create-message";
 import type {
   ExternalToolCallCancelMessage,
   ExternalToolCallRequestMessage,
@@ -36,7 +37,7 @@ import type {
 
 const EXTERNAL_TOOL_CALL_TIMEOUT_MS = 5 * 60 * 1000;
 interface RuntimeToolRegistration {
-  hash?: string;
+  inputTools?: NonNullable<InputCreateMessagePayload["external_tools"]>;
   controllerId: ListenerConnectionId;
   connectionId: ListenerConnectionId;
   runtimeKey: string;
@@ -407,7 +408,7 @@ export function registerRuntimeExternalTools(
   const runtimeKey = getRuntimeKey(runtimeScope);
   const legacyKey = createConnectionRequestKey(connectionId, runtimeKey);
   const inline = registeredTools.get(runtimeKey);
-  if (hash !== undefined && inline?.hash === hash) {
+  if (hash !== undefined && inline?.inputTools?.hash === hash) {
     inline.controllerId = connectionId;
     return;
   }
@@ -445,7 +446,10 @@ export function registerRuntimeExternalTools(
       runtimeKey,
       tools,
       toolPolicy,
-      hash,
+      inputTools:
+        hash === undefined
+          ? undefined
+          : { hash, tools: resolvedGroups.flatMap((group) => group.tools) },
       sequence: ++nextRegistrationSequence,
     };
     registeredTools.set(registrationScope, registration);
@@ -453,6 +457,14 @@ export function registerRuntimeExternalTools(
       if (tool.registrationKey)
         controllers.set(tool.registrationKey, registration);
   }
+}
+
+export function getInputExternalTools(
+  runtime: ListenerRuntime,
+  scope: RuntimeScope<string | null>,
+) {
+  return registeredToolsByRuntime.get(runtime)?.get(getRuntimeKey(scope))
+    ?.inputTools;
 }
 
 export function recordRuntimeSubmittingConnection(
@@ -648,7 +660,7 @@ export function rejectPendingExternalToolCallsForConnection(
   const controllers = getConnectionIdsByRegistrationKey(runtime);
   for (const [registrationScope, registration] of registeredTools) {
     if (
-      registration.hash !== undefined ||
+      registration.inputTools !== undefined ||
       registration.connectionId !== connectionId
     ) {
       continue;

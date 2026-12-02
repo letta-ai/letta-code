@@ -7,12 +7,14 @@ import {
 } from "./input-disposition";
 import { hasLiveAcceptedInputOwnerWithOriginatorRetirement } from "./input-disposition-ownership";
 import { rollbackInputDisposition } from "./input-disposition-rollback";
+import { restoreInputRuntimeState } from "./input-runtime-state";
 import {
   buildTeleportContinuationMessages,
   clearExpectedInboundTeleport,
   clearPriorReadyTeleports,
   isInboundTeleportExpected,
 } from "./teleport";
+import type { ListenerTransport } from "./transport";
 import type { handleIncomingMessage } from "./turn";
 import type {
   ConversationRuntime,
@@ -29,7 +31,7 @@ export type AcknowledgeInput = (
   mayRecreateOwner?: () => boolean,
 ) => void;
 
-export function admitTeleportContinueInput(params: {
+export async function admitTeleportContinueInput(params: {
   listener: ListenerRuntime;
   scopedRuntime: ConversationRuntime;
   connectionId: ListenerConnectionId;
@@ -44,8 +46,10 @@ export function admitTeleportContinueInput(params: {
     task: () => Promise<void>,
   ) => void;
   processIncomingMessage: typeof handleIncomingMessage;
+  socket?: ListenerTransport;
+  subscribeToScope?: () => void;
   commitDisposition?: typeof commitInputDisposition;
-}): void {
+}): Promise<void> {
   const {
     listener,
     scopedRuntime,
@@ -55,6 +59,8 @@ export function admitTeleportContinueInput(params: {
     payload,
     acknowledgeInput,
   } = params;
+  while (scopedRuntime.applyingInputSettings)
+    await scopedRuntime.applyingInputSettings.catch(() => {});
   const teleportId = payload.teleport_id;
   if (
     isInboundTeleportExpected(scopedRuntime) &&
@@ -71,6 +77,7 @@ export function admitTeleportContinueInput(params: {
     teleportInputIdentity(teleportId),
   );
   if (admission.kind === "duplicate") {
+    params.subscribeToScope?.();
     acknowledgeInput(true, undefined, admission.disposition, "refresh", () =>
       hasLiveAcceptedInputOwnerWithOriginatorRetirement(
         scopedRuntime,
@@ -94,6 +101,38 @@ export function admitTeleportContinueInput(params: {
       acknowledgeInput(false, "Destination runtime is already processing");
       return;
     }
+    const continuation = payload.continuation;
+    if (continuation?.runtime_settings || continuation?.external_tools) {
+      try {
+        const applying = restoreInputRuntimeState(
+          scopedRuntime,
+          connectionId,
+          params.socket ?? getOrCreateProcessTransport(listener),
+          continuation,
+        );
+        if (applying) await applying;
+      } catch (error) {
+        rollbackInputDisposition(scopedRuntime, reservation);
+        acknowledgeInput(
+          false,
+          error instanceof Error ? error.message : String(error),
+        );
+        return;
+      }
+    }
+    if (
+      scopedRuntime.isProcessing ||
+      (isInboundTeleportExpected(scopedRuntime) &&
+        scopedRuntime.expectedTeleportId !== teleportId)
+    ) {
+      rollbackInputDisposition(scopedRuntime, reservation);
+      acknowledgeInput(
+        false,
+        "Destination is no longer available for this handoff",
+      );
+      return;
+    }
+    params.subscribeToScope?.();
     clearPriorReadyTeleports({
       listener,
       agentId,
@@ -106,6 +145,9 @@ export function admitTeleportContinueInput(params: {
       connectionId,
       agentId,
       conversationId,
+      ...(continuation?.routing_contexts && {
+        routingContexts: continuation.routing_contexts,
+      }),
       clientPreferences: payload.client_preferences,
       ...(params.originatorSuperRunId
         ? { mcpOriginatorSuperRunId: params.originatorSuperRunId }

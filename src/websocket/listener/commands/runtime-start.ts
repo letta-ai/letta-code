@@ -52,6 +52,11 @@ import type {
   SafeSocketSend,
 } from "./types";
 
+type RuntimeSettingsContext = {
+  runtime: ListenerRuntime;
+  socket: import("@/websocket/listener/transport").ListenerTransport;
+};
+
 type RuntimeStartScope = RuntimeScope<string | null>;
 
 type ReplaySyncStateForRuntime = (
@@ -351,7 +356,7 @@ async function applyRuntimeStartConversationSourceTags(
 
 async function applyRuntimeStartState(
   parsed: InputRuntimeSettings,
-  context: Pick<RuntimeStartCommandContext, "runtime" | "socket">,
+  context: RuntimeSettingsContext,
   scope: RuntimeStartScope,
   scopedRuntime: ConversationRuntime,
 ): Promise<void> {
@@ -463,7 +468,7 @@ async function applyRuntimeStartState(
 
 export async function applyInputRuntimeSettings(
   settings: InputRuntimeSettings,
-  context: Pick<RuntimeStartCommandContext, "runtime" | "socket">,
+  context: RuntimeSettingsContext,
   scope: RuntimeStartScope,
   scopedRuntime: ConversationRuntime,
 ): Promise<void> {

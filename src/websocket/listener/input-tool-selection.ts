@@ -15,7 +15,7 @@ export function isClientToolsetConfig(
   );
 }
 
-export function getInputToolSelectionError(
+export function getInputRuntimeStateError(
   payload: Record<string, unknown>,
 ): string | null {
   const tools = payload.external_tools;
@@ -31,6 +31,14 @@ export function getInputToolSelectionError(
     !isInputRuntimeSettings(payload.runtime_settings)
   )
     return "Protocol violation: invalid input.payload.runtime_settings";
+  return null;
+}
+
+export function getInputToolSelectionError(
+  payload: Record<string, unknown>,
+): string | null {
+  const stateError = getInputRuntimeStateError(payload);
+  if (stateError) return stateError;
   if (
     payload.routing_context !== undefined &&
     !isObjectRecord(payload.routing_context)

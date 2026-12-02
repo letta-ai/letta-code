@@ -517,7 +517,7 @@ test("fresh teleport accept is refresh-only with no recreate hatch; duplicate ca
   expect(duplicate?.mayRecreateOwner).toEqual(expect.any(Function));
 });
 
-test("expected teleport id survives mismatches and failed durable admission", () => {
+test("expected teleport id survives mismatches and failed durable admission", async () => {
   const listener = createRuntime();
   const runtime = getOrCreateScopedRuntime(
     listener,
@@ -566,7 +566,7 @@ test("expected teleport id survives mismatches and failed durable admission", ()
   expect(runtime.expectedTeleportId).toBe("teleport-b");
   expect(acknowledgements.at(-1)).toMatchObject({ accepted: false });
 
-  expect(() =>
+  await expect(
     admitTeleportContinueInput({
       ...base,
       payload: payload("teleport-b"),
@@ -574,7 +574,7 @@ test("expected teleport id survives mismatches and failed durable admission", ()
         throw new Error("injected disposition failure");
       },
     }),
-  ).toThrow("injected disposition failure");
+  ).rejects.toThrow("injected disposition failure");
   expect(runtime.expectedTeleportId).toBe("teleport-b");
 
   admitTeleportContinueInput({ ...base, payload: payload("teleport-b") });

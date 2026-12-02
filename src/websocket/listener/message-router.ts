@@ -172,7 +172,12 @@ export function createListenerMessageHandler(
 
       if (
         parsedScope &&
-        !(parsed.type === "input" && parsed.payload.kind === "create_message")
+        !(
+          parsed.type === "input" &&
+          (parsed.payload.kind === "create_message" ||
+            (parsed.payload.kind === "teleport_continue" &&
+              parsed.payload.continuation?.runtime_settings))
+        )
       ) {
         subscribeListenerConnection(runtime, connectionId, parsedScope);
       }

@@ -1,9 +1,6 @@
-import { isDeepStrictEqual } from "node:util";
 import type { ApprovalCreate } from "@letta-ai/letta-client/resources/agents/messages";
 import { gateMcpOriginatorDeliveryAdmission } from "@/agent/mcp-originator-tokens";
 import type { InputCommand } from "@/types/protocol_v2";
-import { applyInputRuntimeSettings } from "./commands/runtime-start";
-import { registerRuntimeExternalTools } from "./external-tools";
 import {
   createIncomingMessage,
   dispatchInboundMessageWhenReady,
@@ -27,6 +24,7 @@ import {
   reserveInputDisposition,
 } from "./input-disposition";
 import { rollbackInputDisposition } from "./input-disposition-rollback";
+import { restoreInputRuntimeState } from "./input-runtime-state";
 import type { MessageRouterParams } from "./message-router-types";
 import { logV2Command } from "./protocol-logging";
 import { scheduleQueuePump, shouldQueueInboundMessage } from "./queue";
@@ -130,7 +128,9 @@ export async function routeInputFrame(
     if (!gateInputOriginatorAdmission()) {
       return;
     }
-    admitTeleportContinueInput({
+    await admitTeleportContinueInput({
+      socket,
+      subscribeToScope: deps.subscribeToScope,
       listener: runtime,
       scopedRuntime: getOrCreateScopedRuntime(
         runtime,
@@ -218,33 +218,13 @@ export async function routeInputFrame(
   if (inputPayload.runtime_settings || inputPayload.external_tools) {
     if (!gateInputOriginatorAdmission()) return;
     try {
-      const settings = inputPayload.runtime_settings;
-      if (
-        settings &&
-        !isDeepStrictEqual(scopedRuntime.inputRuntimeSettings, settings)
-      ) {
-        scopedRuntime.applyingInputSettings = applyInputRuntimeSettings(
-          settings,
-          deps,
-          parsed.runtime,
-          scopedRuntime,
-        );
-        try {
-          await scopedRuntime.applyingInputSettings;
-        } finally {
-          scopedRuntime.applyingInputSettings = undefined;
-        }
-      }
-      const tools = inputPayload.external_tools;
-      if (tools)
-        registerRuntimeExternalTools(
-          runtime,
-          connectionId,
-          parsed.runtime,
-          [{ tools: tools.tools }],
-          undefined,
-          tools.hash,
-        );
+      const applying = restoreInputRuntimeState(
+        scopedRuntime,
+        connectionId,
+        socket,
+        inputPayload,
+      );
+      if (applying) await applying;
     } catch (error) {
       acknowledgeInput(
         false,

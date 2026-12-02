@@ -226,6 +226,7 @@ export type DurablePreparedInputTerminal = {
   scope: { agentId: string | null; conversationId: string };
   message: {
     type: "turn_finished";
+    routing_contexts?: import("@/types/external-tool-protocol").InputRoutingContext[];
     turn_id: string;
     stop_reason: StopReasonType;
     terminal_consumer_ids?: string[];

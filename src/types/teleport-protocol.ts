@@ -1,8 +1,15 @@
 import type { ApprovalCreate } from "@letta-ai/letta-client/resources/agents/messages";
 import type { ClientPreferences } from "./client-preferences";
+import type { InputRoutingContext } from "./external-tool-protocol";
+import type { InputCreateMessagePayload } from "./input-create-message";
 import type { RuntimeScope } from "./runtime-scope";
 
-export interface TeleportContinuation {
+export interface TeleportContinuation
+  extends Pick<
+    InputCreateMessagePayload,
+    "external_tools" | "runtime_settings"
+  > {
+  routing_contexts?: InputRoutingContext[];
   approvals: NonNullable<ApprovalCreate["approvals"]>;
   terminal_consumer_ids?: string[];
 }
