@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync } from "node:fs";
+import type { apiRequest } from "@/backend/api/request";
 import {
   resolveBackendMode,
   setConfiguredBackendMode,
@@ -12,6 +13,7 @@ import type { GitHubPullRequestSnapshot } from "./github-pull-request-types";
 import { backgroundProcesses } from "./process_manager";
 import { task_stop } from "./task-stop";
 import { watch_pr } from "./watch-pr";
+import { startCloudPullRequestWatch } from "./watch-pr-cloud";
 
 const url = "https://github.com/letta-ai/letta-code/pull/42";
 let previousManagedCloud: string | undefined;
@@ -274,4 +276,29 @@ test("workflow completion stops the background task and records failed jobs and 
   expect(readFileSync(task?.outputFile ?? "", "utf8")).toContain(
     "Failed jobs/steps: build (compile)",
   );
+});
+
+test("cloud WatchPR reports evicted monitors inline", async () => {
+  const request: typeof apiRequest = async <T>() =>
+    ({
+      id: "cloud-monitor",
+      evicted: [
+        {
+          monitor_id: "old-monitor",
+          target: "https://github.com/letta-ai/letta-code/pull/41",
+        },
+      ],
+    }) as T;
+  const result = await startCloudPullRequestWatch(
+    {
+      url,
+      parentScope: { agentId: "agent-test", conversationId: "conv-test" },
+    },
+    { enabled: () => true, request },
+  );
+  const text = result?.content[0]?.text;
+  expect(text).toContain(
+    "Evicted quiet monitor old-monitor (https://github.com/letta-ai/letta-code/pull/41)",
+  );
+  expect(text).toContain("re-arming it may evict another monitor");
 });
