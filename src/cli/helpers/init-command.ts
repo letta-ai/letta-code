@@ -11,9 +11,12 @@ export function hasActiveInitSubagent(): boolean {
   );
 }
 
-export function gatherInitGitContext(): { context: string; identity: string } {
+export async function gatherInitGitContext(
+  cwd?: string,
+): Promise<{ context: string; identity: string }> {
   try {
-    const git = gatherGitContextSnapshot({
+    const git = await gatherGitContextSnapshot({
+      cwd,
       recentCommitLimit: 10,
     });
     if (!git.isGitRepo) {

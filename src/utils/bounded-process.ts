@@ -1,50 +1,71 @@
 import { spawn } from "node:child_process";
 
-export async function execGit(
+export async function execBounded(
+  command: string,
   args: string[],
-  options: { cwd: string; env: NodeJS.ProcessEnv; timeoutMs: number },
+  options: {
+    cwd: string;
+    env?: NodeJS.ProcessEnv;
+    timeoutMs: number;
+    maxBuffer?: number;
+    stdin?: number;
+    signal?: AbortSignal;
+    onStdout?: (data: string) => boolean;
+  },
 ): Promise<{ stdout: string; stderr: string }> {
-  let termination = Promise.resolve();
+  options.signal?.throwIfAborted();
+  let termination: Promise<void> | undefined;
   let timedOut = false;
-  const child = spawn("git", args, {
+  const child = spawn(command, args, {
     cwd: options.cwd,
     env: options.env,
     detached: process.platform !== "win32",
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: [options.stdin ?? "ignore", "pipe", "pipe"],
     windowsHide: true,
   });
   let stdout = "";
   let stderr = "";
+  let stoppedReading = false;
+  const bytes = { stdout: 0, stderr: 0 };
   let bufferError: Error | undefined;
   const collect = (stream: "stdout" | "stderr", data: string) => {
-    if (bufferError) return;
-    if (stream === "stdout") stdout += data;
-    else stderr += data;
-    if (
-      Buffer.byteLength(stream === "stdout" ? stdout : stderr) >
-      10 * 1024 * 1024
-    ) {
-      bufferError = new Error(`git ${stream} exceeded maxBuffer`);
+    if (stoppedReading || bufferError || timedOut || options.signal?.aborted)
+      return;
+    bytes[stream] += Buffer.byteLength(data);
+    if (bytes[stream] > (options.maxBuffer ?? 10 * 1024 * 1024)) {
+      bufferError = new Error(`${command} ${stream} exceeded maxBuffer`);
       terminate();
-    }
+    } else if (stream === "stderr") stderr += data;
+    else if (options.onStdout) {
+      try {
+        if (!options.onStdout(data)) {
+          stoppedReading = true;
+          terminate();
+        }
+      } catch (error) {
+        bufferError = error instanceof Error ? error : new Error(String(error));
+        terminate();
+      }
+    } else stdout += data;
   };
   child.stdout
-    .setEncoding("utf8")
+    ?.setEncoding("utf8")
     .on("data", (data) => collect("stdout", data));
   child.stderr
-    .setEncoding("utf8")
+    ?.setEncoding("utf8")
     .on("data", (data) => collect("stderr", data));
   const closed = new Promise<void>((resolve) => child.once("close", resolve));
   const result = new Promise<{ stdout: string; stderr: string }>(
     (resolve, reject) => {
       child.once("error", reject);
       child.once("close", (code, signal) => {
-        if (timedOut || bufferError || code !== 0) {
+        if (options.signal?.aborted) reject(options.signal.reason);
+        else if (timedOut || bufferError || (!stoppedReading && code !== 0)) {
           reject(
             Object.assign(
               bufferError ??
                 new Error(
-                  `git ${args.join(" ")} failed${timedOut ? " (ETIMEDOUT)" : ""}: ${stderr}`,
+                  `${command} ${args.join(" ")} failed${timedOut ? " (ETIMEDOUT)" : ""}: ${stderr}`,
                 ),
               { code: timedOut ? "ETIMEDOUT" : code, signal, stdout, stderr },
             ),
@@ -54,7 +75,7 @@ export async function execGit(
     },
   );
   function terminate(): void {
-    if (!child.pid) return;
+    if (!child.pid || termination) return;
     if (process.platform === "win32") {
       termination = new Promise<void>((resolve) => {
         const killer = spawn(
@@ -72,6 +93,7 @@ export async function execGit(
         });
       });
     } else {
+      termination = Promise.resolve();
       try {
         process.kill(-child.pid, "SIGKILL");
       } catch {
@@ -79,6 +101,7 @@ export async function execGit(
       }
     }
   }
+  options.signal?.addEventListener("abort", terminate, { once: true });
   const timer =
     options.timeoutMs > 0
       ? setTimeout(() => {
@@ -90,6 +113,7 @@ export async function execGit(
     return await result;
   } finally {
     clearTimeout(timer);
+    options.signal?.removeEventListener("abort", terminate);
     await termination;
     await closed;
   }

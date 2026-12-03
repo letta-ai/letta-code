@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { listAttachedAgentRepositories } from "@/agent/attached-repositories";
 import { getAuthToken } from "@/agent/memory-auth";
@@ -452,7 +453,9 @@ export async function syncMemoryRepo(
         return prepareRepair("conflict", remoteSha, conflictSummary, worktree);
       }
 
-      const validation = validateMemoryConstraintsHead(worktree.worktreeDir);
+      const validation = await validateMemoryConstraintsHead(
+        worktree.worktreeDir,
+      );
       if (!validation.valid) {
         return prepareRepair(
           "invalid",
@@ -586,7 +589,7 @@ export async function syncMemoryRepo(
           summary: `Shared repository "${repository?.name}" is read-only with ${comparison.ahead} local commit(s).`,
         };
       } else {
-        const validation = validateMemoryConstraintsHead(repoDir);
+        const validation = await validateMemoryConstraintsHead(repoDir);
         if (!validation.valid) {
           result = await prepareRepair(
             "invalid",
@@ -912,16 +915,14 @@ export async function cloneMemoryRepo(agentId: string): Promise<void> {
     } else if (!existsSync(join(dir, ".git"))) {
       const tmpDir = `${dir}-git-clone-tmp`;
       try {
-        if (existsSync(tmpDir)) {
-          rmSync(tmpDir, { recursive: true, force: true });
-        }
-        mkdirSync(tmpDir, { recursive: true });
+        await rm(tmpDir, { recursive: true, force: true });
+        await mkdir(tmpDir, { recursive: true });
         await runGitWithRetry(tmpDir, ["clone", url, "."], token, {
           operation: "clone memory repo (tmp migration)",
           timeoutMs: GIT_CLONE_TIMEOUT_MS,
         });
 
-        renameSync(join(tmpDir, ".git"), join(dir, ".git"));
+        await rename(join(tmpDir, ".git"), join(dir, ".git"));
 
         try {
           await runGit(dir, ["rev-parse", "--verify", "HEAD"], token);
@@ -939,9 +940,7 @@ export async function cloneMemoryRepo(agentId: string): Promise<void> {
 
         debugLog("memfs-git", "Migrated existing memory directory to git repo");
       } finally {
-        if (existsSync(tmpDir)) {
-          rmSync(tmpDir, { recursive: true, force: true });
-        }
+        await rm(tmpDir, { recursive: true, force: true });
       }
     }
 
