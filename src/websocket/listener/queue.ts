@@ -42,6 +42,7 @@ import {
 } from "./connection";
 import { getInboundImageFailureMode, hasImageContent } from "./image-policy";
 import { getInboundClientMessageIds } from "./inbound-queue";
+import { runDetachedListenerTask } from "./listener-task";
 import {
   emitDequeuedUserMessage,
   emitLoopStatusUpdate,
@@ -235,7 +236,11 @@ function buildQueuedTurnMessage(
   const batchActingUserId = batch.items.some((item) => item.kind === "message")
     ? getBatchActingUserId(batch.items)
     : (template?.actingUserId ?? getBatchActingUserId(batch.items));
-  for (const id of origin.retire) void retireMcpOriginatorTokenOnMixedMerge(id);
+  for (const id of origin.retire) {
+    runDetachedListenerTask("retire_mcp_originator_on_mixed_merge", () =>
+      retireMcpOriginatorTokenOnMixedMerge(id),
+    );
+  }
   const cronOccurrenceIds = batch.items.flatMap((item) =>
     item.kind === "cron_prompt" && item.cronOccurrenceId
       ? [item.cronOccurrenceId]

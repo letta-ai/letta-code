@@ -1,6 +1,7 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
+import { setImmediate } from "node:timers/promises";
 import type WebSocket from "ws";
-import { resetMcpOriginatorAuthority } from "@/agent/mcp-originator-authority";
+import * as authority from "@/agent/mcp-originator-authority";
 import {
   clearMcpOriginatorTokens,
   deleteMcpOriginatorToken,
@@ -9,6 +10,7 @@ import {
   setMcpOriginatorToken,
 } from "@/agent/mcp-originator-tokens";
 import { createBuffers } from "@/cli/helpers/accumulator";
+import * as errorReporting from "@/telemetry/error-reporting";
 import { clearExternalTools } from "@/tools/manager";
 import {
   markListenerConnectionInitialized,
@@ -27,7 +29,7 @@ import { safeSocketSend } from "./socket-send";
 import type { ListenerTransport } from "./transport";
 import { createTurnCorrelation } from "./turn-correlation";
 import { createTurnDurabilityOwnership } from "./turn-durability-ownership";
-import { createTurnFinalizer } from "./turn-finalizer";
+import { applyTurnOriginSwap, createTurnFinalizer } from "./turn-finalizer";
 import type {
   IncomingMessage,
   ListenerRuntime,
@@ -151,7 +153,7 @@ function inputFrame(
 
 afterEach(() => {
   clearMcpOriginatorTokens();
-  resetMcpOriginatorAuthority();
+  authority.resetMcpOriginatorAuthority();
   clearExternalTools();
   setActiveRuntime(null);
 });
@@ -590,8 +592,61 @@ describe("MCP originator token lifecycle", () => {
       conversationId: "conv-1",
       mcpOriginatorSuperRunId,
     });
-    return { finalizer, lease, runtime };
+    return { finalizer, incoming, lease, runtime };
   }
+
+  test("steering and terminal completion report rejected originator retirements", async () => {
+    const { finalizer, incoming, runtime } = buildFinalizer("sr-1");
+    const failure = new Error("Authority unavailable");
+    const headerless = spyOn(
+      authority,
+      "markMcpOriginatorHeaderless",
+    ).mockRejectedValue(failure);
+    const terminal = spyOn(
+      authority,
+      "markMcpOriginatorTerminal",
+    ).mockRejectedValue(failure);
+    const report = spyOn(
+      errorReporting,
+      "trackBoundaryError",
+    ).mockImplementation(() => {});
+    try {
+      enqueueInboundUserMessage(runtime, {
+        ...incoming,
+        mcpOriginatorTokenPresent: true,
+      });
+      enqueueInboundUserMessage(runtime, {
+        ...incoming,
+        mcpOriginatorSuperRunId: undefined,
+      });
+      const merged = consumeQueuedTurn(runtime)?.queuedTurn;
+      if (!merged) throw new Error("Expected a merged turn");
+      expect(merged.messages).toHaveLength(2);
+      expect(merged.mcpOriginatorSuperRunId).toBeUndefined();
+      applyTurnOriginSwap(incoming, merged, null);
+      expect(
+        finalizer.finishTurn({
+          stopReason: "end_turn",
+          conversationId: "conv-1",
+        }).finished,
+      ).toBe(true);
+      await setImmediate();
+      expect(
+        report.mock.calls
+          .filter(([event]) => event.error === failure)
+          .map(([event]) => event.context)
+          .sort(),
+      ).toEqual([
+        "listener_retire_mcp_originator_on_mixed_merge",
+        "listener_retire_mcp_originator_on_terminal",
+        "listener_retire_mcp_originators_on_origin_swap",
+      ]);
+    } finally {
+      headerless.mockRestore();
+      terminal.mockRestore();
+      report.mockRestore();
+    }
+  });
 
   test("a terminal turn drops its run's held token", async () => {
     setMcpOriginatorToken("sr-1", "mst_one.secret-a");

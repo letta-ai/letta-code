@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import type { ApprovalResult } from "@/agent/approval-execution";
 import { retireMcpOriginatorTokensOnOriginSwap } from "@/agent/mcp-originator-tokens";
 import { rebindTurnToolContextMcpOriginator } from "@/tools/execution-context-mcp-originator";
+import { runDetachedListenerTask } from "@/websocket/listener/listener-task";
 import { inputOtids } from "@/websocket/listener/state/turn-input-header";
 import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
 import type { TurnLease } from "@/websocket/listener/turn-lifecycle";
@@ -138,9 +139,11 @@ export function applyTurnOriginSwap(
   consumedTurn: OriginCarrying,
   turnToolContextId: string | null,
 ): void {
-  retireMcpOriginatorTokensOnOriginSwap(
-    parkedInput.mcpOriginatorSuperRunId,
-    consumedTurn.mcpOriginatorSuperRunId,
+  runDetachedListenerTask("retire_mcp_originators_on_origin_swap", () =>
+    retireMcpOriginatorTokensOnOriginSwap(
+      parkedInput.mcpOriginatorSuperRunId,
+      consumedTurn.mcpOriginatorSuperRunId,
+    ),
   );
   rebindTurnToolContextMcpOriginator(
     turnToolContextId,
