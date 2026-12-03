@@ -14,7 +14,6 @@ import {
 import { loadTools } from "@/tools/manager";
 import { isDebugEnabled } from "@/utils/debug";
 import { GroupedMap } from "@/utils/grouped-map";
-import { openConnectionInputJournal } from "@/websocket/listener/state/input-journal-runtime";
 import { bindJournalExecutor } from "@/websocket/listener/state/journal-executors";
 import {
   killAllTerminals,
@@ -197,8 +196,6 @@ export async function startConnectedListenerRuntime(
   if (runtime !== getActiveRuntime() || runtime.intentionallyClosed) return;
   const startupConnection = runtime.connections.get(opts.connectionId);
   if (!startupConnection || startupConnection.writer !== transport) return;
-  const opening = openConnectionInputJournal(runtime, startupConnection);
-  if (opening && !(await opening)) return;
   const shouldStartCronScheduler =
     options.startCronScheduler !== false &&
     process.env.LETTA_DISABLE_CRON_SCHEDULER !== "1";

@@ -232,8 +232,23 @@ export class ListenerStateStore {
     return ticket;
   }
 
-  scopeTicket(scope: string): CommitTicket {
-    return this.journal.ticket(this.revisions.get(scope) ?? 0);
+  scopeTicket(scope: string, relatedScope?: string): CommitTicket {
+    const lsn = this.revisions.get(scope) ?? 0;
+    return this.journal.ticket(
+      relatedScope && relatedScope !== scope
+        ? Math.max(lsn, this.revisions.get(relatedScope) ?? 0)
+        : lsn,
+    );
+  }
+  pendingDurability(
+    scope: string,
+    relatedScope?: string,
+  ): Promise<void> | undefined {
+    this.assertReadable();
+    const ticket = this.scopeTicket(scope, relatedScope);
+    return ticket.lsn > this.journal.committedLsn
+      ? this.durable(ticket)
+      : undefined;
   }
   durable(ticket: CommitTicket): Promise<void> {
     return this.journal.durable(ticket);

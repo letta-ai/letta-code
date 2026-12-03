@@ -1,6 +1,5 @@
 import type { QueueMessage, QueueUpdateMessage } from "@/types/protocol_v2";
 import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
-import { publishCommittedQueue } from "@/websocket/listener/state/input-output";
 import { TO_SUBSCRIBERS } from "./connection";
 import { emitProtocolV2Message } from "./protocol-outbound";
 import { getConversationRuntime, getConversationRuntimeKey } from "./runtime";
@@ -125,21 +124,21 @@ export function emitQueueUpdate(
     queue: buildQueueSnapshot(runtime, resolvedScope),
     removed: [...removed],
   };
-  const emit = () => {
-    emitProtocolV2Message(socket, runtime, message, resolvedScope, routing);
-  };
-  if (!listener.acceptedInputDispositionLedger?.journal) {
-    emit();
-    return;
-  }
-  publishCommittedQueue(
-    listener,
+  const state = listener.acceptedInputDispositionLedger?.journal?.store;
+  const ready = state?.pendingDurability(
     getConversationRuntimeKey(
       resolvedScope.agent_id,
       resolvedScope.conversation_id,
     ),
+  );
+  emitProtocolV2Message(
+    socket,
+    runtime,
+    message,
+    resolvedScope,
     routing,
-    emit,
+    true,
+    { ready },
   );
 }
 

@@ -8,11 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  markListenerConnectionInitialized,
-  openListenerConnection,
-  subscribeListenerConnection,
-} from "./connection";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import {
   getOrCreateScopedRuntime,
   promotePreparedInputTerminals,
@@ -39,6 +35,7 @@ import {
 import {
   downgradeCompletedAuthority,
   expireDispositionLedgerEntries,
+  installTerminalOwner,
   setDispositionLedger,
   snapshotDispositionStore,
 } from "./recorded-turn-terminal-authority.test-helpers";
@@ -46,50 +43,18 @@ import {
   markRecoveryClaimCompletionPending,
   retireAcknowledgedRecoveryClaim,
 } from "./recovery-claim-completion";
-import type { ListenerTransport } from "./transport";
 import { createTurnFinishedStore } from "./turn-finished-replay";
-
-function installTerminalOwner(
-  listener: ReturnType<typeof createRuntime>,
-  connectionId: string,
-): void {
-  const transport: ListenerTransport = {
-    kind: "local",
-    bufferedAmount: 0,
-    isOpen: () => true,
-    send: () => {},
-  };
-  const connection = openListenerConnection({
-    runtime: listener,
-    connectionId,
-    writer: transport,
-    options: {
-      connectionId,
-      wsUrl: "local://test",
-      deviceId: connectionId,
-      connectionName: connectionId,
-      onConnected: () => {},
-      onDisconnected: () => {},
-      onError: () => {},
-    },
-  });
-  subscribeListenerConnection(listener, connection.id, {
-    agent_id: "agent-1",
-    conversation_id: "conv-1",
-  });
-  markListenerConnectionInitialized(listener, connection.id, connection);
-  getOrCreateScopedRuntime(listener, "agent-1", "conv-1").activeConnectionId =
-    connection.id;
-}
 
 test("identity-free recorded recovery persists consumer evidence before retirement", () => {
   const directory = mkdtempSync(join(tmpdir(), "identity-free-recorded-"));
   const listener = createRuntime();
   setDispositionLedger(listener, null);
   const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-  const terminalStore = createTurnFinishedStore(join(directory, "terminals"));
+  const terminalStore = createTurnFinishedStore(
+    turnRuleDirectory(join(directory, "terminals")),
+  );
   const interruptedStore = createInterruptedTurnStore(
-    join(directory, "interrupted"),
+    turnRuleDirectory(join(directory, "interrupted")),
   );
   try {
     const record = interruptedStore.write({
@@ -137,9 +102,11 @@ test("identity-free recorded recovery persists consumer evidence before retireme
 
 test("identity-free recorded retry reuses the put-committed owner after restart", () => {
   const directory = mkdtempSync(join(tmpdir(), "identity-free-owner-retry-"));
-  const terminalStore = createTurnFinishedStore(join(directory, "terminals"));
+  const terminalStore = createTurnFinishedStore(
+    turnRuleDirectory(join(directory, "terminals")),
+  );
   const interruptedStore = createInterruptedTurnStore(
-    join(directory, "interrupted"),
+    turnRuleDirectory(join(directory, "interrupted")),
   );
   try {
     const record = interruptedStore.write({
@@ -197,7 +164,9 @@ test("stale terminal cleanup failures defer startup and converge on later promot
   const listener = createRuntime();
   setDispositionLedger(listener, null);
   const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-  const terminalStore = createTurnFinishedStore(join(directory, "terminals"));
+  const terminalStore = createTurnFinishedStore(
+    turnRuleDirectory(join(directory, "terminals")),
+  );
   const identity = ordinaryInputIdentity("cm-stale-cleanup");
   if (!identity) throw new Error("missing input identity");
   try {
@@ -337,9 +306,11 @@ test("startup promotion contains load and put failures then retires consumer jou
   const listener = createRuntime();
   setDispositionLedger(listener, null);
   const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-  const terminalStore = createTurnFinishedStore(join(directory, "terminals"));
+  const terminalStore = createTurnFinishedStore(
+    turnRuleDirectory(join(directory, "terminals")),
+  );
   const interruptedStore = createInterruptedTurnStore(
-    join(directory, "interrupted"),
+    turnRuleDirectory(join(directory, "interrupted")),
   );
   const identity = ordinaryInputIdentity("cm-promotion-io");
   if (!identity) throw new Error("missing promotion identity");
@@ -436,7 +407,9 @@ test("retained recovery journals schedule bounded promotion retries without an e
   const listener = createRuntime();
   setDispositionLedger(listener, null);
   const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-  const terminalStore = createTurnFinishedStore(join(directory, "terminals"));
+  const terminalStore = createTurnFinishedStore(
+    turnRuleDirectory(join(directory, "terminals")),
+  );
   const identity = ordinaryInputIdentity("cm-promotion-timer");
   if (!identity) throw new Error("missing promotion identity");
   try {
@@ -517,9 +490,11 @@ test("recorded recovery reuses a put-committed prepared identity on retry", () =
   const listener = createRuntime();
   setDispositionLedger(listener, null);
   const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-  const terminalStore = createTurnFinishedStore(join(directory, "terminals"));
+  const terminalStore = createTurnFinishedStore(
+    turnRuleDirectory(join(directory, "terminals")),
+  );
   const interruptedStore = createInterruptedTurnStore(
-    join(directory, "interrupted"),
+    turnRuleDirectory(join(directory, "interrupted")),
   );
   const identity = ordinaryInputIdentity("cm-recorded-retry");
   if (!identity) throw new Error("missing input identity");
@@ -604,7 +579,7 @@ test("terminal evidence is bound to the exact sidecar authority token", () => {
   const listener = createRuntime();
   setDispositionLedger(listener, null);
   const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-  const terminalStore = createTurnFinishedStore(directory);
+  const terminalStore = createTurnFinishedStore(turnRuleDirectory(directory));
   const identity = ordinaryInputIdentity("cm-authority");
   if (!identity) throw new Error("missing input identity");
   try {

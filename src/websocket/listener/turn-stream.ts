@@ -7,6 +7,7 @@ import { drainStreamWithResume } from "@/cli/helpers/stream";
 import type { StreamDelta } from "@/types/protocol_v2";
 import { isCloudApiDeploymentInterrupted } from "@/utils/cloud-api-shutdown";
 import { debugLog } from "@/utils/debug";
+import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
 import { normalizeCloudRetryWireMessage } from "./cloud-retry-message";
 import { LISTENER_STREAM_RESUME_POLICY } from "./constants";
 import {
@@ -140,8 +141,19 @@ export async function drainTurnStreamWithEmission(
               }
             }
           }
+          const gate = pendingTurnCommit(
+            runtime.listener.acceptedInputDispositionLedger?.journal?.store,
+            runtime,
+          );
+          if (gate) await gate;
           runIdSent = true;
           msgRunIds.push(maybeRunId);
+          if (
+            gate &&
+            (turnAbortSignal.aborted ||
+              !runtime.turnLifecycle.isCurrent(turnLease))
+          )
+            return;
           if (hasAuthority()) {
             emitLoopStatusUpdate(socket, runtime, {
               agent_id: agentId,

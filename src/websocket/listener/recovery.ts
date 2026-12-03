@@ -335,7 +335,10 @@ async function runRecoveredApprovalContinuation(
   if (retryAfterClaimLoss && !runtime.listener.intentionallyClosed) {
     if (sideEffectMayHaveRun) {
       try {
-        promotePreparedInputTerminals(runtime.listener);
+        promotePreparedInputTerminals(runtime.listener, undefined, {
+          agentId: runtime.agentId,
+          conversationId: runtime.conversationId,
+        });
         const connectionId = runtime.activeConnectionId ?? opts?.connectionId;
         if (connectionId) {
           replayPendingTurnFinishedToConnection(socket, runtime, connectionId);
@@ -776,7 +779,7 @@ async function executeRecoveredApprovalContinuation(params: {
           conversationId: recovered.conversationId,
           turnId,
         });
-        runtime.listener.scheduleRecordedRecovery?.();
+        runtime.listener.scheduleRecordedRecovery?.(runtime);
       }
       return;
     }
@@ -861,7 +864,7 @@ async function executeRecoveredApprovalContinuation(params: {
         ) {
           await recoveryClaim.release();
           claimSettled = true;
-          runtime.listener.scheduleRecordedRecovery?.();
+          runtime.listener.scheduleRecordedRecovery?.(runtime);
           return;
         }
         const pendingCompletionRevision = markRecoveryClaimCompletionPending(
@@ -872,7 +875,7 @@ async function executeRecoveredApprovalContinuation(params: {
         if (!pendingCompletionRevision) {
           await recoveryClaim.release();
           claimSettled = true;
-          runtime.listener.scheduleRecordedRecovery?.();
+          runtime.listener.scheduleRecordedRecovery?.(runtime);
           return;
         }
         claimSettled = await recoveryClaim.complete();
@@ -886,7 +889,7 @@ async function executeRecoveredApprovalContinuation(params: {
             })
           : "failed";
         if (retirement === "failed" || retirement === "preserved") {
-          runtime.listener.scheduleRecordedRecovery?.();
+          runtime.listener.scheduleRecordedRecovery?.(runtime);
         }
       }
     } else {

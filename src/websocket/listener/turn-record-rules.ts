@@ -210,12 +210,10 @@ function compactRetiredSidecarReference(
     runId: null,
     toolCallIds: [...current.toolCallIds],
     results: [],
-    exactResults: current.exactResults
-      ? structuredClone(current.exactResults)
-      : undefined,
+    exactResults: current.exactResults,
     requestOtid: "",
     workingDirectory: "",
-    teleport: current.teleport ? structuredClone(current.teleport) : undefined,
+    teleport: current.teleport,
     retiredInterruptedRevision: current.retiredInterruptedRevision,
     retiredAuthorityRevision: current.retiredAuthorityRevision,
     retiredAt: current.retiredAt,

@@ -1,6 +1,10 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import WebSocket from "ws";
 import { settingsManager } from "@/settings-manager";
+import {
+  isolateTurnFiles,
+  settleTurnOutput,
+} from "@/test-utils/listener-journal";
 import { TestDirectory } from "@/test-utils/test-fs";
 import {
   getStoredClientPreferences,
@@ -20,7 +24,6 @@ import { setActiveRuntime } from "./runtime";
 import {
   claimPendingTeleportAtBoundary,
   clearAcceptedFailedTeleport,
-  finalizeClaimedTeleport,
   finishClaimedTeleport,
   handleTeleportRequest,
 } from "./teleport";
@@ -31,6 +34,8 @@ import type {
   ListenerRuntime,
   StartListenerOptions,
 } from "./types";
+
+isolateTurnFiles();
 
 class MockSocket {
   readonly bufferedAmount = 0;
@@ -64,6 +69,7 @@ function prepareSourceTeleport(
   socket: MockSocket,
   continuation?: TeleportContinuation,
 ): void {
+  listener.connectionId = "conn-source";
   openListenerConnection({
     runtime: listener,
     connectionId: "source",
@@ -102,8 +108,13 @@ function prepareSourceTeleport(
     ...(continuation ? { continuation } : {}),
   });
   if (!pending) throw new Error("Teleport did not reach the source boundary");
-  finalizeClaimedTeleport(listener, pending, () =>
-    runtime.turnLifecycle.finish(lease, "cancelled"),
+  finishClaimedTeleport(runtime, pending, (options) =>
+    finishListenerTurn(runtime, lease, {
+      ...options,
+      socket: socket as never,
+      turnId: "turn-source",
+      terminalConsumerIds: continuation?.terminal_consumer_ids,
+    }),
   );
 }
 
@@ -157,7 +168,7 @@ afterEach(() => {
   setActiveRuntime(null);
 });
 
-test("active and drained teleport intent is journaled before terminal commit", () => {
+test("active and drained teleport intent is journaled before terminal commit", async () => {
   const oldHome = process.env.HOME;
   try {
     for (const activeTurn of [true, false]) {
@@ -302,6 +313,7 @@ test("active and drained teleport intent is journaled before terminal commit", (
             },
           },
         });
+        await settleTurnOutput(runtime);
         expect(restartedSocket.sent).toContainEqual(
           expect.objectContaining({
             type: "teleport_ready",
@@ -328,7 +340,7 @@ test("active and drained teleport intent is journaled before terminal commit", (
   }
 });
 
-test("post-terminal authority loss retains proof for same-generation readiness retry", () => {
+test("post-terminal authority loss retains proof for same-generation readiness retry", async () => {
   const oldHome = process.env.HOME;
   const directory = new TestDirectory();
   process.env.HOME = directory.path;
@@ -421,6 +433,7 @@ test("post-terminal authority loss retains proof for same-generation readiness r
         },
       },
     });
+    await settleTurnOutput(runtime);
     expect(socket.sent).toContainEqual(
       expect.objectContaining({
         type: "teleport_ready",
@@ -438,7 +451,7 @@ test("post-terminal authority loss retains proof for same-generation readiness r
   }
 });
 
-test("idle teleport persistence failures release claims and retries converge", () => {
+test("idle teleport persistence failures release claims and retries converge", async () => {
   const oldHome = process.env.HOME;
   const directory = new TestDirectory();
   process.env.HOME = directory.path;
@@ -494,6 +507,9 @@ test("idle teleport persistence failures release claims and retries converge", (
       connectionId: "source",
       command: command("teleport-cas"),
     });
+    await settleTurnOutput(
+      getOrCreateScopedRuntime(listener, "agent-idle", "conversation-idle"),
+    );
     expect(socket.sent).toContainEqual(
       expect.objectContaining({
         type: "teleport_ready",
@@ -586,6 +602,7 @@ test("idle teleport survives restart, rejects a different id, and admits failure
         },
       },
     });
+    await settleTurnOutput(restartedRuntime);
     expect(restartedSocket.sent).toContainEqual(
       expect.objectContaining({
         teleport_id: "teleport-other",
@@ -701,7 +718,7 @@ test("failed teleport cleanup stops when its exact predecessor is replaced", asy
   listener.intentionallyClosed = true;
 });
 
-test("same teleport id is isolated by runtime and retries rebind to the requester", () => {
+test("same teleport id is isolated by runtime and retries rebind to the requester", async () => {
   const listener = createRuntime();
   const socketA = new MockSocket();
   const socketB = new MockSocket();
@@ -736,6 +753,11 @@ test("same teleport id is isolated by runtime and retries rebind to the requeste
 
   request("conversation-1", "source-a");
   request("conversation-2", "source-b");
+  await Promise.all(
+    ["conversation-1", "conversation-2"].map((id) =>
+      settleTurnOutput(getOrCreateScopedRuntime(listener, "agent-1", id)),
+    ),
+  );
   expect(listener.pendingTeleports?.size).toBe(2);
   expect(socketA.sent).toContainEqual(
     expect.objectContaining({
@@ -752,6 +774,9 @@ test("same teleport id is isolated by runtime and retries rebind to the requeste
 
   socketB.sent.length = 0;
   request("conversation-1", "source-b");
+  await settleTurnOutput(
+    getOrCreateScopedRuntime(listener, "agent-1", "conversation-1"),
+  );
   expect(socketB.sent).toContainEqual(
     expect.objectContaining({
       teleport_id: "shared-id",
@@ -778,6 +803,7 @@ test("failed same-runtime teleport keeps the source preference snapshot", async 
     const socket = new MockSocket();
     setActiveRuntime(listener);
     prepareSourceTeleport(listener, runtime, socket);
+    await settleTurnOutput(runtime);
     expect(socket.sent).toContainEqual(
       expect.objectContaining({
         type: "teleport_ready",
@@ -921,77 +947,4 @@ test("terminal teleport failure preserves approval results before resuming", asy
     },
   ]);
   expect(received[0]?.terminalConsumerIds).toEqual(["consumer-1"]);
-});
-
-test("teleport readiness is fenced by durable source terminal commit", () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(
-    listener,
-    "agent-1",
-    "conversation-1",
-  );
-  runtime.turnLifecycle.begin({
-    origin: "message",
-    workingDirectory: process.cwd(),
-  });
-  const socket = new MockSocket();
-  openListenerConnection({
-    runtime: listener,
-    connectionId: "source",
-    writer: socket as never,
-    options: makeOptions(),
-  });
-  subscribeListenerConnection(listener, "source", {
-    agent_id: "agent-1",
-    conversation_id: "conversation-1",
-  });
-  markListenerConnectionInitialized(listener, "source");
-  handleTeleportRequest({
-    listener,
-    connectionId: "source",
-    command: {
-      type: "teleport_request",
-      request_id: "teleport-gated",
-      teleport_id: "teleport-gated",
-      runtime: { agent_id: "agent-1", conversation_id: "conversation-1" },
-      target: {
-        connection_id: "target",
-        device_id: "target-device",
-        connection_name: "Target",
-      },
-    },
-  });
-  const pending = claimPendingTeleportAtBoundary({
-    listener,
-    agentId: "agent-1",
-    conversationId: runtime.conversationId,
-    activeTurn: true,
-  });
-  if (!pending) throw new Error("expected claimed teleport");
-  socket.sent.length = 0;
-
-  expect(
-    finalizeClaimedTeleport(listener, pending, () => ({ finished: false })),
-  ).toEqual({ finished: false });
-  expect(socket.sent).toEqual([]);
-  expect(pending.readyAt).toBeUndefined();
-  expect(
-    finalizeClaimedTeleport(
-      listener,
-      pending,
-      () => ({ finished: true }),
-      () => false,
-    ),
-  ).toEqual({ finished: true });
-  expect(socket.sent).toEqual([]);
-  expect(pending.readyAt).toBeUndefined();
-  expect(
-    finalizeClaimedTeleport(listener, pending, () => ({ finished: true })),
-  ).toEqual({ finished: true });
-  expect(socket.sent).toContainEqual(
-    expect.objectContaining({
-      type: "teleport_ready",
-      teleport_id: "teleport-gated",
-    }),
-  );
 });

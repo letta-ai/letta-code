@@ -10,6 +10,12 @@ import {
   parseDispositionKey,
   validateDurableStore,
 } from "@/websocket/listener/input-disposition-schema";
+import {
+  inputOtids,
+  type JournalCompanion,
+  planTurnInput,
+} from "@/websocket/listener/state/turn-input-header";
+import { turnCommitTicket } from "@/websocket/listener/state/turn-scope";
 
 export {
   ACCEPTED_INPUT_DISPOSITION_TTL_MS,
@@ -102,6 +108,9 @@ export function createAcceptedInputDispositionLedger(options?: {
   persistentPath?: string | null;
 }): AcceptedInputDispositionLedger {
   return {
+    ...(options && "persistentPath" in options
+      ? { explicitStorage: true }
+      : {}),
     entries: new Map(),
     scopeCounts: new Map(),
     quarantinedCount: 0,
@@ -255,13 +264,19 @@ export function durableTransaction<T>(
   source: AcceptedInputDispositionLedger | string,
   transaction: (store: DurableStore) => { result: T; changed: boolean },
   scope?: string | { agentId: string | null; conversationId: string },
+  companion?: JournalCompanion,
 ): T {
   if (typeof source !== "string" && source.journal) {
     const key =
       typeof scope === "object"
         ? getConversationRuntimeKey(scope.agentId, scope.conversationId)
         : scope;
-    return source.journal.transact(transaction, pruneExpiredEntries, key);
+    return source.journal.transact(
+      transaction,
+      pruneExpiredEntries,
+      key,
+      companion,
+    );
   }
   const path = typeof source === "string" ? source : source.persistentPath;
   if (!path) throw new Error("Missing persistent path");
@@ -521,6 +536,7 @@ export function commitInputDisposition(
   disposition: AcceptedInputDisposition,
   queuedInput?: Omit<DurableQueuedInput, "scope" | "identity">,
   prepared?: DurableQueuedInput,
+  companion?: JournalCompanion,
 ): boolean {
   if (!reservation) {
     return !(
@@ -568,6 +584,7 @@ export function commitInputDisposition(
           return { result: true, changed: true };
         },
         runtime.key,
+        companion,
       );
     } catch {
       return false;
@@ -615,10 +632,25 @@ export function commitAdmittedInput(
       async () => {
         if (
           runtime.listener.intentionallyClosed ||
-          !commit(runtime, reservation, disposition, input, payload)
+          !commit(
+            runtime,
+            reservation,
+            disposition,
+            input,
+            payload,
+            disposition === "started"
+              ? planTurnInput(
+                  runtime,
+                  [input.incoming],
+                  [{ domain, id }],
+                  inputOtids(input.incoming.messages),
+                  input.actingUserId ?? input.incoming.actingUserId,
+                )
+              : undefined,
+          )
         )
           return false;
-        await journal.store.durable(journal.store.scopeTicket(runtime.key));
+        await journal.store.durable(turnCommitTicket(journal.store, runtime));
         return true;
       },
       () => false,
@@ -742,8 +774,9 @@ export function forgetQueuedInputDispositions(
 export function markQueuedInputDispositionsStarted(
   runtime: ConversationRuntime,
   identities: readonly InputIdentity[],
+  companion?: JournalCompanion,
 ): boolean {
-  if (identities.length === 0) return true;
+  if (identities.length === 0 && !companion) return true;
   const ledger = getLedger(runtime.listener);
   const keys = [
     ...new Set(
@@ -775,6 +808,7 @@ export function markQueuedInputDispositionsStarted(
           return { result: true, changed: queuedKeys.length > 0 };
         },
         runtime.key,
+        companion,
       );
     } catch {
       return false;
@@ -850,6 +884,7 @@ export function loadDurableQueuedInputs(
 
 export function loadDurableQueuedInputEntries(
   listener: ListenerRuntime,
+  scope?: string,
 ): Array<{
   disposition: AcceptedInputDisposition;
   payload: DurableQueuedInput;
@@ -867,13 +902,17 @@ export function loadDurableQueuedInputEntries(
         : [],
     );
   if (!ledger.persistentPath) return collect(ledger.entries.values());
-  return durableTransaction(ledger, (store) => {
-    syncMemoryFromDurable(ledger, store);
-    return {
-      result: collect(Object.values(store.entries)),
-      changed: false,
-    };
-  });
+  return durableTransaction(
+    ledger,
+    (store) => {
+      syncMemoryFromDurable(ledger, store);
+      return {
+        result: collect(Object.values(store.entries)),
+        changed: false,
+      };
+    },
+    scope,
+  );
 }
 
 export const __inputDispositionTestUtils = {

@@ -1,6 +1,7 @@
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import {
+  type ApprovalDecision,
   type ApprovalResult,
   executeApprovalBatch,
 } from "@/agent/approval-execution";
@@ -15,6 +16,11 @@ import type {
 } from "@/types/protocol_v2";
 import { debugLog } from "@/utils/debug";
 import { mergeImageFailureModesByMessageOtid } from "@/utils/message-image-normalization";
+import { recoveredApprovalFailureResults } from "@/websocket/listener/recovered-approval-checkpoint";
+import {
+  checkpointToolExecution,
+  createTurnCheckpoint,
+} from "@/websocket/listener/turn-checkpoint";
 import {
   clearPendingApprovalBatchIds,
   collectApprovalResultToolCallIds,
@@ -38,10 +44,6 @@ import { appendQueuedTurnToInput } from "./continuation-input";
 import { isRemoteExternalTool } from "./external-tools";
 import { readInterruptedTurn } from "./interrupted-turn-read";
 import {
-  type recordListenerWork,
-  recordListenerWorkRetriably,
-} from "./interrupted-turn-record";
-import {
   createToolExecutionOutputEmitter,
   emitInterruptToolReturnMessage,
   emitToolExecutionAbortedEvents,
@@ -57,10 +59,6 @@ import {
   emitRuntimeStateUpdates,
 } from "./protocol-outbound";
 import { consumeQueuedTurn, prepareCommittedQueuedTurn } from "./queue";
-import {
-  createRecoveredApprovalEffectBoundary,
-  recoveredApprovalFailureResults,
-} from "./recovered-approval-checkpoint";
 import { debugLogApprovalResumeState } from "./recovery";
 import type {
   RecoveryAuthorityStore,
@@ -89,25 +87,6 @@ import type {
   PendingTeleport,
 } from "./types";
 
-type Decision =
-  | {
-      type: "approve";
-      approval: {
-        toolCallId: string;
-        toolName: string;
-        toolArgs: string;
-      };
-      reason?: string;
-    }
-  | {
-      type: "deny";
-      approval: {
-        toolCallId: string;
-        toolName: string;
-        toolArgs: string;
-      };
-      reason: string;
-    };
 type ApprovalBranchProgress = {
   turnInput: TurnInputState;
   dequeuedBatchId: string;
@@ -214,37 +193,12 @@ export async function handleApprovalStop(params: {
     dependencies?.sendApprovalContinuation ?? sendApprovalContinuationWithRetry;
   const waitForTransportOpen =
     dependencies?.waitForApprovalTransportOpen ?? waitForApprovalTransportOpen;
-  let checkpointChain = Promise.resolve();
-  const checkpoint = (
-    update: Parameters<typeof recordListenerWork>[1],
-    phase: Parameters<typeof recordListenerWork>[2],
-    shouldContinue?: () => boolean,
-  ) => {
-    const operation = checkpointChain.then(async () => {
-      const revision = await (dependencies?.recordListenerWork
-        ? dependencies.recordListenerWork(
-            runtime,
-            update,
-            phase,
-            interruptedRevisionRef?.current,
-            recoveryLineageId,
-            { shouldContinue },
-          )
-        : recordListenerWorkRetriably(
-            runtime,
-            update,
-            phase,
-            interruptedRevisionRef?.current,
-            recoveryLineageId,
-            { shouldContinue },
-          ));
-      if (typeof revision === "string" && interruptedRevisionRef) {
-        interruptedRevisionRef.current = revision;
-      }
-    });
-    checkpointChain = operation.catch(() => {});
-    return operation;
-  };
+  const checkpoint = createTurnCheckpoint(
+    runtime,
+    interruptedRevisionRef,
+    recoveryLineageId,
+    dependencies?.recordListenerWork,
+  );
   if (approvals.length === 0) {
     return {
       kind: "error",
@@ -358,7 +312,7 @@ export async function handleApprovalStop(params: {
       lastApprovalContinuationAccepted: false,
     };
   };
-  const decisions: Decision[] = [
+  const decisions: ApprovalDecision[] = [
     ...autoAllowed.map((ac) => ({
       type: "approve" as const,
       approval: ac.approval,
@@ -508,10 +462,7 @@ export async function handleApprovalStop(params: {
     return interruptTermination();
   }
 
-  const approvedDecisions = decisions.filter(
-    (decision): decision is Extract<Decision, { type: "approve" }> =>
-      decision.type === "approve",
-  );
+  const approvedDecisions = decisions.filter((item) => item.type === "approve");
   const executionRunId =
     runId || runtime.activeRunId || msgRunIds[msgRunIds.length - 1];
   if (approvedDecisions.length > 0 && !processOwnedTurn && !isDeliveryReady()) {
@@ -527,26 +478,10 @@ export async function handleApprovalStop(params: {
   if (shouldInterrupt()) {
     return interruptTermination();
   }
-  const effectBoundary = createRecoveredApprovalEffectBoundary({
+  const effectBoundary = await checkpointToolExecution(
     decisions,
-    ownsClaim: () => !shouldInterrupt(),
-    checkpoint: (results, unstartedToolCallIds, phase) =>
-      checkpoint(
-        { results, unstartedToolCallIds },
-        phase === "before" ? "before_tool_execution" : "after_tool_execution",
-        phase === "before" ? () => !shouldInterrupt() : undefined,
-      ),
-    onCrossed: () => {},
-  });
-  await checkpoint(
-    {
-      toolCallIds: decisions.map((decision) => decision.approval.toolCallId),
-      results: effectBoundary.initialResults,
-      unstartedToolCallIds: effectBoundary.initialUnstartedToolCallIds,
-      requestOtid: crypto.randomUUID(),
-    },
-    "before_tool_execution",
-    () => !shouldInterrupt(),
+    checkpoint,
+    shouldInterrupt,
   );
   if (shouldInterrupt()) return interruptTermination();
   const emitToolExecutionOutput = createToolExecutionOutputEmitter(
@@ -795,7 +730,9 @@ export async function handleApprovalStop(params: {
     params.allowQueuedContinuation === false
       ? null
       : runtime.listener.acceptedInputDispositionLedger?.journal
-        ? (await prepareCommittedQueuedTurn(runtime))(!shouldInterrupt())
+        ? (await prepareCommittedQueuedTurn(runtime, { recoveryLineageId }))(
+            !shouldInterrupt(),
+          )
         : consumeQueuedTurn(runtime);
   if (consumedQueuedTurn) {
     const { dequeuedBatch, queuedTurn } = consumedQueuedTurn;

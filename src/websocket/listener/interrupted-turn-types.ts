@@ -45,6 +45,7 @@ export interface InterruptedTurnRecord {
     lineageId: string;
     result: ApprovalResult;
   }>;
+  firstSendOtids?: string[];
   requestOtid: string;
   workingDirectory: string;
   durableInputIdentities?: InputIdentity[];

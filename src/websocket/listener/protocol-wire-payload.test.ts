@@ -5,6 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type WebSocket from "ws";
 import {
+  settleTurnOutput,
+  turnRuleDirectory,
+} from "@/test-utils/listener-journal";
+import {
   closeListenerConnection,
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -114,7 +118,7 @@ test.each([false, true])(
   async (split) => {
     const directory = mkdtempSync(join(tmpdir(), "listener-wire-"));
     const { listener, control, owner, events } = socketPair(split);
-    const store = createTurnFinishedStore(directory);
+    const store = createTurnFinishedStore(turnRuleDirectory(directory));
     let release!: () => void;
     const ready = new Promise<void>((r) => {
       release = r;
@@ -163,12 +167,15 @@ test.each([false, true])(
       const before = store.read(scope.agent_id, scope.conversation_id)
         ?.terminals[0];
       expect(before).toBeDefined();
-      expect(before?.claim).toBeUndefined();
+      if (listener.acceptedInputDispositionLedger.journal)
+        expect(before?.claim?.connectionId).toBe(id);
+      else expect(before?.claim).toBeUndefined();
       expect(events.map(({ type, event_seq }) => [type, event_seq])).toEqual([
         ["stream_delta", 1],
       ]);
       release();
       expect(await head.receipts[0]?.settlement).toBe("sent");
+      await settleTurnOutput(owner);
       expect(events.map(({ type, event_seq }) => [type, event_seq])).toEqual([
         ["stream_delta", 1],
         ["stream_delta", 2],
@@ -303,7 +310,7 @@ test.each([false, true])(
 
 test("a definite socket drop releases the terminal claim and concurrent replays hand each key off once", async () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-wire-"));
-  const store = createTurnFinishedStore(directory);
+  const store = createTurnFinishedStore(turnRuleDirectory(directory));
   const first = socketPair(true);
   const { listener, owner } = first;
   const terminal = (turnId: string) => ({
@@ -327,6 +334,7 @@ test("a definite socket drop releases the terminal claim and concurrent replays 
       TO_SUBSCRIBERS,
       store,
     );
+    await settleTurnOutput(owner);
     expect(claimAtWrite).toBe(id);
     expect(first.events).toHaveLength(0);
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -350,6 +358,7 @@ test("a definite socket drop releases the terminal claim and concurrent replays 
       Promise.resolve().then(replay),
     ]);
     expect(getOutboundQueueStats(replacement.control).queuedFrames).toBe(2);
+    await settleTurnOutput(owner);
     replacement.controlWriter.bufferedAmount = 0;
     safeSocketSend(replacement.control, { type: "ping" }, "ping", "ping");
     expect(
@@ -443,7 +452,7 @@ test("withholding a terminal ACK leaves healthy input_accepted p99 unchanged on 
     const { listener, control, controlWriter, owner, events } =
       socketPair(false);
     const directory = mkdtempSync(join(tmpdir(), "listener-latency-"));
-    const store = createTurnFinishedStore(directory);
+    const store = createTurnFinishedStore(turnRuleDirectory(directory));
     const previous = getActiveRuntime();
     const requests = new Map<string, number>();
     const latencies: number[] = [];

@@ -63,6 +63,9 @@ export async function startTurnInput(
     responseFormat?: SendOptions["responseFormat"];
     getActingUserId: () => SendOptions["actingUserId"];
     getInput: () => TurnInputState;
+    beforeFirstSend?: (
+      messages: TurnInputState["messages"],
+    ) => Promise<boolean>;
     getInterruptedToolCallIds: () => string[];
   },
 ) {
@@ -106,6 +109,8 @@ export async function startTurnInput(
   const sender = createTurnInputSender(sendParams);
   const input = params.getInput();
   const withSkills = injectQueuedSkillContent(input.messages, params);
+  if (params.beforeFirstSend && !(await params.beforeFirstSend(withSkills)))
+    return null;
   const result = await sender.send(withSkills);
   return {
     sender,
@@ -189,6 +194,7 @@ export async function sendPostStopRetry(
     finishIfInterrupted: (runId?: string | null) => boolean;
     turnCorrelation: TurnCorrelation;
     noCoalesce?: boolean;
+    recoveryLineageId?: string;
     onConsumeQueuedTurn: (queuedTurn: IncomingMessage) => Promise<void>;
     onDequeued: (batchId: string) => void;
   },
@@ -210,6 +216,7 @@ export async function sendPostStopRetry(
     if (runtime.listener.acceptedInputDispositionLedger?.journal) {
       const take = await prepareCommittedQueuedTurn(runtime, {
         continuation: true,
+        recoveryLineageId: params.recoveryLineageId,
       });
       const interrupted = params.finishIfInterrupted(runId);
       consumed = take(!interrupted);

@@ -167,6 +167,9 @@ export class GroupCommitJournal {
     return journal;
   }
 
+  get committedLsn(): number {
+    return this.committed;
+  }
   get failed(): boolean {
     return this.failure !== undefined;
   }

@@ -8,13 +8,19 @@ import { inputDispositionPersistentPath } from "@/websocket/listener/input-dispo
 import { importInputLedger } from "@/websocket/listener/state/input-journal-import";
 import { drainJournalExecutors } from "@/websocket/listener/state/journal-executors";
 import { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
+import { bindTurnJournal } from "@/websocket/listener/state/journal-turn-store";
 import { ListenerStateStore } from "@/websocket/listener/state/listener-state-store";
 import { hasCode } from "@/websocket/listener/state/state-files";
+import {
+  defaultInterruptedTurnDirectory,
+  defaultTurnFinishedDirectory,
+} from "@/websocket/listener/state/turn-directories";
 import type {
   ListenerConnectionState,
   ListenerRuntime,
 } from "@/websocket/listener/types";
 
+const unbind = new WeakMap<ListenerRuntime, () => void>();
 const opening = new WeakMap<ListenerRuntime, Promise<void>>();
 const closing = new Map<string, Promise<void>>();
 
@@ -39,7 +45,7 @@ export function exitOnJournalFailure(
 
 async function initialize(runtime: ListenerRuntime): Promise<void> {
   const ledger = runtime.acceptedInputDispositionLedger;
-  const enabled = process.env.LETTA_LISTENER_STATE_JOURNAL === "1";
+  const requested = process.env.LETTA_LISTENER_STATE_JOURNAL === "1";
   if (ledger.journal) return;
   let server: string;
   try {
@@ -47,11 +53,14 @@ async function initialize(runtime: ListenerRuntime): Promise<void> {
   } catch {
     server = process.env.LETTA_BASE_URL || "uninitialized";
   }
+  const canonical = inputDispositionPersistentPath(server);
+  const enabled =
+    requested &&
+    (!ledger.explicitStorage || ledger.persistentPath === canonical);
   if (enabled && (!server || server === "uninitialized"))
     throw new Error("Cannot resolve the listener journal server namespace");
-  const path = enabled
-    ? inputDispositionPersistentPath(server)
-    : (ledger.persistentPath ?? inputDispositionPersistentPath(server));
+  const path = enabled ? canonical : (ledger.persistentPath ?? canonical);
+  if (!enabled && ledger.explicitStorage && !ledger.persistentPath) return;
   const dir = join(dirname(path), "listener-journal");
   if (!enabled) {
     if (await exists(join(dir, "ready")))
@@ -92,6 +101,14 @@ async function initialize(runtime: ListenerRuntime): Promise<void> {
     }
     const journal = await JournalInputLedger.attach(store, ledger);
     await journal.retirePriorReservations();
+    unbind.set(
+      runtime,
+      bindTurnJournal(
+        store,
+        defaultInterruptedTurnDirectory(),
+        defaultTurnFinishedDirectory(),
+      ),
+    );
   } catch (error) {
     delete ledger.journal;
     await store.close();
@@ -129,7 +146,12 @@ export function closeInputJournal(runtime: ListenerRuntime): void {
   const done = Promise.allSettled([
     opening.get(runtime),
     drainJournalExecutors(runtime),
-  ]).then(() => ledger.journal?.store.close());
+  ])
+    .then(() => ledger.journal?.store.close())
+    .finally(() => {
+      unbind.get(runtime)?.();
+      unbind.delete(runtime);
+    });
   closing.set(path, done);
   void done
     .catch((error) => console.error("Closing listener journal failed", error))

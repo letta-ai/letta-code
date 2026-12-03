@@ -186,11 +186,12 @@ export function prepareRecordedInputTerminal(
   ) {
     return true;
   }
-  const eligibleConnections = [...listener.connections.values()]
-    .filter(
-      (connection) =>
-        connection.initialized && connection.subscriptions.has(runtime.key),
-    )
+  const eligibleConnections = [
+    ...(listener.connectionIdsByRuntimeKey.get(runtime.key) ?? []),
+  ]
+    .map((id) => listener.connections.get(id))
+    .filter((connection) => connection !== undefined)
+    .filter((connection) => connection.initialized)
     .sort((left, right) => left.id.localeCompare(right.id));
   const activeConnection = runtime.activeConnectionId
     ? listener.connections.get(runtime.activeConnectionId)

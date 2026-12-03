@@ -265,6 +265,7 @@ export function finishListenerTurn(
     ) {
       const preparedInputTerminal = loadPreparedInputTerminals(
         runtime.listener,
+        runtime.key,
       ).find(
         (prepared) =>
           prepared.scope.agentId === runtime.agentId &&

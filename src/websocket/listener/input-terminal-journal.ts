@@ -761,6 +761,7 @@ export function loadCompletedTerminalAuthorities(
 
 export function loadLegacyAuthorityQuarantines(
   listener: ListenerRuntime,
+  scope?: string,
 ): NonNullable<AcceptedInputDispositionEntry["legacyAuthorityQuarantine"]>[] {
   const ledger = getLedger(listener);
   const collect = (entries: Iterable<AcceptedInputDispositionEntry>) => {
@@ -787,13 +788,17 @@ export function loadLegacyAuthorityQuarantines(
     expireAcceptedInputDispositions(ledger, Date.now());
     return collect(ledger.entries.values());
   }
-  return durableTransaction(ledger, (store) => {
-    syncMemoryFromDurable(ledger, store);
-    return {
-      result: collect(Object.values(store.entries)),
-      changed: false,
-    };
-  });
+  return durableTransaction(
+    ledger,
+    (store) => {
+      syncMemoryFromDurable(ledger, store);
+      return {
+        result: collect(Object.values(store.entries)),
+        changed: false,
+      };
+    },
+    scope,
+  );
 }
 
 export function hasPreparedInputTerminalRevision(

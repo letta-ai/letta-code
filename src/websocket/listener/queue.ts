@@ -26,6 +26,11 @@ import {
 import { dispositionKey } from "@/websocket/listener/input-disposition-schema";
 import type { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
 import {
+  inputOtids,
+  planTurnInput,
+} from "@/websocket/listener/state/turn-input-header";
+import { turnCommitTicket } from "@/websocket/listener/state/turn-scope";
+import {
   getOrCreateProcessTransport,
   getSubscribedListenerConnections,
 } from "./connection";
@@ -171,7 +176,11 @@ function buildQueuedTurnMessage(
       originatorVotes.push(null);
       messages.push(
         withMessageAttribution(
-          { role: "user", content: item.content },
+          {
+            role: "user",
+            content: item.content,
+            otid: item.clientMessageId ?? item.id,
+          },
           item.actingUserId ?? undefined,
         ),
       );
@@ -184,7 +193,7 @@ function buildQueuedTurnMessage(
           item.kind === "task_notification"
             ? buildTaskNotificationContent(item)
             : item.text,
-        otid: crypto.randomUUID(),
+        otid: item.id,
         attribution: {},
       } satisfies AttributedMessageCreate);
     }
@@ -433,7 +442,7 @@ const pendingDequeues = new WeakMap<JournalInputLedger, Set<string>>();
 
 export async function prepareCommittedQueuedTurn(
   runtime: ConversationRuntime,
-  options?: { continuation?: boolean },
+  options?: { continuation?: boolean; recoveryLineageId?: string },
 ) {
   const journal = runtime.listener.acceptedInputDispositionLedger.journal;
   if (!journal) throw new Error("Missing listener journal");
@@ -442,7 +451,24 @@ export async function prepareCommittedQueuedTurn(
   if (!selection || pending.has(runtime.key)) return () => null;
   const lease = runtime.turnLifecycle.currentLease;
   const identities = itemIdentities(runtime, selection.items);
-  if (!markQueuedInputDispositionsStarted(runtime, identities))
+  const inputs = selection.items.flatMap(
+    (item) => runtime.queuedMessagesByItemId.get(item.id) ?? [],
+  );
+  const otids = selection.items.flatMap((item) => {
+    const input = runtime.queuedMessagesByItemId.get(item.id);
+    return input
+      ? inputOtids(input.messages)
+      : [item.clientMessageId ?? item.id];
+  });
+  const header = planTurnInput(
+    runtime,
+    inputs,
+    identities,
+    otids,
+    getBatchActingUserId(selection.items),
+    options?.recoveryLineageId,
+  );
+  if (!markQueuedInputDispositionsStarted(runtime, identities, header))
     return () => null;
   const claimed = new Map<string, number | undefined>();
   for (const identity of identities) {
@@ -455,7 +481,7 @@ export async function prepareCommittedQueuedTurn(
   pending.add(runtime.key);
   const store = journal.store;
   try {
-    await store.durable(store.scopeTicket(runtime.key));
+    await store.durable(turnCommitTicket(store, runtime));
   } catch (error) {
     pending.delete(runtime.key);
     throw error;
@@ -479,7 +505,7 @@ export async function prepareCommittedQueuedTurn(
         if (batch) return batch;
       }
     }
-    journal.returnQueuedInputs(runtime.key, claimed);
+    journal.returnQueuedInputs(runtime.key, claimed, header?.undo());
     return null;
   };
 }

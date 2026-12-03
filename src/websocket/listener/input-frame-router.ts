@@ -3,6 +3,7 @@ import { gateMcpOriginatorDeliveryAdmission } from "@/agent/mcp-originator-token
 import type { InputCommand } from "@/types/protocol_v2";
 import { scheduleDurableQueueRestore } from "@/websocket/listener/conversation-runtime";
 import {
+  evictConversationRuntimeIfIdle,
   getActiveRuntime,
   getConversationRuntimeKey,
 } from "@/websocket/listener/runtime";
@@ -11,13 +12,18 @@ import {
   inputConnectionGuard,
   serializeInputAdmission,
 } from "@/websocket/listener/state/input-output";
+import type {
+  ConversationRuntime,
+  IncomingMessage,
+  ListenerConnectionId,
+} from "@/websocket/listener/types";
 import {
   createIncomingMessage,
   dispatchInboundMessageWhenReady,
 } from "./inbound-dispatch";
 import {
   enqueueInboundUserMessage,
-  getInboundClientMessageId,
+  getInboundAdmissionId,
 } from "./inbound-queue";
 import {
   acknowledgeAdmissionDuplicate,
@@ -41,7 +47,6 @@ import { emitLoopErrorNotice } from "./recoverable-notices";
 import { validateResponseFormat } from "./structured-output";
 import { isRuntimeTeleportPending } from "./teleport";
 import { admitTeleportContinueInput } from "./teleport-continue-input";
-import type { IncomingMessage, ListenerConnectionId } from "./types";
 
 export interface InputFrameRouterDeps
   extends Pick<
@@ -75,16 +80,37 @@ export async function routeInputFrame(
   if (!deps.runtime.acceptedInputDispositionLedger?.journal)
     return routeScopedInputFrame(deps, key, () => true);
   const current = inputConnectionGuard(deps.runtime, deps.connectionId);
-  const run = () =>
-    current() ? routeScopedInputFrame(deps, key, current) : Promise.resolve();
-  return deps.parsed.payload.kind === "create_message"
-    ? serializeInputAdmission(deps.runtime, key, deps.frameBytes, run)
-    : run();
+  if (deps.parsed.payload.kind !== "create_message") {
+    if (current()) await routeScopedInputFrame(deps, key, current);
+    return;
+  }
+  return serializeInputAdmission(
+    deps.runtime,
+    key,
+    deps.frameBytes,
+    async () => {
+      if (!current()) return;
+      const { agent_id, conversation_id } = deps.parsed.runtime;
+      const scoped = deps.getOrCreateScopedRuntime(
+        deps.runtime,
+        agent_id,
+        conversation_id,
+      );
+      scoped.pendingInboundDispatches++;
+      try {
+        await routeScopedInputFrame(deps, key, current, scoped);
+      } finally {
+        scoped.pendingInboundDispatches--;
+        evictConversationRuntimeIfIdle(scoped);
+      }
+    },
+  );
 }
 async function routeScopedInputFrame(
   deps: InputFrameRouterDeps,
   key: string,
   current: () => boolean,
+  pinnedRuntime?: ConversationRuntime,
 ): Promise<void> {
   const {
     runtime,
@@ -234,11 +260,13 @@ async function routeScopedInputFrame(
     return;
   }
 
-  const scopedRuntime = getOrCreateScopedRuntime(
-    runtime,
-    incoming.agentId,
-    incoming.conversationId,
-  );
+  const scopedRuntime =
+    pinnedRuntime ??
+    getOrCreateScopedRuntime(
+      runtime,
+      incoming.agentId,
+      incoming.conversationId,
+    );
 
   const dispatchNonContentMessage = (
     nonContentIncoming: IncomingMessage,
@@ -267,7 +295,7 @@ async function routeScopedInputFrame(
   if (shouldQueueInboundMessage(incoming)) {
     const stampedIncoming = stampInboundUserMessageOtids(incoming);
     const identity = ordinaryInputIdentity(
-      getInboundClientMessageId(stampedIncoming),
+      getInboundAdmissionId(stampedIncoming, runtime),
     );
     const seen = acknowledgeIfAlreadyAdmitted(
       ackTransport,
@@ -326,7 +354,7 @@ async function routeScopedInputFrame(
       if (committed && runtime.acceptedInputDispositionLedger?.journal) {
         if (runtime.intentionallyClosed) return;
         if (!current()) {
-          scheduleDurableQueueRestore(runtime, false);
+          scheduleDurableQueueRestore(runtime, false, scopedRuntime);
           return;
         }
       }
@@ -349,7 +377,8 @@ async function routeScopedInputFrame(
       } else if (committed) {
         const forgotten = forgetQueuedInputDisposition(scopedRuntime, identity);
         if (runtime.acceptedInputDispositionLedger?.journal) {
-          if (!forgotten) scheduleDurableQueueRestore(runtime, false);
+          if (!forgotten)
+            scheduleDurableQueueRestore(runtime, false, scopedRuntime);
           await gate(() =>
             acknowledgeInput(
               !forgotten,

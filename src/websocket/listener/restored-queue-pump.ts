@@ -11,12 +11,16 @@ export function createRestoredQueuePumpWake(
   runtime: ListenerRuntime,
   options: StartListenerOptions,
   processQueuedTurn: ProcessQueuedTurn,
-): () => void {
-  return () => {
+): (scopeKey?: string) => void {
+  return (scopeKey) => {
     if (runtime !== getActiveRuntime() || runtime.intentionallyClosed) return;
     const processTransport = getOrCreateProcessTransport(runtime);
-    for (const conversationRuntime of runtime.conversationRuntimes.values()) {
-      if (conversationRuntime.queueRuntime?.isEmpty === false) {
+    const candidates =
+      scopeKey === undefined
+        ? runtime.conversationRuntimes.values()
+        : [runtime.conversationRuntimes.get(scopeKey)];
+    for (const conversationRuntime of candidates) {
+      if (conversationRuntime?.queueRuntime?.isEmpty === false) {
         scheduleQueuePump(
           conversationRuntime,
           processTransport,

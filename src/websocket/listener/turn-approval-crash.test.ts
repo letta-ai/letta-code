@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
   createInterruptedTurnStore,
@@ -15,7 +16,7 @@ import { handleApprovalStop } from "./turn-approval";
 test("a thrown approval batch checkpoints failure before reconnect delivery", async () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-thrown-checkpoint-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const runtime = getOrCreateScopedRuntime(
       createRuntime(),
       "agent-1",
@@ -129,10 +130,9 @@ test("a thrown approval batch checkpoints failure before reconnect delivery", as
         tool_return: RECOVERED_APPROVAL_OUTCOME_UNKNOWN,
       },
     ]);
-    const recovered = createInterruptedTurnStore(directory).read(
-      "agent-1",
-      "conv-1",
-    );
+    const recovered = createInterruptedTurnStore(
+      turnRuleDirectory(directory),
+    ).read("agent-1", "conv-1");
     expect(recovered?.results).toEqual([
       expect.objectContaining({
         type: "tool",
