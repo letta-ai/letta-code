@@ -44,6 +44,7 @@ import {
   toolOutputText,
 } from "./external-tool-call";
 
+export { buildClaudeStreamArgs } from "./claude-stream-args";
 export type {
   ClaudeMessageReceipt,
   ClaudeSessionDependencies,
