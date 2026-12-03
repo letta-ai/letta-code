@@ -4,6 +4,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -17,6 +18,7 @@ import * as modify from "@/agent/modify";
 import { __testSetBackend, type Backend, getBackend } from "@/backend";
 import * as memfsProxy from "@/backend/api/memfs-git-proxy";
 import { settingsManager } from "@/settings-manager";
+import * as processRunner from "@/utils/bounded-process";
 import { ensureMemfsSyncedForAgent } from "./memfs-sync";
 import type { ListenerRuntime } from "./types";
 
@@ -201,6 +203,31 @@ test("only HTTP 403 removes a verified local memory checkout", async () => {
     "isMemfsExplicitlyDisabled",
   ).mockReturnValue(false);
   const apply = spyOn(memoryFilesystem, "applyMemfsFlags");
+  const run = processRunner.execBounded;
+  const lookup = spyOn(processRunner, "execBounded").mockImplementation(
+    async (command, args, options) => {
+      const result = await run(command, args, options);
+      if (args.includes("get-url")) {
+        if (options.cwd.includes("checkout-replaced")) {
+          renameSync(options.cwd, `${options.cwd}-old`);
+          mkdirSync(options.cwd);
+          writeFileSync(join(options.cwd, "keep"), "replacement");
+        } else if (options.cwd.includes("checkout-changed-origin")) {
+          execFileSync(
+            "git",
+            [
+              "remote",
+              "set-url",
+              "origin",
+              "https://example.org/replacement.git",
+            ],
+            { cwd: options.cwd },
+          );
+        }
+      }
+      return result;
+    },
+  );
   try {
     for (const [suffix, error, remoteMatches, removed] of [
       ["403", "The requested URL returned error: 403", true, true],
@@ -208,6 +235,8 @@ test("only HTTP 403 removes a verified local memory checkout", async () => {
       ["500", "HTTP 500", true, false],
       ["auth", "Authentication failed", true, false],
       ["other-origin", "HTTP 403", false, false],
+      ["changed-origin", "HTTP 403", true, false],
+      ["replaced", "HTTP 403", true, false],
     ] as const) {
       const id = `checkout-${suffix}`;
       const checkout = join(configDir, "agents", id, "memory");
@@ -228,6 +257,7 @@ test("only HTTP 403 removes a verified local memory checkout", async () => {
       expect(existsSync(checkout)).toBe(!removed);
     }
   } finally {
+    lookup.mockRestore();
     retrieve.mockRestore();
     disabled.mockRestore();
     apply.mockRestore();

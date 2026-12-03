@@ -27,11 +27,11 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true });
 });
 
-function setup() {
+async function setup() {
   process.env.LETTA_MANAGED_CLOUD_RUNTIME = "1";
   const path = join(root, "reserve");
   const reserve = new DiskReserve(path, () => {}, 4096);
-  reserve.update({
+  await reserve.update({
     path: tmpdir(),
     totalBytes: 20 * 1024 ** 3,
     availableBytes: 10 * 1024 ** 3,
@@ -40,8 +40,8 @@ function setup() {
   return path;
 }
 
-test("ledger transaction retries ENOSPC after releasing real reserve", () => {
-  const reservePath = setup();
+test("ledger transaction retries ENOSPC after releasing real reserve", async () => {
+  const reservePath = await setup();
   let attempts = 0;
   const path = join(root, "ledger.json");
   const result = durableTransaction(path, (store) => {
@@ -61,8 +61,8 @@ test("ledger transaction retries ENOSPC after releasing real reserve", () => {
   ).toBe(1);
 });
 
-test("ledger retry failure propagates and never runs a third time", () => {
-  setup();
+test("ledger retry failure propagates and never runs a third time", async () => {
+  await setup();
   let attempts = 0;
   const error = Object.assign(new Error("disk full"), { code: "ENOSPC" });
   expect(() =>
@@ -74,8 +74,8 @@ test("ledger retry failure propagates and never runs a third time", () => {
   expect(attempts).toBe(2);
 });
 
-test("other ledger errors do not release reserve or retry", () => {
-  const reservePath = setup();
+test("other ledger errors do not release reserve or retry", async () => {
+  const reservePath = await setup();
   let attempts = 0;
   expect(() =>
     durableTransaction(join(root, "ledger.json"), () => {
@@ -89,8 +89,8 @@ test("other ledger errors do not release reserve or retry", () => {
 
 test.each([false, true])(
   "admission retries mkdir ENOSPC and preserves full result on repeated failure (%s)",
-  (alwaysFail) => {
-    setup();
+  async (alwaysFail) => {
+    await setup();
     const listener = createRuntime();
     listener.acceptedInputDispositionLedger =
       createAcceptedInputDispositionLedger({

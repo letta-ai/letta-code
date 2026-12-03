@@ -1,4 +1,4 @@
-import { afterEach, expect, mock, test } from "bun:test";
+import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import {
   mkdir,
   mkdtemp,
@@ -13,6 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { MANAGED_CLOUD_RUNTIME_ENV } from "@/managed-cloud-runtime";
+import { DiskReserve, setDiskReserve } from "@/utils/disk-reserve";
 import { cleanSandboxDisk } from "./disk-cleanup";
 import { checkDiskSpaceNow, resetDiskSpaceAlertForTests } from "./disk-space";
 
@@ -199,4 +200,47 @@ test("disk checks apply opt-in cleanup at the threshold with a non-reentrant coo
   expect(cleanups).toBe(1);
   await checkDiskSpaceNow("/", { ...enabled, nowMs: 300_000 });
   expect(cleanups).toBe(2);
+});
+
+test("overlapping critical samples deliver the reserve release alert once", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "disk-alert-"));
+  root = dir;
+  let releases = 0;
+  const reserve = new DiskReserve(
+    join(dir, "reserve"),
+    () => {
+      releases++;
+    },
+    4096,
+  );
+  setDiskReserve(reserve);
+  let available = 10;
+  const options = {
+    env: { [MANAGED_CLOUD_RUNTIME_ENV]: "1" },
+    statfsFn: async () => ({ bsize: 1024 ** 3, blocks: 20, bavail: available }),
+  };
+  await checkDiskSpaceNow(dir, options);
+  available = 1;
+  const started = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const update = reserve.update.bind(reserve);
+  const delayed = spyOn(reserve, "update").mockImplementationOnce(
+    async (sample) => {
+      started.resolve();
+      await resume.promise;
+      return update(sample);
+    },
+  );
+  const first = checkDiskSpaceNow(dir, options);
+  try {
+    await started.promise;
+    expect(await checkDiskSpaceNow(dir, options)).toBeNull();
+    resume.resolve();
+    expect(await first).toBeNull();
+    expect(releases).toBe(1);
+  } finally {
+    resume.resolve();
+    await first;
+    delayed.mockRestore();
+  }
 });
