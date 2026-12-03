@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -8,12 +8,15 @@ import {
   runOpenCodeTurn,
   sendOpenCodeMessage,
 } from "./opencode-session";
+import {
+  openCodeTestModel,
+  startOpenCodeTestProvider,
+} from "./opencode-test-provider";
 
 test(
   "Node resumes native OpenCode sessions across server restarts",
   { timeout: 180_000 },
   async () => {
-    assert.ok(process.env.OPENAI_API_KEY, "OPENAI_API_KEY is required");
     const root = await mkdtemp(join(tmpdir(), "opencode-node-"));
     const env = { ...process.env };
     for (const key of [
@@ -24,14 +27,19 @@ test(
     ])
       env[key] = join(root, key);
     env.HOME = root;
+    const provider = await startOpenCodeTestProvider();
     try {
+      await writeFile(
+        join(root, "opencode.json"),
+        JSON.stringify(provider.config),
+      );
       const first = await runOpenCodeTurn(
         {
           prompt:
             "Remember the word NODE_PROOF_681. Reply with exactly that word.",
           parentAgentId: "agent-test",
           cwd: root,
-          model: process.env.OPENCODE_TEST_MODEL ?? "openai/gpt-5.6-luna",
+          model: openCodeTestModel,
         },
         env,
       );
@@ -58,6 +66,7 @@ test(
       }
     } finally {
       await closeOpenCodeSessions();
+      await provider.close();
       await rm(root, { recursive: true, force: true });
     }
   },

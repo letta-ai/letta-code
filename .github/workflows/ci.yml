@@ -259,8 +259,6 @@ jobs:
       - name: Install OpenCode
         run: npm install --prefix "$RUNNER_TEMP/opencode" opencode-ai@1.19.0
       - name: Run native OpenCode tests
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           export PATH="$RUNNER_TEMP/opencode/node_modules/.bin:$PATH"
           bun test ./src/tools/impl/opencode-session.integration.ts

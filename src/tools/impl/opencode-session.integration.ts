@@ -7,6 +7,10 @@ import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
 import { runExternalCodingAgent } from "./external-coding-agent";
 import { closeOpenCodeSessions, sendOpenCodeMessage } from "./opencode-session";
+import {
+  openCodeTestModel as model,
+  startOpenCodeTestProvider,
+} from "./opencode-test-provider";
 import { backgroundTasks } from "./process_manager";
 import { send_agent_message } from "./send-agent-message";
 import { launchSubagent } from "./task";
@@ -15,7 +19,7 @@ import { task_stop } from "./task-stop";
 let root: string;
 let cwd: string;
 const oldEnv = { ...process.env };
-const model = process.env.OPENCODE_TEST_MODEL ?? "openai/gpt-5.6-luna";
+let provider: Awaited<ReturnType<typeof startOpenCodeTestProvider>>;
 const parentAgentId = "agent-opencode-test";
 
 async function withOpenCodeDeadline<T>(
@@ -45,10 +49,7 @@ async function withOpenCodeDeadline<T>(
 }
 
 beforeAll(async () => {
-  if (!process.env.OPENAI_API_KEY)
-    throw new Error(
-      "OPENAI_API_KEY is required for native OpenCode integration tests",
-    );
+  provider = await startOpenCodeTestProvider();
   root = await mkdtemp(join(tmpdir(), "letta-opencode-"));
   cwd = join(root, "project");
   await mkdir(cwd);
@@ -63,7 +64,7 @@ beforeAll(async () => {
   await writeFile(
     join(cwd, "opencode.json"),
     JSON.stringify({
-      model,
+      ...provider.config,
       default_agent: "letta-test",
       agent: {
         "letta-test": {
@@ -86,6 +87,7 @@ beforeAll(async () => {
 afterEach(closeOpenCodeSessions);
 
 afterAll(async () => {
+  await provider?.close();
   for (const key of Object.keys(process.env))
     if (!(key in oldEnv)) delete process.env[key];
   Object.assign(process.env, oldEnv);
@@ -269,16 +271,16 @@ test("native provider errors and interactive permission requests fail instead of
     type: "opencode",
     parentAgentId,
     cwd,
-    model: "openai/does-not-exist-letta",
+    model: "fixture/unavailable",
     prompt: "Hello",
   });
   expect(invalid.success).toBe(false);
-  expect(invalid.error).toBeTruthy();
+  expect(invalid.error).toContain("Fixture provider rejected this model");
   const restricted = join(root, "restricted");
   await mkdir(restricted);
   await writeFile(
     join(restricted, "opencode.json"),
-    JSON.stringify({ model, permission: { bash: "ask" } }),
+    JSON.stringify({ ...provider.config, permission: { bash: "ask" } }),
   );
   const denied = await runExternalCodingAgent({
     type: "opencode",
