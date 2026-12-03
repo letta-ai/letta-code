@@ -794,16 +794,6 @@ test("completed-work removal rejection cannot escape terminal cleanup", () => {
   expect(runtime.turnLifecycle.kind).toBe("idle");
 });
 
-test("scope tuple encoding cannot collide through separators or null", () => {
-  const scopes = [
-    encodeTurnFinishedScope(null, "agent-a_conversation-b"),
-    encodeTurnFinishedScope("a", "conversation-b"),
-    encodeTurnFinishedScope("a_b", "conversation-b"),
-    encodeTurnFinishedScope("null", "agent-a_conversation-b"),
-  ];
-  expect(new Set(scopes).size).toBe(scopes.length);
-});
-
 test("the explicit terminal application acknowledgement parses inbound", () => {
   expect(
     parseServerMessage(

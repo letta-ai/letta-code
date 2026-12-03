@@ -1,4 +1,5 @@
-import { join, resolve } from "node:path";
+import { realpath } from "node:fs/promises";
+import { join } from "node:path";
 import { importInputLedger } from "@/websocket/listener/state/input-journal-import";
 import { JournalLayout } from "@/websocket/listener/state/journal-layout";
 import {
@@ -93,8 +94,9 @@ async function buildGeneration(
   try {
     const layout = await JournalLayout.open(dir, async () => {
       const local = importing(ns.ledger, gen);
+      const named = source && (await realpath(source));
       const external =
-        source && resolve(source) !== ns.ledger ? source : undefined;
+        named && named !== (await realpath(ns.ledger)) ? named : undefined;
       if (external && (await pathInfo(local)))
         throw new Error("Two legacy input ledger sources");
       const path = external ?? local;

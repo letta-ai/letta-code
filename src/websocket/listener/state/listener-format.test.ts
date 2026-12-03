@@ -7,10 +7,11 @@ import {
   readdir,
   readFile,
   rm,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { acquireDurableFileLock } from "@/utils/durable-lock-async";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
@@ -367,10 +368,12 @@ test("archive expiry removes only the imported copies and reactivation fences pr
     expect((await pathInfo(ns[key]))?.isFile()).toBe(true);
   }
   await exportListenerState(options);
+  const alias = join(ns.root, "ledger-directory-alias");
+  await symlink(ns.directory, alias, "junction");
   const reactivated = await openListenerNamespace({
     ...options,
     explicit: true,
-    source: ns.ledger,
+    source: join(alias, basename(ns.ledger)),
   });
   if (!reactivated) throw new Error("Missing reactivated journal");
   try {
@@ -383,6 +386,18 @@ test("archive expiry removes only the imported copies and reactivation fences pr
   } finally {
     await reactivated.close();
   }
+});
+
+test("two distinct ledger sources leave the legacy namespace intact", async () => {
+  const { ns, options } = await fixture();
+  const hashes = await sources(ns);
+  const other = join(ns.root, "second-ledger.json");
+  await cp(ns.ledger, other);
+  await expect(
+    openListenerNamespace({ ...options, source: other }),
+  ).rejects.toThrow("Two legacy input ledger sources");
+  expect((await readListenerFormat(ns)).format).toBe("legacy");
+  expect(await sources(ns)).toEqual(hashes);
 });
 
 test("legacy writers preserve and complete inputs accepted on both sides of cutover", async () => {

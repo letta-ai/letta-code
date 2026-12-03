@@ -40,7 +40,10 @@ export function inputConnectionGuard(
   id: string,
 ): () => boolean {
   const owner = listener.connections.get(id);
+  const lease = listener.acceptedInputDispositionLedger?.journal?.store.lease;
   return () =>
+    !listener.intentionallyClosed &&
+    lease?.isHeld !== false &&
     listener.connections.get(id) === owner &&
     !owner?.cancellation.signal.aborted;
 }

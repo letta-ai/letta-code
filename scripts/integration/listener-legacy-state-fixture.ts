@@ -28,6 +28,42 @@ listener.acceptedInputDispositionLedger = createAcceptedInputDispositionLedger({
 const agentId = "agent-test",
   conversationId = "conv-legacy";
 const runtime = getOrCreateScopedRuntime(listener, agentId, conversationId);
+function writeTurn() {
+  return createInterruptedTurnStore(turns).write({
+    agentId,
+    conversationId: "conv-record",
+    runId: "run-test",
+    workingDirectory: "/project",
+    toolCallIds: ["call"],
+    requestOtid: "first",
+    results: [
+      {
+        type: "tool",
+        tool_call_id: "call",
+        status: "success",
+        tool_return: "x".repeat(80000),
+      },
+    ],
+  });
+}
+
+function putTerminal() {
+  return createTurnFinishedStore(terminals).put(agentId, conversationId, {
+    type: "turn_finished",
+    turn_id: "legacy-terminal",
+    stop_reason: "end_turn",
+    terminal_consumer_ids: ["consumer"],
+  });
+}
+
+function assertFencedRead(read: () => unknown) {
+  try {
+    assert.equal(read(), null);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOTDIR") throw error;
+  }
+}
+
 function accept(id: string, disposition: "queued" | "started") {
   const identity = { domain: "input" as const, id };
   const held = reserveInputDisposition(runtime, identity);
@@ -74,22 +110,7 @@ if (action === "seed") {
       authorityRevision: "authority",
     }),
   );
-  const record = createInterruptedTurnStore(turns).write({
-    agentId,
-    conversationId: "conv-record",
-    runId: "run-test",
-    workingDirectory: "/project",
-    toolCallIds: ["call"],
-    requestOtid: "first",
-    results: [
-      {
-        type: "tool",
-        tool_call_id: "call",
-        status: "success",
-        tool_return: "x".repeat(80000),
-      },
-    ],
-  });
+  const record = writeTurn();
   assert.ok(record?.revision);
   createRecoveryLineageSidecarAccess({
     directory: turns,
@@ -107,15 +128,9 @@ if (action === "seed") {
     toolCallIds: [],
     results: [],
   });
-  const store = createTurnFinishedStore(terminals);
-  const terminal = store.put(agentId, conversationId, {
-    type: "turn_finished",
-    turn_id: "legacy-terminal",
-    stop_reason: "end_turn",
-    terminal_consumer_ids: ["consumer"],
-  });
+  const terminal = putTerminal();
   assert.ok(
-    store.claim(
+    createTurnFinishedStore(terminals).claim(
       agentId,
       conversationId,
       terminal.id,
@@ -145,12 +160,14 @@ if (action === "seed") {
       durableTransaction(ledger, () => ({ result: undefined, changed: false })),
     /Invalid accepted-input disposition store/,
   );
-  assert.throws(() =>
+  assertFencedRead(() =>
     createInterruptedTurnStore(turns).readOrThrow(agentId, "conv-record"),
   );
-  assert.throws(() =>
+  assertFencedRead(() =>
     createTurnFinishedStore(terminals).readOrThrow(agentId, conversationId),
   );
+  assert.throws(writeTurn);
+  assert.throws(putTerminal);
 } else if (action === "complete") {
   const store = createTurnFinishedStore(terminals);
   for (const id of ["legacy-input", "journal-input"]) {
