@@ -31,6 +31,6 @@
   "src/tools/tool-execution-context.test.ts": 1025,
   "src/types/protocol_v2.ts": 2128,
   "src/websocket/listen-client-concurrency.test.ts": 2469,
-  "src/websocket/listener/commands/memory.ts": 1047,
+  "src/websocket/listener/commands/memory.ts": 1034,
   "src/websocket/listener/protocol-inbound.ts": 2041
 }

@@ -1,5 +1,6 @@
 import type WebSocket from "ws";
 import type { EnsureLocalMemfsCheckoutOptions } from "@/agent/memory-filesystem";
+import { reportMemorySyncFailure } from "@/agent/memory-sync-summary";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type { ListMemoryCommand } from "@/types/protocol_v2";
 import { debugWarn } from "@/utils/debug";
@@ -383,7 +384,7 @@ export async function handleListMemoryCommand(
         done: true,
         total: 0,
         success: false,
-        error: err instanceof Error ? err.message : "Failed to list memory",
+        error: reportMemorySyncFailure("Failed to list memory", err),
       },
       "listener_list_memory_send_failed",
       "listener_list_memory",
@@ -444,8 +445,7 @@ export function handleMemoryProtocolCommand(
             type: "enable_memfs_response",
             request_id: parsed.request_id,
             success: false,
-            error:
-              err instanceof Error ? err.message : "Failed to enable memfs",
+            error: reportMemorySyncFailure("Failed to enable memfs", err),
           },
           "listener_enable_memfs_send_failed",
           "listener_enable_memfs",
@@ -548,8 +548,7 @@ export function handleMemoryProtocolCommand(
             ref: parsed.ref,
             content: null,
             success: false,
-            error:
-              err instanceof Error ? err.message : "Failed to read file at ref",
+            error: reportMemorySyncFailure("Failed to read file at ref", err),
           },
           "listener_memory_file_at_ref_send_failed",
           "listener_memory_file_at_ref",
@@ -598,8 +597,7 @@ export function handleMemoryProtocolCommand(
             sha: parsed.sha,
             diff: null,
             success: false,
-            error:
-              err instanceof Error ? err.message : "Failed to get commit diff",
+            error: reportMemorySyncFailure("Failed to get commit diff", err),
           },
           "listener_memory_commit_diff_send_failed",
           "listener_memory_commit_diff",
@@ -699,12 +697,7 @@ export function handleMemoryProtocolCommand(
           err,
           "listener_memory_read",
         );
-        warnMemoryCommand(
-          `[Listen] read_memory_file error: ${err instanceof Error ? err.message : "Unknown error"}`,
-        );
-        sendFailure(
-          err instanceof Error ? err.message : "Failed to read memory file",
-        );
+        sendFailure(reportMemorySyncFailure("Failed to read memory file", err));
       }
     });
     return true;
@@ -857,11 +850,8 @@ export function handleMemoryProtocolCommand(
           err,
           "listener_memory_write",
         );
-        warnMemoryCommand(
-          `[Listen] write_memory_file error: ${err instanceof Error ? err.message : "Unknown error"}`,
-        );
         sendFailure(
-          err instanceof Error ? err.message : "Failed to write memory file",
+          reportMemorySyncFailure("Failed to write memory file", err),
         );
       }
     });
@@ -1032,11 +1022,8 @@ export function handleMemoryProtocolCommand(
           err,
           "listener_memory_delete",
         );
-        warnMemoryCommand(
-          `[Listen] delete_memory_file error: ${err instanceof Error ? err.message : "Unknown error"}`,
-        );
         sendFailure(
-          err instanceof Error ? err.message : "Failed to delete memory file",
+          reportMemorySyncFailure("Failed to delete memory file", err),
         );
       }
     });
