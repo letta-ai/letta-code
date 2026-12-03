@@ -113,7 +113,7 @@ test("launches an existing conversation with scoped settings and returns the rec
 
 test("sends a forked preset's allowlist only as execution settings", async () => {
   const { options, launch } = fixture();
-  await launchAgentBackedListenerSubagent({ ...options, fork: true }, launch);
+  await launchSameComputerListenerSubagent({ ...options, fork: true }, launch);
   const settings = launch.mock.calls[0]?.[0].settings;
   expect(settings?.runtime_allowed_tools).toEqual(["Read"]);
   expect(settings).not.toHaveProperty("tools");
