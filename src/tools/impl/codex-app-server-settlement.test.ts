@@ -91,10 +91,12 @@ describe("Codex app-server settlement", () => {
     fake.errorNotification({ message: "Reconnecting... 1/5" }, "turn-1", true);
     fake.errorNotification({
       message: "stream disconnected before completion",
+      codexErrorInfo: { responseStreamDisconnected: { httpStatusCode: 502 } },
     });
     expect(await handle.completion).toMatchObject({
       success: false,
       error: "stream disconnected before completion",
+      errorCode: "responseStreamDisconnected:502",
     });
   });
 });
