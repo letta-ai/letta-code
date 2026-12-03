@@ -1,4 +1,4 @@
-import { getCachedModelProviderTypes } from "@/agent/available-models";
+import { getModelProviderType } from "@/agent/available-models";
 import { buildModelSettings } from "@/agent/modify";
 import { loadPreloadedSkills } from "@/agent/preloaded-skills";
 import { getBackend } from "@/backend";
@@ -321,11 +321,11 @@ async function drainTurn(
   };
 }
 
-function buildWorkerModelSettings(
+async function buildWorkerModelSettings(
   options: AgentCallOptions,
   model: string,
   config: SdkSpawnerConfig,
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   const inherited =
     !options.model && model === config.model
       ? config.parentModelSettings
@@ -351,12 +351,18 @@ function buildWorkerModelSettings(
   }
 
   const providerType =
-    inherited?.provider_type ?? getCachedModelProviderTypes()?.get(model);
+    inherited?.provider_type ??
+    (await getModelProviderType(model).catch(() => undefined));
   return {
     ...inherited,
     ...buildModelSettings(model, {
       provider_type: providerType,
       reasoning_effort: options.effort,
+      enable_reasoner: options.effort === "none" ? undefined : true,
+      max_reasoning_tokens:
+        options.effort !== "none" && isRecord(inherited?.thinking)
+          ? inherited.thinking.budget_tokens
+          : undefined,
     }),
   };
 }
@@ -366,6 +372,7 @@ function buildQueryOptions(
   model: string,
   config: SdkSpawnerConfig,
   callIndex: number,
+  modelSettings: Record<string, unknown>,
 ): Record<string, unknown> {
   const system = [
     SUBAGENT_PREAMBLE,
@@ -374,7 +381,6 @@ function buildQueryOptions(
   ]
     .filter(Boolean)
     .join("\n\n");
-  const modelSettings = buildWorkerModelSettings(options, model, config);
   const explicitAllowedTools = options.allowedTools ?? config.allowedTools;
   const bundledTools = new Set<string>(Object.keys(TOOL_DEFINITIONS));
   const globalModTools = new Set(
@@ -542,6 +548,11 @@ export function createSdkSpawner(
         error: `Unknown skill(s): ${missingSkills.join(", ")}.`,
       };
     }
+    const modelSettings = await buildWorkerModelSettings(
+      options,
+      model,
+      config,
+    );
     const budgetSignal = hooks?.budgetSignal;
     if (signal.aborted || budgetSignal?.aborted) {
       return {
@@ -567,7 +578,13 @@ export function createSdkSpawner(
       query = client.query({
         prompt: loadedSkills ? `${loadedSkills}\n\n${prompt}` : prompt,
         options: {
-          ...buildQueryOptions(options, model, config, request.callIndex),
+          ...buildQueryOptions(
+            options,
+            model,
+            config,
+            request.callIndex,
+            modelSettings,
+          ),
           ...(resumeId ? { conversationId: resumeId } : {}),
         },
       });
