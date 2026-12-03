@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "candidate_id": "claude@2.1.335:docs:8a6e3d87eb5dcfb70137101065632856b927ef89868af0bdd75b333a33be516c:runtime:5cfbfddb0b87bb3d177041ba94f66967252c19bec78b97c31016db913e01506b",
+  "candidate_id": "claude@2.1.335:docs:8a6e3d87eb5dcfb70137101065632856b927ef89868af0bdd75b333a33be516c:runtime:4816da2b2be1390c232fbcddc75921d3f0e9b30913a7f7fbc4ab362132e26386",
   "package_version": "2.1.335",
   "npm_integrity": "sha512-Qb50mxoSHSeRa9VURK2MSGXjPG6EhSwySz3pkE7+PpOpmLe0v9/PN1n45eNPruJfJK/oTcu3BsxWFuknr7MZEg==",
   "npm_published_at": "2026-12-02T21:54:01.311Z",
@@ -10,7 +10,7 @@
   "dist_tags": {
     "latest": "2.1.335",
     "stable": "2.1.332",
-    "next": "2.1.335"
+    "next": "2.1.336"
   },
   "docs": {
     "index_url": "https://code.claude.com/docs/llms.txt",
@@ -1355,7 +1355,7 @@
     "help_hash": "79dff27faa3cc2062ff5bdc5e744fc66f27c1ac1345760113bc394de2c34c472",
     "doctor": {
       "exit_code": 0,
-      "summary": "Claude Code doctor\nRunning: npm-global (<version>)\nCommit: <commit>\nPlatform: linux-x64\nPath: /watch/install/node_modules/@anthropic-ai/claude-code/bin/claude.exe\nConfig install method: not set\nSearch: OK (bundled)\nAuto-updates: disabled (set by env: DISABLE_UPDATES)\nAuto-update channel: latest\nLast update attempt: none recorded\nManaged settings (remote): not fetched — no usable credentials for the settings fetch\nOrganization policy: not fetched: no API key or claude.ai sign-in for the policy lookup (apiKeyHelper keys are not used for it)\nAPI connectivity\n- API (api.anthropic.com): answered HTTP 200 in 58 ms\n- Sign-in (platform.claude.com): answered HTTP 200 in 82 ms\n- ANTHROPIC_BASE_URL: not set · NODE_EXTRA_CA_CERTS: not set · CLAUDE_CODE_CLIENT_CERT: not set\nRemote Control\nRemote Control requires a claude.ai subscription. Run claude auth login to sign in with your claude.ai account.\n- Not signed in to claude.ai\n- claude.ai subscription auth not active\n- Sign-in is missing the user:profile scope\n- Organization not found\n- Remote Control availability could not be verified (no server response this session)\nNo installation issues found.\nFor a full setup checkup that can also fix issues, run /doctor in a Claude Code session on this machine."
+      "summary": "Claude Code doctor\nRunning: npm-global (<version>)\nCommit: <commit>\nPlatform: linux-x64\nPath: /watch/install/node_modules/@anthropic-ai/claude-code/bin/claude.exe\nConfig install method: not set\nSearch: OK (bundled)\nAuto-updates: disabled (set by env: DISABLE_UPDATES)\nAuto-update channel: latest\nLast update attempt: none recorded\nManaged settings (remote): not fetched — no usable credentials for the settings fetch\nOrganization policy: not fetched: no API key or claude.ai sign-in for the policy lookup (apiKeyHelper keys are not used for it)\nAPI connectivity\n- API (api.anthropic.com): answered HTTP 200 in 28 ms\n- Sign-in (platform.claude.com): answered HTTP 200 in 38 ms\n- ANTHROPIC_BASE_URL: not set · NODE_EXTRA_CA_CERTS: not set · CLAUDE_CODE_CLIENT_CERT: not set\nRemote Control\nRemote Control requires a claude.ai subscription. Run claude auth login to sign in with your claude.ai account.\n- Not signed in to claude.ai\n- claude.ai subscription auth not active\n- Sign-in is missing the user:profile scope\n- Organization not found\n- Remote Control availability could not be verified (no server response this session)\nNo installation issues found.\nFor a full setup checkup that can also fix issues, run /doctor in a Claude Code session on this machine."
     },
     "auto_mode_defaults": {
       "allow": [
@@ -1646,10 +1646,10 @@
         ]
       }
     ],
-    "digest": "5cfbfddb0b87bb3d177041ba94f66967252c19bec78b97c31016db913e01506b"
+    "digest": "4816da2b2be1390c232fbcddc75921d3f0e9b30913a7f7fbc4ab362132e26386"
   },
-  "fetched_at": "2026-12-03T16:27:53.299Z",
-  "workflow_run_url": "https://github.com/letta-ai/letta-code/actions/runs/47150633450",
-  "state_commit_parent": "788f64529e320b0ac9711c9b9f7f4cde7dd0d12b",
-  "analysis_parent_sha": "788f64529e320b0ac9711c9b9f7f4cde7dd0d12b"
+  "fetched_at": "2026-12-03T18:27:44.556Z",
+  "workflow_run_url": "https://github.com/letta-ai/letta-code/actions/runs/47173809687",
+  "state_commit_parent": "a21bbef089ab5efa0aa2cf1d81cfa781c9b5cfaa",
+  "analysis_parent_sha": "a21bbef089ab5efa0aa2cf1d81cfa781c9b5cfaa"
 }
