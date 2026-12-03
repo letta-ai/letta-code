@@ -451,20 +451,45 @@ test("approval replaces the streaming status", async () => {
   });
   expect((await ui.screen()).join("\n")).toContain("Waiting for approval…");
 });
-test("thinking selector only shows supported key hints", async () => {
-  const models = ["low", "high"].map((level) => ({
-    id: level,
-    handle: "p/model",
-    label: "Model",
-    description: "",
-    updateArgs: { reasoning_effort: level },
-  }));
-  const ui = mount(100, 35, { picker: { kind: "model", models } });
-  ui.terminal.send("\r");
-  const screen = (await ui.screen()).join("\n");
-  expect(screen).toContain("Enter to select");
-  expect(screen).not.toMatch(/to set as default|^\s*cycles thinking/m);
-});
+test.each([
+  ["google_ai/gemini-4-neon", "xhigh", false, "max"],
+  ["anthropic/claude-fable-5-2", "xhigh", true, "xhigh"],
+  ["anthropic/claude-opus-5-5", "max", true, "max"],
+  ["anthropic/claude-sonnet-4-6", "xhigh", false, "max"],
+  ["anthropic/claude-sonnet-5-5", "max", true, "max"],
+  ["openai/gpt-6.2-astra", "xhigh", true, "xhigh"],
+] as const)(
+  "effort picker for %s labels and submits %s",
+  async (handle, current, distinct, label) => {
+    const models = ["low", "xhigh", ...(distinct ? ["max"] : [])].map(
+      (level) => ({
+        id: `${handle}-${level}`,
+        handle,
+        label: "Model",
+        description: "",
+        updateArgs: { reasoning_effort: level },
+      }),
+    );
+    const entry = models.find(
+      (model) => model.updateArgs.reasoning_effort === current,
+    );
+    const ui = mount(100, 35, {
+      modelEntry: entry,
+      picker: { kind: "model", models },
+    });
+    ui.terminal.send("\r");
+    const screen = (await ui.screen()).join("\n");
+    expect(screen).toContain(`✓ ${label}`);
+    expect(screen).not.toMatch(
+      /cycles thinking|~[0-9]+k tokens|to set as default/i,
+    );
+    if (!distinct) expect(screen).not.toContain("xhigh");
+    ui.terminal.send("\r");
+    expect(ui.session.calls).toContain(
+      `selectModel:${JSON.stringify({ entry, handle })}`,
+    );
+  },
+);
 test("memory reader pages to the end and escapes back to the same file", async () => {
   const content = Array.from({ length: 80 }, (_, i) => `memory line ${i}`).join(
     "\n",
