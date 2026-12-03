@@ -295,7 +295,10 @@ export async function send_agent_message(
             )
           : externalTarget.type === "cursor"
             ? await sendCursorMessage(
-                messageOptions,
+                {
+                  ...messageOptions,
+                  parentConversationId: parentScope.conversationId,
+                },
                 { ...process.env, ...secrets },
                 secrets,
               )
