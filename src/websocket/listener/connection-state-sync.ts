@@ -1,27 +1,99 @@
+import { isDeepStrictEqual } from "node:util";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type { RuntimeScope } from "@/types/protocol_v2";
 import { replayPendingApprovalRequestsToConnection } from "./approval";
 import {
   findListenerConnectionByTransport,
   markListenerConnectionInitialized,
+  TO_SUBSCRIBERS,
   toListenerConnection,
 } from "./connection";
+import { connectionOwners } from "./connection-owners";
 import {
-  buildDeviceStatus,
   emitDeviceStatusUpdate,
+  emitDeviceStatusUpdateIfChanged,
   emitLoopStatusUpdate,
-  emitStateSync,
+  emitSubagentStateUpdate,
+  readDeviceGitContext,
   refreshDeviceGitContext,
 } from "./protocol-outbound";
+import { emitQueueUpdate } from "./queue-update-outbound";
 import { getActiveRuntime } from "./runtime";
+import type { RuntimeCarrier } from "./scope";
 import type { ListenerTransport } from "./transport";
 import { replayPendingTurnFinishedToConnection } from "./turn-finished-replay";
 import type {
   ConversationRuntime,
   ListenerConnectionState,
+  ListenerMessageRouting,
   ListenerRuntime,
   StartListenerOptions,
 } from "./types";
+
+function* subscribedRuntimes(
+  runtime: ListenerRuntime,
+  connection: ListenerConnectionState,
+) {
+  for (const key of connection.subscriptions) {
+    const scoped = runtime.conversationRuntimes.get(key);
+    if (scoped) yield scoped;
+  }
+}
+
+const MAX_ACTIVE_GIT_REFRESHES = 4;
+const gitRefreshQueues = new WeakMap<
+  ListenerRuntime,
+  { active: number; pending: Set<() => Promise<void>> }
+>();
+
+async function enqueueGitRefresh(
+  listener: ListenerRuntime,
+  refresh: () => Promise<void>,
+): Promise<void> {
+  let queue = gitRefreshQueues.get(listener);
+  if (!queue) {
+    queue = { active: 0, pending: new Set() };
+    gitRefreshQueues.set(listener, queue);
+  }
+  queue.pending.add(refresh);
+  if (queue.active >= MAX_ACTIVE_GIT_REFRESHES) return;
+  queue.active++;
+  try {
+    for (const task of queue.pending) {
+      queue.pending.delete(task);
+      try {
+        await task();
+      } catch (error) {
+        trackBoundaryError({
+          errorType: "listener_git_context_refresh_failed",
+          error,
+          context: "listener_state_replay",
+        });
+      }
+    }
+  } finally {
+    queue.active--;
+  }
+}
+
+function refreshAfterState(
+  runtime: ConversationRuntime,
+  scope: RuntimeScope<string | null>,
+  isCurrent: () => boolean,
+  emit: () => void,
+  refresh = refreshDeviceGitContext,
+): void {
+  const before = readDeviceGitContext(runtime, scope);
+  void enqueueGitRefresh(runtime.listener, async () => {
+    if (!isCurrent()) return;
+    await refresh(runtime, scope);
+    if (
+      isCurrent() &&
+      !isDeepStrictEqual(readDeviceGitContext(runtime, scope), before)
+    )
+      emit();
+  });
+}
 
 export async function emitInitialConnectionState(
   runtime: ListenerRuntime,
@@ -45,20 +117,25 @@ export async function emitInitialConnectionState(
     return isCurrent();
   }
 
-  for (const conversationRuntime of runtime.conversationRuntimes.values()) {
+  const initial = connection.subscriptions.size
+    ? subscribedRuntimes(runtime, connection)
+    : runtime.conversationRuntimes.values();
+  for (const conversationRuntime of initial) {
     const scope = {
       agent_id: conversationRuntime.agentId,
       conversation_id: conversationRuntime.conversationId,
     };
-    await (options.refreshGitContext ?? refreshDeviceGitContext)(
-      conversationRuntime,
-      scope,
-    );
     if (!isCurrent()) return false;
     emitDeviceStatusUpdate(transport, conversationRuntime, scope, routing);
-    if (!isCurrent()) return false;
     emitLoopStatusUpdate(transport, conversationRuntime, scope, routing);
-    if (!isCurrent()) return false;
+    refreshAfterState(
+      conversationRuntime,
+      scope,
+      isCurrent,
+      () =>
+        emitDeviceStatusUpdate(transport, conversationRuntime, scope, routing),
+      options.refreshGitContext,
+    );
   }
   return true;
 }
@@ -90,7 +167,11 @@ export async function completeInitialConnectionStartup(
     return false;
   }
   if (!isCurrent()) return false;
-  for (const runtime of listener.conversationRuntimes.values()) {
+  const approvalScopes =
+    startupOptions.emitInitialState === false || connection.subscriptions.size
+      ? subscribedRuntimes(listener, connection)
+      : connectionOwners(listener).pendingApprovals;
+  for (const runtime of approvalScopes) {
     replayPendingApprovalRequestsToConnection(
       runtime,
       options.connectionId,
@@ -103,8 +184,7 @@ export async function completeInitialConnectionStartup(
   }
   markListenerConnectionInitialized(listener, options.connectionId, connection);
   if (!isCurrent() || !connection.initialized) return false;
-  listener.promotePreparedInputTerminals?.();
-  for (const runtime of listener.conversationRuntimes.values()) {
+  for (const runtime of subscribedRuntimes(listener, connection)) {
     replayPendingTurnFinishedToConnection(
       transport,
       runtime,
@@ -133,7 +213,11 @@ export async function replaySubscribedConnectionState(
       !connection.cancellation.signal.aborted);
   if (!isCurrent()) return;
   if (connection) {
-    listener.promotePreparedInputTerminals?.();
+    if (listener.acceptedInputDispositionLedger?.journal)
+      listener.promotePreparedInputTerminals?.({
+        agentId: runtime.agentId,
+        conversationId: runtime.conversationId,
+      });
     replayPendingApprovalRequestsToConnection(
       runtime,
       connection.id,
@@ -143,35 +227,44 @@ export async function replaySubscribedConnectionState(
     replayPendingTurnFinishedToConnection(transport, runtime, connection.id);
     if (!isCurrent()) return;
   }
-  const gitContextBefore = JSON.stringify(
-    buildDeviceStatus(listener, scope).git_context,
-  );
   emitStateSync(transport, listener, scope, {
     forceDeviceStatus: options.forceDeviceStatus,
     ...(connection ? { routing: toListenerConnection(connection.id) } : {}),
   });
-  void (async () => {
-    await (options.refreshGitContext ?? refreshDeviceGitContext)(
-      listener,
-      scope,
-    );
-    if (!isCurrent()) return;
-    if (
-      JSON.stringify(buildDeviceStatus(listener, scope).git_context) ===
-      gitContextBefore
-    )
-      return;
-    emitDeviceStatusUpdate(
-      transport,
-      listener,
-      scope,
-      connection ? toListenerConnection(connection.id) : undefined,
-    );
-  })().catch((error) => {
-    trackBoundaryError({
-      errorType: "listener_git_context_refresh_failed",
-      error,
-      context: "listener_state_replay",
-    });
-  });
+  refreshAfterState(
+    runtime,
+    scope,
+    isCurrent,
+    () =>
+      emitDeviceStatusUpdate(
+        transport,
+        runtime,
+        scope,
+        connection ? toListenerConnection(connection.id) : undefined,
+      ),
+    options.refreshGitContext,
+  );
+}
+
+export function emitStateSync(
+  socket: ListenerTransport,
+  runtime: RuntimeCarrier,
+  scope: RuntimeScope<string | null>,
+  options?: {
+    forceDeviceStatus?: boolean;
+    routing?: ListenerMessageRouting;
+  },
+): void {
+  const routing = options?.routing ?? TO_SUBSCRIBERS;
+  emitDeviceStatusUpdateIfChanged(
+    socket,
+    runtime,
+    scope,
+    options?.forceDeviceStatus ? { force: true } : undefined,
+    routing,
+  );
+
+  emitLoopStatusUpdate(socket, runtime, scope, routing);
+  emitQueueUpdate(socket, runtime, scope, routing);
+  emitSubagentStateUpdate(socket, runtime, scope, routing);
 }

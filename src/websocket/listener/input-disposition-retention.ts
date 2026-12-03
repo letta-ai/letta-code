@@ -1,4 +1,7 @@
-import type { AcceptedInputDispositionEntry } from "./types";
+import type {
+  AcceptedInputDispositionEntry,
+  DurablePreparedInputTerminal,
+} from "@/websocket/listener/types";
 
 export function buildPreparedTerminalAliasIndex(
   entries: Iterable<AcceptedInputDispositionEntry>,
@@ -199,4 +202,26 @@ export function shouldRetainDisposition(
       authority.interruptedRevision,
     ),
   );
+}
+
+export function hasLegacyAuthorityQuarantine(
+  entries: Iterable<AcceptedInputDispositionEntry>,
+  terminal: DurablePreparedInputTerminal,
+): boolean {
+  const recoveryLineageId = terminal.owner.recoveryLineageId;
+  const interruptedRevision = terminal.owner.interruptedRevision;
+  if (!recoveryLineageId || !interruptedRevision) return false;
+  for (const entry of entries) {
+    const quarantined = entry.legacyAuthorityQuarantine;
+    if (
+      quarantined?.scope.agentId === terminal.scope.agentId &&
+      quarantined.scope.conversationId === terminal.scope.conversationId &&
+      quarantined.recoveryLineageId === recoveryLineageId &&
+      quarantined.interruptedRevision === interruptedRevision &&
+      quarantined.expiresAt > Date.now()
+    ) {
+      return true;
+    }
+  }
+  return false;
 }

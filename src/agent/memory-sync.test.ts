@@ -108,6 +108,7 @@ afterAll(() => removeTestDirWithLockRetry(template));
 function makeSyncedFixture(options?: {
   shallow?: boolean;
   repoName?: string;
+  agentId?: string;
 }): {
   root: string;
   remote: string;
@@ -116,7 +117,12 @@ function makeSyncedFixture(options?: {
 } {
   const root = makeTempDir("memory-sync-redesign-");
   const remote = join(root, "remote.git");
-  const live = join(root, "agent", options?.repoName ?? "memory");
+  const live = join(
+    root,
+    "agents",
+    options?.agentId ?? "agent",
+    options?.repoName ?? "memory",
+  );
   mkdirSync(dirname(live), { recursive: true });
   cpSync(join(template, "remote.git"), remote, { recursive: true });
 
@@ -146,6 +152,26 @@ function commitFile(
   git(repo, ["add", filename]);
   git(repo, ["commit", "-m", message]);
   return git(repo, ["rev-parse", "HEAD"]);
+}
+
+async function withPullConfig(
+  configDir: string,
+  run: () => Promise<void>,
+): Promise<void> {
+  const originalConfigDir = process.env.LETTA_CONFIG_DIR;
+  const originalFetch = globalThis.fetch;
+  process.env.LETTA_CONFIG_DIR = configDir;
+  __testOverrideGetClient(async () => ({ apiKey: "test-token" }));
+  globalThis.fetch = (async () =>
+    Response.json({ repositories: [] })) as unknown as typeof fetch;
+  try {
+    await run();
+  } finally {
+    globalThis.fetch = originalFetch;
+    __testOverrideGetClient(null);
+    if (originalConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = originalConfigDir;
+  }
 }
 
 afterEach(() => {
@@ -602,47 +628,53 @@ describe("syncMemoryRepo", () => {
   );
 
   test("pullMemory integrates startup updates through unified sync without leaving live mid-rebase", async () => {
-    const { remote, cloneOther } = makeSyncedFixture();
+    const agentId = `agent-pull-${Date.now()}`;
+    const { root, live, cloneOther } = makeSyncedFixture({ agentId });
     const other = cloneOther();
     const remoteSha = commitFile(other, "remote.md", "startup remote\n");
     git(other, ["push", "origin", "main"]);
 
-    const agentId = `agent-pull-${Date.now()}`;
-    const originalHome = process.env.HOME;
-    const originalUserProfile = process.env.USERPROFILE;
-    const originalConfigDir = process.env.LETTA_CONFIG_DIR;
-    const originalApiKey = process.env.LETTA_API_KEY;
-    const originalFetch = globalThis.fetch;
-    const fakeHome = makeTempDir("pull-home-");
-    const repoPath = join(fakeHome, ".letta", "agents", agentId, "memory");
-    mkdirSync(dirname(repoPath), { recursive: true });
-    git(fakeHome, ["clone", remote, repoPath]);
-    git(repoPath, ["reset", "--hard", "HEAD~1"]);
-    process.env.HOME = fakeHome;
-    process.env.USERPROFILE = fakeHome;
-    process.env.LETTA_CONFIG_DIR = join(fakeHome, ".letta");
-    process.env.LETTA_API_KEY = "test-token";
-    __testOverrideGetClient(async () => ({ apiKey: "test-token" }));
-    globalThis.fetch = (async () =>
-      Response.json({ repositories: [] })) as unknown as typeof fetch;
-    try {
+    await withPullConfig(root, async () => {
       const result = await pullMemory(agentId);
       expect(result.updated).toBe(true);
-      expect(git(repoPath, ["rev-parse", "HEAD"])).toBe(remoteSha);
-      expect(git(repoPath, ["status", "--porcelain"])).toBe("");
-    } finally {
-      globalThis.fetch = originalFetch;
-      __testOverrideGetClient(null);
-      if (originalHome === undefined) delete process.env.HOME;
-      else process.env.HOME = originalHome;
-      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
-      else process.env.USERPROFILE = originalUserProfile;
-      if (originalConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
-      else process.env.LETTA_CONFIG_DIR = originalConfigDir;
-      if (originalApiKey === undefined) delete process.env.LETTA_API_KEY;
-      else process.env.LETTA_API_KEY = originalApiKey;
-    }
+      expect(git(live, ["rev-parse", "HEAD"])).toBe(remoteSha);
+      expect(git(live, ["status", "--porcelain"])).toBe("");
+    });
   });
+
+  for (const [checkoutArgs, description] of [
+    [["-b", "local-edits"], 'branch "local-edits"'],
+    [["--detach"], "detached HEAD state"],
+  ] as const) {
+    test(`blocks sync and pull on ${description} before changing refs`, async () => {
+      const agentId = "agent-pull-blocked";
+      const { root, live, remote, cloneOther } = makeSyncedFixture({ agentId });
+      git(live, ["checkout", ...checkoutArgs]);
+      const mainSha = git(live, ["rev-parse", "main"]);
+      const localSha = commitFile(live, "local.md", "local edits\n");
+      const other = cloneOther();
+      const remoteSha = commitFile(other, "remote.md", "remote edits\n");
+      git(other, ["push", "origin", "main"]);
+
+      await withPullConfig(root, async () => {
+        const result = await syncMemoryRepo({
+          agentId,
+          backend: REMOTE_BACKEND,
+        });
+        expect(result.status).toBe("blocked");
+        expect(result.summary).toContain(`${description}. Switch to main`);
+        expect(await pullMemory(agentId)).toEqual({
+          updated: false,
+          summary: `Pull failed: ${result.summary}`,
+        });
+        const throwingPull = pullMemory(agentId, { throwOnFailure: true });
+        await expect(throwingPull).rejects.toThrow(result.summary);
+      });
+      const refs = git(live, ["rev-parse", "HEAD", "main", "origin/main"]);
+      expect(refs.split(/\r?\n/)).toEqual([localSha, mainSha, mainSha]);
+      expect(git(remote, ["rev-parse", "main"])).toBe(remoteSha);
+    });
+  }
 
   test("marks repair_gave_up instead of looping when conflict worker aborts merge without merging remote", async () => {
     const { live, cloneOther } = makeSyncedFixture();

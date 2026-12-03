@@ -1,14 +1,22 @@
 import { randomUUID } from "node:crypto";
 import type { ApprovalResult } from "@/agent/approval-execution";
+import { retireMcpOriginatorTokensOnOriginSwap } from "@/agent/mcp-originator-tokens";
+import { rebindTurnToolContextMcpOriginator } from "@/tools/execution-context-mcp-originator";
 import {
   type recordListenerWork,
   recordListenerWorkRetriably,
 } from "./interrupted-turn-record";
+import { runDetachedListenerTask } from "./listener-task";
+import { getEffectiveMcpOriginatorId } from "./mcp-originator-scope";
 import type {
   ConversationRuntime,
   IncomingMessage,
   InputIdentity,
 } from "./types";
+
+type OwnershipEvidenceWriter = (
+  ...args: Parameters<typeof recordListenerWork>
+) => unknown;
 
 export type TurnContinuationMetadata = {
   lastExecutionResults: ApprovalResult[] | null;
@@ -22,9 +30,7 @@ export async function checkpointTurnInputOwnership(
   expectedRevision?: string,
   actingUserId?: string,
   recoveryLineageId?: string,
-  recoveryEvidenceWriter?: (
-    ...args: Parameters<typeof recordListenerWork>
-  ) => unknown | Promise<unknown>,
+  recoveryEvidenceWriter?: OwnershipEvidenceWriter,
 ): Promise<string | undefined> {
   const update = {
     durableInputIdentities: [...ownership.durableInputIdentities],
@@ -114,6 +120,83 @@ export function createTurnDurabilityOwnership() {
         lastExecutingToolCallIds: [...executingToolCallIds],
         lastNeedsUserInputToolCallIds: [...needsUserInputToolCallIds],
       };
+    },
+  };
+}
+
+type OriginCarrying = Pick<
+  IncomingMessage,
+  "mcpOriginatorSuperRunId" | "mcpOriginatorTokenPresent"
+>;
+
+export function applyTurnOriginSwap(
+  parkedInput: OriginCarrying,
+  consumedTurn: OriginCarrying,
+  turnToolContextId: string | null,
+): void {
+  runDetachedListenerTask("retire_mcp_originators_on_origin_swap", () =>
+    retireMcpOriginatorTokensOnOriginSwap(
+      parkedInput.mcpOriginatorSuperRunId,
+      consumedTurn.mcpOriginatorSuperRunId,
+    ),
+  );
+  rebindTurnToolContextMcpOriginator(
+    turnToolContextId,
+    getEffectiveMcpOriginatorId(consumedTurn),
+  );
+}
+
+export function createQueuedTurnConsumer(params: {
+  parkedInput: IncomingMessage;
+  turnToolContextId: string | null;
+  runtime: ConversationRuntime;
+  ownership: ReturnType<typeof createTurnDurabilityOwnership>;
+  interruptedRevisionRef: { current: string | undefined };
+  recoveryLineageId?: string;
+  recoveryEvidenceWriter?: OwnershipEvidenceWriter;
+}) {
+  const lease = params.runtime.turnLifecycle.currentLease;
+  return {
+    allowQueuedContinuation: params.parkedInput.messages.some(
+      (message) => "content" in message,
+    ),
+    onConsumeQueuedTurn: async (queuedTurn: IncomingMessage) => {
+      const cronOccurrences = params.runtime.listener.cronOccurrences;
+      if (queuedTurn.cronOccurrenceIds && cronOccurrences) {
+        if (!lease) {
+          cronOccurrences.release(queuedTurn.cronOccurrenceIds);
+          throw new Error(
+            "Cannot start a cron occurrence without a turn lease",
+          );
+        }
+        await cronOccurrences.started(queuedTurn.cronOccurrenceIds, {
+          message: queuedTurn,
+          runtime: params.runtime,
+          lease,
+        });
+        if (
+          !params.runtime.turnLifecycle.isCurrent(lease) ||
+          lease.signal.aborted
+        ) {
+          await cronOccurrences.interruptStarted(queuedTurn.cronOccurrenceIds);
+          throw new Error("Cron occurrence turn lease changed");
+        }
+      }
+      applyTurnOriginSwap(
+        params.parkedInput,
+        queuedTurn,
+        params.turnToolContextId,
+      );
+      params.ownership.recordInput(queuedTurn, queuedTurn.actingUserId ?? null);
+      params.interruptedRevisionRef.current =
+        await checkpointTurnInputOwnership(
+          params.runtime,
+          params.ownership,
+          params.interruptedRevisionRef.current,
+          queuedTurn.actingUserId,
+          params.recoveryLineageId,
+          params.recoveryEvidenceWriter,
+        );
     },
   };
 }

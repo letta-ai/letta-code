@@ -25,6 +25,7 @@ import type {
   RuntimeToolPolicy,
 } from "@/types/protocol_v2";
 import { debugLog } from "@/utils/debug";
+import { GroupedMap } from "@/utils/grouped-map";
 import { createConnectionRequestKey } from "@/websocket/listener/connection";
 import { getConversationRuntimeKey } from "@/websocket/listener/runtime";
 import { isListenerTransportOpen } from "@/websocket/listener/transport";
@@ -33,6 +34,7 @@ import type {
   ListenerConnectionState,
   ListenerRuntime,
 } from "@/websocket/listener/types";
+import { encodeWireJson, sendWirePayload } from "./wire-payload";
 
 const EXTERNAL_TOOL_CALL_TIMEOUT_MS = 5 * 60 * 1000;
 interface RuntimeToolRegistration {
@@ -45,11 +47,11 @@ interface RuntimeToolRegistration {
 
 const registeredToolsByRuntime = new WeakMap<
   ListenerRuntime,
-  Map<string, RuntimeToolRegistration>
+  GroupedMap<string, RuntimeToolRegistration>
 >();
 const lastSubmittingConnectionByRuntime = new WeakMap<
   ListenerRuntime,
-  Map<string, ListenerConnectionId>
+  GroupedMap<string, ListenerConnectionId>
 >();
 let nextRegistrationSequence = 0;
 const connectionIdByRegistrationKey = new WeakMap<
@@ -75,7 +77,10 @@ function getPendingExternalToolCalls(runtime: ListenerRuntime) {
 function getRegisteredTools(runtime: ListenerRuntime) {
   let registeredTools = registeredToolsByRuntime.get(runtime);
   if (!registeredTools) {
-    registeredTools = new Map();
+    registeredTools = new GroupedMap((registration) => [
+      `connection:${registration.connectionId}`,
+      `runtime:${registration.runtimeKey}`,
+    ]);
     registeredToolsByRuntime.set(runtime, registeredTools);
   }
   return registeredTools;
@@ -84,7 +89,7 @@ function getRegisteredTools(runtime: ListenerRuntime) {
 function getLastSubmittingConnections(runtime: ListenerRuntime) {
   let connections = lastSubmittingConnectionByRuntime.get(runtime);
   if (!connections) {
-    connections = new Map();
+    connections = new GroupedMap((id) => [id]);
     lastSubmittingConnectionByRuntime.set(runtime, connections);
   }
   return connections;
@@ -260,7 +265,7 @@ export function installExternalToolBridge(
       input,
     };
 
-    const requestFrame = JSON.stringify(request);
+    const requestFrame = encodeWireJson(request);
     const timeoutMs = context?.tool.timeoutMs ?? EXTERNAL_TOOL_CALL_TIMEOUT_MS;
     let cancellationRequested = false;
     let cancellationTimedOut = false;
@@ -288,6 +293,7 @@ export function installExternalToolBridge(
           connectionId: connection.id,
           isOwningTurnCurrent,
           requestFrame,
+          scope: requestRuntime,
           sentOn: writer,
           resolve: (response) => {
             resolve({
@@ -317,7 +323,17 @@ export function installExternalToolBridge(
               reject(new Error("External tool cancellation timed out"));
             }, options?.cancelTimeoutMs ?? 30_000);
             try {
-              connection.writer.send(pending.requestFrame);
+              if (
+                !sendWirePayload(
+                  connection.writer,
+                  pending.requestFrame,
+                  "external_tool_call_cancel",
+                  { scope: pending.scope },
+                ).accepted
+              )
+                throw new Error(
+                  "External tool cancellation could not be delivered",
+                );
               pending.sentOn = connection.writer;
               if (
                 context.signal?.reason === EXTERNAL_TOOL_FOREGROUND_INTERRUPTED
@@ -335,7 +351,15 @@ export function installExternalToolBridge(
           context.signal.addEventListener("abort", onAbort, { once: true });
         }
         try {
-          writer.send(requestFrame);
+          if (
+            !sendWirePayload(writer, requestFrame, request.type, {
+              scope: requestRuntime,
+              canSend: () =>
+                runtime.pendingExternalToolCalls.has(requestKey) &&
+                (!isOwningTurnCurrent || isOwningTurnCurrent()),
+            }).accepted
+          )
+            throw new Error("External tool call could not be delivered");
           if (context?.signal?.aborted) onAbort?.();
         } catch (error) {
           clearTimeout(timeout);
@@ -477,7 +501,9 @@ export function resolveRuntimeToolOwner(
   let owner =
     lastSubmitter !== undefined ? registrationFor(lastSubmitter) : undefined;
   if (!owner) {
-    for (const registration of registeredTools?.values() ?? []) {
+    for (const registration of registeredTools
+      ?.group(`runtime:${runtimeKey}`)
+      .values() ?? []) {
       if (
         registration.runtimeKey === runtimeKey &&
         (!owner || registration.sequence > owner.sequence)
@@ -570,7 +596,9 @@ export function resendPendingExternalToolCallsForConnection(
   connection: Pick<ListenerConnectionState, "id" | "writer">,
 ): void {
   const pendingExternalToolCalls = getPendingExternalToolCalls(runtime);
-  for (const [requestKey, pending] of pendingExternalToolCalls) {
+  for (const [requestKey, pending] of pendingExternalToolCalls.group(
+    connection.id,
+  )) {
     if (
       pending.connectionId !== connection.id ||
       pending.sentOn === connection.writer
@@ -583,7 +611,20 @@ export function resendPendingExternalToolCallsForConnection(
           "External tool call was not resent because its owning turn is no longer active.",
         );
       }
-      connection.writer.send(pending.requestFrame);
+      if (
+        !sendWirePayload(
+          connection.writer,
+          pending.requestFrame,
+          "external_tool_call",
+          {
+            scope: pending.scope,
+            canSend: () =>
+              pendingExternalToolCalls.has(requestKey) &&
+              (!pending.isOwningTurnCurrent || pending.isOwningTurnCurrent()),
+          },
+        ).accepted
+      )
+        throw new Error("External tool call could not be resent");
       pending.sentOn = connection.writer;
     } catch (error) {
       clearTimeout(pending.timeout);
@@ -599,7 +640,9 @@ export function rejectPendingExternalToolCallsForConnection(
   reason: string,
 ): void {
   const pendingExternalToolCalls = getPendingExternalToolCalls(runtime);
-  for (const [requestKey, pending] of pendingExternalToolCalls) {
+  for (const [requestKey, pending] of pendingExternalToolCalls.group(
+    connectionId,
+  )) {
     if (pending.connectionId !== connectionId) {
       continue;
     }
@@ -609,18 +652,17 @@ export function rejectPendingExternalToolCallsForConnection(
   }
 
   const lastSubmitters = lastSubmittingConnectionByRuntime.get(runtime);
-  for (const [runtimeKey, submitter] of lastSubmitters ?? []) {
-    if (submitter === connectionId) lastSubmitters?.delete(runtimeKey);
+  for (const runtimeKey of lastSubmitters?.group(connectionId).keys() ?? []) {
+    lastSubmitters?.delete(runtimeKey);
   }
   const registeredTools = registeredToolsByRuntime.get(runtime);
   if (!registeredTools) {
     return;
   }
   const controllers = getConnectionIdsByRegistrationKey(runtime);
-  for (const [registrationScope, registration] of registeredTools) {
-    if (registration.connectionId !== connectionId) {
-      continue;
-    }
+  for (const [registrationScope, registration] of registeredTools.group(
+    `connection:${connectionId}`,
+  )) {
     unregisterExternalTools(registration.tools);
     registeredTools.delete(registrationScope);
     for (const tool of registration.tools) {

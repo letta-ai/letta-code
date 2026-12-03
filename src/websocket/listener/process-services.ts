@@ -1,7 +1,7 @@
 import { join } from "node:path";
 import {
-  getSubagents,
-  subscribe as subscribeToSubagentState,
+  getSubagentById,
+  subscribeToSubagentOwners,
   subscribeToStreamEvents as subscribeToSubagentStreamEvents,
 } from "@/agent/subagent-state";
 import { stopScheduler as stopCronScheduler } from "@/cron/scheduler";
@@ -60,41 +60,15 @@ export function installProcessEventRouting(params: {
     }
     emitSubagentStateUpdate(transport, runtime, scope, TO_SUBSCRIBERS, options);
   };
-  type SnapshotScope = { agent_id: string | null; conversation_id: string };
-  let previousOwnerScopes = new Map<string, SnapshotScope>();
-  runtime._unsubscribeSubagentState = subscribeToSubagentState(() => {
-    const ownerScopes = new Map<string, SnapshotScope>();
-    for (const subagent of getSubagents()) {
-      if (!subagent.parentAgentId) continue;
-      const scope = {
-        agent_id: subagent.parentAgentId,
-        conversation_id: subagent.parentConversationId ?? "default",
-      };
-      ownerScopes.set(JSON.stringify(scope), scope);
-    }
-    const scopes = new Map([...previousOwnerScopes, ...ownerScopes]);
-    previousOwnerScopes = ownerScopes;
-    for (const conversationRuntime of runtime.conversationRuntimes.values()) {
-      const scope = {
-        agent_id: conversationRuntime.agentId,
-        conversation_id: conversationRuntime.conversationId,
-      };
-      scopes.set(JSON.stringify(scope), scope);
-    }
-    if (scopes.size === 0) {
-      emitSubagentState();
-      return;
-    }
-    for (const scope of scopes.values()) {
-      emitSubagentState(scope, { onlyIfChanged: true });
-    }
+  runtime._unsubscribeSubagentState = subscribeToSubagentOwners((scope) => {
+    emitSubagentState(scope, { onlyIfChanged: true });
   });
 
   runtime._unsubscribeSubagentStreamEvents?.();
   runtime._unsubscribeSubagentStreamEvents = subscribeToSubagentStreamEvents(
     (subagentId, event) => {
       if (!isListenerTransportOpen(processTransport)) return;
-      const subagent = getSubagents().find((entry) => entry.id === subagentId);
+      const subagent = getSubagentById(subagentId);
       if (event.type === "memory_updated") {
         if (subagent?.parentAgentId) {
           emitProtocolV2Message(
@@ -147,16 +121,7 @@ export function installProcessEventRouting(params: {
         }
         return;
       }
-      if (runtime.conversationRuntimes.size === 0) {
-        emitDeviceStatusIfOpen(runtime);
-        return;
-      }
-      for (const conversationRuntime of runtime.conversationRuntimes.values()) {
-        emitDeviceStatusIfOpen(runtime, {
-          agent_id: conversationRuntime.agentId,
-          conversation_id: conversationRuntime.conversationId,
-        });
-      }
+      emitDeviceStatusIfOpen(runtime);
     });
 
   setMessageQueueAdder((queuedMessage) => {

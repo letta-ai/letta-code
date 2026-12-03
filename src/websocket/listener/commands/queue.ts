@@ -1,8 +1,12 @@
 import type WebSocket from "ws";
 import type { RemoveQueueItemCommand } from "@/types/protocol_v2";
 import type { ResumeQueueCommand } from "@/types/queue-update-protocol";
-import { emitQueueUpdateIfOpen } from "@/websocket/listener/protocol-outbound";
 import { scheduleQueuePump } from "@/websocket/listener/queue";
+import { emitQueueUpdateIfOpen } from "@/websocket/listener/queue-update-outbound";
+import {
+  afterInputCommit,
+  inputConnectionGuard,
+} from "@/websocket/listener/state/input-output";
 import type {
   ListenerRuntime,
   ProcessQueuedTurn,
@@ -27,22 +31,31 @@ export async function handleQueueCommand(
     command.runtime.conversation_id || "default",
   );
   if (command.type === "remove_queue_item") {
+    const current = deps.listener.acceptedInputDispositionLedger?.journal
+      ? inputConnectionGuard(deps.listener, deps.opts.connectionId)
+      : undefined;
     const removed = await scopedRuntime.queueRuntime
       .cancelItems([command.item_id])
       .catch(() => 0);
-    deps.safeSocketSend(
-      deps.socket,
-      {
-        type: "remove_queue_item_response",
-        request_id: command.request_id,
-        success: removed > 0,
-        item_id: command.item_id,
+    return afterInputCommit(
+      deps.listener,
+      scopedRuntime.key,
+      () => {
+        deps.safeSocketSend(
+          deps.socket,
+          {
+            type: "remove_queue_item_response",
+            request_id: command.request_id,
+            success: removed > 0,
+            item_id: command.item_id,
+          },
+          "remove_queue_item_response",
+          "remove_queue_item",
+        );
+        emitQueueUpdateIfOpen(deps.listener, command.runtime);
       },
-      "remove_queue_item_response",
-      "remove_queue_item",
+      current,
     );
-    emitQueueUpdateIfOpen(deps.listener, command.runtime);
-    return;
   }
 
   const resumed = scopedRuntime.queueRuntime.resume();
