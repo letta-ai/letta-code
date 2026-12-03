@@ -65,19 +65,24 @@ export async function getProcessStartTime(pid: number): Promise<string | null> {
 export function getProcessStartTimeSync(pid: number): string | null {
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   const { command, args, env } = buildStartTimeCommand(pid);
-  try {
-    const stdout = execFileSync(command, args, {
-      ...(env ? { env } : {}),
-      encoding: "utf-8",
-      timeout: PROCESS_START_LOOKUP_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    });
-    const started = stdout.trim();
-    return started.length > 0 ? started : null;
-  } catch {
-    return null;
+  const attempts = process.platform === "win32" ? 2 : 1;
+  const deadline = performance.now() + PROCESS_START_LOOKUP_TIMEOUT_MS;
+  let timeout = PROCESS_START_LOOKUP_TIMEOUT_MS;
+  for (let attempt = 0; attempt < attempts && timeout > 0; attempt++) {
+    try {
+      const stdout = execFileSync(command, args, {
+        ...(env ? { env } : {}),
+        encoding: "utf-8",
+        timeout,
+        stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true,
+      });
+      const started = stdout.trim();
+      if (started.length > 0) return started;
+    } catch {}
+    timeout = Math.floor(deadline - performance.now());
   }
+  return null;
 }
 
 let ownStartTime: Promise<string | null> | undefined;
