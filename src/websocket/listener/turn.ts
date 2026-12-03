@@ -31,6 +31,7 @@ import { clearRecoveredApprovalStateUnlessRetained } from "@/websocket/listener/
 import { bindTurnDeliveryOwner } from "./approval-delivery-owner";
 import { EMPTY_RESPONSE_MAX_RETRIES } from "./constants";
 import { getConversationWorkingDirectory } from "./cwd";
+import { listenerWorkBudget } from "./fifo-time-slice";
 import { emitInterruptApprovals, populateInterruptQueue } from "./interrupts";
 import { getOrCreateConversationPermissionModeStateRef } from "./permission-mode";
 import { emitRetryDelta, emitRuntimeStateUpdates } from "./protocol-outbound";
@@ -186,6 +187,11 @@ async function handleIncomingMessageInner(
     noteFinalization,
   } = finalizer;
   try {
+    const nextSlice = listenerWorkBudget.enter();
+    if (nextSlice) {
+      await nextSlice;
+      if (finishIfInterrupted()) return;
+    }
     runtime.lastTerminalLoopErrorMessage = null;
     runtime.lastTerminalLoopErrorRunId = null;
     setTurnLoopStatus(runtime, turnLease, "SENDING_API_REQUEST", {

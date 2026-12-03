@@ -1,10 +1,10 @@
 import { expect, test } from "bun:test";
 import { setImmediate as nextTurn } from "node:timers/promises";
-import { StreamReadBudget } from "./stream-read-budget";
+import { FifoTimeSlice } from "./fifo-time-slice";
 
 test("cheap chunks can keep reading until the wall-clock slice expires", async () => {
   let now = 0;
-  const budget = new StreamReadBudget(() => now);
+  const budget = new FifoTimeSlice(() => now);
   for (let i = 0; i < 1000; i++) expect(budget.enter()).toBeUndefined();
   now += 3;
   const waiting = budget.enter();
@@ -15,7 +15,7 @@ test("cheap chunks can keep reading until the wall-clock slice expires", async (
 
 test("reader work spends the slice and a hot reader rejoins behind waiting peers", async () => {
   let now = 0;
-  const budget = new StreamReadBudget(() => now);
+  const budget = new FifoTimeSlice(() => now);
   budget.enter();
   now += 3;
   const order: number[] = [];

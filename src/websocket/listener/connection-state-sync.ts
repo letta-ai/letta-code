@@ -11,6 +11,7 @@ import {
   toListenerConnection,
 } from "./connection";
 import { connectionOwners } from "./connection-owners";
+import { listenerWorkBudget } from "./fifo-time-slice";
 import {
   emitDeviceStatusUpdate,
   emitDeviceStatusUpdateIfChanged,
@@ -216,6 +217,13 @@ export async function replaySubscribedConnectionState(
         connection.streamWriter === transport) &&
       !connection.cancellation.signal.aborted);
   if (!isCurrent()) return;
+  // One scoped replay emits several frames. Spread bursts before reading the
+  // scope so a delayed reply still observes its current durability fence.
+  const nextSlice = listenerWorkBudget.enter();
+  if (nextSlice) {
+    await nextSlice;
+    if (!isCurrent()) return;
+  }
   const gate = prepareScopeRead(listener, runtime);
   if (gate) {
     await gate;
