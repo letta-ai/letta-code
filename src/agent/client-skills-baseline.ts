@@ -52,6 +52,17 @@ function scopeKey({ conversationId, agentId }: ClientSkillsScope): string {
     : conversationId;
 }
 
+export function inheritForkClientSkillsBaseline(
+  backend: Backend,
+  parent: ClientSkillsScope,
+  fork: ClientSkillsScope,
+): void {
+  const baselines = getBaselines(backend);
+  const baseline = getOrLoadBaseline(backend, baselines, scopeKey(parent));
+  if (!baseline || baseline.rebaseline) return;
+  acceptBaseline(backend, baselines, scopeKey(fork), { ...baseline });
+}
+
 export function planClientSkillsRequest(
   backend: Backend,
   scope: ClientSkillsScope,
