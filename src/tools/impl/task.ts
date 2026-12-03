@@ -186,9 +186,7 @@ async function resolveCompletionSummary(
     | undefined,
   result: { success: boolean; error?: string },
 ): Promise<string> {
-  if (!completionSummary) {
-    return defaultSummary;
-  }
+  if (!completionSummary) return defaultSummary;
 
   const resolved =
     typeof completionSummary === "function"
