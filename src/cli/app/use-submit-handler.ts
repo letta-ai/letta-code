@@ -29,6 +29,7 @@ import {
   getActiveMemoryDirectory,
   isActiveMemfsEnabled,
 } from "@/agent/memory-runtime";
+import { reportMemorySyncFailure } from "@/agent/memory-sync-summary";
 import { buildReflectionMemoryScope } from "@/agent/memory-worktree";
 import { sendMessageStreamWithBackend } from "@/agent/message";
 import { detectPersonalityFromPersonaFile } from "@/agent/personality";
@@ -2433,11 +2434,9 @@ export function useSubmitHandler(ctx: SubmitHandlerContext) {
                 msg,
               );
             } catch (error) {
-              const errorText =
-                error instanceof Error ? error.message : String(error);
               updateMemorySyncCommand(
                 cmdId,
-                `Failed to enable memfs: ${errorText}`,
+                reportMemorySyncFailure("Failed to enable memfs", error),
                 false,
                 msg,
               );
@@ -2495,9 +2494,8 @@ export function useSubmitHandler(ctx: SubmitHandlerContext) {
               const result = await pullMemory(agentId);
               updateMemorySyncCommand(cmdId, result.summary, true, msg);
             } catch (error) {
-              const errorText =
-                error instanceof Error ? error.message : String(error);
-              updateMemorySyncCommand(cmdId, `Failed: ${errorText}`, false);
+              const summary = reportMemorySyncFailure("Sync failed", error);
+              updateMemorySyncCommand(cmdId, summary, false);
             } finally {
               setCommandRunning(false);
             }

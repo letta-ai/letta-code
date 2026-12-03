@@ -17,7 +17,6 @@ import {
   prepareClonedMemoryRepo,
   prepareMemoryRepoForGitOps,
   recoverMemoryPullByResettingToRemote,
-  redactGitAuthInText,
   runGit,
   runGitWithRetry,
   validateAgentRepositoryName,
@@ -34,7 +33,10 @@ import {
   launchMemoryRepair,
   type MemoryRepairKind,
 } from "@/agent/memory-repair";
-import { summarizeMemorySyncFailure } from "@/agent/memory-sync-summary";
+import {
+  reportMemorySyncFailure,
+  summarizeMemorySyncFailure,
+} from "@/agent/memory-sync-summary";
 import {
   cleanupMemoryWorktree,
   createReflectionMemoryWorktreeUnlocked,
@@ -890,11 +892,7 @@ export async function syncAttachedAgentRepositories(
           ? result.reason.message
           : String(result.reason);
       summaries.push(
-        `${repository.name}: failed: ${summarizeMemorySyncFailure(message)}`,
-      );
-      debugWarn(
-        "memfs-git",
-        `Failed to sync attached repository ${repository.name}: ${message}`,
+        reportMemorySyncFailure(`${repository.name}: failed`, message),
       );
     }
   }
@@ -991,8 +989,7 @@ export async function pullMemory(
     return { updated: false, summary: result.summary };
   }
 
-  debugWarn("memfs-git", `Pull failed: ${redactGitAuthInText(result.summary)}`);
-  const failureSummary = `Pull failed: ${summarizeMemorySyncFailure(result.summary)}`;
+  const failureSummary = reportMemorySyncFailure("Pull failed", result.summary);
   if (options.throwOnFailure) {
     throw new Error(failureSummary);
   }

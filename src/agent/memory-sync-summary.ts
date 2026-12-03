@@ -1,4 +1,5 @@
 import { redactGitAuthInText } from "@/agent/memory-git";
+import { debugWarn } from "@/utils/debug";
 
 const remoteOrAuthFailure =
   /authentication failed|authorization failed|could not read (?:username|password)|permission denied \(publickey\)|repository not found|no such remote|does not appear to be a git repository|could not (?:resolve host|read from remote repository)|(?:returned error:|HTTP(?: status)?|remote:)\s*(?:401|403)\b/i;
@@ -22,4 +23,15 @@ export function summarizeMemorySyncFailure(detail: string): string {
   return cause && !compact.endsWith("Check the Git remote and credentials.")
     ? `${compact} Check the Git remote and credentials.`
     : compact;
+}
+
+export function reportMemorySyncFailure(
+  context: string,
+  error: unknown,
+): string {
+  const detail = redactGitAuthInText(
+    error instanceof Error ? error.message : String(error),
+  );
+  debugWarn("memfs-git", `${context}: ${detail}`);
+  return `${context}: ${summarizeMemorySyncFailure(detail)}`;
 }

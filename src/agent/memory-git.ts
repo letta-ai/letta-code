@@ -88,9 +88,7 @@ function escapeRegex(value: string): string {
 }
 
 function redactCredentialedHttpsUrl(value: string): string {
-  return value.replace(/https?:\/\/([^:\s/@]+):([^@\s]+)@/gi, (match) =>
-    match.replace(/:([^:@]+)@$/, ":***@"),
-  );
+  return value.replace(/(https?:\/\/[^:\s/@]+):[^@\s]+@/gi, "$1:***@");
 }
 
 export function redactGitAuthInText(value: string): string {
