@@ -67,14 +67,6 @@ export function safeEmitWsEvent(
   } catch {}
 }
 
-export function nextEventSeq(runtime: ListenerRuntime | null): number | null {
-  if (!runtime) {
-    return null;
-  }
-  runtime.eventSeqCounter += 1;
-  return runtime.eventSeqCounter;
-}
-
 function clearListenerRetryTimers(runtime: ListenerRuntime): void {
   if (runtime.durableQueueRestoreTimer) {
     clearTimeout(runtime.durableQueueRestoreTimer);

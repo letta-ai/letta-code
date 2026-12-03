@@ -4,6 +4,7 @@ export const WIRE_LIMITS = {
   TOTAL_BYTES: 32 * 1024 * 1024,
   TOTAL_FRAMES: 8192,
   CONTROL_RESERVE: 64 * 1024,
+  FAILURE_RESERVE: 4096,
   QUANTUM: 32 * 1024,
   HIGH_WATERMARK_BUFFERED_BYTES: 512 * 1024,
   DRAIN_POLL_MS: 50,
@@ -37,6 +38,10 @@ export class OutboundScheduler<T extends ScheduledFrame> {
   private controlBytes = 0;
   private overflow = new Set<string>();
   private creditWaiters = new Map<string, Set<() => void>>();
+
+  constructor(
+    private readonly pairedQueue: () => OutboundScheduler<T> | undefined,
+  ) {}
 
   onCredit(scope: string, wake: () => void): () => void {
     let waiters = this.creditWaiters.get(scope);
@@ -72,19 +77,25 @@ export class OutboundScheduler<T extends ScheduledFrame> {
 
   fits(frame: T, replaced?: T): boolean {
     const lane = this.lanes.get(frame.scope);
+    const paired = this.pairedQueue();
+    const otherLane = paired?.lanes.get(frame.scope);
     const charge = frame.bytes - (replaced?.bytes ?? 0);
     const count = replaced ? 0 : 1;
-    const reserve =
+    const allowance =
       (frame.control ? WIRE_LIMITS.CONTROL_RESERVE : 0) +
-      (frame.failure ? 4096 : 0);
-    return !(
-      (lane?.bytes ?? 0) + charge > WIRE_LIMITS.SCOPE_BYTES + reserve ||
-      (lane?.frames.size ?? 0) + count >
+      (frame.failure ? WIRE_LIMITS.FAILURE_RESERVE : 0);
+    const reservedBytes =
+      WIRE_LIMITS.CONTROL_RESERVE + WIRE_LIMITS.FAILURE_RESERVE - allowance;
+    return (
+      (lane?.bytes ?? 0) + (otherLane?.bytes ?? 0) + charge <=
+        WIRE_LIMITS.SCOPE_BYTES + allowance &&
+      (lane?.frames.size ?? 0) + (otherLane?.frames.size ?? 0) + count <=
         WIRE_LIMITS.MAX_QUEUED_FRAMES +
           (frame.control ? 8 : 0) +
-          (frame.failure ? 1 : 0) ||
-      this.bytes + charge > WIRE_LIMITS.TOTAL_BYTES + reserve ||
-      this.count + count >
+          (frame.failure ? 1 : 0) &&
+      this.bytes + (paired?.bytes ?? 0) + charge <=
+        WIRE_LIMITS.TOTAL_BYTES - reservedBytes &&
+      this.count + (paired?.count ?? 0) + count <=
         WIRE_LIMITS.TOTAL_FRAMES +
           (frame.control ? 64 : 0) +
           (frame.failure ? 8 : 0)
@@ -107,13 +118,16 @@ export class OutboundScheduler<T extends ScheduledFrame> {
       };
       this.lanes.set(frame.scope, lane);
     }
+    if (replaced) lane.frames.delete(replaced);
     lane.frames.add(frame);
     if (frame.coalesceKey) lane.snapshots.set(frame.coalesceKey, frame);
-    lane.bytes += frame.bytes;
-    this.bytes += frame.bytes;
-    this.count++;
-    if (replaced) replaced.drop();
+    const charge = frame.bytes - (replaced?.bytes ?? 0);
+    lane.bytes += charge;
+    this.bytes += charge;
+    if (!replaced) this.count++;
     this.refresh(frame.scope);
+    replaced?.drop();
+    if (charge < 0) this.returnCredit(frame.scope);
     return true;
   }
 
@@ -130,7 +144,16 @@ export class OutboundScheduler<T extends ScheduledFrame> {
       this.lanes.delete(frame.scope);
       this.overflow.delete(frame.scope);
     }
-    for (const wake of this.creditWaiters.get(frame.scope) ?? []) wake();
+    this.returnCredit(frame.scope);
+  }
+
+  private returnCredit(scope: string): void {
+    this.notifyCredit(scope);
+    this.pairedQueue()?.notifyCredit(scope);
+  }
+
+  private notifyCredit(scope: string): void {
+    for (const wake of this.creditWaiters.get(scope) ?? []) wake();
   }
 
   next(): T | undefined {

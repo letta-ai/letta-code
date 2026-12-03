@@ -1,17 +1,52 @@
 import type { ListenerTransport } from "./transport";
+import type { ListenerConnectionState, ListenerRuntime } from "./types";
 
-const owners = new WeakMap<
+const owners = new WeakMap<ListenerTransport, ListenerConnectionState | null>();
+const legacySequences = new WeakMap<
   ListenerTransport,
-  { owner: object; signal: AbortSignal }
+  { eventSeqCounter: number }
 >();
 const scopes = new WeakMap<object, Map<string, Set<() => void>>>();
 
 export function bindOutboundOrder(
   transport: ListenerTransport,
-  owner: object,
-  signal: AbortSignal,
+  owner: ListenerConnectionState,
 ): void {
-  owners.set(transport, { owner, signal });
+  const previous = legacySequences.get(transport);
+  if (previous) {
+    owner.eventSeqCounter = Math.max(
+      owner.eventSeqCounter,
+      previous.eventSeqCounter,
+    );
+    legacySequences.delete(transport);
+  }
+  owners.set(transport, owner);
+}
+
+export function unbindOutboundOrder(transport: ListenerTransport): void {
+  owners.set(transport, null);
+}
+
+export function getOutboundOwner(transport: ListenerTransport) {
+  return owners.get(transport);
+}
+
+export function nextOutboundEventSeq(
+  transport: ListenerTransport,
+  legacy?: ListenerRuntime | null,
+): number {
+  const owner = owners.get(transport);
+  if (owner) return ++owner.eventSeqCounter;
+  const previous = legacySequences.get(transport);
+  const counter = legacy ?? previous ?? { eventSeqCounter: 0 };
+  if (previous !== counter) {
+    counter.eventSeqCounter = Math.max(
+      counter.eventSeqCounter,
+      previous?.eventSeqCounter ?? 0,
+    );
+    legacySequences.set(transport, counter);
+  }
+  return ++counter.eventSeqCounter;
 }
 
 export function joinOutboundOrder(
@@ -19,7 +54,7 @@ export function joinOutboundOrder(
   scope: string,
   wake: () => void,
 ) {
-  const owner = owners.get(transport)?.owner ?? transport;
+  const owner = owners.get(transport) ?? transport;
   let lanes = scopes.get(owner);
   if (!lanes) {
     lanes = new Map();
@@ -80,5 +115,6 @@ export function subscribeOutboundGate(
 }
 
 export function isOutboundOwnerClosed(transport: ListenerTransport): boolean {
-  return owners.get(transport)?.signal.aborted === true;
+  const owner = owners.get(transport);
+  return owner === null || owner?.cancellation.signal.aborted === true;
 }

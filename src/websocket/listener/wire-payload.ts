@@ -1,4 +1,5 @@
 import { AsyncLocalStorage } from "node:async_hooks";
+import { nextOutboundEventSeq } from "./outbound-order";
 import { WIRE_LIMITS } from "./outbound-scheduler";
 import { enqueueOutboundFrame } from "./outbound-wire";
 import type { ListenerTransport } from "./transport";
@@ -23,7 +24,11 @@ export function wireScopeKey(scope?: WireScope | null): string {
 
 export function encodeWireJson(value: unknown): string {
   let budget = WIRE_LIMITS.SCOPE_BYTES as number;
-  const json = JSON.stringify(value, (key, item: unknown) => {
+  const body =
+    value && typeof value === "object" && "event_seq" in value
+      ? { ...value, event_seq: undefined }
+      : value;
+  const json = JSON.stringify(body, (key, item: unknown) => {
     budget -= 1 + key.length + (typeof item === "string" ? item.length : 0);
     if (budget < 0)
       throw new Error("Outbound frame exceeds the wire byte budget");
@@ -31,6 +36,7 @@ export function encodeWireJson(value: unknown): string {
   });
   if (
     typeof json !== "string" ||
+    !json.startsWith("{") ||
     Buffer.byteLength(json) > WIRE_LIMITS.SCOPE_BYTES
   )
     throw new Error("Outbound frame exceeds the wire byte budget");
@@ -48,6 +54,7 @@ export function sendWirePayload(
     canSend?: () => boolean;
   } = {},
 ) {
+  const body = payload.slice(0, -1);
   const context = inboundWireContext.getStore();
   const signal = context?.origin === transport ? context.signal : undefined;
   return enqueueOutboundFrame(transport, {
@@ -56,11 +63,14 @@ export function sendWirePayload(
     control: true,
     failure: options.failure,
     scope: wireScopeKey(options.scope ?? context?.scope),
-    bytes: Buffer.byteLength(payload),
+    bytes: Buffer.byteLength(payload) + 32,
     build: () =>
       signal?.aborted || (options.canSend && !options.canSend())
         ? null
-        : { payload, perfKey: typeLabel },
+        : {
+            payload: `${body}${body === "{" ? "" : ","}"event_seq":${nextOutboundEventSeq(transport)}}`,
+            perfKey: typeLabel,
+          },
     onSendError: options.onError,
   });
 }

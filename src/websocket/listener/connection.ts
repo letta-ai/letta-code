@@ -1,9 +1,13 @@
 import WebSocket from "ws";
 import { rebindBrowserDeviceMcpOAuthOperationsToSocket } from "./commands/browser-device-mcp-oauth";
 import { connectionOwners, moveOwnedQueueItems } from "./connection-owners";
-import { bindOutboundOrder } from "./outbound-order";
+import {
+  bindOutboundOrder,
+  getOutboundOwner,
+  unbindOutboundOrder,
+} from "./outbound-order";
 import { closeOutboundTransportQueue } from "./outbound-wire";
-import { getConversationRuntimeKey, nextEventSeq } from "./runtime";
+import { getConversationRuntimeKey } from "./runtime";
 import { reserveStartupIngressOwner } from "./startup-lineage";
 import {
   isListenerTransportOpen,
@@ -144,20 +148,9 @@ export function openListenerConnection(params: {
     params.runtime.nextConnectionOrdinal += 1;
   }
   params.runtime.connections.set(connection.id, connection);
-  bindOutboundOrder(
-    connection.writer,
-    connection,
-    connection.cancellation.signal,
-  );
+  bindOutboundOrder(connection.writer, connection);
   if (connection.streamWriter)
-    bindOutboundOrder(
-      connection.streamWriter,
-      connection,
-      connection.cancellation.signal,
-    );
-  byTransport.set(connection.writer, connection);
-  if (connection.streamWriter)
-    byTransport.set(connection.streamWriter, connection);
+    bindOutboundOrder(connection.streamWriter, connection);
   for (const runtimeKey of connection.subscriptions) {
     let connectionIds =
       params.runtime.connectionIdsByRuntimeKey.get(runtimeKey);
@@ -299,12 +292,11 @@ export function resolveTurnExecutionConnectionId(
   return undefined;
 }
 
-const byTransport = new WeakMap<ListenerTransport, ListenerConnectionState>();
 export function findListenerConnectionByTransport(
   runtime: ListenerRuntime,
   transport: ListenerTransport,
 ): ListenerConnectionState | null {
-  const connection = byTransport.get(transport);
+  const connection = getOutboundOwner(transport);
   return connection && runtime.connections.get(connection.id) === connection
     ? connection
     : null;
@@ -313,17 +305,6 @@ export function findListenerConnectionByTransport(
 export interface ListenerConnectionTarget {
   connection: ListenerConnectionState | null;
   transport: ListenerTransport;
-}
-
-export function nextListenerConnectionEventSeq(
-  connection: ListenerConnectionState | null,
-  runtime: ListenerRuntime | null,
-): number | null {
-  if (!connection) {
-    return nextEventSeq(runtime);
-  }
-  connection.eventSeqCounter += 1;
-  return connection.eventSeqCounter;
 }
 
 export function resolveListenerConnectionTargets(params: {
@@ -427,8 +408,8 @@ export function closeListenerConnection(
     runtime.pendingStartupFramesByLineage.delete(lineageId);
   }
   for (const transport of [connection.writer, connection.streamWriter]) {
-    if (transport && byTransport.get(transport) === connection) {
-      byTransport.delete(transport);
+    if (transport && getOutboundOwner(transport) === connection) {
+      unbindOutboundOrder(transport);
       closeOutboundTransportQueue(transport);
     }
   }

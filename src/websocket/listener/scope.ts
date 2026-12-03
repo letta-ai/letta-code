@@ -85,3 +85,29 @@ export function getConversationRuntimeKey(
   const normalizedAgentId = normalizeCwdAgentId(agentId);
   return `agent:${normalizedAgentId ?? "__unknown__"}::conversation:${normalizedConversationId}`;
 }
+
+export type RuntimeCarrier = ListenerRuntime | ConversationRuntime | null;
+export type PartialRuntimeScope = {
+  agent_id?: string | null;
+  conversation_id?: string | null;
+};
+
+export function getListenerRuntime(
+  runtime: RuntimeCarrier,
+): ListenerRuntime | null {
+  if (!runtime) return null;
+  return "listener" in runtime ? runtime.listener : runtime;
+}
+
+export function getScopeForRuntime(
+  runtime: RuntimeCarrier,
+  scope?: PartialRuntimeScope,
+): PartialRuntimeScope {
+  if (runtime && "listener" in runtime) {
+    return {
+      agent_id: scope && "agent_id" in scope ? scope.agent_id : runtime.agentId,
+      conversation_id: scope?.conversation_id ?? runtime.conversationId,
+    };
+  }
+  return scope ?? {};
+}

@@ -16,7 +16,6 @@ import { retireFiniteMonitors } from "@/tools/impl/monitor";
 import { loadTools } from "@/tools/manager";
 import { isDebugEnabled } from "@/utils/debug";
 import { GroupedMap } from "@/utils/grouped-map";
-import { sealStartupLogs } from "@/utils/startup-log-boundary";
 import {
   killAllTerminals,
   killListenerConnectionTerminals,
@@ -40,7 +39,6 @@ import {
   createConnectionTurnProcessor,
 } from "./connection-lifecycle";
 import { connectionOwners } from "./connection-owners";
-import { completeInitialConnectionStartup } from "./connection-state-sync";
 import {
   CLOUD_ENVIRONMENT_NOT_FOUND_CLOSE_REASON,
   INITIAL_RETRY_DELAY_MS,
@@ -56,8 +54,6 @@ import {
 import {
   clearPreparedTerminalPromotionTimers,
   getOrCreateScopedRuntime,
-  promotePreparedInputTerminalsSafely,
-  restoreDurableQueuedInputs,
 } from "./conversation-runtime";
 import { loadPersistedCwdMap } from "./cwd";
 import {
@@ -65,11 +61,10 @@ import {
   installExternalToolBridge,
   rejectPendingExternalToolCalls,
   rejectPendingExternalToolCallsForConnection,
-  resendPendingExternalToolCallsForConnection,
 } from "./external-tools";
 import { createFileCommandSession } from "./file-commands";
 import { createListenerSocket } from "./handshake-deadline";
-import { recordListenerPong, startListenerPongHeartbeat } from "./heartbeat";
+import { recordListenerPong } from "./heartbeat";
 import {
   getParsedRuntimeScope,
   stampInboundUserMessageOtids,
@@ -92,7 +87,7 @@ import {
   invalidateProcessServices,
   waitForProcessServicesSlot,
 } from "./process-services";
-import type { recoverRecordedTurns } from "./recover-recorded-turn";
+import { parseServerLifecycleMessage } from "./protocol-inbound";
 import { revokeRecoveryClaims } from "./recovery-ownership";
 import { createRestoredQueuePumpWake } from "./restored-queue-pump";
 import {
@@ -118,7 +113,6 @@ import {
   shouldRecoverOrphanedControlClose,
   trackReconnectInFlight,
 } from "./split-stream-lifecycle";
-import { startListenerStartupDeadline } from "./startup-deadline";
 import { StartupFrameBuffer } from "./startup-frame-buffer";
 import {
   activateStartupIngress,
@@ -129,24 +123,24 @@ import {
   waitForStartupOrAbort,
 } from "./startup-ingress";
 import { reserveStartupIngressOwner } from "./startup-lineage";
-import { startConnectionRecovery } from "./startup-recovery";
+import {
+  restoreConnectionStartup,
+  type StartupRecoveryOptions,
+} from "./startup-recovery";
 import { notifyStreamObserversRuntimeStopped } from "./stream-observers";
 import { replaySyncStateForRuntime } from "./sync-replay";
 import {
-  getListenerTransportKind,
   isListenerTransportOpen,
   type ListenerTransport,
   LocalListenerTransport,
 } from "./transport";
 import type {
   ConnectedListenerOptions,
-  ConnectedListenerRuntimeOptions,
   ListenerRuntime,
   ProcessQueuedTurn,
   StartListenerOptions,
 } from "./types";
 import { clearListenerWarmState } from "./warmup";
-import { parseServerLifecycleMessage } from "./wire-json";
 import { stopAllWorktreeWatchers } from "./worktree-watcher";
 
 export function createRuntime(): ListenerRuntime {
@@ -252,94 +246,26 @@ export async function startConnectedListenerRuntime(
   transport: ListenerTransport,
   opts: ConnectedListenerOptions,
   processQueuedTurn: ProcessQueuedTurn,
-  options: ConnectedListenerRuntimeOptions & {
-    recoverRecordedWork?: typeof recoverRecordedTurns;
-    restoreDurableQueuedInputs?: typeof restoreDurableQueuedInputs;
-  } = {},
+  options: StartupRecoveryOptions = {},
 ): Promise<void> {
   if (runtime !== getActiveRuntime() || runtime.intentionallyClosed) return;
   const startupConnection = runtime.connections.get(opts.connectionId);
   if (!startupConnection || startupConnection.writer !== transport) return;
-  sealStartupLogs();
-  installExternalToolBridge(runtime);
   const shouldStartCronScheduler =
     options.startCronScheduler !== false &&
     process.env.LETTA_DISABLE_CRON_SCHEDULER !== "1";
-  safeEmitWsEvent("recv", "lifecycle", {
-    type:
-      getListenerTransportKind(transport) === "websocket"
-        ? "_ws_open"
-        : "_local_open",
-  });
-  runtime.promotePreparedInputTerminals = () =>
-    promotePreparedInputTerminalsSafely(runtime);
-  const restoreQueuedInputs =
-    options.restoreDurableQueuedInputs ?? restoreDurableQueuedInputs;
-  runtime.restoreDurableQueuedInputs = () =>
-    runtime === getActiveRuntime() && !runtime.intentionallyClosed
-      ? restoreQueuedInputs(runtime)
-      : 0;
-  const isExactOpenConnection = (): boolean =>
-    runtime === getActiveRuntime() &&
-    runtime.connections.get(startupConnection.id) === startupConnection &&
-    !startupConnection.cancellation.signal.aborted &&
-    isListenerTransportOpen(startupConnection.writer);
-  if (options.startHeartbeat !== false) {
-    startListenerPongHeartbeat(runtime, transport, trackListenerError);
-  }
-  const heartbeat =
-    options.startHeartbeat !== false && runtime.heartbeatInterval;
-  const clearStartupDeadline = startListenerStartupDeadline(
+  const ready = await restoreConnectionStartup(
     runtime,
-    transport,
+    startupConnection,
     opts,
-    options.startStartupDeadline,
+    options,
   );
-  let startupComplete = false;
-  try {
-    if (
-      !(await completeInitialConnectionStartup(
-        runtime,
-        startupConnection,
-        transport,
-        opts,
-        options,
-      ))
-    )
-      return;
-    if (options.startProcessServices !== false) {
-      startConnectionRecovery(
-        runtime,
-        startupConnection,
-        options.recoverRecordedWork,
-        () => restoreQueuedInputs(runtime),
-        (error) =>
-          trackListenerError(
-            "listener_recorded_recovery_failed",
-            error,
-            "listener_startup",
-          ),
-      );
-      if (!isExactOpenConnection()) return;
-    }
-    if (options.activateIngress && !(await options.activateIngress())) return;
-    if (!isExactOpenConnection()) return;
-    startupConnection.ingressReady = true;
-    await opts.onConnectionReady?.(startupConnection);
-    if (!isExactOpenConnection() || !startupConnection.ingressReady) return;
-    resendPendingExternalToolCallsForConnection(runtime, startupConnection);
-    startupComplete = true;
-  } finally {
-    clearStartupDeadline();
-    if (!startupComplete && heartbeat) {
-      clearInterval(heartbeat);
-      if (runtime.heartbeatInterval === heartbeat)
-        runtime.heartbeatInterval = null;
-    }
-  }
-  if (options.updateReconnectState) {
-    runtime.hasSuccessfulConnection = true;
-  }
+  if (
+    !ready ||
+    runtime !== getActiveRuntime() ||
+    !isCurrentInitializedListenerConnection(runtime, startupConnection)
+  )
+    return;
   if (options.startProcessServices === false) return;
   const scheduleNonEmptyQueuePumps = createRestoredQueuePumpWake(
     runtime,

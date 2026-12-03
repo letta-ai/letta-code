@@ -1,9 +1,10 @@
 import type { RuntimeScope, WsProtocolMessage } from "@/types/protocol_v2";
 import { debugLog } from "@/utils/debug";
-import { nextListenerConnectionEventSeq } from "./connection";
 import { createLifecycleMessageBase } from "./lifecycle-message";
+import { nextOutboundEventSeq } from "./outbound-order";
 import { getConversationRuntime, safeEmitWsEvent } from "./runtime";
-import type { ListenerConnectionState, ListenerRuntime } from "./types";
+import type { ListenerTransport } from "./transport";
+import type { ListenerRuntime } from "./types";
 
 export type OutboundProtocolMessage = WsProtocolMessage extends infer TMessage
   ? TMessage extends WsProtocolMessage
@@ -28,12 +29,11 @@ export function buildProtocolWirePayload(
   message: OutboundProtocolMessage,
   runtimeScope: RuntimeScope<string | null>,
   listener: ListenerRuntime | null,
-  connection: ListenerConnectionState | null,
+  transport: ListenerTransport,
   body: string,
   idempotencyKey?: string,
 ) {
-  const eventSeq = nextListenerConnectionEventSeq(connection, listener);
-  if (eventSeq === null) return null;
+  const eventSeq = nextOutboundEventSeq(transport, listener);
   const stamp = {
     event_seq: eventSeq,
     emitted_at: new Date().toISOString(),
@@ -54,21 +54,24 @@ export function buildProtocolWirePayload(
   };
 }
 
-export function createWireCapacityNotice(
+export function createWireResyncNotice(
   listener: ListenerRuntime | null,
   scope: RuntimeScope<string | null>,
+  reason: "capacity" | "gate",
 ): OutboundProtocolMessage {
   const owner =
     listener &&
     getConversationRuntime(listener, scope.agent_id, scope.conversation_id);
-  if (owner?.turnLifecycle.currentLease)
+  if (reason === "capacity" && owner?.turnLifecycle.currentLease)
     owner.turnLifecycle.requestCancellation({ cause: "transport" });
   return {
     type: "stream_delta",
     delta: {
       ...createLifecycleMessageBase("loop_error"),
       message:
-        "Outbound capacity exceeded for this conversation. Sync to recover its state.",
+        reason === "capacity"
+          ? "Outbound capacity exceeded for this conversation. Sync to recover its state."
+          : "A pending update could not be delivered. Sync to recover this conversation.",
       stop_reason: "error",
       is_terminal: false,
     },

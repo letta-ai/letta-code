@@ -17,8 +17,6 @@ import type {
   LoopState,
   LoopStatusUpdateMessage,
   ModCommandInfo,
-  QueueMessage,
-  QueueUpdateMessage,
   RetryMessage,
   RuntimeScope,
   StatusMessage,
@@ -29,7 +27,6 @@ import type {
   SubagentStateUpdateMessage,
   WsProtocolMessage,
 } from "@/types/protocol_v2";
-import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
 import { debugWarn } from "@/utils/debug";
 import {
   buildBackgroundProcessSnapshot,
@@ -43,6 +40,7 @@ import {
 import { getExportedCwdMap, getProjectedWorkingDirectory } from "./cwd";
 import { deviceGitContextCache } from "./device-git-context";
 import {
+  invalidateDeviceStatus,
   recordDeviceStatus,
   shouldEmitDeviceStatus,
 } from "./device-status-cache";
@@ -62,7 +60,7 @@ import {
 } from "./protocol-outbound-routing";
 import {
   buildProtocolWirePayload,
-  createWireCapacityNotice,
+  createWireResyncNotice,
   type OutboundProtocolMessage,
 } from "./protocol-wire-payload";
 import {
@@ -72,6 +70,10 @@ import {
   safeEmitWsEvent,
 } from "./runtime";
 import {
+  getListenerRuntime,
+  getScopeForRuntime,
+  type PartialRuntimeScope,
+  type RuntimeCarrier,
   resolveRuntimeScope,
   resolveScopedAgentId,
   resolveScopedConversationId,
@@ -84,18 +86,12 @@ import {
 import { isListenerTransportOpen, type ListenerTransport } from "./transport";
 import { buildTurnCorrelationSnapshot } from "./turn-correlation";
 import type {
-  ConversationRuntime,
   IncomingMessage,
+  ListenerConnectionState,
   ListenerMessageRouting,
   ListenerRuntime,
 } from "./types";
 import { encodeWireJson, sendWirePayload, wireScopeKey } from "./wire-payload";
-
-type RuntimeCarrier = ListenerRuntime | ConversationRuntime | null;
-type PartialRuntimeScope = {
-  agent_id?: string | null;
-  conversation_id?: string | null;
-};
 
 const FROZEN_SUPPORTED_COMMANDS: string[] = [...SUPPORTED_REMOTE_COMMANDS];
 
@@ -108,24 +104,6 @@ function buildModCommandsField(
   const modCommands = listListenerModCommands(listener, agentId);
   return modCommands.length > 0 ? { mod_commands: modCommands } : {};
 }
-function getListenerRuntime(runtime: RuntimeCarrier): ListenerRuntime | null {
-  if (!runtime) return null;
-  return "listener" in runtime ? runtime.listener : runtime;
-}
-
-function getScopeForRuntime(
-  runtime: RuntimeCarrier,
-  scope?: PartialRuntimeScope,
-): PartialRuntimeScope {
-  if (runtime && "listener" in runtime) {
-    return {
-      agent_id: scope && "agent_id" in scope ? scope.agent_id : runtime.agentId,
-      conversation_id: scope?.conversation_id ?? runtime.conversationId,
-    };
-  }
-  return scope ?? {};
-}
-
 function getDeviceStatusWorkingDirectory(
   runtime: RuntimeCarrier,
   params?: PartialRuntimeScope,
@@ -336,34 +314,6 @@ export function buildLoopStatus(
         : [],
   };
 }
-export function buildQueueSnapshot(
-  runtime: RuntimeCarrier,
-  params?: {
-    agent_id?: string | null;
-    conversation_id?: string | null;
-  },
-): QueueMessage[] {
-  const listener = getListenerRuntime(runtime);
-  if (!listener) {
-    return [];
-  }
-  const scope = getScopeForRuntime(runtime, params);
-  const conversationRuntime = getConversationRuntime(
-    listener,
-    resolveScopedAgentId(listener, scope),
-    resolveScopedConversationId(listener, scope),
-  );
-  return (conversationRuntime?.queueRuntime.items ?? []).map((item) => ({
-    id: item.id,
-    client_message_id: item.clientMessageId ?? `cm-${item.id}`,
-    kind: item.kind,
-    source: item.source,
-    content: item.kind === "message" ? item.content : item.text,
-    enqueued_at: new Date(item.enqueuedAt).toISOString(),
-    ...(item.paused ? { paused: true } : {}),
-  }));
-}
-
 export { createLifecycleMessageBase } from "./lifecycle-message";
 export type { OutboundMessageDelivery } from "./outbound-delivery";
 
@@ -383,7 +333,7 @@ export function emitProtocolV2Message(
     idempotencyKey?: string;
     ready?: Promise<boolean | void>;
     claim?: () => boolean;
-    overflowNotice?: boolean;
+    resyncNotice?: boolean;
   },
 ): OutboundMessageDelivery {
   const listener = getListenerRuntime(runtime);
@@ -410,17 +360,23 @@ export function emitProtocolV2Message(
     if (notifyObservers) notifyStreamObservers(listener, message, runtimeScope);
     notifyObservers = false;
   };
-  if (!envelope?.claim) observe();
+  if (!envelope?.claim && !envelope?.ready) observe();
   const frameClass = classifyOutboundFrame(message);
-  const failScope = (connectionId?: string): void => {
+  const failScope = (
+    reason: "capacity" | "gate",
+    connection?: ListenerConnectionState | null,
+  ): void => {
+    if (connection && listener?.connections.get(connection.id) !== connection)
+      return;
+    invalidateDeviceStatus(connection?.writer ?? socket, runtimeScope);
     emitProtocolV2Message(
       socket,
       runtime,
-      createWireCapacityNotice(listener, runtimeScope),
-      scope,
-      connectionId ? toListenerConnection(connectionId) : routing,
+      createWireResyncNotice(listener, runtimeScope, reason),
+      runtimeScope,
+      connection ? toListenerConnection(connection.id) : routing,
       false,
-      { overflowNotice: true },
+      { resyncNotice: true },
     );
   };
   const targets = resolveListenerConnectionTargets({
@@ -437,8 +393,8 @@ export function emitProtocolV2Message(
   } catch (error) {
     debugWarn("Listen V2", `Cannot encode ${message.type}`, error);
     for (const { connection } of targets) {
-      if (frameClass === "critical" && !envelope?.overflowNotice)
-        failScope(connection?.id);
+      if (frameClass === "critical" && !envelope?.resyncNotice)
+        failScope("capacity", connection);
       receipts.push({
         connectionId: connection?.id ?? null,
         generation: connection ?? undefined,
@@ -461,9 +417,9 @@ export function emitProtocolV2Message(
       scope: scopeKey,
       bytes,
       ready: envelope?.ready,
-      failure: envelope?.overflowNotice,
+      failure: envelope?.resyncNotice,
       control:
-        envelope?.overflowNotice === true ||
+        envelope?.resyncNotice === true ||
         !isStreamChannelMessage(message.type) ||
         (message.type === "update_queue" && frameClass === "critical"),
       coalesceKey:
@@ -472,8 +428,8 @@ export function emitProtocolV2Message(
           : undefined,
       build: () => {
         if (
-          connection &&
-          listener?.connections.get(connection.id) !== connection
+          !listener ||
+          (connection && listener.connections.get(connection.id) !== connection)
         )
           return null;
         if (envelope?.claim && !envelope.claim()) return null;
@@ -482,14 +438,17 @@ export function emitProtocolV2Message(
           message,
           runtimeScope,
           listener,
-          connection,
+          targetSocket,
           body,
           envelope?.idempotencyKey,
         );
       },
+      onGateRejected: envelope?.ready
+        ? () => failScope("gate", connection)
+        : undefined,
       onOverflow:
-        frameClass === "critical" && !envelope?.overflowNotice
-          ? () => failScope(connection?.id)
+        frameClass === "critical" && !envelope?.resyncNotice
+          ? () => failScope("capacity", connection)
           : undefined,
       onSendError: (error) => {
         debugWarn("Listen V2", `Failed to emit ${message.type}`, error);
@@ -599,32 +558,6 @@ export function emitDeviceStatusIfOpen(
   if (transport && isListenerTransportOpen(transport)) {
     emitDeviceStatusUpdateIfChanged(transport, runtime, scope);
   }
-}
-
-export function emitQueueUpdate(
-  socket: ListenerTransport,
-  runtime: RuntimeCarrier,
-  scope?: {
-    agent_id?: string | null;
-    conversation_id?: string | null;
-  },
-  routing: ListenerMessageRouting = TO_SUBSCRIBERS,
-  removed: readonly QueueRemovalTransition[] = [],
-): void {
-  const listener = getListenerRuntime(runtime);
-  if (!listener) {
-    return;
-  }
-  const resolvedScope = getScopeForRuntime(runtime, scope);
-  const message: Omit<
-    QueueUpdateMessage,
-    "runtime" | "event_seq" | "emitted_at" | "idempotency_key"
-  > = {
-    type: "update_queue",
-    queue: buildQueueSnapshot(runtime, resolvedScope),
-    removed: [...removed],
-  };
-  emitProtocolV2Message(socket, runtime, message, resolvedScope, routing);
 }
 
 function isTextContentPart(
@@ -763,21 +696,6 @@ export function emitDequeuedUserMessage(
   }
 }
 
-export function emitQueueUpdateIfOpen(
-  runtime: RuntimeCarrier,
-  scope?: {
-    agent_id?: string | null;
-    conversation_id?: string | null;
-  },
-  removed: readonly QueueRemovalTransition[] = [],
-): void {
-  const listener = getListenerRuntime(runtime);
-  const transport = listener?.transport ?? listener?.socket;
-  if (transport && isListenerTransportOpen(transport)) {
-    emitQueueUpdate(transport, runtime, scope, TO_SUBSCRIBERS, removed);
-  }
-}
-
 export function emitDeviceStatusUpdateIfChanged(
   socket: ListenerTransport,
   runtime: RuntimeCarrier,
@@ -801,29 +719,6 @@ export function emitDeviceStatusUpdateIfChanged(
   };
   emitProtocolV2Message(socket, runtime, message, resolvedScope, routing);
   return true;
-}
-
-export function emitStateSync(
-  socket: ListenerTransport,
-  runtime: RuntimeCarrier,
-  scope: RuntimeScope<string | null>,
-  options?: {
-    forceDeviceStatus?: boolean;
-    routing?: ListenerMessageRouting;
-  },
-): void {
-  const routing = options?.routing ?? TO_SUBSCRIBERS;
-  emitDeviceStatusUpdateIfChanged(
-    socket,
-    runtime,
-    scope,
-    options?.forceDeviceStatus ? { force: true } : undefined,
-    routing,
-  );
-
-  emitLoopStatusUpdate(socket, runtime, scope, routing);
-  emitQueueUpdate(socket, runtime, scope, routing);
-  emitSubagentStateUpdate(socket, runtime, scope, routing);
 }
 
 function resolveSubagentScopeForSnapshot(

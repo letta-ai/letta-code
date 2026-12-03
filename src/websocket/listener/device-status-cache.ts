@@ -12,6 +12,15 @@ const lastDeviceStatusByTransport = new WeakMap<
   Map<string, DeviceStatus>
 >();
 
+export function invalidateDeviceStatus(
+  transport: ListenerTransport,
+  scope: DeviceStatusScope,
+): void {
+  lastDeviceStatusByTransport
+    .get(transport)
+    ?.delete(JSON.stringify([scope.agent_id, scope.conversation_id]));
+}
+
 export function recordDeviceStatus(
   transport: ListenerTransport,
   scope: DeviceStatusScope,

@@ -1,11 +1,11 @@
 import { expect, spyOn, test } from "bun:test";
 import { redactWsEventForLogging } from "@/websocket/ws-event-redaction";
 import { decodeListenerFrame } from "./inbound-frame";
+import { parseServerLifecycleMessage } from "./protocol-inbound";
 import { summarizeV2Command } from "./protocol-logging";
 import {
   MAX_INBOUND_FRAME_BYTES,
   parseListenerReadyMessage,
-  parseServerLifecycleMessage,
 } from "./wire-json";
 
 test("readiness, heartbeat, validation and dispatch share one parse per raw socket frame", () => {

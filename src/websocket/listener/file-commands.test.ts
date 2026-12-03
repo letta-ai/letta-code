@@ -9,12 +9,16 @@ import { safeSocketSend } from "./socket-send";
 
 function createHarness() {
   const sent: unknown[] = [];
+  const frameBytes: number[] = [];
   const tasks: Promise<void>[] = [];
   const session = createFileCommandSession({
     socket: {
       readyState: 1,
       bufferedAmount: 0,
-      send: (raw: string) => sent.push(JSON.parse(raw)),
+      send: (raw: string) => {
+        frameBytes.push(Buffer.byteLength(raw));
+        sent.push(JSON.parse(raw));
+      },
     } as unknown as WebSocket,
     safeSocketSend,
     runDetachedListenerTask: (_commandName, task) => {
@@ -24,6 +28,7 @@ function createHarness() {
 
   return {
     sent,
+    frameBytes,
     session,
     async flush() {
       await Promise.all(tasks);
@@ -310,8 +315,13 @@ describe("listener file commands without file index", () => {
       const root = await mkdtemp(join(tmpdir(), "file-reply-"));
       tempDirs.push(root);
       const path = join(root, "large");
-      await writeFile(path, "");
-      await truncate(path, 25 * 1024 * 1024);
+      const size = 25 * 1024 * 1024;
+      if (encoding === "utf8") {
+        await writeFile(path, Buffer.alloc(size, "a"));
+      } else {
+        await writeFile(path, "");
+        await truncate(path, size);
+      }
       const harness = createHarness();
       harness.session.handle({
         type: "read_file",
@@ -320,6 +330,8 @@ describe("listener file commands without file index", () => {
         encoding,
       });
       await harness.flush();
+      expect(harness.frameBytes).toHaveLength(1);
+      expect(harness.frameBytes[0]).toBeLessThan(16 * 1024 * 1024);
       expect(harness.sent).toEqual([
         expect.objectContaining({
           type: "read_file_response",

@@ -5,22 +5,27 @@ import { replayPendingApprovalRequestsToConnection } from "./approval";
 import {
   findListenerConnectionByTransport,
   markListenerConnectionInitialized,
+  TO_SUBSCRIBERS,
   toListenerConnection,
 } from "./connection";
 import { connectionOwners } from "./connection-owners";
 import {
   emitDeviceStatusUpdate,
+  emitDeviceStatusUpdateIfChanged,
   emitLoopStatusUpdate,
-  emitStateSync,
+  emitSubagentStateUpdate,
   readDeviceGitContext,
   refreshDeviceGitContext,
 } from "./protocol-outbound";
+import { emitQueueUpdate } from "./queue-update-outbound";
 import { getActiveRuntime } from "./runtime";
+import type { RuntimeCarrier } from "./scope";
 import type { ListenerTransport } from "./transport";
 import { replayPendingTurnFinishedToConnection } from "./turn-finished-replay";
 import type {
   ConversationRuntime,
   ListenerConnectionState,
+  ListenerMessageRouting,
   ListenerRuntime,
   StartListenerOptions,
 } from "./types";
@@ -204,4 +209,27 @@ export async function replaySubscribedConnectionState(
       ),
     options.refreshGitContext,
   );
+}
+
+export function emitStateSync(
+  socket: ListenerTransport,
+  runtime: RuntimeCarrier,
+  scope: RuntimeScope<string | null>,
+  options?: {
+    forceDeviceStatus?: boolean;
+    routing?: ListenerMessageRouting;
+  },
+): void {
+  const routing = options?.routing ?? TO_SUBSCRIBERS;
+  emitDeviceStatusUpdateIfChanged(
+    socket,
+    runtime,
+    scope,
+    options?.forceDeviceStatus ? { force: true } : undefined,
+    routing,
+  );
+
+  emitLoopStatusUpdate(socket, runtime, scope, routing);
+  emitQueueUpdate(socket, runtime, scope, routing);
+  emitSubagentStateUpdate(socket, runtime, scope, routing);
 }

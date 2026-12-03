@@ -2,6 +2,7 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { debugWarn, isDebugEnabled } from "@/utils/debug";
 import {
+  getOutboundOwner,
   isOutboundOwnerClosed,
   joinOutboundOrder,
   subscribeOutboundGate,
@@ -32,6 +33,7 @@ export interface OutboundFrame {
   onSendError?(error: unknown): void;
   onDropped?(): void;
   onOverflow?(): void;
+  onGateRejected?(): void;
 }
 
 export type OutboundFrameSettlement = "sent" | "dropped";
@@ -48,7 +50,14 @@ type Entry = ScheduledFrame & {
   sent(onSent?: () => void): void;
 };
 class WireWriter {
-  queue = new OutboundScheduler<Entry>();
+  queue: OutboundScheduler<Entry> = new OutboundScheduler<Entry>(() => {
+    const owner = getOutboundOwner(this.transport);
+    if (!owner?.streamWriter || owner.streamWriter === owner.writer)
+      return undefined;
+    const paired =
+      owner.writer === this.transport ? owner.streamWriter : owner.writer;
+    return writers.get(paired)?.queue;
+  });
   killed = false;
   draining = false;
   timer?: ReturnType<typeof setTimeout>;
@@ -219,11 +228,16 @@ export function enqueueOutboundFrame(
     if (!writer.killed)
       frame.onSendError?.(new Error("Outbound scope queue capacity exceeded"));
   } else {
-    if (frame.ready)
+    if (frame.ready && !state)
       unwatch = subscribeOutboundGate(frame.ready, (ok) => {
         if (state) return;
-        if (ok === false) entry.drop();
-        else {
+        if (!ok) {
+          try {
+            frame.onGateRejected?.();
+          } finally {
+            entry.drop();
+          }
+        } else {
           gateOpen = true;
           wake();
         }
@@ -248,6 +262,7 @@ export function getOutboundQueueStats(transport: ListenerTransport) {
   const writer = writers.get(transport);
   return {
     queuedFrames: writer?.queue.count ?? 0,
+    queuedBytes: writer?.queue.bytes ?? 0,
     killed: writer?.killed ?? false,
   };
 }

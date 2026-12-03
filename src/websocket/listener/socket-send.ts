@@ -1,5 +1,6 @@
 import WebSocket from "ws";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
+import { WIRE_LIMITS } from "./outbound-scheduler";
 import {
   encodeWireJson,
   sendWirePayload,
@@ -16,6 +17,13 @@ export function safeSocketSend(
   const onError = (error: unknown) =>
     trackBoundaryError({ errorType, error, context });
   try {
+    if (typeof payload === "string") {
+      if (Buffer.byteLength(payload) > WIRE_LIMITS.SCOPE_BYTES)
+        throw new Error("Outbound frame exceeds the wire byte budget");
+      payload = JSON.parse(payload);
+    }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload))
+      throw new Error("Expected a listener protocol object");
     const message = payload as {
       runtime?: WireScope;
       type?: string;
@@ -24,7 +32,7 @@ export function safeSocketSend(
     } | null;
     return sendWirePayload(
       socket,
-      typeof payload === "string" ? payload : encodeWireJson(payload),
+      encodeWireJson(payload),
       message?.type ?? context,
       {
         scope: message?.runtime,

@@ -99,7 +99,11 @@ import {
   isChatGPTRateLimitResetCreditsListCommand,
   isChatGPTUsageReadCommand,
 } from "@/websocket/listener/chatgpt-usage-protocol-inbound";
-import { decodeWireJson } from "./wire-json";
+import {
+  decodeWireJson,
+  readListenerLifecycle,
+  type ServerLifecycleMessage,
+} from "./wire-json";
 
 export {
   isChatGPTRateLimitResetCreditConsumeCommand,
@@ -160,10 +164,7 @@ import {
 import { isTurnFinishedAckCommand } from "./turn-finished-protocol-inbound";
 import type { InvalidInputCommand, ParsedServerMessage } from "./types";
 
-export {
-  parseServerLifecycleMessage,
-  type ServerLifecycleMessage,
-} from "./wire-json";
+export type { ServerLifecycleMessage } from "./wire-json";
 
 function isInputCommand(value: unknown): value is InputCommand {
   if (!value || typeof value !== "object") {
@@ -1898,7 +1899,16 @@ export {
   isRemoveQueueItemCommand,
 } from "./task-control-protocol-inbound";
 
-export function parseServerMessage(data: WebSocket.RawData) {
+export function parseServerLifecycleMessage(
+  data: WebSocket.RawData,
+): ServerLifecycleMessage | null {
+  const frame = readListenerLifecycle(decodeWireJson(data));
+  return frame?.type === "pong" ? frame : null;
+}
+
+export function parseServerMessage(
+  data: WebSocket.RawData,
+): ParsedServerMessage | null {
   return validateServerMessage(decodeWireJson(data));
 }
 

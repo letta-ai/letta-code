@@ -1,8 +1,8 @@
 import type WebSocket from "ws";
 import type { RemoveQueueItemCommand } from "@/types/protocol_v2";
 import type { ResumeQueueCommand } from "@/types/queue-update-protocol";
-import { emitQueueUpdateIfOpen } from "@/websocket/listener/protocol-outbound";
 import { scheduleQueuePump } from "@/websocket/listener/queue";
+import { emitQueueUpdateIfOpen } from "@/websocket/listener/queue-update-outbound";
 import type {
   ListenerRuntime,
   ProcessQueuedTurn,
