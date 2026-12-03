@@ -1,7 +1,15 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -32,6 +40,7 @@ import {
 } from "@/agent/memory-worktree";
 import { __testOverrideGetClient } from "@/backend/api/client";
 import { settingsManager } from "@/settings-manager";
+import { removeTestDirWithLockRetry } from "@/test-utils/test-fs";
 import type { SpawnBackgroundSubagentTaskArgs } from "@/tools/impl/task";
 
 const tempDirs: string[] = [];
@@ -69,6 +78,22 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+let template: string;
+beforeAll(() => {
+  template = mkdtempSync(join(tmpdir(), "ms-"));
+  const seed = join(template, "seed");
+  const remote = join(template, "remote.git");
+  git(template, ["init", "--bare", remote]);
+  git(template, ["init", "-b", "main", seed]);
+  writeFileSync(join(seed, "note.md"), "base\n", "utf-8");
+  git(seed, ["add", "note.md"]);
+  git(seed, ["commit", "-m", "initial"]);
+  git(seed, ["remote", "add", "origin", remote]);
+  git(seed, ["push", "-u", "origin", "main"]);
+  git(remote, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+});
+afterAll(() => removeTestDirWithLockRetry(template));
+
 function makeSyncedFixture(options?: {
   shallow?: boolean;
   repoName?: string;
@@ -80,17 +105,9 @@ function makeSyncedFixture(options?: {
 } {
   const root = makeTempDir("memory-sync-redesign-");
   const remote = join(root, "remote.git");
-  const seed = join(root, "seed");
   const live = join(root, "agent", options?.repoName ?? "memory");
   mkdirSync(dirname(live), { recursive: true });
-  git(root, ["init", "--bare", remote]);
-  git(root, ["init", "-b", "main", seed]);
-  writeFileSync(join(seed, "note.md"), "base\n", "utf-8");
-  git(seed, ["add", "note.md"]);
-  git(seed, ["commit", "-m", "initial"]);
-  git(seed, ["remote", "add", "origin", remote]);
-  git(seed, ["push", "-u", "origin", "main"]);
-  git(remote, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+  cpSync(join(template, "remote.git"), remote, { recursive: true });
 
   const cloneArgs = options?.shallow
     ? ["clone", "--depth", "1", pathToFileURL(remote).href, live]
