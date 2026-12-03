@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { prepareSessionExit } from "@/cli/app/session";
 import {
   removeTestDir,
-  removeTestDirAfterProcessExit,
+  removeTestDirWithLockRetry,
 } from "@/test-utils/test-fs";
 import { createIsolatedCliTestEnv } from "@/test-utils/test-process-env";
 import { backgroundTasks } from "@/tools/impl/process_manager";
@@ -468,7 +468,7 @@ describe("TUI memory sync waiting and exit behavior", () => {
       await new Promise<void>((resolveClose) =>
         server.close(() => resolveClose()),
       );
-      await removeTestDirAfterProcessExit(home);
+      await removeTestDirWithLockRetry(home);
     }
   }, 30_000);
 
