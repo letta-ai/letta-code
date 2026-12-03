@@ -55,16 +55,19 @@ const followupControllers = new Set<AbortController>();
 const locks = new Map<string, Promise<unknown>>();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const PARENT_AGENT_ID = /^[\w-]+$/;
+
 function key(
   options: Pick<CursorTurnOptions, "parentAgentId">,
   id: string,
 ): string {
-  if (!UUID.test(id) || !/^[\w-]+$/.test(options.parentAgentId))
+  if (!UUID.test(id) || !PARENT_AGENT_ID.test(options.parentAgentId))
     throw new Error("Invalid Cursor session or parent ID");
   return `${options.parentAgentId}/${id}`;
 }
 
 export function ownsCursorSession(parentAgentId: string, id: string): boolean {
+  if (!UUID.test(id) || !PARENT_AGENT_ID.test(parentAgentId)) return false;
   const sessionKey = key({ parentAgentId }, id);
   const owner = readNativeSessionOwner("cursor", id);
   return owner
