@@ -19,7 +19,7 @@ import { getProcessStartTime, isProcessAlive } from "./process-liveness";
 type Owner = { token: string; pid: number; processStart: string | null };
 
 function hasCode(error: unknown, ...codes: string[]): boolean {
-  return codes.includes((error as NodeJS.ErrnoException).code ?? "");
+  return codes.includes((error as NodeJS.ErrnoException)?.code ?? "");
 }
 
 export async function syncDirectory(path: string): Promise<void> {
@@ -57,11 +57,32 @@ async function writeExclusive(
   }
 }
 
+async function retryWindowsFileOperation(
+  platform: NodeJS.Platform,
+  operation: () => Promise<void>,
+): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await operation();
+      return;
+    } catch (error) {
+      if (
+        platform !== "win32" ||
+        attempt >= 9 ||
+        !hasCode(error, "EPERM", "EBUSY", "EACCES")
+      )
+        throw error;
+      await sleep(10 * (attempt + 1));
+    }
+  }
+}
+
 export async function publishFile(
   path: string,
   text: string,
   mode = 0o600,
   staging?: { directory: string; assertOwner(): Promise<void> },
+  { platform = process.platform, renameFile = rename, removeFile = rm } = {},
 ): Promise<void> {
   const tmp = join(
     staging?.directory ?? dirname(path),
@@ -69,12 +90,17 @@ export async function publishFile(
   );
   try {
     await writeExclusive(tmp, text, mode);
-    await staging?.assertOwner();
-    await rename(tmp, path);
-    await syncDirectory(dirname(path));
-  } finally {
-    await rm(tmp, { force: true });
+    await retryWindowsFileOperation(platform, async () => {
+      await staging?.assertOwner();
+      await renameFile(tmp, path);
+    });
+  } catch (error) {
+    await retryWindowsFileOperation(platform, () =>
+      removeFile(tmp, { force: true }),
+    ).catch(() => {});
+    throw error;
   }
+  await syncDirectory(dirname(path));
 }
 
 async function processStart(pid: number): Promise<string | null> {

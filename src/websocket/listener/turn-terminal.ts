@@ -18,6 +18,7 @@ import {
   createInterruptedTurnStore,
   forgetListenerWork,
 } from "./interrupted-turn-record";
+import { runDetachedListenerTask } from "./listener-task";
 import {
   emitInterruptedStatusDelta,
   emitRuntimeStateUpdates,
@@ -358,7 +359,9 @@ export function finishListenerTurn(
     return transition;
   }
   if (options.mcpOriginatorSuperRunId) {
-    void retireMcpOriginatorTokenOnTerminal(options.mcpOriginatorSuperRunId);
+    runDetachedListenerTask("retire_mcp_originator_on_terminal", () =>
+      retireMcpOriginatorTokenOnTerminal(options.mcpOriginatorSuperRunId),
+    );
   }
   if (mayEmit && options.socket && options.errorNotice) {
     const runId =

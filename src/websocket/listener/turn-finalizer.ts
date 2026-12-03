@@ -4,6 +4,7 @@ import type { createBuffers } from "@/cli/helpers/accumulator";
 import { rebindTurnToolContextMcpOriginator } from "@/tools/execution-context-mcp-originator";
 import { titleUntitledConversation } from "./conversation-title";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
+import { runDetachedListenerTask } from "./listener-task";
 import { getEffectiveMcpOriginatorId } from "./mcp-originator-scope";
 import type {
   RecoveryAuthorityStore,
@@ -33,9 +34,11 @@ export function applyTurnOriginSwap(
   consumedTurn: OriginCarrying,
   turnToolContextId: string | null,
 ): void {
-  retireMcpOriginatorTokensOnOriginSwap(
-    parkedInput.mcpOriginatorSuperRunId,
-    consumedTurn.mcpOriginatorSuperRunId,
+  runDetachedListenerTask("retire_mcp_originators_on_origin_swap", () =>
+    retireMcpOriginatorTokensOnOriginSwap(
+      parkedInput.mcpOriginatorSuperRunId,
+      consumedTurn.mcpOriginatorSuperRunId,
+    ),
   );
   rebindTurnToolContextMcpOriginator(
     turnToolContextId,
