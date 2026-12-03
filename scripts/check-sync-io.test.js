@@ -70,6 +70,21 @@ test("allowances survive line moves and cannot mask a replacement, removal or ex
   expect(compareSites(expected, {})).toHaveLength(1);
 });
 
+test("records sync callback bindings and counts a nested direct invocation once", () => {
+  const calls = inspect(`
+    import { readFileSync as read } from "node:fs";
+    import * as files from "fs";
+    paths.map(read); register(event, files.statSync.bind(files));
+    consume(read(path)); paths.map(files.promises.readFile);
+    function shadow(read) { paths.map(read); }
+  `);
+  expect(calls.map(({ site }) => site)).toEqual([
+    "<module> fs.readFileSync as paths.map argument 1",
+    "<module> fs.statSync as register argument 2",
+    "<module> fs.readFileSync(path)",
+  ]);
+});
+
 test("tracks blocking Bun and zlib bindings, including conditional decoder selection", () => {
   const calls = inspect(`
     import { sleepSync as pause } from "bun";
@@ -161,7 +176,11 @@ test("walks first-party runtime imports, re-exports and literal loaders from the
     "src/adapters/disk.ts": 'export { readFileSync as read } from "node:fs";',
     "src/common.cjs": 'require("./worker");',
     "src/worker.js": 'require("cross-spawn").sync(cmd);',
-    "shared/late.ts": 'import { gzipSync } from "zlib"; gzipSync(data);',
+    "shared/late.ts": `
+      import { gzipSync } from "zlib";
+      import { existsSync } from "node:fs";
+      gzipSync(data); paths.filter(existsSync); existsSync("control");
+    `,
     "src/only-types.ts": "export type T = string; Bun.sleepSync(1);",
     "src/unrelated.ts": "Bun.sleepSync(2);",
   };
@@ -187,7 +206,11 @@ test("walks first-party runtime imports, re-exports and literal loaders from the
     expect(
       compareSites(
         {
-          "shared/late.ts": ["<module> zlib.gzipSync(data)"],
+          "shared/late.ts": [
+            "<module> zlib.gzipSync(data)",
+            "<module> fs.existsSync as paths.filter argument 1",
+            '<module> fs.existsSync("control")',
+          ],
           "src/entry.ts": [
             "<module> fs.readFileSync(file)",
             "<module> fs.readFileSync(other)",

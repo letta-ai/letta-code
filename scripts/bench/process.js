@@ -5,6 +5,7 @@ import { availableParallelism, release } from "node:os";
 import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { trackChild } from "./child-process.js";
 
 const probePath = fileURLToPath(new URL("./loop-probe.js", import.meta.url));
 
@@ -87,23 +88,20 @@ export async function startProcess({
       "-o",
       prefix,
     );
+  const ownGroup =
+    process.platform !== "win32" &&
+    process.env.LETTA_BENCH_INHERIT_PROCESS_GROUP !== "1";
   const child = spawn(args[0], args.slice(1), {
     cwd,
     env,
-    detached: process.platform !== "win32",
+    detached: ownGroup,
     stdio: ["ignore", "pipe", "pipe"],
   });
-  let exited = false;
+  const lifetime = trackChild(child, { ownGroup });
   let log = "";
   let pid, port;
-  const done = new Promise((resolve) => {
-    child.on("error", (error) => {
-      log += error.message;
-    });
-    child.on("close", (code, signal) => {
-      exited = true;
-      resolve({ code, signal });
-    });
+  child.on("error", (error) => {
+    log += error.message;
   });
   const capture = (data) => {
     log = (log + data).slice(-12000);
@@ -119,29 +117,10 @@ export async function startProcess({
   child.stderr.on("data", capture);
   function check() {
     signal?.throwIfAborted();
-    if (exited) throw Error(`Listener exited: ${log}`);
+    if (lifetime.exited) throw Error(`Listener exited: ${log}`);
   }
-  async function stop(signal = "SIGTERM") {
-    if (!exited && child.pid) {
-      try {
-        if (pid) process.kill(pid, signal);
-        else child.kill(signal);
-      } catch (error) {
-        if (error.code !== "ESRCH") throw error;
-      }
-      await Promise.race([done, sleep(1500, undefined, { ref: false })]);
-      if (!exited) {
-        try {
-          process.kill(
-            process.platform === "win32" ? child.pid : -child.pid,
-            "SIGKILL",
-          );
-        } catch (error) {
-          if (error.code !== "ESRCH") throw error;
-        }
-      }
-    }
-    return done;
+  function stop(signal) {
+    return lifetime.stop(signal, pid);
   }
   try {
     await waitFor(() => pid, "listener probe", 20_000, check);

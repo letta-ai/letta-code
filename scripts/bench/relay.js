@@ -125,7 +125,7 @@ export async function startRelay({
           socket.send(JSON.stringify({ type: "pong" }));
         else if (generation !== current)
           errors.push(`Frame from stale listener generation ${current}`);
-        else onFrame(frame, current);
+        else onFrame(frame, current, channel);
       } catch (error) {
         errors.push(error.message);
       }

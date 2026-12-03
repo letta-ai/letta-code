@@ -14,6 +14,7 @@ import {
   waitFor,
 } from "./process.js";
 import { startRelay } from "./relay.js";
+import { TerminalRetirement } from "./terminal-retirement.js";
 import { Workload } from "./workload.js";
 
 export async function runTrial(options) {
@@ -58,6 +59,7 @@ export async function runTrial(options) {
   const trace = options.strace && canTrace();
   if (options.strace && !trace) result.trace = "strace unavailable";
   let relay, listener, pressure, stopSchedule;
+  let retirement;
   let start, end, wallStart, deadline;
   const guards = () => {
     options.signal?.throwIfAborted();
@@ -116,9 +118,14 @@ export async function runTrial(options) {
         paired: options.paired,
         streamBytesPerSecond: result.streamBytesPerSecond,
         backend: backend.handle,
-        onFrame(frame, generation) {
+        onFrame(frame, generation, channel) {
           durable.observe(frame, generation, relay.connectionId);
           work.handle(frame, generation);
+          if (crash && frame.type === "turn_finished" && channel !== "control")
+            throw Error(
+              "Crash recovery terminal arrived outside the control queue",
+            );
+          retirement?.observe(frame, generation, channel);
         },
       });
       work.relay = relay;
@@ -289,29 +296,15 @@ export async function runTrial(options) {
           (await readPendingTerminals(root, relay.baseUrl)).length === 0,
         "final ACK retirement",
       );
+      if (crash) {
+        retirement = new TerminalRetirement(relay.generation);
+        result.retirementMarkers = retirement.receipts;
+        await retirement.verify(work, wait);
+      }
       await wait(
         () => backend.toolResults.settled(),
         "completed background tool outputs",
       );
-      if (crash) {
-        const deliveries = oracle.events.filter(
-          (e) => e.kind === "terminal",
-        ).length;
-        const syncs = scopes.map((scope) =>
-          work.sync(scope, performance.now()),
-        );
-        await wait(
-          () => syncs.every((op) => op.received !== undefined),
-          "post-retirement scoped sync",
-        );
-        if (
-          oracle.events.filter((e) => e.kind === "terminal").length !==
-          deliveries
-        )
-          failures.push(
-            "Fully acknowledged terminal replayed after retirement",
-          );
-      }
     }
     end = performance.now();
     stopSchedule(true);
@@ -340,7 +333,11 @@ export async function runTrial(options) {
       result.connections = relay.connections.map((entry) => ({ ...entry }));
     if (listener) {
       if (failures.length) result.listenerLog = listener.log;
-      await listener.stop();
+      try {
+        await listener.stop();
+      } catch (error) {
+        failures.push(`Listener teardown: ${error.message}`);
+      }
     }
     if (pressure) {
       try {
@@ -356,10 +353,14 @@ export async function runTrial(options) {
         0,
         relay.generation -
           1 -
-          Number(crash && result.kill?.signal === "SIGKILL"),
+          Number(
+            crash &&
+              (result.kill?.signal === "SIGKILL" ||
+                result.kill?.method === "taskkill.exe"),
+          ),
       );
-      failures.push(...relay.errors);
       await relay.close();
+      failures.push(...relay.errors);
     }
     if (trace && wallStart) {
       try {

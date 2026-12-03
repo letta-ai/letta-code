@@ -1,10 +1,21 @@
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { trackChild } from "./child-process.js";
+
+let benchmark;
+afterEach(async () => {
+  try {
+    await benchmark?.stop();
+  } finally {
+    benchmark = undefined;
+  }
+}, 10_000);
 
 test("five simultaneous real listener turns persist, execute once and retire after ACK", async () => {
-  const child = Bun.spawn(
+  const child = spawn(
+    "node",
     [
-      "node",
       fileURLToPath(new URL("./run.js", import.meta.url)),
       "--scopes",
       "5",
@@ -13,14 +24,23 @@ test("five simultaneous real listener turns persist, execute once and retire aft
       "--drain",
       "25",
     ],
-    { stdout: "pipe", stderr: "pipe" },
+    {
+      detached: process.platform !== "win32",
+      env: { ...process.env, LETTA_BENCH_INHERIT_PROCESS_GROUP: "1" },
+      stdio: ["ignore", "pipe", "pipe"],
+    },
   );
-  const [output, table, status] = await Promise.all([
-    new Response(child.stdout).text(),
-    new Response(child.stderr).text(),
-    child.exited,
-  ]);
-  expect(status, table).toBe(0);
+  benchmark = trackChild(child);
+  let output = "",
+    table = "";
+  child.stdout.setEncoding("utf8").on("data", (chunk) => {
+    output += chunk;
+  });
+  child.stderr.setEncoding("utf8").on("data", (chunk) => {
+    table += chunk;
+  });
+  const status = await benchmark.wait(50_000);
+  expect(status?.code, table || "Benchmark did not close successfully").toBe(0);
   const [result] = JSON.parse(output);
   expect(result.failures).toEqual([]);
   expect(result.peakLiveScopes).toBe(5);

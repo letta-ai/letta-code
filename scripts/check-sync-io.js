@@ -225,26 +225,33 @@ function syncApi(api) {
 
 export function findSyncCalls(file, checker) {
   const calls = [];
+  const print = (node) => printer.printNode(ts.EmitHint.Expression, node, file);
+  const targets = (node) =>
+    [...new Set(resolveApis(node, checker).map(syncApi).filter(Boolean))]
+      .sort()
+      .join("|");
+  function record(node, site) {
+    const { line } = file.getLineAndCharacterOfPosition(node.getStart(file));
+    calls.push({ site, line: line + 1 });
+  }
   function visit(node, owner) {
     if (ts.isFunctionLike(node)) {
       owner = (node.name ?? node.parent.name)?.getText(file) ?? owner;
     }
     if (ts.isCallExpression(node) || ts.isTaggedTemplateExpression(node)) {
-      const targets = resolveApis(node.expression ?? node.tag, checker)
-        .map(syncApi)
-        .filter(Boolean);
-      if (targets.length) {
-        const api = [...new Set(targets)].sort().join("|");
-        const args = (node.arguments ?? [node.template])
-          .map((arg) => printer.printNode(ts.EmitHint.Expression, arg, file))
-          .join(", ");
-        const { line } = file.getLineAndCharacterOfPosition(
-          node.getStart(file),
-        );
-        calls.push({
-          site: `${owner} ${api}(${args.replace(/\s+/g, " ")})`,
-          line: line + 1,
-        });
+      const api = targets(node.expression ?? node.tag);
+      if (api) {
+        const args = (node.arguments ?? [node.template]).map(print).join(", ");
+        record(node, `${owner} ${api}(${args.replace(/\s+/g, " ")})`);
+      }
+    }
+    if (ts.isCallExpression(node) || ts.isNewExpression(node)) {
+      for (const [index, arg] of (node.arguments ?? []).entries()) {
+        const api = targets(arg);
+        if (api) {
+          const callee = print(node.expression).replace(/\s+/g, " ");
+          record(arg, `${owner} ${api} as ${callee} argument ${index + 1}`);
+        }
       }
     }
     ts.forEachChild(node, (child) => visit(child, owner));
