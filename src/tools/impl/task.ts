@@ -16,10 +16,7 @@ import {
   type SubagentConfig,
   type SubagentMemoryScope,
 } from "@/agent/subagents";
-import {
-  waitForBackgroundSubagentAgentId,
-  waitForBackgroundSubagentLink,
-} from "@/agent/subagents/background-link";
+import { waitForBackgroundSubagentLink } from "@/agent/subagents/background-link";
 import { resolveEffectiveAgentId } from "@/agent/subagents/ephemeral-subagent";
 import { forkParentConversation } from "@/agent/subagents/fork-conversation";
 import {
@@ -76,7 +73,10 @@ import {
 import { launchRemoteExternalCodingAgent } from "./remote-external-coding-agent";
 import { resolveLaunchComputer } from "./subagent-computer";
 import { createLaunchSubagentPersistence } from "./subagent-persistence";
-import { buildBackgroundTaskAbortHook } from "./task-abort-hook.js";
+import {
+  buildBackgroundTaskAbortHook,
+  waitForExternalWorkerStartup,
+} from "./task-abort-hook.js";
 import {
   applySubagentPreset,
   listSubagentTypes,
@@ -807,21 +807,11 @@ export async function launchSubagent(
           }),
       },
     });
-    let agentId: string | null = null;
-    const abortStartup = () =>
-      backgroundTasks.get(taskId)?.abortController?.abort(signal?.reason);
-    signal?.addEventListener("abort", abortStartup, { once: true });
-    try {
-      if (signal?.aborted) abortStartup();
-      agentId = await waitForBackgroundSubagentAgentId(
-        subagentId,
-        null,
-        signal,
-      );
-      signal?.throwIfAborted();
-    } finally {
-      signal?.removeEventListener("abort", abortStartup);
-    }
+    const agentId = await waitForExternalWorkerStartup(
+      taskId,
+      subagentId,
+      signal,
+    );
     const failed = getSubagentSnapshot().agents.find(
       (a) => a.id === subagentId && a.status === "error",
     );
