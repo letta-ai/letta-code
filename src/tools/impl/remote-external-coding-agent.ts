@@ -454,6 +454,7 @@ export async function launchRemoteExternalCodingAgent(
   let environmentId = "";
   let supportsSteering = false;
   let usesHarnessField = false;
+  let supportsReasoningEffort = false;
   const resolveComputer = deps.resolveComputer ?? resolveExternalWorkerComputer;
   function configureComputer(resolved: {
     connectionId: string;
@@ -466,6 +467,13 @@ export async function launchRemoteExternalCodingAgent(
       (compareSemver(
         resolved.environment.metadata?.lettaCodeVersion ?? "",
         "0.34.40",
+      ) ?? -1) >= 0;
+    supportsReasoningEffort =
+      resolved.environment.metadata?.launch_subagent_reasoning_effort ===
+        true ||
+      (compareSemver(
+        resolved.environment.metadata?.lettaCodeVersion ?? "",
+        "0.34.84",
       ) ?? -1) >= 0;
     connectionId = resolved.connectionId;
     deviceId = resolved.environment.deviceId;
@@ -540,7 +548,9 @@ export async function launchRemoteExternalCodingAgent(
         prompt: launchPrompt,
         description: params.description,
         ...(params.model ? { model: params.model } : {}),
-        reasoning_effort: params.reasoningEffort,
+        ...(supportsReasoningEffort && params.reasoningEffort
+          ? { reasoning_effort: params.reasoningEffort }
+          : {}),
         ...(params.mcp ? { mcp: params.mcp } : {}),
         ...((type === "claude-code" ||
           type === "codex" ||
