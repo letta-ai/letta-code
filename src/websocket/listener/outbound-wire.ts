@@ -74,6 +74,11 @@ class WireWriter {
     this.queue.clear();
   }
 
+  remove(entry: Entry): void {
+    this.queue.remove(entry);
+    if (!this.queue.count) this.timer?.unref?.();
+  }
+
   private terminate(reason: string): void {
     this.close();
     recordOutboundQueuePerf("queue:killed", 1);
@@ -87,7 +92,10 @@ class WireWriter {
   }
 
   private poll(): void {
-    if (this.timer) return;
+    if (this.timer) {
+      if (this.queue.count) this.timer.ref?.();
+      return;
+    }
     this.previousBuffered = this.transport.bufferedAmount;
     this.timer = setTimeout(() => {
       this.timer = undefined;
@@ -101,7 +109,7 @@ class WireWriter {
         this.terminate("no socket write progress");
       else this.drain();
     }, WIRE_LIMITS.DRAIN_POLL_MS);
-    this.timer.unref?.();
+    if (!this.queue.count) this.timer.unref?.();
   }
 
   drain(): void {
@@ -200,7 +208,7 @@ export function enqueueOutboundFrame(
     state = result;
     unwatch?.();
     const wakeNext = order.leave();
-    writer.queue.remove(entry);
+    writer.remove(entry);
     resolve(result);
     try {
       if (result === "dropped") frame.onDropped?.();

@@ -409,32 +409,39 @@ test("concurrent addressed sync reads only its null-agent scope with no durable 
   }
 });
 
-test("a clean agent sync leaves memory checkout and secret hydration to the turn", async () => {
+test("clean syncs prefetch agent metadata once and leave checkout and secret hydration to the turn", async () => {
   const { runtime, transport } = connectRuntime();
   const id = "cloud-relay";
   subscribeListenerConnection(runtime.listener, id, scope);
   const checkout = mock(async () => true);
   const hydrate = mock(async () => {});
+  const metadata = { name: "agent", description: null, lastRunAt: null };
+  const pending = Promise.withResolvers<typeof metadata>();
+  const fetchMetadata = mock((_agentId: string) => pending.promise);
   __listenerWarmupTestUtils.setWarmupDepsForTests({
     ensureMemfsSyncedForAgent: checkout,
     ensureSecretsHydratedForAgent: hydrate,
+    fetchListenerAgentMetadata: fetchMetadata,
   });
   try {
-    await replaySyncStateForRuntime(
-      runtime.listener,
-      transport as never,
-      scope,
-      {
+    const sync = () =>
+      replaySyncStateForRuntime(runtime.listener, transport as never, scope, {
         connectionId: id,
         recoverApprovals: false,
-      },
-    );
+      });
+    await Promise.all([sync(), sync()]);
     expect(transport.sent.map((frame) => JSON.parse(frame).type)).toContain(
       "update_loop_status",
     );
     expect(checkout).not.toHaveBeenCalled();
     expect(hydrate).not.toHaveBeenCalled();
+    expect(fetchMetadata.mock.calls).toEqual([[scope.agent_id]]);
+    pending.resolve(metadata);
+    expect(
+      await runtime.listener.agentMetadataByAgent.get(scope.agent_id),
+    ).toEqual(metadata);
   } finally {
+    pending.resolve(metadata);
     __listenerWarmupTestUtils.resetWarmupDepsForTests();
   }
 });
