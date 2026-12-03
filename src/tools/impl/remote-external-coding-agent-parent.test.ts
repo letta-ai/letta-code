@@ -1,5 +1,6 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { AppServerClient } from "@/app-server-client";
+import type { EnvironmentMetadata } from "@/backend/api/environments";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import { launchRemoteExternalCodingAgent } from "./remote-external-coding-agent";
@@ -181,6 +182,83 @@ test.each(cloudResolutionCases)(
   },
 );
 
+test.each([
+  ["an older listener", { lettaCodeVersion: "0.34.59" }, false],
+  ["a listener at 0.34.84", { lettaCodeVersion: "0.34.84" }, true],
+  [
+    "a listener advertising support",
+    {
+      lettaCodeVersion: "0.34.59",
+      launch_subagent_reasoning_effort: true,
+    },
+    true,
+  ],
+] satisfies [string, EnvironmentMetadata, boolean][])(
+  "launches with compatible reasoning effort args for %s",
+  async (_listener, metadata, supportsReasoningEffort) => {
+    const launchSubagent = mock<
+      AppServerClient["launchSubagent"]
+    >().mockResolvedValue({
+      type: "launch_subagent_response",
+      request_id: "launch-request",
+      success: true,
+      task_id: "remote-task",
+      output_file: "/remote/output",
+      agent_id: null,
+      conversation_id: null,
+    });
+    const client = {
+      onMessage: () => () => {},
+      onDisconnect: () => () => {},
+      close: () => {},
+      launchSubagent,
+    } as unknown as AppServerClient;
+    const result = await launchRemoteExternalCodingAgent(
+      {
+        type: "codex",
+        computer: "worker",
+        prompt: "Fix the bug",
+        description: "Fix the bug",
+        reasoningEffort: "high",
+        parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+      },
+      {
+        resolveComputer: async () => ({
+          connectionId: "conn-worker",
+          environment: {
+            id: "env-worker",
+            deviceId: "device-worker",
+            connectionId: "conn-worker",
+            connectionName: "worker",
+            organizationId: "org-example",
+            podId: "pod-example",
+            connectedAt: 1,
+            lastHeartbeat: 1,
+            lastSeenAt: 1,
+            firstSeenAt: 1,
+            metadata: { launch_subagent_notify_caller: true, ...metadata },
+          },
+        }),
+        connect: async () => client,
+        spawn: () => ({
+          taskId: "local-task",
+          outputFile: "/local/output",
+          subagentId: "local-subagent",
+        }),
+      },
+    );
+
+    expect(result.success).toBe(true);
+    expect(launchSubagent).toHaveBeenCalledTimes(1);
+    const args = launchSubagent.mock.calls[0]?.[0].args;
+    if (supportsReasoningEffort) {
+      expect(args).toHaveProperty("reasoning_effort", "high");
+    } else {
+      expect(args).not.toHaveProperty("reasoning_effort");
+    }
+  },
+);
+
 test.each([200, 404])(
   "cloud launch retry looks up the same sandbox by device ID (HTTP %i)",
   async (status) => {
@@ -200,7 +278,10 @@ test.each([200, 404])(
       lastHeartbeat: Date.now(),
       lastSeenAt: 1,
       firstSeenAt: 1,
-      metadata: { launch_subagent_notify_caller: true },
+      metadata: {
+        launch_subagent_notify_caller: true,
+        lettaCodeVersion: "0.34.84",
+      },
     };
     const fetch = spyOn(globalThis, "fetch").mockImplementation((async (
       input,

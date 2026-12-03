@@ -11,6 +11,7 @@ export interface EnvironmentMetadata {
   gitBranch?: string;
   supported_commands?: string[];
   launch_subagent_notify_caller?: boolean;
+  launch_subagent_reasoning_effort?: boolean;
   external_fork_context?: boolean;
   subagent_message?: boolean;
   [key: string]: unknown;
