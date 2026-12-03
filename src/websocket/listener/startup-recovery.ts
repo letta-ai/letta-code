@@ -1,3 +1,4 @@
+import { attachOriginatorIntentLog } from "@/agent/mcp-originator-authority";
 import { sealStartupLogs } from "@/utils/startup-log-boundary";
 import { completeInitialConnectionStartup } from "./connection-state-sync";
 import {
@@ -150,6 +151,10 @@ export async function restoreConnectionStartup(
   );
   let startupComplete = false;
   try {
+    if (opts.originatorIntentLog) {
+      await attachOriginatorIntentLog(opts.originatorIntentLog);
+      if (!isExactOpenConnection()) return false;
+    }
     if (
       !(await completeInitialConnectionStartup(
         runtime,

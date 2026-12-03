@@ -236,7 +236,7 @@ export async function startConnectedListenerRuntime(
     });
 
     if (shouldStartCronScheduler) {
-      startCronScheduler(
+      await startCronScheduler(
         processTransport,
         opts as StartListenerOptions,
         processQueuedTurn,

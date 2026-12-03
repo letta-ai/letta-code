@@ -157,11 +157,30 @@ export function createQueuedTurnConsumer(params: {
   recoveryLineageId?: string;
   recoveryEvidenceWriter?: OwnershipEvidenceWriter;
 }) {
+  const lease = params.runtime.turnLifecycle.currentLease;
   return {
     allowQueuedContinuation: params.parkedInput.messages.some(
       (message) => "content" in message,
     ),
     onConsumeQueuedTurn: async (queuedTurn: IncomingMessage) => {
+      if (
+        queuedTurn.cronOccurrenceIds &&
+        params.runtime.listener.startCronOccurrences
+      ) {
+        if (!lease)
+          throw new Error(
+            "Cannot start a cron occurrence without a turn lease",
+          );
+        await params.runtime.listener.startCronOccurrences(
+          queuedTurn.cronOccurrenceIds,
+          { message: queuedTurn, runtime: params.runtime, lease },
+        );
+        if (
+          !params.runtime.turnLifecycle.isCurrent(lease) ||
+          lease.signal.aborted
+        )
+          throw new Error("Cron occurrence turn lease changed");
+      }
       applyTurnOriginSwap(
         params.parkedInput,
         queuedTurn,

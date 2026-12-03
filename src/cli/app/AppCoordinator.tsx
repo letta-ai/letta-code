@@ -1321,7 +1321,7 @@ export function App({
     const firedThisMinute = new Set<string>();
     let lastMinuteKey = "";
 
-    function tick(): void {
+    async function tick(): Promise<void> {
       if (!experimentManager.isEnabled("tui_cron")) return;
 
       const now = new Date();
@@ -1352,7 +1352,7 @@ export function App({
       for (const task of activeTasks) {
         if (firedThisMinute.has(task.id)) continue;
 
-        if (handleTaskPreflight(task, now)) continue;
+        if (await handleTaskPreflight(task, now)) continue;
 
         if (shouldFireTask(task, now)) {
           firedThisMinute.add(task.id);

@@ -38,6 +38,7 @@ export type CronPromptQueueItem = QueueItemBase & {
   kind: "cron_prompt";
   text: string;
   cronTaskId: string;
+  cronOccurrenceId?: string;
 };
 
 export type ModContinueQueueItem = QueueItemBase & {
