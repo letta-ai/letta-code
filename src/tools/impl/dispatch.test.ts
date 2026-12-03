@@ -114,7 +114,7 @@ test("Dispatch respects the all-workers local placement guardrail", async () => 
   }
 });
 
-test("Dispatch aborts at its deadline and sends partial output once despite late success", async () => {
+test("Dispatch aborts at its deadline and sends one terminal notification despite late success", async () => {
   const notifications: string[] = [];
   let aborted = false;
   let childAborted = false;
@@ -181,11 +181,16 @@ test("Dispatch aborts at its deadline and sends partial output once despite late
     expect(aborted).toBe(true);
     expect(childAborted).toBe(true);
     expect(backgroundTasks.get(task.taskId)?.status).toBe("timed_out");
-    expect(notifications).toHaveLength(1);
-    expect(notifications[0]).toContain("<status>timed_out</status>");
-    expect(notifications[0]).toContain(fullText);
-    expect(notifications[0]).not.toContain("Earlier text");
-    expect(notifications[0]).not.toContain("late result");
+    expect(notifications).toHaveLength(2);
+    const [active, terminal] = notifications;
+    expect(active).toContain("<seq>1</seq>");
+    expect(active).toContain("<status>active</status>");
+    expect(active).not.toContain(fullText);
+    expect(terminal).toContain("<seq>2</seq>");
+    expect(terminal).toContain("<status>timed_out</status>");
+    expect(terminal).toContain(fullText);
+    expect(terminal).not.toContain("Earlier text");
+    expect(terminal).not.toContain("late result");
   } finally {
     clearBackgroundTaskCleanup(task.taskId);
     backgroundTasks.delete(task.taskId);
