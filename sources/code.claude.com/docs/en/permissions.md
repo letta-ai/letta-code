@@ -321,7 +321,7 @@ A `cd` into a path inside your working directory or an [additional directory](#w
 
 #### Redirections
 
-When a command redirects output or input, Claude Code checks the redirect target against your file rules as if Claude wrote or read that file directly:
+When a command that Claude Code [can analyze](#read-only-commands) redirects output or input, Claude Code checks the redirect target:
 
 * **Output redirects**: for `> file`, `>> file`, or `2> file`, the check covers your `Edit` allow and deny rules, [protected paths](https://code.claude.com/docs/en/permission-modes.md#protected-paths), and the [working directories](#working-directories). A rule such as `Bash(git commit *)` allows the command, not the target. A target that starts with `~` or contains a glob character needs your approval.
 * **Input redirects**: for `< file`, the check covers your `Read` allow and deny rules and the working directories. A target outside the working directories needs your approval unless an allow rule covers it. A target that contains a glob pattern, or a relative path that follows a `cd` in the same command, needs your approval even when an allow rule covers it. Claude Code checks input targets in v2.1.257 and later.
@@ -508,7 +508,7 @@ A `Read` deny rule also covers these attachments, matching each one on either th
 * **`@`-mentions**: a file or directory you mention in your prompt. A refused file leaves nothing in the conversation, and a [directory's listing](#read-and-edit) leaves out the names a rule covers.
 * **Pasted images**: an image whose path you paste or drag into the prompt in the terminal
 * **Changed files**: a file Claude Code re-reads after it changes on disk
-* **IDE context**: the selection and open-file context a connected IDE shares
+* **IDE context**: the selection and open-file context a connected IDE shares with a terminal session
 
 With [`permissions.blockReadsOutsideWorkingDirectories`](https://code.claude.com/docs/en/settings-reference#permissions-blockreadsoutsideworkingdirectories) on, or in a [`--restricted`](https://code.claude.com/docs/en/cli-reference#cli-flags) session, these attachments are also left out when they come from a path where that setting or flag refuses Claude's file reads.
 

@@ -618,10 +618,7 @@ For multi-select questions, pass an array of labels or join them with `", "`. Fo
 
 #### Support free-text input
 
-Claude's predefined options won't always cover what users want. To let users type their own answer:
-
-* Display an additional "Other" choice after Claude's options that accepts text input
-* Use the user's custom text as the answer value (not the word "Other")
+Claude's predefined options won't always cover what users want. To let users type their own answer, display an additional "Other" choice after Claude's options that accepts text input. Use the user's custom text as the answer value (not the word "Other").
 
 See the [complete example](#complete-example) below for a full implementation.
 

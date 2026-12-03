@@ -391,7 +391,7 @@ You should see that `forkedId` differs from the original session ID. Resuming th
 
 ## Resume across hosts
 
-Session files are local to the machine that created them. To resume a session on a different host (CI workers, ephemeral containers, serverless), pick the approach that fits:
+Session files are local to the machine that created them. To resume a session on a different host (CI workers, ephemeral containers, serverless), pass a session store or move the session file. You can also pass results into a fresh session:
 
 * **Pass a session store.** Attach a [`sessionStore` / `session_store` adapter](https://code.claude.com/docs/en/agent-sdk/session-storage) so the SDK mirrors transcripts to your own backend and another host can resume them. The store lookup key derives from the working directory, so resume from a `cwd` matching the original run's.
 

@@ -164,7 +164,7 @@ In the Python SDK, multi-word field names such as `disallowedTools` and `mcpServ
 
 By default, a subagent your main agent spawns [runs in the background](https://code.claude.com/docs/en/sub-agents.md#run-subagents-in-foreground-or-background). The Agent tool result has `status: "async_launched"`, and the report arrives in a later turn.
 
-Claude waits when its next action needs the report: the call blocks and returns `status: "completed"`. To make that choice yourself:
+Claude waits when its next action needs the report: the call blocks and returns `status: "completed"`. You can ask Claude to wait in your prompt, or keep an agent in the background in its definition:
 
 * **In your prompt**: ask Claude to wait, such as "run the test-runner agent and wait for it"
 * **In the definition**: set `background` to `true` to keep that agent in the background

@@ -8,7 +8,9 @@
 
 This page covers Agent SDK errors in CLI startup, CLI process exit, large tool calls and results, streaming input, and structured outputs. Entries on this page are keyed to the error you see. Each entry names the cause and what to do.
 
-Symptoms tied to a feature, such as a hook not firing or a skill not being used, have a troubleshooting section on that feature's page. Look up your symptom in this table to find the section or page that covers it:
+Symptoms tied to a feature, such as a hook not firing or a skill not being used, have a troubleshooting section on that feature's page.
+
+The following table lists symptoms and the section or page that covers each:
 
 | Symptom | Go to |
 | :- | :- |
@@ -73,7 +75,9 @@ Before `claude-agent-sdk` 0.2.124, the Python SDK spawned batch scripts through 
 
 ### CLIConnectionError: Failed to start Claude Code
 
-The SDK found a file at the resolved path but couldn't launch it. Python raises these failures as a `CLIConnectionError`. TypeScript rejects the message iteration with an error carrying no SDK class. The table below maps each message to what it tells you. Match the message you see:
+The SDK found a file at the resolved path but couldn't launch it. Python raises these failures as a `CLIConnectionError`. TypeScript rejects the message iteration with an error carrying no SDK class.
+
+This table shows what each message means:
 
 | Message | SDK | What it tells you |
 | - | - | - |

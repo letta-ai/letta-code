@@ -10,7 +10,7 @@ An agent is an application that completes a task by planning its own steps and c
 
 ## Compare the Agent SDK to other Claude tools
 
-The Agent SDK, the CLI, the Client SDK, and Managed Agents differ in who runs the agent, what comes built in, and how you reach it. Find the row that matches how you want to build and run yours.
+The Agent SDK, the CLI, the Client SDK, and Managed Agents differ in who runs the agent, what comes built in, and how you reach it.
 
 | You want to | Use | What you get |
 | - | - | - |
