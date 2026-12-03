@@ -327,15 +327,14 @@ async function buildSessionContextReminder(
     context.state.pendingSessionContextReason ??
     "initial_attach";
 
-  const reminder = buildSessionContext({
+  context.state.hasSentSessionContext = true;
+  context.state.pendingSessionContextReason = undefined;
+  const reminder = await buildSessionContext({
     cwd: context.workingDirectory,
     source: context.sessionContextSource,
     reason,
     shellContext: context.shellContext,
   });
-
-  context.state.hasSentSessionContext = true;
-  context.state.pendingSessionContextReason = undefined;
   return reminder || null;
 }
 

@@ -28,6 +28,7 @@ import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type { StopReasonType } from "@/types/protocol_v2";
 import { isCloudApiDeploymentInterrupted } from "@/utils/cloud-api-shutdown";
 import { isDebugEnabled } from "@/utils/debug";
+import { bindTurnDeliveryOwner } from "./approval-delivery-owner";
 import { EMPTY_RESPONSE_MAX_RETRIES } from "./constants";
 import { getConversationWorkingDirectory } from "./cwd";
 import { emitInterruptApprovals, populateInterruptQueue } from "./interrupts";
@@ -166,13 +167,10 @@ async function handleIncomingMessageInner(
       origin: "message",
       workingDirectory: turnWorkingDirectory,
     });
-  if (connectionId) {
-    runtime.activeConnectionId = connectionId;
-  }
-  const originConnectionCanResume = connectionId
-    ? runtime.listener.connections.get(connectionId)?.options
-        .connectionIdCanResume !== false
-    : false;
+  const originConnectionCanResume = bindTurnDeliveryOwner(
+    runtime,
+    connectionId,
+  );
   if (!runtime.turnLifecycle.isCurrent(turnLease))
     throw new Error("Cannot continue a turn with a stale lifecycle lease");
   const turnAbortSignal = turnLease.signal;

@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import {
   cp,
   lstat,
@@ -42,6 +43,14 @@ export function resolveExternalCodingAgentSkillRoots(
     skillRoots.push(join(repo, ".agents", "skills"), join(repo, ".skills"));
   }
   if (memory) skillRoots.push(join(memory, "skills"));
+  const externalSkills = env.LETTA_EXTERNAL_SKILLS_DIRECTORY;
+  if (
+    externalSkills &&
+    isAbsolute(externalSkills) &&
+    statSync(externalSkills, { throwIfNoEntry: false })?.isDirectory()
+  ) {
+    skillRoots.push(externalSkills);
+  }
   return skillRoots;
 }
 

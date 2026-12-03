@@ -3,7 +3,7 @@ import {
   getLatestRuntimeAuthorityEpoch,
   getRuntimeAuthorityEpoch,
 } from "./runtime";
-import { resolveStartupLineageId } from "./startup-ingress";
+import { resolveStartupLineageId } from "./startup-lineage";
 import type {
   ListenerClientReplacement,
   ListenerRuntime,

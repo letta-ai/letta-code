@@ -82,9 +82,9 @@ describe("MemFS v2 pre-commit hook", () => {
 
   test.each(["skills/my skill.md", "skills/café.md"])(
     "rejects flat skill path %s intact in v2 mode",
-    (path) => {
+    async (path) => {
       repo = initRepo("memfs-v2-skill-path-");
-      installPreCommitHook(repo, true);
+      await installPreCommitHook(repo, true);
       writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
       mkdirSync(join(repo, "skills"));
       writeFileSync(join(repo, path), "# Skill\n");
@@ -100,14 +100,14 @@ describe("MemFS v2 pre-commit hook", () => {
 
   test.each(["modify", "delete", "rename", "mode", "create"])(
     "protects config-selected files against %s, including non-Markdown",
-    (operation) => {
+    async (operation) => {
       repo = initRepo("memfs-readonly-");
       seedConstraints(repo, { readOnlyFiles: ["locked.*"] });
       writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
       writeFileSync(join(repo, "locked.txt"), "accepted\n");
       execFileSync("git", ["add", "."], { cwd: repo });
       execFileSync("git", ["commit", "-qm", "seed memory"], { cwd: repo });
-      installPreCommitHook(repo, true);
+      await installPreCommitHook(repo, true);
       if (operation === "modify")
         writeFileSync(join(repo, "locked.txt"), "changed\n");
       if (operation === "delete")
@@ -138,9 +138,9 @@ describe("MemFS v2 pre-commit hook", () => {
     },
   );
 
-  test("requires indexes for Markdown directories while ignoring skills", () => {
+  test("requires indexes for Markdown directories while ignoring skills", async () => {
     repo = initRepo("memfs-v2-hook-");
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     mkdirSync(join(repo, "silent"));
     mkdirSync(join(repo, "skills", "demo"), { recursive: true });
@@ -199,9 +199,9 @@ describe("MemFS v2 pre-commit hook", () => {
     );
   });
 
-  test("applies canonical v2 defaults when the tracked config is absent", () => {
+  test("applies canonical v2 defaults when the tracked config is absent", async () => {
     repo = initRepo("memfs-v2-default-constraints-");
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
     writeFileSync(join(repo, "persona.md"), v2Memory("p".repeat(20_000)));
@@ -226,13 +226,13 @@ describe("MemFS v2 pre-commit hook", () => {
     );
   });
 
-  test("fills fields missing from an older v2 config with canonical defaults", () => {
+  test("fills fields missing from an older v2 config with canonical defaults", async () => {
     repo = initRepo("memfs-v2-upgraded-defaults-");
     seedConstraints(repo, {
       maxDepth: 2,
       maxFileCharacters: 20_000,
     });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
     for (let index = 0; index < 5; index += 1) {
@@ -251,14 +251,14 @@ describe("MemFS v2 pre-commit hook", () => {
     );
   });
 
-  test("limits the combined root memory while excluding deferred child files", () => {
+  test("limits the combined root memory while excluding deferred child files", async () => {
     repo = initRepo("memfs-v2-core-limit-");
     seedConstraints(repo, {
       maxDepth: 2,
       maxFileCharacters: 1_000,
       maxCoreMemoryCharacters: 220,
     });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     mkdirSync(join(repo, "reference"));
     writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
@@ -280,7 +280,7 @@ describe("MemFS v2 pre-commit hook", () => {
     expect(output).not.toContain("reference/large.md: core memory");
   });
 
-  test("applies the default file limit unless the first glob override matches", () => {
+  test("applies the default file limit unless the first glob override matches", async () => {
     repo = initRepo("memfs-v2-constraints-");
     seedConstraints(repo, {
       maxFileCharacters: 80,
@@ -289,7 +289,7 @@ describe("MemFS v2 pre-commit hook", () => {
         { pattern: "reference/private/**", maxCharacters: 60 },
       ],
     });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     mkdirSync(join(repo, "reference", "private"), { recursive: true });
     mkdirSync(join(repo, "skills", "demo"), { recursive: true });
@@ -316,23 +316,23 @@ describe("MemFS v2 pre-commit hook", () => {
     expect(output).not.toContain("skills/demo/SKILL.md:");
   });
 
-  test("allows a glob override to remove the default file limit", () => {
+  test("allows a glob override to remove the default file limit", async () => {
     repo = initRepo("memfs-v2-unlimited-override-");
     seedConstraints(repo, {
       maxFileCharacters: 60,
       fileCharacterLimits: [{ pattern: "MEMORY.md", maxCharacters: null }],
     });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     writeFileSync(join(repo, "MEMORY.md"), "m".repeat(500));
     execFileSync("git", ["add", "MEMORY.md"], { cwd: repo });
     expect(tryCommit(repo, "allow large index").status).toBe(0);
   });
 
-  test("enforces directory depth on the projected staged tree", () => {
+  test("enforces directory depth on the projected staged tree", async () => {
     repo = initRepo("memfs-v2-depth-");
     seedConstraints(repo, { maxDepth: 1 });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     mkdirSync(join(repo, "reference", "deep"), { recursive: true });
     writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
@@ -355,13 +355,13 @@ describe("MemFS v2 pre-commit hook", () => {
     );
   });
 
-  test("counts characters in the staged snapshot instead of bytes or working content", () => {
+  test("counts characters in the staged snapshot instead of bytes or working content", async () => {
     repo = initRepo("memfs-v2-staged-size-");
     const content = v2Memory("🧠");
     seedConstraints(repo, {
       maxFileCharacters: Array.from(content).length,
     });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
     writeFileSync(join(repo, "persona.md"), content);
@@ -371,14 +371,14 @@ describe("MemFS v2 pre-commit hook", () => {
     expect(tryCommit(repo, "use staged size").status).toBe(0);
   });
 
-  test("keeps v2 constraints active when the root marker is staged for deletion", () => {
+  test("keeps v2 constraints active when the root marker is staged for deletion", async () => {
     repo = initRepo("memfs-v2-delete-marker-");
     seedConstraints(repo, { maxFileCharacters: 80 });
     writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
     writeFileSync(join(repo, "persona.md"), v2Memory("Short.\n"));
     execFileSync("git", ["add", "MEMORY.md", "persona.md"], { cwd: repo });
     execFileSync("git", ["commit", "-qm", "seed v2 memory"], { cwd: repo });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     execFileSync("git", ["rm", "MEMORY.md"], { cwd: repo });
     writeFileSync(join(repo, "persona.md"), v2Memory("p".repeat(100)));
@@ -395,10 +395,10 @@ describe("MemFS v2 pre-commit hook", () => {
     );
   });
 
-  test("rejects symlinked memory Markdown instead of counting its target path", () => {
+  test("rejects symlinked memory Markdown instead of counting its target path", async () => {
     repo = initRepo("memfs-v2-symlink-");
     seedConstraints(repo, { maxFileCharacters: 80 });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     const blob = execFileSync("git", ["hash-object", "-w", "--stdin"], {
       cwd: repo,
@@ -418,7 +418,7 @@ describe("MemFS v2 pre-commit hook", () => {
     );
   });
 
-  test("blocks only size problems in files the commit changes", () => {
+  test("blocks only size problems in files the commit changes", async () => {
     repo = initRepo("memfs-v2-changed-size-");
     seedConstraints(repo, { maxFileCharacters: 80 });
     mkdirSync(join(repo, "skills", "demo"), { recursive: true });
@@ -433,7 +433,7 @@ describe("MemFS v2 pre-commit hook", () => {
     execFileSync("git", ["commit", "-qm", "grow b without hook"], {
       cwd: repo,
     });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     for (const path of ["a.md", "skills/demo/SKILL.md"]) {
       writeFileSync(join(repo, path), v2Memory(`Edited ${path}.\n`, "A"));
@@ -463,7 +463,7 @@ describe("MemFS v2 pre-commit hook", () => {
     );
   });
 
-  test("blocks a commit that grows an unrelated file past the limit", () => {
+  test("blocks a commit that grows an unrelated file past the limit", async () => {
     repo = initRepo("memfs-v2-new-overflow-");
     seedConstraints(repo, { maxFileCharacters: 80 });
     writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
@@ -471,7 +471,7 @@ describe("MemFS v2 pre-commit hook", () => {
     writeFileSync(join(repo, "b.md"), v2Memory("Short.\n", "B"));
     execFileSync("git", ["add", "."], { cwd: repo });
     execFileSync("git", ["commit", "-qm", "seed memory"], { cwd: repo });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     writeFileSync(join(repo, "a.md"), v2Memory("Edited.\n", "A"));
     writeFileSync(join(repo, "b.md"), v2Memory("b".repeat(100), "B"));
@@ -483,25 +483,25 @@ describe("MemFS v2 pre-commit hook", () => {
     );
   });
 
-  test("streams staged files larger than the default child-process buffer", () => {
+  test("streams staged files larger than the default child-process buffer", async () => {
     repo = initRepo("memfs-v2-large-file-");
     seedConstraints(repo, {
       maxFileCharacters: 2_000_000,
       maxCoreMemoryCharacters: 2_000_000,
     });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     writeFileSync(join(repo, "MEMORY.md"), "m".repeat(1_100_000));
     execFileSync("git", ["add", "MEMORY.md"], { cwd: repo });
     expect(tryCommit(repo, "allow configured large file").status).toBe(0);
   });
 
-  test("rejects globstars that are not complete path segments", () => {
+  test("rejects globstars that are not complete path segments", async () => {
     repo = initRepo("memfs-v2-invalid-glob-");
     seedConstraints(repo, {
       fileCharacterLimits: [{ pattern: "reference/**.md", maxCharacters: 100 }],
     });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
     execFileSync("git", ["add", "MEMORY.md"], { cwd: repo });
@@ -512,10 +512,10 @@ describe("MemFS v2 pre-commit hook", () => {
     );
   });
 
-  test("rejects unsupported config versions", () => {
+  test("rejects unsupported config versions", async () => {
     repo = initRepo("memfs-v2-config-version-");
     seedConstraints(repo, { version: 2, maxDepth: 1 });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
     execFileSync("git", ["add", "MEMORY.md"], { cwd: repo });
@@ -526,10 +526,10 @@ describe("MemFS v2 pre-commit hook", () => {
     );
   });
 
-  test("protects and validates the tracked constraint config", () => {
+  test("protects and validates the tracked constraint config", async () => {
     repo = initRepo("memfs-v2-protected-constraints-");
     seedConstraints(repo, { maxDepth: 2 });
-    installPreCommitHook(repo, true);
+    await installPreCommitHook(repo, true);
 
     expect(
       existsSync(
@@ -685,10 +685,10 @@ describe("legacy MemFS pre-commit hook", () => {
     if (repo) rmSync(repo, { recursive: true, force: true });
   });
 
-  test("enforces the default file limit under system", () => {
+  test("enforces the default file limit under system", async () => {
     repo = initRepo("legacy-memory-constraints-");
     seedConstraints(repo, { maxFileCharacters: 70 });
-    installPreCommitHook(repo);
+    await installPreCommitHook(repo);
 
     mkdirSync(join(repo, "system"));
     writeFileSync(
@@ -712,10 +712,10 @@ describe("shared-memory pre-commit hook", () => {
     if (repo) rmSync(repo, { recursive: true, force: true });
   });
 
-  test("requires name and description without a root marker", () => {
+  test("requires name and description without a root marker", async () => {
     repo = initRepo("shared-memory-hook-");
 
-    installSharedMemoryPreCommitHook(repo);
+    await installSharedMemoryPreCommitHook(repo);
 
     expect(existsSync(join(repo, ".git", "hooks", "pre-commit"))).toBe(true);
     expect(
@@ -744,10 +744,10 @@ describe("shared-memory pre-commit hook", () => {
     );
   });
 
-  test("enforces file limits without requiring a root marker", () => {
+  test("enforces file limits without requiring a root marker", async () => {
     repo = initRepo("shared-memory-constraints-");
     seedConstraints(repo, { maxFileCharacters: 70 });
-    installSharedMemoryPreCommitHook(repo);
+    await installSharedMemoryPreCommitHook(repo);
 
     writeFileSync(join(repo, "notes.md"), v2Memory("n".repeat(100)));
     execFileSync("git", ["add", "notes.md"], { cwd: repo });
@@ -760,14 +760,14 @@ describe("shared-memory pre-commit hook", () => {
     );
   });
 
-  test("rejects an unrelated commit when tracked memory is already invalid", () => {
+  test("rejects an unrelated commit when tracked memory is already invalid", async () => {
     repo = initRepo("shared-memory-existing-invalid-");
     writeFileSync(join(repo, "invalid.md"), "missing frontmatter\n");
     execFileSync("git", ["add", "invalid.md"], { cwd: repo });
     execFileSync("git", ["commit", "-qm", "seed invalid memory"], {
       cwd: repo,
     });
-    installSharedMemoryPreCommitHook(repo);
+    await installSharedMemoryPreCommitHook(repo);
 
     writeFileSync(join(repo, "unrelated.txt"), "not memory\n");
     execFileSync("git", ["add", "unrelated.txt"], { cwd: repo });
@@ -778,7 +778,7 @@ describe("shared-memory pre-commit hook", () => {
     );
   });
 
-  test("validates a large tracked tree without passing every path to the runtime", () => {
+  test("validates a large tracked tree without passing every path to the runtime", async () => {
     repo = initRepo("shared-memory-many-paths-");
     for (let index = 0; index < 240; index += 1) {
       writeFileSync(
@@ -793,7 +793,7 @@ describe("shared-memory pre-commit hook", () => {
     execFileSync("git", ["commit", "-qm", "seed many memory files"], {
       cwd: repo,
     });
-    installSharedMemoryPreCommitHook(repo);
+    await installSharedMemoryPreCommitHook(repo);
 
     const shim = join(repo, "git-bash-runtime");
     writeFileSync(

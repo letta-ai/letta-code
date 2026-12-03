@@ -814,7 +814,7 @@ export class LocalBackend extends HeadlessBackend {
     );
     const rawSystemHash = hashRawSystemPrompt(agent.system);
     const memfsRevision = this.isMemfsEnabledForAgent(agentId)
-      ? getCommittedMemfsRevision(this.memoryDirForAgent(agentId))
+      ? await getCommittedMemfsRevision(this.memoryDirForAgent(agentId))
       : undefined;
     if (
       existing?.rawSystemHash === rawSystemHash &&
@@ -860,7 +860,7 @@ export class LocalBackend extends HeadlessBackend {
     if (memfsEnabled) {
       await this.ensureLocalMemoryRepo(agentId, [], agent.name);
     }
-    const compiled = compileLocalSystemPrompt({
+    const compiled = await compileLocalSystemPrompt({
       agent,
       conversationId,
       previousMessageCount: () =>

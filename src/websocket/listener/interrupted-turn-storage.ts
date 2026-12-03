@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { closeSync, fsyncSync, openSync, writeFileSync } from "node:fs";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getServerUrl } from "@/backend/api/server-url";
 import { renameSyncWithRetry } from "@/utils/rename-sync-with-retry";
@@ -19,19 +19,6 @@ export function writeInterruptedTurnRecordFile(
   });
   renameSyncWithRetry(temporary, destination);
   syncDirectory(directory);
-}
-
-export function fsyncInterruptedTurnDirectory(
-  directory: string,
-  platform: NodeJS.Platform = process.platform,
-): void {
-  if (platform === "win32") return;
-  const fd = openSync(directory, "r");
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
 }
 
 export function defaultInterruptedTurnDirectory(): string {

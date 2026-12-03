@@ -55,7 +55,7 @@ export function addWindowsPathLengthHint(
 }
 
 export function buildNonInteractiveGitEnv(
-  base: NodeJS.ProcessEnv = getShellEnv(),
+  base: NodeJS.ProcessEnv,
 ): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
     ...base,
@@ -84,7 +84,7 @@ export async function runGit(
   try {
     result = await spawnWithLauncher(["git", ...args], {
       cwd,
-      env: buildNonInteractiveGitEnv(),
+      env: buildNonInteractiveGitEnv(await getShellEnv(options.signal, cwd)),
       signal: options.signal,
       timeoutMs,
     });

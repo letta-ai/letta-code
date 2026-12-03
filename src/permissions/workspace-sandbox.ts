@@ -2,10 +2,7 @@ import { statSync } from "node:fs";
 import { isAbsolute, resolve } from "node:path";
 
 import type { RuntimeWorkspaceSandbox } from "@/runtime-context";
-import {
-  detectSandboxBackend,
-  type SandboxAvailability,
-} from "@/sandbox/availability";
+import type { SandboxAvailability } from "@/sandbox/availability";
 import { buildFsSandboxPolicy, type FsSandboxPolicy } from "@/sandbox/policy";
 import { canonicalToolName, isShellToolName } from "./canonical";
 import { extractApplyPatchPaths, extractFilePath } from "./cross-agent-guard";
@@ -21,7 +18,7 @@ export interface WorkspaceSandboxInput {
 
 export function resolveWorkspaceSandbox(
   input: WorkspaceSandboxInput,
-  options: { availability?: SandboxAvailability } = {},
+  options: { availability: SandboxAvailability },
 ): RuntimeWorkspaceSandbox {
   if (!isAbsolute(input.root) || !isAbsolute(input.isolationRoot)) {
     throw new Error("workspace sandbox paths must be absolute");
@@ -39,7 +36,7 @@ export function resolveWorkspaceSandbox(
   if (root === isolationRoot || !root.startsWith(`${isolationRoot}/`)) {
     throw new Error("workspace sandbox root must be inside its isolation root");
   }
-  const availability = options.availability ?? detectSandboxBackend();
+  const availability = options.availability;
   if (!availability.backend) {
     throw new Error(
       `workspace sandbox requires a kernel sandbox backend (${availability.reason})`,
