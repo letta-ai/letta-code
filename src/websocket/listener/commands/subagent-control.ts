@@ -394,7 +394,7 @@ export async function handleSubagentMessageCommand(
       }
 
       const receipt = await send();
-      if (receipt.mode === "steered")
+      if (receipt.mode === "steered" || receipt.mode === "continued")
         return {
           ...base,
           success: true,

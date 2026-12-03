@@ -46,11 +46,22 @@ export interface SubagentOutcome {
   exited: boolean;
 }
 
+type LifecycleNotification = Pick<
+  TaskNotification,
+  "status" | "summary" | "result" | "waitingOn" | "usage"
+>;
+
+type LifecycleDelivery = Pick<
+  SubagentLifecycleOptions,
+  "outputFile" | "deliver" | "format" | "onActive"
+>;
+
 export interface SubagentLifecycleOptions {
   taskId: string;
   description: string;
   outputFile?: string;
   waitTimeoutMs?: number;
+  deferDelivery?: boolean;
   onActive?: () => void;
   openStatusWriter?: OpenSubagentStatusWriter;
   deliver?: (notification: string) => void;
@@ -93,6 +104,8 @@ export class SubagentLifecycle {
   private timer?: ReturnType<typeof setTimeout>;
   private note?: string;
   private terminalDelivered = false;
+  private delivery: LifecycleDelivery;
+  private pendingNotifications?: LifecycleNotification[];
 
   private readonly writeStatus?: (
     status: SubagentRowStatus,
@@ -101,6 +114,21 @@ export class SubagentLifecycle {
 
   constructor(private readonly options: SubagentLifecycleOptions) {
     this.writeStatus = options.openStatusWriter?.("starting");
+    this.delivery = options;
+    this.pendingNotifications = options.deferDelivery ? [] : undefined;
+  }
+
+  attachDelivery(delivery: LifecycleDelivery): void {
+    this.delivery = delivery;
+    if (this.hasModelOutput) delivery.onActive?.();
+    const pending = this.pendingNotifications ?? [];
+    this.pendingNotifications = undefined;
+    for (const notification of pending) this.emit(notification);
+  }
+
+  get taskOutput(): { taskId: string; outputFile: string } | undefined {
+    const { outputFile } = this.delivery;
+    return outputFile ? { taskId: this.options.taskId, outputFile } : undefined;
   }
 
   get status(): SubagentTerminalStatus | "starting" | "active" | "waiting" {
@@ -127,7 +155,8 @@ export class SubagentLifecycle {
   }
 
   onTerminal(listener: (outcome: SubagentOutcome) => void): void {
-    this.listeners.push(listener);
+    if (this.outcome) listener(this.outcome);
+    else this.listeners.push(listener);
   }
 
   assembledReport(): string {
@@ -143,7 +172,7 @@ export class SubagentLifecycle {
         if (!this.hasModelOutput) {
           this.hasModelOutput = true;
           this.writeStatus?.("running");
-          this.options.onActive?.();
+          this.delivery.onActive?.();
         }
         return;
       case "turn_ended":
@@ -295,18 +324,18 @@ export class SubagentLifecycle {
     return outcome;
   }
 
-  private emit(
-    notification: Pick<
-      TaskNotification,
-      "status" | "summary" | "result" | "waitingOn" | "usage"
-    >,
-  ): void {
-    const { deliver, taskId, outputFile } = this.options;
+  private emit(notification: LifecycleNotification): void {
+    if (this.pendingNotifications) {
+      this.pendingNotifications.push(notification);
+      return;
+    }
+    const { taskId } = this.options;
+    const { deliver, format, outputFile } = this.delivery;
     if (!deliver) return;
     const seq = ++this.seq;
     const prefix = `${taskId}-seq${seq}`.replace(/[^a-zA-Z0-9_-]/g, "_");
     deliver(
-      (this.options.format ?? formatTaskNotification)({
+      (format ?? formatTaskNotification)({
         ...notification,
         taskId,
         seq,

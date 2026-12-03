@@ -408,7 +408,13 @@ export async function send_agent_message(
           receipt = await (deps.sendCodexMessage ?? sendCodexMessage)(
             {
               traceContext,
-              ...outputListeners,
+              openStatusWriter: openExternalResumePersistence(
+                parentScope.conversationId,
+                args.agent_id as string,
+                getRuntimeActingUserAttribution(),
+              ),
+              scrubText: (text) =>
+                scrubSecretsFromString(text, worker.secretEnv),
               threadId: externalTarget.sessionId,
               prompt: args.message,
               parentAgentId: parentScope.agentId,
@@ -453,6 +459,20 @@ export async function send_agent_message(
             "Codex turn/start returned an incomplete background-task receipt",
           );
         }
+        if (receipt.mode === "continued") {
+          const output = receipt.lifecycle?.taskOutput;
+          return {
+            content: JSON.stringify({
+              status: "accepted",
+              agent_id: args.agent_id,
+              delivery: "turn/start",
+              turn_id: receipt.turnId,
+              task_id: output?.taskId,
+              output_file: output?.outputFile,
+            }),
+            status: "success",
+          };
+        }
         const completion = receipt.completion.then((result) =>
           scrubExternalWorkerResult(result, worker.secretEnv),
         );
@@ -463,13 +483,13 @@ export async function send_agent_message(
           )({
             taskId: traceContext.task_id,
             type: "codex",
+            lifecycle: receipt.lifecycle,
             agentId: args.agent_id as string,
             message: args.message,
             parentScope: {
               ...parentScope,
               actingUserId: getRuntimeActingUserAttribution(),
             },
-            firstModelOutput: firstModelOutput.promise,
             completion,
             interrupt: receipt.interrupt,
             captureReservation,
