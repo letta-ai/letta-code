@@ -35,6 +35,7 @@ interface CursorTurnOptions {
   parentConversationId?: string;
   actingUserId?: string | null;
   cwd: string;
+  cloudSkillRepositories?: string[];
   model?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
@@ -275,6 +276,8 @@ export async function runCursorTurn(
       resume: !!options.resumeSessionId,
       stateDir: join(resolveGlobalConfigDir(), "cursor-sessions", sessionKey),
       cwd: options.cwd,
+      parentAgentId: options.parentAgentId,
+      cloudSkillRepositories: options.cloudSkillRepositories,
       model: options.model,
       mcpServers: nativeCloudToolsConfig(await discoverCloudToolsConfig(env)),
       reminder: options.mcpReminder,

@@ -1,6 +1,13 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runWithRuntimeContext } from "@/runtime-context";
@@ -54,6 +61,12 @@ lines.on("line", (line) => {
   switch (method) {
     case "initialize":
       fs.writeFileSync("temp-path", process.env.TMPDIR);
+      if (process.argv[3] === "--add-dir") {
+        const dir = process.argv[4];
+        const skill = require("node:path").join(dir, ".agents/skills/probe/SKILL.md");
+        fs.writeFileSync("skill-path", skill);
+        fs.writeFileSync("skill-contents", fs.readFileSync(skill));
+      }
       result(id, {agentInfo: {version: process.env.TEST_AGY_VERSION}, agentCapabilities: {sessionCapabilities: {close: {}}}});
       break;
     case "authenticate": result(id); break;
@@ -189,6 +202,9 @@ test.skipIf(process.platform === "win32")(
   "cancels the prompt before closing the server and reclaims its temp directory",
   async () =>
     withFakeAgy(async (cwd, env) => {
+      const skill = join(cwd, "agents/owner/memory/skills/probe");
+      await mkdir(skill, { recursive: true });
+      await writeFile(join(skill, "SKILL.md"), "fixture contents");
       const controller = new AbortController();
       const result = await runAntigravityTurn(
         {
@@ -198,7 +214,7 @@ test.skipIf(process.platform === "win32")(
           signal: controller.signal,
           onStarted: () => controller.abort(),
         },
-        env,
+        { ...env, LETTA_CONFIG_DIR: cwd },
         {},
       );
       expect(result.success).toBe(false);
@@ -206,5 +222,13 @@ test.skipIf(process.platform === "win32")(
       expect(await readFile(join(cwd, "closed"), "utf8")).toBe("yes");
       const temp = await readFile(join(cwd, "temp-path"), "utf8");
       await expect(stat(temp)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(join(cwd, "skill-contents"), "utf8")).toBe(
+        "fixture contents",
+      );
+      const stagedSkill = await readFile(join(cwd, "skill-path"), "utf8");
+      await expect(stat(stagedSkill)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(join(skill, "SKILL.md"), "utf8")).toBe(
+        "fixture contents",
+      );
     }),
 );
