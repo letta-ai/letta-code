@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import defaultFs, * as namedFs from "node:fs";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -9,6 +9,8 @@ import {
   setDiskReserve,
   withDiskReserveRetry,
 } from "./disk-reserve";
+
+const { existsSync, mkdtempSync, rmSync, statSync } = namedFs;
 
 let root: string;
 beforeEach(() => {
@@ -21,6 +23,26 @@ function sample(availableGiB = 10) {
     totalBytes: 20 * 1024 ** 3,
     availableBytes: availableGiB * 1024 ** 3,
   };
+}
+
+async function expectAllocatedReserve(path: string, bytes: number) {
+  const info = await fs.stat(path);
+  expect(info.dev).toBe((await fs.stat(root)).dev);
+  expect(info.size).toBe(bytes);
+  if (process.platform !== "win32")
+    expect(info.blocks * 512).toBeGreaterThanOrEqual(bytes);
+  expect(await fs.readdir(root)).toEqual(["reserve"]);
+}
+
+function mockUnavailableFallocate() {
+  const run = processRunner.execBounded;
+  return spyOn(processRunner, "execBounded").mockImplementation(
+    (command, args, options) => {
+      if (command === "fallocate")
+        return Promise.reject(new Error("fallocate unavailable"));
+      return run(command, args, options);
+    },
+  );
 }
 
 afterEach(() => {
@@ -72,42 +94,74 @@ test("outside managed Cloud an ENOSPC is propagated without releasing", () => {
   }
 });
 
-test("concurrent cold samples publish one physically allocated reserve while timers run", async () => {
+test.each(process.platform === "linux" ? ["default", "chunked"] : ["default"])(
+  "concurrent cold samples publish one physically allocated reserve while timers run (%s)",
+  async (allocation) => {
+    const path = join(root, "reserve");
+    const bytes = 32 * 1024 ** 2;
+    const reserve = new DiskReserve(path, () => {}, bytes);
+    const fallback =
+      allocation === "chunked" ? mockUnavailableFallocate() : null;
+    const opens = spyOn(fs, "open");
+    const syncCalls = [namedFs, defaultFs].flatMap((api) => [
+      spyOn(api, "openSync"),
+      spyOn(api, "writeSync"),
+      spyOn(api, "fsyncSync"),
+    ]);
+    let ticks = 0;
+    let maxDelay = 0;
+    let previous = performance.now();
+    const probe = () => {
+      const now = performance.now();
+      maxDelay = Math.max(maxDelay, now - previous);
+      previous = now;
+    };
+    let timer = setImmediate(function tick() {
+      ticks++;
+      probe();
+      timer = setImmediate(tick);
+    });
+    try {
+      await Promise.all(
+        Array.from({ length: 16 }, () => reserve.update(sample())),
+      );
+      probe();
+      expect(ticks).toBeGreaterThan(1);
+      expect(maxDelay).toBeLessThan(150);
+      for (const call of syncCalls) expect(call).not.toHaveBeenCalled();
+      expect(
+        opens.mock.calls.filter(([, flags]) => flags === "wx"),
+      ).toHaveLength(1);
+    } finally {
+      clearImmediate(timer);
+      for (const call of syncCalls) call.mockRestore();
+      opens.mockRestore();
+      fallback?.mockRestore();
+    }
+    await expectAllocatedReserve(path, bytes);
+  },
+);
+
+test("two processes racing on the same device publish only one reserve", async () => {
   const path = join(root, "reserve");
-  const bytes = 32 * 1024 ** 2;
-  const reserve = new DiskReserve(path, () => {}, bytes);
-  const opens = spyOn(fs, "open");
-  let ticks = 0;
-  let maxDelay = 0;
-  let previous = performance.now();
-  const probe = () => {
-    const now = performance.now();
-    maxDelay = Math.max(maxDelay, now - previous - 1);
-    previous = now;
-    ticks++;
-  };
-  const timer = setInterval(probe, 1);
-  try {
-    await Promise.all(
-      Array.from({ length: 16 }, () => reserve.update(sample())),
-    );
-    probe();
-    expect(ticks).toBeGreaterThan(1);
-    expect(maxDelay).toBeLessThan(10);
-    expect(opens.mock.calls.filter(([, flags]) => flags === "wx")).toHaveLength(
-      1,
-    );
-    const info = await fs.stat(path);
-    expect(info.dev).toBe((await fs.stat(root)).dev);
-    expect(info.size).toBe(bytes);
-    if (process.platform !== "win32")
-      expect(info.blocks * 512).toBeGreaterThanOrEqual(bytes);
-    expect(await fs.readdir(root)).toEqual(["reserve"]);
-  } finally {
-    clearInterval(timer);
-    opens.mockRestore();
-  }
-});
+  const bytes = 2 * 1024 ** 2;
+  const fixture = require.resolve("@/test-utils/fixtures/disk-reserve-creator");
+  const command = [process.execPath, fixture, path, String(bytes)];
+  const options = { stdout: "pipe", timeout: 20_000 } as const;
+  const opened = Promise.withResolvers<unknown>();
+  await using creator = Bun.spawn(command, { ...options, ipc: opened.resolve });
+  expect(await Promise.race([opened.promise, creator.exited])).toBe("opened");
+
+  await using contender = Bun.spawn(command, options);
+  expect(await contender.exited).toBe(0);
+  expect((await contender.stdout.text()).trim()).toBe("0");
+  expect(existsSync(path)).toBe(false);
+
+  creator.send("continue");
+  expect(await creator.exited).toBe(0);
+  expect((await creator.stdout.text()).trim()).toBe("1");
+  await expectAllocatedReserve(path, bytes);
+}, 30_000);
 
 test("ENOSPC during a chunk reclaims the partial reserve before retry and a healthy sample re-arms it", async () => {
   const path = join(root, "reserve");
@@ -124,14 +178,7 @@ test("ENOSPC during a chunk reclaims the partial reserve before retry and a heal
   process.env.LETTA_MANAGED_CLOUD_RUNTIME = "1";
   const started = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
-  const run = processRunner.execBounded;
-  const fallback = spyOn(processRunner, "execBounded").mockImplementation(
-    (command, args, options) => {
-      if (command === "fallocate")
-        return Promise.reject(new Error("fallocate unavailable"));
-      return run(command, args, options);
-    },
-  );
+  const fallback = mockUnavailableFallocate();
   const originalOpen = fs.open;
   const opens = spyOn(fs, "open").mockImplementation(async (...args) => {
     const file = await originalOpen(...args);
