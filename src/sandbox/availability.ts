@@ -1,6 +1,7 @@
-import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
-import { delimiter, isAbsolute, join } from "node:path";
+import { access } from "node:fs/promises";
+import { delimiter, join, resolve } from "node:path";
+import { createBoundedChildRunner } from "@/utils/bounded-child";
+import { singleFlight, waitWithSignal } from "@/utils/single-flight";
 import type { SandboxBackend } from "./policy.js";
 import { SANDBOX_EXEC_PATH } from "./seatbelt.js";
 
@@ -15,28 +16,59 @@ export interface DetectOptions {
   force?: boolean;
 }
 
-let cached: SandboxAvailability | null = null;
+const runCapabilityCheck = createBoundedChildRunner(1);
 const warnedUnavailableContexts = new Set<string>();
+const UNAVAILABLE_RETRY_MS = 30_000;
+let cache = new Map<string, { result: SandboxAvailability; expires: number }>();
+let pending = new Map<string, Promise<SandboxAvailability>>();
 
-export function detectSandboxBackend(
-  options: DetectOptions = {},
-): SandboxAvailability {
-  const platform = options.platform ?? process.platform;
+function environmentKey(platform: NodeJS.Platform): string {
+  return JSON.stringify([platform, process.env.PATH, process.cwd()]);
+}
 
-  if (!options.force && cached && !options.platform) {
-    return cached;
+function cachedResult(key: string): SandboxAvailability | undefined {
+  const entry = cache.get(key);
+  return entry && entry.expires > Date.now() ? entry.result : undefined;
+}
+
+function remember(key: string, result: SandboxAvailability, entries = cache) {
+  if (!entries.has(key) && entries.size >= 64) {
+    const oldest = entries.keys().next().value;
+    if (oldest !== undefined) entries.delete(oldest);
   }
-
-  const result = probe(platform);
-
-  if (!options.platform) {
-    cached = result;
-  }
+  entries.set(key, {
+    result,
+    expires: result.backend ? Infinity : Date.now() + UNAVAILABLE_RETRY_MS,
+  });
   return result;
 }
 
+export function getCachedSandboxBackendSync(
+  probe: () => SandboxAvailability,
+): SandboxAvailability {
+  const key = environmentKey(process.platform);
+  return cachedResult(key) ?? remember(key, probe());
+}
+
+export function detectSandboxBackend(
+  options: DetectOptions = {},
+): Promise<SandboxAvailability> {
+  const platform = options.platform ?? process.platform;
+  const key = environmentKey(platform);
+  if (!options.force && !pending.has(key)) {
+    const cached = cachedResult(key);
+    if (cached) return Promise.resolve(cached);
+  }
+  const entries = cache;
+  return singleFlight(pending, key, async () => {
+    const result = await probe(platform);
+    return remember(key, result, entries);
+  });
+}
+
 export function resetSandboxAvailabilityCache(): void {
-  cached = null;
+  cache = new Map();
+  pending = new Map();
 }
 
 export function isFsSandboxEnabled(
@@ -68,62 +100,68 @@ export function warnSandboxBackendUnavailable(
   );
 }
 
-function probe(platform: NodeJS.Platform): SandboxAvailability {
+export function* sandboxChecks(
+  platform: NodeJS.Platform,
+): Generator<{ file: string; args?: string[] }, SandboxAvailability, boolean> {
   if (platform === "darwin") {
-    if (existsSync(SANDBOX_EXEC_PATH)) {
+    if (!(yield { file: SANDBOX_EXEC_PATH })) {
+      return { backend: null, reason: `${SANDBOX_EXEC_PATH} not found` };
+    }
+    if (
+      yield {
+        file: SANDBOX_EXEC_PATH,
+        args: ["-p", "(version 1)(allow default)", "/usr/bin/true"],
+      }
+    ) {
       return { backend: "seatbelt", reason: "sandbox-exec available" };
     }
-    return {
-      backend: null,
-      reason: `${SANDBOX_EXEC_PATH} not found`,
-    };
+    return { backend: null, reason: "sandbox-exec probe failed" };
   }
-
   if (platform === "linux") {
-    return probeBwrap();
+    for (const dir of (process.env.PATH ?? "")
+      .split(delimiter)
+      .filter(Boolean)) {
+      const file = join(dir, "bwrap");
+      if (!(yield { file })) continue;
+      if (!(yield { file, args: ["--version"] })) break;
+      if (
+        !(yield {
+          file,
+          args: ["--ro-bind", "/", "/", "--unshare-user", "/bin/true"],
+        })
+      ) {
+        return {
+          backend: null,
+          reason: "bwrap present but user namespaces are unavailable",
+        };
+      }
+      return { backend: "bwrap", bwrapPath: file, reason: "bwrap available" };
+    }
+    return { backend: null, reason: "bwrap not found on PATH" };
   }
-
   return {
     backend: null,
     reason: `no filesystem sandbox backend for platform "${platform}"`,
   };
 }
 
-function probeBwrap(): SandboxAvailability {
-  const bwrapPath = resolveExecutableOnPath("bwrap");
-  if (!bwrapPath) {
-    return { backend: null, reason: "bwrap not found on PATH" };
+async function probe(platform: NodeJS.Platform): Promise<SandboxAvailability> {
+  const signal = AbortSignal.timeout(10_000);
+  const cwd = process.cwd();
+  const env = { ...process.env };
+  const checks = sandboxChecks(platform);
+  let step = checks.next();
+  while (!step.done) {
+    const { file, args } = step.value;
+    const check = args
+      ? runCapabilityCheck(file, args, { timeoutMs: 5000, signal, cwd, env })
+      : waitWithSignal(access(resolve(cwd, file)), signal);
+    step = checks.next(
+      await check.then(
+        () => true,
+        () => false,
+      ),
+    );
   }
-
-  const version = spawnSync(bwrapPath, ["--version"], { timeout: 5000 });
-  if (version.error || version.status !== 0) {
-    return { backend: null, reason: "bwrap not found on PATH" };
-  }
-
-  const userns = spawnSync(
-    bwrapPath,
-    ["--ro-bind", "/", "/", "--unshare-user", "/bin/true"],
-    { timeout: 5000 },
-  );
-  if (userns.error || userns.status !== 0) {
-    return {
-      backend: null,
-      reason: "bwrap present but user namespaces are unavailable",
-    };
-  }
-
-  return { backend: "bwrap", bwrapPath, reason: "bwrap available" };
-}
-
-function resolveExecutableOnPath(
-  executable: string,
-  envPath: string | undefined = process.env.PATH,
-): string | null {
-  if (isAbsolute(executable) && existsSync(executable)) return executable;
-  for (const dir of (envPath ?? "").split(delimiter)) {
-    if (!dir) continue;
-    const candidate = join(dir, executable);
-    if (existsSync(candidate)) return candidate;
-  }
-  return null;
+  return step.value;
 }
