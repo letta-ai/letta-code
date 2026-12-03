@@ -59,6 +59,10 @@ class DebugLogFile {
   private maxBytes = MAX_LOG_BYTES;
   private truncationNoted = false;
 
+  get active(): boolean {
+    return this.logPath !== null;
+  }
+
   init(
     agentId: string,
     sessionId: string,
@@ -148,13 +152,15 @@ function writeDebugLine(
   args: unknown[],
   level: "log" | "warn" = "log",
 ): void {
+  const print = isDebugEnabled();
+  if (!print && !debugLogFile.active) return;
   const ts = new Date().toISOString();
   const body = format(`[${prefix}] ${message}`, ...args);
   const line = `${ts} ${body}\n`;
 
   debugLogFile.appendLine(line);
 
-  if (isDebugEnabled()) {
+  if (print) {
     printDebugLine(line, level);
   }
 }

@@ -55,7 +55,15 @@ if (isMainThread) {
       window?.enable();
       start = performance.now();
       windows.length = 0;
-      timer = setInterval(recordWindow, 10_000);
+      timer = setInterval(() => {
+        recordWindow();
+        const sample = {
+          pid: process.pid,
+          elapsedMs: performance.now() - start,
+          ...snapshot(histogram),
+        };
+        process.stdout.write(`BENCH_LOOP ${JSON.stringify(sample)}\n`);
+      }, 10_000);
       result = {
         pid: process.pid,
         version: process.versions.bun ?? process.version,

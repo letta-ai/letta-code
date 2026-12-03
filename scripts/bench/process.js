@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import { mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { availableParallelism, release } from "node:os";
 import { dirname, join } from "node:path";
+import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { trackChild } from "./child-process.js";
@@ -102,7 +103,16 @@ export async function startProcess({
   });
   const lifetime = trackChild(child, { ownGroup });
   let log = "";
-  let pid, port;
+  let pid, port, lastLoopSample;
+  const probeLines = createInterface({ input: child.stdout });
+  probeLines.on("line", (line) => {
+    if (line.startsWith("BENCH_LOOP ")) {
+      try {
+        const sample = JSON.parse(line.slice("BENCH_LOOP ".length));
+        if (sample.pid === pid && sample.samples > 0) lastLoopSample = sample;
+      } catch {}
+    }
+  });
   child.on("error", (error) => {
     log += error.message;
   });
@@ -136,6 +146,9 @@ export async function startProcess({
     prefix,
     check,
     stop,
+    get lastLoopSample() {
+      return lastLoopSample;
+    },
     get log() {
       return log;
     },

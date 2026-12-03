@@ -102,12 +102,12 @@ export async function runTrial(options) {
       "listener-reported connection and agent for every attached scope",
     );
   };
-  const finishProbe = async () => {
+  const finishProbe = async (timeoutMs = drain * 1000) => {
     if (!listener) return;
     const remaining = Math.max(1000, Math.ceil(deadline - performance.now()));
     const histogram = await listener.probe(
       "stop",
-      Math.min(remaining, drain * 1000),
+      Math.min(remaining, timeoutMs),
     );
     result.loopMs.push({ pid: listener.pid, ...histogram });
   };
@@ -333,10 +333,12 @@ export async function runTrial(options) {
   } catch (error) {
     failures.push(error.message);
     if (listener && start && !end) {
+      stopSchedule?.(true);
       try {
-        await finishProbe();
+        await finishProbe(10_000);
       } catch (error) {
         failures.push(error.message);
+        result.partialLoopMs = listener.lastLoopSample;
       }
     }
   } finally {

@@ -4,6 +4,7 @@ export interface OutboundMessageDelivery {
   receipts: Array<{
     connectionId: string | null;
     generation?: object;
+    sent?: boolean;
     settlement: Promise<OutboundFrameSettlement>;
     writable?: () => boolean;
     onCredit?: (wake: () => void) => () => void;
@@ -172,6 +173,7 @@ export async function awaitStreamHandoff(
     cancel();
     return;
   }
+  if (delivery.receipts.every((receipt) => receipt.sent)) return;
   signal.addEventListener("abort", cancel, { once: true });
   try {
     const results = await Promise.all(

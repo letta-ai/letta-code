@@ -24,10 +24,13 @@ import {
 import { emitLoopErrorNotice } from "./recoverable-notices";
 import { getApprovalToolCallDesyncErrorText } from "./recovery";
 import type { RecoveryEvidenceWriter } from "./recovery-evidence";
+import { StreamReadBudget } from "./stream-read-budget";
 import type { ListenerTransport } from "./transport";
 import type { TurnCorrelation } from "./turn-correlation";
 import type { TurnLease } from "./turn-lifecycle";
 import type { ConversationRuntime, InputIdentity } from "./types";
+
+const streamBudget = new StreamReadBudget();
 
 export type TurnStreamDrainParams = {
   agentId: string | null;
@@ -69,12 +72,20 @@ export async function drainTurnStreamWithEmission(
     turnAbortSignal,
     undefined,
     async ({ chunk, shouldOutput, errorInfo }) => {
-      if (turnAbortSignal.aborted) {
-        return undefined;
+      const nextSlice = streamBudget.enter();
+      if (nextSlice) await nextSlice;
+      if (
+        turnAbortSignal.aborted ||
+        !runtime.turnLifecycle.isCurrent(turnLease)
+      ) {
+        return { shouldOutput: false, shouldAccumulate: false };
       }
       const maybeRunId = (chunk as { run_id?: unknown }).run_id;
       const hasAuthority = () => params.authorityGuard?.() !== false;
-      if (typeof maybeRunId === "string") {
+      if (
+        typeof maybeRunId === "string" &&
+        (!runIdSent || maybeRunId !== runId)
+      ) {
         runId = maybeRunId;
         runtime.turnLifecycle.setRunId(turnLease, maybeRunId);
         turnCorrelation.observeRun(maybeRunId);
