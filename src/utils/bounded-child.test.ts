@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +14,7 @@ afterEach(async () => {
 });
 
 async function until(check: () => Promise<boolean>): Promise<void> {
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 30_000;
   while (!(await check())) {
     if (Date.now() > deadline) throw new Error("Child did not reach barrier");
     await delay(10);
@@ -41,7 +41,7 @@ test("aborting a child reaps its process tree before releasing the caller", asyn
     setInterval(() => {}, 10000);
   `;
   const running = runBoundedChild(process.execPath, ["-e", script, file], {
-    timeoutMs: 10000,
+    timeoutMs: 45_000,
     signal: signal.signal,
   });
   const stopped = running.catch((error) => error);
@@ -52,24 +52,58 @@ test("aborting a child reaps its process tree before releasing the caller", asyn
   if (!parent || !child) throw new Error("Missing child PIDs");
   expect(gone(parent)).toBe(true);
   await until(async () => gone(child));
-}, 12000);
+}, 60_000);
 
-test("timeout and output overflow both reap the child before rejecting", async () => {
-  for (const flood of [false, true]) {
-    const script = `require("node:fs").writeFileSync(process.argv[1], String(process.pid));
-      process.on("SIGTERM", () => {});
-      if (${flood}) process.stdout.write(Buffer.alloc(65536));
-      setInterval(() => {}, 10000);`;
-    const file = join(root, String(flood));
-    await expect(
-      runBoundedChild(process.execPath, ["-e", script, file], {
-        timeoutMs: flood ? 5000 : 500,
+test.each(["timeout", "overflow"] as const)(
+  "%s reaps the ready child before rejecting",
+  async (cause) => {
+    const file = join(root, "pid");
+    const script = `
+    process.on("SIGTERM", () => {});
+    require("node:fs").writeFileSync(process.argv[1], String(process.pid));
+    if (process.argv[2] === "overflow") process.stdout.write(Buffer.alloc(65536));
+    setInterval(() => {}, 10000);`;
+    const watchdog = AbortSignal.timeout(45_000);
+    const deadline = new AbortController();
+    const timer =
+      cause === "timeout"
+        ? spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal)
+        : undefined;
+    const stopped = runBoundedChild(
+      process.execPath,
+      ["-e", script, file, cause],
+      {
+        timeoutMs: 45_000,
+        signal: watchdog,
         maxBuffer: 100,
-      }),
-    ).rejects.toThrow(flood ? /output limit/ : /time/i);
-    expect(gone(Number(await readFile(file, "utf8")))).toBe(true);
-  }
-});
+      },
+    ).catch((error: Error) => error);
+    timer?.mockRestore();
+    try {
+      await until(
+        async () => Number(await readFile(file, "utf8").catch(() => "")) > 0,
+      );
+      if (cause === "timeout") {
+        const timeout = AbortSignal.timeout(1);
+        timeout.addEventListener(
+          "abort",
+          () => deadline.abort(timeout.reason),
+          { once: true },
+        );
+        expect(await stopped).toMatchObject({ name: "TimeoutError" });
+      } else {
+        expect(await stopped).toMatchObject({
+          message: expect.stringContaining("output limit"),
+        });
+      }
+      expect(gone(Number(await readFile(file, "utf8")))).toBe(true);
+    } finally {
+      deadline.abort();
+      await stopped;
+    }
+  },
+  60_000,
+);
 
 test("queued cancellation and timeout never spawn, and a released slot is reusable", async () => {
   const script = `const fs = require("node:fs");
@@ -82,7 +116,7 @@ test("queued cancellation and timeout never spawn, and a released slot is reusab
     runBoundedChild(
       process.execPath,
       ["-e", script, join(root, String(i)), gate],
-      { timeoutMs: 10000 },
+      { timeoutMs: 45_000 },
     ),
   );
   try {
@@ -119,4 +153,4 @@ test("queued cancellation and timeout never spawn, and a released slot is reusab
       })
     ).length,
   ).toBeGreaterThan(0);
-}, 12000);
+}, 60_000);

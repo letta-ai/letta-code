@@ -1,5 +1,6 @@
 import { lstat, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
+import { resolveExecutableSearch } from "@/utils/package-manager-spawn";
 import { getPreferredUnixShell } from "@/utils/shell-context";
 import { singleFlight, waitWithSignal } from "@/utils/single-flight";
 
@@ -217,7 +218,8 @@ const pendingShellPaths = new Map<string, Promise<string | null>>();
 
 async function findWindowsShell(
   executable: string,
-  env: NodeJS.ProcessEnv,
+  directories: string[],
+  extensions: string,
   signal: AbortSignal,
 ): Promise<string | null> {
   if (isAbsolute(executable) || hasPathSeparator(executable)) {
@@ -225,11 +227,12 @@ async function findWindowsShell(
   }
   const names = [executable];
   if (!hasFileExtension(executable)) {
-    for (const extension of pathExtValue(env).split(";").filter(Boolean)) {
+    for (const extension of extensions.split(";").filter(Boolean)) {
       names.push(executable + extension);
     }
   }
-  for (const dir of pathEnvValue(env).split(";").filter(Boolean)) {
+  for (const dir of directories) {
+    if (!dir) continue;
     signal.throwIfAborted();
     const key = JSON.stringify([resolve(dir), names]);
     const info = await stat(dir, { bigint: true }).catch(() => null);
@@ -268,23 +271,26 @@ export async function selectAvailableShellLauncher(
 ): Promise<string[] | undefined> {
   if (platform !== "win32") return launchers[0];
 
+  const cwd = process.cwd();
+  const searchPath = pathEnvValue(env);
+  const extensions = pathExtValue(env);
+  const { directories } = resolveExecutableSearch(
+    { PATH: searchPath },
+    cwd,
+    platform,
+  );
   for (const launcher of launchers) {
     const executable = launcher[0];
     if (!executable) continue;
 
-    const key = JSON.stringify([
-      executable,
-      pathEnvValue(env),
-      pathExtValue(env),
-      process.cwd(),
-    ]);
+    const key = JSON.stringify([executable, searchPath, extensions, cwd]);
     const resolvedExecutable = await singleFlight(
       pendingShellPaths,
       key,
       () => {
         const signal = AbortSignal.timeout(2000);
         return waitWithSignal(
-          findWindowsShell(executable, env, signal),
+          findWindowsShell(executable, directories, extensions, signal),
           signal,
         );
       },

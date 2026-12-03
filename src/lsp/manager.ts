@@ -1,3 +1,4 @@
+import { open, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { runBoundedChild } from "@/utils/bounded-child";
@@ -21,6 +22,7 @@ interface ActiveServer {
   closing?: Promise<void>;
   client: LSPClient;
   documents: Map<string, number>;
+  reads: Map<string, SharedOperation<string | undefined>>;
   idle?: ReturnType<typeof setTimeout>;
   readers: number;
 }
@@ -52,6 +54,41 @@ function acquireServer(server: ActiveServer): ActiveServer {
   return server;
 }
 
+function closeDocument(server: ActiveServer, file: string) {
+  if (!server.documents.has(file)) return;
+  const uri = pathToFileURL(file).href;
+  server.client.didClose(uri);
+  server.documents.delete(file);
+  storeDiagnostics(server, uri, [], 0);
+}
+
+async function readDocument(
+  file: string,
+  size: number,
+  signal: AbortSignal,
+): Promise<string | undefined> {
+  const handle = await open(file, "r");
+  try {
+    const buffer = Buffer.allocUnsafe(size + 1);
+    let offset = 0;
+    while (offset < buffer.length) {
+      signal.throwIfAborted();
+      const { bytesRead } = await handle.read(
+        buffer,
+        offset,
+        buffer.length - offset,
+        offset,
+      );
+      if (!bytesRead) return buffer.toString("utf8", 0, offset);
+      offset += bytesRead;
+    }
+    return undefined;
+  } finally {
+    await handle.close();
+  }
+}
+
+const MAX_OPEN_DOCUMENTS = 16;
 const MAX_SERVERS = 8;
 const SERVER_IDLE_MS = 5 * 60_000;
 const preparations = new Map<string, SharedOperation<void>>();
@@ -134,24 +171,20 @@ export class LSPManager {
   }
 
   private async getOrStartServer(
-    filePath: string,
+    definition: LSPServerInfo,
     root: string,
+    key: string,
     signal?: AbortSignal,
   ): Promise<ActiveServer | null> {
     signal?.throwIfAborted();
     if (!this.enabled) return null;
-    const ext = path.extname(filePath).toLowerCase();
-    const definition = this.serverDefinitions.find((s) =>
-      s.extensions.includes(ext),
-    );
-    const command = definition?.command[0];
-    if (!definition || !command) return null;
-    const key = JSON.stringify([root, definition.id]);
+    const command = definition.command[0];
+    if (!command) return null;
     const existing = this.servers.get(key);
     if (existing?.closing) {
       if (signal) await waitWithSignal(existing.closing, signal);
       else await existing.closing;
-      return this.getOrStartServer(filePath, root, signal);
+      return this.getOrStartServer(definition, root, key, signal);
     }
     if (existing) return acquireServer(existing);
     let retiring: Promise<void> | undefined;
@@ -203,6 +236,7 @@ export class LSPManager {
             diagnosticBytes: 0,
             client,
             documents: new Map(),
+            reads: new Map(),
             readers: 0,
           };
           client.on(
@@ -241,25 +275,66 @@ export class LSPManager {
     changed: boolean,
     root = process.cwd(),
     signal?: AbortSignal,
-  ): Promise<void> {
-    if (!this.enabled) return;
-    const server = await this.getOrStartServer(filePath, root, signal);
-    if (!server) return;
+  ): Promise<boolean> {
+    if (!this.enabled) return false;
+    signal?.throwIfAborted();
+    const ext = path.extname(filePath).toLowerCase();
+    const definition = this.serverDefinitions.find((server) =>
+      server.extensions.includes(ext),
+    );
+    if (!definition) return false;
+    const key = JSON.stringify([root, definition.id]);
+    const absolutePath = path.resolve(root, filePath);
+    const info = await stat(absolutePath);
+    signal?.throwIfAborted();
+    if (!info.isFile() || info.size >= MAX_MESSAGE_BYTES) {
+      const active = this.servers.get(key);
+      if (active && !active.closing) closeDocument(active, absolutePath);
+      return false;
+    }
+    const server = await this.getOrStartServer(definition, root, key, signal);
+    if (!server) return false;
     try {
-      const absolutePath = path.resolve(root, filePath);
-      const version = server.documents.get(absolutePath);
-      if (version !== undefined && !changed) return;
-      const { readFile } = await import("node:fs/promises");
-      const text = await readFile(absolutePath, { encoding: "utf-8", signal });
-      const uri = pathToFileURL(absolutePath).href;
-      const current = server.documents.get(absolutePath);
-      if (current === undefined) {
-        server.client.didOpen(uri, this.getLanguageId(filePath), 1, text);
-        server.documents.set(absolutePath, 1);
-      } else if (changed) {
-        server.client.didChange(uri, current + 1, text);
-        server.documents.set(absolutePath, current + 1);
+      let version = server.documents.get(absolutePath);
+      if (version === undefined || changed) {
+        const text = await joinOperation(
+          server.reads,
+          absolutePath,
+          signal,
+          (shared) => readDocument(absolutePath, info.size, shared),
+        );
+        version = server.documents.get(absolutePath);
+        if (text === undefined) {
+          closeDocument(server, absolutePath);
+          return false;
+        }
+        const uri = pathToFileURL(absolutePath).href;
+        if (version === undefined) {
+          if (server.documents.size >= MAX_OPEN_DOCUMENTS) {
+            const oldest = server.documents.keys().next().value;
+            if (oldest !== undefined) closeDocument(server, oldest);
+          }
+          version = 1;
+          if (
+            !server.client.didOpen(
+              uri,
+              this.getLanguageId(filePath),
+              version,
+              text,
+            )
+          )
+            return false;
+        } else if (changed) {
+          version++;
+          if (!server.client.didChange(uri, version, text)) {
+            closeDocument(server, absolutePath);
+            return false;
+          }
+        }
       }
+      server.documents.delete(absolutePath);
+      server.documents.set(absolutePath, version);
+      return true;
     } finally {
       if (--server.readers === 0 && this.servers.get(server.key) === server) {
         server.idle = setTimeout(() => {

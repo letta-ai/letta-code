@@ -60,7 +60,10 @@ export async function read_lsp(args: ReadLSPArgs): Promise<ReadLSPResult> {
       ? args.file_path
       : path.default.resolve(userCwd, args.file_path);
 
-    await lspManager.touchFile(resolvedPath, false, userCwd, args.signal);
+    if (
+      !(await lspManager.touchFile(resolvedPath, false, userCwd, args.signal))
+    )
+      return result;
 
     await delay(100, undefined, { signal: args.signal });
 

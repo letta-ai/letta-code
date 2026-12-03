@@ -1,5 +1,14 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
+import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import {
+  access,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -31,7 +40,7 @@ import {
 import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
-import { waitWithSignal } from "@/utils/single-flight";
+import { singleFlight, waitWithSignal } from "@/utils/single-flight";
 import { LISTENER_CONNECTION_ENV } from "@/utils/subagent-launch-marker";
 import { applyMemoryGitIdentityEnv } from "./memory-git-identity";
 import { getRipgrepBinDir } from "./ripgrep-manager.js";
@@ -166,19 +175,20 @@ export function getLettaShimDir(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(tmpdir(), SHELL_SHIM_DIR_NAME);
 }
 
-let pendingShim:
-  | {
-      file: string;
-      content: string;
-      ready: Promise<string>;
-      publication: Promise<string>;
-    }
-  | undefined;
-let installedShim: { file: string; content: string; stamp: string } | undefined;
+const pendingShims = new Map<string, Promise<string>>();
+let installedShim: { file: string; stamp: string } | undefined;
 
 async function shimStamp(file: string): Promise<string> {
+  if (process.platform !== "win32") await access(file, constants.X_OK);
   const info = await stat(file, { bigint: true });
-  return [info.dev, info.ino, info.mode, info.mtimeNs, info.size].join(":");
+  return [
+    info.dev,
+    info.ino,
+    info.mode,
+    info.mtimeNs,
+    info.ctimeNs,
+    info.size,
+  ].join(":");
 }
 
 async function publishShim(
@@ -188,18 +198,14 @@ async function publishShim(
   signal: AbortSignal,
 ): Promise<string> {
   const stamp = await shimStamp(file).catch(() => "");
-  if (
-    installedShim?.file === file &&
-    installedShim.content === content &&
-    installedShim.stamp === stamp
-  )
+  if (installedShim?.file === file && installedShim.stamp === stamp)
     return shimDir;
   if (
     stamp &&
     (await readFile(file, { encoding: "utf8", signal }).catch(() => null)) ===
       content
   ) {
-    installedShim = { file, content, stamp };
+    installedShim = { file, stamp };
     return shimDir;
   }
   await mkdir(shimDir, { recursive: true });
@@ -209,7 +215,7 @@ async function publishShim(
     const newStamp = await shimStamp(temporary);
     signal.throwIfAborted();
     await rename(temporary, file);
-    installedShim = { file, content, stamp: newStamp };
+    installedShim = { file, stamp: newStamp };
     return shimDir;
   } finally {
     await rm(temporary, { force: true });
@@ -224,9 +230,7 @@ export async function ensureLettaShimDir(
 ): Promise<string | null> {
   if (!invocation.command) return null;
 
-  const shimDir = getLettaShimDir();
   const win = process.platform === "win32";
-  const file = path.join(shimDir, win ? "letta.cmd" : "letta");
   let content: string;
   if (win) {
     const quote = (arg: string) => `"${arg.replaceAll('"', '""')}"`;
@@ -241,23 +245,13 @@ export async function ensureLettaShimDir(
         : "";
     content = `#!/bin/sh\n${electronEnv}exec ${command} "$@"\n`;
   }
-  if (pendingShim?.file === file && pendingShim.content === content)
-    return pendingShim.ready;
-  const signal = AbortSignal.timeout(5000);
-  const previous = pendingShim?.publication;
-  const write = (async () => {
-    await previous?.catch(() => undefined);
-    signal.throwIfAborted();
-    return publishShim(shimDir, file, content, signal);
-  })();
-  const ready = waitWithSignal(write, signal);
-  const entry = { file, content, ready, publication: write };
-  pendingShim = entry;
-  const clear = () => {
-    if (pendingShim === entry) pendingShim = undefined;
-  };
-  void write.then(clear, clear);
-  return ready;
+  const digest = createHash("sha256").update(content).digest("hex");
+  const shimDir = path.join(getLettaShimDir(), digest);
+  const file = path.join(shimDir, win ? "letta.cmd" : "letta");
+  return singleFlight(pendingShims, file, () => {
+    const signal = AbortSignal.timeout(5000);
+    return waitWithSignal(publishShim(shimDir, file, content, signal), signal);
+  });
 }
 
 const LETTA_CLOUD_MEMFS_GIT_BASE_URL = "https://api.letta.com";

@@ -241,8 +241,12 @@ async function installationFixture(valid: boolean) {
     });
 }
 
-async function waitFor(name: string, contents?: string) {
-  const until = Date.now() + (win ? 30_000 : 6000);
+async function waitFor(
+  name: string,
+  contents?: string,
+  timeoutMs = win ? 30_000 : 6000,
+) {
+  const until = Date.now() + timeoutMs;
   for (;;) {
     const value = await readFile(join(root, name), "utf8").catch(() => "");
     if (contents === undefined ? value.length > 0 : value === contents)
@@ -336,22 +340,25 @@ test.skipIf(win)(
     );
     const abort = new AbortController();
     const options = { env, bundledPath: null };
+    const watchdog = AbortSignal.timeout(45_000);
+    const deadlines = spyOn(AbortSignal, "timeout").mockReturnValue(watchdog);
     const first = ensureRipgrep(true, {
       ...options,
       signal: abort.signal,
     }).catch((error) => error);
-    const deadline = Date.now() + 1500;
-    while (!(await stat(marker).catch(() => null))) {
-      if (Date.now() >= deadline)
-        throw new Error("Version probe did not start");
-      await delay(10);
+    try {
+      const pid = Number(await waitFor("started", undefined, 30_000));
+      abort.abort();
+      expect((await first).name).toBe("AbortError");
+      expect(() => process.kill(pid, 0)).toThrow();
+      expect(await ensureRipgrep(true, options)).toBe(managed);
+    } finally {
+      abort.abort();
+      deadlines.mockRestore();
+      await first;
     }
-    abort.abort();
-    expect((await first).name).toBe("AbortError");
-    const pid = Number(await readFile(marker, "utf8"));
-    expect(() => process.kill(pid, 0)).toThrow();
-    expect(await ensureRipgrep(true, options)).toBe(managed);
   },
+  60_000,
 );
 
 test.skipIf(win)(

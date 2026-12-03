@@ -15,6 +15,27 @@ import type {
 
 export const MAX_MESSAGE_BYTES = 8 * 1024 * 1024;
 
+function fitsJsonText(text: string, budget: number): boolean {
+  if (text.length * 6 <= budget) return true;
+  let bytes = Buffer.byteLength(text);
+  if (bytes > budget) return false;
+  for (const char of text) {
+    const code = char.charCodeAt(0);
+    if (code < 32) {
+      bytes +=
+        code === 8 || code === 9 || code === 10 || code === 12 || code === 13
+          ? 1
+          : 5;
+    } else if (char === '"' || char === "\\") {
+      bytes++;
+    } else if (char.length === 1 && code >= 0xd800 && code <= 0xdfff) {
+      bytes += 3;
+    }
+    if (bytes > budget) return false;
+  }
+  return true;
+}
+
 export interface LSPClientOptions {
   serverID: string;
   server: LSPServerProcess;
@@ -181,9 +202,9 @@ export class LSPClient extends EventEmitter {
   }
 
   private sendMessage(message: JsonRpcRequest | JsonRpcNotification): void {
+    if (this.stopped) throw new Error("LSP server closed");
     const content = JSON.stringify(message);
     const size = Buffer.byteLength(content);
-    if (this.stopped) throw new Error("LSP server closed");
     if (size + this.stdin.writableLength > MAX_MESSAGE_BYTES)
       throw new Error("LSP input exceeds the limit");
     const header = `Content-Length: ${size}\r\n\r\n`;
@@ -216,38 +237,43 @@ export class LSPClient extends EventEmitter {
     return result;
   }
 
+  private sendDocument(
+    method: string,
+    text: string,
+    params: (text: string) => unknown,
+  ): boolean {
+    if (!this.initialized || this.stopped) return false;
+    const message: JsonRpcNotification = {
+      jsonrpc: "2.0",
+      method,
+      params: params(""),
+    };
+    const budget =
+      MAX_MESSAGE_BYTES -
+      this.stdin.writableLength -
+      Buffer.byteLength(JSON.stringify(message));
+    if (!fitsJsonText(text, budget)) return false;
+    message.params = params(text);
+    this.sendMessage(message);
+    return true;
+  }
+
   didOpen(
     uri: string,
     languageId: string,
     version: number,
     text: string,
-  ): void {
-    if (!this.initialized) return;
-
-    this.sendNotification("textDocument/didOpen", {
-      textDocument: {
-        uri,
-        languageId,
-        version,
-        text,
-      },
-    });
+  ): boolean {
+    return this.sendDocument("textDocument/didOpen", text, (content) => ({
+      textDocument: { uri, languageId, version, text: content },
+    }));
   }
 
-  didChange(uri: string, version: number, text: string): void {
-    if (!this.initialized) return;
-
-    this.sendNotification("textDocument/didChange", {
-      textDocument: {
-        uri,
-        version,
-      },
-      contentChanges: [
-        {
-          text,
-        },
-      ],
-    });
+  didChange(uri: string, version: number, text: string): boolean {
+    return this.sendDocument("textDocument/didChange", text, (content) => ({
+      textDocument: { uri, version },
+      contentChanges: [{ text: content }],
+    }));
   }
 
   didClose(uri: string): void {

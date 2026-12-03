@@ -1,8 +1,11 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { runWithRuntimeContext } from "@/runtime-context";
+import { read_lsp } from "@/tools/impl/read-lsp";
+import { MAX_MESSAGE_BYTES } from "./client";
 import { lspManager } from "./manager";
 
 let root: string;
@@ -106,6 +109,7 @@ test("two project roots share a missing server installation and reap npm on canc
   );
   const other = join(root, "other");
   await mkdir(other);
+  await writeFile(join(other, "main.py"), "x = 2");
   const abort = new AbortController();
   const reads = [root, other].map((cwd) =>
     lspManager
@@ -137,7 +141,7 @@ test("rejecting an oversized LSP frame reaps the server and permits a fresh star
   for (const pid of pids) expect(() => process.kill(Number(pid), 0)).toThrow();
 });
 
-test("a shared server decodes fragmented UTF-8 diagnostics, receives one didOpen, and exits on shutdown", async () => {
+async function protocolServer(onMessage: string, beforeReply = "") {
   await executable(
     "pyright-langserver",
     `
@@ -160,7 +164,18 @@ test("a shared server decodes fragmented UTF-8 diagnostics, receives one didOpen
         if (buffer.length<next) return;
         const msg=JSON.parse(buffer.toString("utf8",end+4,next));
         buffer=buffer.subarray(next);
+        ${beforeReply}
         if (msg.method==="initialize" || msg.method==="shutdown") send({id:msg.id,result:{}});
+        ${onMessage}
+      }
+    });
+    fs.writeFileSync(root+"/server",String(process.pid));
+  `,
+  );
+}
+
+test("a shared server decodes fragmented UTF-8 diagnostics, receives one didOpen, and exits on shutdown", async () => {
+  await protocolServer(`
         if (msg.method==="textDocument/didOpen") {
           fs.appendFileSync(root+"/opens", "x");
           for (const name of ["old", "recent"]) {
@@ -168,11 +183,7 @@ test("a shared server decodes fragmented UTF-8 diagnostics, receives one didOpen
           }
           send({method:"textDocument/publishDiagnostics", params:{uri:msg.params.textDocument.uri,diagnostics:[{message:"café",range:{start:{line:0,character:0},end:{line:0,character:1}}}]}});
         }
-      }
-    });
-    fs.writeFileSync(root+"/server",String(process.pid));
-  `,
-  );
+  `);
   await writeFile(join(root, "main.py"), "x = 'é'");
   await Promise.all(
     Array.from({ length: 20 }, () =>
@@ -196,3 +207,83 @@ test("a shared server decodes fragmented UTF-8 diagnostics, receives one didOpen
   await lspManager.shutdown();
   expect(() => process.kill(pid, 0)).toThrow();
 });
+
+test("a ranged Read skips LSP startup for an oversized document", async () => {
+  await executable(
+    "pyright-langserver",
+    'require("node:fs").appendFileSync(process.env.LSP_TEST_DIR + "/probe", "x"); process.exit(1)',
+  );
+  process.env.LETTA_DISABLE_LSP_DOWNLOAD = "1";
+  const file = join(root, "large.py");
+  await writeFile(file, "first line\n".padEnd(MAX_MESSAGE_BYTES, "x"));
+  const result = await runWithRuntimeContext({ workingDirectory: root }, () =>
+    read_lsp({ file_path: file, limit: 1 }),
+  );
+  expect(result.content).toContain("1\tfirst line");
+  expect(await Bun.file(join(root, "probe")).exists()).toBe(false);
+});
+
+test("a file growing during startup is never sent truncated, and oversized escaped text never reaches the wire", async () => {
+  await protocolServer(
+    `
+    if (msg.method==="textDocument/didOpen" || msg.method==="textDocument/didChange")
+      fs.appendFileSync(root+"/sent", msg.method + "\\n");
+  `,
+    'if(msg.method==="initialize") fs.truncateSync(root+"/main.py", 16*1024*1024);',
+  );
+  expect(await lspManager.touchFile("main.py", false, root)).toBe(false);
+  const file = join(root, "main.py");
+  const oversized = "\u0001".repeat(Math.ceil(MAX_MESSAGE_BYTES / 6));
+  const encode = spyOn(JSON, "stringify");
+  try {
+    await writeFile(file, oversized);
+    expect(await lspManager.touchFile(file, false, root)).toBe(false);
+    await writeFile(file, "é".repeat(1_500_000));
+    expect(await lspManager.touchFile(file, false, root)).toBe(true);
+    await writeFile(file, oversized);
+    expect(await lspManager.touchFile(file, true, root)).toBe(false);
+    expect(
+      encode.mock.calls.some(
+        ([value]) =>
+          value === oversized ||
+          value?.params?.textDocument?.text === oversized ||
+          value?.params?.contentChanges?.[0]?.text === oversized,
+      ),
+    ).toBe(false);
+  } finally {
+    encode.mockRestore();
+  }
+  await lspManager.shutdown();
+  expect(await readFile(join(root, "sent"), "utf8")).toBe(
+    "textDocument/didOpen\n",
+  );
+});
+
+test("a busy server closes the least recently used document and reopens it at version one", async () => {
+  await protocolServer(`
+    if (msg.method.startsWith("textDocument/")) {
+      const doc = msg.params.textDocument;
+      fs.appendFileSync(root+"/docs", JSON.stringify([msg.method.slice("textDocument/".length), doc.uri.split("/").pop(), doc.version])+"\\n");
+    }
+  `);
+  for (let i = 0; i < 16; i++) {
+    await writeFile(join(root, i + ".py"), "x = 1");
+    await lspManager.touchFile(i + ".py", false, root);
+  }
+  await lspManager.touchFile("0.py", false, root);
+  await lspManager.touchFile("main.py", false, root);
+  await lspManager.touchFile("1.py", false, root);
+  await lspManager.touchFile("0.py", true, root);
+  await lspManager.shutdown();
+  const events = (await readFile(join(root, "docs"), "utf8"))
+    .trim()
+    .split("\n")
+    .map((line) => JSON.parse(line));
+  expect(events.slice(16)).toEqual([
+    ["didClose", "1.py", null],
+    ["didOpen", "main.py", 1],
+    ["didClose", "2.py", null],
+    ["didOpen", "1.py", 1],
+    ["didChange", "0.py", 2],
+  ]);
+}, 30_000);

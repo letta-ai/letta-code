@@ -2,16 +2,26 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import * as childProcess from "node:child_process";
 import { execFile } from "node:child_process";
 import {
+  constants,
   existsSync,
   mkdtempSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { copyFile, readFile, realpath, stat, symlink } from "node:fs/promises";
+import {
+  access,
+  chmod,
+  copyFile,
+  readFile,
+  realpath,
+  stat,
+  symlink,
+} from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
+import { promisify } from "node:util";
 import {
   __orgCredentialsTestUtils,
   activateOrgCredentials,
@@ -438,10 +448,9 @@ test("Bash and exec_command share a cold probe and pass the same PATH, shim argu
         userCwd: dir,
         strict: mode === "1",
       });
-      expect(actual.path.split(delimiter).slice(0, 2)).toEqual([
-        getLettaShimDir(),
-        dir,
-      ]);
+      const [shim, managed] = actual.path.split(delimiter);
+      expect(dirname(shim)).toBe(getLettaShimDir());
+      expect(managed).toBe(dir);
       if (!win) {
         await runWithRuntimeContext({ workingDirectory: dir }, () =>
           exec_command({
@@ -504,13 +513,70 @@ test("concurrent shim preparation preserves its arguments, reuses the file, and 
     writeFileSync(file, "a different command");
     await ensureLettaShimDir(invocation);
     expect(await readFile(file, "utf8")).toBe(initial);
-    await ensureLettaShimDir({ ...invocation, args: ["updated"] });
-    expect(await readFile(file, "utf8")).toContain("updated");
+    if (process.platform !== "win32") {
+      await chmod(file, 0o644);
+      expect(await ensureLettaShimDir(invocation)).toBe(dir);
+      await access(file, constants.X_OK);
+      expect(await readFile(file, "utf8")).toBe(initial);
+    }
   } finally {
     if (config === undefined) delete process.env.LETTA_CONFIG_DIR;
     else process.env.LETTA_CONFIG_DIR = config;
     if (sandbox === undefined) delete process.env.LETTA_SANDBOX;
     else process.env.LETTA_SANDBOX = sandbox;
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("each returned shell PATH keeps its invocation after another shim is published", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "shell-invocation-"));
+  tempDirs.push(dir);
+  const script = join(dir, "args.cjs");
+  writeFileSync(
+    script,
+    "process.stdout.write(JSON.stringify(process.argv.slice(2)))",
+  );
+  const overrides = {
+    PATH: dir,
+    LETTA_CODE_BIN: process.execPath,
+    LETTA_CODE_BIN_ARGS_JSON: "",
+    LETTA_CONFIG_DIR: dir,
+    LETTA_SANDBOX: "1",
+  };
+  const saved = Object.fromEntries(
+    Object.keys(overrides).map((key) => [key, process.env[key]]),
+  );
+  try {
+    Object.assign(process.env, overrides);
+    const prepare = (arg: string) => {
+      process.env.LETTA_CODE_BIN_ARGS_JSON = JSON.stringify([script, arg]);
+      return getShellEnv();
+    };
+    const envs = await Promise.all([
+      prepare("first"),
+      prepare("second"),
+      prepare("first"),
+    ]);
+    const win = process.platform === "win32";
+    const results = await Promise.all(
+      envs.map(async (env) => {
+        const { stdout } = await promisify(execFile)(
+          win ? process.env.ComSpec || "cmd.exe" : "/bin/sh",
+          win ? ["/d", "/c", "letta suffix"] : ["-c", "letta suffix"],
+          { cwd: dir, env },
+        );
+        return JSON.parse(stdout);
+      }),
+    );
+    expect(results).toEqual([
+      ["first", "suffix"],
+      ["second", "suffix"],
+      ["first", "suffix"],
+    ]);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
   }
 });

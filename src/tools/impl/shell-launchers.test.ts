@@ -4,11 +4,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { selectAvailableShellLauncher } from "./shell-launchers";
 
-test("Windows shell lookup coalesces without sharing arguments and follows PATH, PATHEXT and directory changes", async () => {
+test("Windows shell lookup coalesces without sharing arguments and follows quoted semicolon PATH entries, PATHEXT and directory changes", async () => {
   const root = await mkdtemp(join(tmpdir(), "shell-path-"));
-  const first = join(root, "first");
+  const first = join(root, "first;bin");
   const second = join(root, "second");
-  const env = { PATH: [first, second].join(";"), PATHEXT: ".EXE;.CMD" };
+  const env = { PATH: `"${first}";${second}`, PATHEXT: ".EXE;.CMD" };
   const lookup = (arg: string) =>
     selectAvailableShellLauncher(
       [
@@ -33,7 +33,7 @@ test("Windows shell lookup coalesces without sharing arguments and follows PATH,
     expect(await lookup("new")).toEqual([earlier, "new"]);
     env.PATHEXT = ".EXE";
     expect(await lookup("extension")).toEqual([initial, "extension"]);
-    env.PATH = first;
+    env.PATH = `"${first}"`;
     expect(await lookup("missing")).toEqual(["fallback", "missing"]);
     await rm(earlier);
     env.PATHEXT = ".CMD";
