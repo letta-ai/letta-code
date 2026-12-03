@@ -1,6 +1,7 @@
 # Agent
 
 Delegate a specific task with a verifiable finish line to a worker that can run on another computer. External harnesses use their own sessions and memory.
+On a connected desktop computer, harnesses with built-in computer use (such as Codex) can also operate local apps and signed-in browsers through their computer-use tools.
 
 Use SendAgentMessage to steer the worker. Continue your own work until the result arrives, then relay it to the user. Report pending work as still running.
 
