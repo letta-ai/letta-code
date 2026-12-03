@@ -16,6 +16,7 @@ export class FakeCodexTransport {
   onSteer?: (requestId: number) => boolean;
   completeBeforeTurnStartSettles = false;
   initializeError = false;
+  skillRootsErrorCode?: number;
   failNextTurns = 0;
   failure: Record<string, unknown> = {
     message: CAPACITY_MESSAGE,
@@ -98,7 +99,17 @@ export class FakeCodexTransport {
       if (this.account) this.reply(request.id, this.account);
       else this.send({ id: request.id, error: { message: "unknown method" } });
     }
-    if (method === "skills/extraRoots/set") this.reply(request.id, {});
+    if (method === "skills/extraRoots/set") {
+      if (this.skillRootsErrorCode === undefined) this.reply(request.id, {});
+      else
+        this.send({
+          id: request.id,
+          error: {
+            code: this.skillRootsErrorCode,
+            message: "Skill roots rejected",
+          },
+      });
+    }
     if (method === "model/list") {
       const params = request.params as Record<string, unknown>;
       const start = Number(params.cursor ?? 0);

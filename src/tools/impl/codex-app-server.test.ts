@@ -11,6 +11,32 @@ import { FakeCodexTransport } from "./codex-test-transport";
 
 beforeAll(() => settingsManager.initialize());
 afterEach(() => __resetCodexSessionsForTests());
+
+test("starts on older Codex versions that do not support extra skill roots", async () => {
+  const fake = new FakeCodexTransport();
+  fake.skillRootsErrorCode = -32601;
+  const handle = await startCodexTurn(
+    { prompt: "Work", parentAgentId: "p", cwd: "/", skillRoots: ["/skills"] },
+    { createTransport: () => fake.transport() },
+  );
+  fake.complete("finished");
+  expect(await handle.completion).toMatchObject({ success: true });
+});
+
+test("propagates unexpected extra skill root errors", async () => {
+  const fake = new FakeCodexTransport();
+  fake.skillRootsErrorCode = -32602;
+  await expect(
+    startCodexTurn(
+      { prompt: "Work", parentAgentId: "p", cwd: "/", skillRoots: ["/skills"] },
+      { createTransport: () => fake.transport() },
+    ),
+  ).rejects.toMatchObject({ code: -32602, message: "Skill roots rejected" });
+  expect(fake.requests.map(({ method }) => method)).not.toContain(
+    "thread/start",
+  );
+});
+
 describe("Codex app-server lifecycle", () => {
   test("starts a native thread and turn, then resolves completion", async () => {
     const fake = new FakeCodexTransport();
