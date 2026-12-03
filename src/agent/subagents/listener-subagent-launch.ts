@@ -9,7 +9,10 @@ import { parseCliToolList } from "@/permissions/cli";
 import { cliPermissions } from "@/permissions/cli-permissions-instance";
 import { sessionPermissions } from "@/permissions/session";
 import { getRuntimeContext, runWithRuntimeContext } from "@/runtime-context";
-import { subagentExecutionSettings } from "@/runtime-execution-settings";
+import {
+  RECALL_FORK_ENV,
+  subagentExecutionSettings,
+} from "@/runtime-execution-settings";
 import { SUBAGENT_NAME_ENV } from "@/utils/subagent-launch-marker";
 import {
   createSubagentConversation,
@@ -160,9 +163,10 @@ export async function launchAgentBackedListenerSubagent(
         cwd: options.cwd,
         mode: "unrestricted",
         settings: {
-          ...(narrowedTools.length && {
-            tools: [...new Set([...narrowedTools, ...options.extraTools])],
-          }),
+          ...(narrowedTools.length > 0 &&
+            env[RECALL_FORK_ENV] !== "1" && {
+              tools: [...new Set([...narrowedTools, ...options.extraTools])],
+            }),
           allowed_tools: parseCliToolList([...allowedTools].join(",")),
           disallowed_tools: cliPermissions.getDisallowedTools(),
           disable_memory_guard: false,

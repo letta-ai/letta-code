@@ -26,7 +26,10 @@ import {
   getRuntimeContext,
   runWithRuntimeContext,
 } from "@/runtime-context";
-import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
+import {
+  getRuntimeExecutionEnv,
+  RECALL_FORK_ENV,
+} from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
@@ -192,6 +195,7 @@ export function buildSubagentArgs(
   }
 
   if (
+    !(config.fork && type === "recall") &&
     config.allowedTools !== "all" &&
     Array.isArray(config.allowedTools) &&
     config.allowedTools.length > 0
@@ -359,6 +363,8 @@ async function executeSubagent(
           : allocateSubagentName(parentAgentName),
     });
 
+    delete childEnv[RECALL_FORK_ENV];
+    if (config.fork && type === "recall") childEnv[RECALL_FORK_ENV] = "1";
     if (config.dispatchWorker) childEnv[DISPATCH_WORKER_ENV] = "1";
     delete childEnv[SUBAGENT_CLOUD_OPTIONS_ENV];
     if (cloudOptions)
