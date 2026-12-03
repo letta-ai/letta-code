@@ -31,6 +31,7 @@ export async function launchAgentBackedListenerSubagent(
     environment?: string;
     launchProfile?: string;
     ephemeral: boolean;
+    fork: boolean;
     existingAgentId?: string;
     existingConversationId?: string;
     type: string;
@@ -160,9 +161,10 @@ export async function launchAgentBackedListenerSubagent(
         cwd: options.cwd,
         mode: "unrestricted",
         settings: {
-          ...(narrowedTools.length && {
-            tools: [...new Set([...narrowedTools, ...options.extraTools])],
-          }),
+          ...(narrowedTools.length > 0 &&
+            !options.fork && {
+              tools: [...new Set([...narrowedTools, ...options.extraTools])],
+            }),
           allowed_tools: parseCliToolList([...allowedTools].join(",")),
           disallowed_tools: cliPermissions.getDisallowedTools(),
           disable_memory_guard: false,
@@ -172,6 +174,10 @@ export async function launchAgentBackedListenerSubagent(
               : undefined,
           preload_skills: options.skills,
           ...subagentExecutionSettings(env),
+          ...(options.fork &&
+            narrowedTools.length > 0 && {
+              runtime_allowed_tools: narrowedTools,
+            }),
           transcript_path: env.TRANSCRIPT_PATH,
           memory_directory: env.MEMORY_DIR ?? env.LETTA_MEMORY_DIR,
         },

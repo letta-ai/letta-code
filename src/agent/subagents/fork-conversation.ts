@@ -17,13 +17,26 @@ export async function inheritForkToolset(
     agentId,
     parentConversationId,
   );
-  if (parentToolset === "auto") return;
-
-  settingsManager.setToolsetPreference(
+  if (parentToolset !== "auto") {
+    settingsManager.setToolsetPreference(
+      agentId,
+      parentToolset,
+      forkConversationId,
+    );
+  }
+  const clientPreferences = settingsManager.getClientPreferences(
     agentId,
-    parentToolset,
-    forkConversationId,
+    parentConversationId,
   );
+  if (clientPreferences.toolset) {
+    settingsManager.setClientPreferences(
+      agentId,
+      forkConversationId,
+      clientPreferences,
+    );
+  } else if (parentToolset === "auto") {
+    return;
+  }
   await settingsManager.flush();
 }
 
