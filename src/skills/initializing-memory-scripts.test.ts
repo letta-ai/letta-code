@@ -14,7 +14,7 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { renderSession } from "@/cli/subcommands/trajectories/review";
 import { appendJournalEntry } from "@/tools/workflow/journal";
-import { prepareHistory } from "./builtin/initializing-memory/scripts/prepare-history.mjs";
+import { prepareHistory } from "./builtin/letta/initializing-memory/scripts/prepare-history.mjs";
 
 const repoRoot = process.cwd();
 const scriptsDir = join(
