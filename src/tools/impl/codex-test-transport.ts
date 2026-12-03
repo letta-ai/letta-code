@@ -1,5 +1,5 @@
 import { PassThrough } from "node:stream";
-import type { CodexAppServerTransport } from "./codex-app-server";
+import type { CodexAppServerTransport } from "./codex-app-server-client";
 
 export const CAPACITY_MESSAGE =
   'unexpected status 409 Conflict: {"error":{"message":"No account capacity is available."}}';
@@ -11,6 +11,7 @@ export class FakeCodexTransport {
   readonly stdin = new PassThrough();
   private threadId = "thread-1";
   private turnId = "turn-1";
+  private turnCount = 0;
   steerRace = false;
   onSteer?: (requestId: number) => boolean;
   completeBeforeTurnStartSettles = false;
@@ -55,13 +56,13 @@ export class FakeCodexTransport {
     };
   }
 
-  complete(text = "done", items = true): void {
+  complete(text = "done", items = true, turnId = this.turnId): void {
     if (!items) {
       this.send({
         method: "item/completed",
         params: {
           threadId: this.threadId,
-          turnId: this.turnId,
+          turnId,
           item: { type: "agentMessage", text },
         },
       });
@@ -71,7 +72,7 @@ export class FakeCodexTransport {
       params: {
         threadId: this.threadId,
         turn: {
-          id: this.turnId,
+          id: turnId,
           status: "completed",
           items: items ? [{ type: "agentMessage", text }] : [],
         },
@@ -113,6 +114,7 @@ export class FakeCodexTransport {
       return;
     }
     if (method === "turn/start") {
+      this.turnId = `turn-${++this.turnCount}`;
       this.reply(request.id, {
         turn: { id: this.turnId, status: "inProgress", items: [] },
       });
