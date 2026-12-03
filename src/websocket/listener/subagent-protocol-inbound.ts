@@ -146,6 +146,13 @@ export function isSubagentMessageCommand(
   if (!hasValidControlBase(value) || value.type !== "subagent_message")
     return false;
   return (
+    (value.persist_status === undefined ||
+      typeof value.persist_status === "boolean") &&
+    (value.worker_session_id === undefined ||
+      (typeof value.worker_session_id === "string" &&
+        value.worker_session_id.trim().length > 0)) &&
+    (value.notify_parent_on_completion === undefined ||
+      typeof value.notify_parent_on_completion === "boolean") &&
     typeof value.message === "string" &&
     value.message.trim().length > 0 &&
     (value.tool_call_id === undefined ||
@@ -165,6 +172,12 @@ export function isSubagentStopCommand(
       !value.client_message_id.trim())
   )
     return false;
+  if (value.worker_session_id !== undefined)
+    return (
+      typeof value.worker_session_id === "string" &&
+      value.worker_session_id.trim().length > 0 &&
+      value.conversation === undefined
+    );
   if (value.conversation === undefined) return true;
   const scope = value.conversation as Record<string, unknown> | null;
   return Boolean(
