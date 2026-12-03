@@ -1,6 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
@@ -287,6 +287,16 @@ function git(cwd: string, args: string[]): string {
   ).trim();
 }
 
+let template: string;
+beforeAll(() => {
+  template = mkdtempSync(join(tmpdir(), "tui-"));
+  git(template, ["init", "-b", "main"]);
+  writeFileSync(join(template, "note.md"), "base\n", "utf8");
+  git(template, ["add", "note.md"]);
+  git(template, ["commit", "-m", "initial"]);
+});
+afterAll(() => removeTestDirWithLockRetry(template));
+
 describe("TUI memory sync waiting and exit behavior", () => {
   test("the embedded terminal advances after a bounded memory push and closes with a repair in flight", async () => {
     const home = mkdtempSync(join(tmpdir(), "letta-tui-memory-sync-"));
@@ -313,12 +323,8 @@ describe("TUI memory sync waiting and exit behavior", () => {
       }
       const remote = join(home, "remote.git");
       const memoryDir = join(home, ".letta", "agents", AGENT_ID, "memory");
-      mkdirSync(memoryDir, { recursive: true });
+      cpSync(template, memoryDir, { recursive: true });
       git(home, ["init", "--bare", remote]);
-      git(memoryDir, ["init", "-b", "main"]);
-      writeFileSync(join(memoryDir, "note.md"), "base\n", "utf8");
-      git(memoryDir, ["add", "note.md"]);
-      git(memoryDir, ["commit", "-m", "initial"]);
       git(memoryDir, ["remote", "add", "origin", remote]);
       git(memoryDir, ["push", "-u", "origin", "main"]);
 
@@ -397,12 +403,8 @@ describe("TUI memory sync waiting and exit behavior", () => {
     try {
       const remote = join(home, "remote.git");
       const memoryDir = join(home, ".letta", "agents", AGENT_ID, "memory");
-      mkdirSync(memoryDir, { recursive: true });
+      cpSync(template, memoryDir, { recursive: true });
       git(home, ["init", "--bare", remote]);
-      git(memoryDir, ["init", "-b", "main"]);
-      writeFileSync(join(memoryDir, "note.md"), "base\n", "utf8");
-      git(memoryDir, ["add", "note.md"]);
-      git(memoryDir, ["commit", "-m", "initial"]);
       git(memoryDir, ["remote", "add", "origin", remote]);
       git(memoryDir, ["push", "-u", "origin", "main"]);
       git(remote, ["symbolic-ref", "HEAD", "refs/heads/main"]);

@@ -5,7 +5,6 @@ import {
   generateSubagentId,
   getSnapshot as getSubagentSnapshot,
   getSubagentToolCount,
-  observeSubagentState,
   registerSubagent,
   registerSubagentAbortHook,
   updateSubagent,
@@ -17,12 +16,14 @@ import {
   type SubagentConfig,
   type SubagentMemoryScope,
 } from "@/agent/subagents";
-import {
-  waitForBackgroundSubagentAgentId,
-  waitForBackgroundSubagentLink,
-} from "@/agent/subagents/background-link";
+import { waitForBackgroundSubagentLink } from "@/agent/subagents/background-link";
 import { resolveEffectiveAgentId } from "@/agent/subagents/ephemeral-subagent";
 import { forkParentConversation } from "@/agent/subagents/fork-conversation";
+import {
+  type OpenSubagentStatusWriter,
+  SubagentLifecycle,
+  subagentTerminalSummary,
+} from "@/agent/subagents/lifecycle";
 import { spawnSubagent } from "@/agent/subagents/manager";
 import { formatSubagentError } from "@/agent/subagents/subagent-refusal";
 import { getBackend } from "@/backend";
@@ -71,8 +72,11 @@ import {
 } from "./process_manager.js";
 import { launchRemoteExternalCodingAgent } from "./remote-external-coding-agent";
 import { resolveLaunchComputer } from "./subagent-computer";
-import { createLaunchSubagentObserver } from "./subagent-persistence";
-import { buildBackgroundTaskAbortHook } from "./task-abort-hook.js";
+import { createLaunchSubagentPersistence } from "./subagent-persistence";
+import {
+  buildBackgroundTaskAbortHook,
+  waitForExternalWorkerStartup,
+} from "./task-abort-hook.js";
 import {
   applySubagentPreset,
   listSubagentTypes,
@@ -93,7 +97,7 @@ import {
   writeTaskTranscriptResult,
   writeTaskTranscriptStart,
 } from "./task-transcript";
-import { LIMITS, truncateByChars } from "./truncation.js";
+import { clampToolReturnText } from "./tool-return-clamp";
 
 interface TaskArgs extends Partial<SubagentLaunchArgs> {
   command?: "run" | "refresh";
@@ -111,7 +115,8 @@ export {
 } from "@/agent/subagents/background-link";
 
 export interface SpawnBackgroundSubagentTaskArgs {
-  observePersistedState?: () => Parameters<typeof observeSubagentState>[1];
+  lifecycle?: SubagentLifecycle;
+  openPersistence?: (subagentId: string) => OpenSubagentStatusWriter;
   taskId?: string;
   subagentType: string;
   config?: SubagentConfig;
@@ -119,6 +124,7 @@ export interface SpawnBackgroundSubagentTaskArgs {
   prompt: string;
   description: string;
   model?: string;
+  reasoningEffort?: string | null;
   systemPromptOverride?: string;
   toolCallId?: string;
   existingAgentId?: string;
@@ -182,9 +188,7 @@ async function resolveCompletionSummary(
     | undefined,
   result: { success: boolean; error?: string },
 ): Promise<string> {
-  if (!completionSummary) {
-    return defaultSummary;
-  }
+  if (!completionSummary) return defaultSummary;
 
   const resolved =
     typeof completionSummary === "function"
@@ -282,18 +286,42 @@ export function spawnBackgroundSubagentTask(
     runtimeScope: resolvedParentScope,
     actingUserId,
   };
+  const lifecycle =
+    args.lifecycle ??
+    new SubagentLifecycle({
+      taskId,
+      description,
+      openStatusWriter: args.openPersistence?.(subagentId),
+    });
+  lifecycle.attachDelivery({
+    onActive: () => updateSubagent(subagentId, { hasModelOutput: true }),
+    outputFile,
+    format: formatTaskNotificationFn,
+    deliver: shouldEmitCompletionNotification
+      ? (notification: string) =>
+          addToMessageQueueFn({
+            kind: "task_notification",
+            ...taskNotificationMessage(notification),
+            agentId: resolvedParentScope?.agentId,
+            conversationId: resolvedParentScope?.conversationId,
+            actingUserId: bgTask.actingUserId,
+            clientMessageIds: resolvedParentScope?.clientMessageIds,
+          })
+      : undefined,
+  });
+  bgTask.lifecycle = lifecycle;
   backgroundTasks.set(taskId, bgTask);
   registerSubagentAbortHook(
     subagentId,
     buildBackgroundTaskAbortHook(taskId, abortController),
   );
   writeTaskTranscriptStart(outputFile, description, subagentType);
-  openTaskProgressLog(subagentId, outputFile, resolvedParentScope?.agentId);
+  openTaskProgressLog(subagentId, outputFile, resolvedParentScope?.agentId, {
+    onModelOutput: () => lifecycle.handle({ type: "model_output" }),
+  });
   if (publishResult) serveTaskEvents(subagentId);
-  if (args.observePersistedState)
-    observeSubagentState(subagentId, args.observePersistedState());
   const parentAgentIdForSpawn = resolvedParentScope?.agentId;
-  const run = () =>
+  const run = (onSpawn?: () => void) =>
     spawnSubagentFn(
       subagentType,
       prompt,
@@ -314,6 +342,8 @@ export function spawnBackgroundSubagentTask(
       args.config,
       args.clientMessageId,
       args.cloudOptions,
+      onSpawn,
+      args.reasoningEffort,
     );
   const subagentExecution =
     args.timeoutMs === undefined
@@ -326,6 +356,7 @@ export function spawnBackgroundSubagentTask(
         );
   const settleBackgroundTask = async (outcome: {
     timedOut?: boolean;
+    partialOutput?: string;
     success: boolean;
     error?: string;
     agentId?: string;
@@ -336,15 +367,17 @@ export function spawnBackgroundSubagentTask(
     report?: string;
     totalTokens?: number;
     persistedState?: { agentId?: string; conversationId?: string };
-    buildNotificationResult: () => string;
+    header: string;
   }) => {
     if (bgTask.status !== "running") return;
-    const status = outcome.timedOut
-      ? "timed_out"
-      : outcome.success
-        ? "completed"
-        : "failed";
-    bgTask.status = status;
+    const terminal = lifecycle.settle({
+      success: outcome.success,
+      report: outcome.report ?? "",
+      error: outcome.error,
+      timedOut: outcome.timedOut,
+      stopped: abortController.signal.aborted,
+    });
+    bgTask.status = terminal.status === "stopped" ? "failed" : terminal.status;
     if (outcome.error) {
       bgTask.error = outcome.error;
     }
@@ -363,19 +396,16 @@ export function spawnBackgroundSubagentTask(
         ...(publishResult ? { published: true } : {}),
         ...(publishResult && outcome.success
           ? {
-              result: truncateByChars(
-                outcome.report || "",
-                LIMITS.TASK_OUTPUT_CHARS,
-                "Task",
-                { workingDirectory: getCurrentWorkingDirectory() },
-              ).content,
+              result: clampToolReturnText(
+                lifecycle.assembledReport(),
+                `${taskId}-result`,
+              ),
             }
           : {}),
       },
       outcome.persistedState,
       outcome.report,
     );
-
     try {
       await onComplete?.({
         success: outcome.success,
@@ -394,26 +424,35 @@ export function spawnBackgroundSubagentTask(
           : String(callbackError);
       appendToOutputFile(outputFile, `[onComplete error] ${callbackMessage}\n`);
     }
-
     if (shouldEmitCompletionNotification) {
       const subagentSnapshot = getSubagentSnapshotFn();
       const subagentEntry = subagentSnapshot.agents.find(
         (agent) => agent.id === subagentId,
       );
       const durationMs = Math.max(0, Date.now() - bgTask.startTime.getTime());
-      const defaultSummary = `${displayType === "Dispatch" ? "Dispatch" : "Agent"} "${description}" ${status.replace("_", " ")}`;
+      const defaultSummary = subagentTerminalSummary(
+        description,
+        terminal.status,
+        displayType === "Dispatch" ? "Dispatch" : "Agent",
+      );
       const summary = await resolveCompletionSummary(
         defaultSummary,
         completionSummary,
         { success: outcome.success, error: outcome.error },
       );
 
-      const notificationXml = formatTaskNotificationFn({
-        taskId,
-        status,
+      lifecycle.deliverTerminal({
         summary,
-        result: outcome.buildNotificationResult(),
-        outputFile,
+        header: outcome.header,
+        error:
+          outcome.success || (terminal.status === "timed_out" && !outcome.error)
+            ? undefined
+            : formatSubagentError(
+                outcome.error || "Subagent execution failed",
+              ) +
+              (outcome.partialOutput
+                ? `\n\nPartial output:\n${outcome.partialOutput}`
+                : ""),
         usage: {
           ...(outcome.totalTokens !== undefined
             ? { totalTokens: outcome.totalTokens }
@@ -425,16 +464,7 @@ export function spawnBackgroundSubagentTask(
           durationMs,
         },
       });
-      addToMessageQueueFn({
-        kind: "task_notification",
-        ...taskNotificationMessage(notificationXml),
-        agentId: resolvedParentScope?.agentId,
-        conversationId: resolvedParentScope?.conversationId,
-        actingUserId: bgTask.actingUserId,
-        clientMessageIds: resolvedParentScope?.clientMessageIds,
-      });
     }
-
     runSubagentStopHooksFn(
       subagentType,
       subagentId,
@@ -444,7 +474,6 @@ export function spawnBackgroundSubagentTask(
       outcome.conversationId,
     ).catch(() => {});
   };
-
   const taskLifecycle = subagentExecution
     .then(async (result) => {
       closeTaskProgressLog(subagentId);
@@ -460,7 +489,6 @@ export function spawnBackgroundSubagentTask(
         result.success ? "success" : "error",
       );
       writeTaskTranscriptResult(outputFile, result, header);
-
       await settleBackgroundTask({
         success: result.success,
         error: result.error,
@@ -471,20 +499,13 @@ export function spawnBackgroundSubagentTask(
         durationMs: result.durationMs,
         report: result.report,
         totalTokens: result.totalTokens,
-        persistedState: args.observePersistedState
+        persistedState: args.openPersistence
           ? {
               agentId: result.agentId || existingAgentId,
               conversationId: result.conversationId || existingConversationId,
             }
           : undefined,
-        buildNotificationResult: () => {
-          const fullResult = result.success
-            ? `${header}\n\n${result.report || ""}`
-            : `${header}\n\n${formatSubagentError(result.error || "Subagent execution failed")}`;
-          return truncateByChars(fullResult, LIMITS.TASK_OUTPUT_CHARS, "Task", {
-            workingDirectory: getCurrentWorkingDirectory(),
-          }).content;
-        },
+        header,
       });
     })
     .catch(async (error) => {
@@ -493,7 +514,7 @@ export function spawnBackgroundSubagentTask(
         error instanceof Error ? error.message : String(error);
       const timedOut = error instanceof DispatchTimeout;
       const partialOutput = timedOut
-        ? readDispatchPartialOutput(outputFile)
+        ? await readDispatchPartialOutput(outputFile)
         : "";
       appendToOutputFile(
         outputFile,
@@ -505,24 +526,18 @@ export function spawnBackgroundSubagentTask(
         timedOut,
         agentId: existingAgentId,
         conversationId: existingConversationId,
-        buildNotificationResult: () => {
-          const header = buildTaskResultHeader(
-            subagentType,
-            subagentId,
-            {
-              agentId: existingAgentId ?? "",
-              conversationId: existingConversationId,
-            },
-            "error",
-          );
-          const details = partialOutput
-            ? `\n\nPartial output:\n${partialOutput}`
-            : "";
-          return `${header}\n\n${formatSubagentError(errorMessage)}${details}`;
-        },
+        partialOutput,
+        header: buildTaskResultHeader(
+          subagentType,
+          subagentId,
+          {
+            agentId: existingAgentId ?? "",
+            conversationId: existingConversationId,
+          },
+          "error",
+        ),
       });
     });
-
   const swallow = () => undefined;
   bgTask.completion = taskLifecycle.then(swallow, swallow);
   return { taskId, outputFile, subagentId };
@@ -543,7 +558,7 @@ export async function launchSubagent(
   if ("error" in resolvedSelection)
     return { success: false, error: resolvedSelection.error };
   const { selection } = resolvedSelection;
-  const { model, toolCallId, signal } = args;
+  const { model, reasoning_effort, toolCallId, signal } = args;
   if (
     args.client_message_id !== undefined &&
     (typeof args.client_message_id !== "string" ||
@@ -653,9 +668,9 @@ export async function launchSubagent(
         "dispatch");
   const cloud = parseTaskCloudOptions(resolvedComputer.computer, args.cloud);
   if ("error" in cloud) return { success: false, error: cloud.error };
-  const observePersistedState = args.notifyCaller
+  const openPersistence = args.notifyCaller
     ? undefined
-    : createLaunchSubagentObserver(
+    : createLaunchSubagentPersistence(
         resolvedParentScope,
         args,
         description,
@@ -700,6 +715,7 @@ export async function launchSubagent(
             forkContext: shouldForkTaskContext(args),
             description,
             model,
+            reasoningEffort: reasoning_effort,
             mcp: args.mcp,
             cloudOptions: cloud.options,
             toolCallId,
@@ -716,7 +732,7 @@ export async function launchSubagent(
               return spawnBackgroundSubagentTask({
                 ...task,
                 remoteFollower: true,
-                observePersistedState,
+                openPersistence,
               });
             },
           },
@@ -745,11 +761,10 @@ export async function launchSubagent(
         error: error instanceof Error ? error.message : String(error),
       };
     }
-
     const { taskId, outputFile, subagentId } = spawnBackgroundSubagentTask({
       subagentType: configName,
       config,
-      observePersistedState,
+      openPersistence,
       prompt: worker.prompt,
       description,
       model,
@@ -772,6 +787,7 @@ export async function launchSubagent(
             prompt,
             description,
             model,
+            reasoningEffort: reasoning_effort,
             parentAgentId,
             parentConversationId: resolvedParentScope?.conversationId,
             actingUserId: resolvedParentScope?.actingUserId,
@@ -779,31 +795,24 @@ export async function launchSubagent(
             cloudSkillRepositories,
             mcpReminder,
             signal: childSignal,
+            lifecycle: [...backgroundTasks.values()].find(
+              (task) => task.subagentId === workerSubagentId,
+            )?.lifecycle,
             onStarted: (agentId) =>
               updateSubagent(subagentId, { agentId, status: "running" }),
             ...externalWorkerProgressListeners(workerSubagentId),
           }),
       },
     });
-    let agentId: string | null = null;
-    const abortStartup = () =>
-      backgroundTasks.get(taskId)?.abortController?.abort(signal?.reason);
-    signal?.addEventListener("abort", abortStartup, { once: true });
-    try {
-      if (signal?.aborted) abortStartup();
-      agentId = await waitForBackgroundSubagentAgentId(
-        subagentId,
-        null,
-        signal,
-      );
-      signal?.throwIfAborted();
-    } finally {
-      signal?.removeEventListener("abort", abortStartup);
-    }
+    const agentId = await waitForExternalWorkerStartup(
+      taskId,
+      subagentId,
+      signal,
+    );
     const failed = getSubagentSnapshot().agents.find(
       (a) => a.id === subagentId && a.status === "error",
     );
-    if (args.notifyCaller && !agentId && failed) {
+    if (!agentId && failed) {
       const error = failed.error ?? `${configName} failed to start`;
       const code = classifyExternalCodingAgentStartupError(error);
       return { success: false, error, ...(code ? { error_code: code } : {}) };
@@ -854,6 +863,7 @@ export async function launchSubagent(
         parentConversationId,
         config,
         model,
+        reasoningEffort: isDispatch ? undefined : (reasoning_effort ?? null),
         signal: forkSignal,
       });
       forkSignal?.throwIfAborted();
@@ -895,8 +905,10 @@ export async function launchSubagent(
     prompt: inputPrompt,
     description,
     model,
+    reasoningEffort:
+      isDispatch || config.fork ? undefined : (reasoning_effort ?? null),
     toolCallId,
-    observePersistedState,
+    openPersistence,
     existingAgentId: effectiveAgentId,
     existingConversationId: effectiveConversationId,
     maxTurns: args.max_turns,

@@ -61,8 +61,11 @@ const options: StartListenerOptions = {
   onError() {},
 };
 
+const isWindows = process.platform === "win32";
+const SHELL_TEST_TIMEOUT_MS = isWindows ? 25_000 : 15_000;
+
 async function waitFor(condition: () => boolean, label: string) {
-  const deadline = Date.now() + 5_000;
+  const deadline = Date.now() + (isWindows ? 15_000 : 5_000);
   while (!condition()) {
     if (Date.now() > deadline) throw new Error(`Timed out waiting: ${label}`);
     await Bun.sleep(10);
@@ -116,28 +119,37 @@ afterEach(() => {
 
 const scope = { agentId: AGENT_ID, conversationId: CONVERSATION_ID };
 
-async function launchBackgroundWork(kind: "bash" | "monitor", script: string) {
+async function launchBackgroundWork(
+  kind: "bash" | "monitor",
+  script: string,
+  parentScope = scope,
+) {
   const command = `"${process.execPath}" "${script}"`;
   if (kind === "monitor") {
-    return (await monitor({ command, description: "wait", parentScope: scope }))
+    return (await monitor({ command, description: "wait", parentScope }))
       .taskId;
   }
   const result = await bash({
     command,
     run_in_background: true,
-    parentScope: scope,
+    parentScope,
   });
   return result.content[0]?.text.match(/bash_\d+/)?.[0];
 }
 
-test.each(["bash", "monitor"] as const)(
-  "a conversation with running %s stays held and is re-reported on reconnect",
-  async (kind) => {
+test.each([
+  ["bash", AGENT_ID],
+  ["monitor", AGENT_ID],
+  ["bash", null],
+  ["monitor", null],
+] as const)(
+  "a conversation with running %s (agent %s) stays held and is re-reported on reconnect",
+  async (kind, agentId) => {
     const { script, releaseFile } = writeWaitScript();
 
     const listener = createRuntime();
     setActiveRuntime(listener);
-    const runtimeKey = getConversationRuntimeKey(AGENT_ID, CONVERSATION_ID);
+    const runtimeKey = getConversationRuntimeKey(agentId, CONVERSATION_ID);
     let taskId: string | undefined;
     let turns = 0;
     installProcessEventRouting({
@@ -147,20 +159,23 @@ test.each(["bash", "monitor"] as const)(
       processQueuedTurn: async () => {
         turns += 1;
         if (turns > 1) return;
-        taskId = await launchBackgroundWork(kind, script);
+        taskId = await launchBackgroundWork(kind, script, {
+          agentId: agentId ?? CONVERSATION_ID,
+          conversationId: CONVERSATION_ID,
+        });
       },
     });
 
     try {
       const runtime = getOrCreateScopedRuntime(
         listener,
-        AGENT_ID,
+        agentId,
         CONVERSATION_ID,
       );
       addToMessageQueue({
         kind: "task_notification",
         text: "<task-notification>start</task-notification>",
-        agentId: AGENT_ID,
+        agentId: agentId ?? CONVERSATION_ID,
         conversationId: CONVERSATION_ID,
       });
       await waitFor(() => turns === 1 && taskId !== undefined, "first turn");
@@ -206,7 +221,7 @@ test.each(["bash", "monitor"] as const)(
       clearProcessServices(listener);
     }
   },
-  15_000,
+  SHELL_TEST_TIMEOUT_MS,
 );
 
 function writeWaitScript(): { script: string; releaseFile: string } {
@@ -265,41 +280,49 @@ async function holdConversationWithExecSession(script: string) {
   return { listener, runtimeKey, sessionId: sessionId as string };
 }
 
-test("a stopped exec_command session releases its held conversation", async () => {
-  const { script } = writeWaitScript();
-  const { listener, runtimeKey, sessionId } =
-    await holdConversationWithExecSession(script);
-  try {
-    expect(killBackgroundProcess(sessionId)).toBe(true);
-    await waitFor(
-      () => !listener.conversationRuntimes.has(runtimeKey),
-      "conversation eviction",
-    );
-  } finally {
-    clearProcessServices(listener);
-  }
-}, 15_000);
+test(
+  "a stopped exec_command session releases its held conversation",
+  async () => {
+    const { script } = writeWaitScript();
+    const { listener, runtimeKey, sessionId } =
+      await holdConversationWithExecSession(script);
+    try {
+      expect(killBackgroundProcess(sessionId)).toBe(true);
+      await waitFor(
+        () => !listener.conversationRuntimes.has(runtimeKey),
+        "conversation eviction",
+      );
+    } finally {
+      clearProcessServices(listener);
+    }
+  },
+  SHELL_TEST_TIMEOUT_MS,
+);
 
-test("an exec_command session that exits with its notification suppressed releases its held conversation", async () => {
-  const { script } = writeWaitScript();
-  const { listener, runtimeKey, sessionId } =
-    await holdConversationWithExecSession(script);
-  try {
-    const proc = backgroundProcesses.get(sessionId);
-    if (!proc) throw new Error("exec session missing");
-    await stopConversationBackground({
-      agentId: AGENT_ID,
-      conversationId: CONVERSATION_ID,
-    });
-    await waitFor(() => proc.status !== "running", "session exit");
-    await waitFor(
-      () => !listener.conversationRuntimes.has(runtimeKey),
-      "conversation eviction",
-    );
-  } finally {
-    clearProcessServices(listener);
-  }
-}, 15_000);
+test(
+  "an exec_command session that exits with its notification suppressed releases its held conversation",
+  async () => {
+    const { script } = writeWaitScript();
+    const { listener, runtimeKey, sessionId } =
+      await holdConversationWithExecSession(script);
+    try {
+      const proc = backgroundProcesses.get(sessionId);
+      if (!proc) throw new Error("exec session missing");
+      await stopConversationBackground({
+        agentId: AGENT_ID,
+        conversationId: CONVERSATION_ID,
+      });
+      await waitFor(() => proc.status !== "running", "session exit");
+      await waitFor(
+        () => !listener.conversationRuntimes.has(runtimeKey),
+        "conversation eviction",
+      );
+    } finally {
+      clearProcessServices(listener);
+    }
+  },
+  SHELL_TEST_TIMEOUT_MS,
+);
 
 test.each(["bash", "monitor"] as const)(
   "%s completion sends its queued notification before device status clears",
@@ -379,7 +402,7 @@ test.each(["bash", "monitor"] as const)(
       clearProcessServices(listener);
     }
   },
-  15_000,
+  SHELL_TEST_TIMEOUT_MS,
 );
 
 test.each([
@@ -461,6 +484,7 @@ test.each([
       clearProcessServices(listener);
     }
   },
+  isWindows ? 25_000 : 5_000,
 );
 
 test("retiring a listener prevents its finite monitor from enqueueing in a replacement", async () => {

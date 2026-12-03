@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { readdir, readFile, realpath, stat } from "node:fs/promises";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseFrontmatter } from "@/utils/frontmatter";
 import { resolveGlobalStateDir } from "@/utils/settings-path";
@@ -10,11 +10,15 @@ import { ALL_SKILL_SOURCES, type SkillSource } from "./skill-sources";
 function getBundledSkillsPath(): string {
   const thisDir = dirname(fileURLToPath(import.meta.url));
 
-  if (thisDir.includes("src/agent") || thisDir.includes("src\\agent")) {
+  if (basename(thisDir) === "agent" && basename(dirname(thisDir)) === "src") {
     return join(thisDir, "../skills/builtin");
   }
 
   return join(thisDir, "skills");
+}
+
+export function getSharedBuiltinSkillsDir(): string {
+  return join(getBundledSkillsPath(), "shared");
 }
 
 export type { SkillSource } from "./skill-sources";
@@ -155,8 +159,11 @@ export function getAgentSkillsDir(agentId: string): string {
 
 export async function getBundledSkills(): Promise<Skill[]> {
   const bundledPath = getBundledSkillsPath();
-  const result = await discoverSkillsFromDir(bundledPath, "bundled");
-  return result.skills;
+  const results = await Promise.all([
+    discoverSkillsFromDir(getSharedBuiltinSkillsDir(), "bundled"),
+    discoverSkillsFromDir(join(bundledPath, "letta"), "bundled"),
+  ]);
+  return results.flatMap(({ skills }) => skills);
 }
 
 async function discoverSkillsFromDir(

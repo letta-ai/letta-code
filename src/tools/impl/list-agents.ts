@@ -7,7 +7,7 @@ import {
 import { getRuntimeActingUserAttribution } from "@/runtime-context";
 import ListAgentsSchema from "@/tools/schemas/ListAgents.json";
 import { resolveNotificationScope } from "@/utils/task-notifications";
-import { persistedSubagentStatus } from "./subagent-persistence";
+import { backgroundTasks } from "./process_manager";
 
 function formatPage<T extends { subagent_id: string }>(
   rows: T[],
@@ -29,7 +29,7 @@ export async function list_agents({
 }: {
   limit?: number;
   cursor?: string;
-  status?: Exclude<PersistedSubagentStatus, "idle">;
+  status?: PersistedSubagentStatus;
 } = {}) {
   if (!Number.isInteger(limit) || limit < 1 || limit > 100) {
     throw new Error("ListAgents limit must be an integer between 1 and 100.");
@@ -39,7 +39,7 @@ export async function list_agents({
     !ListAgentsSchema.properties.status.enum.includes(status)
   ) {
     throw new Error(
-      "ListAgents status must be running, completed, failed, or stopped.",
+      "ListAgents status must be starting, running, idle, completed, failed, stopped, or timed_out.",
     );
   }
   const scope = resolveNotificationScope();
@@ -81,6 +81,12 @@ export async function list_agents({
     );
   }
 
+  const statuses = new Map(
+    [...backgroundTasks.values()].map((task) => [
+      task.subagentId,
+      task.lifecycle?.rowStatus,
+    ]),
+  );
   const rows = getSubagents()
     .filter(
       (agent) =>
@@ -91,7 +97,15 @@ export async function list_agents({
       subagent_id: agent.id,
       description: agent.description,
       subagent_type: agent.type,
-      status: persistedSubagentStatus(agent),
+      status:
+        statuses.get(agent.id) ??
+        (agent.stopOutcome?.kind === "stopped"
+          ? "stopped"
+          : agent.status === "error"
+            ? "failed"
+            : agent.status === "pending"
+              ? "starting"
+              : agent.status),
       agent_id: agent.agentId ?? null,
       conversation_id: agent.conversationId ?? null,
       created_at: new Date(agent.startTime).toISOString(),

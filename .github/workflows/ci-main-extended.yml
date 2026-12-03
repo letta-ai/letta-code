@@ -1,0 +1,77 @@
+name: Main extended
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-main-extended
+  cancel-in-progress: false
+
+jobs:
+  macos-unit:
+    uses: ./.github/workflows/ci-unit.yml
+    with:
+      platform: macos-15
+      runner: macos-15
+      shards: '[1, 2, 3, 4]'
+      total: 4
+      full: true
+    secrets: inherit
+
+  macos-package:
+    needs: macos-unit
+    if: success() || failure()
+    uses: ./.github/workflows/ci-package.yml
+    with:
+      runner: macos-15
+      package: macOS arm64
+    secrets: inherit
+
+  arm64-unit:
+    uses: ./.github/workflows/ci-unit.yml
+    with:
+      platform: ubuntu-24.04-arm
+      runner: ubuntu-24.04-arm
+      shards: '[1, 2, 3, 4]'
+      total: 4
+      full: true
+    secrets: inherit
+
+  arm64-package:
+    uses: ./.github/workflows/ci-package.yml
+    with:
+      runner: ubuntu-24.04-arm
+      package: Linux arm64
+    secrets: inherit
+
+  windows-unit:
+    uses: ./.github/workflows/ci-unit.yml
+    with:
+      platform: windows-latest
+      runner: windows-latest
+      shards: '[1, 2, 3, 4, 5, 6, 7, 8]'
+      total: 8
+      full: true
+    secrets: inherit
+
+  windows-package:
+    uses: ./.github/workflows/ci-package.yml
+    with:
+      runner: windows-latest
+      package: Windows x64
+    secrets: inherit
+
+  specialists:
+    uses: ./.github/workflows/ci-specialists.yml
+    with:
+      runner: ubuntu-latest
+      workers: true
+      update_chain: true
+      headless: true
+      extended: true
+      live: true
+    secrets: inherit

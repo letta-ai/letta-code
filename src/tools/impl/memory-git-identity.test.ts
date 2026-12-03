@@ -102,14 +102,14 @@ afterEach(async () => {
 });
 
 describe("memory git commit identity", () => {
-  test("primary agent scopes identity to memory and shared memory repos without overriding user code repos", () => {
+  test("primary agent scopes identity to memory and shared memory repos without overriding user code repos", async () => {
     const tempRoot = createTempDir("primary-scope-");
     const agentId = "agent-primary-123";
     settingsManager.setMemfsEnabled(agentId, true);
     process.env.AGENT_ID = agentId;
     process.env.AGENT_NAME = "Primary Agent";
 
-    const shellEnv = getShellEnv();
+    const shellEnv = await getShellEnv();
     expect(shellEnv.GIT_AUTHOR_NAME).toBeUndefined();
     expect(shellEnv.GIT_AUTHOR_EMAIL).toBeUndefined();
     expect(shellEnv.MEMORY_DIR).toBeDefined();
@@ -155,7 +155,7 @@ describe("memory git commit identity", () => {
     ).toBe("Human Developer <human@example.com>");
   });
 
-  test("subagent attributes memory, worktree, and shared commits to itself while preserving explicit --author and user code repo identity", () => {
+  test("subagent attributes memory, worktree, and shared commits to itself while preserving explicit --author and user code repo identity", async () => {
     const tempRoot = createTempDir("subagent-scope-");
     const parentAgentId = "agent-parent-100";
     const childAgentId = "agent-worker-456";
@@ -197,7 +197,7 @@ describe("memory git commit identity", () => {
     process.env.LETTA_PARENT_AGENT_ID = parentAgentId;
     process.env.MEMORY_DIR = worktreeDir;
 
-    const shellEnv = getShellEnv();
+    const shellEnv = await getShellEnv();
     const gitEnv = createIsolatedGitEnv(shellEnv, tempRoot);
 
     writeFileSync(join(parentMemoryDir, "direct.md"), "from child\n", "utf8");
@@ -245,7 +245,7 @@ describe("memory git commit identity", () => {
     ).toBe("Human Developer <human@example.com>");
   });
 
-  test("general subagent without MEMORY_DIR attributes parent memory commits to itself and sanitizes newlines", () => {
+  test("general subagent without MEMORY_DIR attributes parent memory commits to itself and sanitizes newlines", async () => {
     const tempRoot = createTempDir("general-subagent-scope-");
     const parentAgentId = "agent-parent-200";
     const childAgentId = "agent-general-777";
@@ -271,7 +271,7 @@ describe("memory git commit identity", () => {
     process.env.AGENT_NAME = "General\n[core]\n\tsshCommand = evil";
     process.env.LETTA_PARENT_AGENT_ID = parentAgentId;
 
-    const shellEnv = getShellEnv();
+    const shellEnv = await getShellEnv();
     expect(shellEnv.MEMORY_DIR).toBeUndefined();
     const gitEnv = createIsolatedGitEnv(shellEnv, tempRoot);
 

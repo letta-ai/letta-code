@@ -44,16 +44,19 @@ test("the configured Windows helper survives atomic checkout publication", async
       ),
     );
     if (process.platform === "win32") {
-      const credentials = execFileSync(
-        "git",
-        ["-C", directory, "credential", "fill"],
-        {
-          input: "protocol=https\nhost=example.test\n\n",
-          encoding: "utf8",
-          env: { ...buildNonInteractiveGitEnv(), GIT_CONFIG_NOSYSTEM: "1" },
-          timeout: 10_000,
-        },
-      );
+      const child = Bun.spawn(["git", "-C", directory, "credential", "fill"], {
+        stdin: new Blob(["protocol=https\nhost=example.test\n\n"]),
+        stdout: "pipe",
+        stderr: "pipe",
+        env: { ...buildNonInteractiveGitEnv(), GIT_CONFIG_NOSYSTEM: "1" },
+        timeout: 10_000,
+      });
+      const [exitCode, credentials, stderr] = await Promise.all([
+        child.exited,
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+      ]);
+      expect(exitCode, stderr).toBe(0);
       expect(credentials).toContain("username=letta");
       expect(credentials).toContain("password=test-token");
     }

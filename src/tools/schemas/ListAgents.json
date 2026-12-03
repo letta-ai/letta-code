@@ -15,7 +15,15 @@
     },
     "status": {
       "type": "string",
-      "enum": ["running", "completed", "failed", "stopped"],
+      "enum": [
+        "starting",
+        "running",
+        "idle",
+        "completed",
+        "failed",
+        "stopped",
+        "timed_out"
+      ],
       "description": "Only return subagents with this status."
     }
   },

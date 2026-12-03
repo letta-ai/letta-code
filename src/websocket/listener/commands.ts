@@ -639,7 +639,13 @@ async function handleInitCommand(
     throw new Error("No agent ID available for /init command");
   }
 
-  const { context: gitContext } = gatherInitGitContext();
+  const { context: gitContext } = await gatherInitGitContext(
+    getConversationWorkingDirectory(
+      conversationRuntime.listener,
+      agentId,
+      conversationRuntime.conversationId,
+    ),
+  );
   const memoryDir = settingsManager.isMemfsEnabled(agentId)
     ? getScopedMemoryFilesystemRoot(agentId)
     : undefined;

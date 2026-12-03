@@ -100,12 +100,15 @@ export async function handleTaskControlCommand(
     }
     const parent = getOrCreateScopedRuntime(runtime, agent_id, conversation_id);
     if (!sidebandOnly) markLocalTurnScope(parent);
+    const deviceId = connectionId
+      ? runtime.connections.get(connectionId)?.options.deviceId
+      : undefined;
     const response =
       command.type === "launch_subagent"
         ? await handleLaunchSubagentCommand(command, parent, connectionId)
         : command.type === "subagent_message"
-          ? await handleSubagentMessageCommand(command, parent)
-          : await handleSubagentStopCommand(command, parent);
+          ? await handleSubagentMessageCommand(command, parent, { deviceId })
+          : await handleSubagentStopCommand(command, parent, deviceId);
     sendReply(response);
   };
   if (

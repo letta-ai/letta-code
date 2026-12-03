@@ -74,7 +74,11 @@ export async function code_mode(args: CodeModeArgs) {
   } catch (error) {
     signal?.removeEventListener("abort", forwardAbort);
     return {
-      content: error instanceof Error ? error.message : String(error),
+      content: controller.signal.aborted
+        ? INTERRUPTED_BY_USER
+        : error instanceof Error
+          ? error.message
+          : String(error),
       status: "error",
     };
   }

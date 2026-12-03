@@ -131,13 +131,15 @@ export function installProcessEventRouting(params: {
   runtime._unsubscribeBackgroundProcessState =
     subscribeToBackgroundProcessState((scope) => {
       if (scope) {
+        const agentId =
+          scope.agentId === scope.conversationId ? null : scope.agentId;
         emitDeviceStatusIfOpen(runtime, {
-          agent_id: scope.agentId,
+          agent_id: agentId,
           conversation_id: scope.conversationId,
         });
         const conversationRuntime = getConversationRuntime(
           runtime,
-          scope.agentId,
+          agentId,
           scope.conversationId,
         );
         if (conversationRuntime) {
@@ -159,22 +161,22 @@ export function installProcessEventRouting(params: {
 
   setMessageQueueAdder((queuedMessage) => {
     if (!queuedMessage.agentId || !queuedMessage.conversationId) return;
+    const agentId =
+      queuedMessage.agentId === queuedMessage.conversationId
+        ? null
+        : queuedMessage.agentId;
     const key = getConversationRuntimeKey(
-      queuedMessage.agentId,
+      agentId,
       queuedMessage.conversationId,
     );
     if (
       isSidebandOnlyScope(runtime, key) ||
-      isRuntimeTeleportPending(
-        runtime,
-        queuedMessage.agentId,
-        queuedMessage.conversationId,
-      )
+      isRuntimeTeleportPending(runtime, agentId, queuedMessage.conversationId)
     )
       return;
     const targetRuntime = getOrCreateScopedRuntime(
       runtime,
-      queuedMessage.agentId,
+      agentId,
       queuedMessage.conversationId,
     );
     if (!targetRuntime?.queueRuntime) return;
@@ -186,7 +188,7 @@ export function installProcessEventRouting(params: {
       content: queuedMessage.content,
       actingUserId: queuedMessage.actingUserId,
       clientMessageIds: queuedMessage.clientMessageIds,
-      agentId: queuedMessage.agentId ?? targetRuntime.agentId ?? undefined,
+      agentId: agentId ?? undefined,
       conversationId:
         queuedMessage.conversationId ?? targetRuntime.conversationId,
     } as Omit<

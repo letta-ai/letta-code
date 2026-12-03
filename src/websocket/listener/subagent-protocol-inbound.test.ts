@@ -61,6 +61,7 @@ describe("launch_subagent protocol", () => {
     { args: [] },
     { args: { ...command.args, prompt: "" } },
     { args: { ...command.args, computer: 3 } },
+    { args: { ...command.args, reasoning_effort: 3 } },
     { args: { ...command.args, max_turns: 1.5 } },
     { args: { ...command.args, max_turns: -1 } },
     { args: { ...command.args, parentScope: { agentId: "someone-else" } } },
@@ -78,7 +79,7 @@ describe("launch_subagent protocol", () => {
     expect(isLaunchSubagentCommand({ ...command, ...fields })).toBe(false);
   });
   test.each([
-    { harness: "codex", fork_context: true },
+    { harness: "codex", fork_context: true, reasoning_effort: "xhigh" },
     { harness: "letta", subagent_type: "recall" },
     { subagent_type: "custom", fork_context: false },
   ])("accepts the current selection fields %j", (selection) => {
@@ -164,6 +165,9 @@ describe("subagent control protocol", () => {
         type: "subagent_message",
         message: "Continue",
         tool_call_id: "call-2",
+        persist_status: true,
+        worker_session_id: base.agent_id,
+        notify_parent_on_completion: false,
       }),
     ).toBe(true);
     expect(isSubagentStopCommand({ ...base, type: "subagent_stop" })).toBe(
@@ -177,6 +181,10 @@ describe("subagent control protocol", () => {
     { runtime: { agent_id: "", conversation_id: "conv-parent" } },
     { message: "" },
     { tool_call_id: 42 },
+    { persist_status: "true" },
+    { worker_session_id: 42 },
+    { worker_session_id: " " },
+    { notify_parent_on_completion: "false" },
   ])("rejects invalid message commands %#", (override) => {
     expect(
       isSubagentMessageCommand({

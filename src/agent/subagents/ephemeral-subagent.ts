@@ -1,5 +1,7 @@
 import { getCurrentAgentId } from "@/agent/context";
 import type { BackendMode } from "@/backend";
+import { getRuntimeContext } from "@/runtime-context";
+import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import {
   SUBAGENT_NAME_ENV,
   SUBAGENT_SUMMARY_ENV,
@@ -73,15 +75,16 @@ export function resolveEffectiveAgentId(
 ): string | undefined;
 export function resolveEffectiveAgentId(
   agentId: string | undefined,
-  env: NodeJS.ProcessEnv = process.env,
+  env = getRuntimeExecutionEnv(
+    process.env,
+    getRuntimeContext()?.executionSettings,
+  ),
 ): string | undefined {
   if (!agentId) return agentId;
   return resolveDetachedSubagentEnvAgentId(agentId, env) ?? agentId;
 }
 
-export function getEffectiveAgentId(
-  env: NodeJS.ProcessEnv = process.env,
-): string {
+export function getEffectiveAgentId(env?: NodeJS.ProcessEnv): string {
   return resolveEffectiveAgentId(getCurrentAgentId(), env);
 }
 

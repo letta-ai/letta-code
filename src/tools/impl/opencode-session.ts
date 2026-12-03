@@ -1,6 +1,7 @@
 import type { SubagentResult } from "@/agent/subagents";
 import { getCurrentSubagentDepth } from "@/agent/subagents/subagent-depth";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
+import { isRecord } from "@/utils/type-guards";
 import {
   type ExternalToolCallListener,
   type ExternalWorkerListeners,
@@ -14,7 +15,9 @@ interface OpenCodeTurnOptions {
   prompt: string;
   parentAgentId: string;
   cwd: string;
+  skillRoots?: string[];
   model?: string;
+  reasoningEffort?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
   resumeSessionId?: string;
@@ -42,6 +45,9 @@ interface Turn {
   onToolCall?: ExternalToolCallListener;
   onToolResult?: ExternalWorkerListeners["onToolResult"];
   seen: Set<string>;
+  reasoningEffort?: string;
+  onStarted?: () => void;
+  assistantMessageId?: string;
 }
 
 interface Session {
@@ -120,8 +126,19 @@ function onEvent(session: Session, event: OpenCodeEvent): void {
   const turn = session.active;
   if (!turn) return;
   const part = event.properties.part;
-  const sessionID = event.properties.sessionID ?? part?.sessionID;
+  const info = event.properties.info;
+  const sessionID =
+    event.properties.sessionID ?? part?.sessionID ?? info?.sessionID;
   if (sessionID !== session.id) return;
+  if (event.type === "message.updated" && info?.role === "assistant")
+    turn.assistantMessageId = info.id;
+  if (
+    event.type === "message.part.updated" &&
+    part?.messageID &&
+    part.messageID === turn.assistantMessageId &&
+    (part.type === "text" || part.type === "reasoning")
+  )
+    turn.onStarted?.();
   if (event.type === "permission.asked" || event.type === "question.asked") {
     dispose(
       session,
@@ -137,6 +154,7 @@ function onEvent(session: Session, event: OpenCodeEvent): void {
     part.state?.status !== "pending" &&
     !turn.seen.has(part.callID)
   ) {
+    turn.onStarted?.();
     turn.seen.add(part.callID);
     turn.onToolCall?.({
       id: part.callID,
@@ -163,6 +181,27 @@ function onEvent(session: Session, event: OpenCodeEvent): void {
   }
 }
 
+export function withOpenCodeSkillRoots(
+  roots: readonly string[],
+  config = "{}",
+): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(config);
+  } catch {
+    return config;
+  }
+  if (!isRecord(parsed)) return config;
+  const { skills } = parsed;
+  if (skills !== undefined && !isRecord(skills)) return config;
+  const paths = skills?.paths;
+  if (paths !== undefined && !Array.isArray(paths)) return config;
+  return JSON.stringify({
+    ...parsed,
+    skills: { ...skills, paths: [...new Set([...roots, ...(paths ?? [])])] },
+  });
+}
+
 async function createSession(
   options: OpenCodeTurnOptions,
   env: NodeJS.ProcessEnv,
@@ -170,6 +209,14 @@ async function createSession(
   const model = parseOpenCodeModel(options.model);
   const server = new OpenCodeServer(options.cwd, {
     ...env,
+    ...(options.skillRoots?.length
+      ? {
+          OPENCODE_CONFIG_CONTENT: withOpenCodeSkillRoots(
+            options.skillRoots,
+            env.OPENCODE_CONFIG_CONTENT || undefined,
+          ),
+        }
+      : {}),
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
     LETTA_PARENT_AGENT_ID: options.parentAgentId,
@@ -237,6 +284,7 @@ function submit(session: Session, turn: Turn, prompt: string): void {
       `/session/${session.id}/message`,
       {
         parts: [{ type: "text", text: prompt }],
+        variant: turn.reasoningEffort,
         ...(session.model ? { model: session.model } : {}),
         ...(session.mcpReminder ? { system: session.mcpReminder } : {}),
       },
@@ -249,6 +297,7 @@ function submit(session: Session, turn: Turn, prompt: string): void {
           if (reply.info.role !== "assistant")
             throw new Error("OpenCode returned no assistant result");
           const error = reply.info.error;
+          if (!error) turn.onStarted?.();
           finish(session, turn, {
             success: !error,
             error: error ? (error.data?.message ?? error.name) : undefined,
@@ -291,12 +340,17 @@ function start(session: Session, options: OpenCodeTurnOptions): Turn {
     startedAt: Date.now(),
     generation: 0,
     seen: new Set(),
+    reasoningEffort: options.reasoningEffort,
+    onStarted: () => {
+      turn.onStarted = undefined;
+      options.onStarted?.(session.id);
+    },
     onToolCall: options.onToolCall,
     onToolResult: options.onToolResult,
   };
   session.active = turn;
   submit(session, turn, options.prompt);
-  options.onStarted?.(session.id);
+  if (options.reasoningEffort === undefined) turn.onStarted?.();
   return turn;
 }
 

@@ -27,6 +27,7 @@ export interface SubagentState {
   description: string;
   prompt?: string;
   status: "pending" | "running" | "completed" | "error";
+  hasModelOutput?: boolean;
   agentId?: string | null;
   agentURL: string | null;
   conversationId?: string | null;
@@ -105,19 +106,6 @@ export function observeSubagentState(
   if (state) stateObservers.set(state, observer);
 }
 
-export function captureSubagentStop(id: string): () => void {
-  const state = store.agents.get(id);
-  const observer = state && stateObservers.get(state);
-  return () => {
-    if (!state || !observer) return;
-    const current = store.agents.get(id) ?? state;
-    observer({
-      ...current,
-      stopOutcome: { attempt: current.stopAttempts ?? 0, kind: "stopped" },
-    });
-  };
-}
-
 function observeStateChange(
   previous: SubagentState,
   next: SubagentState,
@@ -130,6 +118,7 @@ function observeStateChange(
   if (
     resultIdentity ||
     previous.status !== next.status ||
+    previous.hasModelOutput !== next.hasModelOutput ||
     previous.agentId !== next.agentId ||
     previous.conversationId !== next.conversationId ||
     previous.cancelPending !== next.cancelPending ||
