@@ -1,5 +1,7 @@
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 
+import { reminderAgeLines } from "@/utils/reminder-age";
+
 export type ScheduledTaskRecurrence =
   | { type: "one-off" }
   | { type: "recurring"; cron: string; fireNumber?: number };
@@ -14,6 +16,7 @@ export interface ScheduledTaskPromptInput {
   currentTime: Date;
   recurrence: ScheduledTaskRecurrence;
   prompt: string;
+  promptWrittenAt?: Date;
 }
 
 export interface ScheduledTaskPromptInfo {
@@ -171,6 +174,11 @@ export function formatScheduledTaskPrompt(
     "",
     AUTONOMOUS_NOTICE,
     "",
+    ...reminderAgeLines(
+      "Prompt",
+      input.promptWrittenAt?.getTime() ?? NaN,
+      input.currentTime.getTime(),
+    ),
     `Prompt: ${input.prompt}`,
   ];
   return `${SYSTEM_REMINDER_OPEN}\n${lines.join("\n")}\n${SYSTEM_REMINDER_CLOSE}`;
