@@ -102,7 +102,7 @@ async function releaseIfHeld(
   };
   if (opts.reapOnlyDeadOwner) return remove();
   for (;;) {
-    const marker = await acquireReapMarker(lockPath);
+    const marker = await acquireReapMarker(lockPath, payload);
     if (marker) {
       try {
         return await remove();
@@ -180,9 +180,10 @@ async function removeIfUnchanged(
 
 async function acquireReapMarker(
   lockPath: string,
+  reapPayload?: string,
 ): Promise<(() => Promise<void>) | null> {
   const reapPath = `${lockPath}.reap`;
-  const payload = await ownerRecord();
+  const payload = reapPayload ?? (await ownerRecord());
   if (await publishExclusive(reapPath, payload)) {
     return async () => {
       try {
