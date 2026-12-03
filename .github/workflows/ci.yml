@@ -138,10 +138,9 @@ jobs:
     if: needs.classify.outputs.run_heavy_ci == 'true'
     name: Unit / ${{ matrix.runner }} / ${{ matrix.shard }}
     runs-on: >-
-      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-          ((matrix.runner == 'macos-15' && 'depot-macos-15') ||
-           (matrix.runner == 'windows-latest' && 'depot-windows-2025')) ||
-          matrix.runner }}
+      ${{ matrix.runner == 'macos-15' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          'depot-macos-15' || matrix.runner }}
     timeout-minutes: ${{ matrix.runner == 'windows-latest' && 15 || 10 }}
     permissions:
       contents: read
@@ -185,10 +184,9 @@ jobs:
     if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     name: API / ${{ matrix.runner }} / ${{ matrix.shard }}
     runs-on: >-
-      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-          ((matrix.runner == 'macos-15' && 'depot-macos-15') ||
-           (matrix.runner == 'windows-latest' && 'depot-windows-2025')) ||
-          matrix.runner }}
+      ${{ matrix.runner == 'macos-15' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          'depot-macos-15' || matrix.runner }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -325,10 +323,9 @@ jobs:
     if: needs.classify.outputs.run_heavy_ci == 'true'
     name: Package / ${{ matrix.name }}
     runs-on: >-
-      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-          ((matrix.runner == 'macos-15' && 'depot-macos-15') ||
-           (matrix.runner == 'windows-latest' && 'depot-windows-2025')) ||
-          matrix.runner }}
+      ${{ matrix.runner == 'macos-15' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          'depot-macos-15' || matrix.runner }}
     timeout-minutes: ${{ matrix.runner == 'windows-latest' && 15 || 10 }}
     strategy:
       fail-fast: false
