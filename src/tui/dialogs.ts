@@ -1,7 +1,6 @@
 import { hostname } from "node:os";
 import { BorderedLoader } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/bordered-loader.js";
 import { ModelSelectorComponent } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/model-selector.js";
-import { ThinkingSelectorComponent } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/thinking-selector.js";
 import { theme as piTheme } from "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 import {
   type Focusable,
@@ -13,6 +12,7 @@ import {
 } from "@earendil-works/pi-tui";
 import type { CanUseToolResponse } from "@letta-ai/letta-agent-sdk";
 import { isLocalAgentId } from "@/agent/agent-id";
+import { formatReasoningEffortTag } from "@/agent/reasoning-effort-label";
 import { type AskUserQuestion, isAskUserQuestions } from "@/ask-user-question";
 import { completeLettaLogin } from "@/auth/complete-letta-login";
 import { pollForToken, requestDeviceCode } from "@/auth/oauth";
@@ -217,7 +217,7 @@ function modelDialog(
     },
   };
   const current = snapshot().find((model) => model.id === state.modelEntry?.id);
-  let active: ModelSelectorComponent | ThinkingSelectorComponent;
+  let active: ModelSelectorComponent | Picker;
   const selector = new ModelSelectorComponent(
     tui,
     current,
@@ -232,25 +232,38 @@ function modelDialog(
       );
       if (!entry) return;
       const variants = sessionModelVariants(entries, entry);
-      type Level = ConstructorParameters<typeof ThinkingSelectorComponent>[0];
-      const levels = new Map<Level, typeof entry>();
+      const levels = new Map<string, typeof entry>();
       for (const variant of variants) {
         const level = sessionModelEffort(variant.updateArgs);
-        if (level) levels.set(level === "none" ? "off" : level, variant);
+        if (level) levels.set(level, variant);
       }
       const select = (choice: typeof entry) =>
         void session.selectModel({ entry: choice, handle: choice.handle });
       if (levels.size < 2) return select(entry);
-      const level = sessionModelEffort(entry.updateArgs);
-      active = new ThinkingSelectorComponent(
-        level && level !== "none" ? level : "off",
-        [...levels.keys()],
-        (picked) => {
-          const choice = levels.get(picked);
+      const current = sessionModelEffort(entry.updateArgs);
+      if (current) levels.set(current, entry);
+      const distinctMax = levels.has("max");
+      const picker = new Picker({
+        title: () => "Thinking Level",
+        filter: true,
+        onSelect: ({ value }) => {
+          const choice = levels.get(value);
           if (choice) select(choice);
         },
-        close,
+        onCancel: close,
+      });
+      picker.setItems(
+        Array.from(levels, ([level, variant]) => {
+          const label = formatReasoningEffortTag(level, distinctMax);
+          return item(
+            level,
+            mark(level === current, label),
+            label === level ? variant.description : "Maximum reasoning effort",
+          );
+        }),
+        current ?? undefined,
       );
+      active = picker;
       active.focused = true;
       tui.requestRender();
     },
@@ -270,6 +283,7 @@ function modelDialog(
       maxRows = rows;
     },
     render: (width) => {
+      if (active instanceof Picker) active.setMaxRows(maxRows);
       const lines = active.render(width);
       if (lines.length <= maxRows) return lines;
       const compact = lines.filter((line) => sanitizeLine(line));
