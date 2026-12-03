@@ -139,11 +139,6 @@ export class SubagentLifecycle {
           this.hasModelOutput = true;
           this.writeStatus?.("running");
           this.options.onActive?.();
-          this.emit({
-            status: "active",
-            summary: `Agent "${this.options.description}" is active`,
-            result: "",
-          });
         }
         return;
       case "turn_ended":

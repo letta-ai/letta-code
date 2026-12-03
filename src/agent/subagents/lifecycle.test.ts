@@ -123,6 +123,8 @@ describe("subagent lifecycle", () => {
   test("each wait gets its own timeout and expiry reports timed_out with the report", async () => {
     const { lifecycle, notifications, rowStatuses } = tracked(80);
     lifecycle.handle({ type: "model_output" });
+    expect(rowStatuses).toEqual(["starting", "running"]);
+    expect(notifications).toHaveLength(0);
     lifecycle.handle({ type: "background_changed", jobs: [job] });
     lifecycle.handle({ type: "turn_ended", text: "one" });
     await Bun.sleep(50);
@@ -142,9 +144,9 @@ describe("subagent lifecycle", () => {
       "idle",
       "timed_out",
     ]);
-    expect(notifications).toHaveLength(4);
-    expect(notifications[3]).toContain("<status>timed_out</status>");
-    expect(notifications[3]).toContain("<result>one\n\ntwo\n\n[Timed out");
-    expect(notifications[3]).toContain("The jobs were left running");
+    expect(notifications).toHaveLength(3);
+    expect(notifications[2]).toContain("<status>timed_out</status>");
+    expect(notifications[2]).toContain("<result>one\n\ntwo\n\n[Timed out");
+    expect(notifications[2]).toContain("The jobs were left running");
   });
 });
