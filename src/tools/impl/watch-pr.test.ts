@@ -177,64 +177,109 @@ describe("WatchPR background lifecycle", () => {
     }
   });
 
-  test("Cloud deadline aborts an in-flight poll and sends one scoped notification", async () => {
-    process.env.LETTA_MANAGED_CLOUD_RUNTIME = "1";
-    process.env.LETTA_MONITOR_MAX_TIMEOUT_SECONDS = "86400";
-    const realSetTimeout = globalThis.setTimeout;
-    const timers = spyOn(globalThis, "setTimeout").mockImplementation(
-      Object.assign(
-        (...[callback, ms, ...args]: Parameters<typeof setTimeout>) =>
-          realSetTimeout(callback, ms === 86_400_000 ? 50 : ms, ...args),
-        { __promisify__: realSetTimeout.__promisify__ },
-      ),
-    );
-    const queued: Array<{
-      text: string;
-      agentId?: string;
-      conversationId?: string;
-    }> = [];
-    setMessageQueueAdder((message) => queued.push(message));
-    let calls = 0;
-    let pollSignal: AbortSignal | undefined;
-    try {
+  test.each([
+    [0, 1, "open <1m, 1 submitted review"],
+    [5 * 86_400_000, 0, "open 5d, 0 submitted reviews"],
+  ])(
+    "reports open age and submitted reviews for a PR opened %dms ago",
+    async (age, count, expected) => {
       const result = await watch_pr(
+        { url },
         {
-          url,
-          parentScope: { agentId: "agent-cloud", conversationId: "conv-cloud" },
-        },
-        {
-          wait: async () => {},
-          fetchSnapshot: async (_ref, { signal }) => {
-            if (++calls === 1) return snapshot();
-            pollSignal = signal;
-            return new Promise((_resolve, reject) =>
-              signal?.addEventListener(
-                "abort",
-                () => reject(new Error("aborted")),
-                { once: true },
-              ),
-            );
-          },
+          fetchSnapshot: async () =>
+            snapshot({
+              createdAt: new Date(Date.now() - age).toISOString(),
+              submittedReviewCount: count,
+            }),
         },
       );
-      expect(result.persistent).toBe(false);
-      expect(result.content[0]?.text).toContain("24-hour");
-      await Bun.sleep(150);
-      expect(pollSignal?.aborted).toBe(true);
-      expect(backgroundProcesses.get(result.taskId)?.status).toBe("failed");
-      expect(calls).toBe(2);
-      expect(queued).toHaveLength(1);
-      expect(queued[0]).toMatchObject({
-        agentId: "agent-cloud",
-        conversationId: "conv-cloud",
-      });
-      expect(queued[0]?.text).toContain("24-hour Cloud sandbox limit");
-      expect(queued[0]?.text).toContain("re-arm it by calling WatchPR again");
-      expect(queued[0]?.text).not.toContain("Wake or cron");
-    } finally {
-      timers.mockRestore();
-    }
-  });
+      expect(result.content[0]?.text).toContain("Current state:");
+      expect(result.content[0]?.text).toContain(expected);
+    },
+  );
+
+  test.each([true, false])(
+    "Cloud deadline aborts an in-flight poll and sends one scoped notification (metadata: %s)",
+    async (withMetadata) => {
+      process.env.LETTA_MANAGED_CLOUD_RUNTIME = "1";
+      process.env.LETTA_MONITOR_MAX_TIMEOUT_SECONDS = "86400";
+      const realSetTimeout = globalThis.setTimeout;
+      const timers = spyOn(globalThis, "setTimeout").mockImplementation(
+        Object.assign(
+          (...[callback, ms, ...args]: Parameters<typeof setTimeout>) =>
+            realSetTimeout(callback, ms === 86_400_000 ? 50 : ms, ...args),
+          { __promisify__: realSetTimeout.__promisify__ },
+        ),
+      );
+      const queued: Array<{
+        text: string;
+        agentId?: string;
+        conversationId?: string;
+      }> = [];
+      setMessageQueueAdder((message) => queued.push(message));
+      let calls = 0;
+      let pollSignal: AbortSignal | undefined;
+      try {
+        const result = await watch_pr(
+          {
+            url,
+            parentScope: {
+              agentId: "agent-cloud",
+              conversationId: "conv-cloud",
+            },
+          },
+          {
+            wait: async () => {},
+            fetchSnapshot: async (_ref, { signal }) => {
+              if (++calls === 1) {
+                return snapshot(
+                  withMetadata
+                    ? {
+                        createdAt: new Date(
+                          Date.now() - 5 * 86_400_000,
+                        ).toISOString(),
+                        submittedReviewCount: 0,
+                      }
+                    : {},
+                );
+              }
+              pollSignal = signal;
+              return new Promise((_resolve, reject) =>
+                signal?.addEventListener(
+                  "abort",
+                  () => reject(new Error("aborted")),
+                  { once: true },
+                ),
+              );
+            },
+          },
+        );
+        expect(result.persistent).toBe(false);
+        expect(result.content[0]?.text).toContain("24-hour");
+        await Bun.sleep(150);
+        expect(pollSignal?.aborted).toBe(true);
+        expect(backgroundProcesses.get(result.taskId)?.status).toBe("failed");
+        expect(calls).toBe(2);
+        expect(queued).toHaveLength(1);
+        expect(queued[0]).toMatchObject({
+          agentId: "agent-cloud",
+          conversationId: "conv-cloud",
+        });
+        expect(queued[0]?.text).toContain("24-hour Cloud sandbox limit");
+        expect(queued[0]?.text).toContain("re-arm it by calling WatchPR again");
+        expect(queued[0]?.text).not.toContain("Wake or cron");
+        if (withMetadata) {
+          expect(queued[0]?.text).toContain(
+            "Last known PR state: letta-ai/letta-code#42 is open 5d, 0 submitted reviews.",
+          );
+        } else {
+          expect(queued[0]?.text).not.toContain("Last known PR state");
+        }
+      } finally {
+        timers.mockRestore();
+      }
+    },
+  );
 
   test("is exposed in every standard toolset as a read-only tool", () => {
     expect(TOOL_DEFINITIONS.WatchPR).toBeDefined();
@@ -691,3 +736,30 @@ test.each([
     expect(result?.taskId).toBe("cloud-monitor");
   },
 );
+
+test("cloud WatchPR renders age and reviews from the registration snapshot", async () => {
+  const request: typeof apiRequest = async <T>() =>
+    ({
+      id: "cloud-monitor",
+      initial_snapshot: {
+        ref: { owner: "letta-ai", repo: "letta-code", number: 42, url },
+        head_sha: "a".repeat(40),
+        created_at: new Date(Date.now() - 5 * 86_400_000).toISOString(),
+        submitted_review_count: 0,
+        state: "OPEN",
+        checks: [],
+        check_attempts: [],
+        comments: [],
+        reviews: [],
+        review_threads: [],
+      },
+    }) as T;
+  const result = await startCloudPullRequestWatch(
+    {
+      url,
+      parentScope: { agentId: "agent-test", conversationId: "conv-test" },
+    },
+    { enabled: () => true, request },
+  );
+  expect(result?.content[0]?.text).toContain("open 5d, 0 submitted reviews");
+});

@@ -15,6 +15,7 @@ query(
       state
       isDraft
       merged
+      createdAt
       updatedAt
       headRefOid
       mergeable
