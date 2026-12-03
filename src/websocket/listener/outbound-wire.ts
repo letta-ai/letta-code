@@ -252,7 +252,7 @@ export function enqueueOutboundFrame(
     ...(!admitted && !writer.killed
       ? {
           writable: () => !writer.killed && writer.queue.fits(entry),
-          onCredit: (wake: () => void) => writer.queue.onCredit(scope, wake),
+          onCredit: (wake: () => void) => writer.queue.onCredit(entry, wake),
         }
       : {}),
   };

@@ -39,19 +39,18 @@ function observeUntil<T>(
     };
     const poll = () => {
       if (done) return;
-      if (check()) finish("wake");
-      else arm();
-    };
-    const arm = () => {
-      clearTimeout(timer);
+      if (check()) {
+        finish("wake");
+        return;
+      }
       timer = setTimeout(poll, 50);
       timer.unref?.();
     };
     void result?.then(finish);
-    unsubscribe = subscribe?.(poll);
+    unsubscribe = subscribe?.(() => finish("wake"));
     if (done) unsubscribe?.();
-    else if (result) poll();
-    else arm();
+    else if (result) queueMicrotask(poll);
+    else poll();
   });
 }
 
@@ -70,6 +69,8 @@ export async function awaitOrderedOutboundDeliveries(params: {
   const matches =
     params.receiptMatchesOwner ?? ((r, id) => r.connectionId === id);
   const cancelled = new WeakSet<OutboundMessageDelivery["receipts"][number]>();
+  const sentByGeneration = new WeakMap<object, number>();
+  const sentByOwner = new Map<string, number>();
   let current: OutboundMessageDelivery | undefined;
   let missingSince = Date.now();
   let completed = false;
@@ -95,12 +96,19 @@ export async function awaitOrderedOutboundDeliveries(params: {
       const same = (r: OutboundMessageDelivery["receipts"][number]) =>
         matches(r, owner) &&
         (!generation || !r.generation || r.generation === generation);
-      for (const delivery of deliveries) {
+      const sentCount = generation
+        ? sentByGeneration.get(generation)
+        : sentByOwner.get(owner);
+      for (let i = sentCount ?? 0; ; i++) {
+        const delivery = deliveries[i];
+        if (!delivery) break;
         let receipt = delivery.receipts.find(
           (candidate) => same(candidate) && !cancelled.has(candidate),
         );
         let deadline: number | undefined;
+        const expired = () => deadline !== undefined && Date.now() >= deadline;
         for (;;) {
+          const finalAttempt = expired();
           if (!receipt) {
             current = delivery.replayTo(owner);
             receipt = current.receipts.find(same);
@@ -108,29 +116,30 @@ export async function awaitOrderedOutboundDeliveries(params: {
           const status = receipt
             ? await observeUntil(receipt.settlement, changed)
             : "dropped";
+          if (status === "sent") {
+            if (generation) sentByGeneration.set(generation, i + 1);
+            else sentByOwner.set(owner, i + 1);
+            break;
+          }
           if (changed()) {
-            if (receipt && status !== "sent") {
+            if (receipt) {
               cancelled.add(receipt);
               receipt.cancel();
             }
             break;
           }
-          if (status === "sent") break;
+          if (finalAttempt) return "interrupted";
           deadline ??= Date.now() + (params.ownerWaitTimeoutMs ?? 5000);
-          const dropped = receipt;
-          await observeUntil(
-            undefined,
-            () =>
-              changed() ||
-              dropped?.writable?.() === true ||
-              Date.now() >= deadline!,
-            dropped?.onCredit,
-          );
+          const writable = () => receipt?.writable?.() === true;
+          const ready = () => changed() || writable() || expired();
+          do {
+            await observeUntil(undefined, ready, receipt?.onCredit);
+          } while (!ready());
           if (changed()) {
             if (receipt) cancelled.add(receipt);
             break;
           }
-          if (Date.now() >= deadline) return "interrupted";
+          if (!writable()) return "interrupted";
           current = undefined;
           receipt = undefined;
         }

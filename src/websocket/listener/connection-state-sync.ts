@@ -42,6 +42,42 @@ function* subscribedRuntimes(
   }
 }
 
+const MAX_ACTIVE_GIT_REFRESHES = 4;
+const gitRefreshQueues = new WeakMap<
+  ListenerRuntime,
+  { active: number; pending: Set<() => Promise<void>> }
+>();
+
+async function enqueueGitRefresh(
+  listener: ListenerRuntime,
+  refresh: () => Promise<void>,
+): Promise<void> {
+  let queue = gitRefreshQueues.get(listener);
+  if (!queue) {
+    queue = { active: 0, pending: new Set() };
+    gitRefreshQueues.set(listener, queue);
+  }
+  queue.pending.add(refresh);
+  if (queue.active >= MAX_ACTIVE_GIT_REFRESHES) return;
+  queue.active++;
+  try {
+    for (const task of queue.pending) {
+      queue.pending.delete(task);
+      try {
+        await task();
+      } catch (error) {
+        trackBoundaryError({
+          errorType: "listener_git_context_refresh_failed",
+          error,
+          context: "listener_state_replay",
+        });
+      }
+    }
+  } finally {
+    queue.active--;
+  }
+}
+
 function refreshAfterState(
   runtime: ConversationRuntime,
   scope: RuntimeScope<string | null>,
@@ -50,21 +86,15 @@ function refreshAfterState(
   refresh = refreshDeviceGitContext,
 ): void {
   const before = readDeviceGitContext(runtime, scope);
-  void refresh(runtime, scope)
-    .then(() => {
-      if (
-        isCurrent() &&
-        !isDeepStrictEqual(readDeviceGitContext(runtime, scope), before)
-      )
-        emit();
-    })
-    .catch((error) =>
-      trackBoundaryError({
-        errorType: "listener_git_context_refresh_failed",
-        error,
-        context: "listener_state_replay",
-      }),
-    );
+  void enqueueGitRefresh(runtime.listener, async () => {
+    if (!isCurrent()) return;
+    await refresh(runtime, scope);
+    if (
+      isCurrent() &&
+      !isDeepStrictEqual(readDeviceGitContext(runtime, scope), before)
+    )
+      emit();
+  });
 }
 
 export async function emitInitialConnectionState(

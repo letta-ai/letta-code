@@ -1,8 +1,9 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import type WebSocket from "ws";
 import {
   settleTurnOutput,
@@ -21,6 +22,10 @@ import { getParsedRuntimeScope } from "./inbound-runtime-scope";
 import { createAcceptedInputDispositionLedger } from "./input-disposition";
 import { createRuntime } from "./lifecycle";
 import { createListenerMessageHandler } from "./message-router";
+import {
+  awaitOrderedOutboundDeliveries,
+  type OutboundMessageDelivery,
+} from "./outbound-delivery";
 import {
   enqueueOutboundFrame,
   getOutboundQueueStats,
@@ -378,6 +383,64 @@ test("a definite socket drop releases the terminal claim and concurrent replays 
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test.each([false, true])(
+  "freeing one of eight gated scopes immediately wakes the ninth scope (split=%s)",
+  async (split) => {
+    const { listener, control, stream, events } = socketPair(split);
+    const { SCOPE_BYTES, CONTROL_RESERVE, FAILURE_RESERVE } =
+      OUTBOUND_QUEUE_LIMITS;
+    const gate = Promise.withResolvers<void>();
+    const frame = {
+      typeLabel: "data",
+      frameClass: "critical" as const,
+      bytes: SCOPE_BYTES,
+      build: () => ({ payload: '{"type":"data"}', perfKey: "data" }),
+    };
+    jest.useFakeTimers();
+    try {
+      const held = Array.from({ length: 8 }, (_, i) =>
+        enqueueOutboundFrame(stream ?? control, {
+          ...frame,
+          scope: `held-${i}`,
+          bytes:
+            i === 7
+              ? SCOPE_BYTES - CONTROL_RESERVE - FAILURE_RESERVE
+              : SCOPE_BYTES,
+          ready: gate.promise,
+        }),
+      );
+      expect(held.every((receipt) => receipt.accepted)).toBe(true);
+      const ninth = { ...frame, scope: "waiting" };
+      function send(): OutboundMessageDelivery {
+        return {
+          receipts: [
+            { ...enqueueOutboundFrame(control, ninth), connectionId: id },
+          ],
+          replayTo: send,
+        };
+      }
+      const first = send();
+      expect(await first.receipts[0]?.settlement).toBe("dropped");
+      const work = awaitOrderedOutboundDeliveries({
+        deliveries: [first],
+        getOwnerId: () => id,
+        shouldInterrupt: () => false,
+      });
+      await nextTurn();
+      jest.advanceTimersByTime(4999);
+      expect(events).toBeEmpty();
+      held[0]?.cancel();
+      await nextTurn();
+      expect(events).toHaveLength(1);
+      expect(await work).toBe("sent");
+    } finally {
+      closeListenerConnection(listener, id);
+      gate.resolve();
+      jest.useRealTimers();
+    }
+  },
+);
 
 test.each([false, true])(
   "queued data, control and failure reserves share a 32 MiB connection budget (split=%s)",

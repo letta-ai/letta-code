@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, truncate, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
+import { mkdir, mkdtemp, open, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type WebSocket from "ws";
@@ -308,6 +310,63 @@ describe("listener file commands without file index", () => {
       success: true,
     });
   });
+
+  test.skipIf(process.platform === "win32")(
+    "two FIFO reads without a writer release both slots for regular files",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "file-reply-fifo-"));
+      tempDirs.push(root);
+      const fifo = join(root, "pipe");
+      execFileSync("mkfifo", [fifo]);
+      const regular = join(root, "note.txt");
+      await writeFile(regular, "ready");
+      const harness = createHarness();
+      function readPair(path: string, prefix: string) {
+        for (const encoding of ["base64", "utf8"]) {
+          harness.session.handle({
+            type: "read_file",
+            path,
+            encoding,
+            request_id: `${prefix}-${encoding}`,
+          });
+        }
+        return harness.flush();
+      }
+
+      await readPair(fifo, "pipe");
+      await expect(
+        open(fifo, constants.O_WRONLY | constants.O_NONBLOCK).then((writer) =>
+          writer.close(),
+        ),
+      ).rejects.toMatchObject({ code: "ENXIO" });
+      for (const encoding of ["base64", "utf8"]) {
+        expect(harness.sent).toContainEqual(
+          expect.objectContaining({
+            request_id: `pipe-${encoding}`,
+            success: false,
+            content: null,
+            error: expect.stringContaining("regular file"),
+          }),
+        );
+      }
+      await readPair(regular, "regular");
+      expect(harness.sent).toHaveLength(4);
+      expect(harness.sent).toContainEqual(
+        expect.objectContaining({
+          request_id: "regular-utf8",
+          success: true,
+          content: "ready",
+        }),
+      );
+      expect(harness.sent).toContainEqual(
+        expect.objectContaining({
+          request_id: "regular-base64",
+          success: true,
+          content: Buffer.from("ready").toString("base64"),
+        }),
+      );
+    },
+  );
 
   test.each(["base64", "utf8"])(
     "a 25 MiB %s read returns one scoped failure before any file bytes",
