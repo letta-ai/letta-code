@@ -8,6 +8,7 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { copyFile, readFile, stat, symlink } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +16,7 @@ import {
   __orgCredentialsTestUtils,
   activateOrgCredentials,
 } from "@/auth/org-credentials-session";
-import { getShellEnv } from "@/tools/impl/shell-env";
+import { ensureLettaShimDir, getShellEnv } from "@/tools/impl/shell-env";
 
 interface RecordedRequest {
   url: string;
@@ -215,7 +216,7 @@ describe("getShellEnv MemFS git authentication", () => {
     process.env.GIT_ASKPASS = fixture.askpassScript;
     process.env.SSH_ASKPASS = fixture.askpassScript;
 
-    const shellEnv = getShellEnv();
+    const shellEnv = await getShellEnv();
     expect(shellEnv.GIT_TERMINAL_PROMPT).toBe("0");
     expect(shellEnv.GCM_INTERACTIVE).toBe("never");
     expect(shellEnv.GIT_ASKPASS).toBe("");
@@ -273,7 +274,7 @@ describe("getShellEnv MemFS git authentication", () => {
     process.env.GIT_ASKPASS = fixture.askpassScript;
     process.env.SSH_ASKPASS = fixture.askpassScript;
 
-    const shellEnv = getShellEnv();
+    const shellEnv = await getShellEnv();
     expect(shellEnv.GIT_TERMINAL_PROMPT).toBe("0");
     expect(shellEnv.GCM_INTERACTIVE).toBe("never");
     expect(shellEnv.GIT_ASKPASS).toBe("");
@@ -309,7 +310,7 @@ describe("getShellEnv MemFS git authentication", () => {
     process.env.GIT_ASKPASS = fixture.askpassScript;
     process.env.SSH_ASKPASS = fixture.askpassScript;
 
-    const shellEnv = getShellEnv();
+    const shellEnv = await getShellEnv();
     const result = await runGitLsRemote(
       fixture.dir,
       "https://api.letta.com/v1/git/agent-789/state.git",
@@ -331,19 +332,76 @@ describe("getShellEnv MemFS git authentication", () => {
   });
 });
 
-test("Bash environment setup hides Windows consoles during ripgrep probes", () => {
-  const spawnSpy = spyOn(childProcess, "spawnSync");
+test("concurrent shell setup runs one hidden version probe and prepends the managed binary directory", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "shell-probe-"));
+  const saved = process.env.LETTA_CODE_TOOLS_DIR;
+  const spy = spyOn(childProcess, "spawn");
   try {
-    getShellEnv();
-    const versionProbes = spawnSpy.mock.calls.filter(
-      ([, args]) => Array.isArray(args) && args[0] === "--version",
+    const win = process.platform === "win32";
+    const file = join(dir, win ? "rg.exe" : "rg");
+    if (win) await copyFile(process.execPath, file);
+    else await symlink(process.execPath, file);
+    process.env.LETTA_CODE_TOOLS_DIR = dir;
+    const envs = await Promise.all(
+      Array.from({ length: 100 }, () => getShellEnv()),
     );
-    expect(versionProbes.length).toBeGreaterThan(0);
-    for (const [, , options] of versionProbes) {
-      expect(options?.windowsHide).toBe(true);
-      expect(options?.stdio).toBe("pipe");
+    const calls = spy.mock.calls.filter(([command]) => command === file);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.[2]).toMatchObject({ windowsHide: true });
+    for (const env of envs) {
+      const value = env.PATH ?? env.Path;
+      expect(value?.split(win ? ";" : ":")).toContain(dir);
     }
   } finally {
-    spawnSpy.mockRestore();
+    spy.mockRestore();
+    if (saved === undefined) delete process.env.LETTA_CODE_TOOLS_DIR;
+    else process.env.LETTA_CODE_TOOLS_DIR = saved;
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("concurrent shim preparation preserves its arguments, reuses the file, and repairs an external replacement", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "shell-shim-"));
+  const config = process.env.LETTA_CONFIG_DIR;
+  const sandbox = process.env.LETTA_SANDBOX;
+  const invocation = {
+    command: "tool with spaces",
+    args: ["first's argument"],
+  };
+  process.env.LETTA_CONFIG_DIR = dir;
+  process.env.LETTA_SANDBOX = "1";
+  try {
+    const dirs = new Set(
+      await Promise.all(
+        Array.from({ length: 100 }, () => ensureLettaShimDir(invocation)),
+      ),
+    );
+    expect(dirs.size).toBe(1);
+    const dir = [...dirs][0];
+    if (!dir) throw new Error("Missing shim directory");
+    const file = join(
+      dir,
+      process.platform === "win32" ? "letta.cmd" : "letta",
+    );
+    const initial = await readFile(file, "utf8");
+    expect(initial).toContain(
+      process.platform === "win32"
+        ? '"first\'s argument"'
+        : `'first'"'"'s argument'`,
+    );
+    const before = await stat(file, { bigint: true });
+    await ensureLettaShimDir(invocation);
+    expect((await stat(file, { bigint: true })).mtimeNs).toBe(before.mtimeNs);
+    writeFileSync(file, "a different command");
+    await ensureLettaShimDir(invocation);
+    expect(await readFile(file, "utf8")).toBe(initial);
+    await ensureLettaShimDir({ ...invocation, args: ["updated"] });
+    expect(await readFile(file, "utf8")).toContain("updated");
+  } finally {
+    if (config === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = config;
+    if (sandbox === undefined) delete process.env.LETTA_SANDBOX;
+    else process.env.LETTA_SANDBOX = sandbox;
+    rmSync(dir, { recursive: true, force: true });
   }
 });

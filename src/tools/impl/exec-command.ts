@@ -381,7 +381,10 @@ function buildExplicitShellLauncher(
   return [shell, shellCommandFlag(shell, login), cmd];
 }
 
-function buildExecLaunchers(args: ExecCommandArgs): string[][] {
+function buildExecLaunchers(
+  args: ExecCommandArgs,
+  env: NodeJS.ProcessEnv,
+): string[][] {
   const login = args.login ?? true;
   const envAliases =
     args.secretEnv || args.variableEnv
@@ -390,7 +393,7 @@ function buildExecLaunchers(args: ExecCommandArgs): string[][] {
   if (!args.shell?.trim() || isPowerShell(args.shell)) {
     assertSafeWindowsCommand(args.cmd, {
       cwd: resolveShellWorkdir(args.workdir),
-      env: { ...getShellEnv(), ...args.variableEnv, ...args.secretEnv },
+      env,
     });
   }
   if (args.shell?.trim()) {
@@ -600,28 +603,32 @@ function resolveShellWorkdir(workdir?: string): string {
 }
 
 async function startExecSession(args: ExecCommandArgs): Promise<ExecSession> {
-  assertBackgroundProcessCapacity();
-
   const id = getNextExecSessionId();
-  const outputFile = createBackgroundOutputFile(`exec_${id}`);
   const cwd = resolveShellWorkdir(args.workdir);
-  const env = { ...getShellEnv(), ...args.variableEnv, ...args.secretEnv };
+  const env = {
+    ...(await getShellEnv(args.signal, cwd)),
+    ...args.variableEnv,
+    ...args.secretEnv,
+  };
   const redactions = captureSecretRedactions(
     args.parentScope?.agentId,
     args.secretEnv ?? {},
   );
-  const launchers = buildExecLaunchers(args);
-  const rawLauncher = selectAvailableShellLauncher(launchers, env);
+  const launchers = buildExecLaunchers(args, env);
+  const rawLauncher = await selectAvailableShellLauncher(launchers, env);
   if (!rawLauncher) {
     throw new Error("Command must be a non-empty string");
   }
-  const sandboxed = applyShellSandbox(rawLauncher, cwd, env);
+  const sandboxed = await applyShellSandbox(rawLauncher, cwd, env);
   if (sandboxed.backend) {
     noteExpectedWorktreeForLauncher(rawLauncher, cwd);
   }
   const launcher = sandboxed.launcher;
   const spawnEnv = sandboxed.env;
 
+  args.signal?.throwIfAborted();
+  assertBackgroundProcessCapacity();
+  const outputFile = createBackgroundOutputFile(`exec_${id}`);
   const session: ExecSession = {
     id,
     command: args.cmd,

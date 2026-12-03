@@ -29,19 +29,19 @@ function defineValues(args: string[], prefix: string): string[] {
     .map((a) => a.slice(prefix.length));
 }
 
-test("no-op when the flag is off", () => {
-  const result = applyShellSandbox(LAUNCHER, REPO_CWD, {}, SEATBELT);
+test("no-op when the flag is off", async () => {
+  const result = await applyShellSandbox(LAUNCHER, REPO_CWD, {}, SEATBELT);
   expect(result.backend).toBeNull();
   expect(result.launcher).toBe(LAUNCHER);
 });
 
-test("runtime workspace sandbox is fail-closed and does not need the global flag", () => {
+test("runtime workspace sandbox is fail-closed and does not need the global flag", async () => {
   const base = mkdtempSync(join(tmpdir(), "shell-workspace-sandbox-"));
   const isolationRoot = join(base, "runs");
   const root = join(isolationRoot, "run-a");
   mkdirSync(root, { recursive: true });
   try {
-    const result = runWithRuntimeContext(
+    const result = await runWithRuntimeContext(
       { workspaceSandbox: { root, isolationRoot } },
       () => applyShellSandbox(LAUNCHER, root, {}, SEATBELT),
     );
@@ -55,18 +55,18 @@ test("runtime workspace sandbox is fail-closed and does not need the global flag
     );
     expect(result.launcher[2]).toContain("(deny file-write*");
 
-    expect(() =>
+    await expect(
       runWithRuntimeContext({ workspaceSandbox: { root, isolationRoot } }, () =>
         applyShellSandbox(LAUNCHER, root, {}, NO_BACKEND),
       ),
-    ).toThrow("requires a kernel sandbox backend");
+    ).rejects.toThrow("requires a kernel sandbox backend");
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
 });
 
-test("no-op when already inside a sandbox (no nested sandbox-exec)", () => {
-  const result = applyShellSandbox(
+test("no-op when already inside a sandbox (no nested sandbox-exec)", async () => {
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     {
@@ -80,8 +80,8 @@ test("no-op when already inside a sandbox (no nested sandbox-exec)", () => {
   expect(result.launcher).toBe(LAUNCHER);
 });
 
-test("wraps unsandboxed subagent shell commands", () => {
-  const result = applyShellSandbox(
+test("wraps unsandboxed subagent shell commands", async () => {
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     {
@@ -95,8 +95,8 @@ test("wraps unsandboxed subagent shell commands", () => {
   expect(result.env[SANDBOX_ENV_VAR]).toBe("seatbelt");
 });
 
-test("no-op for already sandboxed subagent processes", () => {
-  const result = applyShellSandbox(
+test("no-op for already sandboxed subagent processes", async () => {
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     {
@@ -110,8 +110,8 @@ test("no-op for already sandboxed subagent processes", () => {
   expect(result.backend).toBeNull();
 });
 
-test("no-op when no sandbox backend is available", () => {
-  const result = applyShellSandbox(
+test("no-op when no sandbox backend is available", async () => {
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     { LETTA_FS_SANDBOX: "1", MEMORY_DIR: "/tmp/x/memory" },
@@ -120,9 +120,9 @@ test("no-op when no sandbox backend is available", () => {
   expect(result.backend).toBeNull();
 });
 
-test("no-op when cwd is inside the agents tree (Seatbelt empty-env hazard)", () => {
+test("no-op when cwd is inside the agents tree (Seatbelt empty-env hazard)", async () => {
   const cwdInTree = join(homedir(), ".letta", "agents", "self", "memory");
-  const result = applyShellSandbox(
+  const result = await applyShellSandbox(
     LAUNCHER,
     cwdInTree,
     { LETTA_FS_SANDBOX: "1", MEMORY_DIR: cwdInTree },
@@ -131,9 +131,9 @@ test("no-op when cwd is inside the agents tree (Seatbelt empty-env hazard)", () 
   expect(result.backend).toBeNull();
 });
 
-test("wraps an agent shell launcher: denies agents tree, carves self, sets sentinel", () => {
+test("wraps an agent shell launcher: denies agents tree, carves self, sets sentinel", async () => {
   const memDir = join(REPO_CWD, "nonexistent-mem", "memory");
-  const result = applyShellSandbox(
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     { LETTA_FS_SANDBOX: "1", MEMORY_DIR: memDir },
@@ -154,11 +154,11 @@ test("wraps an agent shell launcher: denies agents tree, carves self, sets senti
   );
 });
 
-test("api backend: also walls off the local memfs tree", () => {
+test("api backend: also walls off the local memfs tree", async () => {
   const storageDir = join(REPO_CWD, "custom-local-backend");
   const memfsTree = getLocalBackendCrossAgentTreeRoot(storageDir);
   const apiMemDir = join(getDefaultAgentsTreeRoot(), "api-agent-xyz", "memory");
-  const result = applyShellSandbox(
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     {
@@ -179,11 +179,11 @@ test("api backend: also walls off the local memfs tree", () => {
   );
 });
 
-test("local backend: walls off both local memfs and ~/.letta/agents", () => {
+test("local backend: walls off both local memfs and ~/.letta/agents", async () => {
   const storageDir = join(REPO_CWD, "custom-local-backend");
   const memfsTree = getLocalBackendCrossAgentTreeRoot(storageDir);
   const memDir = join(memfsTree, "local-agent-xyz", "memory");
-  const result = applyShellSandbox(
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     {
@@ -209,7 +209,7 @@ test("local backend: walls off both local memfs and ~/.letta/agents", () => {
   ]);
 });
 
-test("carves the whole self agent dir for an in-tree memory root", () => {
+test("carves the whole self agent dir for an in-tree memory root", async () => {
   const agentDir = join(getDefaultAgentsTreeRoot(), "test-cross-agent-xyz");
   const memDir = join(
     homedir(),
@@ -218,7 +218,7 @@ test("carves the whole self agent dir for an in-tree memory root", () => {
     "test-cross-agent-xyz",
     "memory",
   );
-  const result = applyShellSandbox(
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     { LETTA_FS_SANDBOX: "1", MEMORY_DIR: memDir },

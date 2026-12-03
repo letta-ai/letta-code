@@ -45,9 +45,9 @@ export interface WrapSubagentLauncherResult {
   backend: SandboxBackend;
 }
 
-export function wrapSubagentLauncher(
+export async function wrapSubagentLauncher(
   input: WrapSubagentLauncherInput,
-): WrapSubagentLauncherResult | null {
+): Promise<WrapSubagentLauncherResult | null> {
   const env = input.env ?? process.env;
 
   if (!isFsSandboxEnabled(env)) return null;
@@ -63,7 +63,7 @@ export function wrapSubagentLauncher(
   }
   if (writableMemoryRoots.length === 0) return null;
 
-  const availability = input.availability ?? detectSandboxBackend();
+  const availability = input.availability ?? (await detectSandboxBackend());
   if (!availability.backend) {
     warnSandboxBackendUnavailable(availability, "memory-subagent sandbox");
     return null;

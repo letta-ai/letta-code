@@ -33,12 +33,12 @@ const LAUNCHER = {
   args: ["run", "src/index.ts", "--headless"],
 };
 
-test("sandboxed shell scratch files are writable while workspace writes stay denied", () => {
-  const availability = detectSandboxBackend();
+test("sandboxed shell scratch files are writable while workspace writes stay denied", async () => {
+  const availability = await detectSandboxBackend();
   if (!availability.backend) return;
   const workspace = mkdtempSync(join(tmpdir(), "memory-sandbox-test-"));
   try {
-    const result = wrapSubagentLauncher({
+    const result = await wrapSubagentLauncher({
       ...baseInput(),
       availability,
       launcher: {
@@ -110,8 +110,8 @@ test("isShellSandboxEnabled is off by default and only an explicit on-switch ena
   expect(isShellSandboxEnabled({ LETTA_FS_SANDBOX: "TRUE" })).toBe(true);
 });
 
-test("wraps an API subagent with the memory-subagent profile under the backend", () => {
-  const result = wrapSubagentLauncher(baseInput());
+test("wraps an API subagent with the memory-subagent profile under the backend", async () => {
+  const result = await wrapSubagentLauncher(baseInput());
   expect(result).not.toBeNull();
   expect(result?.command).toBe(SANDBOX_EXEC_PATH);
   const sep = result?.args.indexOf("--") ?? -1;
@@ -130,25 +130,28 @@ test("wraps an API subagent with the memory-subagent profile under the backend",
   ]);
 });
 
-test("returns null when the flag is off", () => {
+test("returns null when the flag is off", async () => {
   expect(
-    wrapSubagentLauncher({ ...baseInput(), env: { LETTA_FS_SANDBOX: "0" } }),
+    await wrapSubagentLauncher({
+      ...baseInput(),
+      env: { LETTA_FS_SANDBOX: "0" },
+    }),
   ).toBeNull();
 });
 
-test("returns null for non-memory-subagent launch profiles", () => {
+test("returns null for non-memory-subagent launch profiles", async () => {
   expect(
-    wrapSubagentLauncher({ ...baseInput(), launchProfile: "default" }),
+    await wrapSubagentLauncher({ ...baseInput(), launchProfile: "default" }),
   ).toBeNull();
   expect(
-    wrapSubagentLauncher({ ...baseInput(), launchProfile: undefined }),
+    await wrapSubagentLauncher({ ...baseInput(), launchProfile: undefined }),
   ).toBeNull();
 });
 
-test("wraps a LOCAL subagent with the memory-subagent profile (deny-list against the memfs tree)", () => {
+test("wraps a LOCAL subagent with the memory-subagent profile (deny-list against the memfs tree)", async () => {
   const storageDir = "/home/u/.letta/lc-local-backend";
   const memoryRoot = `${storageDir}/memfs/parent/memory`;
-  const result = wrapSubagentLauncher({
+  const result = await wrapSubagentLauncher({
     ...baseInput(),
     backendMode: "local",
     memoryRoots: [memoryRoot],
@@ -167,18 +170,18 @@ test("wraps a LOCAL subagent with the memory-subagent profile (deny-list against
   );
 });
 
-test("returns null when no sandbox backend is available", () => {
+test("returns null when no sandbox backend is available", async () => {
   expect(
-    wrapSubagentLauncher({
+    await wrapSubagentLauncher({
       ...baseInput(),
       availability: { backend: null, reason: "none" },
     }),
   ).toBeNull();
 });
 
-test("returns null when there are no memory roots to scope to", () => {
+test("returns null when there are no memory roots to scope to", async () => {
   expect(
-    wrapSubagentLauncher({
+    await wrapSubagentLauncher({
       ...baseInput(),
       memoryRoots: [],
       inheritedPrimaryRoot: null,
@@ -186,8 +189,8 @@ test("returns null when there are no memory roots to scope to", () => {
   ).toBeNull();
 });
 
-test("memoryScope confines a reflection subagent to an exact worktree plus git metadata", () => {
-  const result = wrapSubagentLauncher({
+test("memoryScope confines a reflection subagent to an exact worktree plus git metadata", async () => {
+  const result = await wrapSubagentLauncher({
     ...baseInput(),
     memoryScope: {
       primaryRoot: "/home/u/.letta/agents/parent/memory-worktrees/reflection-1",
@@ -211,7 +214,7 @@ test("memoryScope confines a reflection subagent to an exact worktree plus git m
   ).toContain(canonicalizeRoot("/home/u/.letta/agents/parent"));
 });
 
-test("buildReflectionIntegrationMemoryScope confines explicit integration to the worktree and git metadata without writing live memory", () => {
+test("buildReflectionIntegrationMemoryScope confines explicit integration to the worktree and git metadata without writing live memory", async () => {
   const agentsRoot = getDefaultAgentsTreeRoot();
   const parentAgentDir = join(agentsRoot, "parent");
   const parentMemoryDir = join(parentAgentDir, "memory");
@@ -228,7 +231,7 @@ test("buildReflectionIntegrationMemoryScope confines explicit integration to the
     gitCommonDir,
   });
 
-  const result = wrapSubagentLauncher({
+  const result = await wrapSubagentLauncher({
     ...baseInput(),
     memoryScope: scope,
   });
@@ -251,13 +254,13 @@ test("buildReflectionIntegrationMemoryScope confines explicit integration to the
   ).toContain(canonicalizeRoot(parentAgentDir));
 });
 
-test("memoryScope grants a shared-repository repair worker write access to the worktree and shared repo git dir", () => {
+test("memoryScope grants a shared-repository repair worker write access to the worktree and shared repo git dir", async () => {
   const agentsRoot = getDefaultAgentsTreeRoot();
   const parentAgentDir = join(agentsRoot, "parent");
   const worktreeDir = join(parentAgentDir, "memory-worktrees", "sync-shared-1");
   const sharedLiveDir = join(parentAgentDir, "shared-notes");
   const sharedGitDir = join(sharedLiveDir, ".git");
-  const result = wrapSubagentLauncher({
+  const result = await wrapSubagentLauncher({
     ...baseInput(),
     memoryScope: {
       primaryRoot: worktreeDir,
@@ -286,11 +289,11 @@ test("memoryScope grants a shared-repository repair worker write access to the w
   );
 });
 
-test("an inherited scratchpad outside ~/.letta stays writable", () => {
+test("an inherited scratchpad outside ~/.letta stays writable", async () => {
   const parent = mkdtempSync(join(tmpdir(), "memory-sandbox-scratch-"));
   const scratchpad = join(parent, "scratch");
   try {
-    const result = wrapSubagentLauncher({
+    const result = await wrapSubagentLauncher({
       ...baseInput(),
       scratchpadDir: scratchpad,
     });
