@@ -754,13 +754,15 @@ test.each(["direct", "chain"])(
   },
 );
 
-test.each([false, true])(
-  "remove_queue_item waits for deletion before reply and removal event (write failure %p)",
-  async (fail) => {
+test.each(["committed", "write failure", "lease handoff"] as const)(
+  "remove_queue_item fences the reply and removal event after %s",
+  async (outcome) => {
     const root = await mkdtemp(join(tmpdir(), "remove-input-gate-"));
     let block = false;
     const reached = Promise.withResolvers<void>(),
       release = Promise.withResolvers<void>();
+    const committed = Promise.withResolvers<void>();
+    const resumeOutput = Promise.withResolvers<void>();
     const store = await ListenerStateStore.open({
       configRoot: root,
       serverUrl: "fixture",
@@ -769,7 +771,8 @@ test.each([false, true])(
           if (block) {
             reached.resolve();
             await release.promise;
-            if (fail) throw new Error("injected failed deletion");
+            if (outcome === "write failure")
+              throw new Error("injected failed deletion");
           }
           await writeAt(file, bytes, offset);
         },
@@ -824,6 +827,14 @@ test.each([false, true])(
         if (removal()) published.resolve();
         return length;
       };
+      if (outcome === "lease handoff") {
+        const durable = store.durable.bind(store);
+        store.durable = async (ticket) => {
+          await durable(ticket);
+          committed.resolve();
+          await resumeOutput.promise;
+        };
+      }
       block = true;
       const requested = router(
         Buffer.from(
@@ -841,20 +852,35 @@ test.each([false, true])(
       expect(wire).toHaveLength(0);
       expect(sent).toHaveLength(0);
       release.resolve();
-      await requested.catch(() => {});
-      if (!fail) await published.promise;
+      if (outcome === "lease handoff") await committed.promise;
+      else {
+        await requested.catch(() => {});
+        if (outcome === "committed") await published.promise;
+      }
       await store.close().catch(() => {});
-      expect(
-        sent.some((frame) => (frame as { success?: boolean }).success),
-      ).toBe(!fail);
-      expect(removal()).toBe(!fail);
       const next = await ListenerStateStore.open({
         configRoot: root,
         serverUrl: "fixture",
       });
       try {
+        if (outcome === "lease handoff") {
+          expect(next.lease.owner.epoch).toBeGreaterThan(
+            store.lease.owner.epoch,
+          );
+          await JournalInputLedger.attach(
+            next,
+            listener.acceptedInputDispositionLedger,
+          );
+          resumeOutput.resolve();
+          await requested.catch(() => {});
+          expect(sent).toHaveLength(0);
+        }
+        expect(
+          sent.some((frame) => (frame as { success?: boolean }).success),
+        ).toBe(outcome === "committed");
+        expect(removal()).toBe(outcome === "committed");
         expect([...next.scope("inputs", runtime.key)]).toHaveLength(
-          fail ? 1 : 0,
+          outcome === "write failure" ? 1 : 0,
         );
       } finally {
         await next.close();
@@ -863,6 +889,7 @@ test.each([false, true])(
       listener.intentionallyClosed = true;
       pump.resolve();
       release.resolve();
+      resumeOutput.resolve();
       await runtime.messageQueue;
       await store.close().catch(() => {});
       await rm(root, { recursive: true, force: true });
