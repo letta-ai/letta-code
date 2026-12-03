@@ -1,11 +1,8 @@
-import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
 import { setTimeout as sleep } from "node:timers/promises";
-import { PROJECT_SKILLS_DIR } from "@/agent/skills";
 import type { SubagentResult } from "@/agent/subagents";
 import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
-import { cloudRepositoryRoots } from "@/utils/cloud-repository-roots";
 import { confirmProcessExit } from "@/utils/confirm-process-exit";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import {
@@ -115,7 +112,7 @@ export interface CodexTurnOptions
   prompt: string;
   parentAgentId: string;
   cwd: string;
-  cloudSkillRepositories?: string[];
+  skillRoots?: string[];
   model?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
@@ -643,11 +640,9 @@ async function createSession(
       void transport.exited
         ?.finally(() => trace?.close())
         .catch(() => undefined);
-    if (options.cloudSkillRepositories?.length) {
+    if (options.skillRoots?.length) {
       await client.request("skills/extraRoots/set", {
-        extraRoots: cloudRepositoryRoots(options.cloudSkillRepositories).map(
-          (root) => join(root, PROJECT_SKILLS_DIR),
-        ),
+        extraRoots: options.skillRoots,
       });
     }
     const method = options.resumeThreadId ? "thread/resume" : "thread/start";

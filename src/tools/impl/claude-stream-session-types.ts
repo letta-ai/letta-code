@@ -74,7 +74,7 @@ export interface ClaudeTurnOptions
   prompt: string;
   parentAgentId: string;
   cwd: string;
-  cloudSkillRepositories?: string[];
+  skillRoots?: string[];
   model?: string;
   mcpReminder?: string;
   signal?: AbortSignal;

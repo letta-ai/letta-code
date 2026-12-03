@@ -14,6 +14,7 @@ interface OpenCodeTurnOptions {
   prompt: string;
   parentAgentId: string;
   cwd: string;
+  skillRoots?: string[];
   model?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
@@ -170,6 +171,14 @@ async function createSession(
   const model = parseOpenCodeModel(options.model);
   const server = new OpenCodeServer(options.cwd, {
     ...env,
+    ...(options.skillRoots?.length
+      ? {
+          OPENCODE_CONFIG_CONTENT: JSON.stringify({
+            ...JSON.parse(env.OPENCODE_CONFIG_CONTENT || "{}"),
+            skills: options.skillRoots,
+          }),
+        }
+      : {}),
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
     LETTA_PARENT_AGENT_ID: options.parentAgentId,

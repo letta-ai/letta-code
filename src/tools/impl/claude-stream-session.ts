@@ -6,7 +6,6 @@ import {
   type RunningSubagentProcess,
   spawnManagedWorkloadProcess,
 } from "@/agent/subagents/subagent-process";
-import { cloudRepositoryRoots } from "@/utils/cloud-repository-roots";
 import { confirmProcessExit } from "@/utils/confirm-process-exit";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { stageClaudeRepositorySkills } from "./claude-repository-skills";
@@ -470,9 +469,7 @@ async function launchSession(
     | undefined;
   let transport: ClaudeSessionTransport;
   try {
-    skills = await stageClaudeRepositorySkills(
-      cloudRepositoryRoots(options.cloudSkillRepositories),
-    );
+    skills = await stageClaudeRepositorySkills(options.skillRoots ?? []);
     transport = (deps.createTransport ?? createTransport)({
       args: buildClaudeStreamArgs({
         mcpServers: deps.createTransport
