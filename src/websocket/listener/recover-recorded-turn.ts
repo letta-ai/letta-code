@@ -36,10 +36,12 @@ import {
   acquireRecoveryClaim,
   canRecoverConversation,
   type RecoveryClaim,
+  recoveryRefusalCount,
   recoveryRetryDelay,
   resolveRecoveryEligibility,
 } from "./recovery-ownership";
 import { getActiveRuntime, getConversationRuntimeKey } from "./runtime";
+import { runScopedRecovery, visitRecoveryScopes } from "./scoped-recovery";
 import { retireReadyTeleportRecord } from "./teleport-ready-cleanup";
 import { retireTeleportTerminalProof } from "./teleport-terminal-transfer";
 import { handleIncomingMessage } from "./turn";
@@ -78,46 +80,88 @@ export function scheduleRecordedTurnRecovery(
 }
 
 const scheduledRecoveries = new WeakSet<ListenerRuntime>();
-const recovering = new WeakSet<ListenerRuntime>();
+const recovering = new WeakMap<
+  ListenerRuntime,
+  ListenerRuntime["connectionGeneration"]
+>();
 const pendingRecoveries = new WeakSet<ListenerRuntime>();
 const retryTimers = new WeakMap<
   ListenerRuntime,
   ReturnType<typeof setTimeout>
 >();
+type RecoveryDependencies = Partial<{
+  store: ReturnType<typeof createInterruptedTurnStore>;
+  backend: ReturnType<typeof getBackend>;
+  resume: typeof getResumeDataFromBackend;
+  canRecover: typeof canRecoverConversation;
+  acquireClaim: typeof acquireRecoveryClaim;
+  processTurn: typeof handleIncomingMessage;
+  setCwd: typeof setConversationWorkingDirectory;
+  teleportStatus: typeof getTeleportStatus;
+  terminalStore: ReturnType<typeof createTurnFinishedStore>;
+  retryDelayMs: number;
+}>;
+
 export async function recoverRecordedTurns(
   listener: ListenerRuntime,
-  deps: Partial<{
-    store: ReturnType<typeof createInterruptedTurnStore>;
-    backend: ReturnType<typeof getBackend>;
-    resume: typeof getResumeDataFromBackend;
-    canRecover: typeof canRecoverConversation;
-    acquireClaim: typeof acquireRecoveryClaim;
-    processTurn: typeof handleIncomingMessage;
-    setCwd: typeof setConversationWorkingDirectory;
-    teleportStatus: typeof getTeleportStatus;
-    terminalStore: ReturnType<typeof createTurnFinishedStore>;
-    retryDelayMs: number;
-  }> = {},
+  deps: RecoveryDependencies = {},
+  scope?: { agentId: string | null; conversationId: string },
 ): Promise<void> {
   if (
     !listener.connectionId?.startsWith("conn-") ||
     listener.intentionallyClosed
   )
     return;
-  if (recovering.has(listener)) {
+  const generation = listener.connectionGeneration;
+  if (
+    !scope &&
+    recovering.has(listener) &&
+    recovering.get(listener) === generation
+  ) {
     pendingRecoveries.add(listener);
     return;
   }
-  recovering.add(listener);
-  const timer = retryTimers.get(listener);
-  if (timer) clearTimeout(timer);
-  retryTimers.delete(listener);
+  if (!scope) {
+    recovering.set(listener, generation);
+    const timer = retryTimers.get(listener);
+    if (timer) clearTimeout(timer);
+    retryTimers.delete(listener);
+  }
   const store = deps.store ?? createInterruptedTurnStore();
   const terminalStore = deps.terminalStore ?? createTurnFinishedStore();
   const canRecover = deps.canRecover ?? canRecoverConversation;
-  let deferred = false;
-  try {
-    for (const record of store.list()) {
+  const visit = async (target: {
+    agentId: string | null;
+    conversationId: string;
+  }) => {
+    const { agentId, conversationId } = target;
+    const key = getConversationRuntimeKey(agentId, conversationId);
+    const refusals = recoveryRefusalCount(listener, key);
+    if (refusals >= 5) return;
+    await runScopedRecovery(
+      listener,
+      JSON.stringify([generation, key]),
+      refusals > 0,
+      deps.retryDelayMs ?? 5000,
+      async () => {
+        if (
+          listener.connectionGeneration !== generation ||
+          listener.intentionallyClosed ||
+          !agentId
+        )
+          return null;
+        const record = store.read(agentId, conversationId);
+        if (!record) return null;
+        const deferred = await recoverRecord(record);
+        return deferred && listener.connectionGeneration === generation
+          ? recoveryRetryDelay(listener, key, deps.retryDelayMs ?? 5000)
+          : null;
+      },
+    );
+    async function recoverRecord(
+      record: NonNullable<ReturnType<typeof store.read>>,
+    ): Promise<boolean> {
+      let deferred = false;
       if (record.revision) {
         const scope = {
           agentId: record.agentId,
@@ -130,8 +174,7 @@ export async function recoverRecordedTurns(
           if (
             hasPreparedInputTerminalRevision(listener, scope, record.revision)
           ) {
-            deferred = true;
-            continue;
+            return true;
           }
         }
         if (
@@ -160,7 +203,7 @@ export async function recoverRecordedTurns(
           ) {
             deferred = true;
           }
-          continue;
+          return deferred;
         }
       }
       const runtime = getOrCreateScopedRuntime(
@@ -177,8 +220,7 @@ export async function recoverRecordedTurns(
           )
         : null;
       if (runningCompletion?.independentSuccessor && !recoverySnapshot) {
-        deferred = true;
-        continue;
+        return true;
       }
       const recoveryRecord = recoverySnapshot?.record ?? record;
       const terminalAuthority =
@@ -191,6 +233,7 @@ export async function recoverRecordedTurns(
       const unchanged = () =>
         runtime.turnLifecycle.kind === "idle" &&
         !listener.intentionallyClosed &&
+        listener.connectionGeneration === generation &&
         store.read(record.agentId, record.conversationId)?.revision ===
           record.revision &&
         (recoverySnapshot === null ||
@@ -200,12 +243,10 @@ export async function recoverRecordedTurns(
             runningCompletion?.lineageId ?? "",
           )?.revisionToken === recoverySnapshot.revisionToken);
       if (runtime.turnLifecycle.kind !== "idle") {
-        deferred = true;
-        continue;
+        return true;
       }
       if (!(await canRecover(runtime))) {
-        deferred = true;
-        continue;
+        return true;
       }
       let recoveryClaim: RecoveryClaim | null | undefined;
       let continuationStarted = false;
@@ -217,12 +258,10 @@ export async function recoverRecordedTurns(
             deps.canRecover,
           );
           if (eligibility !== "owned") {
-            deferred = true;
-            continue;
+            return true;
           }
           if (!unchanged()) {
-            deferred = true;
-            continue;
+            return true;
           }
           recoveryClaim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
             runtime,
@@ -232,20 +271,17 @@ export async function recoverRecordedTurns(
               ),
           );
           if (!recoveryClaim) {
-            deferred = true;
-            continue;
+            return true;
           }
           if (!unchanged()) {
             await recoveryClaim.release();
             recoveryClaim = undefined;
-            deferred = true;
-            continue;
+            return true;
           }
           if (!(await recoveryClaim.complete())) {
             recoveryClaim.abandon();
             recoveryClaim = undefined;
-            deferred = true;
-            continue;
+            return true;
           }
           recoveryClaim = undefined;
           const retirement = record.revision
@@ -259,7 +295,7 @@ export async function recoverRecordedTurns(
           if (retirement === "failed" || retirement === "preserved") {
             deferred = true;
           }
-          continue;
+          return deferred;
         }
         if (
           runningCompletion?.state === "running" &&
@@ -282,8 +318,7 @@ export async function recoverRecordedTurns(
             deps.canRecover,
           );
           if (eligibility !== "owned" || !unchanged()) {
-            deferred = true;
-            continue;
+            return true;
           }
           recoveryClaim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
             runtime,
@@ -295,8 +330,7 @@ export async function recoverRecordedTurns(
           if (!recoveryClaim?.owned || !unchanged()) {
             await recoveryClaim?.release();
             recoveryClaim = undefined;
-            deferred = true;
-            continue;
+            return true;
           }
           const pendingCompletion = markRecoveryClaimCompletionPending(
             store,
@@ -310,8 +344,7 @@ export async function recoverRecordedTurns(
           ) {
             recoveryClaim.abandon();
             recoveryClaim = undefined;
-            deferred = true;
-            continue;
+            return true;
           }
           recoveryClaim = undefined;
           const retirement = retireAcknowledgedRecoveryClaim(store, {
@@ -323,7 +356,7 @@ export async function recoverRecordedTurns(
           if (retirement !== "removed" && retirement !== "stale") {
             deferred = true;
           }
-          continue;
+          return deferred;
         }
         const teleportId =
           recoveryRecord.teleport?.teleportId ?? recoveryRecord.teleportId;
@@ -334,8 +367,7 @@ export async function recoverRecordedTurns(
             teleportId,
           );
           if (!unchanged()) {
-            deferred = true;
-            continue;
+            return true;
           }
           if (teleport.status === "completed") {
             if (runningCompletion?.independentSuccessor && record.revision) {
@@ -344,8 +376,7 @@ export async function recoverRecordedTurns(
                 record,
                 recoverySnapshot?.revisionToken ?? record.revision,
               );
-              deferred = true;
-              continue;
+              return true;
             }
             if (!retireReadyTeleportRecord(store, record)) deferred = true;
           } else if (teleport.status === "failed") {
@@ -376,8 +407,7 @@ export async function recoverRecordedTurns(
                 record,
                 recoverySnapshot?.revisionToken ?? record.revision,
               );
-              deferred = true;
-              continue;
+              return true;
             }
             if (
               !failureWasAdmitted ||
@@ -413,16 +443,14 @@ export async function recoverRecordedTurns(
                 terminalAuthority.revisionToken !==
                   intentAuthority.authorityRevision)
             ) {
-              deferred = true;
-              continue;
+              return true;
             }
             const eligibility = await resolveRecoveryEligibility(
               runtime,
               deps.canRecover,
             );
             if (eligibility !== "owned" || !unchanged()) {
-              deferred = true;
-              continue;
+              return true;
             }
             recoveryClaim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
               runtime,
@@ -434,8 +462,7 @@ export async function recoverRecordedTurns(
             if (!recoveryClaim?.owned || !unchanged()) {
               await recoveryClaim?.release();
               recoveryClaim = undefined;
-              deferred = true;
-              continue;
+              return true;
             }
             const terminalReady =
               !teleportIntent.activeTurn ||
@@ -451,8 +478,7 @@ export async function recoverRecordedTurns(
             if (!terminalReady || !recoveryClaim.owned || !unchanged()) {
               await recoveryClaim.release();
               recoveryClaim = undefined;
-              deferred = true;
-              continue;
+              return true;
             }
             try {
               const committedRevision =
@@ -500,7 +526,7 @@ export async function recoverRecordedTurns(
           } else {
             deferred = true;
           }
-          continue;
+          return deferred;
         }
         const backend = deps.backend ?? getBackend();
         const agent = await backend.retrieveAgent(record.agentId);
@@ -512,8 +538,7 @@ export async function recoverRecordedTurns(
           )
         ).pendingApprovals;
         if (!unchanged()) {
-          deferred = true;
-          continue;
+          return true;
         }
         const resolution = await resolveRecordedRunId(
           backend,
@@ -524,7 +549,7 @@ export async function recoverRecordedTurns(
         if (resolution.status !== "found") {
           const missing = resolution.status === "not_found" && unchanged();
           deferred = !retireMissingRun(store, record, missing) || deferred;
-          continue;
+          return deferred;
         }
         const recordedRunId = resolution.runId;
         const recordedRun =
@@ -532,8 +557,7 @@ export async function recoverRecordedTurns(
             ? await backend.retrieveRun(recordedRunId)
             : null;
         if (!unchanged()) {
-          deferred = true;
-          continue;
+          return true;
         }
         if (
           recordedRun &&
@@ -546,12 +570,10 @@ export async function recoverRecordedTurns(
         if (!pending.length) {
           const run = recordedRun;
           if (!unchanged()) {
-            deferred = true;
-            continue;
+            return true;
           }
           if (run?.status === "running" || run?.status === "created") {
-            deferred = true;
-            continue;
+            return true;
           }
           const recoveredStopReason: StopReasonType =
             run?.status === "failed"
@@ -565,8 +587,7 @@ export async function recoverRecordedTurns(
               deps.canRecover,
             );
             if (eligibility !== "owned" || !unchanged()) {
-              deferred = true;
-              continue;
+              return true;
             }
             recoveryClaim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
               runtime,
@@ -576,14 +597,12 @@ export async function recoverRecordedTurns(
                 ),
             );
             if (!recoveryClaim) {
-              deferred = true;
-              continue;
+              return true;
             }
             if (!unchanged()) {
               await recoveryClaim.release();
               recoveryClaim = undefined;
-              deferred = true;
-              continue;
+              return true;
             }
             if (
               !prepareRecordedInputTerminal(
@@ -604,8 +623,7 @@ export async function recoverRecordedTurns(
             ) {
               await recoveryClaim.release();
               recoveryClaim = undefined;
-              deferred = true;
-              continue;
+              return true;
             }
             const pendingCompletion = markRecoveryClaimCompletionPending(
               store,
@@ -615,14 +633,12 @@ export async function recoverRecordedTurns(
             if (!pendingCompletion?.revision) {
               await recoveryClaim.release();
               recoveryClaim = undefined;
-              deferred = true;
-              continue;
+              return true;
             }
             if (!recoveryClaim.owned || !(await recoveryClaim.complete())) {
               recoveryClaim.abandon();
               recoveryClaim = undefined;
-              deferred = true;
-              continue;
+              return true;
             }
             recoveryClaim = undefined;
             const retirement = retireAcknowledgedRecoveryClaim(store, {
@@ -634,15 +650,14 @@ export async function recoverRecordedTurns(
             if (retirement === "failed" || retirement === "preserved") {
               deferred = true;
             }
-            continue;
+            return deferred;
           }
           const completionEligibility = await resolveRecoveryEligibility(
             runtime,
             deps.canRecover,
           );
           if (completionEligibility !== "owned" || !unchanged()) {
-            deferred = true;
-            continue;
+            return true;
           }
           recoveryClaim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
             runtime,
@@ -654,8 +669,7 @@ export async function recoverRecordedTurns(
           if (!recoveryClaim?.owned || !unchanged()) {
             await recoveryClaim?.release();
             recoveryClaim = undefined;
-            deferred = true;
-            continue;
+            return true;
           }
           if (
             !prepareRecordedInputTerminal(
@@ -672,8 +686,7 @@ export async function recoverRecordedTurns(
           ) {
             await recoveryClaim.release();
             recoveryClaim = undefined;
-            deferred = true;
-            continue;
+            return true;
           }
           const removed = store.remove(
             record.agentId,
@@ -682,8 +695,7 @@ export async function recoverRecordedTurns(
           );
           await recoveryClaim.release();
           recoveryClaim = undefined;
-          if (!removed) deferred = true;
-          continue;
+          if (!removed) return true;
         }
         const owned = [];
         for (const approval of pending) {
@@ -702,13 +714,11 @@ export async function recoverRecordedTurns(
             owned.push(approval);
         }
         if (!unchanged()) {
-          deferred = true;
-          continue;
+          return true;
         }
         if (!owned.length) {
-          if (runningCompletion?.independentSuccessor) {
-            deferred = true;
-            continue;
+          if (runningCompletion) {
+            return true;
           }
           if (
             !store.remove(
@@ -719,19 +729,17 @@ export async function recoverRecordedTurns(
           ) {
             deferred = true;
           }
-          continue;
+          return deferred;
         }
         const eligibility = await resolveRecoveryEligibility(
           runtime,
           deps.canRecover,
         );
         if (eligibility !== "owned") {
-          deferred = true;
-          continue;
+          return true;
         }
         if (!unchanged()) {
-          deferred = true;
-          continue;
+          return true;
         }
         recoveryClaim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
           runtime,
@@ -742,14 +750,12 @@ export async function recoverRecordedTurns(
           },
         );
         if (listener.connectionId?.startsWith("conn-") && !recoveryClaim) {
-          deferred = true;
-          continue;
+          return true;
         }
         if (!unchanged()) {
           await recoveryClaim?.release();
           recoveryClaim = undefined;
-          deferred = true;
-          continue;
+          return true;
         }
         const hasProvablyUnstartedApproval = owned.some((approval) =>
           recoveryRecord.unstartedToolCallIds?.includes(approval.toolCallId),
@@ -757,8 +763,7 @@ export async function recoverRecordedTurns(
         if (hasProvablyUnstartedApproval) {
           await recoveryClaim?.release();
           recoveryClaim = undefined;
-          deferred = true;
-          continue;
+          return true;
         }
         const approvals = recordedToolResults(
           recoveryRecord,
@@ -962,34 +967,21 @@ export async function recoverRecordedTurns(
           error,
         );
       }
+      return deferred;
     }
+  };
+  if (scope) return visit(scope);
+  try {
+    await visitRecoveryScopes(store.list(), visit);
   } finally {
-    recovering.delete(listener);
-    const retryDelayMs = recoveryRetryDelay(
-      listener,
-      deps.retryDelayMs ?? 5000,
-    );
-    if (pendingRecoveries.delete(listener)) {
-      scheduleRecordedTurnRecovery(
-        listener,
-        () => recoverRecordedTurns(listener, deps),
-        deps.retryDelayMs,
-      );
-    } else if (
-      deferred &&
-      Number.isFinite(retryDelayMs) &&
-      !listener.intentionallyClosed
-    ) {
-      const timer = setTimeout(() => {
-        retryTimers.delete(listener);
+    if (recovering.get(listener) === generation) {
+      recovering.delete(listener);
+      if (pendingRecoveries.delete(listener))
         scheduleRecordedTurnRecovery(
           listener,
           () => recoverRecordedTurns(listener, deps),
-          retryDelayMs,
+          deps.retryDelayMs,
         );
-      }, retryDelayMs);
-      timer.unref();
-      retryTimers.set(listener, timer);
     }
   }
 }

@@ -8,7 +8,6 @@ import {
   classifyOutboundFrame,
   isStreamChannelMessage,
 } from "@/websocket/listener/protocol-outbound-routing";
-import { safeSocketSend } from "@/websocket/listener/socket-send";
 import { TerminalRetirement } from "./terminal-retirement.js";
 
 const scopes = ["conv-a", "conv-b"].map((conversation_id) => ({
@@ -25,7 +24,7 @@ function readyFor({ runtime, teleport_id }) {
   };
 }
 
-test("a direct sync response overtakes a backpressured terminal, but the retirement marker exposes it", async () => {
+test("retirement markers catch a queued terminal even when sync responses arrive first", async () => {
   const check = new TerminalRetirement(2);
   const wire = [];
   const errors = [];
@@ -55,11 +54,8 @@ test("a direct sync response overtakes a backpressured terminal, but the retirem
     sync(runtime) {
       if (runtime === scopes[1])
         queue({ type: "turn_finished", runtime, idempotency_key: "retired" });
-      safeSocketSend(
-        socket,
-        { type: "sync_response", runtime, success: true },
-        "sync_response",
-        "sync",
+      socket.send(
+        JSON.stringify({ type: "sync_response", runtime, success: true }),
       );
       return { success: true, received: performance.now() };
     },

@@ -1,12 +1,14 @@
-import { describe, expect, spyOn, test } from "bun:test";
+import { describe, expect, jest, spyOn, test } from "bun:test";
 import WebSocket from "ws";
 import {
+  closeOutboundTransportQueue,
   enqueueOutboundFrame,
   getOutboundQueueStats,
   OUTBOUND_QUEUE_LIMITS,
   type OutboundFrame,
   type OutboundFrameClass,
 } from "@/websocket/listener/outbound-wire";
+import { safeSocketSend } from "@/websocket/listener/socket-send";
 import type { ListenerTransport } from "@/websocket/listener/transport";
 
 function makeLocalTransport(options?: { bufferedAmount?: number }) {
@@ -63,6 +65,31 @@ function frame(
 }
 
 describe("outbound wire queue", () => {
+  test("control response overflow disconnects the peer and settles queued replies", async () => {
+    const { transport, wasTerminated } = makeWsTransport({
+      bufferedAmount: OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES,
+    });
+    const pending = enqueueOutboundFrame(
+      transport,
+      frame("backlog", "critical", {
+        bytes: OUTBOUND_QUEUE_LIMITS.SCOPE_BYTES,
+      }),
+    );
+    const response = { type: "command_response", text: "x".repeat(8192) };
+    for (let i = 0; i < 7; i++) {
+      expect(
+        safeSocketSend(transport as WebSocket, response, "test", "test"),
+      ).toBe(true);
+    }
+
+    expect(
+      safeSocketSend(transport as WebSocket, response, "test", "test"),
+    ).toBe(false);
+    expect(wasTerminated()).toBe(true);
+    expect(await pending.settlement).toBe("dropped");
+    expect(getOutboundQueueStats(transport).queuedFrames).toBe(0);
+  });
+
   test("a terminal snapshot cannot overtake the failure it follows", () => {
     const { transport, sent, raw } = makeLocalTransport({
       bufferedAmount: OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES,
@@ -131,26 +158,64 @@ describe("outbound wire queue", () => {
     expect(getOutboundQueueStats(transport).queuedFrames).toBe(0);
   });
 
-  test("terminates a websocket that stays above the high watermark", async () => {
-    let now = 1_000;
-    const clock = spyOn(Date, "now").mockImplementation(() => now);
-    const { transport, wasTerminated } = makeWsTransport({
-      bufferedAmount: OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES,
+  test("the drain poll keeps the event loop alive only while receipts await a write", async () => {
+    const { transport, raw } = makeWsTransport({
+      bufferedAmountAfterSend:
+        OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES,
+    });
+    const timeouts = spyOn(globalThis, "setTimeout");
+    try {
+      expect(
+        enqueueOutboundFrame(transport, frame("first", "critical")).sent,
+      ).toBe(true);
+      const scheduled = timeouts.mock.results.at(-1);
+      if (scheduled?.type !== "return")
+        throw new Error("Expected a drain poll");
+      const poll = scheduled.value;
+      expect(poll.hasRef()).toBe(false);
+
+      const cancelled = enqueueOutboundFrame(
+        transport,
+        frame("cancelled", "critical"),
+      );
+      expect(poll.hasRef()).toBe(true);
+      cancelled.cancel();
+      expect(poll.hasRef()).toBe(false);
+
+      const pending = enqueueOutboundFrame(
+        transport,
+        frame("next", "critical"),
+      );
+      expect(poll.hasRef()).toBe(true);
+      raw.bufferedAmount = 0;
+      await expect(pending.settlement).resolves.toBe("sent");
+    } finally {
+      closeOutboundTransportQueue(transport);
+      timeouts.mockRestore();
+    }
+  });
+
+  test("only completed polls without byte progress count toward a stall", async () => {
+    jest.useFakeTimers();
+    const { transport, raw, wasTerminated } = makeWsTransport({
+      bufferedAmount: 32 * 1024 * 1024,
     });
     try {
       const receipt = enqueueOutboundFrame(
         transport,
-        frame("terminal", "critical"),
+        frame("pending", "critical"),
       );
-      now += OUTBOUND_QUEUE_LIMITS.MAX_BACKPRESSURE_MS;
-      await new Promise((resolve) =>
-        setTimeout(resolve, OUTBOUND_QUEUE_LIMITS.DRAIN_POLL_MS + 20),
-      );
+      jest.setSystemTime(Date.now() + 60_000);
+      const { DRAIN_POLL_MS, STALL_POLLS } = OUTBOUND_QUEUE_LIMITS;
+      jest.advanceTimersByTime((STALL_POLLS - 1) * DRAIN_POLL_MS);
+      raw.bufferedAmount--;
+      jest.advanceTimersByTime(DRAIN_POLL_MS * STALL_POLLS);
+      expect(wasTerminated()).toBe(false);
+      jest.advanceTimersByTime(DRAIN_POLL_MS);
       expect(wasTerminated()).toBe(true);
-      await expect(receipt.settlement).resolves.toBe("dropped");
-      expect(getOutboundQueueStats(transport).killed).toBe(true);
+      expect(await receipt.settlement).toBe("dropped");
     } finally {
-      clock.mockRestore();
+      jest.useRealTimers();
     }
   });
 
@@ -182,63 +247,71 @@ describe("outbound wire queue", () => {
     expect(sent).toEqual(["delta:1", "loop:v2", "device:v1"]);
   });
 
-  test("terminates instead of dropping unreplayable frames on overflow", () => {
-    const { transport, wasTerminated } = makeWsTransport({
-      bufferedAmount: OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES,
+  test("a flooded scope cannot consume a neighbor's queue or terminate the socket", async () => {
+    const { transport, sent, raw, wasTerminated } = makeWsTransport({
+      bufferedAmount: 1024 * 1024,
     });
-
-    for (let i = 0; i < OUTBOUND_QUEUE_LIMITS.MAX_QUEUED_FRAMES; i += 1) {
-      enqueueOutboundFrame(
-        transport,
-        frame(`status:${i}`, "status", { coalesceKey: `scope:${i}` }),
+    const receipts = [];
+    for (let i = 0; i < 2048; i++)
+      receipts.push(
+        enqueueOutboundFrame(
+          transport,
+          frame(i.toString(), "critical", { scope: "flood", bytes: 8192 }),
+        ),
       );
-    }
-    enqueueOutboundFrame(transport, frame("stream-delta", "critical"));
-
-    expect(wasTerminated()).toBe(true);
-    expect(getOutboundQueueStats(transport)).toEqual({
-      queuedFrames: 0,
-      killed: true,
-    });
+    expect(receipts.filter((r) => r.accepted)).toHaveLength(
+      OUTBOUND_QUEUE_LIMITS.MAX_QUEUED_FRAMES,
+    );
+    expect(await receipts.at(-1)?.settlement).toBe("dropped");
+    const healthy = enqueueOutboundFrame(
+      transport,
+      frame("healthy", "critical", { scope: "healthy", bytes: 1024 }),
+    );
+    raw.bufferedAmount = 0;
+    expect(await healthy.settlement).toBe("sent");
+    expect(sent.indexOf("healthy")).toBeLessThan(10);
+    expect(wasTerminated()).toBe(false);
+    await Promise.all(receipts.map((r) => r.settlement));
+    expect(getOutboundQueueStats(transport).queuedFrames).toBe(0);
+    expect(sent.filter((x) => x !== "healthy")).toEqual(
+      Array.from({ length: OUTBOUND_QUEUE_LIMITS.MAX_QUEUED_FRAMES }, (_, i) =>
+        i.toString(),
+      ),
+    );
   });
 
-  test("terminates a websocket transport stalled past the kill threshold", () => {
-    const { transport, wasTerminated } = makeWsTransport({
-      bufferedAmount: OUTBOUND_QUEUE_LIMITS.KILL_THRESHOLD_BUFFERED_BYTES,
+  test("a gated head blocks its own replies while unrelated control and data progress", async () => {
+    const { transport, sent } = makeWsTransport();
+    let release!: () => void;
+    const ready = new Promise<void>((resolve) => {
+      release = resolve;
     });
-
-    enqueueOutboundFrame(transport, frame("doomed", "critical"));
-
-    expect(wasTerminated()).toBe(true);
-    const stats = getOutboundQueueStats(transport);
-    expect(stats.killed).toBe(true);
-    expect(stats.queuedFrames).toBe(0);
+    enqueueOutboundFrame(
+      transport,
+      frame("terminal", "critical", { scope: "A", ready }),
+    );
+    enqueueOutboundFrame(
+      transport,
+      frame("reply", "critical", { scope: "A", control: true }),
+    );
+    enqueueOutboundFrame(
+      transport,
+      frame("control", "critical", { scope: "B", control: true }),
+    );
+    enqueueOutboundFrame(transport, frame("delta", "critical", { scope: "C" }));
+    expect(sent).toEqual(["control", "delta"]);
+    release();
+    await ready;
+    expect(sent).toEqual(["control", "delta", "terminal", "reply"]);
   });
 
-  test("enforces the kill threshold after the final socket write", () => {
+  test("a large final write may drain without losing the physical socket", () => {
     const { transport, sent, wasTerminated } = makeWsTransport({
-      bufferedAmountAfterSend:
-        OUTBOUND_QUEUE_LIMITS.KILL_THRESHOLD_BUFFERED_BYTES,
+      bufferedAmountAfterSend: 33 * 1024 * 1024,
     });
-
     enqueueOutboundFrame(transport, frame("final", "critical"));
-
     expect(sent).toEqual(["final"]);
-    expect(wasTerminated()).toBe(true);
-    expect(getOutboundQueueStats(transport).killed).toBe(true);
-  });
-
-  test("terminates when the queue overflows with only critical frames", () => {
-    const { transport, wasTerminated } = makeWsTransport({
-      bufferedAmount: OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES,
-    });
-
-    for (let i = 0; i <= OUTBOUND_QUEUE_LIMITS.MAX_QUEUED_FRAMES; i += 1) {
-      enqueueOutboundFrame(transport, frame(`critical:${i}`, "critical"));
-    }
-
-    expect(wasTerminated()).toBe(true);
-    expect(getOutboundQueueStats(transport).killed).toBe(true);
+    expect(wasTerminated()).toBe(false);
   });
 
   test("clears the backlog when the transport closes", async () => {
@@ -306,4 +379,47 @@ describe("outbound wire queue", () => {
     expect(sent).toEqual([]);
     expect(getOutboundQueueStats(transport).killed).toBe(true);
   });
+});
+
+test("backlogged data scopes share bytes and control traffic yields within four frames", async () => {
+  const { transport, raw, sent } = makeLocalTransport({
+    bufferedAmount: OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES,
+  });
+  const receipts = [];
+  const quantum = OUTBOUND_QUEUE_LIMITS.QUANTUM;
+  for (const [scope, count, bytes] of [
+    ["large", 32, quantum],
+    ["small", 128, quantum / 4],
+    ["control", 128, 512],
+  ] as const) {
+    for (let i = 0; i < count; i++)
+      receipts.push(
+        enqueueOutboundFrame(
+          transport,
+          frame(scope, "critical", {
+            scope,
+            bytes,
+            control: scope === "control",
+          }),
+        ),
+      );
+  }
+  raw.bufferedAmount = 0;
+  await Promise.all(receipts.map((r) => r.settlement));
+  let large = 0,
+    small = 0,
+    burst = 0;
+  for (const scope of sent) {
+    if (scope === "control") burst++;
+    else {
+      burst = 0;
+      if (scope === "large") large += quantum;
+      else small += quantum / 4;
+    }
+    if (large < 32 * quantum && small < 32 * quantum) {
+      expect(Math.abs(large - small)).toBeLessThanOrEqual(quantum);
+      expect(burst).toBeLessThanOrEqual(4);
+    }
+  }
+  expect(large).toBe(small);
 });
