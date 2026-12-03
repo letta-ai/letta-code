@@ -10,11 +10,14 @@ import type { BackgroundProcessSummary } from "@/types/protocol_v2";
 
 function belongsToRuntime(
   entry: BackgroundProcess | BackgroundTask,
-  runtimeScope: BackgroundRuntimeScope,
+  runtimeScope: Omit<BackgroundRuntimeScope, "agentId"> & {
+    agentId: string | null;
+  },
 ): boolean {
   return (
-    entry.runtimeScope?.agentId === runtimeScope.agentId &&
-    entry.runtimeScope.conversationId === runtimeScope.conversationId
+    entry.runtimeScope?.conversationId === runtimeScope.conversationId &&
+    (runtimeScope.agentId === null ||
+      entry.runtimeScope.agentId === runtimeScope.agentId)
   );
 }
 
@@ -29,7 +32,7 @@ export function countNonPersistentMonitors(
 }
 
 export function hasRunningBackgroundWork(
-  agentId: string,
+  agentId: string | null,
   conversationId: string,
 ): boolean {
   return buildBackgroundProcessSnapshot(agentId, conversationId).some(
@@ -41,10 +44,8 @@ export function buildBackgroundProcessSnapshot(
   agentId?: string | null,
   conversationId = "default",
 ): BackgroundProcessSummary[] {
-  if (agentId === null) {
-    return [];
-  }
-  const runtimeScope: BackgroundRuntimeScope | undefined =
+  if (agentId === null && conversationId === "default") return [];
+  const runtimeScope =
     agentId === undefined ? undefined : { agentId, conversationId };
   const bashProcesses: BackgroundProcessSummary[] = Array.from(
     backgroundProcesses.entries(),

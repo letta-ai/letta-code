@@ -116,28 +116,37 @@ afterEach(() => {
 
 const scope = { agentId: AGENT_ID, conversationId: CONVERSATION_ID };
 
-async function launchBackgroundWork(kind: "bash" | "monitor", script: string) {
+async function launchBackgroundWork(
+  kind: "bash" | "monitor",
+  script: string,
+  parentScope = scope,
+) {
   const command = `"${process.execPath}" "${script}"`;
   if (kind === "monitor") {
-    return (await monitor({ command, description: "wait", parentScope: scope }))
+    return (await monitor({ command, description: "wait", parentScope }))
       .taskId;
   }
   const result = await bash({
     command,
     run_in_background: true,
-    parentScope: scope,
+    parentScope,
   });
   return result.content[0]?.text.match(/bash_\d+/)?.[0];
 }
 
-test.each(["bash", "monitor"] as const)(
-  "a conversation with running %s stays held and is re-reported on reconnect",
-  async (kind) => {
+test.each([
+  ["bash", AGENT_ID],
+  ["monitor", AGENT_ID],
+  ["bash", null],
+  ["monitor", null],
+] as const)(
+  "a conversation with running %s (agent %s) stays held and is re-reported on reconnect",
+  async (kind, agentId) => {
     const { script, releaseFile } = writeWaitScript();
 
     const listener = createRuntime();
     setActiveRuntime(listener);
-    const runtimeKey = getConversationRuntimeKey(AGENT_ID, CONVERSATION_ID);
+    const runtimeKey = getConversationRuntimeKey(agentId, CONVERSATION_ID);
     let taskId: string | undefined;
     let turns = 0;
     installProcessEventRouting({
@@ -147,20 +156,23 @@ test.each(["bash", "monitor"] as const)(
       processQueuedTurn: async () => {
         turns += 1;
         if (turns > 1) return;
-        taskId = await launchBackgroundWork(kind, script);
+        taskId = await launchBackgroundWork(kind, script, {
+          agentId: agentId ?? CONVERSATION_ID,
+          conversationId: CONVERSATION_ID,
+        });
       },
     });
 
     try {
       const runtime = getOrCreateScopedRuntime(
         listener,
-        AGENT_ID,
+        agentId,
         CONVERSATION_ID,
       );
       addToMessageQueue({
         kind: "task_notification",
         text: "<task-notification>start</task-notification>",
-        agentId: AGENT_ID,
+        agentId: agentId ?? CONVERSATION_ID,
         conversationId: CONVERSATION_ID,
       });
       await waitFor(() => turns === 1 && taskId !== undefined, "first turn");
