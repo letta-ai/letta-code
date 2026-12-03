@@ -185,6 +185,37 @@
     "walkMarkdownFiles fs.existsSync(dir)",
     "walkMarkdownFiles fs.readdirSync(dir, { withFileTypes: true })"
   ],
+  "src/backend/api/mcp-subprocess-broker.ts": [
+    "close fs.existsSync(socket)",
+    "close fs.unlinkSync(socket)",
+    "createMcpSubprocessBroker fs.chmodSync(socket, 0o600)",
+    "createMcpSubprocessBroker fs.writeFileSync(socket, String(address.port), { encoding: \"utf8\", flag: \"wx\", mode: 0o600, })"
+  ],
+  "src/backend/backend.ts": [
+    "configureEphemeralLocalBackend fs.mkdtempSync(join(tmpdir(), \"letta-code-ephemeral-local-\"))",
+    "configureEphemeralLocalBackend fs.rmSync(stateStorageDir, { recursive: true, force: true })"
+  ],
+  "src/backend/local/compiled-system-prompt.ts": [
+    "readCompiledSystemPromptFile fs.readFileSync(join(conversationDir, \"system-prompt.json\"), \"utf8\")"
+  ],
+  "src/backend/local/local-agent-record-file.ts": [
+    "listAgentRecordIds fs.readdirSync(join(storageDir, \"agents\"))",
+    "quarantineUnreadableAgentRecord fs.renameSync(filePath, quarantinePath)",
+    "readAgentRecordFiles fs.readdirSync(agentsDir)",
+    "readAgentRecordFiles fs.statSync(filePath)"
+  ],
+  "src/backend/local/local-provider-auth-store.ts": [
+    "readAuthFile fs.existsSync(path)",
+    "readAuthFile fs.readFileSync(path, \"utf8\")",
+    "withLocalProviderAuthLock fs.mkdirSync(dirname(authPath), { recursive: true, mode: 0o700 })",
+    "writeAuthFile fs.closeSync(fd)",
+    "writeAuthFile fs.fsyncSync(fd)",
+    "writeAuthFile fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 })",
+    "writeAuthFile fs.openSync(temporaryPath, \"wx\", 0o600)",
+    "writeAuthFile fs.renameSync(temporaryPath, path)",
+    "writeAuthFile fs.unlinkSync(temporaryPath)",
+    "writeAuthFile fs.writeFileSync(fd, `${JSON.stringify(file, null, 2)}\\n`, \"utf8\")"
+  ],
   "src/backend/local/local-store.ts": [
     "agentRecordFileMtimeMs fs.statSync(join(this.storageDir, \"agents\", `${encodePathSegment(agentId)}.json`))",
     "appendConversationSessionEntry fs.appendFileSync(messagesPath, `${JSON.stringify(entry)}\\n`)",
@@ -213,10 +244,153 @@
     "refreshConversationRecordFromStorage fs.readFileSync(join(conversationDir, \"conversation.json\"), \"utf8\")",
     "rewriteConversationSessionTranscript fs.writeFileSync(messagesPath, jsonl(entries))"
   ],
+  "src/backend/local/local-transcript.ts": [
+    "forEachJsonlRow fs.closeSync(fd)",
+    "forEachJsonlRow fs.existsSync(path)",
+    "forEachJsonlRow fs.openSync(path, \"r\")",
+    "forEachJsonlRow fs.readSync(fd, buffer, 0, buffer.length, null)",
+    "hasNonEmptyJsonl fs.closeSync(fd)",
+    "hasNonEmptyJsonl fs.existsSync(path)",
+    "hasNonEmptyJsonl fs.openSync(path, \"r\")",
+    "hasNonEmptyJsonl fs.readSync(fd, buffer, 0, bytesToRead, 0)",
+    "hasNonEmptyJsonl fs.statSync(path)",
+    "readJsonFile fs.existsSync(path)",
+    "readJsonFile fs.readFileSync(path, \"utf8\")",
+    "readJsonlFileSuffix fs.closeSync(fd)",
+    "readJsonlFileSuffix fs.existsSync(path)",
+    "readJsonlFileSuffix fs.openSync(path, \"r\")",
+    "readJsonlFileSuffix fs.readSync(fd, buffer, 0, bytesToRead, start)",
+    "readJsonlFileSuffix fs.statSync(path)",
+    "transcriptTimingForConversationDir fs.existsSync(messagesPath)",
+    "transcriptTimingForConversationDir fs.statSync(messagesPath)",
+    "validateUnreadTranscriptHead fs.closeSync(fd)",
+    "validateUnreadTranscriptHead fs.openSync(messagesPath, \"r\")",
+    "validateUnreadTranscriptHead fs.readSync(fd, buffer, 0, headBytes, 0)",
+    "writeLocalTranscriptManifest fs.writeFileSync(transcriptManifestPath(conversationDir), `${JSON.stringify(manifest, null, 2)}\\n`)"
+  ],
   "src/backend/local/system-prompt-compilation.ts": [
     "getCommittedMemfsRevision fs.existsSync(memoryDir)",
     "gitOutput child_process.execFileSync(\"git\", args, { cwd: memoryDir, encoding: \"utf8\", stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })"
   ],
+  "src/channels/accounts.ts": [
+    "loadChannelAccounts fs.existsSync(path)",
+    "loadChannelAccounts fs.readFileSync(path, \"utf-8\")",
+    "saveChannelAccounts fs.mkdirSync(dir, { recursive: true })",
+    "saveChannelAccounts fs.writeFileSync(getChannelAccountsPath(channelId), `${JSON.stringify({ accounts: writeAccounts }, null, 2)}\\n`, \"utf-8\")"
+  ],
+  "src/channels/config.ts": [
+    "readChannelConfig fs.existsSync(configPath)",
+    "readChannelConfig fs.readFileSync(configPath, \"utf-8\")"
+  ],
+  "src/channels/discord/media.ts": [
+    "ensureAttachmentsDir fs.mkdirSync(DISCORD_ATTACHMENTS_DIR, { recursive: true })"
+  ],
+  "src/channels/pairing.ts": [
+    "loadPairingStore fs.existsSync(path)",
+    "loadPairingStore fs.readFileSync(path, \"utf-8\")",
+    "savePairingStore fs.mkdirSync(dir, { recursive: true })",
+    "savePairingStore fs.writeFileSync(getChannelPairingPath(channelId), `${JSON.stringify(store, null, 2)}\\n`, \"utf-8\")"
+  ],
+  "src/channels/pending-control-requests.ts": [
+    "ensureStoreLoaded fs.existsSync(storePath)",
+    "ensureStoreLoaded fs.readFileSync(storePath, \"utf-8\")",
+    "saveStore fs.mkdirSync(dirname(storePath), { recursive: true })",
+    "saveStore fs.writeFileSync(storePath, `${JSON.stringify(snapshot, null, 2)}\\n`, \"utf-8\")"
+  ],
+  "src/channels/plugin-registry.ts": [
+    "discoverUserChannelRegistrations fs.existsSync(channelsRoot)",
+    "discoverUserChannelRegistrations fs.readdirSync(channelsRoot, { withFileTypes: true })",
+    "readChannelManifest fs.existsSync(manifestPath)",
+    "readChannelManifest fs.readFileSync(manifestPath, \"utf-8\")"
+  ],
+  "src/channels/routing-store.ts": [
+    "readChannelRoutesFromDisk fs.linkSync(legacyPath, path)",
+    "readChannelRoutesFromDisk fs.unlinkSync(legacyPath)",
+    "readRoutingFile fs.readFileSync(path, \"utf-8\")",
+    "writeChannelRoutesToDisk fs.closeSync(fd)",
+    "writeChannelRoutesToDisk fs.fsyncSync(fd)",
+    "writeChannelRoutesToDisk fs.mkdirSync(getChannelDir(channelId), { recursive: true })",
+    "writeChannelRoutesToDisk fs.openSync(temporaryPath, \"wx\", 0o600)",
+    "writeChannelRoutesToDisk fs.renameSync(temporaryPath, path)",
+    "writeChannelRoutesToDisk fs.unlinkSync(temporaryPath)",
+    "writeChannelRoutesToDisk fs.writeFileSync(fd, `${JSON.stringify({ routes }, null, 2)}\\n`, \"utf-8\")"
+  ],
+  "src/channels/runtime-deps.ts": [
+    "linkUserPluginNodeModules fs.existsSync(channelNodeModules)",
+    "linkUserPluginNodeModules fs.existsSync(runtimeNodeModules)"
+  ],
+  "src/channels/signal/media.ts": [
+    "copySignalAttachment fs.copyFileSync(params.sourcePath, localPath)",
+    "copySignalAttachment fs.mkdirSync(inboundDir, { recursive: true })",
+    "copySignalAttachment fs.readFileSync(localPath)",
+    "copySignalAttachment fs.statSync(params.sourcePath)",
+    "getSignalAttachmentSearchDirs fs.readdirSync(localShare, { withFileTypes: true })",
+    "resolveAbsoluteSignalAttachmentPath fs.realpathSync(baseDir)",
+    "resolveFileIfPresent fs.realpathSync(filePath)",
+    "resolveFileIfPresent fs.statSync(filePath)",
+    "resolveRecentSignalAttachmentPath fs.readdirSync(baseDir, { withFileTypes: true })",
+    "resolveRecentSignalAttachmentPath fs.statSync(candidatePath)",
+    "resolveRelativeFileUnderDirectory fs.realpathSync(baseDir)"
+  ],
+  "src/channels/signal/setup-runtime.ts": [
+    "commandExists child_process.execFileSync(command, [\"--version\"], { stdio: \"ignore\", timeout: 5000 })",
+    "detectNativeSignalCliConfigDir child_process.execFileSync(\"ps\", [\"axo\", \"command\"], { encoding: \"utf8\", timeout: 5000, })",
+    "detectNativeSignalCliConfigDir fs.existsSync(defaultDir)",
+    "openUrl child_process.execFileSync(command, args, { stdio: \"ignore\", timeout: 5000 })",
+    "runNativeSignalCli child_process.execFileSync(\"signal-cli\", args, { stdio: \"pipe\", encoding: \"utf8\", timeout: 120000, })",
+    "startSignalDockerDaemon child_process.execFileSync(\"docker\", [ \"run\", \"-d\", \"--name\", SIGNAL_DOCKER_CONTAINER, \"-p\", \"8080:8080\", \"-e\", \"MODE=json-rpc\", \"-v\", `${SIGNAL_DOCKER_VOLUME}:/home/.local/share/signal-cli`, SIGNAL_DOCKER_IMAGE, ], { stdio: \"inherit\", timeout: 60000 })",
+    "startSignalDockerDaemon child_process.execFileSync(\"docker\", [\"rm\", \"-f\", SIGNAL_DOCKER_CONTAINER], { stdio: \"ignore\", timeout: 30000, })",
+    "startSignalDockerDaemon child_process.execFileSync(\"docker\", [\"volume\", \"create\", SIGNAL_DOCKER_VOLUME], { stdio: \"ignore\", timeout: 30000, })"
+  ],
+  "src/channels/targets.ts": [
+    "loadTargetStore fs.existsSync(path)",
+    "loadTargetStore fs.readFileSync(path, \"utf-8\")",
+    "saveTargetStore fs.mkdirSync(dir, { recursive: true })",
+    "saveTargetStore fs.writeFileSync(getChannelTargetsPath(channelId), `${JSON.stringify(getStore(channelId), null, 2)}\\n`, \"utf-8\")"
+  ],
+  "src/channels/transcription/index.ts": [
+    "cleanup fs.rmSync(tempDir, { recursive: true, force: true })",
+    "prepareOpenAiTranscriptionFile child_process.execFileSync(\"ffmpeg\", [ \"-y\", \"-loglevel\", \"error\", \"-i\", localPath, \"-vn\", \"-c:a\", \"aac\", convertedPath, ], { stdio: \"ignore\", timeout: TRANSCRIPTION_TIMEOUT_MS })",
+    "prepareOpenAiTranscriptionFile fs.mkdtempSync(join(tmpdir(), \"letta-transcription-\"))",
+    "prepareOpenAiTranscriptionFile fs.rmSync(tempDir, { recursive: true, force: true })",
+    "transcribeAudioFile fs.readFileSync(prepared.localPath)"
+  ],
+  "src/channels/whatsapp/attachment-policy.ts": [
+    "decideWhatsAppAttachmentPolicy fs.realpathSync(directory)",
+    "decideWhatsAppAttachmentPolicy fs.realpathSync(input.mediaPath)",
+    "decideWhatsAppAttachmentPolicy fs.statSync(resolvedDirectory)",
+    "decideWhatsAppAttachmentPolicy fs.statSync(resolvedMediaPath)"
+  ],
+  "src/channels/whatsapp/lid-store.ts": [
+    "flush fs.closeSync(fd)",
+    "flush fs.closeSync(fd)",
+    "flush fs.mkdirSync(dir, { recursive: true })",
+    "flush fs.openSync(tmpPath, \"wx\", 0o600)",
+    "flush fs.renameSync(tmpPath, filePath)",
+    "flush fs.unlinkSync(tmpPath)",
+    "flush fs.writeFileSync(fd, data, \"utf8\")",
+    "parseStoreFile fs.readFileSync(filePath, \"utf8\")"
+  ],
+  "src/channels/whatsapp/session.ts": [
+    "acquireWhatsAppSessionLease fs.mkdirSync(lockDir)",
+    "acquireWhatsAppSessionLease fs.rmSync(lockDir, { recursive: true, force: true })",
+    "acquireWhatsAppSessionLease fs.writeFileSync(join(lockDir, \"owner.json\"), `${JSON.stringify({ accountId, ...processIdentityOf({ pid, started }), command: process.argv.join(\" \"), createdAt: new Date().toISOString(), }, null, 2)}\\n`)",
+    "createWhatsAppSocket fs.mkdirSync(authDir, { recursive: true })",
+    "readLeaseOwner fs.readFileSync(join(lockDir, \"owner.json\"), \"utf8\")",
+    "release fs.rmSync(lockDir, { recursive: true, force: true })"
+  ],
+  "src/cli/commands/custom.ts": [
+    "discoverFromDirectory fs.existsSync(dirPath)"
+  ],
+  "src/cli/helpers/chunk-log.ts": [
+    "ensureDir fs.existsSync(this.agentDir)",
+    "ensureDir fs.mkdirSync(this.agentDir, { recursive: true })",
+    "pruneOldSessions fs.existsSync(this.agentDir)",
+    "pruneOldSessions fs.readdirSync(this.agentDir)",
+    "pruneOldSessions fs.unlinkSync(join(this.agentDir, file))",
+    "writeToDisk fs.writeFileSync(this.logPath, `${content}\\n`, \"utf8\")"
+  ],
+  "src/cli/helpers/diff.ts": ["readFileOrNull fs.readFileSync(p, \"utf-8\")"],
   "src/cli/helpers/git-context.ts": [
     "runGit child_process.execFileSync(\"git\", args, { cwd, encoding: \"utf-8\", stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })"
   ],
@@ -251,19 +425,88 @@
     "setSecureDirMode fs.chmodSync(dirPath, 0o700)",
     "setSecureFileMode fs.chmodSync(filePath, 0o600)"
   ],
+  "src/helpers/usable-directory.ts": [
+    "checkDirectoryTraversal fs.accessSync(dirPath, constants.X_OK)",
+    "readDirectoryStats fs.statSync(dirPath, { throwIfNoEntry: false })"
+  ],
   "src/lsp/servers/python.ts": [
     "check child_process.execSync(\"pyright-langserver --version\", { stdio: \"ignore\", })"
   ],
   "src/lsp/servers/typescript.ts": [
     "check child_process.execSync(\"typescript-language-server --version\", { stdio: \"ignore\", })"
   ],
+  "src/mcp-event-state.ts": [
+    "openMcpEventState fs.readFileSync(path, \"utf8\")",
+    "save fs.mkdirSync(directory, { recursive: true, mode: 0o700 })",
+    "save fs.renameSync(temporary, path)",
+    "save fs.rmSync(temporary, { force: true })",
+    "save fs.writeFileSync(temporary, JSON.stringify({ cursor, ids: [...ids] }), { mode: 0o600, flag: \"wx\", flush: true, })"
+  ],
+  "src/mods/mod-diagnostics-file.ts": [
+    "writeModDiagnosticsLatestFile fs.mkdirSync(path.dirname(filePath), { recursive: true })",
+    "writeModDiagnosticsLatestFile fs.writeFileSync(filePath, `${JSON.stringify(file, null, 2)}\\n`, \"utf-8\")"
+  ],
+  "src/mods/mod-engine.ts": [
+    "createImportableModPath fs.existsSync(importPath)",
+    "createImportableModPath fs.mkdirSync(importCacheDirectory, { recursive: true })",
+    "createImportableModPath fs.readFileSync(modPath, \"utf8\")",
+    "createImportableModPath fs.readdirSync(importCacheDirectory)",
+    "createImportableModPath fs.realpathSync(importCacheDirectory)",
+    "createImportableModPath fs.unlinkSync(path.join(importCacheDirectory, entry))",
+    "createImportableModPath fs.writeFileSync(importPath, importableSource, \"utf8\")",
+    "loadLocalMods fs.readFileSync(modPath, \"utf8\")",
+    "loadLocalMods fs.statSync(modPath)"
+  ],
+  "src/mods/mod-sources.ts": [
+    "listModFiles fs.existsSync(directory)",
+    "listModFiles fs.readdirSync(directory, { withFileTypes: true })",
+    "resolveLocalModSources fs.existsSync(legacyGlobalExtensionsDirectory)"
+  ],
+  "src/mods/package-manifest.ts": [
+    "readLettaPackageManifest fs.readFileSync(packageJsonPath, \"utf8\")"
+  ],
+  "src/mods/package-registry.ts": [
+    "parseJsonFile fs.readFileSync(filePath, \"utf8\")",
+    "readRegistryObject fs.existsSync(registryPath)",
+    "removeManagedModPackage fs.rmSync(match.metadata.packageRoot, { force: true, recursive: true })",
+    "validateManagedModPackageRegistryForMutation fs.existsSync(registryPath)",
+    "validateManagedModPackageRegistryForMutation fs.readFileSync(registryPath, \"utf8\")",
+    "writePackageRegistry fs.mkdirSync(path.dirname(registryPath), { recursive: true })",
+    "writePackageRegistry fs.writeFileSync(registryPath, `${JSON.stringify(registry, null, 2)}\\n`)"
+  ],
+  "src/mods/paths.ts": [
+    "resolveDefaultGlobalModsDirectory fs.existsSync(legacyDirectory)",
+    "resolveDefaultGlobalModsDirectory fs.existsSync(modsDirectory)"
+  ],
+  "src/mods/runtime-dependencies.ts": [
+    "ensureRuntimeDependenciesForModCache fs.mkdirSync(cacheDirectory, { recursive: true })",
+    "ensureRuntimeDependencySymlink fs.lstatSync(linkPath)",
+    "ensureRuntimeDependencySymlink fs.mkdirSync(nodeModulesDirectory, { recursive: true })",
+    "ensureRuntimeDependencySymlink fs.readlinkSync(linkPath)",
+    "ensureRuntimeDependencySymlink fs.symlinkSync(packageDirectory, linkPath, process.platform === \"win32\" ? \"junction\" : \"dir\")",
+    "ensureRuntimeDependencySymlink fs.unlinkSync(linkPath)"
+  ],
   "src/permissions/loader.ts": ["readSettings fs.readFileSync(path, \"utf8\")"],
+  "src/permissions/sandbox-policy.ts": [
+    "canonicalizeRoot fs.existsSync(dir)",
+    "canonicalizeRoot fs.realpathSync(dir)"
+  ],
+  "src/permissions/workspace-sandbox.ts": [
+    "resolveWorkspaceSandbox fs.statSync(isolationRoot, { throwIfNoEntry: false })",
+    "resolveWorkspaceSandbox fs.statSync(root, { throwIfNoEntry: false })"
+  ],
   "src/sandbox/availability.ts": [
     "probe fs.existsSync(SANDBOX_EXEC_PATH)",
     "probeBwrap child_process.spawnSync(bwrapPath, [\"--ro-bind\", \"/\", \"/\", \"--unshare-user\", \"/bin/true\"], { timeout: 5000 })",
     "probeBwrap child_process.spawnSync(bwrapPath, [\"--version\"], { timeout: 5000 })",
     "resolveExecutableOnPath fs.existsSync(candidate)",
     "resolveExecutableOnPath fs.existsSync(executable)"
+  ],
+  "src/settings-manager.ts": [
+    "readJsonObjectSync fs.readFileSync(path, \"utf-8\")"
+  ],
+  "src/telemetry/sandbox-failure-reporting.ts": [
+    "readMachineSize fs.statfsSync(path)"
   ],
   "src/tools/impl/bash.ts": ["bash fs.rmSync(outputFile, { force: true })"],
   "src/tools/impl/code-mode.ts": [
@@ -279,6 +522,9 @@
     "readProgressTail fs.fstatSync(fd)",
     "readProgressTail fs.openSync(path, \"r\")",
     "readProgressTail fs.readSync(fd, tail, 0, tail.length, size - tail.length)"
+  ],
+  "src/tools/impl/external-llm-trace-proxy.ts": [
+    "processCapture zlib.brotliDecompressSync|zlib.gunzipSync|zlib.inflateSync(responseRaw, { maxOutputLength: MAX_TRACE_BUFFER_BYTES, })"
   ],
   "src/tools/impl/external-skill-workspaces.ts": [
     "resolveExternalCodingAgentSkillRoots fs.statSync(skills, { throwIfNoEntry: false })"
@@ -418,6 +664,41 @@
     "preferRunningCliForSubagents fs.existsSync(entry)",
     "probeInstalledSdkDirs fs.existsSync(join(candidate, \"package.json\"))"
   ],
+  "src/updater/auto-update.ts": [
+    "acquireUpdateLock fs.mkdirSync(dirname(lockPath), { recursive: true })",
+    "canWritePath fs.accessSync(path, constants.W_OK)",
+    "getResolvedEntrypoint fs.realpathSync(argv)",
+    "readUpdateLockOwner fs.readFileSync(lockPath, \"utf8\")",
+    "readUpdateLockOwner fs.statSync(lockPath)",
+    "release fs.readFileSync(lockPath, \"utf8\")",
+    "release fs.unlinkSync(lockPath)",
+    "removeQuietly fs.unlinkSync(path)",
+    "takeOverStaleLock fs.linkSync(asidePath, lockPath)",
+    "takeOverStaleLock fs.readFileSync(asidePath, \"utf8\")",
+    "takeOverStaleLock fs.renameSync(lockPath, asidePath)",
+    "tryCreateUpdateLock fs.closeSync(fd)",
+    "tryCreateUpdateLock fs.openSync(lockPath, \"wx\", 0o600)",
+    "tryCreateUpdateLock fs.writeSync(fd, contents)"
+  ],
+  "src/usage/run-budget.ts": [
+    "publish fs.writeFileSync(file, `${JSON.stringify(report)}\\n`)"
+  ],
+  "src/utils/checkout-readiness.ts": [
+    "resolveCheckoutPath fs.realpathSync(parent)",
+    "startCheckout fs.existsSync(join(entry.path, \".git\"))",
+    "startCheckout fs.existsSync(join(key, \".git\"))"
+  ],
+  "src/utils/debug.ts": [
+    "ensureDir fs.existsSync(this.agentDir)",
+    "ensureDir fs.mkdirSync(this.agentDir, { recursive: true })",
+    "getTail fs.existsSync(this.logPath)",
+    "getTail fs.readFileSync(this.logPath, \"utf8\")",
+    "printDebugLine fs.appendFileSync(debugFile, line, { encoding: \"utf8\" })",
+    "pruneOldSessions fs.existsSync(this.agentDir)",
+    "pruneOldSessions fs.readdirSync(this.agentDir)",
+    "pruneOldSessions fs.unlinkSync(join(this.agentDir, file))",
+    "writeRaw fs.appendFileSync(this.logPath, line, { encoding: \"utf8\" })"
+  ],
   "src/utils/disk-reserve.ts": [
     "device fs.existsSync(candidate)",
     "device fs.statSync(candidate)",
@@ -468,14 +749,39 @@
     "resolveImageWorkerPath fs.existsSync(bundledWorkerPath)",
     "resolveImageWorkerPath fs.existsSync(sourceWorkerPath)"
   ],
+  "src/utils/process-liveness.ts": [
+    "getProcessCommand child_process.execFileSync(\"ps\", [\"-p\", String(pid), \"-o\", \"command=\"], { encoding: \"utf-8\", timeout: 1000, stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })",
+    "getProcessStartTimeSync child_process.execFileSync(command, args, { ...(env ? { env } : {}), encoding: \"utf-8\", timeout, stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })"
+  ],
   "src/utils/rename-sync-with-retry.ts": [
     "renameSyncWithRetry Atomics.wait(sleeper, 0, 0, 10 * (attempt + 1))"
+  ],
+  "src/utils/repository-checkout.ts": [
+    "withRepositoryCheckout fs.existsSync(directory)"
   ],
   "src/utils/secrets-store.ts": [
     "readFileBackedLocalSecrets fs.existsSync(filePath)",
     "readFileBackedLocalSecrets fs.readFileSync(filePath, \"utf8\")",
     "writeFileBackedLocalSecrets fs.mkdirSync(dirname(filePath), { mode: 0o700, recursive: true })",
     "writeFileBackedLocalSecrets fs.writeFileSync(filePath, `${JSON.stringify({ secrets }, null, 2)}\\n`, { encoding: \"utf8\", flush: true, mode: 0o600, })"
+  ],
+  "src/utils/settings-path.ts": [
+    "canonicalize fs.realpathSync.native(absolutePath)"
+  ],
+  "src/utils/startup-log-boundary.ts": [
+    "sealStartupLogs fs.writeSync(1, bytes, offset, bytes.length - offset)"
+  ],
+  "src/utils/subagent-stdout-failure.ts": [
+    "reportSubagentStdoutLoss fs.writeSync(2, `${SUBAGENT_STDOUT_LOST_MARKER}${suffix}\\n`)"
+  ],
+  "src/utils/tui-perf.ts": [
+    "flushTuiPerfTelemetry fs.appendFileSync(filePath, `${JSON.stringify({ ts: new Date().toISOString(), event: \"tui_activity\", window_ms: windowMs, totals, buckets, })}\\n`, { encoding: \"utf8\" })",
+    "flushTuiPerfTelemetry fs.mkdirSync(dir, { recursive: true })"
+  ],
+  "src/utils/variables-store.ts": [
+    "mutate fs.mkdirSync(getLocalBackendStorageDir(), { recursive: true, mode: 0o700 })",
+    "mutate fs.writeFileSync(localPath(resolved), `${JSON.stringify(values, null, 2)}\\n`, { mode: 0o600, })",
+    "readLocal fs.readFileSync(localPath(id), \"utf8\")"
   ],
   "src/websocket/listen-log.ts": [
     "appendLine fs.appendFileSync(this.path, line, { encoding: \"utf8\" })",
@@ -670,5 +976,8 @@
     "write fs.mkdirSync(directory, { recursive: true, mode: 0o700 })",
     "write fs.rmSync(temporary, { force: true })",
     "write fs.writeFileSync(temporary, JSON.stringify(record), { mode: 0o600, flush: true, })"
+  ],
+  "src/websocket/terminal-handler.ts": [
+    "getDefaultShell fs.existsSync(candidate)"
   ]
 }

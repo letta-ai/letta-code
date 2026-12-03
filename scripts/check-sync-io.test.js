@@ -1,6 +1,9 @@
 import { expect, test } from "bun:test";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
 import ts from "typescript";
-import { compareSites, findSyncCalls } from "./check-sync-io.js";
+import { auditRuntime, compareSites, findSyncCalls } from "./check-sync-io.js";
 
 function inspect(source) {
   const options = { noResolve: true, noLib: true, types: [] };
@@ -65,4 +68,141 @@ test("allowances survive line moves and cannot mask a replacement, removal or ex
     compareSites(expected, { file: inspect(`${base} fsyncSync(2);`) }),
   ).toHaveLength(1);
   expect(compareSites(expected, {})).toHaveLength(1);
+});
+
+test("tracks blocking Bun and zlib bindings, including conditional decoder selection", () => {
+  const calls = inspect(`
+    import { sleepSync as pause } from "bun";
+    import * as zip from "node:zlib";
+    import { deflateSync as compress } from "zlib";
+    const { brotliCompressSync: brotli } = require("node:zlib");
+    Bun.sleepSync(10); pause(10); require("bun").sleepSync(10);
+    const { sleepSync } = globalThis.Bun;
+    sleepSync(10);
+    zip.gzipSync(data); compress(data); brotli(data);
+    const decode = gzip ? zip.gunzipSync : raw ? zip.inflateSync : zip.brotliDecompressSync;
+    decode(data);
+    (await import("node:zlib")).unzipSync(data);
+    Bun.sleep(10); zip.gzip(data, callback);
+    function local(Bun, zip) { Bun.sleepSync(10); zip.gzipSync(data); }
+  `);
+  expect(calls.map(({ site }) => site)).toEqual([
+    ...Array(4).fill("<module> Bun.sleepSync(10)"),
+    "<module> zlib.gzipSync(data)",
+    "<module> zlib.deflateSync(data)",
+    "<module> zlib.brotliCompressSync(data)",
+    "<module> zlib.brotliDecompressSync|zlib.gunzipSync|zlib.inflateSync(data)",
+    "<module> zlib.unzipSync(data)",
+  ]);
+});
+
+test("recognizes cross-spawn and Execa sync helpers without flagging unrelated sync methods", () => {
+  const calls = inspect(`
+    import spawn from "cross-spawn";
+    import * as exec from "execa";
+    import { execaSync as run, $ } from "execa";
+    const { sync: start } = require("cross-spawn");
+    spawn.sync(cmd); start(cmd); require("cross-spawn").spawn.sync(cmd);
+    run(cmd); exec.execaCommandSync(cmd); require("execa").sync(cmd);
+    const command = $.sync;
+    command\`echo hi\`;
+    spawn(cmd); exec.execa(cmd); $.sync;
+    const file = await fs.open(path); await file.sync();
+    function local(spawn, run) { spawn.sync(cmd); run(cmd); }
+  `);
+  expect(calls.map(({ site }) => site)).toEqual([
+    "<module> cross-spawn.sync(cmd)",
+    "<module> cross-spawn.sync(cmd)",
+    "<module> cross-spawn.spawn.sync(cmd)",
+    "<module> execa.execaSync(cmd)",
+    "<module> execa.execaCommandSync(cmd)",
+    "<module> execa.sync(cmd)",
+    "<module> execa.$.sync(`echo hi`)",
+  ]);
+});
+
+test("walks first-party runtime imports, re-exports and literal loaders from the entry", async () => {
+  const root = await mkdtemp(join(tmpdir(), "sync-io-graph-"));
+  const sources = {
+    "tsconfig.json": JSON.stringify({
+      compilerOptions: {
+        module: "preserve",
+        moduleResolution: "bundler",
+        paths: { "@/*": ["./src/*"], "shared/*": ["./shared/*"] },
+      },
+    }),
+    "src/entry.ts": `
+      /// <reference path="./runtime.d.ts" />
+      import { read, gzipSync as zip, processes } from "@/adapters";
+      import * as api from "@/adapters";
+      import type { T } from "./only-types";
+      export { type T } from "./only-types";
+      import { createRequire as loader } from "node:module";
+      const load = loader(import.meta.url);
+      load("./common.cjs");
+      function stub(require) { require("./unrelated"); }
+      void import("shared/late");
+      read(file); api.read(other);
+      const facade = api;
+      const { read: again } = facade;
+      again(third); zip(data); processes.spawnSync(cmd);
+      Bun.sleepSync(10); require("node:fs").fdatasyncSync(fd);
+    `,
+    "src/runtime.d.ts": `
+      declare const Bun: { sleepSync(ms: number): void };
+      declare function require(name: string): any;
+    `,
+    "src/adapters/index.ts": `
+      export * from "./disk.js";
+      export * from "node:zlib";
+      export * from "node:fs";
+      export * as processes from "node:child_process";
+    `,
+    "src/adapters/disk.ts": 'export { readFileSync as read } from "node:fs";',
+    "src/common.cjs": 'require("./worker");',
+    "src/worker.js": 'require("cross-spawn").sync(cmd);',
+    "shared/late.ts": 'import { gzipSync } from "zlib"; gzipSync(data);',
+    "src/only-types.ts": "export type T = string; Bun.sleepSync(1);",
+    "src/unrelated.ts": "Bun.sleepSync(2);",
+  };
+  try {
+    for (const [name, contents] of Object.entries(sources)) {
+      const path = join(root, name);
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, contents);
+    }
+    const { files, actual } = auditRuntime(root, ["src/entry.ts"]);
+    expect(
+      [...files]
+        .map((file) => relative(root, file).replaceAll("\\", "/"))
+        .sort(),
+    ).toEqual([
+      "shared/late.ts",
+      "src/adapters/disk.ts",
+      "src/adapters/index.ts",
+      "src/common.cjs",
+      "src/entry.ts",
+      "src/worker.js",
+    ]);
+    expect(
+      compareSites(
+        {
+          "shared/late.ts": ["<module> zlib.gzipSync(data)"],
+          "src/entry.ts": [
+            "<module> fs.readFileSync(file)",
+            "<module> fs.readFileSync(other)",
+            "<module> fs.readFileSync(third)",
+            "<module> zlib.gzipSync(data)",
+            "<module> child_process.spawnSync(cmd)",
+            "<module> Bun.sleepSync(10)",
+            "<module> fs.fdatasyncSync(fd)",
+          ],
+          "src/worker.js": ["<module> cross-spawn.sync(cmd)"],
+        },
+        actual,
+      ),
+    ).toEqual([]);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

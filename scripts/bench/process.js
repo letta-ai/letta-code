@@ -166,35 +166,6 @@ export async function startProcess({
   };
 }
 
-export async function readDurableScopes(root, baseUrl, scopes, firstKeys) {
-  const namespace = createHash("sha256")
-    .update(baseUrl)
-    .digest("hex")
-    .slice(0, 24);
-  const directory = join(root, "config", "listener-state", namespace);
-  const names = await readdir(directory).catch((error) => {
-    if (error.code === "ENOENT") return [];
-    throw error;
-  });
-  if (names.length < scopes.length) return [];
-  const found = [];
-  for (const scope of scopes) {
-    const file = `${scope.agent_id}_${scope.conversation_id}.json`;
-    if (!names.includes(file)) continue;
-    const record = JSON.parse(await readFile(join(directory, file), "utf8"));
-    const key = firstKeys.get(scope.conversation_id);
-    if (
-      record.agentId === scope.agent_id &&
-      record.conversationId === scope.conversation_id &&
-      record.runId === `run-${key}` &&
-      record.durableInputIdentities?.some((identity) => identity.id === key)
-    ) {
-      found.push({ file, key, runId: record.runId });
-    }
-  }
-  return found;
-}
-
 export async function readTrace(root, prefix, pid, startMs, endMs) {
   const threads = new Set([pid]);
   const clones = [];

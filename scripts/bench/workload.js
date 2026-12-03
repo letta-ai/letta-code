@@ -68,7 +68,7 @@ export class Workload {
         mode: "unrestricted",
         external_tools: toolsGroup,
         recover_approvals: false,
-        force_device_status: false,
+        force_device_status: true,
         wait_for_replay: true,
       },
       scope,
@@ -76,14 +76,14 @@ export class Workload {
     );
   }
 
-  sync(scope, at, index = 0) {
+  sync(scope, at, index = 0, forceDeviceStatus = index % 2 === 1) {
     return this.request(
       "sync",
       {
         type: "sync",
         runtime: scope,
         recover_approvals: index % 2 === 0,
-        force_device_status: index % 2 === 1,
+        force_device_status: forceDeviceStatus,
       },
       scope,
       "sync_response",

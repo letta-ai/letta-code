@@ -13,7 +13,7 @@ node scripts/bench/run.js --runtime node --entry "$PWD/letta.js" \
   --output .cache/shared-listener/baseline-100.json
 ```
 
-For an installed package, pass its absolute `letta.js` path to the same driver. Use `--runtime bun --entry src/index.ts` for source, or `--runtime bun --entry letta.js` for packed Bun. Set `--scopes 125` for the higher concurrency arm. A short source smoke exercises one input wave.
+For an installed package, pass its absolute `letta.js` path to the same driver. Compare baseline and candidate with the same driver commit and seed. Use `--runtime bun --entry src/index.ts` for source, or `--runtime bun --entry letta.js` for packed Bun. Set `--scopes 125` for the higher concurrency arm. A short source smoke exercises one input wave.
 
 ```sh
 node scripts/bench/run.js --scopes 10 --duration 2 --seed 37
@@ -27,7 +27,9 @@ node scripts/bench/run.js --scopes 10 --duration 2 --seed 37
 | `no-io-floor` | Run the same runtime, main-thread histogram, 20 ms loopback probes and disk writer settings with an idle child and no listener store. |
 | `crash-recovery` | Redeliver each live input to a second required consumer. After the first ACK appears on disk, send SIGKILL and launch a fresh listener on the same config and server URL. Redeliver the stable inputs, wait for the surviving terminal claims, ACK the replay and sync again after retirement. Allow at least 65 s of drain for claim expiry. |
 
-The first wave stays open until the backend sees all requested conversations at once and the driver reads matching run IDs and durable input identities from each listener turn record. `--barrier` sets the overlap timeout in seconds (default 30). `--duration` sets the offer window. `--drain` bounds outstanding work after the window (default 90 s). `--single` exercises the single-socket protocol. `--input-bytes 22020096` gives the first tracked input of scope zero a 21 MiB payload.
+On attachment and after reconnect, the listener must report the expected agent, conversation and registered `conn-…` ID for every scope on that socket generation. The first input wave stays open until the backend sees all requested conversations at once and the driver reads each turn record from the server URL's namespace on disk. The record must match the agent, conversation, run ID and stable key in the `input` domain. The JSON includes the matched wire and disk identities in `durableScopes`. A missing match fails the trial.
+
+`--barrier` sets the overlap timeout in seconds (default 30). `--duration` sets the offer window. `--drain` bounds outstanding work after the window (default 90 s). `--single` exercises the single-socket protocol. `--input-bytes 22020096` gives the first tracked input of scope zero a 21 MiB payload.
 
 `--disk contended` physically writes 512 MiB of scratch space on the listener's filesystem before sampling. A background writer issues seeded 4 KiB random writes at up to 100 IOPS, queue depth one, with fdatasync every eighth write. `--writers N` divides the space and rate among N writers. The JSON records the actual filesystem, writes and flushes. Run the floor with the same disk profile and seed.
 
@@ -41,4 +43,6 @@ Add `--strace` on Linux for a separate diagnostic run. The driver traces the lau
 
 ## Runtime I/O ratchet
 
-`bun run check:sync-io` resolves TypeScript and CommonJS bindings in the listener, tools, agent, cron, sandbox, LSP and audited helper modules. Allowances in `scripts/sync-io-baseline.json` match a file, enclosing function, resolved API and printed arguments. Each allowance covers one call site. Removing a call reports its obsolete allowance. Remove that entry in the same change. `node scripts/check-sync-io.js --print-baseline` prints the current inventory for comparison.
+`bun run check:sync-io` follows first-party runtime imports from the listener entrypoints and audited tool, agent, cron, sandbox, LSP and helper modules. The scan uses the checkout's TypeScript resolution rules for imports, re-exports, literal dynamic imports and CommonJS loaders. Explicit type-only imports and exports add no runtime edges.
+
+The check recognizes synchronous filesystem, child-process and zlib calls, `Atomics.wait`, Bun's synchronous spawn and sleep, and synchronous cross-spawn and Execa helpers, including aliases. Allowances in `scripts/sync-io-baseline.json` match a file, enclosing function, resolved API and printed arguments. Each allowance covers one call site. Removing a call reports its obsolete allowance. Remove that entry in the same change. `node scripts/check-sync-io.js --print-baseline` prints the current inventory for comparison.

@@ -3,11 +3,11 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createBackend } from "./backend.js";
 import { prepareDisk } from "./disk.js";
+import { DurableScopes } from "./durable-scopes.js";
 import {
   canTrace,
   describeArm,
   fileSystem,
-  readDurableScopes,
   readPendingTerminals,
   readTrace,
   startProcess,
@@ -26,6 +26,7 @@ export async function runTrial(options) {
   const slow = scenario === "slow-consumer";
   const work = new Workload({ ...options, cwd: join(root, "cwd") });
   const { scopes, metrics, oracle } = work;
+  const durable = new DurableScopes(scopes);
   const backend = createBackend({
     scopes,
     oracle,
@@ -93,6 +94,10 @@ export async function runTrial(options) {
       "scope attaches",
     );
     if (metrics.errors.length) throw Error(metrics.errors[0]);
+    await wait(
+      () => durable.connected(relay.generation),
+      "listener-reported connection and agent for every attached scope",
+    );
   };
   const finishProbe = async () => {
     if (!listener) return;
@@ -111,7 +116,10 @@ export async function runTrial(options) {
         paired: options.paired,
         streamBytesPerSecond: result.streamBytesPerSecond,
         backend: backend.handle,
-        onFrame: (...args) => work.handle(...args),
+        onFrame(frame, generation) {
+          durable.observe(frame, generation, relay.connectionId);
+          work.handle(frame, generation);
+        },
       });
       work.relay = relay;
     }
@@ -150,11 +158,11 @@ export async function runTrial(options) {
       );
       await wait(
         async () => {
-          result.durableScopes = await readDurableScopes(
+          result.durableScopes = await durable.readTurnRecords(
             root,
             relay.baseUrl,
-            scopes,
             work.firstKeys,
+            relay.generation,
           );
           return (
             result.durableScopes.length === scopes.length &&
@@ -205,13 +213,17 @@ export async function runTrial(options) {
         const scheduled = performance.now();
         result.stormBurstAtMs = scheduled;
         for (const scope of scopes) {
-          work.sync(scope, scheduled);
+          work.sync(scope, scheduled, 0, true);
           work.input(
             scope,
             work.firstKeys.get(scope.conversation_id),
             scheduled,
           );
         }
+        await wait(
+          () => durable.connected(relay.generation),
+          "listener-reported scope connections after replacement",
+        );
       }
       metrics.phase = "load";
       backend.release();
@@ -450,6 +462,10 @@ export async function runTrial(options) {
     failures.push("Missing injected WebSocket 1006");
   if (!floor && result.reconnects !== Number(storm))
     failures.push(`Unexpected reconnect count: ${result.reconnects}`);
+  if (!floor && result.durableScopes.length !== scopes.length)
+    failures.push(
+      `On-disk turn records matched ${result.durableScopes.length}/${scopes.length} live, registered scopes`,
+    );
   if (result.healthyCancellations || result.healthyErrors)
     failures.push("Healthy turns cancelled or errored");
   if (!result.loopMs.length || result.loopMs.some((h) => !h.samples))
