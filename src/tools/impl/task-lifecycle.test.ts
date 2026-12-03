@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { clearAllSubagents } from "@/agent/subagent-state";
 import type { QueuedMessage } from "@/utils/message-queue-bridge";
 import {
   __resetClaudeSessionsForTests,
@@ -18,6 +19,8 @@ import { spawnBackgroundSubagentTask } from "./task";
 afterEach(() => {
   teardownOpenFixtures();
   __resetClaudeSessionsForTests();
+  backgroundTasks.clear();
+  clearAllSubagents();
 });
 
 test(
