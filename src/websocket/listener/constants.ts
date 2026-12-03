@@ -13,10 +13,13 @@ export const LISTENER_HANDSHAKE_TIMEOUT_MS = 30000;
 export function getListenerSocketOptions(apiKey: string): {
   headers: Record<string, string>;
   handshakeTimeout: number;
+  allowSynchronousEvents: false;
 } {
   const configured = Number(process.env.LETTA_LISTENER_HANDSHAKE_TIMEOUT_MS);
   return {
     headers: { Authorization: `Bearer ${apiKey}` },
+    // Preserve wire order but let I/O run between commands delivered in one read.
+    allowSynchronousEvents: false,
     handshakeTimeout:
       Number.isFinite(configured) && configured > 0
         ? configured
