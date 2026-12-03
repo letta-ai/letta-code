@@ -94,7 +94,7 @@ function redactCredentialedHttpsUrl(value: string): string {
 }
 
 export function redactGitAuthInText(value: string): string {
-  return value
+  return redactCredentialedHttpsUrl(value)
     .replace(
       /(http\.extraHeader=Authorization:\s*(?:Basic|Bearer)\s+)[^\s'"`]+/gi,
       "$1<redacted>",

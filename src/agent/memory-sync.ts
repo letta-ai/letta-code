@@ -17,6 +17,7 @@ import {
   prepareClonedMemoryRepo,
   prepareMemoryRepoForGitOps,
   recoverMemoryPullByResettingToRemote,
+  redactGitAuthInText,
   runGit,
   runGitWithRetry,
   validateAgentRepositoryName,
@@ -33,6 +34,7 @@ import {
   launchMemoryRepair,
   type MemoryRepairKind,
 } from "@/agent/memory-repair";
+import { summarizeMemorySyncFailure } from "@/agent/memory-sync-summary";
 import {
   cleanupMemoryWorktree,
   createReflectionMemoryWorktreeUnlocked,
@@ -857,7 +859,9 @@ export async function syncAttachedAgentRepositories(
       mounted: 0,
       skipped: 0,
       failed: 1,
-      summaries: [`Failed to list attached repositories: ${message}`],
+      summaries: [
+        `Failed to list attached repositories: ${summarizeMemorySyncFailure(message)}`,
+      ],
     };
   }
 
@@ -885,7 +889,9 @@ export async function syncAttachedAgentRepositories(
         result.reason instanceof Error
           ? result.reason.message
           : String(result.reason);
-      summaries.push(`${repository.name}: failed: ${message}`);
+      summaries.push(
+        `${repository.name}: failed: ${summarizeMemorySyncFailure(message)}`,
+      );
       debugWarn(
         "memfs-git",
         `Failed to sync attached repository ${repository.name}: ${message}`,
@@ -961,10 +967,9 @@ export async function pullMemory(
   options: PullMemoryOptions = {},
 ): Promise<{ updated: boolean; summary: string }> {
   startAttachedAgentRepositories(agentId);
-  const dir = getMemoryRepoDir(agentId);
   const result = await syncMemoryRepo({
     agentId,
-    repoDir: dir,
+    repoDir: getMemoryRepoDir(agentId),
     fetchFirst: true,
     allowRepair: false,
     waitForLock: true,
@@ -986,12 +991,8 @@ export async function pullMemory(
     return { updated: false, summary: result.summary };
   }
 
-  const failure = `Pull failed: ${result.summary}`;
-  debugWarn("memfs-git", failure);
-  const failureSummary =
-    result.status === "blocked"
-      ? failure
-      : `${failure}\nHint: verify remote and auth:\n- git -C ${dir} remote -v\n- git -C ${dir} config --get-regexp '^credential\\..*\\.helper$'`;
+  debugWarn("memfs-git", `Pull failed: ${redactGitAuthInText(result.summary)}`);
+  const failureSummary = `Pull failed: ${summarizeMemorySyncFailure(result.summary)}`;
   if (options.throwOnFailure) {
     throw new Error(failureSummary);
   }
