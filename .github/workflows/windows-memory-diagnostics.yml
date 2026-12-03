@@ -1,0 +1,40 @@
+name: Windows memory diagnostics
+on:
+  push:
+    branches: [test/depot-windows-memory-diagnostics]
+permissions:
+  contents: read
+jobs:
+  diagnose:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [depot-windows-2025, depot-windows-2022]
+        fixture: [raw-path, file-url]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-ci
+      - name: Inspect image and Git
+        shell: pwsh
+        run: |
+          Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version, BuildNumber
+          git --version
+          git config --show-origin --get core.autocrlf
+      - name: Select file URL fixture
+        if: matrix.fixture == 'file-url'
+        shell: bash
+        run: |
+          bun -e 'const file = "src/websocket/listener/turn-cleanup-shared-memory.e2e.test.ts"; const source = await Bun.file(file).text(); await Bun.write(file, "import { pathToFileURL } from \"node:url\";\n" + source.replace("LETTA_MEMFS_BASE_URL = root;", "LETTA_MEMFS_BASE_URL = pathToFileURL(root).href;"));'
+      - name: Trace shared-memory push
+        shell: bash
+        env:
+          LETTA_DEBUG: '1'
+        run: |
+          bun test src/websocket/listener/turn-cleanup-shared-memory.e2e.test.ts
+      - name: Run temp-directory teardown tests
+        if: always() && matrix.fixture == 'raw-path'
+        shell: bash
+        run: |
+          bun test src/cli/tui-memory-sync.test.ts --test-name-pattern 'caps a hanging remote'
+          bun test src/headless-memory-sync.test.ts --test-name-pattern 'bidirectional headless caps'
