@@ -11,6 +11,7 @@ import {
   markMemoryUnavailable,
 } from "@/utils/memory-access";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
+import { listenerMemorySyncNotices } from "./memory-sync-notices";
 import type { ListenerRuntime } from "./types";
 
 async function removeRefusedCheckout(
@@ -155,7 +156,10 @@ export async function ensureMemfsSyncedForAgent(
   }
 
   const promise = syncMemfsForAgent(agentId).then(
-    () => true,
+    () => {
+      listenerMemorySyncNotices(listener).recoveredWarmup(agentId);
+      return true;
+    },
     async (err) => {
       const detail = redactGitAuthInText(
         err instanceof Error ? err.message : String(err),
@@ -164,13 +168,20 @@ export async function ensureMemfsSyncedForAgent(
         "memfs-sync",
         `Failed to sync memfs for agent ${agentId}: ${detail}`,
       );
-      if (isMemoryAccessRefusal(err)) {
+      const refused = isMemoryAccessRefusal(err);
+      if (refused) {
         await removeRefusedCheckout(agentId, err);
         markMemoryUnavailable(agentId);
       } else {
         listener.memfsSyncedAgents.delete(agentId);
       }
-      emitWarning?.(`Memory git sync failed: ${detail}`);
+      if (emitWarning) {
+        const warning = listenerMemorySyncNotices(listener).failedWarmup(
+          agentId,
+          refused,
+        );
+        if (warning) emitWarning(warning);
+      }
       return false;
     },
   );
