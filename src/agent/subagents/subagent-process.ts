@@ -1,5 +1,13 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
+import { getClient } from "@/backend/api/client";
+import { resolveMcpOriginatorToken } from "@/backend/api/mcp-originator-resolver";
+import {
+  createMcpSubprocessBroker,
+  MCP_SUBPROCESS_BROKER_SOCKET_ENV,
+} from "@/backend/api/mcp-subprocess-broker";
+import { getRuntimeContext } from "@/runtime-context";
 import { getCommandProcessFactory } from "@/utils/package-manager-spawn";
+import { isProcessGroupAlive } from "@/utils/process-liveness";
 import { wrapManagedWorkloadLauncher } from "@/utils/systemd-workload-scope";
 
 const DEFAULT_FORCE_KILL_GRACE_MS = 2_000;
@@ -39,21 +47,12 @@ function signalProcessGroup(
   }
 }
 
-function processGroupExists(pid: number): boolean {
-  try {
-    process.kill(-pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
 async function waitForProcessGroupExit(
   pid: number,
   timeoutMs: number,
 ): Promise<boolean> {
   const deadline = Date.now() + timeoutMs;
-  while (processGroupExists(pid)) {
+  while (isProcessGroupAlive(pid)) {
     if (Date.now() >= deadline) return false;
     await new Promise((resolve) => setTimeout(resolve, PROCESS_EXIT_POLL_MS));
   }
@@ -111,12 +110,44 @@ export function spawnSubagentProcess(
   args: string[],
   options: SpawnSubagentProcessOptions,
 ): RunningSubagentProcess {
-  const childProcess = getCommandProcessFactory()(command, args, {
-    cwd: options.cwd,
-    env: options.env,
-    detached: process.platform !== "win32",
-    windowsHide: true,
-  }) as ChildProcessWithoutNullStreams;
+  const context = getRuntimeContext();
+  const brokerAgentId = context?.agentId;
+  const broker =
+    brokerAgentId && !options.env[MCP_SUBPROCESS_BROKER_SOCKET_ENV]
+      ? createMcpSubprocessBroker({
+          agentId: brokerAgentId,
+          getAllowedAgentIds: async () =>
+            new Set(
+              [brokerAgentId, options.env.LETTA_PARENT_AGENT_ID].filter(
+                (id): id is string => !!id,
+              ),
+            ),
+          getScope: () => {
+            const runId =
+              context.resolveMcpOriginatorSuperRunId?.() ??
+              context.mcpOriginatorSuperRunId;
+            return {
+              agentId: brokerAgentId,
+              ...(runId
+                ? { originatorToken: resolveMcpOriginatorToken(runId) }
+                : {}),
+            };
+          },
+          getClient: async () => await getClient(),
+        })
+      : null;
+  let childProcess: ChildProcessWithoutNullStreams;
+  try {
+    childProcess = getCommandProcessFactory()(command, args, {
+      cwd: options.cwd,
+      env: { ...options.env, ...broker?.env },
+      detached: process.platform !== "win32",
+      windowsHide: true,
+    }) as ChildProcessWithoutNullStreams;
+  } catch (error) {
+    broker?.close();
+    throw error;
+  }
   let aborted = false;
   let termination: Promise<void> = Promise.resolve();
 
@@ -148,6 +179,7 @@ export function spawnSubagentProcess(
   });
 
   const completion = processExit.then(async (result) => {
+    broker?.close();
     if (aborted) await termination;
     options.signal?.removeEventListener("abort", abortHandler);
     return result;

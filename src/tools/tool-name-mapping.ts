@@ -10,6 +10,7 @@ export function getServerToolName(internalName: string): string {
 }
 
 export function getInternalToolName(serverName: string): string {
+  if (serverName === "dispatch") return "Dispatch";
   for (const [internal, server] of Object.entries(TOOL_NAME_MAPPINGS)) {
     if (server === serverName) {
       return internal;

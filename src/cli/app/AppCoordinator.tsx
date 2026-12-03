@@ -708,11 +708,6 @@ export function App({
   const memfsWatcherRef = useRef<ReturnType<
     typeof import("node:fs").watch
   > | null>(null);
-  const pendingGitReminderRef = useRef<{
-    dirty: boolean;
-    aheadOfRemote: boolean;
-    summary: string;
-  } | null>(null);
   const [feedbackPrefill, setFeedbackPrefill] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [modelSelectorOptions, setModelSelectorOptions] = useState<{
@@ -3232,23 +3227,17 @@ export function App({
           return;
         }
 
-        const { isGitRepo, cloneMemoryRepo, pullMemory } = await import(
-          "@/agent/memory-git"
-        );
+        const { isGitRepo } = await import("@/agent/memory-git");
+        const memorySync = await import("@/agent/memory-sync");
         if (!isGitRepo(agentId)) {
-          await cloneMemoryRepo(agentId);
+          await memorySync.cloneMemoryRepo(agentId);
         } else {
-          await pullMemory(agentId);
+          await memorySync.pullMemory(agentId);
         }
       } catch (err) {
         const errMsg = err instanceof Error ? err.message : String(err);
         debugWarn("memfs-git", `Startup sync failed: ${errMsg}`);
         appendError(`Memory git sync failed: ${errMsg}`);
-        pendingGitReminderRef.current = {
-          dirty: false,
-          aheadOfRemote: false,
-          summary: `Git memory sync failed on startup: ${errMsg}\nMemory may be stale. Try running: git -C ${getScopedMemoryFilesystemRoot(agentId)} pull`,
-        };
       }
     })();
   }, [agentId, agentName, loadingState, appendError]);
@@ -3817,6 +3806,7 @@ export function App({
     agentName,
     agentState,
     agentStateRef,
+    appendError,
     appendTaskNotificationEvents,
     bashCommandCacheRef,
     buffersRef,
@@ -3852,7 +3842,6 @@ export function App({
     overrideContentPartsRef,
     pendingApprovals,
     pendingConversationSwitchRef,
-    pendingGitReminderRef,
     processConversation,
     processConversationWithQueuedApprovals,
     profileConfirmPending,

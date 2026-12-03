@@ -74,12 +74,14 @@ export interface ClaudeTurnOptions
   prompt: string;
   parentAgentId: string;
   cwd: string;
-  cloudSkillRepositories?: string[];
+  skillRoots?: string[];
   model?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
   resumeSessionId?: string;
   sessionId?: string;
+  /** Display name for a new session (the Agent task description). */
+  sessionName?: string;
   onStarted?: (sessionId: string) => void;
   onToolCall?: ExternalToolCallListener;
   onText?: ExternalTextListener;

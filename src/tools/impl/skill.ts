@@ -23,9 +23,16 @@ import {
   PROJECT_SKILLS_DIR,
   SKILLS_DIR,
 } from "@/agent/skills";
-import { getCurrentWorkingDirectory } from "@/runtime-context";
+import { SKILL_CONTENT_TAG } from "@/constants";
+import {
+  getCurrentWorkingDirectory,
+  getRuntimeContext,
+} from "@/runtime-context";
 import { parseFrontmatter } from "@/utils/frontmatter";
-import { queueSkillContent } from "./skill-content-registry";
+import {
+  queueSkillContent,
+  type SkillContentScope,
+} from "./skill-content-registry";
 import { validateRequiredParams } from "./validation.js";
 
 interface SkillArgs {
@@ -238,6 +245,20 @@ function getResolvedAgentId(args: SkillArgs): string | undefined {
   }
 }
 
+function getSkillContentScope(args: SkillArgs): SkillContentScope | undefined {
+  if (args.parentScope) {
+    return args.parentScope;
+  }
+  const runtimeContext = getRuntimeContext();
+  if (!runtimeContext?.agentId && !runtimeContext?.conversationId) {
+    return undefined;
+  }
+  return {
+    agentId: runtimeContext.agentId ?? null,
+    conversationId: runtimeContext.conversationId ?? null,
+  };
+}
+
 export interface RenderSkillContentOptions {
   allowDisabledModelInvocation?: boolean;
 }
@@ -307,7 +328,7 @@ function escapeXmlAttribute(value: string): string {
 }
 
 export function wrapSkillContent(skillName: string, content: string): string {
-  return `<skill_content name="${escapeXmlAttribute(skillName)}">\n${content}\n</skill_content>`;
+  return `<${SKILL_CONTENT_TAG} name="${escapeXmlAttribute(skillName)}">\n${content}\n</${SKILL_CONTENT_TAG}>`;
 }
 
 export function wrapSkillPrompt(
@@ -343,7 +364,11 @@ export async function skill(
     });
 
     if (toolCallId) {
-      queueSkillContent(toolCallId, wrapSkillContent(skillName, fullContent));
+      queueSkillContent(
+        toolCallId,
+        wrapSkillContent(skillName, fullContent),
+        getSkillContentScope(args),
+      );
     }
 
     return { message: `Launching skill: ${skillName}` };

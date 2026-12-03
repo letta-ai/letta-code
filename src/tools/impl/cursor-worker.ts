@@ -11,6 +11,8 @@ import {
   type RunResult,
 } from "@cursor/sdk";
 
+import { getMcpRelayEnv } from "@/utils/mcp-relay-env";
+
 import { isCursorModelRejection, retryCursorStart } from "./cursor-start-retry";
 
 export interface CursorWorkerStart {
@@ -21,7 +23,10 @@ export interface CursorWorkerStart {
   cwd: string;
   model?: string;
   reminder?: string;
+  mcpServers?: AgentOptions["mcpServers"];
   prompt: string;
+  /** Display name for a new agent (the Agent task description). */
+  name?: string;
 }
 
 export type CursorWorkerEvent =
@@ -65,6 +70,12 @@ async function start(command: CursorWorkerStart): Promise<void> {
     });
   }
   const options: AgentOptions = {
+    mcpServers: Object.fromEntries(
+      Object.entries(command.mcpServers ?? {}).map(([name, config]) => [
+        name,
+        { ...config, env: getMcpRelayEnv(process.env) },
+      ]),
+    ),
     apiKey: process.env.CURSOR_API_KEY,
     model: { id: command.model ?? config.model },
     tools: [
@@ -85,7 +96,11 @@ async function start(command: CursorWorkerStart): Promise<void> {
   };
   await using agent = command.resume
     ? await Agent.resume(`agent-${command.sessionId}`, options)
-    : await Agent.create({ ...options, agentId: `agent-${command.sessionId}` });
+    : await Agent.create({
+        ...options,
+        agentId: `agent-${command.sessionId}`,
+        ...(command.name ? { name: command.name } : {}),
+      });
   if (cancelled) throw new Error("Cursor startup cancelled");
   const seen = new Set<string>();
   let notified = false;

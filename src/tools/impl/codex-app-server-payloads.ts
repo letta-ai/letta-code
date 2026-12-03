@@ -47,6 +47,21 @@ export function turnFailureMessage(
   return messages.length ? [...new Set(messages)].join("; ") : undefined;
 }
 
+export function turnFailureCode(
+  turnError: Record<string, unknown> | undefined,
+  notifications: Array<Record<string, unknown>>,
+): string | undefined {
+  for (const error of [turnError, ...notifications]) {
+    const info = error?.codexErrorInfo;
+    if (typeof info === "string") return info;
+    const [kind, detail] = Object.entries(asRecord(info) ?? {})[0] ?? [];
+    if (!kind) continue;
+    const status = asRecord(detail)?.httpStatusCode;
+    return typeof status === "number" ? `${kind}:${status}` : kind;
+  }
+  return undefined;
+}
+
 export function turnReport(params: Record<string, unknown>): string {
   const turn = asRecord(params.turn);
   const items = Array.isArray(turn?.items) ? turn.items : [];
@@ -149,4 +164,12 @@ export function capacityResult(result: SubagentResult): SubagentResult {
     ...result,
     error: `${CODEX_CAPACITY_ERROR}. Last error: ${result.error ?? "unknown"}`,
   };
+}
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function textInput(text: string): Array<{ type: "text"; text: string }> {
+  return [{ type: "text", text }];
 }

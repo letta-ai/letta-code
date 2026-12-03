@@ -17,7 +17,7 @@ concurrency:
 jobs:
   classify:
     name: Classify change
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     permissions:
       contents: read
     outputs:
@@ -83,7 +83,7 @@ jobs:
 
   check:
     name: Lint & Type Check
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     permissions:
       contents: read
     steps:
@@ -105,7 +105,7 @@ jobs:
 
   update-chain-smoke:
     name: Update Chain Smoke
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     permissions:
       contents: read
     steps:
@@ -137,7 +137,9 @@ jobs:
     needs: classify
     if: needs.classify.outputs.run_heavy_ci == 'true'
     name: Unit / ${{ matrix.runner }} / ${{ matrix.shard }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          (matrix.runner == 'windows-latest' && 'depot-windows-2025' || format('depot-{0}', matrix.runner)) || matrix.runner }}
     timeout-minutes: ${{ matrix.runner == 'windows-latest' && 15 || 10 }}
     permissions:
       contents: read
@@ -180,7 +182,9 @@ jobs:
     # verification still run for those contributors on every platform.
     if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     name: API / ${{ matrix.runner }} / ${{ matrix.shard }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          (matrix.runner == 'windows-latest' && 'depot-windows-2025' || format('depot-{0}', matrix.runner)) || matrix.runner }}
     timeout-minutes: 15
     permissions:
       contents: read
@@ -221,7 +225,7 @@ jobs:
     needs: classify
     if: ${{ needs.classify.outputs.run_heavy_ci == 'true' }}
     name: External worker model discovery
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -243,7 +247,7 @@ jobs:
     needs: classify
     if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     name: OpenCode native lifecycle
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     permissions:
       contents: read
@@ -255,19 +259,43 @@ jobs:
       - name: Install OpenCode
         run: npm install --prefix "$RUNNER_TEMP/opencode" opencode-ai@1.19.0
       - name: Run native OpenCode tests
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
         run: |
           export PATH="$RUNNER_TEMP/opencode/node_modules/.bin:$PATH"
           bun test ./src/tools/impl/opencode-session.integration.ts
           bun build src/tools/impl/opencode-session.node-test.ts --target=node --format=esm --outfile="$RUNNER_TEMP/opencode-node-test.mjs"
           node --test "$RUNNER_TEMP/opencode-node-test.mjs"
 
+  antigravity-integration:
+    needs: classify
+    if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    name: Antigravity native lifecycle
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Antigravity CLI
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo agy.tar.gz https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.15-5514532022517760/linux-x64/cli_linux_x64.tar.gz
+          echo 'af3f0be58b8475940d79f9abea19e762ecc3d265ea9f56cff8dd805e27ba299b44a305a79504a7ffe6ebdfa29a294c56edc4caed1875990bfaf2fef1508ec8b0  agy.tar.gz' | sha512sum -c -
+          tar -xzf agy.tar.gz antigravity
+          install -Dm755 antigravity "$HOME/.local/bin/agy"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Run native Antigravity tests
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: bun test ./src/tools/impl/antigravity-session.integration.ts
+
   cursor-integration:
     needs: classify
     if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     name: Cursor native lifecycle
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     permissions:
       contents: read
@@ -290,7 +318,9 @@ jobs:
     needs: classify
     if: needs.classify.outputs.run_heavy_ci == 'true'
     name: Package / ${{ matrix.name }}
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          (matrix.runner == 'windows-latest' && 'depot-windows-2025' || format('depot-{0}', matrix.runner)) || matrix.runner }}
     timeout-minutes: ${{ matrix.runner == 'windows-latest' && 15 || 10 }}
     strategy:
       fail-fast: false
@@ -465,7 +495,7 @@ jobs:
     needs: classify
     if: needs.classify.outputs.run_heavy_ci == 'true'
     name: Node 22 Smoke Test
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     permissions:
       contents: read
     steps:
@@ -500,7 +530,7 @@ jobs:
     needs: classify
     if: needs.classify.outputs.run_heavy_ci == 'true'
     name: Headless / ${{ matrix.model }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -534,7 +564,7 @@ jobs:
     needs: classify
     if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     name: Headless Local / ${{ matrix.model }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     strategy:
       fail-fast: false
       matrix:
@@ -568,7 +598,7 @@ jobs:
     needs: classify
     if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     name: Ollama Smoke / ${{ matrix.model }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     # Land non-blocking while we observe CPU inference timing + reliability;
     # flip to a required check once stable.
     continue-on-error: true
@@ -598,7 +628,12 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Install Ollama
-        run: curl -fsSL https://ollama.com/install.sh | sh
+        run: |
+          set -euo pipefail
+          ollama_install_script=$(mktemp)
+          trap 'rm -f "$ollama_install_script"' EXIT
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 https://ollama.com/install.sh -o "$ollama_install_script"
+          sh "$ollama_install_script"
 
       - name: Start Ollama server
         run: |
@@ -635,7 +670,7 @@ jobs:
     needs: classify
     if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
     name: Reflection / Headless
-    runs-on: ubuntu-24.04
+    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
     # This is live Cloud/model coverage. Keep its diagnostics visible without
     # letting a provider outage block packaging and release readiness.
     continue-on-error: true

@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import {
   resolveChildSubagent,
   trackChildSend,
+  trackPersistedChildSend,
 } from "@/agent/subagents/child-send-tracking";
 import { resolveSubagentLauncher } from "@/agent/subagents/subagent-launcher";
 import { type Backend, getBackend } from "@/backend";
@@ -19,6 +20,7 @@ import {
   isProvenCloudApiShutdownRejection,
 } from "@/backend/api/conversation-enqueue";
 import { ApiRequestError } from "@/backend/api/request";
+import { resumeSubagentWriter } from "@/backend/api/subagents";
 import {
   getCurrentWorkingDirectory,
   getRuntimeActingUserAttribution,
@@ -30,6 +32,7 @@ import {
 } from "@/runtime-execution-settings";
 import { debugLog } from "@/utils/debug";
 import { readSubagentDepth } from "@/utils/subagent-depth-env";
+import { sendAntigravityMessage } from "./antigravity-session";
 import { sendClaudeMessage } from "./claude-stream-session";
 import { sendCodexMessage } from "./codex-app-server";
 import { sendCursorMessage } from "./cursor-session";
@@ -105,6 +108,7 @@ function spawnDetached(command: string, args: string[]): void {
     ),
     detached: true,
     stdio: "ignore",
+    windowsHide: true,
   });
   child.on("error", (error) =>
     debugLog("SendAgentMessage", "Local send failed to start", error),
@@ -246,6 +250,7 @@ export async function send_agent_message(
         };
       }
       if (
+        externalTarget.type === "antigravity" ||
         externalTarget.type === "opencode" ||
         externalTarget.type === "cursor"
       ) {
@@ -260,8 +265,35 @@ export async function send_agent_message(
           externalTarget.type === "cursor"
             ? await resolveExternalCodingAgentSecretEnv(parentScope.agentId)
             : {};
-        const receipt =
-          externalTarget.type === "cursor"
+        const worker =
+          externalTarget.type === "antigravity"
+            ? await buildExternalWorkerResumeEnv(
+                {
+                  parentAgentId: parentScope.agentId,
+                  actingUserId: getRuntimeActingUserAttribution(),
+                },
+                deps.workerEnv,
+              )
+            : undefined;
+        const traceContext = worker && {
+          secretValues: Object.values(worker.secretEnv),
+          parent_agent_id: parentScope.agentId,
+          parent_conversation_id: parentScope.conversationId,
+          task_id: getNextTaskId(),
+          actingUserId: getRuntimeActingUserAttribution(),
+        };
+        const receipt = worker
+          ? sendAntigravityMessage(
+              {
+                ...messageOptions,
+                traceContext,
+                resumeSessionId: externalTarget.sessionId,
+                mcpReminder: worker.mcpReminder,
+              },
+              worker.env,
+              worker.secretEnv,
+            )
+          : externalTarget.type === "cursor"
             ? await sendCursorMessage(
                 messageOptions,
                 { ...process.env, ...secrets },
@@ -274,9 +306,13 @@ export async function send_agent_message(
               status: "accepted",
               agent_id: args.agent_id,
               delivery:
-                externalTarget.type === "cursor"
-                  ? "run/steer"
-                  : "session/abort+prompt",
+                externalTarget.type === "antigravity"
+                  ? "queued" in receipt && receipt.queued
+                    ? "queued"
+                    : "session/prompt"
+                  : externalTarget.type === "cursor"
+                    ? "run/steer"
+                    : "session/abort+prompt",
             }),
             status: "success",
           };
@@ -289,6 +325,7 @@ export async function send_agent_message(
           const tracked = (
             deps.trackExternalFollowup ?? trackExternalFollowupCompletion
           )({
+            taskId: traceContext?.task_id,
             type: externalTarget.type,
             agentId: args.agent_id as string,
             message: args.message,
@@ -574,16 +611,24 @@ export async function send_agent_message(
     const child = receipt.agent_id
       ? await resolveChildSubagent(backend, receipt.agent_id, sender.agentId)
       : null;
+    const persistRun = resumeSubagentWriter(
+      sender.conversationId,
+      { conversation_id: receipt.conversation_id },
+      actingUserId,
+    );
     if (child) {
       (deps.trackChildSend ?? trackChildSend)({
         receipt,
         child,
+        ...(persistRun && { persistRun: persistRun.update }),
         prompt: args.message,
         parentScope: {
           agentId: sender.agentId,
           conversationId: sender.conversationId,
         },
       });
+    } else if (persistRun) {
+      trackPersistedChildSend(receipt, persistRun);
     }
     return {
       content: JSON.stringify({

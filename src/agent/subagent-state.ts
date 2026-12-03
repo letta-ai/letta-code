@@ -43,6 +43,7 @@ export interface SubagentState {
   published?: boolean;
   model?: string;
   startTime: number;
+  updatedAt?: number;
   toolCallId?: string;
   isBackground?: boolean;
   claimsParentRuntime?: boolean;
@@ -90,6 +91,63 @@ const store: SubagentStore = {
   expanded: false,
   listeners: new Set(),
 };
+
+const stateObservers = new WeakMap<
+  SubagentState,
+  (state: SubagentState, report?: string) => void
+>();
+
+export function observeSubagentState(
+  id: string,
+  observer: (state: SubagentState, report?: string) => void,
+): void {
+  const state = store.agents.get(id);
+  if (state) stateObservers.set(state, observer);
+}
+
+export function captureSubagentStop(id: string): () => void {
+  const state = store.agents.get(id);
+  const observer = state && stateObservers.get(state);
+  return () => {
+    if (!state || !observer) return;
+    const current = store.agents.get(id) ?? state;
+    observer({
+      ...current,
+      stopOutcome: { attempt: current.stopAttempts ?? 0, kind: "stopped" },
+    });
+  };
+}
+
+function observeStateChange(
+  previous: SubagentState,
+  next: SubagentState,
+  resultIdentity?: Pick<SubagentState, "agentId" | "conversationId">,
+  report?: string,
+): void {
+  const observer = stateObservers.get(previous);
+  if (!observer) return;
+  stateObservers.set(next, observer);
+  if (
+    resultIdentity ||
+    previous.status !== next.status ||
+    previous.agentId !== next.agentId ||
+    previous.conversationId !== next.conversationId ||
+    previous.cancelPending !== next.cancelPending ||
+    previous.stopOutcome?.kind !== next.stopOutcome?.kind
+  ) {
+    observer(
+      resultIdentity
+        ? {
+            ...next,
+            agentId: next.agentId || resultIdentity.agentId,
+            conversationId:
+              resultIdentity.conversationId || next.conversationId,
+          }
+        : next,
+      report,
+    );
+  }
+}
 
 let cachedSnapshot: { agents: SubagentState[]; expanded: boolean } = {
   agents: [],
@@ -274,8 +332,14 @@ export function updateSubagent(
     nextMax === agent.maxToolCallsSeen;
   if (isNoop) return;
 
-  const updatedAgent = { ...agent, ...updates, maxToolCallsSeen: nextMax };
+  const updatedAgent = {
+    ...agent,
+    ...updates,
+    maxToolCallsSeen: nextMax,
+    updatedAt: Date.now(),
+  };
   store.agents.set(id, updatedAgent);
+  observeStateChange(agent, updatedAgent);
   if (updatedAgent.status === "completed" || updatedAgent.status === "error") {
     scheduleCompletedSubagentCleanup(id);
   } else {
@@ -307,6 +371,7 @@ export function addToolCall(
     ),
   };
   store.agents.set(subagentId, updatedAgent);
+  observeStateChange(agent, updatedAgent);
   notifyListeners();
 }
 
@@ -321,14 +386,16 @@ export function addProgressText(
   const previous = agent.progressTexts?.at(-1);
   if (!excerpt || previous?.text === excerpt) return;
   const count = (agent.progressTextCount ?? 0) + 1;
-  store.agents.set(subagentId, {
+  const updatedAgent = {
     ...agent,
     progressTexts: [
       ...(agent.progressTexts ?? []),
       { id: `text-${count}`, at: now().toISOString(), text: excerpt },
     ].slice(-MAX_PROGRESS_TEXTS),
     progressTextCount: count,
-  });
+  };
+  store.agents.set(subagentId, updatedAgent);
+  observeStateChange(agent, updatedAgent);
   notifyListeners();
 }
 
@@ -341,6 +408,8 @@ export function completeSubagent(
     result?: string;
     published?: boolean;
   },
+  resultIdentity?: Pick<SubagentState, "agentId" | "conversationId">,
+  report?: string,
 ): void {
   const agent = store.agents.get(id);
   if (!agent) return;
@@ -348,6 +417,7 @@ export function completeSubagent(
   const updatedAgent = {
     ...agent,
     status: result.success ? "completed" : "error",
+    updatedAt: Date.now(),
     error: result.error,
     stopFailed: undefined,
     ...(result.result !== undefined ? { result: result.result } : {}),
@@ -357,6 +427,12 @@ export function completeSubagent(
     maxToolCallsSeen: Math.max(agent.maxToolCallsSeen, agent.toolCalls.length),
   } as SubagentState;
   store.agents.set(id, updatedAgent);
+  observeStateChange(
+    agent,
+    updatedAgent,
+    resultIdentity,
+    report ?? result.error,
+  );
   scheduleCompletedSubagentCleanup(id);
   notifyListeners();
 }
@@ -516,18 +592,28 @@ export function clearSubagentAbortHook(id: string): void {
 
 export function interruptActiveSubagents(
   errorMessage: string,
-  scope?: { agentId?: string; conversationId?: string },
+  scope?: {
+    agentId?: string;
+    conversationId?: string;
+    exactConversation?: boolean;
+  },
 ): void {
   let anyInterrupted = false;
   for (const [id, agent] of store.agents.entries()) {
     if (agent.status === "pending" || agent.status === "running") {
       if (scope && !subagentMatchesScope(agent, scope)) continue;
+      if (
+        scope?.exactConversation &&
+        agent.parentConversationId !== scope.conversationId
+      )
+        continue;
       const hook = subagentAbortHooks.get(id);
       hook?.();
       subagentAbortHooks.delete(id);
       const updatedAgent: SubagentState = {
         ...agent,
         status: "error",
+        updatedAt: Date.now(),
         error: errorMessage,
         durationMs: Date.now() - agent.startTime,
         ...(hook
@@ -536,6 +622,7 @@ export function interruptActiveSubagents(
         stopFailed: undefined,
       };
       store.agents.set(id, updatedAgent);
+      observeStateChange(agent, updatedAgent);
       scheduleCompletedSubagentCleanup(id);
       anyInterrupted = true;
     }
@@ -568,6 +655,7 @@ export function interruptStopFailedSubagents(
       stopFailed: undefined,
     };
     store.agents.set(id, updatedAgent);
+    observeStateChange(agent, updatedAgent);
     scheduleCompletedSubagentCleanup(id);
     interrupted.push(id);
   }

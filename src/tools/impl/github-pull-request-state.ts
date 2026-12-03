@@ -99,12 +99,36 @@ export function githubPullRequestBlockerSummary(
   return blockers.length > 0 ? blockers.join(", ") : "no known blockers";
 }
 
+export function githubPullRequestAgeSummary(
+  snapshot: GitHubPullRequestSnapshot,
+  now = Date.now(),
+): string | undefined {
+  if (snapshot.state !== "OPEN" || !snapshot.createdAt) return;
+  const elapsedMs = now - Date.parse(snapshot.createdAt);
+  if (!Number.isFinite(elapsedMs) || elapsedMs < 0) return;
+  const minutes = Math.floor(elapsedMs / 60_000);
+  const hours = Math.floor(minutes / 60);
+  const days = Math.floor(hours / 24);
+  const age = days
+    ? `${days}d`
+    : hours
+      ? `${hours}h`
+      : minutes
+        ? `${minutes}m`
+        : "<1m";
+  const count = snapshot.submittedReviewCount;
+  return count === undefined
+    ? `open ${age}`
+    : `open ${age}, ${count} submitted review${count === 1 ? "" : "s"}`;
+}
+
 export function describeGitHubPullRequestSnapshot(
   snapshot: GitHubPullRequestSnapshot,
 ): string {
   const failing = failedGitHubPullRequestChecks(snapshot);
+  const age = githubPullRequestAgeSummary(snapshot);
   const lines = [
-    `${snapshot.ref.owner}/${snapshot.ref.repo}#${snapshot.ref.number} at ${shortGitHubPullRequestSha(snapshot.headSha)}: ${snapshot.state.toLowerCase()}${snapshot.isDraft ? ", draft" : ""}; ${githubPullRequestCheckSummary(snapshot)}; ${githubPullRequestBlockerSummary(snapshot)}; ${isGitHubPullRequestReady(snapshot) ? "merge-ready" : "not merge-ready"}.`,
+    `${snapshot.ref.owner}/${snapshot.ref.repo}#${snapshot.ref.number} at ${shortGitHubPullRequestSha(snapshot.headSha)}: ${age ?? snapshot.state.toLowerCase()}${snapshot.isDraft ? ", draft" : ""}; ${githubPullRequestCheckSummary(snapshot)}; ${githubPullRequestBlockerSummary(snapshot)}; ${isGitHubPullRequestReady(snapshot) ? "merge-ready" : "not merge-ready"}.`,
   ];
   if (failing.length > 0) {
     lines.push(

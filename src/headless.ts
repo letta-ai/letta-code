@@ -21,6 +21,7 @@ import {
 } from "@/headless-interrupt";
 import { buildHeadlessSenderReminder } from "@/headless-message-sender";
 import { createHeadlessResponseState } from "@/headless-response-state";
+import { createHeadlessRunLimits } from "@/headless-run-limits";
 import { createStartupBackend } from "@/headless-startup-backend";
 import { serializeQueuedMessageAsUserLine } from "@/queue/queued-message-line";
 import { getTerminalTelemetrySurface, telemetry } from "@/telemetry";
@@ -72,8 +73,9 @@ import {
 import { setAgentContext, setConversationId } from "./agent/context";
 import { createAgent } from "./agent/create";
 import { handleListMessages } from "./agent/list-messages-handler";
+import * as postTurnMemorySync from "./agent/memory-post-turn-sync";
 import { getStreamToolContextId, sendMessageStream } from "./agent/message";
-import { getModelUpdateArgs, resolveModel } from "./agent/model";
+import { getNewAgentUpdateArgs, resolveModel } from "./agent/model";
 import { updateAgentSystemPrompt } from "./agent/modify";
 import { buildCreateAgentOptionsForPersonality } from "./agent/personality";
 import { resolvePersonalityId } from "./agent/personality-presets";
@@ -178,7 +180,6 @@ import {
   buildSharedReminderParts,
   prependReminderPartsToContent,
 } from "./reminders/engine";
-import { runPostTurnMemorySync } from "./reminders/memory-git-sync";
 import { createSharedReminderState } from "./reminders/state";
 import { getCurrentWorkingDirectory } from "./runtime-context";
 import { subagentExecutionSettings } from "./runtime-execution-settings";
@@ -643,7 +644,7 @@ export async function handleHeadlessCommand(
     yoloMode,
   });
   if (!startupPermissionMode.ok) {
-    console.error(startupPermissionMode.message);
+    console.error(startupPermissionMode.error);
     process.exit(1);
   }
 
@@ -1084,7 +1085,7 @@ export async function handleHeadlessCommand(
         })
       : undefined;
     const modelForUpdateArgs = personalityOptions?.model ?? model;
-    const updateArgs = getModelUpdateArgs(modelForUpdateArgs);
+    const updateArgs = getNewAgentUpdateArgs(modelForUpdateArgs);
     const createOptions = {
       ...(personalityOptions ?? {}),
       model: modelForUpdateArgs,
@@ -1765,23 +1766,22 @@ export async function handleHeadlessCommand(
   }
 
   if (preLoadSkillsRaw && !usesRemoteEnvironment) {
-    pushPart(
-      await loadPreloadedSkills(
-        preLoadSkillsRaw
-          .split(",")
-          .map((id) => id.trim())
-          .filter(Boolean),
-        {
-          agentId: agent.id,
-          skillSources: resolvedSkillSources,
-          logger: (message) => {
-            if (isDebugEnabled()) {
-              console.warn(`[DEBUG] ${message}`);
-            }
-          },
+    const { content } = await loadPreloadedSkills(
+      preLoadSkillsRaw
+        .split(",")
+        .map((id) => id.trim())
+        .filter(Boolean),
+      {
+        agentId: agent.id,
+        skillSources: resolvedSkillSources,
+        logger: (message) => {
+          if (isDebugEnabled()) {
+            console.warn(`[DEBUG] ${message}`);
+          }
         },
-      ),
+      },
     );
+    pushPart(content);
   }
   pushPart(prompt);
 
@@ -1969,25 +1969,14 @@ export async function handleHeadlessCommand(
   const chatgptExhaustedProviders = new Set<string>();
   markMilestone("HEADLESS_FIRST_STREAM_START");
   measureSinceMilestone("headless-setup-total", "HEADLESS_CLIENT_READY");
-  const checkMaxTurns = async (): Promise<void> => {
-    if (maxTurns !== undefined && buffers.usage.stepCount >= maxTurns) {
-      if (outputFormat === "stream-json") {
-        const errorMsg: ErrorMessage = {
-          type: "error",
-          message: `Maximum turns limit reached (${buffers.usage.stepCount}/${maxTurns} steps)`,
-          stop_reason: "max_steps",
-          session_id: sessionId,
-          uuid: `error-max-turns-${randomUUID()}`,
-        };
-        await writeWireMessageAsync(errorMsg);
-      } else {
-        console.error(
-          `Maximum turns limit reached (${buffers.usage.stepCount}/${maxTurns} steps)`,
-        );
-      }
-      await exitHeadless(1, "headless_max_steps_reached");
-    }
-  };
+  const runLimits = createHeadlessRunLimits({
+    maxTurns,
+    buffers,
+    outputFormat,
+    sessionId,
+    model: agent.llm_config?.handle ?? agent.model ?? undefined,
+    exit: exitHeadless,
+  });
 
   const {
     signal: interruptSignal,
@@ -2006,7 +1995,7 @@ export async function handleHeadlessCommand(
       );
 
       if (!hasApprovalContinuation) {
-        await checkMaxTurns();
+        await runLimits.checkMaxTurns();
       }
 
       {
@@ -2287,7 +2276,7 @@ export async function handleHeadlessCommand(
         () => {},
         interruptSignal,
         undefined,
-        streamJsonHook,
+        runLimits.withUsageMeter(streamJsonHook),
         reminderContextTracker,
         undefined,
         HEADLESS_STREAM_RESUME_POLICY,
@@ -2304,12 +2293,13 @@ export async function handleHeadlessCommand(
         await exitInterrupted();
       }
 
+      await runLimits.checkRunBudget();
       if (
         stopReason !== "requires_approval" &&
         !approvalPendingRecovery &&
         !(stopReason === "error" && fallbackError)
       ) {
-        await checkMaxTurns();
+        await runLimits.checkMaxTurns();
       }
 
       if (approvalPendingRecovery) {
@@ -2849,16 +2839,14 @@ export async function handleHeadlessCommand(
   }
   if (interruptSignal.aborted) await exitInterrupted();
 
-  await runPostTurnMemorySync({
+  await postTurnMemorySync.runPostTurnMemorySync({
     conversationId,
     agentId: agent.id,
     isEnabled: (id) => settingsManager.isMemfsEnabled(id),
     debugLabel: "Post-turn headless memory sync",
-    emitWarning: (text) => {
-      if (outputFormat !== "stream-json") {
-        console.error(text);
-      }
-    },
+    includeBlockedWarnings: true,
+    emitWarning:
+      outputFormat === "stream-json" ? undefined : (t) => console.error(t),
   });
 
   sessionStats.updateUsageFromBuffers(buffers);
@@ -3034,7 +3022,6 @@ async function runBidirectionalMode(
       await telemetry.flush();
     } finally {
       headlessModAdapter.dispose();
-      await shutdownBackgroundMemoryTasks(code);
     }
     return await flushAndExit(code);
   };
@@ -3177,6 +3164,14 @@ async function runBidirectionalMode(
 
   const lineQueue: string[] = [];
   let lineResolver: ((line: string | null) => void) | null = null;
+  let rlClosed = false;
+  const resolveWaitingLine = (line: string | null): boolean => {
+    const resolve = lineResolver;
+    if (!resolve) return false;
+    lineResolver = null;
+    resolve(line);
+    return true;
+  };
 
   const emitQueueEvent = (e: QueueLifecycleEvent): void => {
     writeWireMessage(e);
@@ -3283,12 +3278,7 @@ async function runBidirectionalMode(
   setMessageQueueAdder((queuedMessage) => {
     const syntheticUserLine = serializeQueuedMessageAsUserLine(queuedMessage);
     maybeNotifyBlocked(syntheticUserLine);
-    if (lineResolver) {
-      const resolve = lineResolver;
-      lineResolver = null;
-      resolve(syntheticUserLine);
-      return;
-    }
+    if (resolveWaitingLine(syntheticUserLine)) return;
     lineQueue.push(syntheticUserLine);
   });
 
@@ -3314,11 +3304,7 @@ async function runBidirectionalMode(
       });
       if (action === "abort-active") {
         (currentAbortController as AbortController).abort();
-        if (lineResolver) {
-          const resolve = lineResolver;
-          lineResolver = null;
-          resolve(null);
-        }
+        resolveWaitingLine(null);
       } else if (action === "latch") {
         pendingInterrupt = true;
       }
@@ -3334,30 +3320,20 @@ async function runBidirectionalMode(
       writeWireMessage(interruptResponse);
       return;
     }
-    if (lineResolver) {
-      if (parsedLine?.type === "user") turnStarting = true;
-      const resolve = lineResolver;
-      lineResolver = null;
-      resolve(line);
-    } else {
-      lineQueue.push(line);
-    }
+    if (lineResolver && parsedLine?.type === "user") turnStarting = true;
+    if (!resolveWaitingLine(line)) lineQueue.push(line);
   });
 
   rl.on("close", () => {
+    rlClosed = true;
     setMessageQueueAdder(null);
     msgQueueRuntime.clear("shutdown");
-    if (lineResolver) {
-      const resolve = lineResolver;
-      lineResolver = null;
-      resolve(null);
-    }
+    resolveWaitingLine(null);
   });
 
   async function getNextLine(): Promise<string | null> {
-    if (lineQueue.length > 0) {
-      return lineQueue.shift() ?? null;
-    }
+    if (lineQueue.length > 0) return lineQueue.shift() ?? null;
+    if (rlClosed) return null;
     return new Promise<string | null>((resolve) => {
       lineResolver = resolve;
     });
@@ -3374,6 +3350,7 @@ async function runBidirectionalMode(
   ): Promise<ExternalToolWaitOutcome> {
     if (signal?.aborted) return EXTERNAL_TOOL_WAIT_ABORTED;
     if (lineQueue.length > 0) return lineQueue.shift() ?? null;
+    if (rlClosed) return null;
     if (!signal) return getNextLine();
     return new Promise<ExternalToolWaitOutcome>((resolve) => {
       const cleanup = () => signal.removeEventListener("abort", onAbort);
@@ -4419,11 +4396,12 @@ async function runBidirectionalMode(
         };
         writeWireMessage(errorResultMsg);
       } finally {
-        await runPostTurnMemorySync({
+        await postTurnMemorySync.runPostTurnMemorySyncBounded({
           conversationId,
           agentId: agent.id,
           isEnabled: (id) => settingsManager.isMemfsEnabled(id),
           debugLabel: "Post-turn headless memory sync",
+          emitWarning: (text) => console.error(text),
         });
         turnInProgress = false;
         blockedEmittedThisTurn = false;

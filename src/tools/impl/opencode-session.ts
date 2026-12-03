@@ -14,10 +14,12 @@ interface OpenCodeTurnOptions {
   prompt: string;
   parentAgentId: string;
   cwd: string;
+  skillRoots?: string[];
   model?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
   resumeSessionId?: string;
+  sessionName?: string;
   onStarted?: (sessionId: string) => void;
   onToolCall?: ExternalToolCallListener;
   onToolResult?: ExternalWorkerListeners["onToolResult"];
@@ -169,6 +171,14 @@ async function createSession(
   const model = parseOpenCodeModel(options.model);
   const server = new OpenCodeServer(options.cwd, {
     ...env,
+    ...(options.skillRoots?.length
+      ? {
+          OPENCODE_CONFIG_CONTENT: JSON.stringify({
+            ...JSON.parse(env.OPENCODE_CONFIG_CONTENT || "{}"),
+            skills: options.skillRoots,
+          }),
+        }
+      : {}),
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
     LETTA_PARENT_AGENT_ID: options.parentAgentId,
@@ -184,7 +194,11 @@ async function createSession(
       options.resumeSessionId
         ? `/session/${options.resumeSessionId}`
         : "/session",
-      options.resumeSessionId ? undefined : {},
+      options.resumeSessionId
+        ? undefined
+        : options.sessionName
+          ? { title: options.sessionName }
+          : {},
     );
     if (!/^ses_[a-zA-Z0-9]+$/.test(info.id))
       throw new Error("OpenCode returned an invalid session ID");

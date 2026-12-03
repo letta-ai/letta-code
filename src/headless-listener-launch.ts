@@ -216,6 +216,7 @@ export async function launchListenerConversation(
     onMessage?: (message: MessageDelta) => void;
     signal?: AbortSignal;
     noWait?: boolean;
+    handleProcessSignals?: boolean;
   },
   deps: {
     client?: AppServerClient;
@@ -251,8 +252,10 @@ export async function launchListenerConversation(
     interrupted = true;
     interruptReads.abort();
   };
-  process.once("SIGTERM", onSignal);
-  process.once("SIGINT", onSignal);
+  if (params.handleProcessSignals !== false) {
+    process.once("SIGTERM", onSignal);
+    process.once("SIGINT", onSignal);
+  }
   params.signal?.addEventListener("abort", onSignal, { once: true });
   const detach = client.onMessage((message) => {
     const seq = Reflect.get(message, "seq");
@@ -410,10 +413,14 @@ export async function launchListenerConversation(
           if (
             latest.id === accepted.super_run_id &&
             (latest.errored_at || latest.cancelled_at)
-          )
+          ) {
+            const detail = latest.errored_at
+              ? latest.error?.message
+              : undefined;
             throw new Error(
-              `Accepted send ${latest.id} ${latest.errored_at ? "failed" : "was cancelled"} before a run was observed`,
+              `Accepted send ${latest.id} ${latest.errored_at ? "failed" : "was cancelled"} before a run was observed${detail ? `: ${detail}` : ""}`,
             );
+          }
         }
         if (runId) {
           const run = await read((signal) =>

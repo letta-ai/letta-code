@@ -11,6 +11,7 @@ import {
   getExactSuperRun,
   listEnqueuedRunMessages,
 } from "@/backend/api/conversation-enqueue";
+import type { resumeSubagentWriter } from "@/backend/api/subagents";
 import { buildAgentReference } from "@/cli/helpers/app-urls";
 import {
   readConversationRuntimeStatus,
@@ -56,6 +57,10 @@ export async function resolveChildSubagent(
 export interface TrackChildSendInput {
   receipt: EnqueueReceipt;
   child: ChildSubagentIdentity;
+  persistRun?: (change: {
+    status: "completed" | "failed";
+    report?: string;
+  }) => void;
   prompt: string;
   parentScope: { agentId: string; conversationId: string };
   signal?: AbortSignal;
@@ -69,7 +74,7 @@ function waitForChildRun(
   receipt: EnqueueReceipt,
   signal: AbortSignal,
   onIdle: (text: string, count: number) => void,
-): Promise<unknown> {
+) {
   const backend = getBackend();
   return waitForAcceptedSuperRun(receipt, signal, {
     exact: getExactSuperRun,
@@ -78,6 +83,25 @@ function waitForChildRun(
     messages: listEnqueuedRunMessages,
     runtimeStatus: readConversationRuntimeStatus,
     onIdle,
+  });
+}
+
+export function trackPersistedChildSend(
+  receipt: EnqueueReceipt,
+  writer: NonNullable<ReturnType<typeof resumeSubagentWriter>>,
+): void {
+  void writer.found.then(async (found) => {
+    if (!found) return;
+    try {
+      const reply = await waitForChildRun(
+        receipt,
+        new AbortController().signal,
+        () => undefined,
+      );
+      writer.update({ status: "completed", report: reply.text });
+    } catch (error) {
+      writer.update({ status: "failed", report: getErrorMessage(error) });
+    }
   });
 }
 
@@ -109,12 +133,24 @@ export function trackChildSend(input: TrackChildSendInput): string {
     input.waitForRun ??
     ((receipt, signal) => waitForChildRun(receipt, signal, onIdle))
   )(receipt, input.signal ?? new AbortController().signal).then(
-    () => completeSubagent(subagentId, { success: true }),
-    (error) =>
+    (reply) => {
+      const report =
+        typeof reply === "object" &&
+        reply !== null &&
+        "text" in reply &&
+        typeof reply.text === "string"
+          ? reply.text
+          : undefined;
+      input.persistRun?.({ status: "completed", report });
+      completeSubagent(subagentId, { success: true });
+    },
+    (error) => {
+      input.persistRun?.({ status: "failed", report: getErrorMessage(error) });
       completeSubagent(subagentId, {
         success: false,
         error: getErrorMessage(error),
-      }),
+      });
+    },
   );
 
   return subagentId;

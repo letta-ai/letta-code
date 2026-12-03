@@ -16,6 +16,7 @@ import {
   getRuntimeActingUserAttribution,
   getRuntimeContext,
 } from "@/runtime-context";
+import WatchPRSchema from "@/tools/schemas/WatchPR.json";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { resolveNotificationScope } from "@/utils/task-notifications";
@@ -29,6 +30,7 @@ import {
 } from "./github-pull-request-diff";
 import {
   describeGitHubPullRequestSnapshot,
+  githubPullRequestAgeSummary,
   hasGitHubPullRequestReadyConditions,
 } from "./github-pull-request-state";
 import type {
@@ -76,6 +78,7 @@ interface WatchPullRequestArgs {
   toolCallId?: string;
   resume?: string;
   url?: string;
+  note?: string;
   notify_on?: PullRequestEventKind[];
   parentScope?: { agentId: string; conversationId: string };
   signal?: AbortSignal;
@@ -206,6 +209,15 @@ export async function watch_pr(
   args: WatchPullRequestArgs,
   deps: WatchPullRequestDeps = {},
 ): Promise<WatchPullRequestResult> {
+  const maxNoteLength = WatchPRSchema.properties.note.maxLength;
+  if (
+    args.note !== undefined &&
+    (typeof args.note !== "string" || [...args.note].length > maxNoteLength)
+  ) {
+    throw new Error(
+      `WatchPR note must be a string of at most ${maxNoteLength} characters.`,
+    );
+  }
   const cloud = await startCloudPullRequestWatch(args);
   if (cloud) return cloud;
   const resumeRecord = args.resume
@@ -221,6 +233,7 @@ export async function watch_pr(
       signal: args.signal,
     };
   }
+  const note = typeof args.note === "string" ? args.note.trim() : "";
   args.signal?.throwIfAborted();
   if (typeof args.url !== "string") {
     throw new Error("WatchPR url is required");
@@ -317,6 +330,7 @@ export async function watch_pr(
       timeoutMs: persistent ? 0 : getMonitorMaxTimeoutMs(),
       args: {
         url: args.url,
+        ...(note && { note }),
         ...(args.notify_on ? { notify_on: args.notify_on } : {}),
       },
       command: ref.url,
@@ -349,16 +363,19 @@ export async function watch_pr(
         : getMonitorMaxTimeoutMs();
       let timeout: ReturnType<typeof setTimeout> | undefined;
 
+      const notify = (event: string) => {
+        queueMonitorEvent({
+          taskId,
+          event: note
+            ? `${event}\n\nNote from when this watch was created (re-check current state before acting, as plans may have changed): ${note}`
+            : event,
+          scope,
+          actingUserId,
+          secrets,
+        });
+      };
       const events = createMonitorEventStream({
-        emit(event) {
-          queueMonitorEvent({
-            taskId,
-            event,
-            scope,
-            actingUserId,
-            secrets,
-          });
-        },
+        emit: notify,
         stopSource() {
           if (!processState || processState.status !== "running") return;
           processState.completionNotificationSuppressed = true;
@@ -404,14 +421,19 @@ export async function watch_pr(
       backgroundProcesses.set(taskId, processState);
       notifyBackgroundProcessStateChanged(scope);
 
+      let previous = initial;
       if (!persistent) {
         timeout = setTimeout(() => {
           if (processState.status !== "running") return;
           events.finish();
           if (processState.status !== "running") return;
-          const event = getMonitorTimeoutEvent(maxTimeoutMs, "WatchPR");
+          const timeoutEvent = getMonitorTimeoutEvent(maxTimeoutMs, "WatchPR");
+          const age = isRun ? undefined : githubPullRequestAgeSummary(previous);
+          const event = age
+            ? `${timeoutEvent} Last known PR state: ${ref.owner}/${ref.repo}#${ref.number} is ${age}.`
+            : timeoutEvent;
           output.append(`\n${event}\n`);
-          queueMonitorEvent({ taskId, event, scope, actingUserId, secrets });
+          notify(event);
           processState.completionNotificationSuppressed = true;
           markMonitorFinished(taskId, processState, "expired", null);
           processState.process.kill();
@@ -422,7 +444,6 @@ export async function watch_pr(
       const wait = deps.wait ?? defaultWait;
       const now = deps.now ?? Date.now;
       void (async () => {
-        let previous = initial;
         let lastFreshSnapshotAt = now();
         let freshnessNoticeSent = false;
         let nextPollMs = WATCH_POLL_MS;

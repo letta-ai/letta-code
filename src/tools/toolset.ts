@@ -1,5 +1,9 @@
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
-import { getModelProviderType } from "@/agent/available-models";
+import {
+  getCachedModelProviderType,
+  getModelProviderType,
+  isCachedOpenAICompatibleProxyHandle,
+} from "@/agent/available-models";
 import { resolveModel } from "@/agent/model";
 import { resolveModelHandleFromLlmConfig } from "@/agent/model-handles";
 import type { SkillSource } from "@/agent/skill-sources";
@@ -66,14 +70,20 @@ export function deriveToolsetFromModel(
   providerType?: string | null,
   options?: { openAICompatibleProxy?: boolean | null },
 ): "codex" | "default" {
-  if (
-    providerType &&
-    OPENAI_PROVIDER_TYPES.has(providerType) &&
-    options?.openAICompatibleProxy !== true
-  ) {
-    return "codex";
-  }
   const resolvedModel = resolveModel(modelIdentifier) ?? modelIdentifier;
+  if (
+    options?.openAICompatibleProxy ||
+    isCachedOpenAICompatibleProxyHandle(resolvedModel)
+  ) {
+    return isOpenAIModel(resolvedModel) ? "codex" : "default";
+  }
+  const effectiveProvider =
+    providerType && providerType !== "openai"
+      ? providerType
+      : getCachedModelProviderType(resolvedModel);
+  if (effectiveProvider) {
+    return OPENAI_PROVIDER_TYPES.has(effectiveProvider) ? "codex" : "default";
+  }
   return isOpenAIModel(resolvedModel) ? "codex" : "default";
 }
 
@@ -403,7 +413,8 @@ export async function prepareToolExecutionContextForScope(params: {
 
   if (
     effectiveModel &&
-    !effectiveProviderType &&
+    (!effectiveProviderType ||
+      (effectiveProviderType === "openai" && !isOpenAIModel(effectiveModel))) &&
     effectiveToolsetPreference === "auto"
   ) {
     try {

@@ -1,9 +1,11 @@
+import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
 import {
   retireMcpOriginatorTokenOnTerminal,
   retireMcpOriginatorTokensOnOriginSwap,
 } from "@/agent/mcp-originator-tokens";
 import type { createBuffers } from "@/cli/helpers/accumulator";
 import { rebindTurnToolContextMcpOriginator } from "@/tools/execution-context-mcp-originator";
+import { titleUntitledConversation } from "./conversation-title";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import { getEffectiveMcpOriginatorId } from "./mcp-originator-scope";
 import type {
@@ -63,7 +65,7 @@ export function createQueuedTurnConsumer(params: {
         queuedTurn,
         params.turnToolContextId,
       );
-      params.ownership.recordInput(queuedTurn);
+      params.ownership.recordInput(queuedTurn, queuedTurn.actingUserId ?? null);
       params.interruptedRevisionRef.current =
         await checkpointTurnInputOwnership(
           params.runtime,
@@ -86,6 +88,7 @@ export function createTurnFinalizer(params: {
   buffers: ReturnType<typeof createBuffers>;
   agentId: string | null;
   conversationId: string;
+  getCachedAgent?: () => AgentState | null;
   terminalCommitGuard?: () => boolean;
   interruptedRevisionRef?: { current: string | undefined };
   deferInterruptedCleanup?: boolean;
@@ -162,6 +165,19 @@ export function createTurnFinalizer(params: {
           : {}),
       }),
     );
+    if (
+      transition.finished &&
+      transition.previousKind === "active" &&
+      options.stopReason === "end_turn" &&
+      !options.teleportHandoff
+    ) {
+      void titleUntitledConversation(
+        params.conversationId,
+        params.ownership.actingUserId,
+        params.agentId,
+        params.getCachedAgent?.(),
+      );
+    }
     if (transition.finished && params.mcpOriginatorSuperRunId) {
       retireMcpOriginatorTokenOnTerminal(params.mcpOriginatorSuperRunId);
     }

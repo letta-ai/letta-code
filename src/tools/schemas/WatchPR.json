@@ -24,6 +24,11 @@
       },
       "description": "PR events to report; omitted reports all. checks_done reports when no checks remain pending, including pass/fail. Workflow runs always report status and completion."
     },
+    "note": {
+      "type": "string",
+      "maxLength": 2000,
+      "description": "Optional note to your future self, not a script: why you are watching, what you planned, or which tracker or follow-up depends on the result. Re-check current state before acting because the situation or people's wishes may have changed."
+    },
     "resume": {
       "type": "string",
       "description": "Resume a paused monitor by its saved monitor id. Omit the other arguments."

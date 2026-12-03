@@ -3,24 +3,27 @@
   "properties": {
     "description": {
       "type": "string",
-      "description": "A short (3-5 word) description of the task"
+      "description": "Short task title shown to the user."
     },
     "prompt": {
       "type": "string",
-      "description": "The task for the agent to perform. A forked agent already has this conversation: state the goal, what finished looks like as checks the agent can verify (a measurable threshold, not \"no bad output\"), and paths, links, or IDs to read. Without forked context, the prompt is all it knows."
+      "description": "State the goal, how to verify completion, and the paths, links, or IDs to read."
     },
     "harness": {
       "type": "string",
-      "enum": ["letta", "claude-code", "codex", "cursor", "opencode"],
-      "description": "The harness that executes the task. Defaults to letta (a Letta subagent). Set to override the harness that runs the subagent worker (requires the harness to be installed on the computer)."
-    },
-    "subagent_type": {
-      "type": "string",
-      "description": "A preset from Available Agents (for example recall, or a custom agent). Supply description and prompt alongside it, and optionally computer and cloud to choose where the preset runs. The preset determines launch settings; all other optional fields are ignored. Omit subagent_type to configure the launch yourself."
+      "enum": [
+        "letta",
+        "claude-code",
+        "codex",
+        "cursor",
+        "opencode",
+        "antigravity"
+      ],
+      "description": "Use letta for a Letta Code worker or choose a listed coding CLI installed on the selected computer."
     },
     "fork_context": {
       "type": "boolean",
-      "description": "Whether the new agent starts from this conversation. A fork gives it the source: what people actually said, the evidence gathered so far, and the decisions and corrections made along the way. A brief is your retelling of that, and anything you leave out or reword never reaches the worker. So fork whenever the task comes out of this conversation, however long or noisy it is; the fork is trimmed to fit. If you notice yourself writing a brief to explain the conversation, that's the cue to fork. Skip forking only when the task has nothing to do with this conversation, or the worker shouldn't see what's in it. Applies when creating a Letta Code subagent without subagent_type. Cannot be applied to existing agents or threads. Defaults to true for new default Letta agents and external workers; existing agent or conversation targets resume without forking."
+      "description": "Defaults to true for new workers. A Letta fork shares this agent’s memory. Set false for a fresh session without this conversation. Omit when targeting an existing agent or conversation."
     },
     "model": {
       "type": "string",
@@ -28,15 +31,15 @@
     },
     "agent_id": {
       "type": "string",
-      "description": "Deploy an existing agent instead of creating a new one. Starts a new conversation with that agent."
+      "description": "Start a new conversation with an existing agent."
     },
     "conversation_id": {
       "type": "string",
-      "description": "Resume from an existing conversation. Does NOT require agent_id (conversation IDs are unique and encode the agent)."
+      "description": "Resume an existing conversation by ID."
     },
     "computer": {
       "type": "string",
-      "description": "Run the subagent on another connected computer instead of this machine. Prefer a stable device ID or computer name; ephemeral connection IDs are also supported to pin a specific listener. Pass \"cloud\" to provision a Cloud sandbox for the subagent's conversation. Fails fast if the device is offline or does not support routing. Omit this field to run on the current machine (the default) — only set it when the task specifically needs to run elsewhere."
+      "description": "Defaults to this machine. Choose a connected computer by name or ID, or use \"cloud\" for a fresh sandbox without access to this machine's files."
     },
     "cloud": {
       "type": "object",
@@ -77,7 +80,7 @@
       "additionalProperties": false
     }
   },
-  "required": ["description", "prompt"],
+  "required": ["description", "prompt", "harness"],
   "additionalProperties": false,
   "$schema": "http://json-schema.org/draft-07/schema#"
 }

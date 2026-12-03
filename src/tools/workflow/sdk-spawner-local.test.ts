@@ -8,13 +8,13 @@ import type {
 } from "./types";
 
 const CONFIG: SdkSpawnerConfig = {
-  parentAgentId: "agent-parent",
+  parentAgentId: "agent-local-parent",
   model: "openai/gpt-5.6-luna",
   supportsAgentFreeResume: true,
   verifyPersistedRuns: false,
   retrieveConversation: async () => ({
     agent_id: null,
-    parent_agent_id: "agent-parent",
+    parent_agent_id: "agent-local-parent",
     model: "openai/gpt-5.6-luna",
   }),
 };
@@ -166,8 +166,10 @@ describe("createSdkSpawner skills", () => {
       request({ skills: ["creating-skills"] }),
       new AbortController().signal,
     );
-    expect(prompts[0]).toStartWith("<loaded_skills>\n<creating-skills>\n---\n");
-    expect(prompts[0]).toEndWith("</loaded_skills>\n\ninspect");
+    expect(prompts[0]).toStartWith(
+      '<skill-content name="creating-skills">\n---\n',
+    );
+    expect(prompts[0]).toEndWith("</skill-content>\n\ninspect");
 
     const outcome = await spawner(
       request({ skills: ["creating-skills", "no-such-skill"] }),

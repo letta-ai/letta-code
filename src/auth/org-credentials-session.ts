@@ -169,6 +169,10 @@ export function peekOrgAccessToken(): string | undefined {
   return session?.peekAccessToken();
 }
 
+export function peekSessionAccessToken(): string | undefined {
+  return peekOrgAccessToken() ?? getDesktopAccessToken();
+}
+
 export function bindOrgCredentials<T extends { apiKey: string | null }>(
   client: T,
 ): T {

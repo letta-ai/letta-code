@@ -1,217 +1,73 @@
-import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { afterEach, beforeAll, describe, expect, jest, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { settingsManager } from "@/settings-manager";
 import {
   __resetCodexSessionsForTests,
   CODEX_NOT_SIGNED_IN_ERROR,
-  type CodexAppServerTransport,
   listCodexModels,
   sendCodexMessage,
   startCodexTurn,
   stopCodexSession,
 } from "./codex-app-server";
 import { CODEX_CAPACITY_ERROR } from "./codex-app-server-payloads";
+import { CAPACITY_MESSAGE, FakeCodexTransport } from "./codex-test-transport";
 
-const CAPACITY_MESSAGE =
-  'unexpected status 409 Conflict: {"error":{"message":"No account capacity is available."}}';
-
-class FakeCodexTransport {
-  readonly requests: Array<Record<string, unknown>> = [];
-  readonly stdout = new PassThrough();
-  readonly stderr = new PassThrough();
-  readonly stdin = new PassThrough();
-  private threadId = "thread-1";
-  private turnId = "turn-1";
-  steerRace = false;
-  completeBeforeTurnStartSettles = false;
-  initializeError = false;
-  failNextTurns = 0;
-  failure: Record<string, unknown> = {
-    message: CAPACITY_MESSAGE,
-    codexErrorInfo: { responseStreamConnectionFailed: { httpStatusCode: 409 } },
-  };
-  completeAfterFailures?: string;
-  onTurnStarted?: () => void;
-  private failedTurns = 0;
-  account: Record<string, unknown> | null = {
-    account: { type: "chatgpt" },
-    requiresOpenaiAuth: true,
-  };
-  killed = false;
-
-  constructor() {
-    let buffered = "";
-    this.stdin.setEncoding("utf8");
-    this.stdin.on("data", (chunk: string) => {
-      buffered += chunk;
-      while (buffered.includes("\n")) {
-        const index = buffered.indexOf("\n");
-        const line = buffered.slice(0, index);
-        buffered = buffered.slice(index + 1);
-        if (line) this.handle(JSON.parse(line) as Record<string, unknown>);
-      }
-    });
-  }
-
-  transport(): CodexAppServerTransport {
-    return {
-      stdin: this.stdin,
-      stdout: this.stdout,
-      stderr: this.stderr,
-      kill: () => {
-        this.killed = true;
-      },
-    };
-  }
-
-  complete(text = "done", items = true): void {
-    if (!items) {
-      this.send({
-        method: "item/completed",
-        params: {
-          threadId: this.threadId,
-          turnId: this.turnId,
-          item: { type: "agentMessage", text },
-        },
-      });
-    }
-    this.send({
-      method: "turn/completed",
-      params: {
-        threadId: this.threadId,
-        turn: {
-          id: this.turnId,
-          status: "completed",
-          items: items ? [{ type: "agentMessage", text }] : [],
-        },
-      },
-    });
-  }
-
-  private handle(request: Record<string, unknown>): void {
-    this.requests.push(request);
-    if (typeof request.id !== "number") return;
-    const method = request.method;
-    if (method === "initialize") {
-      if (this.initializeError) {
-        this.send({ id: request.id, error: { message: "initialize failed" } });
-      } else {
-        this.reply(request.id, {});
-      }
-    }
-    if (method === "account/read") {
-      if (this.account) this.reply(request.id, this.account);
-      else this.send({ id: request.id, error: { message: "unknown method" } });
-    }
-    if (method === "skills/extraRoots/set") this.reply(request.id, {});
-    if (method === "thread/start" || method === "thread/resume") {
-      const params = request.params as Record<string, unknown>;
-      if (typeof params.threadId === "string") this.threadId = params.threadId;
-      this.reply(request.id, { thread: { id: this.threadId } });
-    }
-    if (method === "turn/start" && this.failNextTurns > 0) {
-      this.failNextTurns--;
-      const turnId = `failed-turn-${++this.failedTurns}`;
-      this.reply(request.id, {
-        turn: { id: turnId, status: "inProgress", items: [] },
-      });
-      this.fail(turnId);
-      return;
-    }
-    if (method === "turn/start") {
-      this.reply(request.id, {
-        turn: { id: this.turnId, status: "inProgress", items: [] },
-      });
-      if (this.completeBeforeTurnStartSettles) {
-        this.complete("fast completion", false);
-      }
-      this.onTurnStarted?.();
-      if (this.completeAfterFailures !== undefined) {
-        this.complete(this.completeAfterFailures);
-      }
-    }
-    if (method === "turn/steer") {
-      if (this.steerRace) {
-        this.complete("first turn done");
-        this.turnId = "turn-2";
-        this.send({
-          id: request.id,
-          error: { message: "active turn changed" },
-        });
-      } else {
-        this.reply(request.id, { turnId: this.turnId });
-      }
-    }
-    if (method === "turn/interrupt") this.reply(request.id, {});
-  }
-
-  private reply(id: number, result: Record<string, unknown>): void {
-    this.send({ id, result });
-  }
-
-  item(
-    method: "item/started" | "item/completed",
-    item: Record<string, unknown>,
-  ): void {
-    this.send({
-      method,
-      params: { threadId: this.threadId, turnId: this.turnId, item },
-    });
-  }
-
-  errorNotification(
-    error: Record<string, unknown>,
-    turnId = this.turnId,
-    willRetry = false,
-  ): void {
-    this.send({
-      method: "error",
-      params: { threadId: this.threadId, turnId, error, willRetry },
-    });
-  }
-
-  fail(
-    turnId = this.turnId,
-    error: Record<string, unknown> | null = this.failure,
-  ) {
-    this.send({
-      method: "turn/completed",
-      params: {
-        threadId: this.threadId,
-        turn: { id: turnId, status: "failed", items: [], error },
-      },
-    });
-  }
-
-  close(detail = "transport died"): void {
-    this.stderr.write(detail);
-    this.stdout.end();
-  }
-
-  private send(message: Record<string, unknown>): void {
-    this.stdout.write(`${JSON.stringify(message)}\n`);
-  }
-}
-
+beforeAll(() => settingsManager.initialize());
 afterEach(() => __resetCodexSessionsForTests());
 
-test("registers Codex repository skills before thread startup", async () => {
-  const fake = new FakeCodexTransport();
-  const options = {
-    prompt: "Work",
-    parentAgentId: "p",
-    cwd: "/",
-    cloudSkillRepositories: ["api"],
-  };
-  await startCodexTurn(options, { createTransport: () => fake.transport() });
-  const [roots, thread] = fake.requests.slice(-3, -1);
-  expect(roots?.method).toBe("skills/extraRoots/set");
-  expect(roots?.params).toEqual({
-    extraRoots: [join("/root/workspace", "api", ".agents", "skills")],
-  });
-  expect(thread?.method).toBe("thread/start");
+test("refreshes only the scoped Codex skill roots before the next turn", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "codex-scoped-skills-"));
+  try {
+    const fake = new FakeCodexTransport();
+    const target = join(scratch, "api", ".agents", "skills");
+    const other = join(scratch, "web", ".agents", "skills");
+    const memory = join(scratch, "memory", "skills");
+    mkdirSync(memory, { recursive: true });
+    const options = {
+      prompt: "Work",
+      parentAgentId: "p",
+      cwd: scratch,
+      skillRoots: [target, memory],
+    };
+    const initial = await startCodexTurn(options, {
+      createTransport: () => fake.transport(),
+    });
+    const [roots, thread] = fake.requests.slice(-3, -1);
+    expect(roots?.method).toBe("skills/extraRoots/set");
+    expect(roots?.params).toEqual({ extraRoots: [target, memory] });
+    expect(thread?.method).toBe("thread/start");
+    fake.complete("initial done");
+    await initial.completion;
+
+    mkdirSync(other, { recursive: true });
+    const second = await sendCodexMessage({
+      ...options,
+      threadId: initial.threadId,
+    });
+    expect(
+      fake.requests.filter(({ method }) => method === "skills/extraRoots/set"),
+    ).toHaveLength(1);
+    expect(second.mode).toBe("new_turn");
+    fake.complete("second done");
+    await second.completion;
+
+    mkdirSync(target, { recursive: true });
+    const third = await sendCodexMessage({
+      ...options,
+      threadId: initial.threadId,
+    });
+    const [refresh, turn] = fake.requests.slice(-2);
+    expect(refresh?.method).toBe("skills/extraRoots/set");
+    expect(refresh?.params).toEqual({ extraRoots: [target, memory] });
+    expect(turn?.method).toBe("turn/start");
+    fake.complete("third done");
+    await third.completion;
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 describe("Codex app-server lifecycle", () => {
   test("starts a native thread and turn, then resolves completion", async () => {
@@ -592,6 +448,71 @@ describe("Codex app-server lifecycle", () => {
     );
   });
 
+  test.each([false, true])(
+    "queues a second steer while the first holds the lock (turn ends: %s)",
+    async (turnEnds) => {
+      const fake = new FakeCodexTransport();
+      const options = {
+        prompt: "Initial",
+        parentAgentId: "parent",
+        cwd: "/repo",
+      };
+      const handle = await startCodexTurn(options, {
+        createTransport: () => fake.transport(),
+      });
+      const firstRequest = Promise.withResolvers<number>();
+      const secondRequest = Promise.withResolvers<void>();
+      fake.onSteer = (requestId) => {
+        firstRequest.resolve(requestId);
+        return true;
+      };
+      jest.useFakeTimers();
+      try {
+        const first = sendCodexMessage({
+          ...options,
+          threadId: handle.threadId,
+          prompt: "First steer",
+        });
+        const requestId = await firstRequest.promise;
+        const second = sendCodexMessage({
+          ...options,
+          threadId: handle.threadId,
+          prompt: "Second steer",
+        });
+        await Promise.resolve();
+        jest.advanceTimersByTime(10_000);
+        expect(await second).toMatchObject({ mode: "steered", queued: true });
+        expect(
+          fake.requests.filter(({ method }) => method === "turn/steer"),
+        ).toHaveLength(1);
+
+        fake.onSteer = () => {
+          secondRequest.resolve();
+          return false;
+        };
+        if (turnEnds) {
+          fake.complete();
+          await handle.completion;
+        }
+        fake.stdout.write(
+          JSON.stringify({ id: requestId, result: { turnId: handle.turnId } }) +
+            "\n",
+        );
+        await first;
+        if (!turnEnds) await secondRequest.promise;
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(
+          fake.requests.filter(({ method }) => method === "turn/steer"),
+        ).toHaveLength(turnEnds ? 1 : 2);
+        expect(
+          fake.requests.filter(({ method }) => method === "turn/start"),
+        ).toHaveLength(1);
+      } finally {
+        jest.useRealTimers();
+      }
+    },
+  );
+
   test("falls back exactly once when completion races steering rejection", async () => {
     const fake = new FakeCodexTransport();
     await startCodexTurn(
@@ -666,6 +587,27 @@ describe("Codex app-server lifecycle", () => {
     expect(second.requests.map((request) => request.method)).toContain(
       "thread/resume",
     );
+  });
+
+  test("lets Codex restore the model and effort on a cold follow-up", async () => {
+    const fake = new FakeCodexTransport();
+    const model = "gpt-5.4";
+    fake.resumedModel = model;
+    fake.onTurnStarted = () => fake.complete();
+    const threadId = "thread-1";
+
+    const cold = await sendCodexMessage(
+      { threadId, prompt: "Continue", parentAgentId: "parent", cwd: "/repo" },
+      { createTransport: () => fake.transport() },
+    );
+
+    expect(
+      fake.requests.find(({ method }) => method === "thread/resume")?.params,
+    ).toEqual({ threadId });
+    const turn = fake.requests.find(({ method }) => method === "turn/start");
+    expect(turn?.params).not.toHaveProperty("model");
+    expect(turn?.params).not.toHaveProperty("effort");
+    expect(await cold.completion).toMatchObject({ success: true, model });
   });
 
   test.each([false, true])(

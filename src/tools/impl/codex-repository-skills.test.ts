@@ -11,7 +11,7 @@ test("registers missing skill roots and refreshes once when they appear", async 
     const target = join(repo, ".agents", "skills");
     const registered: string[][] = [];
     const refresh = await registerCodexRepositorySkills(
-      [repo],
+      [target],
       async (paths) => {
         registered.push(paths);
       },
