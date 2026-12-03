@@ -11,6 +11,7 @@ export interface SubagentLaunchArgs {
   description: string;
   client_message_id?: string;
   model?: string;
+  reasoning_effort?: string;
   agent_id?: string;
   conversation_id?: string;
   computer?: string;

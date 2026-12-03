@@ -3,6 +3,7 @@ import {
   registerSubagentAbortHook,
   updateSubagent,
 } from "@/agent/subagent-state.js";
+import { waitForBackgroundSubagentAgentId } from "@/agent/subagents/background-link";
 import { backgroundTasks } from "./process_manager.js";
 
 export function buildBackgroundTaskAbortHook(
@@ -25,6 +26,28 @@ export function buildBackgroundTaskAbortHook(
       });
   };
   return hook;
+}
+
+export async function waitForExternalWorkerStartup(
+  taskId: string,
+  subagentId: string,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  const abortStartup = () =>
+    backgroundTasks.get(taskId)?.abortController?.abort(signal?.reason);
+  signal?.addEventListener("abort", abortStartup, { once: true });
+  try {
+    if (signal?.aborted) abortStartup();
+    const agentId = await waitForBackgroundSubagentAgentId(
+      subagentId,
+      null,
+      signal,
+    );
+    signal?.throwIfAborted();
+    return agentId;
+  } finally {
+    signal?.removeEventListener("abort", abortStartup);
+  }
 }
 
 function settleInterruptedCancel(

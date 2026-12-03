@@ -58,6 +58,7 @@ function errorMessage(error: unknown): string {
 
 export function buildClaudeStreamArgs(options: {
   model?: string;
+  reasoningEffort?: string;
   mcpReminder?: string;
   mcpServers?: Record<
     string,
@@ -86,6 +87,8 @@ export function buildClaudeStreamArgs(options: {
       JSON.stringify({ mcpServers: options.mcpServers }),
     );
   if (options.model) args.push("--model", options.model);
+  if (options.reasoningEffort !== undefined)
+    args.push("--effort", options.reasoningEffort);
   if (options.resumeSessionId) args.push("--resume", options.resumeSessionId);
   else if (options.sessionId) args.push("--session-id", options.sessionId);
   if (options.sessionName && !options.resumeSessionId)
@@ -502,6 +505,7 @@ async function launchSession(
           ? undefined
           : nativeCloudToolsConfig(await discoverCloudToolsConfig(env)),
         model: options.model,
+        reasoningEffort: options.reasoningEffort,
         mcpReminder: options.mcpReminder,
         resumeSessionId: options.resumeSessionId,
         sessionId,

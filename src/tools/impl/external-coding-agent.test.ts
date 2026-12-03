@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -393,27 +393,43 @@ describe("external coding agent output and preflight", () => {
     expect(result.report).toContain("configured provider");
   });
 
-  test("reports the real Codex turn's provider failure instead of declaring login success", async () => {
-    const result = await runExternalCodingAgent(
-      { type: "codex", prompt: "test", parentAgentId: "parent" },
-      {
-        resolveSecretEnv: async () => ({}),
-        runPreflight: async () => ({
-          exitCode: 0,
-          stdout: "codex-cli 0.151.0",
-          stderr: "",
-        }),
-        runCodexTurn: async () => ({
-          agentId: "parent",
-          report: "",
-          success: false,
-          error: "No ChatGPT connection is available",
-        }),
-      },
-    );
-    expect(result.success).toBe(false);
-    expect(result.error).toContain("No ChatGPT connection");
-  });
+  test.each([undefined, "bogus-effort"])(
+    "waits for Codex model output only with explicit effort (%s)",
+    async (reasoningEffort) => {
+      const onStarted = mock(() => {});
+      const error = "Invalid value for reasoning.effort";
+      const result = await runExternalCodingAgent(
+        {
+          type: "codex",
+          prompt: "test",
+          parentAgentId: "parent",
+          onStarted,
+          reasoningEffort,
+        },
+        {
+          resolveSecretEnv: async () => ({}),
+          runPreflight: async () => ({
+            exitCode: 0,
+            stdout: "codex-cli 0.151.0",
+            stderr: "",
+          }),
+          runCodexTurn: async (options) => {
+            options.onStarted?.("thread-1", "turn-1");
+            return {
+              agentId: "codex_thread-1",
+              report: "",
+              success: false,
+              error,
+            };
+          },
+        },
+      );
+      expect(result).toMatchObject({ success: false, error });
+      expect(onStarted).toHaveBeenCalledTimes(
+        reasoningEffort === undefined ? 1 : 0,
+      );
+    },
+  );
 
   test("a failed new Codex start settles its thread capture admission", async () => {
     let starts = 0;
@@ -476,10 +492,16 @@ describe("external coding agent output and preflight", () => {
           parentConversationId: "conversation-parent",
         },
         {
-          env: { ...process.env, LETTA_ACTING_USER_ID: "ambient-user" },
+          env: {
+            ...process.env,
+            LETTA_ACTING_USER_ID: "ambient-user",
+            CLAUDE_CODE_EFFORT_LEVEL: "low",
+          },
           resolveSecretEnv: async () => ({}),
           runPreflight: async () => ({ exitCode: 0, stdout: auth, stderr: "" }),
-          runProcess: async (_command, options) => {
+          runProcess: async (command, options) => {
+            expect(command.args).not.toContain("--effort");
+            expect(options.env.CLAUDE_CODE_EFFORT_LEVEL).toBe("low");
             receivedEnv = options.env;
             return { exitCode: 0, stdout: output, stderr: "" };
           },

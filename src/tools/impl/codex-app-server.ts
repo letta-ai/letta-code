@@ -114,6 +114,7 @@ export interface CodexTurnOptions
   cwd: string;
   skillRoots?: string[];
   model?: string;
+  reasoningEffort?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
   resumeThreadId?: string;
@@ -707,7 +708,7 @@ interface TurnAttempt {
 
 type TurnListenerOptions = Pick<
   CodexTurnOptions,
-  "onToolCall" | "onText" | "onToolResult" | "onReasoning"
+  "onToolCall" | "onText" | "onToolResult" | "onReasoning" | "reasoningEffort"
 >;
 
 type TurnListeners = TurnListenerOptions & {
@@ -727,6 +728,7 @@ async function startTurnAttempt(
   const response = await session.client.request("turn/start", {
     threadId: session.threadId,
     input: textInput(prompt),
+    effort: listeners.reasoningEffort,
     cwd: session.cwd,
     approvalPolicy: "never",
     sandboxPolicy: { type: "dangerFullAccess" },
@@ -761,14 +763,11 @@ async function startTurnUnlocked(
   prompt: string,
   signal?: AbortSignal,
   onStarted?: (threadId: string, turnId: string) => void,
-  { onToolCall, onText, onToolResult, onReasoning }: TurnListenerOptions = {},
+  options: TurnListenerOptions = {},
 ): Promise<CodexTurnHandle> {
   const startedAt = Date.now();
   const listeners: TurnListeners = {
-    onToolCall,
-    onText,
-    onToolResult,
-    onReasoning,
+    ...options,
     reportedText: { itemIds: new Set(), texts: new Set() },
   };
   const first = await startTurnAttempt(session, prompt, startedAt, listeners);

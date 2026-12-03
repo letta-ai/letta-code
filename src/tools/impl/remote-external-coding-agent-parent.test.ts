@@ -230,6 +230,7 @@ test.each([200, 404])(
     const result = await launchRemoteExternalCodingAgent(
       {
         type: "codex",
+        reasoningEffort: "xhigh",
         computer: "cloud",
         prompt: "Fix the bug",
         description: "Fix the bug",
@@ -253,6 +254,8 @@ test.each([200, 404])(
       expect(result.success).toBe(true);
       expect(launchSubagent).toHaveBeenCalledTimes(2);
       const [first, retry] = launchSubagent.mock.calls;
+      expect(first?.[0].args.reasoning_effort).toBe("xhigh");
+      expect(retry?.[0].args.reasoning_effort).toBe("xhigh");
       expect(retry?.[0].request_id).not.toBe(first?.[0].request_id);
       expect(retry?.[0].tool_call_id).toBe(first?.[0].tool_call_id);
       expect(connect.mock.calls.map(([id]) => id)).toEqual([
