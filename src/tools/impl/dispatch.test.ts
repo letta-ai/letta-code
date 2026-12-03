@@ -181,12 +181,11 @@ test("Dispatch aborts at its deadline and sends partial output once despite late
     expect(aborted).toBe(true);
     expect(childAborted).toBe(true);
     expect(backgroundTasks.get(task.taskId)?.status).toBe("timed_out");
-    expect(notifications).toHaveLength(2);
-    expect(notifications[0]).toContain("<status>active</status>");
-    expect(notifications[1]).toContain("<status>timed_out</status>");
-    expect(notifications[1]).toContain(fullText);
-    expect(notifications[1]).not.toContain("Earlier text");
-    expect(notifications[1]).not.toContain("late result");
+    expect(notifications).toHaveLength(1);
+    expect(notifications[0]).toContain("<status>timed_out</status>");
+    expect(notifications[0]).toContain(fullText);
+    expect(notifications[0]).not.toContain("Earlier text");
+    expect(notifications[0]).not.toContain("late result");
   } finally {
     clearBackgroundTaskCleanup(task.taskId);
     backgroundTasks.delete(task.taskId);

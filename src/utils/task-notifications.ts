@@ -23,7 +23,6 @@ export interface TaskNotification {
   status:
     | "completed"
     | "failed"
-    | "active"
     | "running"
     | "waiting"
     | "stopped"

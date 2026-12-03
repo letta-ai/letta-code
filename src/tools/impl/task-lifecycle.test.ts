@@ -59,6 +59,9 @@ test(
       type: "assistant",
       message: { content: [{ type: "text", text: "researching" }] },
     });
+    await Bun.sleep(0);
+    expect(observedStatuses).toEqual(["starting", "running"]);
+    expect(queued).toHaveLength(0);
     fixture.emit({
       type: "system",
       subtype: "background_tasks_changed",
@@ -79,17 +82,15 @@ test(
     await Bun.sleep(5);
 
     expect(observedStatuses).toEqual(["starting", "running", "idle"]);
-    expect(queued).toHaveLength(2);
-    expect(queued.at(0)?.text).toContain("<status>active</status>");
-    expect(queued.at(0)?.text).toContain("<seq>1</seq>");
-    expect(queued[1]?.text).toContain(`<task-id>${taskId}</task-id>`);
-    expect(queued[1]?.text).toContain("<seq>2</seq>");
-    expect(queued[1]?.text).toContain("<status>waiting</status>");
-    expect(queued[1]?.text).toContain(
+    expect(queued).toHaveLength(1);
+    expect(queued[0]?.text).toContain(`<task-id>${taskId}</task-id>`);
+    expect(queued[0]?.text).toContain("<seq>1</seq>");
+    expect(queued[0]?.text).toContain("<status>waiting</status>");
+    expect(queued[0]?.text).toContain(
       'Agent "research" is waiting on 1 background job',
     );
-    expect(queued[1]?.text).toContain("<waiting-on>bash_3: grep -r needle .");
-    expect(queued[1]?.text).toContain("<result>FULL REPORT</result>");
+    expect(queued[0]?.text).toContain("<waiting-on>bash_3: grep -r needle .");
+    expect(queued[0]?.text).toContain("<result>FULL REPORT</result>");
 
     fixture.emit({
       type: "system",
@@ -114,9 +115,9 @@ test(
       "running",
       "completed",
     ]);
-    expect(queued).toHaveLength(3);
-    const terminal = queued[2]?.text ?? "";
-    expect(terminal).toContain("<seq>3</seq>");
+    expect(queued).toHaveLength(2);
+    const terminal = queued[1]?.text ?? "";
+    expect(terminal).toContain("<seq>2</seq>");
     expect(terminal).toContain("<status>completed</status>");
     expect(terminal).toContain('Agent "research" completed');
     expect(terminal.indexOf("FULL REPORT")).toBeGreaterThan(-1);
