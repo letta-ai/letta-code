@@ -219,6 +219,16 @@ test("leaves existing detached conversations on the existing path", async () => 
 
 test("launches a fresh ephemeral child directly with its detached scope", async () => {
   const { backend, options, launch } = fixture();
+  options.env.LETTA_SUBAGENT_REASONING_EFFORT = "xhigh";
+  backend.retrieveConversation.mockResolvedValue({
+    id: conversationId,
+    agent_id: null,
+    model: "openai/gpt-5.4",
+  } as unknown as Awaited<ReturnType<Backend["retrieveConversation"]>>);
+  backend.updateConversation.mockImplementation(async () => {
+    expect(launch).not.toHaveBeenCalled();
+    return backend.retrieveConversation(conversationId);
+  });
   const detachedReceipt = {
     ...receipt,
     agent_id: null,
@@ -245,6 +255,13 @@ test("launches a fresh ephemeral child directly with its detached scope", async 
       createEphemeral,
     ),
   ).toEqual(detachedReceipt);
+  expect(backend.retrieveAgent).not.toHaveBeenCalled();
+  expect(backend.updateAgent).not.toHaveBeenCalled();
+  expect(backend.updateConversation).toHaveBeenCalledWith(conversationId, {
+    model_settings: expect.objectContaining({
+      reasoning: expect.objectContaining({ reasoning_effort: "xhigh" }),
+    }),
+  });
   expect(create).not.toHaveBeenCalled();
   expect(backend.createConversation).not.toHaveBeenCalled();
   expect(createEphemeral).toHaveBeenCalledWith(
