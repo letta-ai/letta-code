@@ -88,6 +88,10 @@ export function getCachedModelProviderTypes(): Map<string, string> | null {
   return new Map(cache.providerTypes);
 }
 
+export function getCachedModelProviderType(handle: string): string | undefined {
+  return cache?.providerTypes.get(handle);
+}
+
 export function getCachedModelReasoningCapabilities(): Map<
   string,
   ReasoningCapabilities
@@ -100,6 +104,10 @@ export function getCachedModelReasoningCapabilities(): Map<
 
 export function getCachedOpenAICompatibleProxyHandles(): Set<string> | null {
   return cache ? new Set(cache.openAICompatibleProxyHandles) : null;
+}
+
+export function isCachedOpenAICompatibleProxyHandle(handle: string): boolean {
+  return cache?.openAICompatibleProxyHandles.has(handle) ?? false;
 }
 
 export function getCachedAvailableModels(): AvailableModel[] | null {

@@ -16,11 +16,9 @@ import {
   type EnvironmentConnection,
   getEnvironmentConnection,
   isEnvironmentOnline,
-  resolveAgentSandboxConnectionId,
-  resolveEnvironmentConnectionId,
   WorkerSandboxExpiredError,
 } from "@/backend/api/environments";
-import { ApiRequestError, getApiRequestConfig } from "@/backend/api/request";
+import { getApiRequestConfig } from "@/backend/api/request";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
 import { listenerControlUrl } from "@/headless-listener-launch";
 import {
@@ -44,14 +42,19 @@ import {
   formatExternalCodingAgentId,
   parseExternalCodingAgentId,
 } from "./external-coding-agent";
+import { prependParentContext } from "./external-fork-context";
 import { connectRemoteWorkerWithRetry } from "./remote-connect-retry";
-import { resolveExternalWorkerComputer } from "./remote-external-worker-computer";
+import {
+  resolveExternalWorkerComputer,
+  resolveQualifiedComputer,
+} from "./remote-external-worker-computer";
 import {
   RemoteFollowUpSocketClosedError,
   RemoteFollowUpTimeoutError,
   sendRemoteFollowUpWithReconnect,
 } from "./remote-follow-up-retry";
 import { followRemoteSubagentEvents } from "./remote-subagent-events";
+import { isExternalAgentHarnessOnly } from "./task-agent-selection";
 export const REMOTE_EXTERNAL_WORKER_STOPPED = Symbol(
   "remote external worker stopped",
 );
@@ -122,6 +125,7 @@ export function formatRemoteStartupError(
   type: ExternalCodingAgentType,
   computer: string,
   code: SubagentStartupErrorCode,
+  env = process.env,
 ): string {
   const name = DISPLAY_NAMES[type];
   if (code === "not_installed") {
@@ -131,7 +135,10 @@ export function formatRemoteStartupError(
     }
     return `The Letta process on ${computer} couldn't find or start ${name} (\`${executable}\`). Check the CLI installation and PATH on that computer. If you just installed the CLI, restart the Letta listener.`;
   }
-  return `${name} is installed on ${computer} but not signed in. Sign in there, or run a Letta subagent on that computer instead.`;
+  const guidance = isExternalAgentHarnessOnly(env)
+    ? "Ask the user to sign in there, or use another supported harness on that computer instead."
+    : "Sign in there, or run a Letta subagent on that computer instead.";
+  return `${name} is installed on ${computer} but not signed in. ${guidance}`;
 }
 
 export function formatOutdatedComputerError(
@@ -162,53 +169,6 @@ async function defaultConnect(connectionId: string, scope: ParentScope) {
     client.close();
     throw error;
   }
-}
-
-async function resolveQualifiedComputer(
-  deviceId: string,
-  scope: ParentScope,
-  resumeOnly = false,
-) {
-  const prefix = `sandbox-${scope.agentId}-`;
-  const suffix = deviceId.startsWith(prefix)
-    ? deviceId
-        .slice(prefix.length)
-        .match(
-          /^(conv-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})-linux-vm$/i,
-        )
-    : null;
-  let environment: EnvironmentConnection | undefined;
-  try {
-    environment = await getEnvironmentConnection(deviceId);
-  } catch (error) {
-    if (
-      !(
-        resumeOnly &&
-        suffix &&
-        error instanceof ApiRequestError &&
-        error.status === 404
-      )
-    )
-      return resolveEnvironmentConnectionId(deviceId);
-  }
-
-  if (
-    environment &&
-    isEnvironmentOnline(environment) &&
-    environment.connectionId
-  )
-    return { connectionId: environment.connectionId, environment };
-
-  if (suffix && (!environment || environment.deviceId === deviceId)) {
-    const resolved = await resolveAgentSandboxConnectionId(scope.agentId, {
-      conversationId: suffix[1],
-      resumeOnly,
-    });
-    if (resolved.environment.deviceId !== deviceId)
-      throw new Error("Cloud sandbox device changed while waking worker");
-    return resolved;
-  }
-  throw new Error(`Computer "${deviceId}" is offline`);
 }
 
 function errorMessage(error: unknown): string {
@@ -490,8 +450,9 @@ export async function launchRemoteExternalCodingAgent(
   };
   let connectionId = "";
   let deviceId = "";
+  let environmentId = "";
   let supportsSteering = false;
-  let sendsForkContext = false;
+  let usesHarnessField = false;
   const resolveComputer = deps.resolveComputer ?? resolveExternalWorkerComputer;
   function configureComputer(resolved: {
     connectionId: string;
@@ -499,17 +460,15 @@ export async function launchRemoteExternalCodingAgent(
   }): string | undefined {
     if (resolved.environment.metadata?.launch_subagent_notify_caller !== true)
       return formatOutdatedComputerError(type, computer);
-    sendsForkContext =
-      resolved.environment.metadata?.external_fork_context === true;
-    if (params.forkContext && !sendsForkContext)
-      return `Update Letta Code on ${computer} to fork external workers with destination-local history files.`;
-    sendsForkContext ||=
+    usesHarnessField =
+      resolved.environment.metadata?.external_fork_context === true ||
       (compareSemver(
         resolved.environment.metadata?.lettaCodeVersion ?? "",
         "0.34.40",
       ) ?? -1) >= 0;
     connectionId = resolved.connectionId;
     deviceId = resolved.environment.deviceId;
+    environmentId = resolved.environment.id;
     supportsSteering = resolved.environment.metadata?.subagent_message === true;
     return undefined;
   }
@@ -529,6 +488,19 @@ export async function launchRemoteExternalCodingAgent(
     );
   }
   params.signal?.throwIfAborted();
+
+  let launchPrompt = params.prompt;
+  if (params.forkContext) {
+    const prepared = await prependParentContext({
+      prompt: launchPrompt,
+      parentAgentId: parentScope.agentId,
+      parentConversationId: parentScope.conversationId,
+      signal: params.signal,
+      allowOversizedSummary: false,
+    });
+    if ("error" in prepared) return fail("launch_request", prepared.error);
+    launchPrompt = prepared.prompt;
+  }
 
   const connect = () =>
     (deps.connect ?? defaultConnect)(connectionId, parentScope);
@@ -561,10 +533,10 @@ export async function launchRemoteExternalCodingAgent(
           : {}),
       },
       args: {
-        ...(sendsForkContext
-          ? { harness: type, fork_context: params.forkContext === true }
+        ...(usesHarnessField
+          ? { harness: type, fork_context: false }
           : { subagent_type: type }),
-        prompt: params.prompt,
+        prompt: launchPrompt,
         description: params.description,
         ...(params.model ? { model: params.model } : {}),
         ...(params.mcp ? { mcp: params.mcp } : {}),
@@ -595,7 +567,10 @@ export async function launchRemoteExternalCodingAgent(
             throw new Error(`Computer "${deviceId}" is offline`);
           resolved = { connectionId: environment.connectionId, environment };
         } else {
-          resolved = await resolveComputer(computer, parentScope);
+          resolved = await resolveComputer(
+            params.forkContext ? deviceId : computer,
+            parentScope,
+          );
         }
       } catch (resolveError) {
         if (/\boffline\b/i.test(errorMessage(resolveError)))
@@ -604,6 +579,12 @@ export async function launchRemoteExternalCodingAgent(
           );
         throw error;
       }
+      if (
+        params.forkContext &&
+        (resolved.environment.deviceId !== deviceId ||
+          resolved.environment.id !== environmentId)
+      )
+        throw error;
       if (resolved.connectionId === connectionId) {
         if (errorMessage(error) !== "App-server socket closed") throw error;
         client = await connectRemoteWorkerWithRetry(connect, params.signal);

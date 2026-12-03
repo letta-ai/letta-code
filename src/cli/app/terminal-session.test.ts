@@ -297,6 +297,23 @@ test("turn and subagent frames from another runtime or an older snapshot cannot 
   });
   expect(store.snapshot().pausedQueueIds).toEqual(["waiting"]);
   expect(store.snapshot().tokens).toBe(77);
+  const warning = {
+    type: "memory_sync_warning",
+    event_seq: 17,
+    runtime: event.runtime,
+    message: "Memory automatic repair gave up (repair_gave_up)",
+  };
+  store.receiveRuntimeEvent({
+    ...warning,
+    event_seq: 18,
+    runtime: { ...warning.runtime, conversation_id: "other" },
+  });
+  store.receiveRuntimeEvent(warning);
+  store.receiveRuntimeEvent(warning);
+  expect(store.snapshot().notices.map((notice) => notice.text)).toEqual([
+    warning.message,
+  ]);
+
   const complete = {
     ...event,
     subagents: event.subagents.map((agent) => ({
@@ -309,8 +326,8 @@ test("turn and subagent frames from another runtime or an older snapshot cannot 
   store.receiveRuntimeEvent({ ...event, event_seq: 16, subagents: [] });
   expect(store.snapshot().subagents).toEqual([]);
   expect(
-    store.snapshot().notices.map((notice) => notice.group?.agents),
-  ).toMatchObject([[{ id: "child", status: "completed", totalTokens: 42 }]]);
+    store.snapshot().notices.flatMap((notice) => notice.group?.agents ?? []),
+  ).toMatchObject([{ id: "child", status: "completed", totalTokens: 42 }]);
   store.close();
   await reading;
 });

@@ -50,12 +50,27 @@ export async function awaitMemorySyncBounded<T>(
   }
 }
 
+export interface MemorySyncNoticeOptions {
+  includeBlocked?: boolean;
+}
+
+export interface MemorySyncNoticeTracker {
+  evaluate(
+    agentId: string,
+    result: MemorySyncResult,
+    options?: MemorySyncNoticeOptions,
+  ): string | null;
+  clear(repoKey?: string): void;
+}
+
 export interface RunPostTurnMemorySyncParams {
   agentId: string;
   conversationId?: string | null;
   actingUserId?: string | null;
   isEnabled?: (agentId: string) => boolean;
   emitWarning?: (text: string) => void | Promise<void>;
+  includeBlockedWarnings?: boolean;
+  noticeTracker?: MemorySyncNoticeTracker;
   onMemoryPushed?: () => void;
   debugLabel?: string;
 }
@@ -67,11 +82,39 @@ export interface RunPostTurnMemorySyncDependencies {
   recompile?: typeof recompileAgentSystemPrompt;
 }
 
-const WARNING_STATUSES = new Set<MemorySyncResult["status"]>([
+const DEBUG_WARN_STATUSES = new Set<MemorySyncResult["status"]>([
   "push_failed",
   "blocked",
   "repair_gave_up",
 ]);
+
+const RECOVERY_STATUSES = new Set<MemorySyncResult["status"]>([
+  "pushed",
+  "updated",
+  "clean",
+]);
+
+export function getMemorySyncRepoKey(
+  agentId: string,
+  result: Pick<MemorySyncResult, "repositoryName">,
+): string {
+  return result.repositoryName
+    ? `${agentId}:shared:${result.repositoryName}`
+    : `${agentId}:primary`;
+}
+
+export function formatMemorySyncWarning(result: MemorySyncResult): string {
+  const scope = result.repositoryName
+    ? `Shared memory "${result.repositoryName}"`
+    : "Memory";
+  if (result.status === "push_failed") {
+    return `${scope} sync failed (push_failed): ${result.summary}`;
+  }
+  if (result.status === "repair_gave_up") {
+    return `${scope} automatic repair gave up (repair_gave_up): ${result.summary}`;
+  }
+  return `${scope} sync (${result.status}): ${result.summary}`;
+}
 
 function formatPlainSyncLine(result: MemorySyncResult): string {
   const scope = result.repositoryName
@@ -80,16 +123,98 @@ function formatPlainSyncLine(result: MemorySyncResult): string {
   return `${scope} sync (${result.status}): ${result.summary}`;
 }
 
-async function reportSyncResult(
+function getFailureStateKey(
   result: MemorySyncResult,
-  emitWarning?: (text: string) => void | Promise<void>,
+  includeBlocked: boolean,
+): string | null {
+  if (result.status === "push_failed") {
+    return "push_failed";
+  }
+  if (result.status === "repair_gave_up") {
+    return result.repairSignature
+      ? `repair_gave_up:${result.repairSignature}`
+      : "repair_gave_up";
+  }
+  if (includeBlocked && result.status === "blocked") {
+    return "blocked";
+  }
+  return null;
+}
+
+export function createMemorySyncNoticeTracker(): MemorySyncNoticeTracker {
+  const reportedByRepo = new Map<string, string>();
+
+  return {
+    evaluate(
+      agentId: string,
+      result: MemorySyncResult,
+      options: MemorySyncNoticeOptions = {},
+    ): string | null {
+      const repoKey = getMemorySyncRepoKey(agentId, result);
+      if (RECOVERY_STATUSES.has(result.status)) {
+        reportedByRepo.delete(repoKey);
+        return null;
+      }
+
+      const failureState = getFailureStateKey(
+        result,
+        options.includeBlocked === true,
+      );
+      if (!failureState) {
+        return null;
+      }
+
+      if (reportedByRepo.get(repoKey) === failureState) {
+        return null;
+      }
+
+      reportedByRepo.set(repoKey, failureState);
+      return formatMemorySyncWarning(result);
+    },
+    clear(repoKey?: string): void {
+      if (repoKey === undefined) {
+        reportedByRepo.clear();
+        return;
+      }
+      reportedByRepo.delete(repoKey);
+    },
+  };
+}
+
+const defaultNoticeTracker = createMemorySyncNoticeTracker();
+
+export function resetPostTurnMemorySyncNotices(): void {
+  defaultNoticeTracker.clear();
+}
+
+async function reportSyncResult(
+  agentId: string,
+  result: MemorySyncResult,
+  options: {
+    emitWarning?: (text: string) => void | Promise<void>;
+    includeBlockedWarnings?: boolean;
+    tracker: MemorySyncNoticeTracker;
+  },
 ): Promise<void> {
   const line = formatPlainSyncLine(result);
-  if (WARNING_STATUSES.has(result.status)) {
+  if (DEBUG_WARN_STATUSES.has(result.status)) {
     debugWarn("memfs-git", line);
-    await emitWarning?.(line);
   } else {
     debugLog("memfs-git", line);
+  }
+
+  if (!options.emitWarning) {
+    if (RECOVERY_STATUSES.has(result.status)) {
+      options.tracker.clear(getMemorySyncRepoKey(agentId, result));
+    }
+    return;
+  }
+
+  const warning = options.tracker.evaluate(agentId, result, {
+    includeBlocked: options.includeBlockedWarnings,
+  });
+  if (warning) {
+    await options.emitWarning(warning);
   }
 }
 
@@ -98,6 +223,7 @@ export async function syncAttachedRepositoriesAfterTurn(
   options: {
     conversationId?: string | null;
     actingUserId?: string | null;
+    onBackgroundResult?: (result: MemorySyncResult) => void | Promise<void>;
     syncRepo?: (params: SyncMemoryRepoParams) => Promise<MemorySyncResult>;
     listRepositories?: (agentId: string) => Promise<AttachedAgentRepository[]>;
     getToken?: () => Promise<string>;
@@ -123,6 +249,7 @@ export async function syncAttachedRepositoriesAfterTurn(
         agentId,
         conversationId: options.conversationId,
         actingUserId: options.actingUserId,
+        onBackgroundResult: options.onBackgroundResult,
         repository: {
           name: repository.name,
           permissions: repository.permissions,
@@ -171,6 +298,27 @@ export async function runPostTurnMemorySync(
   if (isMemoryWorkerSession()) return;
   const debugLabel = params.debugLabel ?? "Post-turn memory sync";
   const syncRepo = dependencies.syncRepo ?? syncMemoryRepo;
+  const tracker = params.noticeTracker ?? defaultNoticeTracker;
+  const reportResult = (result: MemorySyncResult): Promise<void> =>
+    reportSyncResult(params.agentId, result, {
+      emitWarning: params.emitWarning,
+      includeBlockedWarnings: params.includeBlockedWarnings,
+      tracker,
+    });
+  const onBackgroundResult = async (
+    result: MemorySyncResult,
+  ): Promise<void> => {
+    try {
+      await reportResult(result);
+    } catch (error) {
+      debugWarn(
+        "memfs-git",
+        `${debugLabel} background warning failed: ${
+          error instanceof Error ? error.message : String(error)
+        }`,
+      );
+    }
+  };
   let memorySyncEnabled = true;
 
   try {
@@ -195,6 +343,7 @@ export async function runPostTurnMemorySync(
         actingUserId: params.actingUserId,
         fetchFirst: false,
         onMemoryPushed: params.onMemoryPushed,
+        onBackgroundResult,
         recompile: dependencies.recompile,
       });
       if (result.status === "pushed") {
@@ -208,7 +357,7 @@ export async function runPostTurnMemorySync(
           "memfs-git",
         );
       }
-      await reportSyncResult(result, params.emitWarning);
+      await reportResult(result);
     } catch (error) {
       debugWarn(
         "memfs-git",
@@ -225,13 +374,14 @@ export async function runPostTurnMemorySync(
       {
         conversationId: params.conversationId,
         actingUserId: params.actingUserId,
+        onBackgroundResult,
         syncRepo,
         listRepositories: dependencies.listRepositories,
         getToken: dependencies.getToken,
       },
     );
     for (const result of repositoryResults) {
-      await reportSyncResult(result, params.emitWarning);
+      await reportResult(result);
     }
   } catch (error) {
     debugWarn(

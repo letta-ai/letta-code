@@ -157,6 +157,36 @@ const expected: GitHubPullRequestSnapshot = {
     },
   ],
 };
+describe.each(["same head", "changed head"])("WatchPR checks on %s", (head) => {
+  test.each([
+    { phase: "success", isDraft: false, postsLink: true },
+    { phase: "success", isDraft: true, postsLink: false },
+    { phase: "failure", isDraft: false, postsLink: false },
+    { phase: "pending", isDraft: false, postsLink: false },
+  ] as const)(
+    "phase $phase, draft $isDraft",
+    ({ phase, isDraft, postsLink }) => {
+      const previous = {
+        ...expected,
+        checks: [{ ...check, phase: "pending" as const }],
+      };
+      const current = {
+        ...expected,
+        headSha: head === "same head" ? sha : "b".repeat(40),
+        isDraft,
+        checks: [{ ...check, phase }],
+      };
+      const { events } = diffGitHubPullRequestSnapshots(previous, current, [
+        "checks_done",
+      ]);
+      expect(events).toHaveLength(phase === "pending" ? 0 : 1);
+      expect(events.join("\n").includes("post this PR's link now")).toBe(
+        postsLink,
+      );
+    },
+  );
+});
+
 const options = { cwd: process.cwd() };
 
 function success() {

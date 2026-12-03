@@ -3,6 +3,7 @@ const SHELL_TOOL_NAMES = new Set([
   "shell",
   "Shell",
   "shell_command",
+  "run_shell_command",
   "ShellCommand",
   "exec_command",
   "write_stdin",

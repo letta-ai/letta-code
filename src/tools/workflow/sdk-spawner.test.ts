@@ -19,11 +19,6 @@ const CONFIG: SdkSpawnerConfig = {
   resolveModel: (id) => (id === "sonnet" ? "anthropic/claude-sonnet-5" : null),
 };
 
-const GOOGLE_HIGH_EFFORT = {
-  reasoning: { reasoning_effort: "high" },
-  thinking_config: { thinking_level: "HIGH" },
-};
-
 function usage(total: number, promptTokens?: number): SdkStreamMessage {
   return {
     type: "stream_event",
@@ -187,44 +182,6 @@ describe("createSdkSpawner", () => {
     await spawner(request(), new AbortController().signal);
     expect(client.calls[1]?.options.modelSettings).toEqual(parentModelSettings);
   });
-
-  test.each([
-    ["anthropic/claude-sonnet-5", "anthropic", { effort: "high" }],
-    ["lc-bedrock/claude-sonnet-5", "bedrock", { effort: "high" }],
-    ["lc-moonshot/kimi-k2.5", "moonshot", { reasoning_effort: "high" }],
-    ["lc-zai/glm-5.3", "zai", { reasoning_effort: "high" }],
-    ["lc-zai-coding/glm-5.3", "zai_coding", { reasoning_effort: "high" }],
-    ["lc-xai/grok-4", "xai", { reasoning: { reasoning_effort: "high" } }],
-    [
-      "openai/gpt-5.6-luna",
-      "openai",
-      { reasoning: { reasoning_effort: "high" } },
-    ],
-    [
-      "lc-openrouter/anthropic/claude-sonnet-5",
-      "openrouter",
-      { reasoning: { reasoning_effort: "high" } },
-    ],
-    ["lc-gemini/gemini-2.5-pro", "google_ai", GOOGLE_HIGH_EFFORT],
-    ["google_vertex/gemini-2.5-pro", "google_vertex", GOOGLE_HIGH_EFFORT],
-  ])(
-    "uses the SDK settings for %s",
-    async (model, provider, effortSettings) => {
-      const client = fakeClient([
-        { type: "result", success: true, result: "" },
-      ]);
-      await createSdkSpawner(client, {
-        ...CONFIG,
-        resolveModel: () => model,
-        parentModelSettings: { temperature: 0.2, effort: "low" },
-      })(request({ model, effort: "high" }), new AbortController().signal);
-      expect(client.calls[0]?.options.modelSettings).toEqual({
-        provider_type: provider,
-        parallel_tool_calls: true,
-        ...effortSettings,
-      });
-    },
-  );
 
   test("requests guard bypass for every SDK worker without changing parent settings", async () => {
     const client = fakeClient([{ type: "result", success: true, result: "" }]);

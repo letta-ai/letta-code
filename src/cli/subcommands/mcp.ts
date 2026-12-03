@@ -42,6 +42,7 @@ import {
   writeMcpStderr,
   writeMcpStdout,
 } from "./mcp-io";
+import { getLocalServers } from "./mcp-local-servers";
 import {
   mergeMcpSearchResults,
   runMcpSearch,
@@ -124,15 +125,6 @@ export interface McpSubcommandDependencies extends McpConnectDependencies {
   env?: NodeJS.ProcessEnv;
   stdout?: McpOutput;
   stderr?: McpOutput;
-}
-
-function getLocalServers(
-  deps: McpSubcommandDependencies,
-  agentId: string,
-): McpServerConfig[] {
-  return (deps.getLocalServers ?? ((id) => settingsManager.getMcpServers(id)))(
-    agentId,
-  );
 }
 
 function serverMcpAvailable(deps: McpSubcommandDependencies): boolean {
@@ -269,7 +261,7 @@ async function listUnifiedServers(
   deps: McpSubcommandDependencies,
   agentId: string,
 ): Promise<ServerTarget[]> {
-  const local = getLocalServers(deps, agentId).map(
+  const local = (await getLocalServers(deps, agentId)).map(
     (config): ServerTarget => ({ kind: "client", config }),
   );
   if (!serverMcpAvailable(deps)) return local;
@@ -642,7 +634,8 @@ async function runSearch(
   stdout: McpOutput,
 ): Promise<number> {
   const serverSearchAvailable = serverMcpAvailable(deps);
-  const hasClientLocalServers = getLocalServers(deps, agentId).length > 0;
+  const hasClientLocalServers =
+    (await getLocalServers(deps, agentId)).length > 0;
   return runMcpSearch({
     query: parsed.target,
     mode: stringValue(parsed.values.mode),
@@ -928,7 +921,7 @@ export async function runMcpSubcommand(
       case "watch":
         return await runMcpEvents(
           parsed,
-          getLocalServers(deps, agentId),
+          await getLocalServers(deps, agentId),
           deps,
           stdout,
           {

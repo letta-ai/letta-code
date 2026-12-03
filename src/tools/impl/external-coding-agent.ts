@@ -648,6 +648,7 @@ export async function runExternalCodingAgent(
       reportExternalWorkerTurnFailure({
         harness: options.type,
         error: result.error ?? "",
+        errorCode: result.errorCode,
         agentId: options.parentAgentId,
         conversationId: options.parentConversationId,
         taskId: options.taskId,

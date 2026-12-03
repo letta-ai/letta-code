@@ -69,6 +69,7 @@ export interface MemorySyncResult {
   repositoryName?: string;
   localOnly: boolean;
   remoteChangesLanded?: boolean;
+  repairSignature?: string;
 }
 
 export interface MemorySyncRepositoryTarget {
@@ -87,6 +88,7 @@ export interface SyncMemoryRepoParams {
   waitForLock?: boolean;
   actingUserId?: string | null;
   onMemoryPushed?: () => void;
+  onBackgroundResult?: (result: MemorySyncResult) => void | Promise<void>;
   backend?: {
     capabilities: Pick<BackendCapabilities, "remoteMemfs" | "localMemfs">;
   };
@@ -378,6 +380,7 @@ export async function syncMemoryRepo(
           ...base,
           status: "repair_running",
           summary,
+          repairSignature: signature,
         };
       }
       if (claim === "gave_up") {
@@ -388,6 +391,7 @@ export async function syncMemoryRepo(
           ...base,
           status: "repair_gave_up",
           summary,
+          repairSignature: signature,
         };
       }
 
@@ -408,6 +412,7 @@ export async function syncMemoryRepo(
         ...base,
         status: "repair_started",
         summary,
+        repairSignature: signature,
       };
     };
 
@@ -660,6 +665,7 @@ export async function syncMemoryRepo(
   }
 
   if (deferredRepair) {
+    const repairSignature = deferredRepair.signature;
     const launched = await launchMemoryRepair({
       agentId: params.agentId,
       conversationId: params.conversationId,
@@ -667,19 +673,31 @@ export async function syncMemoryRepo(
       worktree: deferredRepair.worktree,
       kind: deferredRepair.kind,
       remoteHead: deferredRepair.remoteHead,
-      signature: deferredRepair.signature,
+      signature: repairSignature,
       summary: deferredRepair.summary,
       repositoryName: repository?.name,
       actingUserId: params.actingUserId,
       onMemoryPushed: params.onMemoryPushed,
       recompile: params.recompile,
       spawn: params.spawnRepair,
+      onGaveUp: params.onBackgroundResult
+        ? (reason) =>
+            params.onBackgroundResult?.({
+              ...base,
+              status: "repair_gave_up",
+              summary: reason,
+              repairSignature,
+            })
+        : undefined,
       onLanded: async () => {
         const pushed = await syncMemoryRepo({
           ...params,
           fetchFirst: false,
           waitForLock: true,
         });
+        await Promise.resolve(params.onBackgroundResult?.(pushed)).catch(
+          () => {},
+        );
         return { pushed: pushed.status === "pushed" };
       },
     });

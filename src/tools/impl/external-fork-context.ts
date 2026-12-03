@@ -15,6 +15,7 @@ export async function prependParentContext(params: {
   parentAgentId: string;
   parentConversationId: string;
   signal?: AbortSignal;
+  allowOversizedSummary?: boolean;
   backend?: Pick<
     Backend,
     | "listConversationMessages"
@@ -48,9 +49,17 @@ export async function prependParentContext(params: {
       );
     } catch {}
   }
-  const summaryRecord = summary
+  let summaryRecord = summary
     ? renderParentTranscript([summary]).messages[0]
     : undefined;
+  if (
+    params.allowOversizedSummary === false &&
+    summaryRecord &&
+    summaryRecord.length > INLINE_CHARACTER_LIMIT
+  ) {
+    summary = undefined;
+    summaryRecord = undefined;
+  }
   let messages: Awaited<ReturnType<typeof fetchParentConversationMessages>>;
   try {
     messages = await fetchParentConversationMessages({

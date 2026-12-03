@@ -75,12 +75,17 @@ test("a refused memory sync stays unavailable and is not retried", async () => {
   );
   const listener = { memfsSyncedAgents: new Map() } as ListenerRuntime;
   try {
-    expect(await ensureMemfsSyncedForAgent(listener, "refused-clone")).toBe(
-      false,
-    );
-    expect(await ensureMemfsSyncedForAgent(listener, "refused-clone")).toBe(
-      false,
-    );
+    const warnings: string[] = [];
+    const warn = (message: string) => warnings.push(message);
+    expect(
+      await ensureMemfsSyncedForAgent(listener, "refused-clone", warn),
+    ).toBe(false);
+    expect(
+      await ensureMemfsSyncedForAgent(listener, "refused-clone", warn),
+    ).toBe(false);
+    expect(warnings).toEqual([
+      "Memory git sync failed: fatal: The requested URL returned error: 403",
+    ]);
     expect(apply).toHaveBeenCalledTimes(1);
     const { isActiveMemfsEnabled, getActiveMemoryDirectory } = await import(
       "@/agent/memory-runtime"

@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { lstat, realpath, rm } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { redactGitAuthInText } from "@/agent/memory-git";
 import { isLocalBackendEnvEnabled } from "@/backend/local/paths";
 import { debugLog, debugWarn } from "@/utils/debug";
 import {
@@ -127,6 +128,7 @@ async function syncMemfsForAgent(agentId: string): Promise<void> {
 export async function ensureMemfsSyncedForAgent(
   listener: ListenerRuntime,
   agentId: string,
+  emitWarning?: (message: string) => void,
 ): Promise<boolean> {
   if (isMemoryUnavailable(agentId)) return false;
   const existing = listener.memfsSyncedAgents.get(agentId);
@@ -137,9 +139,12 @@ export async function ensureMemfsSyncedForAgent(
   const promise = syncMemfsForAgent(agentId).then(
     () => true,
     async (err) => {
+      const detail = redactGitAuthInText(
+        err instanceof Error ? err.message : String(err),
+      );
       debugWarn(
         "memfs-sync",
-        `Failed to sync memfs for agent ${agentId}: ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to sync memfs for agent ${agentId}: ${detail}`,
       );
       if (isMemoryAccessRefusal(err)) {
         await removeRefusedCheckout(agentId, err);
@@ -147,6 +152,7 @@ export async function ensureMemfsSyncedForAgent(
       } else {
         listener.memfsSyncedAgents.delete(agentId);
       }
+      emitWarning?.(`Memory git sync failed: ${detail}`);
       return false;
     },
   );

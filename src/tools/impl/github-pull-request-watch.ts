@@ -57,6 +57,7 @@ interface GraphQlComment {
 }
 
 interface GraphQlReview extends GraphQlComment {
+  submittedAt?: string | null;
   state?: string | null;
 }
 
@@ -91,6 +92,7 @@ interface GraphQlPullRequest {
   isDraft?: boolean | null;
   merged?: boolean | null;
   updatedAt?: string | null;
+  createdAt?: string | null;
   headRefOid?: string | null;
   mergeable?: string | null;
   mergeStateStatus?: string | null;
@@ -378,6 +380,10 @@ function mapSnapshot(
       url: pullRequest.url ?? ref.url,
     },
     headSha: pullRequest.headRefOid,
+    createdAt: pullRequest.createdAt ?? undefined,
+    submittedReviewCount: pullRequest.reviews?.nodes?.filter(
+      (review) => review?.submittedAt,
+    ).length,
     state: pullRequestState(pullRequest),
     isDraft: pullRequest.isDraft ?? false,
     mergeable: pullRequest.mergeable ?? "UNKNOWN",

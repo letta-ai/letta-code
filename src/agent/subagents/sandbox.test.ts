@@ -4,6 +4,7 @@ import { existsSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { buildReflectionIntegrationMemoryScope } from "@/agent/memory-worktree";
 import {
   type WrapSubagentLauncherInput,
   wrapSubagentLauncher,
@@ -208,6 +209,46 @@ test("memoryScope confines a reflection subagent to an exact worktree plus git m
       value.replace(/^\d+=/, ""),
     ),
   ).toContain(canonicalizeRoot("/home/u/.letta/agents/parent"));
+});
+
+test("buildReflectionIntegrationMemoryScope confines explicit integration to the worktree and git metadata without writing live memory", () => {
+  const agentsRoot = getDefaultAgentsTreeRoot();
+  const parentAgentDir = join(agentsRoot, "parent");
+  const parentMemoryDir = join(parentAgentDir, "memory");
+  const worktreeBaseDir = join(parentAgentDir, "memory-worktrees");
+  const worktreeDir = join(worktreeBaseDir, "reflection-1");
+  const gitCommonDir = join(parentMemoryDir, ".git");
+  const scope = buildReflectionIntegrationMemoryScope({
+    id: "1",
+    parentMemoryDir,
+    worktreeBaseDir,
+    worktreeDir,
+    branchName: "letta/reflection/1",
+    baseHead: "abc123",
+    gitCommonDir,
+  });
+
+  const result = wrapSubagentLauncher({
+    ...baseInput(),
+    memoryScope: scope,
+  });
+
+  expect(result).not.toBeNull();
+  const writable = defineValues(result?.args ?? [], "-DWRITABLE_");
+  expect(writable).toEqual([
+    `0=${canonicalizeRoot(worktreeDir)}`,
+    `1=${canonicalizeRoot(gitCommonDir)}`,
+  ]);
+  expect(
+    writable.some((entry) =>
+      entry.endsWith(`=${canonicalizeRoot(parentMemoryDir)}`),
+    ),
+  ).toBe(false);
+  expect(
+    defineValues(result?.args ?? [], "-DREADONLY_").map((value) =>
+      value.replace(/^\d+=/, ""),
+    ),
+  ).toContain(canonicalizeRoot(parentAgentDir));
 });
 
 test("memoryScope grants a shared-repository repair worker write access to the worktree and shared repo git dir", () => {

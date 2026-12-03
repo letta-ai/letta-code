@@ -4,11 +4,15 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import Letta from "@letta-ai/letta-client";
 
+const API_REQUEST_TIMEOUT_MS = 15_000;
+const INFERENCE_TIMEOUT_MS = 60_000;
+const CLEANUP_TIMEOUT_MS = 10_000;
+
 async function verifyCloudModelCli(verifyInference: boolean) {
   const client = new Letta({
     apiKey: process.env.LETTA_API_KEY,
     baseURL: process.env.LETTA_BASE_URL || "https://api.letta.com",
-    timeout: 120000,
+    timeout: API_REQUEST_TIMEOUT_MS,
   });
   const home = await mkdtemp(join(tmpdir(), "letta-cloud-set-model-"));
   const model = "openai/gpt-5.6-luna";
@@ -46,6 +50,7 @@ async function verifyCloudModelCli(verifyInference: boolean) {
             AGENT_ID: agent.id,
             CONVERSATION_ID: conversationId,
             LETTA_DEBUG: "0",
+            LETTA_REQUEST_TIMEOUT_MS: String(API_REQUEST_TIMEOUT_MS),
             LETTA_DISABLE_MODS: "1",
           },
           stdout: "pipe",
@@ -132,9 +137,11 @@ async function verifyCloudModelCli(verifyInference: boolean) {
 
     if (!verifyInference) return;
 
-    const stream = await client.conversations.messages.create(conversationId, {
-      messages: [{ role: "user", content: "Reply with exactly OK." }],
-    });
+    const stream = await client.conversations.messages.create(
+      conversationId,
+      { messages: [{ role: "user", content: "Reply with exactly OK." }] },
+      { timeout: INFERENCE_TIMEOUT_MS },
+    );
     let stepId: string | undefined;
     let assistant = "";
     let totalTokens = 0;
@@ -157,8 +164,15 @@ async function verifyCloudModelCli(verifyInference: boolean) {
     const step = await client.steps.retrieve(stepId as string);
     expect(step.model_handle).toBe(model);
   } finally {
-    if (conversationId) await client.conversations.delete(conversationId);
-    await client.agents.delete(agent.id);
+    if (conversationId)
+      await client.conversations.delete(conversationId, {
+        timeout: CLEANUP_TIMEOUT_MS,
+        maxRetries: 0,
+      });
+    await client.agents.delete(agent.id, {
+      timeout: CLEANUP_TIMEOUT_MS,
+      maxRetries: 0,
+    });
     await rm(home, { recursive: true, force: true });
   }
 }
@@ -180,6 +194,7 @@ test.skipIf(!process.env.LETTA_API_KEY)(
     const client = new Letta({
       apiKey: process.env.LETTA_API_KEY,
       baseURL: process.env.LETTA_BASE_URL || "https://api.letta.com",
+      timeout: API_REQUEST_TIMEOUT_MS,
     });
     const inventory = await client.models.list();
     const expectedByok = new Set(
@@ -207,7 +222,11 @@ test.skipIf(!process.env.LETTA_API_KEY)(
         ],
         {
           cwd: resolve(import.meta.dir, "../.."),
-          env: { ...process.env, LETTA_DEBUG: "0" },
+          env: {
+            ...process.env,
+            LETTA_DEBUG: "0",
+            LETTA_REQUEST_TIMEOUT_MS: String(API_REQUEST_TIMEOUT_MS),
+          },
           stdout: "pipe",
           stderr: "pipe",
         },
