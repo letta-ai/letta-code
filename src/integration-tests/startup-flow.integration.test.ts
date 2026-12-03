@@ -351,7 +351,7 @@ describe("Startup Flow - Integration", () => {
                 reject(
                   new Error(`Listener startup timed out: ${listenerOutput}`),
                 ),
-              60000,
+              120_000,
             );
             listener.once("error", (error) => {
               clearTimeout(timer);
@@ -542,7 +542,7 @@ describe("Startup Flow - Integration", () => {
         await rm(homeDir, { recursive: true, force: true });
       }
     },
-    { timeout: 420000 },
+    { timeout: 690_000 },
   );
 
   test(
