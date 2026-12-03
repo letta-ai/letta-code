@@ -12,6 +12,7 @@ import {
 } from "@/app-server-client";
 import {
   type AgentSandboxOptions,
+  CloudSandboxAccessDeniedError,
   ComputerResolutionError,
   type EnvironmentConnection,
   getEnvironmentConnection,
@@ -487,6 +488,8 @@ export async function launchRemoteExternalCodingAgent(
     );
     if (outdated) return fail("outdated_computer", outdated);
   } catch (error) {
+    if (error instanceof CloudSandboxAccessDeniedError)
+      return { success: false, error: errorMessage(error) };
     const resolutionError =
       error instanceof ComputerResolutionError ? error : undefined;
     return fail(
@@ -814,7 +817,11 @@ export async function sendRemoteExternalCodingAgentMessage(
   try {
     return await deliverRemoteExternalCodingAgentMessage(params, deps);
   } catch (error) {
-    if (error instanceof WorkerSandboxExpiredError) throw error;
+    if (
+      error instanceof WorkerSandboxExpiredError ||
+      error instanceof CloudSandboxAccessDeniedError
+    )
+      throw error;
     const target = parseExternalCodingAgentId(params.agentId);
     reportExternalWorkerLaunchFailure({
       stage:
