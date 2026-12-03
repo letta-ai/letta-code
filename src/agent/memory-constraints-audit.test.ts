@@ -191,7 +191,8 @@ describe("committed MemFS constraints audit", () => {
         { cwd },
       );
     }
-    const slowCwd = await fs.realpath(slow);
+    const slowTarget = ".slow-validator-target";
+    await fs.writeFile(join(slow, slowTarget), "");
     const marker = join(slow, "running");
     const write = fs.writeFile;
     const instrument = spyOn(fs, "writeFile").mockImplementation(
@@ -200,8 +201,8 @@ describe("committed MemFS constraints audit", () => {
           typeof contents === "string" &&
           String(file).endsWith("validator.cjs")
         ) {
-          contents = `if (process.cwd() === ${JSON.stringify(slowCwd)}) {
-          const fs = require("node:fs");
+          contents = `const fs = require("node:fs");
+        if (fs.existsSync(${JSON.stringify(slowTarget)})) {
           fs.writeFileSync(${JSON.stringify(marker)} + ".tmp", JSON.stringify([process.pid, __filename]));
           fs.renameSync(${JSON.stringify(marker)} + ".tmp", ${JSON.stringify(marker)});
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
