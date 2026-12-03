@@ -12,6 +12,16 @@ export type SubagentTerminalStatus =
   | "stopped"
   | "timed_out";
 
+export type SubagentRowStatus =
+  | "starting"
+  | "running"
+  | "idle"
+  | SubagentTerminalStatus;
+
+export type OpenSubagentStatusWriter = (
+  initial: "starting",
+) => ((status: SubagentRowStatus, report?: string) => void) | undefined;
+
 export interface SubagentBackgroundJob {
   id: string;
   label: string;
@@ -38,6 +48,7 @@ export interface SubagentLifecycleOptions {
   outputFile?: string;
   waitTimeoutMs?: number;
   onActive?: () => void;
+  openStatusWriter?: OpenSubagentStatusWriter;
   deliver?: (notification: string) => void;
   format?: (notification: TaskNotification) => string;
 }
@@ -78,12 +89,28 @@ export class SubagentLifecycle {
   private note?: string;
   private terminalDelivered = false;
 
-  constructor(private readonly options: SubagentLifecycleOptions) {}
+  private readonly writeStatus?: (
+    status: SubagentRowStatus,
+    report?: string,
+  ) => void;
+
+  constructor(private readonly options: SubagentLifecycleOptions) {
+    this.writeStatus = options.openStatusWriter?.("starting");
+  }
 
   get status(): SubagentTerminalStatus | "starting" | "active" | "waiting" {
     if (this.outcome) return this.outcome.status;
     if (this.isWaiting) return "waiting";
     return this.hasModelOutput ? "active" : "starting";
+  }
+
+  get rowStatus(): SubagentRowStatus {
+    const status = this.status;
+    return status === "active"
+      ? "running"
+      : status === "waiting"
+        ? "idle"
+        : status;
   }
 
   get waiting(): boolean {
@@ -110,12 +137,8 @@ export class SubagentLifecycle {
       case "model_output":
         if (!this.hasModelOutput) {
           this.hasModelOutput = true;
+          this.writeStatus?.("running");
           this.options.onActive?.();
-          this.emit({
-            status: "active",
-            summary: `Agent "${this.options.description}" is active`,
-            result: "",
-          });
         }
         return;
       case "turn_ended":
@@ -125,6 +148,8 @@ export class SubagentLifecycle {
         this.jobs = event.jobs;
         return;
       case "woke":
+        if (this.isWaiting && this.hasModelOutput)
+          this.writeStatus?.("running");
         this.stopWaiting();
         return;
       case "exited":
@@ -217,6 +242,7 @@ export class SubagentLifecycle {
     }
     const timeoutMs = this.options.waitTimeoutMs ?? SUBAGENT_WAIT_TIMEOUT_MS;
     const jobs = this.jobs;
+    if (!this.isWaiting) this.writeStatus?.("idle");
     this.stopWaiting();
     this.isWaiting = true;
     this.timer = setTimeout(
@@ -251,6 +277,7 @@ export class SubagentLifecycle {
   private finish(outcome: SubagentOutcome): SubagentOutcome {
     this.stopWaiting();
     this.outcome = outcome;
+    this.writeStatus?.(outcome.status, this.assembledReport() || outcome.error);
     for (const listener of this.listeners) listener(outcome);
     return outcome;
   }

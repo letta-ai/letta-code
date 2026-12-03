@@ -1,6 +1,9 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import type { SubagentResult } from "@/agent/subagents";
-import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
+import type {
+  OpenSubagentStatusWriter,
+  SubagentLifecycle,
+} from "@/agent/subagents/lifecycle";
 import type { ExternalTraceContext } from "./external-llm-trace-session";
 import type {
   ExternalTextListener,
@@ -86,6 +89,7 @@ export interface ClaudeTurnOptions
   onText?: ExternalTextListener;
   beforeStart?: () => Promise<void>;
   lifecycle?: SubagentLifecycle;
+  openStatusWriter?: OpenSubagentStatusWriter;
   scrubText?: (text: string) => string;
 }
 

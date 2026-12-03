@@ -464,6 +464,14 @@ async function launchSession(
     options.sessionId ??
     deps.createSessionId?.() ??
     randomUUID();
+  const lifecycle =
+    options.lifecycle ??
+    new SubagentLifecycle({
+      taskId: sessionId,
+      description: options.sessionName ?? "Claude Code",
+      openStatusWriter: options.openStatusWriter,
+      waitTimeoutMs: deps.backgroundTaskWaitCapMs,
+    });
   const env = withNativeCliPath({
     ...(deps.env ?? process.env),
     AGENT_ID: options.parentAgentId,
@@ -508,6 +516,7 @@ async function launchSession(
     void trace?.close();
     await skills?.cleanup().catch(() => undefined);
     removeUpstreamAbort();
+    lifecycle.handle({ type: "error", error: errorMessage(error) });
     throw new Error(`Failed to start Claude Code: ${errorMessage(error)}`);
   }
   let resolve!: (result: SubagentResult) => void;
@@ -518,13 +527,6 @@ async function launchSession(
   const exit = new Promise<void>((done) => {
     resolveExit = done;
   });
-  const lifecycle =
-    options.lifecycle ??
-    new SubagentLifecycle({
-      taskId: sessionId,
-      description: options.sessionName ?? "Claude Code",
-      waitTimeoutMs: deps.backgroundTaskWaitCapMs,
-    });
   const modelOutput = () => lifecycle.handle({ type: "model_output" });
   const session: ClaudeSession = {
     sessionId,

@@ -7,6 +7,7 @@ import type { EnqueueReceipt } from "@/backend/api/conversation-enqueue";
 import { buildAgentReference } from "@/cli/helpers/app-urls";
 import { toolOutputText } from "@/tools/impl/external-tool-call";
 import {
+  markTaskModelOutput,
   recordTaskEvent,
   recordTaskProgressToolCall,
 } from "@/tools/impl/task-transcript";
@@ -89,6 +90,7 @@ function handleTextChunk(
     kind === "reasoning"
       ? toolOutputText(event.reasoning)
       : assistantChunkText(event.content);
+  if (text.length) markTaskModelOutput(subagentId);
   const pending = state.pendingText;
   if (pending && (pending.id !== id || pending.kind !== kind)) {
     flushPendingProgressText(state, subagentId);
