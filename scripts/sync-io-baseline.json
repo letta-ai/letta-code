@@ -1,0 +1,969 @@
+{
+  "src/agent/client-skills-baseline-store.ts": [
+    "loadClientSkillsBaseline fs.readFileSync(join(dir, `${shortHash(scope)}.json`), \"utf8\")",
+    "pruneBaselineFiles fs.readdirSync(dir)",
+    "pruneBaselineFiles fs.statSync(path)",
+    "pruneBaselineFiles fs.unlinkSync(path)",
+    "pruneBaselineFiles fs.unlinkSync(path)",
+    "saveClientSkillsBaseline fs.mkdirSync(dir, { recursive: true, mode: 0o700 })",
+    "saveClientSkillsBaseline fs.unlinkSync(tmp)",
+    "saveClientSkillsBaseline fs.writeFileSync(tmp, JSON.stringify(file), { mode: 0o600, flag: \"wx\" })"
+  ],
+  "src/agent/client-skills-watcher.ts": [
+    "collectSymlinkDirectoryTargets fs.readdirSync(path, { encoding: \"utf8\", withFileTypes: true, })",
+    "collectSymlinkDirectoryTargets fs.realpathSync(entryPath)",
+    "collectSymlinkDirectoryTargets fs.realpathSync(path)",
+    "isDirectory fs.statSync(path)",
+    "watchRoot fs.existsSync(root)"
+  ],
+  "src/agent/client-skills.ts": [
+    "getMemorySkillsDirs fs.existsSync(scopedMemoryDir)"
+  ],
+  "src/agent/mcp-originator-authority-file.ts": [
+    "readAuthorityRecords fs.existsSync(path)",
+    "readAuthorityRecords fs.readFileSync(path, \"utf8\")",
+    "writeAuthorityRecords fs.closeSync(fd)",
+    "writeAuthorityRecords fs.fsyncSync(fd)",
+    "writeAuthorityRecords fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 })",
+    "writeAuthorityRecords fs.openSync(tmp, \"r+\")",
+    "writeAuthorityRecords fs.renameSync(tmp, path)",
+    "writeAuthorityRecords fs.unlinkSync(tmp)",
+    "writeAuthorityRecords fs.writeFileSync(tmp, JSON.stringify(file), { mode: 0o600, flag: \"wx\" })"
+  ],
+  "src/agent/mcp-originator-authority.ts": [
+    "authorityTransaction fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 })"
+  ],
+  "src/agent/memory-constraints-audit.ts": [
+    "memoryLayoutPolicy child_process.execFileSync(\"git\", [\"rev-list\", \"-n\", \"1\", \"HEAD\", \"--\", \"MEMORY.md\"], { cwd: memoryDir, encoding: \"utf8\", windowsHide: true })",
+    "memoryLayoutPolicy child_process.execFileSync(\"git\", [\"rev-parse\", \"--git-common-dir\"], { cwd: memoryDir, encoding: \"utf8\", windowsHide: true, })",
+    "memoryLayoutPolicy child_process.spawnSync(\"git\", [\"cat-file\", \"-e\", \"HEAD:MEMORY.md\"], { cwd: memoryDir, stdio: \"ignore\", windowsHide: true, })",
+    "memoryLayoutPolicy fs.readFileSync(resolve(memoryDir, commonDir, \"letta-memory-layout-policy\"), \"utf8\")",
+    "validateMemoryConstraintsHead child_process.execFileSync(\"git\", [\"read-tree\", \"HEAD\"], { cwd: memoryDir, env, stdio: [\"ignore\", \"pipe\", \"pipe\"], windowsHide: true, })",
+    "validateMemoryConstraintsHead child_process.spawnSync(process.execPath, [validatorPath, \"--layout\", layoutPolicy, \"--audit\"], { cwd: memoryDir, encoding: \"utf8\", windowsHide: true, env: process.versions.electron ? { ...env, ELECTRON_RUN_AS_NODE: \"1\" } : env, })",
+    "validateMemoryConstraintsHead fs.mkdtempSync(join(tmpdir(), \"letta-memory-audit-\"))",
+    "validateMemoryConstraintsHead fs.rmSync(tempDir, { recursive: true, force: true })",
+    "validateMemoryConstraintsHead fs.writeFileSync(validatorPath, MEMORY_CONSTRAINTS_VALIDATOR_SCRIPT, \"utf8\")"
+  ],
+  "src/agent/memory-filesystem.ts": [
+    "ensureMemoryFilesystemDirs fs.existsSync(root)",
+    "ensureMemoryFilesystemDirs fs.existsSync(systemDir)",
+    "ensureMemoryFilesystemDirs fs.mkdirSync(root, { recursive: true })",
+    "ensureMemoryFilesystemDirs fs.mkdirSync(systemDir, { recursive: true })"
+  ],
+  "src/agent/memory-format.ts": [
+    "detectMemoryFormat fs.existsSync(join(memoryDir, \"MEMORY.md\"))"
+  ],
+  "src/agent/memory-git-hooks.ts": [
+    "hasRootMemoryMarker child_process.spawnSync(\"git\", [\"cat-file\", \"-e\", \"HEAD:MEMORY.md\"], { cwd: dir, stdio: \"ignore\", windowsHide: true, })",
+    "hasRootMemoryMarker fs.existsSync(join(dir, \"MEMORY.md\"))",
+    "installPostCommitHook fs.chmodSync(hookPath, 0o755)",
+    "installPostCommitHook fs.existsSync(hooksDir)",
+    "installPostCommitHook fs.mkdirSync(hooksDir, { recursive: true })",
+    "installPostCommitHook fs.writeFileSync(hookPath, POST_COMMIT_HOOK_SCRIPT, \"utf-8\")",
+    "installPreCommitHookWithPolicy fs.chmodSync(hookPath, 0o755)",
+    "installPreCommitHookWithPolicy fs.existsSync(hooksDir)",
+    "installPreCommitHookWithPolicy fs.mkdirSync(hooksDir, { recursive: true })",
+    "installPreCommitHookWithPolicy fs.writeFileSync(hookPath, PRE_COMMIT_HOOK_SCRIPT, \"utf-8\")",
+    "installPreCommitHookWithPolicy fs.writeFileSync(join(dir, \".git\", MEMORY_LAYOUT_POLICY), `${policy}\\n`, \"utf8\")",
+    "installPreCommitHookWithPolicy fs.writeFileSync(join(hooksDir, MEMORY_CONSTRAINTS_VALIDATOR_NAME), MEMORY_CONSTRAINTS_VALIDATOR_SCRIPT, \"utf8\")"
+  ],
+  "src/agent/memory-git-windows-credentials.ts": [
+    "writeWindowsCredentialHelper fs.writeFileSync(helperScriptPath, `@echo off\\necho username=letta\\necho password=${token}\\n`, \"utf8\")"
+  ],
+  "src/agent/memory-git.ts": [
+    "ensureLocalMemfsGitConfig fs.existsSync(join(dir, \".git\"))",
+    "getMemoryConflictSummary fs.existsSync(join(gitDir, \"CHERRY_PICK_HEAD\"))",
+    "getMemoryConflictSummary fs.existsSync(join(gitDir, \"MERGE_HEAD\"))",
+    "getMemoryConflictSummary fs.existsSync(join(gitDir, \"REVERT_HEAD\"))",
+    "getMemoryConflictSummary fs.existsSync(join(gitDir, \"rebase-apply\"))",
+    "getMemoryConflictSummary fs.existsSync(join(gitDir, \"rebase-merge\"))",
+    "getMemoryRepositoryUrl fs.existsSync(join(dir, \".git\"))",
+    "initializeLocalMemoryRepo fs.existsSync(join(params.memoryDir, \".git\"))",
+    "initializeLocalMemoryRepo fs.mkdirSync(dirname(fullPath), { recursive: true })",
+    "initializeLocalMemoryRepo fs.mkdirSync(params.memoryDir, { recursive: true })",
+    "initializeLocalMemoryRepo fs.writeFileSync(fullPath, file.content, \"utf8\")",
+    "isGitRepo fs.existsSync(join(getScopedMemoryFilesystemRoot(agentId), \".git\"))",
+    "readMemoryRepositoryPushLog fs.existsSync(logPath)",
+    "readMemoryRepositoryPushLog fs.readFileSync(logPath, \"utf-8\")",
+    "runGitWithRetry fs.existsSync(cwd)",
+    "runGitWithRetry fs.mkdirSync(cwd, { recursive: true })",
+    "runGitWithRetry fs.mkdirSync(cwd, { recursive: true })",
+    "setMemoryRepositoryUrl fs.existsSync(join(dir, \".git\"))",
+    "unsetMemoryRepositoryUrl fs.existsSync(join(dir, \".git\"))"
+  ],
+  "src/agent/memory-live-abort.ts": [
+    "detectInProgressOperation fs.existsSync(join(gitDir, \"CHERRY_PICK_HEAD\"))",
+    "detectInProgressOperation fs.existsSync(join(gitDir, \"MERGE_HEAD\"))",
+    "detectInProgressOperation fs.existsSync(join(gitDir, \"REVERT_HEAD\"))",
+    "detectInProgressOperation fs.existsSync(join(gitDir, \"rebase-apply\"))",
+    "detectInProgressOperation fs.existsSync(join(gitDir, \"rebase-merge\"))"
+  ],
+  "src/agent/memory-scanner.ts": [
+    "readFileContent fs.readFileSync(fullPath, \"utf-8\")",
+    "scanDir fs.readdirSync(dir)",
+    "scanDir fs.statSync(aPath)",
+    "scanDir fs.statSync(bPath)",
+    "scanDir fs.statSync(fullPath)"
+  ],
+  "src/agent/memory-sync.ts": [
+    "cloneMemoryRepo fs.existsSync(join(dir, \".git\"))",
+    "cloneMemoryRepo fs.existsSync(tmpDir)",
+    "cloneMemoryRepo fs.existsSync(tmpDir)",
+    "cloneMemoryRepo fs.mkdirSync(tmpDir, { recursive: true })",
+    "cloneMemoryRepo fs.renameSync(join(tmpDir, \".git\"), join(dir, \".git\"))",
+    "cloneMemoryRepo fs.rmSync(tmpDir, { recursive: true, force: true })",
+    "cloneMemoryRepo fs.rmSync(tmpDir, { recursive: true, force: true })",
+    "syncMemoryRepo fs.existsSync(join(repoDir, \".git\"))",
+    "syncRepoMount fs.existsSync(join(directory, \".git\"))"
+  ],
+  "src/agent/memory-worktree.ts": [
+    "cleanupWorktreeAndBranch fs.existsSync(worktreeDir)",
+    "finalizeReflectionMemoryWorktreeUnlocked fs.existsSync(worktree.worktreeDir)",
+    "prepareReflectionIntegrationWorktreeUnlocked fs.existsSync(worktree.worktreeDir)",
+    "sweepAbandonedMemoryWorktrees fs.existsSync(entry.path)"
+  ],
+  "src/agent/parent-memory-note.ts": [
+    "buildParentMemoryNote fs.statSync(directory)"
+  ],
+  "src/agent/personality-default-files.ts": [
+    "discardUncommittedFile fs.unlinkSync(absolutePath)",
+    "seedPersonalityDefaultMemoryFiles fs.copyFileSync(sourcePath, absolutePath, constants.COPYFILE_EXCL)",
+    "seedPersonalityDefaultMemoryFiles fs.existsSync(absolutePath)",
+    "seedPersonalityDefaultMemoryFiles fs.existsSync(sourcePath)",
+    "seedPersonalityDefaultMemoryFiles fs.mkdirSync(dirname(absolutePath), { recursive: true })"
+  ],
+  "src/agent/personality.ts": [
+    "applyPersonalityFiles fs.existsSync(dir)",
+    "applyPersonalityFiles fs.existsSync(file.absolutePath)",
+    "applyPersonalityFiles fs.mkdirSync(dirname(file.absolutePath), { recursive: true })",
+    "applyPersonalityFiles fs.readFileSync(file.absolutePath, \"utf-8\")",
+    "applyPersonalityFiles fs.writeFileSync(file.absolutePath, nextContent, \"utf-8\")",
+    "getMemoryFileRelativePathForRepo fs.existsSync(join(repoDir, \"memory\"))",
+    "getMemoryFileRelativePathForRepo fs.existsSync(join(repoDir, rootRelativePath))",
+    "getMemoryFileRelativePathForRepo fs.existsSync(legacyPath)",
+    "getMemoryFileRelativePathForRepo fs.existsSync(primaryPath)",
+    "undoPersonalityFiles fs.existsSync(dir)",
+    "undoPersonalityFiles fs.readdirSync(dir)",
+    "undoPersonalityFiles fs.rmSync(entry.absolutePath, { force: true })",
+    "undoPersonalityFiles fs.rmdirSync(dir)",
+    "undoPersonalityFiles fs.writeFileSync(entry.absolutePath, entry.previousContent, \"utf-8\")"
+  ],
+  "src/agent/remote-model-catalog.ts": [
+    "loadPersistedModelCatalog fs.existsSync(path)",
+    "loadPersistedModelCatalog fs.readFileSync(path, \"utf-8\")",
+    "persistCatalogCache fs.mkdirSync(dirname(path), { recursive: true })",
+    "persistCatalogCache fs.writeFileSync(path, JSON.stringify({ schemaVersion: CACHE_SCHEMA_VERSION, source, fetchedAt: Date.now(), models: entries, }))"
+  ],
+  "src/agent/session-history.ts": [
+    "ensureHistoryFile fs.existsSync(dir)",
+    "ensureHistoryFile fs.existsSync(filePath)",
+    "ensureHistoryFile fs.mkdirSync(dir, { recursive: true })",
+    "ensureHistoryFile fs.writeFileSync(filePath, \"\")",
+    "getSessionHistory fs.existsSync(filePath)",
+    "getSessionHistory fs.readFileSync(filePath, \"utf-8\")",
+    "recordSessionEnd fs.appendFileSync(filePath, `${JSON.stringify(entry)}\\n`)",
+    "recordSessionStart fs.appendFileSync(filePath, `${JSON.stringify(entry)}\\n`)"
+  ],
+  "src/agent/shared-memory-skills.ts": [
+    "discoverSharedMemorySkills fs.existsSync(repositoryMount)"
+  ],
+  "src/agent/skills.ts": ["discoverSkillsFromDir fs.existsSync(skillsPath)"],
+  "src/agent/subagents/index.ts": [
+    "discoverSubagentsFromDir fs.existsSync(agentsDir)"
+  ],
+  "src/agent/subagents/manager.ts": [
+    "executeSubagent fs.rmSync(childEnv.LETTA_SCRATCHPAD, { recursive: true, force: true })"
+  ],
+  "src/agent/subagents/sandbox.ts": [
+    "wrapSubagentLauncher fs.mkdirSync(scratchRoot, { recursive: true })",
+    "wrapSubagentLauncher fs.mkdirSync(scratchpadDir, { recursive: true })"
+  ],
+  "src/agent/system-prompt-size.ts": [
+    "estimateSystemPromptSize fs.existsSync(memoryDir)",
+    "estimateSystemPromptSize fs.readFileSync(filePath, \"utf8\")",
+    "estimateSystemPromptSize fs.readdirSync(memoryDir, { withFileTypes: true })",
+    "walkMarkdownFiles fs.existsSync(dir)",
+    "walkMarkdownFiles fs.readdirSync(dir, { withFileTypes: true })"
+  ],
+  "src/backend/api/mcp-subprocess-broker.ts": [
+    "close fs.existsSync(socket)",
+    "close fs.unlinkSync(socket)",
+    "createMcpSubprocessBroker fs.chmodSync(socket, 0o600)",
+    "createMcpSubprocessBroker fs.writeFileSync(socket, String(address.port), { encoding: \"utf8\", flag: \"wx\", mode: 0o600, })"
+  ],
+  "src/backend/backend.ts": [
+    "configureEphemeralLocalBackend fs.mkdtempSync(join(tmpdir(), \"letta-code-ephemeral-local-\"))",
+    "configureEphemeralLocalBackend fs.rmSync(stateStorageDir, { recursive: true, force: true })"
+  ],
+  "src/backend/local/compiled-system-prompt.ts": [
+    "readCompiledSystemPromptFile fs.readFileSync(join(conversationDir, \"system-prompt.json\"), \"utf8\")"
+  ],
+  "src/backend/local/local-agent-record-file.ts": [
+    "listAgentRecordIds fs.readdirSync(join(storageDir, \"agents\"))",
+    "quarantineUnreadableAgentRecord fs.renameSync(filePath, quarantinePath)",
+    "readAgentRecordFiles fs.readdirSync(agentsDir)",
+    "readAgentRecordFiles fs.statSync(filePath)"
+  ],
+  "src/backend/local/local-provider-auth-store.ts": [
+    "readAuthFile fs.existsSync(path)",
+    "readAuthFile fs.readFileSync(path, \"utf8\")",
+    "withLocalProviderAuthLock fs.mkdirSync(dirname(authPath), { recursive: true, mode: 0o700 })",
+    "writeAuthFile fs.closeSync(fd)",
+    "writeAuthFile fs.fsyncSync(fd)",
+    "writeAuthFile fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 })",
+    "writeAuthFile fs.openSync(temporaryPath, \"wx\", 0o600)",
+    "writeAuthFile fs.renameSync(temporaryPath, path)",
+    "writeAuthFile fs.unlinkSync(temporaryPath)",
+    "writeAuthFile fs.writeFileSync(fd, `${JSON.stringify(file, null, 2)}\\n`, \"utf8\")"
+  ],
+  "src/backend/local/local-store.ts": [
+    "agentRecordFileMtimeMs fs.statSync(join(this.storageDir, \"agents\", `${encodePathSegment(agentId)}.json`))",
+    "appendConversationSessionEntry fs.appendFileSync(messagesPath, `${JSON.stringify(entry)}\\n`)",
+    "clearCompiledSystemPromptsForAgent fs.rmSync(join(this.storageDir, \"conversations\", encodePathSegment(key), \"system-prompt.json\"), { force: true })",
+    "deleteAgent fs.rmSync(join(this.storageDir, \"agents\", `${encodePathSegment(agentId)}.json`), { force: true })",
+    "deleteAgent fs.rmSync(join(this.storageDir, \"conversations\", encodePathSegment(key)), { recursive: true, force: true, })",
+    "ensureConversationTranscriptHeader fs.existsSync(messagesPath)",
+    "ensureConversationTranscriptHeader fs.statSync(messagesPath)",
+    "ensureConversationTranscriptHeader fs.writeFileSync(messagesPath, `${JSON.stringify(createLocalTranscriptSessionHeader(conversation))}\\n`)",
+    "loadConversationRecordFromDir fs.readFileSync(join(conversationDir, \"conversation.json\"), \"utf8\")",
+    "loadConversationRecordsFromStorage fs.existsSync(conversationsDir)",
+    "loadConversationRecordsFromStorage fs.readdirSync(conversationsDir)",
+    "loadConversationRecordsFromStorage fs.statSync(conversationDir)",
+    "loadFromStorage fs.existsSync(agentsDir)",
+    "loadFromStorage fs.existsSync(this.storageDir)",
+    "nextConversationId fs.existsSync(conversationDir)",
+    "persistAgent fs.mkdirSync(agentsDir, { recursive: true })",
+    "persistAgent fs.writeFileSync(join(agentsDir, `${encodePathSegment(agentId)}.json`), `${JSON.stringify(agent, null, 2)}\\n`)",
+    "persistCompiledSystemPrompt fs.mkdirSync(conversationDir, { recursive: true })",
+    "persistCompiledSystemPrompt fs.writeFileSync(join(conversationDir, \"system-prompt.json\"), `${JSON.stringify(prompt, null, 2)}\\n`)",
+    "persistConversationState fs.existsSync(manifestPath)",
+    "persistConversationState fs.mkdirSync(conversationDir, { recursive: true })",
+    "persistConversationState fs.writeFileSync(join(conversationDir, \"conversation.json\"), recordJson)",
+    "persistConversationTranscript fs.existsSync(messagesPath)",
+    "persistConversationTranscript fs.existsSync(messagesPath)",
+    "refreshConversationRecordFromStorage fs.readFileSync(join(conversationDir, \"conversation.json\"), \"utf8\")",
+    "rewriteConversationSessionTranscript fs.writeFileSync(messagesPath, jsonl(entries))"
+  ],
+  "src/backend/local/local-transcript.ts": [
+    "forEachJsonlRow fs.closeSync(fd)",
+    "forEachJsonlRow fs.existsSync(path)",
+    "forEachJsonlRow fs.openSync(path, \"r\")",
+    "forEachJsonlRow fs.readSync(fd, buffer, 0, buffer.length, null)",
+    "hasNonEmptyJsonl fs.closeSync(fd)",
+    "hasNonEmptyJsonl fs.existsSync(path)",
+    "hasNonEmptyJsonl fs.openSync(path, \"r\")",
+    "hasNonEmptyJsonl fs.readSync(fd, buffer, 0, bytesToRead, 0)",
+    "hasNonEmptyJsonl fs.statSync(path)",
+    "readJsonFile fs.existsSync(path)",
+    "readJsonFile fs.readFileSync(path, \"utf8\")",
+    "readJsonlFileSuffix fs.closeSync(fd)",
+    "readJsonlFileSuffix fs.existsSync(path)",
+    "readJsonlFileSuffix fs.openSync(path, \"r\")",
+    "readJsonlFileSuffix fs.readSync(fd, buffer, 0, bytesToRead, start)",
+    "readJsonlFileSuffix fs.statSync(path)",
+    "transcriptTimingForConversationDir fs.existsSync(messagesPath)",
+    "transcriptTimingForConversationDir fs.statSync(messagesPath)",
+    "validateUnreadTranscriptHead fs.closeSync(fd)",
+    "validateUnreadTranscriptHead fs.openSync(messagesPath, \"r\")",
+    "validateUnreadTranscriptHead fs.readSync(fd, buffer, 0, headBytes, 0)",
+    "writeLocalTranscriptManifest fs.writeFileSync(transcriptManifestPath(conversationDir), `${JSON.stringify(manifest, null, 2)}\\n`)"
+  ],
+  "src/backend/local/system-prompt-compilation.ts": [
+    "getCommittedMemfsRevision fs.existsSync(memoryDir)",
+    "gitOutput child_process.execFileSync(\"git\", args, { cwd: memoryDir, encoding: \"utf8\", stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })"
+  ],
+  "src/channels/accounts.ts": [
+    "loadChannelAccounts fs.existsSync(path)",
+    "loadChannelAccounts fs.readFileSync(path, \"utf-8\")",
+    "saveChannelAccounts fs.mkdirSync(dir, { recursive: true })",
+    "saveChannelAccounts fs.writeFileSync(getChannelAccountsPath(channelId), `${JSON.stringify({ accounts: writeAccounts }, null, 2)}\\n`, \"utf-8\")"
+  ],
+  "src/channels/config.ts": [
+    "readChannelConfig fs.existsSync(configPath)",
+    "readChannelConfig fs.readFileSync(configPath, \"utf-8\")"
+  ],
+  "src/channels/discord/media.ts": [
+    "ensureAttachmentsDir fs.mkdirSync(DISCORD_ATTACHMENTS_DIR, { recursive: true })"
+  ],
+  "src/channels/pairing.ts": [
+    "loadPairingStore fs.existsSync(path)",
+    "loadPairingStore fs.readFileSync(path, \"utf-8\")",
+    "savePairingStore fs.mkdirSync(dir, { recursive: true })",
+    "savePairingStore fs.writeFileSync(getChannelPairingPath(channelId), `${JSON.stringify(store, null, 2)}\\n`, \"utf-8\")"
+  ],
+  "src/channels/pending-control-requests.ts": [
+    "ensureStoreLoaded fs.existsSync(storePath)",
+    "ensureStoreLoaded fs.readFileSync(storePath, \"utf-8\")",
+    "saveStore fs.mkdirSync(dirname(storePath), { recursive: true })",
+    "saveStore fs.writeFileSync(storePath, `${JSON.stringify(snapshot, null, 2)}\\n`, \"utf-8\")"
+  ],
+  "src/channels/plugin-registry.ts": [
+    "discoverUserChannelRegistrations fs.existsSync(channelsRoot)",
+    "discoverUserChannelRegistrations fs.readdirSync(channelsRoot, { withFileTypes: true })",
+    "readChannelManifest fs.existsSync(manifestPath)",
+    "readChannelManifest fs.readFileSync(manifestPath, \"utf-8\")"
+  ],
+  "src/channels/routing-store.ts": [
+    "readChannelRoutesFromDisk fs.linkSync(legacyPath, path)",
+    "readChannelRoutesFromDisk fs.unlinkSync(legacyPath)",
+    "readRoutingFile fs.readFileSync(path, \"utf-8\")",
+    "writeChannelRoutesToDisk fs.closeSync(fd)",
+    "writeChannelRoutesToDisk fs.fsyncSync(fd)",
+    "writeChannelRoutesToDisk fs.mkdirSync(getChannelDir(channelId), { recursive: true })",
+    "writeChannelRoutesToDisk fs.openSync(temporaryPath, \"wx\", 0o600)",
+    "writeChannelRoutesToDisk fs.renameSync(temporaryPath, path)",
+    "writeChannelRoutesToDisk fs.unlinkSync(temporaryPath)",
+    "writeChannelRoutesToDisk fs.writeFileSync(fd, `${JSON.stringify({ routes }, null, 2)}\\n`, \"utf-8\")"
+  ],
+  "src/channels/runtime-deps.ts": [
+    "linkUserPluginNodeModules fs.existsSync(channelNodeModules)",
+    "linkUserPluginNodeModules fs.existsSync(runtimeNodeModules)"
+  ],
+  "src/channels/signal/media.ts": [
+    "copySignalAttachment fs.copyFileSync(params.sourcePath, localPath)",
+    "copySignalAttachment fs.mkdirSync(inboundDir, { recursive: true })",
+    "copySignalAttachment fs.readFileSync(localPath)",
+    "copySignalAttachment fs.statSync(params.sourcePath)",
+    "getSignalAttachmentSearchDirs fs.readdirSync(localShare, { withFileTypes: true })",
+    "resolveAbsoluteSignalAttachmentPath fs.realpathSync(baseDir)",
+    "resolveFileIfPresent fs.realpathSync(filePath)",
+    "resolveFileIfPresent fs.statSync(filePath)",
+    "resolveRecentSignalAttachmentPath fs.readdirSync(baseDir, { withFileTypes: true })",
+    "resolveRecentSignalAttachmentPath fs.statSync(candidatePath)",
+    "resolveRelativeFileUnderDirectory fs.realpathSync(baseDir)"
+  ],
+  "src/channels/signal/setup-runtime.ts": [
+    "commandExists child_process.execFileSync(command, [\"--version\"], { stdio: \"ignore\", timeout: 5000 })",
+    "detectNativeSignalCliConfigDir child_process.execFileSync(\"ps\", [\"axo\", \"command\"], { encoding: \"utf8\", timeout: 5000, })",
+    "detectNativeSignalCliConfigDir fs.existsSync(defaultDir)",
+    "openUrl child_process.execFileSync(command, args, { stdio: \"ignore\", timeout: 5000 })",
+    "runNativeSignalCli child_process.execFileSync(\"signal-cli\", args, { stdio: \"pipe\", encoding: \"utf8\", timeout: 120000, })",
+    "startSignalDockerDaemon child_process.execFileSync(\"docker\", [ \"run\", \"-d\", \"--name\", SIGNAL_DOCKER_CONTAINER, \"-p\", \"8080:8080\", \"-e\", \"MODE=json-rpc\", \"-v\", `${SIGNAL_DOCKER_VOLUME}:/home/.local/share/signal-cli`, SIGNAL_DOCKER_IMAGE, ], { stdio: \"inherit\", timeout: 60000 })",
+    "startSignalDockerDaemon child_process.execFileSync(\"docker\", [\"rm\", \"-f\", SIGNAL_DOCKER_CONTAINER], { stdio: \"ignore\", timeout: 30000, })",
+    "startSignalDockerDaemon child_process.execFileSync(\"docker\", [\"volume\", \"create\", SIGNAL_DOCKER_VOLUME], { stdio: \"ignore\", timeout: 30000, })"
+  ],
+  "src/channels/targets.ts": [
+    "loadTargetStore fs.existsSync(path)",
+    "loadTargetStore fs.readFileSync(path, \"utf-8\")",
+    "saveTargetStore fs.mkdirSync(dir, { recursive: true })",
+    "saveTargetStore fs.writeFileSync(getChannelTargetsPath(channelId), `${JSON.stringify(getStore(channelId), null, 2)}\\n`, \"utf-8\")"
+  ],
+  "src/channels/transcription/index.ts": [
+    "cleanup fs.rmSync(tempDir, { recursive: true, force: true })",
+    "prepareOpenAiTranscriptionFile child_process.execFileSync(\"ffmpeg\", [ \"-y\", \"-loglevel\", \"error\", \"-i\", localPath, \"-vn\", \"-c:a\", \"aac\", convertedPath, ], { stdio: \"ignore\", timeout: TRANSCRIPTION_TIMEOUT_MS })",
+    "prepareOpenAiTranscriptionFile fs.mkdtempSync(join(tmpdir(), \"letta-transcription-\"))",
+    "prepareOpenAiTranscriptionFile fs.rmSync(tempDir, { recursive: true, force: true })",
+    "transcribeAudioFile fs.readFileSync(prepared.localPath)"
+  ],
+  "src/channels/whatsapp/attachment-policy.ts": [
+    "decideWhatsAppAttachmentPolicy fs.realpathSync(directory)",
+    "decideWhatsAppAttachmentPolicy fs.realpathSync(input.mediaPath)",
+    "decideWhatsAppAttachmentPolicy fs.statSync(resolvedDirectory)",
+    "decideWhatsAppAttachmentPolicy fs.statSync(resolvedMediaPath)"
+  ],
+  "src/channels/whatsapp/lid-store.ts": [
+    "flush fs.closeSync(fd)",
+    "flush fs.closeSync(fd)",
+    "flush fs.mkdirSync(dir, { recursive: true })",
+    "flush fs.openSync(tmpPath, \"wx\", 0o600)",
+    "flush fs.renameSync(tmpPath, filePath)",
+    "flush fs.unlinkSync(tmpPath)",
+    "flush fs.writeFileSync(fd, data, \"utf8\")",
+    "parseStoreFile fs.readFileSync(filePath, \"utf8\")"
+  ],
+  "src/channels/whatsapp/session.ts": [
+    "acquireWhatsAppSessionLease fs.mkdirSync(lockDir)",
+    "acquireWhatsAppSessionLease fs.rmSync(lockDir, { recursive: true, force: true })",
+    "acquireWhatsAppSessionLease fs.writeFileSync(join(lockDir, \"owner.json\"), `${JSON.stringify({ accountId, ...processIdentityOf({ pid, started }), command: process.argv.join(\" \"), createdAt: new Date().toISOString(), }, null, 2)}\\n`)",
+    "createWhatsAppSocket fs.mkdirSync(authDir, { recursive: true })",
+    "readLeaseOwner fs.readFileSync(join(lockDir, \"owner.json\"), \"utf8\")",
+    "release fs.rmSync(lockDir, { recursive: true, force: true })"
+  ],
+  "src/cli/commands/custom.ts": [
+    "discoverFromDirectory fs.existsSync(dirPath)"
+  ],
+  "src/cli/helpers/chunk-log.ts": [
+    "ensureDir fs.existsSync(this.agentDir)",
+    "ensureDir fs.mkdirSync(this.agentDir, { recursive: true })",
+    "pruneOldSessions fs.existsSync(this.agentDir)",
+    "pruneOldSessions fs.readdirSync(this.agentDir)",
+    "pruneOldSessions fs.unlinkSync(join(this.agentDir, file))",
+    "writeToDisk fs.writeFileSync(this.logPath, `${content}\\n`, \"utf8\")"
+  ],
+  "src/cli/helpers/diff.ts": ["readFileOrNull fs.readFileSync(p, \"utf-8\")"],
+  "src/cli/helpers/git-context.ts": [
+    "runGit child_process.execFileSync(\"git\", args, { cwd, encoding: \"utf-8\", stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })"
+  ],
+  "src/cron/cron-file.ts": [
+    "acquireLock Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs)",
+    "acquireLock fs.mkdirSync(lockDir, { recursive: false })",
+    "getCronFileMtime fs.statSync(path)",
+    "isLockStale fs.statSync(lockDir)",
+    "readCronFile fs.existsSync(path)",
+    "readCronFile fs.readFileSync(path, \"utf-8\")",
+    "readLockOwner fs.readFileSync(join(lockDir, LOCK_TOKEN_FILE), \"utf-8\")",
+    "release fs.rmSync(lockDir, { recursive: true, force: true })",
+    "stealLock fs.rmSync(lockDir, { recursive: true, force: true })",
+    "writeCronFile fs.existsSync(dir)",
+    "writeCronFile fs.mkdirSync(dir, { recursive: true })",
+    "writeCronFile fs.renameSync(tmp, path)",
+    "writeCronFile fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { flush: true })",
+    "writeLockOwner fs.writeFileSync(join(lockDir, LOCK_TOKEN_FILE), JSON.stringify(owner))"
+  ],
+  "src/cron/process-identity.ts": [
+    "readLinuxProcessIdentity fs.readFileSync(\"/proc/sys/kernel/random/boot_id\", \"utf8\")",
+    "readLinuxProcessIdentity fs.readFileSync(`/proc/${pid}/stat`, \"utf8\")"
+  ],
+  "src/cron/run-log.ts": [
+    "appendCronRunLog fs.appendFileSync(resolved, `${JSON.stringify(entry)}\\n`, { mode: 0o600 })",
+    "appendCronRunLog fs.existsSync(runDir)",
+    "appendCronRunLog fs.mkdirSync(runDir, { recursive: true, mode: 0o700 })",
+    "pruneIfNeeded fs.readFileSync(filePath, \"utf-8\")",
+    "pruneIfNeeded fs.statSync(filePath)",
+    "pruneIfNeeded fs.writeFileSync(filePath, `${kept.join(\"\\n\")}\\n`, { mode: 0o600 })",
+    "readCronRunLogEntries fs.readFileSync(path.resolve(filePath), \"utf-8\")",
+    "setSecureDirMode fs.chmodSync(dirPath, 0o700)",
+    "setSecureFileMode fs.chmodSync(filePath, 0o600)"
+  ],
+  "src/helpers/usable-directory.ts": [
+    "checkDirectoryTraversal fs.accessSync(dirPath, constants.X_OK)",
+    "readDirectoryStats fs.statSync(dirPath, { throwIfNoEntry: false })"
+  ],
+  "src/lsp/servers/python.ts": [
+    "check child_process.execSync(\"pyright-langserver --version\", { stdio: \"ignore\", })"
+  ],
+  "src/lsp/servers/typescript.ts": [
+    "check child_process.execSync(\"typescript-language-server --version\", { stdio: \"ignore\", })"
+  ],
+  "src/mcp-event-state.ts": [
+    "openMcpEventState fs.readFileSync(path, \"utf8\")",
+    "save fs.mkdirSync(directory, { recursive: true, mode: 0o700 })",
+    "save fs.renameSync(temporary, path)",
+    "save fs.rmSync(temporary, { force: true })",
+    "save fs.writeFileSync(temporary, JSON.stringify({ cursor, ids: [...ids] }), { mode: 0o600, flag: \"wx\", flush: true, })"
+  ],
+  "src/mods/mod-diagnostics-file.ts": [
+    "writeModDiagnosticsLatestFile fs.mkdirSync(path.dirname(filePath), { recursive: true })",
+    "writeModDiagnosticsLatestFile fs.writeFileSync(filePath, `${JSON.stringify(file, null, 2)}\\n`, \"utf-8\")"
+  ],
+  "src/mods/mod-engine.ts": [
+    "createImportableModPath fs.existsSync(importPath)",
+    "createImportableModPath fs.mkdirSync(importCacheDirectory, { recursive: true })",
+    "createImportableModPath fs.readFileSync(modPath, \"utf8\")",
+    "createImportableModPath fs.readdirSync(importCacheDirectory)",
+    "createImportableModPath fs.realpathSync(importCacheDirectory)",
+    "createImportableModPath fs.unlinkSync(path.join(importCacheDirectory, entry))",
+    "createImportableModPath fs.writeFileSync(importPath, importableSource, \"utf8\")",
+    "loadLocalMods fs.readFileSync(modPath, \"utf8\")",
+    "loadLocalMods fs.statSync(modPath)"
+  ],
+  "src/mods/mod-sources.ts": [
+    "listModFiles fs.existsSync(directory)",
+    "listModFiles fs.readdirSync(directory, { withFileTypes: true })",
+    "resolveLocalModSources fs.existsSync(legacyGlobalExtensionsDirectory)"
+  ],
+  "src/mods/package-manifest.ts": [
+    "readLettaPackageManifest fs.readFileSync(packageJsonPath, \"utf8\")"
+  ],
+  "src/mods/package-registry.ts": [
+    "parseJsonFile fs.readFileSync(filePath, \"utf8\")",
+    "readRegistryObject fs.existsSync(registryPath)",
+    "removeManagedModPackage fs.rmSync(match.metadata.packageRoot, { force: true, recursive: true })",
+    "validateManagedModPackageRegistryForMutation fs.existsSync(registryPath)",
+    "validateManagedModPackageRegistryForMutation fs.readFileSync(registryPath, \"utf8\")",
+    "writePackageRegistry fs.mkdirSync(path.dirname(registryPath), { recursive: true })",
+    "writePackageRegistry fs.writeFileSync(registryPath, `${JSON.stringify(registry, null, 2)}\\n`)"
+  ],
+  "src/mods/paths.ts": [
+    "resolveDefaultGlobalModsDirectory fs.existsSync(legacyDirectory)",
+    "resolveDefaultGlobalModsDirectory fs.existsSync(modsDirectory)"
+  ],
+  "src/mods/runtime-dependencies.ts": [
+    "ensureRuntimeDependenciesForModCache fs.mkdirSync(cacheDirectory, { recursive: true })",
+    "ensureRuntimeDependencySymlink fs.lstatSync(linkPath)",
+    "ensureRuntimeDependencySymlink fs.mkdirSync(nodeModulesDirectory, { recursive: true })",
+    "ensureRuntimeDependencySymlink fs.readlinkSync(linkPath)",
+    "ensureRuntimeDependencySymlink fs.symlinkSync(packageDirectory, linkPath, process.platform === \"win32\" ? \"junction\" : \"dir\")",
+    "ensureRuntimeDependencySymlink fs.unlinkSync(linkPath)"
+  ],
+  "src/permissions/loader.ts": ["readSettings fs.readFileSync(path, \"utf8\")"],
+  "src/permissions/sandbox-policy.ts": [
+    "canonicalizeRoot fs.existsSync(dir)",
+    "canonicalizeRoot fs.realpathSync(dir)"
+  ],
+  "src/permissions/workspace-sandbox.ts": [
+    "resolveWorkspaceSandbox fs.statSync(isolationRoot, { throwIfNoEntry: false })",
+    "resolveWorkspaceSandbox fs.statSync(root, { throwIfNoEntry: false })"
+  ],
+  "src/sandbox/availability.ts": [
+    "probe fs.existsSync(SANDBOX_EXEC_PATH)",
+    "probeBwrap child_process.spawnSync(bwrapPath, [\"--ro-bind\", \"/\", \"/\", \"--unshare-user\", \"/bin/true\"], { timeout: 5000 })",
+    "probeBwrap child_process.spawnSync(bwrapPath, [\"--version\"], { timeout: 5000 })",
+    "resolveExecutableOnPath fs.existsSync(candidate)",
+    "resolveExecutableOnPath fs.existsSync(executable)"
+  ],
+  "src/settings-manager.ts": [
+    "readJsonObjectSync fs.readFileSync(path, \"utf-8\")"
+  ],
+  "src/telemetry/sandbox-failure-reporting.ts": [
+    "readMachineSize fs.statfsSync(path)"
+  ],
+  "src/tools/impl/bash.ts": ["bash fs.rmSync(outputFile, { force: true })"],
+  "src/tools/impl/code-mode.ts": [
+    "code_mode fs.rmSync(outputFile, { force: true })"
+  ],
+  "src/tools/impl/cursor-session.ts": [
+    "ownsCursorSession fs.existsSync(join(resolveGlobalConfigDir(), \"cursor-sessions\", sessionKey, \"config.json\"))",
+    "resolveCursorWorkerPath fs.existsSync(bundled)",
+    "resolveCursorWorkerPath fs.existsSync(source)"
+  ],
+  "src/tools/impl/dispatch-timeout.ts": [
+    "readProgressTail fs.closeSync(fd)",
+    "readProgressTail fs.fstatSync(fd)",
+    "readProgressTail fs.openSync(path, \"r\")",
+    "readProgressTail fs.readSync(fd, tail, 0, tail.length, size - tail.length)"
+  ],
+  "src/tools/impl/external-llm-trace-proxy.ts": [
+    "processCapture zlib.brotliDecompressSync|zlib.gunzipSync|zlib.inflateSync(responseRaw, { maxOutputLength: MAX_TRACE_BUFFER_BYTES, })"
+  ],
+  "src/tools/impl/external-skill-workspaces.ts": [
+    "resolveExternalCodingAgentSkillRoots fs.statSync(skills, { throwIfNoEntry: false })"
+  ],
+  "src/tools/impl/memory-git-identity.ts": [
+    "ensureMemoryGitIdentityConfigFile fs.existsSync(filePath)",
+    "ensureMemoryGitIdentityConfigFile fs.existsSync(filePath)",
+    "ensureMemoryGitIdentityConfigFile fs.mkdirSync(identitiesDir, { recursive: true })",
+    "ensureMemoryGitIdentityConfigFile fs.realpathSync(filePath)",
+    "ensureMemoryGitIdentityConfigFile fs.realpathSync.native(filePath)",
+    "ensureMemoryGitIdentityConfigFile fs.renameSync(tmpPath, filePath)",
+    "ensureMemoryGitIdentityConfigFile fs.unlinkSync(tmpPath)",
+    "ensureMemoryGitIdentityConfigFile fs.writeFileSync(tmpPath, content, \"utf8\")",
+    "readWorktreeGitDir fs.existsSync(dotGitPath)",
+    "readWorktreeGitDir fs.readFileSync(dotGitPath, \"utf8\")",
+    "readWorktreeGitDir fs.statSync(dotGitPath)",
+    "resolveNativeRealpath fs.existsSync(current)",
+    "resolveNativeRealpath fs.realpathSync.native(current)"
+  ],
+  "src/tools/impl/memory.ts": [
+    "findByBasename fs.readdirSync(dir, { withFileTypes: true })",
+    "git child_process.execFileSync(\"git\", [\"-C\", dir, ...args], { encoding: \"utf8\", timeout: 5000, maxBuffer: 64 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })",
+    "memory fs.existsSync(`${fullPath}.md`)",
+    "memory fs.existsSync(fullPath)",
+    "memory fs.realpathSync(fullPath)",
+    "memory fs.realpathSync(memoryDir)",
+    "memory fs.statSync(fullPath)",
+    "readDescription fs.readFileSync(path, \"utf8\")",
+    "readIndexDescription fs.readFileSync(path, \"utf8\")",
+    "readPrefix fs.closeSync(fd)",
+    "readPrefix fs.openSync(path, \"r\")",
+    "readPrefix fs.readSync(fd, buffer, 0, bytes, 0)",
+    "renderDirectory fs.existsSync(indexPath)",
+    "renderDirectory fs.readFileSync(indexPath, \"utf8\")",
+    "renderDirectory fs.readdirSync(fullPath, { withFileTypes: true })",
+    "renderFile fs.readFileSync(fullPath, \"utf8\")",
+    "walkMtime fs.readdirSync(path, { withFileTypes: true })",
+    "walkMtime fs.statSync(path)"
+  ],
+  "src/tools/impl/monitor.ts": [
+    "append fs.appendFileSync(this.path, chunk)",
+    "append fs.readFileSync(this.path)",
+    "append fs.writeFileSync(this.path, truncatedOutput)"
+  ],
+  "src/tools/impl/native-session-capture.ts": [
+    "cleanupSpoolDirectorySync fs.rmSync(directory, { recursive: true, force: true })",
+    "scavengeStaleSpoolDirectories fs.readdirSync(tmpdir(), { withFileTypes: true })"
+  ],
+  "src/tools/impl/native-session-owner.ts": [
+    "clearNativeSessionOwnersForTests fs.rmSync(join(resolveGlobalConfigDir(), \"native-session-owners\"), { recursive: true, force: true, })",
+    "persistNativeSessionOwner fs.mkdirSync(join(path, \"..\"), { recursive: true, mode: 0o700 })",
+    "persistNativeSessionOwner fs.writeFileSync(path, JSON.stringify(scope), { flag: \"wx\", mode: 0o600 })",
+    "readNativeSessionOwner fs.readFileSync(ownerPath(source, sessionId), \"utf8\")"
+  ],
+  "src/tools/impl/opencode-server.ts": [
+    "trackProcess child_process.spawnSync(\"taskkill.exe\", [\"/pid\", String(running.pid), \"/t\", \"/f\"], { stdio: \"ignore\", windowsHide: true, timeout: 3000, })"
+  ],
+  "src/tools/impl/overflow.ts": [
+    "cleanupOldOverflowFiles fs.existsSync(overflowDir)",
+    "cleanupOldOverflowFiles fs.readdirSync(overflowDir)",
+    "cleanupOldOverflowFiles fs.statSync(filePath)",
+    "cleanupOldOverflowFiles fs.unlinkSync(filePath)",
+    "ensureOverflowDirectory fs.existsSync(overflowDir)",
+    "ensureOverflowDirectory fs.mkdirSync(overflowDir, { recursive: true })",
+    "getOverflowStats fs.existsSync(overflowDir)",
+    "getOverflowStats fs.readdirSync(overflowDir)",
+    "getOverflowStats fs.statSync(filePath)",
+    "writeOverflowFile fs.writeFileSync(filePath, scrubSecretsFromString(content, secrets), \"utf-8\")"
+  ],
+  "src/tools/impl/process_manager.ts": [
+    "appendToOutputFile fs.appendFileSync(filePath, content)",
+    "createBackgroundOutputFile fs.chmodSync(filePath, 0o600)",
+    "createBackgroundOutputFile fs.writeFileSync(filePath, \"\", { mode: 0o600 })",
+    "ensureBackgroundOutputDir fs.chmodSync(dir, 0o700)",
+    "ensureBackgroundOutputDir fs.mkdirSync(dir, { recursive: true, mode: 0o700 })",
+    "getBackgroundOutputDir fs.chmodSync(backgroundOutputDir, 0o700)",
+    "getBackgroundOutputDir fs.mkdtempSync(join(tmpdir(), `letta-background-${process.pid}-`))",
+    "scrubCompletedBackgroundOutput fs.readFileSync(processState.outputFile, \"utf8\")",
+    "scrubCompletedBackgroundOutput fs.writeFileSync(processState.outputFile, scrubSecretsFromString(content, processState.secrets ?? {}), { mode: 0o600 })"
+  ],
+  "src/tools/impl/ripgrep-manager.ts": [
+    "commandWorks child_process.spawnSync(command, [\"--version\"], { env, stdio: \"pipe\", windowsHide: true, })",
+    "downloadRipgrep fs.chmodSync(binaryPath, 0o755)",
+    "downloadRipgrep fs.existsSync(candidate)",
+    "downloadRipgrep fs.mkdirSync(extractDir, { recursive: true })",
+    "downloadRipgrep fs.mkdirSync(toolsDir, { recursive: true })",
+    "downloadRipgrep fs.renameSync(extractedBinary, binaryPath)",
+    "downloadRipgrep fs.rmSync(archivePath, { force: true })",
+    "downloadRipgrep fs.rmSync(extractDir, { recursive: true, force: true })",
+    "findBinaryRecursively fs.readdirSync(currentDir, { withFileTypes: true })",
+    "getRipgrepPath fs.existsSync(bundledPath)",
+    "getRipgrepPath fs.existsSync(managedPath)",
+    "getWindowsTarCommand fs.existsSync(systemTar)",
+    "runExtractionCommand child_process.spawnSync(command, args, { stdio: \"pipe\", windowsHide: true })"
+  ],
+  "src/tools/impl/shell-env.ts": [
+    "ensureLettaShimDir fs.mkdirSync(shimDir, { recursive: true })",
+    "ensureLettaShimDir fs.writeFileSync(cmdPath, `@echo off\\r\\n${quotedCommand} ${quotedArgs} %*\\r\\n`)",
+    "ensureLettaShimDir fs.writeFileSync(shimPath, `#!/bin/sh\\n${electronEnv}exec ${commandWithArgs} \"$@\"\\n`, { mode: 0o755 })"
+  ],
+  "src/tools/impl/shell-launchers.ts": [
+    "shellCandidateExists fs.lstatSync(candidate)"
+  ],
+  "src/tools/impl/skill.ts": [
+    "getMemorySkillsDirs fs.existsSync(scopedMemoryDir)",
+    "walk fs.readdirSync(directory, { withFileTypes: true })"
+  ],
+  "src/tools/impl/task-transcript.ts": [
+    "openTaskProgressLog fs.writeFileSync(eventsFile, \"\", { mode: 0o600, flag: \"a\" })"
+  ],
+  "src/tools/impl/watch-pr.ts": [
+    "resumedChanges fs.readFileSync(path, \"utf8\")",
+    "saveSnapshot fs.mkdirSync(dirname(path), { recursive: true })",
+    "saveSnapshot fs.renameSync(temporary, path)",
+    "saveSnapshot fs.rmSync(path, { force: true })",
+    "saveSnapshot fs.rmSync(temporary, { force: true })",
+    "saveSnapshot fs.writeFileSync(temporary, JSON.stringify({ savedAt: Date.now(), snapshot: compact }), { mode: 0o600 })",
+    "watch_pr fs.rmSync(outputFile, { force: true })"
+  ],
+  "src/tools/impl/workflow.ts": [
+    "workflow fs.readFileSync(resolve(getCurrentWorkingDirectory(), args.scriptPath), \"utf8\")"
+  ],
+  "src/tools/runtime-script.ts": [
+    "cleanup fs.rmSync(tempDir, { recursive: true, force: true })",
+    "createTempRuntimeScriptCommand fs.mkdtempSync(join(tmpdir(), \"letta-runtime-script-\"))",
+    "createTempRuntimeScriptCommand fs.writeFileSync(scriptPath, script, \"utf8\")"
+  ],
+  "src/tools/workflow/journal.ts": [
+    "appendJournalEntry fs.appendFileSync(journalPath, `${JSON.stringify(entry)}\\n`, { mode: FILE_MODE, })",
+    "createExecutionDir fs.mkdirSync(executionDir, { recursive: true, mode: DIR_MODE })",
+    "createExecutionDir fs.writeFileSync(join(executionDir, \"args.json\"), JSON.stringify(args, null, 2), { mode: FILE_MODE })",
+    "createExecutionDir fs.writeFileSync(scriptPath, script, { mode: FILE_MODE })"
+  ],
+  "src/tools/workflow/sdk-loader.ts": [
+    "packageEntry fs.readFileSync(join(packageDir, \"package.json\"), \"utf8\")",
+    "packageVersion fs.readFileSync(join(dir, \"package.json\"), \"utf8\")",
+    "preferRunningCliForSubagents fs.existsSync(entry)",
+    "probeInstalledSdkDirs fs.existsSync(join(candidate, \"package.json\"))"
+  ],
+  "src/updater/auto-update.ts": [
+    "acquireUpdateLock fs.mkdirSync(dirname(lockPath), { recursive: true })",
+    "canWritePath fs.accessSync(path, constants.W_OK)",
+    "getResolvedEntrypoint fs.realpathSync(argv)",
+    "readUpdateLockOwner fs.readFileSync(lockPath, \"utf8\")",
+    "readUpdateLockOwner fs.statSync(lockPath)",
+    "release fs.readFileSync(lockPath, \"utf8\")",
+    "release fs.unlinkSync(lockPath)",
+    "removeQuietly fs.unlinkSync(path)",
+    "takeOverStaleLock fs.linkSync(asidePath, lockPath)",
+    "takeOverStaleLock fs.readFileSync(asidePath, \"utf8\")",
+    "takeOverStaleLock fs.renameSync(lockPath, asidePath)",
+    "tryCreateUpdateLock fs.closeSync(fd)",
+    "tryCreateUpdateLock fs.openSync(lockPath, \"wx\", 0o600)",
+    "tryCreateUpdateLock fs.writeSync(fd, contents)"
+  ],
+  "src/usage/run-budget.ts": [
+    "publish fs.writeFileSync(file, `${JSON.stringify(report)}\\n`)"
+  ],
+  "src/utils/checkout-readiness.ts": [
+    "resolveCheckoutPath fs.realpathSync(parent)",
+    "startCheckout fs.existsSync(join(entry.path, \".git\"))",
+    "startCheckout fs.existsSync(join(key, \".git\"))"
+  ],
+  "src/utils/debug.ts": [
+    "ensureDir fs.existsSync(this.agentDir)",
+    "ensureDir fs.mkdirSync(this.agentDir, { recursive: true })",
+    "getTail fs.existsSync(this.logPath)",
+    "getTail fs.readFileSync(this.logPath, \"utf8\")",
+    "printDebugLine fs.appendFileSync(debugFile, line, { encoding: \"utf8\" })",
+    "pruneOldSessions fs.existsSync(this.agentDir)",
+    "pruneOldSessions fs.readdirSync(this.agentDir)",
+    "pruneOldSessions fs.unlinkSync(join(this.agentDir, file))",
+    "writeRaw fs.appendFileSync(this.logPath, line, { encoding: \"utf8\" })"
+  ],
+  "src/utils/disk-reserve.ts": [
+    "device fs.existsSync(candidate)",
+    "device fs.statSync(candidate)",
+    "release fs.unlinkSync(this.path)",
+    "update fs.closeSync(fd)",
+    "update fs.existsSync(this.path)",
+    "update fs.mkdirSync(dirname(this.path), { recursive: true })",
+    "update fs.openSync(this.path, \"wx\", 0o600)",
+    "update fs.unlinkSync(this.path)",
+    "update fs.writeSync(fd, chunk, 0, Math.min(remaining, chunk.length))"
+  ],
+  "src/utils/fs.ts": [
+    "exists fs.existsSync(path)",
+    "mkdir fs.chmodSync(path, options.mode)",
+    "mkdir fs.mkdirSync(path, options)",
+    "readFile fs.readFileSync(path, { encoding: \"utf-8\" })",
+    "writeFile fs.chmodSync(dir, options.directoryMode)",
+    "writeFile fs.chmodSync(path, options.mode)",
+    "writeFile fs.existsSync(dir)",
+    "writeFile fs.mkdirSync(dir, { recursive: true, mode: options?.directoryMode })",
+    "writeFile fs.writeFileSync(path, content, { encoding: \"utf-8\", flush: true, mode: options?.mode, })"
+  ],
+  "src/utils/image-resize.magick.ts": [
+    "compressToFitByteLimit child_process.execSync(`magick \"${tempInput}\" -quality ${quality} \"${tempOutput}\"`, { stdio: \"ignore\", })",
+    "compressToFitByteLimit child_process.execSync(`magick \"${tempInput}\" -resize ${scaledWidth}x${scaledHeight} -quality 70 \"${tempOutput}\"`, { stdio: \"ignore\", })",
+    "compressToFitByteLimit fs.readFileSync(tempOutput)",
+    "compressToFitByteLimit fs.readFileSync(tempOutput)",
+    "compressToFitByteLimit fs.unlinkSync(tempInput)",
+    "compressToFitByteLimit fs.unlinkSync(tempOutput)",
+    "compressToFitByteLimit fs.unlinkSync(tempOutput)",
+    "compressToFitByteLimit fs.writeFileSync(tempInput, buffer)",
+    "getImageDimensions child_process.execSync(`magick identify -format \"%w %h %m\" \"${tempInput}\"`, { encoding: \"utf-8\", })",
+    "getImageDimensions fs.unlinkSync(tempInput)",
+    "getImageDimensions fs.writeFileSync(tempInput, buffer)",
+    "resizeImageIfNeeded child_process.execSync(`magick \"${tempInput}\" \"${tempOutput}\"`, { stdio: \"ignore\", })",
+    "resizeImageIfNeeded child_process.execSync(`magick \"${tempInput}\" -resize ${MAX_IMAGE_WIDTH}x${MAX_IMAGE_HEIGHT}> \"${tempOutput}.png\"`, { stdio: \"ignore\", })",
+    "resizeImageIfNeeded child_process.execSync(`magick \"${tempInput}\" -resize ${MAX_IMAGE_WIDTH}x${MAX_IMAGE_HEIGHT}> -quality 85 \"${tempOutput}.jpg\"`, { stdio: \"ignore\", })",
+    "resizeImageIfNeeded fs.readFileSync(`${tempOutput}.jpg`)",
+    "resizeImageIfNeeded fs.readFileSync(`${tempOutput}.png`)",
+    "resizeImageIfNeeded fs.readFileSync(tempOutput)",
+    "resizeImageIfNeeded fs.unlinkSync(`${tempOutput}.jpg`)",
+    "resizeImageIfNeeded fs.unlinkSync(`${tempOutput}.png`)",
+    "resizeImageIfNeeded fs.unlinkSync(tempInput)",
+    "resizeImageIfNeeded fs.unlinkSync(tempOutput)",
+    "resizeImageIfNeeded fs.writeFileSync(tempInput, buffer)"
+  ],
+  "src/utils/image-resize.ts": [
+    "resolveImageWorkerPath fs.existsSync(bundledWorkerPath)",
+    "resolveImageWorkerPath fs.existsSync(sourceWorkerPath)"
+  ],
+  "src/utils/process-liveness.ts": [
+    "getProcessCommand child_process.execFileSync(\"ps\", [\"-p\", String(pid), \"-o\", \"command=\"], { encoding: \"utf-8\", timeout: 1000, stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })",
+    "getProcessStartTimeSync child_process.execFileSync(command, args, { ...(env ? { env } : {}), encoding: \"utf-8\", timeout, stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })"
+  ],
+  "src/utils/rename-sync-with-retry.ts": [
+    "renameSyncWithRetry Atomics.wait(sleeper, 0, 0, 10 * (attempt + 1))"
+  ],
+  "src/utils/repository-checkout.ts": [
+    "withRepositoryCheckout fs.existsSync(directory)"
+  ],
+  "src/utils/secrets-store.ts": [
+    "readFileBackedLocalSecrets fs.existsSync(filePath)",
+    "readFileBackedLocalSecrets fs.readFileSync(filePath, \"utf8\")",
+    "writeFileBackedLocalSecrets fs.mkdirSync(dirname(filePath), { mode: 0o700, recursive: true })",
+    "writeFileBackedLocalSecrets fs.writeFileSync(filePath, `${JSON.stringify({ secrets }, null, 2)}\\n`, { encoding: \"utf8\", flush: true, mode: 0o600, })"
+  ],
+  "src/utils/settings-path.ts": [
+    "canonicalize fs.realpathSync.native(absolutePath)"
+  ],
+  "src/utils/startup-log-boundary.ts": [
+    "sealStartupLogs fs.writeSync(1, bytes, offset, bytes.length - offset)"
+  ],
+  "src/utils/subagent-stdout-failure.ts": [
+    "reportSubagentStdoutLoss fs.writeSync(2, `${SUBAGENT_STDOUT_LOST_MARKER}${suffix}\\n`)"
+  ],
+  "src/utils/tui-perf.ts": [
+    "flushTuiPerfTelemetry fs.appendFileSync(filePath, `${JSON.stringify({ ts: new Date().toISOString(), event: \"tui_activity\", window_ms: windowMs, totals, buckets, })}\\n`, { encoding: \"utf8\" })",
+    "flushTuiPerfTelemetry fs.mkdirSync(dir, { recursive: true })"
+  ],
+  "src/utils/variables-store.ts": [
+    "mutate fs.mkdirSync(getLocalBackendStorageDir(), { recursive: true, mode: 0o700 })",
+    "mutate fs.writeFileSync(localPath(resolved), `${JSON.stringify(values, null, 2)}\\n`, { mode: 0o600, })",
+    "readLocal fs.readFileSync(localPath(id), \"utf8\")"
+  ],
+  "src/websocket/listen-log.ts": [
+    "appendLine fs.appendFileSync(this.path, line, { encoding: \"utf8\" })",
+    "ensureDir fs.existsSync(this.dir)",
+    "ensureDir fs.mkdirSync(this.dir, { recursive: true })",
+    "pruneOldLogs fs.existsSync(dir)",
+    "pruneOldLogs fs.readdirSync(dir)",
+    "pruneOldLogs fs.unlinkSync(join(dir, file))",
+    "rotate fs.existsSync(this.path)"
+  ],
+  "src/websocket/listener/commands/memory.ts": [
+    "handleListMemoryCommand fs.existsSync(join(memoryRoot, \".git\"))",
+    "handleListMemoryCommand fs.existsSync(join(memoryRoot, \".git\"))",
+    "handleListMemoryCommand fs.statSync(node.fullPath)",
+    "handleMemoryProtocolCommand fs.existsSync(join(memoryRoot, \".git\"))",
+    "handleMemoryProtocolCommand fs.existsSync(join(memoryRoot, \".git\"))",
+    "handleMemoryProtocolCommand fs.existsSync(join(memoryRoot, \".git\"))",
+    "handleMemoryProtocolCommand fs.existsSync(join(memoryRoot, \".git\"))",
+    "handleMemoryProtocolCommand fs.existsSync(join(memoryRoot, \".git\"))",
+    "handleMemoryProtocolCommand fs.existsSync(join(memoryRoot, \".git\"))",
+    "removeIfPresent fs.existsSync(absolutePath)"
+  ],
+  "src/websocket/listener/commands/skills-agents.ts": [
+    "handleSkillCommand fs.existsSync(linkPath)",
+    "handleSkillCommand fs.existsSync(linkPath)",
+    "handleSkillCommand fs.existsSync(parsed.skill_path)",
+    "handleSkillCommand fs.existsSync(skillMdPath)",
+    "handleSkillCommand fs.lstatSync(linkPath)",
+    "handleSkillCommand fs.lstatSync(linkPath)",
+    "handleSkillCommand fs.mkdirSync(globalSkillsDir, { recursive: true })",
+    "handleSkillCommand fs.rmdirSync(linkPath)",
+    "handleSkillCommand fs.rmdirSync(linkPath)",
+    "handleSkillCommand fs.symlinkSync(parsed.skill_path, linkPath, linkType)",
+    "handleSkillCommand fs.unlinkSync(linkPath)",
+    "handleSkillCommand fs.unlinkSync(linkPath)"
+  ],
+  "src/websocket/listener/durable-file-lock.ts": [
+    "acquireDurableFileLock Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, milliseconds)",
+    "acquireDurableFileLock fs.chmodSync(parent, 0o700)",
+    "acquireDurableFileLock fs.linkSync(lockPath, legacyMarkerPath)",
+    "acquireDurableFileLock fs.mkdirSync(parent, { recursive: true, mode: 0o700 })",
+    "acquireDurableFileLock fs.rmSync(candidatePath, { recursive: true, force: true })",
+    "acquireDurableFileLock fs.unlinkSync(installingOwner)",
+    "acquireDurableFileLock fs.unlinkSync(ownPath)",
+    "finishLegacyRecovery fs.unlinkSync(legacyMarkerPath)",
+    "finishLegacyRecovery fs.unlinkSync(legacyOwnerPath)",
+    "finishLegacyRecovery fs.unlinkSync(lockPath)",
+    "fsyncDirectory fs.closeSync(fd)",
+    "fsyncDirectory fs.fsyncSync(fd)",
+    "fsyncDirectory fs.openSync(path, \"r\")",
+    "getProcessStart fs.readFileSync(`/proc/${pid}/stat`, \"utf8\")",
+    "installCandidateDirectory fs.linkSync(candidateOwnerPath, installedOwnerPath)",
+    "installCandidateDirectory fs.linkSync(candidateOwnerPath, installingOwnerPath)",
+    "installCandidateDirectory fs.mkdirSync(lockPath, { mode: 0o700 })",
+    "installCandidateDirectory fs.readdirSync(candidatePath)",
+    "installCandidateDirectory fs.readdirSync(lockPath)",
+    "installCandidateDirectory fs.rmdirSync(candidatePath)",
+    "installCandidateDirectory fs.unlinkSync(candidateOwnerPath)",
+    "installCandidateDirectory fs.unlinkSync(installingOwnerPath)",
+    "installCandidateDirectory fs.unlinkSync(installingOwnerPath)",
+    "pathIdentity fs.lstatSync(path, { bigint: true })",
+    "prepareCandidate fs.closeSync(fd)",
+    "prepareCandidate fs.fsyncSync(fd)",
+    "prepareCandidate fs.mkdirSync(candidatePath, { mode: 0o700 })",
+    "prepareCandidate fs.openSync(ownerPath, \"r+\")",
+    "prepareCandidate fs.rmSync(candidatePath, { recursive: true, force: true })",
+    "prepareCandidate fs.writeFileSync(ownerPath, JSON.stringify(owner), { mode: 0o600, flag: \"wx\", })",
+    "readOwnerDirectory fs.closeSync(fd)",
+    "readOwnerDirectory fs.fstatSync(fd)",
+    "readOwnerDirectory fs.lstatSync(join(lockPath, INSTALLING_OWNER_NAME), { bigint: true })",
+    "readOwnerDirectory fs.lstatSync(join(lockPath, stableName), { bigint: true, })",
+    "readOwnerDirectory fs.openSync(firstPath, \"r\")",
+    "readOwnerDirectory fs.readSync(fd, bytes, 0, bytes.length, 0)",
+    "readOwnerDirectory fs.readdirSync(lockPath)",
+    "readOwnerFile fs.closeSync(fd)",
+    "readOwnerFile fs.fstatSync(fd)",
+    "readOwnerFile fs.openSync(path, \"r\")",
+    "readOwnerFile fs.readSync(fd, bytes, 0, bytes.length, 0)",
+    "removeDeadOwner fs.unlinkSync(ownerPath)",
+    "removeDirectoryIfEmpty fs.rmdirSync(path)",
+    "run child_process.execFileSync(executable, args, { ...options, encoding: \"utf8\", windowsHide: true, })",
+    "sameFile fs.lstatSync(first)",
+    "sameFile fs.lstatSync(second)",
+    "sweepDeadCandidates fs.readdirSync(parent, { withFileTypes: true })",
+    "sweepDeadCandidates fs.rmSync(candidatePath, { recursive: true, force: true })",
+    "sweepDeadCandidates fs.rmSync(candidatePath, { recursive: true, force: true })"
+  ],
+  "src/websocket/listener/input-disposition.ts": [
+    "prepareStateDirectory fs.chmodSync(dir, 0o700)",
+    "prepareStateDirectory fs.mkdirSync(dir, { recursive: true, mode: 0o700 })",
+    "readDurableStore fs.existsSync(path)",
+    "readDurableStore fs.readFileSync(path, \"utf8\")",
+    "readDurableStore fs.statSync(path)",
+    "writeDurableStore fs.closeSync(fd)",
+    "writeDurableStore fs.fsyncSync(fd)",
+    "writeDurableStore fs.openSync(temporaryPath, \"r+\")",
+    "writeDurableStore fs.unlinkSync(temporaryPath)",
+    "writeDurableStore fs.writeFileSync(temporaryPath, serialized, { mode: 0o600, flag: \"wx\" })"
+  ],
+  "src/websocket/listener/interrupted-turn-input-ownership.ts": [
+    "listInterruptedTurnMainSnapshot fs.readdirSync(directory)"
+  ],
+  "src/websocket/listener/interrupted-turn-storage.ts": [
+    "writeInterruptedTurnRecordFile fs.writeFileSync(temporary, JSON.stringify(record), { mode: 0o600, flush: true, })"
+  ],
+  "src/websocket/listener/memfs-sync.ts": [
+    "removeRefusedCheckout child_process.execFileSync(\"git\", [\"-C\", checkout, \"remote\", \"get-url\", \"origin\"], { encoding: \"utf8\", timeout: 5000, stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })"
+  ],
+  "src/websocket/listener/org-credentials.ts": [
+    "readFallback fs.existsSync(path)",
+    "readFallback fs.readFileSync(path, \"utf8\")",
+    "save fs.chmodSync(dirname(path), 0o700)",
+    "save fs.chmodSync(path, 0o600)",
+    "save fs.mkdirSync(dirname(path), { mode: 0o700, recursive: true })",
+    "save fs.writeFileSync(path, `${JSON.stringify(all, null, 2)}\\n`, { encoding: \"utf8\", mode: 0o600, })"
+  ],
+  "src/websocket/listener/outbound-wire.ts": [
+    "writeWirePerfFile fs.appendFileSync(filePath, `${JSON.stringify(record)}\\n`, { encoding: \"utf8\", })",
+    "writeWirePerfFile fs.mkdirSync(dir, { recursive: true })"
+  ],
+  "src/websocket/listener/recovery-lineage-sidecar.ts": [
+    "list fs.readFileSync(join(params.directory, file), \"utf8\")",
+    "list fs.readdirSync(params.directory)",
+    "list fs.rmSync(join(params.directory, file), { force: true })",
+    "list fs.statSync(join(params.directory, file))",
+    "list fs.statSync(join(params.directory, file))",
+    "read fs.readFileSync(path(agentId, conversationId, lineageId), \"utf8\")",
+    "remove fs.rmSync(path(sidecar.agentId, sidecar.conversationId, sidecar.lineageId), { force: true, })",
+    "removeMalformedOrphan fs.existsSync(join(params.directory, mainFile))",
+    "removeMalformedOrphan fs.rmSync(join(params.directory, file), { force: true })",
+    "write fs.mkdirSync(params.directory, { recursive: true, mode: 0o700 })",
+    "write fs.rmSync(temporary, { force: true })",
+    "write fs.writeFileSync(temporary, JSON.stringify(sidecar), { mode: 0o600, flush: true, })"
+  ],
+  "src/websocket/listener/remote-settings-lock.ts": [
+    "attemptAcquireLockSync fs.mkdirSync(path.dirname(lockPath), { recursive: true })",
+    "cleanupRecoveryClaimsSync fs.rmSync(getRecoveryClaimPath(lockPath, staleToken, depth), { force: true, })",
+    "createInitializedTokenLinkSync fs.linkSync(candidatePath, targetPath)",
+    "createInitializedTokenLinkSync fs.rmSync(candidatePath, { force: true })",
+    "createInitializedTokenLinkSync fs.writeFileSync(candidatePath, ownerToken, { flag: \"wx\" })",
+    "getRecoverableLockTokenSync fs.readFileSync(lockPath, \"utf-8\")",
+    "reclaimAbandonedLockSync fs.readFileSync(handle.lockPath, \"utf-8\")",
+    "reclaimAbandonedLockSync fs.rmSync(handle.lockPath, { force: true })",
+    "recoverStaleLockSync fs.readFileSync(claimPath, \"utf-8\")",
+    "recoverStaleLockSync fs.readFileSync(lockPath, \"utf-8\")",
+    "recoverStaleLockSync fs.rmSync(lockPath, { force: true })",
+    "releaseRemoteSettingsLockSync fs.readFileSync(handle.lockPath, \"utf-8\")",
+    "releaseRemoteSettingsLockSync fs.rmSync(handle.lockPath, { force: true })"
+  ],
+  "src/websocket/listener/remote-settings.ts": [
+    "cleanupCwdRepairJournals fs.rmSync(journal.path, { force: true })",
+    "loadLegacyCwdCache fs.existsSync(legacyPath)",
+    "loadLegacyCwdCache fs.readFileSync(legacyPath, \"utf-8\")",
+    "loadRemoteSettings fs.existsSync(settingsPath)",
+    "loadRemoteSettings fs.readFileSync(settingsPath, \"utf-8\")",
+    "persistPendingRemoteSettings fs.renameSync(tempPath, settingsPath)",
+    "persistRemoteSettingsSync fs.renameSync(tempPath, settingsPath)",
+    "persistRemoteSettingsSync fs.rmSync(tempPath, { force: true })",
+    "persistRemoteSettingsSync fs.writeFileSync(tempPath, JSON.stringify(settings, null, 2))",
+    "readCurrentRemoteSettingsSync fs.readFileSync(settingsPath, \"utf-8\")",
+    "readCwdRepairJournals fs.readFileSync(journalPath, \"utf-8\")",
+    "readCwdRepairJournals fs.readdirSync(directory)",
+    "writeCwdRepairJournal fs.mkdirSync(path.dirname(settingsPath), { recursive: true })",
+    "writeCwdRepairJournal fs.renameSync(tempPath, journalPath)",
+    "writeCwdRepairJournal fs.rmSync(tempPath, { force: true })",
+    "writeCwdRepairJournal fs.writeFileSync(tempPath, JSON.stringify({ cwdDeletes, id }, null, 2))"
+  ],
+  "src/websocket/listener/state/legacy-turn-files.ts": [
+    "mainExists fs.existsSync(destination)",
+    "persist fs.rmSync(temporary, { force: true })",
+    "prepare fs.mkdirSync(directory, { recursive: true, mode: 0o700 })",
+    "readRecord fs.readFileSync(path(agentId, conversationId), \"utf8\")",
+    "readRecordOrThrow fs.readFileSync(file, \"utf8\")",
+    "removeMain fs.readFileSync(destination, \"utf8\")",
+    "removeMain fs.unlinkSync(destination)",
+    "removeMain fs.writeFileSync(destination, evidence, { mode: 0o600, flush: true, })",
+    "removeRecordFile fs.rmSync(recordPath, { force: true })",
+    "write fs.mkdirSync(directory, { recursive: true, mode: 0o700 })",
+    "write fs.rmSync(temporary, { force: true })",
+    "write fs.writeFileSync(temporary, JSON.stringify(record), { mode: 0o600, flush: true, })"
+  ],
+  "src/websocket/terminal-handler.ts": [
+    "getDefaultShell fs.existsSync(candidate)"
+  ]
+}

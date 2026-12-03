@@ -12,6 +12,7 @@ import {
 } from "@/app-server-client";
 import {
   type AgentSandboxOptions,
+  CloudSandboxAccessDeniedError,
   ComputerResolutionError,
   type EnvironmentConnection,
   getEnvironmentConnection,
@@ -454,6 +455,7 @@ export async function launchRemoteExternalCodingAgent(
   let environmentId = "";
   let supportsSteering = false;
   let usesHarnessField = false;
+  let supportsReasoningEffort = false;
   const resolveComputer = deps.resolveComputer ?? resolveExternalWorkerComputer;
   function configureComputer(resolved: {
     connectionId: string;
@@ -467,6 +469,13 @@ export async function launchRemoteExternalCodingAgent(
         resolved.environment.metadata?.lettaCodeVersion ?? "",
         "0.34.40",
       ) ?? -1) >= 0;
+    supportsReasoningEffort =
+      resolved.environment.metadata?.launch_subagent_reasoning_effort ===
+        true ||
+      (compareSemver(
+        resolved.environment.metadata?.lettaCodeVersion ?? "",
+        "0.34.84",
+      ) ?? -1) >= 0;
     connectionId = resolved.connectionId;
     deviceId = resolved.environment.deviceId;
     environmentId = resolved.environment.id;
@@ -479,6 +488,8 @@ export async function launchRemoteExternalCodingAgent(
     );
     if (outdated) return fail("outdated_computer", outdated);
   } catch (error) {
+    if (error instanceof CloudSandboxAccessDeniedError)
+      return { success: false, error: errorMessage(error) };
     const resolutionError =
       error instanceof ComputerResolutionError ? error : undefined;
     return fail(
@@ -540,7 +551,9 @@ export async function launchRemoteExternalCodingAgent(
         prompt: launchPrompt,
         description: params.description,
         ...(params.model ? { model: params.model } : {}),
-        reasoning_effort: params.reasoningEffort,
+        ...(supportsReasoningEffort && params.reasoningEffort
+          ? { reasoning_effort: params.reasoningEffort }
+          : {}),
         ...(params.mcp ? { mcp: params.mcp } : {}),
         ...((type === "claude-code" ||
           type === "codex" ||
@@ -804,7 +817,11 @@ export async function sendRemoteExternalCodingAgentMessage(
   try {
     return await deliverRemoteExternalCodingAgentMessage(params, deps);
   } catch (error) {
-    if (error instanceof WorkerSandboxExpiredError) throw error;
+    if (
+      error instanceof WorkerSandboxExpiredError ||
+      error instanceof CloudSandboxAccessDeniedError
+    )
+      throw error;
     const target = parseExternalCodingAgentId(params.agentId);
     reportExternalWorkerLaunchFailure({
       stage:
