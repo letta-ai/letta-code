@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { theme as piTheme } from "@earendil-works/pi-coding-agent/dist/modes/interactive/theme/theme.js";
 import { TuiAltScreen } from "@earendil-works/pi-tui";
 import { TuiVirtualTerminal } from "@/test-utils/tui-virtual-terminal";
+import { ComposerEditor } from "@/tui/composer";
 import { rawDiff, toolPanel } from "@/tui/tools";
 
 const tui = new TuiAltScreen(new TuiVirtualTerminal());
@@ -137,4 +138,13 @@ test("multi-file patch names each path in its header", () => {
   expect(panel("ApplyPatch", { input }, "done")).toContain(
     "Patch 2 files (demo.ts, new.ts)",
   );
+});
+
+test("collapsed shell and generic panels resolve the application expand binding", () => {
+  new ComposerEditor(tui, async () => []);
+  const output = Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n");
+  for (const name of ["Bash", "OtherTool"])
+    expect(panel(name, { command: "ls" }, output)).toContain(
+      "ctrl+o to expand",
+    );
 });

@@ -60,6 +60,7 @@
     },
   },
   "patchedDependencies": {
+    "@letta-ai/letta-agent-sdk@0.8.38": "patches/@letta-ai%2Fletta-agent-sdk@0.8.38.patch",
     "@earendil-works/pi-coding-agent@1.7.0": "patches/@earendil-works%2Fpi-coding-agent@1.7.0.patch",
     "@earendil-works/pi-ai@1.6.0": "patches/@earendil-works%2Fpi-ai@1.6.0.patch",
   },
