@@ -1,4 +1,5 @@
 import type { SubagentResult } from "@/agent/subagents";
+import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import {
   getCurrentWorkingDirectory,
   getRuntimeActingUserAttribution,
@@ -38,21 +39,24 @@ export function trackExternalFollowupCompletion(args: {
   completion: Promise<SubagentResult>;
   firstModelOutput?: Promise<void>;
   sessionPersistsStatus?: boolean;
+  lifecycle?: SubagentLifecycle;
   interrupt: () => Promise<void>;
   captureReservation?: NativeSessionCaptureReservation;
   toolCallId?: string;
+  persistedWorkerSessionId?: string;
   publishResult?: boolean;
   emitCompletionNotification?: boolean;
   claimsParentRuntime?: boolean;
 }): SpawnBackgroundSubagentTaskResult {
   return spawnBackgroundSubagentTask({
+    lifecycle: args.lifecycle,
     openPersistence:
-      args.publishResult || args.sessionPersistsStatus
+      args.publishResult || args.sessionPersistsStatus || args.lifecycle
         ? undefined
         : () =>
             openExternalResumePersistence(
               args.parentScope.conversationId,
-              args.agentId,
+              args.persistedWorkerSessionId ?? args.agentId,
               args.parentScope.actingUserId === undefined
                 ? getRuntimeActingUserAttribution()
                 : args.parentScope.actingUserId,

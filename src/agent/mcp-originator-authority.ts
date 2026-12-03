@@ -93,12 +93,12 @@ function expired(at: number) {
 }
 
 function mergeSnapshot(state: Authority, disk: Map<string, AuthorityRecord>) {
+  for (const [id, record] of disk) {
+    if (expired(record.updatedAtMs)) disk.delete(id);
+  }
   for (const [id, record] of state.records) {
     if (!expired(record.updatedAtMs))
       disk.set(id, mergeRecords(record, disk.get(id)));
-  }
-  for (const [id, record] of disk) {
-    if (expired(record.updatedAtMs)) disk.delete(id);
   }
   return disk;
 }

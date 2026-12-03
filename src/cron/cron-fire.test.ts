@@ -2,7 +2,12 @@ import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { addTask, deleteTask, getTask, pauseTask } from "./cron-file";
+import {
+  addTask,
+  deleteTask,
+  getTask,
+  pauseTask,
+} from "./cron-file.test-helpers";
 import {
   type CronOccurrence,
   type CronOccurrenceLog,

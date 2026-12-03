@@ -96,7 +96,7 @@ test("a detached listener child uses its persisted parent for vaults, MCP, and s
         { key: "TEST_VARIABLE", value: "fixture" },
       ]);
       expect(await getMcpScopeAgentId(conversationId)).toBe(agentId);
-      expect(getShellEnv()).toMatchObject({
+      expect(await getShellEnv()).toMatchObject({
         AGENT_ID: agentId,
         LETTA_AGENT_ID: agentId,
       });

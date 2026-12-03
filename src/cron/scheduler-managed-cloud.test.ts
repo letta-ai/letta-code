@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import path from "node:path";
-import { addTask, getTask } from "@/cron/cron-file";
+import { addTask, getTask } from "@/cron/cron-file.test-helpers";
 import {
   isSchedulerRunning,
   runCronTaskNow,

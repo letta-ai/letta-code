@@ -1,4 +1,14 @@
-import { mkdirSync, writeFileSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { constants } from "node:fs";
+import {
+  access,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -30,6 +40,7 @@ import {
 import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
+import { singleFlight, waitWithSignal } from "@/utils/single-flight";
 import { LISTENER_CONNECTION_ENV } from "@/utils/subagent-launch-marker";
 import { applyMemoryGitIdentityEnv } from "./memory-git-identity";
 import { getRipgrepBinDir } from "./ripgrep-manager.js";
@@ -45,6 +56,8 @@ function getPackageNodeModulesDir(): string | undefined {
     return undefined;
   }
 }
+
+const packageNodeModulesDir = getPackageNodeModulesDir();
 
 function shellPathDelimiter(): string {
   return process.platform === "win32" ? ";" : path.delimiter;
@@ -126,6 +139,13 @@ export function resolveLettaInvocation(
   }
 
   const scriptPath = argv[1] || "";
+  if (argv[0] === execPath && /(?:^|[/\\])letta\.js$/.test(scriptPath)) {
+    return {
+      command: execPath,
+      args: [resolveEntryScriptPath(scriptPath, cwd)],
+    };
+  }
+
   if (scriptPath && isDevLettaEntryScript(scriptPath, cwd)) {
     const resolvedScriptPath = resolveEntryScriptPath(scriptPath, cwd);
     const runtimeName = path.basename(execPath).toLowerCase();
@@ -162,44 +182,83 @@ export function getLettaShimDir(env: NodeJS.ProcessEnv = process.env): string {
   return path.join(tmpdir(), SHELL_SHIM_DIR_NAME);
 }
 
-export function ensureLettaShimDir(
+const pendingShims = new Map<string, Promise<string>>();
+let installedShim: { file: string; stamp: string } | undefined;
+
+async function shimStamp(file: string): Promise<string> {
+  if (process.platform !== "win32") await access(file, constants.X_OK);
+  const info = await stat(file, { bigint: true });
+  return [
+    info.dev,
+    info.ino,
+    info.mode,
+    info.mtimeNs,
+    info.ctimeNs,
+    info.size,
+  ].join(":");
+}
+
+async function publishShim(
+  shimDir: string,
+  file: string,
+  content: string,
+  signal: AbortSignal,
+): Promise<string> {
+  const stamp = await shimStamp(file).catch(() => "");
+  if (installedShim?.file === file && installedShim.stamp === stamp)
+    return shimDir;
+  if (
+    stamp &&
+    (await readFile(file, { encoding: "utf8", signal }).catch(() => null)) ===
+      content
+  ) {
+    installedShim = { file, stamp };
+    return shimDir;
+  }
+  await mkdir(shimDir, { recursive: true });
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, content, { flag: "wx", mode: 0o755, signal });
+    const newStamp = await shimStamp(temporary);
+    signal.throwIfAborted();
+    await rename(temporary, file);
+    installedShim = { file, stamp: newStamp };
+    return shimDir;
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+export async function ensureLettaShimDir(
   invocation: LettaInvocation,
   electronExecPath: string | undefined = process.versions.electron
     ? process.execPath
     : undefined,
-): string | null {
+): Promise<string | null> {
   if (!invocation.command) return null;
 
-  const shimDir = getLettaShimDir();
-  mkdirSync(shimDir, { recursive: true });
-
-  if (process.platform === "win32") {
-    const cmdPath = path.join(shimDir, "letta.cmd");
-    const quotedCommand = `"${invocation.command.replaceAll('"', '""')}"`;
-    const quotedArgs = invocation.args
-      .map((arg) => `"${arg.replaceAll('"', '""')}"`)
+  const win = process.platform === "win32";
+  let content: string;
+  if (win) {
+    const quote = (arg: string) => `"${arg.replaceAll('"', '""')}"`;
+    content = `@echo off\r\n${quote(invocation.command)} ${invocation.args.map(quote).join(" ")} %*\r\n`;
+  } else {
+    const command = [invocation.command, ...invocation.args]
+      .map(shellEscape)
       .join(" ");
-    writeFileSync(
-      cmdPath,
-      `@echo off\r\n${quotedCommand} ${quotedArgs} %*\r\n`,
-    );
-    return shimDir;
+    const electronEnv =
+      invocation.command === electronExecPath
+        ? "export ELECTRON_RUN_AS_NODE=1\n"
+        : "";
+    content = `#!/bin/sh\n${electronEnv}exec ${command} "$@"\n`;
   }
-
-  const shimPath = path.join(shimDir, "letta");
-  const commandWithArgs = [invocation.command, ...invocation.args]
-    .map(shellEscape)
-    .join(" ");
-  const electronEnv =
-    electronExecPath && invocation.command === electronExecPath
-      ? "export ELECTRON_RUN_AS_NODE=1\n"
-      : "";
-  writeFileSync(
-    shimPath,
-    `#!/bin/sh\n${electronEnv}exec ${commandWithArgs} "$@"\n`,
-    { mode: 0o755 },
-  );
-  return shimDir;
+  const digest = createHash("sha256").update(content).digest("hex");
+  const shimDir = path.join(getLettaShimDir(), digest);
+  const file = path.join(shimDir, win ? "letta.cmd" : "letta");
+  return singleFlight(pendingShims, file, () => {
+    const signal = AbortSignal.timeout(5000);
+    return waitWithSignal(publishShim(shimDir, file, content, signal), signal);
+  });
 }
 
 const LETTA_CLOUD_MEMFS_GIT_BASE_URL = "https://api.letta.com";
@@ -331,7 +390,11 @@ function applyHostedMemfsGitHeaderEnv(env: NodeJS.ProcessEnv): void {
   }
 }
 
-export function getShellEnv(): NodeJS.ProcessEnv {
+export async function getShellEnv(
+  signal?: AbortSignal,
+  cwd = getCurrentWorkingDirectory(),
+): Promise<NodeJS.ProcessEnv> {
+  signal?.throwIfAborted();
   const executionEnv = getRuntimeExecutionEnv(
     process.env,
     getRuntimeContext()?.executionSettings,
@@ -347,13 +410,18 @@ export function getShellEnv(): NodeJS.ProcessEnv {
   if (lettaInvocation) {
     env.LETTA_CODE_BIN = lettaInvocation.command;
     env[LETTA_BIN_ARGS_ENV] = JSON.stringify(lettaInvocation.args);
-    const shimDir = ensureLettaShimDir(lettaInvocation);
+    const shim = ensureLettaShimDir(lettaInvocation);
+    const shimDir = await (signal ? waitWithSignal(shim, signal) : shim);
     if (shimDir) {
       pathPrefixes.push(shimDir);
     }
   }
 
-  const rgBinDir = getRipgrepBinDir();
+  const rgBinDir = await getRipgrepBinDir({
+    env: executionEnv,
+    cwd,
+    signal,
+  });
   if (rgBinDir) {
     pathPrefixes.push(rgBinDir);
   }
@@ -534,7 +602,7 @@ export function getShellEnv(): NodeJS.ProcessEnv {
     } catch {}
   }
 
-  const nodeModulesDir = getPackageNodeModulesDir();
+  const nodeModulesDir = packageNodeModulesDir;
   if (nodeModulesDir) {
     const currentNodePath = env.NODE_PATH || "";
     env.NODE_PATH = currentNodePath

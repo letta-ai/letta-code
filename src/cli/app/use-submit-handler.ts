@@ -3170,7 +3170,7 @@ export function useSubmitHandler(ctx: SubmitHandlerContext) {
               true,
             );
 
-            const { context: gitContext } = gatherInitGitContext();
+            const { context: gitContext } = await gatherInitGitContext();
             const memoryDir = getActiveMemoryDirectory(agentId);
 
             const initMessage = buildInitMessage({

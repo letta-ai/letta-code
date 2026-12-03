@@ -1,7 +1,4 @@
-import { execFile, execFileSync } from "node:child_process";
-import { promisify } from "node:util";
-
-const execFileAsync = promisify(execFile);
+import { execBounded } from "@/utils/bounded-process";
 
 export interface GitContextSnapshot {
   isGitRepo: boolean;
@@ -16,39 +13,42 @@ export interface GatherGitContextOptions {
   recentCommitLimit?: number;
   recentCommitFormat?: string;
   statusLineLimit?: number;
-}
-
-function runGit(args: string[], cwd: string): string | null {
-  try {
-    return execFileSync("git", args, {
-      cwd,
-      encoding: "utf-8",
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    }).trim();
-  } catch {
-    return null;
-  }
+  timeoutMs?: number;
 }
 
 const GIT_ASYNC_TIMEOUT_MS = 10_000;
 
-async function runGitAsync(
+const pendingGit = new Map<string, Promise<string | null>>();
+
+function runGitAsync(
   args: string[],
   cwd: string,
-  timeoutMs: number,
+  timeoutMs = GIT_ASYNC_TIMEOUT_MS,
+): Promise<string | null> {
+  const key = JSON.stringify([cwd, args, timeoutMs]);
+  const pending = pendingGit.get(key);
+  if (pending) return pending;
+  const result = readGit(args, cwd, timeoutMs).finally(() =>
+    pendingGit.delete(key),
+  );
+  pendingGit.set(key, result);
+  return result;
+}
+
+async function readGit(
+  args: string[],
+  cwd: string,
+  timeoutMs = GIT_ASYNC_TIMEOUT_MS,
 ): Promise<string | null> {
   try {
-    const { stdout } = await execFileAsync("git", args, {
+    const { stdout } = await execBounded("git", args, {
       cwd,
-      encoding: "utf-8",
-      windowsHide: true,
-      timeout: timeoutMs,
-      killSignal: "SIGKILL",
+      timeoutMs,
+      maxBuffer: 1024 ** 2,
     });
     return stdout.trim();
   } catch (error) {
-    if ((error as { killed?: boolean } | null)?.killed) {
+    if ((error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
       throw new Error(`git ${args[0] ?? ""} timed out after ${timeoutMs}ms`);
     }
     return null;
@@ -79,13 +79,15 @@ function formatGitUser(
   return name || email;
 }
 
-export function gatherGitContextSnapshot(
+export async function gatherGitContextSnapshot(
   options: GatherGitContextOptions = {},
-): GitContextSnapshot {
+): Promise<GitContextSnapshot> {
   const cwd = options.cwd ?? process.cwd();
   const recentCommitLimit = options.recentCommitLimit ?? 3;
 
-  if (!runGit(["rev-parse", "--git-dir"], cwd)) {
+  const git = (args: string[]) =>
+    runGitAsync(args, cwd, options.timeoutMs).catch(() => null);
+  if (!(await git(["rev-parse", "--git-dir"]))) {
     return {
       isGitRepo: false,
       branch: null,
@@ -95,30 +97,25 @@ export function gatherGitContextSnapshot(
     };
   }
 
-  const branch = runGit(["branch", "--show-current"], cwd);
-
-  const fullStatus = runGit(["status", "--short"], cwd);
+  const branch = await git(["branch", "--show-current"]);
+  const fullStatus = await git(["status", "--short"]);
   const status =
     typeof fullStatus === "string" && options.statusLineLimit
       ? truncateLines(fullStatus, options.statusLineLimit)
       : fullStatus;
-
-  const recentCommits = options.recentCommitFormat
-    ? runGit(
-        [
-          "log",
-          `--format=${options.recentCommitFormat}`,
-          "-n",
-          String(recentCommitLimit),
-        ],
-        cwd,
-      )
-    : runGit(["log", "--oneline", "-n", String(recentCommitLimit)], cwd);
-
-  const userConfig = runGit(
-    ["config", "--get-regexp", "^user\\.(name|email)$"],
-    cwd,
-  );
+  const recentCommits = await git([
+    "log",
+    options.recentCommitFormat
+      ? `--format=${options.recentCommitFormat}`
+      : "--oneline",
+    "-n",
+    String(recentCommitLimit),
+  ]);
+  const userConfig = await git([
+    "config",
+    "--get-regexp",
+    "^user\\.(name|email)$",
+  ]);
   let userName: string | null = null;
   let userEmail: string | null = null;
   if (userConfig) {

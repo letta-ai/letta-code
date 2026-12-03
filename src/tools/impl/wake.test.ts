@@ -578,7 +578,9 @@ describe("Wake", () => {
       expect(payload(created)).toMatchObject({
         conversation_id: scope.conversationId,
       });
-      expect(listTasks({ agent_id: scope.agentId })[0]?.timezone).toBe("UTC");
+      expect((await listTasks({ agent_id: scope.agentId }))[0]?.timezone).toBe(
+        "UTC",
+      );
 
       const id = String(payload(created).id);
       const listed = await runWithRuntimeContext(scope, () =>

@@ -256,40 +256,20 @@ async function recoverIncumbent(path: string): Promise<void> {
   }
 }
 
-async function install(lock: string, owner: Owner): Promise<boolean> {
+async function install(lock: string, owner: Owner): Promise<void> {
   const name = ownerName(owner);
   const candidate = `${lock}.candidate-${owner.pid}-${owner.token}-${randomUUID()}`;
-  const source = join(candidate, name);
-  const installing = join(lock, ".installing");
   await mkdir(candidate, { mode: 0o700 });
   try {
-    await writeExclusive(source, JSON.stringify(owner), 0o600);
+    await writeExclusive(join(candidate, name), JSON.stringify(owner), 0o600);
     await syncDirectory(candidate);
-    await mkdir(lock, { mode: 0o700 });
-    const directory = await identity(lock);
-    const file = await identity(source);
-    let installed = false;
+    await rename(candidate, lock);
     try {
-      await link(source, installing);
-      const names = await readdir(lock);
-      if (
-        (await identity(lock)) !== directory ||
-        names.length !== 1 ||
-        names[0] !== ".installing"
-      )
-        return false;
-      await link(source, join(lock, name));
-      await syncDirectory(lock);
-      await unlink(installing);
-      await syncDirectory(lock);
       await syncDirectory(dirname(lock));
-      installed = true;
-      return true;
     } catch (error) {
-      if (file) await removeLink(join(lock, name), file);
+      await unlink(join(lock, name));
+      await removeEmpty(lock);
       throw error;
-    } finally {
-      if (file && !installed) await removeLink(installing, file);
     }
   } finally {
     await rm(candidate, { recursive: true, force: true, maxRetries: 3 }).catch(
@@ -320,10 +300,23 @@ export async function acquireDurableFileLock(
     try {
       if (!(await recoverLegacy(lock))) {
         if (await identity(lock)) await recoverIncumbent(lock);
-        else if (await install(lock, owner)) break;
+        else {
+          await install(lock, owner);
+          break;
+        }
       }
     } catch (error) {
-      if (!hasCode(error, "ENOENT", "EEXIST", "ENOTEMPTY", "EPERM", "EACCES"))
+      if (
+        !hasCode(
+          error,
+          "ENOENT",
+          "EEXIST",
+          "ENOTEMPTY",
+          "ENOTDIR",
+          "EPERM",
+          "EACCES",
+        )
+      )
         throw error;
     }
     const remaining = deadline - performance.now();

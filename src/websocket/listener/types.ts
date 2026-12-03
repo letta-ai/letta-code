@@ -429,6 +429,7 @@ export type ListenerConnectionState = {
 export type ListenerRuntime = {
   cronOccurrences?: {
     started: CronOccurrenceLog<CronTurnStart>["started"];
+    interruptStarted(ids: readonly string[]): Promise<void>;
     release(ids: readonly string[]): void;
     cancel(ids: readonly string[]): Promise<void>;
     afterDispatch(ids: readonly string[]): () => void;
