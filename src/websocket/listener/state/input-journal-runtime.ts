@@ -6,7 +6,6 @@ import {
 import { getServerUrl } from "@/backend/api/server-url";
 import { getCronFilePath } from "@/cron/cron-task-data";
 import { isManagedCloudRuntime } from "@/managed-cloud-runtime";
-import { getDiskReserve } from "@/utils/disk-reserve";
 import { releaseReserveOnFull } from "@/utils/disk-reserve-pressure";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { inputDispositionPersistentPath } from "@/websocket/listener/input-disposition-path";
@@ -97,8 +96,7 @@ async function initialize(runtime: ListenerRuntime): Promise<void> {
     explicit: process.env.LETTA_LISTENER_STATE_JOURNAL === "1",
     source: process.env.LETTA_LISTENER_STATE_IMPORT,
     io: {
-      releaseReserve: (error) =>
-        releaseReserveOnFull(getDiskReserve(), dir, error),
+      releaseReserve: (error) => releaseReserveOnFull(dir, error),
       onFatal: (error) => exitOnJournalFailure(runtime, error),
     },
   });

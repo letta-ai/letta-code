@@ -1,7 +1,7 @@
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { execBounded } from "@/utils/bounded-process";
 import { MEMORY_CONSTRAINTS_VALIDATOR_SCRIPT } from "./memory-constraints";
 
 export interface MemoryConstraintsValidationResult {
@@ -9,83 +9,44 @@ export interface MemoryConstraintsValidationResult {
   output: string;
 }
 
-type MemoryLayoutPolicy = "legacy-only" | "root-marker" | "shared-memory";
-
-function memoryLayoutPolicy(memoryDir: string): MemoryLayoutPolicy {
-  try {
-    const commonDir = execFileSync("git", ["rev-parse", "--git-common-dir"], {
-      cwd: memoryDir,
-      encoding: "utf8",
-      windowsHide: true,
-    }).trim();
-    const policy = readFileSync(
-      resolve(memoryDir, commonDir, "letta-memory-layout-policy"),
-      "utf8",
-    ).trim();
-    if (policy === "legacy-only" || policy === "shared-memory") return policy;
-    if (policy === "root-marker") {
-      const v2Started = execFileSync(
-        "git",
-        ["rev-list", "-n", "1", "HEAD", "--", "MEMORY.md"],
-        { cwd: memoryDir, encoding: "utf8", windowsHide: true },
-      ).trim();
-      return v2Started ? "root-marker" : "legacy-only";
-    }
-  } catch {}
-  return spawnSync("git", ["cat-file", "-e", "HEAD:MEMORY.md"], {
-    cwd: memoryDir,
-    stdio: "ignore",
-    windowsHide: true,
-  }).status === 0
-    ? "root-marker"
-    : "legacy-only";
-}
-
-export function validateMemoryConstraintsHead(
+export async function validateMemoryConstraintsHead(
   memoryDir: string,
-): MemoryConstraintsValidationResult {
-  const tempDir = mkdtempSync(join(tmpdir(), "letta-memory-audit-"));
-  const indexPath = join(tempDir, "index");
-  const validatorPath = join(tempDir, "validator.cjs");
-  const env = { ...process.env, GIT_INDEX_FILE: indexPath };
-
+  timeoutMs = 30_000,
+): Promise<MemoryConstraintsValidationResult> {
+  const tempDir = await mkdtemp(join(tmpdir(), "letta-memory-audit-"));
+  const validator = join(tempDir, "validator.cjs");
+  const options = {
+    cwd: memoryDir,
+    env: {
+      ...process.env,
+      GIT_DIR: resolve(memoryDir, ".git"),
+      GIT_WORK_TREE: resolve(memoryDir),
+      GIT_INDEX_FILE: join(tempDir, "index"),
+      ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: "1" }),
+    },
+    timeoutMs,
+    maxBuffer: 1024 ** 2,
+  };
   try {
-    execFileSync("git", ["read-tree", "HEAD"], {
-      cwd: memoryDir,
-      env,
-      stdio: ["ignore", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    const layoutPolicy = memoryLayoutPolicy(memoryDir);
-    writeFileSync(validatorPath, MEMORY_CONSTRAINTS_VALIDATOR_SCRIPT, "utf8");
-    const result = spawnSync(
+    await execBounded("git", ["read-tree", "HEAD"], options);
+    await writeFile(validator, MEMORY_CONSTRAINTS_VALIDATOR_SCRIPT);
+    const { stdout, stderr } = await execBounded(
       process.execPath,
-      [validatorPath, "--layout", layoutPolicy, "--audit"],
-      {
-        cwd: memoryDir,
-        encoding: "utf8",
-        windowsHide: true,
-        env: process.versions.electron
-          ? { ...env, ELECTRON_RUN_AS_NODE: "1" }
-          : env,
-      },
+      [validator, "--audit"],
+      options,
     );
-    if (result.error) {
-      return {
-        valid: false,
-        output: `Could not run the memory validator: ${result.error.message}`,
-      };
-    }
-    return {
-      valid: result.status === 0,
-      output: `${result.stdout ?? ""}${result.stderr ?? ""}`.trim(),
-    };
+    return { valid: true, output: (stdout + stderr).trim() };
   } catch (error) {
-    return {
-      valid: false,
-      output: error instanceof Error ? error.message : String(error),
+    const failure = error as Error & {
+      code?: string | number;
+      stdout?: string;
+      stderr?: string;
     };
+    const output =
+      typeof failure.code === "number" &&
+      ((failure.stdout ?? "") + (failure.stderr ?? "")).trim();
+    return { valid: false, output: output || failure.message };
   } finally {
-    rmSync(tempDir, { recursive: true, force: true });
+    await rm(tempDir, { recursive: true, force: true });
   }
 }

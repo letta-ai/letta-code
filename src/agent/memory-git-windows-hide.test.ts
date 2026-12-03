@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 
 const originalExecFile = childProcess.execFile;
+const originalSpawn = childProcess.spawn;
 const originalSpawnSync = childProcess.spawnSync;
 const originalExecFileSync = childProcess.execFileSync;
 
@@ -41,6 +42,10 @@ test("hides direct Git and validator launches for MemFS operations and the viewe
   mock.module("node:child_process", () => ({
     ...childProcess,
     execFile: execFileMock,
+    spawn: (command: string, args: string[], options: object) => {
+      calls.push({ command, args, options });
+      return originalSpawn(command, args, options);
+    },
     spawnSync: (command: string, args: string[], options: object) => {
       calls.push({ command, args, options });
       return originalSpawnSync(command, args, options);
@@ -98,15 +103,15 @@ test("hides direct Git and validator launches for MemFS operations and the viewe
       { cwd: repo },
     );
     await createReflectionMemoryWorktree({ parentMemoryDir: repo });
-    hasRootMemoryMarker(repo);
+    await hasRootMemoryMarker(repo);
     expect((await runGitSafe(repo, ["rev-parse", "HEAD"])).trim()).toHaveLength(
       40,
     );
-    expect(validateMemoryConstraintsHead(repo).valid).toBe(true);
+    expect((await validateMemoryConstraintsHead(repo)).valid).toBe(true);
     const { getCommittedMemfsRevision } = await import(
       "@/backend/local/system-prompt-compilation"
     );
-    expect(getCommittedMemfsRevision(repo)).toHaveLength(40);
+    expect(await getCommittedMemfsRevision(repo)).toHaveLength(40);
     const { handleMemoryProtocolCommand } = await import(
       "@/websocket/listener/commands/memory"
     );

@@ -239,7 +239,7 @@ export async function ensureLocalMemfsCheckout(
       await pullMemory(agentId, { throwOnFailure: true });
     } else {
       const memoryDir = getScopedMemoryFilesystemRoot(agentId);
-      installMemoryGitHooks(memoryDir);
+      await installMemoryGitHooks(memoryDir);
       await ensureLocalMemfsGitConfig(memoryDir, agentId);
     }
     return;
@@ -510,7 +510,7 @@ export async function applyMemfsFlags(
       });
       pullSummary = result.summary;
     } else {
-      installMemoryGitHooks(getScopedMemoryFilesystemRoot(agentId));
+      await installMemoryGitHooks(getScopedMemoryFilesystemRoot(agentId));
     }
 
     await seedDefaultPersonalityFiles(
