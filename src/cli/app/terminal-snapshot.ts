@@ -36,6 +36,7 @@ export type Snapshot = {
     group?: import("@/cli/helpers/subagent-aggregation").SubagentGroupItem;
     toolCallIds?: string[];
     input?: string;
+    level?: "warning";
     text: string;
   }[];
   turnBytes: number;

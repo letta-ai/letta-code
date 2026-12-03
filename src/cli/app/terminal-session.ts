@@ -291,7 +291,7 @@ export class TerminalSession {
             const interrupted =
               message.stopReason === "interrupted" ||
               message.stopReason === "cancelled";
-            if (interrupted) this.notice(INTERRUPT_MESSAGE);
+            if (interrupted) this.notice({ text: INTERRUPT_MESSAGE });
             this.update({
               activity: undefined,
               turnActive: false,
@@ -342,12 +342,10 @@ export class TerminalSession {
     first.resolve(response);
   }
 
-  private notice(text: string, input?: string) {
+  private notice(notice: Omit<Snapshot["notices"][number], "id" | "index">) {
+    const { committed: index, notices } = this.state;
     this.update({
-      notices: [
-        ...this.state.notices,
-        { id: crypto.randomUUID(), index: this.state.committed, input, text },
-      ],
+      notices: [...notices, { id: crypto.randomUUID(), index, ...notice }],
     });
   }
 
@@ -553,7 +551,7 @@ export class TerminalSession {
     if (event.event_seq <= (this.eventSeq.get(type) ?? -1)) return;
     this.eventSeq.set(type, event.event_seq);
     if (type === "memory_sync_warning" && typeof event.message === "string")
-      this.notice(event.message);
+      this.notice({ text: event.message, level: "warning" });
     if (type === "update_queue" && Array.isArray(event.queue))
       this.update({
         pausedQueueIds: event.queue.flatMap((item) =>
@@ -942,7 +940,7 @@ export class TerminalSession {
   }
 
   closeMemory() {
-    this.notice("Memory viewer dismissed", "/memory");
+    this.notice({ text: "Memory viewer dismissed", input: "/memory" });
     this.update({ memory: undefined, epoch: this.state.epoch + 1 });
   }
 
