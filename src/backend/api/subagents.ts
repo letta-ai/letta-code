@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import type { SubagentRowStatus } from "@/agent/subagents/lifecycle";
 import { resolveBackendMode } from "@/backend/backend-mode";
+import type { SubagentLaunchTool } from "@/types/subagent-protocol";
 import { debugLog } from "@/utils/debug";
 import { apiRequest } from "./request";
 import { isCloudServerUrl } from "./server-url";
@@ -26,7 +27,7 @@ export interface SubagentSpawn extends SubagentLinks {
   description: string;
   prompt: string;
   harness: string;
-  launch_tool?: "dispatch";
+  launch_tool?: SubagentLaunchTool;
   subagent_type: string | null;
   fork_context: boolean;
   model_config: Record<string, unknown> | null;

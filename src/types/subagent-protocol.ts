@@ -3,6 +3,8 @@ import type {
   ConversationRuntimeScope,
 } from "./runtime-scope";
 
+export type SubagentLaunchTool = "dispatch";
+
 export interface SubagentLaunchArgs {
   harness?: string;
   subagent_type?: string;
@@ -101,7 +103,8 @@ export interface SubagentStopResponse {
   error?: string;
 }
 
-export interface SubagentEvents {
+export interface SnapshotMetadata {
+  launch_tool?: SubagentLaunchTool;
   event_seq?: number;
 }
 

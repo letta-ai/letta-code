@@ -9,7 +9,10 @@ import {
   usesCloudSubagents,
 } from "@/backend/api/subagents";
 import { getRuntimeActingUserAttribution } from "@/runtime-context";
-import type { SubagentLaunchArgs } from "@/types/subagent-protocol";
+import type {
+  SubagentLaunchArgs,
+  SubagentLaunchTool,
+} from "@/types/subagent-protocol";
 
 export function createLaunchSubagentPersistence(
   scope: { agentId: string; conversationId: string } | undefined,
@@ -20,7 +23,7 @@ export function createLaunchSubagentPersistence(
   forkContext: boolean,
   computer?: string,
   cloud?: AgentSandboxOptions,
-  launchTool?: "dispatch",
+  launchTool?: SubagentLaunchTool,
 ): ((subagentId: string) => OpenSubagentStatusWriter) | undefined {
   if (!scope || scope.conversationId === "default" || !usesCloudSubagents())
     return;

@@ -497,7 +497,7 @@ export interface SubagentSnapshotToolCall {
   args: string;
 }
 
-export interface SubagentSnapshot extends SubagentProtocol.SubagentEvents {
+export interface SubagentSnapshot extends SubagentProtocol.SnapshotMetadata {
   subagent_id: string;
   subagent_type: string;
   description: string;

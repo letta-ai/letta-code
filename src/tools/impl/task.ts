@@ -34,6 +34,7 @@ import {
 import type {
   SubagentLaunchArgs,
   SubagentLaunchResult,
+  SubagentLaunchTool,
 } from "@/types/subagent-protocol";
 import { getErrorMessage } from "@/utils/error";
 import { addToMessageQueue } from "@/utils/message-queue-bridge.js";
@@ -129,6 +130,7 @@ export interface SpawnBackgroundSubagentTaskArgs {
   clientMessageId?: string;
   maxTurns?: number;
   timeoutMs?: number;
+  launchTool?: SubagentLaunchTool;
   forkedContext?: boolean;
   parentScope?: { agentId: string; conversationId: string };
   actingUserId?: string | null;
@@ -263,6 +265,7 @@ export function spawnBackgroundSubagentTask(
     resolvedParentScope,
     prompt,
     claimsParentRuntime,
+    args.launchTool,
   );
 
   const taskId = args.taskId ?? getNextTaskId();
@@ -681,7 +684,7 @@ export async function launchSubagent(
         Boolean(config.fork),
         resolvedComputer.computer,
         cloud.options,
-        localAgent ? "dispatch" : undefined,
+        isDispatch ? "dispatch" : undefined,
       );
   let effectiveAgentId = args.agent_id;
   let effectiveConversationId = args.conversation_id;
@@ -896,6 +899,7 @@ export async function launchSubagent(
     subagentType: configName,
     displayType: isDispatch ? "Dispatch" : undefined,
     timeoutMs: toolCall?.dispatchTimeoutMs,
+    launchTool: isDispatch ? "dispatch" : undefined,
     deps:
       localAgent && config.fork
         ? {

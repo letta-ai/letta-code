@@ -35,9 +35,14 @@ test("owner changes invalidate only the affected projections and each recipient 
         true,
         false,
         { agentId: scope.agent_id, conversationId: scope.conversation_id },
+        undefined,
+        undefined,
+        scope === a ? "dispatch" : undefined,
       );
     const first = projectSubagents(a),
       other = projectSubagents(b);
+    expect(first[0]?.launch_tool).toBe("dispatch");
+    expect(other[0]?.launch_tool).toBeUndefined();
     expect(
       shouldEmitSubagentSnapshot(audience, a, first, { onlyIfChanged: true }),
     ).toBe(true);

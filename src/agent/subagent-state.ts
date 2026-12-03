@@ -1,3 +1,4 @@
+import type { SubagentLaunchTool } from "@/types/subagent-protocol";
 import { GroupedMap } from "@/utils/grouped-map";
 import { subagentScopeMatches } from "@/utils/subagent-scope.js";
 import { clearSubagentEvents } from "./subagent-events";
@@ -23,6 +24,7 @@ export function excerptProgressText(value: string, max: number): string {
 }
 
 export interface SubagentState {
+  launchTool?: SubagentLaunchTool;
   id: string;
   type: string;
   description: string;
@@ -317,6 +319,7 @@ export function registerSubagent(
   },
   prompt?: string,
   claimsParentRuntime?: boolean,
+  launchTool?: SubagentLaunchTool,
 ): void {
   const displayType = type.charAt(0).toUpperCase() + type.slice(1);
 
@@ -336,6 +339,7 @@ export function registerSubagent(
     toolCallId,
     isBackground,
     claimsParentRuntime,
+    launchTool,
     silent,
     parentAgentId: parentScope?.agentId ?? undefined,
     parentConversationId:
