@@ -1,11 +1,8 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { isAbsolute, join, relative, sep } from "node:path";
 import { ACTING_USER_ID_ENV } from "@/agent/acting-user";
 import { getConversationId } from "@/agent/context";
-import { resolveScopedMemoryDir } from "@/agent/memory-filesystem";
 import { buildParentMemoryNote } from "@/agent/parent-memory-note";
-import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import type { SubagentConfig, SubagentResult } from "@/agent/subagents";
 import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { getCurrentSubagentDepth } from "@/agent/subagents/subagent-depth";
@@ -33,7 +30,6 @@ import {
   scrubSecretsFromString,
 } from "@/tools/secret-substitution";
 import type { SubagentStartupErrorCode } from "@/types/subagent-protocol";
-import { cloudRepositoryRoots } from "@/utils/cloud-repository-roots";
 import { debugLog } from "@/utils/debug";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
@@ -41,6 +37,7 @@ import { runAntigravityTurn } from "./antigravity-session";
 import { runClaudeTurn } from "./claude-stream-session";
 import { CODEX_NOT_SIGNED_IN_ERROR, runCodexTurn } from "./codex-app-server";
 import { runCursorTurn } from "./cursor-session";
+import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
 import {
   type ExternalWorkerListeners,
   modelOutputListeners,
@@ -91,38 +88,6 @@ export interface ExternalCodingAgentRunOptions extends ExternalWorkerListeners {
   signal?: AbortSignal;
   onStarted?: (agentId: string) => void;
   lifecycle?: SubagentLifecycle;
-}
-
-export function resolveExternalCodingAgentSkillRoots(
-  cwd: string,
-  parentAgentId: string,
-  repositories: readonly string[] | undefined,
-  env: NodeJS.ProcessEnv,
-  type?: ExternalCodingAgentType,
-): string[] {
-  const contains = (directory: string, path: string) => {
-    const fromDirectory = relative(directory, path);
-    return (
-      fromDirectory !== ".." &&
-      !fromDirectory.startsWith(`..${sep}`) &&
-      !isAbsolute(fromDirectory)
-    );
-  };
-  const roots = cloudRepositoryRoots(repositories);
-  const repo =
-    roots.find((root) => contains(root, cwd)) ??
-    (roots.length === 1 && roots[0] && contains(cwd, roots[0])
-      ? roots[0]
-      : undefined);
-  const memory = resolveScopedMemoryDir({ agentId: parentAgentId, env });
-  const skillRoots = [getSharedBuiltinSkillsDir()];
-  if (repo) {
-    if (type === "claude-code")
-      skillRoots.push(join(repo, ".claude", "skills"));
-    skillRoots.push(join(repo, ".agents", "skills"), join(repo, ".skills"));
-  }
-  if (memory) skillRoots.push(join(memory, "skills"));
-  return skillRoots;
 }
 
 export interface ExternalCodingAgentCommand {

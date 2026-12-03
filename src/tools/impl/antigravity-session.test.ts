@@ -1,8 +1,16 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import { runWithRuntimeContext } from "@/runtime-context";
 import {
   runAntigravityTurn,
@@ -54,6 +62,17 @@ lines.on("line", (line) => {
   switch (method) {
     case "initialize":
       fs.writeFileSync("temp-path", process.env.TMPDIR);
+      for (let index = 3; process.argv[index] === "--add-dir"; index += 2) {
+        const dir = process.argv[index + 1];
+        const join = require("node:path").join;
+        for (const name of ["probe", "video-generation"]) {
+          const skill = join(dir, ".agents", "skills", name, "SKILL.md");
+          if (fs.existsSync(skill)) {
+            fs.writeFileSync("skill-" + name, skill);
+            fs.writeFileSync("contents-" + name, fs.readFileSync(skill));
+          }
+        }
+      }
       result(id, {agentInfo: {version: process.env.TEST_AGY_VERSION}, agentCapabilities: {sessionCapabilities: {close: {}}}});
       break;
     case "authenticate": result(id); break;
@@ -189,6 +208,9 @@ test.skipIf(process.platform === "win32")(
   "cancels the prompt before closing the server and reclaims its temp directory",
   async () =>
     withFakeAgy(async (cwd, env) => {
+      const skill = join(cwd, "agents/owner/memory/skills/probe");
+      await mkdir(skill, { recursive: true });
+      await writeFile(join(skill, "SKILL.md"), "fixture contents");
       const controller = new AbortController();
       const result = await runAntigravityTurn(
         {
@@ -198,7 +220,7 @@ test.skipIf(process.platform === "win32")(
           signal: controller.signal,
           onStarted: () => controller.abort(),
         },
-        env,
+        { ...env, LETTA_CONFIG_DIR: cwd },
         {},
       );
       expect(result.success).toBe(false);
@@ -206,5 +228,21 @@ test.skipIf(process.platform === "win32")(
       expect(await readFile(join(cwd, "closed"), "utf8")).toBe("yes");
       const temp = await readFile(join(cwd, "temp-path"), "utf8");
       await expect(stat(temp)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(join(cwd, "contents-probe"), "utf8")).toBe(
+        "fixture contents",
+      );
+      const sharedSkill = join(
+        getSharedBuiltinSkillsDir(),
+        "video-generation",
+        "SKILL.md",
+      );
+      expect(
+        await readFile(join(cwd, "contents-video-generation"), "utf8"),
+      ).toBe(await readFile(sharedSkill, "utf8"));
+      const stagedSkill = await readFile(join(cwd, "skill-probe"), "utf8");
+      await expect(stat(stagedSkill)).rejects.toMatchObject({ code: "ENOENT" });
+      expect(await readFile(join(skill, "SKILL.md"), "utf8")).toBe(
+        "fixture contents",
+      );
     }),
 );

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
 import { isRecord } from "@/utils/type-guards";
+import { stageExternalSkillWorkspaces } from "./external-skill-workspaces";
 
 type RecordValue = Record<string, unknown>;
 
@@ -38,17 +39,25 @@ async function withAcpTimeout<T>(
 }
 
 export async function withAntigravityAcp<T>(
-  cwd: string,
+  workspace: { cwd: string; skillRoots?: readonly string[] },
   env: NodeJS.ProcessEnv,
   run: (client: AntigravityAcp) => Promise<T>,
 ): Promise<T> {
+  await using skills = await stageExternalSkillWorkspaces(
+    workspace.skillRoots ?? [],
+    ".agents",
+  );
   const temp = await mkdtemp(join(tmpdir(), "letta-agy-acp-"));
   try {
-    const client = new AntigravityAcp(cwd, {
-      ...env,
-      TMPDIR: temp,
-      ...(process.platform === "win32" && { TEMP: temp, TMP: temp }),
-    });
+    const client = new AntigravityAcp(
+      workspace.cwd,
+      {
+        ...env,
+        TMPDIR: temp,
+        ...(process.platform === "win32" && { TEMP: temp, TMP: temp }),
+      },
+      skills.directories,
+    );
     try {
       return await run(client);
     } finally {
@@ -73,12 +82,20 @@ class AntigravityAcp {
   onUpdate?: (params: RecordValue) => void;
   onPermission?: (params: RecordValue) => RecordValue;
 
-  constructor(cwd: string, env: NodeJS.ProcessEnv) {
-    this.running = spawnManagedWorkloadProcess("agy", ["acp"], {
-      cwd,
-      env,
-      signal: this.controller.signal,
-    });
+  constructor(
+    cwd: string,
+    env: NodeJS.ProcessEnv,
+    directories: readonly string[],
+  ) {
+    this.running = spawnManagedWorkloadProcess(
+      "agy",
+      ["acp", ...directories.flatMap((dir) => ["--add-dir", dir])],
+      {
+        cwd,
+        env,
+        signal: this.controller.signal,
+      },
+    );
     const child = this.running.process;
     child.on("error", (error: NodeJS.ErrnoException) => {
       this.fail(
@@ -250,7 +267,7 @@ export async function listAntigravityModels(
   env: NodeJS.ProcessEnv,
 ) {
   try {
-    return await withAntigravityAcp(cwd, env, async (client) => {
+    return await withAntigravityAcp({ cwd }, env, async (client) => {
       const { setup, canClose } = await openAntigravitySession(
         client,
         cwd,

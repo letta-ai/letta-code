@@ -14,6 +14,7 @@ import {
 } from "./antigravity-acp";
 import { traceAntigravityLaunch } from "./external-llm-trace-launch";
 import type { ExternalTraceContext } from "./external-llm-trace-session";
+import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
 import {
   type ExternalWorkerListeners,
   emitProgress,
@@ -37,6 +38,7 @@ const sessionPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 interface Options extends ExternalWorkerListeners {
   traceContext?: ExternalTraceContext;
   cwd: string;
+  cloudSkillRepositories?: string[];
   parentAgentId: string;
   parentConversationId?: string;
   prompt: string;
@@ -138,6 +140,8 @@ export async function runAntigravityTurn(
       options = {
         ...options,
         cwd: owner.cwd ?? options.cwd,
+        cloudSkillRepositories:
+          owner.cloudSkillRepositories ?? options.cloudSkillRepositories,
         model: options.model ?? owner.model,
       };
     }
@@ -149,7 +153,16 @@ export async function runAntigravityTurn(
       sessionId,
     );
     signal?.throwIfAborted();
-    return await withAntigravityAcp(options.cwd, launchEnv, async (client) => {
+    const workspace = {
+      cwd: options.cwd,
+      skillRoots: resolveExternalCodingAgentSkillRoots(
+        options.cwd,
+        options.parentAgentId,
+        options.cloudSkillRepositories,
+        env,
+      ),
+    };
+    return await withAntigravityAcp(workspace, launchEnv, async (client) => {
       const { setup, liveSteering, canClose } = await openAntigravitySession(
         client,
         options.cwd,
@@ -185,6 +198,7 @@ export async function runAntigravityTurn(
             agentId: options.parentAgentId,
             conversationId: options.parentConversationId ?? "default",
             cwd: options.cwd,
+            cloudSkillRepositories: options.cloudSkillRepositories,
             model: options.model,
           });
           requireOwner(id, options.parentAgentId);

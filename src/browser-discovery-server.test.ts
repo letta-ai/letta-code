@@ -1,9 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { type AddressInfo, createConnection } from "node:net";
 import { join, relative } from "node:path";
+import { promisify } from "node:util";
 import { isProcessAlive } from "@/utils/process-liveness";
 import {
   BROWSER_DISCOVERY_HOST,
@@ -234,14 +235,13 @@ setTimeout(() => undefined, 500);
 await startBrowserDiscoveryServer({ port: 0 }).ready;
 setTimeout(() => undefined, 500);
 `);
-    const result = spawnSync("bun", [fixture], {
+    const { stdout, stderr } = await promisify(execFile)("bun", [fixture], {
       encoding: "utf8",
       timeout: NODE_FIXTURE_TIMEOUT_MS,
     });
 
-    expect(result.status).toBe(0);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toBe("");
+    expect(stdout).toBe("");
+    expect(stderr).toBe("");
   });
 
   test("a fixed-port contender does not keep the published Node runtime alive", async () => {
@@ -253,14 +253,13 @@ setTimeout(() => undefined, 500);
 startBrowserDiscoveryServer({ port: ${port}, retryDelayMs: 10 });
 setTimeout(() => undefined, 500);
 `);
-    const result = spawnSync("node", [fixture], {
+    const { stdout, stderr } = await promisify(execFile)("node", [fixture], {
       encoding: "utf8",
       timeout: NODE_FIXTURE_TIMEOUT_MS,
     });
 
-    expect(result.status).toBe(0);
-    expect(result.stdout).toBe("");
-    expect(result.stderr).toBe("");
+    expect(stdout).toBe("");
+    expect(stderr).toBe("");
   });
 
   test("early close does not leave an unhandled ready rejection in Node", async () => {
@@ -269,14 +268,13 @@ const handle = startBrowserDiscoveryServer({ port: 0 });
 await handle.close();
 console.log("closed");
 `);
-    const result = spawnSync("node", [fixture], {
+    const { stdout, stderr } = await promisify(execFile)("node", [fixture], {
       encoding: "utf8",
       timeout: NODE_FIXTURE_TIMEOUT_MS,
     });
 
-    expect(result.status).toBe(0);
-    expect(result.stdout.trim()).toBe("closed");
-    expect(result.stderr).toBe("");
+    expect(stdout.trim()).toBe("closed");
+    expect(stderr).toBe("");
   });
 });
 
