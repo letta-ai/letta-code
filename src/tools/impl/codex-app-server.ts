@@ -272,7 +272,10 @@ class CodexAppServerClient {
         this.pending.delete(message.id);
         if (message.error) {
           pending.reject(
-            new Error(message.error.message ?? "Codex request failed"),
+            Object.assign(
+              new Error(message.error.message ?? "Codex request failed"),
+              { code: message.error.code },
+            ),
           );
         } else {
           pending.resolve(message.result ?? {});
@@ -641,9 +644,13 @@ async function createSession(
         ?.finally(() => trace?.close())
         .catch(() => undefined);
     if (options.skillRoots?.length) {
-      await client.request("skills/extraRoots/set", {
-        extraRoots: options.skillRoots,
-      });
+      await client
+        .request("skills/extraRoots/set", {
+          extraRoots: options.skillRoots,
+        })
+        .catch((error) => {
+          if (error.code !== -32601) throw error;
+        });
     }
     const method = options.resumeThreadId ? "thread/resume" : "thread/start";
     const params = options.resumeThreadId
