@@ -226,7 +226,7 @@ describe("Claude stream sessions", () => {
         fixture.emit({ type: "result", is_error: false, result: "FINISHED" });
         expect(await running).toMatchObject({
           success: true,
-          report: "FINISHED",
+          report: "WAITING\n\nFINISHED",
         });
         expect(fixture.ended()).toBe(true);
       } finally {
@@ -307,7 +307,7 @@ describe("Claude stream sessions", () => {
         fixture.emit({ type: "result", is_error: false, result: "STEERED" });
         expect(await running).toMatchObject({
           success: true,
-          report: "STEERED",
+          report: "WAITING\n\nSTEERED",
         });
       } finally {
         teardownFixture(fixture);
@@ -338,7 +338,7 @@ describe("Claude stream sessions", () => {
         const result = await awaitWithLiveLoop(running);
         expect(result.success).toBe(true);
         expect(result.report).toStartWith("WAITING");
-        expect(result.report).toContain("background tasks were still running");
+        expect(result.report).toContain("The jobs were left running");
         expect(fixture.ended()).toBe(true);
       } finally {
         teardownFixture(fixture);
@@ -348,7 +348,7 @@ describe("Claude stream sessions", () => {
   );
 
   test(
-    "reports an errored held result as failed when the cap fires",
+    "fails on an errored turn without waiting on background tasks",
     async () => {
       const fixture = transportFixture();
       try {
@@ -368,9 +368,8 @@ describe("Claude stream sessions", () => {
         fixture.emit({ type: "result", is_error: true, result: "BROKE" });
         const result = await awaitWithLiveLoop(running);
         expect(result.success).toBe(false);
-        expect(result.report).toStartWith("BROKE");
-        expect(result.report).toContain("background tasks were still running");
-        expect(result.error).toStartWith("BROKE");
+        expect(result.report).toBe("");
+        expect(result.error).toBe("BROKE");
         expect(fixture.ended()).toBe(true);
       } finally {
         teardownFixture(fixture);

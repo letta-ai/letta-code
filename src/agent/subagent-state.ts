@@ -27,6 +27,7 @@ export interface SubagentState {
   description: string;
   prompt?: string;
   status: "pending" | "running" | "completed" | "error";
+  hasModelOutput?: boolean;
   agentId?: string | null;
   agentURL: string | null;
   conversationId?: string | null;
@@ -130,6 +131,7 @@ function observeStateChange(
   if (
     resultIdentity ||
     previous.status !== next.status ||
+    previous.hasModelOutput !== next.hasModelOutput ||
     previous.agentId !== next.agentId ||
     previous.conversationId !== next.conversationId ||
     previous.cancelPending !== next.cancelPending ||
