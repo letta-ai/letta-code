@@ -51,8 +51,8 @@ export async function readCronFile(
 
 export async function editCronStore<T>(
   edit: (draft: CronDraft, publish: () => Promise<void>) => T | Promise<T>,
+  path = getCronFilePath(),
 ): Promise<T> {
-  const path = getCronFilePath();
   return withCronLock(dirname(path), async () => {
     const draft = { data: await readCronFile(path), changed: false };
     const publish = async () => {

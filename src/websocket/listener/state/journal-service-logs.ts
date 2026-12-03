@@ -1,20 +1,21 @@
 import type {
+  OriginatorIntentLog as AuthorityLog,
+  OriginatorIntent,
+} from "@/agent/mcp-originator-authority";
+import type { CronOccurrence } from "@/cron/cron-fire";
+import type {
   CommitTicket,
   StateOp,
 } from "@/websocket/listener/state/journal-values";
 import { INLINE_BYTES } from "@/websocket/listener/state/journal-values";
 import type { ListenerStateStore } from "@/websocket/listener/state/listener-state-store";
 
-export type OriginatorIntent = {
-  floor?: number;
-  retiringTo: "terminal" | "headerless";
-  at: number;
-};
-export type CronOccurrence = {
+export type ClaimedOccurrence = CronOccurrence & { state: "claimed" };
+export type StartedOccurrence = {
+  id: string;
   taskId: string;
-  state: "claimed" | "started";
-  text: string;
-  at: number;
+  state: "started";
+  epoch: number;
 };
 export interface JournalServiceLog<T> {
   read(id: string): T | undefined;
@@ -25,15 +26,22 @@ export interface JournalServiceLog<T> {
   durable(ticket: CommitTicket): Promise<void>;
 }
 export type OriginatorIntentLog = JournalServiceLog<OriginatorIntent>;
-export type CronOccurrenceLog = JournalServiceLog<CronOccurrence>;
+export type CronOccurrenceLog = JournalServiceLog<
+  ClaimedOccurrence | StartedOccurrence
+>;
 function serviceLog<T>(
   store: ListenerStateStore,
   table: string,
 ): JournalServiceLog<T> {
+  const cache = new WeakMap<StateOp, T>();
   function decode(row: StateOp): T {
+    const cached = cache.get(row);
+    if (cached !== undefined) return cached;
     if (typeof row.value !== "string")
       throw new Error("Invalid journal service record");
-    return JSON.parse(row.value);
+    const result = Object.freeze(JSON.parse(row.value));
+    cache.set(row, result);
+    return result;
   }
   return {
     read(id) {
@@ -65,10 +73,40 @@ function serviceLog<T>(
     },
   };
 }
-export function createOriginatorIntentLog(
-  store: ListenerStateStore,
-): OriginatorIntentLog {
-  return serviceLog(store, "originator_intents");
+const logs = new WeakMap<
+  ListenerStateStore,
+  ReturnType<typeof originatorLog>
+>();
+function originatorLog(store: ListenerStateStore) {
+  const log = serviceLog<OriginatorIntent>(store, "originator_intents");
+  const view = {
+    get: log.read,
+    get size() {
+      return store.rowCount("originator_intents");
+    },
+    [Symbol.iterator]: log.entries,
+  };
+  const authority: AuthorityLog = {
+    pending: () => view,
+    put(id, intent) {
+      log.apply([
+        log.putOp(id, intent, store.read("originator_intents", id)?.scope),
+      ]);
+    },
+    remove(id, intent) {
+      if (log.read(id) === intent) log.apply([log.removeOp(id)]);
+    },
+    durable: () => store.durable(store.tableTicket("originator_intents")),
+  };
+  return { ...log, authority };
+}
+export function createOriginatorIntentLog(store: ListenerStateStore) {
+  let log = logs.get(store);
+  if (!log) {
+    log = originatorLog(store);
+    logs.set(store, log);
+  }
+  return log;
 }
 export function createCronOccurrenceLog(
   store: ListenerStateStore,

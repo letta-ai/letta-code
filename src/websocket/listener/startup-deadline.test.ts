@@ -12,6 +12,7 @@ import {
   stopListenerClient,
 } from "@/websocket/listen-client";
 import { createInterruptedTurnStore } from "@/websocket/listener/interrupted-turn-record";
+import { withNamespaceLease } from "@/websocket/listener/state/listener-format";
 
 type ListenerSettings = Awaited<
   ReturnType<typeof settingsManager.getSettingsWithSecureTokens>
@@ -24,6 +25,8 @@ const ENV_KEYS = [
   "LETTA_API_KEY",
   "LETTA_BASE_URL",
   "LETTA_LISTENER_STARTUP_DEADLINE_MS",
+  "LETTA_CONFIG_DIR",
+  "LETTA_LISTENER_STATE_JOURNAL",
 ] as const;
 const originalEnv = Object.fromEntries(
   ENV_KEYS.map((key) => [key, process.env[key]]),
@@ -218,4 +221,45 @@ test("a completed startup clears the deadline", async () => {
   expect(onError).not.toHaveBeenCalled();
   expect(serverSockets).toHaveLength(1);
   expect(serverSockets[0]?.readyState).toBe(WebSocket.OPEN);
+});
+
+test("waiting for a local format lease cannot trigger a remote socket reconnect", async () => {
+  const root = join(testHome, "config");
+  const serverUrl = "http://127.0.0.1:1";
+  process.env.LETTA_CONFIG_DIR = root;
+  process.env.LETTA_BASE_URL = serverUrl;
+  process.env.LETTA_LISTENER_STATE_JOURNAL = "1";
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const owner = withNamespaceLease(root, serverUrl, async () => {
+    held.resolve();
+    await release.promise;
+  });
+  await Promise.race([held.promise, owner]);
+  let ready = false;
+  const starting = startListenerClient({
+    connectionId: "format-wait",
+    wsUrl,
+    deviceId: "device-id",
+    connectionName: "listener-name",
+    onConnected() {},
+    onDisconnected() {},
+    onError: mock(() => {}),
+    onConnectionReady: async () => {
+      ready = true;
+    },
+  });
+  try {
+    await Bun.sleep(250);
+    expect(serverSockets).toHaveLength(0);
+  } finally {
+    release.resolve();
+    await owner;
+    await starting;
+  }
+  await waitFor(
+    () => ready,
+    "listener did not become ready after format handoff",
+  );
+  expect(serverSockets).toHaveLength(1);
 });

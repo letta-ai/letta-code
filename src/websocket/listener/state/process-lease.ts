@@ -140,6 +140,10 @@ export class ProcessLease {
       throw new RangeError("Invalid listener lease wait");
     const identity = await ownIdentity();
     const deadline = performance.now() + waitMs;
+    const bytes = await optionalBytes(join(directory, "epoch-floor"));
+    const floor = bytes ? Number(bytes.toString()) : 0;
+    if (!Number.isSafeInteger(floor) || floor < 0)
+      throw new Error("Invalid listener epoch floor");
     const files = await readdir(directory);
     const epochs = files.flatMap(
       (name) => /^owner-([1-9]\d*)$/.exec(name)?.slice(1).map(Number) ?? [],
@@ -167,7 +171,7 @@ export class ProcessLease {
           }
         }
       }
-      epoch++;
+      epoch = Math.max(epoch, floor) + 1;
       if (!Number.isSafeInteger(epoch))
         throw new Error("Listener lease epoch exhausted");
       const owner = Object.freeze({

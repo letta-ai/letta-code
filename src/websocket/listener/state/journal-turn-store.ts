@@ -75,7 +75,7 @@ export class JournalTurnStore {
       reader: (agentId, conversationId) => ({
         get: () => this.readTerminals(agentId, conversationId),
       }),
-      transact: (agentId, conversationId, rule) => {
+      transact: (agentId, conversationId, rule, companion) => {
         const scope = journalTurnScope(agentId, conversationId);
         const revision = state.revision;
         const prior = [...state.scope("terminals", scope)];
@@ -94,7 +94,7 @@ export class JournalTurnStore {
         });
         if (changed) {
           const retained = new Set<string>();
-          const ops: StateOp[] = [];
+          const ops: StateOp[] = [...(companion?.ops ?? [])];
           for (const terminal of record?.terminals ?? []) {
             const key = JSON.stringify([scope, terminal.id]);
             retained.add(key);
@@ -104,7 +104,10 @@ export class JournalTurnStore {
           }
           for (const row of prior)
             if (!retained.has(row.key)) ops.push({ ...row, value: null });
-          if (ops.length) state.apply(revision, ops);
+          if (ops.length) {
+            state.apply(revision, ops);
+            companion?.installed?.();
+          }
         }
         return result;
       },

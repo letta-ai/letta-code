@@ -267,7 +267,7 @@ let ownStart: string | null = null;
 export async function acquireDurableFileLock(
   path: string,
   waitMs = 2000,
-): Promise<() => Promise<void>> {
+): Promise<(movedParent?: string) => Promise<void>> {
   const parent = dirname(path);
   const lock = `${path}.lock`;
   await mkdir(parent, { recursive: true, mode: 0o700 });
@@ -295,13 +295,14 @@ export async function acquireDurableFileLock(
       throw new Error("Timed out acquiring durable filesystem lock");
     await sleep(Math.min(5, remaining));
   }
-  return async () => {
+  return async (movedParent) => {
+    const installed = movedParent ? join(movedParent, basename(lock)) : lock;
     try {
-      await unlink(join(lock, ownerName(owner)));
+      await unlink(join(installed, ownerName(owner)));
     } catch (error) {
       if (hasCode(error, "ENOENT")) return;
       throw error;
     }
-    await removeEmpty(lock);
+    await removeEmpty(installed);
   };
 }

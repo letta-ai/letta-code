@@ -380,7 +380,7 @@ export class JournalInputLedger {
       this.codec.quarantine.size > 0,
     );
     if (ops.length) this.store.apply(expected, ops);
-    companion?.installed();
+    companion?.installed?.();
     this.memberTotal = memberTotal;
     this.generation = this.ledger.nextGeneration = generation;
     for (const [key, row] of entriesChanged) {
@@ -418,6 +418,7 @@ export class JournalInputLedger {
     scope: string,
     claims: ReadonlyMap<string, number | undefined>,
     companion?: JournalCompanion,
+    created?: ReadonlySet<string>,
   ): void {
     this.transaction(
       scope,
@@ -433,7 +434,8 @@ export class JournalInputLedger {
             !entry.preparedTerminal &&
             !entry.replayCompleted
           ) {
-            entry.disposition = "queued";
+            if (created?.has(key)) delete data.entries[key];
+            else entry.disposition = "queued";
             changed = true;
           }
         }

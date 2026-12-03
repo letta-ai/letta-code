@@ -30,6 +30,13 @@ import type {
   TurnRowStore,
 } from "./turn-rows";
 
+export function interruptedTurnName(
+  agent: string,
+  conversation: string,
+): string {
+  return `${encodeURIComponent(agent)}_${encodeURIComponent(conversation)}.json`;
+}
+
 export function createLegacyTurnFiles(
   directory: string,
   dependencies: {
@@ -44,10 +51,7 @@ export function createLegacyTurnFiles(
     lockWaitMs: dependencies.lockWaitMs,
   });
   const path = (agentId: string, conversationId: string): string =>
-    join(
-      directory,
-      `${encodeURIComponent(agentId)}_${encodeURIComponent(conversationId)}.json`,
-    );
+    join(directory, interruptedTurnName(agentId, conversationId));
   const readRecordOrThrow = (file: string): InterruptedTurnRecord | null => {
     try {
       const value: unknown = JSON.parse(readFileSync(file, "utf8"));
@@ -192,6 +196,51 @@ export function decodeTurnFinishedScope(
   }
 }
 
+export function validateLegacyTerminalRecord(
+  value: unknown,
+  agentId: string | null,
+  conversationId: string,
+): PersistedTurnFinishedRecord {
+  const record = value as PersistedTurnFinishedRecord;
+  if (
+    !record ||
+    record.agentId !== agentId ||
+    record.conversationId !== conversationId ||
+    !Array.isArray(record.terminals) ||
+    !record.terminals.every(
+      (terminal) =>
+        typeof terminal.id === "string" &&
+        Number.isFinite(terminal.createdAt) &&
+        terminal.message?.type === "turn_finished" &&
+        typeof terminal.message.turn_id === "string" &&
+        Array.isArray(terminal.requiredConsumerIds) &&
+        terminal.requiredConsumerIds.every((id) => typeof id === "string") &&
+        Array.isArray(terminal.acknowledgedConsumerIds) &&
+        terminal.acknowledgedConsumerIds.every(
+          (id) => typeof id === "string",
+        ) &&
+        !!terminal.owner &&
+        (terminal.owner.connectionId === null ||
+          typeof terminal.owner.connectionId === "string") &&
+        typeof terminal.owner.canRotate === "boolean" &&
+        (terminal.owner.terminalIdentity === undefined ||
+          typeof terminal.owner.terminalIdentity === "string") &&
+        (terminal.owner.interruptedRevision === undefined ||
+          typeof terminal.owner.interruptedRevision === "string") &&
+        (terminal.owner.recoveryLineageId === undefined ||
+          typeof terminal.owner.recoveryLineageId === "string") &&
+        (terminal.owner.interruptedAuthorityRevision === undefined ||
+          typeof terminal.owner.interruptedAuthorityRevision === "string") &&
+        (terminal.owner.preparationSequence === undefined ||
+          (Number.isSafeInteger(terminal.owner.preparationSequence) &&
+            terminal.owner.preparationSequence >= 0)),
+    )
+  ) {
+    throw new Error("Invalid turn-finished record");
+  }
+  return record;
+}
+
 export function createLegacyTerminalFiles(
   directory: string,
   options: { lockAttempts?: number } = {},
@@ -206,45 +255,7 @@ export function createLegacyTerminalFiles(
       const record = JSON.parse(
         readFileSync(path(agentId, conversationId), "utf8"),
       ) as PersistedTurnFinishedRecord;
-      if (
-        record.agentId !== agentId ||
-        record.conversationId !== conversationId ||
-        !Array.isArray(record.terminals) ||
-        !record.terminals.every(
-          (terminal) =>
-            typeof terminal.id === "string" &&
-            Number.isFinite(terminal.createdAt) &&
-            terminal.message?.type === "turn_finished" &&
-            typeof terminal.message.turn_id === "string" &&
-            Array.isArray(terminal.requiredConsumerIds) &&
-            terminal.requiredConsumerIds.every(
-              (id) => typeof id === "string",
-            ) &&
-            Array.isArray(terminal.acknowledgedConsumerIds) &&
-            terminal.acknowledgedConsumerIds.every(
-              (id) => typeof id === "string",
-            ) &&
-            !!terminal.owner &&
-            (terminal.owner.connectionId === null ||
-              typeof terminal.owner.connectionId === "string") &&
-            typeof terminal.owner.canRotate === "boolean" &&
-            (terminal.owner.terminalIdentity === undefined ||
-              typeof terminal.owner.terminalIdentity === "string") &&
-            (terminal.owner.interruptedRevision === undefined ||
-              typeof terminal.owner.interruptedRevision === "string") &&
-            (terminal.owner.recoveryLineageId === undefined ||
-              typeof terminal.owner.recoveryLineageId === "string") &&
-            (terminal.owner.interruptedAuthorityRevision === undefined ||
-              typeof terminal.owner.interruptedAuthorityRevision ===
-                "string") &&
-            (terminal.owner.preparationSequence === undefined ||
-              (Number.isSafeInteger(terminal.owner.preparationSequence) &&
-                terminal.owner.preparationSequence >= 0)),
-        )
-      ) {
-        throw new Error("Invalid turn-finished record");
-      }
-      return record;
+      return validateLegacyTerminalRecord(record, agentId, conversationId);
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
       throw error;

@@ -1,4 +1,5 @@
 import { defaultTurnFinishedDirectory } from "@/websocket/listener/state/turn-directories";
+import type { JournalCompanion } from "@/websocket/listener/state/turn-input-header";
 import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
 
 export { defaultTurnFinishedDirectory } from "@/websocket/listener/state/turn-directories";
@@ -221,9 +222,13 @@ function buildTurnFinishedStore(
         canRotate: false,
         lineageId: null,
       },
+      companion?: JournalCompanion,
     ): PersistedTurnFinished {
-      return files.transact(agentId, conversationId, (rows) =>
-        putTerminal(rows, agentId, conversationId, message, owner),
+      return files.transact(
+        agentId,
+        conversationId,
+        (rows) => putTerminal(rows, agentId, conversationId, message, owner),
+        companion,
       );
     },
     claim(
@@ -325,6 +330,7 @@ export function prepareTurnFinished(
   providedStore?: ReturnType<typeof createTurnFinishedStore>,
   providedOwner?: TurnFinishedOwner,
   persistWithoutConsumers = false,
+  companion?: JournalCompanion,
 ): PreparedTurnFinished {
   const owner = providedOwner ?? getTurnFinishedOwner(runtime);
   if (
@@ -344,6 +350,7 @@ export function prepareTurnFinished(
       runtime.conversationId,
       message,
       owner,
+      companion,
     ),
   };
 }

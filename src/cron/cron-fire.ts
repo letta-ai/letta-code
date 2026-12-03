@@ -29,7 +29,9 @@ export function cronOccurrenceId(
   return `${taskId}@${trigger === "manual" ? `manual:${randomUUID()}` : intended.toISOString()}`;
 }
 
-function orderedClaims(rows: readonly CronOccurrence[]): CronOccurrence[] {
+export function orderedCronClaims(
+  rows: readonly CronOccurrence[],
+): CronOccurrence[] {
   const remaining = new Map(rows.map((row) => [row.id, row]));
   const ordered: CronOccurrence[] = [];
   for (const row of rows) {
@@ -213,7 +215,7 @@ export function createCronFire<Turn>(options: {
   return {
     submit,
     async recover(): Promise<Set<string>> {
-      const claimed = log ? orderedClaims(await log.claimed()) : [];
+      const claimed = log ? orderedCronClaims(await log.claimed()) : [];
       const ids = new Set(claimed.map((row) => row.id));
       for (const id of handedOff) {
         if (!ids.has(id)) {
@@ -230,6 +232,10 @@ export function createCronFire<Turn>(options: {
           .filter((row) => row.trigger === "automatic")
           .map((row) => row.taskId),
       );
+    },
+    async projected(ids: readonly string[]) {
+      await Promise.resolve();
+      await Promise.all(ids.map((id) => projection.get(id)));
     },
     async started(ids: readonly string[], turn: Turn) {
       try {

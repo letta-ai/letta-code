@@ -137,6 +137,7 @@ export async function handleApprovalStop(params: {
   turnLease: TurnLease;
   turnCorrelation?: TurnCorrelation;
   allowQueuedContinuation?: boolean;
+  parkedOriginator?: string | null;
   onConsumeQueuedTurn?: (queuedTurn: IncomingMessage) => void | Promise<void>;
   processOwnedTurn?: boolean;
   originConnectionId?: string;
@@ -730,9 +731,12 @@ export async function handleApprovalStop(params: {
     params.allowQueuedContinuation === false
       ? null
       : runtime.listener.acceptedInputDispositionLedger?.journal
-        ? (await prepareCommittedQueuedTurn(runtime, { recoveryLineageId }))(
-            !shouldInterrupt(),
-          )
+        ? (
+            await prepareCommittedQueuedTurn(runtime, {
+              recoveryLineageId,
+              parkedOriginator: params.parkedOriginator,
+            })
+          )(!shouldInterrupt())
         : consumeQueuedTurn(runtime);
   if (consumedQueuedTurn) {
     const { dequeuedBatch, queuedTurn } = consumedQueuedTurn;

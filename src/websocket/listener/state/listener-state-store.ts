@@ -22,6 +22,7 @@ export interface StoreOptions {
   configRoot: string;
   serverUrl: string;
   leaseWaitMs?: number;
+  published?: boolean;
   initial?: (values: JournalValues) => Promise<StateOp[]>;
   io?: Partial<JournalIO>;
 }
@@ -29,6 +30,7 @@ export interface StoreOptions {
 export class ListenerStateStore {
   private tables = new Map<string, Map<string, StateOp>>();
   private scopes = new Map<string, Map<string, Set<string>>>();
+  private tableRevisions = new Map<string, number>();
   private revisions = new Map<string, number>();
   private journal!: GroupCommitJournal;
   private closing?: Promise<void>;
@@ -62,11 +64,15 @@ export class ListenerStateStore {
     const store = new ListenerStateStore(lease, new JournalValues(root));
     let layout: JournalLayout | undefined;
     try {
-      layout = await JournalLayout.open(root, async () => {
-        const rows = (await options.initial?.(store.values)) ?? [];
-        await store.verifyAttachments(rows);
-        return rows;
-      });
+      layout = await JournalLayout.open(
+        root,
+        async () => {
+          const rows = (await options.initial?.(store.values)) ?? [];
+          await store.verifyAttachments(rows);
+          return rows;
+        },
+        options.published,
+      );
       store.journal = await GroupCommitJournal.open(
         layout,
         lease,
@@ -151,6 +157,7 @@ export class ListenerStateStore {
         index.set(op.table, keys);
         this.scopes.set(op.scope, index);
       }
+      this.tableRevisions.set(op.table, lsn);
       this.revisions.set(op.scope, lsn);
     }
   }
@@ -230,6 +237,14 @@ export class ListenerStateStore {
     this.install(changes, ticket.lsn);
     this.journal.maybeCheckpoint();
     return ticket;
+  }
+
+  tableTicket(table: string): CommitTicket {
+    return this.journal.ticket(this.tableRevisions.get(table) ?? 0);
+  }
+  rowCount(table: string): number {
+    this.journal.assertReadable();
+    return this.tables.get(table)?.size ?? 0;
   }
 
   scopeTicket(scope: string, relatedScope?: string): CommitTicket {

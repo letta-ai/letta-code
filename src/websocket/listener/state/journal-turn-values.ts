@@ -63,7 +63,9 @@ export class JournalTurnValues {
   private readonly links = new WeakMap<object, { ref: Link; row: StateOp }>();
   private readonly loaded = new WeakMap<StateOp, TurnEvidence>();
   private readonly cold = new Map<string, Set<StateOp>>();
-  constructor(private store: ListenerStateStore) {
+  constructor(
+    private store: Pick<ListenerStateStore, "values" | "read" | "rows">,
+  ) {
     for (const row of store.rows("tool_results")) this.registerCold(row);
   }
   private registerCold(row: StateOp): void {

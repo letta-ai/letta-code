@@ -45,6 +45,7 @@ import { getServerUrl } from "@/backend/api/server-url";
 import { reportFilesystemDiskFull } from "@/telemetry/sandbox-failure-reporting";
 import { withDiskReserveRetry } from "@/utils/disk-reserve";
 import { renameSyncWithRetry } from "@/utils/rename-sync-with-retry";
+import { pruneExpiredEntries } from "@/websocket/listener/input-disposition-retention";
 import { getConversationRuntimeKey } from "@/websocket/listener/runtime";
 import { copyInputJson } from "@/websocket/listener/state/journal-json";
 import {
@@ -63,12 +64,6 @@ import {
 } from "./input-disposition-capacity";
 import { expireDispositionEntries } from "./input-disposition-expiry";
 import { inputDispositionPersistentPath } from "./input-disposition-path";
-import {
-  buildLegacyAuthorityReferenceIndex,
-  buildPreparedTerminalAliasIndex,
-  settleExpiredQuarantineJournals,
-  shouldRetainDisposition,
-} from "./input-disposition-retention";
 
 import type {
   AcceptedInputDisposition,
@@ -212,41 +207,6 @@ function isOwnerAlive(owner: ProcessOwner): boolean {
 function acquireLock(path: string, waitMs = LOCK_WAIT_MS): () => void {
   prepareStateDirectory(path);
   return acquireDurableFileLock(path, { waitMs });
-}
-
-function pruneExpiredEntries(
-  store: DurableStore,
-  now: number,
-  foreignAliases?: ReadonlyMap<string, number>,
-): boolean {
-  let changed = false;
-  changed =
-    settleExpiredQuarantineJournals(
-      Object.entries(store.entries),
-      now,
-      (key) => delete store.entries[key],
-    ) || changed;
-  const references = buildLegacyAuthorityReferenceIndex(
-    Object.values(store.entries),
-  );
-  const preparedAliasKeys = buildPreparedTerminalAliasIndex(
-    Object.values(store.entries),
-  );
-  for (const [key, entry] of Object.entries(store.entries)) {
-    if (entry.expiresAt <= now) {
-      if (
-        preparedAliasKeys.has(key) ||
-        foreignAliases?.has(key) ||
-        shouldRetainDisposition(entry, () => references)
-      ) {
-        entry.expiresAt = now + ACCEPTED_INPUT_DISPOSITION_TTL_MS;
-      } else {
-        delete store.entries[key];
-      }
-      changed = true;
-    }
-  }
-  return changed;
 }
 
 function pruneDurableStore(store: DurableStore, now: number): boolean {
@@ -775,6 +735,7 @@ export function markQueuedInputDispositionsStarted(
   runtime: ConversationRuntime,
   identities: readonly InputIdentity[],
   companion?: JournalCompanion,
+  newInputs: readonly DurableQueuedInput[] = [],
 ): boolean {
   if (identities.length === 0 && !companion) return true;
   const ledger = getLedger(runtime.listener);
@@ -788,6 +749,20 @@ export function markQueuedInputDispositionsStarted(
       return durableTransaction(
         ledger,
         (store) => {
+          for (const payload of newInputs) {
+            const key = dispositionKey(runtime.key, payload.identity);
+            if (store.entries[key] || store.reservations[key])
+              return { result: false, changed: false };
+            const acceptedAt = Date.now();
+            store.entries[key] = {
+              generation: ++store.nextGeneration,
+              runtimeKey: runtime.key,
+              acceptedAt,
+              expiresAt: acceptedAt + ACCEPTED_INPUT_DISPOSITION_TTL_MS,
+              disposition: "queued",
+              queuedInput: payload,
+            };
+          }
           const queuedKeys = keys.filter(
             (key) => store.entries[key]?.disposition === "queued",
           );

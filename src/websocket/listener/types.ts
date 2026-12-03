@@ -434,6 +434,8 @@ export type ListenerConnectionState = {
 };
 
 export type ListenerRuntime = {
+  journalCronOccurrences?: CronOccurrenceLog<CronTurnStart>;
+  waitForCronProjection?: (ids: readonly string[]) => Promise<void>;
   startCronOccurrences?: CronOccurrenceLog<CronTurnStart>["started"];
   socket: WebSocket | null;
   transport?: ListenerTransport | null;

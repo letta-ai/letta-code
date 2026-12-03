@@ -474,7 +474,11 @@ test("service log operations share a commit ticket with scoped listener rows", a
       taskId: "task",
       state: "claimed" as const,
       text: "wake",
-      at: 123,
+      at: new Date(123).toISOString(),
+      id: "tick",
+      agentId: "agent",
+      conversationId: "A",
+      trigger: "automatic" as const,
     };
     const ticket = f.state.apply(f.state.revision, [
       intents.putOp("run", intent),

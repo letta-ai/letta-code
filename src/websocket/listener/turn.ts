@@ -712,6 +712,7 @@ async function handleIncomingMessageInner(
             turnCorrelation,
             noCoalesce: msg.noCoalesce,
             recoveryLineageId,
+            parkedOriginator: msg.mcpOriginatorSuperRunId ?? null,
             onConsumeQueuedTurn: queuedConsumer().onConsumeQueuedTurn,
             onDequeued: (batchId) => {
               activeDequeuedBatchId = batchId;

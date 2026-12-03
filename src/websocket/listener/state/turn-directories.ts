@@ -11,29 +11,33 @@ export function usesDurableTurns(runtime: ListenerRuntime): boolean {
   );
 }
 
-export function defaultInterruptedTurnDirectory(): string {
+function listenerServerUrl(): string {
   let serverUrl: string;
   try {
     serverUrl = getServerUrl();
   } catch {
     serverUrl = process.env.LETTA_BASE_URL ?? "uninitialized";
   }
+  return serverUrl;
+}
+
+export function defaultInterruptedTurnDirectory(
+  serverUrl = listenerServerUrl(),
+  configRoot = resolveGlobalConfigDir(),
+): string {
   return join(
-    resolveGlobalConfigDir(),
+    configRoot,
     "listener-state",
     createHash("sha256").update(serverUrl).digest("hex").slice(0, 24),
   );
 }
 
-export function defaultTurnFinishedDirectory(): string {
-  let serverUrl: string;
-  try {
-    serverUrl = getServerUrl();
-  } catch {
-    serverUrl = process.env.LETTA_BASE_URL ?? "uninitialized";
-  }
+export function defaultTurnFinishedDirectory(
+  serverUrl = listenerServerUrl(),
+  configRoot = resolveGlobalConfigDir(),
+): string {
   return join(
-    resolveGlobalConfigDir(),
+    configRoot,
     "listener-terminal-state",
     Buffer.from(serverUrl).toString("base64url"),
   );

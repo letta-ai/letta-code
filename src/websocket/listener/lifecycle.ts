@@ -14,6 +14,7 @@ import {
 import { loadTools } from "@/tools/manager";
 import { isDebugEnabled } from "@/utils/debug";
 import { GroupedMap } from "@/utils/grouped-map";
+import { initializeInputJournal } from "@/websocket/listener/state/input-journal-runtime";
 import { bindJournalExecutor } from "@/websocket/listener/state/journal-executors";
 import {
   killAllTerminals,
@@ -238,7 +239,11 @@ export async function startConnectedListenerRuntime(
     if (shouldStartCronScheduler) {
       await startCronScheduler(
         processTransport,
-        opts as StartListenerOptions,
+        {
+          ...opts,
+          cronOccurrenceLog:
+            runtime.journalCronOccurrences ?? opts.cronOccurrenceLog,
+        } as StartListenerOptions,
         processQueuedTurn,
       );
     }
@@ -582,6 +587,19 @@ async function connectWithRetry(
     return connectWithRetry(runtime, opts, attempt + 1, startTime);
   if (runtime !== getActiveRuntime() || runtime.intentionallyClosed) {
     return;
+  }
+  const opening = initializeInputJournal(runtime);
+  if (opening) {
+    try {
+      await opening;
+    } catch (error) {
+      if (getActiveRuntime() === runtime) {
+        stopRuntime(runtime, true);
+        setActiveRuntime(null);
+      }
+      throw error;
+    }
+    if (runtime !== getActiveRuntime() || runtime.intentionallyClosed) return;
   }
   const apiKey = auth.apiKey;
   void warmOrganizationId();

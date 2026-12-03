@@ -18,7 +18,10 @@ const MAX_PENDING_TERMINALS_PER_CONVERSATION = 64;
 const DELIVERY_CLAIM_MS = 30_000;
 export const TURN_FINISHED_REPLAY_TTL_MS = 24 * 60 * 60 * 1000;
 
-function isRetained(terminal: PersistedTurnFinished, now: number): boolean {
+export function isRetainedTerminal(
+  terminal: PersistedTurnFinished,
+  now: number,
+): boolean {
   return now - terminal.createdAt < TURN_FINISHED_REPLAY_TTL_MS;
 }
 
@@ -26,7 +29,9 @@ export function hasOnlyRetainedTerminals(
   record: PersistedTurnFinishedRecord,
   now: number,
 ): boolean {
-  return record.terminals.every((terminal) => isRetained(terminal, now));
+  return record.terminals.every((terminal) =>
+    isRetainedTerminal(terminal, now),
+  );
 }
 
 export function pruneExpiredTerminals(
@@ -36,7 +41,7 @@ export function pruneExpiredTerminals(
   if (!record) return null;
   const now = Date.now();
   const retained = record.terminals.filter((terminal) =>
-    isRetained(terminal, now),
+    isRetainedTerminal(terminal, now),
   );
   if (retained.length === record.terminals.length) return record;
   record.terminals = retained;

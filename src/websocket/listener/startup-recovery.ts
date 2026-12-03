@@ -151,7 +151,10 @@ export async function restoreConnectionStartup(
   );
   let startupComplete = false;
   try {
-    if (opts.originatorIntentLog) {
+    if (
+      opts.originatorIntentLog &&
+      !runtime.acceptedInputDispositionLedger?.journal
+    ) {
       await attachOriginatorIntentLog(opts.originatorIntentLog);
       if (!isExactOpenConnection()) return false;
     }

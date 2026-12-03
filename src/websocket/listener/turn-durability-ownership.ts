@@ -159,6 +159,7 @@ export function createQueuedTurnConsumer(params: {
 }) {
   const lease = params.runtime.turnLifecycle.currentLease;
   return {
+    parkedOriginator: params.parkedInput.mcpOriginatorSuperRunId ?? null,
     allowQueuedContinuation: params.parkedInput.messages.some(
       (message) => "content" in message,
     ),

@@ -17,7 +17,7 @@ import type {
   InputIdentity,
 } from "@/websocket/listener/types";
 
-export type JournalCompanion = { ops: StateOp[]; installed: () => void };
+export type JournalCompanion = { ops: StateOp[]; installed?: () => void };
 export function inputOtids(messages: IncomingMessage["messages"]): string[] {
   return messages.flatMap((message) =>
     typeof message.otid === "string" ? [message.otid] : [],

@@ -320,8 +320,10 @@ function createContext(
           );
           if (item) {
             queueItems.set(row.id, item.id);
-            if (opts.cronOccurrenceLog)
+            if (opts.cronOccurrenceLog) {
               active.startCronOccurrences = fire.started;
+              active.waitForCronProjection = fire.projected;
+            }
             return true;
           }
           error = "queue buffer limit";

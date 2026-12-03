@@ -4,6 +4,7 @@ import { reportFilesystemDiskFull } from "@/telemetry/sandbox-failure-reporting"
 import type { UsageStatistics } from "@/types/protocol";
 import type { StopReasonType } from "@/types/protocol_v2";
 import { debugWarn } from "@/utils/debug";
+import { planRetirements } from "@/websocket/listener/state/journal-retirement";
 import { TO_SUBSCRIBERS } from "./connection";
 import { snapshotInputTerminalConsumers } from "./input-terminal-consumer-snapshot";
 import {
@@ -216,6 +217,20 @@ export function finishListenerTurn(
       }
     }
   }
+  const state = runtime.listener.acceptedInputDispositionLedger?.journal?.store;
+  const retirement = planRetirements(
+    state,
+    runtime.key,
+    [options.mcpOriginatorSuperRunId],
+    "terminal",
+  );
+  let recorded = false;
+  const companion = retirement && {
+    ops: retirement.ops,
+    installed() {
+      recorded = true;
+    },
+  };
   let preparedValidationRejected = false;
   if (
     inputTerminal &&
@@ -224,6 +239,7 @@ export function finishListenerTurn(
       options.durableInputIdentities ?? [],
       inputTerminal,
       {
+        companion,
         onPrepared: options.validatePreparedInputTerminal
           ? (terminal) => {
               const valid =
@@ -311,6 +327,7 @@ export function finishListenerTurn(
         options.turnFinishedStore,
         terminalOwner,
         options.persistTerminalWithoutConsumers || identitylessConsumerTerminal,
+        companion,
       );
     };
     if (
@@ -357,6 +374,10 @@ export function finishListenerTurn(
   const transition = runtime.turnLifecycle.finish(lease, options.stopReason);
   if (!transition.finished) {
     return transition;
+  }
+  if (state && companion && !recorded) {
+    state.apply(state.revision, companion.ops);
+    companion.installed();
   }
   if (options.mcpOriginatorSuperRunId) {
     void retireMcpOriginatorTokenOnTerminal(options.mcpOriginatorSuperRunId);

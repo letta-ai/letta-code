@@ -195,6 +195,7 @@ export async function sendPostStopRetry(
     turnCorrelation: TurnCorrelation;
     noCoalesce?: boolean;
     recoveryLineageId?: string;
+    parkedOriginator?: string | null;
     onConsumeQueuedTurn: (queuedTurn: IncomingMessage) => Promise<void>;
     onDequeued: (batchId: string) => void;
   },
@@ -216,6 +217,7 @@ export async function sendPostStopRetry(
     if (runtime.listener.acceptedInputDispositionLedger?.journal) {
       const take = await prepareCommittedQueuedTurn(runtime, {
         continuation: true,
+        parkedOriginator: params.parkedOriginator,
         recoveryLineageId: params.recoveryLineageId,
       });
       const interrupted = params.finishIfInterrupted(runId);
