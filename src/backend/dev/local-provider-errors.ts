@@ -162,12 +162,14 @@ function statusCode(error: unknown): number | undefined {
 }
 
 export function isRetryableLocalProviderError(error: unknown): boolean {
+  if (isRecord(error) && typeof error.isRetryable === "boolean") {
+    return error.isRetryable;
+  }
   if (isContextWindowOverflowError(error)) return false;
 
   const detail = localProviderErrorDetail(error);
   const status = statusCode(error);
   if (isQuotaLimitErrorDetail(detail)) return false;
-  if (isRecord(error) && error.isRetryable === true) return true;
   if (status !== undefined && status >= 500) return true;
   if (status === undefined && isRetryableRateLimitJSONDetail(detail))
     return true;

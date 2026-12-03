@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { ANTHROPIC_MODELS } from "@earendil-works/pi-ai/providers/anthropic.models";
 import { calculateUsageCost, priceUsageEvent, resolveCostModel } from "./cost";
 
-const model = ANTHROPIC_MODELS["claude-sonnet-4-5"];
+const model = ANTHROPIC_MODELS["claude-sonnet-4-6"];
 
 describe("client usage cost", () => {
   test("prices input and output from the catalog", () => {
@@ -56,7 +56,7 @@ describe("client usage cost", () => {
     ).toBeNull();
   });
   test("cloud handles map to exact catalog entries", () => {
-    expect(resolveCostModel("anthropic/claude-sonnet-4-5")?.id).toBe(model.id);
+    expect(resolveCostModel("anthropic/claude-sonnet-4-6")?.id).toBe(model.id);
     expect(resolveCostModel("openai/gpt-4o")?.provider).toBe("openai");
     expect(resolveCostModel("google_ai/gemini-2.5-pro")?.provider).toBe(
       "google",
@@ -98,11 +98,11 @@ describe("client usage cost", () => {
     };
     const cloud = priceUsageEvent(
       { ...shared, prompt_tokens: 1100 },
-      "anthropic/claude-sonnet-4-5",
+      "anthropic/claude-sonnet-4-6",
     );
     const local = priceUsageEvent(
       { ...shared, prompt_tokens: 500 },
-      "anthropic/claude-sonnet-4-5",
+      "anthropic/claude-sonnet-4-6",
     );
     expect(cloud.api_cost_usd).toBeCloseTo(0.00357);
     expect(local.api_cost_usd).toBeCloseTo(cloud.api_cost_usd as number);
@@ -116,7 +116,7 @@ describe("client usage cost", () => {
       cost_usd: 99,
     };
     expect(
-      priceUsageEvent(event, "anthropic/claude-sonnet-4-5").api_cost_usd,
+      priceUsageEvent(event, "anthropic/claude-sonnet-4-6").api_cost_usd,
     ).toBeNull();
   });
   test.each([undefined, 99, null])(
@@ -129,7 +129,7 @@ describe("client usage cost", () => {
         cost_usd,
       };
       expect(
-        priceUsageEvent(event, "anthropic/claude-sonnet-4-5").api_cost_usd,
+        priceUsageEvent(event, "anthropic/claude-sonnet-4-6").api_cost_usd,
       ).toBeCloseTo(0.0045);
       expect(priceUsageEvent(event, "unknown/model").api_cost_usd).toBeNull();
     },
