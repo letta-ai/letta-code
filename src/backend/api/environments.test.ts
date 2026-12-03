@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { settingsManager } from "@/settings-manager";
 import {
+  CloudSandboxAccessDeniedError,
   ComputerResolutionError,
   createAgentSandbox,
   resolveAgentSandboxConnectionId,
@@ -12,6 +13,51 @@ beforeEach(async () => {
   await settingsManager.initialize();
 });
 afterEach(() => mock.restore());
+
+test.each([
+  [
+    "errorCode",
+    "SANDBOX_SIZE_CHOICE_DISABLED",
+    "Selecting sandbox size is not supported on this org.",
+  ],
+  ["errorCode", "CLOUD_SANDBOX_DISABLED", "Cloud computers are disabled."],
+  ["code", "CLOUD_SANDBOX_NOT_INCLUDED", "Cloud computers are not included."],
+])(
+  "cloud sandbox creation surfaces a policy denial (%s: %s)",
+  async (field, code, message) => {
+    spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({ [field]: code, message }, { status: 403 }),
+    );
+
+    await expect(
+      resolveAgentSandboxConnectionId("agent-test"),
+    ).rejects.toMatchObject({
+      constructor: CloudSandboxAccessDeniedError,
+      code,
+      message,
+    });
+  },
+);
+
+test.each([
+  [403, "FORBIDDEN"],
+  [500, "CLOUD_SANDBOX_DISABLED"],
+])(
+  "cloud sandbox creation reports HTTP %i with code %s as a resolution failure",
+  async (status, errorCode) => {
+    spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({ errorCode, message: "Request failed" }, { status }),
+    );
+
+    await expect(
+      resolveAgentSandboxConnectionId("agent-test"),
+    ).rejects.toMatchObject({
+      constructor: ComputerResolutionError,
+      code: "cloud_sandbox_create_failed",
+      httpStatus: status,
+    });
+  },
+);
 
 test("cloud sandbox creation retains the status of a mapped API error", async () => {
   spyOn(globalThis, "fetch").mockResolvedValue(

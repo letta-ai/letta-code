@@ -5,6 +5,8 @@ On a connected desktop computer, harnesses with built-in computer use (such as C
 
 Use SendAgentMessage to steer the worker. Continue your own work until the result arrives, then relay it to the user. Report pending work as still running.
 
+Set `reasoning_effort` to choose the harness's reasoning level. Prompt text does not change this setting.
+
 Progress and history:
 - `Output file`: readable progress log.
 - `Event log`: complete, untruncated JSONL record of tool calls, tool results, messages, and reasoning.

@@ -32,7 +32,7 @@ describe("MemFS hook runtime", () => {
     expect(script).toContain('run_memory_node "$(git rev-parse');
   });
 
-  test("validates and commits with the installed runtime when node on PATH fails", () => {
+  test("validates and commits with the installed runtime when node on PATH fails", async () => {
     const repo = mkdtempSync(join(tmpdir(), "memfs-hook-runtime-"));
     const shimDir = join(repo, "fake runtime's directory");
     const runtime = join(shimDir, "Letta Electron");
@@ -48,7 +48,7 @@ describe("MemFS hook runtime", () => {
 
     try {
       execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
-      installPreCommitHook(repo, true);
+      await installPreCommitHook(repo, true);
       mkdirSync(shimDir);
       writeFileSync(
         runtime,
@@ -191,7 +191,7 @@ describe("MemFS hook runtime", () => {
         ],
         { cwd: repo, windowsHide: true },
       );
-      installPostCommitHook(repo);
+      await installPostCommitHook(repo);
       writeFileSync(join(repo, "note.md"), "hello\n", "utf8");
       execFileSync("git", ["add", "note.md"], { cwd: repo, windowsHide: true });
 

@@ -1,7 +1,8 @@
-import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { access, chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { validateMemoryFileFrontmatter } from "@/memory-frontmatter";
+import { execBounded } from "@/utils/bounded-process";
 import { debugLog } from "@/utils/debug";
 import {
   MEMORY_CONSTRAINTS_CONFIG_PATH,
@@ -167,58 +168,77 @@ validate_memory_constraints
 
 export const PRE_COMMIT_HOOK_SCRIPT = buildPreCommitHookScript();
 
-function installPreCommitHookWithPolicy(
+async function installHookFile(
+  path: string,
+  content: string,
+  executable = false,
+): Promise<void> {
+  const temporary = `${path}.${randomUUID()}.tmp`;
+  try {
+    await writeFile(temporary, content, { flag: "wx" });
+    if (executable) await chmod(temporary, 0o755);
+    await rename(temporary, path);
+  } finally {
+    await rm(temporary, { force: true });
+  }
+}
+
+async function installPreCommitHookWithPolicy(
   dir: string,
   policy: MemoryLayoutPolicy,
-): void {
+): Promise<void> {
   const hooksDir = join(dir, ".git", "hooks");
   const hookPath = join(hooksDir, "pre-commit");
 
-  if (!existsSync(hooksDir)) {
-    mkdirSync(hooksDir, { recursive: true });
-  }
+  await mkdir(hooksDir, { recursive: true });
 
-  writeFileSync(hookPath, PRE_COMMIT_HOOK_SCRIPT, "utf-8");
-  chmodSync(hookPath, 0o755);
-  writeFileSync(
+  await installHookFile(
     join(hooksDir, MEMORY_CONSTRAINTS_VALIDATOR_NAME),
     MEMORY_CONSTRAINTS_VALIDATOR_SCRIPT,
-    "utf8",
   );
-  writeFileSync(join(dir, ".git", MEMORY_LAYOUT_POLICY), `${policy}\n`, "utf8");
+  await installHookFile(join(dir, ".git", MEMORY_LAYOUT_POLICY), `${policy}\n`);
+  await installHookFile(hookPath, PRE_COMMIT_HOOK_SCRIPT, true);
   debugLog("memfs-git", "Installed pre-commit hook");
 }
 
 export function installPreCommitHook(
   dir: string,
   allowRootMemoryLayout = false,
-): void {
-  installPreCommitHookWithPolicy(
+): Promise<void> {
+  return installPreCommitHookWithPolicy(
     dir,
     allowRootMemoryLayout ? "root-marker" : "legacy-only",
   );
 }
 
-export function hasRootMemoryMarker(dir: string): boolean {
-  return (
-    existsSync(join(dir, "MEMORY.md")) ||
-    spawnSync("git", ["cat-file", "-e", "HEAD:MEMORY.md"], {
+export async function hasRootMemoryMarker(dir: string): Promise<boolean> {
+  try {
+    await access(join(dir, "MEMORY.md"));
+    return true;
+  } catch {}
+  try {
+    await execBounded("git", ["cat-file", "-e", "HEAD:MEMORY.md"], {
       cwd: dir,
-      stdio: "ignore",
-      windowsHide: true,
-    }).status === 0
-  );
+      timeoutMs: 5_000,
+    });
+    return true;
+  } catch (error) {
+    if (typeof (error as NodeJS.ErrnoException).code !== "number") throw error;
+    return false;
+  }
 }
 
-export function installLocalMemoryPreCommitHook(dir: string): void {
-  installPreCommitHookWithPolicy(
+export async function installLocalMemoryPreCommitHook(
+  dir: string,
+): Promise<void> {
+  await installPreCommitHookWithPolicy(
     dir,
-    hasRootMemoryMarker(dir) ? "root-marker" : "legacy-only",
+    (await hasRootMemoryMarker(dir)) ? "root-marker" : "legacy-only",
   );
 }
 
-export function installSharedMemoryPreCommitHook(dir: string): void {
-  installPreCommitHookWithPolicy(dir, "shared-memory");
+export function installSharedMemoryPreCommitHook(dir: string): Promise<void> {
+  return installPreCommitHookWithPolicy(dir, "shared-memory");
 }
 
 export const POST_COMMIT_HOOK_SCRIPT = `#!/usr/bin/env bash
@@ -243,20 +263,17 @@ disown 2>/dev/null || true
 exit 0
 `;
 
-export function installPostCommitHook(dir: string): void {
+export async function installPostCommitHook(dir: string): Promise<void> {
   const hooksDir = join(dir, ".git", "hooks");
   const hookPath = join(hooksDir, "post-commit");
 
-  if (!existsSync(hooksDir)) {
-    mkdirSync(hooksDir, { recursive: true });
-  }
+  await mkdir(hooksDir, { recursive: true });
 
-  writeFileSync(hookPath, POST_COMMIT_HOOK_SCRIPT, "utf-8");
-  chmodSync(hookPath, 0o755);
+  await installHookFile(hookPath, POST_COMMIT_HOOK_SCRIPT, true);
   debugLog("memfs-git", "Installed post-commit memory-repository hook");
 }
 
-export function installMemoryGitHooks(dir: string): void {
-  installPreCommitHook(dir, true);
-  installPostCommitHook(dir);
+export async function installMemoryGitHooks(dir: string): Promise<void> {
+  await installPreCommitHook(dir, true);
+  await installPostCommitHook(dir);
 }

@@ -13,6 +13,10 @@ import { getRuntimeContext, runWithRuntimeContext } from "@/runtime-context";
 import { subagentExecutionSettings } from "@/runtime-execution-settings";
 import { SUBAGENT_NAME_ENV } from "@/utils/subagent-launch-marker";
 import {
+  applySubagentReasoningEffort,
+  SUBAGENT_REASONING_EFFORT_ENV,
+} from "./reasoning-effort";
+import {
   createSubagentConversation,
   NO_BASE_TOOL_SUBAGENT_TYPES,
 } from "./subagent-conversation";
@@ -27,6 +31,8 @@ export async function launchSameComputerListenerSubagent(
       | "retrieveConversation"
       | "createConversation"
       | "retrieveRun"
+      | "updateAgent"
+      | "updateConversation"
     >;
     connectionId?: string;
     environment?: string;
@@ -167,6 +173,12 @@ export async function launchSameComputerListenerSubagent(
       }
 
       options.signal?.throwIfAborted();
+      await applySubagentReasoningEffort(
+        backend,
+        agentId,
+        conversationId,
+        env[SUBAGENT_REASONING_EFFORT_ENV],
+      );
       const narrowedTools =
         options.allowedTools === "all" ? [] : options.allowedTools;
       const allowedTools = new Set([

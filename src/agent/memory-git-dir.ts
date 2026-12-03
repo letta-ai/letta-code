@@ -1,13 +1,14 @@
-import { execFile } from "node:child_process";
 import { realpath } from "node:fs/promises";
-import { resolve } from "node:path";
-import { promisify } from "node:util";
+import { execBounded } from "@/utils/bounded-process";
 
 export async function getMemoryGitDir(memoryDir: string): Promise<string> {
-  const { stdout } = await promisify(execFile)(
+  const { stdout } = await execBounded(
     "git",
-    ["-C", memoryDir, "rev-parse", "--git-dir"],
-    { windowsHide: true },
+    ["--git-dir=.git", "rev-parse", "--absolute-git-dir"],
+    {
+      cwd: memoryDir,
+      timeoutMs: 5_000,
+    },
   );
-  return realpath(resolve(memoryDir, stdout.trim() || ".git"));
+  return realpath(stdout.trim());
 }

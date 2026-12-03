@@ -22,7 +22,7 @@ export async function readPickerPage(
       return {
         ...base,
         success: true,
-        agents: listLocalAgentsFromDisk().map(
+        agents: (await listLocalAgentsFromDisk()).map(
           ({ id, name, description, model, last_run_completion }) => ({
             id,
             name,

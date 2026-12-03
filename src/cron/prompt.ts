@@ -49,5 +49,6 @@ export function formatCronPrompt(
         }
       : { type: "one-off" },
     prompt: task.prompt,
+    promptWrittenAt: new Date(task.created_at),
   });
 }

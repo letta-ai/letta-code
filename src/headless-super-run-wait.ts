@@ -30,7 +30,9 @@ export interface SuperRunWaitDeps {
     conversationId: string,
     signal: AbortSignal,
   ) => Promise<AgentRuntimeStatusEntry | null>;
-  onIdle?: (text: string, backgroundCount: number) => void;
+  onIdle?: (runId: string, text: string, backgroundCount: number) => boolean;
+  onWake?: () => void;
+  onReply?: (runId: string, text: string | null) => void;
   progressMs?: number;
   pollMs?: number;
   runLinkGraceMs?: number;
@@ -38,6 +40,8 @@ export interface SuperRunWaitDeps {
 }
 
 class RemoteExecutionFailed extends Error {}
+
+export class RemoteExecutionStopped extends Error {}
 
 const DEFAULT_RUN_LINK_GRACE_MS = 60_000;
 
@@ -104,13 +108,13 @@ function throwIfSuperRunFailed(run: ExactSuperRun): void {
     );
   }
   if (run.status === "CAN" || run.cancelled_at) {
-    throw new RemoteExecutionFailed(
+    throw new RemoteExecutionStopped(
       `Remote Super Run ${run.id} was cancelled.`,
     );
   }
 }
 
-function assistantText(messages: Message[]): string | null {
+export function assistantText(messages: Message[]): string | null {
   const assistant = messages
     .filter((message) => message.message_type === "assistant_message")
     .sort((left, right) => (right.seq_id ?? 0) - (left.seq_id ?? 0))[0];
@@ -169,10 +173,6 @@ export async function waitForAcceptedSuperRun(
   const reportIdle = async (exact: ExactSuperRun) => {
     if (!deps.runtimeStatus || !deps.onIdle) return;
     const runId = exact.run_ids[0];
-    if (runId !== newestRunId) {
-      newestRunId = runId;
-      idleNotified = false;
-    }
     if (!runId) return;
     try {
       const readSignal = AbortSignal.any([signal, AbortSignal.timeout(10_000)]);
@@ -182,10 +182,8 @@ export async function waitForAcceptedSuperRun(
         readSignal,
       );
       if (!status) return;
-      if (status.active_run_ids.some((id) => exact.run_ids.includes(id))) {
-        idleNotified = false;
+      if (status.active_run_ids.some((id) => exact.run_ids.includes(id)))
         return;
-      }
       const count =
         (status.active_bash_count ?? 0) +
         (status.active_non_persistent_monitor_count ?? 0);
@@ -199,9 +197,7 @@ export async function waitForAcceptedSuperRun(
       if (run.status !== "completed" || run.stop_reason === "requires_approval")
         return;
       const text = assistantText(await deps.messages(runId, readSignal));
-      if (!text) return;
-      deps.onIdle(text, count);
-      idleNotified = true;
+      idleNotified = deps.onIdle(runId, text ?? "", count);
     } catch {
       signal.throwIfAborted();
     }
@@ -225,6 +221,14 @@ export async function waitForAcceptedSuperRun(
         `Exact Super Run read returned ${exact.id} for ${receipt.super_run_id}.`,
       );
     }
+    const runId = exact.run_ids[0];
+    if (runId && runId !== newestRunId) {
+      if (newestRunId) deps.onWake?.();
+      newestRunId = runId;
+      idleNotified = false;
+    }
+    if (exact.errored_at || exact.status === "CAN" || exact.cancelled_at)
+      await reportProgress(exact.run_ids, true);
     throwIfSuperRunFailed(exact);
     const terminal = exact.status === "COM" || exact.completed_at !== null;
     if (!terminal) {
@@ -234,7 +238,6 @@ export async function waitForAcceptedSuperRun(
       continue;
     }
 
-    const runId = exact.run_ids[0];
     if (!runId) {
       completedWithoutRunSince ??= Date.now();
       if (Date.now() - completedWithoutRunSince < runLinkGraceMs) {
@@ -253,7 +256,12 @@ export async function waitForAcceptedSuperRun(
       `Remote child run read for ${runId} failed`,
     );
     if (run.status === "failed" || run.status === "cancelled") {
-      throw new RemoteExecutionFailed(
+      await reportProgress(exact.run_ids, true);
+      const ErrorType =
+        run.status === "cancelled"
+          ? RemoteExecutionStopped
+          : RemoteExecutionFailed;
+      throw new ErrorType(
         `Remote child run ${runId} ${run.status}${run.stop_reason ? ` (${run.stop_reason})` : ""}.`,
       );
     }
@@ -272,8 +280,10 @@ export async function waitForAcceptedSuperRun(
     } catch {
       signal.throwIfAborted();
     }
+    const text = assistantText(messages);
+    deps.onReply?.(runId, text);
     return {
-      text: assistantText(messages) ?? noReplyMessage(receipt),
+      text: text ?? noReplyMessage(receipt),
       runIds: exact.run_ids,
       stopReason: run.stop_reason ?? null,
     };
