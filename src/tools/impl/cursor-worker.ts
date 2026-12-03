@@ -12,8 +12,11 @@ import {
 } from "@cursor/sdk";
 
 import { getMcpRelayEnv } from "@/utils/mcp-relay-env";
-
 import { isCursorModelRejection, retryCursorStart } from "./cursor-start-retry";
+import {
+  resolveExternalCodingAgentSkillRoots,
+  stageExternalSkillWorkspaces,
+} from "./external-skill-workspaces";
 
 export interface CursorWorkerStart {
   type: "start";
@@ -21,6 +24,8 @@ export interface CursorWorkerStart {
   stateDir: string;
   resume: boolean;
   cwd: string;
+  parentAgentId: string;
+  cloudSkillRepositories?: string[];
   model?: string;
   reminder?: string;
   mcpServers?: AgentOptions["mcpServers"];
@@ -55,10 +60,19 @@ async function cancel(): Promise<void> {
 async function start(command: CursorWorkerStart): Promise<void> {
   await mkdir(command.stateDir, { recursive: true, mode: 0o700 });
   const configPath = join(command.stateDir, "config.json");
-  const config: { cwd: string; model: string; reminder?: string } =
-    command.resume
-      ? JSON.parse(await readFile(configPath, "utf8"))
-      : { cwd: command.cwd, model: command.model, reminder: command.reminder };
+  const config: {
+    cwd: string;
+    model: string;
+    reminder?: string;
+    cloudSkillRepositories?: string[];
+  } = command.resume
+    ? JSON.parse(await readFile(configPath, "utf8"))
+    : {
+        cwd: command.cwd,
+        model: command.model,
+        reminder: command.reminder,
+        cloudSkillRepositories: command.cloudSkillRepositories,
+      };
   if (!config.model)
     throw new Error(
       "Cursor requires an explicit model on the first Agent call; pick an ID from `letta model list --worker cursor`.",
@@ -69,6 +83,15 @@ async function start(command: CursorWorkerStart): Promise<void> {
       flag: "wx",
     });
   }
+  await using skills = await stageExternalSkillWorkspaces(
+    resolveExternalCodingAgentSkillRoots(
+      config.cwd,
+      command.parentAgentId,
+      config.cloudSkillRepositories ?? command.cloudSkillRepositories,
+      process.env,
+    ),
+    ".cursor",
+  );
   const options: AgentOptions = {
     mcpServers: Object.fromEntries(
       Object.entries(command.mcpServers ?? {}).map(([name, config]) => [
@@ -90,6 +113,7 @@ async function start(command: CursorWorkerStart): Promise<void> {
     ],
     local: {
       cwd: config.cwd,
+      dirs: skills.directories,
       store: new JsonlLocalAgentStore(join(command.stateDir, "store")),
       settingSources: ["project"],
     },

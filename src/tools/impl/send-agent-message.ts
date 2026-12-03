@@ -42,10 +42,10 @@ import {
   type ExternalWorkerResumeEnvDependencies,
   parseExternalCodingAgentId,
   resolveExternalCodingAgentSecretEnv,
-  resolveExternalCodingAgentSkillRoots,
   scrubExternalWorkerResult,
 } from "./external-coding-agent";
 import { trackExternalFollowupCompletion } from "./external-coding-agent-task";
+import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
 import { modelOutputListeners } from "./external-tool-call";
 import {
   type NativeSessionCaptureReservation,

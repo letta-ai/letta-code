@@ -32,10 +32,10 @@ import {
   isExternalCodingAgentType,
   parseExternalCodingAgentId,
   resolveExternalCodingAgentSecretEnv,
-  resolveExternalCodingAgentSkillRoots,
   scrubExternalWorkerResult,
 } from "@/tools/impl/external-coding-agent";
 import { trackExternalFollowupCompletion } from "@/tools/impl/external-coding-agent-task";
+import { resolveExternalCodingAgentSkillRoots } from "@/tools/impl/external-skill-workspaces";
 import {
   getNativeSessionOwner,
   type NativeSessionCaptureReservation,
