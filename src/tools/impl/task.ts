@@ -317,7 +317,7 @@ export function spawnBackgroundSubagentTask(
   });
   if (publishResult) serveTaskEvents(subagentId);
   const parentAgentIdForSpawn = resolvedParentScope?.agentId;
-  const run = () =>
+  const run = (onSpawn?: () => void) =>
     spawnSubagentFn(
       subagentType,
       prompt,
@@ -338,6 +338,7 @@ export function spawnBackgroundSubagentTask(
       args.config,
       args.clientMessageId,
       args.cloudOptions,
+      onSpawn,
     );
   const subagentExecution =
     args.timeoutMs === undefined
@@ -515,7 +516,7 @@ export function spawnBackgroundSubagentTask(
         error instanceof Error ? error.message : String(error);
       const timedOut = error instanceof DispatchTimeout;
       const partialOutput = timedOut
-        ? readDispatchPartialOutput(outputFile)
+        ? await readDispatchPartialOutput(outputFile)
         : "";
       appendToOutputFile(
         outputFile,

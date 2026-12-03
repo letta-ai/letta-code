@@ -17,6 +17,7 @@ import {
   clearBackgroundTaskCleanup,
 } from "./process_manager";
 import { spawnBackgroundSubagentTask, task } from "./task";
+import { recordTaskProgressText } from "./task-transcript";
 
 test("allows a title-only Dispatch and requires a prompt and harness for Agent", () => {
   const ajv = new Ajv();
@@ -117,6 +118,7 @@ test("Dispatch aborts at its deadline and sends partial output once despite late
   const notifications: string[] = [];
   let aborted = false;
   let childAborted = false;
+  const fullText = `Partial finding: ${"42 ".repeat(1_700)}answer ends here`;
   const childId = "dispatch-timeout-test-child";
   const task = spawnBackgroundSubagentTask({
     subagentType: "fork",
@@ -125,7 +127,14 @@ test("Dispatch aborts at its deadline and sends partial output once despite late
     prompt: "Find a number",
     timeoutMs: 25,
     deps: {
-      spawnSubagentImpl: async (_type, _prompt, _model, id, signal) => {
+      spawnSubagentImpl: async (...args) => {
+        const [, , , id, signal] = args;
+        const onSpawn = args[19];
+        await Bun.sleep(60);
+        expect(signal?.aborted).toBe(false);
+        onSpawn?.();
+        recordTaskProgressText(id, "Earlier text");
+        recordTaskProgressText(id, fullText);
         const scope = {
           agentId: "agent-dispatch-parent",
           conversationId: "conv-dispatch",
@@ -174,7 +183,8 @@ test("Dispatch aborts at its deadline and sends partial output once despite late
     expect(backgroundTasks.get(task.taskId)?.status).toBe("timed_out");
     expect(notifications).toHaveLength(1);
     expect(notifications[0]).toContain("<status>timed_out</status>");
-    expect(notifications[0]).toContain("Partial finding: 42");
+    expect(notifications[0]).toContain(fullText);
+    expect(notifications[0]).not.toContain("Earlier text");
     expect(notifications[0]).not.toContain("late result");
   } finally {
     clearBackgroundTaskCleanup(task.taskId);
