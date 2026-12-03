@@ -4,7 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
 import { ListenerStateStore } from "@/websocket/listener/state/listener-state-store";
-import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import {
+  getOrCreateScopedRuntime,
+  restoreDurableQueuedInputs,
+} from "./conversation-runtime";
 import {
   createAcceptedInputDispositionLedger,
   dispositionKey,
@@ -17,7 +20,8 @@ import { admitTeleportContinueInput } from "./teleport-continue-input";
 test("a teleport continuation delayed past its successor's registration yields the handoff and withdraws its durable row", async () => {
   const root = await mkdtemp(join(tmpdir(), "teleport-successor-"));
   const syncing = Promise.withResolvers<void>(),
-    resume = Promise.withResolvers<void>();
+    resume = Promise.withResolvers<void>(),
+    finishTurn = Promise.withResolvers<void>();
   let hold = false;
   const store = await ListenerStateStore.open({
     configRoot: root,
@@ -71,6 +75,7 @@ test("a teleport continuation delayed past its successor's registration yields t
         },
         processIncomingMessage: async (incoming) => {
           delivered.push(incoming.durableInputIdentities?.[0]?.id);
+          await finishTurn.promise;
         },
       });
 
@@ -78,10 +83,16 @@ test("a teleport continuation delayed past its successor's registration yields t
     hold = true;
     const delayed = admit("teleport-a");
     await syncing.promise;
+    const restoredDuringAdmission = restoreDurableQueuedInputs(
+      listener,
+      undefined,
+      [],
+    );
     expectInboundTeleport(runtime, "teleport-b");
     hold = false;
     resume.resolve();
     await delayed;
+    expect(restoredDuringAdmission).toBe(0);
     expect(runtime.expectedTeleportId).toBe("teleport-b");
     expect(acknowledgements).toEqual([
       {
@@ -92,7 +103,14 @@ test("a teleport continuation delayed past its successor's registration yields t
     expect(delivered).toEqual([]);
 
     await admit("teleport-b");
+    const restoredDuringTurn = restoreDurableQueuedInputs(
+      listener,
+      undefined,
+      [],
+    );
+    finishTurn.resolve();
     await Promise.all(tasks);
+    expect(restoredDuringTurn).toBe(0);
     expect(runtime.expectedTeleportId).toBeNull();
     expect(acknowledgements.at(-1)).toEqual({
       accepted: true,
@@ -116,6 +134,7 @@ test("a teleport continuation delayed past its successor's registration yields t
     }
   } finally {
     resume.resolve();
+    finishTurn.resolve();
     await store.close().catch(() => {});
     await rm(root, { recursive: true, force: true });
   }

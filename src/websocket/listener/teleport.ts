@@ -32,6 +32,7 @@ import {
 } from "./interrupted-turn-record";
 import { getOrCreateConversationPermissionModeStateRef } from "./permission-mode";
 import { emitProtocolV2Message } from "./protocol-outbound";
+import { withDirectInputHandoff } from "./queued-input-handoff";
 import { emitLoopErrorNotice } from "./recoverable-notices";
 import { getConversationRuntime } from "./runtime";
 import {
@@ -930,10 +931,10 @@ export function handleTeleportFailure(params: {
   }
   const reservation =
     admission.kind === "reserved" ? admission.reservation : undefined;
-  const result = commitAdmittedInput(runtime, reservation, "started", {
-    incoming,
-  });
-  const finish = (committed: boolean): void | Promise<void> => {
+  const finish = (
+    committed: boolean,
+    dispatch: typeof params.runDetachedListenerTask,
+  ): void | Promise<void> => {
     if (!committed) {
       rollbackInputDisposition(runtime, reservation);
       return;
@@ -961,7 +962,7 @@ export function handleTeleportFailure(params: {
         agentId: pending.agentId,
         conversationId: pending.conversationId,
       });
-      params.runDetachedListenerTask("teleport_failed", async () => {
+      dispatch("teleport_failed", async () => {
         try {
           await params.processIncomingMessage(
             incoming,
@@ -977,5 +978,17 @@ export function handleTeleportFailure(params: {
       });
     });
   };
-  return typeof result === "boolean" ? finish(result) : result.then(finish);
+  return withDirectInputHandoff(
+    runtime,
+    reservation,
+    params.runDetachedListenerTask,
+    (dispatch) => {
+      const result = commitAdmittedInput(runtime, reservation, "started", {
+        incoming,
+      });
+      return typeof result === "boolean"
+        ? finish(result, dispatch)
+        : result.then((committed) => finish(committed, dispatch));
+    },
+  );
 }
