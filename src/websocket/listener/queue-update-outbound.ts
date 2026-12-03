@@ -2,7 +2,7 @@ import type { QueueMessage, QueueUpdateMessage } from "@/types/protocol_v2";
 import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
 import { TO_SUBSCRIBERS } from "./connection";
 import { emitProtocolV2Message } from "./protocol-outbound";
-import { getConversationRuntime } from "./runtime";
+import { getConversationRuntime, getConversationRuntimeKey } from "./runtime";
 import {
   getListenerRuntime,
   getScopeForRuntime,
@@ -11,6 +11,7 @@ import {
   resolveScopedAgentId,
   resolveScopedConversationId,
 } from "./scope";
+import { publishCommittedQueue } from "./state/input-output";
 import { isListenerTransportOpen, type ListenerTransport } from "./transport";
 import type { ListenerMessageRouting, ListenerRuntime } from "./types";
 
@@ -124,7 +125,18 @@ export function emitQueueUpdate(
     queue: buildQueueSnapshot(runtime, resolvedScope),
     removed: [...removed],
   };
-  emitProtocolV2Message(socket, runtime, message, resolvedScope, routing);
+  const emit = () => {
+    emitProtocolV2Message(socket, runtime, message, resolvedScope, routing);
+  };
+  if (!listener.acceptedInputDispositionLedger?.journal) {
+    emit();
+    return;
+  }
+  const key = getConversationRuntimeKey(
+    resolvedScope.agent_id,
+    resolvedScope.conversation_id,
+  );
+  publishCommittedQueue(listener, key, routing, emit);
 }
 
 export function emitQueueUpdateIfOpen(

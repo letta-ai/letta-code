@@ -23,6 +23,7 @@ export interface InputAckTransport {
   safeSocketSend: SafeSocketSend;
   socket: WebSocket;
   frame: Parameters<typeof acknowledgeInputFrame>[2];
+  gate?: InputAckExtras["gate"];
 }
 
 type InputAckFrame = Pick<
@@ -40,6 +41,7 @@ export const MCP_ORIGINATOR_DENIED_PERMANENT_ABORT_REASON =
   "mcp_originator_denied_permanent";
 
 export type InputAckExtras = {
+  gate?: (send: () => void) => void | Promise<void>;
   preGated?: McpOriginatorParsedDelivery | null;
   abortReason?: string;
 };
@@ -54,7 +56,7 @@ export function acknowledgeInputFrame(
   deliveryHandling?: "create" | "refresh",
   mayRecreateOwner?: () => boolean,
   extras?: InputAckExtras,
-): void {
+): void | Promise<void> {
   let duplicateOwnerLive: boolean | undefined;
   const trackRecreateOwnerProof = mayRecreateOwner
     ? () => {
@@ -92,25 +94,28 @@ export function acknowledgeInputFrame(
     }
   }
   if (!frame.request_id) return;
-  send(
-    socket,
-    {
-      type: "input_accepted",
-      request_id: frame.request_id,
-      runtime: frame.runtime,
-      accepted,
-      ...(disposition ? { disposition } : {}),
-      ...(duplicateOwnerLive === undefined
-        ? {}
-        : { duplicate_owner_live: duplicateOwnerLive }),
-      ...(error ? { error } : {}),
-      ...(extras?.abortReason !== undefined && !accepted
-        ? { abortReason: extras.abortReason }
-        : {}),
-    },
-    "input_accepted_response",
-    "input",
-  );
+  const write = () => {
+    send(
+      socket,
+      {
+        type: "input_accepted",
+        request_id: frame.request_id,
+        runtime: frame.runtime,
+        accepted,
+        ...(disposition ? { disposition } : {}),
+        ...(duplicateOwnerLive === undefined
+          ? {}
+          : { duplicate_owner_live: duplicateOwnerLive }),
+        ...(error ? { error } : {}),
+        ...(extras?.abortReason !== undefined && !accepted
+          ? { abortReason: extras.abortReason }
+          : {}),
+      },
+      "input_accepted_response",
+      "input",
+    );
+  };
+  return accepted && extras?.gate ? extras.gate(write) : write();
 }
 
 export type InputAckArgs = [
@@ -125,11 +130,16 @@ export function acknowledgeIfAlreadyAdmitted(
   transport: InputAckTransport,
   runtime: ConversationRuntime,
   identity: InputIdentity | undefined,
-): boolean {
+): boolean | Promise<boolean> {
   const disposition = getInputDisposition(runtime, identity);
   if (!disposition) return false;
-  acknowledgeAdmissionDuplicate(transport, runtime, identity, disposition);
-  return true;
+  const sent = acknowledgeAdmissionDuplicate(
+    transport,
+    runtime,
+    identity,
+    disposition,
+  );
+  return sent ? sent.then(() => true) : true;
 }
 
 export function acknowledgeAdmissionDuplicate(
@@ -137,12 +147,12 @@ export function acknowledgeAdmissionDuplicate(
   runtime: ConversationRuntime,
   identity: InputIdentity | undefined,
   disposition: "started" | "queued",
-): void {
+): void | Promise<void> {
   const terminalConsumerId =
     typeof transport.frame.terminal_consumer_id === "string"
       ? transport.frame.terminal_consumer_id
       : undefined;
-  acknowledgeInputFrame(
+  return acknowledgeInputFrame(
     transport.safeSocketSend,
     transport.socket,
     transport.frame,
@@ -158,5 +168,6 @@ export function acknowledgeAdmissionDuplicate(
             terminalConsumerId,
           )
         : hasLiveAcceptedInputOwner(runtime, identity),
+    { gate: transport.gate },
   );
 }

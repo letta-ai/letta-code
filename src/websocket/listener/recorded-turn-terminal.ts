@@ -88,10 +88,14 @@ export function hasCompletedTeleportInput(
     return entry?.replayCompleted === true && entry.queuedInput === undefined;
   };
   if (!ledger.persistentPath) return matches();
-  return durableTransaction(ledger.persistentPath, (store) => {
-    syncMemoryFromDurable(ledger, store);
-    return { result: matches(), changed: false };
-  });
+  return durableTransaction(
+    ledger,
+    (store) => {
+      syncMemoryFromDurable(ledger, store);
+      return { result: matches(), changed: false };
+    },
+    runtimeKey,
+  );
 }
 
 export function prepareRecordedInputTerminal(
@@ -122,7 +126,10 @@ export function prepareRecordedInputTerminal(
     record.teleport?.activeTurn === true && record.teleport.ready === false;
   const proofRevision =
     terminalAuthority?.interruptedRevision || record.revision;
-  const existingPrepared = loadPreparedInputTerminals(listener).find(
+  const existingPrepared = loadPreparedInputTerminals(
+    listener,
+    runtime.key,
+  ).find(
     (prepared) =>
       prepared.scope.agentId === scope.agentId &&
       prepared.scope.conversationId === scope.conversationId &&

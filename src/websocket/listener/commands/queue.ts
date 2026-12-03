@@ -3,6 +3,10 @@ import type { RemoveQueueItemCommand } from "@/types/protocol_v2";
 import type { ResumeQueueCommand } from "@/types/queue-update-protocol";
 import { scheduleQueuePump } from "@/websocket/listener/queue";
 import { emitQueueUpdateIfOpen } from "@/websocket/listener/queue-update-outbound";
+import {
+  afterInputCommit,
+  inputConnectionGuard,
+} from "@/websocket/listener/state/input-output";
 import type {
   ListenerRuntime,
   ProcessQueuedTurn,
@@ -20,7 +24,7 @@ export function handleQueueCommand(
     getOrCreateScopedRuntime: GetOrCreateScopedRuntime;
     safeSocketSend: SafeSocketSend;
   },
-): void {
+): void | Promise<void> {
   const scopedRuntime = deps.getOrCreateScopedRuntime(
     deps.listener,
     command.runtime.agent_id,
@@ -28,19 +32,27 @@ export function handleQueueCommand(
   );
   if (command.type === "remove_queue_item") {
     const removed = scopedRuntime.queueRuntime.removeItem(command.item_id);
-    deps.safeSocketSend(
-      deps.socket,
-      {
-        type: "remove_queue_item_response",
-        request_id: command.request_id,
-        success: removed !== null,
-        item_id: command.item_id,
+    return afterInputCommit(
+      deps.listener,
+      scopedRuntime.key,
+      () => {
+        deps.safeSocketSend(
+          deps.socket,
+          {
+            type: "remove_queue_item_response",
+            request_id: command.request_id,
+            success: removed !== null,
+            item_id: command.item_id,
+          },
+          "remove_queue_item_response",
+          "remove_queue_item",
+        );
+        emitQueueUpdateIfOpen(deps.listener, command.runtime);
       },
-      "remove_queue_item_response",
-      "remove_queue_item",
+      deps.listener.acceptedInputDispositionLedger?.journal
+        ? inputConnectionGuard(deps.listener, deps.opts.connectionId)
+        : undefined,
     );
-    emitQueueUpdateIfOpen(deps.listener, command.runtime);
-    return;
   }
 
   const resumed = scopedRuntime.queueRuntime.resume();

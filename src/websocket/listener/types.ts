@@ -284,6 +284,7 @@ export type ActiveRecoveryClaim = {
 };
 
 export type AcceptedInputDispositionLedger = {
+  journal?: import("./state/journal-input-ledger").JournalInputLedger;
   entries: Map<string, AcceptedInputDispositionEntry>;
   scopeCounts: Map<string, number>;
   quarantinedCount: number;
@@ -447,7 +448,10 @@ export type ListenerRuntime = {
   processServicesReady: Promise<void> | null;
   processServicesReadyGeneration: number | null;
   scheduleRecordedRecovery?: () => void;
-  promotePreparedInputTerminals?: () => number;
+  promotePreparedInputTerminals?: (scope?: {
+    agentId: string | null;
+    conversationId: string;
+  }) => number;
   restoreDurableQueuedInputs?: () => number | Promise<number>;
   scheduleRestoredQueuePumps?: () => void;
   durableQueueRestoreScheduled?: boolean;
