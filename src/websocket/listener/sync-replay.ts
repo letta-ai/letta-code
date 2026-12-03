@@ -136,19 +136,19 @@ export async function replaySyncStateForRuntime(
     } finally {
       releaseLeaseBarrier();
     }
+  } else {
+    await replaySubscribedConnectionState(
+      listenerRuntime,
+      socket,
+      syncScopedRuntime,
+      scope,
+      opts,
+    );
+  }
+
+  if (isCurrent())
     (opts?.scheduleWarmupsAfterSync ?? scheduleListenerWarmupsAfterSync)(
       listenerRuntime,
       scope,
     );
-    return;
-  }
-
-  await replaySubscribedConnectionState(
-    listenerRuntime,
-    socket,
-    syncScopedRuntime,
-    scope,
-    opts,
-  );
-  opts?.scheduleWarmupsAfterSync?.(listenerRuntime, scope);
 }

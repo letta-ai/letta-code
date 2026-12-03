@@ -1,6 +1,7 @@
-import { describe, expect, jest, test } from "bun:test";
+import { describe, expect, jest, spyOn, test } from "bun:test";
 import WebSocket from "ws";
 import {
+  closeOutboundTransportQueue,
   enqueueOutboundFrame,
   getOutboundQueueStats,
   OUTBOUND_QUEUE_LIMITS,
@@ -129,6 +130,43 @@ describe("outbound wire queue", () => {
     );
     expect(sent).toEqual(["queued"]);
     expect(getOutboundQueueStats(transport).queuedFrames).toBe(0);
+  });
+
+  test("the drain poll keeps the event loop alive only while receipts await a write", async () => {
+    const { transport, raw } = makeWsTransport({
+      bufferedAmountAfterSend:
+        OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES,
+    });
+    const timeouts = spyOn(globalThis, "setTimeout");
+    try {
+      expect(
+        enqueueOutboundFrame(transport, frame("first", "critical")).sent,
+      ).toBe(true);
+      const scheduled = timeouts.mock.results.at(-1);
+      if (scheduled?.type !== "return")
+        throw new Error("Expected a drain poll");
+      const poll = scheduled.value;
+      expect(poll.hasRef()).toBe(false);
+
+      const cancelled = enqueueOutboundFrame(
+        transport,
+        frame("cancelled", "critical"),
+      );
+      expect(poll.hasRef()).toBe(true);
+      cancelled.cancel();
+      expect(poll.hasRef()).toBe(false);
+
+      const pending = enqueueOutboundFrame(
+        transport,
+        frame("next", "critical"),
+      );
+      expect(poll.hasRef()).toBe(true);
+      raw.bufferedAmount = 0;
+      await expect(pending.settlement).resolves.toBe("sent");
+    } finally {
+      closeOutboundTransportQueue(transport);
+      timeouts.mockRestore();
+    }
   });
 
   test("only completed polls without byte progress count toward a stall", async () => {
