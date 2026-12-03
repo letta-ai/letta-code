@@ -474,9 +474,9 @@ Teammates in [agent teams](https://code.claude.com/docs/en/agent-teams.md) addit
 
 #### Restrict which tools a subagent can use
 
-To restrict tools, use the `tools` field as an allowlist or the `disallowedTools` field as a denylist. If both are set, `disallowedTools` is applied first, then `tools` is resolved against the remaining pool. A tool listed in both is removed.
+To restrict a subagent's tools, use the `tools` or `disallowedTools` field. If both are set, `disallowedTools` is applied first, then `tools` is resolved against the remaining pool. A tool listed in both is removed.
 
-This example uses `tools` to allow only Read, Grep, Glob, and Bash. The subagent can still change files through Bash:
+This example sets `tools` to Read, Grep, Glob, and Bash. The subagent can still change files through Bash:
 
 ```yaml theme={null}
 ---
@@ -900,6 +900,10 @@ Your full message still goes to Claude, which writes the subagent's task prompt 
 Subagents from an enabled [plugin](https://code.claude.com/docs/en/plugins/overview.md) appear in the typeahead under their scoped name, such as `my-plugin:code-reviewer` or `my-plugin:review:security` when the plugin [organizes agents into subfolders](#choose-the-subagent-scope).
 
 You can also type the mention manually without using the picker: `@agent-<name>` for local subagents, or `@agent-` followed by the scoped name for plugin subagents, for example `@agent-my-plugin:code-reviewer`. While you type this form the typeahead shows file matches rather than agents. The agent mention still resolves when you submit.
+
+> [!NOTE]
+>
+> In a local Desktop session, if you type `@` and select a user-level subagent before your first message, the [whole session runs](https://code.claude.com/docs/en/desktop.md#cli-flag-equivalents) with that subagent's system prompt and tool restrictions.
 
 **Run the whole session as a subagent.** Pass [`--agent <name>`](https://code.claude.com/docs/en/cli-reference) to start a session where the main thread itself takes on that subagent's tool restrictions and model:
 

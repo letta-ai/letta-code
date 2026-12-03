@@ -188,7 +188,9 @@ If you remove [`permissions.blockReadsOutsideWorkingDirectories`](https://code.c
 
 ### Confirm what loaded
 
-Run `/status` inside Claude Code to see which settings sources are active. The **Status** tab includes a `Setting sources` line that lists each settings file Claude Code loaded for the current session, such as `User settings` or `Project local settings`. When [managed settings](https://code.claude.com/docs/en/admin-setup.md#decide-how-settings-reach-devices) are in effect, the managed settings entry shows in parentheses how they reached your machine.
+Run `/status` inside Claude Code to see which settings sources are active. The **Status** tab includes a `Setting sources` line that lists the sources in use, such as `User settings` or `Project local settings`, and skips empty files. Settings you pass with the `--settings` flag show as `Command line arguments`.
+
+When [managed settings](https://code.claude.com/docs/en/admin-setup.md#decide-how-settings-reach-devices) are in effect, the managed settings entry shows in parentheses how they reached your machine.
 
 To list settings entries Claude Code rejected, run [`claude doctor`](https://code.claude.com/docs/en/debug-your-config).
 
@@ -227,8 +229,8 @@ Settings precedence, highest first: managed settings, command line, project loca
 
 In order, highest precedence first:
 
-1. **Managed settings**: settings your organization deploys, by a `managed-settings.json` file, an MDM policy, or [server-managed settings](https://code.claude.com/docs/en/server-managed-settings.md) from the claude.ai console. Nothing in your own settings files or `--settings` overrides a managed key, and a flag such as `--model` picks only from the models your organization allows. A managed [`model`](https://code.claude.com/docs/en/settings-reference#model) is a starting default, not a lock; the locks are [`availableModels`](https://code.claude.com/docs/en/settings-reference#availablemodels) and [`deniedModels`](https://code.claude.com/docs/en/settings-reference#deniedmodels). When your organization delivers more than one managed source, the rules for [precedence within the managed tier](https://code.claude.com/docs/en/managed-settings.md#precedence-within-the-managed-tier) say what Claude Code reads from each.
-2. **Command line**: JSON you pass with `--settings <file-or-json>` when you start `claude`, for that session only; see [Change a setting for one session](#change-a-setting-for-one-session). A key you set there overrides the same key in your project and user settings files, and a key you leave out keeps its value from those files. Other flags, such as `--model`, set one thing for the session and aren't part of this stack; a key's entry on the [settings reference](https://code.claude.com/docs/en/settings-reference.md) says which flags override it.
+1. **Managed settings**: what your organization deploys through a `managed-settings.json` file, an MDM policy, or [server-managed settings](https://code.claude.com/docs/en/server-managed-settings.md). Nothing in your own settings files or `--settings` overrides a managed key. For the managed keys a flag such as `--model` can change for one session, see [What a developer can change](https://code.claude.com/docs/en/managed-settings.md#what-a-developer-can-change).
+2. **Command line**: JSON you pass with `--settings <file-or-json>`, for one session only. See [Change a setting for one session](#change-a-setting-for-one-session).
 3. **Project local settings** (`.claude/settings.local.json`): your personal settings for this project.
 4. **Shared project settings** (`.claude/settings.json`): settings checked into source control.
 5. **User settings** (`~/.claude/settings.json`): your personal settings for every project.

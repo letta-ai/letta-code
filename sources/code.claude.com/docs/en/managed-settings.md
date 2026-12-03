@@ -173,7 +173,7 @@ The cross-source keys include:
 * `allowAllClaudeAiMcps`
 * `allowManagedMcpServersOnly`: a `true` in any admin source turns the MCP allowlist lock on. While the lock is on, the managed `allowedMcpServers` list comes from the highest-ranked admin source that sets one. A server-managed list replaces a lower source's list rather than combining with it.
 
-  If no admin source sets a list, every server that passes the denylist loads, unless [parent settings](#let-an-embedding-host-add-policy) supply a list.
+  The lock blocks servers only when a managed source or [parent settings](#let-an-embedding-host-add-policy) supply an `allowedMcpServers` list.
 
   Without the lock, Claude Code reads `allowedMcpServers` from the managed source it applies, so under `"first-wins"` an unselected admin source's list is ignored. Requires Claude Code v2.1.273 or later
 * `deniedMcpServers` and [`disableClaudeAiConnectors`](https://code.claude.com/docs/en/settings-reference#disableclaudeaiconnectors): an entry or a `true` in any admin source applies. Requires Claude Code v2.1.273 or later
@@ -281,10 +281,22 @@ After you deploy the policy, Claude can save files under that folder in a new Co
 
 ### What a developer can change
 
-A developer's own settings files, `--settings` values, and project files never override a managed value; the [exceptions](https://code.claude.com/docs/en/settings.md#exceptions-to-managed-settings-precedence) only let a stricter lower-level value count. These cases sit outside that rule:
+Some managed keys set a default that a developer can change with a flag, a command, or an environment variable.
 
-* **The model for a session**: a managed `model` is a default, not a lock. `--model` and `ANTHROPIC_MODEL` still pick the model for that session, so deploy [`availableModels`](https://code.claude.com/docs/en/settings-reference#availablemodels) to restrict the choice.
-* **The auto-compact window for a session**: a managed [`autoCompactWindow`](https://code.claude.com/docs/en/settings-reference#autocompactwindow) is a default too. The `--autocompact` flag and the `CLAUDE_CODE_AUTO_COMPACT_WINDOW` variable still set the [auto-compact window](https://code.claude.com/docs/en/model-config.md#set-the-auto-compact-window) for that session.
+The following table shows five of those keys, how a developer changes each one, and the key you deploy to limit the choice:
+
+| Managed key | How a developer changes it | Key that limits the choice |
+| :- | :- | :- |
+| [`model`](https://code.claude.com/docs/en/settings-reference#model) | `--model`, `ANTHROPIC_MODEL`, `/model` | [`deniedModels`](https://code.claude.com/docs/en/settings-reference#deniedmodels), or [`availableModels`](https://code.claude.com/docs/en/settings-reference#availablemodels) plus [`enforceAvailableModels`](https://code.claude.com/docs/en/settings-reference#enforceavailablemodels) to cover the model picker's Default option |
+| [`fallbackModel`](https://code.claude.com/docs/en/settings-reference#fallbackmodel) | `--fallback-model` | `deniedModels` or `availableModels` |
+| [`permissions.defaultMode`](https://code.claude.com/docs/en/settings-reference#permissions-defaultmode) | `--permission-mode`, `--dangerously-skip-permissions`, `Shift+Tab` during a session | A [key that blocks one mode](https://code.claude.com/docs/en/permissions.md#permission-modes), such as [`permissions.disableBypassPermissionsMode`](https://code.claude.com/docs/en/settings-reference#permissions-disablebypasspermissionsmode) |
+| [`effortLevel`](https://code.claude.com/docs/en/settings-reference#effortlevel) | `--effort`, `/effort`, `CLAUDE_CODE_EFFORT_LEVEL` | [`maxEffortLevel`](https://code.claude.com/docs/en/settings-reference#maxeffortlevel), which caps the level |
+| [`autoCompactWindow`](https://code.claude.com/docs/en/settings-reference#autocompactwindow) | [`--autocompact`](https://code.claude.com/docs/en/model-config#set-the-auto-compact-window), `CLAUDE_CODE_AUTO_COMPACT_WINDOW` | A managed [`env`](https://code.claude.com/docs/en/settings-reference#env) value for that variable, which also overrides the flag, unless the [Desktop or self-hosted runner launch environment](https://code.claude.com/docs/en/settings-reference.md#how-env-values-interact-with-your-shell) already sets it |
+
+For other keys, see the **Per-session overrides** lines in the [settings reference](https://code.claude.com/docs/en/settings-reference.md#all-settings).
+
+Managed settings also have these limits:
+
 * **Local admin rights**: a developer who is an administrator on the machine can edit the managed source itself, which is why MDM tooling can redeploy the profile or file on a schedule and why the HKLM registry and the macOS managed preferences domain exist.
 * **The server-managed cache**: server-managed settings come from Anthropic's servers, and an edit to the local cache [lasts only until the next successful fetch](https://code.claude.com/docs/en/server-managed-settings.md#security-considerations).
 * **Other tools**: managed settings bind Claude Code only. A developer who calls the API from another tool isn't under them.
