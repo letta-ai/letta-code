@@ -106,19 +106,6 @@ export function observeSubagentState(
   if (state) stateObservers.set(state, observer);
 }
 
-export function captureSubagentStop(id: string): () => void {
-  const state = store.agents.get(id);
-  const observer = state && stateObservers.get(state);
-  return () => {
-    if (!state || !observer) return;
-    const current = store.agents.get(id) ?? state;
-    observer({
-      ...current,
-      stopOutcome: { attempt: current.stopAttempts ?? 0, kind: "stopped" },
-    });
-  };
-}
-
 function observeStateChange(
   previous: SubagentState,
   next: SubagentState,

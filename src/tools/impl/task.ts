@@ -5,7 +5,6 @@ import {
   generateSubagentId,
   getSnapshot as getSubagentSnapshot,
   getSubagentToolCount,
-  observeSubagentState,
   registerSubagent,
   registerSubagentAbortHook,
   updateSubagent,
@@ -24,6 +23,7 @@ import {
 import { resolveEffectiveAgentId } from "@/agent/subagents/ephemeral-subagent";
 import { forkParentConversation } from "@/agent/subagents/fork-conversation";
 import {
+  type OpenSubagentStatusWriter,
   SubagentLifecycle,
   subagentTerminalSummary,
 } from "@/agent/subagents/lifecycle";
@@ -75,7 +75,7 @@ import {
 } from "./process_manager.js";
 import { launchRemoteExternalCodingAgent } from "./remote-external-coding-agent";
 import { resolveLaunchComputer } from "./subagent-computer";
-import { createLaunchSubagentObserver } from "./subagent-persistence";
+import { createLaunchSubagentPersistence } from "./subagent-persistence";
 import { buildBackgroundTaskAbortHook } from "./task-abort-hook.js";
 import {
   applySubagentPreset,
@@ -115,7 +115,7 @@ export {
 } from "@/agent/subagents/background-link";
 
 export interface SpawnBackgroundSubagentTaskArgs {
-  observePersistedState?: () => Parameters<typeof observeSubagentState>[1];
+  openPersistence?: (subagentId: string) => OpenSubagentStatusWriter;
   taskId?: string;
   subagentType: string;
   config?: SubagentConfig;
@@ -290,6 +290,7 @@ export function spawnBackgroundSubagentTask(
     taskId,
     description,
     outputFile,
+    openStatusWriter: args.openPersistence?.(subagentId),
     onActive: () => updateSubagent(subagentId, { hasModelOutput: true }),
     format: formatTaskNotificationFn,
     deliver: shouldEmitCompletionNotification
@@ -311,10 +312,10 @@ export function spawnBackgroundSubagentTask(
     buildBackgroundTaskAbortHook(taskId, abortController),
   );
   writeTaskTranscriptStart(outputFile, description, subagentType);
-  openTaskProgressLog(subagentId, outputFile, resolvedParentScope?.agentId);
+  openTaskProgressLog(subagentId, outputFile, resolvedParentScope?.agentId, {
+    onModelOutput: () => lifecycle.handle({ type: "model_output" }),
+  });
   if (publishResult) serveTaskEvents(subagentId);
-  if (args.observePersistedState)
-    observeSubagentState(subagentId, args.observePersistedState());
   const parentAgentIdForSpawn = resolvedParentScope?.agentId;
   const run = () =>
     spawnSubagentFn(
@@ -499,7 +500,7 @@ export function spawnBackgroundSubagentTask(
         durationMs: result.durationMs,
         report: result.report,
         totalTokens: result.totalTokens,
-        persistedState: args.observePersistedState
+        persistedState: args.openPersistence
           ? {
               agentId: result.agentId || existingAgentId,
               conversationId: result.conversationId || existingConversationId,
@@ -669,9 +670,9 @@ export async function launchSubagent(
         "dispatch");
   const cloud = parseTaskCloudOptions(resolvedComputer.computer, args.cloud);
   if ("error" in cloud) return { success: false, error: cloud.error };
-  const observePersistedState = args.notifyCaller
+  const openPersistence = args.notifyCaller
     ? undefined
-    : createLaunchSubagentObserver(
+    : createLaunchSubagentPersistence(
         resolvedParentScope,
         args,
         description,
@@ -732,7 +733,7 @@ export async function launchSubagent(
               return spawnBackgroundSubagentTask({
                 ...task,
                 remoteFollower: true,
-                observePersistedState,
+                openPersistence,
               });
             },
           },
@@ -765,7 +766,7 @@ export async function launchSubagent(
     const { taskId, outputFile, subagentId } = spawnBackgroundSubagentTask({
       subagentType: configName,
       config,
-      observePersistedState,
+      openPersistence,
       prompt: worker.prompt,
       description,
       model,
@@ -915,7 +916,7 @@ export async function launchSubagent(
     description,
     model,
     toolCallId,
-    observePersistedState,
+    openPersistence,
     existingAgentId: effectiveAgentId,
     existingConversationId: effectiveConversationId,
     maxTurns: args.max_turns,
