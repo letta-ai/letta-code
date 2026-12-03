@@ -18,6 +18,7 @@ import {
 } from "@/runtime-context";
 import WatchPRSchema from "@/tools/schemas/WatchPR.json";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
+import { reminderAgeLines } from "@/utils/reminder-age";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { resolveNotificationScope } from "@/utils/task-notifications";
 import {
@@ -233,6 +234,9 @@ export async function watch_pr(
       signal: args.signal,
     };
   }
+  const noteWrittenAt = resumeRecord?.started_at
+    ? Date.parse(resumeRecord.started_at)
+    : Date.now();
   const note = typeof args.note === "string" ? args.note.trim() : "";
   args.signal?.throwIfAborted();
   if (typeof args.url !== "string") {
@@ -367,7 +371,7 @@ export async function watch_pr(
         queueMonitorEvent({
           taskId,
           event: note
-            ? `${event}\n\nNote from when this watch was created (re-check current state before acting, as plans may have changed): ${note}`
+            ? `${event}\n\n${[...reminderAgeLines("Note", noteWrittenAt, Date.now()), `Note: ${note}`].join("\n")}`
             : event,
           scope,
           actingUserId,

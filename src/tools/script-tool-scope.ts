@@ -181,7 +181,7 @@ export async function createScriptToolScope(
   if (parentAgentId)
     await secrets.ensureSecretsLoaded(parentAgentId).catch(() => undefined);
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(getShellEnv())) {
+  for (const [key, value] of Object.entries(await getShellEnv(signal))) {
     if (typeof value === "string") env[key] = value;
   }
   if (parentAgentId) Object.assign(env, secrets.loadSecrets(parentAgentId));

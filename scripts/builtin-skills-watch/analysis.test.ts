@@ -13,6 +13,7 @@ describe("bundled skill inventory", () => {
     const skills = listBuiltinSkillsAtCommit(HEAD);
 
     expect(skills).toContain("creating-skills");
+    expect(skills).toContain("video-generation");
     expect(skills).toContain("syncing-memory-filesystem");
     expect(skills).toEqual([...skills].sort());
     expect(new Set(skills).size).toBe(skills.length);
@@ -21,7 +22,9 @@ describe("bundled skill inventory", () => {
   test("includes every tracked file in the selected skill digest", () => {
     const files = collectSkillFilesAtCommit(HEAD, "creating-skills");
 
-    expect(files).toContain("src/skills/builtin/creating-skills/SKILL.md");
+    expect(files).toContain(
+      "src/skills/builtin/letta/creating-skills/SKILL.md",
+    );
     expect(files.some((path) => path.includes("/scripts/"))).toBe(true);
   });
 });
@@ -45,7 +48,7 @@ describe("buildAnalysis", () => {
     );
     expect(first.skill_digest).toMatch(/^[a-f0-9]{64}$/);
     expect(first.skill_files).toContain(
-      "src/skills/builtin/syncing-memory-filesystem/SKILL.md",
+      "src/skills/builtin/letta/syncing-memory-filesystem/SKILL.md",
     );
     expect(first.skill_inventory).toContain("syncing-memory-filesystem");
   });

@@ -10,6 +10,7 @@ const scriptDir = join(
   "src",
   "skills",
   "builtin",
+  "letta",
   "self-configuration",
   "scripts",
 );

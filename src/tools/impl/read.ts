@@ -22,6 +22,7 @@ interface ReadArgs {
   file_path: string;
   offset?: number;
   limit?: number;
+  signal?: AbortSignal;
 }
 
 export type ToolReturnContent = string | Array<TextContent | ImageContent>;
@@ -62,6 +63,7 @@ function getMediaType(ext: string): string {
 
 async function readImageFile(
   filePath: string,
+  signal?: AbortSignal,
 ): Promise<Array<TextContent | ImageContent>> {
   const buffer = await fs.readFile(filePath);
   const ext = path.extname(filePath).toLowerCase();
@@ -69,8 +71,9 @@ async function readImageFile(
 
   let result: Awaited<ReturnType<typeof resizeImageIfNeeded>>;
   try {
-    result = await resizeImageIfNeeded(buffer, mediaType);
+    result = await resizeImageIfNeeded(buffer, mediaType, signal);
   } catch (error) {
+    signal?.throwIfAborted();
     if (error instanceof ImageWorkerMissingError) {
       trackBoundaryError({
         errorType: "image_worker_missing",
@@ -232,7 +235,7 @@ export async function read(args: ReadArgs): Promise<ReadResult> {
           `Image file too large: ${stats.size} bytes (max ${maxImageSize} bytes)`,
         );
       }
-      const imageContent = await readImageFile(resolvedPath);
+      const imageContent = await readImageFile(resolvedPath, args.signal);
       return { content: imageContent };
     }
 

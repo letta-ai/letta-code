@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { buildParentMemoryNote } from "@/agent/parent-memory-note";
+import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
@@ -21,12 +22,62 @@ import {
   selectExternalCodingAgentMcpEntries,
   validateExternalCodingAgentMcpOptions,
 } from "./external-coding-agent";
+import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
 import { clearNativeSessionCaptureForTests } from "./native-session-capture";
 
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
 beforeAll(() => settingsManager.initialize());
 afterEach(() => clearNativeSessionCaptureForTests());
+
+test("scopes skill roots to the selected repository and explicit parent", () => {
+  const configDir = mkdtempSync(join(tmpdir(), "agent-skill-roots-"));
+  try {
+    const cwd = join("/root/workspace", "api", "src");
+    const env = {
+      LETTA_CONFIG_DIR: configDir,
+      LETTA_MEMORY_DIR: join(configDir, "other", "memory"),
+    };
+    const memory = getScopedMemoryFilesystemRoot("parent", { env });
+    const shared = getSharedBuiltinSkillsDir();
+    mkdirSync(join(env.LETTA_MEMORY_DIR, "skills"), { recursive: true });
+    expect(
+      resolveExternalCodingAgentSkillRoots(cwd, "parent", [], env),
+    ).toEqual([shared]);
+    mkdirSync(join(memory, "skills"), { recursive: true });
+    expect(
+      resolveExternalCodingAgentSkillRoots(
+        "/root/workspace",
+        "parent",
+        ["api"],
+        env,
+      ),
+    ).toEqual([
+      shared,
+      join("/root/workspace", "api", ".agents", "skills"),
+      join("/root/workspace", "api", ".skills"),
+      join(memory, "skills"),
+    ]);
+    expect(
+      resolveExternalCodingAgentSkillRoots(cwd, "parent", ["web", "api"], env),
+    ).toEqual([
+      shared,
+      join("/root/workspace", "api", ".agents", "skills"),
+      join("/root/workspace", "api", ".skills"),
+      join(memory, "skills"),
+    ]);
+    expect(
+      resolveExternalCodingAgentSkillRoots(
+        "/root/workspace",
+        "parent",
+        ["web", "api"],
+        env,
+      ),
+    ).toEqual([shared, join(memory, "skills")]);
+  } finally {
+    rmSync(configDir, { recursive: true, force: true });
+  }
+});
 
 describe("external coding agent commands", () => {
   test("builds Claude Code JSON invocation with safe root-compatible permissions", () => {
@@ -342,27 +393,43 @@ describe("external coding agent output and preflight", () => {
     expect(result.report).toContain("configured provider");
   });
 
-  test("reports the real Codex turn's provider failure instead of declaring login success", async () => {
-    const result = await runExternalCodingAgent(
-      { type: "codex", prompt: "test", parentAgentId: "parent" },
-      {
-        resolveSecretEnv: async () => ({}),
-        runPreflight: async () => ({
-          exitCode: 0,
-          stdout: "codex-cli 0.151.0",
-          stderr: "",
-        }),
-        runCodexTurn: async () => ({
-          agentId: "parent",
-          report: "",
-          success: false,
-          error: "No ChatGPT connection is available",
-        }),
-      },
-    );
-    expect(result.success).toBe(false);
-    expect(result.error).toContain("No ChatGPT connection");
-  });
+  test.each([undefined, "bogus-effort"])(
+    "waits for Codex model output only with explicit effort (%s)",
+    async (reasoningEffort) => {
+      const onStarted = mock(() => {});
+      const error = "Invalid value for reasoning.effort";
+      const result = await runExternalCodingAgent(
+        {
+          type: "codex",
+          prompt: "test",
+          parentAgentId: "parent",
+          onStarted,
+          reasoningEffort,
+        },
+        {
+          resolveSecretEnv: async () => ({}),
+          runPreflight: async () => ({
+            exitCode: 0,
+            stdout: "codex-cli 0.151.0",
+            stderr: "",
+          }),
+          runCodexTurn: async (options) => {
+            options.onStarted?.("thread-1", "turn-1");
+            return {
+              agentId: "codex_thread-1",
+              report: "",
+              success: false,
+              error,
+            };
+          },
+        },
+      );
+      expect(result).toMatchObject({ success: false, error });
+      expect(onStarted).toHaveBeenCalledTimes(
+        reasoningEffort === undefined ? 1 : 0,
+      );
+    },
+  );
 
   test("a failed new Codex start settles its thread capture admission", async () => {
     let starts = 0;
@@ -425,10 +492,16 @@ describe("external coding agent output and preflight", () => {
           parentConversationId: "conversation-parent",
         },
         {
-          env: { ...process.env, LETTA_ACTING_USER_ID: "ambient-user" },
+          env: {
+            ...process.env,
+            LETTA_ACTING_USER_ID: "ambient-user",
+            CLAUDE_CODE_EFFORT_LEVEL: "low",
+          },
           resolveSecretEnv: async () => ({}),
           runPreflight: async () => ({ exitCode: 0, stdout: auth, stderr: "" }),
-          runProcess: async (_command, options) => {
+          runProcess: async (command, options) => {
+            expect(command.args).not.toContain("--effort");
+            expect(options.env.CLAUDE_CODE_EFFORT_LEVEL).toBe("low");
             receivedEnv = options.env;
             return { exitCode: 0, stdout: output, stderr: "" };
           },

@@ -53,7 +53,10 @@ export function listBuiltinSkillsAtCommit(commit: string): string[] {
   return files
     .split("\n")
     .map(
-      (path) => path.match(/^src\/skills\/builtin\/([^/]+)\/SKILL\.md$/)?.[1],
+      (path) =>
+        path.match(
+          /^src\/skills\/builtin\/(?:(?:shared|letta)\/)?([^/]+)\/SKILL\.md$/,
+        )?.[1],
     )
     .filter((skill): skill is string => skill !== undefined)
     .sort();
@@ -64,8 +67,10 @@ export function collectSkillFilesAtCommit(
   skill: string,
 ): string[] {
   assertSkillName(skill);
-  const prefix = `${BUILTIN_SKILLS_DIR}/${skill}`;
-  return runGit(["ls-tree", "-r", "--name-only", commit, "--", prefix])
+  const prefixes = [`shared/${skill}`, `letta/${skill}`, skill].map(
+    (path) => `${BUILTIN_SKILLS_DIR}/${path}`,
+  );
+  return runGit(["ls-tree", "-r", "--name-only", commit, "--", ...prefixes])
     .split("\n")
     .filter(Boolean)
     .sort();
@@ -102,7 +107,10 @@ export function buildAnalysis(
     schema_version: 1,
     candidate_id: candidateId,
     skill: options.skill,
-    skill_path: `${BUILTIN_SKILLS_DIR}/${options.skill}`,
+    skill_path:
+      skillFiles
+        .find((file) => file.endsWith("/SKILL.md"))
+        ?.slice(0, -"/SKILL.md".length) ?? "",
     skill_files: skillFiles,
     skill_digest: skillDigest,
     current_sha: currentSha,

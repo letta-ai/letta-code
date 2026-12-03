@@ -165,14 +165,18 @@ async function verifyCloudModelCli(verifyInference: boolean) {
     expect(step.model_handle).toBe(model);
   } finally {
     if (conversationId)
-      await client.conversations.delete(conversationId, {
+      await client.conversations
+        .delete(conversationId, {
+          timeout: CLEANUP_TIMEOUT_MS,
+          maxRetries: 0,
+        })
+        .catch(() => undefined);
+    await client.agents
+      .delete(agent.id, {
         timeout: CLEANUP_TIMEOUT_MS,
         maxRetries: 0,
-      });
-    await client.agents.delete(agent.id, {
-      timeout: CLEANUP_TIMEOUT_MS,
-      maxRetries: 0,
-    });
+      })
+      .catch(() => undefined);
     await rm(home, { recursive: true, force: true });
   }
 }

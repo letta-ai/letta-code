@@ -1,0 +1,176 @@
+name: Package checks
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      package:
+        type: string
+        required: true
+
+jobs:
+  package:
+    name: Package / ${{ inputs.package }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - uses: ./.github/actions/setup-ci
+        with:
+          npm-cache: 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Verify development graph has no nested Letta Code
+        run: |
+          if test -e node_modules/@letta-ai/letta-code/package.json; then
+            echo "Bun installed a nested Letta Code copy instead of satisfying the Agent SDK peer from the repository root."
+            exit 1
+          fi
+
+      - name: Verify native binaries
+        run: |
+          node -e "try { require('sharp'); console.log('sharp: OK') } catch(e) { console.error('sharp: FAIL —', e.message); process.exit(1) }"
+          node -e "try { require('node-pty'); console.log('node-pty: OK') } catch(e) { console.error('node-pty: FAIL —', e.message); process.exit(1) }"
+
+      - name: Unlock GNOME Keyring
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/unlock-keyring
+
+      - name: Build bundle
+        run: bun run build
+
+      - name: Test built listener entrypoints
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        env:
+          LETTA_CODE_TELEM: "0"
+        run: bun run test:built-entrypoints
+
+      - name: Verify image worker with a newer Sharp runtime
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: node scripts/smoke-image-worker.mjs
+
+      - name: Verify packed image-resize export from CommonJS
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: node scripts/smoke-image-resize-export.mjs
+
+      - name: MCP OAuth NodeNext declaration smoke test
+        if: runner.os == 'Linux' && runner.arch == 'X64'
+        run: |
+          package_json="$(npm pack --json)"
+          tarball="$(node -e 'const fs=require("fs"); const rows=JSON.parse(fs.readFileSync(0,"utf8")); process.stdout.write(rows[0].filename)' <<<"$package_json")"
+          consumer="$(mktemp -d)"
+          trap 'rm -rf "$consumer" "$tarball"' EXIT
+          mkdir -p "$consumer/node_modules/@letta-ai/letta-code"
+          tar -xzf "$tarball" -C "$consumer/node_modules/@letta-ai/letta-code" --strip-components=1
+          cat > "$consumer/package.json" <<'JSON'
+          {"private":true,"type":"module"}
+          JSON
+          cat > "$consumer/tsconfig.json" <<'JSON'
+          {"compilerOptions":{"strict":true,"noEmit":true,"target":"ES2022","lib":["ES2022","DOM"],"module":"NodeNext","moduleResolution":"NodeNext","skipLibCheck":false},"include":["index.ts"]}
+          JSON
+          cat > "$consumer/index.ts" <<'TS'
+          import { authorizeMcpServerWithStorage, type McpOAuthStorage } from "@letta-ai/letta-code/mcp-oauth";
+          const storage: McpOAuthStorage = { get: async (_key, _signal) => null, set: async (_key, _value, _signal) => {}, delete: async (_key, _signal) => false };
+          void authorizeMcpServerWithStorage({ agentId: "agent", storageNamespace: "consumer", storage, serverName: "server", serverUrl: "https://mcp.example" });
+          TS
+          ./node_modules/.bin/tsc --project "$consumer/tsconfig.json"
+          node - <<'NODE'
+          const fs = require('fs');
+          const version = require('./package.json').version.replaceAll('.', '\\.');
+          const artifact = fs.readFileSync('./dist/mcp-oauth.js', 'utf8');
+          if (!new RegExp(`version:\\s*["']${version}["']`).test(artifact) || artifact.includes('typeof LETTA_VERSION')) {
+            throw new Error('MCP OAuth artifact does not embed the package version');
+          }
+          NODE
+
+      - name: CLI help smoke test
+        run: node ./letta.js --help
+
+      - name: CLI version smoke test
+        run: node ./letta.js --version
+
+      - name: Bundle size check
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            SIZE=$(powershell -command "(Get-Item letta.js).length")
+          else
+            SIZE=$(stat -f%z ./letta.js 2>/dev/null || stat -c%s ./letta.js 2>/dev/null)
+          fi
+          SIZE_MB=$((SIZE / 1024 / 1024))
+          echo "Bundle size: $SIZE bytes (~${SIZE_MB}MB)"
+          # Warn if bundle is larger than 50MB
+          if [ "$SIZE" -gt 52428800 ]; then
+            echo "⚠️  Warning: Bundle size is larger than 50MB"
+          else
+            echo "✓ Bundle size is acceptable"
+          fi
+
+      # Test npm install flow with native shell to catch shebang issues
+      # This uses PowerShell on Windows (not Git Bash) to match real user experience
+      - name: Test npm install flow (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          npm pack
+          npm install -g (Get-Item letta-ai-letta-code-*.tgz).FullName --timing --loglevel=verbose
+          letta --help
+
+      - name: Test npm install flow (Unix)
+        if: runner.os != 'Windows'
+        shell: sh
+        run: |
+          npm pack
+          npm install -g ./letta-ai-letta-code-*.tgz
+          letta --help
+          cache_dir="$(mktemp -d)"
+          BUN_RUNTIME_TRANSPILER_CACHE_PATH="$cache_dir" letta --version
+          test -n "$(find "$cache_dir" -type f -name '*.pile' -print -quit)"
+          consumer_dir="$(mktemp -d)"
+          tarball="$(realpath ./letta-ai-letta-code-*.tgz)"
+          trap 'rm -rf "$cache_dir" "$consumer_dir"' EXIT
+          cd "$consumer_dir"
+          npm init -y
+          npm install "$tarball"
+          npm install --no-save picomatch@2.3.1
+          if find "$consumer_dir/node_modules/@letta-ai/letta-code/node_modules" -path '*/node_modules/@letta-ai/letta-code/package.json' -print -quit | grep -q .; then
+            echo "The packed runtime graph installed a nested Letta Code copy."
+            exit 1
+          fi
+
+      - name: Headless smoke test (packaged local backend)
+        env:
+          LETTA_LOCAL_BACKEND_EXPERIMENTAL: '1'
+          LETTA_LOCAL_BACKEND_EXECUTOR: deterministic
+          LETTA_LOCAL_BACKEND_DIR: ${{ runner.temp }}/letta-package-smoke
+        run: ./letta.js --backend local --new-agent --prompt "ping" --tools "" --permission-mode standard --output-format text
+
+      - name: Windows integration test
+        # Only run on Windows, with API key available
+        if: ${{ runner.os == 'Windows' && (github.event_name != 'pull_request' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+        env:
+          LETTA_API_KEY: ${{ secrets.LETTA_API_KEY }}
+        run: bun run src/test-utils/headless-windows.ts --model sonnet-4.6-low
+
+      - name: Publish dry-run
+        if: ${{ github.event_name == 'push' }}
+        env:
+          NPM_CONFIG_TOKEN: ${{ secrets.NPM_TOKEN }}
+          LETTA_API_KEY: dummy
+        run: bun publish --dry-run
+
+      - name: Pack (no auth available)
+        if: ${{ github.event_name != 'push' }}
+        run: bun pm pack

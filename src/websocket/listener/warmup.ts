@@ -1,4 +1,9 @@
 import { getBackend } from "@/backend";
+import {
+  detectSandboxBackend,
+  isFsSandboxEnabled,
+} from "@/sandbox/availability";
+import { getRipgrepPath } from "@/tools/impl/ripgrep-manager";
 import { debugWarn } from "@/utils/debug";
 import { ensureMemfsSyncedForAgent } from "./memfs-sync";
 import { ensureListenerAgentModAdapter } from "./mod-adapter";
@@ -117,6 +122,8 @@ export async function ensureListenerWarmStateForTurn(
   return agentMetadataPromise;
 }
 
+let warmedToolProbes = false;
+
 export function scheduleListenerWarmupsAfterSync(
   listener: ListenerRuntime,
   scope: Partial<ListenerWarmupScope> & {
@@ -130,6 +137,16 @@ export function scheduleListenerWarmupsAfterSync(
     return;
   }
 
+  if (!warmedToolProbes) {
+    warmedToolProbes = true;
+    const probes = [
+      getRipgrepPath(),
+      isFsSandboxEnabled() && detectSandboxBackend(),
+    ];
+    void Promise.all(probes).catch((error) =>
+      debugWarn("listener-warmup", String(error)),
+    );
+  }
   void ensureListenerWarmStateForTurn(listener, {
     agentId,
     conversationId: conversationId ?? "default",

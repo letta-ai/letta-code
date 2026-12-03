@@ -1,7 +1,9 @@
+import { inheritForkClientSkillsBaseline } from "@/agent/client-skills-baseline";
 import { updateConversationLLMConfig } from "@/agent/modify";
 import type { Backend } from "@/backend";
 import { settingsManager } from "@/settings-manager";
 import type { SubagentConfig } from ".";
+import { applySubagentReasoningEffort } from "./reasoning-effort";
 import {
   type ForkModelOverride,
   getPrimaryAgentModelHandle,
@@ -46,6 +48,7 @@ interface ForkParentConversationParams {
   parentConversationId: string;
   config: SubagentConfig;
   model?: string;
+  reasoningEffort?: string | null;
   signal?: AbortSignal;
 }
 
@@ -63,6 +66,7 @@ export async function forkParentConversation(
   params: ForkParentConversationParams,
   dependencies: ForkParentConversationDependencies = {},
 ) {
+  let parentEffort: string | undefined;
   const modelOverride = await (
     dependencies.resolveModelOverride ??
     (async () => {
@@ -70,6 +74,7 @@ export async function forkParentConversation(
         agentId: params.parentAgentId,
         conversationId: params.parentConversationId,
       });
+      parentEffort = parent.reasoningEffort;
       return resolveForkModelOverride({
         userModel: params.model,
         recommendedModel: params.config.recommendedModel,
@@ -100,10 +105,30 @@ export async function forkParentConversation(
         modelOverride.updateArgs,
       );
     }
+    const effort =
+      params.reasoningEffort === null
+        ? modelOverride
+          ? parentEffort
+          : undefined
+        : params.reasoningEffort;
+    await applySubagentReasoningEffort(
+      params.backend,
+      params.parentAgentId,
+      forkedConversation.id,
+      effort,
+    );
     await (dependencies.inheritToolset ?? inheritForkToolset)(
       params.parentAgentId,
       params.parentConversationId,
       forkedConversation.id,
+    );
+    inheritForkClientSkillsBaseline(
+      params.backend,
+      {
+        agentId: params.parentAgentId,
+        conversationId: params.parentConversationId,
+      },
+      { conversationId: forkedConversation.id },
     );
   } catch (error) {
     await params.backend

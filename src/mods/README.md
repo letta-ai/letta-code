@@ -1,6 +1,6 @@
 # Mods north star
 
-This directory owns the Letta Code mods runtime. These notes are for contributors changing the mods infrastructure itself, not for agents writing ordinary user mods. User-mod authoring guidance lives in `src/skills/builtin/creating-mods/`.
+This directory owns the Letta Code mods runtime. These notes are for contributors changing the mods infrastructure itself, not for agents writing ordinary user mods. User-mod authoring guidance lives in `src/skills/builtin/letta/creating-mods/`.
 
 ## Core thesis
 

@@ -33,7 +33,6 @@ import {
   formatAgentModel,
   formatRelativeTime,
   getVisibleAgentSelectorTabs,
-  initialLocalTab,
   localPickerAgents,
   truncateAgentId,
 } from "./agent-selector-utils";
@@ -65,8 +64,8 @@ export function AgentSelector({
 }: AgentSelectorProps) {
   const terminalWidth = useTerminalWidth();
 
-  const [hasLocalAgents, setHasLocalAgents] = useState(() =>
-    initialLocalTab(currentAgentId, !!sessionList),
+  const [hasLocalAgents, setHasLocalAgents] = useState(
+    () => Boolean(sessionList) && isLocalAgentId(currentAgentId),
   );
   const [hasCloudAuth, setHasCloudAuth] = useState<boolean | null>(null);
 
@@ -183,8 +182,8 @@ export function AgentSelector({
     }
   }, [sessionList, sessionCollection]);
   useEffect(() => {
-    if (sessionCollection) void loadLocalAgents();
-  }, [sessionCollection, loadLocalAgents]);
+    if (sessionCollection || !sessionList) void loadLocalAgents();
+  }, [sessionCollection, sessionList, loadLocalAgents]);
 
   const fetchCloudAgents = sessionList ?? fetchCloudAgentPage;
 

@@ -273,7 +273,7 @@ test("Node bundle exports the validator and installs a self-contained hook", asy
   );
 });
 
-test("one runtime process validates a hundred projected files and reports both ends of the batch", () => {
+test("one runtime process validates a hundred projected files and reports both ends of the batch", async () => {
   root = mkdtempSync(join(tmpdir(), "memfs-frontmatter-batch-"));
   const env = {
     PATH: process.env.PATH,
@@ -315,13 +315,19 @@ test("one runtime process validates a hundred projected files and reports both e
     buildPreCommitHookScript({ execPath: runtime, electron: false }),
     { mode: 0o755 },
   );
-  const commit = () =>
-    spawnSync(
-      "git",
-      ["commit", "--allow-empty", "--quiet", "-m", "candidate"],
-      { cwd: root, env, encoding: "utf8", timeout: 15_000 },
+  const commit = async () => {
+    const child = Bun.spawn(
+      ["git", "commit", "--allow-empty", "--quiet", "-m", "candidate"],
+      { cwd: root, env, stdout: "pipe", stderr: "pipe", timeout: 15_000 },
     );
-  const accepted = commit();
+    const [status, stdout, stderr] = await Promise.all([
+      child.exited,
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+    ]);
+    return { status, stdout, stderr };
+  };
+  const accepted = await commit();
   expect(accepted.status).toBe(0);
   expect(readFileSync(launches, "utf8").trim().split("\n")).toHaveLength(1);
 
@@ -329,7 +335,7 @@ test("one runtime process validates a hundred projected files and reports both e
   writeFileSync(join(root, "notes-000.md"), legacy);
   writeFileSync(join(root, "notes-099.md"), legacy);
   git("add", "--", "*.md");
-  const rejected = commit();
+  const rejected = await commit();
   expect(rejected.status).not.toBe(0);
   expect(rejected.stdout + rejected.stderr).toContain(
     "notes-000.md: missing required field 'name'",

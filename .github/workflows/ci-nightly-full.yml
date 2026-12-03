@@ -1,0 +1,153 @@
+name: Nightly full
+on:
+  schedule:
+    - cron: '17 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  api:
+    name: API / ${{ matrix.runner }} / ${{ matrix.shard }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 8
+      matrix:
+        runner: [ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+        shard: [1, 2, 3, 4]
+        include:
+          - runner: windows-latest
+            shard: 5
+          - runner: windows-latest
+            shard: 6
+          - runner: windows-latest
+            shard: 7
+          - runner: windows-latest
+            shard: 8
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Unlock GNOME Keyring
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/unlock-keyring
+
+      - name: Run integration tests (API)
+        shell: bash
+        env:
+          LETTA_API_KEY: ${{ secrets.LETTA_API_KEY }}
+        run: bun run scripts/run-api-integration-tests.ts src/integration-tests --timeout 15000 --shard=${{ matrix.shard }}/${{ runner.os == 'Windows' && 8 || 4 }}
+
+  api-macos:
+    name: API / ${{ matrix.runner }} / ${{ matrix.shard }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        runner: [macos-15]
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Unlock GNOME Keyring
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/unlock-keyring
+
+      - name: Run integration tests (API)
+        shell: bash
+        env:
+          LETTA_API_KEY: ${{ secrets.LETTA_API_KEY }}
+        run: bun run scripts/run-api-integration-tests.ts src/integration-tests --timeout 15000 --shard=${{ matrix.shard }}/${{ runner.os == 'Windows' && 8 || 4 }}
+
+  ollama-smoke:
+    name: Ollama Smoke / ${{ matrix.model }}
+    runs-on: ubuntu-latest
+    # Land non-blocking while we observe CPU inference timing + reliability;
+    # flip to a required check once stable.
+    continue-on-error: true
+    # Ollama inference runs on the CPU-only runner, so keep a generous cap.
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        # Small fast model: this job runs a lightweight provider smoke
+        # (--smoke), not the full tool-calling scenario, so it only needs to
+        # round-trip a trivial prompt. The strict scenario is unworkable on
+        # CPU runners (0.5b/1b too weak to emit the sentinel; 3b too slow and
+        # hits the 6-min/attempt CLI timeout).
+        model: [qwen2.5:1.5b]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Install Ollama
+        run: |
+          set -euo pipefail
+          ollama_install_script=$(mktemp)
+          trap 'rm -f "$ollama_install_script"' EXIT
+          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 https://ollama.com/install.sh -o "$ollama_install_script"
+          sh "$ollama_install_script"
+
+      - name: Start Ollama server
+        run: |
+          ollama serve > /tmp/ollama.log 2>&1 &
+          for _ in $(seq 1 30); do
+            if curl -fsS http://localhost:11434/api/version >/dev/null 2>&1; then
+              echo "Ollama is up"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Ollama failed to start within 30s"
+          cat /tmp/ollama.log
+          exit 1
+
+      - name: Pull model
+        run: ollama pull "${{ matrix.model }}"
+
+      - name: Configure smoke model context
+        run: |
+          cat > /tmp/letta-ci-smoke.Modelfile <<'EOF'
+          FROM ${{ matrix.model }}
+          PARAMETER num_ctx 32768
+          EOF
+          ollama create letta-ci-smoke -f /tmp/letta-ci-smoke.Modelfile
+
+      - name: Run Ollama provider smoke (connect + autodetect + round-trip)
+        env:
+          OLLAMA_BASE_URL: http://localhost:11434/v1
+        run: |
+          bun run src/test-utils/headless-scenario.ts --backend local --model "ollama/letta-ci-smoke" --output text --parallel on --smoke
+
+  reflection-headless:
+    name: Reflection / Headless
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run headless reflection scenario
+        env:
+          LETTA_API_KEY: ${{ secrets.LETTA_API_KEY }}
+        run: bun run src/test-utils/headless-reflection-scenario.ts --model sonnet-4.6-low

@@ -15,6 +15,7 @@ import {
 } from "@/utils/message-queue-bridge";
 
 const isWindows = process.platform === "win32";
+const TEST_TIMEOUT_MS = isWindows ? 25_000 : 5_000;
 
 describe("Exec command completion notifications", () => {
   let queued: QueuedMessage[] = [];
@@ -34,7 +35,7 @@ describe("Exec command completion notifications", () => {
 
   async function waitForNotification(
     sessionId: string,
-    timeoutMs = 5_000,
+    timeoutMs = isWindows ? 15_000 : 5_000,
   ): Promise<QueuedMessage> {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
@@ -76,52 +77,60 @@ describe("Exec command completion notifications", () => {
     fs.rmSync(fixtureDir, { recursive: true, force: true });
   });
 
-  test("notifies once when a yielded command succeeds", async () => {
-    const first = await exec_command({
-      cmd: command(
-        "process.stdout.write('start'); setTimeout(() => process.stdout.write('done'), 400)",
-      ),
-      description: "Run slow check",
-      yield_time_ms: 250,
-      parentScope: { agentId: "agent-1", conversationId: "conv-1" },
-    });
-    const sessionId = sessionIdFrom(first.output);
+  test(
+    "notifies once when a yielded command succeeds",
+    async () => {
+      const first = await exec_command({
+        cmd: command(
+          "process.stdout.write('start'); setTimeout(() => process.stdout.write('done'), 400)",
+        ),
+        description: "Run slow check",
+        yield_time_ms: 250,
+        parentScope: { agentId: "agent-1", conversationId: "conv-1" },
+      });
+      const sessionId = sessionIdFrom(first.output);
 
-    expect(first.output).toContain(
-      "You will be notified when the process completes. Do not poll unless you need the output before continuing.",
-    );
-    const notification = await waitForNotification(sessionId);
+      expect(first.output).toContain(
+        "You will be notified when the process completes. Do not poll unless you need the output before continuing.",
+      );
+      const notification = await waitForNotification(sessionId);
 
-    expect(notification.kind).toBe("task_notification");
-    expect(notification.agentId).toBe("agent-1");
-    expect(notification.conversationId).toBe("conv-1");
-    expect(notification.text).toContain("<status>completed</status>");
-    expect(notification.text).toContain(
-      'Exec command "Run slow check" completed',
-    );
-    expect(notification.text).toContain(`Session ID: ${sessionId}`);
-    expect(notification.text).toContain("Exit code: 0");
-    expect(notification.text).toContain("done");
-    expect(notification.text).toContain("<transcript>");
-    expect(notificationsFor(sessionId)).toHaveLength(1);
-  });
+      expect(notification.kind).toBe("task_notification");
+      expect(notification.agentId).toBe("agent-1");
+      expect(notification.conversationId).toBe("conv-1");
+      expect(notification.text).toContain("<status>completed</status>");
+      expect(notification.text).toContain(
+        'Exec command "Run slow check" completed',
+      );
+      expect(notification.text).toContain(`Session ID: ${sessionId}`);
+      expect(notification.text).toContain("Exit code: 0");
+      expect(notification.text).toContain("done");
+      expect(notification.text).toContain("<transcript>");
+      expect(notificationsFor(sessionId)).toHaveLength(1);
+    },
+    TEST_TIMEOUT_MS,
+  );
 
-  test("notifies when a yielded command fails", async () => {
-    const first = await exec_command({
-      cmd: command(
-        "setTimeout(() => { process.stderr.write('boom'); process.exitCode = 7; }, 400)",
-      ),
-      description: "Run failing check",
-      yield_time_ms: 250,
-      secretEnv: isWindows ? { PATH: fixtureDir } : undefined,
-    });
-    const sessionId = sessionIdFrom(first.output);
-    const notification = await waitForNotification(sessionId);
+  test(
+    "notifies when a yielded command fails",
+    async () => {
+      const first = await exec_command({
+        cmd: command(
+          "setTimeout(() => { process.stderr.write('boom'); process.exitCode = 7; }, 400)",
+        ),
+        description: "Run failing check",
+        yield_time_ms: 250,
+        secretEnv: isWindows ? { PATH: fixtureDir } : undefined,
+      });
+      const sessionId = sessionIdFrom(first.output);
+      const notification = await waitForNotification(sessionId);
 
-    expect(notification.text).toContain("<status>failed</status>");
-    expect(notification.text).toContain("Exit code: 7");
-    expect(notification.text).toContain("boom");
-  });
+      expect(notification.text).toContain("<status>failed</status>");
+      expect(notification.text).toContain("Exit code: 7");
+      expect(notification.text).toContain("boom");
+    },
+    TEST_TIMEOUT_MS,
+  );
 
   test("does not notify for a command that finishes before yielding", async () => {
     const result = await exec_command({
@@ -155,21 +164,25 @@ describe("Exec command completion notifications", () => {
     expect(notificationsFor(sessionId)).toHaveLength(0);
   });
 
-  test("scrubs secrets and bounds notification output", async () => {
-    const secret = "notification-secret";
-    const first = await exec_command({
-      cmd: command(
-        "setTimeout(() => process.stdout.write((process.env.PASSWORD ?? '') + 'x'.repeat(50000)), 400)",
-      ),
-      description: "Print bounded output",
-      yield_time_ms: 250,
-      secretEnv: { PASSWORD: secret },
-    });
-    const sessionId = sessionIdFrom(first.output);
-    const notification = await waitForNotification(sessionId);
+  test(
+    "scrubs secrets and bounds notification output",
+    async () => {
+      const secret = "notification-secret";
+      const first = await exec_command({
+        cmd: command(
+          "setTimeout(() => process.stdout.write((process.env.PASSWORD ?? '') + 'x'.repeat(50000)), 400)",
+        ),
+        description: "Print bounded output",
+        yield_time_ms: 250,
+        secretEnv: { PASSWORD: secret },
+      });
+      const sessionId = sessionIdFrom(first.output);
+      const notification = await waitForNotification(sessionId);
 
-    expect(notification.text).not.toContain(secret);
-    expect(notification.text).toContain("PASSWORD=&lt;REDACTED&gt;");
-    expect(notification.text.length).toBeLessThan(35_000);
-  });
+      expect(notification.text).not.toContain(secret);
+      expect(notification.text).toContain("PASSWORD=&lt;REDACTED&gt;");
+      expect(notification.text.length).toBeLessThan(35_000);
+    },
+    TEST_TIMEOUT_MS,
+  );
 });
