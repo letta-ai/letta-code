@@ -1,11 +1,9 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  type Dirent,
   fsyncSync,
   mkdirSync,
   openSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
@@ -215,28 +213,6 @@ export function encodeTurnFinishedScope(
   );
 }
 
-function decodeTurnFinishedScope(
-  encoded: string,
-): [agentId: string | null, conversationId: string] | null {
-  try {
-    const value = JSON.parse(
-      Buffer.from(encoded, "base64url").toString("utf8"),
-    ) as unknown;
-    if (
-      !Array.isArray(value) ||
-      value.length !== 2 ||
-      (value[0] !== null && typeof value[0] !== "string") ||
-      typeof value[1] !== "string" ||
-      encodeTurnFinishedScope(value[0], value[1]) !== encoded
-    ) {
-      return null;
-    }
-    return [value[0], value[1]];
-  } catch {
-    return null;
-  }
-}
-
 function fsyncDirectory(directory: string): void {
   if (process.platform === "win32") return;
   const fd = openSync(directory, "r");
@@ -383,34 +359,6 @@ export function createTurnFinishedStore(
       return null;
     }
   };
-  const sweepExpiredRecords = (): void => {
-    let entries: Dirent[];
-    try {
-      entries = readdirSync(directory, { withFileTypes: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      throw error;
-    }
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-      const scope = decodeTurnFinishedScope(entry.name.slice(0, -5));
-      if (!scope) continue;
-      try {
-        withRecordLock(scope[0], scope[1], () => {
-          readPrunedRecord(scope[0], scope[1]);
-        });
-      } catch (error) {
-        debugWarn(
-          "recovery",
-          "Ignoring unreadable turn-finished record",
-          error,
-        );
-      }
-    }
-  };
-
-  sweepExpiredRecords();
-
   return {
     read,
     readOrThrow,
