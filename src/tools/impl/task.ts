@@ -290,7 +290,14 @@ export function spawnBackgroundSubagentTask(
       description,
       openStatusWriter: args.openPersistence?.(subagentId),
     });
+  const label =
+    displayType === "Dispatch"
+      ? "Dispatch"
+      : isExternalCodingAgentType(subagentType)
+        ? "Handoff"
+        : "Agent";
   lifecycle.attachDelivery({
+    label,
     onActive: () => updateSubagent(subagentId, { hasModelOutput: true }),
     outputFile,
     format: formatTaskNotificationFn,
@@ -430,11 +437,7 @@ export function spawnBackgroundSubagentTask(
       const defaultSummary = subagentTerminalSummary(
         description,
         terminal.status,
-        displayType === "Dispatch"
-          ? "Dispatch"
-          : isExternalCodingAgentType(subagentType)
-            ? "Handoff"
-            : "Agent",
+        label,
       );
       const summary = await resolveCompletionSummary(
         defaultSummary,

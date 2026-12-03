@@ -73,20 +73,21 @@ describe("client tool foreground budget", () => {
     expect((notifications[0] as { text: string }).text).toContain("stopped");
   });
 
-  test.each(["Agent", "Handoff"])(
-    "an auto-backgrounded %s call keeps its tool name in the receipt and completion",
-    async (toolName) => {
+  test.each([
+    ["Agent", "Agent"],
+    ["Dispatch", "Agent"],
+    ["Handoff", "Handoff"],
+    ["Task", "Handoff"],
+  ])(
+    "an auto-backgrounded %s call is reported to the parent as %s",
+    async (name, toolName) => {
       const operation = deferred();
       const notifications: Array<{ text: string }> = [];
-      const receipt = await autoBackgroundClientTool(
-        toolName,
-        operation.promise,
-        {
-          yieldMs: 5,
-          runtimeScope: scope,
-          enqueue: (message) => notifications.push(message),
-        },
-      );
+      const receipt = await autoBackgroundClientTool(name, operation.promise, {
+        yieldMs: 5,
+        runtimeScope: scope,
+        enqueue: (message) => notifications.push(message),
+      });
       expect(receipt.toolReturn).toStartWith(
         `Tool ${toolName} is still running`,
       );

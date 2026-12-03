@@ -90,7 +90,7 @@ test(
     expect(queued[0]?.text).toContain("<seq>1</seq>");
     expect(queued[0]?.text).toContain("<status>waiting</status>");
     expect(queued[0]?.text).toContain(
-      'Agent "research" is waiting on 1 background job',
+      'Handoff "research" is waiting on 1 background job',
     );
     expect(queued[0]?.text).toContain("<waiting-on>bash_3: grep -r needle .");
     expect(queued[0]?.text).toContain("<result>FULL REPORT</result>");
