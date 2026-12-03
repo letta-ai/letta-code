@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { statSync } from "node:fs";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 import { ACTING_USER_ID_ENV } from "@/agent/acting-user";
 import { getConversationId } from "@/agent/context";
 import { resolveScopedMemoryDir } from "@/agent/memory-filesystem";
@@ -101,13 +100,18 @@ export function resolveExternalCodingAgentSkillRoots(
   env: NodeJS.ProcessEnv,
   type?: ExternalCodingAgentType,
 ): string[] {
+  const contains = (directory: string, path: string) => {
+    const fromDirectory = relative(directory, path);
+    return (
+      fromDirectory !== ".." &&
+      !fromDirectory.startsWith(`..${sep}`) &&
+      !isAbsolute(fromDirectory)
+    );
+  };
   const roots = cloudRepositoryRoots(repositories);
   const repo =
-    roots.find((root) => {
-      const path = relative(root, cwd);
-      return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-    }) ??
-    (roots.length === 1 && roots[0] && relative(dirname(roots[0]), cwd) === ""
+    roots.find((root) => contains(root, cwd)) ??
+    (roots.length === 1 && roots[0] && contains(cwd, roots[0])
       ? roots[0]
       : undefined);
   const memory = resolveScopedMemoryDir({ agentId: parentAgentId, env });
@@ -117,11 +121,7 @@ export function resolveExternalCodingAgentSkillRoots(
       skillRoots.push(join(repo, ".claude", "skills"));
     skillRoots.push(join(repo, ".agents", "skills"), join(repo, ".skills"));
   }
-  if (memory) {
-    const skills = join(memory, "skills");
-    if (statSync(skills, { throwIfNoEntry: false })?.isDirectory())
-      skillRoots.push(skills);
-  }
+  if (memory) skillRoots.push(join(memory, "skills"));
   return skillRoots;
 }
 

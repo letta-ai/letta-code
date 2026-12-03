@@ -43,15 +43,10 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
     mkdirSync(join(env.LETTA_MEMORY_DIR, "skills"), { recursive: true });
     expect(
       resolveExternalCodingAgentSkillRoots(cwd, "parent", [], env),
-    ).toEqual([shared]);
+    ).toEqual([shared, join(memory, "skills")]);
     mkdirSync(join(memory, "skills"), { recursive: true });
     expect(
-      resolveExternalCodingAgentSkillRoots(
-        "/root/workspace",
-        "parent",
-        ["api"],
-        env,
-      ),
+      resolveExternalCodingAgentSkillRoots("/root", "parent", ["api"], env),
     ).toEqual([
       shared,
       join("/root/workspace", "api", ".agents", "skills"),

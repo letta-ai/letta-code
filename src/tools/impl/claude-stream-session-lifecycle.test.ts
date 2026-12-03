@@ -1,4 +1,7 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import { mkdir, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import {
   __resetClaudeSessionsForTests,
@@ -244,6 +247,88 @@ describe("Claude stream session lifecycle", () => {
       });
     },
     BACKGROUND_TEST_TIMEOUT_MS,
+  );
+
+  test.each([false, true])(
+    "discovers late skill roots before an idle session's next turn (reload supported: %s)",
+    async (reloadSupported) => {
+      const scratch = await mkdtemp(join(tmpdir(), "claude-late-skills-"));
+      try {
+        const target = join(scratch, "memory", "skills");
+        const options = {
+          ...base,
+          sessionId: SESSION_ID,
+          skillRoots: [target],
+        };
+        const first = trackedFixture();
+        const running = await sendClaudeMessage(
+          { ...options, prompt: "first" },
+          { createTransport: () => first.transport },
+        );
+        first.emit({
+          type: "system",
+          subtype: "background_tasks_changed",
+          tasks: [{ task_id: "bg1", task_type: "local_bash" }],
+        });
+        first.emit({ type: "result", is_error: false, result: "first" });
+        await mkdir(target, { recursive: true });
+        const { promise: control, resolve: controlSeen } =
+          Promise.withResolvers<Record<string, unknown>>();
+        first.stdin.on("data", (chunk) => {
+          const message = JSON.parse(chunk.toString());
+          if (message.type === "control_request") controlSeen(message);
+        });
+        const second = trackedFixture();
+        const createTransport = mock(
+          (_options: { args: string[] }) => second.transport,
+        );
+        const sending = sendClaudeMessage(
+          { ...options, prompt: "next" },
+          { createTransport },
+        );
+        if (process.platform !== "win32") {
+          const request = await awaitWithLiveLoop(control);
+          expect(request.request).toEqual({ subtype: "reload_skills" });
+          expect(first.writes).toHaveLength(2);
+          first.emit({
+            type: "control_response",
+            response: {
+              subtype: reloadSupported ? "success" : "error",
+              request_id: request.request_id,
+            },
+          });
+        }
+        const receipt = await sending;
+        if (process.platform !== "win32" && reloadSupported) {
+          expect(receipt.mode).toBe("steered");
+          expect(createTransport).not.toHaveBeenCalled();
+          expect(first.writes).toHaveLength(3);
+          first.emit({
+            type: "system",
+            subtype: "background_tasks_changed",
+            tasks: [],
+          });
+          first.emit({ type: "result", is_error: false, result: "next" });
+          expect(await running.completion).toMatchObject({ success: true });
+        } else {
+          expect(first.ended()).toBe(true);
+          expect(receipt.mode).toBe("resumed");
+          expect(createTransport).toHaveBeenCalledWith(
+            expect.objectContaining({
+              args: expect.arrayContaining([
+                "--resume",
+                SESSION_ID,
+                "--add-dir",
+              ]),
+            }),
+          );
+          second.emit({ type: "result", is_error: false, result: "next" });
+          expect(await receipt.completion).toMatchObject({ success: true });
+        }
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    },
   );
 
   test(

@@ -71,6 +71,37 @@ test("refreshes only the scoped Codex skill roots before the next turn", async (
     rmSync(scratch, { recursive: true, force: true });
   }
 });
+test("registers late parent memory skills during the first Codex turn", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "codex-late-memory-"));
+  try {
+    const fake = new FakeCodexTransport();
+    const target = join(scratch, "memory", "skills");
+    const handle = await startCodexTurn(
+      {
+        prompt: "Work",
+        parentAgentId: "p",
+        cwd: scratch,
+        skillRoots: [target],
+      },
+      { createTransport: () => fake.transport() },
+    );
+    mkdirSync(target, { recursive: true });
+    const registrations = () =>
+      fake.requests.filter(({ method }) => method === "skills/extraRoots/set");
+    const deadline = Date.now() + 3_000;
+    while (registrations().length < 2 && Date.now() < deadline)
+      await Bun.sleep(10);
+    expect(registrations()).toHaveLength(2);
+    expect(
+      fake.requests.filter(({ method }) => method === "turn/start"),
+    ).toHaveLength(1);
+    fake.complete();
+    expect((await handle.completion).success).toBe(true);
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
 describe("Codex app-server lifecycle", () => {
   test("starts a native thread and turn, then resolves completion", async () => {
     const fake = new FakeCodexTransport();
