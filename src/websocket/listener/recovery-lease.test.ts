@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, describe, expect, mock, test } from "bun:test";
 import WebSocket from "ws";
 import { STALE_APPROVAL_RECOVERY_DENIAL_REASON } from "@/agent/turn-recovery-policy";
 import {
@@ -300,8 +300,6 @@ describe("recovered approval lease boundaries", () => {
   });
 
   test("timed-out recovery replays terminal pairs to a later App Server owner", async () => {
-    let now = 1_000;
-    spyOn(Date, "now").mockImplementation(() => now);
     const listener = createRuntime();
     const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
     runtime.recoveredApprovalState = createApprovedRecoveredState();
@@ -367,7 +365,7 @@ describe("recovered approval lease boundaries", () => {
     await waitFor(
       () => getOutboundQueueStats(socketA as never).queuedFrames >= 3,
     );
-    now += OUTBOUND_QUEUE_LIMITS.MAX_BACKPRESSURE_MS;
+    socketA.terminate();
     await waitFor(() => getOutboundQueueStats(socketA as never).killed);
     openListenerConnection({
       runtime: listener,

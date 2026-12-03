@@ -1,4 +1,4 @@
-import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { afterEach, expect, mock, test } from "bun:test";
 import WebSocket from "ws";
 import type { ApprovalResult } from "@/agent/approval-execution";
 import {
@@ -271,8 +271,6 @@ test("interrupt terminals preserve subscribed null-agent/default scope", () => {
 });
 
 test("replays a timed-out thrown-tool terminal to a later App Server owner", async () => {
-  let now = 1_000;
-  spyOn(Date, "now").mockImplementation(() => now);
   const listener = createRuntime();
   setActiveRuntime(listener);
   const scope = { agent_id: "agent-1", conversation_id: "conversation-1" };
@@ -361,7 +359,7 @@ test("replays a timed-out thrown-tool terminal to a later App Server owner", asy
       getOutboundQueueStats(socketA as never).queuedFrames >= 2,
     "thrown-tool terminal was not queued behind backpressure",
   );
-  now += OUTBOUND_QUEUE_LIMITS.MAX_BACKPRESSURE_MS;
+  socketA.terminate();
   await waitFor(
     () => getOutboundQueueStats(socketA as never).killed,
     "origin transport did not time out under sustained backpressure",

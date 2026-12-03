@@ -10,6 +10,7 @@ import { drainStreamWithResume } from "@/cli/helpers/stream";
 import { prepareToolExecutionContextForScope } from "@/tools/toolset";
 import type { StreamDelta } from "@/types/protocol_v2";
 import { debugWarn } from "@/utils/debug";
+import { runJournalExecutor } from "@/websocket/listener/state/journal-executors";
 import { normalizeCloudRetryWireMessage } from "./cloud-retry-message";
 import {
   findListenerConnectionByTransport,
@@ -221,7 +222,14 @@ type RecoveredContinuationOptions = {
   dependencies?: RecoveredContinuationDependencies;
   onLeaseAcquired?: () => Promise<void>;
 };
-export async function startRecoveredApprovalContinuation(
+export function startRecoveredApprovalContinuation(
+  ...args: Parameters<typeof runRecoveredApprovalContinuation>
+): Promise<boolean> {
+  return runJournalExecutor(args[0].listener, () =>
+    runRecoveredApprovalContinuation(...args),
+  );
+}
+async function runRecoveredApprovalContinuation(
   runtime: ConversationRuntime,
   socket: ListenerTransport,
   processTurn: RecoveredContinuationProcessTurn,
@@ -503,6 +511,7 @@ async function executeRecoveredApprovalContinuation(params: {
     return awaitOrderedOutboundDeliveries({
       deliveries,
       getOwnerId: getDeliveryOwnerId,
+      getGeneration: (id) => runtime.listener.connections.get(id),
       shouldInterrupt: shouldInterruptDelivery,
       ...(originConnectionCanResume === false
         ? { ownerWaitTimeoutMs: OUTBOUND_QUEUE_LIMITS.MAX_BACKPRESSURE_MS }

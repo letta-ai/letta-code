@@ -1,20 +1,28 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, writeFile } from "node:fs/promises";
+import { execFileSync } from "node:child_process";
+import { constants } from "node:fs";
+import { mkdir, mkdtemp, open, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type WebSocket from "ws";
 import { removeTestDir } from "@/test-utils/test-fs";
 import { createFileCommandSession } from "./file-commands";
+import { safeSocketSend } from "./socket-send";
 
 function createHarness() {
   const sent: unknown[] = [];
+  const frameBytes: number[] = [];
   const tasks: Promise<void>[] = [];
   const session = createFileCommandSession({
-    socket: {} as WebSocket,
-    safeSocketSend: (_socket, payload) => {
-      sent.push(payload);
-      return true;
-    },
+    socket: {
+      readyState: 1,
+      bufferedAmount: 0,
+      send: (raw: string) => {
+        frameBytes.push(Buffer.byteLength(raw));
+        sent.push(JSON.parse(raw));
+      },
+    } as unknown as WebSocket,
+    safeSocketSend,
     runDetachedListenerTask: (_commandName, task) => {
       tasks.push(task());
     },
@@ -22,6 +30,7 @@ function createHarness() {
 
   return {
     sent,
+    frameBytes,
     session,
     async flush() {
       await Promise.all(tasks);
@@ -301,6 +310,110 @@ describe("listener file commands without file index", () => {
       success: true,
     });
   });
+
+  test.skipIf(process.platform === "win32")(
+    "two FIFO reads without a writer release both slots for regular files",
+    async () => {
+      const root = await mkdtemp(join(tmpdir(), "file-reply-fifo-"));
+      tempDirs.push(root);
+      const fifo = join(root, "pipe");
+      execFileSync("mkfifo", [fifo]);
+      const regular = join(root, "note.txt");
+      await writeFile(regular, "ready");
+      const harness = createHarness();
+      function readPair(path: string, prefix: string) {
+        for (const encoding of ["base64", "utf8"]) {
+          harness.session.handle({
+            type: "read_file",
+            path,
+            encoding,
+            request_id: `${prefix}-${encoding}`,
+          });
+        }
+        return harness.flush();
+      }
+
+      await readPair(fifo, "pipe");
+      await expect(
+        open(fifo, constants.O_WRONLY | constants.O_NONBLOCK).then((writer) =>
+          writer.close(),
+        ),
+      ).rejects.toMatchObject({ code: "ENXIO" });
+      for (const encoding of ["base64", "utf8"]) {
+        expect(harness.sent).toContainEqual(
+          expect.objectContaining({
+            request_id: `pipe-${encoding}`,
+            success: false,
+            content: null,
+            error: expect.stringContaining("regular file"),
+          }),
+        );
+      }
+      await readPair(regular, "regular");
+      expect(harness.sent).toHaveLength(4);
+      expect(harness.sent).toContainEqual(
+        expect.objectContaining({
+          request_id: "regular-utf8",
+          success: true,
+          content: "ready",
+        }),
+      );
+      expect(harness.sent).toContainEqual(
+        expect.objectContaining({
+          request_id: "regular-base64",
+          success: true,
+          content: Buffer.from("ready").toString("base64"),
+        }),
+      );
+    },
+  );
+
+  test.each(["base64", "utf8"])(
+    "a 25 MiB %s read returns one scoped failure before any file bytes",
+    async (encoding) => {
+      const root = await mkdtemp(join(tmpdir(), "file-reply-"));
+      tempDirs.push(root);
+      const path = join(root, "large");
+      const size = 25 * 1024 * 1024;
+      if (encoding === "utf8") {
+        await writeFile(path, Buffer.alloc(size, "a"));
+      } else {
+        await writeFile(path, "");
+        await truncate(path, size);
+      }
+      const harness = createHarness();
+      harness.session.handle({
+        type: "read_file",
+        path,
+        request_id: "large",
+        encoding,
+      });
+      await harness.flush();
+      expect(harness.frameBytes).toHaveLength(1);
+      expect(harness.frameBytes[0]).toBeLessThan(16 * 1024 * 1024);
+      expect(harness.sent).toEqual([
+        expect.objectContaining({
+          type: "read_file_response",
+          request_id: "large",
+          success: false,
+          content: null,
+          error: expect.stringContaining("too large"),
+        }),
+      ]);
+      await writeFile(path, "healthy");
+      harness.session.handle({
+        type: "read_file",
+        path,
+        request_id: "healthy",
+      });
+      await harness.flush();
+      expect(harness.sent[1]).toMatchObject({
+        request_id: "healthy",
+        success: true,
+        content: "healthy",
+      });
+    },
+  );
 
   test("read_file rejects invalid encoding values at the protocol boundary", async () => {
     const harness = createHarness();

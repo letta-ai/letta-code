@@ -1,18 +1,29 @@
+import { decodeListenerFrame } from "./inbound-frame";
+import { decodeWireJson, rawDataByteLength } from "./wire-json";
+
+export { rawDataByteLength } from "./wire-json";
+
 import type WebSocket from "ws";
 
 export const MAX_PENDING_STARTUP_FRAMES = 256;
 export const MAX_PENDING_STARTUP_FRAME_BYTES = 1024 * 1024;
 
-export function rawDataByteLength(data: WebSocket.RawData): number {
-  if (Array.isArray(data)) {
-    return data.reduce((total, chunk) => total + chunk.byteLength, 0);
-  }
-  return data.byteLength;
-}
-
+type Frame = WebSocket.RawData;
+type Handle = (frame: Frame) => Promise<void>;
+type Scope = ReturnType<typeof decodeListenerFrame>["scope"];
+type Preparation = () => Promise<void>;
+type Pending = { data: Frame; bytes: number };
+type Lane = { pending: Set<Pending>; bytes: number };
 export class StartupFrameBuffer {
   #frames: WebSocket.RawData[] = [];
   #bytes = 0;
+  #queued = new Set<Pending>();
+  #queuedBytes = 0;
+  #lanes = new Map<string, Lane>();
+  #prepare?: (scope: Scope) => Preparation | undefined;
+  #reject?: (data: Frame, reason: string) => void;
+  #isCurrent = () => true;
+
   #phase: "buffering" | "draining" | "live" | "terminated" = "buffering";
 
   constructor(
@@ -41,13 +52,15 @@ export class StartupFrameBuffer {
     if (this.#phase === "terminated") return false;
     const bytes = rawDataByteLength(data);
     const capacity =
-      this.#frames.length >= MAX_PENDING_STARTUP_FRAMES
+      this.frameCount >= MAX_PENDING_STARTUP_FRAMES
         ? "frame_count"
-        : bytes > MAX_PENDING_STARTUP_FRAME_BYTES - this.#bytes
+        : bytes > MAX_PENDING_STARTUP_FRAME_BYTES - this.byteLength
           ? "byte_count"
           : null;
     if (capacity) {
-      this.failOverflow(capacity);
+      if (this.#phase === "draining" && this.#reject)
+        this.#reject(data, "Startup queue capacity exceeded");
+      else this.failOverflow(capacity);
       return false;
     }
     this.#frames.push(data);
@@ -74,7 +87,7 @@ export class StartupFrameBuffer {
     const capacity =
       frames.length + this.#frames.length > MAX_PENDING_STARTUP_FRAMES
         ? "frame_count"
-        : bytes > MAX_PENDING_STARTUP_FRAME_BYTES - this.#bytes
+        : bytes > MAX_PENDING_STARTUP_FRAME_BYTES - this.byteLength
           ? "byte_count"
           : null;
     if (capacity) {
@@ -90,26 +103,25 @@ export class StartupFrameBuffer {
     if (this.#phase === "terminated") return [];
     const legacy: WebSocket.RawData[] = [];
     const retained: WebSocket.RawData[] = [];
-    for (const frame of this.#frames) {
-      try {
-        const bytes = Array.isArray(frame)
-          ? Buffer.concat(frame)
-          : Buffer.from(frame as ArrayBuffer);
-        const parsed = JSON.parse(bytes.toString("utf8")) as {
-          type?: unknown;
-          request_id?: unknown;
-          payload?: { kind?: unknown };
-        };
-        const isRequestlessInput =
-          parsed.type === "message" ||
-          (parsed.type === "input" &&
-            parsed.request_id === undefined &&
-            parsed.payload?.kind === "create_message");
-        (isRequestlessInput ? legacy : retained).push(frame);
-      } catch {
-        retained.push(frame);
-      }
+    for (const frame of [
+      ...Array.from(this.#queued, (item) => item.data),
+      ...this.#frames,
+    ]) {
+      const parsed = decodeWireJson(frame) as {
+        type?: unknown;
+        request_id?: unknown;
+        payload?: { kind?: unknown };
+      } | null;
+      if (
+        parsed?.type === "message" ||
+        (parsed?.type === "input" &&
+          parsed.request_id === undefined &&
+          parsed.payload?.kind === "create_message")
+      )
+        legacy.push(frame);
+      else retained.push(frame);
     }
+    this.clear();
     this.#frames = retained;
     this.#bytes = retained.reduce(
       (total, frame) => total + rawDataByteLength(frame),
@@ -119,16 +131,20 @@ export class StartupFrameBuffer {
   }
 
   clear(): void {
+    this.#queued.clear();
+    this.#queuedBytes = 0;
+    for (const lane of this.#lanes.values()) lane.pending.clear();
+    this.#lanes.clear();
     this.#frames = [];
     this.#bytes = 0;
   }
 
   get frameCount(): number {
-    return this.#frames.length;
+    return this.#frames.length + this.#queued.size;
   }
 
   get byteLength(): number {
-    return this.#bytes;
+    return this.#bytes + this.#queuedBytes;
   }
 
   get phase(): "buffering" | "draining" | "live" | "terminated" {
@@ -157,31 +173,114 @@ export class StartupFrameBuffer {
       this.push(data);
       return;
     }
-    void handleMessage(data);
+    this.admit(data, handleMessage, false);
+  }
+
+  private admit(
+    frame: WebSocket.RawData,
+    handle: (frame: WebSocket.RawData) => Promise<void>,
+    startup: boolean,
+  ): void {
+    const { scope } = decodeListenerFrame(frame);
+    const key = JSON.stringify(scope);
+    let lane = this.#lanes.get(key);
+    const barrier = lane ? undefined : this.#prepare?.(scope);
+    if (!lane && !startup && !barrier) {
+      if (this.#isCurrent()) void handle(frame);
+      return;
+    }
+    const bytes = rawDataByteLength(frame);
+    if (
+      !startup &&
+      (this.frameCount >= MAX_PENDING_STARTUP_FRAMES ||
+        bytes > MAX_PENDING_STARTUP_FRAME_BYTES - this.byteLength ||
+        (lane?.pending.size ?? 0) >= MAX_PENDING_STARTUP_FRAMES / 4 ||
+        bytes > MAX_PENDING_STARTUP_FRAME_BYTES / 2 - (lane?.bytes ?? 0))
+    ) {
+      this.#reject?.(
+        frame,
+        "Startup queue capacity exceeded for this conversation",
+      );
+      return;
+    }
+    const existing = !!lane;
+    lane ??= { pending: new Set(), bytes: 0 };
+    const item = { data: frame, bytes };
+    lane.pending.add(item);
+    lane.bytes += bytes;
+    this.#queued.add(item);
+    this.#queuedBytes += bytes;
+    if (!existing) {
+      this.#lanes.set(key, lane);
+      void this.pump(key, lane, handle, barrier);
+    }
+  }
+
+  private async pump(
+    key: string,
+    lane: Lane,
+    handle: Handle,
+    barrier?: Preparation,
+  ): Promise<void> {
+    let recoveryFailed = false;
+    try {
+      if (barrier) await barrier();
+    } catch {
+      recoveryFailed = true;
+    }
+    try {
+      for (const item of lane.pending) {
+        if (!this.#isCurrent() || this.#phase === "terminated") return;
+        lane.pending.delete(item);
+        lane.bytes -= item.bytes;
+        this.#queued.delete(item);
+        this.#queuedBytes -= item.bytes;
+        if (recoveryFailed)
+          this.#reject?.(
+            item.data,
+            "Startup recovery failed for this conversation",
+          );
+        else {
+          try {
+            await handle(item.data);
+          } catch {
+            this.#reject?.(
+              item.data,
+              "Startup dispatch failed for this conversation",
+            );
+          }
+        }
+      }
+    } finally {
+      if (this.#lanes.get(key) === lane) this.#lanes.delete(key);
+    }
   }
 
   async drainToLive(
     handleMessage: (frame: WebSocket.RawData) => Promise<void>,
     isCurrentAndOpen: () => boolean,
+    prepare?: (scope: Scope) => Preparation | undefined,
+    reject?: (frame: Frame, reason: string) => void,
   ): Promise<boolean> {
+    this.#reject = reject;
+    this.#isCurrent = isCurrentAndOpen;
+    this.#prepare = prepare;
     if (this.#phase === "terminated" || !isCurrentAndOpen()) {
       this.abort();
       return false;
     }
     this.#phase = "draining";
-    while (this.#frames.length > 0) {
-      const frame = this.#frames.shift();
-      if (!frame) break;
+    let count = 0;
+    while (this.#frames.length) {
+      const frame = this.#frames.shift()!;
       this.#bytes -= rawDataByteLength(frame);
-      await handleMessage(frame);
+      this.admit(frame, handleMessage, true);
+      if (++count % 32 === 0)
+        await new Promise<void>((resolve) => setImmediate(resolve));
       if (this.phase === "terminated" || !isCurrentAndOpen()) {
         this.abort();
         return false;
       }
-    }
-    if (!isCurrentAndOpen()) {
-      this.abort();
-      return false;
     }
     this.#phase = "live";
     return true;

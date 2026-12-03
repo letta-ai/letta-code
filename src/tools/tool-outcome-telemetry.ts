@@ -25,12 +25,14 @@ export function trackToolOutcome(
     errorType,
     errorDetails,
   );
-  const context = getRuntimeContext();
-  reportDiskFullIfDetected({
-    toolName,
-    output: typeof response === "string" ? response : errorDetails,
-    agentId: context?.agentId,
-    conversationId: context?.conversationId,
-    cwd: getCurrentWorkingDirectory(),
-  });
+  if (!success) {
+    const context = getRuntimeContext();
+    reportDiskFullIfDetected({
+      toolName,
+      output: typeof response === "string" ? response : errorDetails,
+      agentId: context?.agentId,
+      conversationId: context?.conversationId,
+      cwd: getCurrentWorkingDirectory(),
+    });
+  }
 }

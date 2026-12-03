@@ -37,6 +37,7 @@ import type {
   ServiceCommandRequest,
   ServiceCommandResponse,
 } from "@/types/service-protocol";
+import type { GroupedMap } from "@/utils/grouped-map";
 import type { ListenerTransport } from "./transport";
 import type { TurnLifecycle } from "./turn-lifecycle";
 
@@ -126,6 +127,7 @@ export type ListenerStreamObserver = (
 ) => void;
 
 export interface PendingExternalToolCall {
+  scope?: RuntimeScope<string | null>;
   isOwningTurnCurrent?: () => boolean;
   connectionId: ListenerConnectionId;
   requestFrame: string;
@@ -282,6 +284,7 @@ export type ActiveRecoveryClaim = {
 };
 
 export type AcceptedInputDispositionLedger = {
+  journal?: import("./state/journal-input-ledger").JournalInputLedger;
   entries: Map<string, AcceptedInputDispositionEntry>;
   scopeCounts: Map<string, number>;
   quarantinedCount: number;
@@ -408,6 +411,9 @@ export type ListenerConnectionState = {
   cancellation: AbortController;
   initialized: boolean;
   ingressReady: boolean;
+  prepareIngressScope?: (
+    scope: RuntimeScope<string | null> | null,
+  ) => (() => Promise<void>) | undefined;
   startupReady: Promise<void>;
   resolveStartupReady: () => void;
   subscriptions: Set<string>;
@@ -442,7 +448,10 @@ export type ListenerRuntime = {
   processServicesReady: Promise<void> | null;
   processServicesReadyGeneration: number | null;
   scheduleRecordedRecovery?: () => void;
-  promotePreparedInputTerminals?: () => number;
+  promotePreparedInputTerminals?: (scope?: {
+    agentId: string | null;
+    conversationId: string;
+  }) => number;
   restoreDurableQueuedInputs?: () => number | Promise<number>;
   scheduleRestoredQueuePumps?: () => void;
   durableQueueRestoreScheduled?: boolean;
@@ -493,7 +502,7 @@ export type ListenerRuntime = {
   secretsHydrationByAgent: Map<string, Promise<void>>;
   secretsHydrationFreshnessByAgent: Map<string, number>;
   secretsDirtyAgents: Set<string>;
-  pendingExternalToolCalls: Map<string, PendingExternalToolCall>;
+  pendingExternalToolCalls: GroupedMap<string, PendingExternalToolCall>;
   pendingTeleports?: Map<string, PendingTeleport>;
   agentMetadataByAgent: Map<
     string,

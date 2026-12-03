@@ -29,6 +29,10 @@ function formatLogValue(value: unknown): string | null {
   return null;
 }
 
+function logByteLength(value: string): number | string {
+  return value.length > 4096 ? "4096+" : Buffer.byteLength(value);
+}
+
 function pushField(
   fields: string[],
   key: string,
@@ -93,7 +97,7 @@ export function summarizeV2Command(parsed: unknown): string {
   const runtime = isRecord(parsed.runtime) ? parsed.runtime : null;
   if (runtime) {
     fields.push(
-      `runtime=${runtime.agent_id ?? "<unknown>"}/${runtime.conversation_id ?? "<unknown>"}`,
+      `runtime=${formatLogValue(runtime.agent_id) ?? "<unknown>"}/${formatLogValue(runtime.conversation_id) ?? "<unknown>"}`,
     );
   }
   pushField(fields, "request_id", parsed.request_id);
@@ -116,14 +120,18 @@ export function summarizeV2Command(parsed: unknown): string {
   ) {
     fields.push(`updates=${parsed.updates.length}`);
     fields.push(
-      `runtimes=${parsed.updates.reduce((count, update) => {
-        return (
-          count +
-          (isRecord(update) && Array.isArray(update.runtimes)
-            ? update.runtimes.length
-            : 0)
-        );
-      }, 0)}`,
+      `runtimes=${
+        parsed.updates.length > 128
+          ? "128+ updates"
+          : parsed.updates.reduce((count, update) => {
+              return (
+                count +
+                (isRecord(update) && Array.isArray(update.runtimes)
+                  ? update.runtimes.length
+                  : 0)
+              );
+            }, 0)
+      }`,
     );
   } else {
     for (const key of [
@@ -180,33 +188,31 @@ export function summarizeV2Command(parsed: unknown): string {
   }
 
   if (parsed.type === "write_file" && typeof parsed.content === "string") {
-    fields.push(`content_bytes=${Buffer.byteLength(parsed.content)}`);
+    fields.push(`content_bytes=${logByteLength(parsed.content)}`);
   }
   if (
     parsed.type === "write_memory_file" &&
     typeof parsed.content === "string"
   ) {
-    fields.push(`content_bytes=${Buffer.byteLength(parsed.content)}`);
+    fields.push(`content_bytes=${logByteLength(parsed.content)}`);
   }
   if (parsed.type === "edit_file") {
     if (typeof parsed.old_string === "string") {
-      fields.push(`old_bytes=${Buffer.byteLength(parsed.old_string)}`);
+      fields.push(`old_bytes=${logByteLength(parsed.old_string)}`);
     }
     if (typeof parsed.new_string === "string") {
-      fields.push(`new_bytes=${Buffer.byteLength(parsed.new_string)}`);
+      fields.push(`new_bytes=${logByteLength(parsed.new_string)}`);
     }
   }
   if (parsed.type === "file_ops") {
     pushField(fields, "cg_entries", parsed.cg_entries);
     pushField(fields, "ops", parsed.ops);
     if (typeof parsed.document_content === "string") {
-      fields.push(
-        `document_bytes=${Buffer.byteLength(parsed.document_content)}`,
-      );
+      fields.push(`document_bytes=${logByteLength(parsed.document_content)}`);
     }
   }
   if (parsed.type === "terminal_input" && typeof parsed.data === "string") {
-    fields.push(`data_bytes=${Buffer.byteLength(parsed.data)}`);
+    fields.push(`data_bytes=${logByteLength(parsed.data)}`);
   }
   if (parsed.type === "execute_command") {
     pushField(fields, "command_id", parsed.command_id);

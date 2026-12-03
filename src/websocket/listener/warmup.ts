@@ -23,13 +23,6 @@ export type ListenerWarmupScope = {
   conversationId: string;
 };
 
-function getAgentMetadataPromise(
-  listener: ListenerRuntime,
-  agentId: string,
-): Promise<ListenerAgentMetadata | null> | null {
-  return listener.agentMetadataByAgent.get(agentId) ?? null;
-}
-
 async function fetchListenerAgentMetadata(
   agentId: string,
 ): Promise<ListenerAgentMetadata> {
@@ -58,6 +51,27 @@ const defaultWarmupDeps: ListenerWarmupDeps = {
 
 let warmupDeps: ListenerWarmupDeps = defaultWarmupDeps;
 
+function ensureAgentMetadata(
+  listener: ListenerRuntime,
+  agentId: string,
+): Promise<ListenerAgentMetadata | null> {
+  const existing = listener.agentMetadataByAgent.get(agentId);
+  if (existing) return existing;
+  const pending = Promise.resolve()
+    .then(() => warmupDeps.fetchListenerAgentMetadata(agentId))
+    .catch((error: unknown) => {
+      debugWarn(
+        "listener-warmup",
+        `Failed to fetch agent metadata for agent ${agentId}: ${error instanceof Error ? error.message : String(error)}`,
+      );
+      if (listener.agentMetadataByAgent.get(agentId) === pending)
+        listener.agentMetadataByAgent.delete(agentId);
+      return null;
+    });
+  listener.agentMetadataByAgent.set(agentId, pending);
+  return pending;
+}
+
 export async function ensureListenerWarmStateForTurn(
   listener: ListenerRuntime,
   scope: ListenerWarmupScope,
@@ -67,26 +81,7 @@ export async function ensureListenerWarmStateForTurn(
     return null;
   }
 
-  const agentMetadataPromise =
-    getAgentMetadataPromise(listener, agentId) ??
-    (async () => {
-      try {
-        return await warmupDeps.fetchListenerAgentMetadata(agentId);
-      } catch (error) {
-        debugWarn(
-          "listener-warmup",
-          `Failed to fetch agent metadata for agent ${agentId}: ${
-            error instanceof Error ? error.message : String(error)
-          }`,
-        );
-        listener.agentMetadataByAgent.delete(agentId);
-        return null;
-      }
-    })();
-
-  if (!listener.agentMetadataByAgent.has(agentId)) {
-    listener.agentMetadataByAgent.set(agentId, agentMetadataPromise);
-  }
+  const agentMetadataPromise = ensureAgentMetadata(listener, agentId);
 
   try {
     void warmupDeps.ensureMemfsSyncedForAgent(listener, agentId);
@@ -127,7 +122,6 @@ export function scheduleListenerWarmupsAfterSync(
   },
 ): void {
   const agentId = scope.agentId ?? scope.agent_id ?? null;
-  const conversationId = scope.conversationId ?? scope.conversation_id ?? null;
   if (!agentId) {
     return;
   }
@@ -142,17 +136,7 @@ export function scheduleListenerWarmupsAfterSync(
       debugWarn("listener-warmup", String(error)),
     );
   }
-  void ensureListenerWarmStateForTurn(listener, {
-    agentId,
-    conversationId: conversationId ?? "default",
-  }).catch((error) => {
-    debugWarn(
-      "listener-warmup",
-      `Background listener warmup failed for agent ${agentId}: ${
-        error instanceof Error ? error.message : String(error)
-      }`,
-    );
-  });
+  void ensureAgentMetadata(listener, agentId);
 }
 
 export function clearListenerWarmState(listener: ListenerRuntime): void {
