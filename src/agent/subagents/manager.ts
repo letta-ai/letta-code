@@ -26,7 +26,10 @@ import {
   getRuntimeContext,
   runWithRuntimeContext,
 } from "@/runtime-context";
-import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
+import {
+  getRuntimeExecutionEnv,
+  RUNTIME_ALLOWED_TOOLS_ENV,
+} from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
@@ -192,6 +195,7 @@ export function buildSubagentArgs(
   }
 
   if (
+    !config.fork &&
     config.allowedTools !== "all" &&
     Array.isArray(config.allowedTools) &&
     config.allowedTools.length > 0
@@ -359,6 +363,14 @@ async function executeSubagent(
           : allocateSubagentName(parentAgentName),
     });
 
+    delete childEnv[RUNTIME_ALLOWED_TOOLS_ENV];
+    if (
+      config.fork &&
+      Array.isArray(config.allowedTools) &&
+      config.allowedTools.length > 0
+    ) {
+      childEnv[RUNTIME_ALLOWED_TOOLS_ENV] = config.allowedTools.join(",");
+    }
     if (config.dispatchWorker) childEnv[DISPATCH_WORKER_ENV] = "1";
     delete childEnv[SUBAGENT_CLOUD_OPTIONS_ENV];
     if (cloudOptions)
@@ -370,6 +382,7 @@ async function executeSubagent(
       environment,
       launchProfile: effectiveLaunchProfile,
       ephemeral,
+      fork: config.fork,
       existingAgentId,
       existingConversationId,
       type,

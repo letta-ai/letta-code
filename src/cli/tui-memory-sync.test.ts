@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
 import {
+  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -12,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepareSessionExit } from "@/cli/app/session";
+import { removeTestDir } from "@/test-utils/test-fs";
 import { createIsolatedCliTestEnv } from "@/test-utils/test-process-env";
 import { backgroundTasks } from "@/tools/impl/process_manager";
 
@@ -470,7 +471,8 @@ describe("TUI memory sync waiting and exit behavior", () => {
       await new Promise<void>((resolveClose) =>
         server.close(() => resolveClose()),
       );
-      rmSync(home, { recursive: true, force: true });
+      await removeTestDir(home);
+      expect(existsSync(home)).toBe(false);
     }
   }, 30_000);
 
@@ -548,7 +550,7 @@ describe("TUI memory sync waiting and exit behavior", () => {
         expect(payload).not.toContain("hook-reject-turn-1");
       }
     } finally {
-      rmSync(home, { recursive: true, force: true });
+      await removeTestDir(home);
     }
   }, 30_000);
 });

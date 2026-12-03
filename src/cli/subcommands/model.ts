@@ -16,7 +16,7 @@ import {
   resolveModel,
 } from "@/agent/model-catalog";
 import {
-  buildModelSettings,
+  buildModelSettingsForUpdate,
   updateAgentLLMConfig,
   updateConversationLLMConfig,
 } from "@/agent/modify";
@@ -561,7 +561,7 @@ async function runModelConfigAction(
       );
       if (!update.model) {
         const settings = currentModelSettings();
-        const reasoningSettings = buildModelSettings(
+        const reasoningSettings = await buildModelSettingsForUpdate(
           handle,
           {
             ...updateArgs,
@@ -571,6 +571,12 @@ async function runModelConfigAction(
           },
           backend.capabilities.localModelCatalog,
         );
+        if (
+          settings.provider_type === "openai" &&
+          reasoningSettings.provider_type
+        ) {
+          settings.provider_type = reasoningSettings.provider_type;
+        }
         for (const key of [
           "reasoning",
           "reasoning_effort",

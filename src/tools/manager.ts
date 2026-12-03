@@ -63,6 +63,7 @@ import type {
 } from "@/tools/external-tool-types";
 import { autoBackgroundRemoteExternalTool } from "@/tools/remote-external-tool-background";
 import * as contextRetention from "@/tools/tool-context-retention";
+import { getToolExecutionError } from "@/tools/tool-execution-policy";
 import { trackToolOutcome } from "@/tools/tool-outcome-telemetry";
 
 export type {
@@ -1756,12 +1757,8 @@ async function executeToolInner(
   const context = options?.toolContextId
     ? getExecutionContextById(options.toolContextId)
     : undefined;
-  if (options?.toolContextId && !context) {
-    return {
-      toolReturn: `Tool execution context not found: ${options.toolContextId}`,
-      status: "error",
-    };
-  }
+  const error = getToolExecutionError(name, options?.toolContextId, context);
+  if (error) return { toolReturn: error, status: "error" };
   const activeRegistry = context?.toolRegistry ?? toolRegistry;
   const activeExternalTools =
     context?.externalTools ?? getExternalToolsRegistry();
