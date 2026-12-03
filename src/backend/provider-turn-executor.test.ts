@@ -83,7 +83,7 @@ describe("ProviderTurnExecutor", () => {
     "reports zero or unknown cost for %s",
     async (provider, expected) => {
       const model: Model<Api> = {
-        ...ANTHROPIC_MODELS["claude-sonnet-4-5"],
+        ...ANTHROPIC_MODELS["claude-sonnet-4-6"],
         provider,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       };
@@ -105,7 +105,7 @@ describe("ProviderTurnExecutor", () => {
   );
 
   test("recalculates priced Anthropic usage including cache reads and writes", async () => {
-    const model = ANTHROPIC_MODELS["claude-sonnet-4-5"];
+    const model = ANTHROPIC_MODELS["claude-sonnet-4-6"];
     const usage = {
       ...emptyLocalUsage(),
       input: 100,

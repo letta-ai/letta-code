@@ -78,6 +78,87 @@ async function collect(events: AsyncIterable<ProviderStreamEvent>) {
 }
 
 describe("PiStreamAdapter retry output boundary", () => {
+  test.each([
+    "Provider stopped with: SAFETY",
+    "Provider stopped with: MALFORMED_FUNCTION_CALL",
+    "Monthly quota exceeded",
+  ])("does not retry permanent provider failures: %s", async (errorMessage) => {
+    let calls = 0;
+    const stream: PiStreamFunction = () => {
+      calls++;
+      const error = {
+        ...assistantMessage(),
+        content: [],
+        stopReason: "error" as const,
+        errorMessage,
+      };
+      return streamFromEvents(
+        [{ type: "error", reason: "error", error }],
+        error,
+      );
+    };
+    await expect(
+      collect(new PiStreamAdapter({ stream }).stream(input())),
+    ).rejects.toThrow(errorMessage);
+    expect(calls).toBe(1);
+  });
+
+  test("does not retry an aborted provider response", async () => {
+    let calls = 0;
+    const stream: PiStreamFunction = () => {
+      calls++;
+      const error = {
+        ...assistantMessage(),
+        content: [],
+        stopReason: "aborted" as const,
+        errorMessage: "upstream SSE stream failed",
+      };
+      return streamFromEvents(
+        [{ type: "error", reason: "aborted", error }],
+        error,
+      );
+    };
+    await expect(
+      collect(new PiStreamAdapter({ stream }).stream(input())),
+    ).rejects.toThrow("upstream SSE stream failed");
+    expect(calls).toBe(1);
+  });
+
+  test.each([
+    "Provider stopped with: error",
+    "Provider stopped with: MALFORMED_RESPONSE",
+    "Throttling error: Too many tokens, please wait before trying again.",
+    "upstream_error: upstream SSE stream failed",
+  ])(
+    "uses pi-ai's retry classification before output: %s",
+    async (errorMessage) => {
+      let calls = 0;
+      const stream: PiStreamFunction = () => {
+        calls++;
+        const message =
+          calls === 1
+            ? {
+                ...assistantMessage(),
+                content: [],
+                stopReason: "error" as const,
+                errorMessage: `${errorMessage}\nretry-after-ms: 0`,
+              }
+            : assistantMessage();
+        return streamFromEvents(
+          message.stopReason === "error"
+            ? [{ type: "error", reason: "error", error: message }]
+            : [{ type: "done", reason: "stop", message }],
+          message,
+        );
+      };
+      const events = await collect(
+        new PiStreamAdapter({ stream }).stream(input()),
+      );
+      expect(calls).toBe(2);
+      expect(events.some((event) => event.type === "local-message")).toBe(true);
+    },
+  );
+
   test("retries retryable transport errors before model output", async () => {
     let calls = 0;
     const stream: PiStreamFunction = () => {

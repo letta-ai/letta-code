@@ -1,8 +1,8 @@
 diff --git a/dist/api/openai-completions.js b/dist/api/openai-completions.js
-index 7ba85d53d8dffaef8bc761eca0ad3000037704fa..e99105102627c6cddd434401721fb1bbb976b2a1 100644
+index add29251fd9bef7ff0b15d151328905548f24f40..59c6b682ada9255cb3e0d064bc3b0982084bb65a 100644
 --- a/dist/api/openai-completions.js
 +++ b/dist/api/openai-completions.js
-@@ -855,6 +855,16 @@
+@@ -805,6 +805,16 @@ function addCacheControlToTextContent(message, cacheControl) {
      }
      return false;
  }
@@ -19,7 +19,7 @@ index 7ba85d53d8dffaef8bc761eca0ad3000037704fa..e99105102627c6cddd434401721fb1bb
  export function convertMessages(model, context, compat, options) {
      const normalizedContext = resolveTranscript(context, compat.supportsMidConvoSystemMessages);
      const params = [];
-@@ -879,7 +889,7 @@
+@@ -829,7 +839,7 @@ export function convertMessages(model, context, compat, options) {
              const prefix = callId.slice(0, Math.max(1, 40 - hash.length - 1));
              return `${prefix}_${hash}`;
          }

@@ -5,7 +5,10 @@ import type {
   Model,
   SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import { isContextOverflow } from "@earendil-works/pi-ai";
+import {
+  isContextOverflow,
+  isRetryableAssistantError,
+} from "@earendil-works/pi-ai";
 
 import {
   emptyLocalUsage,
@@ -110,11 +113,13 @@ export interface PiStreamAdapterOptions {
 class PiProviderError extends Error {
   readonly assistant: AssistantMessage;
   readonly statusCode?: number;
+  readonly isRetryable: boolean;
 
   constructor(assistant: AssistantMessage) {
     super(assistant.errorMessage ?? "Unknown local provider error");
     this.name = "PiProviderError";
     this.assistant = assistant;
+    this.isRetryable = isRetryableAssistantError(assistant);
     const status = assistant.diagnostics
       ?.map(
         (diagnostic) =>

@@ -135,7 +135,7 @@
   },
   "dependencies": {
     "@cursor/sdk": "1.1.0",
-    "@earendil-works/pi-ai": "^1.6.0",
+    "@earendil-works/pi-ai": "^1.8.0",
     "@letta-ai/letta-agent-sdk": "0.8.38",
     "@letta-ai/letta-client": "^1.10.2",
     "@letta-ai/trajectory": "0.2.0",
@@ -257,8 +257,8 @@
   },
   "lettaLifecycleProtocol": 1,
   "lettaRuntimeGraphProtocol": 1,
-  "lettaRuntimeGraphSha512": "sha512-VRzLnUhjQqKiKcopX7iTgN708T4RZYkMId6P7EskDmknz8uDKKPr43YxwmYTTUQHtannGMz71QNuMbQBH6iopA==",
+  "lettaRuntimeGraphSha512": "sha512-Mmkd3jT2xT89L0MH6Cnsp49WAax44T0kwupbIJl7iqPjTWH+w3G25foILmqu6yKVS7Q7w4cnZqm+oUedyJdAhw==",
   "patchedDependencies": {
-    "@earendil-works/pi-ai@1.6.0": "patches/@earendil-works%2Fpi-ai@1.6.0.patch"
+    "@earendil-works/pi-ai@1.8.0": "patches/@earendil-works%2Fpi-ai@1.8.0.patch"
   }
 }
