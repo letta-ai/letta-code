@@ -1,13 +1,7 @@
-import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { getSubagents } from "@/agent/subagent-state";
 import { getReflectionSettings } from "@/cli/helpers/memory-reminder";
 import { getSystemPromptDoctorState } from "@/cli/helpers/system-prompt-warning";
-import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
-import {
-  scheduledTaskPromptDisplayText,
-  stripNonScheduledSystemReminders,
-} from "@/cron/scheduled-task-prompt";
 import { experimentManager } from "@/experiments/manager";
 import { permissionMode } from "@/permissions/mode";
 import type { DequeuedBatch } from "@/queue/queue-runtime";
@@ -32,6 +26,7 @@ import type {
 } from "@/types/protocol_v2";
 import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
 import { debugLog, debugWarn } from "@/utils/debug";
+import { publishCommittedQueue } from "@/websocket/listener/state/input-output";
 import {
   buildBackgroundProcessSnapshot,
   countNonPersistentMonitors,
@@ -43,6 +38,7 @@ import {
   toListenerConnection,
 } from "./connection";
 import { getConversationWorkingDirectory, getExportedCwdMap } from "./cwd";
+import { dequeuedDisplayContent } from "./dequeued-display-content";
 import { deviceGitContextCache } from "./device-git-context";
 import {
   recordDeviceStatus,
@@ -64,6 +60,7 @@ import {
 } from "./protocol-outbound-routing";
 import {
   getConversationRuntime,
+  getConversationRuntimeKey,
   getPendingControlRequests,
   hasInterruptedCacheForScope,
   safeEmitWsEvent,
@@ -582,76 +579,18 @@ export function emitQueueUpdate(
     queue: buildQueueSnapshot(runtime, resolvedScope),
     removed: [...removed],
   };
-  emitProtocolV2Message(socket, runtime, message, resolvedScope, routing);
-}
-
-function isTextContentPart(
-  part: unknown,
-): part is { type: "text"; text: string } {
-  return (
-    !!part &&
-    typeof part === "object" &&
-    "type" in part &&
-    (part as { type: unknown }).type === "text" &&
-    "text" in part &&
-    typeof (part as { text: unknown }).text === "string"
+  const emit = () => {
+    emitProtocolV2Message(socket, runtime, message, resolvedScope, routing);
+  };
+  if (!listener.acceptedInputDispositionLedger?.journal) {
+    emit();
+    return;
+  }
+  const key = getConversationRuntimeKey(
+    resolvedScope.agent_id,
+    resolvedScope.conversation_id,
   );
-}
-
-function unwrapSystemReminderText(text: string): string | null {
-  const trimmed = text.trim();
-  if (
-    trimmed.startsWith(SYSTEM_REMINDER_OPEN) &&
-    trimmed.endsWith(SYSTEM_REMINDER_CLOSE)
-  ) {
-    return trimmed
-      .slice(SYSTEM_REMINDER_OPEN.length, -SYSTEM_REMINDER_CLOSE.length)
-      .trim();
-  }
-  return null;
-}
-
-function formatCronPromptForDisplay(text: string): string {
-  const unwrapped = unwrapSystemReminderText(text) ?? text.trim();
-  const lines = unwrapped.split(/\r?\n/);
-  if (lines[1]?.startsWith("Description: ")) {
-    lines.splice(1, 1);
-  }
-  return lines.join("\n").trim();
-}
-
-function getCronPromptDisplayForText(
-  text: string,
-  batch: DequeuedBatch,
-): string | null {
-  for (const item of batch.items) {
-    if (item.kind !== "cron_prompt") {
-      continue;
-    }
-    if (text === item.text || text.trim() === item.text.trim()) {
-      return formatCronPromptForDisplay(item.text);
-    }
-  }
-  return null;
-}
-
-function replaceCronPromptsForDisplay(
-  text: string,
-  batch: DequeuedBatch,
-): string {
-  let displayText = text;
-  for (const item of batch.items) {
-    if (item.kind !== "cron_prompt") {
-      continue;
-    }
-    const display = formatCronPromptForDisplay(item.text);
-    if (displayText.trim() === item.text.trim()) {
-      displayText = display;
-      continue;
-    }
-    displayText = displayText.split(item.text).join(display);
-  }
-  return displayText;
+  publishCommittedQueue(listener, key, routing, emit);
 }
 
 export function emitDequeuedUserMessage(
@@ -669,32 +608,8 @@ export function emitDequeuedUserMessage(
 
   for (const payload of incoming.messages) {
     if (!("content" in payload) || payload.role !== "user") continue;
-    const rawContent = payload.content;
-    let content: MessageCreate["content"];
-
-    if (typeof rawContent === "string") {
-      content = stripNonScheduledSystemReminders(
-        replaceCronPromptsForDisplay(rawContent, batch),
-      ).trim();
-    } else if (Array.isArray(rawContent)) {
-      content = rawContent.flatMap((part) => {
-        if (!isTextContentPart(part)) return [part];
-        const cronDisplay =
-          getCronPromptDisplayForText(part.text, batch) ??
-          scheduledTaskPromptDisplayText(part.text);
-        const display =
-          cronDisplay ?? stripNonScheduledSystemReminders(part.text);
-        return display.trim() ? [{ ...part, text: display }] : [];
-      }) as MessageCreate["content"];
-    } else {
-      continue;
-    }
-
-    const hasContent =
-      typeof content === "string"
-        ? content.length > 0
-        : Array.isArray(content) && content.length > 0;
-    if (!hasContent) continue;
+    const content = dequeuedDisplayContent(payload.content, batch);
+    if (content === undefined) continue;
     payload.otid ??= payload.client_message_id ?? crypto.randomUUID();
     const otid = payload.otid;
 

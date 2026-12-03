@@ -1,7 +1,6 @@
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
-import type { ApprovalResult } from "@/agent/approval-execution";
 import { fetchRunErrorInfo } from "@/agent/approval-recovery";
 import {
   CHATGPT_PLAN_ROTATION_MAX_SWAPS_PER_TURN,
@@ -66,11 +65,12 @@ import {
   createTurnCorrelation,
   type TurnCorrelation,
 } from "./turn-correlation";
-import { createTurnDurabilityOwnership } from "./turn-durability-ownership";
 import {
   createQueuedTurnConsumer,
-  createTurnFinalizer,
-} from "./turn-finalizer";
+  createTurnDurabilityOwnership,
+  type TurnContinuationMetadata,
+} from "./turn-durability-ownership";
+import { createTurnFinalizer } from "./turn-finalizer";
 import {
   rebuildTurnInputWithFreshDenials,
   refreshTurnInputOtidsForNewRequest,
@@ -78,7 +78,7 @@ import {
 } from "./turn-input-state";
 import type { TurnLease } from "./turn-lifecycle";
 import { finishTurnIfMaxTurnsReached } from "./turn-max-turns";
-import { notifyTurnFinished, notifyTurnStarted } from "./turn-observers";
+import { observeListenerTurn } from "./turn-observers";
 import {
   getPostStopErrorDetails,
   sendPostStopRetry,
@@ -93,13 +93,9 @@ import type { ConversationRuntime, IncomingMessage } from "./types";
 export async function handleIncomingMessage(
   ...args: Parameters<typeof handleIncomingMessageInner>
 ): Promise<void> {
-  const [msg] = args;
-  notifyTurnStarted(msg);
-  try {
-    await handleIncomingMessageInner(...args);
-  } finally {
-    notifyTurnFinished(msg);
-  }
+  return observeListenerTurn(args[0], args[2].listener, () =>
+    handleIncomingMessageInner(...args),
+  );
 }
 async function handleIncomingMessageInner(
   msg: IncomingMessage,
@@ -145,19 +141,12 @@ async function handleIncomingMessageInner(
     existingTurnCorrelation ??
     createTurnCorrelation(runtime, msg, activeDequeuedBatchId);
   const msgRunIds: string[] = [];
-  let lastExecutionResults: ApprovalResult[] | null = null;
-  let lastExecutingToolCallIds: string[] = [];
-  let lastNeedsUserInputToolCallIds: string[] = [];
-  const durabilityOwnership = createTurnDurabilityOwnership();
-  const recordApprovalProgress = (
-    progress: Parameters<typeof durabilityOwnership.record>[0],
-  ) => {
-    ({
-      lastExecutionResults,
-      lastExecutingToolCallIds,
-      lastNeedsUserInputToolCallIds,
-    } = durabilityOwnership.record(progress));
+  let approvalProgress: TurnContinuationMetadata = {
+    lastExecutionResults: null,
+    lastExecutingToolCallIds: [],
+    lastNeedsUserInputToolCallIds: [],
   };
+  const durabilityOwnership = createTurnDurabilityOwnership();
   const interruptedRevisionRef = { current: initialInterruptedRevision };
   durabilityOwnership.recordInput(msg);
   const turnLease =
@@ -219,6 +208,16 @@ async function handleIncomingMessageInner(
     });
     telemetry.setCurrentAgentId(agentId ?? null);
     let turnToolContextId: string | null = null;
+    const queuedConsumer = () =>
+      createQueuedTurnConsumer({
+        parkedInput: msg,
+        turnToolContextId,
+        runtime,
+        ownership: durabilityOwnership,
+        interruptedRevisionRef,
+        recoveryLineageId,
+        recoveryEvidenceWriter,
+      });
     const setup = await prepareListenerTurn({
       msg,
       runtime,
@@ -702,15 +701,7 @@ async function handleIncomingMessageInner(
             finishIfInterrupted,
             turnCorrelation,
             noCoalesce: msg.noCoalesce,
-            onConsumeQueuedTurn: createQueuedTurnConsumer({
-              parkedInput: msg,
-              turnToolContextId,
-              runtime,
-              ownership: durabilityOwnership,
-              interruptedRevisionRef,
-              recoveryLineageId,
-              recoveryEvidenceWriter,
-            }).onConsumeQueuedTurn,
+            onConsumeQueuedTurn: queuedConsumer().onConsumeQueuedTurn,
             onDequeued: (batchId) => {
               activeDequeuedBatchId = batchId;
             },
@@ -792,15 +783,7 @@ async function handleIncomingMessageInner(
         turnToolContextId,
         turnLease,
         turnCorrelation,
-        ...createQueuedTurnConsumer({
-          parkedInput: msg,
-          turnToolContextId,
-          runtime,
-          ownership: durabilityOwnership,
-          interruptedRevisionRef,
-          recoveryLineageId,
-          recoveryEvidenceWriter,
-        }),
+        ...queuedConsumer(),
         processOwnedTurn: msg.processOwnedTurn === true,
         originConnectionId: msg.connectionId,
         originConnectionCanResume,
@@ -811,7 +794,7 @@ async function handleIncomingMessageInner(
         buildSendOptions,
         onContinuationSendError: (progress) => {
           continuationSendFailed = true;
-          recordApprovalProgress(progress);
+          approvalProgress = durabilityOwnership.record(progress);
         },
         dependencies: recoveryEvidenceWriter
           ? { recordListenerWork: recoveryEvidenceWriter }
@@ -837,7 +820,7 @@ async function handleIncomingMessageInner(
       pendingNormalizationInterruptedToolCallIds =
         approvalResult.pendingNormalizationInterruptedToolCallIds;
       turnToolContextId = approvalResult.turnToolContextId;
-      recordApprovalProgress(approvalResult);
+      approvalProgress = durabilityOwnership.record(approvalResult);
       lastApprovalContinuationAccepted =
         approvalResult.lastApprovalContinuationAccepted;
 
@@ -854,9 +837,7 @@ async function handleIncomingMessageInner(
       if (approvalResult.kind === "interrupted") {
         if (runtime.turnLifecycle.isCurrent(turnLease)) {
           populateInterruptQueue(runtime, {
-            lastExecutionResults,
-            lastExecutingToolCallIds,
-            lastNeedsUserInputToolCallIds,
+            ...approvalProgress,
             agentId,
             conversationId,
           });
@@ -909,9 +890,7 @@ async function handleIncomingMessageInner(
       (turnAbortSignal.aborted || continuationSendFailed)
     ) {
       populateInterruptQueue(runtime, {
-        lastExecutionResults,
-        lastExecutingToolCallIds,
-        lastNeedsUserInputToolCallIds,
+        ...approvalProgress,
         agentId,
         conversationId,
       });
@@ -919,7 +898,7 @@ async function handleIncomingMessageInner(
     if (turnAbortSignal.aborted) {
       if (canParkUnsentResults) {
         emitInterruptApprovals(socket, runtime, {
-          lastExecutionResults,
+          lastExecutionResults: approvalProgress.lastExecutionResults,
           runId: runtime.activeRunId || msgRunIds[msgRunIds.length - 1],
           agentId,
           conversationId,

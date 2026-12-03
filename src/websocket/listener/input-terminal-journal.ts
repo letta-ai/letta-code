@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from "node:util";
+import { recordCompletedTerminalAuthority } from "@/websocket/listener/input-terminal-evidence";
 import {
   deleteCurrentEntry,
   dispositionKey,
@@ -13,6 +14,7 @@ import {
 } from "./input-disposition-capacity";
 import {
   buildLegacyAuthorityQuarantineIndex,
+  hasLegacyAuthorityQuarantine,
   preparedTerminalMatchesLegacyAuthorityIndex,
   settleExpiredQuarantineJournals,
 } from "./input-disposition-retention";
@@ -36,52 +38,6 @@ function identityKeys(
       identities.map((identity) => dispositionKey(runtime.key, identity)),
     ),
   ];
-}
-
-function hasLegacyAuthorityQuarantine(
-  entries: Iterable<AcceptedInputDispositionEntry>,
-  terminal: DurablePreparedInputTerminal,
-): boolean {
-  const recoveryLineageId = terminal.owner.recoveryLineageId;
-  const interruptedRevision = terminal.owner.interruptedRevision;
-  if (!recoveryLineageId || !interruptedRevision) return false;
-  for (const entry of entries) {
-    const quarantined = entry.legacyAuthorityQuarantine;
-    if (
-      quarantined?.scope.agentId === terminal.scope.agentId &&
-      quarantined.scope.conversationId === terminal.scope.conversationId &&
-      quarantined.recoveryLineageId === recoveryLineageId &&
-      quarantined.interruptedRevision === interruptedRevision &&
-      quarantined.expiresAt > Date.now()
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function recordCompletedTerminalAuthority(
-  entry: AcceptedInputDispositionEntry,
-  owner: DurablePreparedInputTerminal["owner"],
-  publicationClaimed = false,
-): void {
-  if (!owner.interruptedRevision) return;
-  entry.completedTerminalRevision = owner.interruptedRevision;
-  entry.completedTerminalAuthority = {
-    interruptedRevision: owner.interruptedRevision,
-    authorityRevision:
-      owner.interruptedAuthorityRevision ?? owner.interruptedRevision,
-    ...(owner.recoveryLineageId
-      ? { recoveryLineageId: owner.recoveryLineageId }
-      : {}),
-    ...(owner.terminalIdentity
-      ? { terminalIdentity: owner.terminalIdentity }
-      : {}),
-    ...(owner.preparationSequence !== undefined
-      ? { preparationSequence: owner.preparationSequence }
-      : {}),
-    ...(publicationClaimed ? { publicationClaimed: true } : {}),
-  };
 }
 
 function terminalAuthorityMatches(
@@ -142,53 +98,57 @@ export function prepareInputTerminal(
   };
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(ledger.persistentPath, (store) => {
-        if (
-          hasLegacyAuthorityQuarantine(Object.values(store.entries), terminal)
-        ) {
-          syncMemoryFromDurable(ledger, store);
-          return { result: false, changed: false };
-        }
-        for (const key of keys) {
-          const entry = store.entries[key];
+      return durableTransaction(
+        ledger,
+        (store) => {
           if (
-            entry &&
-            (!entry.disposition ||
-              entry.disposition === "queued" ||
-              entry.legacyAuthorityQuarantine)
+            hasLegacyAuthorityQuarantine(Object.values(store.entries), terminal)
           ) {
             syncMemoryFromDurable(ledger, store);
             return { result: false, changed: false };
           }
-        }
-        const preparationSequence =
-          terminal.preparationSequence ?? ++store.nextGeneration;
-        const preparedBase = mergeTerminalConsumers(store.entries);
-        const prepared = {
-          ...preparedBase,
-          inputDispositionKeys: keys,
-          preparedAt: terminal.preparedAt ?? Date.now(),
-          preparationSequence,
-          owner: { ...preparedBase.owner, preparationSequence },
-        };
-        let changed = false;
-        let storedCanonicalTerminal = false;
-        for (const key of keys) {
-          const entry = store.entries[key];
-          if (!entry) continue;
-          delete entry.queuedInput;
-          entry.replayCompleted = true;
-          if (!storedCanonicalTerminal) {
-            entry.preparedTerminal = prepared;
-            storedCanonicalTerminal = true;
-          } else {
-            delete entry.preparedTerminal;
+          for (const key of keys) {
+            const entry = store.entries[key];
+            if (
+              entry &&
+              (!entry.disposition ||
+                entry.disposition === "queued" ||
+                entry.legacyAuthorityQuarantine)
+            ) {
+              syncMemoryFromDurable(ledger, store);
+              return { result: false, changed: false };
+            }
           }
-          changed = true;
-        }
-        syncMemoryFromDurable(ledger, store);
-        return { result: true, changed };
-      });
+          const preparationSequence =
+            terminal.preparationSequence ?? ++store.nextGeneration;
+          const preparedBase = mergeTerminalConsumers(store.entries);
+          const prepared = {
+            ...preparedBase,
+            inputDispositionKeys: keys,
+            preparedAt: terminal.preparedAt ?? Date.now(),
+            preparationSequence,
+            owner: { ...preparedBase.owner, preparationSequence },
+          };
+          let changed = false;
+          let storedCanonicalTerminal = false;
+          for (const key of keys) {
+            const entry = store.entries[key];
+            if (!entry) continue;
+            delete entry.queuedInput;
+            entry.replayCompleted = true;
+            if (!storedCanonicalTerminal) {
+              entry.preparedTerminal = prepared;
+              storedCanonicalTerminal = true;
+            } else {
+              delete entry.preparedTerminal;
+            }
+            changed = true;
+          }
+          syncMemoryFromDurable(ledger, store);
+          return { result: true, changed };
+        },
+        runtime.key,
+      );
     } catch {
       return false;
     }
@@ -245,27 +205,31 @@ export function completePreparedInputTerminal(
   const keys = identityKeys(runtime, identities);
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(ledger.persistentPath, (store) => {
-        const prepared = keys
-          .map((key) => store.entries[key]?.preparedTerminal)
-          .find((terminal) => terminal?.message.turn_id === turnId);
-        let changed = false;
-        if (prepared) {
-          for (const key of keys) {
-            const entry = store.entries[key];
-            if (!entry) continue;
-            recordCompletedTerminalAuthority(
-              entry,
-              prepared.owner,
-              prepared.publicationClaimed,
-            );
-            delete entry.preparedTerminal;
-            changed = true;
+      return durableTransaction(
+        ledger,
+        (store) => {
+          const prepared = keys
+            .map((key) => store.entries[key]?.preparedTerminal)
+            .find((terminal) => terminal?.message.turn_id === turnId);
+          let changed = false;
+          if (prepared) {
+            for (const key of keys) {
+              const entry = store.entries[key];
+              if (!entry) continue;
+              recordCompletedTerminalAuthority(
+                entry,
+                prepared.owner,
+                prepared.publicationClaimed,
+              );
+              delete entry.preparedTerminal;
+              changed = true;
+            }
           }
-        }
-        syncMemoryFromDurable(ledger, store);
-        return { result: true, changed };
-      });
+          syncMemoryFromDurable(ledger, store);
+          return { result: true, changed };
+        },
+        runtime.key,
+      );
     } catch {
       return false;
     }
@@ -290,6 +254,7 @@ export function completePreparedInputTerminal(
 
 export function loadPreparedInputTerminals(
   listener: ListenerRuntime,
+  scope?: string | DurablePreparedInputTerminal["scope"],
 ): DurablePreparedInputTerminal[] {
   const ledger = getLedger(listener);
   const backfillPreparationSequence = (
@@ -397,14 +362,18 @@ export function loadPreparedInputTerminals(
     backfillPreparationSequence(ledger.entries.values());
     return collect(ledger.entries.values());
   }
-  return durableTransaction(ledger.persistentPath, (store) => {
-    const changed = backfillPreparationSequence(Object.values(store.entries));
-    syncMemoryFromDurable(ledger, store);
-    return {
-      result: collect(Object.values(store.entries)),
-      changed,
-    };
-  });
+  return durableTransaction(
+    ledger,
+    (store) => {
+      const changed = backfillPreparationSequence(Object.values(store.entries));
+      syncMemoryFromDurable(ledger, store);
+      return {
+        result: collect(Object.values(store.entries)),
+        changed,
+      };
+    },
+    scope,
+  );
 }
 
 function preparedTerminalWithoutClaim(candidate: DurablePreparedInputTerminal) {
@@ -565,11 +534,15 @@ export function claimPreparedInputTerminalIfCurrent(
       );
       return claimCurrent(ledger.entries.values()).current;
     }
-    return durableTransaction(ledger.persistentPath, (store) => {
-      const current = claimCurrent(Object.values(store.entries));
-      syncMemoryFromDurable(ledger, store);
-      return { result: current.current, changed: current.changed };
-    });
+    return durableTransaction(
+      ledger,
+      (store) => {
+        const current = claimCurrent(Object.values(store.entries));
+        syncMemoryFromDurable(ledger, store);
+        return { result: current.current, changed: current.changed };
+      },
+      terminal.scope,
+    );
   };
   const lineageId = terminal.owner.recoveryLineageId;
   const expectedRevision = terminal.owner.interruptedAuthorityRevision;
@@ -613,9 +586,9 @@ export function publishPreparedInputTerminalIfCurrent(
   const ledger = getLedger(listener);
   const expected = preparedTerminalWithoutClaim(terminal);
   const publishAndRetire = (
-    entries: Map<string, AcceptedInputDispositionEntry>,
+    values: AcceptedInputDispositionEntry[],
+    lookup: (key: string) => AcceptedInputDispositionEntry | undefined,
   ) => {
-    const values = [...entries.values()];
     const quarantines = buildLegacyAuthorityQuarantineIndex(values);
     const matches = values.filter(
       (entry) =>
@@ -639,7 +612,7 @@ export function publishPreparedInputTerminalIfCurrent(
     });
     const completedEntries = new Set(resolvedEntries);
     for (const key of winner.inputDispositionKeys ?? []) {
-      const entry = entries.get(key);
+      const entry = lookup(key);
       if (entry) completedEntries.add(entry);
     }
     for (const entry of completedEntries) {
@@ -653,13 +626,22 @@ export function publishPreparedInputTerminalIfCurrent(
     return true;
   };
   if (!ledger.persistentPath) {
-    return publishAndRetire(ledger.entries);
+    return publishAndRetire([...ledger.entries.values()], (key) =>
+      ledger.entries.get(key),
+    );
   }
-  return durableTransaction(ledger.persistentPath, (store) => {
-    const result = publishAndRetire(new Map(Object.entries(store.entries)));
-    syncMemoryFromDurable(ledger, store);
-    return { result, changed: result };
-  });
+  return durableTransaction(
+    ledger,
+    (store) => {
+      const result = publishAndRetire(
+        Object.values(store.entries),
+        (key) => store.entries[key],
+      );
+      syncMemoryFromDurable(ledger, store);
+      return { result, changed: result };
+    },
+    terminal.scope,
+  );
 }
 
 export function quarantinePreparedTerminalAuthority(
@@ -722,15 +704,20 @@ export function quarantinePreparedTerminalAuthority(
     }
     return result.matched;
   }
-  return durableTransaction(ledger.persistentPath, (store) => {
-    const result = mark(Object.values(store.entries));
-    syncMemoryFromDurable(ledger, store);
-    return { result: result.matched, changed: result.changed };
-  });
+  return durableTransaction(
+    ledger,
+    (store) => {
+      const result = mark(Object.values(store.entries));
+      syncMemoryFromDurable(ledger, store);
+      return { result: result.matched, changed: result.changed };
+    },
+    scope,
+  );
 }
 
 export function loadCompletedTerminalAuthorities(
   listener: ListenerRuntime,
+  scope?: string,
 ): Array<{
   runtimeKey: string;
   expiresAt: number;
@@ -759,13 +746,17 @@ export function loadCompletedTerminalAuthorities(
     expireAcceptedInputDispositions(ledger, Date.now());
     return collect(ledger.entries.values());
   }
-  return durableTransaction(ledger.persistentPath, (store) => {
-    syncMemoryFromDurable(ledger, store);
-    return {
-      result: collect(Object.values(store.entries)),
-      changed: false,
-    };
-  });
+  return durableTransaction(
+    ledger,
+    (store) => {
+      syncMemoryFromDurable(ledger, store);
+      return {
+        result: collect(Object.values(store.entries)),
+        changed: false,
+      };
+    },
+    scope,
+  );
 }
 
 export function loadLegacyAuthorityQuarantines(
@@ -796,7 +787,7 @@ export function loadLegacyAuthorityQuarantines(
     expireAcceptedInputDispositions(ledger, Date.now());
     return collect(ledger.entries.values());
   }
-  return durableTransaction(ledger.persistentPath, (store) => {
+  return durableTransaction(ledger, (store) => {
     syncMemoryFromDurable(ledger, store);
     return {
       result: collect(Object.values(store.entries)),
@@ -810,7 +801,7 @@ export function hasPreparedInputTerminalRevision(
   scope: DurablePreparedInputTerminal["scope"],
   interruptedRevision: string,
 ): boolean {
-  return loadPreparedInputTerminals(listener).some(
+  return loadPreparedInputTerminals(listener, scope).some(
     (prepared) =>
       prepared.scope.agentId === scope.agentId &&
       prepared.scope.conversationId === scope.conversationId &&
@@ -822,7 +813,7 @@ export function hasPreparedInputTerminalAuthority(
   scope: DurablePreparedInputTerminal["scope"],
   authority: InterruptedTerminalAuthority,
 ): boolean {
-  return loadPreparedInputTerminals(listener).some(
+  return loadPreparedInputTerminals(listener, scope).some(
     (prepared) =>
       prepared.scope.agentId === scope.agentId &&
       prepared.scope.conversationId === scope.conversationId &&
@@ -846,30 +837,34 @@ export function clearPreparedInputTerminal(
   const ledger = getLedger(listener);
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(ledger.persistentPath, (store) => {
-        let changed = false;
-        for (const entry of Object.values(store.entries)) {
-          const prepared = entry.preparedTerminal;
-          if (!prepared) continue;
-          if (
-            (terminalIdentity
-              ? prepared.owner.terminalIdentity === terminalIdentity
-              : prepared.message.turn_id === turnId) &&
-            prepared.scope.agentId === scope.agentId &&
-            prepared.scope.conversationId === scope.conversationId
-          ) {
-            recordCompletedTerminalAuthority(
-              entry,
-              prepared.owner,
-              prepared.publicationClaimed,
-            );
-            delete entry.preparedTerminal;
-            changed = true;
+      return durableTransaction(
+        ledger,
+        (store) => {
+          let changed = false;
+          for (const entry of Object.values(store.entries)) {
+            const prepared = entry.preparedTerminal;
+            if (!prepared) continue;
+            if (
+              (terminalIdentity
+                ? prepared.owner.terminalIdentity === terminalIdentity
+                : prepared.message.turn_id === turnId) &&
+              prepared.scope.agentId === scope.agentId &&
+              prepared.scope.conversationId === scope.conversationId
+            ) {
+              recordCompletedTerminalAuthority(
+                entry,
+                prepared.owner,
+                prepared.publicationClaimed,
+              );
+              delete entry.preparedTerminal;
+              changed = true;
+            }
           }
-        }
-        syncMemoryFromDurable(ledger, store);
-        return { result: true, changed };
-      });
+          syncMemoryFromDurable(ledger, store);
+          return { result: true, changed };
+        },
+        scope,
+      );
     } catch {
       return false;
     }
@@ -923,11 +918,15 @@ export function discardPreparedInputTerminal(
   };
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(ledger.persistentPath, (store) => {
-        const changed = discard(Object.values(store.entries));
-        syncMemoryFromDurable(ledger, store);
-        return { result: true, changed };
-      });
+      return durableTransaction(
+        ledger,
+        (store) => {
+          const changed = discard(Object.values(store.entries));
+          syncMemoryFromDurable(ledger, store);
+          return { result: true, changed };
+        },
+        scope,
+      );
     } catch {
       return false;
     }
@@ -945,27 +944,34 @@ export function completeInputReplay(
   const keys = identityKeys(runtime, identities);
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(ledger.persistentPath, (store) => {
-        for (const key of keys) {
-          const entry = store.entries[key];
-          if (entry && (!entry.disposition || entry.disposition === "queued")) {
-            syncMemoryFromDurable(ledger, store);
-            return { result: false, changed: false };
+      return durableTransaction(
+        ledger,
+        (store) => {
+          for (const key of keys) {
+            const entry = store.entries[key];
+            if (
+              entry &&
+              (!entry.disposition || entry.disposition === "queued")
+            ) {
+              syncMemoryFromDurable(ledger, store);
+              return { result: false, changed: false };
+            }
           }
-        }
-        let changed = false;
-        for (const key of keys) {
-          const entry = store.entries[key];
-          if (!entry) continue;
-          if (entry.queuedInput !== undefined) {
-            delete entry.queuedInput;
-            entry.replayCompleted = true;
-            changed = true;
+          let changed = false;
+          for (const key of keys) {
+            const entry = store.entries[key];
+            if (!entry) continue;
+            if (entry.queuedInput !== undefined) {
+              delete entry.queuedInput;
+              entry.replayCompleted = true;
+              changed = true;
+            }
           }
-        }
-        syncMemoryFromDurable(ledger, store);
-        return { result: true, changed };
-      });
+          syncMemoryFromDurable(ledger, store);
+          return { result: true, changed };
+        },
+        runtime.key,
+      );
     } catch {
       return false;
     }

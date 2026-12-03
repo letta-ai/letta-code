@@ -1,3 +1,26 @@
+import {
+  ACCEPTED_INPUT_DISPOSITION_TTL_MS,
+  type DurableStore,
+  dispositionKey,
+  emptyDurableStore,
+  MAX_ACCEPTED_INPUT_DISPOSITIONS,
+  MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE,
+  MAX_DURABLE_QUEUED_INPUT_BYTES,
+  MAX_INPUT_DISPOSITION_STORE_BYTES,
+  parseDispositionKey,
+  validateDurableStore,
+} from "@/websocket/listener/input-disposition-schema";
+
+export {
+  ACCEPTED_INPUT_DISPOSITION_TTL_MS,
+  type DurableStore,
+  dispositionKey,
+  MAX_ACCEPTED_INPUT_DISPOSITIONS,
+  MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE,
+  MAX_DURABLE_QUEUED_INPUT_BYTES,
+  MAX_INPUT_DISPOSITION_STORE_BYTES,
+} from "@/websocket/listener/input-disposition-schema";
+
 import { randomUUID } from "node:crypto";
 import {
   chmodSync,
@@ -16,12 +39,14 @@ import { getServerUrl } from "@/backend/api/server-url";
 import { reportFilesystemDiskFull } from "@/telemetry/sandbox-failure-reporting";
 import { withDiskReserveRetry } from "@/utils/disk-reserve";
 import { renameSyncWithRetry } from "@/utils/rename-sync-with-retry";
+import { getConversationRuntimeKey } from "@/websocket/listener/runtime";
+import { copyInputJson } from "@/websocket/listener/state/journal-json";
 import {
   acquireDurableFileLock,
   currentDurableLockOwner,
-  type DurableLockOwner,
   durableLockOwnerIsAlive,
   fsyncDirectory,
+  type DurableLockOwner as ProcessOwner,
 } from "./durable-file-lock";
 import {
   activeDispositionCount,
@@ -38,8 +63,7 @@ import {
   settleExpiredQuarantineJournals,
   shouldRetainDisposition,
 } from "./input-disposition-retention";
-import { legacyAuthorityQuarantineEntryIsValid } from "./input-disposition-validation";
-import { getConversationRuntimeKey } from "./runtime";
+
 import type {
   AcceptedInputDisposition,
   AcceptedInputDispositionEntry,
@@ -50,11 +74,7 @@ import type {
   InputIdentity,
   ListenerRuntime,
 } from "./types";
-export const ACCEPTED_INPUT_DISPOSITION_TTL_MS = 60 * 60 * 1000;
-export const MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE = 4096;
-export const MAX_ACCEPTED_INPUT_DISPOSITIONS = 65_536;
-export const MAX_DURABLE_QUEUED_INPUT_BYTES = 21 * 1024 * 1024;
-export const MAX_INPUT_DISPOSITION_STORE_BYTES = 128 * 1024 * 1024;
+
 const LOCK_WAIT_MS = 2_000;
 export function ordinaryInputIdentity(
   clientMessageId: string | undefined,
@@ -63,30 +83,6 @@ export function ordinaryInputIdentity(
 }
 export function teleportInputIdentity(teleportId: string): InputIdentity {
   return { domain: "teleport", id: teleportId };
-}
-
-export function dispositionKey(
-  runtimeKey: string,
-  identity: InputIdentity,
-): string {
-  return JSON.stringify([runtimeKey, identity.domain, identity.id]);
-}
-
-function parseDispositionKey(
-  key: string,
-): [string, "input" | "teleport", string] {
-  const parsed = JSON.parse(key) as unknown;
-  if (
-    !Array.isArray(parsed) ||
-    parsed.length !== 3 ||
-    typeof parsed[0] !== "string" ||
-    (parsed[1] !== "input" && parsed[1] !== "teleport") ||
-    typeof parsed[2] !== "string" ||
-    parsed[2].length === 0
-  ) {
-    throw new Error("Invalid accepted-input disposition key");
-  }
-  return parsed as [string, "input" | "teleport", string];
 }
 
 export { inputDispositionPersistentPath } from "./input-disposition-path";
@@ -155,237 +151,6 @@ export function expireAcceptedInputDispositions(
   );
 }
 
-type ProcessOwner = DurableLockOwner;
-
-type DurableReservation = ProcessOwner & {
-  runtimeKey: string;
-  generation: number;
-};
-
-export type DurableStore = {
-  version: 4;
-  nextGeneration: number;
-  entries: Record<string, AcceptedInputDispositionEntry>;
-  reservations: Record<string, DurableReservation>;
-};
-
-function emptyDurableStore(): DurableStore {
-  return { version: 4, nextGeneration: 0, entries: {}, reservations: {} };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-function validateQueuedInput(value: unknown): value is DurableQueuedInput {
-  if (!isRecord(value) || !isRecord(value.scope) || !isRecord(value.incoming)) {
-    return false;
-  }
-  return (
-    (typeof value.scope.agentId === "string" || value.scope.agentId === null) &&
-    typeof value.scope.conversationId === "string" &&
-    isRecord(value.identity) &&
-    (value.identity.domain === "input" ||
-      value.identity.domain === "teleport") &&
-    typeof value.identity.id === "string" &&
-    value.identity.id.length > 0 &&
-    value.incoming.type === "message" &&
-    Array.isArray(value.incoming.messages) &&
-    (value.actingUserId === undefined || typeof value.actingUserId === "string")
-  );
-}
-
-function validateDurableStore(value: unknown): DurableStore {
-  if (
-    !isRecord(value) ||
-    (value.version !== 2 && value.version !== 3 && value.version !== 4) ||
-    !Number.isSafeInteger(value.nextGeneration) ||
-    (value.nextGeneration as number) < 0 ||
-    !isRecord(value.entries) ||
-    !isRecord(value.reservations)
-  ) {
-    throw new Error("Invalid accepted-input disposition store");
-  }
-  for (const [key, rawEntry] of Object.entries(value.entries)) {
-    const [runtimeKey, domain, identityId] = parseDispositionKey(key);
-    if (
-      !isRecord(rawEntry) ||
-      (rawEntry.disposition !== "started" &&
-        rawEntry.disposition !== "queued") ||
-      typeof rawEntry.acceptedAt !== "number" ||
-      typeof rawEntry.expiresAt !== "number" ||
-      rawEntry.runtimeKey !== runtimeKey ||
-      !Number.isSafeInteger(rawEntry.generation)
-    ) {
-      throw new Error("Invalid accepted-input disposition entry");
-    }
-    if (value.version === 2) {
-      if (
-        rawEntry.queuedInput !== undefined &&
-        isRecord(rawEntry.queuedInput)
-      ) {
-        if (domain !== "input") {
-          throw new Error(
-            "Legacy replay payload has an invalid identity domain",
-          );
-        }
-        rawEntry.queuedInput.identity = { domain, id: identityId };
-        if (isRecord(rawEntry.queuedInput.incoming)) {
-          rawEntry.queuedInput.incoming.durableInputIdentities = [
-            { domain, id: identityId },
-          ];
-        }
-      } else if (rawEntry.disposition === "started") {
-        rawEntry.replayCompleted = true;
-      }
-    }
-    if (rawEntry.queuedInput !== undefined) {
-      if (!validateQueuedInput(rawEntry.queuedInput)) {
-        throw new Error("Disposition replay payload is invalid");
-      }
-      const replayInput = rawEntry.queuedInput;
-      if (
-        getConversationRuntimeKey(
-          replayInput.scope.agentId,
-          replayInput.scope.conversationId,
-        ) !== runtimeKey ||
-        getConversationRuntimeKey(
-          replayInput.incoming.agentId,
-          replayInput.incoming.conversationId,
-        ) !== runtimeKey ||
-        replayInput.identity.domain !== domain ||
-        replayInput.identity.id !== identityId ||
-        dispositionKey(runtimeKey, replayInput.identity) !== key ||
-        Buffer.byteLength(JSON.stringify(replayInput)) >
-          MAX_DURABLE_QUEUED_INPUT_BYTES
-      ) {
-        throw new Error("Disposition replay payload identity is invalid");
-      }
-    } else if (rawEntry.replayCompleted !== true) {
-      throw new Error(
-        "Disposition is missing replay payload or terminal marker",
-      );
-    }
-    if (
-      rawEntry.queuedInput !== undefined &&
-      rawEntry.replayCompleted !== undefined
-    ) {
-      throw new Error("Disposition cannot be both replayable and completed");
-    }
-    if (rawEntry.preparedTerminal !== undefined) {
-      const prepared = rawEntry.preparedTerminal;
-      if (
-        !isRecord(prepared) ||
-        (prepared.preparedAt !== undefined &&
-          (typeof prepared.preparedAt !== "number" ||
-            !Number.isFinite(prepared.preparedAt))) ||
-        (prepared.preparationSequence !== undefined &&
-          (!Number.isSafeInteger(prepared.preparationSequence) ||
-            (prepared.preparationSequence as number) < 0)) ||
-        (prepared.inputDispositionKeys !== undefined &&
-          (!Array.isArray(prepared.inputDispositionKeys) ||
-            prepared.inputDispositionKeys.length >
-              MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE ||
-            !prepared.inputDispositionKeys.every(
-              (key) => typeof key === "string",
-            ))) ||
-        (prepared.publicationClaimed !== undefined &&
-          prepared.publicationClaimed !== true) ||
-        (prepared.persistWithoutConsumers !== undefined &&
-          prepared.persistWithoutConsumers !== true) ||
-        (prepared.suppressConsumerPublication !== undefined &&
-          prepared.suppressConsumerPublication !== true) ||
-        !isRecord(prepared.scope) ||
-        (prepared.scope.agentId !== null &&
-          typeof prepared.scope.agentId !== "string") ||
-        typeof prepared.scope.conversationId !== "string" ||
-        getConversationRuntimeKey(
-          prepared.scope.agentId,
-          prepared.scope.conversationId,
-        ) !== runtimeKey ||
-        !isRecord(prepared.message) ||
-        prepared.message.type !== "turn_finished" ||
-        typeof prepared.message.turn_id !== "string" ||
-        typeof prepared.message.stop_reason !== "string" ||
-        (prepared.message.terminal_consumer_ids !== undefined &&
-          (!Array.isArray(prepared.message.terminal_consumer_ids) ||
-            !prepared.message.terminal_consumer_ids.every(
-              (id) => typeof id === "string",
-            ))) ||
-        (prepared.message.run_id !== undefined &&
-          typeof prepared.message.run_id !== "string") ||
-        (prepared.message.error !== undefined &&
-          typeof prepared.message.error !== "string") ||
-        !isRecord(prepared.owner) ||
-        (prepared.owner.connectionId !== null &&
-          typeof prepared.owner.connectionId !== "string") ||
-        typeof prepared.owner.canRotate !== "boolean" ||
-        (prepared.owner.lineageId !== null &&
-          typeof prepared.owner.lineageId !== "string") ||
-        (prepared.owner.terminalIdentity !== undefined &&
-          typeof prepared.owner.terminalIdentity !== "string") ||
-        (prepared.owner.interruptedRevision !== undefined &&
-          typeof prepared.owner.interruptedRevision !== "string") ||
-        (prepared.owner.recoveryLineageId !== undefined &&
-          typeof prepared.owner.recoveryLineageId !== "string") ||
-        (prepared.owner.interruptedAuthorityRevision !== undefined &&
-          typeof prepared.owner.interruptedAuthorityRevision !== "string") ||
-        (prepared.owner.preparationSequence !== undefined &&
-          (!Number.isSafeInteger(prepared.owner.preparationSequence) ||
-            (prepared.owner.preparationSequence as number) < 0)) ||
-        rawEntry.queuedInput !== undefined ||
-        rawEntry.replayCompleted !== true
-      ) {
-        throw new Error("Prepared input terminal is invalid");
-      }
-    }
-    if (!legacyAuthorityQuarantineEntryIsValid(rawEntry, runtimeKey)) {
-      throw new Error("Legacy terminal quarantine is invalid");
-    }
-    if (
-      rawEntry.completedTerminalRevision !== undefined &&
-      typeof rawEntry.completedTerminalRevision !== "string"
-    ) {
-      throw new Error("Completed terminal revision is invalid");
-    }
-    const authority = rawEntry.completedTerminalAuthority;
-    if (
-      authority !== undefined &&
-      (!isRecord(authority) ||
-        typeof authority.interruptedRevision !== "string" ||
-        typeof authority.authorityRevision !== "string" ||
-        (authority.recoveryLineageId !== undefined &&
-          typeof authority.recoveryLineageId !== "string") ||
-        (authority.terminalIdentity !== undefined &&
-          typeof authority.terminalIdentity !== "string") ||
-        (authority.preparationSequence !== undefined &&
-          (!Number.isSafeInteger(authority.preparationSequence) ||
-            (authority.preparationSequence as number) < 0)) ||
-        (authority.publicationClaimed !== undefined &&
-          authority.publicationClaimed !== true))
-    ) {
-      throw new Error("Completed terminal authority is invalid");
-    }
-  }
-  for (const [key, rawReservation] of Object.entries(value.reservations)) {
-    const [runtimeKey] = parseDispositionKey(key);
-    if (
-      !isRecord(rawReservation) ||
-      rawReservation.runtimeKey !== runtimeKey ||
-      !Number.isSafeInteger(rawReservation.generation) ||
-      typeof rawReservation.token !== "string" ||
-      !Number.isSafeInteger(rawReservation.pid) ||
-      (rawReservation.pid as number) <= 0 ||
-      (rawReservation.processStart !== null &&
-        typeof rawReservation.processStart !== "string")
-    ) {
-      throw new Error("Invalid accepted-input disposition reservation");
-    }
-  }
-  value.version = 4;
-  return value as DurableStore;
-}
-
 function readDurableStore(path: string): DurableStore {
   if (!existsSync(path)) return emptyDurableStore();
   const size = statSync(path).size;
@@ -440,7 +205,11 @@ function acquireLock(path: string, waitMs = LOCK_WAIT_MS): () => void {
   return acquireDurableFileLock(path, { waitMs });
 }
 
-function pruneDurableStore(store: DurableStore, now: number): boolean {
+function pruneExpiredEntries(
+  store: DurableStore,
+  now: number,
+  foreignAliases?: ReadonlyMap<string, number>,
+): boolean {
   let changed = false;
   changed =
     settleExpiredQuarantineJournals(
@@ -458,6 +227,7 @@ function pruneDurableStore(store: DurableStore, now: number): boolean {
     if (entry.expiresAt <= now) {
       if (
         preparedAliasKeys.has(key) ||
+        foreignAliases?.has(key) ||
         shouldRetainDisposition(entry, () => references)
       ) {
         entry.expiresAt = now + ACCEPTED_INPUT_DISPOSITION_TTL_MS;
@@ -467,6 +237,11 @@ function pruneDurableStore(store: DurableStore, now: number): boolean {
       changed = true;
     }
   }
+  return changed;
+}
+
+function pruneDurableStore(store: DurableStore, now: number): boolean {
+  let changed = pruneExpiredEntries(store, now);
   for (const [key, reservation] of Object.entries(store.reservations)) {
     if (!isOwnerAlive(reservation)) {
       delete store.reservations[key];
@@ -477,9 +252,19 @@ function pruneDurableStore(store: DurableStore, now: number): boolean {
 }
 
 export function durableTransaction<T>(
-  path: string,
+  source: AcceptedInputDispositionLedger | string,
   transaction: (store: DurableStore) => { result: T; changed: boolean },
+  scope?: string | { agentId: string | null; conversationId: string },
 ): T {
+  if (typeof source !== "string" && source.journal) {
+    const key =
+      typeof scope === "object"
+        ? getConversationRuntimeKey(scope.agentId, scope.conversationId)
+        : scope;
+    return source.journal.transact(transaction, pruneExpiredEntries, key);
+  }
+  const path = typeof source === "string" ? source : source.persistentPath;
+  if (!path) throw new Error("Missing persistent path");
   return withDiskReserveRetry(path, () => {
     const release = acquireLock(path);
     try {
@@ -498,6 +283,7 @@ export function syncMemoryFromDurable(
   ledger: AcceptedInputDispositionLedger,
   store: DurableStore,
 ): void {
+  if (ledger.journal) return;
   ledger.entries.clear();
   ledger.expiryQueue = [];
   ledger.expiryQueueHead = 0;
@@ -530,6 +316,24 @@ export type InputDispositionAdmission =
   | { kind: "reserved"; reservation: InputDispositionReservation }
   | { kind: "full"; reason?: string };
 
+function legacyCapacityAvailable(
+  store: DurableStore,
+  runtimeKey: string,
+): boolean {
+  const entries = Object.values(store.entries);
+  const scopeCount = entries
+    .filter((entry) => entry.runtimeKey === runtimeKey)
+    .filter((entry) => !entry.legacyAuthorityQuarantine).length;
+  const reservedScopeCount = Object.values(store.reservations).filter(
+    (entry) => entry.runtimeKey === runtimeKey,
+  ).length;
+  return !(
+    countCapacityEntries(entries) + Object.keys(store.reservations).length >=
+      MAX_ACCEPTED_INPUT_DISPOSITIONS ||
+    scopeCount + reservedScopeCount >= MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE
+  );
+}
+
 function reserveDurably(
   ledger: AcceptedInputDispositionLedger,
   runtime: ConversationRuntime,
@@ -539,7 +343,7 @@ function reserveDurably(
   try {
     if (!ledger.persistentPath) throw new Error("Missing persistent path");
     const result = durableTransaction<InputDispositionAdmission>(
-      ledger.persistentPath,
+      ledger,
       (store) => {
         syncMemoryFromDurable(ledger, store);
         const existing = store.entries[key];
@@ -564,26 +368,20 @@ function reserveDurably(
         } else if (heldReservation) {
           return { result: { kind: "full" }, changed: false };
         }
-        const entries = Object.values(store.entries);
-        const scopeCount = entries
-          .filter((entry) => entry.runtimeKey === runtimeKey)
-          .filter((entry) => !entry.legacyAuthorityQuarantine).length;
-        const reservedScopeCount = Object.values(store.reservations).filter(
-          (entry) => entry.runtimeKey === runtimeKey,
-        ).length;
         if (
-          countCapacityEntries(entries) +
-            Object.keys(store.reservations).length >=
-            MAX_ACCEPTED_INPUT_DISPOSITIONS ||
-          scopeCount + reservedScopeCount >=
-            MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE
-        ) {
+          !(
+            ledger.journal?.canReserve(
+              runtimeKey,
+              key,
+              Boolean(heldReservation),
+            ) ?? legacyCapacityAvailable(store, runtimeKey)
+          )
+        )
           return { result: { kind: "full" }, changed: false };
-        }
         const generation = ++store.nextGeneration;
-        const owner = currentProcessOwner();
+        const owner = ledger.journal?.owner ?? currentProcessOwner();
         store.reservations[key] = { runtimeKey, generation, ...owner };
-        ledger.nextGeneration = generation;
+        if (!ledger.journal) ledger.nextGeneration = generation;
         return {
           result: {
             kind: "reserved",
@@ -599,6 +397,9 @@ function reserveDurably(
           changed: true,
         };
       },
+      ledger.journal?.atServerLimit && !ledger.entries.has(key)
+        ? undefined
+        : runtimeKey,
     );
     if (result.kind === "reserved") ledger.abandonedReservations.delete(key);
     return result;
@@ -612,6 +413,32 @@ function reserveDurably(
     const message = error instanceof Error ? error.message : String(error);
     return { kind: "full", reason: `Input ledger unavailable: ${message}` };
   }
+}
+
+export function reserveAdmittedInput(
+  runtime: ConversationRuntime,
+  identity: InputIdentity | undefined,
+): InputDispositionAdmission {
+  const journal = runtime.listener.acceptedInputDispositionLedger?.journal;
+  if (!journal) return reserveInputDisposition(runtime, identity);
+  const keyBytes = identity
+    ? Buffer.byteLength(dispositionKey(runtime.key, identity))
+    : 0;
+  if (
+    !journal.store.canAdmit(
+      runtime.key,
+      keyBytes + Buffer.byteLength(runtime.key),
+    )
+  ) {
+    const disposition = getInputDisposition(runtime, identity);
+    return disposition
+      ? { kind: "duplicate", disposition }
+      : {
+          kind: "full",
+          reason: "Input admission backlog is full. Retry this request.",
+        };
+  }
+  return reserveInputDisposition(runtime, identity);
 }
 
 export function reserveInputDisposition(
@@ -657,13 +484,13 @@ export function reserveInputDisposition(
   };
 }
 
-function serializeQueuedInput(
+function makeQueuedInput(
   runtime: ConversationRuntime,
   identity: InputIdentity,
   queuedInput: Omit<DurableQueuedInput, "scope" | "identity"> | undefined,
 ): DurableQueuedInput | undefined {
   if (!queuedInput) return undefined;
-  const payload: DurableQueuedInput = {
+  return {
     scope: {
       agentId: runtime.agentId,
       conversationId: runtime.conversationId,
@@ -674,6 +501,13 @@ function serializeQueuedInput(
       ? { actingUserId: queuedInput.actingUserId }
       : {}),
   };
+}
+
+function serializeQueuedInput(
+  ...args: Parameters<typeof makeQueuedInput>
+): DurableQueuedInput | undefined {
+  const payload = makeQueuedInput(...args);
+  if (!payload) return;
   const serialized = JSON.stringify(payload);
   if (Buffer.byteLength(serialized) > MAX_DURABLE_QUEUED_INPUT_BYTES) {
     throw new Error("Queued input exceeds its durable size limit");
@@ -686,6 +520,7 @@ export function commitInputDisposition(
   reservation: InputDispositionReservation | undefined,
   disposition: AcceptedInputDisposition,
   queuedInput?: Omit<DurableQueuedInput, "scope" | "identity">,
+  prepared?: DurableQueuedInput,
 ): boolean {
   if (!reservation) {
     return !(
@@ -696,11 +531,8 @@ export function commitInputDisposition(
   let durableQueuedInput: DurableQueuedInput | undefined;
   try {
     const [, domain, id] = parseDispositionKey(reservation.key);
-    durableQueuedInput = serializeQueuedInput(
-      runtime,
-      { domain, id },
-      queuedInput,
-    );
+    durableQueuedInput =
+      prepared ?? serializeQueuedInput(runtime, { domain, id }, queuedInput);
   } catch {
     return false;
   }
@@ -709,30 +541,34 @@ export function commitInputDisposition(
   }
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(ledger.persistentPath, (store) => {
-        const held = store.reservations[reservation.key];
-        if (
-          !held ||
-          held.token !== reservation.token ||
-          held.generation !== reservation.generation ||
-          held.runtimeKey !== runtime.key
-        ) {
+      return durableTransaction(
+        ledger,
+        (store) => {
+          const held = store.reservations[reservation.key];
+          if (
+            !held ||
+            held.token !== reservation.token ||
+            held.generation !== reservation.generation ||
+            held.runtimeKey !== runtime.key
+          ) {
+            syncMemoryFromDurable(ledger, store);
+            return { result: false, changed: false };
+          }
+          const acceptedAt = Date.now();
+          store.entries[reservation.key] = {
+            disposition,
+            acceptedAt,
+            expiresAt: acceptedAt + ACCEPTED_INPUT_DISPOSITION_TTL_MS,
+            runtimeKey: runtime.key,
+            generation: held.generation,
+            ...(durableQueuedInput ? { queuedInput: durableQueuedInput } : {}),
+          };
+          delete store.reservations[reservation.key];
           syncMemoryFromDurable(ledger, store);
-          return { result: false, changed: false };
-        }
-        const acceptedAt = Date.now();
-        store.entries[reservation.key] = {
-          disposition,
-          acceptedAt,
-          expiresAt: acceptedAt + ACCEPTED_INPUT_DISPOSITION_TTL_MS,
-          runtimeKey: runtime.key,
-          generation: held.generation,
-          ...(durableQueuedInput ? { queuedInput: durableQueuedInput } : {}),
-        };
-        delete store.reservations[reservation.key];
-        syncMemoryFromDurable(ledger, store);
-        return { result: true, changed: true };
-      });
+          return { result: true, changed: true };
+        },
+        runtime.key,
+      );
     } catch {
       return false;
     }
@@ -759,6 +595,39 @@ export function commitInputDisposition(
   return true;
 }
 
+export function commitAdmittedInput(
+  runtime: ConversationRuntime,
+  reservation: InputDispositionReservation | undefined,
+  disposition: AcceptedInputDisposition,
+  input: Omit<DurableQueuedInput, "scope" | "identity">,
+  commit = commitInputDisposition,
+): boolean | Promise<boolean> {
+  const journal = getLedger(runtime.listener).journal;
+  if (!journal || !reservation)
+    return commit(runtime, reservation, disposition, input);
+  const [, domain, id] = parseDispositionKey(reservation.key);
+  try {
+    const payload = copyInputJson(
+      makeQueuedInput(runtime, { domain, id }, input),
+    );
+    if (!payload) return false;
+    return journal.prepare(payload).then(
+      async () => {
+        if (
+          runtime.listener.intentionallyClosed ||
+          !commit(runtime, reservation, disposition, input, payload)
+        )
+          return false;
+        await journal.store.durable(journal.store.scopeTicket(runtime.key));
+        return true;
+      },
+      () => false,
+    );
+  } catch {
+    return false;
+  }
+}
+
 export function getInputDisposition(
   runtime: ConversationRuntime,
   identity: InputIdentity | undefined,
@@ -768,13 +637,17 @@ export function getInputDisposition(
   const key = dispositionKey(runtime.key, identity);
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(ledger.persistentPath, (store) => {
-        syncMemoryFromDurable(ledger, store);
-        return {
-          result: store.entries[key]?.disposition ?? undefined,
-          changed: false,
-        };
-      });
+      return durableTransaction(
+        ledger,
+        (store) => {
+          syncMemoryFromDurable(ledger, store);
+          return {
+            result: store.entries[key]?.disposition ?? undefined,
+            changed: false,
+          };
+        },
+        runtime.key,
+      );
     } catch {
       return undefined;
     }
@@ -824,28 +697,32 @@ export function forgetQueuedInputDispositions(
   ];
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(ledger.persistentPath, (store) => {
-        for (const key of keys) {
-          const entry = store.entries[key];
-          if (
-            entry &&
-            entry.disposition !== "queued" &&
-            !(entry.disposition === "started" && entry.queuedInput)
-          ) {
-            syncMemoryFromDurable(ledger, store);
-            return { result: false, changed: false };
+      return durableTransaction(
+        ledger,
+        (store) => {
+          for (const key of keys) {
+            const entry = store.entries[key];
+            if (
+              entry &&
+              entry.disposition !== "queued" &&
+              !(entry.disposition === "started" && entry.queuedInput)
+            ) {
+              syncMemoryFromDurable(ledger, store);
+              return { result: false, changed: false };
+            }
           }
-        }
-        let changed = false;
-        for (const key of keys) {
-          if (store.entries[key]) {
-            delete store.entries[key];
-            changed = true;
+          let changed = false;
+          for (const key of keys) {
+            if (store.entries[key]) {
+              delete store.entries[key];
+              changed = true;
+            }
           }
-        }
-        syncMemoryFromDurable(ledger, store);
-        return { result: true, changed };
-      });
+          syncMemoryFromDurable(ledger, store);
+          return { result: true, changed };
+        },
+        runtime.key,
+      );
     } catch {
       return false;
     }
@@ -875,26 +752,30 @@ export function markQueuedInputDispositionsStarted(
   ];
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(ledger.persistentPath, (store) => {
-        const queuedKeys = keys.filter(
-          (key) => store.entries[key]?.disposition === "queued",
-        );
-        if (
-          queuedKeys.some(
-            (key) => store.entries[key]?.queuedInput === undefined,
-          )
-        ) {
+      return durableTransaction(
+        ledger,
+        (store) => {
+          const queuedKeys = keys.filter(
+            (key) => store.entries[key]?.disposition === "queued",
+          );
+          if (
+            queuedKeys.some(
+              (key) => store.entries[key]?.queuedInput === undefined,
+            )
+          ) {
+            syncMemoryFromDurable(ledger, store);
+            return { result: false, changed: false };
+          }
+          for (const key of queuedKeys) {
+            const entry = store.entries[key];
+            if (!entry) throw new Error("Queued disposition vanished");
+            entry.disposition = "started";
+          }
           syncMemoryFromDurable(ledger, store);
-          return { result: false, changed: false };
-        }
-        for (const key of queuedKeys) {
-          const entry = store.entries[key];
-          if (!entry) throw new Error("Queued disposition vanished");
-          entry.disposition = "started";
-        }
-        syncMemoryFromDurable(ledger, store);
-        return { result: true, changed: queuedKeys.length > 0 };
-      });
+          return { result: true, changed: queuedKeys.length > 0 };
+        },
+        runtime.key,
+      );
     } catch {
       return false;
     }
@@ -919,22 +800,26 @@ export function requeueStartedInputDispositions(
   ];
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(ledger.persistentPath, (store) => {
-        let changed = false;
-        for (const key of keys) {
-          const entry = store.entries[key];
-          if (!entry?.queuedInput) {
-            syncMemoryFromDurable(ledger, store);
-            return { result: false, changed: false };
+      return durableTransaction(
+        ledger,
+        (store) => {
+          let changed = false;
+          for (const key of keys) {
+            const entry = store.entries[key];
+            if (!entry?.queuedInput) {
+              syncMemoryFromDurable(ledger, store);
+              return { result: false, changed: false };
+            }
+            if (entry.disposition === "started") {
+              entry.disposition = "queued";
+              changed = true;
+            }
           }
-          if (entry.disposition === "started") {
-            entry.disposition = "queued";
-            changed = true;
-          }
-        }
-        syncMemoryFromDurable(ledger, store);
-        return { result: true, changed };
-      });
+          syncMemoryFromDurable(ledger, store);
+          return { result: true, changed };
+        },
+        runtime.key,
+      );
     } catch {
       return false;
     }
@@ -952,7 +837,7 @@ export function loadDurableQueuedInputs(
 ): DurableQueuedInput[] {
   const ledger = getLedger(listener);
   if (!ledger.persistentPath) return [];
-  return durableTransaction(ledger.persistentPath, (store) => {
+  return durableTransaction(ledger, (store) => {
     syncMemoryFromDurable(ledger, store);
     return {
       result: Object.values(store.entries).flatMap((entry) =>
@@ -982,7 +867,7 @@ export function loadDurableQueuedInputEntries(
         : [],
     );
   if (!ledger.persistentPath) return collect(ledger.entries.values());
-  return durableTransaction(ledger.persistentPath, (store) => {
+  return durableTransaction(ledger, (store) => {
     syncMemoryFromDurable(ledger, store);
     return {
       result: collect(Object.values(store.entries)),

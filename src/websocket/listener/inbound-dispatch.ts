@@ -2,16 +2,17 @@ import { readMcpOriginatorDelivery } from "@/agent/mcp-originator-tokens";
 import type { InputCreateMessagePayload } from "@/types/protocol_v2";
 import type { ConversationRuntimeScope } from "@/types/runtime-scope";
 import { debugLog, isDebugEnabled } from "@/utils/debug";
+import { afterInputCommit } from "@/websocket/listener/state/input-output";
 import { getOrCreateProcessTransport } from "./connection";
 import {
   enqueueInboundUserMessage,
   getInboundClientMessageId,
 } from "./inbound-queue";
 import {
-  commitInputDisposition,
+  commitAdmittedInput,
   forgetQueuedInputDisposition,
   ordinaryInputIdentity,
-  reserveInputDisposition,
+  reserveAdmittedInput,
 } from "./input-disposition";
 import {
   attachTerminalConsumerToLiveAcceptedInput,
@@ -19,6 +20,7 @@ import {
 } from "./input-disposition-ownership";
 import { rollbackInputDisposition } from "./input-disposition-rollback";
 import { scheduleQueuePump, shouldQueueInboundMessage } from "./queue";
+import { holdQueuedInputHandoff } from "./queued-input-handoff";
 import {
   emitListenerStatus,
   evictConversationRuntimeIfIdle,
@@ -121,10 +123,27 @@ export function dispatchInboundMessageWhenReady(params: {
     disposition?: "started" | "queued";
     duplicate?: boolean;
     mayRecreateOwner?: () => boolean;
-  }): void => {
-    if (inputAcknowledged) return;
+  }): void | Promise<void> => {
+    if (
+      inputAcknowledged ||
+      listener.acceptedInputDispositionLedger?.journal?.store.failed
+    )
+      return;
     inputAcknowledged = true;
-    onInputAccepted?.(result);
+    if (
+      result.accepted &&
+      result.mayRecreateOwner &&
+      listener.acceptedInputDispositionLedger?.journal
+    ) {
+      const attached = result.mayRecreateOwner();
+      result.mayRecreateOwner = () =>
+        attached && hasLiveAcceptedInputOwner(runtime, identity);
+    }
+    if (result.accepted)
+      return afterInputCommit(listener, runtime.key, () =>
+        onInputAccepted?.(result),
+      );
+    return onInputAccepted?.(result);
   };
   const recoverRetainedQueuedInput = (): void => {
     const retry = () => {
@@ -148,10 +167,10 @@ export function dispatchInboundMessageWhenReady(params: {
         acknowledgeInput({ accepted: false });
         return;
       }
-      const admission = reserveInputDisposition(runtime, identity);
+      const admission = reserveAdmittedInput(runtime, identity);
       if (admission.kind === "duplicate") {
         const terminalConsumerId = incoming.terminalConsumerIds?.[0];
-        acknowledgeInput({
+        await acknowledgeInput({
           accepted: true,
           disposition: admission.disposition,
           duplicate: true,
@@ -192,12 +211,20 @@ export function dispatchInboundMessageWhenReady(params: {
           return;
         }
         if (shouldQueueInboundMessage(incoming)) {
-          const committed = commitInputDisposition(
-            runtime,
-            reservation,
-            "queued",
-            { incoming: attributedIncoming, actingUserId },
-          );
+          const releaseHandoff = holdQueuedInputHandoff(runtime, reservation);
+          let committed: boolean;
+          try {
+            const pending = commitAdmittedInput(
+              runtime,
+              reservation,
+              "queued",
+              { incoming: attributedIncoming, actingUserId },
+            );
+            committed = typeof pending === "boolean" ? pending : await pending;
+          } finally {
+            releaseHandoff();
+          }
+          if (listener.intentionallyClosed) return;
           let accepted = false;
           try {
             accepted =
@@ -206,7 +233,7 @@ export function dispatchInboundMessageWhenReady(params: {
           } catch (error) {
             if (committed && !forgetQueuedInput(runtime, identity)) {
               recoverRetainedQueuedInput();
-              acknowledgeInput({ accepted: true, disposition: "queued" });
+              await acknowledgeInput({ accepted: true, disposition: "queued" });
               return;
             }
             throw error;
@@ -216,17 +243,24 @@ export function dispatchInboundMessageWhenReady(params: {
             if (committed) {
               if (!forgetQueuedInput(runtime, identity)) {
                 recoverRetainedQueuedInput();
-                acknowledgeInput({ accepted: true, disposition: "queued" });
+                await acknowledgeInput({
+                  accepted: true,
+                  disposition: "queued",
+                });
                 return;
               }
             } else {
               rollbackInputDisposition(runtime, reservation);
             }
           }
-          acknowledgeInput({
-            accepted: durablyAccepted,
-            ...(durablyAccepted ? { disposition: "queued" } : {}),
-          });
+          const reply = () =>
+            acknowledgeInput({
+              accepted: durablyAccepted,
+              ...(durablyAccepted ? { disposition: "queued" } : {}),
+            });
+          if (committed && !durablyAccepted)
+            await afterInputCommit(listener, runtime.key, reply);
+          else await reply();
           if (durablyAccepted) {
             scheduleQueuePump(runtime, socket, options, processQueuedTurn);
           }
@@ -238,17 +272,21 @@ export function dispatchInboundMessageWhenReady(params: {
           options.onStatusChange,
           options.connectionId,
         );
-        if (
-          !commitInputDisposition(runtime, reservation, "started", {
-            incoming: attributedIncoming,
-            actingUserId,
-          })
-        ) {
+        const pending = commitAdmittedInput(runtime, reservation, "started", {
+          incoming: attributedIncoming,
+          actingUserId,
+        });
+        if (!(typeof pending === "boolean" ? pending : await pending)) {
           rollbackInputDisposition(runtime, reservation);
           acknowledgeInput({ accepted: false });
           return;
         }
-        acknowledgeInput({ accepted: true, disposition: "started" });
+        const ack = acknowledgeInput({
+          accepted: true,
+          disposition: "started",
+        });
+        if (ack) await ack;
+        if (listener.intentionallyClosed) return;
         await processIncomingMessage(
           attributedIncoming,
           getOrCreateProcessTransport(listener),
