@@ -18,15 +18,15 @@ export interface ShellSandboxContext {
   memoryRoots: string[];
 }
 
-export function resolveShellSandboxContext(
+export async function resolveShellSandboxContext(
   cwd: string,
   env: NodeJS.ProcessEnv,
   availability?: SandboxAvailability,
-): ShellSandboxContext | null {
+): Promise<ShellSandboxContext | null> {
   if (!isShellSandboxEnabled(env)) return null;
   if (env[SANDBOX_ENV_VAR]) return null;
 
-  const avail = availability ?? detectSandboxBackend();
+  const avail = availability ?? (await detectSandboxBackend());
   if (!avail.backend) {
     warnSandboxBackendUnavailable(avail, "agent shell sandbox");
     return null;
@@ -54,10 +54,10 @@ export function resolveShellSandboxContext(
   };
 }
 
-export function willSandboxShell(
+export async function willSandboxShell(
   cwd: string,
   env: NodeJS.ProcessEnv,
   availability?: SandboxAvailability,
-): boolean {
-  return resolveShellSandboxContext(cwd, env, availability) !== null;
+): Promise<boolean> {
+  return (await resolveShellSandboxContext(cwd, env, availability)) !== null;
 }

@@ -51,6 +51,7 @@ export function sendWirePayload(
     scope?: WireScope | null;
     onError?: (error: unknown) => void;
     failure?: boolean;
+    disconnectOnOverflow?: boolean;
     canSend?: () => boolean;
   } = {},
 ) {
@@ -62,6 +63,7 @@ export function sendWirePayload(
     frameClass: "critical",
     control: true,
     failure: options.failure,
+    disconnectOnOverflow: options.disconnectOnOverflow,
     scope: wireScopeKey(options.scope ?? context?.scope),
     bytes: Buffer.byteLength(payload) + 32,
     build: () =>

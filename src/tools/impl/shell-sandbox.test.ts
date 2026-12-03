@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,9 +10,15 @@ import {
   getDefaultAgentsTreeRoot,
 } from "@/permissions/sandbox-policy";
 import { runWithRuntimeContext } from "@/runtime-context";
-import type { SandboxAvailability } from "@/sandbox/availability";
+import {
+  detectSandboxBackend,
+  resetSandboxAvailabilityCache,
+  type SandboxAvailability,
+} from "@/sandbox/availability";
 import { SANDBOX_ENV_VAR } from "@/sandbox/policy";
 import { SANDBOX_EXEC_PATH } from "@/sandbox/seatbelt";
+import { bash } from "@/tools/impl/bash";
+import { exec_command } from "@/tools/impl/exec-command";
 import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
 
 const SEATBELT: SandboxAvailability = { backend: "seatbelt", reason: "test" };
@@ -29,19 +36,19 @@ function defineValues(args: string[], prefix: string): string[] {
     .map((a) => a.slice(prefix.length));
 }
 
-test("no-op when the flag is off", () => {
-  const result = applyShellSandbox(LAUNCHER, REPO_CWD, {}, SEATBELT);
+test("no-op when the flag is off", async () => {
+  const result = await applyShellSandbox(LAUNCHER, REPO_CWD, {}, SEATBELT);
   expect(result.backend).toBeNull();
   expect(result.launcher).toBe(LAUNCHER);
 });
 
-test("runtime workspace sandbox is fail-closed and does not need the global flag", () => {
+test("runtime workspace sandbox is fail-closed and does not need the global flag", async () => {
   const base = mkdtempSync(join(tmpdir(), "shell-workspace-sandbox-"));
   const isolationRoot = join(base, "runs");
   const root = join(isolationRoot, "run-a");
   mkdirSync(root, { recursive: true });
   try {
-    const result = runWithRuntimeContext(
+    const result = await runWithRuntimeContext(
       { workspaceSandbox: { root, isolationRoot } },
       () => applyShellSandbox(LAUNCHER, root, {}, SEATBELT),
     );
@@ -55,18 +62,97 @@ test("runtime workspace sandbox is fail-closed and does not need the global flag
     );
     expect(result.launcher[2]).toContain("(deny file-write*");
 
-    expect(() =>
+    await expect(
       runWithRuntimeContext({ workspaceSandbox: { root, isolationRoot } }, () =>
         applyShellSandbox(LAUNCHER, root, {}, NO_BACKEND),
       ),
-    ).toThrow("requires a kernel sandbox backend");
+    ).rejects.toThrow("requires a kernel sandbox backend");
   } finally {
     rmSync(base, { recursive: true, force: true });
   }
 });
 
-test("no-op when already inside a sandbox (no nested sandbox-exec)", () => {
-  const result = applyShellSandbox(
+test.skipIf(process.platform !== "linux")(
+  "Bash and exec_command share workspace sandbox refusals and pass the same PATH and policy to the launcher",
+  async () => {
+    const base = mkdtempSync(join(tmpdir(), "shell-workspace-probe-"));
+    const root = join(base, "run");
+    mkdirSync(root);
+    const file = join(base, "bwrap");
+    const path = process.env.PATH;
+    const run = () =>
+      runWithRuntimeContext(
+        {
+          workingDirectory: root,
+          workspaceSandbox: { root, isolationRoot: base },
+        },
+        () => {
+          const command = 'echo "$LETTA_SANDBOX" > "$WRAP_LOG.ran"';
+          return Promise.allSettled([
+            bash({ command, variableEnv: { WRAP_LOG: join(root, "bash") } }),
+            exec_command({
+              cmd: command,
+              variableEnv: { WRAP_LOG: join(root, "exec") },
+            }),
+          ]);
+        },
+      );
+    try {
+      process.env.PATH = base + ":" + (path ?? "");
+      await writeFile(
+        file,
+        `#!/bin/sh
+if [ "$1" = --version ]; then echo version >> "$0.probes"; exit 0; fi
+if [ "$4" = --unshare-user ]; then echo userns >> "$0.probes"; [ -f "$0.ready" ]; exit $?; fi
+printf 'PATH=%s\\n' "$PATH" > "$WRAP_LOG"
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do printf '%s\\n' "$1"; shift; done >> "$WRAP_LOG"
+[ "$1" = -- ] || exit 1
+shift
+exec "$@"
+`,
+        { mode: 0o755 },
+      );
+      const refused: PromiseRejectedResult = {
+        status: "rejected",
+        reason: expect.objectContaining({
+          message: expect.stringContaining("user namespaces are unavailable"),
+        }),
+      };
+      expect(await run()).toEqual([refused, refused]);
+      expect(await readdir(root)).toEqual([]);
+      expect(await readFile(file + ".probes", "utf8")).toBe(
+        "version\nuserns\n",
+      );
+      await writeFile(file + ".ready", "");
+      expect((await detectSandboxBackend({ force: true })).backend).toBe(
+        "bwrap",
+      );
+      expect((await run()).map((result) => result.status)).toEqual([
+        "fulfilled",
+        "fulfilled",
+      ]);
+      const launch = await readFile(join(root, "bash"), "utf8");
+      expect(await readFile(join(root, "exec"), "utf8")).toBe(launch);
+      expect(launch).toContain(`--tmpfs\n${canonicalizeRoot(base)}\n`);
+      expect(launch).toContain(`--bind-try\n${canonicalizeRoot(root)}\n`);
+      for (const tool of ["bash", "exec"])
+        expect(await readFile(join(root, tool + ".ran"), "utf8")).toBe(
+          "bwrap\n",
+        );
+      expect(await readFile(file + ".probes", "utf8")).toBe(
+        "version\nuserns\n".repeat(2),
+      );
+    } finally {
+      if (path === undefined) delete process.env.PATH;
+      else process.env.PATH = path;
+      resetSandboxAvailabilityCache();
+      rmSync(base, { recursive: true, force: true });
+    }
+  },
+);
+
+test("no-op when already inside a sandbox (no nested sandbox-exec)", async () => {
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     {
@@ -80,8 +166,8 @@ test("no-op when already inside a sandbox (no nested sandbox-exec)", () => {
   expect(result.launcher).toBe(LAUNCHER);
 });
 
-test("wraps unsandboxed subagent shell commands", () => {
-  const result = applyShellSandbox(
+test("wraps unsandboxed subagent shell commands", async () => {
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     {
@@ -95,8 +181,8 @@ test("wraps unsandboxed subagent shell commands", () => {
   expect(result.env[SANDBOX_ENV_VAR]).toBe("seatbelt");
 });
 
-test("no-op for already sandboxed subagent processes", () => {
-  const result = applyShellSandbox(
+test("no-op for already sandboxed subagent processes", async () => {
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     {
@@ -110,8 +196,8 @@ test("no-op for already sandboxed subagent processes", () => {
   expect(result.backend).toBeNull();
 });
 
-test("no-op when no sandbox backend is available", () => {
-  const result = applyShellSandbox(
+test("no-op when no sandbox backend is available", async () => {
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     { LETTA_FS_SANDBOX: "1", MEMORY_DIR: "/tmp/x/memory" },
@@ -120,9 +206,9 @@ test("no-op when no sandbox backend is available", () => {
   expect(result.backend).toBeNull();
 });
 
-test("no-op when cwd is inside the agents tree (Seatbelt empty-env hazard)", () => {
+test("no-op when cwd is inside the agents tree (Seatbelt empty-env hazard)", async () => {
   const cwdInTree = join(homedir(), ".letta", "agents", "self", "memory");
-  const result = applyShellSandbox(
+  const result = await applyShellSandbox(
     LAUNCHER,
     cwdInTree,
     { LETTA_FS_SANDBOX: "1", MEMORY_DIR: cwdInTree },
@@ -131,9 +217,9 @@ test("no-op when cwd is inside the agents tree (Seatbelt empty-env hazard)", () 
   expect(result.backend).toBeNull();
 });
 
-test("wraps an agent shell launcher: denies agents tree, carves self, sets sentinel", () => {
+test("wraps an agent shell launcher: denies agents tree, carves self, sets sentinel", async () => {
   const memDir = join(REPO_CWD, "nonexistent-mem", "memory");
-  const result = applyShellSandbox(
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     { LETTA_FS_SANDBOX: "1", MEMORY_DIR: memDir },
@@ -154,11 +240,11 @@ test("wraps an agent shell launcher: denies agents tree, carves self, sets senti
   );
 });
 
-test("api backend: also walls off the local memfs tree", () => {
+test("api backend: also walls off the local memfs tree", async () => {
   const storageDir = join(REPO_CWD, "custom-local-backend");
   const memfsTree = getLocalBackendCrossAgentTreeRoot(storageDir);
   const apiMemDir = join(getDefaultAgentsTreeRoot(), "api-agent-xyz", "memory");
-  const result = applyShellSandbox(
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     {
@@ -179,11 +265,11 @@ test("api backend: also walls off the local memfs tree", () => {
   );
 });
 
-test("local backend: walls off both local memfs and ~/.letta/agents", () => {
+test("local backend: walls off both local memfs and ~/.letta/agents", async () => {
   const storageDir = join(REPO_CWD, "custom-local-backend");
   const memfsTree = getLocalBackendCrossAgentTreeRoot(storageDir);
   const memDir = join(memfsTree, "local-agent-xyz", "memory");
-  const result = applyShellSandbox(
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     {
@@ -209,7 +295,7 @@ test("local backend: walls off both local memfs and ~/.letta/agents", () => {
   ]);
 });
 
-test("carves the whole self agent dir for an in-tree memory root", () => {
+test("carves the whole self agent dir for an in-tree memory root", async () => {
   const agentDir = join(getDefaultAgentsTreeRoot(), "test-cross-agent-xyz");
   const memDir = join(
     homedir(),
@@ -218,7 +304,7 @@ test("carves the whole self agent dir for an in-tree memory root", () => {
     "test-cross-agent-xyz",
     "memory",
   );
-  const result = applyShellSandbox(
+  const result = await applyShellSandbox(
     LAUNCHER,
     REPO_CWD,
     { LETTA_FS_SANDBOX: "1", MEMORY_DIR: memDir },

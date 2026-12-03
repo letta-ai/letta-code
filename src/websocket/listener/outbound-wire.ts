@@ -27,6 +27,7 @@ export interface OutboundFrame {
   bytes?: number;
   control?: boolean;
   failure?: boolean;
+  disconnectOnOverflow?: boolean;
   ready?: Promise<boolean | void>;
   coalesceKey?: string;
   build(): { payload: string; perfKey: string; onSent?: () => void } | null;
@@ -79,7 +80,7 @@ class WireWriter {
     if (!this.queue.count) this.timer?.unref?.();
   }
 
-  private terminate(reason: string): void {
+  terminate(reason: string): void {
     this.close();
     recordOutboundQueuePerf("queue:killed", 1);
     debugWarn("Listen Wire", `Terminating stalled transport (${reason})`);
@@ -231,10 +232,13 @@ export function enqueueOutboundFrame(
   const admitted = !writer.killed && writer.queue.admit(entry);
   if (!admitted) {
     entry.drop();
-    if (!writer.killed && frame.onOverflow && writer.queue.firstOverflow(scope))
-      frame.onOverflow();
-    if (!writer.killed)
+    if (!writer.killed) {
+      if (frame.disconnectOnOverflow)
+        writer.terminate("outbound queue capacity exceeded");
+      else if (frame.onOverflow && writer.queue.firstOverflow(scope))
+        frame.onOverflow();
       frame.onSendError?.(new Error("Outbound scope queue capacity exceeded"));
+    }
   } else {
     if (frame.ready && !state)
       unwatch = subscribeOutboundGate(frame.ready, (ok) => {

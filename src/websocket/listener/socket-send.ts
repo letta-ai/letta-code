@@ -37,6 +37,7 @@ export function safeSocketSend(
       {
         scope: message?.runtime,
         onError,
+        disconnectOnOverflow: true,
         failure: message?.accepted === false || message?.success === false,
       },
     ).accepted;

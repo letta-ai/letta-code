@@ -2,13 +2,13 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { platform } from "node:os";
 import { dirname, join } from "node:path";
 import { getMemoryGitDir } from "@/agent/memory-git-dir";
-import { execGit } from "@/agent/memory-git-process";
 import { withMemoryOperation } from "@/agent/memory-operation";
 import { peekSessionAccessToken } from "@/auth/org-credentials-session";
 import {
   getMemfsGitProxyRewriteConfig,
   getMemfsServerUrl,
 } from "@/backend/api/memfs-git-proxy";
+import { execBounded } from "@/utils/bounded-process";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { GIT_MEMORY_ENABLED_TAG } from "./agent-tags";
@@ -264,7 +264,7 @@ export async function prepareAttachedRepositoryForGitOps(
     args.publishedDirectory,
   );
   await ensureLocalMemfsGitConfig(args.directory, args.agentId);
-  installSharedMemoryPreCommitHook(args.directory);
+  await installSharedMemoryPreCommitHook(args.directory);
 }
 
 export async function maybeUpdateMemoryRemoteOrigin(
@@ -456,9 +456,9 @@ export async function runGit(
   debugLog("memfs-git", `git ${loggableCommand} (in ${cwd})`);
 
   const timeoutMs = options?.timeoutMs ?? GIT_DEFAULT_TIMEOUT_MS;
-  let result: Awaited<ReturnType<typeof execGit>>;
+  let result: Awaited<ReturnType<typeof execBounded>>;
   try {
-    result = await execGit(allArgs, {
+    result = await execBounded("git", allArgs, {
       cwd,
       env: buildNonInteractiveGitEnv(),
       timeoutMs,
@@ -733,7 +733,7 @@ export async function setMemoryRepositoryUrl(
     );
   }
   await setLocalGitConfig(dir, MEMORY_REPOSITORY_CONFIG_KEY, url.trim());
-  installPostCommitHook(dir);
+  await installPostCommitHook(dir);
 }
 
 export async function unsetMemoryRepositoryUrl(agentId: string): Promise<void> {
@@ -857,7 +857,7 @@ export async function prepareMemoryRepoForGitOps(
 ): Promise<void> {
   await maybeUpdateMemoryRemoteOrigin(memoryDir, agentId);
   await configureLocalCredentialHelper(memoryDir, token);
-  installMemoryGitHooks(memoryDir);
+  await installMemoryGitHooks(memoryDir);
   await ensureLocalMemfsGitConfig(memoryDir, agentId);
 }
 
@@ -868,7 +868,7 @@ export async function prepareClonedMemoryRepo(
   publishedDirectory = memoryDir,
 ): Promise<void> {
   await configureLocalCredentialHelper(memoryDir, token, publishedDirectory);
-  installMemoryGitHooks(memoryDir);
+  await installMemoryGitHooks(memoryDir);
   await ensureLocalMemfsGitConfig(memoryDir, agentId);
 }
 
@@ -930,8 +930,8 @@ async function prepareLocalOnlyMemoryRepoForGitOps(
   memoryDir: string,
   author: MemoryCommitAuthor,
 ): Promise<void> {
-  installLocalMemoryPreCommitHook(memoryDir);
-  installPostCommitHook(memoryDir);
+  await installLocalMemoryPreCommitHook(memoryDir);
+  await installPostCommitHook(memoryDir);
   for (const [key, value] of [
     ["letta.agentId", author.agentId],
     ["user.email", author.authorEmail],
