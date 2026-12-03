@@ -10,6 +10,7 @@ import { debugLog } from "@/utils/debug";
 import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
 import { normalizeCloudRetryWireMessage } from "./cloud-retry-message";
 import { LISTENER_STREAM_RESUME_POLICY } from "./constants";
+import { listenerWorkBudget } from "./fifo-time-slice";
 import { readInterruptedTurn } from "./interrupted-turn-read";
 import {
   recordListenerWork,
@@ -24,13 +25,10 @@ import {
 import { emitLoopErrorNotice } from "./recoverable-notices";
 import { getApprovalToolCallDesyncErrorText } from "./recovery";
 import type { RecoveryEvidenceWriter } from "./recovery-evidence";
-import { StreamReadBudget } from "./stream-read-budget";
 import type { ListenerTransport } from "./transport";
 import type { TurnCorrelation } from "./turn-correlation";
 import type { TurnLease } from "./turn-lifecycle";
 import type { ConversationRuntime, InputIdentity } from "./types";
-
-const streamBudget = new StreamReadBudget();
 
 export type TurnStreamDrainParams = {
   agentId: string | null;
@@ -72,7 +70,7 @@ export async function drainTurnStreamWithEmission(
     turnAbortSignal,
     undefined,
     async ({ chunk, shouldOutput, errorInfo }) => {
-      const nextSlice = streamBudget.enter();
+      const nextSlice = listenerWorkBudget.enter();
       if (nextSlice) await nextSlice;
       if (
         turnAbortSignal.aborted ||
