@@ -57,7 +57,7 @@ describe("Background bash completion notifications", () => {
 
   const waitForNotification = async (
     bashId: string,
-    timeoutMs = 5_000,
+    timeoutMs = isWindows ? 12_000 : 5_000,
   ): Promise<QueuedMessage> => {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
