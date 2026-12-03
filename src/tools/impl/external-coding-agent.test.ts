@@ -79,6 +79,35 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
   }
 });
 
+test("only forwards an explicitly configured external skill directory", () => {
+  const directory = mkdtempSync(join(tmpdir(), "external-skills-"));
+  try {
+    const managed = join(directory, "managed");
+    const shared = join(directory, "shared");
+    mkdirSync(managed);
+    mkdirSync(shared);
+    const env = {
+      LETTA_CONFIG_DIR: directory,
+      LETTA_SKILLS_DIRECTORY: managed,
+    };
+    const existing = resolveExternalCodingAgentSkillRoots(
+      directory,
+      "parent",
+      [],
+      env,
+    );
+    expect(existing).not.toContain(managed);
+    expect(
+      resolveExternalCodingAgentSkillRoots(directory, "parent", [], {
+        ...env,
+        LETTA_EXTERNAL_SKILLS_DIRECTORY: shared,
+      }),
+    ).toEqual([...existing, shared]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 describe("external coding agent commands", () => {
   test("builds Claude Code JSON invocation with safe root-compatible permissions", () => {
     const command = buildExternalCodingAgentCommand({
