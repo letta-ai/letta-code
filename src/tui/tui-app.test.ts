@@ -665,7 +665,7 @@ test("the visible startup header owns its trailing spacer for every first entry"
 });
 
 test.each(["0", "1"])(
-  "editor leaves column zero unpainted and uses one cursor in hardware mode %s",
+  "editor uses a single cursor in hardware mode %s",
   async (mode) => {
     const previous = process.env.PI_HARDWARE_CURSOR;
     process.env.PI_HARDWARE_CURSOR = mode;
@@ -679,10 +679,8 @@ test.each(["0", "1"])(
         await ui.screen();
         const draw = ui.terminal.writes.at(-1) ?? "";
         expect(draw).toContain(
-          `;${column + 2}H\x1b[?25${mode === "1" ? "h" : "l"}`,
+          `;${column + 1}H\x1b[?25${mode === "1" ? "h" : "l"}`,
         );
-        if (!column && mode === "0")
-          expect(draw).toContain(" \x1b[7m \x1b[27m");
         expect(draw.includes(`\x1b[7m${column ? "b" : " "}\x1b[27m`)).toBe(
           mode === "0",
         );
