@@ -20,9 +20,15 @@ import {
   parseToolInput,
 } from "./external-tool-call";
 
+import {
+  persistNativeSessionOwner,
+  readNativeSessionOwner,
+} from "./native-session-owner";
+
 interface CursorTurnOptions {
   prompt: string;
   parentAgentId: string;
+  parentConversationId?: string;
   actingUserId?: string | null;
   cwd: string;
   model?: string;
@@ -56,6 +62,21 @@ function key(
   if (!UUID.test(id) || !/^[\w-]+$/.test(options.parentAgentId))
     throw new Error("Invalid Cursor session or parent ID");
   return `${options.parentAgentId}/${id}`;
+}
+
+export function ownsCursorSession(parentAgentId: string, id: string): boolean {
+  const sessionKey = key({ parentAgentId }, id);
+  const owner = readNativeSessionOwner("cursor", id);
+  return owner
+    ? owner.agentId === parentAgentId
+    : existsSync(
+        join(
+          resolveGlobalConfigDir(),
+          "cursor-sessions",
+          sessionKey,
+          "config.json",
+        ),
+      );
 }
 
 export function resolveCursorWorkerPath(): string {
@@ -99,6 +120,17 @@ export async function runCursorTurn(
       throw new Error(
         "Cursor requires an explicit model on the first Agent call; pick an ID from `letta model list --worker cursor`.",
       );
+    if (
+      options.resumeSessionId &&
+      !ownsCursorSession(options.parentAgentId, id)
+    )
+      throw new Error("Cursor session does not belong to this agent");
+    persistNativeSessionOwner("cursor", id, {
+      agentId: options.parentAgentId,
+      conversationId: options.parentConversationId ?? "default",
+    });
+    if (readNativeSessionOwner("cursor", id)?.agentId !== options.parentAgentId)
+      throw new Error("Cursor session does not belong to this agent");
     const lifetime = new AbortController();
     const actor =
       options.actingUserId !== undefined
@@ -280,6 +312,8 @@ export async function sendCursorMessage(
     .catch(() => undefined)
     .then(async () => {
       options.signal?.throwIfAborted();
+      if (!ownsCursorSession(options.parentAgentId, options.sessionId))
+        throw new Error("Cursor session does not belong to this agent");
       const active = sessions.get(sessionKey);
       const tail = queued.get(sessionKey);
       if (

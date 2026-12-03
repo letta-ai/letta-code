@@ -22,6 +22,7 @@ import {
 } from "@/tools/impl/codex-app-server";
 import {
   hasActiveCursorTurn,
+  ownsCursorSession,
   sendCursorMessage,
 } from "@/tools/impl/cursor-session";
 import {
@@ -106,7 +107,7 @@ function findOwnedTask(runtime: ConversationRuntime, agentId: string) {
 function nativeSessionOwner(agentId: string) {
   const target = parseExternalCodingAgentId(agentId);
   if (!target || target.computer) return undefined;
-  if (target.type === "antigravity")
+  if (target.type === "antigravity" || target.type === "cursor")
     return readNativeSessionOwner(target.type, target.sessionId);
   if (target.type !== "claude-code" && target.type !== "codex")
     return undefined;
@@ -120,6 +121,9 @@ function ownsNativeSession(
   runtime: ConversationRuntime,
   agentId: string,
 ): boolean {
+  const target = parseExternalCodingAgentId(agentId);
+  if (runtime.agentId && target?.type === "cursor" && !target.computer)
+    return ownsCursorSession(runtime.agentId, target.sessionId);
   return nativeSessionOwner(agentId)?.agentId === runtime.agentId;
 }
 
@@ -158,6 +162,7 @@ export async function handleSubagentMessageCommand(
   deps: {
     sendClaude?: typeof sendClaudeMessage;
     sendCodex?: typeof sendCodexMessage;
+    sendCursor?: typeof sendCursorMessage;
     track?: typeof trackExternalFollowupCompletion;
     hasActiveTurn?: () => boolean;
     reserveCapture?: typeof reserveNativeSessionCapture;
@@ -225,12 +230,17 @@ export async function handleSubagentMessageCommand(
               cwd: getCurrentWorkingDirectory(),
             };
             if (target.type === "cursor") {
-              secrets = await resolveExternalCodingAgentSecretEnv(
-                options.parentAgentId,
-              );
+              secrets = await (
+                deps.workerEnv?.resolveSecretEnv ??
+                resolveExternalCodingAgentSecretEnv
+              )(options.parentAgentId);
               signal?.throwIfAborted();
-              return sendCursorMessage(
-                { ...options, sessionId },
+              return (deps.sendCursor ?? sendCursorMessage)(
+                {
+                  ...options,
+                  sessionId,
+                  parentConversationId: parent.conversationId,
+                },
                 { ...process.env, ...secrets },
                 secrets,
               );
