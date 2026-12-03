@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import {
   chmodSync,
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -14,7 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { initGitRepo, runTestGit } from "@/test-utils/temp-git-repo";
-import { removeTestDir } from "@/test-utils/test-fs";
+import { removeTestDirAfterProcessExit } from "@/test-utils/test-fs";
 import { createIsolatedCliTestEnv } from "@/test-utils/test-process-env";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -447,8 +446,7 @@ describe("headless memory sync waiting and exit behavior", () => {
       await new Promise<void>((resolveClose) =>
         server.close(() => resolveClose()),
       );
-      await removeTestDir(home);
-      expect(existsSync(home)).toBe(false);
+      await removeTestDirAfterProcessExit(home);
     }
   }, 30_000);
 

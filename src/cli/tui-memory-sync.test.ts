@@ -1,18 +1,15 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
-import {
-  existsSync,
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { prepareSessionExit } from "@/cli/app/session";
-import { removeTestDir } from "@/test-utils/test-fs";
+import {
+  removeTestDir,
+  removeTestDirAfterProcessExit,
+} from "@/test-utils/test-fs";
 import { createIsolatedCliTestEnv } from "@/test-utils/test-process-env";
 import { backgroundTasks } from "@/tools/impl/process_manager";
 
@@ -471,8 +468,7 @@ describe("TUI memory sync waiting and exit behavior", () => {
       await new Promise<void>((resolveClose) =>
         server.close(() => resolveClose()),
       );
-      await removeTestDir(home);
-      expect(existsSync(home)).toBe(false);
+      await removeTestDirAfterProcessExit(home);
     }
   }, 30_000);
 
