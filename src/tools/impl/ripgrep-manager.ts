@@ -1,14 +1,16 @@
 import { execFile } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import {
   access,
   chmod,
   mkdir,
-  mkdtemp,
   readdir,
+  readFile,
   rename,
   rm,
   stat,
+  writeFile,
 } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { arch, platform } from "node:os";
@@ -469,10 +471,26 @@ async function downloadRipgrep(
   }
 
   const downloadUrl = `https://github.com/${config.repo}/releases/download/${config.tagPrefix}${version}/${assetName}`;
-  const staging = await mkdtemp(join(toolsDir, ".rg-"));
   const binaryFileName = binaryName(config);
   const binaryPath = join(toolsDir, binaryFileName);
+  const marker = `${binaryPath}.install-stage`;
+  const previous = await readFile(marker, "utf8").catch((error) => {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
+    return undefined;
+  });
+  if (previous !== undefined) {
+    if (/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(previous))
+      await rm(join(toolsDir, `.rg-${previous}`), {
+        recursive: true,
+        force: true,
+      });
+    await rm(marker);
+  }
+  const token = randomUUID();
+  const staging = join(toolsDir, `.rg-${token}`);
+  await writeFile(marker, token, { flag: "wx", mode: 0o600 });
   try {
+    await mkdir(staging, { mode: 0o700 });
     const archivePath = join(
       staging,
       assetName.endsWith(".zip") ? "release.zip" : "release.tar.gz",
@@ -523,6 +541,7 @@ async function downloadRipgrep(
     return context.managed;
   } finally {
     await rm(staging, { recursive: true, force: true });
+    await rm(marker, { force: true });
   }
 }
 

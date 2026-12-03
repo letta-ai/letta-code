@@ -93,10 +93,8 @@ export async function getBackgroundLauncher(
   env: NodeJS.ProcessEnv,
   secretEnv?: Record<string, string>,
 ): Promise<string[]> {
-  const cachedLauncher = rebuildCachedLauncher(command, secretEnv);
-  if (cachedLauncher) return cachedLauncher;
-
   const launchers = buildShellLaunchers(command, {
+    env,
     powershellEnvAliases: secretEnv ? Object.keys(secretEnv) : undefined,
   });
   return (await selectAvailableShellLauncher(launchers, env)) || [];
@@ -380,9 +378,8 @@ export async function bash(args: BashArgs): Promise<BashResult> {
     ? `Note: working directory ${recoveredFrom} no longer exists; running in ${userCwd} instead.\n`
     : "";
 
-  const bgCommand = withStrictShellPrelude(command, bgEnv);
   const bashId = getNextBashId();
-  const launcher = await getBackgroundLauncher(bgCommand, bgEnv, secretEnv);
+  const launcher = await getBackgroundLauncher(command, bgEnv, secretEnv);
   const [executable] = launcher;
   if (!executable) {
     return {

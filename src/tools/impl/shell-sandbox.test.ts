@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -9,9 +10,15 @@ import {
   getDefaultAgentsTreeRoot,
 } from "@/permissions/sandbox-policy";
 import { runWithRuntimeContext } from "@/runtime-context";
-import type { SandboxAvailability } from "@/sandbox/availability";
+import {
+  detectSandboxBackend,
+  resetSandboxAvailabilityCache,
+  type SandboxAvailability,
+} from "@/sandbox/availability";
 import { SANDBOX_ENV_VAR } from "@/sandbox/policy";
 import { SANDBOX_EXEC_PATH } from "@/sandbox/seatbelt";
+import { bash } from "@/tools/impl/bash";
+import { exec_command } from "@/tools/impl/exec-command";
 import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
 
 const SEATBELT: SandboxAvailability = { backend: "seatbelt", reason: "test" };
@@ -64,6 +71,85 @@ test("runtime workspace sandbox is fail-closed and does not need the global flag
     rmSync(base, { recursive: true, force: true });
   }
 });
+
+test.skipIf(process.platform !== "linux")(
+  "Bash and exec_command share workspace sandbox refusals and pass the same PATH and policy to the launcher",
+  async () => {
+    const base = mkdtempSync(join(tmpdir(), "shell-workspace-probe-"));
+    const root = join(base, "run");
+    mkdirSync(root);
+    const file = join(base, "bwrap");
+    const path = process.env.PATH;
+    const run = () =>
+      runWithRuntimeContext(
+        {
+          workingDirectory: root,
+          workspaceSandbox: { root, isolationRoot: base },
+        },
+        () => {
+          const command = 'echo "$LETTA_SANDBOX" > "$WRAP_LOG.ran"';
+          return Promise.allSettled([
+            bash({ command, variableEnv: { WRAP_LOG: join(root, "bash") } }),
+            exec_command({
+              cmd: command,
+              variableEnv: { WRAP_LOG: join(root, "exec") },
+            }),
+          ]);
+        },
+      );
+    try {
+      process.env.PATH = base + ":" + (path ?? "");
+      await writeFile(
+        file,
+        `#!/bin/sh
+if [ "$1" = --version ]; then echo version >> "$0.probes"; exit 0; fi
+if [ "$4" = --unshare-user ]; then echo userns >> "$0.probes"; [ -f "$0.ready" ]; exit $?; fi
+printf 'PATH=%s\\n' "$PATH" > "$WRAP_LOG"
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do printf '%s\\n' "$1"; shift; done >> "$WRAP_LOG"
+[ "$1" = -- ] || exit 1
+shift
+exec "$@"
+`,
+        { mode: 0o755 },
+      );
+      const refused: PromiseRejectedResult = {
+        status: "rejected",
+        reason: expect.objectContaining({
+          message: expect.stringContaining("user namespaces are unavailable"),
+        }),
+      };
+      expect(await run()).toEqual([refused, refused]);
+      expect(await readdir(root)).toEqual([]);
+      expect(await readFile(file + ".probes", "utf8")).toBe(
+        "version\nuserns\n",
+      );
+      await writeFile(file + ".ready", "");
+      expect((await detectSandboxBackend({ force: true })).backend).toBe(
+        "bwrap",
+      );
+      expect((await run()).map((result) => result.status)).toEqual([
+        "fulfilled",
+        "fulfilled",
+      ]);
+      const launch = await readFile(join(root, "bash"), "utf8");
+      expect(await readFile(join(root, "exec"), "utf8")).toBe(launch);
+      expect(launch).toContain(`--tmpfs\n${canonicalizeRoot(base)}\n`);
+      expect(launch).toContain(`--bind-try\n${canonicalizeRoot(root)}\n`);
+      for (const tool of ["bash", "exec"])
+        expect(await readFile(join(root, tool + ".ran"), "utf8")).toBe(
+          "bwrap\n",
+        );
+      expect(await readFile(file + ".probes", "utf8")).toBe(
+        "version\nuserns\n".repeat(2),
+      );
+    } finally {
+      if (path === undefined) delete process.env.PATH;
+      else process.env.PATH = path;
+      resetSandboxAvailabilityCache();
+      rmSync(base, { recursive: true, force: true });
+    }
+  },
+);
 
 test("no-op when already inside a sandbox (no nested sandbox-exec)", async () => {
   const result = await applyShellSandbox(

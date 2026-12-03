@@ -8,15 +8,22 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { copyFile, readFile, stat, symlink } from "node:fs/promises";
+import { copyFile, readFile, realpath, stat, symlink } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import {
   __orgCredentialsTestUtils,
   activateOrgCredentials,
 } from "@/auth/org-credentials-session";
-import { ensureLettaShimDir, getShellEnv } from "@/tools/impl/shell-env";
+import { runWithRuntimeContext } from "@/runtime-context";
+import { bash } from "@/tools/impl/bash";
+import { exec_command } from "@/tools/impl/exec-command";
+import {
+  ensureLettaShimDir,
+  getLettaShimDir,
+  getShellEnv,
+} from "@/tools/impl/shell-env";
 
 interface RecordedRequest {
   url: string;
@@ -359,6 +366,108 @@ test("concurrent shell setup runs one hidden version probe and prepends the mana
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("Bash and exec_command share a cold probe and pass the same PATH, shim arguments, cwd and strict-mode override", async () => {
+  const win = process.platform === "win32";
+  const dir = await realpath(mkdtempSync(join(tmpdir(), "shell-probes-")));
+  tempDirs.push(dir);
+  const script = join(dir, "inspect.cjs");
+  const file = join(dir, win ? "rg.exe" : "rg");
+  if (win) await copyFile(process.execPath, file);
+  else await symlink(process.execPath, file);
+  writeFileSync(
+    script,
+    `
+    const [arg, flags = ""] = process.argv.slice(2);
+    require("node:fs").writeFileSync(process.env.SHELL_REPORT, JSON.stringify({
+      arg, cwd: process.cwd(), userCwd: process.env.USER_CWD, path: process.env.PATH,
+      strict: flags.includes("e") && flags.includes("u"),
+    }));
+  `,
+  );
+  const overrides = {
+    LETTA_CODE_TOOLS_DIR: dir,
+    LETTA_CODE_BIN: process.execPath,
+    LETTA_CODE_BIN_ARGS_JSON: JSON.stringify([script]),
+    LETTA_CONFIG_DIR: dir,
+    LETTA_SANDBOX: "1",
+    LETTA_BASH_STRICT: "0",
+    ...(win ? {} : { SHELL: "/bin/bash" }),
+  };
+  const saved = Object.fromEntries(
+    Object.keys(overrides).map((key) => [key, process.env[key]]),
+  );
+  const spy = spyOn(childProcess, "spawn");
+  try {
+    Object.assign(process.env, overrides);
+    const command = win ? 'letta "two words"' : 'letta "two words" "$-"';
+    for (const mode of win ? ["0"] : ["1", "0"]) {
+      process.env.LETTA_BASH_STRICT = mode === "1" ? "0" : "1";
+      const report = (tool: string) => ({
+        SHELL_REPORT: join(dir, tool + mode + ".json"),
+        LETTA_BASH_STRICT: mode,
+      });
+      const [a, b] = await runWithRuntimeContext(
+        { workingDirectory: dir },
+        () =>
+          Promise.all([
+            bash({
+              command,
+              variableEnv: report("bash"),
+              foregroundYieldMs: 10_000,
+            }),
+            exec_command({
+              cmd: command,
+              login: false,
+              yield_time_ms: 10_000,
+              variableEnv: report("exec"),
+            }),
+          ]),
+      );
+      expect(a.status).toBe("success");
+      expect(b.output).toContain("Process exited with code 0");
+      const actual = JSON.parse(
+        await readFile(report("bash").SHELL_REPORT, "utf8"),
+      );
+      expect(
+        JSON.parse(await readFile(report("exec").SHELL_REPORT, "utf8")),
+      ).toEqual(actual);
+      expect(actual).toMatchObject({
+        arg: "two words",
+        cwd: dir,
+        userCwd: dir,
+        strict: mode === "1",
+      });
+      expect(actual.path.split(delimiter).slice(0, 2)).toEqual([
+        getLettaShimDir(),
+        dir,
+      ]);
+      if (!win) {
+        await runWithRuntimeContext({ workingDirectory: dir }, () =>
+          exec_command({
+            cmd: command,
+            shell: "/bin/bash",
+            login: false,
+            yield_time_ms: 10_000,
+            variableEnv: report("explicit"),
+          }),
+        );
+        expect(
+          JSON.parse(await readFile(report("explicit").SHELL_REPORT, "utf8")),
+        ).toEqual(actual);
+      }
+    }
+    expect(spy.mock.calls.filter(([command]) => command === file)).toHaveLength(
+      1,
+    );
+  } finally {
+    spy.mockRestore();
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}, 30_000);
 
 test("concurrent shim preparation preserves its arguments, reuses the file, and repairs an external replacement", async () => {
   const dir = mkdtempSync(join(tmpdir(), "shell-shim-"));

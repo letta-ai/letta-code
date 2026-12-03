@@ -30,6 +30,7 @@ import {
   buildPowerShellCommand,
   buildShellLaunchers,
   selectAvailableShellLauncher,
+  withStrictShellPrelude,
 } from "./shell-launchers.js";
 import {
   type RunningShellProcess,
@@ -390,23 +391,27 @@ function buildExecLaunchers(
     args.secretEnv || args.variableEnv
       ? Object.keys({ ...args.variableEnv, ...args.secretEnv })
       : undefined;
-  if (!args.shell?.trim() || isPowerShell(args.shell)) {
+  const shell = args.shell?.trim();
+  if (!shell || isPowerShell(shell)) {
     assertSafeWindowsCommand(args.cmd, {
       cwd: resolveShellWorkdir(args.workdir),
       env,
     });
   }
-  if (args.shell?.trim()) {
+  if (shell) {
     return [
       buildExplicitShellLauncher(
-        args.shell.trim(),
-        args.cmd,
+        shell,
+        /^(bash|zsh)$/.test(path.basename(shell))
+          ? withStrictShellPrelude(args.cmd, env)
+          : args.cmd,
         login,
         envAliases,
       ),
     ];
   }
   return buildShellLaunchers(args.cmd, {
+    env,
     login,
     powershellEnvAliases: envAliases,
   });

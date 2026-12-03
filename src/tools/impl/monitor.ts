@@ -53,7 +53,6 @@ import {
   unrefTimer,
 } from "./process_manager.js";
 import { getShellEnv } from "./shell-env.js";
-import { withStrictShellPrelude } from "./shell-launchers.js";
 import { startShellProcess } from "./shell-runner.js";
 import { applyShellSandbox } from "./shell-sandbox.js";
 import { assertSafeWindowsCommand } from "./windows-command-safety.js";
@@ -413,8 +412,7 @@ async function startCommandMonitor(
   const overrides = { ...args.variableEnv, ...args.secretEnv };
   const env = { ...(await getShellEnv(args.signal, cwd)), ...overrides };
   assertSafeWindowsCommand(command, { cwd, env });
-  const commandToRun = withStrictShellPrelude(command, env);
-  const launcher = await getBackgroundLauncher(commandToRun, env, overrides);
+  const launcher = await getBackgroundLauncher(command, env, overrides);
   if (!launcher[0]) {
     throw new Error("No shell available");
   }

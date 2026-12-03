@@ -6,6 +6,7 @@ import {
   type MemoryConfinementLauncherResult,
 } from "@/permissions/memory-confinement-launcher";
 import {
+  getCachedSandboxBackendSync,
   type SandboxAvailability,
   sandboxChecks,
 } from "@/sandbox/availability";
@@ -15,9 +16,7 @@ export type {
   MemoryConfinementLauncherResult,
 } from "@/permissions/memory-confinement-launcher";
 
-let availability: SandboxAvailability | undefined;
 function detectSynchronously(): SandboxAvailability {
-  if (availability) return availability;
   const checks = sandboxChecks(process.platform);
   let step = checks.next();
   while (!step.done) {
@@ -33,8 +32,7 @@ function detectSynchronously(): SandboxAvailability {
         : existsSync(file),
     );
   }
-  availability = step.value;
-  return availability;
+  return step.value;
 }
 
 export function createMemoryConfinementLauncher(
@@ -42,6 +40,6 @@ export function createMemoryConfinementLauncher(
 ): MemoryConfinementLauncherResult {
   return createMemoryConfinementLauncherWithAvailability(
     input,
-    detectSynchronously(),
+    getCachedSandboxBackendSync(detectSynchronously),
   );
 }

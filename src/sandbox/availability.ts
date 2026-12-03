@@ -18,23 +18,56 @@ export interface DetectOptions {
 
 const runCapabilityCheck = createBoundedChildRunner(1);
 const warnedUnavailableContexts = new Set<string>();
-let cached: { key: string; result: Promise<SandboxAvailability> } | undefined;
+const UNAVAILABLE_RETRY_MS = 30_000;
+let cache = new Map<string, { result: SandboxAvailability; expires: number }>();
 let pending = new Map<string, Promise<SandboxAvailability>>();
+
+function environmentKey(platform: NodeJS.Platform): string {
+  return JSON.stringify([platform, process.env.PATH, process.cwd()]);
+}
+
+function cachedResult(key: string): SandboxAvailability | undefined {
+  const entry = cache.get(key);
+  return entry && entry.expires > Date.now() ? entry.result : undefined;
+}
+
+function remember(key: string, result: SandboxAvailability, entries = cache) {
+  if (!entries.has(key) && entries.size >= 64) {
+    const oldest = entries.keys().next().value;
+    if (oldest !== undefined) entries.delete(oldest);
+  }
+  entries.set(key, {
+    result,
+    expires: result.backend ? Infinity : Date.now() + UNAVAILABLE_RETRY_MS,
+  });
+  return result;
+}
+
+export function getCachedSandboxBackendSync(
+  probe: () => SandboxAvailability,
+): SandboxAvailability {
+  const key = environmentKey(process.platform);
+  return cachedResult(key) ?? remember(key, probe());
+}
 
 export function detectSandboxBackend(
   options: DetectOptions = {},
 ): Promise<SandboxAvailability> {
   const platform = options.platform ?? process.platform;
-  const key = JSON.stringify([platform, process.env.PATH, process.cwd()]);
-  if (!options.platform && !options.force && cached?.key === key)
-    return cached.result;
-  const result = singleFlight(pending, key, () => probe(platform));
-  if (!options.platform) cached = { key, result };
-  return result;
+  const key = environmentKey(platform);
+  if (!options.force && !pending.has(key)) {
+    const cached = cachedResult(key);
+    if (cached) return Promise.resolve(cached);
+  }
+  const entries = cache;
+  return singleFlight(pending, key, async () => {
+    const result = await probe(platform);
+    return remember(key, result, entries);
+  });
 }
 
 export function resetSandboxAvailabilityCache(): void {
-  cached = undefined;
+  cache = new Map();
   pending = new Map();
 }
 

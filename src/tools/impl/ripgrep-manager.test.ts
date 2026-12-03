@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 import { execFile } from "node:child_process";
 import {
   copyFile,
@@ -77,6 +77,42 @@ test("managed, system, bundled and offline resolutions follow executable changes
   await rm(system);
   expect(await ensureRipgrep(true, { env, bundledPath: null })).toBeUndefined();
 });
+
+test.skipIf(win)(
+  "100 failing first uses retry once per PATH and retry window",
+  async () => {
+    const file = join(root, "bin", rg);
+    await executable(file, 'echo x >> "$0.calls"\n[ -f "$0.ready" ]');
+    const start = Date.now();
+    const clock = spyOn(Date, "now").mockReturnValue(start);
+    const burst = (path = env.PATH) =>
+      Promise.all(
+        Array.from({ length: 100 }, () =>
+          ensureRipgrep(true, {
+            env: { ...env, PATH: path },
+            bundledPath: null,
+          }),
+        ),
+      );
+    try {
+      expect(new Set(await burst())).toEqual(new Set([undefined]));
+      expect(await readFile(file + ".calls", "utf8")).toBe("x\n");
+      await writeFile(file + ".ready", "");
+      clock.mockReturnValue(start + 29_999);
+      expect(new Set(await burst())).toEqual(new Set([undefined]));
+      expect(await readFile(file + ".calls", "utf8")).toBe("x\n");
+      expect(new Set(await burst(env.PATH + ":" + root))).toEqual(
+        new Set(["rg"]),
+      );
+      expect(new Set(await burst())).toEqual(new Set([undefined]));
+      clock.mockReturnValue(start + 30_000);
+      expect(new Set(await burst())).toEqual(new Set(["rg"]));
+      expect(await readFile(file + ".calls", "utf8")).toBe("x\nx\nx\n");
+    } finally {
+      clock.mockRestore();
+    }
+  },
+);
 
 test.skipIf(win)(
   "100 callers share one version probe and re-probe a replaced executable",
@@ -167,37 +203,85 @@ async function installationFixture(valid: boolean) {
   ]);
   const module = new URL("./ripgrep-manager.ts", import.meta.url).href;
   const script = `
-    import { ensureRipgrep } from ${JSON.stringify(module)};
-    import { appendFile, readFile, stat } from "node:fs/promises";
+    import { spyOn } from "bun:test";
+    import * as fs from "node:fs/promises";
+    import { join } from "node:path";
     import { setTimeout as delay } from "node:timers/promises";
     const root = process.env.RG_FIXTURE;
+    if (process.env.RG_PAUSE_PUBLICATION === "1") {
+      const rename = fs.rename;
+      spyOn(fs, "rename").mockImplementation(async (from, to) => {
+        if (to === join(root, "managed", ${JSON.stringify(rg)})) {
+          await fs.writeFile(root + "/publishing", from);
+          await delay(60_000);
+        }
+        return rename(from, to);
+      });
+    }
+    const { ensureRipgrep } = await import(${JSON.stringify(module)});
     globalThis.fetch = async url => {
       if (String(url).endsWith("latest")) return Response.json({tag_name: "1.2.3"});
-      await appendFile(root + "/downloads", "download\\n");
-      while (!(await stat(root + "/release").catch(() => null))) await delay(10);
-      return new Response(await readFile(${JSON.stringify(archive)}));
+      await fs.appendFile(root + "/downloads", "download\\n");
+      while (!(await fs.stat(root + "/release").catch(() => null))) await delay(10);
+      return new Response(await fs.readFile(${JSON.stringify(archive)}));
     };
     const env = { ...process.env, LETTA_CODE_TOOLS_DIR: root + "/managed", PATH: root + "/bin", LETTA_CODE_OFFLINE: "0", PROBE_COUNT: root + "/checks" };
-    await appendFile(root + "/ready", "ready\\n");
+    await fs.appendFile(root + "/ready", "ready\\n");
     const paths = await Promise.all(Array.from({length:100}, () => ensureRipgrep(true, {env, bundledPath:null})));
     console.log(JSON.stringify([...new Set(paths)]));
   `;
-  return () =>
+  return (pausePublication = false) =>
     promisify(execFile)(process.execPath, ["-e", script], {
-      env: { ...process.env, RG_FIXTURE: root },
-      timeout: 15_000,
+      env: {
+        ...process.env,
+        RG_FIXTURE: root,
+        RG_PAUSE_PUBLICATION: pausePublication ? "1" : "0",
+      },
+      timeout: win ? 45_000 : 15_000,
     });
 }
 
-async function waitFor(name: string, contents: string) {
-  const until = Date.now() + 6000;
-  while (
-    (await readFile(join(root, name), "utf8").catch(() => "")) !== contents
-  ) {
+async function waitFor(name: string, contents?: string) {
+  const until = Date.now() + (win ? 30_000 : 6000);
+  for (;;) {
+    const value = await readFile(join(root, name), "utf8").catch(() => "");
+    if (contents === undefined ? value.length > 0 : value === contents)
+      return value;
     if (Date.now() >= until) throw new Error(`Timed out waiting for ${name}`);
     await delay(10);
   }
 }
+
+test(
+  "killing an installer just before rename preserves the destination and the next caller recovers",
+  async () => {
+    const launch = await installationFixture(true);
+    const dir = join(root, "managed");
+    const managed = join(dir, rg);
+    const unrelated = ".rg-00000000-0000-4000-8000-000000000000";
+    await mkdir(join(dir, unrelated));
+    await writeFile(managed, "original");
+    await writeFile(join(root, "release"), "");
+    await writeFile(join(root, "checks.release"), "");
+    const installer = launch(true);
+    const stopped = installer.catch((error: Error) => error);
+    try {
+      const staged = await waitFor("publishing");
+      expect(await readFile(staged)).toEqual(await readFile(join(root, rg)));
+      expect(await readFile(managed, "utf8")).toBe("original");
+    } finally {
+      installer.child.kill("SIGKILL");
+      await stopped;
+    }
+    expect(installer.child.killed).toBe(true);
+    expect(await stopped).toBeInstanceOf(Error);
+    expect(await readFile(managed, "utf8")).toBe("original");
+    expect(JSON.parse((await launch()).stdout)).toEqual([managed]);
+    expect(await readFile(managed)).toEqual(await readFile(join(root, rg)));
+    expect((await readdir(dir)).sort()).toEqual([unrelated, rg]);
+  },
+  win ? 90_000 : 30_000,
+);
 
 test("two installing processes publish one validated binary for concurrent first uses", async () => {
   const launch = await installationFixture(true);
