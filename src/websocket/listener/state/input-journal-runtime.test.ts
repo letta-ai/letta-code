@@ -31,9 +31,9 @@ test("orderly stop retains the exact epoch while a detached executor drains", as
   const task = runJournalExecutor(listener, () => release.promise);
   try {
     stopRuntime(listener, true);
-    await expect(ProcessLease.acquire(store.lease.directory)).rejects.toThrow(
-      "still running",
-    );
+    await expect(
+      ProcessLease.acquire(store.lease.directory, 30),
+    ).rejects.toThrow("still running");
     await expect(runJournalExecutor(listener, async () => {})).rejects.toThrow(
       "stopping",
     );
@@ -173,3 +173,46 @@ test("the listener recovers an acknowledged input after process death and dedupl
     await rm(root, { recursive: true, force: true });
   }
 }, 75000);
+
+test("a fatal data sync exits the initialized listener even with live handles", async () => {
+  const root = await mkdtemp(join(tmpdir(), "listener-fatal-"));
+  try {
+    const source = `
+      import {open} from 'node:fs/promises';
+      import {createRuntime} from ${JSON.stringify(new URL("../lifecycle.ts", import.meta.url).href)};
+      import {initializeInputJournal} from ${JSON.stringify(new URL("./input-journal-runtime.ts", import.meta.url).href)};
+      const listener=createRuntime();
+      await initializeInputJournal(listener);
+      const store=listener.acceptedInputDispositionLedger.journal.store;
+      const file=await open(process.argv[1]+"/probe","w");
+      Object.getPrototypeOf(file).sync = async function() { throw new Error("injected persistent sync error"); };
+      setInterval(()=>{},1000);
+      try { await store.durable(store.apply(0,[{table:"t",scope:"s",key:"k",value:"v"}])); } catch {}
+    `;
+    const child = spawn(process.execPath, ["-e", source, root], {
+      env: {
+        ...process.env,
+        HOME: root,
+        USERPROFILE: root,
+        LETTA_CONFIG_DIR: root,
+        LETTA_LISTENER_STATE_JOURNAL: "1",
+        LETTA_BASE_URL: "http://127.0.0.1:1",
+      },
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let errors = "";
+    child.stderr.on("data", (bytes) => {
+      errors += bytes;
+    });
+    const timeout = setTimeout(() => child.kill("SIGKILL"), 8000);
+    try {
+      expect((await once(child, "exit"))[0]).toBe(1);
+      expect(errors).toContain("Fatal listener journal failure");
+      expect(errors).toContain("injected persistent sync error");
+    } finally {
+      clearTimeout(timeout);
+    }
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+}, 12_000);

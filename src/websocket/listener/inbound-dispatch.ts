@@ -12,7 +12,7 @@ import {
   commitAdmittedInput,
   forgetQueuedInputDisposition,
   ordinaryInputIdentity,
-  reserveInputDisposition,
+  reserveAdmittedInput,
 } from "./input-disposition";
 import {
   attachTerminalConsumerToLiveAcceptedInput,
@@ -166,7 +166,7 @@ export function dispatchInboundMessageWhenReady(params: {
         acknowledgeInput({ accepted: false });
         return;
       }
-      const admission = reserveInputDisposition(runtime, identity);
+      const admission = reserveAdmittedInput(runtime, identity);
       if (admission.kind === "duplicate") {
         const terminalConsumerId = incoming.terminalConsumerIds?.[0];
         await acknowledgeInput({

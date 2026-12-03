@@ -68,12 +68,18 @@ export class JournalInputLedger {
       this.adjust(row.runtimeKey, 1);
     }
     this.checkLimits(this.counted, this.logicalBytes(), this.counts);
+    for (const [key, row] of codec.quarantine) {
+      this.memberTotal += memberBytes(key, row.bytes);
+      if (row.entry) this.updateForeignAliases(row.entry, 1);
+      if (!row.entry?.legacyAuthorityQuarantine) this.adjust(row.scope, 1);
+    }
   }
   static async attach(
     store: ListenerStateStore,
     ledger: AcceptedInputDispositionLedger,
   ): Promise<JournalInputLedger> {
     const codec = new InputJournalCodec(store.values);
+    await codec.collectQuarantine(store);
     const data = await codec.decode(store);
     const journal = new JournalInputLedger(store, ledger, codec, data);
     ledger.journal = journal;
@@ -91,7 +97,8 @@ export class JournalInputLedger {
     return this.counted >= MAX_ACCEPTED_INPUT_DISPOSITIONS;
   }
 
-  canReserve(scope: string, replacing = false): boolean {
+  canReserve(scope: string, key: string, replacing = false): boolean {
+    if (this.codec.quarantine.has(key)) return false;
     if (replacing) return true;
     return (
       !this.atServerLimit &&
@@ -145,7 +152,7 @@ export class JournalInputLedger {
     return (
       emptyBytes(generation) +
       total +
-      Math.max(0, entries - 1) +
+      Math.max(0, entries + this.codec.quarantine.size - 1) +
       Math.max(0, reservations - 1)
     );
   }
@@ -153,12 +160,23 @@ export class JournalInputLedger {
     count: number,
     bytes: number,
     counts: ReadonlyMap<string, number>,
+    allowExistingExcess = false,
   ): void {
+    const priorBytes = allowExistingExcess ? this.logicalBytes() : 0;
     if (
-      count > MAX_ACCEPTED_INPUT_DISPOSITIONS ||
-      bytes > MAX_INPUT_DISPOSITION_STORE_BYTES ||
-      [...counts.values()].some(
-        (n) => n > MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE,
+      count >
+        Math.max(
+          MAX_ACCEPTED_INPUT_DISPOSITIONS,
+          allowExistingExcess ? this.counted : 0,
+        ) ||
+      bytes > Math.max(MAX_INPUT_DISPOSITION_STORE_BYTES, priorBytes) ||
+      [...counts].some(
+        ([scope, n]) =>
+          n >
+          Math.max(
+            MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE,
+            allowExistingExcess ? (this.counts.get(scope) ?? 0) : 0,
+          ),
       )
     )
       throw new Error("Input journal exceeds its capacity");
@@ -204,7 +222,7 @@ export class JournalInputLedger {
     ) => boolean,
     scope?: string,
   ): T {
-    this.store.lease.assertHeld();
+    this.store.assertReadable();
     if (this.inTransaction) throw new Error("Nested input journal mutation");
     this.inTransaction = true;
     try {
@@ -251,6 +269,8 @@ export class JournalInputLedger {
       delta += d;
     };
     for (const [key, row] of entriesChanged) {
+      if (this.codec.quarantine.has(key))
+        throw new Error("Quarantined input identity");
       const prior = this.ledger.entries.get(key);
       if (prior) {
         entryCount--;
@@ -290,6 +310,8 @@ export class JournalInputLedger {
       }
     }
     for (const [key, row] of reservationsChanged) {
+      if (this.codec.quarantine.has(key))
+        throw new Error("Quarantined input identity");
       const prior = this.reservations.get(key);
       if (prior) {
         reservationCount--;
@@ -327,6 +349,7 @@ export class JournalInputLedger {
       this.counted + delta,
       this.logicalBytes(generation, memberTotal, entryCount, reservationCount),
       counts,
+      this.codec.quarantine.size > 0,
     );
     if (ops.length) this.store.apply(expected, ops);
     this.memberTotal = memberTotal;
@@ -345,6 +368,45 @@ export class JournalInputLedger {
         this.adjust(row.runtimeKey, 1);
       } else this.reservations.delete(key);
     }
+  }
+
+  ownsQueuedInputs(claims: ReadonlyMap<string, number | undefined>): boolean {
+    for (const [key, generation] of claims) {
+      const entry = this.ledger.entries.get(key);
+      if (
+        entry?.generation !== generation ||
+        (entry &&
+          (entry.disposition !== "started" ||
+            entry.preparedTerminal ||
+            entry.replayCompleted))
+      )
+        return false;
+    }
+    return true;
+  }
+
+  returnQueuedInputs(
+    scope: string,
+    claims: ReadonlyMap<string, number | undefined>,
+  ): void {
+    this.transaction(scope, (data) => {
+      let changed = false;
+      for (const [key, generation] of claims) {
+        const entry = data.entries[key];
+        if (
+          entry &&
+          entry.generation === generation &&
+          entry.queuedInput &&
+          entry.disposition === "started" &&
+          !entry.preparedTerminal &&
+          !entry.replayCompleted
+        ) {
+          entry.disposition = "queued";
+          changed = true;
+        }
+      }
+      return { changed, result: undefined };
+    });
   }
 
   async retirePriorReservations(): Promise<void> {
@@ -369,6 +431,9 @@ export class JournalInputLedger {
   }
 
   snapshot(): DurableStore {
+    this.store.assertReadable();
+    if (this.codec.quarantine.size)
+      throw new Error("Cannot export quarantined inputs");
     return copyInputJson({
       version: 4,
       nextGeneration: this.generation,

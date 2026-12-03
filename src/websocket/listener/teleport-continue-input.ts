@@ -7,7 +7,7 @@ import { getOrCreateProcessTransport } from "./connection";
 import {
   commitAdmittedInput,
   type commitInputDisposition,
-  reserveInputDisposition,
+  reserveAdmittedInput,
   teleportInputIdentity,
 } from "./input-disposition";
 import { hasLiveAcceptedInputOwnerWithOriginatorRetirement } from "./input-disposition-ownership";
@@ -71,7 +71,7 @@ export function admitTeleportContinueInput(params: {
     );
     return;
   }
-  const admission = reserveInputDisposition(
+  const admission = reserveAdmittedInput(
     scopedRuntime,
     teleportInputIdentity(teleportId),
   );

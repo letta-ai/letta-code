@@ -9,6 +9,7 @@ import {
 } from "@/websocket/listener/input-disposition-schema";
 import {
   INLINE_BYTES,
+  isAttachment,
   type JournalValues,
   type StateOp,
   type StateValue,
@@ -72,6 +73,10 @@ function bodySize(
 }
 
 export class InputJournalCodec {
+  readonly quarantine = new Map<
+    string,
+    { scope: string; bytes: number; entry?: AcceptedInputDispositionEntry }
+  >();
   private bodies = new WeakMap<DurableQueuedInput, Body>();
   constructor(private values: JournalValues) {}
 
@@ -152,6 +157,53 @@ export class InputJournalCodec {
     };
   }
 
+  async collectQuarantine(store: ListenerStateStore): Promise<void> {
+    const damaged = new Map<
+      string,
+      { scope: string; inputs?: number; payloads?: number }
+    >();
+    for (const row of store.quarantinedRows()) {
+      if (
+        (row.table !== "inputs" && row.table !== "payloads") ||
+        !isAttachment(row.value)
+      )
+        continue;
+      const pair = damaged.get(row.key) ?? { scope: row.scope };
+      pair[row.table] = row.value.bytes;
+      damaged.set(row.key, pair);
+    }
+    for (const [key, pair] of damaged) {
+      const metadata = store.read("inputs", key)?.value;
+      const payload = store.read("payloads", key)?.value;
+      let bytes: number;
+      let entry: AcceptedInputDispositionEntry | undefined;
+      if (metadata != null) {
+        const meta = JSON.parse(await this.values.read(metadata)) as Metadata;
+        entry = meta.entry;
+        bytes =
+          Buffer.byteLength(JSON.stringify(meta.entry)) +
+          Buffer.byteLength(',"queuedInput":') +
+          bodySize(pair.payloads ?? 0, meta.consumers);
+      } else {
+        const bodyBytes = isAttachment(payload)
+          ? payload.bytes
+          : (pair.payloads ?? Buffer.byteLength(payload ?? ""));
+        const headerBytes =
+          (pair.inputs ?? 0) - Buffer.byteLength('{"entry":}');
+        bytes = headerBytes;
+        if (bodyBytes) {
+          bytes +=
+            bodyBytes +
+            Buffer.byteLength(',"queuedInput":') -
+            Buffer.byteLength(',"body":true') +
+            Buffer.byteLength('"terminalConsumerIds"') -
+            Buffer.byteLength('"consumers"');
+        }
+      }
+      this.quarantine.set(key, { scope: pair.scope, bytes, entry });
+    }
+  }
+
   async decode(
     store: Pick<ListenerStateStore, "read" | "rows">,
   ): Promise<DurableStore> {
@@ -159,6 +211,7 @@ export class InputJournalCodec {
     const generation = store.read("counter", GENERATION_KEY)?.value;
     if (generation !== undefined) result.nextGeneration = Number(generation);
     for (const row of store.rows("inputs")) {
+      if (this.quarantine.has(row.key)) continue;
       if (row.value === null) throw new Error("Empty input row");
       const meta = JSON.parse(await this.values.read(row.value)) as Metadata;
       const entry: AcceptedInputDispositionEntry = meta.entry;
@@ -182,7 +235,10 @@ export class InputJournalCodec {
       result.entries[row.key] = entry;
     }
     for (const row of store.rows("payloads"))
-      if (!result.entries[row.key]?.queuedInput)
+      if (
+        !this.quarantine.has(row.key) &&
+        !result.entries[row.key]?.queuedInput
+      )
         throw new Error("Orphan queued input attachment");
     for (const row of store.rows("reservations")) {
       if (typeof row.value !== "string")

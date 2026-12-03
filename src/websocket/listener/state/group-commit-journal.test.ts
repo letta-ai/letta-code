@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import {
   appendFile,
   mkdtemp,
@@ -8,6 +8,7 @@ import {
   rm,
   stat,
   symlink,
+  utimes,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -19,6 +20,7 @@ import {
   type StoreOptions,
 } from "@/websocket/listener/state/listener-state-store";
 import { writeAt } from "@/websocket/listener/state/state-files";
+import { ProcessLease } from "./process-lease";
 
 const roots: string[] = [];
 const stores: ListenerStateStore[] = [];
@@ -31,6 +33,7 @@ async function start(configRoot: string, io?: StoreOptions["io"]) {
   const store = await ListenerStateStore.open({
     configRoot,
     serverUrl: "test",
+    leaseWaitMs: 30,
     io,
   });
   stores.push(store);
@@ -74,14 +77,19 @@ test("one flush covers independent tickets and an idle scope reads through a sta
   await expect(s.durable(a)).rejects.toThrow();
 });
 
-test("partial ENOSPC retry overwrites the same offsets and a validated uncertain sync retries the barrier", async () => {
+test("partial ENOSPC retry overwrites the same offsets and a failed sync rewrites identical bytes before the second barrier", async () => {
   const r = await root();
   let first = true,
     writePosition = -1,
     flushes = 0,
     releases = 0;
+  const sequence: string[] = [];
+  let original: Buffer | undefined;
   const s = await start(r, {
     write: async (file, bytes, offset) => {
+      sequence.push("write");
+      if (original) expect(bytes).toEqual(original);
+      else original = Buffer.from(bytes);
       if (first) {
         first = false;
         writePosition = offset;
@@ -96,6 +104,7 @@ test("partial ENOSPC retry overwrites the same offsets and a validated uncertain
       await writeAt(limited as typeof file, bytes, offset);
     },
     sync: async (file) => {
+      sequence.push("sync");
       await file.sync();
       if (++flushes === 1) throw new Error("uncertain sync");
     },
@@ -108,6 +117,7 @@ test("partial ENOSPC retry overwrites the same offsets and a validated uncertain
   await s.durable(s.apply(0, [op("a", "once")]));
   expect(releases).toBe(1);
   expect(flushes).toBe(2);
+  expect(sequence).toEqual(["write", "write", "sync", "write", "sync"]);
   await s.close();
   const next = await start(r);
   expect(next.revision).toBe(1);
@@ -115,14 +125,38 @@ test("partial ENOSPC retry overwrites the same offsets and a validated uncertain
 });
 
 test("a persistent flush error rejects all affected tickets and fences subsequent effects", async () => {
+  const startSync = Promise.withResolvers<void>();
+  const unblock = Promise.withResolvers<void>();
+  const writes: { offset: number; bytes: Buffer }[] = [];
+  const failures: Error[] = [];
   const s = await start(await root(), {
+    write: async (file, bytes, offset) => {
+      writes.push({ offset, bytes: Buffer.from(bytes) });
+      await writeAt(file, bytes, offset);
+    },
     sync: async () => {
+      startSync.resolve();
+      await unblock.promise;
       throw new Error("I/O error");
     },
+    onFatal: (error) => failures.push(error),
   });
-  const t = s.apply(0, [op("a", "v")]);
-  await expect(s.durable(t)).rejects.toThrow("I/O error");
-  expect(() => s.apply(1, [op("b", "v")])).toThrow("I/O error");
+  const a = s.durable(s.apply(0, [op("a", "v")]));
+  await startSync.promise;
+  const b = s.durable(s.apply(1, [op("b", "v")]));
+  const waits = Promise.allSettled([a, b, s.checkpoint()]);
+  unblock.resolve();
+  expect((await waits).map((r) => r.status)).toEqual([
+    "rejected",
+    "rejected",
+    "rejected",
+  ]);
+  expect(failures).toHaveLength(1);
+  expect(writes).toHaveLength(2);
+  expect(writes[0]).toEqual(writes[1]);
+  expect(() => s.read("records", "a")).toThrow("I/O error");
+  expect(() => [...s.scope("records", "a")]).toThrow("I/O error");
+  expect(() => s.apply(2, [op("c", "v")])).toThrow("I/O error");
   await expect(s.close()).rejects.toThrow("I/O error");
 });
 
@@ -156,7 +190,7 @@ test("replay drops only a truncated suffix and rejects corrupt complete frames a
           encodeFrame(1, 3, 1, Buffer.from(JSON.stringify([[op("c", "v")]]))),
         );
     }
-    if (kind === "torn") {
+    if (kind === "torn" || kind === "header") {
       const recovered = await start(r);
       expect(recovered.revision).toBe(1);
       expect((await stat(path)).size).toBe(size);
@@ -249,20 +283,10 @@ test("scoped lookup leaves unopened neighboring namespaces and unrelated locks u
 
 test("a flood in one scope leaves admission capacity and exact tickets for another", async () => {
   const s = await start(await root());
-  let accepted = 0;
-  for (; accepted < 8192; accepted++) {
-    try {
-      s.apply(s.revision, [
-        op("busy", String(accepted)),
-        { table: "counter", key: "global", scope: "", value: String(accepted) },
-      ]);
-    } catch (error) {
-      expect(String(error)).toContain("capacity");
-      break;
-    }
-  }
-  expect(accepted).toBeGreaterThan(0);
-  expect(accepted).toBeLessThan(8192);
+  for (let n = 0; n < 512; n++) s.apply(s.revision, [op("busy", String(n))]);
+  expect(s.canAdmit("busy")).toBe(false);
+  expect(s.canAdmit("quiet")).toBe(true);
+  s.apply(s.revision, [op("busy", "turn-write")]);
   const ticket = s.apply(s.revision, [op("quiet", "allowed")]);
   await s.durable(ticket);
   expect(s.read("records", "quiet")?.value).toBe("allowed");
@@ -326,3 +350,189 @@ test("an invalid staged reference leaves the first generation private and a corr
   expect(corrected.read("records", "a")?.value).toBe("valid");
   expect(await readdir(corrected.values.directory)).toEqual([]);
 });
+
+test("checkpoint ENOSPC backs off while active commits and sealed recovery remain available", async () => {
+  const r = await root();
+  const s = await start(r);
+  const fail = Object.assign(new Error("snapshot full"), { code: "ENOSPC" });
+  const compact = spyOn(
+    JournalLayout.prototype,
+    "finishCheckpoint",
+  ).mockRejectedValue(fail);
+  try {
+    await s.durable(s.apply(0, [op("before", "a")]));
+    await expect(s.checkpoint()).rejects.toThrow(fail.message);
+    expect(s.failed).toBe(false);
+    await s.durable(s.apply(1, [op("after", "b")]));
+    await s.close();
+    const next = await start(r);
+    expect(compact).toHaveBeenCalledTimes(1);
+    expect(next.read("records", "before")?.value).toBe("a");
+    expect(next.read("records", "after")?.value).toBe("b");
+    await next.durable(next.apply(2, [op("third", "c")]));
+    const retry = Promise.withResolvers<void>();
+    compact.mockImplementationOnce(async () => {
+      retry.resolve();
+      throw fail;
+    });
+    await retry.promise;
+    expect(next.failed).toBe(false);
+    compact.mockRestore();
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    await next.checkpoint();
+    await next.close();
+    expect((await start(r)).revision).toBe(3);
+  } finally {
+    compact.mockRestore();
+  }
+});
+
+test("a private manifest without activation rebuilds from the current import", async () => {
+  const r = await root();
+  const s = await start(r);
+  const dir = s.lease.directory;
+  await s.close();
+  await rm(join(dir, "ready"));
+  const imported = await ListenerStateStore.open({
+    configRoot: r,
+    serverUrl: "test",
+    initial: async () => [op("new", "changed")],
+  });
+  stores.push(imported);
+  expect(imported.read("records", "new")?.value).toBe("changed");
+});
+
+test("a slow sync coalesces the following hundred scopes in a single byte-bounded frame", async () => {
+  const first = Promise.withResolvers<void>();
+  const counts: number[] = [];
+  const s = await start(await root(), {
+    write: async (file, bytes, offset) => {
+      counts.push(bytes.readUInt32BE(20));
+      await writeAt(file, bytes, offset);
+    },
+    sync: async (file) => {
+      first.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      await file.sync();
+    },
+  });
+  const initial = s.durable(s.apply(0, [op("first", "v")]));
+  await first.promise;
+  const tickets = Array.from({ length: 100 }, (_, n) => {
+    const scope = String(n);
+    expect(s.canAdmit(scope)).toBe(true);
+    return s.durable(s.apply(s.revision, [op(scope, "v")]));
+  });
+  await Promise.all([initial, ...tickets]);
+  expect(counts).toEqual([1, 100]);
+});
+
+test("ENOSPC publishing a checkpoint selector restores the previous selector and permits another rotation", async () => {
+  const r = await root();
+  const store = await start(r);
+  await store.durable(store.apply(0, [op("a", "data")]));
+  const dir = store.lease.directory;
+  await store.close();
+  const layout = await JournalLayout.open(dir, async () => []);
+  const manifest = join(dir, "manifest");
+  const prior = await readFile(manifest);
+  const handle = await open(manifest, "r+");
+  const ino = (await handle.stat({ bigint: true })).ino;
+  const prototype = Object.getPrototypeOf(handle) as typeof handle;
+  const sync = prototype.sync;
+  let remaining = 1;
+  const injected = spyOn(prototype, "sync").mockImplementation(async function (
+    this: typeof handle,
+  ) {
+    if (remaining && (await this.stat({ bigint: true })).ino === ino) {
+      remaining--;
+      throw Object.assign(new Error("selector full"), { code: "ENOSPC" });
+    }
+    return sync.call(this);
+  });
+  try {
+    const end = (await stat(join(dir, "segment-0"))).size;
+    await expect(layout.rotate(1, end, 1)).rejects.toThrow("selector full");
+    expect(await readFile(manifest)).toEqual(prior);
+    expect(layout.current.sealed).toBeUndefined();
+    await layout.rotate(1, end, 1);
+  } finally {
+    injected.mockRestore();
+    await handle.close();
+    await layout.close();
+  }
+  const next = await start(r);
+  expect(next.read("records", "a")?.value).toBe("data");
+});
+
+test("a full checkpoint returns the space from its unpublished snapshot to active writes", async () => {
+  const r = await root();
+  const store = await start(r);
+  await store.durable(store.apply(0, [op("a", "x".repeat(60000))]));
+  const slot = join(store.lease.directory, "snapshot-1");
+  const handle = await open(slot, "r+");
+  const ino = (await handle.stat({ bigint: true })).ino;
+  const prototype = Object.getPrototypeOf(handle) as typeof handle;
+  const sync = prototype.sync;
+  const injected = spyOn(prototype, "sync").mockImplementation(async function (
+    this: typeof handle,
+  ) {
+    if ((await this.stat({ bigint: true })).ino === ino)
+      throw Object.assign(new Error("snapshot full"), { code: "ENOSPC" });
+    await sync.call(this);
+  });
+  try {
+    await expect(store.checkpoint()).rejects.toThrow("snapshot full");
+    expect((await stat(slot)).size).toBe(0);
+    await store.durable(store.apply(1, [op("b", "after")]));
+  } finally {
+    injected.mockRestore();
+    await handle.close();
+  }
+});
+
+test("startup can release the reserve once to persist the new owner", async () => {
+  const configRoot = await root();
+  const first = await start(configRoot);
+  await first.durable(first.apply(0, [op("a", "prior")]));
+  await first.close();
+  const full = Object.assign(new Error("owner full"), { code: "ENOSPC" });
+  const lease = spyOn(ProcessLease, "acquire").mockRejectedValueOnce(full);
+  let releases = 0;
+  try {
+    const next = await start(configRoot, {
+      releaseReserve: async (error) => {
+        expect(error).toBe(full);
+        releases++;
+        return true;
+      },
+    });
+    expect(lease).toHaveBeenCalledTimes(2);
+    expect(releases).toBe(1);
+    expect(next.read("records", "a")?.value).toBe("prior");
+  } finally {
+    lease.mockRestore();
+  }
+});
+
+test.skipIf(process.platform !== "linux")(
+  "startup rewrites both validated prefixes before making the store available",
+  async () => {
+    const r = await root();
+    const store = await start(r);
+    await store.durable(store.apply(0, [op("a", "value")]));
+    const paths = ["segment-0", "manifest"].map((name) =>
+      join(store.lease.directory, name),
+    );
+    await store.close();
+    const original = await Promise.all(paths.map((path) => readFile(path)));
+    for (const path of paths) await utimes(path, 1, 1);
+    const reopened = await start(r);
+    expect(reopened.revision).toBe(1);
+    for (const path of paths)
+      expect((await stat(path)).mtimeMs).toBeGreaterThan(1000);
+    expect(await Promise.all(paths.map((path) => readFile(path)))).toEqual(
+      original,
+    );
+  },
+);

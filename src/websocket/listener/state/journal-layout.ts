@@ -1,17 +1,20 @@
 import { createHash, randomUUID } from "node:crypto";
-import { type FileHandle, open } from "node:fs/promises";
+import { type FileHandle, open, truncate } from "node:fs/promises";
 import { join } from "node:path";
 import {
   encodeFrame,
   readFrame,
+  readOpenFrame,
 } from "@/websocket/listener/state/journal-frame";
 import {
   checkOp,
   type StateOp,
 } from "@/websocket/listener/state/journal-values";
 import {
+  hasCode,
   optionalBytes,
   publishExclusive,
+  redirtyFilePrefix,
   syncDirectory,
   writeAt,
 } from "@/websocket/listener/state/state-files";
@@ -73,16 +76,16 @@ async function readManifest(
     sequence = 0,
     current: Manifest | undefined;
   for (;;) {
-    const frame = await readFrame(file, offset, (epoch, lsn, count) => {
-      if (epoch !== 0 || count !== 1 || lsn !== sequence + 1)
-        throw new Error("Journal manifest sequence gap");
-    });
+    const frame = await readOpenFrame(
+      file,
+      offset,
+      sequence,
+      (epoch, lsn, count) => {
+        if (epoch !== 0 || count !== 1 || lsn !== sequence + 1)
+          throw new Error("Journal manifest sequence gap");
+      },
+    );
     if (frame === null) break;
-    if (frame === "incomplete") {
-      await file.truncate(offset);
-      await file.sync();
-      break;
-    }
     sequence++;
     current = JSON.parse(frame.body.toString());
     checkManifest(current as Manifest, sequence);
@@ -219,6 +222,7 @@ export class JournalLayout {
     private selector: FileHandle,
     private offset: number,
     public current: Manifest,
+    readonly wasActive: boolean,
   ) {}
 
   static async open(
@@ -236,10 +240,6 @@ export class JournalLayout {
         "segment-1",
         "manifest",
       ]) {
-        if (process.platform === "win32") {
-          await publishExclusive(join(root, name), Buffer.alloc(0));
-          continue;
-        }
         const handle = await open(join(root, name), "a", 0o600);
         try {
           await handle.sync();
@@ -251,12 +251,16 @@ export class JournalLayout {
     }
     const selector = await open(join(root, "manifest"), "r+");
     try {
-      const { current, offset } = await readManifest(selector);
-      if (current) await selector.sync();
+      if (!ready) await selector.truncate(0);
+      const { current, offset } = ready
+        ? await readManifest(selector)
+        : { current: undefined, offset: 0 };
+      if (current) await redirtyFilePrefix(selector, offset);
       if (!current && ready)
         throw new Error("Missing published journal manifest");
       let layout: JournalLayout;
-      if (current) layout = new JournalLayout(root, selector, offset, current);
+      if (current)
+        layout = new JournalLayout(root, selector, offset, current, true);
       else {
         const rows = await initial();
         const snapshot = await writeSnapshot(root, 0, { lsn: 0, rows });
@@ -268,7 +272,7 @@ export class JournalLayout {
         if (i !== rows.length) throw new Error("Imported row count mismatch");
         const active = await resetSegment(root, 0, 0, 0);
         const m: Manifest = { version: 1, sequence: 1, snapshot, active };
-        layout = new JournalLayout(root, selector, offset, m);
+        layout = new JournalLayout(root, selector, offset, m, false);
         await layout.publish(m);
       }
       return layout;
@@ -285,8 +289,22 @@ export class JournalLayout {
 
   private async publish(m: Manifest): Promise<void> {
     const bytes = encodeFrame(0, m.sequence, 1, Buffer.from(JSON.stringify(m)));
-    await writeAt(this.selector, bytes, this.offset);
-    await this.selector.sync();
+    try {
+      await writeAt(this.selector, bytes, this.offset);
+      await this.selector.sync();
+    } catch (error) {
+      if (hasCode(error, "ENOSPC")) {
+        try {
+          await this.selector.truncate(this.offset);
+          await this.selector.sync();
+        } catch (rollback) {
+          throw new Error("Cannot establish the prior journal selector", {
+            cause: rollback,
+          });
+        }
+      }
+      throw error;
+    }
     this.offset += bytes.length;
     this.current = m;
   }
@@ -311,18 +329,21 @@ export class JournalLayout {
   async finishCheckpoint(cut: SnapshotCut): Promise<void> {
     if (!this.current.sealed || this.current.active.base !== cut.lsn)
       throw new Error("Journal checkpoint cut changed");
-    const snapshot = await writeSnapshot(
-      this.root,
-      1 - this.current.snapshot.slot,
-      cut,
-    );
-    await loadSnapshot(this.root, snapshot, () => {});
-    await this.publish({
-      version: 1,
-      sequence: this.current.sequence + 1,
-      snapshot,
-      active: this.current.active,
-    });
+    const slot = 1 - this.current.snapshot.slot;
+    try {
+      const snapshot = await writeSnapshot(this.root, slot, cut);
+      await loadSnapshot(this.root, snapshot, () => {});
+      await this.publish({
+        version: 1,
+        sequence: this.current.sequence + 1,
+        snapshot,
+        active: this.current.active,
+      });
+    } catch (error) {
+      if (hasCode(error, "ENOSPC"))
+        await truncate(slotPath(this.root, "snapshot", slot), 0);
+      throw error;
+    }
   }
 
   close(): Promise<void> {

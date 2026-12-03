@@ -370,8 +370,11 @@ function reserveDurably(
         }
         if (
           !(
-            ledger.journal?.canReserve(runtimeKey, Boolean(heldReservation)) ??
-            legacyCapacityAvailable(store, runtimeKey)
+            ledger.journal?.canReserve(
+              runtimeKey,
+              key,
+              Boolean(heldReservation),
+            ) ?? legacyCapacityAvailable(store, runtimeKey)
           )
         )
           return { result: { kind: "full" }, changed: false };
@@ -410,6 +413,32 @@ function reserveDurably(
     const message = error instanceof Error ? error.message : String(error);
     return { kind: "full", reason: `Input ledger unavailable: ${message}` };
   }
+}
+
+export function reserveAdmittedInput(
+  runtime: ConversationRuntime,
+  identity: InputIdentity | undefined,
+): InputDispositionAdmission {
+  const journal = runtime.listener.acceptedInputDispositionLedger?.journal;
+  if (!journal) return reserveInputDisposition(runtime, identity);
+  const keyBytes = identity
+    ? Buffer.byteLength(dispositionKey(runtime.key, identity))
+    : 0;
+  if (
+    !journal.store.canAdmit(
+      runtime.key,
+      keyBytes + Buffer.byteLength(runtime.key),
+    )
+  ) {
+    const disposition = getInputDisposition(runtime, identity);
+    return disposition
+      ? { kind: "duplicate", disposition }
+      : {
+          kind: "full",
+          reason: "Input admission backlog is full. Retry this request.",
+        };
+  }
+  return reserveInputDisposition(runtime, identity);
 }
 
 export function reserveInputDisposition(

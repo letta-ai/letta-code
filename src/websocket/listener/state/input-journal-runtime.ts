@@ -1,7 +1,8 @@
 import { stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
 import { getServerUrl } from "@/backend/api/server-url";
-import { releaseDiskReserveOnFull } from "@/utils/disk-reserve";
+import { getDiskReserve } from "@/utils/disk-reserve";
+import { releaseReserveOnFull } from "@/utils/disk-reserve-pressure";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { inputDispositionPersistentPath } from "@/websocket/listener/input-disposition-path";
 import { importInputLedger } from "@/websocket/listener/state/input-journal-import";
@@ -9,7 +10,10 @@ import { drainJournalExecutors } from "@/websocket/listener/state/journal-execut
 import { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
 import { ListenerStateStore } from "@/websocket/listener/state/listener-state-store";
 import { hasCode } from "@/websocket/listener/state/state-files";
-import type { ListenerRuntime } from "@/websocket/listener/types";
+import type {
+  ListenerConnectionState,
+  ListenerRuntime,
+} from "@/websocket/listener/types";
 
 const opening = new WeakMap<ListenerRuntime, Promise<void>>();
 const closing = new Map<string, Promise<void>>();
@@ -24,6 +28,15 @@ async function exists(path: string): Promise<boolean> {
   }
 }
 
+export function exitOnJournalFailure(
+  runtime: ListenerRuntime,
+  error: Error,
+): never {
+  runtime.intentionallyClosed = true;
+  console.error("Fatal listener journal failure", error);
+  return process.exit(1);
+}
+
 async function initialize(runtime: ListenerRuntime): Promise<void> {
   const ledger = runtime.acceptedInputDispositionLedger;
   const enabled = process.env.LETTA_LISTENER_STATE_JOURNAL === "1";
@@ -32,9 +45,13 @@ async function initialize(runtime: ListenerRuntime): Promise<void> {
   try {
     server = getServerUrl();
   } catch {
-    server = process.env.LETTA_BASE_URL ?? "uninitialized";
+    server = process.env.LETTA_BASE_URL || "uninitialized";
   }
-  const path = ledger.persistentPath ?? inputDispositionPersistentPath(server);
+  if (enabled && (!server || server === "uninitialized"))
+    throw new Error("Cannot resolve the listener journal server namespace");
+  const path = enabled
+    ? inputDispositionPersistentPath(server)
+    : (ledger.persistentPath ?? inputDispositionPersistentPath(server));
   const dir = join(dirname(path), "listener-journal");
   if (!enabled) {
     if (await exists(join(dir, "ready")))
@@ -62,7 +79,11 @@ async function initialize(runtime: ListenerRuntime): Promise<void> {
     configRoot: resolveGlobalConfigDir(),
     serverUrl: server,
     initial: source ? (values) => importInputLedger(source, values) : undefined,
-    io: { releaseReserve: (error) => releaseDiskReserveOnFull(dir, error) },
+    io: {
+      releaseReserve: (error) =>
+        releaseReserveOnFull(getDiskReserve(), dir, error),
+      onFatal: (error) => exitOnJournalFailure(runtime, error),
+    },
   });
   try {
     if (runtime.intentionallyClosed) {
@@ -115,4 +136,15 @@ export function closeInputJournal(runtime: ListenerRuntime): void {
     .finally(() => {
       if (closing.get(path) === done) closing.delete(path);
     });
+}
+
+export function openConnectionInputJournal(
+  runtime: ListenerRuntime,
+  connection: ListenerConnectionState,
+): Promise<boolean> | undefined {
+  return initializeInputJournal(runtime)?.then(
+    () =>
+      !runtime.intentionallyClosed &&
+      runtime.connections.get(connection.id) === connection,
+  );
 }

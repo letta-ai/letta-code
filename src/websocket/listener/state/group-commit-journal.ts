@@ -1,7 +1,14 @@
 import type { FileHandle } from "node:fs/promises";
+import { setImmediate as yieldTurn } from "node:timers/promises";
 import {
-  encodeFrame,
+  type EncodedTransaction,
+  encodeGroup,
+  encodeTransaction,
+  GROUP_BYTES,
+} from "@/websocket/listener/state/journal-batch";
+import {
   readFrame,
+  readOpenFrame,
 } from "@/websocket/listener/state/journal-frame";
 import {
   type JournalLayout,
@@ -15,14 +22,25 @@ import {
   type StateOp,
 } from "@/websocket/listener/state/journal-values";
 import type { ProcessLease } from "@/websocket/listener/state/process-lease";
-import { readAt, writeAt } from "@/websocket/listener/state/state-files";
+import {
+  hasCode,
+  redirtyFilePrefix,
+  writeAt,
+} from "@/websocket/listener/state/state-files";
 
 export type JournalIO = {
   write: typeof writeAt;
   sync: (file: FileHandle) => Promise<void>;
+  onFatal?: (error: Error) => void;
   releaseReserve?: (error: unknown) => Promise<boolean>;
 };
-type Batch = { lsn: number; bytes: Buffer; scopes: string[] };
+type Batch = {
+  lsn: number;
+  ops: readonly StateOp[];
+  encoded?: EncodedTransaction;
+  charge: number;
+  scopes: string[];
+};
 type Barrier = { run: () => Promise<void>; reject: (reason: unknown) => void };
 const MAX_PENDING_BYTES = 16 * 1024 * 1024,
   MAX_SCOPE_BYTES = 4 * 1024 * 1024,
@@ -43,21 +61,20 @@ async function replaySegment(
     lastEpoch = priorEpoch;
   try {
     for (;;) {
-      const frame = await readFrame(file, offset, (writer, first) => {
+      const validate = (writer: number, first: number) => {
         if (
           first !== lsn + 1 ||
           writer < Math.max(1, segment.epoch, lastEpoch) ||
           writer > epoch
         )
           throw new Error("Journal sequence or epoch gap");
-      });
+      };
+      const frame = sealed
+        ? await readFrame(file, offset, validate)
+        : await readOpenFrame(file, offset, lsn, validate);
       if (frame === null) break;
-      if (frame === "incomplete") {
-        if (sealed) throw new Error("Incomplete sealed journal segment");
-        await file.truncate(offset);
-        await file.sync();
-        break;
-      }
+      if (frame === "incomplete")
+        throw new Error("Incomplete sealed journal segment");
       const transactions = JSON.parse(frame.body.toString());
       if (!Array.isArray(transactions) || transactions.length !== frame.count)
         throw new Error("Invalid journal batch");
@@ -72,7 +89,7 @@ async function replaySegment(
     }
     if (sealed && (sealed.end !== offset || sealed.lsn !== lsn))
       throw new Error("Missing sealed journal data");
-    if (!sealed) await file.sync();
+    if (!sealed) await redirtyFilePrefix(file, offset);
     return { file, offset, lsn, lastEpoch };
   } catch (error) {
     await file.close();
@@ -95,6 +112,8 @@ export class GroupCommitJournal {
   private next: number;
   private checkpointing?: Promise<void>;
   private closing?: Promise<void>;
+  private retryTimer?: ReturnType<typeof setTimeout>;
+  private retryMs = 1000;
   private constructor(
     private layout: JournalLayout,
     readonly lease: ProcessLease,
@@ -110,7 +129,6 @@ export class GroupCommitJournal {
     layout: JournalLayout,
     lease: ProcessLease,
     apply: (ops: StateOp[], lsn: number) => void,
-    snapshot: () => Iterable<StateOp>,
     io: Partial<JournalIO> = {},
   ): Promise<GroupCommitJournal> {
     await loadSnapshot(layout.root, layout.current.snapshot, (op) =>
@@ -129,7 +147,6 @@ export class GroupCommitJournal {
       );
       await prior.file.close();
       epoch = prior.lastEpoch;
-      await layout.finishCheckpoint({ lsn: sealed.lsn, rows: snapshot() });
     }
     const result = await replaySegment(
       layout,
@@ -138,7 +155,7 @@ export class GroupCommitJournal {
       epoch,
       apply,
     );
-    return new GroupCommitJournal(
+    const journal = new GroupCommitJournal(
       layout,
       lease,
       { write: writeAt, sync: (file) => file.sync(), ...io },
@@ -146,6 +163,8 @@ export class GroupCommitJournal {
       result.offset,
       result.lsn,
     );
+    if (sealed) journal.retryCheckpoint();
+    return journal;
   }
 
   get failed(): boolean {
@@ -162,30 +181,32 @@ export class GroupCommitJournal {
     return Object.freeze({ epoch: this.lease.owner.epoch, lsn });
   }
 
-  append(ops: readonly StateOp[]): CommitTicket {
+  canAdmit(scope: string, bytes: number): boolean {
     this.checkOpen();
-    const bytes = Buffer.from(JSON.stringify(ops));
+    const charge = this.charges.get(scope);
+    return (
+      this.next - this.committed < MAX_PENDING &&
+      this.queuedBytes + bytes < MAX_PENDING_BYTES &&
+      (charge?.count ?? 0) < MAX_SCOPE_PENDING &&
+      (charge?.bytes ?? 0) + bytes < MAX_SCOPE_BYTES
+    );
+  }
+
+  assertReadable(): void {
+    if (this.failure) throw this.failure;
+  }
+
+  append(ops: readonly StateOp[], charge: number): CommitTicket {
+    this.checkOpen();
     const scopes = [...new Set(ops.map((op) => op.scope).filter(Boolean))];
     if (!scopes.length) scopes.push("");
-    if (
-      this.next - this.committed >= MAX_PENDING ||
-      this.queuedBytes + bytes.length > MAX_PENDING_BYTES ||
-      scopes.some((scope) => {
-        const charge = this.charges.get(scope);
-        return (
-          (charge?.bytes ?? 0) + bytes.length > MAX_SCOPE_BYTES ||
-          (charge?.count ?? 0) >= MAX_SCOPE_PENDING
-        );
-      })
-    )
-      throw new Error("Listener journal admission capacity exceeded");
     if (!Number.isSafeInteger(this.next + 1))
       throw new Error("Listener journal sequence exhausted");
-    const batch = { lsn: ++this.next, bytes, scopes };
-    this.queuedBytes += bytes.length;
+    const batch = { lsn: ++this.next, ops, charge, scopes };
+    this.queuedBytes += charge;
     for (const scope of scopes) {
       const charge = this.charges.get(scope) ?? { bytes: 0, count: 0 };
-      charge.bytes += bytes.length;
+      charge.bytes += batch.charge;
       charge.count++;
       this.charges.set(scope, charge);
     }
@@ -231,66 +252,81 @@ export class GroupCommitJournal {
   }
 
   private async write(bytes: Buffer): Promise<void> {
-    for (let attempt = 0; ; attempt++) {
-      try {
-        await this.io.write(this.handle, bytes, this.offset);
-        try {
-          await this.io.sync(this.handle);
-        } catch (error) {
-          if (
-            !(await readAt(this.handle, bytes.length, this.offset)).equals(
-              bytes,
-            )
-          )
-            throw error;
-          await this.io.sync(this.handle);
-        }
-        this.offset += bytes.length;
-        return;
-      } catch (error) {
-        if (attempt || !(await this.io.releaseReserve?.(error))) throw error;
-      }
+    try {
+      await this.io.write(this.handle, bytes, this.offset);
+    } catch (error) {
+      if (!(await this.io.releaseReserve?.(error))) throw error;
+      await this.io.write(this.handle, bytes, this.offset);
     }
+    try {
+      await this.io.sync(this.handle);
+    } catch (error) {
+      if (hasCode(error, "ENOSPC")) await this.io.releaseReserve?.(error);
+      await this.io.write(this.handle, bytes, this.offset);
+      await this.io.sync(this.handle);
+    }
+    this.offset += bytes.length;
+  }
+
+  private fail(reason: unknown): void {
+    if (this.failure) return;
+    clearTimeout(this.retryTimer);
+    this.failure = reason instanceof Error ? reason : new Error(String(reason));
+    for (const item of this.pending)
+      if ("reject" in item) item.reject(this.failure);
+    for (const waiter of this.waits.values()) waiter.reject(this.failure);
+    this.waits.clear();
+    this.pending = [];
+    this.charges.clear();
+    this.io.onFatal?.(this.failure);
   }
 
   private async flush(): Promise<void> {
-    let barrier: Barrier | undefined;
     try {
       while (this.pending.length) {
-        if (this.failure) throw this.failure;
-        const first = this.pending.shift();
+        this.assertReadable();
+        const first = this.pending[0];
         if (!first) break;
         if ("run" in first) {
-          barrier = first;
-          await barrier.run();
-          barrier = undefined;
+          await first.run();
+          this.pending.shift();
           continue;
         }
-        const group = [first];
-        let length = first.bytes.length;
-        while (group.length < 32) {
-          const item = this.pending[0];
-          if (!item || "run" in item || length + item.bytes.length > 256 * 1024)
-            break;
-          this.pending.shift();
-          group.push(item);
-          length += item.bytes.length;
+        const group: EncodedTransaction[] = [];
+        const available = this.pending.length;
+        let yieldAt = performance.now() + 2;
+        let size = 2;
+        for (let i = 0; i < available; i++) {
+          const item = this.pending[i];
+          if (!item || "run" in item) break;
+          if (performance.now() >= yieldAt) {
+            await yieldTurn();
+            yieldAt = performance.now() + 2;
+          }
+          item.encoded ??= await encodeTransaction(item.ops);
+          const extra = item.encoded.bytes + (group.length ? 1 : 0);
+          if (group.length && size + extra > GROUP_BYTES) break;
+          size += extra;
+          group.push(item.encoded);
         }
-        const data = Buffer.from(
-          `[${group.map((b) => b.bytes.toString()).join(",")}]`,
+        const batches = this.pending.splice(0, group.length) as Batch[];
+        const frame = await encodeGroup(
+          this.lease.owner.epoch,
+          first.lsn,
+          group,
+          size,
         );
-        await this.write(
-          encodeFrame(this.lease.owner.epoch, first.lsn, group.length, data),
-        );
+        this.assertReadable();
+        await this.write(frame);
         this.lease.assertHeld();
-        if (this.failure) throw this.failure;
-        for (const batch of group) {
+        this.assertReadable();
+        for (const batch of batches) {
           this.committed = batch.lsn;
-          this.queuedBytes -= batch.bytes.length;
+          this.queuedBytes -= batch.charge;
           for (const scope of batch.scopes) {
             const charge = this.charges.get(scope);
-            if (!charge) throw new Error("Missing journal admission charge");
-            charge.bytes -= batch.bytes.length;
+            if (!charge) throw new Error("Missing journal backlog charge");
+            charge.bytes -= batch.charge;
             if (--charge.count === 0) this.charges.delete(scope);
           }
           this.waits.get(batch.lsn)?.resolve();
@@ -298,13 +334,7 @@ export class GroupCommitJournal {
         }
       }
     } catch (error) {
-      this.failure = error instanceof Error ? error : new Error(String(error));
-      barrier?.reject(error);
-      for (const item of this.pending) if ("reject" in item) item.reject(error);
-      for (const waiter of this.waits.values()) waiter.reject(error);
-      this.waits.clear();
-      this.pending = [];
-      this.charges.clear();
+      this.fail(error);
     } finally {
       this.flushing = undefined;
     }
@@ -338,31 +368,69 @@ export class GroupCommitJournal {
     await this.layout.finishCheckpoint({ lsn: sealed.lsn, rows: rows() });
   }
 
-  checkpoint(): Promise<void> {
-    this.checkOpen();
-    if (this.checkpointing) return this.checkpointing;
+  private retryCheckpoint(): void {
+    if (this.stopped || this.failure || this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = undefined;
+      void this.checkpoint().catch(() => {});
+    }, this.retryMs);
+    this.retryTimer.unref();
+    this.retryMs = Math.min(60000, this.retryMs * 2);
+  }
+
+  maybeCheckpoint(): void {
+    if (
+      this.segmentBytes >= 8 * 1024 * 1024 &&
+      !this.retryTimer &&
+      !this.checkpointing
+    )
+      void this.checkpoint().catch(() => {});
+  }
+
+  private rotate(): Promise<void> {
     const cut = this.next;
     const rotated = Promise.withResolvers<void>();
     this.pending.push({
       reject: rotated.reject,
       run: async () => {
-        await this.layout.rotate(cut, this.offset, this.lease.owner.epoch);
+        try {
+          await this.layout.rotate(cut, this.offset, this.lease.owner.epoch);
+        } catch (error) {
+          if (!hasCode(error, "ENOSPC")) throw error;
+          rotated.reject(error);
+          return;
+        }
         const next = await openSegment(
           this.layout.root,
           this.layout.current.active,
         );
-        await this.handle.close();
+        const previous = this.handle;
         this.handle = next.file;
+        await previous.close();
         this.offset = next.offset;
         rotated.resolve();
       },
     });
     this.schedule();
-    this.checkpointing = rotated.promise
+    return rotated.promise;
+  }
+
+  checkpoint(): Promise<void> {
+    this.checkOpen();
+    if (this.checkpointing) return this.checkpointing;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = undefined;
+    const rotated = this.layout.current.sealed
+      ? Promise.resolve()
+      : this.rotate();
+    this.checkpointing = rotated
       .then(() => this.compactSealedSegment())
+      .then(() => {
+        this.retryMs = 1000;
+      })
       .catch((error) => {
-        this.failure =
-          error instanceof Error ? error : new Error(String(error));
+        if (hasCode(error, "ENOSPC")) this.retryCheckpoint();
+        else this.fail(error);
         throw error;
       })
       .finally(() => {
@@ -373,6 +441,7 @@ export class GroupCommitJournal {
 
   close(): Promise<void> {
     this.stopped = true;
+    clearTimeout(this.retryTimer);
     this.closing ??= this.finishClose();
     return this.closing;
   }

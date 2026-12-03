@@ -1,4 +1,3 @@
-import { randomUUID } from "node:crypto";
 import { getResumeDataFromBackend } from "@/agent/check-approval";
 import { getBackend } from "@/backend";
 import { getTeleportStatus } from "@/backend/api/environments";
@@ -14,11 +13,8 @@ import { setConversationWorkingDirectory } from "./cwd";
 import { loadDurableQueuedInputEntries } from "./input-disposition";
 import { hasCompletedInputTerminalRevision } from "./input-terminal-evidence";
 import { hasPreparedInputTerminalRevision } from "./input-terminal-journal";
-import {
-  allRecordedResults,
-  createInterruptedTurnStore,
-  recordedToolResults,
-} from "./interrupted-turn-record";
+import { createInterruptedTurnStore } from "./interrupted-turn-record";
+import { prepareRecordedContinuation } from "./recorded-continuation";
 import {
   resolveRecordedRunId,
   retireMissingRun,
@@ -762,50 +758,12 @@ export async function recoverRecordedTurns(
           deferred = true;
           continue;
         }
-        const approvals = recordedToolResults(
-          recoveryRecord,
-          owned.map((approval) => approval.toolCallId),
-        );
-        const continuation = owned.every((approval) =>
-          recoveryRecord.toolCallIds.includes(approval.toolCallId),
-        )
-          ? recoveryRecord
-          : {
-              ...recoveryRecord,
-              toolCallIds: owned.map((approval) => approval.toolCallId),
-              results: approvals,
-              requestOtid: randomUUID(),
-            };
-        const recoveryLineageId = runningCompletion?.lineageId ?? randomUUID();
-        const persistedContinuation = runningCompletion
-          ? {
-              ...continuation,
-              revision: recoveryRecord.revision,
-              recoveryClaimCompletion: record.recoveryClaimCompletion,
-            }
-          : store.write(
-              {
-                ...continuation,
-                recoveryClaimCompletion: {
-                  lineageId: recoveryLineageId,
-                  state: "running",
-                  effectToolCallIds: continuation.toolCallIds,
-                  effectRunId: continuation.runId,
-                  effectRequestOtid: continuation.requestOtid,
-                  effectWorkingDirectory: continuation.workingDirectory,
-                  effectActingUserId: continuation.actingUserId ?? null,
-                  effectResults: allRecordedResults(continuation),
-                  effectUnstartedToolCallIds:
-                    continuation.unstartedToolCallIds ?? [],
-                  effectInputIdentities:
-                    continuation.durableInputIdentities ?? [],
-                  effectTerminalConsumerIds:
-                    continuation.terminalConsumerIds ?? [],
-                  effectTeleport: continuation.teleport,
-                },
-              },
-              record.revision ?? null,
-            );
+        const {
+          approvals,
+          continuation,
+          recoveryLineageId,
+          persistedContinuation,
+        } = prepareRecordedContinuation(store, record, recoveryRecord, owned);
         runtime.pendingInterruptedResults = null;
         runtime.pendingInterruptedContext = null;
         runtime.pendingInterruptedToolCallIds = null;

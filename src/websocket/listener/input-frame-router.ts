@@ -31,7 +31,7 @@ import {
   commitAdmittedInput,
   forgetQueuedInputDisposition,
   ordinaryInputIdentity,
-  reserveInputDisposition,
+  reserveAdmittedInput,
 } from "./input-disposition";
 import { rollbackInputDisposition } from "./input-disposition-rollback";
 import type { MessageRouterParams } from "./message-router-types";
@@ -290,7 +290,7 @@ async function routeScopedInputFrame(
     if (!gateInputOriginatorAdmission()) {
       return;
     }
-    const admission = reserveInputDisposition(scopedRuntime, identity);
+    const admission = reserveAdmittedInput(scopedRuntime, identity);
     if (admission.kind === "duplicate") {
       await acknowledgeAdmissionDuplicate(
         ackTransport,

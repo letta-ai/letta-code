@@ -4,6 +4,7 @@ import {
 } from "@/websocket/listener/state/group-commit-journal";
 import { JournalLayout } from "@/websocket/listener/state/journal-layout";
 import {
+  AttachmentIntegrityError,
   type CommitTicket,
   checkOp,
   INLINE_BYTES,
@@ -12,11 +13,15 @@ import {
   type StateOp,
 } from "@/websocket/listener/state/journal-values";
 import { ProcessLease } from "@/websocket/listener/state/process-lease";
-import { listenerJournalDirectory } from "@/websocket/listener/state/state-files";
+import {
+  hasCode,
+  listenerJournalDirectory,
+} from "@/websocket/listener/state/state-files";
 
 export interface StoreOptions {
   configRoot: string;
   serverUrl: string;
+  leaseWaitMs?: number;
   initial?: (values: JournalValues) => Promise<StateOp[]>;
   io?: Partial<JournalIO>;
 }
@@ -27,18 +32,33 @@ export class ListenerStateStore {
   private revisions = new Map<string, number>();
   private journal!: GroupCommitJournal;
   private closing?: Promise<void>;
-  private checkpointing?: Promise<void>;
+  private quarantined = new Set<StateOp>();
   private constructor(
     readonly lease: ProcessLease,
     readonly values: JournalValues,
   ) {}
 
   static async open(options: StoreOptions): Promise<ListenerStateStore> {
+    try {
+      return await ListenerStateStore.openOnce(options);
+    } catch (error) {
+      if (
+        !hasCode(error, "ENOSPC") ||
+        !(await options.io?.releaseReserve?.(error))
+      )
+        throw error;
+      return ListenerStateStore.openOnce(options);
+    }
+  }
+
+  private static async openOnce(
+    options: StoreOptions,
+  ): Promise<ListenerStateStore> {
     const root = await listenerJournalDirectory(
       options.configRoot,
       options.serverUrl,
     );
-    const lease = await ProcessLease.acquire(root);
+    const lease = await ProcessLease.acquire(root, options.leaseWaitMs);
     const store = new ListenerStateStore(lease, new JournalValues(root));
     let layout: JournalLayout | undefined;
     try {
@@ -51,10 +71,11 @@ export class ListenerStateStore {
         layout,
         lease,
         (ops, lsn) => store.install(ops, lsn),
-        () => store.snapshot(),
         options.io,
       );
-      await store.values.clean(await store.verifyAttachments(store.snapshot()));
+      await store.values.clean(
+        await store.verifyAttachments(store.snapshot(), layout.wasActive),
+      );
       await layout.activate();
       return store;
     } catch (error) {
@@ -71,15 +92,27 @@ export class ListenerStateStore {
 
   private async verifyAttachments(
     rows: Iterable<StateOp>,
+    recovering = false,
   ): Promise<Set<string>> {
     const refs = new Set<string>();
-    for (const { value } of rows) {
-      if (
-        !isAttachment(value) ||
-        (refs.has(value.sha256) && this.values.has(value))
-      )
+    const damaged = new Set<string>();
+    for (const row of rows) {
+      const { value } = row;
+      if (!isAttachment(value)) continue;
+      const identity = `${value.sha256}/${value.bytes}`;
+      if (damaged.has(identity)) {
+        this.quarantined.add(row);
         continue;
-      await this.values.verify(value);
+      }
+      if (refs.has(value.sha256) && this.values.has(value)) continue;
+      try {
+        await this.values.verify(value);
+      } catch (error) {
+        if (!recovering || !(error instanceof AttachmentIntegrityError))
+          throw error;
+        damaged.add(identity);
+        this.quarantined.add(row);
+      }
       refs.add(value.sha256);
     }
     return refs;
@@ -122,6 +155,11 @@ export class ListenerStateStore {
     }
   }
 
+  assertReadable(): void {
+    this.lease.assertHeld();
+    this.journal.assertReadable();
+  }
+
   get failed(): boolean {
     return this.journal.failed;
   }
@@ -130,17 +168,30 @@ export class ListenerStateStore {
     return this.journal.revision;
   }
   read(table: string, key: string): StateOp | undefined {
-    return this.tables.get(table)?.get(key);
+    this.journal.assertReadable();
+    const row = this.tables.get(table)?.get(key);
+    return row && !this.quarantined.has(row) ? row : undefined;
   }
   *scope(table: string, scope: string): IterableIterator<StateOp> {
+    this.journal.assertReadable();
     const rows = this.tables.get(table);
     for (const key of this.scopes.get(scope)?.get(table) ?? []) {
       const row = rows?.get(key);
-      if (row) yield row;
+      if (row && !this.quarantined.has(row)) yield row;
     }
   }
   *rows(table: string): IterableIterator<StateOp> {
-    yield* this.tables.get(table)?.values() ?? [];
+    this.journal.assertReadable();
+    for (const row of this.tables.get(table)?.values() ?? []) {
+      if (!this.quarantined.has(row)) yield row;
+    }
+  }
+  *quarantinedRows(): IterableIterator<StateOp> {
+    this.journal.assertReadable();
+    yield* this.quarantined;
+  }
+  canAdmit(scope: string, bytes = 0): boolean {
+    return this.journal.canAdmit(scope, bytes);
   }
   private *snapshot(): IterableIterator<StateOp> {
     for (const table of this.tables.values()) yield* table.values();
@@ -150,14 +201,23 @@ export class ListenerStateStore {
     if (expectedRevision !== this.revision)
       throw new Error("Listener state revision changed");
     if (!ops.length) throw new Error("Empty listener state transaction");
+    let charge = 0;
     const changes = ops.map((op) => {
       checkOp(op);
       if (isAttachment(op.value) && !this.values.has(op.value))
         throw new Error("Unstaged listener state attachment");
-      if (
-        typeof op.value === "string" &&
-        Buffer.byteLength(op.value) > INLINE_BYTES
-      )
+      const existing = this.tables.get(op.table)?.get(op.key);
+      if (existing && this.quarantined.has(existing))
+        throw new Error("Quarantined listener state row");
+      const bytes =
+        typeof op.value === "string" ? Buffer.byteLength(op.value) : 96;
+      charge +=
+        bytes +
+        Buffer.byteLength(op.key) +
+        Buffer.byteLength(op.scope) +
+        Buffer.byteLength(op.table) +
+        64;
+      if (typeof op.value === "string" && bytes > INLINE_BYTES)
         throw new Error("Stage large listener state values before admission");
       return Object.freeze({
         ...op,
@@ -166,10 +226,9 @@ export class ListenerStateStore {
           : op.value,
       });
     });
-    const ticket = this.journal.append(changes);
+    const ticket = this.journal.append(changes, charge);
     this.install(changes, ticket.lsn);
-    if (this.journal.segmentBytes >= 8 * 1024 * 1024 && !this.checkpointing)
-      void this.checkpoint().catch(() => {});
+    this.journal.maybeCheckpoint();
     return ticket;
   }
 
@@ -180,10 +239,7 @@ export class ListenerStateStore {
     return this.journal.durable(ticket);
   }
   checkpoint(): Promise<void> {
-    this.checkpointing ??= this.journal.checkpoint().finally(() => {
-      this.checkpointing = undefined;
-    });
-    return this.checkpointing;
+    return this.journal.checkpoint();
   }
   close(): Promise<void> {
     if (!this.closing) {

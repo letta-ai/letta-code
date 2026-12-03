@@ -9,7 +9,8 @@ import {
 } from "@/websocket/listener/state/journal-json";
 import {
   durableDirectory,
-  installExclusive,
+  hasCode,
+  replaceFile,
   writeAt,
 } from "@/websocket/listener/state/state-files";
 
@@ -50,6 +51,8 @@ export function checkOp(value: unknown): asserts value is StateOp {
     throw new Error("Invalid listener state operation");
   }
 }
+
+export class AttachmentIntegrityError extends Error {}
 
 export class JournalValues {
   private closed = false;
@@ -123,11 +126,7 @@ export class JournalValues {
       } finally {
         await file.close();
       }
-      if (
-        !(await installExclusive(temp, join(this.directory, ref.sha256))) &&
-        !this.has(ref)
-      )
-        await this.verify(ref);
+      await replaceFile(temp, join(this.directory, ref.sha256));
       this.verified.set(ref.sha256, ref.bytes);
       return ref;
     } finally {
@@ -145,10 +144,20 @@ export class JournalValues {
   async verify(value: Attachment, parts?: Buffer[]): Promise<void> {
     if (!isAttachment(value))
       throw new Error("Invalid journal attachment reference");
-    const file = await open(join(this.directory, value.sha256), "r");
+    const file = await open(join(this.directory, value.sha256), "r").catch(
+      (error) => {
+        if (hasCode(error, "ENOENT"))
+          throw new AttachmentIntegrityError("Missing journal attachment", {
+            cause: error,
+          });
+        throw error;
+      },
+    );
     try {
       if ((await file.stat()).size !== value.bytes)
-        throw new Error("Incorrect journal attachment length");
+        throw new AttachmentIntegrityError(
+          "Incorrect journal attachment length",
+        );
       const hash = createHash("sha256");
       for await (const chunk of file.createReadStream({
         autoClose: false,
@@ -159,7 +168,9 @@ export class JournalValues {
         parts?.push(bytes);
       }
       if (hash.digest("hex") !== value.sha256)
-        throw new Error("Invalid journal attachment checksum");
+        throw new AttachmentIntegrityError(
+          "Invalid journal attachment checksum",
+        );
       this.verified.set(value.sha256, value.bytes);
     } finally {
       await file.close();

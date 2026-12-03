@@ -13,8 +13,8 @@ import {
 import { getRetryStatusMessage } from "@/cli/helpers/error-formatter";
 import type { StopReasonType } from "@/types/protocol_v2";
 import {
-  consumeCommittedQueuedTurn,
   consumeQueuedTurn,
+  prepareCommittedQueuedTurn,
 } from "@/websocket/listener/queue";
 import {
   CLOUD_API_DEPLOYMENT_RECOVERY_MAX_ATTEMPTS,
@@ -205,13 +205,19 @@ export async function sendPostStopRetry(
     : await prepareProviderRetryInput(params);
   if (params.finishIfInterrupted(runId)) return { kind: "interrupted" };
 
-  const consumed =
-    params.deploymentInterrupted || params.noCoalesce
-      ? null
-      : runtime.listener.acceptedInputDispositionLedger?.journal
-        ? await consumeCommittedQueuedTurn(runtime, { continuation: true })
-        : consumeQueuedTurn(runtime, { continuation: true });
-  if (params.finishIfInterrupted(runId)) return { kind: "interrupted" };
+  let consumed: ReturnType<typeof consumeQueuedTurn> = null;
+  if (!params.deploymentInterrupted && !params.noCoalesce) {
+    if (runtime.listener.acceptedInputDispositionLedger?.journal) {
+      const take = await prepareCommittedQueuedTurn(runtime, {
+        continuation: true,
+      });
+      const interrupted = params.finishIfInterrupted(runId);
+      consumed = take(!interrupted);
+      if (interrupted) return { kind: "interrupted" };
+    } else {
+      consumed = consumeQueuedTurn(runtime, { continuation: true });
+    }
+  }
   if (consumed) {
     const { dequeuedBatch, queuedTurn } = consumed;
     queuedTurn.messages = ensureTurnInputMessageOtids(queuedTurn.messages);

@@ -4,7 +4,8 @@ import { readAt } from "@/websocket/listener/state/state-files";
 
 const MAGIC = Buffer.from("LSJ1");
 const FIELDS = 28;
-const HEADER = FIELDS + 64;
+export const FRAME_HEADER_BYTES = FIELDS + 64;
+class DamagedFrame extends Error {}
 export const MAX_FRAME = 32 * 1024 * 1024;
 
 function sha(bytes: Buffer): Buffer {
@@ -17,17 +18,28 @@ export function encodeFrame(
   count: number,
   body: Buffer,
 ): Buffer {
-  if (body.length > MAX_FRAME || count < 1)
+  const header = frameHeader(epoch, lsn, count, body.length, sha(body));
+  return Buffer.concat([header, body]);
+}
+
+export function frameHeader(
+  epoch: number,
+  lsn: number,
+  count: number,
+  length: number,
+  bodyHash: Buffer,
+): Buffer {
+  if (length > MAX_FRAME || count < 1)
     throw new Error("Journal frame too large or empty");
-  const header = Buffer.alloc(HEADER);
+  const header = Buffer.alloc(FRAME_HEADER_BYTES);
   MAGIC.copy(header);
   header.writeBigUInt64BE(BigInt(epoch), 4);
   header.writeBigUInt64BE(BigInt(lsn), 12);
   header.writeUInt32BE(count, 20);
-  header.writeUInt32BE(body.length, 24);
+  header.writeUInt32BE(length, 24);
   sha(header.subarray(0, FIELDS)).copy(header, FIELDS);
-  sha(body).copy(header, FIELDS + 32);
-  return Buffer.concat([header, body]);
+  bodyHash.copy(header, FIELDS + 32);
+  return header;
 }
 
 export type JournalFrame = {
@@ -43,18 +55,18 @@ export async function readFrame(
   offset: number,
   verifyHeader?: (epoch: number, lsn: number, count: number) => void,
 ): Promise<JournalFrame | "incomplete" | null> {
-  const header = await readAt(handle, HEADER, offset);
+  const header = await readAt(handle, FRAME_HEADER_BYTES, offset);
   if (!header.length) return null;
   if (
     !header.subarray(0, 4).equals(MAGIC.subarray(0, Math.min(4, header.length)))
   )
-    throw new Error("Invalid journal frame magic");
+    throw new DamagedFrame("Invalid journal frame magic");
   if (header.length >= FIELDS) {
     const hash = header.subarray(FIELDS, FIELDS + 32);
     if (!hash.equals(sha(header.subarray(0, FIELDS)).subarray(0, hash.length)))
-      throw new Error("Invalid journal header checksum");
+      throw new DamagedFrame("Invalid journal header checksum");
   }
-  if (header.length < FIELDS) return "incomplete";
+  if (header.length < FIELDS + 32) return "incomplete";
   const size = header.readUInt32BE(24),
     epoch = Number(header.readBigUInt64BE(4)),
     lsn = Number(header.readBigUInt64BE(12)),
@@ -67,10 +79,55 @@ export async function readFrame(
   )
     throw new Error("Invalid journal frame fields");
   verifyHeader?.(epoch, lsn, count);
-  if (header.length < HEADER) return "incomplete";
-  const body = await readAt(handle, size, offset + HEADER);
+  if (header.length < FRAME_HEADER_BYTES) return "incomplete";
+  const body = await readAt(handle, size, offset + FRAME_HEADER_BYTES);
   if (body.length < size) return "incomplete";
   if (!sha(body).equals(header.subarray(FIELDS + 32)))
-    throw new Error("Invalid journal body checksum");
-  return { epoch, lsn, count, body, end: offset + HEADER + size };
+    throw new DamagedFrame("Invalid journal body checksum");
+  return { epoch, lsn, count, body, end: offset + FRAME_HEADER_BYTES + size };
+}
+
+async function hasLaterHeader(
+  file: FileHandle,
+  offset: number,
+  last: number,
+): Promise<boolean> {
+  let overlap = Buffer.alloc(0);
+  for (;;) {
+    const chunk = await readAt(file, 64 * 1024, offset);
+    if (!chunk.length) return false;
+    const bytes = Buffer.concat([overlap, chunk]);
+    for (
+      let at = bytes.indexOf(MAGIC);
+      at >= 0 && at + FIELDS + 32 <= bytes.length;
+      at = bytes.indexOf(MAGIC, at + 1)
+    ) {
+      const fields = bytes.subarray(at, at + FIELDS);
+      if (
+        fields.readBigUInt64BE(12) > BigInt(last) &&
+        sha(fields).equals(bytes.subarray(at + FIELDS, at + FIELDS + 32))
+      )
+        return true;
+    }
+    overlap = Buffer.from(bytes.subarray(-(FIELDS + 31)));
+    offset += chunk.length;
+  }
+}
+
+export async function readOpenFrame(
+  file: FileHandle,
+  offset: number,
+  last: number,
+  verifyHeader: (epoch: number, lsn: number, count: number) => void,
+): Promise<JournalFrame | null> {
+  try {
+    const frame = await readFrame(file, offset, verifyHeader);
+    if (frame !== "incomplete") return frame;
+  } catch (error) {
+    if (!(error instanceof DamagedFrame)) throw error;
+  }
+  if (await hasLaterHeader(file, offset + 1, last))
+    throw new Error("Damaged interior journal frame");
+  await file.truncate(offset);
+  return null;
 }

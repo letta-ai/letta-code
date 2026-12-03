@@ -7,10 +7,12 @@ import {
   promotePreparedInputTerminals,
 } from "@/websocket/listener/conversation-runtime";
 import { createCurrentDurableLockOwner } from "@/websocket/listener/durable-file-lock";
+import { enqueueInboundUserMessage } from "@/websocket/listener/inbound-queue";
 import {
   commitAdmittedInput,
   createAcceptedInputDispositionLedger,
   getInputDisposition,
+  reserveAdmittedInput,
   reserveInputDisposition,
 } from "@/websocket/listener/input-disposition";
 import { rollbackInputDisposition } from "@/websocket/listener/input-disposition-rollback";
@@ -23,6 +25,7 @@ import {
 } from "@/websocket/listener/input-disposition-schema";
 import { createInterruptedTurnStore } from "@/websocket/listener/interrupted-turn-record";
 import { createRuntime } from "@/websocket/listener/lifecycle";
+import { prepareCommittedQueuedTurn } from "@/websocket/listener/queue";
 import { getConversationRuntimeKey } from "@/websocket/listener/runtime";
 import { InputJournalCodec } from "@/websocket/listener/state/input-journal-codec";
 import {
@@ -30,13 +33,17 @@ import {
   importInputLedger,
 } from "@/websocket/listener/state/input-journal-import";
 import { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
+import { isAttachment } from "@/websocket/listener/state/journal-values";
 import {
   ListenerStateStore,
   type StoreOptions,
 } from "@/websocket/listener/state/listener-state-store";
 import { listenerJournalDirectory } from "@/websocket/listener/state/state-files";
 import { createTurnFinishedStore } from "@/websocket/listener/turn-finished-replay";
-import type { DurableQueuedInput } from "@/websocket/listener/types";
+import type {
+  DurableQueuedInput,
+  IncomingMessage,
+} from "@/websocket/listener/types";
 
 const roots: string[] = [];
 const stores: ListenerStateStore[] = [];
@@ -45,11 +52,16 @@ async function scratch() {
   roots.push(path);
   return path;
 }
-async function start(root: string, initial?: StoreOptions["initial"]) {
+async function start(
+  root: string,
+  initial?: StoreOptions["initial"],
+  io?: StoreOptions["io"],
+) {
   const store = await ListenerStateStore.open({
     configRoot: root,
     serverUrl: "fixture",
     initial,
+    io,
   });
   stores.push(store);
   const listener = createRuntime();
@@ -435,4 +447,148 @@ test("import refuses an exact live legacy reservation before publishing", async 
   ).rejects.toThrow("live reservation");
   const dir = await listenerJournalDirectory(root, "fixture");
   expect(await readdir(dir)).not.toContain("ready");
+});
+
+test("pressure rejects new admission while turn writes, duplicate decisions and other scopes progress", async () => {
+  const { store, runtime } = await start(await scratch());
+  for (let i = 0; i < 512; i++)
+    store.apply(store.revision, [
+      { table: "turns", key: "k", scope: runtime.key, value: String(i) },
+    ]);
+  const identity = { domain: "input" as const, id: "pressure" };
+  expect(reserveAdmittedInput(runtime, identity).kind).toBe("full");
+  store.apply(store.revision, [
+    { table: "turns", key: "k", scope: runtime.key, value: "closed" },
+  ]);
+  const other = getOrCreateScopedRuntime(runtime.listener, "agent", "quiet");
+  expect(reserveAdmittedInput(other, identity).kind).toBe("reserved");
+  await store.durable(store.scopeTicket(runtime.key));
+  expect(reserveAdmittedInput(runtime, identity).kind).toBe("reserved");
+});
+
+for (const damage of ["missing", "checksum"]) {
+  test(`a ${damage} attachment reserves only its input identity through compaction and blocks lossy export`, async () => {
+    const root = await scratch();
+    const { store, runtime } = await start(root);
+    const bad = { domain: "input" as const, id: "bad" };
+    const good = { ...bad, id: "good" };
+    for (const identity of [good, bad]) {
+      const held = reserveInputDisposition(runtime, identity);
+      if (held.kind !== "reserved") throw new Error("Missing reservation");
+      expect(
+        await commitAdmittedInput(runtime, held.reservation, "queued", {
+          incoming: {
+            type: "message",
+            agentId: "agent",
+            conversationId: "s0",
+            messages: [
+              {
+                role: "user",
+                content: identity === good ? "good" : "x".repeat(100_000),
+              },
+            ],
+          },
+        }),
+      ).toBe(true);
+    }
+    const key = dispositionKey(runtime.key, bad);
+    const ref = store.read("payloads", key)?.value;
+    if (!isAttachment(ref)) throw new Error("Expected staged attachment");
+    const path = join(store.values.directory, ref.sha256);
+    const original = await readFile(path);
+    await store.close();
+    if (damage === "missing") await rm(path);
+    else await writeFile(path, Buffer.alloc(ref.bytes, 0));
+    for (let i = 0; i < 2; i++) {
+      const current = await start(root);
+      expect(getInputDisposition(current.runtime, good)).toBe("queued");
+      expect(getInputDisposition(current.runtime, bad)).toBeUndefined();
+      expect(reserveAdmittedInput(current.runtime, bad).kind).toBe("full");
+      expect([...current.store.quarantinedRows()].map((r) => r.key)).toEqual([
+        key,
+      ]);
+      await expect(
+        exportInputLedger(current.journal, join(root, "reverse")),
+      ).rejects.toThrow("quarantined");
+      await current.store.checkpoint();
+      if (i === 1)
+        expect(await current.store.values.prepare(original.toString())).toEqual(
+          ref,
+        );
+      await current.store.close();
+    }
+    const repaired = await start(root);
+    expect(getInputDisposition(repaired.runtime, bad)).toBe("queued");
+    expect([...repaired.store.quarantinedRows()]).toHaveLength(0);
+  });
+}
+
+test("aborting a dequeue during sync keeps original inputs, order, and attribution for the next owner", async () => {
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let stall = false;
+  const { store, runtime } = await start(await scratch(), undefined, {
+    sync: async (file) => {
+      if (stall) {
+        entered.resolve();
+        await release.promise;
+      }
+      await file.sync();
+    },
+  });
+  const identity = { domain: "input" as const, id: "first" };
+  const incoming: IncomingMessage = {
+    type: "message",
+    agentId: "agent",
+    conversationId: "s0",
+    actingUserId: "actor",
+    durableInputIdentities: [identity],
+    terminalConsumerIds: ["consumer"],
+    messages: [{ role: "user", content: "original" }],
+  };
+  const reservation = reserveInputDisposition(runtime, identity);
+  if (reservation.kind !== "reserved") throw new Error("Missing reservation");
+  expect(
+    await commitAdmittedInput(runtime, reservation.reservation, "queued", {
+      incoming,
+    }),
+  ).toBe(true);
+  expect(enqueueInboundUserMessage(runtime, incoming, "actor")).toBe(true);
+  runtime.queueRuntime.enqueue({
+    kind: "task_notification",
+    source: "task_notification",
+    agentId: "agent",
+    conversationId: "s0",
+    text: "notification",
+  });
+  const original = runtime.queueRuntime.peek();
+  const old = runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: ".",
+  });
+  stall = true;
+  const gate = prepareCommittedQueuedTurn(runtime);
+  try {
+    await entered.promise;
+    expect(getInputDisposition(runtime, identity)).toBe("started");
+    expect(runtime.queueRuntime.peek()).toEqual(original);
+    runtime.turnLifecycle.requestCancellation({ cause: "explicit_user" });
+    expect((await prepareCommittedQueuedTurn(runtime))()).toBeNull();
+  } finally {
+    release.resolve();
+  }
+  expect((await gate)()).toBeNull();
+  await store.durable(store.scopeTicket(runtime.key));
+  expect(getInputDisposition(runtime, identity)).toBe("queued");
+  expect(runtime.queueRuntime.peek()).toEqual(original);
+  expect(runtime.queuedMessagesByItemId.get(original[0]?.id ?? "")).toBe(
+    incoming,
+  );
+  runtime.turnLifecycle.finish(old, "cancelled");
+  const batch = (await prepareCommittedQueuedTurn(runtime))();
+  expect(batch?.dequeuedBatch.items).toEqual([...original]);
+  expect(batch?.queuedTurn.terminalConsumerIds).toEqual(["consumer"]);
+  expect(batch?.queuedTurn.actingUserId).toBe("actor");
+  expect(runtime.queueRuntime.length).toBe(0);
+  expect(getInputDisposition(runtime, identity)).toBe("started");
 });
