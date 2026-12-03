@@ -18,7 +18,7 @@ import {
 } from "./process_manager";
 import { spawnBackgroundSubagentTask, task } from "./task";
 
-test("advertises a local Dispatch errand and requires a harness in the Agent schema", () => {
+test("allows a title-only Dispatch and requires a prompt and harness for Agent", () => {
   const ajv = new Ajv();
   const validateDispatch = ajv.compile(DispatchSchema);
   expect(validateDispatch({ description: "Find a number" })).toBe(true);
@@ -32,10 +32,15 @@ test("advertises a local Dispatch errand and requires a harness in the Agent sch
     );
   }
   const validateAgent = ajv.compile(buildTaskSchema({}));
-  expect(validateAgent({ description: "Update docs" })).toBe(false);
-  expect(validateAgent({ description: "Update docs", harness: "letta" })).toBe(
-    true,
-  );
+  const assignment = {
+    description: "Update docs",
+    prompt: "Update the install instructions and verify the command.",
+  };
+  expect(validateAgent(assignment)).toBe(false);
+  expect(
+    validateAgent({ description: assignment.description, harness: "letta" }),
+  ).toBe(false);
+  expect(validateAgent({ ...assignment, harness: "letta" })).toBe(true);
 });
 
 test("exposes presets only on Dispatch and respects tool allowlists", async () => {

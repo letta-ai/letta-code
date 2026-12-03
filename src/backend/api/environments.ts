@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { ApiRequestError, apiRequest } from "./request";
 
 export interface EnvironmentMetadata {
@@ -118,40 +119,55 @@ function isSandboxExpiredResponse(error: unknown): boolean {
   }
 }
 
+const SANDBOX_CREATE_RETRY_STATUSES = new Set([502, 503, 504, 520, 522, 523]);
+
 export async function createAgentSandbox(
   agentId: string,
   options: AgentSandboxOptions & {
     conversationId?: string;
     resumeOnly?: boolean;
+    retryDelay?: (ms: number) => Promise<void>;
   } = {},
   request: typeof apiRequest = apiRequest,
 ): Promise<CreateAgentSandboxResponse> {
   const conversationId =
     options.conversationId === "default" ? undefined : options.conversationId;
-  let sandbox: CreateAgentSandboxResponse;
-  try {
-    sandbox = await request<CreateAgentSandboxResponse>(
-      "POST",
-      `/v1/agents/${encodeURIComponent(agentId)}/sandboxes`,
-      {
-        ...(conversationId && { conversationId }),
-        ...(options.resumeOnly && { resumeOnly: true }),
-        ...(options.githubRepositories !== undefined && {
-          githubRepositories: options.githubRepositories,
-        }),
-        ...(options.sandboxSize !== undefined && {
-          sandboxSize: options.sandboxSize,
-        }),
-      },
-    );
-  } catch (error) {
-    if (options.resumeOnly && isSandboxExpiredResponse(error))
-      throw new WorkerSandboxExpiredError();
-    throw error;
+  const path = `/v1/agents/${encodeURIComponent(agentId)}/sandboxes`;
+  const body = {
+    ...(conversationId && { conversationId }),
+    ...(options.resumeOnly && { resumeOnly: true }),
+    ...(options.githubRepositories !== undefined && {
+      githubRepositories: options.githubRepositories,
+    }),
+    ...(options.sandboxSize !== undefined && {
+      sandboxSize: options.sandboxSize,
+    }),
+  };
+  const retryDelay = options.retryDelay ?? delay;
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const sandbox = await request<CreateAgentSandboxResponse>(
+        "POST",
+        path,
+        body,
+      );
+      if (options.resumeOnly && sandbox.resumed === false)
+        throw new WorkerSandboxExpiredError();
+      return sandbox;
+    } catch (error) {
+      if (options.resumeOnly && isSandboxExpiredResponse(error))
+        throw new WorkerSandboxExpiredError();
+      if (
+        attempt >= 2 ||
+        !(error instanceof ApiRequestError) ||
+        !SANDBOX_CREATE_RETRY_STATUSES.has(error.status)
+      ) {
+        throw error;
+      }
+    }
+    await retryDelay(1_000 * 2 ** attempt);
   }
-  if (options.resumeOnly && sandbox.resumed === false)
-    throw new WorkerSandboxExpiredError();
-  return sandbox;
 }
 
 export function isEnvironmentOnline(
@@ -316,6 +332,7 @@ export async function resolveAgentSandboxConnectionId(
     resumeOnly?: boolean;
     timeoutMs?: number;
     pollIntervalMs?: number;
+    retryDelay?: (ms: number) => Promise<void>;
   } = {},
 ): Promise<{ connectionId: string; environment: EnvironmentConnection }> {
   const timeoutMs = options.timeoutMs ?? 3 * 60_000;

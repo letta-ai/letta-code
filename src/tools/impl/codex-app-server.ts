@@ -9,6 +9,10 @@ import { cloudRepositoryRoots } from "@/utils/cloud-repository-roots";
 import { confirmProcessExit } from "@/utils/confirm-process-exit";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import {
+  cloudToolsConfigArgs,
+  discoverCloudToolsConfig,
+} from "./cloud-tools-config";
+import {
   asRecord,
   CAPACITY_RETRY_DELAYS_MS,
   capacityResult,
@@ -20,6 +24,7 @@ import {
   readString,
   TOOL_ITEM_TYPES,
   textInput,
+  turnFailureCode,
   turnFailureMessage,
   turnReport,
 } from "./codex-app-server-payloads";
@@ -472,7 +477,10 @@ function settleTurn(
       success: completed,
       ...(completed
         ? {}
-        : { error: failure ?? `Codex turn ${status ?? "failed"}` }),
+        : {
+            error: failure ?? `Codex turn ${status ?? "failed"}`,
+            errorCode: turnFailureCode(turnError, waiter.errors),
+          }),
       durationMs: Date.now() - waiter.startedAt,
     },
     capacityFailure:
@@ -582,7 +590,11 @@ async function createSession(
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
   });
+  const cloudConfigArgs = deps.createTransport
+    ? []
+    : cloudToolsConfigArgs(await discoverCloudToolsConfig(env));
   let transport = (deps.createTransport ?? spawnTransport)({
+    configArgs: cloudConfigArgs,
     cwd: options.cwd,
     env,
   });
@@ -622,7 +634,7 @@ async function createSession(
       transport = spawnTransport({
         cwd: options.cwd,
         env,
-        configArgs: trace.args,
+        configArgs: [...cloudConfigArgs, ...trace.args],
       });
       client = makeClient();
       await client.initialize();

@@ -145,7 +145,7 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
             ...TaskSchema.properties.harness,
             enum: [...EXTERNAL_CODING_AGENT_TYPES],
             description:
-              "The external harness that executes the task. It must be installed on the computer.",
+              "Choose a listed coding CLI installed on the selected computer.",
           },
         },
       }
@@ -154,8 +154,8 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
 
   const destination =
     computer.toLowerCase() === "cloud"
-      ? "a fresh Cloud sandbox, where this machine's files are unavailable"
-      : `the connected computer ${JSON.stringify(computer)}; unless that is this machine, this machine's files are unavailable there`;
+      ? "a fresh Cloud sandbox"
+      : `the connected computer ${JSON.stringify(computer)}`;
 
   return {
     ...schema,
@@ -163,7 +163,7 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
       ...schema.properties,
       computer: {
         ...TaskSchema.properties.computer,
-        description: `Omitting computer sends subagents to ${destination}. Pass "local" to stay on this machine, "cloud" for a fresh Cloud sandbox, or a connected computer ID or name. Prefer a stable device ID or computer name; ephemeral connection IDs are also supported to pin a specific listener. Fails fast if the device is offline or does not support routing.`,
+        description: `Defaults to ${destination}. Use "local" for this machine, a connected computer name or ID, or "cloud" for a fresh sandbox. Other machines cannot access this machine's files.`,
       },
     },
   };

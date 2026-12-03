@@ -154,9 +154,8 @@ export class TerminalSession {
   private rebase(page: ListMessagesResult, prepend = false) {
     const existing = prepend ? [...this.historyMessages] : [];
     if (prepend) this.historyMessages.clear();
-    for (const message of splitParallelToolMessages(
-      [...page.messages].reverse(),
-    )) {
+    const chronological = [...page.messages].reverse();
+    for (const message of splitParallelToolMessages(chronological)) {
       const key = historyMessageKey(message);
       this.historyMessages.delete(key);
       this.historyMessages.set(key, message);
@@ -535,7 +534,7 @@ export class TerminalSession {
     const session = this.session;
     if (event.type === "skills_updated" && this.state.skills)
       void this.send("/skills");
-    const scope = event.runtime;
+    const { type, runtime: scope } = event;
     if (
       !session ||
       !isRecord(scope) ||
@@ -544,15 +543,17 @@ export class TerminalSession {
       typeof event.event_seq !== "number"
     )
       return;
-    const type = event.type;
     if (
       type !== "update_subagent_state" &&
       type !== "turn_finished" &&
-      type !== "update_queue"
+      type !== "update_queue" &&
+      type !== "memory_sync_warning"
     )
       return;
     if (event.event_seq <= (this.eventSeq.get(type) ?? -1)) return;
     this.eventSeq.set(type, event.event_seq);
+    if (type === "memory_sync_warning" && typeof event.message === "string")
+      this.notice(event.message);
     if (type === "update_queue" && Array.isArray(event.queue))
       this.update({
         pausedQueueIds: event.queue.flatMap((item) =>

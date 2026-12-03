@@ -13,19 +13,18 @@ test("describes where an Agent launch with no computer will run", () => {
   const cloud = buildTaskSchema({
     [DEFAULT_SUBAGENT_COMPUTER_ENV_VAR]: " cloud ",
   }).properties.computer.description;
-  expect(cloud).toContain(
-    "Omitting computer sends subagents to a fresh Cloud sandbox, where this machine's files are unavailable",
-  );
-  expect(cloud).toContain('Pass "local" to stay on this machine');
-  expect(cloud).toContain("Fails fast if the device is offline");
+  expect(cloud).toContain("Defaults to a fresh Cloud sandbox");
+  expect(cloud).toContain('Use "local" for this machine');
+  expect(cloud).toContain("Other machines cannot access this machine's files.");
 
   const remote = buildTaskSchema({
     [DEFAULT_SUBAGENT_COMPUTER_ENV_VAR]: "workstation",
   }).properties.computer.description;
+  expect(remote).toContain('Defaults to the connected computer "workstation"');
+  expect(remote).toContain("a connected computer name or ID");
   expect(remote).toContain(
-    'the connected computer "workstation"; unless that is this machine',
+    "Other machines cannot access this machine's files.",
   );
-  expect(remote).toContain("Prefer a stable device ID or computer name");
 });
 
 test("requires an external harness in the Agent schema only when enabled", () => {
@@ -33,7 +32,7 @@ test("requires an external harness in the Agent schema only when enabled", () =>
     LETTA_EXTERNAL_AGENT_HARNESS_ONLY: "TRUE",
     [DEFAULT_SUBAGENT_COMPUTER_ENV_VAR]: "cloud",
   });
-  expect(enabled.required).toEqual(["description", "harness"]);
+  expect(enabled.required).toEqual(["description", "prompt", "harness"]);
   expect(enabled.properties.harness.enum).toEqual([
     ...EXTERNAL_CODING_AGENT_TYPES,
   ]);
@@ -47,7 +46,7 @@ test("requires an external harness in the Agent schema only when enabled", () =>
   );
 
   const disabled = buildTaskSchema({ LETTA_EXTERNAL_AGENT_HARNESS_ONLY: "0" });
-  expect(disabled.required).toEqual(["description", "harness"]);
+  expect(disabled.required).toEqual(["description", "prompt", "harness"]);
   expect(disabled.properties.harness.enum).toContain("letta");
   expect(disabled.properties).not.toHaveProperty("subagent_type");
 });

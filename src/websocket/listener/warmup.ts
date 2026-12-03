@@ -2,7 +2,10 @@ import { getBackend } from "@/backend";
 import { debugWarn } from "@/utils/debug";
 import { ensureMemfsSyncedForAgent } from "./memfs-sync";
 import { ensureListenerAgentModAdapter } from "./mod-adapter";
-import { emitDeviceStatusUpdateIfChanged } from "./protocol-outbound";
+import {
+  emitDeviceStatusUpdateIfChanged,
+  emitMemorySyncWarning,
+} from "./protocol-outbound";
 import { ensureSecretsHydratedForAgent } from "./secrets-sync";
 import { isListenerTransportOpen } from "./transport";
 import type { ListenerRuntime } from "./types";
@@ -84,7 +87,9 @@ export async function ensureListenerWarmStateForTurn(
   }
 
   try {
-    void warmupDeps.ensureMemfsSyncedForAgent(listener, agentId);
+    void warmupDeps.ensureMemfsSyncedForAgent(listener, agentId, (message) =>
+      emitMemorySyncWarning(listener, agentId, scope.conversationId, message),
+    );
     await Promise.all([
       warmupDeps.ensureSecretsHydratedForAgent(listener, agentId),
       agentMetadataPromise,
