@@ -1,6 +1,11 @@
 import { type QueueItem, QueueRuntime } from "@/queue/queue-runtime";
-import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
 import { debugWarn } from "@/utils/debug";
+import {
+  getQueueItemScope,
+  getQueueItemsScope,
+  itemIdentities,
+  queueRemovalTransition,
+} from "@/websocket/listener/queue";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import {
   forgetQueuedInputDispositions,
@@ -24,7 +29,6 @@ import {
   type InterruptedTurnRecord,
 } from "./interrupted-turn-record";
 import { findRetiredSidecarQuarantine } from "./legacy-authority-quarantine";
-import { getQueueItemScope, getQueueItemsScope } from "./queue";
 import { scheduleQueueEmit } from "./queue-update-outbound";
 import {
   evictConversationRuntimeIfIdle,
@@ -48,19 +52,6 @@ import type {
 const discardQueuedItem = (runtime: ConversationRuntime, item: QueueItem) => {
   runtime.queuedMessagesByItemId.delete(item.id);
 };
-function itemIdentities(
-  runtime: ConversationRuntime,
-  items: readonly QueueItem[],
-) {
-  return items.flatMap((item) => {
-    const identities = runtime.queuedMessagesByItemId.get(
-      item.id,
-    )?.durableInputIdentities;
-    if (identities?.length) return [...identities];
-    const fallback = ordinaryInputIdentity(item.clientMessageId);
-    return fallback ? [fallback] : [];
-  });
-}
 const DURABLE_QUEUE_RESTORE_RETRY_DELAY_MS = 10;
 const DURABLE_QUEUE_RESTORE_MAX_RETRY_DELAY_MS = 250;
 const preparedTerminalPromotionRetries = new WeakMap<
@@ -205,16 +196,6 @@ export function scheduleDurableQueueRestore(
       }
     })();
   });
-}
-function queueRemovalTransition(
-  item: QueueItem,
-  disposition: QueueRemovalTransition["disposition"],
-): QueueRemovalTransition {
-  return {
-    client_message_id: item.clientMessageId ?? `cm-${item.id}`,
-    disposition,
-    source: item.source,
-  };
 }
 export function ensureConversationQueueRuntime(
   listener: ListenerRuntime,
@@ -457,8 +438,15 @@ export function promotePreparedInputTerminals(
   let preparedTerminals: ReturnType<typeof loadPreparedInputTerminals>;
   let completedAuthorities: ReturnType<typeof loadCompletedTerminalAuthorities>;
   try {
-    preparedTerminals = loadPreparedTerminals(listener);
-    completedAuthorities = loadCompletedTerminalAuthorities(listener);
+    const scopedKey =
+      onlyScope && listener.acceptedInputDispositionLedger?.journal
+        ? getConversationRuntimeKey(onlyScope.agentId, onlyScope.conversationId)
+        : undefined;
+    preparedTerminals = loadPreparedTerminals(listener, scopedKey);
+    completedAuthorities = loadCompletedTerminalAuthorities(
+      listener,
+      scopedKey,
+    );
   } catch (error) {
     debugWarn(
       "recovery",
@@ -891,6 +879,10 @@ export function promotePreparedInputTerminals(
       }
     }
   }
+  if (onlyScope && listener.acceptedInputDispositionLedger?.journal) {
+    if (deferred) schedulePreparedTerminalPromotion(listener);
+    return promoted;
+  }
   let quarantines: ReturnType<typeof loadLegacyAuthorityQuarantines> = [];
   try {
     quarantines = loadLegacyAuthorityQuarantines(listener);
@@ -984,9 +976,10 @@ export function promotePreparedInputTerminals(
 }
 export function promotePreparedInputTerminalsSafely(
   listener: ListenerRuntime,
+  scope?: { agentId: string | null; conversationId: string },
 ): number {
   try {
-    return promotePreparedInputTerminals(listener);
+    return promotePreparedInputTerminals(listener, undefined, scope);
   } catch (error) {
     debugWarn(
       "recovery",

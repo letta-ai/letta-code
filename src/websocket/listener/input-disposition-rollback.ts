@@ -14,17 +14,21 @@ export function rollbackInputDisposition(
   const ledger = getLedger(runtime.listener);
   if (ledger.persistentPath) {
     try {
-      durableTransaction(ledger.persistentPath, (store) => {
-        const held = store.reservations[reservation.key];
-        const matches =
-          !!held &&
-          held.token === reservation.token &&
-          held.generation === reservation.generation &&
-          held.runtimeKey === runtime.key;
-        if (matches) delete store.reservations[reservation.key];
-        syncMemoryFromDurable(ledger, store);
-        return { result: undefined, changed: matches };
-      });
+      durableTransaction(
+        ledger,
+        (store) => {
+          const held = store.reservations[reservation.key];
+          const matches =
+            !!held &&
+            held.token === reservation.token &&
+            held.generation === reservation.generation &&
+            held.runtimeKey === runtime.key;
+          if (matches) delete store.reservations[reservation.key];
+          syncMemoryFromDurable(ledger, store);
+          return { result: undefined, changed: matches };
+        },
+        runtime.key,
+      );
       ledger.abandonedReservations.delete(reservation.key);
       return true;
     } catch {

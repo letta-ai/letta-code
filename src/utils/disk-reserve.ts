@@ -25,7 +25,7 @@ function device(path: string): number {
 export class DiskReserve {
   constructor(
     readonly path: string,
-    private readonly notify: () => void,
+    readonly notify: () => void,
     private readonly bytes = DISK_RESERVE_BYTES,
   ) {}
 
@@ -118,4 +118,8 @@ export function withDiskReserveRetry<T>(path: string, operation: () => T): T {
     }
     throw error;
   }
+}
+
+export function getDiskReserve(): DiskReserve | null {
+  return activeReserve;
 }
