@@ -443,7 +443,7 @@ async function executeSubagent(
     );
 
     const launcher = resolveSubagentLauncher(cliArgs);
-    const sandbox = wrapSubagentLauncher({
+    const sandbox = await wrapSubagentLauncher({
       launcher,
       launchProfile: effectiveLaunchProfile,
       backendMode,

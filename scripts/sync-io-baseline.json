@@ -33,17 +33,6 @@
   "src/agent/mcp-originator-authority.ts": [
     "authorityTransaction fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 })"
   ],
-  "src/agent/memory-constraints-audit.ts": [
-    "memoryLayoutPolicy child_process.execFileSync(\"git\", [\"rev-list\", \"-n\", \"1\", \"HEAD\", \"--\", \"MEMORY.md\"], { cwd: memoryDir, encoding: \"utf8\", windowsHide: true })",
-    "memoryLayoutPolicy child_process.execFileSync(\"git\", [\"rev-parse\", \"--git-common-dir\"], { cwd: memoryDir, encoding: \"utf8\", windowsHide: true, })",
-    "memoryLayoutPolicy child_process.spawnSync(\"git\", [\"cat-file\", \"-e\", \"HEAD:MEMORY.md\"], { cwd: memoryDir, stdio: \"ignore\", windowsHide: true, })",
-    "memoryLayoutPolicy fs.readFileSync(resolve(memoryDir, commonDir, \"letta-memory-layout-policy\"), \"utf8\")",
-    "validateMemoryConstraintsHead child_process.execFileSync(\"git\", [\"read-tree\", \"HEAD\"], { cwd: memoryDir, env, stdio: [\"ignore\", \"pipe\", \"pipe\"], windowsHide: true, })",
-    "validateMemoryConstraintsHead child_process.spawnSync(process.execPath, [validatorPath, \"--layout\", layoutPolicy, \"--audit\"], { cwd: memoryDir, encoding: \"utf8\", windowsHide: true, env: process.versions.electron ? { ...env, ELECTRON_RUN_AS_NODE: \"1\" } : env, })",
-    "validateMemoryConstraintsHead fs.mkdtempSync(join(tmpdir(), \"letta-memory-audit-\"))",
-    "validateMemoryConstraintsHead fs.rmSync(tempDir, { recursive: true, force: true })",
-    "validateMemoryConstraintsHead fs.writeFileSync(validatorPath, MEMORY_CONSTRAINTS_VALIDATOR_SCRIPT, \"utf8\")"
-  ],
   "src/agent/memory-filesystem.ts": [
     "ensureMemoryFilesystemDirs fs.existsSync(root)",
     "ensureMemoryFilesystemDirs fs.existsSync(systemDir)",
@@ -52,20 +41,6 @@
   ],
   "src/agent/memory-format.ts": [
     "detectMemoryFormat fs.existsSync(join(memoryDir, \"MEMORY.md\"))"
-  ],
-  "src/agent/memory-git-hooks.ts": [
-    "hasRootMemoryMarker child_process.spawnSync(\"git\", [\"cat-file\", \"-e\", \"HEAD:MEMORY.md\"], { cwd: dir, stdio: \"ignore\", windowsHide: true, })",
-    "hasRootMemoryMarker fs.existsSync(join(dir, \"MEMORY.md\"))",
-    "installPostCommitHook fs.chmodSync(hookPath, 0o755)",
-    "installPostCommitHook fs.existsSync(hooksDir)",
-    "installPostCommitHook fs.mkdirSync(hooksDir, { recursive: true })",
-    "installPostCommitHook fs.writeFileSync(hookPath, POST_COMMIT_HOOK_SCRIPT, \"utf-8\")",
-    "installPreCommitHookWithPolicy fs.chmodSync(hookPath, 0o755)",
-    "installPreCommitHookWithPolicy fs.existsSync(hooksDir)",
-    "installPreCommitHookWithPolicy fs.mkdirSync(hooksDir, { recursive: true })",
-    "installPreCommitHookWithPolicy fs.writeFileSync(hookPath, PRE_COMMIT_HOOK_SCRIPT, \"utf-8\")",
-    "installPreCommitHookWithPolicy fs.writeFileSync(join(dir, \".git\", MEMORY_LAYOUT_POLICY), `${policy}\\n`, \"utf8\")",
-    "installPreCommitHookWithPolicy fs.writeFileSync(join(hooksDir, MEMORY_CONSTRAINTS_VALIDATOR_NAME), MEMORY_CONSTRAINTS_VALIDATOR_SCRIPT, \"utf8\")"
   ],
   "src/agent/memory-git-windows-credentials.ts": [
     "writeWindowsCredentialHelper fs.writeFileSync(helperScriptPath, `@echo off\\necho username=letta\\necho password=${token}\\n`, \"utf8\")"
@@ -107,12 +82,6 @@
   ],
   "src/agent/memory-sync.ts": [
     "cloneMemoryRepo fs.existsSync(join(dir, \".git\"))",
-    "cloneMemoryRepo fs.existsSync(tmpDir)",
-    "cloneMemoryRepo fs.existsSync(tmpDir)",
-    "cloneMemoryRepo fs.mkdirSync(tmpDir, { recursive: true })",
-    "cloneMemoryRepo fs.renameSync(join(tmpDir, \".git\"), join(dir, \".git\"))",
-    "cloneMemoryRepo fs.rmSync(tmpDir, { recursive: true, force: true })",
-    "cloneMemoryRepo fs.rmSync(tmpDir, { recursive: true, force: true })",
     "syncMemoryRepo fs.existsSync(join(repoDir, \".git\"))",
     "syncRepoMount fs.existsSync(join(directory, \".git\"))"
   ],
@@ -268,10 +237,6 @@
     "validateUnreadTranscriptHead fs.readSync(fd, buffer, 0, headBytes, 0)",
     "writeLocalTranscriptManifest fs.writeFileSync(transcriptManifestPath(conversationDir), `${JSON.stringify(manifest, null, 2)}\\n`)"
   ],
-  "src/backend/local/system-prompt-compilation.ts": [
-    "getCommittedMemfsRevision fs.existsSync(memoryDir)",
-    "gitOutput child_process.execFileSync(\"git\", args, { cwd: memoryDir, encoding: \"utf8\", stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })"
-  ],
   "src/channels/accounts.ts": [
     "loadChannelAccounts fs.existsSync(path)",
     "loadChannelAccounts fs.readFileSync(path, \"utf-8\")",
@@ -348,13 +313,6 @@
     "saveTargetStore fs.mkdirSync(dir, { recursive: true })",
     "saveTargetStore fs.writeFileSync(getChannelTargetsPath(channelId), `${JSON.stringify(getStore(channelId), null, 2)}\\n`, \"utf-8\")"
   ],
-  "src/channels/transcription/index.ts": [
-    "cleanup fs.rmSync(tempDir, { recursive: true, force: true })",
-    "prepareOpenAiTranscriptionFile child_process.execFileSync(\"ffmpeg\", [ \"-y\", \"-loglevel\", \"error\", \"-i\", localPath, \"-vn\", \"-c:a\", \"aac\", convertedPath, ], { stdio: \"ignore\", timeout: TRANSCRIPTION_TIMEOUT_MS })",
-    "prepareOpenAiTranscriptionFile fs.mkdtempSync(join(tmpdir(), \"letta-transcription-\"))",
-    "prepareOpenAiTranscriptionFile fs.rmSync(tempDir, { recursive: true, force: true })",
-    "transcribeAudioFile fs.readFileSync(prepared.localPath)"
-  ],
   "src/channels/whatsapp/attachment-policy.ts": [
     "decideWhatsAppAttachmentPolicy fs.realpathSync(directory)",
     "decideWhatsAppAttachmentPolicy fs.realpathSync(input.mediaPath)",
@@ -391,9 +349,6 @@
     "writeToDisk fs.writeFileSync(this.logPath, `${content}\\n`, \"utf8\")"
   ],
   "src/cli/helpers/diff.ts": ["readFileOrNull fs.readFileSync(p, \"utf-8\")"],
-  "src/cli/helpers/git-context.ts": [
-    "runGit child_process.execFileSync(\"git\", args, { cwd, encoding: \"utf-8\", stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })"
-  ],
   "src/cron/cron-file.ts": [
     "acquireLock Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs)",
     "acquireLock fs.mkdirSync(lockDir, { recursive: false })",
@@ -428,12 +383,6 @@
   "src/helpers/usable-directory.ts": [
     "checkDirectoryTraversal fs.accessSync(dirPath, constants.X_OK)",
     "readDirectoryStats fs.statSync(dirPath, { throwIfNoEntry: false })"
-  ],
-  "src/lsp/servers/python.ts": [
-    "check child_process.execSync(\"pyright-langserver --version\", { stdio: \"ignore\", })"
-  ],
-  "src/lsp/servers/typescript.ts": [
-    "check child_process.execSync(\"typescript-language-server --version\", { stdio: \"ignore\", })"
   ],
   "src/mcp-event-state.ts": [
     "openMcpEventState fs.readFileSync(path, \"utf8\")",
@@ -495,13 +444,6 @@
     "resolveWorkspaceSandbox fs.statSync(isolationRoot, { throwIfNoEntry: false })",
     "resolveWorkspaceSandbox fs.statSync(root, { throwIfNoEntry: false })"
   ],
-  "src/sandbox/availability.ts": [
-    "probe fs.existsSync(SANDBOX_EXEC_PATH)",
-    "probeBwrap child_process.spawnSync(bwrapPath, [\"--ro-bind\", \"/\", \"/\", \"--unshare-user\", \"/bin/true\"], { timeout: 5000 })",
-    "probeBwrap child_process.spawnSync(bwrapPath, [\"--version\"], { timeout: 5000 })",
-    "resolveExecutableOnPath fs.existsSync(candidate)",
-    "resolveExecutableOnPath fs.existsSync(executable)"
-  ],
   "src/settings-manager.ts": [
     "readJsonObjectSync fs.readFileSync(path, \"utf-8\")"
   ],
@@ -544,26 +486,6 @@
     "resolveNativeRealpath fs.existsSync(current)",
     "resolveNativeRealpath fs.realpathSync.native(current)"
   ],
-  "src/tools/impl/memory.ts": [
-    "findByBasename fs.readdirSync(dir, { withFileTypes: true })",
-    "git child_process.execFileSync(\"git\", [\"-C\", dir, ...args], { encoding: \"utf8\", timeout: 5000, maxBuffer: 64 * 1024 * 1024, stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })",
-    "memory fs.existsSync(`${fullPath}.md`)",
-    "memory fs.existsSync(fullPath)",
-    "memory fs.realpathSync(fullPath)",
-    "memory fs.realpathSync(memoryDir)",
-    "memory fs.statSync(fullPath)",
-    "readDescription fs.readFileSync(path, \"utf8\")",
-    "readIndexDescription fs.readFileSync(path, \"utf8\")",
-    "readPrefix fs.closeSync(fd)",
-    "readPrefix fs.openSync(path, \"r\")",
-    "readPrefix fs.readSync(fd, buffer, 0, bytes, 0)",
-    "renderDirectory fs.existsSync(indexPath)",
-    "renderDirectory fs.readFileSync(indexPath, \"utf8\")",
-    "renderDirectory fs.readdirSync(fullPath, { withFileTypes: true })",
-    "renderFile fs.readFileSync(fullPath, \"utf8\")",
-    "walkMtime fs.readdirSync(path, { withFileTypes: true })",
-    "walkMtime fs.statSync(path)"
-  ],
   "src/tools/impl/monitor.ts": [
     "append fs.appendFileSync(this.path, chunk)",
     "append fs.readFileSync(this.path)",
@@ -604,29 +526,6 @@
     "getBackgroundOutputDir fs.mkdtempSync(join(tmpdir(), `letta-background-${process.pid}-`))",
     "scrubCompletedBackgroundOutput fs.readFileSync(processState.outputFile, \"utf8\")",
     "scrubCompletedBackgroundOutput fs.writeFileSync(processState.outputFile, scrubSecretsFromString(content, processState.secrets ?? {}), { mode: 0o600 })"
-  ],
-  "src/tools/impl/ripgrep-manager.ts": [
-    "commandWorks child_process.spawnSync(command, [\"--version\"], { env, stdio: \"pipe\", windowsHide: true, })",
-    "downloadRipgrep fs.chmodSync(binaryPath, 0o755)",
-    "downloadRipgrep fs.existsSync(candidate)",
-    "downloadRipgrep fs.mkdirSync(extractDir, { recursive: true })",
-    "downloadRipgrep fs.mkdirSync(toolsDir, { recursive: true })",
-    "downloadRipgrep fs.renameSync(extractedBinary, binaryPath)",
-    "downloadRipgrep fs.rmSync(archivePath, { force: true })",
-    "downloadRipgrep fs.rmSync(extractDir, { recursive: true, force: true })",
-    "findBinaryRecursively fs.readdirSync(currentDir, { withFileTypes: true })",
-    "getRipgrepPath fs.existsSync(bundledPath)",
-    "getRipgrepPath fs.existsSync(managedPath)",
-    "getWindowsTarCommand fs.existsSync(systemTar)",
-    "runExtractionCommand child_process.spawnSync(command, args, { stdio: \"pipe\", windowsHide: true })"
-  ],
-  "src/tools/impl/shell-env.ts": [
-    "ensureLettaShimDir fs.mkdirSync(shimDir, { recursive: true })",
-    "ensureLettaShimDir fs.writeFileSync(cmdPath, `@echo off\\r\\n${quotedCommand} ${quotedArgs} %*\\r\\n`)",
-    "ensureLettaShimDir fs.writeFileSync(shimPath, `#!/bin/sh\\n${electronEnv}exec ${commandWithArgs} \"$@\"\\n`, { mode: 0o755 })"
-  ],
-  "src/tools/impl/shell-launchers.ts": [
-    "shellCandidateExists fs.lstatSync(candidate)"
   ],
   "src/tools/impl/skill.ts": [
     "getMemorySkillsDirs fs.existsSync(scopedMemoryDir)",
@@ -700,15 +599,21 @@
     "writeRaw fs.appendFileSync(this.logPath, line, { encoding: \"utf8\" })"
   ],
   "src/utils/disk-reserve.ts": [
-    "device fs.existsSync(candidate)",
-    "device fs.statSync(candidate)",
+    "deviceSync fs.statSync(path, { throwIfNoEntry: false })",
+    "release fs.lstatSync(this.path)",
     "release fs.unlinkSync(this.path)",
-    "update fs.closeSync(fd)",
-    "update fs.existsSync(this.path)",
-    "update fs.mkdirSync(dirname(this.path), { recursive: true })",
-    "update fs.openSync(this.path, \"wx\", 0o600)",
-    "update fs.unlinkSync(this.path)",
-    "update fs.writeSync(fd, chunk, 0, Math.min(remaining, chunk.length))"
+    "releasePending fs.closeSync(fd)",
+    "releasePending fs.fstatSync(fd)",
+    "releasePending fs.ftruncateSync(fd, 0)",
+    "releasePending fs.lstatSync(path)",
+    "releasePending fs.openSync(path, RELEASE_PENDING_FLAGS)",
+    "releasePending fs.unlinkSync(path)",
+    "revokePublicationSync fs.closeSync(fd)",
+    "revokePublicationSync fs.fstatSync(fd)",
+    "revokePublicationSync fs.lstatSync(permit)",
+    "revokePublicationSync fs.openSync(lock, READ_LOCK_FLAGS)",
+    "revokePublicationSync fs.readSync(fd, record, 0, record.length, 0)",
+    "revokePublicationSync fs.unlinkSync(permit)"
   ],
   "src/utils/fs.ts": [
     "exists fs.existsSync(path)",
@@ -720,34 +625,6 @@
     "writeFile fs.existsSync(dir)",
     "writeFile fs.mkdirSync(dir, { recursive: true, mode: options?.directoryMode })",
     "writeFile fs.writeFileSync(path, content, { encoding: \"utf-8\", flush: true, mode: options?.mode, })"
-  ],
-  "src/utils/image-resize.magick.ts": [
-    "compressToFitByteLimit child_process.execSync(`magick \"${tempInput}\" -quality ${quality} \"${tempOutput}\"`, { stdio: \"ignore\", })",
-    "compressToFitByteLimit child_process.execSync(`magick \"${tempInput}\" -resize ${scaledWidth}x${scaledHeight} -quality 70 \"${tempOutput}\"`, { stdio: \"ignore\", })",
-    "compressToFitByteLimit fs.readFileSync(tempOutput)",
-    "compressToFitByteLimit fs.readFileSync(tempOutput)",
-    "compressToFitByteLimit fs.unlinkSync(tempInput)",
-    "compressToFitByteLimit fs.unlinkSync(tempOutput)",
-    "compressToFitByteLimit fs.unlinkSync(tempOutput)",
-    "compressToFitByteLimit fs.writeFileSync(tempInput, buffer)",
-    "getImageDimensions child_process.execSync(`magick identify -format \"%w %h %m\" \"${tempInput}\"`, { encoding: \"utf-8\", })",
-    "getImageDimensions fs.unlinkSync(tempInput)",
-    "getImageDimensions fs.writeFileSync(tempInput, buffer)",
-    "resizeImageIfNeeded child_process.execSync(`magick \"${tempInput}\" \"${tempOutput}\"`, { stdio: \"ignore\", })",
-    "resizeImageIfNeeded child_process.execSync(`magick \"${tempInput}\" -resize ${MAX_IMAGE_WIDTH}x${MAX_IMAGE_HEIGHT}> \"${tempOutput}.png\"`, { stdio: \"ignore\", })",
-    "resizeImageIfNeeded child_process.execSync(`magick \"${tempInput}\" -resize ${MAX_IMAGE_WIDTH}x${MAX_IMAGE_HEIGHT}> -quality 85 \"${tempOutput}.jpg\"`, { stdio: \"ignore\", })",
-    "resizeImageIfNeeded fs.readFileSync(`${tempOutput}.jpg`)",
-    "resizeImageIfNeeded fs.readFileSync(`${tempOutput}.png`)",
-    "resizeImageIfNeeded fs.readFileSync(tempOutput)",
-    "resizeImageIfNeeded fs.unlinkSync(`${tempOutput}.jpg`)",
-    "resizeImageIfNeeded fs.unlinkSync(`${tempOutput}.png`)",
-    "resizeImageIfNeeded fs.unlinkSync(tempInput)",
-    "resizeImageIfNeeded fs.unlinkSync(tempOutput)",
-    "resizeImageIfNeeded fs.writeFileSync(tempInput, buffer)"
-  ],
-  "src/utils/image-resize.ts": [
-    "resolveImageWorkerPath fs.existsSync(bundledWorkerPath)",
-    "resolveImageWorkerPath fs.existsSync(sourceWorkerPath)"
   ],
   "src/utils/process-liveness.ts": [
     "getProcessCommand child_process.execFileSync(\"ps\", [\"-p\", String(pid), \"-o\", \"command=\"], { encoding: \"utf-8\", timeout: 1000, stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })",
@@ -886,9 +763,6 @@
   ],
   "src/websocket/listener/interrupted-turn-storage.ts": [
     "writeInterruptedTurnRecordFile fs.writeFileSync(temporary, JSON.stringify(record), { mode: 0o600, flush: true, })"
-  ],
-  "src/websocket/listener/memfs-sync.ts": [
-    "removeRefusedCheckout child_process.execFileSync(\"git\", [\"-C\", checkout, \"remote\", \"get-url\", \"origin\"], { encoding: \"utf8\", timeout: 5000, stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })"
   ],
   "src/websocket/listener/org-credentials.ts": [
     "readFallback fs.existsSync(path)",

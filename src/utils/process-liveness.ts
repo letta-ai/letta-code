@@ -36,8 +36,10 @@ function buildStartTimeCommand(pid: number): {
         command: "powershell",
         args: [
           "-NoProfile",
+          "-NonInteractive",
+          "-NoLogo",
           "-Command",
-          `(Get-Process -Id ${pid}).StartTime.ToFileTimeUtc()`,
+          `[System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToFileTimeUtc()`,
         ],
       }
     : {

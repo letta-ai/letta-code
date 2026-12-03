@@ -35,14 +35,14 @@ export function getDeviceType(p: NodeJS.Platform = platform()): string {
   }
 }
 
-function getGitInfo(cwd?: string): {
+async function getGitInfo(cwd?: string): Promise<{
   isGitRepo: boolean;
   branch?: string;
   recentCommits?: string;
   status?: string;
   gitUser?: string;
-} {
-  const git = gatherGitContextSnapshot({
+}> {
+  const git = await gatherGitContextSnapshot({
     cwd,
     recentCommitLimit: 3,
     recentCommitFormat: "%h %s (%an)",
@@ -121,9 +121,9 @@ ${shellLine}
 `;
 }
 
-export function buildSessionContext(
+export async function buildSessionContext(
   options?: BuildSessionContextOptions,
-): string {
+): Promise<string> {
   try {
     const cwd = options?.cwd ?? process.cwd();
     const source = options?.source ?? "interactive-cli";
@@ -155,7 +155,7 @@ export function buildSessionContext(
       } catch {}
     }
 
-    const gitInfo = getGitInfo(cwd);
+    const gitInfo = await getGitInfo(cwd);
 
     let context = `${SYSTEM_REMINDER_OPEN}
 This is an automated message providing context about the user's environment.
