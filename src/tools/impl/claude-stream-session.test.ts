@@ -24,7 +24,11 @@ afterEach(() => {
 
 describe("Claude stream sessions", () => {
   test("launches unattended subagents with bypassed permissions", async () => {
-    const args = buildClaudeStreamArgs({ sessionId: SESSION_ID });
+    const args = buildClaudeStreamArgs({
+      sessionId: SESSION_ID,
+      reasoningEffort: "max",
+    });
+    expect(args[args.indexOf("--effort") + 1]).toBe("max");
     expect(args).toContain("--permission-mode");
     expect(args[args.indexOf("--permission-mode") + 1]).toBe(
       "bypassPermissions",

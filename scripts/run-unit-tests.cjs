@@ -135,7 +135,7 @@ function readSelectionShas() {
     return { baseSha, headSha };
   }
 
-  if (process.env.GITHUB_EVENT_NAME !== "pull_request") {
+  if (process.env.CI_FULL_UNIT === "true" || process.env.GITHUB_EVENT_NAME !== "pull_request") {
     return null;
   }
   if (!process.env.GITHUB_EVENT_PATH) {

@@ -79,6 +79,7 @@ export interface ClaudeTurnOptions
   cwd: string;
   skillRoots?: string[];
   model?: string;
+  reasoningEffort?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
   resumeSessionId?: string;

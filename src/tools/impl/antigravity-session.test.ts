@@ -76,7 +76,12 @@ lines.on("line", (line) => {
       result(id, {agentInfo: {version: process.env.TEST_AGY_VERSION}, agentCapabilities: {sessionCapabilities: {close: {}}}});
       break;
     case "authenticate": result(id); break;
-    case "session/new": result(id, {sessionId}); break;
+    case "session/new":
+      result(id, {sessionId, configOptions: [{id: "thought_level", category: "thought_level", type: "select"}]});
+      break;
+    case "session/set_config_option":
+      send({id, error: {code: -32602, message: "Thinking level " + params.value + " is not offered"}});
+      break;
     case "session/prompt": {
       const prompt = params.prompt[0].text;
       if (prompt === "steer") {
@@ -161,6 +166,32 @@ test.skipIf(process.platform === "win32")(
       );
       expect(allowed.success).toBe(true);
       expect(allowed.report).toBe("Linux");
+    }),
+);
+
+test.skipIf(process.platform === "win32")(
+  "returns Antigravity's effort rejection before announcing the session",
+  async () =>
+    withFakeAgy(async (cwd, env) => {
+      let started = false;
+      const result = await runAntigravityTurn(
+        {
+          cwd,
+          parentAgentId: "owner",
+          prompt: "hold",
+          reasoningEffort: "bogus-effort",
+          onStarted: () => {
+            started = true;
+          },
+        },
+        env,
+        {},
+      );
+      expect(result).toMatchObject({
+        success: false,
+        error: "Thinking level bogus-effort is not offered",
+      });
+      expect(started).toBe(false);
     }),
 );
 

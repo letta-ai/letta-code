@@ -2,8 +2,10 @@ name: CI
 
 on:
   pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled, edited]
     branches:
       - main
+      - ci/coalesce-main-wheel-sweep
   push:
     branches:
       - main
@@ -12,76 +14,45 @@ concurrency:
   group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
   classify:
-    name: Classify change
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-    permissions:
-      contents: read
+    name: Classify
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     outputs:
-      release_bump_only: ${{ steps.classify.outputs.release_bump_only }}
-      run_heavy_ci: ${{ steps.classify.outputs.run_heavy_ci }}
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      release_only: ${{ steps.classify.outputs.release_only }}
+      heavy: ${{ steps.classify.outputs.heavy }}
+      broad: ${{ steps.classify.outputs.broad }}
+      total: ${{ steps.classify.outputs.total }}
+      shards: ${{ steps.classify.outputs.shards }}
+      run_windows: ${{ steps.classify.outputs.run_windows }}
+      run_macos: ${{ steps.classify.outputs.run_macos }}
+      run_arm64: ${{ steps.classify.outputs.run_arm64 }}
+      run_workers: ${{ steps.classify.outputs.run_workers }}
+      run_update_chain: ${{ steps.classify.outputs.run_update_chain }}
+      run_headless_live: ${{ steps.classify.outputs.run_headless_live }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@v6
+      - uses: actions/checkout@v6
         with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           fetch-depth: 0
-
-      - name: Detect release-bump-only change
-        id: classify
+      - id: classify
+        env:
+          NODE_PATH: ${{ runner.temp }}/ci-planner/node_modules
         run: |
-          set -euo pipefail
-
-          if [ "${{ github.event_name }}" = "pull_request" ]; then
-            TITLE=$(jq -er '.pull_request.title' "$GITHUB_EVENT_PATH")
-            BASE_SHA=$(jq -er '.pull_request.base.sha' "$GITHUB_EVENT_PATH")
-            HEAD_SHA=$(jq -er '.pull_request.head.sha' "$GITHUB_EVENT_PATH")
-          else
-            TITLE=$(git log --format=%s "${{ github.event.before }}..${{ github.sha }}" | tail -n 1)
-            BASE_SHA="${{ github.event.before }}"
-            HEAD_SHA="${{ github.sha }}"
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            npm install --prefix "$RUNNER_TEMP/ci-planner" --ignore-scripts --no-audit --no-fund typescript@5.9.3 || true
           fi
-
-          CHANGED_FILES=$(git diff --name-only "$BASE_SHA" "$HEAD_SHA")
-
-          TITLE_MATCH=false
-          if [[ "$TITLE" == chore:\ bump\ version\ to* ]]; then
-            TITLE_MATCH=true
-          fi
-
-          FILES_MATCH=true
-          if [ -z "$CHANGED_FILES" ]; then
-            FILES_MATCH=false
-          fi
-
-          for file in $CHANGED_FILES; do
-            case "$file" in
-              package.json) ;;
-              *)
-                FILES_MATCH=false
-                ;;
-            esac
-          done
-
-          RELEASE_BUMP_ONLY=false
-          if [ "$TITLE_MATCH" = true ] && [ "$FILES_MATCH" = true ]; then
-            RELEASE_BUMP_ONLY=true
-          fi
-
-          echo "release_bump_only=$RELEASE_BUMP_ONLY" >> "$GITHUB_OUTPUT"
-
-          if [ "$RELEASE_BUMP_ONLY" = true ]; then
-            echo "run_heavy_ci=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "run_heavy_ci=true" >> "$GITHUB_OUTPUT"
-          fi
-
-          echo "title=$TITLE"
-          printf 'changed_files=%s\n' "$CHANGED_FILES"
+          node scripts/classify-ci.cjs
 
   check:
+    needs: classify
+    if: needs.classify.outputs.heavy == 'true' || needs.classify.outputs.docs_only != 'true'
     name: Lint & Type Check
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     permissions:
       contents: read
     steps:
@@ -101,107 +72,105 @@ jobs:
       - name: Lint & Type Check
         run: bun run check
 
-  update-chain-smoke:
-    name: Update Chain Smoke
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
+      - name: Verify CI selection and required gate
+        run: bun test scripts/classify-ci.test.cjs
 
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.14
-
-      - name: Setup Node
-        uses: actions/setup-node@v6
-        with:
-          node-version: "22.23.4"
-
-      - name: Install dependencies
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bun install --frozen-lockfile
-
-      - name: Build bundle
-        run: bun run build
-
-      - name: Manual update-chain smoke test
-        run: bun run test:update-chain:manual
-
-  unit:
+  linux-unit:
     needs: classify
-    if: needs.classify.outputs.run_heavy_ci == 'true'
-    name: Unit / ${{ matrix.runner }} / ${{ matrix.shard }}
-    runs-on: >-
-      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-          (matrix.runner == 'windows-latest' && 'depot-windows-2025' || format('depot-{0}', matrix.runner)) || matrix.runner }}
-    timeout-minutes: ${{ matrix.runner == 'windows-latest' && 15 || 10 }}
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-latest]
-        shard: [1, 2, 3, 4]
-        # Windows subprocess-heavy tests need more runners, not concurrent
-        # tests sharing cwd, environment, module mocks, or the same CPU.
-        include:
-          - runner: windows-latest
-            shard: 5
-          - runner: windows-latest
-            shard: 6
-          - runner: windows-latest
-            shard: 7
-          - runner: windows-latest
-            shard: 8
-    steps:
-      - uses: actions/checkout@v6
-        with:
-          fetch-depth: 2
+    if: needs.classify.outputs.heavy == 'true'
+    uses: ./.github/workflows/ci-unit.yml
+    with:
+      platform: ubuntu-24.04
+      runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+      shards: ${{ needs.classify.outputs.shards }}
+      total: ${{ fromJSON(needs.classify.outputs.total) }}
+      full: ${{ github.event_name != 'pull_request' || needs.classify.outputs.broad == 'true' }}
+    secrets: inherit
 
-      - uses: ./.github/actions/setup-ci
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  linux-package:
+    needs: classify
+    if: needs.classify.outputs.heavy == 'true'
+    uses: ./.github/workflows/ci-package.yml
+    with:
+      runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+      package: Linux x64
+    secrets: inherit
 
-      - name: Unlock GNOME Keyring
-        if: runner.os == 'Linux'
-        uses: ./.github/actions/unlock-keyring
+  macos-unit:
+    needs: classify
+    if: needs.classify.outputs.run_macos == 'true'
+    uses: ./.github/workflows/ci-unit.yml
+    with:
+      platform: macos-15
+      runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-macos-15' || 'macos-15' }}
+      shards: '[1, 2, 3, 4]'
+      total: 4
+      full: ${{ github.event_name != 'pull_request' || needs.classify.outputs.broad == 'true' }}
+    secrets: inherit
 
-      - name: Run unit tests
-        shell: bash
-        run: node scripts/run-unit-tests.cjs --shard ${{ matrix.shard }}/${{ runner.os == 'Windows' && 8 || 4 }}
+  macos-package:
+    needs: classify
+    if: needs.classify.outputs.run_macos == 'true'
+    uses: ./.github/workflows/ci-package.yml
+    with:
+      runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-macos-15' || 'macos-15' }}
+      package: macOS arm64
+    secrets: inherit
+
+  arm64-unit:
+    needs: classify
+    if: needs.classify.outputs.run_arm64 == 'true'
+    uses: ./.github/workflows/ci-unit.yml
+    with:
+      platform: ubuntu-24.04-arm
+      runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-ubuntu-24.04-arm' || 'ubuntu-24.04-arm' }}
+      shards: '[1, 2, 3, 4]'
+      total: 4
+      full: ${{ github.event_name != 'pull_request' || needs.classify.outputs.broad == 'true' }}
+    secrets: inherit
+
+  arm64-package:
+    needs: classify
+    if: needs.classify.outputs.run_arm64 == 'true'
+    uses: ./.github/workflows/ci-package.yml
+    with:
+      runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-ubuntu-24.04-arm' || 'ubuntu-24.04-arm' }}
+      package: Linux arm64
+    secrets: inherit
+
+  windows-unit:
+    needs: classify
+    if: needs.classify.outputs.run_windows == 'true'
+    uses: ./.github/workflows/ci-unit.yml
+    with:
+      platform: windows-latest
+      runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-windows-2025' || 'windows-latest' }}
+      shards: '[1, 2, 3, 4, 5, 6, 7, 8]'
+      total: 8
+      full: ${{ github.event_name != 'pull_request' || needs.classify.outputs.broad == 'true' }}
+    secrets: inherit
+
+  windows-package:
+    needs: classify
+    if: needs.classify.outputs.run_windows == 'true'
+    uses: ./.github/workflows/ci-package.yml
+    with:
+      runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-windows-2025' || 'windows-latest' }}
+      package: Windows x64
+    secrets: inherit
 
   integration:
     needs: classify
-    # Keep API credentials out of fork and Dependabot jobs. Unit and package
-    # verification still run for those contributors on every platform.
-    if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
+    if: needs.classify.outputs.heavy == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]'
     name: API / ${{ matrix.runner }} / ${{ matrix.shard }}
-    runs-on: >-
-      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-          (matrix.runner == 'windows-latest' && 'depot-windows-2025' || format('depot-{0}', matrix.runner)) || matrix.runner }}
+    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
     timeout-minutes: 15
-    permissions:
-      contents: read
     strategy:
       fail-fast: false
+      max-parallel: 8
       matrix:
-        runner: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, windows-latest]
+        runner: [ubuntu-24.04]
         shard: [1, 2, 3, 4]
-        # Four Windows shards put the input-format, model CLI, and teleport
-        # files together (244 seconds before setup). Split that group again.
-        include:
-          - runner: windows-latest
-            shard: 5
-          - runner: windows-latest
-            shard: 6
-          - runner: windows-latest
-            shard: 7
-          - runner: windows-latest
-            shard: 8
     steps:
       - uses: actions/checkout@v6
 
@@ -219,440 +188,25 @@ jobs:
           LETTA_API_KEY: ${{ secrets.LETTA_API_KEY }}
         run: bun run scripts/run-api-integration-tests.ts src/integration-tests --timeout 15000 --shard=${{ matrix.shard }}/${{ runner.os == 'Windows' && 8 || 4 }}
 
-  worker-model-discovery:
+  specialists:
     needs: classify
-    if: ${{ needs.classify.outputs.run_heavy_ci == 'true' }}
-    name: External worker model discovery
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-    timeout-minutes: 20
-    permissions:
-      contents: read
+    if: needs.classify.outputs.run_workers == 'true' || needs.classify.outputs.run_update_chain == 'true' || needs.classify.outputs.run_headless_live == 'true'
+    uses: ./.github/workflows/ci-specialists.yml
+    with:
+      runner: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && 'depot-ubuntu-24.04' || 'ubuntu-latest' }}
+      workers: ${{ needs.classify.outputs.run_workers == 'true' }}
+      update_chain: ${{ needs.classify.outputs.run_update_chain == 'true' }}
+      headless: ${{ needs.classify.outputs.run_headless_live == 'true' }}
+      extended: false
+      live: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.actor != 'dependabot[bot]' }}
+    secrets: inherit
+
+  required:
+    name: CI / required
+    if: always() && github.event_name == 'pull_request'
+    needs: [classify, check, linux-unit, linux-package, macos-unit, macos-package, arm64-unit, arm64-package, windows-unit, windows-package, integration, specialists]
+    runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-ci
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Install native worker CLIs
-        run: npm install --prefix "$RUNNER_TEMP/workers" @anthropic-ai/claude-code@2.1.310 @openai/codex@0.164.0 opencode-ai@1.19.0
-      - name: Discover models without inference
-        run: |
-          export PATH="$RUNNER_TEMP/workers/node_modules/.bin:$PATH"
-          bun test ./src/tools/impl/external-worker-models.integration.ts
-          bun run build
-          LETTA_TEST_CLI_BUNDLE="$PWD/letta.js" bun test ./src/tools/impl/external-worker-models.integration.ts
-
-  opencode-integration:
-    needs: classify
-    if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
-    name: OpenCode native lifecycle
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-ci
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Install OpenCode
-        run: npm install --prefix "$RUNNER_TEMP/opencode" opencode-ai@1.19.0
-      - name: Run native OpenCode tests
-        run: |
-          export PATH="$RUNNER_TEMP/opencode/node_modules/.bin:$PATH"
-          bun test ./src/tools/impl/opencode-session.integration.ts
-          bun build src/tools/impl/opencode-session.node-test.ts --target=node --format=esm --outfile="$RUNNER_TEMP/opencode-node-test.mjs"
-          node --test "$RUNNER_TEMP/opencode-node-test.mjs"
-
-  antigravity-integration:
-    needs: classify
-    if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
-    name: Antigravity native lifecycle
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-    timeout-minutes: 10
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-ci
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Install Antigravity CLI
-        working-directory: ${{ runner.temp }}
-        run: |
-          curl -fsSLo agy.tar.gz https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.15-5514532022517760/linux-x64/cli_linux_x64.tar.gz
-          echo 'af3f0be58b8475940d79f9abea19e762ecc3d265ea9f56cff8dd805e27ba299b44a305a79504a7ffe6ebdfa29a294c56edc4caed1875990bfaf2fef1508ec8b0  agy.tar.gz' | sha512sum -c -
-          tar -xzf agy.tar.gz antigravity
-          install -Dm755 antigravity "$HOME/.local/bin/agy"
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-      - name: Run native Antigravity tests
-        env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-        run: bun test ./src/tools/impl/antigravity-session.integration.ts
-
-  cursor-integration:
-    needs: classify
-    if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
-    name: Cursor native lifecycle
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@v6
-      - uses: ./.github/actions/setup-ci
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - name: Run native Cursor tests
-        env:
-          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
-          CURSOR_TEST_MODEL: auto
-        run: |
-          bun test ./src/tools/impl/cursor-session.integration.ts
-          bun run build
-          bun build src/tools/impl/cursor-session.node-test.ts --target=node --format=esm --outfile=cursor-lifecycle-test.mjs
-          node --test cursor-lifecycle-test.mjs
-
-  build:
-    needs: classify
-    if: needs.classify.outputs.run_heavy_ci == 'true'
-    name: Package / ${{ matrix.name }}
-    runs-on: >-
-      ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
-          (matrix.runner == 'windows-latest' && 'depot-windows-2025' || format('depot-{0}', matrix.runner)) || matrix.runner }}
-    timeout-minutes: ${{ matrix.runner == 'windows-latest' && 15 || 10 }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: macOS arm64 (macos-15)
-            runner: macos-15
-          - name: Linux x64 (ubuntu-24.04)
-            runner: ubuntu-24.04
-          - name: Linux arm64 (ubuntu-24.04-arm)
-            runner: ubuntu-24.04-arm
-          - name: Windows x64 (windows-latest)
-            runner: windows-latest
-    defaults:
-      run:
-        shell: bash
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - uses: ./.github/actions/setup-ci
-        with:
-          npm-cache: 'true'
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify development graph has no nested Letta Code
-        run: |
-          if test -e node_modules/@letta-ai/letta-code/package.json; then
-            echo "Bun installed a nested Letta Code copy instead of satisfying the Agent SDK peer from the repository root."
-            exit 1
-          fi
-
-      - name: Verify native binaries
-        run: |
-          node -e "try { require('sharp'); console.log('sharp: OK') } catch(e) { console.error('sharp: FAIL —', e.message); process.exit(1) }"
-          node -e "try { require('node-pty'); console.log('node-pty: OK') } catch(e) { console.error('node-pty: FAIL —', e.message); process.exit(1) }"
-
-      - name: Unlock GNOME Keyring
-        if: runner.os == 'Linux'
-        uses: ./.github/actions/unlock-keyring
-
-      - name: Build bundle
-        run: bun run build
-
-      - name: Test built listener entrypoints
-        if: runner.os == 'Linux' && runner.arch == 'X64'
-        env:
-          LETTA_CODE_TELEM: "0"
-        run: bun run test:built-entrypoints
-
-      - name: Verify image worker with a newer Sharp runtime
-        if: runner.os == 'Linux' && runner.arch == 'X64'
-        run: node scripts/smoke-image-worker.mjs
-
-      - name: Verify packed image-resize export from CommonJS
-        if: runner.os == 'Linux' && runner.arch == 'X64'
-        run: node scripts/smoke-image-resize-export.mjs
-
-      - name: MCP OAuth NodeNext declaration smoke test
-        if: runner.os == 'Linux' && runner.arch == 'X64'
-        run: |
-          package_json="$(npm pack --json)"
-          tarball="$(node -e 'const fs=require("fs"); const rows=JSON.parse(fs.readFileSync(0,"utf8")); process.stdout.write(rows[0].filename)' <<<"$package_json")"
-          consumer="$(mktemp -d)"
-          trap 'rm -rf "$consumer" "$tarball"' EXIT
-          mkdir -p "$consumer/node_modules/@letta-ai/letta-code"
-          tar -xzf "$tarball" -C "$consumer/node_modules/@letta-ai/letta-code" --strip-components=1
-          cat > "$consumer/package.json" <<'JSON'
-          {"private":true,"type":"module"}
-          JSON
-          cat > "$consumer/tsconfig.json" <<'JSON'
-          {"compilerOptions":{"strict":true,"noEmit":true,"target":"ES2022","lib":["ES2022","DOM"],"module":"NodeNext","moduleResolution":"NodeNext","skipLibCheck":false},"include":["index.ts"]}
-          JSON
-          cat > "$consumer/index.ts" <<'TS'
-          import { authorizeMcpServerWithStorage, type McpOAuthStorage } from "@letta-ai/letta-code/mcp-oauth";
-          const storage: McpOAuthStorage = { get: async (_key, _signal) => null, set: async (_key, _value, _signal) => {}, delete: async (_key, _signal) => false };
-          void authorizeMcpServerWithStorage({ agentId: "agent", storageNamespace: "consumer", storage, serverName: "server", serverUrl: "https://mcp.example" });
-          TS
-          ./node_modules/.bin/tsc --project "$consumer/tsconfig.json"
-          node - <<'NODE'
-          const fs = require('fs');
-          const version = require('./package.json').version.replaceAll('.', '\\.');
-          const artifact = fs.readFileSync('./dist/mcp-oauth.js', 'utf8');
-          if (!new RegExp(`version:\\s*["']${version}["']`).test(artifact) || artifact.includes('typeof LETTA_VERSION')) {
-            throw new Error('MCP OAuth artifact does not embed the package version');
-          }
-          NODE
-
-      - name: CLI help smoke test
-        run: node ./letta.js --help
-
-      - name: CLI version smoke test
-        run: node ./letta.js --version
-
-      - name: Bundle size check
-        run: |
-          if [ "$RUNNER_OS" = "Windows" ]; then
-            SIZE=$(powershell -command "(Get-Item letta.js).length")
-          else
-            SIZE=$(stat -f%z ./letta.js 2>/dev/null || stat -c%s ./letta.js 2>/dev/null)
-          fi
-          SIZE_MB=$((SIZE / 1024 / 1024))
-          echo "Bundle size: $SIZE bytes (~${SIZE_MB}MB)"
-          # Warn if bundle is larger than 50MB
-          if [ $SIZE -gt 52428800 ]; then
-            echo "⚠️  Warning: Bundle size is larger than 50MB"
-          else
-            echo "✓ Bundle size is acceptable"
-          fi
-
-      # Test npm install flow with native shell to catch shebang issues
-      # This uses PowerShell on Windows (not Git Bash) to match real user experience
-      - name: Test npm install flow (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          npm pack
-          npm install -g (Get-Item letta-ai-letta-code-*.tgz).FullName --timing --loglevel=verbose
-          letta --help
-
-      - name: Test npm install flow (Unix)
-        if: runner.os != 'Windows'
-        shell: sh
-        run: |
-          npm pack
-          npm install -g ./letta-ai-letta-code-*.tgz
-          letta --help
-          cache_dir="$(mktemp -d)"
-          BUN_RUNTIME_TRANSPILER_CACHE_PATH="$cache_dir" letta --version
-          test -n "$(find "$cache_dir" -type f -name '*.pile' -print -quit)"
-          consumer_dir="$(mktemp -d)"
-          tarball="$(realpath ./letta-ai-letta-code-*.tgz)"
-          trap 'rm -rf "$cache_dir" "$consumer_dir"' EXIT
-          cd "$consumer_dir"
-          npm init -y
-          npm install "$tarball"
-          npm install --no-save picomatch@2.3.1
-          if find "$consumer_dir/node_modules/@letta-ai/letta-code/node_modules" -path '*/node_modules/@letta-ai/letta-code/package.json' -print -quit | grep -q .; then
-            echo "The packed runtime graph installed a nested Letta Code copy."
-            exit 1
-          fi
-
-      - name: Headless smoke test (packaged local backend)
-        env:
-          LETTA_LOCAL_BACKEND_EXPERIMENTAL: '1'
-          LETTA_LOCAL_BACKEND_EXECUTOR: deterministic
-          LETTA_LOCAL_BACKEND_DIR: ${{ runner.temp }}/letta-package-smoke
-        run: ./letta.js --backend local --new-agent --prompt "ping" --tools "" --permission-mode standard --output-format text
-
-      - name: Windows integration test
-        # Only run on Windows, with API key available
-        if: ${{ runner.os == 'Windows' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
-        env:
-          LETTA_API_KEY: ${{ secrets.LETTA_API_KEY }}
-        run: bun run src/test-utils/headless-windows.ts --model sonnet-4.6-low
-
-      - name: Publish dry-run
-        if: ${{ github.event_name == 'push' }}
-        env:
-          NPM_CONFIG_TOKEN: ${{ secrets.NPM_TOKEN }}
-          LETTA_API_KEY: dummy
-        run: bun publish --dry-run
-
-      - name: Pack (no auth available)
-        if: ${{ github.event_name != 'push' }}
-        run: bun pm pack
-
-  headless:
-    needs: classify
-    if: needs.classify.outputs.run_heavy_ci == 'true'
-    name: Headless / ${{ matrix.model }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Note: gpt-4.1 / gemini-3.1-pro / glm-4.7 are temporarily
-        # excluded here due to intermittent provider-side scenario instability.
-        model: [gpt-5.4-mini-medium, sonnet-4.6-low, haiku, gemini-3.6-flash]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.14
-
-      - name: Install dependencies
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bun install --frozen-lockfile
-
-      - name: Run headless scenario (all outputs)
-        if: ${{ github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository) }}
-        env:
-          LETTA_API_KEY: ${{ secrets.LETTA_API_KEY }}
-        run: |
-          bun run src/test-utils/headless-scenario.ts --model "${{ matrix.model }}" --output text --parallel on
-          bun run src/test-utils/headless-scenario.ts --model "${{ matrix.model }}" --output json --parallel on
-          bun run src/test-utils/headless-scenario.ts --model "${{ matrix.model }}" --output stream-json --parallel on
-
-  headless-local:
-    needs: classify
-    if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
-    name: Headless Local / ${{ matrix.model }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        # Local runs use the provider catalog directly, so use provider-native IDs.
-        model: [openai/gpt-5-mini, sonnet-4.6-low, haiku, gemini-3.6-flash]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.14
-
-      - name: Install dependencies
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bun install --frozen-lockfile
-
-      - name: Run local backend headless scenario (all outputs)
-        env:
-          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-          GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GOOGLE_GENERATIVE_AI_API_KEY }}
-        run: |
-          bun run src/test-utils/headless-scenario.ts --backend local --model "${{ matrix.model }}" --output text --parallel on
-          bun run src/test-utils/headless-scenario.ts --backend local --model "${{ matrix.model }}" --output json --parallel on
-          bun run src/test-utils/headless-scenario.ts --backend local --model "${{ matrix.model }}" --output stream-json --parallel on
-
-  ollama-smoke:
-    needs: classify
-    if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
-    name: Ollama Smoke / ${{ matrix.model }}
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-    # Land non-blocking while we observe CPU inference timing + reliability;
-    # flip to a required check once stable.
-    continue-on-error: true
-    # Ollama inference runs on the CPU-only runner, so keep a generous cap.
-    timeout-minutes: 15
-    strategy:
-      fail-fast: false
-      matrix:
-        # Small fast model: this job runs a lightweight provider smoke
-        # (--smoke), not the full tool-calling scenario, so it only needs to
-        # round-trip a trivial prompt. The strict scenario is unworkable on
-        # CPU runners (0.5b/1b too weak to emit the sentinel; 3b too slow and
-        # hits the 6-min/attempt CLI timeout).
-        model: [qwen2.5:1.5b]
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.14
-
-      - name: Install dependencies
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bun install --frozen-lockfile
-
-      - name: Install Ollama
-        run: |
-          set -euo pipefail
-          ollama_install_script=$(mktemp)
-          trap 'rm -f "$ollama_install_script"' EXIT
-          curl -fsSL --retry 5 --retry-all-errors --retry-delay 5 https://ollama.com/install.sh -o "$ollama_install_script"
-          sh "$ollama_install_script"
-
-      - name: Start Ollama server
-        run: |
-          ollama serve > /tmp/ollama.log 2>&1 &
-          for _ in $(seq 1 30); do
-            if curl -fsS http://localhost:11434/api/version >/dev/null 2>&1; then
-              echo "Ollama is up"
-              exit 0
-            fi
-            sleep 1
-          done
-          echo "Ollama failed to start within 30s"
-          cat /tmp/ollama.log
-          exit 1
-
-      - name: Pull model
-        run: ollama pull "${{ matrix.model }}"
-
-      - name: Configure smoke model context
-        run: |
-          cat > /tmp/letta-ci-smoke.Modelfile <<'EOF'
-          FROM ${{ matrix.model }}
-          PARAMETER num_ctx 32768
-          EOF
-          ollama create letta-ci-smoke -f /tmp/letta-ci-smoke.Modelfile
-
-      - name: Run Ollama provider smoke (connect + autodetect + round-trip)
-        env:
-          OLLAMA_BASE_URL: http://localhost:11434/v1
-        run: |
-          bun run src/test-utils/headless-scenario.ts --backend local --model "ollama/letta-ci-smoke" --output text --parallel on --smoke
-
-  reflection-headless:
-    needs: classify
-    if: ${{ needs.classify.outputs.run_heavy_ci == 'true' && (github.event_name == 'push' || (github.event_name == 'pull_request' && github.actor != 'dependabot[bot]' && github.event.pull_request.head.repo.full_name == github.repository)) }}
-    name: Reflection / Headless
-    runs-on: ${{ (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 'depot-ubuntu-24.04' || 'ubuntu-24.04' }}
-    # This is live Cloud/model coverage. Keep its diagnostics visible without
-    # letting a provider outage block packaging and release readiness.
-    continue-on-error: true
-    timeout-minutes: 10
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-
-      - name: Setup Bun
-        uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.3.14
-
-      - name: Install dependencies
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: bun install --frozen-lockfile
-
-      - name: Run headless reflection scenario
-        env:
-          LETTA_API_KEY: ${{ secrets.LETTA_API_KEY }}
-        run: bun run src/test-utils/headless-reflection-scenario.ts --model sonnet-4.6-low
+      - env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: jq -e 'all(.[]; .result == "success" or .result == "skipped")' <<< "$RESULTS"

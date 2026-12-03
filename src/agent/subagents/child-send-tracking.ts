@@ -14,12 +14,22 @@ import {
 import type { resumeSubagentWriter } from "@/backend/api/subagents";
 import { buildAgentReference } from "@/cli/helpers/app-urls";
 import {
+  RemoteExecutionStopped,
   readConversationRuntimeStatus,
-  waitForAcceptedSuperRun,
+  type SuperRunWaitDeps,
 } from "@/headless-super-run-wait";
 import { getErrorMessage } from "@/utils/error";
-import { SubagentLifecycle, type SubagentRowStatus } from "./lifecycle";
-import { createRemoteIdleNotifier } from "./remote-turn-wait";
+import { addToMessageQueue } from "@/utils/message-queue-bridge";
+import {
+  resolveNotificationScope,
+  taskNotificationMessage,
+} from "@/utils/task-notifications";
+import {
+  SubagentLifecycle,
+  type SubagentLifecycleOptions,
+  type SubagentRowStatus,
+} from "./lifecycle";
+import { waitForRemoteTurn } from "./remote-turn-lifecycle";
 
 export interface ChildSubagentIdentity {
   name: string;
@@ -62,39 +72,15 @@ export interface TrackChildSendInput {
   prompt: string;
   parentScope: { agentId: string; conversationId: string };
   signal?: AbortSignal;
-  waitForRun?: (
-    receipt: EnqueueReceipt,
-    signal: AbortSignal,
-  ) => Promise<unknown>;
-}
-
-function isChildModelOutput(
-  message: Awaited<ReturnType<typeof listEnqueuedRunMessages>>[number],
-): boolean {
-  switch (message.message_type) {
-    case "assistant_message":
-      return typeof message.content === "string"
-        ? message.content.length > 0
-        : message.content.some(
-            (part) => part.type === "text" && part.text.length > 0,
-          );
-    case "reasoning_message":
-      return Boolean(message.reasoning);
-    case "tool_call_message":
-    case "approval_request_message":
-      return Boolean(message.tool_call);
-    default:
-      return false;
-  }
+  waitDeps?: SuperRunWaitDeps;
 }
 
 function followupLifecycle(
-  taskId: string,
+  options: SubagentLifecycleOptions,
   update?: TrackChildSendInput["persistRun"],
 ) {
   return new SubagentLifecycle({
-    taskId,
-    description: "Child conversation",
+    ...options,
     openStatusWriter: (initial) => {
       update?.({ status: initial });
       return (status, report) => update?.({ status, report });
@@ -105,24 +91,21 @@ function followupLifecycle(
 function waitForChildRun(
   receipt: EnqueueReceipt,
   signal: AbortSignal,
-  onIdle: (text: string, count: number) => void,
   lifecycle: SubagentLifecycle,
+  deps?: SuperRunWaitDeps,
 ) {
-  const backend = getBackend();
-  return waitForAcceptedSuperRun(receipt, signal, {
-    exact: getExactSuperRun,
-    run: (runId, readSignal) =>
-      backend.retrieveRun(runId, { signal: readSignal }),
-    messages: listEnqueuedRunMessages,
-    runtimeStatus: readConversationRuntimeStatus,
-    onIdle,
-    onProgress: async ([runId], readSignal) => {
-      if (!runId || lifecycle.status !== "starting") return;
-      const messages = await listEnqueuedRunMessages(runId, readSignal);
-      if (messages.some(isChildModelOutput))
-        lifecycle.handle({ type: "model_output" });
+  return waitForRemoteTurn(
+    receipt,
+    signal,
+    deps ?? {
+      exact: getExactSuperRun,
+      run: (runId, readSignal) =>
+        getBackend().retrieveRun(runId, { signal: readSignal }),
+      messages: listEnqueuedRunMessages,
+      runtimeStatus: readConversationRuntimeStatus,
     },
-  });
+    lifecycle,
+  );
 }
 
 export function trackPersistedChildSend(
@@ -131,17 +114,19 @@ export function trackPersistedChildSend(
 ): void {
   void writer.found.then(async (found) => {
     if (!found) return;
-    const lifecycle = followupLifecycle(receipt.super_run_id, writer.update);
+    const lifecycle = followupLifecycle(
+      { taskId: receipt.super_run_id, description: "Child conversation" },
+      writer.update,
+    );
     try {
-      const reply = await waitForChildRun(
-        receipt,
-        new AbortController().signal,
-        () => undefined,
-        lifecycle,
-      );
-      lifecycle.settle({ success: true, report: reply.text });
+      await waitForChildRun(receipt, new AbortController().signal, lifecycle);
     } catch (error) {
-      lifecycle.handle({ type: "error", error: getErrorMessage(error) });
+      lifecycle.settle({
+        success: false,
+        report: "",
+        error: getErrorMessage(error),
+        stopped: error instanceof RemoteExecutionStopped,
+      });
     }
   });
 }
@@ -169,28 +154,39 @@ export function trackChildSend(input: TrackChildSendInput): string {
     }),
   });
 
-  const lifecycle = followupLifecycle(subagentId, input.persistRun);
-  const onIdle = createRemoteIdleNotifier(subagentId, parentScope);
-  void (
-    input.waitForRun ??
-    ((receipt, signal) => waitForChildRun(receipt, signal, onIdle, lifecycle))
-  )(receipt, input.signal ?? new AbortController().signal).then(
-    (reply) => {
-      const report =
-        typeof reply === "object" &&
-        reply !== null &&
-        "text" in reply &&
-        typeof reply.text === "string"
-          ? reply.text
-          : undefined;
-      lifecycle.settle({ success: true, report: report ?? "" });
-      completeSubagent(subagentId, { success: true });
+  const scope = resolveNotificationScope(parentScope);
+  const lifecycle = followupLifecycle(
+    {
+      taskId: subagentId,
+      description: child.name,
+      onActive: () => updateSubagent(subagentId, { hasModelOutput: true }),
+      deliver: (notification) =>
+        addToMessageQueue({
+          kind: "task_notification",
+          ...scope,
+          ...taskNotificationMessage(notification),
+        }),
     },
+    input.persistRun,
+  );
+  lifecycle.onTerminal((outcome) => {
+    completeSubagent(
+      subagentId,
+      { success: outcome.status === "completed", error: outcome.error },
+      undefined,
+      lifecycle.assembledReport(),
+    );
+    lifecycle.deliverTerminal();
+  });
+
+  const signal = input.signal ?? new AbortController().signal;
+  void waitForChildRun(receipt, signal, lifecycle, input.waitDeps).catch(
     (error) => {
-      lifecycle.handle({ type: "error", error: getErrorMessage(error) });
-      completeSubagent(subagentId, {
+      lifecycle.settle({
         success: false,
+        report: "",
         error: getErrorMessage(error),
+        stopped: signal.aborted || error instanceof RemoteExecutionStopped,
       });
     },
   );

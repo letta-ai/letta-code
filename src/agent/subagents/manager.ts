@@ -54,6 +54,7 @@ import {
 } from "./ephemeral-subagent";
 import { launchSameComputerListenerSubagent } from "./listener-subagent-launch";
 import { allocateSubagentName } from "./names";
+import { SUBAGENT_REASONING_EFFORT_ENV } from "./reasoning-effort";
 import { collectRemoteTurnResult } from "./remote-turn-wait";
 import { NO_BASE_TOOL_SUBAGENT_TYPES } from "./subagent-conversation";
 import { resolveSubagentHarnessTools } from "./subagent-depth";
@@ -257,6 +258,7 @@ async function executeSubagent(
   clientMessageId?: string,
   cloudOptions?: AgentSandboxOptions,
   onSpawn?: () => void,
+  reasoningEffort?: string,
 ): Promise<SubagentResult> {
   const withModel = (result: SubagentResult): SubagentResult =>
     model ? { ...result, model } : result;
@@ -376,6 +378,10 @@ async function executeSubagent(
     delete childEnv[SUBAGENT_CLOUD_OPTIONS_ENV];
     if (cloudOptions)
       childEnv[SUBAGENT_CLOUD_OPTIONS_ENV] = JSON.stringify(cloudOptions);
+
+    delete childEnv[SUBAGENT_REASONING_EFFORT_ENV];
+    if (reasoningEffort !== undefined)
+      childEnv[SUBAGENT_REASONING_EFFORT_ENV] = reasoningEffort;
 
     const receipt = await launchSameComputerListenerSubagent({
       backend: activeBackend,
@@ -583,6 +589,7 @@ async function executeSubagent(
             clientMessageId,
             cloudOptions,
             onSpawn,
+            reasoningEffort,
           );
         }
       }
@@ -614,6 +621,7 @@ async function executeSubagent(
           clientMessageId,
           cloudOptions,
           onSpawn,
+          reasoningEffort,
         );
       }
 
@@ -723,6 +731,7 @@ async function executeSubagent(
           clientMessageId,
           cloudOptions,
           onSpawn,
+          reasoningEffort,
         );
       }
     }
@@ -758,6 +767,7 @@ async function spawnSubagentInContext(
   clientMessageId?: string,
   cloudOptions?: AgentSandboxOptions,
   onSpawn?: () => void,
+  reasoningEffort?: string | null,
 ): Promise<SubagentResult> {
   const launchActingUserId =
     actingUserId !== undefined
@@ -795,11 +805,14 @@ async function spawnSubagentInContext(
       resolvedParentConversationId = getConversationId() ?? undefined;
     } catch {}
   }
-  const { handle: parentModelHandle, agent: parentAgent } =
-    await getPrimaryAgentModelHandle({
-      agentId: resolvedParentAgentId,
-      conversationId: resolvedParentConversationId,
-    });
+  const {
+    handle: parentModelHandle,
+    agent: parentAgent,
+    reasoningEffort: parentEffort,
+  } = await getPrimaryAgentModelHandle({
+    agentId: resolvedParentAgentId,
+    conversationId: resolvedParentConversationId,
+  });
   const formatConfig = resolveSubagentConfigForMemoryFormat(
     config,
     resolvedParentAgentId
@@ -857,7 +870,17 @@ async function spawnSubagentInContext(
     } catch {}
   }
 
-  if ((forkedContext || type === "custom") && existingConversationId) {
+  const effectiveReasoningEffort =
+    reasoningEffort === null
+      ? !isDeployingExisting
+        ? parentEffort
+        : undefined
+      : reasoningEffort;
+  if (
+    (forkedContext ||
+      (type === "custom" && effectiveReasoningEffort === undefined)) &&
+    existingConversationId
+  ) {
     const forkAgentURL = existingAgentId
       ? buildAgentReference(existingAgentId, {
           conversationId: existingConversationId,
@@ -892,6 +915,7 @@ async function spawnSubagentInContext(
     clientMessageId,
     cloudOptions,
     onSpawn,
+    effectiveReasoningEffort,
   );
 }
 
