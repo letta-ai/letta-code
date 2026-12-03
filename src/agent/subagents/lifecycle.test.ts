@@ -8,13 +8,18 @@ const job = { id: "bash_3", label: "grep -r needle ." };
 
 function tracked(waitTimeoutMs?: number) {
   const notifications: string[] = [];
+  const rowStatuses: string[] = [];
   const lifecycle = new SubagentLifecycle({
     taskId: "task_1",
     description: "research",
     waitTimeoutMs,
+    openStatusWriter: (initial) => {
+      rowStatuses.push(initial);
+      return (status) => rowStatuses.push(status);
+    },
     deliver: (notification) => notifications.push(notification),
   });
-  return { lifecycle, notifications };
+  return { lifecycle, notifications, rowStatuses };
 }
 
 describe("subagent lifecycle", () => {
@@ -116,7 +121,8 @@ describe("subagent lifecycle", () => {
   });
 
   test("each wait gets its own timeout and expiry reports timed_out with the report", async () => {
-    const { lifecycle, notifications } = tracked(80);
+    const { lifecycle, notifications, rowStatuses } = tracked(80);
+    lifecycle.handle({ type: "model_output" });
     lifecycle.handle({ type: "background_changed", jobs: [job] });
     lifecycle.handle({ type: "turn_ended", text: "one" });
     await Bun.sleep(50);
@@ -128,9 +134,17 @@ describe("subagent lifecycle", () => {
     expect(lifecycle.outcome?.status).toBe("timed_out");
 
     lifecycle.deliverTerminal();
-    expect(notifications).toHaveLength(3);
-    expect(notifications[2]).toContain("<status>timed_out</status>");
-    expect(notifications[2]).toContain("<result>one\n\ntwo\n\n[Timed out");
-    expect(notifications[2]).toContain("The jobs were left running");
+    expect(rowStatuses).toEqual([
+      "starting",
+      "running",
+      "idle",
+      "running",
+      "idle",
+      "timed_out",
+    ]);
+    expect(notifications).toHaveLength(4);
+    expect(notifications[3]).toContain("<status>timed_out</status>");
+    expect(notifications[3]).toContain("<result>one\n\ntwo\n\n[Timed out");
+    expect(notifications[3]).toContain("The jobs were left running");
   });
 });

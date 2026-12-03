@@ -26,7 +26,7 @@ Use this skill to create JSON envs consumed by `/mods learn --env=<path>` or `bu
 5. Validate:
 
 ```bash
-bun src/skills/builtin/generating-mod-envs/scripts/validate-mod-env.ts path/to/env.json
+bun src/skills/builtin/letta/generating-mod-envs/scripts/validate-mod-env.ts path/to/env.json
 ```
 
 If this skill is installed outside the source tree, run the same script from this skill directory: `scripts/validate-mod-env.ts`.

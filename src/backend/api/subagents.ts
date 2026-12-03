@@ -1,15 +1,11 @@
 import { randomUUID } from "node:crypto";
+import type { SubagentRowStatus } from "@/agent/subagents/lifecycle";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { debugLog } from "@/utils/debug";
 import { apiRequest } from "./request";
 import { isCloudServerUrl } from "./server-url";
 
-export type PersistedSubagentStatus =
-  | "running"
-  | "idle"
-  | "completed"
-  | "failed"
-  | "stopped";
+export type PersistedSubagentStatus = SubagentRowStatus;
 
 export interface SubagentLinks {
   agent_id?: string | null;
@@ -18,7 +14,7 @@ export interface SubagentLinks {
 }
 
 interface SubagentUpdate extends SubagentLinks {
-  status: PersistedSubagentStatus;
+  status?: PersistedSubagentStatus;
   archived?: boolean;
   report?: string;
   run_start?: true;
@@ -39,10 +35,11 @@ export interface SubagentSpawn extends SubagentLinks {
   mcp_config: Record<string, unknown> | null;
   parent_agent_id: string;
   parent_conversation_id: string;
-  status: "running";
+  status: "starting";
 }
 
 interface SubagentRecord extends SubagentUpdate {
+  status: PersistedSubagentStatus;
   run_id?: string | null;
   subagent_id: string;
   description: string;
@@ -133,7 +130,9 @@ export function createSubagentWriter(
       signal: AbortSignal.timeout(15_000),
     },
   );
-  return subagentRunWriter(record, actingUserId, false);
+  const write = subagentRunWriter(record, actingUserId, false);
+  write({ status: input.status });
+  return write;
 }
 
 function subagentRunWriter(
@@ -164,12 +163,15 @@ function subagentRunWriter(
       );
     },
   );
-  update({
-    status: "running",
-    run_start: true,
-    ...(reopen ? { archived: false } : {}),
-  });
-  return update;
+  let first = true;
+  return (change) => {
+    update(
+      first
+        ? { ...change, run_start: true, ...(reopen && { archived: false }) }
+        : change,
+    );
+    first = false;
+  };
 }
 
 export function resumeSubagentWriter(

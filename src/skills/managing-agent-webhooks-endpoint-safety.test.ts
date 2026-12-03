@@ -7,11 +7,11 @@ import { fileURLToPath } from "node:url";
 import {
   buildAgentWebhookBasicAuthorization,
   validatedWebhookIngressUrl,
-} from "@/skills/builtin/managing-agent-webhooks/scripts/manage-agent-webhooks.mjs";
+} from "@/skills/builtin/letta/managing-agent-webhooks/scripts/manage-agent-webhooks.mjs";
 
 const SCRIPT_PATH = fileURLToPath(
   new URL(
-    "./builtin/managing-agent-webhooks/scripts/manage-agent-webhooks.mjs",
+    "./builtin/letta/managing-agent-webhooks/scripts/manage-agent-webhooks.mjs",
     import.meta.url,
   ),
 );

@@ -38,14 +38,16 @@ test(
   async () => {
     const fixture = trackedFixture();
     const queued: QueuedMessage[] = [];
-    const observedOutput: boolean[] = [];
+    const observedStatuses: string[] = [];
     spawnedTask = spawnBackgroundSubagentTask({
       subagentType: "claude-code",
       prompt: "research",
       description: "research",
       parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
-      observePersistedState: () => (state) =>
-        observedOutput.push(Boolean(state.hasModelOutput)),
+      openPersistence: () => (initial) => {
+        observedStatuses.push(initial);
+        return (status) => observedStatuses.push(status);
+      },
       deps: {
         addToMessageQueueImpl: (message) => queued.push(message),
         copyGitHubPullRequestTagsImpl: async () => undefined,
@@ -90,7 +92,7 @@ test(
     });
     await Bun.sleep(5);
 
-    expect(observedOutput).toContain(true);
+    expect(observedStatuses).toEqual(["starting", "running", "idle"]);
     expect(queued).toHaveLength(2);
     expect(queued.at(0)?.text).toContain("<status>active</status>");
     expect(queued.at(0)?.text).toContain("<seq>1</seq>");
@@ -119,6 +121,13 @@ test(
       backgroundTasks.get(taskId)?.completion ?? Promise.resolve(),
     );
 
+    expect(observedStatuses).toEqual([
+      "starting",
+      "running",
+      "idle",
+      "running",
+      "completed",
+    ]);
     expect(queued).toHaveLength(3);
     const terminal = queued[2]?.text ?? "";
     expect(terminal).toContain("<seq>3</seq>");

@@ -17,6 +17,7 @@ const showConfigScript = join(
   "src",
   "skills",
   "builtin",
+  "letta",
   "self-configuration",
   "scripts",
   "show_config.py",

@@ -6,6 +6,7 @@ import { ACTING_USER_ID_ENV } from "@/agent/acting-user";
 import { getConversationId } from "@/agent/context";
 import { resolveScopedMemoryDir } from "@/agent/memory-filesystem";
 import { buildParentMemoryNote } from "@/agent/parent-memory-note";
+import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import type { SubagentConfig, SubagentResult } from "@/agent/subagents";
 import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { getCurrentSubagentDepth } from "@/agent/subagents/subagent-depth";
@@ -109,9 +110,9 @@ export function resolveExternalCodingAgentSkillRoots(
       ? roots[0]
       : undefined);
   const memory = resolveScopedMemoryDir({ agentId: parentAgentId, env });
-  const skillRoots = repo
-    ? [join(repo, ".agents", "skills"), join(repo, ".skills")]
-    : [];
+  const skillRoots = [getSharedBuiltinSkillsDir()];
+  if (repo)
+    skillRoots.push(join(repo, ".agents", "skills"), join(repo, ".skills"));
   if (memory) {
     const skills = join(memory, "skills");
     if (statSync(skills, { throwIfNoEntry: false })?.isDirectory())
