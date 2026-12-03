@@ -1,15 +1,15 @@
 import { randomUUID } from "node:crypto";
 import {
   closeSync,
-  type Dirent,
+  type Dir,
   fsyncSync,
   mkdirSync,
   openSync,
-  readdirSync,
   readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { opendir } from "node:fs/promises";
 import { join } from "node:path";
 import { getServerUrl } from "@/backend/api/server-url";
 import type { TurnFinishedMessage } from "@/types/protocol_v2";
@@ -19,10 +19,7 @@ import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { toListenerConnection } from "./connection";
 import { acquireDurableFileLock } from "./durable-file-lock";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
-import {
-  emitProtocolV2Message,
-  type OutboundMessageDelivery,
-} from "./protocol-outbound";
+import { emitProtocolV2Message } from "./protocol-outbound";
 import { getConversationRuntimeKey } from "./runtime";
 import type { ListenerTransport } from "./transport";
 import type {
@@ -383,34 +380,6 @@ export function createTurnFinishedStore(
       return null;
     }
   };
-  const sweepExpiredRecords = (): void => {
-    let entries: Dirent[];
-    try {
-      entries = readdirSync(directory, { withFileTypes: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      throw error;
-    }
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-      const scope = decodeTurnFinishedScope(entry.name.slice(0, -5));
-      if (!scope) continue;
-      try {
-        withRecordLock(scope[0], scope[1], () => {
-          readPrunedRecord(scope[0], scope[1]);
-        });
-      } catch (error) {
-        debugWarn(
-          "recovery",
-          "Ignoring unreadable turn-finished record",
-          error,
-        );
-      }
-    }
-  };
-
-  sweepExpiredRecords();
-
   return {
     read,
     readOrThrow,
@@ -594,7 +563,7 @@ export function createTurnFinishedStore(
   };
 }
 
-const replayInFlight = new Set<string>();
+const replayInFlight = new WeakMap<object, Set<string>>();
 
 export type PreparedTurnFinished =
   | {
@@ -603,6 +572,30 @@ export type PreparedTurnFinished =
       terminal: PersistedTurnFinished;
     }
   | { kind: "ephemeral" };
+
+export async function sweepExpiredTurnFinished(
+  directory = defaultTurnFinishedDirectory(),
+  isCurrent = () => true,
+): Promise<void> {
+  let entries: Dir;
+  try {
+    entries = await opendir(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  const store = createTurnFinishedStore(directory, { lockAttempts: 1 });
+  let visited = 0;
+  for await (const entry of entries) {
+    if (!isCurrent()) break;
+    if (entry.isFile() && entry.name.endsWith(".json")) {
+      const scope = decodeTurnFinishedScope(entry.name.slice(0, -5));
+      if (scope) store.read(...scope);
+    }
+    if (++visited % 16 === 0)
+      await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
 
 export function getTurnFinishedOwner(
   runtime: ConversationRuntime,
@@ -676,70 +669,78 @@ function isEligibleOwner(
   return true;
 }
 
-function sendClaimedTerminal(
+function enqueueTerminal(
   socket: ListenerTransport,
   runtime: ConversationRuntime,
   connectionId: string,
   terminal: PersistedTurnFinished,
-): OutboundMessageDelivery {
-  return emitProtocolV2Message(
-    socket,
-    runtime,
-    terminal.message,
-    {
-      agent_id: runtime.agentId,
-      conversation_id: runtime.conversationId,
-    },
-    toListenerConnection(connectionId),
-    true,
-    { idempotencyKey: terminal.id },
-  );
-}
-
-function observeDefiniteDrop(params: {
-  delivery: OutboundMessageDelivery;
-  store: ReturnType<typeof createTurnFinishedStore>;
-  runtime: ConversationRuntime;
-  terminal: PersistedTurnFinished;
-  connectionId: string;
-}): void {
-  if (params.delivery.receipts.length === 0) {
-    try {
-      params.store.releaseClaim(
-        params.runtime.agentId,
-        params.runtime.conversationId,
-        params.terminal.id,
-        params.connectionId,
-      );
-    } catch (error) {
-      debugWarn(
-        "recovery",
-        "Failed to release undelivered terminal claim",
-        error,
-      );
-    }
-    return;
+  store: ReturnType<typeof createTurnFinishedStore>,
+  interruptedStore?: TerminalAuthorityStore,
+): void {
+  const connection = runtime.listener.connections.get(connectionId);
+  if (!connection) return;
+  let pending = replayInFlight.get(connection);
+  if (!pending) {
+    pending = new Set();
+    replayInFlight.set(connection, pending);
   }
-  void Promise.all(
-    params.delivery.receipts.map((receipt) => receipt.settlement),
-  )
-    .then((settlements) => {
-      if (settlements.every((settlement) => settlement === "dropped")) {
-        params.store.releaseClaim(
-          params.runtime.agentId,
-          params.runtime.conversationId,
-          params.terminal.id,
-          params.connectionId,
-        );
-      }
-    })
-    .catch((error) => {
-      debugWarn(
-        "recovery",
-        "Failed to reconcile terminal delivery claim",
-        error,
-      );
-    });
+  if (pending.has(terminal.id)) return;
+  pending.add(terminal.id);
+  let claimed = false;
+  try {
+    const delivery = emitProtocolV2Message(
+      socket,
+      runtime,
+      terminal.message,
+      { agent_id: runtime.agentId, conversation_id: runtime.conversationId },
+      toListenerConnection(connectionId),
+      true,
+      {
+        idempotencyKey: terminal.id,
+        claim: () => {
+          if (!isEligibleOwner(runtime, terminal, connectionId)) return false;
+          if (
+            terminal.owner.recoveryLineageId &&
+            terminalAuthorityStatus(
+              runtime,
+              terminal,
+              store.read(runtime.agentId, runtime.conversationId)?.terminals,
+              interruptedStore,
+            ) !== "current"
+          )
+            return false;
+          claimed = !!store.claim(
+            runtime.agentId,
+            runtime.conversationId,
+            terminal.id,
+            connectionId,
+          );
+          return claimed;
+        },
+      },
+    );
+    void Promise.all(delivery.receipts.map((r) => r.settlement))
+      .then((results) => {
+        if (claimed && !results.includes("sent"))
+          store.releaseClaim(
+            runtime.agentId,
+            runtime.conversationId,
+            terminal.id,
+            connectionId,
+          );
+      })
+      .catch((error) =>
+        debugWarn(
+          "recovery",
+          "Failed to reconcile terminal delivery claim",
+          error,
+        ),
+      )
+      .finally(() => pending.delete(terminal.id));
+  } catch (error) {
+    pending.delete(terminal.id);
+    throw error;
+  }
 }
 
 export function emitDurableTurnFinished(
@@ -780,21 +781,7 @@ export function emitDurableTurnFinished(
   }
   const ownerId = prepared.terminal.owner.connectionId;
   if (!ownerId || !isEligibleOwner(runtime, prepared.terminal, ownerId)) return;
-  const claimed = prepared.store.claim(
-    runtime.agentId,
-    runtime.conversationId,
-    prepared.terminal.id,
-    ownerId,
-  );
-  if (claimed) {
-    observeDefiniteDrop({
-      delivery: sendClaimedTerminal(socket, runtime, ownerId, claimed),
-      store: prepared.store,
-      runtime,
-      terminal: claimed,
-      connectionId: ownerId,
-    });
-  }
+  enqueueTerminal(socket, runtime, ownerId, prepared.terminal, prepared.store);
 }
 
 export function replayPendingTurnFinishedToConnection(
@@ -829,32 +816,14 @@ export function replayPendingTurnFinishedToConnection(
       continue;
     }
     if (!isEligibleOwner(runtime, terminal, connectionId)) continue;
-    const inFlightKey = JSON.stringify([
-      runtime.agentId,
-      runtime.conversationId,
-      terminal.id,
+    enqueueTerminal(
+      socket,
+      runtime,
       connectionId,
-    ]);
-    if (replayInFlight.has(inFlightKey)) continue;
-    const claimed = store.claim(
-      runtime.agentId,
-      runtime.conversationId,
-      terminal.id,
-      connectionId,
+      terminal,
+      store,
+      interruptedStore,
     );
-    if (!claimed) continue;
-    replayInFlight.add(inFlightKey);
-    try {
-      observeDefiniteDrop({
-        delivery: sendClaimedTerminal(socket, runtime, connectionId, claimed),
-        store,
-        runtime,
-        terminal: claimed,
-        connectionId,
-      });
-    } finally {
-      replayInFlight.delete(inFlightKey);
-    }
   }
 }
 

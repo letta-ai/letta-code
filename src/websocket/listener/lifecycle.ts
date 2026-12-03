@@ -15,6 +15,7 @@ import {
 import { retireFiniteMonitors } from "@/tools/impl/monitor";
 import { loadTools } from "@/tools/manager";
 import { isDebugEnabled } from "@/utils/debug";
+import { GroupedMap } from "@/utils/grouped-map";
 import { sealStartupLogs } from "@/utils/startup-log-boundary";
 import {
   killAllTerminals,
@@ -38,6 +39,7 @@ import {
   closeListenerRuntimeConnections,
   createConnectionTurnProcessor,
 } from "./connection-lifecycle";
+import { connectionOwners } from "./connection-owners";
 import { completeInitialConnectionStartup } from "./connection-state-sync";
 import {
   CLOUD_ENVIRONMENT_NOT_FOUND_CLOSE_REASON,
@@ -90,11 +92,7 @@ import {
   invalidateProcessServices,
   waitForProcessServicesSlot,
 } from "./process-services";
-import { parseServerLifecycleMessage } from "./protocol-inbound";
-import {
-  recoverRecordedTurns,
-  scheduleRecordedTurnRecovery,
-} from "./recover-recorded-turn";
+import type { recoverRecordedTurns } from "./recover-recorded-turn";
 import { revokeRecoveryClaims } from "./recovery-ownership";
 import { createRestoredQueuePumpWake } from "./restored-queue-pump";
 import {
@@ -128,9 +126,10 @@ import {
   createReportedIngressHandler,
   handoffRequestlessStartupFrames,
   poisonCurrentStartupIngressOwner,
-  reserveStartupIngressOwner,
   waitForStartupOrAbort,
 } from "./startup-ingress";
+import { reserveStartupIngressOwner } from "./startup-lineage";
+import { startConnectionRecovery } from "./startup-recovery";
 import { notifyStreamObserversRuntimeStopped } from "./stream-observers";
 import { replaySyncStateForRuntime } from "./sync-replay";
 import {
@@ -147,6 +146,7 @@ import type {
   StartListenerOptions,
 } from "./types";
 import { clearListenerWarmState } from "./warmup";
+import { parseServerLifecycleMessage } from "./wire-json";
 import { stopAllWorktreeWatchers } from "./worktree-watcher";
 
 export function createRuntime(): ListenerRuntime {
@@ -201,7 +201,7 @@ export function createRuntime(): ListenerRuntime {
     secretsHydrationByAgent: new Map(),
     secretsHydrationFreshnessByAgent: new Map(),
     secretsDirtyAgents: new Set(),
-    pendingExternalToolCalls: new Map(),
+    pendingExternalToolCalls: new GroupedMap((call) => [call.connectionId]),
     agentMetadataByAgent: new Map(),
     lastEmittedStatus: null,
   };
@@ -279,7 +279,6 @@ export async function startConnectedListenerRuntime(
     runtime === getActiveRuntime() && !runtime.intentionallyClosed
       ? restoreQueuedInputs(runtime)
       : 0;
-  runtime.promotePreparedInputTerminals();
   const isExactOpenConnection = (): boolean =>
     runtime === getActiveRuntime() &&
     runtime.connections.get(startupConnection.id) === startupConnection &&
@@ -309,10 +308,18 @@ export async function startConnectedListenerRuntime(
     )
       return;
     if (options.startProcessServices !== false) {
-      runtime.scheduleRecordedRecovery = () =>
-        scheduleRecordedTurnRecovery(runtime, options.recoverRecordedWork);
-      await (options.recoverRecordedWork ?? recoverRecordedTurns)(runtime);
-      restoreQueuedInputs(runtime);
+      startConnectionRecovery(
+        runtime,
+        startupConnection,
+        options.recoverRecordedWork,
+        () => restoreQueuedInputs(runtime),
+        (error) =>
+          trackListenerError(
+            "listener_recorded_recovery_failed",
+            error,
+            "listener_startup",
+          ),
+      );
       if (!isExactOpenConnection()) return;
     }
     if (options.activateIngress && !(await options.activateIngress())) return;
@@ -468,6 +475,11 @@ export async function attachOpenListenerSocket(
     { once: true },
   );
   socket.on("message", (data: WebSocket.RawData) => {
+    if (runtime.connections.get(opts.connectionId) !== connection) return;
+    if (parseServerLifecycleMessage(data)?.type === "pong") {
+      recordListenerPong(runtime, socket);
+      return;
+    }
     pendingStartupFrames.accept(data, handleIngressMessage);
   });
 
@@ -547,6 +559,8 @@ export async function attachOpenListenerSocket(
           ),
         () =>
           claimRequestlessStartupFrameHandoff(runtime, connection.startupOwner),
+        (scope) => connection.prepareIngressScope?.(scope),
+        socket,
       ),
     },
   );
@@ -833,6 +847,8 @@ async function connectWithRetry(
                   isListenerTransportOpen(connection.writer),
               ),
             () => claimRequestlessStartupFrameHandoff(runtime, startupOwner),
+            (scope) => connection.prepareIngressScope?.(scope),
+            socket,
           ),
         },
       );
@@ -850,11 +866,11 @@ async function connectWithRetry(
   });
 
   socket.on("message", (data: WebSocket.RawData) => {
+    if (!isCurrentSocketPair(runtime, socket, streamSocket)) return;
     if (parseServerLifecycleMessage(data)?.type === "pong") {
       recordListenerPong(runtime, socket);
       return;
     }
-    if (!isCurrentSocketPair(runtime, socket, streamSocket)) return;
     pendingStartupFrames.accept(data, handleMessage);
   });
 
@@ -884,7 +900,9 @@ async function connectWithRetry(
     }
     clearRuntimeTimers(runtime);
     if (!terminalClose) {
-      for (const conversationRuntime of runtime.conversationRuntimes.values()) {
+      for (const conversationRuntime of connectionOwners(runtime)
+        .approvalsByConnection.get(opts.connectionId)
+        ?.keys() ?? []) {
         rejectPendingApprovalResolversForConnection(
           conversationRuntime,
           opts.connectionId,

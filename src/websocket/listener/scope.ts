@@ -64,24 +64,24 @@ export function resolveRuntimeScope(
 ): RuntimeScope<string | null> | null {
   const resolvedAgentId = resolveScopedAgentId(runtime, params);
   const resolvedConversationId = resolveScopedConversationId(runtime, params);
-  const explicitAgentFree =
-    params?.agent_id === null &&
-    [...(runtime?.conversationRuntimes.values() ?? [])].some(
-      (conversationRuntime) =>
-        conversationRuntime.agentId === null &&
-        conversationRuntime.conversationId === resolvedConversationId &&
-        (runtime?.connectionIdsByRuntimeKey.get(conversationRuntime.key)
-          ?.size ?? 0) > 0,
-    );
-  if (
-    !resolvedAgentId &&
-    resolvedConversationId === "default" &&
-    !explicitAgentFree
-  ) {
-    return null;
+  if (!resolvedAgentId && resolvedConversationId === "default") {
+    const key = getConversationRuntimeKey(null, resolvedConversationId);
+    if (
+      params?.agent_id !== null ||
+      !runtime?.connectionIdsByRuntimeKey.has(key)
+    )
+      return null;
   }
   return {
     agent_id: resolvedAgentId,
     conversation_id: resolvedConversationId,
   };
+}
+export function getConversationRuntimeKey(
+  agentId?: string | null,
+  conversationId?: string | null,
+): string {
+  const normalizedConversationId = normalizeConversationId(conversationId);
+  const normalizedAgentId = normalizeCwdAgentId(agentId);
+  return `agent:${normalizedAgentId ?? "__unknown__"}::conversation:${normalizedConversationId}`;
 }

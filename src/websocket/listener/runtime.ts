@@ -3,9 +3,15 @@ import { createSharedReminderState } from "@/reminders/state";
 import type { PendingControlRequest } from "@/types/protocol_v2";
 import { redactWsEventForLogging } from "@/websocket/ws-event-redaction";
 import { hasRunningBackgroundWork } from "./background-process-snapshot";
+import {
+  connectionOwners,
+  OwnedApprovals,
+  OwnedMessageQueue,
+} from "./connection-owners";
 import { getWorkingDirectoryScopeKey } from "./cwd";
 import { cancelFailedTeleportCleanup } from "./failed-teleport-cleanup";
 import {
+  getConversationRuntimeKey,
   normalizeConversationId,
   normalizeCwdAgentId,
   resolveScopedAgentId,
@@ -207,6 +213,7 @@ export function evictConversationRuntimeIfIdle(
     return false;
   }
 
+  connectionOwners(runtime.listener).active.delete(runtime);
   runtime.listener.conversationRuntimes.delete(runtime.key);
   scheduleWorktreeWatcherIdleStop(runtime.listener, runtime);
   if (
@@ -251,14 +258,7 @@ export function emitListenerStatus(
   onStatusChange?.(status, connectionId);
 }
 
-export function getConversationRuntimeKey(
-  agentId?: string | null,
-  conversationId?: string | null,
-): string {
-  const normalizedConversationId = normalizeConversationId(conversationId);
-  const normalizedAgentId = normalizeCwdAgentId(agentId);
-  return `agent:${normalizedAgentId ?? "__unknown__"}::conversation:${normalizedConversationId}`;
-}
+export { getConversationRuntimeKey } from "./scope";
 
 const sidebandScopesByListener = new WeakMap<ListenerRuntime, Set<string>>();
 
@@ -302,6 +302,7 @@ export function createConversationRuntime(
     normalizedConversationId,
   );
   const turnLifecycle = new TurnLifecycle();
+  let activeConnectionId: string | null = null;
   const conversationRuntime: ConversationRuntime = {
     listener,
     key: runtimeKey,
@@ -314,10 +315,20 @@ export function createConversationRuntime(
       .get(runtimeKey)
       ?.bundledSkills?.slice(),
     workspaceSandbox: undefined,
-    activeConnectionId: null,
+    get activeConnectionId() {
+      return activeConnectionId;
+    },
+    set activeConnectionId(owner) {
+      activeConnectionId = owner;
+      if (listener.conversationRuntimes.get(runtimeKey) !== conversationRuntime)
+        return;
+      const active = connectionOwners(listener).active;
+      if (owner === null) active.delete(conversationRuntime);
+      else active.set(conversationRuntime, owner);
+    },
     turnLifecycle,
     messageQueue: Promise.resolve(),
-    pendingApprovalResolvers: new Map(),
+    pendingApprovalResolvers: new OwnedApprovals(() => conversationRuntime),
     recoveredApprovalState: null,
     expectedTeleportId: null,
     expectedTeleportExpiresAt: null,
@@ -341,7 +352,7 @@ export function createConversationRuntime(
       return turnLifecycle.cancelRequested;
     },
     queueRuntime: null as unknown as ConversationRuntime["queueRuntime"],
-    queuedMessagesByItemId: new Map(),
+    queuedMessagesByItemId: new OwnedMessageQueue(() => conversationRuntime),
     dequeuedClientMessageIdsByBatchId: new Map(),
     dequeuedInputIdentitiesByBatchId: new Map(),
     queuePumpActive: false,

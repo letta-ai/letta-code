@@ -1,6 +1,10 @@
 import WebSocket from "ws";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
-import { isDebugEnabled } from "@/utils/debug";
+import {
+  encodeWireJson,
+  sendWirePayload,
+  type WireScope,
+} from "./wire-payload";
 
 export function safeSocketSend(
   socket: WebSocket,
@@ -9,16 +13,27 @@ export function safeSocketSend(
   context: string,
 ): boolean {
   if (socket.readyState !== WebSocket.OPEN) return false;
-  try {
-    const serialized =
-      typeof payload === "string" ? payload : JSON.stringify(payload);
-    socket.send(serialized);
-    return true;
-  } catch (error) {
+  const onError = (error: unknown) =>
     trackBoundaryError({ errorType, error, context });
-    if (isDebugEnabled()) {
-      console.error(`[Listen] ${context} send failed:`, error);
-    }
+  try {
+    const message = payload as {
+      runtime?: WireScope;
+      type?: string;
+      accepted?: boolean;
+      success?: boolean;
+    } | null;
+    return sendWirePayload(
+      socket,
+      typeof payload === "string" ? payload : encodeWireJson(payload),
+      message?.type ?? context,
+      {
+        scope: message?.runtime,
+        onError,
+        failure: message?.accepted === false || message?.success === false,
+      },
+    ).accepted;
+  } catch (error) {
+    onError(error);
     return false;
   }
 }

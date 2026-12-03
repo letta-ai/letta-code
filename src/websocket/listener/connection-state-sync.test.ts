@@ -139,7 +139,7 @@ test("protocol initialization completes without publishing ingress readiness", a
   }
 });
 
-test("local-channel lifecycle readiness is not emitted when initial state sync fails", async () => {
+test("cached local state is ready while a Git refresh fails", async () => {
   const runtime = createRuntime();
   getOrCreateScopedRuntime(runtime, "agent-local", "conversation-local");
   const transport = new MockTransport();
@@ -176,10 +176,10 @@ test("local-channel lifecycle readiness is not emitted when initial state sync f
           },
         },
       ),
-    ).rejects.toThrow("sync failed");
+    ).resolves.toBe(true);
     expect(onConnected).toHaveBeenCalledTimes(1);
     expect(onConnectionReady).not.toHaveBeenCalled();
-    expect(connection.initialized).toBe(false);
+    expect(connection.initialized).toBe(true);
   } finally {
     stopRuntime(runtime, true);
     setActiveRuntime(null);
@@ -352,8 +352,11 @@ test("a blocked initial Git refresh cannot emit into a same-ID replacement", asy
   markListenerConnectionInitialized(listener, connectionId, replacement);
   releaseGit();
 
-  expect(await initialState).toBe(false);
-  expect(staleTransport.sent).toEqual([]);
+  expect(await initialState).toBe(true);
+  expect(staleTransport.sent.map((p) => JSON.parse(p).type)).toEqual([
+    "update_device_status",
+    "update_loop_status",
+  ]);
   expect(replacementTransport.sent).toEqual([]);
 });
 

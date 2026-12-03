@@ -1,8 +1,10 @@
 import WebSocket from "ws";
 import { rebindBrowserDeviceMcpOAuthOperationsToSocket } from "./commands/browser-device-mcp-oauth";
+import { connectionOwners, moveOwnedQueueItems } from "./connection-owners";
+import { bindOutboundOrder } from "./outbound-order";
 import { closeOutboundTransportQueue } from "./outbound-wire";
 import { getConversationRuntimeKey, nextEventSeq } from "./runtime";
-import { reserveStartupIngressOwner } from "./startup-ingress";
+import { reserveStartupIngressOwner } from "./startup-lineage";
 import {
   isListenerTransportOpen,
   type ListenerTransport,
@@ -57,22 +59,29 @@ function socketForTransport(transport: ListenerTransport): WebSocket | null {
   return "kind" in transport ? null : transport;
 }
 
+function legacyConnection(
+  runtime: ListenerRuntime,
+): ListenerConnectionState | null {
+  const preferred =
+    runtime.connectionId && runtime.connections.get(runtime.connectionId);
+  if (preferred && isListenerTransportOpen(preferred.writer)) return preferred;
+  let only: ListenerConnectionState | null = null;
+  for (const connection of runtime.connections.values()) {
+    if (!isListenerTransportOpen(connection.writer)) continue;
+    if (only) return null;
+    only = connection;
+  }
+  return only;
+}
+
 function refreshLegacySingleConnection(runtime: ListenerRuntime): void {
-  const live = [...runtime.connections.values()].filter((connection) =>
-    isListenerTransportOpen(connection.writer),
-  );
-  const only =
-    live.find(({ id }) => id === runtime.connectionId) ??
-    (live.length === 1 ? live[0] : null);
+  const only = legacyConnection(runtime);
   runtime.transport = runtime.processTransport ?? only?.writer ?? null;
   runtime.streamTransport = only?.streamWriter ?? null;
   const pending = (socket: WebSocket | null | undefined) =>
     socket != null &&
     socket.readyState <= WebSocket.OPEN &&
-    ![...runtime.connections.values()].some(
-      ({ writer, streamWriter }) =>
-        writer === socket || streamWriter === socket,
-    );
+    !findListenerConnectionByTransport(runtime, socket);
   if (only || !pending(runtime.socket))
     runtime.socket = only ? socketForTransport(only.writer) : null;
   if (only || !pending(runtime.streamSocket))
@@ -135,6 +144,20 @@ export function openListenerConnection(params: {
     params.runtime.nextConnectionOrdinal += 1;
   }
   params.runtime.connections.set(connection.id, connection);
+  bindOutboundOrder(
+    connection.writer,
+    connection,
+    connection.cancellation.signal,
+  );
+  if (connection.streamWriter)
+    bindOutboundOrder(
+      connection.streamWriter,
+      connection,
+      connection.cancellation.signal,
+    );
+  byTransport.set(connection.writer, connection);
+  if (connection.streamWriter)
+    byTransport.set(connection.streamWriter, connection);
   for (const runtimeKey of connection.subscriptions) {
     let connectionIds =
       params.runtime.connectionIdsByRuntimeKey.get(runtimeKey);
@@ -276,19 +299,15 @@ export function resolveTurnExecutionConnectionId(
   return undefined;
 }
 
+const byTransport = new WeakMap<ListenerTransport, ListenerConnectionState>();
 export function findListenerConnectionByTransport(
   runtime: ListenerRuntime,
   transport: ListenerTransport,
 ): ListenerConnectionState | null {
-  for (const connection of runtime.connections.values()) {
-    if (
-      connection.writer === transport ||
-      connection.streamWriter === transport
-    ) {
-      return connection;
-    }
-  }
-  return null;
+  const connection = byTransport.get(transport);
+  return connection && runtime.connections.get(connection.id) === connection
+    ? connection
+    : null;
 }
 
 export interface ListenerConnectionTarget {
@@ -407,9 +426,11 @@ export function closeListenerConnection(
     runtime.startupGenerationByLineage.delete(lineageId);
     runtime.pendingStartupFramesByLineage.delete(lineageId);
   }
-  closeOutboundTransportQueue(connection.writer);
-  if (connection.streamWriter) {
-    closeOutboundTransportQueue(connection.streamWriter);
+  for (const transport of [connection.writer, connection.streamWriter]) {
+    if (transport && byTransport.get(transport) === connection) {
+      byTransport.delete(transport);
+      closeOutboundTransportQueue(transport);
+    }
   }
   refreshLegacySingleConnection(runtime);
   return connection;
@@ -442,18 +463,12 @@ export function resumeListenerConnectionIdentity(
   const previous = states.get(previousId);
   states.delete(previousId);
   if (previous) states.set(nextId, previous);
-  for (const conversation of runtime.conversationRuntimes.values()) {
-    for (const [itemId, message] of conversation.queuedMessagesByItemId) {
-      if (message.connectionId === previousId) {
-        conversation.queuedMessagesByItemId.set(itemId, {
-          ...message,
-          connectionId: nextId,
-        });
-      }
-    }
-    if (conversation.activeConnectionId === previousId) {
-      conversation.activeConnectionId = nextId;
-    }
+  if (previousId === nextId) return;
+  moveOwnedQueueItems(runtime, previousId, nextId);
+  for (const conversation of connectionOwners(runtime)
+    .active.group(previousId)
+    .keys()) {
+    conversation.activeConnectionId = nextId;
   }
 }
 
@@ -493,6 +508,6 @@ export function getOrCreateProcessTransport(
   runtime: ListenerRuntime,
 ): ListenerTransport {
   runtime.processTransport ??= new ProcessRuntimeTransport(runtime);
-  refreshLegacySingleConnection(runtime);
+  runtime.transport = runtime.processTransport;
   return runtime.processTransport;
 }

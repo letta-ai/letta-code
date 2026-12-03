@@ -313,13 +313,13 @@ test("a failed deferred retry rearms recorded recovery", async () => {
   const listener = createRuntime();
   listener.connectionId = "conn-retry";
   setActiveRuntime(listener);
-  let scans = 0;
+  let reads = 0;
   const store = {
     ...realStore,
-    list: () => {
-      scans += 1;
-      if (scans === 2) throw new Error("deferred scan failed");
-      return realStore.list();
+    read: (...args: Parameters<typeof realStore.read>) => {
+      reads += 1;
+      if (reads === 2) throw new Error("scoped read failed");
+      return realStore.read(...args);
     },
   };
   try {
@@ -339,10 +339,10 @@ test("a failed deferred retry rearms recorded recovery", async () => {
       canRecover: async () => false,
       retryDelayMs: 1,
     });
-    for (let attempt = 0; attempt < 100 && scans < 3; attempt += 1) {
+    for (let attempt = 0; attempt < 100 && reads < 3; attempt += 1) {
       await Bun.sleep(2);
     }
-    expect(scans).toBeGreaterThanOrEqual(3);
+    expect(reads).toBeGreaterThanOrEqual(3);
   } finally {
     listener.intentionallyClosed = true;
     setActiveRuntime(null);

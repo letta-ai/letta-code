@@ -50,6 +50,7 @@ import {
   ensureSecretsHydratedForAgent,
   invalidateSecretsCacheForAgent,
 } from "./secrets-sync";
+import { safeSocketSend } from "./socket-send";
 import { handleIncomingMessage } from "./turn";
 import {
   buildMaybeLaunchReflectionSubagent,
@@ -462,12 +463,15 @@ function emitExecuteCommandResponse(
   command: ExecuteCommandCommand,
   result: { success: boolean; output: string },
 ): void {
-  socket.send(
-    JSON.stringify({
+  safeSocketSend(
+    socket,
+    {
       type: "execute_command_response",
       request_id: command.request_id,
       ...result,
-    }),
+    },
+    "listener_execute_command_send_failed",
+    "execute_command",
   );
 }
 

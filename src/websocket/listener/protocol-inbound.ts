@@ -99,6 +99,7 @@ import {
   isChatGPTRateLimitResetCreditsListCommand,
   isChatGPTUsageReadCommand,
 } from "@/websocket/listener/chatgpt-usage-protocol-inbound";
+import { decodeWireJson } from "./wire-json";
 
 export {
   isChatGPTRateLimitResetCreditConsumeCommand,
@@ -159,7 +160,10 @@ import {
 import { isTurnFinishedAckCommand } from "./turn-finished-protocol-inbound";
 import type { InvalidInputCommand, ParsedServerMessage } from "./types";
 
-export type ServerLifecycleMessage = { type: "pong" };
+export {
+  parseServerLifecycleMessage,
+  type ServerLifecycleMessage,
+} from "./wire-json";
 
 function isInputCommand(value: unknown): value is InputCommand {
   if (!value || typeof value !== "object") {
@@ -1894,28 +1898,14 @@ export {
   isRemoveQueueItemCommand,
 } from "./task-control-protocol-inbound";
 
-export function parseServerLifecycleMessage(
-  data: WebSocket.RawData,
-): ServerLifecycleMessage | null {
-  try {
-    const raw = typeof data === "string" ? data : data.toString();
-    const parsed = JSON.parse(raw) as unknown;
-    if (
-      parsed &&
-      typeof parsed === "object" &&
-      (parsed as { type?: unknown }).type === "pong"
-    ) {
-      return { type: "pong" };
-    }
-  } catch {}
-  return null;
+export function parseServerMessage(data: WebSocket.RawData) {
+  return validateServerMessage(decodeWireJson(data));
 }
-export function parseServerMessage(
-  data: WebSocket.RawData,
+
+export function validateServerMessage(
+  parsed: unknown,
 ): ParsedServerMessage | null {
   try {
-    const raw = typeof data === "string" ? data : data.toString();
-    const parsed = JSON.parse(raw) as unknown;
     const legacyInput = legacyEnvironmentMessageToInputCommand(parsed);
     if (legacyInput) {
       return legacyInput;

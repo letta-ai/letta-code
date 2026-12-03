@@ -401,6 +401,7 @@ export async function handleApprovalStop(params: {
       return await awaitOrderedOutboundDeliveries({
         deliveries,
         getOwnerId: getDeliveryOwnerId,
+        getGeneration: (id) => runtime.listener.connections.get(id),
         shouldInterrupt,
         ...(originConnectionCanResume === false
           ? { ownerWaitTimeoutMs: OUTBOUND_QUEUE_LIMITS.MAX_BACKPRESSURE_MS }

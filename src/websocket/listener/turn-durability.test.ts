@@ -27,6 +27,7 @@ import {
   encodeTurnFinishedScope,
   prepareTurnFinished,
   replayPendingTurnFinishedToConnection,
+  sweepExpiredTurnFinished,
   TURN_FINISHED_REPLAY_TTL_MS,
 } from "./turn-finished-replay";
 import { finishListenerTurn } from "./turn-terminal";
@@ -689,7 +690,7 @@ test("terminal replay identity survives an offline restart before 24 hours", () 
   );
 });
 
-test("terminal replay expires at 24 hours and removes an empty scope file", () => {
+test("background expiry removes a dormant terminal scope after 24 hours", async () => {
   const directory = temporaryDirectory();
   const startedAt = Date.UTC(2026, 0, 1);
   setSystemTime(new Date(startedAt));
@@ -705,7 +706,7 @@ test("terminal replay expires at 24 hours and removes an empty scope file", () =
   expect(existsSync(recordPath)).toBe(true);
 
   setSystemTime(new Date(startedAt + TURN_FINISHED_REPLAY_TTL_MS));
-  createTurnFinishedStore(directory);
+  await sweepExpiredTurnFinished(directory);
   expect(existsSync(recordPath)).toBe(false);
   expect(
     readdirSync(directory).filter((name) => name.includes(".lock")),

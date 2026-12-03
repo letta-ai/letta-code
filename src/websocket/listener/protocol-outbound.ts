@@ -1,6 +1,5 @@
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
-import { getSubagents } from "@/agent/subagent-state";
 import { getReflectionSettings } from "@/cli/helpers/memory-reminder";
 import { getSystemPromptDoctorState } from "@/cli/helpers/system-prompt-warning";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
@@ -31,18 +30,17 @@ import type {
   WsProtocolMessage,
 } from "@/types/protocol_v2";
 import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
-import { debugLog, debugWarn } from "@/utils/debug";
+import { debugWarn } from "@/utils/debug";
 import {
   buildBackgroundProcessSnapshot,
   countNonPersistentMonitors,
 } from "./background-process-snapshot";
 import {
-  nextListenerConnectionEventSeq,
   resolveListenerConnectionTargets,
   TO_SUBSCRIBERS,
   toListenerConnection,
 } from "./connection";
-import { getConversationWorkingDirectory, getExportedCwdMap } from "./cwd";
+import { getExportedCwdMap, getProjectedWorkingDirectory } from "./cwd";
 import { deviceGitContextCache } from "./device-git-context";
 import {
   recordDeviceStatus,
@@ -63,6 +61,11 @@ import {
   isStreamChannelMessage,
 } from "./protocol-outbound-routing";
 import {
+  buildProtocolWirePayload,
+  createWireCapacityNotice,
+  type OutboundProtocolMessage,
+} from "./protocol-wire-payload";
+import {
   getConversationRuntime,
   getPendingControlRequests,
   hasInterruptedCacheForScope,
@@ -74,7 +77,10 @@ import {
   resolveScopedConversationId,
 } from "./scope";
 import { notifyStreamObservers } from "./stream-observers";
-import { shouldEmitSubagentSnapshot } from "./subagent-state-cache";
+import {
+  projectSubagents,
+  shouldEmitSubagentSnapshot,
+} from "./subagent-state-cache";
 import { isListenerTransportOpen, type ListenerTransport } from "./transport";
 import { buildTurnCorrelationSnapshot } from "./turn-correlation";
 import type {
@@ -83,6 +89,7 @@ import type {
   ListenerMessageRouting,
   ListenerRuntime,
 } from "./types";
+import { encodeWireJson, sendWirePayload, wireScopeKey } from "./wire-payload";
 
 type RuntimeCarrier = ListenerRuntime | ConversationRuntime | null;
 type PartialRuntimeScope = {
@@ -101,19 +108,6 @@ function buildModCommandsField(
   const modCommands = listListenerModCommands(listener, agentId);
   return modCommands.length > 0 ? { mod_commands: modCommands } : {};
 }
-function getProtocolPerfKey(
-  message: Omit<
-    WsProtocolMessage,
-    "runtime" | "event_seq" | "emitted_at" | "idempotency_key"
-  >,
-): string {
-  if (message.type === "stream_delta" && "delta" in message) {
-    const delta = message.delta as { message_type?: unknown };
-    return `${message.type}:${String(delta.message_type ?? "unknown")}`;
-  }
-  return message.type;
-}
-
 function getListenerRuntime(runtime: RuntimeCarrier): ListenerRuntime | null {
   if (!runtime) return null;
   return "listener" in runtime ? runtime.listener : runtime;
@@ -148,11 +142,20 @@ function getDeviceStatusWorkingDirectory(
   );
   return (
     conversationRuntime?.activeWorkingDirectory ??
-    getConversationWorkingDirectory(
+    getProjectedWorkingDirectory(
       listener,
       resolveScopedAgentId(listener, scope),
       resolveScopedConversationId(listener, scope),
     )
+  );
+}
+
+export function readDeviceGitContext(
+  runtime: RuntimeCarrier,
+  scope?: PartialRuntimeScope,
+) {
+  return deviceGitContextCache.read(
+    getDeviceStatusWorkingDirectory(runtime, scope),
   );
 }
 
@@ -179,6 +182,7 @@ export function buildDeviceStatus(
     agent_id?: string | null;
     conversation_id?: string | null;
   },
+  audience?: ListenerTransport,
 ): DeviceStatus {
   const listener = getListenerRuntime(runtime);
   if (!listener) {
@@ -222,7 +226,7 @@ export function buildDeviceStatus(
   const interruptedCacheActive = hasInterruptedCacheForScope(listener, scope);
   const resolvedCwd =
     conversationRuntime?.activeWorkingDirectory ??
-    getConversationWorkingDirectory(listener, agentId, conversationId);
+    getProjectedWorkingDirectory(listener, agentId, conversationId);
   const reflectionSettings = (() => {
     if (!agentId) {
       return null;
@@ -236,7 +240,7 @@ export function buildDeviceStatus(
   const systemPromptDoctorState = agentId
     ? getSystemPromptDoctorState(agentId)
     : null;
-  const transport = listener.transport ?? listener.socket;
+  const transport = audience ?? listener.transport ?? listener.socket;
   const backgroundProcesses = buildBackgroundProcessSnapshot(
     agentId,
     conversationId,
@@ -360,12 +364,6 @@ export function buildQueueSnapshot(
   }));
 }
 
-type OutboundProtocolMessage = WsProtocolMessage extends infer TMessage
-  ? TMessage extends WsProtocolMessage
-    ? Omit<TMessage, "runtime" | "event_seq" | "emitted_at" | "idempotency_key">
-    : never
-  : never;
-
 export { createLifecycleMessageBase } from "./lifecycle-message";
 export type { OutboundMessageDelivery } from "./outbound-delivery";
 
@@ -381,7 +379,12 @@ export function emitProtocolV2Message(
     | undefined,
   routing: ListenerMessageRouting,
   notifyObservers = true,
-  envelope?: { idempotencyKey?: string },
+  envelope?: {
+    idempotencyKey?: string;
+    ready?: Promise<boolean | void>;
+    claim?: () => boolean;
+    overflowNotice?: boolean;
+  },
 ): OutboundMessageDelivery {
   const listener = getListenerRuntime(runtime);
   const runtimeScope = resolveRuntimeScope(
@@ -403,8 +406,23 @@ export function emitProtocolV2Message(
       ),
     );
   if (!runtimeScope) return delivery([]);
-  if (notifyObservers) notifyStreamObservers(listener, message, runtimeScope);
+  const observe = () => {
+    if (notifyObservers) notifyStreamObservers(listener, message, runtimeScope);
+    notifyObservers = false;
+  };
+  if (!envelope?.claim) observe();
   const frameClass = classifyOutboundFrame(message);
+  const failScope = (connectionId?: string): void => {
+    emitProtocolV2Message(
+      socket,
+      runtime,
+      createWireCapacityNotice(listener, runtimeScope),
+      scope,
+      connectionId ? toListenerConnection(connectionId) : routing,
+      false,
+      { overflowNotice: true },
+    );
+  };
   const targets = resolveListenerConnectionTargets({
     runtime: listener,
     origin: socket,
@@ -413,54 +431,66 @@ export function emitProtocolV2Message(
     streamMessage: isStreamChannelMessage(message.type),
   });
   const receipts: OutboundMessageDelivery["receipts"] = [];
+  let body: string;
+  try {
+    body = encodeWireJson({ ...message, runtime: runtimeScope }).slice(0, -1);
+  } catch (error) {
+    debugWarn("Listen V2", `Cannot encode ${message.type}`, error);
+    for (const { connection } of targets) {
+      if (frameClass === "critical" && !envelope?.overflowNotice)
+        failScope(connection?.id);
+      receipts.push({
+        connectionId: connection?.id ?? null,
+        generation: connection ?? undefined,
+        settlement: Promise.resolve("dropped"),
+        cancel() {},
+      });
+    }
+    return delivery(receipts);
+  }
+  const scopeKey = wireScopeKey(runtimeScope);
+  const bytes =
+    Buffer.byteLength(body) +
+    160 +
+    Buffer.byteLength(envelope?.idempotencyKey ?? "");
   for (const { connection, transport: targetSocket } of targets) {
     if (!isListenerTransportOpen(targetSocket)) continue;
     const receipt = enqueueOutboundFrame(targetSocket, {
       typeLabel: message.type,
       frameClass,
-      ...(frameClass === "status"
-        ? {
-            coalesceKey: `${message.type}:${runtimeScope.agent_id ?? ""}:${runtimeScope.conversation_id ?? ""}`,
-          }
-        : {}),
+      scope: scopeKey,
+      bytes,
+      ready: envelope?.ready,
+      failure: envelope?.overflowNotice,
+      control:
+        envelope?.overflowNotice === true ||
+        !isStreamChannelMessage(message.type) ||
+        (message.type === "update_queue" && frameClass === "critical"),
+      coalesceKey:
+        frameClass === "status"
+          ? JSON.stringify([message.type, routing])
+          : undefined,
       build: () => {
-        const eventSeq = nextListenerConnectionEventSeq(connection, listener);
-        if (eventSeq === null) return null;
-        const outbound: WsProtocolMessage = {
-          ...message,
-          runtime: runtimeScope,
-          event_seq: eventSeq,
-          emitted_at: new Date().toISOString(),
-          idempotency_key:
-            envelope?.idempotencyKey ??
-            `${message.type}:${eventSeq}:${crypto.randomUUID()}`,
-        } as WsProtocolMessage;
-        let payload: string;
-        try {
-          payload = JSON.stringify(outbound);
-        } catch (error) {
-          debugWarn(
-            "Listen V2",
-            `Failed to emit ${message.type} (seq=${eventSeq})`,
-            error,
-          );
-          safeEmitWsEvent("send", "lifecycle", {
-            type: "_ws_send_error",
-            message_type: message.type,
-            event_seq: eventSeq,
-            error: error instanceof Error ? error.message : String(error),
-          });
+        if (
+          connection &&
+          listener?.connections.get(connection.id) !== connection
+        )
           return null;
-        }
-        return {
-          payload,
-          perfKey: getProtocolPerfKey(message),
-          onSent: () => {
-            debugLog("Listen V2", `Emitting ${message.type} (seq=${eventSeq})`);
-            safeEmitWsEvent("send", "protocol", outbound);
-          },
-        };
+        if (envelope?.claim && !envelope.claim()) return null;
+        observe();
+        return buildProtocolWirePayload(
+          message,
+          runtimeScope,
+          listener,
+          connection,
+          body,
+          envelope?.idempotencyKey,
+        );
       },
+      onOverflow:
+        frameClass === "critical" && !envelope?.overflowNotice
+          ? () => failScope(connection?.id)
+          : undefined,
       onSendError: (error) => {
         debugWarn("Listen V2", `Failed to emit ${message.type}`, error);
         safeEmitWsEvent("send", "lifecycle", {
@@ -470,7 +500,11 @@ export function emitProtocolV2Message(
         });
       },
     });
-    receipts.push({ connectionId: connection?.id ?? null, ...receipt });
+    receipts.push({
+      connectionId: connection?.id ?? null,
+      generation: connection ?? undefined,
+      ...receipt,
+    });
   }
   return delivery(receipts);
 }
@@ -479,18 +513,26 @@ export function broadcastServiceProtocolMessage(
   runtime: ListenerRuntime,
   message: WsProtocolMessage,
 ): void {
-  const payload = JSON.stringify(message);
+  if (!runtime.connections.size) return;
+  const onError = (error: unknown) =>
+    trackBoundaryError({
+      context: "listener_service_event_broadcast",
+      errorType: "listener_service_event_send_failed",
+      error,
+    });
+  let payload: string;
+  try {
+    payload = encodeWireJson(message);
+  } catch (error) {
+    onError(error);
+    return;
+  }
   for (const connection of runtime.connections.values()) {
-    if (!isListenerTransportOpen(connection.writer)) continue;
-    try {
-      connection.writer.send(payload);
-    } catch (error) {
-      trackBoundaryError({
-        context: "listener_service_event_broadcast",
-        errorType: "listener_service_event_send_failed",
-        error,
+    if (isListenerTransportOpen(connection.writer))
+      sendWirePayload(connection.writer, payload, message.type, {
+        scope: "runtime" in message ? message.runtime : undefined,
+        onError,
       });
-    }
   }
 }
 
@@ -500,7 +542,7 @@ export function emitDeviceStatusUpdate(
   scope?: PartialRuntimeScope,
   routing: ListenerMessageRouting = TO_SUBSCRIBERS,
 ): void {
-  const deviceStatus = buildDeviceStatus(runtime, scope);
+  const deviceStatus = buildDeviceStatus(runtime, scope, socket);
   recordDeviceStatus(socket, getScopeForRuntime(runtime, scope), deviceStatus);
   const message: Omit<
     DeviceStatusUpdateMessage,
@@ -555,7 +597,7 @@ export function emitDeviceStatusIfOpen(
   const listener = getListenerRuntime(runtime);
   const transport = listener?.transport ?? listener?.socket;
   if (transport && isListenerTransportOpen(transport)) {
-    emitDeviceStatusUpdate(transport, runtime, scope);
+    emitDeviceStatusUpdateIfChanged(transport, runtime, scope);
   }
 }
 
@@ -744,7 +786,7 @@ export function emitDeviceStatusUpdateIfChanged(
   routing: ListenerMessageRouting = TO_SUBSCRIBERS,
 ): boolean {
   const resolvedScope = getScopeForRuntime(runtime, scope);
-  const deviceStatus = buildDeviceStatus(runtime, resolvedScope);
+  const deviceStatus = buildDeviceStatus(runtime, resolvedScope, socket);
   if (
     !shouldEmitDeviceStatus(socket, resolvedScope, deviceStatus, options?.force)
   ) {
@@ -804,48 +846,7 @@ export function buildSubagentSnapshot(
 ): SubagentSnapshot[] {
   const runtimeScope = resolveSubagentScopeForSnapshot(runtime, scope);
 
-  return getSubagents()
-    .filter((a) => {
-      if (a.silent && a.isBackground !== true) {
-        return false;
-      }
-
-      if (!runtimeScope) {
-        return true;
-      }
-
-      if (!a.parentAgentId || a.parentAgentId !== runtimeScope.agent_id) {
-        return false;
-      }
-      const parentConversationId = a.parentConversationId ?? "default";
-      return parentConversationId === runtimeScope.conversation_id;
-    })
-    .map((a) => ({
-      subagent_id: a.id,
-      subagent_type: a.type,
-      description: a.description,
-      prompt: a.prompt,
-      status: a.status,
-      agent_url: a.agentURL,
-      agent_id: a.agentId ?? null,
-      conversation_id: a.conversationId ?? null,
-      super_run_id: a.superRunId,
-      model: a.model,
-      is_background: a.isBackground,
-      claims_parent_runtime: a.claimsParentRuntime,
-      silent: a.silent,
-      tool_call_id: a.toolCallId,
-      parent_agent_id: a.parentAgentId,
-      parent_conversation_id: a.parentConversationId,
-      start_time: a.startTime,
-      tool_calls: a.toolCalls,
-      ...(a.progressTexts?.length ? { progress_texts: a.progressTexts } : {}),
-      ...(a.eventSeq !== undefined ? { event_seq: a.eventSeq } : {}),
-      total_tokens: a.totalTokens,
-      duration_ms: a.durationMs,
-      error: a.error,
-      ...(a.result !== undefined ? { result: a.result } : {}),
-    }));
+  return projectSubagents(runtimeScope);
 }
 
 export function emitSubagentStateUpdate(
@@ -860,7 +861,11 @@ export function emitSubagentStateUpdate(
 ): void {
   const subagents = buildSubagentSnapshot(runtime, scope);
   const cacheScope = resolveSubagentScopeForSnapshot(runtime, scope);
-  const cacheOwner = getListenerRuntime(runtime) ?? socket;
+  const cacheOwner =
+    routing.type === "ToConnection"
+      ? (getListenerRuntime(runtime)?.connections.get(routing.connectionId) ??
+        socket)
+      : (getListenerRuntime(runtime) ?? socket);
   if (!shouldEmitSubagentSnapshot(cacheOwner, cacheScope, subagents, options))
     return;
   const message: Omit<
