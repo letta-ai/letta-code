@@ -1,23 +1,55 @@
 --- a/dist/client-entry.js
 +++ b/dist/client-entry.js
-@@ -17496,6 +17496,7 @@
+@@ -17496,16 +17496,39 @@
      const messages = normalizeHistoryPage(page, options?.order);
      if (messages.length === 0)
        return this.rows();
+-    const historyKeys = [];
+-    const seen = new Set;
+-    for (const message of messages) {
 +    const previousKeys = [...this.byKey.keys()];
-     const historyKeys = [];
-     const seen = new Set;
-     for (const message of messages) {
-@@ -17505,7 +17506,7 @@
-       seen.add(key);
-       historyKeys.push(key);
-     }
++    const historyPositions = new Map();
++    for (const [index, message] of messages.entries()) {
+       const key = this.applyHistoryMessage(message);
+-      if (!key || seen.has(key))
+-        continue;
+-      seen.add(key);
+-      historyKeys.push(key);
+-    }
 -    this.reorder(historyKeys);
++      if (!key) continue;
++      const returnOnly = message.message_type === "tool_return_message";
++      const position = historyPositions.get(key);
++      if (!position || (position.returnOnly && !returnOnly)) {
++        historyPositions.delete(key);
++        historyPositions.set(key, { index, returnOnly });
++      }
++    }
++
++    let nextReplyIndex;
++    for (let index = previousKeys.length - 1; index >= 0; index--) {
++      const key = previousKeys[index];
++      const position = historyPositions.get(key);
++      if (!position) continue;
++      const row = this.byKey.get(key);
++      if (row?.kind === "assistant") {
++        nextReplyIndex = position.index;
++      } else if (
++        position.returnOnly &&
++        row?.uuid &&
++        nextReplyIndex !== undefined &&
++        position.index > nextReplyIndex
++      ) {
++        historyPositions.delete(key);
++      }
++    }
++
++    const historyKeys = [...historyPositions.keys()];
 +    this.reorder(historyKeys, previousKeys);
      return this.rows();
    }
    rows() {
-@@ -17734,21 +17735,31 @@
+@@ -17734,21 +17757,31 @@
      this.byKey.set(key, row);
      this.snapshot = null;
    }
@@ -62,24 +94,56 @@
    }
 --- a/dist/index.js
 +++ b/dist/index.js
-@@ -35267,6 +35267,7 @@
+@@ -35267,16 +35267,39 @@
      const messages = normalizeHistoryPage(page, options?.order);
      if (messages.length === 0)
        return this.rows();
+-    const historyKeys = [];
+-    const seen = new Set;
+-    for (const message of messages) {
 +    const previousKeys = [...this.byKey.keys()];
-     const historyKeys = [];
-     const seen = new Set;
-     for (const message of messages) {
-@@ -35276,7 +35277,7 @@
-       seen.add(key);
-       historyKeys.push(key);
-     }
++    const historyPositions = new Map();
++    for (const [index, message] of messages.entries()) {
+       const key = this.applyHistoryMessage(message);
+-      if (!key || seen.has(key))
+-        continue;
+-      seen.add(key);
+-      historyKeys.push(key);
+-    }
 -    this.reorder(historyKeys);
++      if (!key) continue;
++      const returnOnly = message.message_type === "tool_return_message";
++      const position = historyPositions.get(key);
++      if (!position || (position.returnOnly && !returnOnly)) {
++        historyPositions.delete(key);
++        historyPositions.set(key, { index, returnOnly });
++      }
++    }
++
++    let nextReplyIndex;
++    for (let index = previousKeys.length - 1; index >= 0; index--) {
++      const key = previousKeys[index];
++      const position = historyPositions.get(key);
++      if (!position) continue;
++      const row = this.byKey.get(key);
++      if (row?.kind === "assistant") {
++        nextReplyIndex = position.index;
++      } else if (
++        position.returnOnly &&
++        row?.uuid &&
++        nextReplyIndex !== undefined &&
++        position.index > nextReplyIndex
++      ) {
++        historyPositions.delete(key);
++      }
++    }
++
++    const historyKeys = [...historyPositions.keys()];
 +    this.reorder(historyKeys, previousKeys);
      return this.rows();
    }
    rows() {
-@@ -35505,21 +35506,31 @@
+@@ -35505,21 +35528,31 @@
      this.byKey.set(key, row);
      this.snapshot = null;
    }
@@ -124,24 +188,56 @@
    }
 --- a/src/transcript-accumulator.ts
 +++ b/src/transcript-accumulator.ts
-@@ -393,6 +393,7 @@
+@@ -393,16 +393,39 @@
      const messages = normalizeHistoryPage(page, options?.order);
      if (messages.length === 0) return this.rows();
  
+-    const historyKeys: string[] = [];
+-    const seen = new Set<string>();
+-    for (const message of messages) {
 +    const previousKeys = [...this.byKey.keys()];
-     const historyKeys: string[] = [];
-     const seen = new Set<string>();
-     for (const message of messages) {
-@@ -402,7 +403,7 @@
-       historyKeys.push(key);
-     }
- 
++    const historyPositions = new Map<string, { index: number; returnOnly: boolean }>();
++    for (const [index, message] of messages.entries()) {
+       const key = this.applyHistoryMessage(message);
+-      if (!key || seen.has(key)) continue;
+-      seen.add(key);
+-      historyKeys.push(key);
+-    }
+-
 -    this.reorder(historyKeys);
++      if (!key) continue;
++      const returnOnly = message.message_type === "tool_return_message";
++      const position = historyPositions.get(key);
++      if (!position || (position.returnOnly && !returnOnly)) {
++        historyPositions.delete(key);
++        historyPositions.set(key, { index, returnOnly });
++      }
++    }
++
++    let nextReplyIndex: number | undefined;
++    for (let index = previousKeys.length - 1; index >= 0; index--) {
++      const key = previousKeys[index]!;
++      const position = historyPositions.get(key);
++      if (!position) continue;
++      const row = this.byKey.get(key);
++      if (row?.kind === "assistant") {
++        nextReplyIndex = position.index;
++      } else if (
++        position.returnOnly &&
++        row?.uuid &&
++        nextReplyIndex !== undefined &&
++        position.index > nextReplyIndex
++      ) {
++        historyPositions.delete(key);
++      }
++    }
++
++    const historyKeys = [...historyPositions.keys()];
 +    this.reorder(historyKeys, previousKeys);
      return this.rows();
    }
  
-@@ -742,18 +743,30 @@
+@@ -742,18 +765,30 @@
    }
  
    /** Move backfilled rows ahead of rows that only exist in the live stream. */

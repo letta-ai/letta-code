@@ -261,3 +261,73 @@ test("a partial history page cannot move streamed reasoning and tools below thei
     await reading;
   }
 });
+
+test("a return-only history entry does not move a streamed tool below the reply", async () => {
+  const transport = connection();
+  const store = new TerminalSession(() => transport.session);
+  const reading = store.connect();
+  const order = () =>
+    store
+      .snapshot()
+      .rows.map((row) =>
+        row.kind === "tool_call" ? row.toolCallId : row.kind,
+      );
+
+  try {
+    await Bun.sleep(0);
+    transport.push({ type: "reasoning", uuid: "r", content: "Compare both." });
+    for (const id of ["first", "second"]) {
+      transport.push({
+        type: "tool_call",
+        uuid: id,
+        toolCallId: id,
+        toolName: "Read",
+        toolInput: {},
+      });
+    }
+    transport.push({ type: "assistant", uuid: "a", content: "Summary." });
+    transport.push({
+      type: "tool_result",
+      uuid: "tr",
+      toolCallId: "second",
+      content: "done",
+      isError: false,
+    });
+    await Bun.sleep(0);
+    expect(order()).toEqual(["reasoning", "first", "second", "assistant"]);
+
+    transport.session.listMessages = async () => ({
+      messages: [
+        {
+          id: "tr",
+          date: "2026-01-01T00:00:01Z",
+          message_type: "tool_return_message",
+          tool_call_id: "second",
+          tool_return: "persisted result",
+          status: "success",
+        },
+        {
+          id: "a",
+          date: "2026-01-01T00:00:00Z",
+          message_type: "assistant_message",
+          content: "Summary.",
+        },
+      ],
+    });
+    transport.push({
+      type: "result",
+      success: true,
+      durationMs: 1,
+      conversationId: "conv",
+    });
+    await Bun.sleep(0);
+
+    expect(order()).toEqual(["reasoning", "first", "second", "assistant"]);
+    expect(store.snapshot().rows[2]).toMatchObject({
+      result: { content: "persisted result" },
+    });
+  } finally {
+    store.close();
+    await reading;
+  }
+});
