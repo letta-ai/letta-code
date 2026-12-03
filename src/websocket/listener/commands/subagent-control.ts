@@ -32,6 +32,7 @@ import {
   isExternalCodingAgentType,
   parseExternalCodingAgentId,
   resolveExternalCodingAgentSecretEnv,
+  resolveExternalCodingAgentSkillRoots,
   scrubExternalWorkerResult,
 } from "@/tools/impl/external-coding-agent";
 import { trackExternalFollowupCompletion } from "@/tools/impl/external-coding-agent-task";
@@ -269,7 +270,12 @@ export async function handleSubagentMessageCommand(
               );
             const nativeOptions = {
               ...tracedOptions,
-              cloudSkillRepositories,
+              skillRoots: resolveExternalCodingAgentSkillRoots(
+                options.cwd,
+                options.parentAgentId,
+                cloudSkillRepositories,
+                deps.workerEnv?.env ?? process.env,
+              ),
               beforeStart: async () => {
                 signal?.throwIfAborted();
                 captureReservation = await (

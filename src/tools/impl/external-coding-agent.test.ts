@@ -16,6 +16,7 @@ import {
   parseExternalCodingAgentId,
   parseExternalCodingAgentOutput,
   resolveExternalCodingAgentMcpReminder,
+  resolveExternalCodingAgentSkillRoots,
   runExternalCodingAgent,
   scrubWorkerListeners,
   selectExternalCodingAgentMcpEntries,
@@ -27,6 +28,52 @@ const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
 beforeAll(() => settingsManager.initialize());
 afterEach(() => clearNativeSessionCaptureForTests());
+
+test("scopes skill roots to the selected repository and explicit parent", () => {
+  const configDir = mkdtempSync(join(tmpdir(), "agent-skill-roots-"));
+  try {
+    const cwd = join("/root/workspace", "api", "src");
+    const env = {
+      LETTA_CONFIG_DIR: configDir,
+      LETTA_MEMORY_DIR: join(configDir, "other", "memory"),
+    };
+    const memory = getScopedMemoryFilesystemRoot("parent", { env });
+    mkdirSync(join(env.LETTA_MEMORY_DIR, "skills"), { recursive: true });
+    expect(
+      resolveExternalCodingAgentSkillRoots(cwd, "parent", [], env),
+    ).toEqual([]);
+    mkdirSync(join(memory, "skills"), { recursive: true });
+    expect(
+      resolveExternalCodingAgentSkillRoots(
+        "/root/workspace",
+        "parent",
+        ["api"],
+        env,
+      ),
+    ).toEqual([
+      join("/root/workspace", "api", ".agents", "skills"),
+      join("/root/workspace", "api", ".skills"),
+      join(memory, "skills"),
+    ]);
+    expect(
+      resolveExternalCodingAgentSkillRoots(cwd, "parent", ["web", "api"], env),
+    ).toEqual([
+      join("/root/workspace", "api", ".agents", "skills"),
+      join("/root/workspace", "api", ".skills"),
+      join(memory, "skills"),
+    ]);
+    expect(
+      resolveExternalCodingAgentSkillRoots(
+        "/root/workspace",
+        "parent",
+        ["web", "api"],
+        env,
+      ),
+    ).toEqual([join(memory, "skills")]);
+  } finally {
+    rmSync(configDir, { recursive: true, force: true });
+  }
+});
 
 describe("external coding agent commands", () => {
   test("builds Claude Code JSON invocation with safe root-compatible permissions", () => {

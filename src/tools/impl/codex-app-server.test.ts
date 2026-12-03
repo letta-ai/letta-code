@@ -24,7 +24,7 @@ test("registers Codex repository skills before thread startup", async () => {
     prompt: "Work",
     parentAgentId: "p",
     cwd: "/",
-    cloudSkillRepositories: ["api"],
+    skillRoots: [join("/root/workspace", "api", ".agents", "skills")],
   };
   await startCodexTurn(options, { createTransport: () => fake.transport() });
   const [roots, thread] = fake.requests.slice(-3, -1);
