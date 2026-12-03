@@ -5,7 +5,6 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
 import { createServer } from "node:http";
@@ -13,6 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { initGitRepo, runTestGit } from "@/test-utils/temp-git-repo";
+import { removeTestDir } from "@/test-utils/test-fs";
 import { createIsolatedCliTestEnv } from "@/test-utils/test-process-env";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -319,7 +319,7 @@ describe("headless memory sync waiting and exit behavior", () => {
       expect(marker.memoryTaskFinished).toBe(true);
       expect(marker.memoryTaskAborted).toBe(false);
     } finally {
-      rmSync(home, { recursive: true, force: true });
+      await removeTestDir(home);
     }
   }, 30_000);
 
@@ -445,7 +445,7 @@ describe("headless memory sync waiting and exit behavior", () => {
       await new Promise<void>((resolveClose) =>
         server.close(() => resolveClose()),
       );
-      rmSync(home, { recursive: true, force: true });
+      await removeTestDir(home);
     }
   }, 30_000);
 
@@ -542,7 +542,7 @@ describe("headless memory sync waiting and exit behavior", () => {
       expect(stderr).toContain("hook-reject-turn-4");
       expect(stderr).not.toContain("<system-reminder>");
     } finally {
-      rmSync(home, { recursive: true, force: true });
+      await removeTestDir(home);
     }
   }, 30_000);
 
@@ -617,7 +617,7 @@ describe("headless memory sync waiting and exit behavior", () => {
       expect(stderr).toContain("blocked");
       expect(stderr).not.toContain("<system-reminder>");
     } finally {
-      rmSync(home, { recursive: true, force: true });
+      await removeTestDir(home);
     }
   }, 30_000);
 });
