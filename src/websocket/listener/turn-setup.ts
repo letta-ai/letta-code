@@ -113,8 +113,8 @@ export async function prepareListenerTurn(params: {
   const isInterrupted = () =>
     turnLease.signal.aborted || !runtime.turnLifecycle.isCurrent(turnLease);
 
-  if (msg.cronOccurrenceIds && runtime.listener.startCronOccurrences) {
-    await runtime.listener.startCronOccurrences(msg.cronOccurrenceIds, {
+  if (msg.cronOccurrenceIds && runtime.listener.cronOccurrences) {
+    await runtime.listener.cronOccurrences.started(msg.cronOccurrenceIds, {
       message: msg,
       runtime,
       lease: turnLease,

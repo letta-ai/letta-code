@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import { editCronStore } from "./cron-store";
 import type { CronFileData, CronTask } from "./cron-task-data";
 import { projectTaskQueued } from "./cron-task-data";
+import { cronMatchesTime } from "./parse-interval";
 
 export interface CronOccurrence {
   id: string;
@@ -27,6 +28,32 @@ export function cronOccurrenceId(
   trigger: CronOccurrence["trigger"],
 ): string {
   return `${taskId}@${trigger === "manual" ? `manual:${randomUUID()}` : intended.toISOString()}`;
+}
+
+export function matchesIntendedOccurrence(
+  task: CronTask,
+  intended: Date,
+): boolean {
+  if (!Number.isFinite(intended.getTime())) return false;
+  return !task.recurring && task.scheduled_for
+    ? Date.parse(task.scheduled_for) === intended.getTime()
+    : cronMatchesTime(task.cron, intended, task.timezone);
+}
+
+function acceptsOccurrence(task: CronTask, row: CronOccurrence): boolean {
+  if (task.status === "cancelled" || task.status === "missed") return false;
+  if (row.trigger === "manual") return true;
+  return (
+    task.status !== "paused" &&
+    row.id.startsWith(`${task.id}@`) &&
+    matchesIntendedOccurrence(task, new Date(row.id.slice(task.id.length + 1)))
+  );
+}
+
+function projectionField(row: CronOccurrence) {
+  return row.trigger === "manual"
+    ? "last_manual_occurrence_id"
+    : "last_occurrence_id";
 }
 
 export function orderedCronClaims(
@@ -58,6 +85,7 @@ type FireRequest = {
 export function createCronFire<Turn>(options: {
   log?: CronOccurrenceLog<Turn>;
   enqueue: (row: CronOccurrence, task: CronTask) => boolean;
+  withdraw?: (row: CronOccurrence) => void;
   projected: (row: CronOccurrence, task: CronTask) => void;
   skipped: (row: CronOccurrence) => Promise<void>;
   accepts: (row: CronOccurrence) => boolean;
@@ -67,8 +95,8 @@ export function createCronFire<Turn>(options: {
 }) {
   const { log } = options;
   const pending: FireRequest[] = [];
-  const queued = new Set<string>();
-  const handedOff = new Set<string>();
+  const queued = new Map<string, symbol>();
+  const settled = new Set<string>();
   const blockedTasks = new Set<string>();
   let draining = false;
   const projection = new Map<string, Promise<void>>();
@@ -86,7 +114,10 @@ export function createCronFire<Turn>(options: {
           );
           const claims = new Map<string, CronOccurrence>();
           const replay = new Map<string, CronOccurrence>();
-          const previous = new Map<string, string>();
+          const previous = {
+            automatic: new Map<string, string>(),
+            manual: new Map<string, string>(),
+          };
           for (const request of batch) {
             for (const row of request.rows) {
               const task = tasks.get(row.taskId);
@@ -97,12 +128,11 @@ export function createCronFire<Turn>(options: {
               )
                 continue;
               if (request.replay) {
-                if (
-                  !task ||
-                  task.status === "paused" ||
-                  task.status === "cancelled" ||
-                  task.status === "missed"
-                ) {
+                if (settled.has(row.id)) continue;
+                if (!task || !acceptsOccurrence(task, row)) {
+                  options.withdraw?.(row);
+                  queued.delete(row.id);
+                  projection.delete(row.id);
                   await options.skipped(row);
                   await log?.drop([row.id]);
                   blockedTasks.delete(row.taskId);
@@ -111,18 +141,19 @@ export function createCronFire<Turn>(options: {
                 }
               } else if (
                 task &&
-                (task.status === "active" ||
-                  (row.trigger === "manual" && task.status === "paused")) &&
+                task.status !== "fired" &&
+                acceptsOccurrence(task, row) &&
                 !blockedTasks.has(task.id) &&
-                task.last_occurrence_id !== row.id &&
+                task[projectionField(row)] !== row.id &&
                 !claims.has(row.id)
               ) {
                 claims.set(row.id, {
                   ...row,
                   previousOccurrenceId:
-                    previous.get(task.id) ?? task.last_occurrence_id,
+                    previous[row.trigger].get(task.id) ??
+                    task[projectionField(row)],
                 });
-                previous.set(task.id, row.id);
+                previous[row.trigger].set(task.id, row.id);
               }
             }
           }
@@ -138,6 +169,7 @@ export function createCronFire<Turn>(options: {
           const deferred = new Set<string>();
           const projected: [CronOccurrence, CronTask][] = [];
           for (const row of replay.values()) {
+            const field = projectionField(row);
             const task = tasks.get(row.taskId);
             if (!task || deferred.has(task.id) || !options.accepts(row))
               continue;
@@ -150,7 +182,7 @@ export function createCronFire<Turn>(options: {
                 draft.changed = true;
                 continue;
               }
-              queued.add(row.id);
+              queued.set(row.id, Symbol());
             }
             blockedTasks.delete(task.id);
             const unfiredOneOff =
@@ -158,13 +190,13 @@ export function createCronFire<Turn>(options: {
               !task.recurring &&
               task.status === "active";
             if (
-              task.last_occurrence_id !== row.id &&
+              task[field] !== row.id &&
               (accepted.has(row.id) ||
                 unfiredOneOff ||
-                task.last_occurrence_id === row.previousOccurrenceId)
+                task[field] === row.previousOccurrenceId)
             ) {
               projectTaskQueued(task, row.trigger, new Date(row.at));
-              task.last_occurrence_id = row.id;
+              task[field] = row.id;
               draft.changed = true;
             }
             projected.push([row, task]);
@@ -212,42 +244,78 @@ export function createCronFire<Turn>(options: {
     kick();
     return result;
   }
+  let recovering: Promise<Set<string>> | undefined;
+  async function recover(): Promise<Set<string>> {
+    const claimed = log ? orderedCronClaims(await log.claimed()) : [];
+    const ids = new Set(claimed.map((row) => row.id));
+    for (const id of settled) {
+      if (!ids.has(id)) {
+        queued.delete(id);
+        settled.delete(id);
+      }
+    }
+    await submit(
+      claimed.filter(
+        (row) =>
+          !settled.has(row.id) &&
+          (!queued.has(row.id) || projection.has(row.id)),
+      ),
+      true,
+    );
+    return new Set(
+      claimed.filter((row) => row.trigger === "automatic").map((row) => row.id),
+    );
+  }
+  function release(ids: readonly string[]) {
+    for (const id of ids) {
+      if (!settled.has(id)) queued.delete(id);
+    }
+  }
+  async function settle(
+    ids: readonly string[],
+    commit: () => Promise<void> | undefined,
+  ) {
+    try {
+      await Promise.all(ids.map((id) => projection.get(id)));
+      if (log && ids.some((id) => !queued.has(id) || settled.has(id)))
+        throw new Error("Cron occurrence is no longer queued for this turn");
+      await commit();
+      for (const id of ids) settled.add(id);
+    } catch (error) {
+      release(ids);
+      throw error;
+    }
+  }
   return {
     submit,
-    async recover(): Promise<Set<string>> {
-      const claimed = log ? orderedCronClaims(await log.claimed()) : [];
-      const ids = new Set(claimed.map((row) => row.id));
-      for (const id of handedOff) {
-        if (!ids.has(id)) {
-          queued.delete(id);
-          handedOff.delete(id);
-        }
-      }
-      await submit(
-        claimed.filter((row) => !queued.has(row.id) || projection.has(row.id)),
-        true,
-      );
-      return new Set(
-        claimed
-          .filter((row) => row.trigger === "automatic")
-          .map((row) => row.taskId),
-      );
+    recover() {
+      recovering ??= recover().finally(() => {
+        recovering = undefined;
+      });
+      return recovering;
     },
     async projected(ids: readonly string[]) {
       await Promise.resolve();
       await Promise.all(ids.map((id) => projection.get(id)));
     },
-    async started(ids: readonly string[], turn: Turn) {
-      try {
-        await Promise.all(ids.map((id) => projection.get(id)));
+    release,
+    afterDispatch(ids: readonly string[]) {
+      const batch = ids.map((id) => [id, queued.get(id)] as const);
+      return () => {
+        for (const [id, owner] of batch) {
+          if (owner && queued.get(id) === owner) release([id]);
+        }
+      };
+    },
+    cancel(ids: readonly string[]) {
+      return settle(ids, () => log?.drop(ids));
+    },
+    started(ids: readonly string[], turn: Turn) {
+      return settle(ids, () => {
         if (options.canStart?.(turn) === false)
           throw new Error("Cron occurrence turn lease changed");
-        await log?.started(ids, turn);
-        for (const id of ids) handedOff.add(id);
-      } catch (error) {
-        for (const id of ids) queued.delete(id);
-        throw error;
-      }
+        return log?.started(ids, turn);
+      });
     },
   };
 }

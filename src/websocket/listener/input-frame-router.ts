@@ -70,6 +70,49 @@ export interface InputFrameRouterDeps
   >;
 }
 
+const admissions = new WeakMap<
+  InputFrameRouterDeps["runtime"],
+  Map<string, Promise<void>>
+>();
+
+function routeLegacyInputFrame(deps: InputFrameRouterDeps): Promise<void> {
+  const { runtime, parsed, connectionId } = deps;
+  const admitInputFrame = (params: InputFrameRouterDeps) =>
+    routeScopedInputFrame(
+      params,
+      getConversationRuntimeKey(
+        parsed.runtime.agent_id,
+        parsed.runtime.conversation_id,
+      ),
+      inputConnectionGuard(runtime, connectionId),
+    );
+  let scopes = admissions.get(runtime);
+  if (!scopes) {
+    if (!parsed.super_run_id) return admitInputFrame(deps);
+    scopes = new Map();
+    admissions.set(runtime, scopes);
+  }
+  const scope = getConversationRuntimeKey(
+    parsed.runtime.agent_id,
+    parsed.runtime.conversation_id,
+  );
+  const previous = scopes.get(scope);
+  if (!previous && !parsed.super_run_id) return admitInputFrame(deps);
+  const connection = runtime.connections.get(connectionId);
+  const admit = () => {
+    if (runtime.connections.get(connectionId) !== connection) return;
+    return admitInputFrame(deps);
+  };
+  const result = previous ? previous.then(admit, admit) : admitInputFrame(deps);
+  scopes.set(scope, result);
+  return result.finally(() => {
+    if (scopes.get(scope) === result) {
+      scopes.delete(scope);
+      if (!scopes.size) admissions.delete(runtime);
+    }
+  });
+}
+
 export async function routeInputFrame(
   deps: InputFrameRouterDeps,
 ): Promise<void> {
@@ -78,7 +121,7 @@ export async function routeInputFrame(
     deps.parsed.runtime.conversation_id,
   );
   if (!deps.runtime.acceptedInputDispositionLedger?.journal)
-    return routeScopedInputFrame(deps, key, () => true);
+    return routeLegacyInputFrame(deps);
   const current = inputConnectionGuard(deps.runtime, deps.connectionId);
   if (deps.parsed.payload.kind !== "create_message") {
     if (current()) await routeScopedInputFrame(deps, key, current);

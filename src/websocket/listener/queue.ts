@@ -790,7 +790,16 @@ async function drainQueuedMessages(
           reportQueueStatusCallbackError(error);
         }
       }
-      await processQueuedTurn(queuedTurn, dequeuedBatch);
+      const release =
+        queuedTurn.cronOccurrenceIds &&
+        runtime.listener.cronOccurrences?.afterDispatch(
+          queuedTurn.cronOccurrenceIds,
+        );
+      try {
+        await processQueuedTurn(queuedTurn, dequeuedBatch);
+      } finally {
+        release?.();
+      }
       emitQueueListenerStatus(runtime, opts);
       const endTransport = resolveQueuePumpTransport(runtime, socket);
       if (endTransport) {

@@ -9,7 +9,8 @@ import {
   createCronFire,
   cronOccurrenceId,
 } from "./cron-fire";
-import { editCronStore } from "./cron-store";
+import { editCronStore, resumeTask, updateTask } from "./cron-store";
+import { handleMissedOneShot } from "./scheduler";
 
 let dir: string;
 const previousHome = process.env.LETTA_HOME;
@@ -282,7 +283,7 @@ test("recovery projects multiple manual claims in order even when restored by ke
   expect(ids).toEqual([a.id, b.id]);
   expect(getTask(base.taskId)).toMatchObject({
     fire_count: 2,
-    last_occurrence_id: b.id,
+    last_manual_occurrence_id: b.id,
   });
 });
 
@@ -333,8 +334,117 @@ test("manual occurrences have distinct IDs and preserve paused one-offs", async 
   expect(getTask(first.taskId)).toMatchObject({
     status: "paused",
     fire_count: 2,
-    last_occurrence_id: b.id,
+    last_manual_occurrence_id: b.id,
   });
   expect(a.id).toStartWith(`${first.taskId}@manual:`);
   expect(a.id).not.toBe(b.id);
 });
+
+test("an admitted manual fire of a paused task survives replay", async () => {
+  const base = oneOff();
+  pauseTask(base.taskId);
+  const row = {
+    ...base,
+    id: cronOccurrenceId(base.taskId, new Date(), "manual"),
+    trigger: "manual" as const,
+  };
+  const { log, turns } = journal();
+  const queued: string[] = [];
+  const machine = () =>
+    createCronFire({
+      log,
+      accepts: () => true,
+      enqueue: (r) => {
+        queued.push(r.id);
+        return true;
+      },
+      skipped: async () => {
+        throw new Error("Unexpected skip");
+      },
+      projected: () => {},
+    });
+  expect((await machine().submit([row])).has(row.id)).toBe(true);
+  queued.length = 0;
+  const next = machine();
+  await next.recover();
+  await next.started(queued, { prompts: [row.text] });
+  expect([...turns.keys()]).toEqual([row.id]);
+  expect(getTask(row.taskId)).toMatchObject({
+    status: "paused",
+    fire_count: 1,
+  });
+});
+
+test("a manual fire preserves the automatic minute across a restart without a journal", async () => {
+  const row = oneOff();
+  await updateTask(row.taskId, (t) => {
+    t.recurring = true;
+  });
+  const manual = {
+    ...row,
+    id: cronOccurrenceId(row.taskId, new Date(), "manual"),
+    trigger: "manual" as const,
+  };
+  const ids: string[] = [];
+  const machine = () =>
+    createCronFire({
+      accepts: () => true,
+      enqueue: (r) => {
+        ids.push(r.id);
+        return true;
+      },
+      skipped: async () => {},
+      projected: () => {},
+    });
+  const before = machine();
+  await before.submit([row]);
+  await before.submit([manual]);
+  await machine().submit([row]);
+  expect(ids).toEqual([row.id, manual.id]);
+  expect(getTask(row.taskId)).toMatchObject({
+    fire_count: 2,
+    last_occurrence_id: row.id,
+    last_manual_occurrence_id: manual.id,
+  });
+});
+
+test.each(["snapshot", "claimed"] as const)(
+  "a rescheduled one-off rejects the old %s and missed preflight",
+  async (cut) => {
+    const row = oneOff();
+    const snapshot = getTask(row.taskId);
+    if (!snapshot) throw new Error("Missing task");
+    const { log, rows } = journal();
+    const tomorrow = new Date(Date.parse(row.at) + 86_400_000);
+    if (cut === "claimed") await log.claim([row]);
+    pauseTask(row.taskId);
+    expect((await resumeTask(row.taskId, tomorrow)).success).toBe(true);
+    const ids: string[] = [];
+    const fire = createCronFire({
+      log,
+      accepts: () => true,
+      enqueue: (r) => {
+        ids.push(r.id);
+        return true;
+      },
+      skipped: async () => {},
+      projected: () => {},
+    });
+    await fire.submit([row]);
+    await fire.recover();
+    expect(rows.size).toBe(0);
+    expect(ids).toEqual([]);
+    expect(
+      await handleMissedOneShot(
+        snapshot,
+        new Date(Date.parse(row.at) + 600_000),
+      ),
+    ).toBe(false);
+    expect(getTask(row.taskId)).toMatchObject({
+      status: "active",
+      scheduled_for: tomorrow.toISOString(),
+      fire_count: 0,
+      missed_count: 0,
+    });
+  },
+);

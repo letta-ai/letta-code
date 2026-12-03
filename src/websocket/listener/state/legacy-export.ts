@@ -65,8 +65,12 @@ async function flushServices(
   for (const row of orderedCronClaims(await log.claimed()).reverse()) {
     await editCronStore(async (draft) => {
       const task = draft.data.tasks.find((t) => t.id === row.taskId);
-      if (task && task.last_occurrence_id === row.id) {
-        task.last_occurrence_id = row.previousOccurrenceId;
+      const field =
+        row.trigger === "manual"
+          ? "last_manual_occurrence_id"
+          : "last_occurrence_id";
+      if (task && task[field] === row.id) {
+        task[field] = row.previousOccurrenceId;
         task.fire_count = Math.max(0, task.fire_count - 1);
         task.last_run_outcome = "skipped";
         if (!task.recurring && task.status === "fired") {
