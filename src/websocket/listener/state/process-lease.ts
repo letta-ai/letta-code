@@ -211,6 +211,10 @@ export class ProcessLease {
     }
   }
 
+  get isHeld(): boolean {
+    return this.held;
+  }
+
   assertHeld(): void {
     if (!this.held) throw new Error("Listener journal lease is closed");
   }

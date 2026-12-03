@@ -1,15 +1,10 @@
-import type WebSocket from "ws";
+import type { safeSocketSend } from "@/websocket/listener/socket-send";
 import type {
   ConversationRuntime,
   ListenerRuntime,
 } from "@/websocket/listener/types";
 
-export type SafeSocketSend = (
-  socket: WebSocket,
-  payload: unknown,
-  errorType: string,
-  context: string,
-) => boolean;
+export type SafeSocketSend = typeof safeSocketSend;
 
 export type RunDetachedListenerTask = (
   commandName: string,

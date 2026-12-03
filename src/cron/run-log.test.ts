@@ -214,7 +214,8 @@ test("a peer append waits for pruning and survives the atomic replacement", asyn
   const file = getCronRunLogPath("shared");
   const entry = { ts: 1, jobId: "shared", action: "finished" as const };
   await appendCronRunLog(file, { ...entry, runId: "old" });
-  const original = await fs.open(file, "r");
+  const original = `${file}.before-prune`;
+  await fs.link(file, original);
   const sampled = Promise.withResolvers<void>();
   const resume = Promise.withResolvers<void>();
   const read = fs.readFile;
@@ -273,11 +274,10 @@ test("a peer append waits for pruning and survives the atomic replacement", asyn
       "pruner",
       "peer",
     ]);
-    expect(await original.readFile("utf8")).toContain('"runId":"old"');
+    expect(await fs.readFile(original, "utf8")).toContain('"runId":"old"');
   } finally {
     resume.resolve();
     await pruning.catch(() => {});
-    await original.close();
     pause.mockRestore();
   }
 }, 30_000);

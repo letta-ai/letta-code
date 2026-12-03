@@ -29,6 +29,7 @@ import {
 import { getBootWorkingDirectory } from "@/websocket/listener/cwd";
 import { switchConversationWorkingDirectory } from "@/websocket/listener/cwd-change";
 import { registerRuntimeExternalTools } from "@/websocket/listener/external-tools";
+import { isOutboundOwnerClosed } from "@/websocket/listener/outbound-order";
 import {
   getOrCreateConversationPermissionModeStateRef,
   getPermissionModeScopeKey,
@@ -40,6 +41,7 @@ import { isRuntimeStartCommand } from "@/websocket/listener/runtime-start-valida
 import { assertRuntimeWorkspaceSandboxChangeAllowed } from "@/websocket/listener/runtime-workspace-sandbox";
 import { SingleFlight } from "@/websocket/listener/single-flight";
 import { expectInboundTeleport } from "@/websocket/listener/teleport";
+import { isListenerTransportOpen } from "@/websocket/listener/transport";
 import type {
   ConversationRuntime,
   ListenerConnectionId,
@@ -471,7 +473,20 @@ export async function handleRuntimeStartCommand(
   parsed: RuntimeStartCommand,
   context: RuntimeStartCommandContext,
 ): Promise<boolean> {
-  const connection = context.runtime.connections.get(context.connectionId);
+  const { runtime, connectionId, socket } = context;
+  let connection = runtime.connections.get(connectionId);
+  const assertConnectionOpen = () => {
+    const current = runtime.connections.get(connectionId);
+    connection ??= current;
+    const ownsSocket = connection
+      ? connection === current &&
+        connection.writer === socket &&
+        !connection.cancellation.signal.aborted
+      : runtime.connections.size === 0 && !isOutboundOwnerClosed(socket);
+    if (!ownsSocket || !isListenerTransportOpen(socket)) {
+      throw new Error("App-server connection closed during runtime start");
+    }
+  };
   const created = { agent: false, conversation: false };
   let agent: AgentState | null = null;
   let conversation: Conversation | null = null;
@@ -518,25 +533,12 @@ export async function handleRuntimeStartCommand(
         readConversation,
       );
     }
+    assertConnectionOpen();
     conversation = await applyRuntimeStartConversationSourceTags(
       parsed,
       conversation,
     );
     runtimeScope = buildRuntimeScope(agent, conversation);
-    const { connectionId } = context;
-    const assertConnectionOpen = () => {
-      if (
-        (connection &&
-          (context.runtime.connections.get(connectionId) !== connection ||
-            connection.writer !== context.socket)) ||
-        (context.runtime.connections.size > 0 &&
-          (!context.runtime.connections.has(connectionId) ||
-            context.runtime.connections.get(connectionId)?.cancellation.signal
-              .aborted))
-      ) {
-        throw new Error("App-server connection closed during runtime start");
-      }
-    };
     const workspaceSandbox = parsed.workspace_sandbox
       ? resolveWorkspaceSandbox(
           {
@@ -559,10 +561,10 @@ export async function handleRuntimeStartCommand(
       scopedRuntime,
       workspaceSandbox,
     );
+    assertConnectionOpen();
     if (parsed.teleport_id) {
       expectInboundTeleport(scopedRuntime, parsed.teleport_id);
     }
-    assertConnectionOpen();
     markLocalTurnScope(scopedRuntime);
     subscribeListenerConnection(context.runtime, connectionId, runtimeScope);
     registerRuntimeExternalTools(

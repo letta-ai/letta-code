@@ -899,7 +899,7 @@ test("restart sends saved results with the same request identity, never an unrel
     durableInputIdentities: [{ domain: "input" as const, id: "scheduled-1" }],
     terminalConsumerIds: ["slack:agent-1"],
   };
-  let pendingId = "call-1";
+  const pendingByConversation = new Map([[record.conversationId, "call-1"]]);
   const deps = {
     store,
     backend: {
@@ -911,11 +911,14 @@ test("restart sends saved results with the same request identity, never an unrel
         },
       }),
     } as never,
-    resume: (async () => ({
-      pendingApprovals: [
-        { toolCallId: pendingId, toolName: "Bash", toolArgs: "{}" },
-      ],
-    })) as never,
+    resume: (async (_agent: unknown, conversationId: string) => {
+      const toolCallId = pendingByConversation.get(conversationId);
+      return {
+        pendingApprovals: toolCallId
+          ? [{ toolCallId, toolName: "Bash", toolArgs: "{}" }]
+          : [],
+      };
+    }) as never,
     canRecover: async () => true,
     acquireClaim: acquireTestClaim,
     processTurn: async (message: IncomingMessage) => {
@@ -938,22 +941,24 @@ test("restart sends saved results with the same request identity, never an unrel
     );
     expect(sent[0]?.terminalConsumerIds).toEqual(record.terminalConsumerIds);
     expect(store.read("agent-1", "conv-1")).not.toBeNull();
-    pendingId = "call-elsewhere";
+    pendingByConversation.set(record.conversationId, "call-elsewhere");
     await recoverRecordedTurns(runtime, deps);
     expect(sent).toHaveLength(1);
     expect(store.read("agent-1", "conv-1")).not.toBeNull();
-    pendingId = "call-1";
+    const unattributed = "conv-unattributed";
+    pendingByConversation.set(unattributed, "call-1");
     store.write({
       ...record,
-      conversationId: "conv-unattributed",
+      conversationId: unattributed,
       actingUserId: undefined,
     });
     await recoverRecordedTurns(runtime, deps);
-    const unattributed = sent.find(
-      (message) => message.conversationId === "conv-unattributed",
+    expect(sent).toHaveLength(2);
+    const recovered = sent.find(
+      (message) => message.conversationId === unattributed,
     );
-    expect(unattributed?.actingUserId).toBeUndefined();
-    expect(unattributed?.suppressActingUserFallback).toBe(true);
+    expect(recovered?.suppressActingUserFallback).toBe(true);
+    expect(recovered?.actingUserId).toBeUndefined();
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

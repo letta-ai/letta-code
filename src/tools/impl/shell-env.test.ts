@@ -381,6 +381,7 @@ test("Bash and exec_command share a cold probe and pass the same PATH, shim argu
   const win = process.platform === "win32";
   const dir = await realpath(mkdtempSync(join(tmpdir(), "shell-probes-")));
   tempDirs.push(dir);
+  const inheritedDir = mkdtempSync(join(dir, "path-"));
   const script = join(dir, "inspect.cjs");
   const file = join(dir, win ? "rg.exe" : "rg");
   if (win) await copyFile(process.execPath, file);
@@ -396,6 +397,7 @@ test("Bash and exec_command share a cold probe and pass the same PATH, shim argu
   `,
   );
   const overrides = {
+    PATH: [inheritedDir, process.env.PATH].join(delimiter),
     LETTA_CODE_TOOLS_DIR: dir,
     LETTA_CODE_BIN: process.execPath,
     LETTA_CODE_BIN_ARGS_JSON: JSON.stringify([script]),
@@ -448,9 +450,12 @@ test("Bash and exec_command share a cold probe and pass the same PATH, shim argu
         userCwd: dir,
         strict: mode === "1",
       });
-      const [shim, managed] = actual.path.split(delimiter);
-      expect(dirname(shim)).toBe(getLettaShimDir());
-      expect(managed).toBe(dir);
+      const entries: string[] = actual.path.split(delimiter);
+      const inheritedIndex = entries.indexOf(inheritedDir);
+      expect(entries[inheritedIndex - 1]).toBe(dir);
+      expect(dirname(entries[inheritedIndex - 2] ?? "")).toBe(
+        getLettaShimDir(),
+      );
       if (!win) {
         await runWithRuntimeContext({ workingDirectory: dir }, () =>
           exec_command({

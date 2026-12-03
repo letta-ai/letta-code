@@ -125,6 +125,10 @@ export function emitQueueUpdate(
     removed: [...removed],
   };
   const state = listener.acceptedInputDispositionLedger?.journal?.store;
+  const isCurrent = state
+    ? () => state.lease.isHeld && !listener.intentionallyClosed
+    : undefined;
+  if (isCurrent?.() === false) return;
   const ready = state?.pendingDurability(
     getConversationRuntimeKey(
       resolvedScope.agent_id,
@@ -138,7 +142,7 @@ export function emitQueueUpdate(
     resolvedScope,
     routing,
     true,
-    { ready },
+    { ready, isCurrent },
   );
 }
 

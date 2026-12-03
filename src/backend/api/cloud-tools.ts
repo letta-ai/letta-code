@@ -12,8 +12,12 @@ import {
 import { getMcpSubprocessBrokerClientOrDefault } from "./mcp-subprocess-broker";
 import type { UnifiedMcpClient } from "./unified-mcp";
 
+export const cloudToolServerNameSchema = z
+  .string()
+  .regex(/^[a-z0-9][a-z0-9_-]*$/);
+
 const catalogSchema = z.object({
-  serverName: z.string().regex(/^[a-z0-9][a-z0-9_-]*$/),
+  serverName: cloudToolServerNameSchema,
   instructions: z.string(),
   tools: z.unknown(),
 });

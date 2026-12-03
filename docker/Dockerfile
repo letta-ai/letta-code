@@ -1,4 +1,4 @@
-FROM mirror.gcr.io/library/node:22.23.4-bookworm-slim
+FROM mirror.gcr.io/library/node:22.23.4-trixie-slim
 
 ARG LETTA_CODE_VERSION=latest
 

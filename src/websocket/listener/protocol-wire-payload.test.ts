@@ -9,6 +9,7 @@ import {
   settleTurnOutput,
   turnRuleDirectory,
 } from "@/test-utils/listener-journal";
+import { handleQueueCommand } from "./commands/queue";
 import {
   closeListenerConnection,
   markListenerConnectionInitialized,
@@ -18,8 +19,12 @@ import {
   TO_SUBSCRIBERS,
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import { enqueueInboundUserMessage } from "./inbound-queue";
 import { getParsedRuntimeScope } from "./inbound-runtime-scope";
-import { createAcceptedInputDispositionLedger } from "./input-disposition";
+import {
+  createAcceptedInputDispositionLedger,
+  rememberInputDisposition,
+} from "./input-disposition";
 import { createRuntime } from "./lifecycle";
 import { createListenerMessageHandler } from "./message-router";
 import {
@@ -37,6 +42,8 @@ import {
 } from "./protocol-outbound";
 import { getActiveRuntime, setActiveRuntime } from "./runtime";
 import { safeSocketSend } from "./socket-send";
+import { JournalInputLedger } from "./state/journal-input-ledger";
+import { ListenerStateStore } from "./state/listener-state-store";
 import {
   acknowledgeTurnFinished,
   createTurnFinishedStore,
@@ -117,6 +124,77 @@ function socketPair(split: boolean, listener = createRuntime()) {
     events,
   };
 }
+
+test("backpressure cannot deliver a committed queue removal after lease release", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "listener-wire-lease-"));
+  const state = await ListenerStateStore.open({
+    configRoot: directory,
+    serverUrl: "fixture",
+  });
+  const { listener, control, controlWriter, owner, events } = socketPair(false);
+  listener.socket = control;
+  try {
+    const ledger = createAcceptedInputDispositionLedger({
+      persistentPath: join(directory, "inputs.json"),
+    });
+    listener.acceptedInputDispositionLedger = ledger;
+    await JournalInputLedger.attach(state, ledger);
+    const identity = { domain: "input" as const, id: "to-remove" };
+    const incoming = {
+      type: "message" as const,
+      agentId: scope.agent_id,
+      conversationId: scope.conversation_id,
+      messages: [
+        {
+          role: "user" as const,
+          content: "queued",
+          client_message_id: identity.id,
+        },
+      ],
+    };
+    expect(
+      rememberInputDisposition(owner, identity, "queued", { incoming }),
+    ).toBe(true);
+    expect(enqueueInboundUserMessage(owner, incoming)).toBe(true);
+    const [item] = owner.queueRuntime.peek();
+    if (!item) throw new Error("Missing queued input");
+    await state.durable(state.scopeTicket(owner.key));
+    await nextTurn();
+    events.length = 0;
+    controlWriter.bufferedAmount =
+      OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES;
+    await handleQueueCommand(
+      {
+        type: "remove_queue_item",
+        runtime: scope,
+        item_id: item.id,
+        request_id: "remove",
+      },
+      {
+        listener,
+        socket: control,
+        opts: options,
+        processQueuedTurn: async () => {},
+        getOrCreateScopedRuntime,
+        safeSocketSend,
+      },
+    );
+    expect([...state.scope("inputs", owner.key)]).toHaveLength(0);
+    expect(getOutboundQueueStats(control).queuedFrames).toBeGreaterThanOrEqual(
+      2,
+    );
+    expect(events).toBeEmpty();
+    await state.close();
+    controlWriter.bufferedAmount = 0;
+    safeSocketSend(control, { type: "ping" }, "ping", "ping");
+    expect(events.map((event) => event.type)).toEqual(["ping"]);
+    expect(getOutboundQueueStats(control).queuedFrames).toBe(0);
+  } finally {
+    closeListenerConnection(listener, id);
+    await state.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 test.each([false, true])(
   "gated delivery preserves claims and sequence across physical writers (split=%s)",
