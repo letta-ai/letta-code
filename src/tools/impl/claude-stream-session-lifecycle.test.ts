@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, mock, test } from "bun:test";
 import { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import {
   __resetClaudeSessionsForTests,
@@ -322,9 +322,16 @@ describe("Claude stream session lifecycle", () => {
 function launchObservedChild() {
   const fixture = trackedFixture();
   const statuses: string[] = [];
+  const rowStatuses: string[] = [];
+  const onActive = mock(() => {});
   const lifecycle = new SubagentLifecycle({
     taskId: "task-1",
     description: "research",
+    onActive,
+    openStatusWriter: (initial) => {
+      rowStatuses.push(initial);
+      return (status) => rowStatuses.push(status);
+    },
     format: (notification) => notification.status,
     deliver: (status) => statuses.push(status),
   });
@@ -332,7 +339,7 @@ function launchObservedChild() {
     { ...base, prompt: "research", sessionId: SESSION_ID, lifecycle },
     { createTransport: () => fixture.transport },
   );
-  return { fixture, lifecycle, statuses, running };
+  return { fixture, lifecycle, statuses, rowStatuses, onActive, running };
 }
 
 test("a startup API error never announces activation", async () => {
@@ -373,11 +380,14 @@ test.each([
     },
   },
 ])("first model output activates a child once", async (first) => {
-  const { fixture, lifecycle, statuses, running } = launchObservedChild();
+  const { fixture, lifecycle, statuses, rowStatuses, onActive, running } =
+    launchObservedChild();
   await Bun.sleep(0);
   expect(lifecycle.status).toBe("starting");
   fixture.emit(first);
   expect(lifecycle.status).toBe("active");
+  expect(rowStatuses).toEqual(["starting", "running"]);
+  expect(statuses).toHaveLength(0);
   fixture.emit({
     type: "assistant",
     message: { content: [{ type: "text", text: "hello again" }] },
@@ -385,5 +395,7 @@ test.each([
   fixture.emit({ type: "result", is_error: false, result: "done" });
   await running;
   lifecycle.deliverTerminal();
-  expect(statuses).toEqual(["active", "completed"]);
+  expect(onActive).toHaveBeenCalledTimes(1);
+  expect(rowStatuses).toEqual(["starting", "running", "completed"]);
+  expect(statuses).toEqual(["completed"]);
 });
