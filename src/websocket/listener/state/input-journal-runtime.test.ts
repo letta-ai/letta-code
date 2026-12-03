@@ -178,6 +178,7 @@ test("a fatal data sync exits the initialized listener even with live handles", 
   const root = await mkdtemp(join(tmpdir(), "listener-fatal-"));
   try {
     const source = `
+      import {writeSync} from 'node:fs';
       import {open} from 'node:fs/promises';
       import {createRuntime} from ${JSON.stringify(new URL("../lifecycle.ts", import.meta.url).href)};
       import {initializeInputJournal} from ${JSON.stringify(new URL("./input-journal-runtime.ts", import.meta.url).href)};
@@ -187,6 +188,7 @@ test("a fatal data sync exits the initialized listener even with live handles", 
       const file=await open(process.argv[1]+"/probe","w");
       Object.getPrototypeOf(file).sync = async function() { throw new Error("injected persistent sync error"); };
       setInterval(()=>{},1000);
+      writeSync(1,"armed");
       try { await store.durable(store.apply(0,[{table:"t",scope:"s",key:"k",value:"v"}])); } catch {}
     `;
     const child = spawn(process.execPath, ["-e", source, root], {
@@ -198,21 +200,29 @@ test("a fatal data sync exits the initialized listener even with live handles", 
         LETTA_LISTENER_STATE_JOURNAL: "1",
         LETTA_BASE_URL: "http://127.0.0.1:1",
       },
-      stdio: ["ignore", "ignore", "pipe"],
+      stdio: ["ignore", "pipe", "pipe"],
     });
     let errors = "";
     child.stderr.on("data", (bytes) => {
       errors += bytes;
     });
-    const timeout = setTimeout(() => child.kill("SIGKILL"), 8000);
+    const exited = once(child, "exit");
+    const armed = Promise.race([
+      once(child.stdout, "data").then(([marker]) => String(marker)),
+      exited.then(() => `exited before the fault was armed: ${errors}`),
+    ]);
+    const watchdog = setTimeout(() => child.kill("SIGKILL"), 60_000);
     try {
-      expect((await once(child, "exit"))[0]).toBe(1);
+      expect(await armed).toBe("armed");
+      expect((await exited)[0]).toBe(1);
       expect(errors).toContain("Fatal listener journal failure");
       expect(errors).toContain("injected persistent sync error");
     } finally {
-      clearTimeout(timeout);
+      clearTimeout(watchdog);
+      child.kill("SIGKILL");
+      await exited;
     }
   } finally {
     await rm(root, { recursive: true, force: true });
   }
-}, 12_000);
+}, 75_000);

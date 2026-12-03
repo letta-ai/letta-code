@@ -7,6 +7,7 @@ import { getOrCreateProcessTransport } from "./connection";
 import {
   commitAdmittedInput,
   type commitInputDisposition,
+  forgetQueuedInputDisposition,
   reserveAdmittedInput,
   teleportInputIdentity,
 } from "./input-disposition";
@@ -25,6 +26,9 @@ import type {
   ListenerRuntime,
   StartListenerOptions,
 } from "./types";
+
+const HANDOFF_MISMATCH =
+  "Teleport continuation does not match the expected handoff";
 
 export type AcknowledgeInput = (
   accepted: boolean,
@@ -61,14 +65,11 @@ export function admitTeleportContinueInput(params: {
     acknowledgeInput,
   } = params;
   const teleportId = payload.teleport_id;
-  if (
+  const superseded = (): boolean =>
     isInboundTeleportExpected(scopedRuntime) &&
-    scopedRuntime.expectedTeleportId !== teleportId
-  ) {
-    acknowledgeInput(
-      false,
-      "Teleport continuation does not match the expected handoff",
-    );
+    scopedRuntime.expectedTeleportId !== teleportId;
+  if (superseded()) {
+    acknowledgeInput(false, HANDOFF_MISMATCH);
     return;
   }
   const admission = reserveAdmittedInput(
@@ -149,6 +150,13 @@ export function admitTeleportContinueInput(params: {
         return;
       }
       return afterInputCommit(listener, scopedRuntime.key, () => {
+        if (superseded()) {
+          if (!forgetQueuedInputDisposition(scopedRuntime, identity))
+            throw new Error("Superseded teleport input could not be withdrawn");
+          return afterInputCommit(listener, scopedRuntime.key, () =>
+            acknowledgeInput(false, HANDOFF_MISMATCH),
+          );
+        }
         clearExpectedInboundTeleport(scopedRuntime);
         const ack = waitForOutput(
           acknowledgeInput(true, undefined, "started", "refresh"),

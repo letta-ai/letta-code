@@ -46,6 +46,11 @@ test("journal ENOSPC uses the coordinated reserve or releases the same-device re
     expect(await releaseReserveOnFull(reserve, root, full)).toBe(true);
     expect(await releaseReserveOnFull(reserve, root, full)).toBe(false);
     expect(notified).toBe(1);
+    await writeFile(path, "reserve");
+    const uncreated = join(root, "namespace", "listener-journal");
+    expect(await releaseReserveOnFull(reserve, uncreated, full)).toBe(true);
+    await expect(stat(path)).rejects.toThrow();
+    expect(notified).toBe(2);
   } finally {
     if (previous === undefined) delete process.env.LETTA_MANAGED_CLOUD_RUNTIME;
     else process.env.LETTA_MANAGED_CLOUD_RUNTIME = previous;

@@ -39,6 +39,7 @@ import {
 } from "./interrupted-turn-record";
 import { findRetiredSidecarQuarantine } from "./legacy-authority-quarantine";
 import { scheduleQueueEmit } from "./queue-update-outbound";
+import { isQueuedInputHandoffHeld } from "./queued-input-handoff";
 import {
   evictConversationRuntimeIfIdle,
   getActiveRuntime,
@@ -358,7 +359,8 @@ export function restoreDurableQueuedInputs(
             })[0],
           )?.id === payload.identity.id),
     );
-    if (alreadyRestored) continue;
+    if (alreadyRestored || isQueuedInputHandoffHeld(runtime, payload.identity))
+      continue;
     const replayOwner = listener.acceptedInputDispositionLedger?.journal
       ? getSubscribedListenerConnections(listener, {
           agent_id: payload.scope.agentId,

@@ -7,6 +7,7 @@ import {
   GROUP_BYTES,
 } from "@/websocket/listener/state/journal-batch";
 import {
+  encodeCommit,
   readFrame,
   readOpenFrame,
 } from "@/websocket/listener/state/journal-frame";
@@ -23,6 +24,7 @@ import {
 } from "@/websocket/listener/state/journal-values";
 import type { ProcessLease } from "@/websocket/listener/state/process-lease";
 import {
+  appendCommit,
   hasCode,
   redirtyFilePrefix,
   writeAt,
@@ -37,7 +39,7 @@ export type JournalIO = {
 type Batch = {
   lsn: number;
   ops: readonly StateOp[];
-  prepared?: Promise<readonly StateOp[]>;
+  staged?: Promise<unknown>;
   encoded?: EncodedTransaction;
   charge: number;
   scopes: string[];
@@ -59,12 +61,13 @@ async function replaySegment(
   const { file, offset: start } = await openSegment(layout.root, segment);
   let offset = start,
     lsn = segment.base,
-    lastEpoch = priorEpoch;
+    lastEpoch = priorEpoch,
+    committed = true;
   try {
     for (;;) {
-      const validate = (writer: number, first: number) => {
+      const validate = (writer: number, first: number, count: number) => {
         if (
-          first !== lsn + 1 ||
+          first !== (count ? lsn + 1 : lsn) ||
           writer < Math.max(1, segment.epoch, lastEpoch) ||
           writer > epoch
         )
@@ -76,21 +79,28 @@ async function replaySegment(
       if (frame === null) break;
       if (frame === "incomplete")
         throw new Error("Incomplete sealed journal segment");
-      const transactions = JSON.parse(frame.body.toString());
-      if (!Array.isArray(transactions) || transactions.length !== frame.count)
-        throw new Error("Invalid journal batch");
-      for (const ops of transactions) {
-        if (!Array.isArray(ops) || !ops.length)
-          throw new Error("Invalid journal transaction");
-        for (const op of ops) checkOp(op);
-        apply(ops, ++lsn);
+      committed = frame.count === 0;
+      if (!committed) {
+        const transactions = JSON.parse(frame.body.toString());
+        if (!Array.isArray(transactions) || transactions.length !== frame.count)
+          throw new Error("Invalid journal batch");
+        for (const ops of transactions) {
+          if (!Array.isArray(ops) || !ops.length)
+            throw new Error("Invalid journal transaction");
+          for (const op of ops) checkOp(op);
+          apply(ops, ++lsn);
+        }
       }
       lastEpoch = frame.epoch;
       offset = frame.end;
     }
     if (sealed && (sealed.end !== offset || sealed.lsn !== lsn))
       throw new Error("Missing sealed journal data");
-    if (!sealed) await redirtyFilePrefix(file, offset);
+    if (!sealed) {
+      await redirtyFilePrefix(file, offset);
+      if (!committed)
+        offset = await appendCommit(file, offset, encodeCommit(epoch, lsn));
+    }
     return { file, offset, lsn, lastEpoch };
   } catch (error) {
     await file.close();
@@ -203,14 +213,14 @@ export class GroupCommitJournal {
   append(
     ops: readonly StateOp[],
     charge: number,
-    prepared?: Promise<readonly StateOp[]>,
+    staged?: Promise<unknown>,
   ): CommitTicket {
     this.checkOpen();
     const scopes = [...new Set(ops.map((op) => op.scope).filter(Boolean))];
     if (!scopes.length) scopes.push("");
     if (!Number.isSafeInteger(this.next + 1))
       throw new Error("Listener journal sequence exhausted");
-    const batch = { lsn: ++this.next, ops, charge, scopes, prepared };
+    const batch = { lsn: ++this.next, ops, charge, scopes, staged };
     this.queuedBytes += charge;
     for (const scope of scopes) {
       const charge = this.charges.get(scope) ?? { bytes: 0, count: 0 };
@@ -311,9 +321,8 @@ export class GroupCommitJournal {
             await yieldTurn();
             yieldAt = performance.now() + 2;
           }
-          item.encoded ??= await encodeTransaction(
-            item.prepared ? await item.prepared : item.ops,
-          );
+          if (item.staged) await item.staged;
+          item.encoded ??= await encodeTransaction(item.ops);
           const extra = item.encoded.bytes + (group.length ? 1 : 0);
           if (group.length && size + extra > GROUP_BYTES) break;
           size += extra;
@@ -328,6 +337,9 @@ export class GroupCommitJournal {
         );
         this.assertReadable();
         await this.write(frame);
+        await this.write(
+          encodeCommit(this.lease.owner.epoch, first.lsn + group.length - 1),
+        );
         this.lease.assertHeld();
         this.assertReadable();
         for (const batch of batches) {

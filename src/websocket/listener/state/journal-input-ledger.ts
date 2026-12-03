@@ -103,7 +103,7 @@ export class JournalInputLedger {
     return { token, pid, processStart: started };
   }
   prepare(payload: DurableQueuedInput): Promise<void> {
-    return this.codec.prepare(payload);
+    return this.store.retryOnFull(() => this.codec.prepare(payload));
   }
   get atServerLimit(): boolean {
     return this.counted >= MAX_ACCEPTED_INPUT_DISPOSITIONS;
