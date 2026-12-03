@@ -43,3 +43,23 @@ export function splitParallelToolMessages(
 ): HistoryMessage[] {
   return [...messages].flatMap(split);
 }
+
+export function historyMessageKey(message: HistoryMessage) {
+  let callId: string | null | undefined;
+  if (
+    message.message_type === "tool_call_message" ||
+    message.message_type === "approval_request_message"
+  ) {
+    const call = Array.isArray(message.tool_calls)
+      ? message.tool_calls[0]
+      : message.tool_call;
+    callId = call?.tool_call_id;
+  } else if (message.message_type === "tool_return_message")
+    callId = message.tool_returns?.[0]?.tool_call_id ?? message.tool_call_id;
+  return JSON.stringify([
+    message.message_type,
+    message.id,
+    message.otid,
+    callId,
+  ]);
+}

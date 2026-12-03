@@ -6,6 +6,7 @@ import {
   CombinedAutocompleteProvider,
   getKeybindings,
   type SlashCommand,
+  setKeybindings,
   type TUI,
 } from "@earendil-works/pi-tui";
 import { sanitizeLine } from "@/tui/sanitize";
@@ -49,7 +50,9 @@ export class ComposerEditor extends CustomEditor {
   private readonly commands: SlashCommand[] = [];
 
   constructor(tui: TUI, searchFiles: (query: string) => Promise<string[]>) {
-    super(tui, getEditorTheme(), new KeybindingsManager(), {
+    const bindings = new KeybindingsManager();
+    setKeybindings(bindings);
+    super(tui, getEditorTheme(), bindings, {
       embedWorkingStatus: true,
     });
     this.disableSubmit = true;

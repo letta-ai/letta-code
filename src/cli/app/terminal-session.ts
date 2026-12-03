@@ -17,7 +17,10 @@ import {
   prepareAskUserQuestionNotif,
 } from "@/ask-user-question";
 import { INTERRUPT_MESSAGE } from "@/cli/app/constants";
-import { splitParallelToolMessages } from "@/cli/app/history-tool-messages";
+import {
+  historyMessageKey,
+  splitParallelToolMessages,
+} from "@/cli/app/history-tool-messages";
 import { queuedDraft } from "@/cli/app/queued-draft";
 import { sessionConversations } from "@/cli/app/session-conversations";
 import { SessionModelCatalog } from "@/cli/app/session-model-catalog";
@@ -151,18 +154,16 @@ export class TerminalSession {
   private rebase(page: ListMessagesResult, prepend = false) {
     const existing = prepend ? [...this.historyMessages] : [];
     if (prepend) this.historyMessages.clear();
-    for (const message of [...page.messages].reverse()) {
-      const key = JSON.stringify([
-        message.message_type,
-        message.id,
-        message.otid,
-      ]);
+    for (const message of splitParallelToolMessages(
+      [...page.messages].reverse(),
+    )) {
+      const key = historyMessageKey(message);
       this.historyMessages.delete(key);
       this.historyMessages.set(key, message);
     }
     for (const [key, message] of existing)
       this.historyMessages.set(key, message);
-    const history = splitParallelToolMessages(this.historyMessages.values());
+    const history = [...this.historyMessages.values()];
     const rows = this.transcript.rebase(history, { order: "asc" });
     this.project(rows, true);
   }
