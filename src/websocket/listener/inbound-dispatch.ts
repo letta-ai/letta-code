@@ -20,6 +20,7 @@ import {
 } from "./input-disposition-ownership";
 import { rollbackInputDisposition } from "./input-disposition-rollback";
 import { scheduleQueuePump, shouldQueueInboundMessage } from "./queue";
+import { holdQueuedInputHandoff } from "./queued-input-handoff";
 import {
   emitListenerStatus,
   evictConversationRuntimeIfIdle,
@@ -210,12 +211,19 @@ export function dispatchInboundMessageWhenReady(params: {
           return;
         }
         if (shouldQueueInboundMessage(incoming)) {
-          const pending = commitAdmittedInput(runtime, reservation, "queued", {
-            incoming: attributedIncoming,
-            actingUserId,
-          });
-          const committed =
-            typeof pending === "boolean" ? pending : await pending;
+          const releaseHandoff = holdQueuedInputHandoff(runtime, reservation);
+          let committed: boolean;
+          try {
+            const pending = commitAdmittedInput(
+              runtime,
+              reservation,
+              "queued",
+              { incoming: attributedIncoming, actingUserId },
+            );
+            committed = typeof pending === "boolean" ? pending : await pending;
+          } finally {
+            releaseHandoff();
+          }
           if (listener.intentionallyClosed) return;
           let accepted = false;
           try {

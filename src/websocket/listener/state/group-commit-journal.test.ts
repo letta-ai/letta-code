@@ -13,7 +13,10 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { encodeFrame } from "@/websocket/listener/state/journal-frame";
+import {
+  encodeFrame,
+  FRAME_HEADER_BYTES,
+} from "@/websocket/listener/state/journal-frame";
 import { JournalLayout } from "@/websocket/listener/state/journal-layout";
 import {
   ListenerStateStore,
@@ -72,7 +75,7 @@ test("one flush covers independent tickets and an idle scope reads through a sta
   expect(handedOff).toBe(false);
   release.resolve();
   await Promise.all([s.durable(a), pending]);
-  expect(flushes).toBe(1);
+  expect(flushes).toBe(2);
   await s.close();
   await expect(s.durable(a)).rejects.toThrow();
 });
@@ -88,6 +91,10 @@ test("partial ENOSPC retry overwrites the same offsets and a failed sync rewrite
   const s = await start(r, {
     write: async (file, bytes, offset) => {
       sequence.push("write");
+      if (bytes.readUInt32BE(20) === 0) {
+        expect(offset).toBe(writePosition + (original?.length ?? 0));
+        return writeAt(file, bytes, offset);
+      }
       if (original) expect(bytes).toEqual(original);
       else original = Buffer.from(bytes);
       if (first) {
@@ -116,8 +123,16 @@ test("partial ENOSPC retry overwrites the same offsets and a failed sync rewrite
   });
   await s.durable(s.apply(0, [op("a", "once")]));
   expect(releases).toBe(1);
-  expect(flushes).toBe(2);
-  expect(sequence).toEqual(["write", "write", "sync", "write", "sync"]);
+  expect(flushes).toBe(3);
+  expect(sequence).toEqual([
+    "write",
+    "write",
+    "sync",
+    "write",
+    "sync",
+    "write",
+    "sync",
+  ]);
   await s.close();
   const next = await start(r);
   expect(next.revision).toBe(1);
@@ -196,6 +211,61 @@ test("replay drops only a truncated suffix and rejects corrupt complete frames a
       expect((await stat(path)).size).toBe(size);
     } else await expect(start(r)).rejects.toThrow();
   }
+});
+
+test("damage to an acknowledged final group fails closed while an unacknowledged torn append is dropped", async () => {
+  const r = await root();
+  let failing = false;
+  const s = await start(r, {
+    sync: async (file) => {
+      if (failing) throw new Error("lost barrier");
+      await file.sync();
+    },
+  });
+  const dir = s.lease.directory,
+    path = join(dir, "segment-0");
+  await s.durable(s.apply(0, [op("one", "v")]));
+  await s.durable(s.apply(1, [op("two", "v")]));
+  const acknowledged = await readFile(path);
+  failing = true;
+  await expect(s.durable(s.apply(2, [op("three", "v")]))).rejects.toThrow(
+    "lost barrier",
+  );
+  await s.close().catch(() => {});
+  const torn = await readFile(path);
+  expect(torn.length).toBeGreaterThan(acknowledged.length);
+  torn.writeUInt8(torn.readUInt8(torn.length - 2) ^ 1, torn.length - 2);
+  await writeFile(path, torn);
+  const recovered = await start(r);
+  expect(recovered.revision).toBe(2);
+  expect(recovered.read("records", "three")).toBeUndefined();
+  await recovered.close();
+  expect(await readFile(path)).toEqual(acknowledged);
+
+  const flip = (bytes: Buffer, at: number) => {
+    const damaged = Buffer.from(bytes);
+    damaged.writeUInt8(damaged.readUInt8(at) ^ 1, at);
+    return damaged;
+  };
+  await writeFile(path, flip(acknowledged, acknowledged.length - 2));
+  const resealed = await start(r);
+  expect(resealed.revision).toBe(2);
+  expect(resealed.read("records", "two")?.value).toBe("v");
+  await resealed.close();
+
+  const body = acknowledged.length - FRAME_HEADER_BYTES - 2;
+  await writeFile(path, flip(acknowledged, body));
+  await expect(start(r)).rejects.toThrow("interior");
+  expect(await readFile(path)).toEqual(flip(acknowledged, body));
+
+  await writeFile(path, acknowledged);
+  const selector = join(dir, "manifest"),
+    published = await readFile(selector);
+  await writeFile(
+    selector,
+    flip(published, published.length - FRAME_HEADER_BYTES - 2),
+  );
+  await expect(start(r)).rejects.toThrow("interior");
 });
 
 test("compaction snapshots one durable cut while later mutations continue into the new segment", async () => {
@@ -351,6 +421,42 @@ test("an invalid staged reference leaves the first generation private and a corr
   expect(await readdir(corrected.values.directory)).toEqual([]);
 });
 
+test("a retired attachment is reclaimed after its durable cut while live rows, fresh stages and new references keep theirs", async () => {
+  const r = await root(),
+    s = await start(r);
+  const stage = async (fill: string) => {
+    const value = await s.values.prepare(fill.repeat(96 * 1024));
+    if (typeof value === "string") throw new Error("Missing attachment");
+    return value;
+  };
+  const retired = await stage("a"),
+    live = await stage("b"),
+    fresh = await stage("c");
+  const files = async () => (await readdir(s.values.directory)).sort();
+  await s.durable(
+    s.apply(0, [
+      { ...op("retired", null), value: retired },
+      { ...op("live", null), value: live },
+    ]),
+  );
+  await s.durable(s.apply(1, [op("retired", null)]));
+  await s.checkpoint();
+  expect(await files()).toEqual([live.sha256, fresh.sha256].sort());
+  expect(() => s.apply(2, [{ ...op("stale", null), value: retired }])).toThrow(
+    "Unstaged",
+  );
+
+  s.apply(2, [op("live", null)]);
+  const revived = s.apply(3, [{ ...op("revived", null), value: live }]);
+  await s.durable(revived);
+  await s.checkpoint();
+  expect(await files()).toEqual([live.sha256, fresh.sha256].sort());
+  await s.close();
+  const next = await start(r);
+  expect(next.read("records", "revived")?.value).toEqual(live);
+  expect(await readdir(next.values.directory)).toEqual([live.sha256]);
+});
+
 test("checkpoint ENOSPC backs off while active commits and sealed recovery remain available", async () => {
   const r = await root();
   const s = await start(r);
@@ -424,7 +530,7 @@ test("a slow sync coalesces the following hundred scopes in a single byte-bounde
     return s.durable(s.apply(s.revision, [op(scope, "v")]));
   });
   await Promise.all([initial, ...tickets]);
-  expect(counts).toEqual([1, 100]);
+  expect(counts).toEqual([1, 0, 100, 0]);
 });
 
 test("ENOSPC publishing a checkpoint selector restores the previous selector and permits another rotation", async () => {

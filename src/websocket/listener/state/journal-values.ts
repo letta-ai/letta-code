@@ -8,6 +8,7 @@ import {
   stringParts,
 } from "@/websocket/listener/state/journal-json";
 import {
+  digest,
   durableDirectory,
   hasCode,
   replaceFile,
@@ -54,10 +55,17 @@ export function checkOp(value: unknown): asserts value is StateOp {
 
 export class AttachmentIntegrityError extends Error {}
 
+export function attachmentFor(bytes: Buffer): Attachment {
+  return Object.freeze({ sha256: digest(bytes), bytes: bytes.length });
+}
+
 export class JournalValues {
   private closed = false;
   private stages = new Set<Promise<StateValue>>();
   private verified = new Map<string, number>();
+  private references = new Map<string, number>();
+  private retired = new Map<string, number>();
+  private publishing: Promise<unknown> = Promise.resolve();
   readonly directory: string;
   has(ref: Attachment): boolean {
     return this.verified.get(ref.sha256) === ref.bytes;
@@ -67,11 +75,15 @@ export class JournalValues {
   }
 
   prepare(text: string): Promise<StateValue> {
-    return this.stage(stringParts(text), Infinity);
+    return this.stage(encodeChunks(stringParts(text)), Infinity);
   }
 
   prepareJson(value: unknown, maxBytes: number): Promise<StateValue> {
-    return this.stage(jsonParts(value), maxBytes);
+    return this.stage(encodeChunks(jsonParts(value)), maxBytes);
+  }
+
+  store(bytes: Buffer): Promise<StateValue> {
+    return this.stage([bytes].values(), Infinity);
   }
 
   close(): Promise<unknown> {
@@ -79,13 +91,51 @@ export class JournalValues {
     return Promise.allSettled(this.stages);
   }
 
+  get retiring(): boolean {
+    return this.retired.size > 0;
+  }
+
+  retain(ref: Attachment): void {
+    const count = this.references.get(ref.sha256) ?? 0;
+    this.references.set(ref.sha256, count + 1);
+    this.retired.delete(ref.sha256);
+  }
+
+  release(ref: Attachment, lsn: number): void {
+    const count = (this.references.get(ref.sha256) ?? 0) - 1;
+    if (count > 0) {
+      this.references.set(ref.sha256, count);
+      return;
+    }
+    this.references.delete(ref.sha256);
+    this.retired.set(ref.sha256, lsn);
+  }
+
+  async reclaim(durableLsn: number): Promise<void> {
+    for (const [name, lsn] of [...this.retired]) {
+      if (lsn > durableLsn) continue;
+      await this.exclusive(async () => {
+        if (this.retired.get(name) !== lsn) return;
+        this.retired.delete(name);
+        this.verified.delete(name);
+        await rm(join(this.directory, name), { force: true });
+      });
+    }
+  }
+
+  private exclusive<T>(task: () => Promise<T>): Promise<T> {
+    const run = this.publishing.then(task);
+    this.publishing = run.catch(() => {});
+    return run;
+  }
+
   private stage(
-    parts: Iterable<string>,
+    chunks: Iterator<Buffer>,
     maxBytes: number,
   ): Promise<StateValue> {
     if (this.closed)
       return Promise.reject(new Error("Journal attachment staging is closed"));
-    const task = this.write(parts, maxBytes);
+    const task = this.write(chunks, maxBytes);
     this.stages.add(task);
     return task.finally(() => {
       this.stages.delete(task);
@@ -93,10 +143,9 @@ export class JournalValues {
   }
 
   private async write(
-    parts: Iterable<string>,
+    chunks: Iterator<Buffer>,
     maxBytes: number,
   ): Promise<StateValue> {
-    const chunks = encodeChunks(parts);
     const first = chunks.next();
     if (first.done) return "";
     let size = first.value.length;
@@ -126,8 +175,12 @@ export class JournalValues {
       } finally {
         await file.close();
       }
-      await replaceFile(temp, join(this.directory, ref.sha256));
-      this.verified.set(ref.sha256, ref.bytes);
+      const { sha256, bytes } = ref;
+      await this.exclusive(async () => {
+        await replaceFile(temp, join(this.directory, sha256));
+        this.verified.set(sha256, bytes);
+        this.retired.delete(sha256);
+      });
       return ref;
     } finally {
       await rm(temp, { force: true });
@@ -178,6 +231,7 @@ export class JournalValues {
   }
 
   async clean(referenced: ReadonlySet<string>): Promise<void> {
+    this.retired.clear();
     await durableDirectory(this.directory);
     for (const name of await readdir(this.directory)) {
       if (

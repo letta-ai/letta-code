@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { type FileHandle, open, truncate } from "node:fs/promises";
 import { join } from "node:path";
 import {
+  encodeCommit,
   encodeFrame,
   readFrame,
   readOpenFrame,
@@ -11,6 +12,7 @@ import {
   type StateOp,
 } from "@/websocket/listener/state/journal-values";
 import {
+  appendCommit,
   hasCode,
   optionalBytes,
   publishExclusive,
@@ -71,9 +73,10 @@ function checkManifest(m: Manifest, sequence: number): void {
 
 async function readManifest(
   file: FileHandle,
-): Promise<{ current?: Manifest; offset: number }> {
+): Promise<{ current?: Manifest; offset: number; committed: boolean }> {
   let offset = 0,
     sequence = 0,
+    committed = true,
     current: Manifest | undefined;
   for (;;) {
     const frame = await readOpenFrame(
@@ -81,17 +84,24 @@ async function readManifest(
       offset,
       sequence,
       (epoch, lsn, count) => {
-        if (epoch !== 0 || count !== 1 || lsn !== sequence + 1)
+        if (
+          epoch !== 0 ||
+          count > 1 ||
+          lsn !== (count ? sequence + 1 : sequence)
+        )
           throw new Error("Journal manifest sequence gap");
       },
     );
     if (frame === null) break;
-    sequence++;
-    current = JSON.parse(frame.body.toString());
-    checkManifest(current as Manifest, sequence);
+    committed = frame.count === 0;
+    if (!committed) {
+      sequence++;
+      current = JSON.parse(frame.body.toString());
+      checkManifest(current as Manifest, sequence);
+    }
     offset = frame.end;
   }
-  return { current, offset };
+  return { current, offset, committed };
 }
 
 export async function writeSnapshot(
@@ -153,6 +163,7 @@ export async function loadSnapshot(
       if (
         frame === "incomplete" ||
         frame.epoch !== 0 ||
+        frame.count === 0 ||
         frame.lsn !== count + 1
       )
         throw new Error("Damaged sealed snapshot");
@@ -252,10 +263,20 @@ export class JournalLayout {
     const selector = await open(join(root, "manifest"), "r+");
     try {
       if (!ready) await selector.truncate(0);
-      const { current, offset } = ready
+      const manifest = ready
         ? await readManifest(selector)
-        : { current: undefined, offset: 0 };
-      if (current) await redirtyFilePrefix(selector, offset);
+        : { current: undefined, offset: 0, committed: true };
+      const { current } = manifest;
+      let { offset } = manifest;
+      if (current) {
+        await redirtyFilePrefix(selector, offset);
+        if (!manifest.committed)
+          offset = await appendCommit(
+            selector,
+            offset,
+            encodeCommit(0, current.sequence),
+          );
+      }
       if (!current && ready)
         throw new Error("Missing published journal manifest");
       let layout: JournalLayout;
@@ -289,9 +310,15 @@ export class JournalLayout {
 
   private async publish(m: Manifest): Promise<void> {
     const bytes = encodeFrame(0, m.sequence, 1, Buffer.from(JSON.stringify(m)));
+    let end: number;
     try {
       await writeAt(this.selector, bytes, this.offset);
       await this.selector.sync();
+      end = await appendCommit(
+        this.selector,
+        this.offset + bytes.length,
+        encodeCommit(0, m.sequence),
+      );
     } catch (error) {
       if (hasCode(error, "ENOSPC")) {
         try {
@@ -305,7 +332,7 @@ export class JournalLayout {
       }
       throw error;
     }
-    this.offset += bytes.length;
+    this.offset = end;
     this.current = m;
   }
 

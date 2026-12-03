@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,6 +23,7 @@ import {
   MAX_ACCEPTED_INPUT_DISPOSITIONS,
   MAX_DURABLE_QUEUED_INPUT_BYTES,
 } from "@/websocket/listener/input-disposition-schema";
+import { prepareInputTerminal } from "@/websocket/listener/input-terminal-journal";
 import { createInterruptedTurnStore } from "@/websocket/listener/interrupted-turn-record";
 import { createRuntime } from "@/websocket/listener/lifecycle";
 import { prepareCommittedQueuedTurn } from "@/websocket/listener/queue";
@@ -33,7 +34,10 @@ import {
   importInputLedger,
 } from "@/websocket/listener/state/input-journal-import";
 import { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
-import { isAttachment } from "@/websocket/listener/state/journal-values";
+import {
+  isAttachment,
+  JournalValues,
+} from "@/websocket/listener/state/journal-values";
 import {
   ListenerStateStore,
   type StoreOptions,
@@ -217,6 +221,89 @@ test("a 21 MiB queued input stages in a separate file and the exact durable limi
     attachment as string,
   ]);
 }, 30000);
+
+test("a 70 KiB terminal error is staged out of line and restored with its accepted input", async () => {
+  const root = await scratch(),
+    { store, runtime } = await start(root);
+  const identity = { domain: "input" as const, id: "request" };
+  const reserved = reserveInputDisposition(runtime, identity);
+  if (reserved.kind !== "reserved") throw new Error("Expected reservation");
+  const incoming: IncomingMessage = {
+    type: "message",
+    agentId: "agent",
+    conversationId: "s0",
+    messages: [{ role: "user", content: "ok" }],
+  };
+  expect(
+    await commitAdmittedInput(runtime, reserved.reservation, "started", {
+      incoming,
+    }),
+  ).toBe(true);
+  const error = "x".repeat(70 * 1024);
+  expect(
+    prepareInputTerminal(runtime, [identity], {
+      scope: { agentId: "agent", conversationId: "s0" },
+      message: {
+        type: "turn_finished",
+        turn_id: "turn",
+        stop_reason: "error",
+        error,
+      },
+      owner: { connectionId: null, lineageId: null, canRotate: false },
+    }),
+  ).toBe(true);
+  const key = dispositionKey(runtime.key, identity);
+  const row = store.read("inputs", key)?.value;
+  if (!isAttachment(row)) throw new Error("Expected staged metadata");
+  await store.durable(store.scopeTicket(runtime.key));
+  expect(await readdir(store.values.directory)).toEqual([row.sha256]);
+  await store.close();
+  const next = await start(root);
+  const restored = next.journal.snapshot().entries[key];
+  expect(restored?.preparedTerminal?.message.error).toBe(error);
+  expect(restored?.replayCompleted).toBe(true);
+});
+
+test("ENOSPC while staging a large input releases the reserve once and admits it on the retry", async () => {
+  let releases = 0;
+  const { store, runtime } = await start(await scratch(), undefined, {
+    releaseReserve: async (error) => {
+      expect((error as NodeJS.ErrnoException).code).toBe("ENOSPC");
+      releases++;
+      return releases === 1;
+    },
+  });
+  const full = Object.assign(new Error("staging full"), { code: "ENOSPC" });
+  const staging = spyOn(JournalValues.prototype, "prepareJson");
+  try {
+    const admit = (id: string) => {
+      const reserved = reserveInputDisposition(runtime, {
+        domain: "input",
+        id,
+      });
+      if (reserved.kind !== "reserved") throw new Error("Expected reservation");
+      return commitAdmittedInput(runtime, reserved.reservation, "queued", {
+        incoming: {
+          type: "message",
+          agentId: "agent",
+          conversationId: "s0",
+          messages: [{ role: "user", content: id.repeat(70 * 1024) }],
+        },
+      });
+    };
+    staging.mockRejectedValueOnce(full);
+    expect(await admit("a")).toBe(true);
+    expect(releases).toBe(1);
+    expect(staging).toHaveBeenCalledTimes(2);
+    expect(await readdir(store.values.directory)).toHaveLength(1);
+    staging.mockRejectedValueOnce(full);
+    expect(await admit("b")).toBe(false);
+    expect(releases).toBe(2);
+    expect(staging).toHaveBeenCalledTimes(3);
+  } finally {
+    staging.mockRestore();
+  }
+});
 
 test("logical 128 MiB limit includes referenced payload bytes and rolls back only the failing transaction", async () => {
   const { store, runtime } = await start(await scratch());

@@ -37,6 +37,7 @@ import { rollbackInputDisposition } from "./input-disposition-rollback";
 import type { MessageRouterParams } from "./message-router-types";
 import { logV2Command } from "./protocol-logging";
 import { scheduleQueuePump, shouldQueueInboundMessage } from "./queue";
+import { holdQueuedInputHandoff } from "./queued-input-handoff";
 import { emitLoopErrorNotice } from "./recoverable-notices";
 import { validateResponseFormat } from "./structured-output";
 import { isRuntimeTeleportPending } from "./teleport";
@@ -312,17 +313,23 @@ async function routeScopedInputFrame(
     const durableIncoming = identity
       ? { ...stampedIncoming, durableInputIdentities: [identity] }
       : stampedIncoming;
+    const releaseHandoff = holdQueuedInputHandoff(scopedRuntime, reservation);
     try {
-      const pending = commitAdmittedInput(
-        scopedRuntime,
-        reservation,
-        "queued",
-        {
-          incoming: durableIncoming,
-          actingUserId: parsed.runtime.acting_user_id,
-        },
-      );
-      const committed = typeof pending === "boolean" ? pending : await pending;
+      let committed: boolean;
+      try {
+        const pending = commitAdmittedInput(
+          scopedRuntime,
+          reservation,
+          "queued",
+          {
+            incoming: durableIncoming,
+            actingUserId: parsed.runtime.acting_user_id,
+          },
+        );
+        committed = typeof pending === "boolean" ? pending : await pending;
+      } finally {
+        releaseHandoff();
+      }
       if (committed && runtime.acceptedInputDispositionLedger?.journal) {
         if (runtime.intentionallyClosed) return;
         if (!current()) {

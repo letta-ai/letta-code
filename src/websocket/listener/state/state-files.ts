@@ -131,6 +131,16 @@ export async function writeAt(
   }
 }
 
+export async function appendCommit(
+  file: FileHandle,
+  offset: number,
+  commit: Buffer,
+): Promise<number> {
+  await writeAt(file, commit, offset);
+  await file.sync();
+  return offset + commit.length;
+}
+
 export async function readAt(
   handle: FileHandle,
   size: number,

@@ -22,6 +22,10 @@ export function encodeFrame(
   return Buffer.concat([header, body]);
 }
 
+export function encodeCommit(epoch: number, lsn: number): Buffer {
+  return buildHeader(epoch, lsn, 0, 0, sha(Buffer.alloc(0)));
+}
+
 export function frameHeader(
   epoch: number,
   lsn: number,
@@ -31,6 +35,16 @@ export function frameHeader(
 ): Buffer {
   if (length > MAX_FRAME || count < 1)
     throw new Error("Journal frame too large or empty");
+  return buildHeader(epoch, lsn, count, length, bodyHash);
+}
+
+function buildHeader(
+  epoch: number,
+  lsn: number,
+  count: number,
+  length: number,
+  bodyHash: Buffer,
+): Buffer {
   const header = Buffer.alloc(FRAME_HEADER_BYTES);
   MAGIC.copy(header);
   header.writeBigUInt64BE(BigInt(epoch), 4);
@@ -74,7 +88,7 @@ export async function readFrame(
   if (
     !Number.isSafeInteger(epoch) ||
     !Number.isSafeInteger(lsn) ||
-    !count ||
+    (!count && size > 0) ||
     size > MAX_FRAME
   )
     throw new Error("Invalid journal frame fields");

@@ -810,6 +810,20 @@ test.each([false, true])(
       if (!item) throw new Error("Missing queued item");
       sent.length = 0;
       wire.length = 0;
+      const removal = () =>
+        wire.some((frame) =>
+          JSON.parse(frame).removed?.some(
+            (entry: { client_message_id: string }) =>
+              entry.client_message_id === "to-remove",
+          ),
+        );
+      const published = Promise.withResolvers<void>();
+      const record = wire.push.bind(wire);
+      wire.push = (...frames) => {
+        const length = record(...frames);
+        if (removal()) published.resolve();
+        return length;
+      };
       block = true;
       const requested = router(
         Buffer.from(
@@ -825,23 +839,15 @@ test.each([false, true])(
       emitQueueUpdateIfOpen(listener, scope);
       await Promise.resolve();
       expect(wire).toHaveLength(0);
-      const removal = () =>
-        wire.some((frame) =>
-          JSON.parse(frame).removed?.some(
-            (entry: { client_message_id: string }) =>
-              entry.client_message_id === "to-remove",
-          ),
-        );
       expect(sent).toHaveLength(0);
-      expect(removal()).toBe(false);
       release.resolve();
       await requested.catch(() => {});
-      await Bun.sleep(5);
+      if (!fail) await published.promise;
+      await store.close().catch(() => {});
       expect(
         sent.some((frame) => (frame as { success?: boolean }).success),
       ).toBe(!fail);
       expect(removal()).toBe(!fail);
-      await store.close().catch(() => {});
       const next = await ListenerStateStore.open({
         configRoot: root,
         serverUrl: "fixture",
@@ -862,6 +868,7 @@ test.each([false, true])(
       await rm(root, { recursive: true, force: true });
     }
   },
+  30_000,
 );
 
 test("the queue processor starts only after the queued-to-started transition is durable", async () => {

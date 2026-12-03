@@ -3,7 +3,7 @@ import { readdir, readFile, readlink, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { threadId } from "node:worker_threads";
+import { isMainThread, threadId } from "node:worker_threads";
 import {
   getDurableProcessStart,
   isProcessAlive,
@@ -27,7 +27,12 @@ type Owner = {
   threadId?: number;
 };
 
-const activeTokens = new Set<string>();
+const LEASES_KEY = Symbol.for("@letta/listenerJournalLeases");
+const leases = globalThis as typeof globalThis & {
+  [LEASES_KEY]?: Set<string>;
+};
+leases[LEASES_KEY] ??= new Set<string>();
+const activeTokens = leases[LEASES_KEY];
 const BOOT_ID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
 
 async function ownIdentity() {
@@ -127,10 +132,15 @@ function decodeOwner(bytes: Buffer, epoch: number): Owner {
 export class ProcessLease {
   private held = true;
   private releasing?: Promise<void>;
+  private readonly handOff = (): void => {
+    void this.release().catch(() => {});
+  };
   private constructor(
     readonly directory: string,
     readonly owner: Readonly<Owner>,
-  ) {}
+  ) {
+    if (!isMainThread) process.once("beforeExit", this.handOff);
+  }
 
   static async acquire(
     directory: string,
@@ -199,6 +209,7 @@ export class ProcessLease {
 
   release(): Promise<void> {
     this.held = false;
+    process.off("beforeExit", this.handOff);
     this.releasing ??= this.seal().finally(() =>
       activeTokens.delete(this.owner.token),
     );
