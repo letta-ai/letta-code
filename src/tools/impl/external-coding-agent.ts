@@ -767,10 +767,9 @@ export async function runExternalCodingAgent(
           signal: options.signal,
           resumeThreadId: options.resumeSessionId,
           threadName: options.description,
-          ...modelOutputListeners(options, () => {
-            publishStarted();
-            options.lifecycle?.handle({ type: "model_output" });
-          }),
+          lifecycle: options.lifecycle,
+          scrubText: (text) => scrubSecretsFromString(text, secretEnv),
+          ...modelOutputListeners(options, publishStarted),
           beforeStart: async (threadId) => {
             if (scope && !captureReservation) {
               if (!options.resumeSessionId) {

@@ -115,6 +115,7 @@ export {
 } from "@/agent/subagents/background-link";
 
 export interface SpawnBackgroundSubagentTaskArgs {
+  lifecycle?: SubagentLifecycle;
   openPersistence?: (subagentId: string) => OpenSubagentStatusWriter;
   taskId?: string;
   subagentType: string;
@@ -285,15 +286,19 @@ export function spawnBackgroundSubagentTask(
     runtimeScope: resolvedParentScope,
     actingUserId,
   };
-  const lifecycle = new SubagentLifecycle({
-    taskId,
-    description,
-    outputFile,
-    openStatusWriter: args.openPersistence?.(subagentId),
+  const lifecycle =
+    args.lifecycle ??
+    new SubagentLifecycle({
+      taskId,
+      description,
+      openStatusWriter: args.openPersistence?.(subagentId),
+    });
+  lifecycle.attachDelivery({
     onActive: () => updateSubagent(subagentId, { hasModelOutput: true }),
+    outputFile,
     format: formatTaskNotificationFn,
     deliver: shouldEmitCompletionNotification
-      ? (notification) =>
+      ? (notification: string) =>
           addToMessageQueueFn({
             kind: "task_notification",
             ...taskNotificationMessage(notification),
@@ -372,8 +377,7 @@ export function spawnBackgroundSubagentTask(
       timedOut: outcome.timedOut,
       stopped: abortController.signal.aborted,
     });
-    const status = terminal.status === "stopped" ? "failed" : terminal.status;
-    bgTask.status = status;
+    bgTask.status = terminal.status === "stopped" ? "failed" : terminal.status;
     if (outcome.error) {
       bgTask.error = outcome.error;
     }
@@ -402,7 +406,6 @@ export function spawnBackgroundSubagentTask(
       outcome.persistedState,
       outcome.report,
     );
-
     try {
       await onComplete?.({
         success: outcome.success,
@@ -421,7 +424,6 @@ export function spawnBackgroundSubagentTask(
           : String(callbackError);
       appendToOutputFile(outputFile, `[onComplete error] ${callbackMessage}\n`);
     }
-
     if (shouldEmitCompletionNotification) {
       const subagentSnapshot = getSubagentSnapshotFn();
       const subagentEntry = subagentSnapshot.agents.find(
@@ -463,7 +465,6 @@ export function spawnBackgroundSubagentTask(
         },
       });
     }
-
     runSubagentStopHooksFn(
       subagentType,
       subagentId,
@@ -473,7 +474,6 @@ export function spawnBackgroundSubagentTask(
       outcome.conversationId,
     ).catch(() => {});
   };
-
   const taskLifecycle = subagentExecution
     .then(async (result) => {
       closeTaskProgressLog(subagentId);
@@ -489,7 +489,6 @@ export function spawnBackgroundSubagentTask(
         result.success ? "success" : "error",
       );
       writeTaskTranscriptResult(outputFile, result, header);
-
       await settleBackgroundTask({
         success: result.success,
         error: result.error,
@@ -539,7 +538,6 @@ export function spawnBackgroundSubagentTask(
         ),
       });
     });
-
   const swallow = () => undefined;
   bgTask.completion = taskLifecycle.then(swallow, swallow);
   return { taskId, outputFile, subagentId };

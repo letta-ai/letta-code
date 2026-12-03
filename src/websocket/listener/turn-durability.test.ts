@@ -690,28 +690,36 @@ test("terminal replay identity survives an offline restart before 24 hours", () 
   );
 });
 
-test("background expiry removes a dormant terminal scope after 24 hours", async () => {
-  const directory = temporaryDirectory();
-  const startedAt = Date.UTC(2026, 0, 1);
-  setSystemTime(new Date(startedAt));
-  createTurnFinishedStore(directory).put("agent", "conversation", {
-    type: "turn_finished",
-    turn_id: "expired",
-    stop_reason: "end_turn",
-  });
-  const recordPath = join(
-    directory,
-    `${encodeTurnFinishedScope("agent", "conversation")}.json`,
-  );
-  expect(existsSync(recordPath)).toBe(true);
+test.each(["scoped read", "background sweep"])(
+  "%s expires terminal replay at 24 hours and removes the empty scope file",
+  async (operation) => {
+    const directory = temporaryDirectory();
+    const startedAt = Date.UTC(2026, 0, 1);
+    setSystemTime(new Date(startedAt));
+    createTurnFinishedStore(directory).put("agent", "conversation", {
+      type: "turn_finished",
+      turn_id: "expired",
+      stop_reason: "end_turn",
+    });
+    const recordPath = join(
+      directory,
+      `${encodeTurnFinishedScope("agent", "conversation")}.json`,
+    );
 
-  setSystemTime(new Date(startedAt + TURN_FINISHED_REPLAY_TTL_MS));
-  await sweepExpiredTurnFinished(directory);
-  expect(existsSync(recordPath)).toBe(false);
-  expect(
-    readdirSync(directory).filter((name) => name.includes(".lock")),
-  ).toEqual([]);
-});
+    setSystemTime(new Date(startedAt + TURN_FINISHED_REPLAY_TTL_MS));
+    const reopened = createTurnFinishedStore(directory);
+    expect(existsSync(recordPath)).toBe(true);
+    if (operation === "scoped read") {
+      expect(reopened.read("agent", "conversation")).toBeNull();
+    } else {
+      await sweepExpiredTurnFinished(directory);
+    }
+    expect(existsSync(recordPath)).toBe(false);
+    expect(
+      readdirSync(directory).filter((name) => name.includes(".lock")),
+    ).toEqual([]);
+  },
+);
 
 test("expired terminals free the preserved 64-record capacity", () => {
   const directory = temporaryDirectory();
