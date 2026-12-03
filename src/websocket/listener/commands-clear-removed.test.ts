@@ -32,6 +32,7 @@ class CapturingSocket {
 
 type ExecuteCommandResponse = {
   type: string;
+  event_seq: number;
   request_id?: string;
   success?: boolean;
   output?: string;
@@ -125,6 +126,7 @@ describe("removed remote /clear command", () => {
       expect(executeCommandResponses(socket)).toEqual([
         {
           type: "execute_command_response",
+          event_seq: expect.any(Number),
           request_id: `${commandId}-removed-1`,
           success: false,
           output: REMOVED_MESSAGE,

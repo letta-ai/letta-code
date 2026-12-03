@@ -1,3 +1,7 @@
+import { parseListenerReadyMessage } from "./wire-json";
+
+export { parseListenerReadyMessage } from "./wire-json";
+
 import { WebSocket } from "ws";
 import { debugLog, isDebugEnabled } from "@/utils/debug";
 import { LISTENER_STREAM_OPEN_TIMEOUT_MS } from "./constants";
@@ -14,12 +18,6 @@ type TrackListenerError = (
 export interface ListenerPairIdentity {
   connectionGeneration: string;
   connectionAttempt: number;
-}
-
-export interface ListenerReadyMessage {
-  type: "listener_ready";
-  connection_generation: string;
-  connection_attempt: number;
 }
 
 type PairedSocketAcceptanceResult =
@@ -65,24 +63,6 @@ export function applyListenerPairIdentity(
 ): void {
   url.searchParams.set("connectionGeneration", identity.connectionGeneration);
   url.searchParams.set("connectionAttempt", String(identity.connectionAttempt));
-}
-
-export function parseListenerReadyMessage(
-  data: WebSocket.RawData,
-): ListenerReadyMessage | null {
-  try {
-    const parsed = JSON.parse(data.toString()) as Partial<ListenerReadyMessage>;
-    if (
-      parsed.type === "listener_ready" &&
-      typeof parsed.connection_generation === "string" &&
-      typeof parsed.connection_attempt === "number" &&
-      Number.isInteger(parsed.connection_attempt) &&
-      parsed.connection_attempt > 0
-    ) {
-      return parsed as ListenerReadyMessage;
-    }
-  } catch {}
-  return null;
 }
 
 function terminateSocketIfOpenOrConnecting(socket: WebSocket | null): void {

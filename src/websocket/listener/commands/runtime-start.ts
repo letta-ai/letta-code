@@ -37,6 +37,7 @@ import { scheduleQueuePump } from "@/websocket/listener/queue";
 import { markLocalTurnScope } from "@/websocket/listener/runtime";
 import { isRuntimeStartCommand } from "@/websocket/listener/runtime-start-validation";
 import { assertRuntimeWorkspaceSandboxChangeAllowed } from "@/websocket/listener/runtime-workspace-sandbox";
+import { SingleFlight } from "@/websocket/listener/single-flight";
 import { expectInboundTeleport } from "@/websocket/listener/teleport";
 import type {
   ConversationRuntime,
@@ -193,6 +194,9 @@ export function applyCreatedAgentServerToolDefaults(
   };
 }
 
+const agentReads = new SingleFlight<AgentState>();
+const conversationReads = new SingleFlight<Conversation>();
+
 async function resolveRuntimeStartAgent(
   parsed: RuntimeStartCommand,
   created: CreatedResources,
@@ -242,7 +246,8 @@ async function resolveRuntimeStartAgent(
     return agent;
   }
 
-  return backend.retrieveAgent(parsed.agent_id as string);
+  const id = parsed.agent_id as string;
+  return agentReads.run(backend, id, () => backend.retrieveAgent(id));
 }
 
 async function resolveRuntimeStartConversation(
@@ -431,9 +436,15 @@ async function applyRuntimeStartState(
     );
     if (!(parsed.mode_is_default && state.explicit)) {
       const previousMode = state.mode;
+      const explicit = state.explicit;
       state.mode = mode;
       if (!parsed.mode_is_default) state.explicit = true;
-      persistPermissionModeMapForRuntime(context.runtime);
+      if (
+        !hadPermissionMode ||
+        previousMode !== mode ||
+        explicit !== state.explicit
+      )
+        persistPermissionModeMapForRuntime(context.runtime);
       if (hadPermissionMode && previousMode !== mode) {
         telemetry.trackPermissionModeChanged({
           agent_id: scope.agent_id,
@@ -464,6 +475,7 @@ export async function handleRuntimeStartCommand(
   parsed: RuntimeStartCommand,
   context: RuntimeStartCommandContext,
 ): Promise<boolean> {
+  const connection = context.runtime.connections.get(context.connectionId);
   const created = { agent: false, conversation: false };
   let agent: AgentState | null = null;
   let conversation: Conversation | null = null;
@@ -482,28 +494,34 @@ export async function handleRuntimeStartCommand(
     const retrieveConversation =
       context.retrieveConversation ??
       ((id: string) => backend.retrieveConversation(id));
-    let retrievedConversation: Conversation | undefined;
-    if (
-      hasString(parsed.conversation_id) &&
-      parsed.conversation_id !== "default"
-    ) {
-      [agent, retrievedConversation] = await Promise.all([
+    const conversationId = parsed.conversation_id;
+    const readConversation = (id: string) =>
+      conversationReads.run(context.retrieveConversation ?? backend, id, () =>
+        retrieveConversation(id),
+      );
+    if (hasString(conversationId) && conversationId !== "default") {
+      const [resolvedAgent, retrieved] = await Promise.all([
         resolveRuntimeStartAgent(parsed, created),
-        retrieveConversation(parsed.conversation_id),
+        readConversation(conversationId),
       ]);
+      agent = resolvedAgent;
+      conversation = await resolveRuntimeStartConversation(
+        parsed,
+        agent,
+        created,
+        createEphemeral,
+        async () => retrieved,
+      );
     } else {
       agent = await resolveRuntimeStartAgent(parsed, created);
+      conversation = await resolveRuntimeStartConversation(
+        parsed,
+        agent,
+        created,
+        createEphemeral,
+        readConversation,
+      );
     }
-    const cachedConversation = retrievedConversation;
-    conversation = await resolveRuntimeStartConversation(
-      parsed,
-      agent,
-      created,
-      createEphemeral,
-      cachedConversation
-        ? async () => cachedConversation
-        : retrieveConversation,
-    );
     conversation = await applyRuntimeStartConversationSourceTags(
       parsed,
       conversation,
@@ -512,10 +530,13 @@ export async function handleRuntimeStartCommand(
     const { connectionId } = context;
     const assertConnectionOpen = () => {
       if (
-        context.runtime.connections.size > 0 &&
-        (!context.runtime.connections.has(connectionId) ||
-          context.runtime.connections.get(connectionId)?.cancellation.signal
-            .aborted)
+        (connection &&
+          (context.runtime.connections.get(connectionId) !== connection ||
+            connection.writer !== context.socket)) ||
+        (context.runtime.connections.size > 0 &&
+          (!context.runtime.connections.has(connectionId) ||
+            context.runtime.connections.get(connectionId)?.cancellation.signal
+              .aborted))
       ) {
         throw new Error("App-server connection closed during runtime start");
       }
@@ -553,6 +574,7 @@ export async function handleRuntimeStartCommand(
         },
       );
     }
+    assertConnectionOpen();
     startResponseSent = sendRuntimeStartResponse(context, parsed, {
       success: true,
       runtime: runtimeScope,
