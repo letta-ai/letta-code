@@ -237,7 +237,7 @@ class RemoteSubagentFollower {
         (entry) => entry.tool_call_id === this.toolCallId,
       );
       if (snapshot) this.latest = snapshot;
-      else if (this.launched) this.lost = true;
+      else if (this.latest || this.launched) this.lost = true;
       this.wake.resolve();
     });
     const offDisconnect = client.onDisconnect(() => {
