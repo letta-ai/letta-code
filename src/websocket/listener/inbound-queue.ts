@@ -1,6 +1,10 @@
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import { markLocalTurnScope } from "./runtime";
-import type { ConversationRuntime, IncomingMessage } from "./types";
+import type {
+  ConversationRuntime,
+  DurableQueuedInput,
+  IncomingMessage,
+} from "./types";
 
 export function getInboundClientMessageId(
   incoming: IncomingMessage,
@@ -57,4 +61,26 @@ export function enqueueInboundUserMessage(
   markLocalTurnScope(runtime);
   runtime.queuedMessagesByItemId.set(enqueuedItem.id, incoming);
   return true;
+}
+
+export function restoreQueuedInput(
+  runtime: ConversationRuntime,
+  payload: DurableQueuedInput,
+): IncomingMessage {
+  const queued = payload.incoming;
+  const input = { ...queued, durableInputIdentities: [payload.identity] };
+  const owner = queued.toolOwner;
+  if (!owner) {
+    input.connectionId = [...runtime.listener.connections.values()].find(
+      (connection) =>
+        connection.initialized && connection.subscriptions.has(runtime.key),
+    )?.id;
+  } else if (owner.sessionId !== runtime.listener.sessionId) {
+    input.connectionId = JSON.stringify([owner.sessionId, queued.connectionId]);
+    input.toolOwner = {
+      ...owner,
+      connectionId: JSON.stringify([owner.sessionId, owner.connectionId]),
+    };
+  }
+  return input;
 }

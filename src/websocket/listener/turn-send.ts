@@ -55,7 +55,7 @@ export async function startTurnInput(
   > & {
     workingDirectory: string;
     permissionModeState: SendOptions["permissionModeState"];
-    preparedToolContext: SendOptions["preparedToolContext"];
+    getPreparedToolContext: () => SendOptions["preparedToolContext"];
     overrideModel: SendOptions["overrideModel"];
     responseFormat?: SendOptions["responseFormat"];
     getActingUserId: () => SendOptions["actingUserId"];
@@ -76,7 +76,7 @@ export async function startTurnInput(
         ...(params.runtime.skillSources !== undefined
           ? { skillSources: params.runtime.skillSources }
           : {}),
-        preparedToolContext: params.preparedToolContext,
+        preparedToolContext: params.getPreparedToolContext(),
         ...(params.getInput().imageFailureModesByMessageOtid
           ? {
               imageFailureModesByMessageOtid:

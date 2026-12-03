@@ -23,6 +23,7 @@ import {
   requestApprovalOverWS,
   validateApprovalResultIds,
 } from "./approval";
+import { createApprovalDeliveryOwner } from "./approval-delivery-owner";
 import {
   applySuggestedPermissionsForApproval,
   buildApprovalSuggestionPayload,
@@ -32,7 +33,7 @@ import {
   type WaitForApprovalTransportOpen,
   waitForApprovalTransportOpen,
 } from "./approval-transport-wait";
-import { getSubscribedListenerConnections, TO_SUBSCRIBERS } from "./connection";
+import { TO_SUBSCRIBERS } from "./connection";
 import { appendQueuedTurnToInput } from "./continuation-input";
 import { isRemoteExternalTool } from "./external-tools";
 import { readInterruptedTurn } from "./interrupted-turn-read";
@@ -49,7 +50,7 @@ import {
   normalizeExecutionResultsForInterruptParity,
 } from "./interrupts";
 import { awaitOrderedOutboundDeliveries } from "./outbound-delivery";
-import { getOutboundQueueStats, OUTBOUND_QUEUE_LIMITS } from "./outbound-wire";
+import { OUTBOUND_QUEUE_LIMITS } from "./outbound-wire";
 import {
   createLifecycleMessageBase,
   emitCanonicalMessageDelta,
@@ -76,7 +77,7 @@ import {
 } from "./send";
 import { injectQueuedSkillContent } from "./skill-injection";
 import { claimPendingTeleportAtBoundary } from "./teleport";
-import { isListenerTransportOpen, type ListenerTransport } from "./transport";
+import type { ListenerTransport } from "./transport";
 import type { TurnCorrelation } from "./turn-correlation";
 import {
   createTurnInputState,
@@ -336,64 +337,14 @@ export async function handleApprovalStop(params: {
   );
   let lastExecutionResults: ApprovalResult[] | null = null;
   let lastExecutingToolCallIds: string[] = [];
-  const listener = runtime.listener;
-  const getSubscribedDeliveryOwnerId = (): string | null => {
-    const subscribers = getSubscribedListenerConnections(listener, {
-      agent_id: runtime.agentId,
-      conversation_id: runtime.conversationId,
-    }).filter(
-      (connection) =>
-        !getOutboundQueueStats(connection.streamWriter ?? connection.writer)
-          .killed,
+  const { isDeliveryReady, getDeliveryOwnerId, canRunOffline } =
+    createApprovalDeliveryOwner(
+      runtime,
+      socket,
+      originConnectionId,
+      originConnectionCanResume,
+      processOwnedTurn,
     );
-    const preferred = runtime.activeConnectionId ?? originConnectionId;
-    if (preferred && subscribers.some(({ id }) => id === preferred)) {
-      return preferred;
-    }
-    if (
-      originConnectionCanResume &&
-      preferred &&
-      listener.connections.has(preferred)
-    )
-      return null;
-    const replacementId = subscribers[0]?.id ?? null;
-    if (replacementId && !originConnectionCanResume) {
-      runtime.activeConnectionId = replacementId;
-    }
-    return replacementId;
-  };
-  const isDeliveryReady = (): boolean =>
-    getSubscribedDeliveryOwnerId() !== null ||
-    (!runtime.activeConnectionId &&
-      !originConnectionId &&
-      isListenerTransportOpen(socket));
-  const getDeliveryOwnerId = (): string | null => {
-    if (
-      listener.connections.size === 0 &&
-      isListenerTransportOpen(socket) &&
-      !getOutboundQueueStats(socket).killed
-    ) {
-      return listener.connectionId ?? "legacy";
-    }
-    if (
-      originConnectionId &&
-      (!runtime.activeConnectionId ||
-        runtime.activeConnectionId === originConnectionId)
-    ) {
-      const directOrigin = listener.connections.get(originConnectionId);
-      const directOriginTransport =
-        directOrigin?.streamWriter ?? directOrigin?.writer;
-      if (
-        directOrigin?.initialized &&
-        directOriginTransport &&
-        isListenerTransportOpen(directOriginTransport) &&
-        !getOutboundQueueStats(directOriginTransport).killed
-      ) {
-        return originConnectionId;
-      }
-    }
-    return getSubscribedDeliveryOwnerId();
-  };
   const awaitTerminalDeliveries = async (
     deliveries: OutboundMessageDelivery[],
   ): Promise<"sent" | "interrupted"> => {
@@ -402,7 +353,7 @@ export async function handleApprovalStop(params: {
       return await awaitOrderedOutboundDeliveries({
         deliveries,
         getOwnerId: getDeliveryOwnerId,
-        shouldInterrupt,
+        shouldInterrupt: () => shouldInterrupt() || canRunOffline(),
         ...(originConnectionCanResume === false
           ? { ownerWaitTimeoutMs: OUTBOUND_QUEUE_LIMITS.MAX_BACKPRESSURE_MS }
           : {}),
@@ -591,7 +542,7 @@ export async function handleApprovalStop(params: {
   );
   const executionRunId =
     runId || runtime.activeRunId || msgRunIds[msgRunIds.length - 1];
-  if (approvedDecisions.length > 0 && !processOwnedTurn && !isDeliveryReady()) {
+  if (approvedDecisions.length > 0 && !isDeliveryReady()) {
     const transportOpenResult = await waitForTransportOpen(
       isDeliveryReady,
       shouldInterrupt,
@@ -735,7 +686,7 @@ export async function handleApprovalStop(params: {
     );
 
     emitToolExecutionOutput.flush();
-    if (!shouldInterrupt() && !processOwnedTurn && !isDeliveryReady()) {
+    if (!shouldInterrupt() && !isDeliveryReady()) {
       if (
         (await waitForTransportOpen(isDeliveryReady, shouldInterrupt)) ===
         "interrupted"
@@ -753,7 +704,7 @@ export async function handleApprovalStop(params: {
           conversationId,
         },
       );
-      if (!processOwnedTurn) {
+      if (!canRunOffline()) {
         await awaitTerminalDeliveries(abortedDeliveries);
       }
     }
@@ -785,7 +736,7 @@ export async function handleApprovalStop(params: {
   );
   if (shouldInterrupt()) return interruptTermination();
 
-  if (!processOwnedTurn && !isDeliveryReady()) {
+  if (!isDeliveryReady()) {
     const transportOpenResult = await waitForTransportOpen(
       isDeliveryReady,
       shouldInterrupt,
@@ -811,8 +762,9 @@ export async function handleApprovalStop(params: {
   );
 
   if (
-    !processOwnedTurn &&
-    (await awaitTerminalDeliveries(terminalDeliveries)) === "interrupted"
+    !canRunOffline() &&
+    (await awaitTerminalDeliveries(terminalDeliveries)) === "interrupted" &&
+    !canRunOffline()
   ) {
     runtime.turnLifecycle.markTransportInterruption(turnLease);
     return interruptTermination();
@@ -866,7 +818,6 @@ export async function handleApprovalStop(params: {
     },
   ]);
   let continuationBatchId = dequeuedBatchId;
-  const sendOptions = buildSendOptions() ?? {};
   if (shouldInterrupt()) return interruptTermination();
   const consumedQueuedTurn =
     params.allowQueuedContinuation === false
@@ -875,13 +826,17 @@ export async function handleApprovalStop(params: {
   if (consumedQueuedTurn) {
     const { dequeuedBatch, queuedTurn } = consumedQueuedTurn;
     await params.onConsumeQueuedTurn?.(queuedTurn);
-    sendOptions.actingUserId = queuedTurn.actingUserId ?? null;
+    if (shouldInterrupt()) return interruptTermination();
     turnCorrelation?.appendDequeuedBatch(dequeuedBatch.batchId);
     continuationBatchId = dequeuedBatch.batchId;
     nextTurnInput = appendQueuedTurnToInput(nextTurnInput, queuedTurn);
     emitDequeuedUserMessage(socket, runtime, queuedTurn, dequeuedBatch);
   }
 
+  const sendOptions = buildSendOptions() ?? {};
+  if (consumedQueuedTurn)
+    sendOptions.actingUserId =
+      consumedQueuedTurn.queuedTurn.actingUserId ?? null;
   const nextInputWithSkillContent = injectQueuedSkillContent(
     nextTurnInput.messages,
     { socket, runtime, agentId, conversationId },

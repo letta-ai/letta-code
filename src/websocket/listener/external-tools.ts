@@ -29,6 +29,7 @@ import { createConnectionRequestKey } from "@/websocket/listener/connection";
 import { getConversationRuntimeKey } from "@/websocket/listener/runtime";
 import { isListenerTransportOpen } from "@/websocket/listener/transport";
 import type {
+  IncomingMessage,
   ListenerConnectionId,
   ListenerConnectionState,
   ListenerRuntime,
@@ -451,18 +452,6 @@ export function recordRuntimeSubmittingConnection(
   );
 }
 
-export function getConnectionToolRegistration(
-  runtime: ListenerRuntime,
-  runtimeScope: RuntimeScope<string | null>,
-  connectionId: ListenerConnectionId,
-): Readonly<RuntimeToolRegistration> | undefined {
-  return registeredToolsByRuntime
-    .get(runtime)
-    ?.get(
-      createConnectionRequestKey(connectionId, getRuntimeKey(runtimeScope)),
-    );
-}
-
 export function resolveRuntimeToolOwner(
   runtime: ListenerRuntime,
   runtimeScope: RuntimeScope<string | null>,
@@ -475,10 +464,8 @@ export function resolveRuntimeToolOwner(
     lastSubmittingConnectionByRuntime.get(runtime)?.get(runtimeKey);
   let owner =
     preferredConnectionId !== undefined
-      ? getConnectionToolRegistration(
-          runtime,
-          runtimeScope,
-          preferredConnectionId,
+      ? registeredTools?.get(
+          createConnectionRequestKey(preferredConnectionId, runtimeKey),
         )
       : undefined;
   if (!owner) {
@@ -506,11 +493,10 @@ export function resolveRuntimeToolContextOptions(
   runtime: ListenerRuntime,
   scope: RuntimeScope<string | null>,
   connectionId?: ListenerConnectionId,
-  overrides: TurnToolSelection = {},
-  disconnectedSubmitter?: Readonly<RuntimeToolRegistration>,
+  overrides: TurnToolSelection & Pick<IncomingMessage, "toolOwner"> = {},
 ) {
   const owner =
-    disconnectedSubmitter ??
+    overrides.toolOwner ??
     resolveRuntimeToolOwner(runtime, scope, connectionId);
   const selection = resolveTurnToolSelection(overrides, owner.toolPolicy);
   return {

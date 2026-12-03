@@ -1,6 +1,7 @@
 import type { ApprovalCreate } from "@letta-ai/letta-client/resources/agents/messages";
 import { gateMcpOriginatorDeliveryAdmission } from "@/agent/mcp-originator-tokens";
 import type { InputCommand } from "@/types/protocol_v2";
+import { resolveRuntimeToolOwner } from "./external-tools";
 import {
   createIncomingMessage,
   dispatchInboundMessageWhenReady,
@@ -233,6 +234,13 @@ export async function routeInputFrame(
   };
 
   if (shouldQueueInboundMessage(incoming)) {
+    if (opts.connectionIdCanResume === false) {
+      incoming.processOwnedTurn = true;
+      incoming.toolOwner = {
+        sessionId: runtime.sessionId,
+        ...resolveRuntimeToolOwner(runtime, parsed.runtime, connectionId),
+      };
+    }
     const stampedIncoming = stampInboundUserMessageOtids(incoming);
     const identity = ordinaryInputIdentity(
       getInboundClientMessageId(stampedIncoming),

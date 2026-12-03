@@ -1,7 +1,7 @@
 import { type QueueItem, QueueRuntime } from "@/queue/queue-runtime";
 import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
 import { debugWarn } from "@/utils/debug";
-import { enqueueInboundUserMessage } from "./inbound-queue";
+import { enqueueInboundUserMessage, restoreQueuedInput } from "./inbound-queue";
 import {
   forgetQueuedInputDispositions,
   loadDurableQueuedInputEntries,
@@ -411,15 +411,7 @@ export function restoreDurableQueuedInputs(
           )?.id === payload.identity.id),
     );
     if (alreadyRestored) continue;
-    const replayOwner = [...listener.connections.values()].find(
-      (connection) =>
-        connection.initialized && connection.subscriptions.has(runtime.key),
-    );
-    const incoming = {
-      ...payload.incoming,
-      connectionId: replayOwner?.id,
-      durableInputIdentities: [payload.identity],
-    };
+    const incoming = restoreQueuedInput(runtime, payload);
     if (
       !enqueueInboundUserMessage(runtime, incoming, payload.actingUserId, {
         preserveExisting: true,

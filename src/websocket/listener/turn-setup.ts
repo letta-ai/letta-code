@@ -28,7 +28,6 @@ import { publishChannelRuntimeToolsForTurn } from "./channel-runtime-tools";
 import { resolveTurnExecutionConnectionId } from "./connection";
 import {
   captureNotificationWait,
-  getConnectionToolRegistration,
   recordRuntimeSubmittingConnection,
   resolveRuntimeToolContextOptions,
 } from "./external-tools";
@@ -75,7 +74,8 @@ export type ListenerTurnSetupResult =
       turnInput: TurnInputState;
       inboundUserTranscriptLines: Line[];
       pendingNormalizationInterruptedToolCallIds: string[];
-      preparedToolContext: PreparedToolContext;
+      getPreparedToolContext: () => PreparedToolContext["preparedToolContext"];
+      refreshQueuedTools: (input: IncomingMessage) => Promise<void>;
       overrideModel?: string;
     };
 
@@ -115,14 +115,6 @@ export async function prepareListenerTurn(params: {
   const submitter = connectionId
     ? runtime.listener.connections.get(connectionId)
     : undefined;
-  const submitterRegistration =
-    submitter?.options.connectionIdCanResume === false
-      ? getConnectionToolRegistration(
-          runtime.listener,
-          toolRuntimeScope,
-          submitter.id,
-        )
-      : undefined;
   let listenAgentMetadata = await ensureListenerWarmStateForTurn(
     runtime.listener,
     { agentId, conversationId },
@@ -355,7 +347,6 @@ export async function prepareListenerTurn(params: {
     (executionConnectionId
       ? runtime.listener.connections.get(executionConnectionId)?.options
       : runtime.listener.connections.values().next().value?.options);
-  const environmentDeviceId = listenerOptions?.deviceId;
   if (msg.clientPreferences !== undefined)
     replaceClientPreferences(agentId, conversationId, msg.clientPreferences);
   if (connectionId && !submitter?.cancellation.signal.aborted) {
@@ -365,49 +356,58 @@ export async function prepareListenerTurn(params: {
       connectionId,
     );
   }
-  const preparedToolContext = await prepareToolExecutionContextForScope({
-    readScopeState: (read) =>
-      retryApprovalRecoveryRead(
-        read,
-        () => {
-          if (isInterrupted()) throw new Error("Cancelled by user");
-        },
-        turnLease.signal,
+  const prepareTools = (
+    input: IncomingMessage,
+    inputConnectionId: string | undefined,
+    options: typeof listenerOptions,
+  ) =>
+    prepareToolExecutionContextForScope({
+      readScopeState: (read) =>
+        retryApprovalRecoveryRead(
+          read,
+          () => {
+            if (isInterrupted()) throw new Error("Cancelled by user");
+          },
+          turnLease.signal,
+        ),
+      connectionId: inputConnectionId,
+      environmentDeviceId: options?.deviceId,
+      agentId,
+      conversationId,
+      actingUserId: input.actingUserId,
+      suppressActingUserFallback: input.suppressActingUserFallback,
+      mcpOriginatorSuperRunId: getEffectiveMcpOriginatorId(input),
+      resolveClientMessageIds,
+      turnStartedAt: input.receivedAt,
+      ...resolveRuntimeToolContextOptions(
+        runtime.listener,
+        toolRuntimeScope,
+        input.connectionId ?? connectionId,
+        input,
       ),
-    connectionId: executionConnectionId,
-    environmentDeviceId,
-    agentId,
-    conversationId,
-    actingUserId: msg.actingUserId,
-    suppressActingUserFallback: msg.suppressActingUserFallback,
-    mcpOriginatorSuperRunId: getEffectiveMcpOriginatorId(msg),
-    resolveClientMessageIds,
-    turnStartedAt: msg.receivedAt,
-    ...resolveRuntimeToolContextOptions(
-      runtime.listener,
-      toolRuntimeScope,
-      connectionId,
-      msg,
-      submitter?.cancellation.signal.aborted
-        ? submitterRegistration
-        : undefined,
-    ),
-    workingDirectory,
-    permissionModeState,
-    skillsDirectory: listenerOptions?.skillsDirectory,
-    skillSources: runtime.skillSources,
-    bundledSkills: runtime.bundledSkills,
-    workspaceSandbox: runtime.workspaceSandbox,
-    executionSettings: runtime.executionSettings,
-    cachedAgent,
-    ...(agentId ? { modContext: createListenerAgentModContext(agentId) } : {}),
-    modAdapters,
-    shouldEnqueueBackground: captureNotificationWait(
-      runtime.listener,
-      toolRuntimeScope,
-    ),
-    modEvents: createListenerModEvents(modAdapters),
-  });
+      workingDirectory,
+      permissionModeState,
+      skillsDirectory: options?.skillsDirectory,
+      skillSources: runtime.skillSources,
+      bundledSkills: runtime.bundledSkills,
+      workspaceSandbox: runtime.workspaceSandbox,
+      executionSettings: runtime.executionSettings,
+      cachedAgent,
+      ...(agentId
+        ? { modContext: createListenerAgentModContext(agentId) }
+        : {}),
+      modAdapters,
+      shouldEnqueueBackground: captureNotificationWait(
+        runtime.listener,
+        toolRuntimeScope,
+      ),
+      modEvents: createListenerModEvents(modAdapters),
+    });
+  let preparedToolContext = await prepareTools(
+    msg,
+    executionConnectionId,
+    listenerOptions,
+  );
   if (isInterrupted()) {
     return { kind: "interrupted" };
   }
@@ -427,10 +427,13 @@ export async function prepareListenerTurn(params: {
     return { kind: "interrupted" };
   }
 
-  runtime.currentToolset = preparedToolContext.toolset;
-  runtime.currentToolsetPreference = preparedToolContext.toolsetPreference;
-  runtime.currentLoadedTools =
-    preparedToolContext.preparedToolContext.loadedToolNames;
+  const publishToolSelection = () => {
+    runtime.currentToolset = preparedToolContext.toolset;
+    runtime.currentToolsetPreference = preparedToolContext.toolsetPreference;
+    runtime.currentLoadedTools =
+      preparedToolContext.preparedToolContext.loadedToolNames;
+  };
+  publishToolSelection();
   runtime.currentAvailableSkills = availableSkills;
   const { content: preloaded } = await loadPreloadedSkills(
     runtime.executionSettings?.preload_skills ?? [],
@@ -477,7 +480,19 @@ export async function prepareListenerTurn(params: {
     pendingNormalizationInterruptedToolCallIds: [
       ...queuedInterruptedToolCallIds,
     ],
-    preparedToolContext,
+    getPreparedToolContext: () => preparedToolContext.preparedToolContext,
+    refreshQueuedTools: async (input) => {
+      if (!input.toolOwner || isInterrupted()) return;
+      const id = input.connectionId;
+      const next = await prepareTools(
+        input,
+        id,
+        id ? runtime.listener.connections.get(id)?.options : undefined,
+      );
+      if (isInterrupted()) return;
+      preparedToolContext = next;
+      publishToolSelection();
+    },
     ...(overrideModel ? { overrideModel } : {}),
   };
 }

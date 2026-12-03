@@ -48,6 +48,7 @@ export function applyTurnOriginSwap(
 
 export function createQueuedTurnConsumer(params: {
   parkedInput: IncomingMessage;
+  refreshQueuedTools?: (input: IncomingMessage) => Promise<void>;
   turnToolContextId: string | null;
   runtime: ConversationRuntime;
   ownership: ReturnType<typeof createTurnDurabilityOwnership>;
@@ -75,6 +76,7 @@ export function createQueuedTurnConsumer(params: {
           params.recoveryLineageId,
           params.recoveryEvidenceWriter,
         );
+      await params.refreshQueuedTools?.(queuedTurn);
     },
   };
 }

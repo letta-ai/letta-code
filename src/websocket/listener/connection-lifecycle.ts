@@ -34,19 +34,15 @@ export function createConnectionTurnProcessor(
       queuedTurn.agentId,
       queuedTurn.conversationId,
     );
-    if (!queuedTurn.connectionId) {
-      await handleIncomingMessage(
-        queuedTurn,
-        getOrCreateProcessTransport(runtime),
-        scopedRuntime,
-        undefined,
-        undefined,
-        dequeuedBatch.batchId,
-      );
-      return;
-    }
-    const connection = runtime.connections.get(queuedTurn.connectionId);
-    if (!connection || connection.cancellation.signal.aborted) {
+    const origin = queuedTurn.connectionId
+      ? runtime.connections.get(queuedTurn.connectionId)
+      : undefined;
+    const connection = origin?.cancellation.signal.aborted ? undefined : origin;
+    if (
+      queuedTurn.connectionId &&
+      !connection &&
+      !queuedTurn.processOwnedTurn
+    ) {
       const discardedClientMessageIds =
         scopedRuntime.dequeuedClientMessageIdsByBatchId.get(
           dequeuedBatch.batchId,
@@ -73,8 +69,8 @@ export function createConnectionTurnProcessor(
       queuedTurn,
       getOrCreateProcessTransport(runtime),
       scopedRuntime,
-      connection.options.onStatusChange,
-      connection.id,
+      connection?.options.onStatusChange,
+      connection?.id,
       dequeuedBatch.batchId,
     );
   };
@@ -110,7 +106,10 @@ export function cleanupListenerConnection(
       itemId,
       queuedMessage,
     ] of conversationRuntime.queuedMessagesByItemId) {
-      if (queuedMessage.connectionId === connectionId) {
+      if (
+        !queuedMessage.processOwnedTurn &&
+        queuedMessage.connectionId === connectionId
+      ) {
         conversationRuntime.queuedMessagesByItemId.set(itemId, {
           ...queuedMessage,
           connectionId: undefined,

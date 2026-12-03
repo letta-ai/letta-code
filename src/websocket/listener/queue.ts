@@ -454,11 +454,12 @@ function resolveQueuePumpTransport(
   runtime: ConversationRuntime,
   socket: ListenerTransport,
 ): ListenerTransport | null {
-  const first = runtime.queueRuntime.peekReady()[0];
+  const firstMessage = runtime.queueRuntime
+    .peekReady()
+    .find((item) => item.kind === "message");
   if (
-    first?.kind === "message" &&
-    first.noCoalesce === true &&
-    runtime.queuedMessagesByItemId.get(first.id)?.processOwnedTurn === true
+    firstMessage &&
+    runtime.queuedMessagesByItemId.get(firstMessage.id)?.processOwnedTurn
   ) {
     return getOrCreateProcessTransport(runtime.listener);
   }

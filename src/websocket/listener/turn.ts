@@ -263,7 +263,7 @@ async function handleIncomingMessageInner(
       turnLease,
       workingDirectory: turnWorkingDirectory,
       permissionModeState: turnPermissionModeState,
-      preparedToolContext: setup.preparedToolContext.preparedToolContext,
+      getPreparedToolContext: setup.getPreparedToolContext,
       overrideModel,
       responseFormat: msg.responseFormat,
       getActingUserId: () => durabilityOwnership.actingUserId,
@@ -704,6 +704,7 @@ async function handleIncomingMessageInner(
             noCoalesce: msg.noCoalesce,
             onConsumeQueuedTurn: createQueuedTurnConsumer({
               parkedInput: msg,
+              refreshQueuedTools: setup.refreshQueuedTools,
               turnToolContextId,
               runtime,
               ownership: durabilityOwnership,
@@ -794,6 +795,7 @@ async function handleIncomingMessageInner(
         turnCorrelation,
         ...createQueuedTurnConsumer({
           parkedInput: msg,
+          refreshQueuedTools: setup.refreshQueuedTools,
           turnToolContextId,
           runtime,
           ownership: durabilityOwnership,

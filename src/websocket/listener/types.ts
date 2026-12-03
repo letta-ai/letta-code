@@ -30,6 +30,7 @@ import type {
   ExternalToolCallResult,
   LoopStatus,
   RuntimeScope,
+  RuntimeToolPolicy,
   StopReasonType,
   TeleportContinuation,
 } from "@/types/protocol_v2";
@@ -92,6 +93,11 @@ export interface IncomingMessage {
   conversationId?: string;
   noCoalesce?: boolean;
   processOwnedTurn?: boolean;
+  toolOwner?: {
+    sessionId: string;
+    connectionId?: ListenerConnectionId;
+    toolPolicy?: RuntimeToolPolicy;
+  };
   imageFailureMode?: "strict" | "drop";
   clientToolAllowlist?: string[];
   clientToolset?: ClientToolsetConfig;
