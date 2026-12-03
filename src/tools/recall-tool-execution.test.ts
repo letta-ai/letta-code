@@ -7,57 +7,65 @@ import {
 } from "@/tools/manager";
 import { prepareToolExecutionContextForResolvedTarget } from "@/tools/toolset";
 
-test("recall advertises the inherited toolset and rejects other tools at execution", async () => {
-  const args = buildSubagentArgs(
-    "recall",
-    {
-      name: "recall",
-      description: "",
-      systemPrompt: "",
-      allowedTools: ["Bash", "Read"],
-      recommendedModel: "inherit",
-      skills: [],
-      fork: true,
-      launchProfile: "default",
-    },
-    null,
-    "Recall earlier work",
-    "agent-parent",
-    "conv-fork",
-  );
-  expect(args).not.toContain("--tools");
-
-  await runWithRuntimeContext(
-    {
-      executionSettings: {
-        recall_fork: true,
-        allowed_tools: [],
-        disallowed_tools: [],
-        disable_memory_guard: false,
+test.each([
+  { name: "recall", allowedTools: ["Bash", "Read"], expected: "Bash, Read" },
+  { name: "explore", allowedTools: ["Read"], expected: "Read" },
+])(
+  "$name advertises the inherited toolset and rejects other tools at execution",
+  async ({ name, allowedTools, expected }) => {
+    const args = buildSubagentArgs(
+      name,
+      {
+        name,
+        description: "",
+        systemPrompt: "",
+        allowedTools: [...allowedTools],
+        recommendedModel: "inherit",
+        skills: [],
+        fork: true,
+        launchProfile: "default",
       },
-    },
-    async () => {
-      const prepared = await prepareToolExecutionContextForSpecificTools([
-        "Bash",
-        "Read",
-        "Write",
-      ]);
-      expect(prepared.clientTools.map((tool) => tool.name)).toContain("Write");
-      expect(
-        await executeTool("Write", {}, { toolContextId: prepared.contextId }),
-      ).toEqual({
-        status: "error",
-        toolReturn: "Recall can only execute these tools: Bash, Read.",
-      });
-    },
-  );
-});
+      null,
+      "Recall earlier work",
+      "agent-parent",
+      "conv-fork",
+    );
+    expect(args).not.toContain("--tools");
+
+    await runWithRuntimeContext(
+      {
+        executionSettings: {
+          runtime_allowed_tools: [...allowedTools],
+          allowed_tools: [],
+          disallowed_tools: [],
+          disable_memory_guard: false,
+        },
+      },
+      async () => {
+        const prepared = await prepareToolExecutionContextForSpecificTools([
+          "Bash",
+          "Read",
+          "Write",
+        ]);
+        expect(prepared.clientTools.map((tool) => tool.name)).toContain(
+          "Write",
+        );
+        expect(
+          await executeTool("Write", {}, { toolContextId: prepared.contextId }),
+        ).toEqual({
+          status: "error",
+          toolReturn: `Tool "Write" is not allowed in this forked subagent. Allowed tools: ${expected}.`,
+        });
+      },
+    );
+  },
+);
 
 test("Codex recall can execute exec_command and rejects apply_patch", async () => {
   await runWithRuntimeContext(
     {
       executionSettings: {
-        recall_fork: true,
+        runtime_allowed_tools: ["Bash", "Read"],
         allowed_tools: [],
         disallowed_tools: [],
         disable_memory_guard: false,
@@ -79,7 +87,7 @@ test("Codex recall can execute exec_command and rejects apply_patch", async () =
       expect(await executeTool("apply_patch", {}, options)).toEqual({
         status: "error",
         toolReturn:
-          "Recall can only execute these tools: exec_command, write_stdin.",
+          'Tool "apply_patch" is not allowed in this forked subagent. Allowed tools: exec_command, write_stdin.',
       });
     },
   );

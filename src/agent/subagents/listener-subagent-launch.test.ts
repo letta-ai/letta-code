@@ -53,6 +53,7 @@ function fixture() {
     backend,
     connectionId: "conn-device",
     ephemeral: false,
+    fork: false,
     existingConversationId: conversationId,
     type: "explore",
     model: null,
@@ -74,7 +75,7 @@ function fixture() {
   return { backend, launch, options };
 }
 
-test("launches a fork directly on the listener with scoped settings and returns the receipt", async () => {
+test("launches an existing conversation with scoped settings and returns the receipt", async () => {
   const { backend, options, launch } = fixture();
   expect(await launchAgentBackedListenerSubagent(options, launch)).toEqual(
     receipt,
@@ -106,6 +107,14 @@ test("launches a fork directly on the listener with scoped settings and returns 
       }),
     }),
   );
+});
+
+test("sends a forked preset's allowlist only as execution settings", async () => {
+  const { options, launch } = fixture();
+  await launchAgentBackedListenerSubagent({ ...options, fork: true }, launch);
+  const settings = launch.mock.calls[0]?.[0].settings;
+  expect(settings?.runtime_allowed_tools).toEqual(["Read"]);
+  expect(settings).not.toHaveProperty("tools");
 });
 
 test("creates a conversation when launching an existing agent without a conversation", async () => {

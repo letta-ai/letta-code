@@ -9,10 +9,7 @@ import { parseCliToolList } from "@/permissions/cli";
 import { cliPermissions } from "@/permissions/cli-permissions-instance";
 import { sessionPermissions } from "@/permissions/session";
 import { getRuntimeContext, runWithRuntimeContext } from "@/runtime-context";
-import {
-  RECALL_FORK_ENV,
-  subagentExecutionSettings,
-} from "@/runtime-execution-settings";
+import { subagentExecutionSettings } from "@/runtime-execution-settings";
 import { SUBAGENT_NAME_ENV } from "@/utils/subagent-launch-marker";
 import {
   createSubagentConversation,
@@ -34,6 +31,7 @@ export async function launchAgentBackedListenerSubagent(
     environment?: string;
     launchProfile?: string;
     ephemeral: boolean;
+    fork: boolean;
     existingAgentId?: string;
     existingConversationId?: string;
     type: string;
@@ -164,7 +162,7 @@ export async function launchAgentBackedListenerSubagent(
         mode: "unrestricted",
         settings: {
           ...(narrowedTools.length > 0 &&
-            env[RECALL_FORK_ENV] !== "1" && {
+            !options.fork && {
               tools: [...new Set([...narrowedTools, ...options.extraTools])],
             }),
           allowed_tools: parseCliToolList([...allowedTools].join(",")),
@@ -176,6 +174,10 @@ export async function launchAgentBackedListenerSubagent(
               : undefined,
           preload_skills: options.skills,
           ...subagentExecutionSettings(env),
+          ...(options.fork &&
+            narrowedTools.length > 0 && {
+              runtime_allowed_tools: narrowedTools,
+            }),
           transcript_path: env.TRANSCRIPT_PATH,
           memory_directory: env.MEMORY_DIR ?? env.LETTA_MEMORY_DIR,
         },
