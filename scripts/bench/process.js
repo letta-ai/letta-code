@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { trackChild } from "./child-process.js";
+import { journalEvidence } from "./journal-evidence.js";
 
 const probePath = fileURLToPath(new URL("./loop-probe.js", import.meta.url));
 
@@ -35,6 +36,7 @@ export async function startProcess({
   floor,
   trace,
   generation,
+  journal,
   signal,
 }) {
   const cwd = join(root, "cwd");
@@ -53,6 +55,7 @@ export async function startProcess({
     GIT_CEILING_DIRECTORIES: root,
     GIT_CONFIG_NOSYSTEM: "1",
     GIT_TERMINAL_PROMPT: "0",
+    LETTA_LISTENER_STATE_JOURNAL: journal ? "1" : "0",
     LETTA_CONFIG_DIR: join(root, "config"),
     LETTA_SCRATCHPAD: join(root, "background"),
     LETTA_BASE_URL: baseUrl,
@@ -217,7 +220,9 @@ export function fileSystem(root) {
   }
 }
 
-export async function readPendingTerminals(root, baseUrl) {
+export async function readPendingTerminals(root, baseUrl, journal = false) {
+  if (journal)
+    return [...(await journalEvidence(root, baseUrl, "terminals")).values()];
   const dir = join(
     root,
     "config",

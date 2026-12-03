@@ -5,8 +5,7 @@ import { mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { readFrame } from "@/websocket/listener/state/journal-frame";
-import type { StateOp } from "@/websocket/listener/state/journal-values";
+import { readCommittedTurnGroup } from "@/test-utils/listener-journal-proof";
 import {
   listenerNamespace,
   readListenerFormat,
@@ -18,11 +17,10 @@ async function waitForPresend(journal: string, id: string) {
   try {
     let at = 0;
     while (performance.now() < until) {
-      const frame = await readFrame(file, at);
-      if (frame && frame !== "incomplete") {
+      const frame = await readCommittedTurnGroup(file, at);
+      if (frame) {
         if (
-          at &&
-          (JSON.parse(frame.body.toString()) as StateOp[][])
+          frame.ops
             .flat()
             .some(
               (row) =>

@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createBackend } from "./backend.js";
 import { prepareDisk } from "./disk.js";
 import { DurableScopes } from "./durable-scopes.js";
+import { verifyStorage } from "./journal-evidence.js";
 import {
   canTrace,
   describeArm,
@@ -136,7 +137,14 @@ export async function runTrial(options) {
       disk === "contended" ? options.writers : 0,
     );
     await launch();
-    if (!floor) await attachAll();
+    if (!floor) {
+      await attachAll();
+      result.storage = await verifyStorage(
+        root,
+        relay.baseUrl,
+        options.journal,
+      );
+    }
     if (storm) {
       metrics.phase = "prime";
       for (const [i, scope] of scopes.entries())
@@ -170,6 +178,7 @@ export async function runTrial(options) {
             relay.baseUrl,
             work.firstKeys,
             relay.generation,
+            options.journal,
           );
           return (
             result.durableScopes.length === scopes.length &&
@@ -237,7 +246,11 @@ export async function runTrial(options) {
       if (crash) {
         await wait(async () => {
           if (work.held.size !== scopes.length) return false;
-          const rows = await readPendingTerminals(root, relay.baseUrl);
+          const rows = await readPendingTerminals(
+            root,
+            relay.baseUrl,
+            options.journal,
+          );
           return (
             rows.length === scopes.length &&
             rows.every(
@@ -293,7 +306,8 @@ export async function runTrial(options) {
       }, "all required terminal consumers");
       await wait(
         async () =>
-          (await readPendingTerminals(root, relay.baseUrl)).length === 0,
+          (await readPendingTerminals(root, relay.baseUrl, options.journal))
+            .length === 0,
         "final ACK retirement",
       );
       if (crash) {

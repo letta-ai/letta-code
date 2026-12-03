@@ -1,6 +1,8 @@
+import { channel } from "node:diagnostics_channel";
 import { createServer } from "node:http";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { isMainThread } from "node:worker_threads";
+import { distribution } from "./metrics.js";
 
 function snapshot(histogram) {
   const ms = (percentile) => histogram.percentile(percentile) / 1e6;
@@ -39,9 +41,14 @@ if (isMainThread) {
     });
     window?.reset();
   }
+  const commits = [];
+  const commitChannel = channel("letta.listener.journal.commit");
+  const onCommit = (event) => commits.push(event);
   const server = createServer((request, response) => {
     let result;
     if (request.url === "/start") {
+      commits.length = 0;
+      commitChannel.subscribe(onCommit);
       histogram.reset();
       window?.reset();
       histogram.enable();
@@ -58,9 +65,27 @@ if (isMainThread) {
       histogram.disable();
       window?.disable();
       recordWindow();
+      commitChannel.unsubscribe(onCommit);
       result = {
         ...snapshot(histogram),
         windows,
+        journal: commits.length
+          ? {
+              groups: commits.length,
+              tickets: commits.reduce(
+                (count, event) => count + event.ticketsMs.length,
+                0,
+              ),
+              ticketMs: distribution(
+                commits.flatMap((event) => event.ticketsMs),
+              ),
+              frameMs: distribution(commits.map((event) => event.frameMs)),
+              markerMs: distribution(commits.map((event) => event.markerMs)),
+              twoWritesMs: distribution(
+                commits.map((event) => event.frameMs + event.markerMs),
+              ),
+            }
+          : null,
         windowMode: window ? "interval" : "cumulative",
       };
     } else if (request.url === "/ping") {

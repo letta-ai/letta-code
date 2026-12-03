@@ -13,7 +13,7 @@ node scripts/bench/run.js --runtime node --entry "$PWD/letta.js" \
   --output .cache/shared-listener/baseline-100.json
 ```
 
-For an installed package, pass its absolute `letta.js` path to the same driver. Compare baseline and candidate with the same driver commit and seed. Use `--runtime bun --entry src/index.ts` for source, or `--runtime bun --entry letta.js` for packed Bun. Set `--scopes 125` for the higher concurrency arm. A short source smoke exercises one input wave.
+For an installed package, pass its absolute `letta.js` path to the same driver. Compare baseline and candidate with the same driver commit and seed. Use `--runtime bun --entry src/index.ts` for source, or `--runtime bun --entry letta.js` for packed Bun. Use `--journal` for an opted-in journal child. The driver verifies its format selector, reads the checksummed snapshot and commit-marked journal batches, and reports ticket latency and the two sequential write-and-sync durations. Set `--scopes 125` for the higher concurrency arm. A short source smoke exercises one input wave.
 
 ```sh
 node scripts/bench/run.js --scopes 10 --duration 2 --seed 37

@@ -10,9 +10,9 @@ import {
 } from "@/agent/mcp-originator-authority-file";
 import { readCronFile } from "@/cron/cron-store";
 import { readCronRunLogEntries, resolveCronRunLogPath } from "@/cron/run-log";
+import { readCommittedTurnGroup } from "@/test-utils/listener-journal-proof";
 import { InputJournalCodec } from "@/websocket/listener/state/input-journal-codec";
 import { journalCronLog } from "@/websocket/listener/state/journal-cron";
-import { readFrame } from "@/websocket/listener/state/journal-frame";
 import { createOriginatorIntentLog } from "@/websocket/listener/state/journal-service-logs";
 import { journalTurns } from "@/websocket/listener/state/journal-turn-store";
 import type { StateOp } from "@/websocket/listener/state/journal-values";
@@ -72,11 +72,9 @@ async function transactions(dir: string) {
   try {
     let offset = 0;
     for (;;) {
-      const frame = await readFrame(file, offset);
+      const frame = await readCommittedTurnGroup(file, offset);
       if (!frame) break;
-      if (frame === "incomplete")
-        throw new Error("Incomplete committed segment");
-      if (offset) result.push(...JSON.parse(frame.body.toString()));
+      result.push(...frame.ops);
       offset = frame.end;
     }
   } finally {
