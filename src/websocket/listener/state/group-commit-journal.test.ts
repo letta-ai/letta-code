@@ -461,37 +461,45 @@ test("checkpoint ENOSPC backs off while active commits and sealed recovery remai
   const r = await root();
   const s = await start(r);
   const fail = Object.assign(new Error("snapshot full"), { code: "ENOSPC" });
+  const finishCheckpoint = JournalLayout.prototype.finishCheckpoint;
   const compact = spyOn(
     JournalLayout.prototype,
     "finishCheckpoint",
   ).mockRejectedValue(fail);
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
   try {
     await s.durable(s.apply(0, [op("before", "a")]));
     await expect(s.checkpoint()).rejects.toThrow(fail.message);
     expect(s.failed).toBe(false);
     await s.durable(s.apply(1, [op("after", "b")]));
     await s.close();
+    const restored = Promise.withResolvers<void>();
+    compact.mockClear();
+    compact.mockRejectedValueOnce(fail);
+    compact.mockImplementation(function (this: JournalLayout, cut) {
+      const finished = finishCheckpoint.call(this, cut);
+      void finished.then(restored.resolve, restored.reject);
+      return finished;
+    });
     const next = await start(r);
-    expect(compact).toHaveBeenCalledTimes(1);
     expect(next.read("records", "before")?.value).toBe("a");
     expect(next.read("records", "after")?.value).toBe("b");
     await next.durable(next.apply(2, [op("third", "c")]));
-    const retry = Promise.withResolvers<void>();
-    compact.mockImplementationOnce(async () => {
-      retry.resolve();
-      throw fail;
-    });
-    await retry.promise;
+    watchdog = setTimeout(
+      () =>
+        restored.reject(new Error("Timed out waiting for checkpoint retry")),
+      10_000,
+    );
+    await restored.promise;
+    expect(compact).toHaveBeenCalledTimes(2);
     expect(next.failed).toBe(false);
-    compact.mockRestore();
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    await next.checkpoint();
     await next.close();
     expect((await start(r)).revision).toBe(3);
   } finally {
+    clearTimeout(watchdog);
     compact.mockRestore();
   }
-});
+}, 20_000);
 
 test("a private manifest without activation rebuilds from the current import", async () => {
   const r = await root();

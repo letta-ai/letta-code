@@ -11,6 +11,7 @@ import {
   digest,
   durableDirectory,
   hasCode,
+  readAt,
   replaceFile,
   writeAt,
 } from "@/websocket/listener/state/state-files";
@@ -207,19 +208,20 @@ export class JournalValues {
       },
     );
     try {
-      if ((await file.stat()).size !== value.bytes)
+      const hash = createHash("sha256");
+      let offset = 0;
+      while (offset < value.bytes) {
+        const size = Math.min(CHUNK_BYTES, value.bytes - offset);
+        const bytes = await readAt(file, size, offset);
+        if (bytes.length !== size) break;
+        hash.update(bytes);
+        parts?.push(bytes);
+        offset += size;
+      }
+      if (offset !== value.bytes || (await file.stat()).size !== value.bytes)
         throw new AttachmentIntegrityError(
           "Incorrect journal attachment length",
         );
-      const hash = createHash("sha256");
-      for await (const chunk of file.createReadStream({
-        autoClose: false,
-        highWaterMark: CHUNK_BYTES,
-      })) {
-        const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        hash.update(bytes);
-        parts?.push(bytes);
-      }
       if (hash.digest("hex") !== value.sha256)
         throw new AttachmentIntegrityError(
           "Invalid journal attachment checksum",
