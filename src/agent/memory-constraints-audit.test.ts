@@ -191,6 +191,7 @@ describe("committed MemFS constraints audit", () => {
         { cwd },
       );
     }
+    const slowCwd = await fs.realpath(slow);
     const marker = join(slow, "running");
     const write = fs.writeFile;
     const instrument = spyOn(fs, "writeFile").mockImplementation(
@@ -199,7 +200,7 @@ describe("committed MemFS constraints audit", () => {
           typeof contents === "string" &&
           String(file).endsWith("validator.cjs")
         ) {
-          contents = `if (process.cwd() === ${JSON.stringify(slow)}) {
+          contents = `if (process.cwd() === ${JSON.stringify(slowCwd)}) {
           const fs = require("node:fs");
           fs.writeFileSync(${JSON.stringify(marker)} + ".tmp", JSON.stringify([process.pid, __filename]));
           fs.renameSync(${JSON.stringify(marker)} + ".tmp", ${JSON.stringify(marker)});
@@ -220,6 +221,10 @@ ${contents}`;
     );
     try {
       while (!existsSync(marker) && !finished) await Bun.sleep(5);
+      expect(
+        existsSync(marker),
+        "Stuck validator did not write its marker",
+      ).toBe(true);
       const [pid, validator]: [number, string] = JSON.parse(
         await fs.readFile(marker, "utf8"),
       );
