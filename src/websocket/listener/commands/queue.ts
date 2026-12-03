@@ -1,8 +1,8 @@
 import type WebSocket from "ws";
 import type { RemoveQueueItemCommand } from "@/types/protocol_v2";
 import type { ResumeQueueCommand } from "@/types/queue-update-protocol";
-import { emitQueueUpdateIfOpen } from "@/websocket/listener/protocol-outbound";
 import { scheduleQueuePump } from "@/websocket/listener/queue";
+import { emitQueueUpdateIfOpen } from "@/websocket/listener/queue-update-outbound";
 import {
   afterInputCommit,
   inputConnectionGuard,
@@ -14,7 +14,7 @@ import type {
 } from "@/websocket/listener/types";
 import type { GetOrCreateScopedRuntime, SafeSocketSend } from "./types";
 
-export function handleQueueCommand(
+export async function handleQueueCommand(
   command: ResumeQueueCommand | RemoveQueueItemCommand,
   deps: {
     listener: ListenerRuntime;
@@ -24,14 +24,16 @@ export function handleQueueCommand(
     getOrCreateScopedRuntime: GetOrCreateScopedRuntime;
     safeSocketSend: SafeSocketSend;
   },
-): void | Promise<void> {
+): Promise<void> {
   const scopedRuntime = deps.getOrCreateScopedRuntime(
     deps.listener,
     command.runtime.agent_id,
     command.runtime.conversation_id || "default",
   );
   if (command.type === "remove_queue_item") {
-    const removed = scopedRuntime.queueRuntime.removeItem(command.item_id);
+    const removed = await scopedRuntime.queueRuntime
+      .cancelItems([command.item_id])
+      .catch(() => 0);
     return afterInputCommit(
       deps.listener,
       scopedRuntime.key,
@@ -41,7 +43,7 @@ export function handleQueueCommand(
           {
             type: "remove_queue_item_response",
             request_id: command.request_id,
-            success: removed !== null,
+            success: removed > 0,
             item_id: command.item_id,
           },
           "remove_queue_item_response",

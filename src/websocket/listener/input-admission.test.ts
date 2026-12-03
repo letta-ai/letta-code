@@ -4,7 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type WebSocket from "ws";
-import { emitQueueUpdateIfOpen } from "@/websocket/listener/protocol-outbound";
+import { emitQueueUpdateIfOpen } from "@/websocket/listener/queue-update-outbound";
 import { serializeInputAdmission } from "@/websocket/listener/state/input-output";
 import { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
 import { ListenerStateStore } from "@/websocket/listener/state/listener-state-store";

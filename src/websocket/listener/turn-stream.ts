@@ -7,13 +7,16 @@ import { drainStreamWithResume } from "@/cli/helpers/stream";
 import type { StreamDelta } from "@/types/protocol_v2";
 import { isCloudApiDeploymentInterrupted } from "@/utils/cloud-api-shutdown";
 import { debugLog } from "@/utils/debug";
+import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
 import { normalizeCloudRetryWireMessage } from "./cloud-retry-message";
 import { LISTENER_STREAM_RESUME_POLICY } from "./constants";
+import { readInterruptedTurn } from "./interrupted-turn-read";
 import {
   recordListenerWork,
   recordListenerWorkRetriably,
 } from "./interrupted-turn-record";
 import { normalizeToolReturnWireMessage } from "./interrupts";
+import { awaitStreamHandoff } from "./outbound-delivery";
 import {
   emitCanonicalMessageDelta,
   emitLoopStatusUpdate,
@@ -21,10 +24,13 @@ import {
 import { emitLoopErrorNotice } from "./recoverable-notices";
 import { getApprovalToolCallDesyncErrorText } from "./recovery";
 import type { RecoveryEvidenceWriter } from "./recovery-evidence";
+import { StreamReadBudget } from "./stream-read-budget";
 import type { ListenerTransport } from "./transport";
 import type { TurnCorrelation } from "./turn-correlation";
 import type { TurnLease } from "./turn-lifecycle";
 import type { ConversationRuntime, InputIdentity } from "./types";
+
+const streamBudget = new StreamReadBudget();
 
 export type TurnStreamDrainParams = {
   agentId: string | null;
@@ -66,19 +72,38 @@ export async function drainTurnStreamWithEmission(
     turnAbortSignal,
     undefined,
     async ({ chunk, shouldOutput, errorInfo }) => {
-      if (turnAbortSignal.aborted) {
-        return undefined;
+      const nextSlice = streamBudget.enter();
+      if (nextSlice) await nextSlice;
+      if (
+        turnAbortSignal.aborted ||
+        !runtime.turnLifecycle.isCurrent(turnLease)
+      ) {
+        return { shouldOutput: false, shouldAccumulate: false };
       }
       const maybeRunId = (chunk as { run_id?: unknown }).run_id;
       const hasAuthority = () => params.authorityGuard?.() !== false;
-      if (typeof maybeRunId === "string") {
+      if (
+        typeof maybeRunId === "string" &&
+        (!runIdSent || maybeRunId !== runId)
+      ) {
         runId = maybeRunId;
         runtime.turnLifecycle.setRunId(turnLease, maybeRunId);
         turnCorrelation.observeRun(maybeRunId);
         if (!runIdSent) {
+          const request = getStreamRequestContext(stream);
+          const proof =
+            request?.otid &&
+            agentId &&
+            runtime.listener.acceptedInputDispositionLedger?.journal
+              ? readInterruptedTurn(runtime, params.recoveryLineageId)
+                  ?.pendingSend
+              : undefined;
           const update = {
+            ...(proof?.phase === "dispatching" && proof.otid === request?.otid
+              ? { pendingSend: undefined, requestOtid: proof.otid }
+              : {}),
             runId: maybeRunId,
-            actingUserId: getStreamRequestContext(stream)?.actingUserId,
+            actingUserId: request?.actingUserId,
             durableInputIdentities: params.durableInputIdentities
               ? [...params.durableInputIdentities]
               : undefined,
@@ -139,8 +164,19 @@ export async function drainTurnStreamWithEmission(
               }
             }
           }
+          const gate = pendingTurnCommit(
+            runtime.listener.acceptedInputDispositionLedger?.journal?.store,
+            runtime,
+          );
+          if (gate) await gate;
           runIdSent = true;
           msgRunIds.push(maybeRunId);
+          if (
+            gate &&
+            (turnAbortSignal.aborted ||
+              !runtime.turnLifecycle.isCurrent(turnLease))
+          )
+            return;
           if (hasAuthority()) {
             emitLoopStatusUpdate(socket, runtime, {
               agent_id: agentId,
@@ -190,7 +226,7 @@ export async function drainTurnStreamWithEmission(
             chunk as unknown as Record<string, unknown>,
           );
         if (normalizedChunk) {
-          emitCanonicalMessageDelta(
+          const delivery = emitCanonicalMessageDelta(
             socket,
             runtime,
             {
@@ -202,6 +238,7 @@ export async function drainTurnStreamWithEmission(
               conversation_id: conversationId,
             },
           );
+          await awaitStreamHandoff(delivery, turnAbortSignal);
         }
       }
 

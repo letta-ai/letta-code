@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { read as baseRead, type ToolReturnContent } from "./read.js";
 
@@ -23,6 +24,7 @@ interface ReadLSPArgs {
   offset?: number;
   limit?: number;
   include_types?: boolean;
+  signal?: AbortSignal;
 }
 
 interface ReadLSPResult {
@@ -58,11 +60,14 @@ export async function read_lsp(args: ReadLSPArgs): Promise<ReadLSPResult> {
       ? args.file_path
       : path.default.resolve(userCwd, args.file_path);
 
-    await lspManager.touchFile(resolvedPath, false);
+    if (
+      !(await lspManager.touchFile(resolvedPath, false, userCwd, args.signal))
+    )
+      return result;
 
-    await new Promise((resolve) => setTimeout(resolve, 100));
+    await delay(100, undefined, { signal: args.signal });
 
-    const diagnostics = lspManager.getDiagnostics(resolvedPath);
+    const diagnostics = lspManager.getDiagnostics(resolvedPath, userCwd);
 
     if (diagnostics.length > 0) {
       const errors = diagnostics.filter((d) => d.severity === 1);
@@ -84,6 +89,7 @@ export async function read_lsp(args: ReadLSPArgs): Promise<ReadLSPResult> {
 
     return result;
   } catch (_error) {
+    args.signal?.throwIfAborted();
     return result;
   }
 }

@@ -31,6 +31,7 @@ import {
   getActiveRuntime,
   setActiveRuntime,
 } from "@/websocket/listener/runtime";
+import { initializeInputJournal } from "@/websocket/listener/state/input-journal-runtime";
 import type { ListenerRuntime } from "@/websocket/listener/types";
 
 const DEFAULT_LISTEN_URL = "ws://127.0.0.1:0";
@@ -258,6 +259,11 @@ export async function startAppServer(
       return;
     }
 
+    if (!resolvedInfo && requestUrl.pathname !== "/healthz") {
+      response.writeHead(503);
+      response.end();
+      return;
+    }
     if (requestUrl.pathname === "/readyz") {
       response.writeHead(200, { "content-type": "text/plain" });
       response.end("ok\n");
@@ -293,6 +299,7 @@ export async function startAppServer(
   });
 
   server.on("upgrade", (request, socket, head) => {
+    if (!resolvedInfo) return rejectUpgrade(socket, 503, "Service Unavailable");
     const requestUrl = getRequestUrl(request, listen.host);
     if (requestUrl.pathname !== listen.path && requestUrl.pathname !== "/") {
       rejectUpgrade(socket, 404, "Not Found");
@@ -381,12 +388,24 @@ export async function startAppServer(
       setActiveRuntime(null);
     }
     setActiveRuntime(runtime);
-  } else if (getActiveRuntime() !== runtime) {
+  }
+  try {
+    if (getActiveRuntime() !== runtime)
+      throw new Error(
+        "Shared app-server runtime must be the active listener runtime",
+      );
+    await initializeInputJournal(runtime);
+    if (getActiveRuntime() !== runtime || runtime.intentionallyClosed)
+      throw new Error("Listener runtime closed during app-server startup");
+  } catch (error) {
     clearInterval(heartbeatInterval);
+    wss.close();
     await new Promise<void>((resolve) => server.close(() => resolve()));
-    throw new Error(
-      "Shared app-server runtime must be the active listener runtime",
-    );
+    if (ownsRuntime && getActiveRuntime() === runtime) {
+      stopRuntime(runtime, true);
+      setActiveRuntime(null);
+    }
+    throw error;
   }
   if (ownsRuntime) {
     telemetry.setSurface(getListenerTelemetrySurface());

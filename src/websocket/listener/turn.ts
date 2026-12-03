@@ -27,6 +27,8 @@ import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type { StopReasonType } from "@/types/protocol_v2";
 import { isCloudApiDeploymentInterrupted } from "@/utils/cloud-api-shutdown";
 import { isDebugEnabled } from "@/utils/debug";
+import { clearRecoveredApprovalStateUnlessRetained } from "@/websocket/listener/runtime";
+import { bindTurnDeliveryOwner } from "./approval-delivery-owner";
 import { EMPTY_RESPONSE_MAX_RETRIES } from "./constants";
 import { getConversationWorkingDirectory } from "./cwd";
 import { emitInterruptApprovals, populateInterruptQueue } from "./interrupts";
@@ -47,10 +49,6 @@ import type {
   RecoveryEvidenceWriter,
 } from "./recovery-evidence";
 import { getRecoveryEligibility } from "./recovery-ownership";
-import {
-  clearRecoveredApprovalStateUnlessRetained,
-  evictConversationRuntimeIfIdle,
-} from "./runtime";
 import { normalizeCwdAgentId } from "./scope";
 import { markAwaitingAcceptedApprovalContinuationRunId } from "./send";
 import { injectQueuedSkillContent } from "./skill-injection";
@@ -58,14 +56,13 @@ import { emitStreamRecoveryStatusDeltas } from "./stream-recovery-status";
 import * as tp from "./teleport";
 import type { ListenerTransport } from "./transport";
 import { handleApprovalStop } from "./turn-approval";
-import { runListenerTurnCleanup } from "./turn-cleanup";
 import { completeSuccessfulListenerTurn } from "./turn-completion";
-import { releaseListenerTurnContext } from "./turn-context";
 import {
   createTurnCorrelation,
   type TurnCorrelation,
 } from "./turn-correlation";
 import {
+  commitFirstSend,
   createQueuedTurnConsumer,
   createTurnDurabilityOwnership,
   type TurnContinuationMetadata,
@@ -155,13 +152,10 @@ async function handleIncomingMessageInner(
       origin: "message",
       workingDirectory: turnWorkingDirectory,
     });
-  if (connectionId) {
-    runtime.activeConnectionId = connectionId;
-  }
-  const originConnectionCanResume = connectionId
-    ? runtime.listener.connections.get(connectionId)?.options
-        .connectionIdCanResume !== false
-    : false;
+  const originConnectionCanResume = bindTurnDeliveryOwner(
+    runtime,
+    connectionId,
+  );
   if (!runtime.turnLifecycle.isCurrent(turnLease))
     throw new Error("Cannot continue a turn with a stale lifecycle lease");
   const turnAbortSignal = turnLease.signal;
@@ -266,6 +260,19 @@ async function handleIncomingMessageInner(
       overrideModel,
       responseFormat: msg.responseFormat,
       getActingUserId: () => durabilityOwnership.actingUserId,
+      recoveryLineageId,
+      beforeFirstSend: runtime.listener.acceptedInputDispositionLedger?.journal
+        ? (messages) =>
+            commitFirstSend(
+              runtime,
+              turnLease,
+              messages,
+              durabilityOwnership,
+              interruptedRevisionRef,
+              recoveryLineageId,
+              terminalCommitGuard,
+            )
+        : undefined,
       getInput: () => turnInput,
       getInterruptedToolCallIds: () =>
         pendingNormalizationInterruptedToolCallIds,
@@ -274,6 +281,10 @@ async function handleIncomingMessageInner(
       getTurnId: () => activeDequeuedBatchId,
       authorityGuard: terminalCommitGuard,
     });
+    if (!initial) {
+      finishIfInterrupted();
+      return;
+    }
     const {
       sender: turnInputSender,
       stream: initialStream,
@@ -701,6 +712,8 @@ async function handleIncomingMessageInner(
             finishIfInterrupted,
             turnCorrelation,
             noCoalesce: msg.noCoalesce,
+            recoveryLineageId,
+            parkedOriginator: msg.mcpOriginatorSuperRunId ?? null,
             onConsumeQueuedTurn: queuedConsumer().onConsumeQueuedTurn,
             onDequeued: (batchId) => {
               activeDequeuedBatchId = batchId;
@@ -939,38 +952,6 @@ async function handleIncomingMessageInner(
       console.error("[Listen] Error handling message:", error);
     }
   } finally {
-    if (runtime.turnLifecycle.isCurrent(turnLease)) {
-      trackBoundaryError({
-        errorType: "listener_turn_unfinalized_exit",
-        error: new Error("Turn owner exited without a terminal transition"),
-        context: "listener_turn_finalization",
-        runId: runtime.activeRunId || msgRunIds[msgRunIds.length - 1],
-      });
-      finishTurn({
-        stopReason: turnAbortSignal.aborted ? "cancelled" : "error",
-        socket,
-        runId: runtime.activeRunId || msgRunIds[msgRunIds.length - 1],
-        agentId: agentId || null,
-        conversationId,
-        error: turnAbortSignal.aborted
-          ? undefined
-          : getSafeTerminalError({ message: "Unexpected turn failure" }),
-      });
-    }
-    if (runtime.activeConnectionId === connectionId) {
-      runtime.activeConnectionId = null;
-    }
-    try {
-      await runListenerTurnCleanup({
-        runtime,
-        agentId,
-        normalizedAgentId: agentId,
-        conversationId,
-        finalized: finalizer.finalized,
-      });
-    } finally {
-      releaseListenerTurnContext({ runtime, agentId, conversationId });
-    }
-    evictConversationRuntimeIfIdle(runtime);
+    await finalizer.close(connectionId, msgRunIds.at(-1));
   }
 }

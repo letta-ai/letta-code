@@ -2,6 +2,7 @@ import { existsSync } from "node:fs";
 import * as os from "node:os";
 import WebSocket from "ws";
 import { debugLog, debugWarn } from "@/utils/debug";
+import { safeSocketSend } from "@/websocket/listener/socket-send";
 
 const IS_BUN = typeof Bun !== "undefined";
 
@@ -71,7 +72,12 @@ function sendTerminalMessage(
   message: Record<string, unknown>,
 ): void {
   if (socket.readyState === WebSocket.OPEN) {
-    socket.send(JSON.stringify(message));
+    safeSocketSend(
+      socket,
+      message,
+      "listener_terminal_send_failed",
+      "terminal",
+    );
   }
 }
 

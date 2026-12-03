@@ -1,15 +1,12 @@
-import { execFile as execFileCb } from "node:child_process";
 import { readFile, writeFile } from "node:fs/promises";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
-import { promisify } from "node:util";
 import { GIT_DISABLE_COMMIT_SIGNING_ARGS } from "@/agent/memory-git-signing";
+import { execBounded } from "@/utils/bounded-process";
 import {
   getOwnProcessStartTime,
   type ProcessIdentity,
   processIdentityOf,
 } from "@/utils/process-liveness";
-
-const execFile = promisify(execFileCb);
 
 const GIT_TIMEOUT_MS = 30_000;
 const WORKTREE_OWNER_FILE = "letta-worktree-owner.json";
@@ -31,21 +28,15 @@ export async function runWorktreeGit(
 ): Promise<WorktreeGitResult> {
   try {
     const allArgs = [...GIT_DISABLE_COMMIT_SIGNING_ARGS, ...args];
-    const { stdout, stderr } = await execFile("git", allArgs, {
+    return await execBounded("git", allArgs, {
       cwd,
       env: {
         ...process.env,
         ...HARNESS_GIT_ENV,
       },
-      encoding: "utf-8",
-      timeout: GIT_TIMEOUT_MS,
+      timeoutMs: GIT_TIMEOUT_MS,
       maxBuffer: 1024 * 1024 * 5,
-      windowsHide: true,
     });
-    return {
-      stdout: stdout?.toString() ?? "",
-      stderr: stderr?.toString() ?? "",
-    };
   } catch (error) {
     const err = error as Error & {
       stdout?: string;

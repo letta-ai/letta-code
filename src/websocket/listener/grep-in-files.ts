@@ -1,9 +1,8 @@
-import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-
 import type { GrepInFilesMatch } from "@/types/protocol_v2";
+import { runBoundedChild } from "@/utils/bounded-child";
 
 function getRipgrepPath(): string {
   try {
@@ -121,30 +120,19 @@ export async function runGrepInFiles(
   });
 }
 
-function runRipgrep(rgArgs: string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = execFile(
-      rgPath,
-      rgArgs,
-      {
-        maxBuffer: 50 * 1024 * 1024,
-        windowsHide: true,
-      },
-      (error, stdout, _stderr) => {
-        if (error && error.code !== 1) {
-          reject(error);
-          return;
-        }
-        resolve(stdout);
-      },
-    );
-
-    const timer = setTimeout(() => {
-      child.kill("SIGTERM");
-      reject(new Error("grep_in_files timed out after 30s"));
-    }, 30_000);
-    child.on("exit", () => clearTimeout(timer));
-  });
+async function runRipgrep(args: string[]): Promise<string> {
+  try {
+    const stdout = await runBoundedChild(rgPath, args, {
+      timeoutMs: 30_000,
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    return stdout.toString();
+  } catch (error) {
+    if ((error as { code?: number }).code === 1) return "";
+    if (error instanceof Error && error.name === "TimeoutError")
+      throw new Error("grep_in_files timed out after 30s");
+    throw error;
+  }
 }
 
 interface ParseOpts {

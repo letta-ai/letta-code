@@ -7,6 +7,7 @@ import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
 import { __testSetBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local/local-backend";
 import { settingsManager } from "@/settings-manager";
+import { settleTurnOutput } from "@/test-utils/listener-journal";
 import {
   closeListenerConnection,
   openListenerConnection,
@@ -135,6 +136,7 @@ test("a real local turn persists its reply after an unsent teleport is cleared",
       accepted: true,
       disposition: "queued",
     });
+    await settleTurnOutput(runtime);
     expect(socket.sent).toContainEqual(
       expect.objectContaining({
         type: "turn_finished",

@@ -14,9 +14,11 @@ import { InputTransaction } from "@/websocket/listener/state/input-transaction";
 import { copyInputJson } from "@/websocket/listener/state/journal-json";
 import type { StateOp } from "@/websocket/listener/state/journal-values";
 import type { ListenerStateStore } from "@/websocket/listener/state/listener-state-store";
+import type { JournalCompanion } from "@/websocket/listener/state/turn-input-header";
 import type {
   AcceptedInputDispositionEntry,
   AcceptedInputDispositionLedger,
+  DurablePreparedInputTerminal,
   DurableQueuedInput,
 } from "@/websocket/listener/types";
 
@@ -40,6 +42,16 @@ export class JournalInputLedger {
   private sizes = new Map<string, number>();
   private memberTotal = 0;
   private counted = 0;
+  private prepared = new Map<
+    string,
+    { scope: DurablePreparedInputTerminal["scope"]; count: number }
+  >();
+  get preparedScopes() {
+    return Array.from(this.prepared.values(), (entry) => entry.scope);
+  }
+  needsPromotion(scope: string) {
+    return this.prepared.has(scope);
+  }
   private expiry = new Map<string, number>();
   private foreignAliasCounts = new Map<string, number>();
   private inTransaction = false;
@@ -129,6 +141,18 @@ export class JournalInputLedger {
 
   private updateEntry(key: string, next?: AcceptedInputDispositionEntry): void {
     const old = this.ledger.entries.get(key);
+    if (old?.preparedTerminal) {
+      const entry = this.prepared.get(old.runtimeKey);
+      if (entry && --entry.count === 0) this.prepared.delete(old.runtimeKey);
+    }
+    if (next?.preparedTerminal) {
+      const entry = this.prepared.get(next.runtimeKey) ?? {
+        scope: next.preparedTerminal.scope,
+        count: 0,
+      };
+      entry.count++;
+      this.prepared.set(next.runtimeKey, entry);
+    }
     if (old) {
       this.updateForeignAliases(old, -1);
       if (!old.legacyAuthorityQuarantine) this.adjust(old.runtimeKey, -1);
@@ -189,6 +213,7 @@ export class JournalInputLedger {
   private transaction<T>(
     scope: string | undefined,
     fn: (data: DurableStore) => { result: T; changed: boolean },
+    companion?: JournalCompanion,
   ): T {
     const expected = this.store.revision;
     const entries = new InputTransaction(
@@ -208,8 +233,9 @@ export class JournalInputLedger {
       reservations: reservations.record,
     };
     const { result, changed } = fn(data);
-    if (changed)
-      this.commit(expected, data.nextGeneration, entries, reservations);
+    const extra = result === false ? undefined : companion;
+    if (changed || extra?.ops.length)
+      this.commit(expected, data.nextGeneration, entries, reservations, extra);
     return result;
   }
 
@@ -221,6 +247,7 @@ export class JournalInputLedger {
       foreignAliases: ReadonlyMap<string, number>,
     ) => boolean,
     scope?: string,
+    companion?: JournalCompanion,
   ): T {
     this.store.assertReadable();
     if (this.inTransaction) throw new Error("Nested input journal mutation");
@@ -243,7 +270,7 @@ export class JournalInputLedger {
         if (Number.isFinite(next)) this.expiry.set(key, next);
         else this.expiry.delete(key);
       }
-      return this.transaction(scope, fn);
+      return this.transaction(scope, fn, companion);
     } finally {
       this.inTransaction = false;
     }
@@ -254,8 +281,9 @@ export class JournalInputLedger {
     generation: number,
     entries: InputTransaction<AcceptedInputDispositionEntry>,
     reservations: InputTransaction<DurableReservation>,
+    companion?: JournalCompanion,
   ): void {
-    const ops: StateOp[] = [];
+    const ops: StateOp[] = [...(companion?.ops ?? [])];
     const entriesChanged = [...entries.changes()],
       reservationsChanged = [...reservations.changes()];
     let memberTotal = this.memberTotal,
@@ -352,6 +380,7 @@ export class JournalInputLedger {
       this.codec.quarantine.size > 0,
     );
     if (ops.length) this.store.apply(expected, ops);
+    companion?.installed?.();
     this.memberTotal = memberTotal;
     this.generation = this.ledger.nextGeneration = generation;
     for (const [key, row] of entriesChanged) {
@@ -388,25 +417,32 @@ export class JournalInputLedger {
   returnQueuedInputs(
     scope: string,
     claims: ReadonlyMap<string, number | undefined>,
+    companion?: JournalCompanion,
+    created?: ReadonlySet<string>,
   ): void {
-    this.transaction(scope, (data) => {
-      let changed = false;
-      for (const [key, generation] of claims) {
-        const entry = data.entries[key];
-        if (
-          entry &&
-          entry.generation === generation &&
-          entry.queuedInput &&
-          entry.disposition === "started" &&
-          !entry.preparedTerminal &&
-          !entry.replayCompleted
-        ) {
-          entry.disposition = "queued";
-          changed = true;
+    this.transaction(
+      scope,
+      (data) => {
+        let changed = false;
+        for (const [key, generation] of claims) {
+          const entry = data.entries[key];
+          if (
+            entry &&
+            entry.generation === generation &&
+            entry.queuedInput &&
+            entry.disposition === "started" &&
+            !entry.preparedTerminal &&
+            !entry.replayCompleted
+          ) {
+            if (created?.has(key)) delete data.entries[key];
+            else entry.disposition = "queued";
+            changed = true;
+          }
         }
-      }
-      return { changed, result: undefined };
-    });
+        return { changed, result: undefined };
+      },
+      companion,
+    );
   }
 
   async retirePriorReservations(): Promise<void> {

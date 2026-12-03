@@ -2,6 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import {
   getOrCreateScopedRuntime,
   restoreDurableQueuedInputs,
@@ -135,7 +136,9 @@ test.each(["throw", "pending-cap"] as const)(
   "%s cleanup cannot leave a continuation successor stale across restart",
   async (failureMode) => {
     const directory = mkdtempSync(join(tmpdir(), "failed-teleport-restart-"));
-    const store = createInterruptedTurnStore(join(directory, "interrupted"));
+    const store = createInterruptedTurnStore(
+      turnRuleDirectory(join(directory, "interrupted")),
+    );
     const dispositionPath = join(directory, "dispositions.json");
     const listener = createRuntime();
     listener.connectionId = "conn-original";
@@ -319,7 +322,7 @@ test.each(["throw", "pending-cap"] as const)(
 
 test("failed teleport cleanup CAS loss never deletes an immediate successor", async () => {
   const directory = mkdtempSync(join(tmpdir(), "failed-teleport-successor-"));
-  const realStore = createInterruptedTurnStore(directory);
+  const realStore = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   const pending = pendingTeleport("teleport-race", "conversation-race");
   try {

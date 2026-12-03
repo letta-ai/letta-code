@@ -142,17 +142,13 @@ import {
   type LocalModAdapter,
   useLocalModAdapter,
 } from "@/cli/mods/use-local-mod-adapter";
+import { hasLiveSchedulerOwner, readCronFile } from "@/cron/cron-store";
 import {
   getIntendedCronOccurrence,
-  getTask,
   handleTaskPreflight,
-  hasLiveSchedulerOwner,
-  readCronFile,
-  safeAppendCronRunLogForTask,
   shouldFireTask,
-  updateTask,
-  wrapCronPrompt,
-} from "@/cron";
+} from "@/cron/scheduler";
+import { fireShadowCronTask } from "@/cron/shadow-scheduler";
 import { experimentManager } from "@/experiments/manager";
 import { runSessionEndHooks, runSessionStartHooks } from "@/hooks";
 import type { ApprovalContext } from "@/permissions/analyzer";
@@ -1321,7 +1317,7 @@ export function App({
     const firedThisMinute = new Set<string>();
     let lastMinuteKey = "";
 
-    function tick(): void {
+    async function tick(): Promise<void> {
       if (!experimentManager.isEnabled("tui_cron")) return;
 
       const now = new Date();
@@ -1335,9 +1331,9 @@ export function App({
         lastMinuteKey = currentMinuteKey;
       }
 
-      const cronData = readCronFile();
+      const cronData = await readCronFile();
       if (
-        hasLiveSchedulerOwner(
+        await hasLiveSchedulerOwner(
           cronData,
           isLocalAgentId(agentIdRef.current ?? "") ? "local" : "cloud",
         )
@@ -1352,7 +1348,7 @@ export function App({
       for (const task of activeTasks) {
         if (firedThisMinute.has(task.id)) continue;
 
-        if (handleTaskPreflight(task, now)) continue;
+        if (await handleTaskPreflight(task, now)) continue;
 
         if (shouldFireTask(task, now)) {
           firedThisMinute.add(task.id);
@@ -1360,60 +1356,39 @@ export function App({
 
           const jitterMs = task.recurring ? task.jitter_offset_ms : 0;
           const taskId = task.id;
-          const doFire = () => {
-            const freshTask = getTask(taskId);
-            if (!freshTask || freshTask.status !== "active") return;
-
-            const schedulerNow = new Date();
-            const text = wrapCronPrompt(freshTask, {
+          const doFire = () =>
+            fireShadowCronTask(
+              taskId,
               intendedOccurrence,
-              schedulerNow,
-            });
-            addToMessageQueue({
-              kind: "user",
-              source: "cron",
-              text,
-              agentId: freshTask.agent_id,
-              conversationId: freshTask.conversation_id,
-            });
-
-            const nowIso = schedulerNow.toISOString();
-            if (freshTask.recurring) {
-              updateTask(freshTask.id, (t) => {
-                t.last_fired_at = nowIso;
-                t.fire_count += 1;
-              });
-            } else {
-              updateTask(freshTask.id, (t) => {
-                t.status = "fired";
-                t.fired_at = nowIso;
-                t.last_fired_at = nowIso;
-                t.fire_count = 1;
-              });
-            }
-
-            safeAppendCronRunLogForTask(freshTask, {
-              status: "ok",
-              runAtMs: schedulerNow.getTime(),
-              scheduledFor: freshTask.scheduled_for,
-              firedAt: nowIso,
-            });
-
-            debugLog("cron", `TUI shadow scheduler fired task ${taskId}`);
-          };
+              (freshTask, text) => {
+                addToMessageQueue({
+                  kind: "user",
+                  source: "cron",
+                  text,
+                  agentId: freshTask.agent_id,
+                  conversationId: freshTask.conversation_id,
+                });
+              },
+            ).catch((error) =>
+              debugLog("cron", `TUI schedule ${taskId} failed: ${error}`),
+            );
 
           if (jitterMs > 0) {
             setTimeout(doFire, jitterMs);
           } else {
-            doFire();
+            await doFire();
           }
         }
       }
     }
 
-    tick();
+    const runTick = () =>
+      tick().catch((error) =>
+        debugLog("cron", `TUI cron tick failed: ${error}`),
+      );
+    void runTick();
 
-    const interval = setInterval(tick, TICK_INTERVAL_MS);
+    const interval = setInterval(runTick, TICK_INTERVAL_MS);
     debugLog("cron", "TUI shadow scheduler started");
 
     return () => {

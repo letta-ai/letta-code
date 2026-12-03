@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import { createRuntime } from "./lifecycle";
 import { recoverRecordedTurns } from "./recover-recorded-turn";
@@ -28,7 +29,7 @@ const acquireTestClaim = async () => {
 
 test("retired exact recovery result reaches the next turn after restart", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-retired-result-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const exactResult = {
     type: "tool" as const,
     tool_call_id: "call-exact",
@@ -116,7 +117,9 @@ test("retired exact recovery result reaches the next turn after restart", async 
       workingDirectory: "",
     });
 
-    const restartedStore = createInterruptedTurnStore(directory);
+    const restartedStore = createInterruptedTurnStore(
+      turnRuleDirectory(directory),
+    );
     expect(restartedStore.list()[0]?.results).toContainEqual(exactResult);
     await recoverRecordedTurns(listener, {
       store: restartedStore,

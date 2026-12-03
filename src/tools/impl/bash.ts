@@ -88,18 +88,16 @@ function rebuildCachedLauncher(
   );
 }
 
-export function getBackgroundLauncher(
+export async function getBackgroundLauncher(
   command: string,
   env: NodeJS.ProcessEnv,
   secretEnv?: Record<string, string>,
-): string[] {
-  const cachedLauncher = rebuildCachedLauncher(command, secretEnv);
-  if (cachedLauncher) return cachedLauncher;
-
+): Promise<string[]> {
   const launchers = buildShellLaunchers(command, {
+    env,
     powershellEnvAliases: secretEnv ? Object.keys(secretEnv) : undefined,
   });
-  return selectAvailableShellLauncher(launchers, env) || [];
+  return (await selectAvailableShellLauncher(launchers, env)) || [];
 }
 
 export async function spawnCommand(
@@ -127,7 +125,7 @@ export async function spawnCommand(
   if (process.platform !== "win32") {
     const executable = process.platform === "darwin" ? "/bin/zsh" : "bash";
     const innerLauncher = [executable, "-c", commandToRun];
-    const sandboxed = applyShellSandbox(innerLauncher, options.cwd, env);
+    const sandboxed = await applyShellSandbox(innerLauncher, options.cwd, env);
     if (sandboxed.backend) {
       noteExpectedWorktreeForLauncher(innerLauncher, options.cwd);
     }
@@ -321,9 +319,10 @@ export async function bash(args: BashArgs): Promise<BashResult> {
   } = args;
   const secretEnv = { ...args.variableEnv, ...invocationSecrets };
   const userCwd = getCurrentWorkingDirectory();
+  const bgEnv = { ...(await getShellEnv(signal, userCwd)), ...secretEnv };
   assertSafeWindowsCommand(command, {
     cwd: userCwd,
-    env: secretEnv ? { ...getShellEnv(), ...secretEnv } : getShellEnv(),
+    env: bgEnv,
   });
   const redactions = captureSecretRedactions(
     parentScope?.agentId,
@@ -379,6 +378,18 @@ export async function bash(args: BashArgs): Promise<BashResult> {
     ? `Note: working directory ${recoveredFrom} no longer exists; running in ${userCwd} instead.\n`
     : "";
 
+  const bashId = getNextBashId();
+  const launcher = await getBackgroundLauncher(command, bgEnv, secretEnv);
+  const [executable] = launcher;
+  if (!executable) {
+    return {
+      content: [{ type: "text", text: "No shell available" }],
+      status: "error",
+    };
+  }
+  noteExpectedWorktreeForLauncher(launcher, userCwd);
+  const sandboxed = await applyShellSandbox(launcher, userCwd, bgEnv);
+  signal?.throwIfAborted();
   try {
     assertBackgroundProcessCapacity();
   } catch (error) {
@@ -393,20 +404,7 @@ export async function bash(args: BashArgs): Promise<BashResult> {
     };
   }
 
-  const bgEnv = secretEnv ? { ...getShellEnv(), ...secretEnv } : getShellEnv();
-  const bgCommand = withStrictShellPrelude(command, bgEnv);
-  const bashId = getNextBashId();
   const outputFile = createBackgroundOutputFile(bashId);
-  const launcher = getBackgroundLauncher(bgCommand, bgEnv, secretEnv);
-  const [executable] = launcher;
-  if (!executable) {
-    return {
-      content: [{ type: "text", text: "No shell available" }],
-      status: "error",
-    };
-  }
-  noteExpectedWorktreeForLauncher(launcher, userCwd);
-  const sandboxed = applyShellSandbox(launcher, userCwd, bgEnv);
   let bgProcess: BackgroundProcess;
   let outputWriteFailed = false;
   const foregroundOutput = { stdout: "", stderr: "" };

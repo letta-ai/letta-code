@@ -113,6 +113,14 @@ export async function prepareListenerTurn(params: {
   const isInterrupted = () =>
     turnLease.signal.aborted || !runtime.turnLifecycle.isCurrent(turnLease);
 
+  if (msg.cronOccurrenceIds && runtime.listener.cronOccurrences) {
+    await runtime.listener.cronOccurrences.started(msg.cronOccurrenceIds, {
+      message: msg,
+      runtime,
+      lease: turnLease,
+    });
+    if (isInterrupted()) return { kind: "interrupted" };
+  }
   let listenAgentMetadata = await ensureListenerWarmStateForTurn(
     runtime.listener,
     { agentId, conversationId },

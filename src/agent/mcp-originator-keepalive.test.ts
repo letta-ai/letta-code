@@ -26,7 +26,7 @@ describe("MCP originator keepalive", () => {
         return { valid: true };
       },
     });
-    recordMcpOriginatorDelivery({
+    await recordMcpOriginatorDelivery({
       mcp_originator_token: "mst_a",
       super_run_id: "run-a",
       mcp_originator_generation: 1,
@@ -34,7 +34,7 @@ describe("MCP originator keepalive", () => {
     expect(hasMcpOriginatorKeepaliveForTests("run-a")).toBe(true);
     await runMcpOriginatorKeepaliveTickForTests("run-a");
     expect(seen).toEqual(["mst_a"]);
-    expect(getMcpOriginatorToken("run-a")).toBe("mst_a");
+    expect(await getMcpOriginatorToken("run-a")).toBe("mst_a");
   });
 
   test("a server denial withdraws the entry and stops renewal", async () => {
@@ -45,13 +45,13 @@ describe("MCP originator keepalive", () => {
         return { valid: false };
       },
     });
-    recordMcpOriginatorDelivery({
+    await recordMcpOriginatorDelivery({
       mcp_originator_token: "mst_a",
       super_run_id: "run-a",
       mcp_originator_generation: 1,
     });
     await runMcpOriginatorKeepaliveTickForTests("run-a");
-    expect(getMcpOriginatorToken("run-a")).toBeUndefined();
+    expect(await getMcpOriginatorToken("run-a")).toBeUndefined();
     expect(hasMcpOriginatorKeepaliveForTests("run-a")).toBe(false);
     expect(calls).toBe(1);
   });
@@ -64,7 +64,7 @@ describe("MCP originator keepalive", () => {
         throw new Error("boom");
       },
     });
-    recordMcpOriginatorDelivery({
+    await recordMcpOriginatorDelivery({
       mcp_originator_token: "mst_a",
       super_run_id: "run-a",
       mcp_originator_generation: 1,
@@ -85,13 +85,13 @@ describe("MCP originator keepalive", () => {
         return { valid: true };
       },
     });
-    recordMcpOriginatorDelivery({
+    await recordMcpOriginatorDelivery({
       mcp_originator_token: "mst_a",
       super_run_id: "run-a",
       mcp_originator_generation: 1,
     });
     expect(hasMcpOriginatorKeepaliveForTests("run-a")).toBe(true);
-    recordMcpOriginatorDelivery({
+    await recordMcpOriginatorDelivery({
       mcp_originator_token: null,
       super_run_id: "run-a",
       mcp_originator_generation: 1,
@@ -128,24 +128,25 @@ describe("MCP originator keepalive", () => {
         return Promise.resolve({ valid: true });
       },
     });
-    recordMcpOriginatorDelivery({
+    await recordMcpOriginatorDelivery({
       mcp_originator_token: "mst_a",
       super_run_id: "run-a",
       mcp_originator_generation: 1,
     });
     const inflightTick = runMcpOriginatorKeepaliveTickForTests("run-a");
-    recordMcpOriginatorDelivery({
+    await Bun.sleep(0);
+    await recordMcpOriginatorDelivery({
       mcp_originator_token: "mst_b",
       super_run_id: "run-a",
       mcp_originator_generation: 2,
     });
     releaseA({ valid: false });
     await inflightTick;
-    expect(getMcpOriginatorToken("run-a")).toBe("mst_b");
+    expect(await getMcpOriginatorToken("run-a")).toBe("mst_b");
     expect(hasMcpOriginatorKeepaliveForTests("run-a")).toBe(true);
     await runMcpOriginatorKeepaliveTickForTests("run-a");
     expect(seen).toEqual(["mst_b"]);
-    expect(getMcpOriginatorToken("run-a")).toBe("mst_b");
+    expect(await getMcpOriginatorToken("run-a")).toBe("mst_b");
     expect(hasMcpOriginatorKeepaliveForTests("run-a")).toBe(true);
   });
 
@@ -157,15 +158,16 @@ describe("MCP originator keepalive", () => {
           releaseA = resolve;
         }),
     });
-    recordMcpOriginatorDelivery({
+    await recordMcpOriginatorDelivery({
       mcp_originator_token: "mst_a",
       super_run_id: "run-a",
       mcp_originator_generation: 1,
     });
     const inflightTick = runMcpOriginatorKeepaliveTickForTests("run-a");
+    await Bun.sleep(0);
     releaseA({ valid: false });
     await inflightTick;
-    expect(getMcpOriginatorToken("run-a")).toBeUndefined();
+    expect(await getMcpOriginatorToken("run-a")).toBeUndefined();
     expect(hasMcpOriginatorKeepaliveForTests("run-a")).toBe(false);
   });
 
@@ -177,7 +179,7 @@ describe("MCP originator keepalive", () => {
         throw new Error("boom");
       },
     });
-    recordMcpOriginatorDelivery({
+    await recordMcpOriginatorDelivery({
       mcp_originator_token: "mst_a",
       super_run_id: "run-a",
       mcp_originator_generation: 1,
@@ -185,7 +187,7 @@ describe("MCP originator keepalive", () => {
     await runMcpOriginatorKeepaliveTickForTests("run-a");
     await runMcpOriginatorKeepaliveTickForTests("run-a");
     expect(hasMcpOriginatorKeepaliveForTests("run-a")).toBe(true);
-    recordMcpOriginatorDelivery({
+    await recordMcpOriginatorDelivery({
       mcp_originator_token: "mst_b",
       super_run_id: "run-a",
       mcp_originator_generation: 2,
@@ -199,7 +201,7 @@ describe("MCP originator keepalive", () => {
   });
 });
 
-describe("round-8: hard bound and stale-error budget guard (evil-shub round-8 P1)", () => {
+describe("round-8: hard bound and stale-error budget guard", () => {
   afterEach(() => {
     configureMcpOriginatorKeepaliveForTests(null);
     clearMcpOriginatorTokens();
@@ -211,7 +213,7 @@ describe("round-8: hard bound and stale-error budget guard (evil-shub round-8 P1
       verifyTimeoutMs: 20,
       verify: () => new Promise(() => {}),
     });
-    recordMcpOriginatorDelivery({
+    await recordMcpOriginatorDelivery({
       mcp_originator_token: "mst_a",
       super_run_id: "run-a",
       mcp_originator_generation: 1,
@@ -241,14 +243,15 @@ describe("round-8: hard bound and stale-error budget guard (evil-shub round-8 P1
             })
           : Promise.resolve({ valid: true }),
     });
-    recordMcpOriginatorDelivery({
+    await recordMcpOriginatorDelivery({
       mcp_originator_token: "mst_a",
       super_run_id: "run-a",
       mcp_originator_generation: 1,
     });
     for (let i = 0; i < 3; i += 1) {
       const tick = runMcpOriginatorKeepaliveTickForTests("run-a");
-      recordMcpOriginatorDelivery({
+      await Bun.sleep(0);
+      await recordMcpOriginatorDelivery({
         mcp_originator_token: "mst_b",
         super_run_id: "run-a",
         mcp_originator_generation: 2 + i,
@@ -257,13 +260,13 @@ describe("round-8: hard bound and stale-error budget guard (evil-shub round-8 P1
       await tick;
     }
     expect(hasMcpOriginatorKeepaliveForTests("run-a")).toBe(true);
-    expect(getMcpOriginatorToken("run-a")).toBe("mst_b");
+    expect(await getMcpOriginatorToken("run-a")).toBe("mst_b");
     await runMcpOriginatorKeepaliveTickForTests("run-a");
     expect(hasMcpOriginatorKeepaliveForTests("run-a")).toBe(true);
   });
 });
 
-describe("stale in-flight rejection (evil-shub round-9 P1)", () => {
+describe("stale in-flight rejection", () => {
   test("a transport error from a superseded token never charges the replacement's failure budget", async () => {
     const pendingRejects = new Map<string, (error: Error) => void>();
     const seen: string[] = [];
@@ -277,13 +280,14 @@ describe("stale in-flight rejection (evil-shub round-9 P1)", () => {
       },
     });
     for (let i = 1; i <= 3; i += 1) {
-      recordMcpOriginatorDelivery({
+      await recordMcpOriginatorDelivery({
         mcp_originator_token: `mst_${i}`,
         super_run_id: "run-a",
         mcp_originator_generation: i,
       });
       const tick = runMcpOriginatorKeepaliveTickForTests("run-a");
-      recordMcpOriginatorDelivery({
+      await Bun.sleep(0);
+      await recordMcpOriginatorDelivery({
         mcp_originator_token: `mst_${i + 1}`,
         super_run_id: "run-a",
         mcp_originator_generation: i + 1,
@@ -294,7 +298,7 @@ describe("stale in-flight rejection (evil-shub round-9 P1)", () => {
     }
     await runMcpOriginatorKeepaliveTickForTests("run-a");
     expect(seen).toContain("mst_4");
-    expect(getMcpOriginatorToken("run-a")).toBe("mst_4");
+    expect(await getMcpOriginatorToken("run-a")).toBe("mst_4");
     expect(hasMcpOriginatorKeepaliveForTests("run-a")).toBe(true);
   });
 });

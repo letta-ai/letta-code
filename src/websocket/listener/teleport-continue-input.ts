@@ -177,7 +177,10 @@ export function admitTeleportContinueInput(params: {
     };
     return typeof pending === "boolean"
       ? finish(pending)
-      : pending.then(finish);
+      : pending.then(finish, (error) => {
+          rollbackInputDisposition(scopedRuntime, reservation);
+          throw error;
+        });
   } catch (error) {
     rollbackInputDisposition(scopedRuntime, reservation);
     throw error;

@@ -2,11 +2,12 @@ import { readMcpOriginatorDelivery } from "@/agent/mcp-originator-tokens";
 import type { InputCreateMessagePayload } from "@/types/protocol_v2";
 import type { ConversationRuntimeScope } from "@/types/runtime-scope";
 import { debugLog, isDebugEnabled } from "@/utils/debug";
+import { stampInboundUserMessageOtids } from "@/websocket/listener/inbound-runtime-scope";
 import { afterInputCommit } from "@/websocket/listener/state/input-output";
 import { getOrCreateProcessTransport } from "./connection";
 import {
   enqueueInboundUserMessage,
-  getInboundClientMessageId,
+  getInboundAdmissionId,
 } from "./inbound-queue";
 import {
   commitAdmittedInput,
@@ -105,7 +106,7 @@ export function dispatchInboundMessageWhenReady(params: {
   const {
     listener,
     runtime,
-    incoming,
+    incoming: rawInput,
     socket,
     options,
     processQueuedTurn,
@@ -116,7 +117,12 @@ export function dispatchInboundMessageWhenReady(params: {
     forgetQueuedInput = forgetQueuedInputDisposition,
     enqueueInput = enqueueInboundUserMessage,
   } = params;
-  const identity = ordinaryInputIdentity(getInboundClientMessageId(incoming));
+  const incoming = listener.acceptedInputDispositionLedger?.journal
+    ? stampInboundUserMessageOtids(rawInput)
+    : rawInput;
+  const identity = ordinaryInputIdentity(
+    getInboundAdmissionId(incoming, listener),
+  );
   let inputAcknowledged = false;
   const acknowledgeInput = (result: {
     accepted: boolean;
@@ -150,7 +156,10 @@ export function dispatchInboundMessageWhenReady(params: {
       if (listener !== getActiveRuntime() || listener.intentionallyClosed)
         return;
       try {
-        listener.restoreDurableQueuedInputs?.();
+        listener.restoreDurableQueuedInputs?.({
+          agentId: runtime.agentId,
+          conversationId: runtime.conversationId,
+        });
         scheduleQueuePump(runtime, socket, options, processQueuedTurn);
       } catch {
         const timer = setTimeout(retry, 1_000);

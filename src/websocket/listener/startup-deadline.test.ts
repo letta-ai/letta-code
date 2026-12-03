@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { channel } from "node:diagnostics_channel";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -12,6 +13,7 @@ import {
   stopListenerClient,
 } from "@/websocket/listen-client";
 import { createInterruptedTurnStore } from "@/websocket/listener/interrupted-turn-record";
+import { withNamespaceLease } from "@/websocket/listener/state/listener-format";
 
 type ListenerSettings = Awaited<
   ReturnType<typeof settingsManager.getSettingsWithSecureTokens>
@@ -24,6 +26,8 @@ const ENV_KEYS = [
   "LETTA_API_KEY",
   "LETTA_BASE_URL",
   "LETTA_LISTENER_STARTUP_DEADLINE_MS",
+  "LETTA_CONFIG_DIR",
+  "LETTA_LISTENER_STATE_JOURNAL",
 ] as const;
 const originalEnv = Object.fromEntries(
   ENV_KEYS.map((key) => [key, process.env[key]]),
@@ -114,7 +118,7 @@ afterEach(async () => {
 });
 
 test(
-  "a recovery fetch hung after reconnect closes the socket and retries",
+  "a hung scope recovery leaves the replacement socket ready",
   async () => {
     const logs: string[] = [];
     const requests: string[] = [];
@@ -175,13 +179,16 @@ test(
         () => readyCount === 2,
         "listener never became ready after a stalled reconnect",
       );
-      expect(requests).toContain("GET /v1/conversations/conv-1");
-      expect(logs).toContain(
+      await waitFor(
+        () => requests.includes("GET /v1/conversations/conv-1"),
+        "background recovery never visited the dormant scope",
+      );
+      await Bun.sleep(150);
+      expect(logs).not.toContain(
         "Listener startup did not finish within 100ms; reconnecting",
       );
-      expect(serverSockets).toHaveLength(3);
-      expect(serverSockets[1]?.readyState).toBe(WebSocket.CLOSED);
-      expect(serverSockets[2]?.readyState).toBe(WebSocket.OPEN);
+      expect(serverSockets).toHaveLength(2);
+      expect(serverSockets[1]?.readyState).toBe(WebSocket.OPEN);
       expect(onError).not.toHaveBeenCalled();
     } finally {
       stopListenerClient();
@@ -215,4 +222,68 @@ test("a completed startup clears the deadline", async () => {
   expect(onError).not.toHaveBeenCalled();
   expect(serverSockets).toHaveLength(1);
   expect(serverSockets[0]?.readyState).toBe(WebSocket.OPEN);
+});
+
+test("waiting for a local format lease cannot trigger a remote socket reconnect", async () => {
+  const root = join(testHome, "config");
+  const serverUrl = "http://127.0.0.1:1";
+  process.env.LETTA_CONFIG_DIR = root;
+  process.env.LETTA_BASE_URL = serverUrl;
+  process.env.LETTA_LISTENER_STATE_JOURNAL = "1";
+  const held = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let leaseDirectory: string;
+  const owner = withNamespaceLease(root, serverUrl, async (ns) => {
+    leaseDirectory = join(ns.directory, "listener-format-owners");
+    held.resolve();
+    await release.promise;
+  });
+  await Promise.race([held.promise, owner]);
+  let ready = false;
+  const contention = channel("letta.listener.lease.wait");
+  let firstWait: number | undefined;
+  const observed = Promise.withResolvers<void>();
+  const onWait = (path: unknown) => {
+    if (path !== leaseDirectory) return;
+    firstWait ??= performance.now();
+    if (
+      performance.now() - firstWait >=
+      Number(process.env.LETTA_LISTENER_STARTUP_DEADLINE_MS)
+    )
+      observed.resolve();
+  };
+  contention.subscribe(onWait);
+  const starting = startListenerClient({
+    connectionId: "format-wait",
+    wsUrl,
+    deviceId: "device-id",
+    connectionName: "listener-name",
+    onConnected() {},
+    onDisconnected() {},
+    onError: mock(() => {}),
+    onConnectionReady: async () => {
+      ready = true;
+    },
+  });
+  try {
+    await Promise.race([
+      observed.promise,
+      starting.then(() => {
+        throw new Error(
+          "Listener returned before the blocked lease was observed",
+        );
+      }),
+    ]);
+    expect(serverSockets).toHaveLength(0);
+  } finally {
+    contention.unsubscribe(onWait);
+    release.resolve();
+    await owner;
+    await starting;
+  }
+  await waitFor(
+    () => ready,
+    "listener did not become ready after format handoff",
+  );
+  expect(serverSockets).toHaveLength(1);
 });

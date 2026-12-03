@@ -1,20 +1,13 @@
-import { execFileSync } from "node:child_process";
-import {
-  closeSync,
-  existsSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  readSync,
-  realpathSync,
-  statSync,
-} from "node:fs";
+import { constants, type Dirent } from "node:fs";
+import { access, open, opendir, realpath, stat } from "node:fs/promises";
 import { extname, join, sep } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { getCurrentAgentId } from "@/agent/context";
 import { detectMemoryFormat } from "@/agent/memory-format";
 import { getActiveMemoryDirectory } from "@/agent/memory-runtime";
 import { parseFrontmatter } from "@/utils/frontmatter";
 import { isMemoryUnavailable } from "@/utils/memory-access";
+import { latestMemoryMtime, memoryEditTimes } from "./memory-last-edited";
 import { LIMITS, truncateByChars } from "./truncation.js";
 import { validateRequiredParams } from "./validation.js";
 
@@ -38,32 +31,65 @@ export function resolveMemoryToolDirectory(
   }
 }
 
-function readDescription(path: string): string | undefined {
+const MAX_FILE_BYTES = 10 * 1024 ** 2;
+const PREVIEW_BYTES = LIMITS.READ_OUTPUT_CHARS * 4;
+
+async function readPreview(root: string, path: string, relPath?: string) {
+  const target = await realpath(path);
+  if (!target.startsWith(root + sep))
+    throw new Error(`Invalid memory path: ${relPath ?? path}`);
+  const file = await open(
+    target,
+    constants.O_RDONLY |
+      (constants.O_NOFOLLOW ?? 0) |
+      (constants.O_NONBLOCK ?? 0),
+  );
   try {
-    const value = parseFrontmatter(readFileSync(path, "utf8")).frontmatter
-      .description;
-    return typeof value === "string" ? value.trim() || undefined : undefined;
-  } catch {
-    return undefined;
+    const info = await file.stat();
+    if (!info.isFile()) throw new Error(`Not a memory file: ${path}`);
+    if (relPath && info.size > MAX_FILE_BYTES)
+      throw new Error(
+        `${relPath} is too large: ${info.size} bytes (max ${MAX_FILE_BYTES} bytes).`,
+      );
+    const buffer = Buffer.alloc(Math.min(info.size, PREVIEW_BYTES));
+    let length = 0;
+    while (length < buffer.length) {
+      const { bytesRead } = await file.read(
+        buffer,
+        length,
+        buffer.length - length,
+      );
+      if (!bytesRead) break;
+      length += bytesRead;
+    }
+    if (relPath && buffer.subarray(0, Math.min(8_000, length)).includes(0))
+      throw new Error(
+        `${relPath} is not a text file. Use Read on ${path} instead.`,
+      );
+    const clipped = info.size > length;
+    const content = new TextDecoder("utf-8", { ignoreBOM: true }).decode(
+      buffer.subarray(0, length),
+      { stream: clipped },
+    );
+    return { content, clipped };
+  } finally {
+    await file.close();
   }
 }
 
-function readIndexDescription(path: string): string | undefined {
-  const fromFrontmatter = readDescription(path);
-  if (fromFrontmatter) return fromFrontmatter;
-  try {
-    const { body } = parseFrontmatter(readFileSync(path, "utf8"));
-    for (const block of body.split(/\n\s*\n/)) {
-      const text = block.trim();
-      if (!text || /^(#|[-*+] |\d+\. |\||```|<)/.test(text)) continue;
-      const paragraph = text
-        .replace(/\s*\n\s*/g, " ")
-        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
-      return paragraph.length > 300
-        ? `${paragraph.slice(0, 297)}...`
-        : paragraph;
-    }
-  } catch {}
+function description(content: string, index = false): string | undefined {
+  const { frontmatter, body } = parseFrontmatter(content);
+  const value = frontmatter.description;
+  if (typeof value === "string" && value.trim()) return value.trim();
+  if (!index) return undefined;
+  for (const block of body.split(/\n\s*\n/)) {
+    const text = block.trim();
+    if (!text || /^(#|[-*+] |\d+\. |\||```|<)/.test(text)) continue;
+    const paragraph = text
+      .replace(/\s*\n\s*/g, " ")
+      .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+    return paragraph.length > 300 ? `${paragraph.slice(0, 297)}...` : paragraph;
+  }
   return undefined;
 }
 
@@ -71,19 +97,22 @@ function isHidden(name: string): boolean {
   return name.startsWith(".");
 }
 
-function findByBasename(
+async function findByBasename(
   dir: string,
   name: string,
+  signal: AbortSignal,
   root = dir,
   found: string[] = [],
-): string[] {
-  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+): Promise<string[]> {
+  for await (const entry of await opendir(dir)) {
+    signal.throwIfAborted();
     if (found.length >= 5) break;
     if (isHidden(entry.name) || (dir === root && entry.name === "skills")) {
       continue;
     }
     const path = join(dir, entry.name);
-    if (entry.isDirectory()) findByBasename(path, name, root, found);
+    if (entry.isDirectory())
+      await findByBasename(path, name, signal, root, found);
     else if (entry.isFile() && entry.name === name && dir !== root) {
       found.push(
         path
@@ -113,8 +142,9 @@ function clampContent(
   content: string,
   fullPath: string,
   maxChars: number,
+  clipped: boolean,
 ): string {
-  const lines = content.split("\n");
+  const lines = content.trimEnd().split("\n");
   const shown = lines.slice(0, LIMITS.READ_MAX_LINES);
   let longLines = false;
   let result = shown
@@ -130,7 +160,11 @@ function clampContent(
 
   const byLines = shown.length < lines.length;
   const notices: string[] = [];
-  if (byLines) {
+  if (clipped) {
+    notices.push(
+      "[File exceeds the Memory preview limit. Use Read with offset and limit on the full file to read other sections.]",
+    );
+  } else if (byLines) {
     notices.push(
       `[File truncated: showing lines 1-${shown.length} of ${lines.length} total lines. Use Read with offset and limit on the full file to read other sections.]`,
     );
@@ -149,107 +183,65 @@ function clampContent(
   return notices.length ? `${result}\n\n${notices.join("\n\n")}` : result;
 }
 
-function lastEditedByChild(dir: string, names: string[]): Map<string, number> {
-  const edited = new Map<string, number>();
-  const bump = (name: string, time: number) => {
-    if (time > (edited.get(name) ?? 0)) edited.set(name, time);
-  };
-  const git = (args: string[]) =>
-    execFileSync("git", ["-C", dir, ...args], {
-      encoding: "utf8",
-      timeout: 5_000,
-      maxBuffer: 64 * 1024 * 1024,
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    });
-  const walkMtime = (path: string, name: string) => {
-    try {
-      const stat = statSync(path);
-      if (stat.isFile()) return bump(name, stat.mtimeMs);
-      if (!stat.isDirectory()) return;
-      for (const entry of readdirSync(path, { withFileTypes: true })) {
-        if (!isHidden(entry.name)) walkMtime(join(path, entry.name), name);
-      }
-    } catch {}
-  };
-
-  let dirty: string[];
-  try {
-    let commitTime = 0;
-    for (const line of git([
-      "log",
-      "--format=%x00%ct",
-      "--name-only",
-      "--relative",
-      "--",
-      ".",
-    ]).split("\n")) {
-      const child = line.split("/")[0] ?? line;
-      if (line.startsWith("\0")) commitTime = Number(line.slice(1)) * 1000;
-      else if (line && !edited.has(child)) edited.set(child, commitTime);
-    }
-    const prefix = git(["rev-parse", "--show-prefix"]).trim();
-    dirty = git([
-      "status",
-      "--porcelain=v1",
-      "-z",
-      "--untracked-files=all",
-      "--",
-      ".",
-    ])
-      .split("\0")
-      .filter((record) => record.length > 3)
-      .map((record) => record.slice(3))
-      .filter((path) => path.startsWith(prefix))
-      .map((path) => path.slice(prefix.length));
-  } catch {
-    edited.clear();
-    dirty = names;
-  }
-  for (const path of dirty)
-    walkMtime(join(dir, path), path.split("/")[0] ?? path);
-  return edited;
-}
-
-function renderDirectory(
+async function renderDirectory(
   memoryDir: string,
   relPath: string,
   fullPath: string,
-): string {
-  const entries = readdirSync(fullPath, { withFileTypes: true }).filter(
-    (entry) =>
-      !isHidden(entry.name) &&
-      (entry.isDirectory() || (entry.isFile() && entry.name !== INDEX)),
-  );
-  const edited = lastEditedByChild(
-    fullPath,
-    entries.map((entry) => entry.name),
-  );
-  const shown = entries
-    .sort(
-      (a, b) =>
-        (edited.get(b.name) ?? 0) - (edited.get(a.name) ?? 0) ||
-        a.name.localeCompare(b.name),
+  root: string,
+  signal: AbortSignal,
+): Promise<string> {
+  const entries: Dirent[] = [];
+  const unseen = new Set<string>();
+  for await (const entry of await opendir(fullPath)) {
+    signal.throwIfAborted();
+    if (
+      isHidden(entry.name) ||
+      !(entry.isDirectory() || (entry.isFile() && entry.name !== INDEX))
     )
-    .slice(0, LIMITS.MEMORY_MAX_ENTRIES);
+      continue;
+    entries.push(entry);
+    unseen.add(entry.name);
+  }
+  const edited = await memoryEditTimes(fullPath, unseen, signal);
+  const shown: { entry: Dirent; time: number }[] = [];
+  for (const [i, entry] of entries.entries()) {
+    if (i % 512 === 0) {
+      await setImmediate();
+      signal.throwIfAborted();
+    }
+    const time = edited
+      ? (edited.get(entry.name) ?? 0)
+      : await latestMemoryMtime(join(fullPath, entry.name), signal);
+    const position = shown.findIndex(
+      (other) =>
+        time > other.time ||
+        (time === other.time && entry.name.localeCompare(other.entry.name) < 0),
+    );
+    if (position >= 0) shown.splice(position, 0, { entry, time });
+    else if (shown.length < LIMITS.MEMORY_MAX_ENTRIES)
+      shown.push({ entry, time });
+    if (shown.length > LIMITS.MEMORY_MAX_ENTRIES) shown.pop();
+  }
 
-  const fileLines = shown
-    .filter((entry) => entry.isFile())
-    .map((entry) => {
-      const description =
-        extname(entry.name) === ".md"
-          ? readDescription(join(fullPath, entry.name))
-          : undefined;
-      return `  <file${descriptionAttr(description)}>${escapeXmlText(`${relPath}/${entry.name}`)}</file>`;
-    });
-  const dirLines = shown
-    .filter((entry) => entry.isDirectory())
-    .map((entry) => {
-      const description = readIndexDescription(
-        join(fullPath, entry.name, INDEX),
-      );
-      return `  <directory${descriptionAttr(description)}>${escapeXmlText(`${relPath}/${entry.name}`)}</directory>`;
-    });
+  const fileLines: string[] = [];
+  const dirLines: string[] = [];
+  for (const { entry } of shown) {
+    const directory = entry.isDirectory();
+    let summary: string | undefined;
+    if (directory || extname(entry.name) === ".md") {
+      try {
+        const path = join(fullPath, entry.name, directory ? INDEX : "");
+        summary = description(
+          (await readPreview(root, path)).content,
+          directory,
+        );
+      } catch {}
+    }
+    const tag = directory ? "directory" : "file";
+    (directory ? dirLines : fileLines).push(
+      `  <${tag}${descriptionAttr(summary)}>${escapeXmlText(`${relPath}/${entry.name}`)}</${tag}>`,
+    );
+  }
 
   const tail = [
     `Memory directory: ${memoryDir}`,
@@ -273,7 +265,8 @@ function renderDirectory(
   const open = `<memory_content path="${escapeXmlText(relPath).replace(/"/g, "&quot;")}">`;
   const close = "</memory_content>";
   let head: string;
-  if (existsSync(indexPath)) {
+  try {
+    const { content, clipped } = await readPreview(root, indexPath);
     const budget = Math.max(
       2_000,
       LIMITS.READ_OUTPUT_CHARS -
@@ -282,34 +275,23 @@ function renderDirectory(
         close.length -
         16,
     );
-    head = clampContent(
-      readFileSync(indexPath, "utf8").trimEnd(),
-      indexPath,
-      budget,
-    );
-  } else {
+    head = clampContent(content, indexPath, budget, clipped);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     head = `<note>No ${INDEX} index in this directory.</note>`;
   }
   return `${open}\n${head}\n\n${tailText}\n${close}`;
 }
 
-const MAX_FILE_BYTES = 10 * 1024 * 1024;
-
-function readPrefix(path: string, bytes: number): Buffer {
-  const fd = openSync(path, "r");
-  try {
-    const buffer = Buffer.alloc(bytes);
-    return buffer.subarray(0, readSync(fd, buffer, 0, bytes, 0));
-  } finally {
-    closeSync(fd);
-  }
-}
-
-function renderFile(relPath: string, fullPath: string): string {
-  const content = readFileSync(fullPath, "utf8").trimEnd();
-  const open = `<memory_content path="${escapeXmlText(relPath).replace(/"/g, "&quot;")}"${descriptionAttr(readDescription(fullPath))}>`;
+async function renderFile(
+  root: string,
+  relPath: string,
+  fullPath: string,
+): Promise<string> {
+  const { content, clipped } = await readPreview(root, fullPath, relPath);
+  const open = `<memory_content path="${escapeXmlText(relPath).replace(/"/g, "&quot;")}"${descriptionAttr(description(content))}>`;
   const close = "</memory_content>";
-  return `${open}\n${clampContent(content, fullPath, LIMITS.READ_OUTPUT_CHARS - open.length - close.length - 2)}\n${close}`;
+  return `${open}\n${clampContent(content, fullPath, LIMITS.READ_OUTPUT_CHARS - open.length - close.length - 2, clipped)}\n${close}`;
 }
 
 export async function memory(args: MemoryArgs): Promise<{ content: string }> {
@@ -351,43 +333,53 @@ export async function memory(args: MemoryArgs): Promise<{ content: string }> {
   }
 
   const fullPath = join(memoryDir, ...segments);
-  if (!existsSync(fullPath)) {
+  const signal = AbortSignal.timeout(30_000);
+  const realRoot = await realpath(memoryDir);
+  const realTarget = await realpath(fullPath).catch((error) => {
+    if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+    return null;
+  });
+  if (!realTarget) {
     const candidates =
-      !relPath.endsWith(".md") && existsSync(`${fullPath}.md`)
+      !relPath.endsWith(".md") &&
+      (await access(`${fullPath}.md`).then(
+        () => true,
+        () => false,
+      ))
         ? [`${relPath}.md`]
-        : findByBasename(memoryDir, segments[segments.length - 1] ?? relPath);
+        : await findByBasename(
+            memoryDir,
+            segments[segments.length - 1] ?? relPath,
+            signal,
+          );
     const hint = candidates.length
       ? ` Did you mean ${candidates.join(" or ")}? Paths are relative to the memory directory.`
       : "";
     throw new Error(`No memory at ${relPath}.${hint}`);
   }
-  const realRoot = realpathSync(memoryDir);
-  const realTarget = realpathSync(fullPath);
   if (realTarget !== realRoot && !realTarget.startsWith(realRoot + sep)) {
     throw new Error(`Invalid memory path: ${raw}`);
   }
 
-  const stat = statSync(fullPath);
-  if (segments.length === 1 && stat.isFile()) {
+  const info = await stat(realTarget);
+  if (segments.length === 1 && info.isFile()) {
     throw new Error(
       `${relPath} is root core memory and is already in your context.`,
     );
   }
-  if (stat.isDirectory()) {
-    return { content: renderDirectory(memoryDir, relPath, fullPath) };
+  if (info.isDirectory()) {
+    return {
+      content: await renderDirectory(
+        memoryDir,
+        relPath,
+        realTarget,
+        realRoot,
+        signal,
+      ),
+    };
   }
-  if (!stat.isFile()) {
+  if (!info.isFile()) {
     throw new Error(`Not a memory file or directory: ${relPath}`);
   }
-  if (stat.size > MAX_FILE_BYTES) {
-    throw new Error(
-      `${relPath} is too large: ${stat.size} bytes (max ${MAX_FILE_BYTES} bytes).`,
-    );
-  }
-  if (readPrefix(fullPath, 8_000).includes(0)) {
-    throw new Error(
-      `${relPath} is not a text file. Use Read on ${fullPath} instead.`,
-    );
-  }
-  return { content: renderFile(relPath, fullPath) };
+  return { content: await renderFile(realRoot, relPath, fullPath) };
 }

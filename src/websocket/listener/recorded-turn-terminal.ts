@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
+import { retireMcpOriginatorTokenOnTerminal } from "@/agent/mcp-originator-tokens";
 import type { StopReasonType } from "@/types/protocol_v2";
+import { planRetirements } from "@/websocket/listener/state/journal-retirement";
 import { promotePreparedInputTerminals } from "./conversation-runtime";
 import {
   dispositionKey,
@@ -186,11 +188,12 @@ export function prepareRecordedInputTerminal(
   ) {
     return true;
   }
-  const eligibleConnections = [...listener.connections.values()]
-    .filter(
-      (connection) =>
-        connection.initialized && connection.subscriptions.has(runtime.key),
-    )
+  const eligibleConnections = [
+    ...(listener.connectionIdsByRuntimeKey.get(runtime.key) ?? []),
+  ]
+    .map((id) => listener.connections.get(id))
+    .filter((connection) => connection !== undefined)
+    .filter((connection) => connection.initialized)
     .sort((left, right) => left.id.localeCompare(right.id));
   const activeConnection = runtime.activeConnectionId
     ? listener.connections.get(runtime.activeConnectionId)
@@ -228,27 +231,57 @@ export function prepareRecordedInputTerminal(
       : {}),
     ...(runId ? { run_id: runId } : {}),
   };
+  const state = listener.acceptedInputDispositionLedger?.journal?.store;
+  const origins = new Set(record.mcpOriginatorIds ?? []);
+  for (const identity of identities) {
+    const origin = listener.acceptedInputDispositionLedger.entries.get(
+      dispositionKey(runtime.key, identity),
+    )?.queuedInput?.incoming.mcpOriginatorSuperRunId;
+    if (origin) origins.add(origin);
+  }
+  const retirement = planRetirements(state, runtime.key, origins, "terminal");
+  function publish() {
+    for (const origin of origins)
+      void retireMcpOriginatorTokenOnTerminal(origin);
+  }
   if (!identities.length) {
-    if (!message.terminal_consumer_ids?.length && !suppressTeleportConsumers)
+    if (
+      !retirement &&
+      !message.terminal_consumer_ids?.length &&
+      !suppressTeleportConsumers
+    )
       return true;
     if (owner.connectionId === null) owner.canRotate = true;
-    return (
-      prepareTurnFinished(runtime, message, terminalStore, owner, true).kind ===
-      "durable"
-    );
+    const saved =
+      prepareTurnFinished(
+        runtime,
+        message,
+        terminalStore,
+        owner,
+        true,
+        retirement,
+      ).kind === "durable";
+    if (saved) publish();
+    return saved;
   }
   if (
-    !prepareInputTerminal(runtime, identities, {
-      scope,
-      message,
-      owner,
-      ...(suppressTeleportConsumers
-        ? { suppressConsumerPublication: true }
-        : {}),
-    })
+    !prepareInputTerminal(
+      runtime,
+      identities,
+      {
+        scope,
+        message,
+        owner,
+        ...(suppressTeleportConsumers
+          ? { suppressConsumerPublication: true }
+          : {}),
+      },
+      { companion: retirement },
+    )
   ) {
     return false;
   }
+  publish();
   promotePreparedInputTerminals(listener, terminalStore, scope);
   return terminalAuthority
     ? !hasPreparedInputTerminalAuthority(listener, scope, terminalAuthority)

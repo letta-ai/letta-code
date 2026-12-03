@@ -1,8 +1,11 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
 import {
   __testOverridePidReuseProbe,
   __testOverrideReadProcessIdentity,
   captureProcessIdentity,
+  cronOwnerAlive,
   isProcessAlive,
 } from "@/cron/process-identity";
 
@@ -59,3 +62,40 @@ describe("cron process identity", () => {
     }
   });
 });
+
+test.skipIf(process.platform !== "linux")(
+  "an unreaped Linux zombie cannot retain a cron lock or lease",
+  async () => {
+    const parent = spawn(
+      "python3",
+      [
+        "-c",
+        `
+import os, sys
+pid = os.fork()
+if pid == 0:
+    os._exit(0)
+os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
+print(pid, flush=True)
+sys.stdin.read(1)
+os.waitpid(pid, 0)
+`,
+      ],
+      { stdio: ["pipe", "pipe", "inherit"] },
+    );
+    const exited = once(parent, "exit");
+    try {
+      const [ready] = await once(parent.stdout, "data");
+      const pid = Number(ready.toString());
+      const owner = { pid, ...captureProcessIdentity(pid) };
+      expect(owner.process_start_ticks).toBeTruthy();
+      expect(isProcessAlive(pid, owner)).toBe(false);
+      expect(await cronOwnerAlive(owner)).toBe(false);
+      expect(await cronOwnerAlive({ pid })).toBe(false);
+    } finally {
+      parent.stdin.end();
+      await exited;
+    }
+  },
+  30_000,
+);

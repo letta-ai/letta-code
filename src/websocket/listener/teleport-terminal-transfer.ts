@@ -1,3 +1,7 @@
+import { debugWarn } from "@/utils/debug";
+import { turnJournalAt } from "@/websocket/listener/state/journal-turn-store";
+import { defaultInterruptedTurnDirectory } from "@/websocket/listener/state/turn-directories";
+import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
 import {
   hasCompletedInputTerminalAuthority,
   hasCompletedInputTerminalRevision,
@@ -19,6 +23,8 @@ import type { TurnFinishTransition } from "./turn-lifecycle";
 import type {
   ConversationRuntime,
   DurablePreparedInputTerminal,
+  ListenerConnectionState,
+  ListenerRuntime,
   PendingTeleport,
 } from "./types";
 
@@ -142,8 +148,53 @@ export function retainDurableTeleportTerminal(
   ) {
     return false;
   }
-  runtime.listener.scheduleRecordedRecovery?.();
+  runtime.listener.scheduleRecordedRecovery?.(runtime);
   return true;
+}
+
+export function teleportReadyDeliveryGate(
+  listener: ListenerRuntime,
+  pending: PendingTeleport,
+  connection: ListenerConnectionState,
+  success: boolean,
+) {
+  const state = listener.acceptedInputDispositionLedger?.journal?.store;
+  if (!state) return {};
+  const { agentId, conversationId, teleportId, connectionId } = pending;
+  const store = createInterruptedTurnStore();
+  function readIntent() {
+    const main = store.read(agentId, conversationId);
+    if (main?.teleport?.teleportId === teleportId) return main.teleport;
+    const marker = main?.recoveryClaimCompletion;
+    if (!marker?.independentSuccessor) return undefined;
+    const intent = store.readRecoveryView(
+      agentId,
+      conversationId,
+      marker.lineageId,
+    )?.teleport;
+    return intent?.teleportId === teleportId ? intent : undefined;
+  }
+  const proof = success ? readIntent() : undefined;
+  return {
+    ready: pendingTurnCommit(state, pending),
+    claim() {
+      state.assertReadable();
+      if (
+        listener.connections.get(connectionId) !== connection ||
+        connection.cancellation.signal.aborted ||
+        pending.connectionId !== connectionId
+      )
+        return false;
+      if (!success) return true;
+      const current = readIntent();
+      return (
+        !!proof?.ready &&
+        current?.ready === true &&
+        current.readyRevision === proof.readyRevision &&
+        current.committedRevision === proof.committedRevision
+      );
+    },
+  };
 }
 
 export function retireTeleportTerminalProof(
@@ -159,7 +210,44 @@ export function retireTeleportTerminalProof(
         terminal.requiredConsumerIds.length === 0 &&
         terminal.owner.interruptedRevision === committedRevision,
     );
-  if (proof) store.remove(record.agentId, record.conversationId, proof.id);
+  if (!proof) return;
+  const journal = turnJournalAt(defaultInterruptedTurnDirectory());
+  const gate = pendingTurnCommit(journal?.state, record);
+  const retire = () => {
+    if (journal) {
+      journal.state.assertReadable();
+      const rows = journal.turns.reader(record.agentId, record.conversationId);
+      const current = rows.main();
+      const marker = current?.recoveryClaimCompletion;
+      const ready = [
+        current?.teleport,
+        marker?.independentSuccessor
+          ? rows.sidecar(
+              record.agentId,
+              record.conversationId,
+              marker.lineageId,
+            )?.teleport
+          : undefined,
+      ];
+      if (
+        !ready.some(
+          (intent) =>
+            intent?.ready &&
+            intent.teleportId === record.teleport?.teleportId &&
+            intent.committedRevision === committedRevision,
+        )
+      )
+        return;
+    }
+    store.remove(record.agentId, record.conversationId, proof.id);
+  };
+  if (gate)
+    void gate
+      .then(retire)
+      .catch((error) =>
+        debugWarn("recovery", "Retaining teleport terminal proof", error),
+      );
+  else retire();
 }
 
 export function classifyPersistedTeleportTerminal(
@@ -183,7 +271,8 @@ export function classifyPersistedTeleportTerminal(
       record.teleport?.intentRevision ??
       record.revision,
   );
-  if (proof === "ambiguous") runtime.listener.scheduleRecordedRecovery?.();
+  if (proof === "ambiguous")
+    runtime.listener.scheduleRecordedRecovery?.(runtime);
   return proof;
 }
 
@@ -198,7 +287,7 @@ export function persistSuccessorTeleportReady(
     classifyTeleportTerminal(runtime, pending, record, committedRevision) !==
       "present"
   ) {
-    runtime.listener.scheduleRecordedRecovery?.();
+    runtime.listener.scheduleRecordedRecovery?.(runtime);
     return undefined;
   }
   try {
@@ -222,7 +311,7 @@ export function persistSuccessorTeleportReady(
         }) ?? undefined)
       : store.write(readyRecord, record.revision);
   } catch {
-    runtime.listener.scheduleRecordedRecovery?.();
+    runtime.listener.scheduleRecordedRecovery?.(runtime);
     return undefined;
   }
 }

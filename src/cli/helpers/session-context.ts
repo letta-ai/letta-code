@@ -1,5 +1,5 @@
 import { platform } from "node:os";
-import { basename } from "node:path";
+import { basename, resolve } from "node:path";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import type { SessionContextReason } from "@/reminders/state";
 import type { RuntimeSessionSource } from "@/runtime-context";
@@ -9,9 +9,9 @@ import { gatherGitContextSnapshot } from "./git-context";
 
 export type SessionContextSource = RuntimeSessionSource;
 
+let timeFormat: Intl.DateTimeFormat | undefined;
 export function getLocalTime(): string {
-  const now = new Date();
-  return now.toLocaleString(undefined, {
+  timeFormat ??= new Intl.DateTimeFormat(undefined, {
     weekday: "long",
     year: "numeric",
     month: "long",
@@ -20,6 +20,7 @@ export function getLocalTime(): string {
     minute: "2-digit",
     timeZoneName: "short",
   });
+  return timeFormat.format(new Date());
 }
 
 export function getDeviceType(p: NodeJS.Platform = platform()): string {
@@ -35,14 +36,14 @@ export function getDeviceType(p: NodeJS.Platform = platform()): string {
   }
 }
 
-function getGitInfo(cwd?: string): {
+async function getGitInfo(cwd?: string): Promise<{
   isGitRepo: boolean;
   branch?: string;
   recentCommits?: string;
   status?: string;
   gitUser?: string;
-} {
-  const git = gatherGitContextSnapshot({
+}> {
+  const git = await gatherGitContextSnapshot({
     cwd,
     recentCommitLimit: 3,
     recentCommitFormat: "%h %s (%an)",
@@ -60,6 +61,33 @@ function getGitInfo(cwd?: string): {
     status: git.status || "(clean working tree)",
     gitUser: git.gitUser ?? "(not configured)",
   };
+}
+
+const listenerGit = new Map<
+  string,
+  { until: number; result: ReturnType<typeof getGitInfo> }
+>();
+
+function listenerGitInfo(cwd: string) {
+  const key = resolve(cwd);
+  const cached = listenerGit.get(key);
+  if (cached && cached.until > performance.now()) return cached.result;
+  const entry = { until: Infinity, result: getGitInfo(key) };
+  listenerGit.delete(key);
+  if (listenerGit.size >= 64) {
+    const oldest = listenerGit.keys().next();
+    if (!oldest.done) listenerGit.delete(oldest.value);
+  }
+  listenerGit.set(key, entry);
+  void entry.result.then(
+    () => {
+      entry.until = performance.now() + 2_000;
+    },
+    () => {
+      entry.until = 0;
+    },
+  );
+  return entry.result;
 }
 
 export interface BuildSessionContextOptions {
@@ -121,9 +149,9 @@ ${shellLine}
 `;
 }
 
-export function buildSessionContext(
+export async function buildSessionContext(
   options?: BuildSessionContextOptions,
-): string {
+): Promise<string> {
   try {
     const cwd = options?.cwd ?? process.cwd();
     const source = options?.source ?? "interactive-cli";
@@ -155,7 +183,9 @@ export function buildSessionContext(
       } catch {}
     }
 
-    const gitInfo = getGitInfo(cwd);
+    const gitInfo = await (source === "listen"
+      ? listenerGitInfo(cwd)
+      : getGitInfo(cwd));
 
     let context = `${SYSTEM_REMINDER_OPEN}
 This is an automated message providing context about the user's environment.

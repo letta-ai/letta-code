@@ -21,17 +21,17 @@ export interface ShellSandboxResult {
   backend: SandboxBackend | null;
 }
 
-export function applyShellSandbox(
+export async function applyShellSandbox(
   launcher: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
   availability?: SandboxAvailability,
-): ShellSandboxResult {
+): Promise<ShellSandboxResult> {
   const unchanged: ShellSandboxResult = { launcher, env, backend: null };
 
   const requestedWorkspaceSandbox = getRuntimeContext()?.workspaceSandbox;
   if (requestedWorkspaceSandbox) {
-    const available = availability ?? detectSandboxBackend();
+    const available = availability ?? (await detectSandboxBackend());
     const backend = available.backend;
     if (!backend) {
       throw new Error(
@@ -60,7 +60,7 @@ export function applyShellSandbox(
     };
   }
 
-  const ctx = resolveShellSandboxContext(cwd, env, availability);
+  const ctx = await resolveShellSandboxContext(cwd, env, availability);
   if (!ctx) return unchanged;
 
   const selfRoots = deriveSelfAgentRootsForTrees(

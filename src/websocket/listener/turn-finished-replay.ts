@@ -1,57 +1,57 @@
+import { defaultTurnFinishedDirectory } from "@/websocket/listener/state/turn-directories";
+import type { JournalCompanion } from "@/websocket/listener/state/turn-input-header";
+import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
+
+export { defaultTurnFinishedDirectory } from "@/websocket/listener/state/turn-directories";
+
 import { randomUUID } from "node:crypto";
-import {
-  closeSync,
-  type Dirent,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { join } from "node:path";
-import { getServerUrl } from "@/backend/api/server-url";
-import type { TurnFinishedMessage } from "@/types/protocol_v2";
+import type { Dir } from "node:fs";
+import { opendir } from "node:fs/promises";
 import { debugWarn } from "@/utils/debug";
-import { renameSyncWithRetry } from "@/utils/rename-sync-with-retry";
-import { resolveGlobalConfigDir } from "@/utils/settings-path";
-import { toListenerConnection } from "./connection";
-import { acquireDurableFileLock } from "./durable-file-lock";
-import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import {
-  emitProtocolV2Message,
-  type OutboundMessageDelivery,
-} from "./protocol-outbound";
+  type JournalTurnStore,
+  turnJournalAt,
+} from "@/websocket/listener/state/journal-turn-store";
+import { toListenerConnection } from "./connection";
+import { createInterruptedTurnStore } from "./interrupted-turn-record";
+import { emitProtocolV2Message } from "./protocol-outbound";
 import { getConversationRuntimeKey } from "./runtime";
+import {
+  createLegacyTerminalFiles,
+  decodeTurnFinishedScope,
+} from "./state/legacy-turn-files";
+import type {
+  PersistedTurnFinished,
+  PersistedTurnFinishedRecord,
+  ReplayableTurnFinished,
+  TurnFinishedOwner,
+} from "./state/turn-rows";
 import type { ListenerTransport } from "./transport";
+import {
+  acknowledgeTerminal,
+  claimTerminal,
+  hasOnlyRetainedTerminals,
+  pruneExpiredTerminals,
+  putTerminal,
+  releaseTerminalClaim,
+  removeTerminal,
+} from "./turn-finished-rules";
 import type {
   ConversationRuntime,
   InterruptedTerminalAuthority,
 } from "./types";
 
-export type ReplayableTurnFinished = Omit<
-  TurnFinishedMessage,
-  "runtime" | "event_seq" | "emitted_at" | "idempotency_key"
->;
-
-export type TurnFinishedOwner = {
-  connectionId: string | null;
-  canRotate: boolean;
-  lineageId: string | null;
-  terminalIdentity?: string;
-  interruptedRevision?: string;
-  recoveryLineageId?: string;
-  interruptedAuthorityRevision?: string;
-  preparationSequence?: number;
-};
-
-export class TurnFinishedCapacityError extends Error {
-  constructor() {
-    super("Pending turn-finished durability capacity exceeded");
-    this.name = "TurnFinishedCapacityError";
-  }
-}
+export { encodeTurnFinishedScope } from "./state/legacy-turn-files";
+export type {
+  PersistedTurnFinished,
+  PersistedTurnFinishedRecord,
+  ReplayableTurnFinished,
+  TurnFinishedOwner,
+} from "./state/turn-rows";
+export {
+  TURN_FINISHED_REPLAY_TTL_MS,
+  TurnFinishedCapacityError,
+} from "./turn-finished-rules";
 
 type TerminalAuthorityStore = Pick<
   ReturnType<typeof createInterruptedTurnStore>,
@@ -165,212 +165,39 @@ export function isInterruptedTerminalAuthorityCurrent(
   }
 }
 
-type DeliveryClaim = {
-  token: string;
-  pid: number;
-  connectionId: string;
-  claimedAt: number;
-};
-
-export type PersistedTurnFinished = {
-  id: string;
-  createdAt: number;
-  message: ReplayableTurnFinished;
-  owner: TurnFinishedOwner;
-  requiredConsumerIds: string[];
-  acknowledgedConsumerIds: string[];
-  claim?: DeliveryClaim;
-};
-
-export type PersistedTurnFinishedRecord = {
-  agentId: string | null;
-  conversationId: string;
-  terminals: PersistedTurnFinished[];
-};
-
-const MAX_PENDING_TERMINALS_PER_CONVERSATION = 64;
-const DELIVERY_CLAIM_MS = 30_000;
-export const TURN_FINISHED_REPLAY_TTL_MS = 24 * 60 * 60 * 1000;
-
-export function defaultTurnFinishedDirectory(): string {
-  let serverUrl: string;
-  try {
-    serverUrl = getServerUrl();
-  } catch {
-    serverUrl = process.env.LETTA_BASE_URL ?? "uninitialized";
-  }
-  return join(
-    resolveGlobalConfigDir(),
-    "listener-terminal-state",
-    Buffer.from(serverUrl).toString("base64url"),
-  );
-}
-
-export function encodeTurnFinishedScope(
-  agentId: string | null,
-  conversationId: string,
-): string {
-  return Buffer.from(JSON.stringify([agentId, conversationId])).toString(
-    "base64url",
-  );
-}
-
-function decodeTurnFinishedScope(
-  encoded: string,
-): [agentId: string | null, conversationId: string] | null {
-  try {
-    const value = JSON.parse(
-      Buffer.from(encoded, "base64url").toString("utf8"),
-    ) as unknown;
-    if (
-      !Array.isArray(value) ||
-      value.length !== 2 ||
-      (value[0] !== null && typeof value[0] !== "string") ||
-      typeof value[1] !== "string" ||
-      encodeTurnFinishedScope(value[0], value[1]) !== encoded
-    ) {
-      return null;
-    }
-    return [value[0], value[1]];
-  } catch {
-    return null;
-  }
-}
-
-function fsyncDirectory(directory: string): void {
-  if (process.platform === "win32") return;
-  const fd = openSync(directory, "r");
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-}
-
+const journalTerminals = new WeakMap<
+  JournalTurnStore,
+  ReturnType<typeof buildTurnFinishedStore>
+>();
 export function createTurnFinishedStore(
   directory = defaultTurnFinishedDirectory(),
   options: { lockAttempts?: number } = {},
 ) {
+  const journal = turnJournalAt(directory);
+  if (!journal) return buildTurnFinishedStore(directory, options);
+  let store = journalTerminals.get(journal);
+  if (!store) {
+    store = buildTurnFinishedStore(directory, options, journal);
+    journalTerminals.set(journal, store);
+  }
+  return store;
+}
+function buildTurnFinishedStore(
+  directory = defaultTurnFinishedDirectory(),
+  options: { lockAttempts?: number } = {},
+  journal?: JournalTurnStore,
+) {
   const claimantToken = randomUUID();
-  const path = (agentId: string | null, conversationId: string) =>
-    join(directory, `${encodeTurnFinishedScope(agentId, conversationId)}.json`);
-  const readRecord = (
-    agentId: string | null,
-    conversationId: string,
-  ): PersistedTurnFinishedRecord | null => {
-    try {
-      const record = JSON.parse(
-        readFileSync(path(agentId, conversationId), "utf8"),
-      ) as PersistedTurnFinishedRecord;
-      if (
-        record.agentId !== agentId ||
-        record.conversationId !== conversationId ||
-        !Array.isArray(record.terminals) ||
-        !record.terminals.every(
-          (terminal) =>
-            typeof terminal.id === "string" &&
-            Number.isFinite(terminal.createdAt) &&
-            terminal.message?.type === "turn_finished" &&
-            typeof terminal.message.turn_id === "string" &&
-            Array.isArray(terminal.requiredConsumerIds) &&
-            terminal.requiredConsumerIds.every(
-              (id) => typeof id === "string",
-            ) &&
-            Array.isArray(terminal.acknowledgedConsumerIds) &&
-            terminal.acknowledgedConsumerIds.every(
-              (id) => typeof id === "string",
-            ) &&
-            !!terminal.owner &&
-            (terminal.owner.connectionId === null ||
-              typeof terminal.owner.connectionId === "string") &&
-            typeof terminal.owner.canRotate === "boolean" &&
-            (terminal.owner.terminalIdentity === undefined ||
-              typeof terminal.owner.terminalIdentity === "string") &&
-            (terminal.owner.interruptedRevision === undefined ||
-              typeof terminal.owner.interruptedRevision === "string") &&
-            (terminal.owner.recoveryLineageId === undefined ||
-              typeof terminal.owner.recoveryLineageId === "string") &&
-            (terminal.owner.interruptedAuthorityRevision === undefined ||
-              typeof terminal.owner.interruptedAuthorityRevision ===
-                "string") &&
-            (terminal.owner.preparationSequence === undefined ||
-              (Number.isSafeInteger(terminal.owner.preparationSequence) &&
-                terminal.owner.preparationSequence >= 0)),
-        )
-      ) {
-        throw new Error("Invalid turn-finished record");
-      }
-      return record;
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-      throw error;
-    }
-  };
-  const write = (record: PersistedTurnFinishedRecord): void => {
-    mkdirSync(directory, { recursive: true, mode: 0o700 });
-    const destination = path(record.agentId, record.conversationId);
-    const temporary = `${destination}.${randomUUID()}.tmp`;
-    try {
-      writeFileSync(temporary, JSON.stringify(record), {
-        mode: 0o600,
-        flush: true,
-      });
-      renameSyncWithRetry(temporary, destination);
-      fsyncDirectory(directory);
-    } finally {
-      rmSync(temporary, { force: true });
-    }
-  };
-  const removeRecordFile = (recordPath: string): void => {
-    rmSync(recordPath, { force: true });
-    fsyncDirectory(directory);
-  };
-  const withRecordLock = <T>(
-    agentId: string | null,
-    conversationId: string,
-    operation: () => T,
-  ): T => {
-    const release = acquireDurableFileLock(path(agentId, conversationId), {
-      waitMs: (options.lockAttempts ?? 500) * 10,
-    });
-    try {
-      return operation();
-    } finally {
-      release();
-    }
-  };
-  const isRetained = (terminal: PersistedTurnFinished, now: number) =>
-    now - terminal.createdAt < TURN_FINISHED_REPLAY_TTL_MS;
-  const readPrunedRecord = (
-    agentId: string | null,
-    conversationId: string,
-  ): PersistedTurnFinishedRecord | null => {
-    const record = readRecord(agentId, conversationId);
-    if (!record) return null;
-    const now = Date.now();
-    const retained = record.terminals.filter((terminal) =>
-      isRetained(terminal, now),
-    );
-    if (retained.length === record.terminals.length) return record;
-    record.terminals = retained;
-    if (retained.length === 0) removeRecordFile(path(agentId, conversationId));
-    else write(record);
-    return retained.length === 0 ? null : record;
-  };
+  const files =
+    journal?.terminals ?? createLegacyTerminalFiles(directory, options);
   const readOrThrow = (
     agentId: string | null,
     conversationId: string,
   ): PersistedTurnFinishedRecord | null => {
-    const record = readRecord(agentId, conversationId);
+    const record = files.reader(agentId, conversationId).get();
     const now = Date.now();
-    if (
-      !record ||
-      record.terminals.every((terminal) => isRetained(terminal, now))
-    )
-      return record;
-    return withRecordLock(agentId, conversationId, () =>
-      readPrunedRecord(agentId, conversationId),
-    );
+    if (!record || hasOnlyRetainedTerminals(record, now)) return record;
+    return files.transact(agentId, conversationId, pruneExpiredTerminals);
   };
   const read = (
     agentId: string | null,
@@ -383,34 +210,6 @@ export function createTurnFinishedStore(
       return null;
     }
   };
-  const sweepExpiredRecords = (): void => {
-    let entries: Dirent[];
-    try {
-      entries = readdirSync(directory, { withFileTypes: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      throw error;
-    }
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-      const scope = decodeTurnFinishedScope(entry.name.slice(0, -5));
-      if (!scope) continue;
-      try {
-        withRecordLock(scope[0], scope[1], () => {
-          readPrunedRecord(scope[0], scope[1]);
-        });
-      } catch (error) {
-        debugWarn(
-          "recovery",
-          "Ignoring unreadable turn-finished record",
-          error,
-        );
-      }
-    }
-  };
-
-  sweepExpiredRecords();
-
   return {
     read,
     readOrThrow,
@@ -423,117 +222,36 @@ export function createTurnFinishedStore(
         canRotate: false,
         lineageId: null,
       },
+      companion?: JournalCompanion,
     ): PersistedTurnFinished {
-      return withRecordLock(agentId, conversationId, () => {
-        const record = readPrunedRecord(agentId, conversationId) ?? {
-          agentId,
-          conversationId,
-          terminals: [],
-        };
-        const existing = record.terminals.find((terminal) =>
-          owner.terminalIdentity
-            ? terminal.owner.terminalIdentity === owner.terminalIdentity
-            : terminal.owner.terminalIdentity === undefined &&
-              terminal.message.turn_id === message.turn_id,
-        );
-        if (existing) {
-          const { preparationSequence: existingSequence, ...existingOwner } =
-            existing.owner;
-          const { preparationSequence, ...candidateOwner } = owner;
-          if (
-            JSON.stringify(existing.message) !== JSON.stringify(message) ||
-            JSON.stringify(existingOwner) !== JSON.stringify(candidateOwner) ||
-            (existingSequence !== undefined &&
-              existingSequence !== preparationSequence)
-          ) {
-            throw new Error("Turn-finished identity collision");
-          }
-          if (
-            existingSequence === undefined &&
-            preparationSequence !== undefined
-          ) {
-            existing.owner = { ...existing.owner, preparationSequence };
-            write(record);
-          }
-          return existing;
-        }
-        if (record.terminals.length >= MAX_PENDING_TERMINALS_PER_CONVERSATION) {
-          if (owner.connectionId === null) {
-            const oldestProcessTerminal = record.terminals.findIndex(
-              (terminal) => terminal.owner.connectionId === null,
-            );
-            if (oldestProcessTerminal >= 0) {
-              record.terminals.splice(oldestProcessTerminal, 1);
-            } else {
-              throw new TurnFinishedCapacityError();
-            }
-          } else {
-            throw new TurnFinishedCapacityError();
-          }
-        }
-        const terminal: PersistedTurnFinished = {
-          id: `turn_finished:${randomUUID()}`,
-          createdAt: Date.now(),
-          message,
-          owner,
-          requiredConsumerIds: [
-            ...new Set(message.terminal_consumer_ids ?? []),
-          ],
-          acknowledgedConsumerIds: [],
-        };
-        record.terminals.push(terminal);
-        write(record);
-        return terminal;
-      });
+      return files.transact(
+        agentId,
+        conversationId,
+        (rows) => putTerminal(rows, agentId, conversationId, message, owner),
+        companion,
+      );
     },
     claim(
       agentId: string | null,
       conversationId: string,
       id: string,
       connectionId: string,
+      token = claimantToken,
     ): PersistedTurnFinished | null {
-      return withRecordLock(agentId, conversationId, () => {
-        const record = readPrunedRecord(agentId, conversationId);
-        const terminal = record?.terminals.find(
-          (candidate) => candidate.id === id,
-        );
-        if (!record || !terminal) return null;
-        const claim = terminal.claim;
-        if (claim && Date.now() - claim.claimedAt < DELIVERY_CLAIM_MS) {
-          return null;
-        }
-        terminal.claim = {
-          token: claimantToken,
-          pid: process.pid,
-          connectionId,
-          claimedAt: Date.now(),
-        };
-        write(record);
-        return terminal;
-      });
+      return files.transact(agentId, conversationId, (rows) =>
+        claimTerminal(rows, id, connectionId, token),
+      );
     },
     releaseClaim(
       agentId: string | null,
       conversationId: string,
       id: string,
       connectionId: string,
+      token = claimantToken,
     ): void {
-      withRecordLock(agentId, conversationId, () => {
-        const record = readPrunedRecord(agentId, conversationId);
-        const terminal = record?.terminals.find(
-          (candidate) => candidate.id === id,
-        );
-        if (
-          !record ||
-          !terminal ||
-          terminal.claim?.token !== claimantToken ||
-          terminal.claim.connectionId !== connectionId
-        ) {
-          return;
-        }
-        delete terminal.claim;
-        write(record);
-      });
+      files.transact(agentId, conversationId, (rows) =>
+        releaseTerminalClaim(rows, id, connectionId, token),
+      );
     },
     acknowledge(
       agentId: string | null,
@@ -542,59 +260,19 @@ export function createTurnFinishedStore(
       connectionId: string,
       consumerId: string,
     ): boolean {
-      return withRecordLock(agentId, conversationId, () => {
-        const record = readPrunedRecord(agentId, conversationId);
-        if (!record) return false;
-        const terminal = record.terminals.find(
-          (candidate) => candidate.id === id,
-        );
-        if (
-          !terminal ||
-          terminal.claim?.connectionId !== connectionId ||
-          !terminal.requiredConsumerIds.includes(consumerId)
-        ) {
-          return false;
-        }
-        if (!terminal.acknowledgedConsumerIds.includes(consumerId)) {
-          terminal.acknowledgedConsumerIds.push(consumerId);
-        }
-        if (
-          terminal.requiredConsumerIds.some(
-            (required) => !terminal.acknowledgedConsumerIds.includes(required),
-          )
-        ) {
-          write(record);
-          return true;
-        }
-        record.terminals = record.terminals.filter(
-          (candidate) => candidate.id !== id,
-        );
-        if (record.terminals.length === 0) {
-          removeRecordFile(path(agentId, conversationId));
-        } else {
-          write(record);
-        }
-        return true;
-      });
+      return files.transact(agentId, conversationId, (rows) =>
+        acknowledgeTerminal(rows, id, connectionId, consumerId),
+      );
     },
     remove(agentId: string | null, conversationId: string, id: string): void {
-      withRecordLock(agentId, conversationId, () => {
-        const record = readPrunedRecord(agentId, conversationId);
-        if (!record) return;
-        record.terminals = record.terminals.filter(
-          (terminal) => terminal.id !== id,
-        );
-        if (record.terminals.length === 0) {
-          removeRecordFile(path(agentId, conversationId));
-        } else {
-          write(record);
-        }
-      });
+      files.transact(agentId, conversationId, (rows) =>
+        removeTerminal(rows, id),
+      );
     },
   };
 }
 
-const replayInFlight = new Set<string>();
+const replayInFlight = new WeakMap<object, Set<string>>();
 
 export type PreparedTurnFinished =
   | {
@@ -603,6 +281,32 @@ export type PreparedTurnFinished =
       terminal: PersistedTurnFinished;
     }
   | { kind: "ephemeral" };
+
+export async function sweepExpiredTurnFinished(
+  directory = defaultTurnFinishedDirectory(),
+  isCurrent = () => true,
+): Promise<void> {
+  const journal = turnJournalAt(directory);
+  if (journal) return journal.state.pruneTerminals();
+  let entries: Dir;
+  try {
+    entries = await opendir(directory);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  const store = createTurnFinishedStore(directory, { lockAttempts: 1 });
+  let visited = 0;
+  for await (const entry of entries) {
+    if (!isCurrent()) break;
+    if (entry.isFile() && entry.name.endsWith(".json")) {
+      const scope = decodeTurnFinishedScope(entry.name.slice(0, -5));
+      if (scope) store.read(...scope);
+    }
+    if (++visited % 16 === 0)
+      await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+}
 
 export function getTurnFinishedOwner(
   runtime: ConversationRuntime,
@@ -627,6 +331,7 @@ export function prepareTurnFinished(
   providedStore?: ReturnType<typeof createTurnFinishedStore>,
   providedOwner?: TurnFinishedOwner,
   persistWithoutConsumers = false,
+  companion?: JournalCompanion,
 ): PreparedTurnFinished {
   const owner = providedOwner ?? getTurnFinishedOwner(runtime);
   if (
@@ -646,6 +351,7 @@ export function prepareTurnFinished(
       runtime.conversationId,
       message,
       owner,
+      companion,
     ),
   };
 }
@@ -676,70 +382,113 @@ function isEligibleOwner(
   return true;
 }
 
-function sendClaimedTerminal(
+function enqueueTerminal(
   socket: ListenerTransport,
   runtime: ConversationRuntime,
   connectionId: string,
   terminal: PersistedTurnFinished,
-): OutboundMessageDelivery {
-  return emitProtocolV2Message(
-    socket,
-    runtime,
-    terminal.message,
-    {
-      agent_id: runtime.agentId,
-      conversation_id: runtime.conversationId,
-    },
-    toListenerConnection(connectionId),
-    true,
-    { idempotencyKey: terminal.id },
-  );
-}
-
-function observeDefiniteDrop(params: {
-  delivery: OutboundMessageDelivery;
-  store: ReturnType<typeof createTurnFinishedStore>;
-  runtime: ConversationRuntime;
-  terminal: PersistedTurnFinished;
-  connectionId: string;
-}): void {
-  if (params.delivery.receipts.length === 0) {
-    try {
-      params.store.releaseClaim(
-        params.runtime.agentId,
-        params.runtime.conversationId,
-        params.terminal.id,
-        params.connectionId,
-      );
-    } catch (error) {
-      debugWarn(
-        "recovery",
-        "Failed to release undelivered terminal claim",
-        error,
-      );
-    }
-    return;
+  store: ReturnType<typeof createTurnFinishedStore>,
+  interruptedStore?: TerminalAuthorityStore,
+): void {
+  const connection = runtime.listener.connections.get(connectionId);
+  if (!connection) return;
+  let pending = replayInFlight.get(connection);
+  if (!pending) {
+    pending = new Set();
+    replayInFlight.set(connection, pending);
   }
-  void Promise.all(
-    params.delivery.receipts.map((receipt) => receipt.settlement),
-  )
-    .then((settlements) => {
-      if (settlements.every((settlement) => settlement === "dropped")) {
-        params.store.releaseClaim(
-          params.runtime.agentId,
-          params.runtime.conversationId,
-          params.terminal.id,
-          params.connectionId,
-        );
-      }
-    })
-    .catch((error) => {
-      debugWarn(
-        "recovery",
-        "Failed to reconcile terminal delivery claim",
-        error,
+  if (pending.has(terminal.id)) return;
+  pending.add(terminal.id);
+  let claimed = false;
+  const state = runtime.listener.acceptedInputDispositionLedger?.journal?.store;
+  const token = state ? randomUUID() : undefined;
+  try {
+    if (state) {
+      claimed = !!store.claim(
+        runtime.agentId,
+        runtime.conversationId,
+        terminal.id,
+        connectionId,
+        token,
       );
-    });
+      if (!claimed) {
+        pending.delete(terminal.id);
+        return;
+      }
+    }
+    const delivery = emitProtocolV2Message(
+      socket,
+      runtime,
+      terminal.message,
+      { agent_id: runtime.agentId, conversation_id: runtime.conversationId },
+      toListenerConnection(connectionId),
+      true,
+      {
+        idempotencyKey: terminal.id,
+        ready: pendingTurnCommit(state, runtime),
+        claim: () => {
+          if (!isEligibleOwner(runtime, terminal, connectionId)) return false;
+          if (
+            terminal.owner.recoveryLineageId &&
+            terminalAuthorityStatus(
+              runtime,
+              terminal,
+              store.read(runtime.agentId, runtime.conversationId)?.terminals,
+              interruptedStore,
+            ) !== "current"
+          )
+            return false;
+          if (state) {
+            state.assertReadable();
+            return (
+              runtime.listener.connections.get(connectionId) === connection &&
+              store
+                .read(runtime.agentId, runtime.conversationId)
+                ?.terminals.find((t) => t.id === terminal.id)?.claim?.token ===
+                token
+            );
+          }
+          claimed = !!store.claim(
+            runtime.agentId,
+            runtime.conversationId,
+            terminal.id,
+            connectionId,
+          );
+          return claimed;
+        },
+      },
+    );
+    void Promise.all(delivery.receipts.map((r) => r.settlement))
+      .then((results) => {
+        if (claimed && !results.includes("sent"))
+          store.releaseClaim(
+            runtime.agentId,
+            runtime.conversationId,
+            terminal.id,
+            connectionId,
+            token,
+          );
+      })
+      .catch((error) =>
+        debugWarn(
+          "recovery",
+          "Failed to reconcile terminal delivery claim",
+          error,
+        ),
+      )
+      .finally(() => pending.delete(terminal.id));
+  } catch (error) {
+    pending.delete(terminal.id);
+    if (claimed)
+      store.releaseClaim(
+        runtime.agentId,
+        runtime.conversationId,
+        terminal.id,
+        connectionId,
+        token,
+      );
+    throw error;
+  }
 }
 
 export function emitDurableTurnFinished(
@@ -760,6 +509,13 @@ export function emitDurableTurnFinished(
         conversation_id: runtime.conversationId,
       },
       routing,
+      true,
+      {
+        ready: pendingTurnCommit(
+          runtime.listener.acceptedInputDispositionLedger?.journal?.store,
+          runtime,
+        ),
+      },
     );
     return;
   }
@@ -780,21 +536,7 @@ export function emitDurableTurnFinished(
   }
   const ownerId = prepared.terminal.owner.connectionId;
   if (!ownerId || !isEligibleOwner(runtime, prepared.terminal, ownerId)) return;
-  const claimed = prepared.store.claim(
-    runtime.agentId,
-    runtime.conversationId,
-    prepared.terminal.id,
-    ownerId,
-  );
-  if (claimed) {
-    observeDefiniteDrop({
-      delivery: sendClaimedTerminal(socket, runtime, ownerId, claimed),
-      store: prepared.store,
-      runtime,
-      terminal: claimed,
-      connectionId: ownerId,
-    });
-  }
+  enqueueTerminal(socket, runtime, ownerId, prepared.terminal, prepared.store);
 }
 
 export function replayPendingTurnFinishedToConnection(
@@ -829,32 +571,14 @@ export function replayPendingTurnFinishedToConnection(
       continue;
     }
     if (!isEligibleOwner(runtime, terminal, connectionId)) continue;
-    const inFlightKey = JSON.stringify([
-      runtime.agentId,
-      runtime.conversationId,
-      terminal.id,
+    enqueueTerminal(
+      socket,
+      runtime,
       connectionId,
-    ]);
-    if (replayInFlight.has(inFlightKey)) continue;
-    const claimed = store.claim(
-      runtime.agentId,
-      runtime.conversationId,
-      terminal.id,
-      connectionId,
+      terminal,
+      store,
+      interruptedStore,
     );
-    if (!claimed) continue;
-    replayInFlight.add(inFlightKey);
-    try {
-      observeDefiniteDrop({
-        delivery: sendClaimedTerminal(socket, runtime, connectionId, claimed),
-        store,
-        runtime,
-        terminal: claimed,
-        connectionId,
-      });
-    } finally {
-      replayInFlight.delete(inFlightKey);
-    }
   }
 }
 

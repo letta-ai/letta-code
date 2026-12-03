@@ -1,25 +1,20 @@
 import {
-  type BackgroundProcess,
-  type BackgroundRuntimeScope,
-  type BackgroundTask,
   backgroundProcesses,
+  backgroundScopeKey,
   backgroundTasks,
 } from "@/tools/impl/process_manager";
 import { getWorkflowExecution } from "@/tools/workflow/execution-registry";
 import type { BackgroundProcessSummary } from "@/types/protocol_v2";
 
-function belongsToRuntime(
-  entry: BackgroundProcess | BackgroundTask,
-  runtimeScope: Omit<BackgroundRuntimeScope, "agentId"> & {
-    agentId: string | null;
-  },
-): boolean {
-  return (
-    entry.runtimeScope?.conversationId === runtimeScope.conversationId &&
-    (runtimeScope.agentId === null ||
-      entry.runtimeScope.agentId === runtimeScope.agentId)
-  );
-}
+const snapshots = new WeakMap<
+  object,
+  {
+    tasks: object;
+    processRevision: number;
+    taskRevision: number;
+    value: BackgroundProcessSummary[];
+  }
+>();
 
 function isNonPersistentMonitor(process: BackgroundProcessSummary): boolean {
   return process.kind === "monitor" && process.persistent !== true;
@@ -45,10 +40,26 @@ export function buildBackgroundProcessSnapshot(
   conversationId = "default",
 ): BackgroundProcessSummary[] {
   if (agentId === null && conversationId === "default") return [];
-  const runtimeScope =
-    agentId === undefined ? undefined : { agentId, conversationId };
+  const key =
+    agentId === undefined ? null : backgroundScopeKey(agentId, conversationId);
+  const processes = key ? backgroundProcesses.group(key) : backgroundProcesses;
+  const tasks = key ? backgroundTasks.group(key) : backgroundTasks;
+  const processRevision = key
+    ? backgroundProcesses.groupRevision(key)
+    : backgroundProcesses.revision;
+  const taskRevision = key
+    ? backgroundTasks.groupRevision(key)
+    : backgroundTasks.revision;
+  const owner = processes.size ? processes : tasks;
+  const previous = snapshots.get(owner);
+  if (
+    previous?.tasks === tasks &&
+    previous.processRevision === processRevision &&
+    previous.taskRevision === taskRevision
+  )
+    return previous.value;
   const bashProcesses: BackgroundProcessSummary[] = Array.from(
-    backgroundProcesses.entries(),
+    processes.entries(),
   )
     .filter(
       ([processId, proc]) =>
@@ -56,8 +67,7 @@ export function buildBackgroundProcessSnapshot(
         proc.kind !== "workflow" &&
         proc.kind !== "tool" &&
         !processId.startsWith("code_mode_") &&
-        proc.status === "running" &&
-        (!runtimeScope || belongsToRuntime(proc, runtimeScope)),
+        proc.status === "running",
     )
     .map(([processId, proc]) => ({
       process_id: processId,
@@ -69,14 +79,9 @@ export function buildBackgroundProcessSnapshot(
     }));
 
   const monitorProcesses: BackgroundProcessSummary[] = Array.from(
-    backgroundProcesses.entries(),
+    processes.entries(),
   )
-    .filter(
-      ([, proc]) =>
-        proc.kind === "monitor" &&
-        proc.status === "running" &&
-        (!runtimeScope || belongsToRuntime(proc, runtimeScope)),
-    )
+    .filter(([, proc]) => proc.kind === "monitor" && proc.status === "running")
     .map(([processId, proc]) => ({
       process_id: processId,
       kind: "monitor",
@@ -88,14 +93,9 @@ export function buildBackgroundProcessSnapshot(
     }));
 
   const workflowProcesses: BackgroundProcessSummary[] = Array.from(
-    backgroundProcesses.entries(),
+    processes.entries(),
   )
-    .filter(
-      ([, proc]) =>
-        proc.kind === "workflow" &&
-        proc.status === "running" &&
-        (!runtimeScope || belongsToRuntime(proc, runtimeScope)),
-    )
+    .filter(([, proc]) => proc.kind === "workflow" && proc.status === "running")
     .map(([processId, proc]): BackgroundProcessSummary => {
       const execution = getWorkflowExecution(processId);
       return {
@@ -131,14 +131,8 @@ export function buildBackgroundProcessSnapshot(
       };
     });
 
-  const taskProcesses: BackgroundProcessSummary[] = Array.from(
-    backgroundTasks.entries(),
-  )
-    .filter(
-      ([, task]) =>
-        task.status === "running" &&
-        (!runtimeScope || belongsToRuntime(task, runtimeScope)),
-    )
+  const taskProcesses: BackgroundProcessSummary[] = Array.from(tasks.entries())
+    .filter(([, task]) => task.status === "running")
     .map(([processId, task]) => ({
       process_id: processId,
       kind: "agent_task",
@@ -150,7 +144,7 @@ export function buildBackgroundProcessSnapshot(
       ...(task.error ? { error: task.error } : {}),
     }));
 
-  return [
+  const value = [
     ...bashProcesses,
     ...monitorProcesses,
     ...workflowProcesses,
@@ -160,4 +154,6 @@ export function buildBackgroundProcessSnapshot(
     const bStart = b.started_at_ms ?? 0;
     return bStart - aStart;
   });
+  snapshots.set(owner, { tasks, processRevision, taskRevision, value });
+  return value;
 }

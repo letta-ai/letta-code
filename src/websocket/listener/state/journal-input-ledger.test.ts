@@ -658,6 +658,7 @@ test("aborting a dequeue during sync keeps original inputs, order, and attributi
   try {
     await entered.promise;
     expect(getInputDisposition(runtime, identity)).toBe("started");
+    expect(store.read("turns", runtime.key)?.value).toBeString();
     expect(runtime.queueRuntime.peek()).toEqual(original);
     runtime.turnLifecycle.requestCancellation({ cause: "explicit_user" });
     expect((await prepareCommittedQueuedTurn(runtime))()).toBeNull();
@@ -667,6 +668,7 @@ test("aborting a dequeue during sync keeps original inputs, order, and attributi
   expect((await gate)()).toBeNull();
   await store.durable(store.scopeTicket(runtime.key));
   expect(getInputDisposition(runtime, identity)).toBe("queued");
+  expect(store.read("turns", runtime.key)).toBeUndefined();
   expect(runtime.queueRuntime.peek()).toEqual(original);
   expect(runtime.queuedMessagesByItemId.get(original[0]?.id ?? "")).toBe(
     incoming,

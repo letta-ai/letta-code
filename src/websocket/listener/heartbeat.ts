@@ -1,5 +1,6 @@
 import type WebSocket from "ws";
 import { isDebugEnabled } from "@/utils/debug";
+import { findListenerConnectionByTransport } from "./connection";
 import {
   LISTENER_HEARTBEAT_INTERVAL_MS,
   LISTENER_PONG_TIMEOUT_MS,
@@ -10,6 +11,7 @@ import {
   type ListenerTransport,
 } from "./transport";
 import type { ListenerRuntime } from "./types";
+import { sendWirePayload } from "./wire-payload";
 
 type ReportListenerError = (
   errorType: string,
@@ -73,14 +75,12 @@ function getCurrentStreamTransport(
   runtime: ListenerRuntime,
   controlTransport: ListenerTransport,
 ): ListenerTransport | null {
-  for (const connection of runtime.connections.values()) {
-    if (connection.writer !== controlTransport) continue;
-    const streamTransport = connection.streamWriter;
-    if (streamTransport && streamTransport !== controlTransport) {
-      return streamTransport;
-    }
-  }
-  return null;
+  const connection = findListenerConnectionByTransport(
+    runtime,
+    controlTransport,
+  );
+  const stream = connection?.streamWriter;
+  return stream && stream !== controlTransport ? stream : null;
 }
 
 export function startConnectionHeartbeat(
@@ -125,8 +125,10 @@ function sendHeartbeatPing(
     return false;
   }
   try {
-    transport.send(JSON.stringify({ type: "ping" }));
-    return true;
+    return sendWirePayload(transport, '{"type":"ping"}', "ping", {
+      onError: (error) =>
+        report("listener_ping_send_failed", error, "listener_heartbeat"),
+    }).sent;
   } catch (error) {
     report("listener_ping_send_failed", error, "listener_heartbeat");
     if (isDebugEnabled()) {
