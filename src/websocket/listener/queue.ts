@@ -24,6 +24,7 @@ import {
 } from "./connection";
 import { getInboundImageFailureMode, hasImageContent } from "./image-policy";
 import { getInboundClientMessageIds } from "./inbound-queue";
+import { runDetachedListenerTask } from "./listener-task";
 import {
   emitDequeuedUserMessage,
   emitLoopStatusUpdate,
@@ -172,7 +173,9 @@ function buildQueuedTurnMessage(
       : undefined;
   if (distinctOriginatorVotes.size > 1) {
     for (const id of messageOriginatorIds) {
-      retireMcpOriginatorTokenOnMixedMerge(id);
+      runDetachedListenerTask("retire_mcp_originator_on_mixed_merge", () =>
+        retireMcpOriginatorTokenOnMixedMerge(id),
+      );
     }
   }
   const cronOccurrenceIds = batch.items.flatMap((item) =>

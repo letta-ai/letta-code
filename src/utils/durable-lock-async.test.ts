@@ -1,8 +1,16 @@
-import { expect, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  spyOn,
+  test,
+} from "bun:test";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { acquireDurableFileLock } from "./durable-lock-async";
+import { acquireDurableFileLock, publishFile } from "./durable-lock-async";
 
 test("an EBUSY cleaning a private candidate leaves a releasable canonical lock", async () => {
   const dir = await fs.mkdtemp(join(tmpdir(), "durable-owner-"));
@@ -27,4 +35,85 @@ test("an EBUSY cleaning a private candidate leaves a releasable canonical lock",
     cleanup.mockRestore();
     await original(dir, { recursive: true, force: true });
   }
+});
+
+describe("atomic file replacement", () => {
+  let dir: string;
+  let path: string;
+
+  beforeEach(async () => {
+    dir = await fs.mkdtemp(join(tmpdir(), "durable-publish-"));
+    path = join(dir, "records");
+    await fs.writeFile(path, "original");
+  });
+
+  afterEach(async () => {
+    await fs.rm(dir, { recursive: true, force: true });
+  });
+
+  function sharingError(code: string) {
+    return Object.assign(new Error("File is in use"), { code });
+  }
+
+  test("Windows sharing violations leave the old generation visible until rename succeeds", async () => {
+    const renameFile = mock(fs.rename)
+      .mockRejectedValueOnce(sharingError("EPERM"))
+      .mockRejectedValueOnce(sharingError("EBUSY"))
+      .mockRejectedValueOnce(sharingError("EACCES"));
+    const observed: string[] = [];
+    await publishFile(
+      path,
+      "replacement",
+      0o600,
+      {
+        directory: dir,
+        async assertOwner() {
+          observed.push(await fs.readFile(path, "utf8"));
+        },
+      },
+      { platform: "win32", renameFile },
+    );
+    expect(observed).toEqual(Array(4).fill("original"));
+    expect(await fs.readFile(path, "utf8")).toBe("replacement");
+  });
+
+  test("ownership loss during retry prevents replacement and cleans up the staged file", async () => {
+    const lost = new Error("Cron lock ownership changed");
+    const assertOwner = mock(async (): Promise<void> => {
+      throw lost;
+    }).mockResolvedValueOnce(undefined);
+    const renameFile = mock(fs.rename).mockRejectedValueOnce(
+      sharingError("EPERM"),
+    );
+    const removeFile = mock(fs.rm).mockRejectedValueOnce(sharingError("EBUSY"));
+    await expect(
+      publishFile(
+        path,
+        "stale",
+        0o600,
+        { directory: dir, assertOwner },
+        { platform: "win32", renameFile, removeFile },
+      ),
+    ).rejects.toBe(lost);
+    expect(renameFile).toHaveBeenCalledTimes(1);
+    expect(await fs.readFile(path, "utf8")).toBe("original");
+    expect(await fs.readdir(dir)).toEqual(["records"]);
+  });
+
+  test.each(["win32", "linux"] as const)(
+    "a persistent EACCES on %s reports the rename error and preserves the destination",
+    async (platform) => {
+      const denied = sharingError("EACCES");
+      const renameFile = mock(fs.rename).mockRejectedValue(denied);
+      await expect(
+        publishFile(path, "unpublished", 0o600, undefined, {
+          platform,
+          renameFile,
+        }),
+      ).rejects.toBe(denied);
+      expect(renameFile).toHaveBeenCalledTimes(platform === "win32" ? 10 : 1);
+      expect(await fs.readFile(path, "utf8")).toBe("original");
+      expect(await fs.readdir(dir)).toEqual(["records"]);
+    },
+  );
 });
