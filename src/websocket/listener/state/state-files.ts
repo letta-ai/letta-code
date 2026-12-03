@@ -10,6 +10,7 @@ import {
   rm,
 } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 
 import { inputDispositionPersistentPath } from "@/websocket/listener/input-disposition-path";
 
@@ -45,8 +46,25 @@ export async function installExclusive(
 export async function replaceFile(
   source: string,
   target: string,
+  platform = process.platform,
+  move: (source: string, target: string) => Promise<void> = rename,
 ): Promise<void> {
-  await rename(source, target);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await move(source, target);
+      break;
+    } catch (error) {
+      if (
+        platform !== "win32" ||
+        attempt >= 7 ||
+        !["EPERM", "EBUSY", "EACCES"].includes(
+          (error as NodeJS.ErrnoException)?.code ?? "",
+        )
+      )
+        throw error;
+      await delay(10 * 2 ** attempt);
+    }
+  }
   await syncPublication(target);
 }
 
