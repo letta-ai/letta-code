@@ -116,7 +116,7 @@ Which tools a non-fork subagent can use depends on the `tools` and `disallowedTo
 
 * **Neither field set**: the subagent inherits every [tool available to subagents](https://code.claude.com/docs/en/sub-agents.md#available-tools).
 * **`tools` only**: the subagent gets the listed tools. With [`memory`](https://code.claude.com/docs/en/sub-agents#enable-persistent-memory) enabled, it also gets Read, Write, and Edit.
-* **`disallowedTools` only**: the subagent gets every parent tool except the listed ones.
+* **`disallowedTools` only**: the subagent can't use the listed tools.
 * **Both set**: `disallowedTools` takes precedence. A tool listed in both is removed.
 
 In every case, the resolved set is limited to the [tools available to subagents](https://code.claude.com/docs/en/sub-agents.md#available-tools): a tool that isn't available to subagents is never granted, even when listed in `tools`. Where the conditions in the `SubagentHandback` tools-table entry hold, Claude Code also gives the subagent that tool, even if you leave it out of `tools` or list it in `disallowedTools`.
@@ -703,7 +703,7 @@ To apply a `WebFetch` rule to your organization, put it in [managed settings](ht
 
 ### Fix unexpected WebFetch prompts and denials
 
-If a fetch is blocked or denied, or you see a permission prompt you didn't expect or none at all, find what you see in the first column.
+The following table has fixes for a fetch that's blocked or denied, and for a permission prompt you didn't expect or didn't get.
 
 | Symptom | Fix |
 | :- | :- |
@@ -717,7 +717,7 @@ If a fetch is blocked or denied, or you see a permission prompt you didn't expec
 
 ### Fix a failed WebFetch request
 
-If Claude says it couldn't fetch a page, find what happened in the first column.
+These fixes cover cases where Claude says it couldn't fetch a page.
 
 | Symptom | Fix |
 | :- | :- |

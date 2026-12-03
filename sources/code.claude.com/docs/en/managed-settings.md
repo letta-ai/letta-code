@@ -59,7 +59,7 @@ When more than one mechanism delivers a policy to the same machine, Claude Code 
 
 The MDM and file rows are together called endpoint-managed settings, because the policy is stored on the developer's device, as opposed to the server-managed row, where Claude Code fetches it.
 
-Pick a mechanism by how you already manage devices, using the table below.
+The following table compares the mechanisms by how you deliver them, when Claude Code reads them, and when each one fits:
 
 | Mechanism | How you deliver it | When Claude Code reads it | Use it when |
 | :- | :- | :- | :- |
