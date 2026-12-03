@@ -107,6 +107,7 @@ export async function registerWithCloud(
         supportsPairedListenerGenerations: true,
         supported_commands: SUPPORTED_REMOTE_COMMANDS,
         launch_subagent_notify_caller: true,
+        launch_subagent_reasoning_effort: true,
         subagent_message: true,
         external_fork_context: true,
         supportsComputerLinkCredentialBootstrap: opts.onCredentialBootstrap
