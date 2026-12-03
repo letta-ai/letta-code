@@ -63,6 +63,31 @@ async function waitFor<T>(
   throw new Error(`Timed out waiting for ${description}`);
 }
 
+function parseWorkerLog(text: string) {
+  return text
+    .split("\n")
+    .slice(0, -1)
+    .filter(Boolean)
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          event: string;
+          resume?: string;
+          prompt?: string;
+        },
+    );
+}
+
+test("reads complete worker log records while the next append is in progress", () => {
+  const started = { event: "started" };
+  const partial = `${JSON.stringify(started)}\n{"event":"prompt","prompt":"work`;
+  expect(parseWorkerLog(partial)).toEqual([started]);
+  expect(parseWorkerLog(`${partial}"}\n`)).toEqual([
+    started,
+    { event: "prompt", prompt: "work" },
+  ]);
+});
+
 const fakeClaude = String.raw`#!/usr/bin/env bun
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -255,11 +280,7 @@ test.skipIf(process.platform === "win32")(
     ).toBeDefined();
 
     const initialPrompt = await waitFor(async () => {
-      const records = (await readFile(logPath, "utf8"))
-        .trim()
-        .split("\n")
-        .filter(Boolean)
-        .map((line) => JSON.parse(line) as { event: string; prompt?: string });
+      const records = parseWorkerLog(await readFile(logPath, "utf8"));
       return records.find((entry) => entry.event === "prompt")?.prompt;
     }, "initial worker prompt");
     expect(initialPrompt).toContain("initial assignment");
@@ -287,10 +308,7 @@ test.skipIf(process.platform === "win32")(
       "steered completion snapshot",
     );
     const steeredLog = await waitFor(async () => {
-      const records = (await readFile(logPath, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line) as { event: string; prompt?: string });
+      const records = parseWorkerLog(await readFile(logPath, "utf8"));
       return records.some((entry) => entry.event === "interrupt") &&
         records.some(
           (entry) =>
@@ -331,17 +349,7 @@ test.skipIf(process.platform === "win32")(
     });
     expect(resumed).toMatchObject({ success: true, delivery: "resumed" });
     await waitFor(async () => {
-      const records = (await readFile(logPath, "utf8"))
-        .trim()
-        .split("\n")
-        .map(
-          (line) =>
-            JSON.parse(line) as {
-              event: string;
-              resume?: string;
-              prompt?: string;
-            },
-        );
+      const records = parseWorkerLog(await readFile(logPath, "utf8"));
       const resumeStart = records.findIndex(
         (entry) =>
           entry.event === "started" && entry.resume === bareAgentId.slice(7),
