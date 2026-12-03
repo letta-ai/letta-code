@@ -32,6 +32,7 @@ import type {
 } from "@/types/protocol_v2";
 import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
 import { debugLog, debugWarn } from "@/utils/debug";
+import { publishCommittedQueue } from "@/websocket/listener/state/input-output";
 import {
   buildBackgroundProcessSnapshot,
   countNonPersistentMonitors,
@@ -64,6 +65,7 @@ import {
 } from "./protocol-outbound-routing";
 import {
   getConversationRuntime,
+  getConversationRuntimeKey,
   getPendingControlRequests,
   hasInterruptedCacheForScope,
   safeEmitWsEvent,
@@ -582,7 +584,18 @@ export function emitQueueUpdate(
     queue: buildQueueSnapshot(runtime, resolvedScope),
     removed: [...removed],
   };
-  emitProtocolV2Message(socket, runtime, message, resolvedScope, routing);
+  const emit = () => {
+    emitProtocolV2Message(socket, runtime, message, resolvedScope, routing);
+  };
+  if (!listener.acceptedInputDispositionLedger?.journal) {
+    emit();
+    return;
+  }
+  const key = getConversationRuntimeKey(
+    resolvedScope.agent_id,
+    resolvedScope.conversation_id,
+  );
+  publishCommittedQueue(listener, key, routing, emit);
 }
 
 function isTextContentPart(

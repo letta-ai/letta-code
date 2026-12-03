@@ -1,7 +1,12 @@
 import type { InputTeleportContinuePayload } from "@/types/teleport-protocol";
+import {
+  afterInputCommit,
+  waitForOutput,
+} from "@/websocket/listener/state/input-output";
 import { getOrCreateProcessTransport } from "./connection";
 import {
-  commitInputDisposition,
+  commitAdmittedInput,
+  type commitInputDisposition,
   reserveInputDisposition,
   teleportInputIdentity,
 } from "./input-disposition";
@@ -45,7 +50,7 @@ export function admitTeleportContinueInput(params: {
   ) => void;
   processIncomingMessage: typeof handleIncomingMessage;
   commitDisposition?: typeof commitInputDisposition;
-}): void {
+}): void | Promise<void> {
   const {
     listener,
     scopedRuntime,
@@ -71,13 +76,17 @@ export function admitTeleportContinueInput(params: {
     teleportInputIdentity(teleportId),
   );
   if (admission.kind === "duplicate") {
-    acknowledgeInput(true, undefined, admission.disposition, "refresh", () =>
-      hasLiveAcceptedInputOwnerWithOriginatorRetirement(
-        scopedRuntime,
-        teleportInputIdentity(teleportId),
-      ),
+    return acknowledgeInput(
+      true,
+      undefined,
+      admission.disposition,
+      "refresh",
+      () =>
+        hasLiveAcceptedInputOwnerWithOriginatorRetirement(
+          scopedRuntime,
+          teleportInputIdentity(teleportId),
+        ),
     );
-    return;
   }
   if (admission.kind === "full") {
     acknowledgeInput(
@@ -123,34 +132,44 @@ export function admitTeleportContinueInput(params: {
           }
         : {}),
     };
-    if (
-      !(params.commitDisposition ?? commitInputDisposition)(
-        scopedRuntime,
-        reservation,
-        "started",
-        {
-          incoming: continuationInput,
-        },
-      )
-    ) {
-      rollbackInputDisposition(scopedRuntime, reservation);
-      acknowledgeInput(
-        false,
-        "Stable input disposition could not be persisted",
-      );
-      return;
-    }
-    clearExpectedInboundTeleport(scopedRuntime);
-    acknowledgeInput(true, undefined, "started", "refresh");
-    params.runDetachedListenerTask("teleport_continue", async () => {
-      await params.processIncomingMessage(
-        continuationInput,
-        getOrCreateProcessTransport(listener),
-        scopedRuntime,
-        params.onStatusChange,
-        connectionId,
-      );
-    });
+    const pending = commitAdmittedInput(
+      scopedRuntime,
+      reservation,
+      "started",
+      { incoming: continuationInput },
+      params.commitDisposition,
+    );
+    const finish = (committed: boolean): void | Promise<void> => {
+      if (!committed) {
+        rollbackInputDisposition(scopedRuntime, reservation);
+        acknowledgeInput(
+          false,
+          "Stable input disposition could not be persisted",
+        );
+        return;
+      }
+      return afterInputCommit(listener, scopedRuntime.key, () => {
+        clearExpectedInboundTeleport(scopedRuntime);
+        const ack = waitForOutput(
+          acknowledgeInput(true, undefined, "started", "refresh"),
+        );
+        params.runDetachedListenerTask("teleport_continue", async () => {
+          if (ack) await ack;
+          if (listener.intentionallyClosed) return;
+          await params.processIncomingMessage(
+            continuationInput,
+            getOrCreateProcessTransport(listener),
+            scopedRuntime,
+            params.onStatusChange,
+            connectionId,
+          );
+        });
+        return ack;
+      });
+    };
+    return typeof pending === "boolean"
+      ? finish(pending)
+      : pending.then(finish);
   } catch (error) {
     rollbackInputDisposition(scopedRuntime, reservation);
     throw error;

@@ -16,8 +16,10 @@ import {
   getStoredClientPreferences,
   normalizeClientPreferences,
 } from "@/tools/client-preferences";
+import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
 import { debugWarn } from "@/utils/debug";
 import { getListenerBlockedReason } from "@/websocket/helpers/listener-queue-adapter";
+import { ordinaryInputIdentity } from "@/websocket/listener/input-disposition";
 import {
   getOrCreateProcessTransport,
   getSubscribedListenerConnections,
@@ -45,6 +47,29 @@ import type {
   StartListenerOptions,
 } from "./types";
 
+export function itemIdentities(
+  runtime: ConversationRuntime,
+  items: readonly QueueItem[],
+) {
+  return items.flatMap((item) => {
+    const identities = runtime.queuedMessagesByItemId.get(
+      item.id,
+    )?.durableInputIdentities;
+    if (identities?.length) return [...identities];
+    const fallback = ordinaryInputIdentity(item.clientMessageId);
+    return fallback ? [fallback] : [];
+  });
+}
+export function queueRemovalTransition(
+  item: QueueItem,
+  disposition: QueueRemovalTransition["disposition"],
+): QueueRemovalTransition {
+  return {
+    client_message_id: item.clientMessageId ?? `cm-${item.id}`,
+    disposition,
+    source: item.source,
+  };
+}
 export function getQueueItemScope(item?: QueueItem | null): {
   agent_id?: string;
   conversation_id?: string;
@@ -383,6 +408,25 @@ export function consumeQueuedTurn(
   };
 }
 
+export async function consumeCommittedQueuedTurn(
+  runtime: ConversationRuntime,
+  options?: { continuation?: boolean },
+): Promise<ReturnType<typeof consumeQueuedTurn>> {
+  const lease = runtime.turnLifecycle.currentLease;
+  const batch = consumeQueuedTurn(runtime, options);
+  const store = runtime.listener.acceptedInputDispositionLedger?.journal?.store;
+  if (batch && store) {
+    await store.durable(store.scopeTicket(runtime.key));
+    if (
+      runtime.listener.intentionallyClosed ||
+      runtime.turnLifecycle.currentLease !== lease ||
+      lease?.signal.aborted
+    )
+      return null;
+  }
+  return batch;
+}
+
 function computeListenerQueueBlockedReason(
   runtime: ConversationRuntime,
 ): QueueBlockedReason | null {
@@ -532,7 +576,10 @@ async function drainQueuedMessages(
         return;
       }
 
-      const consumedQueuedTurn = consumeQueuedTurn(runtime);
+      const consumedQueuedTurn = runtime.listener.acceptedInputDispositionLedger
+        ?.journal
+        ? await consumeCommittedQueuedTurn(runtime)
+        : consumeQueuedTurn(runtime);
       if (!consumedQueuedTurn) {
         return;
       }

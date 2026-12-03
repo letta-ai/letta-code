@@ -17,6 +17,11 @@ import { loadTools } from "@/tools/manager";
 import { isDebugEnabled } from "@/utils/debug";
 import { sealStartupLogs } from "@/utils/startup-log-boundary";
 import {
+  closeInputJournal,
+  initializeInputJournal,
+} from "@/websocket/listener/state/input-journal-runtime";
+import { bindJournalExecutor } from "@/websocket/listener/state/journal-executors";
+import {
   killAllTerminals,
   killListenerConnectionTerminals,
 } from "@/websocket/terminal-handler";
@@ -212,6 +217,7 @@ export function stopRuntime(
   suppressCallbacks: boolean,
 ): void {
   runtime.intentionallyClosed = true;
+  closeInputJournal(runtime);
   clearMcpOriginatorTokens();
   disposeBrowserDeviceMcpOAuthOperationsForRuntime(runtime);
   clearPreparedTerminalPromotionTimers(runtime);
@@ -260,6 +266,15 @@ export async function startConnectedListenerRuntime(
   if (runtime !== getActiveRuntime() || runtime.intentionallyClosed) return;
   const startupConnection = runtime.connections.get(opts.connectionId);
   if (!startupConnection || startupConnection.writer !== transport) return;
+  const opening = initializeInputJournal(runtime);
+  if (opening) {
+    await opening;
+    if (
+      runtime.intentionallyClosed ||
+      runtime.connections.get(opts.connectionId) !== startupConnection
+    )
+      return;
+  }
   sealStartupLogs();
   installExternalToolBridge(runtime);
   const shouldStartCronScheduler =
@@ -271,8 +286,8 @@ export async function startConnectedListenerRuntime(
         ? "_ws_open"
         : "_local_open",
   });
-  runtime.promotePreparedInputTerminals = () =>
-    promotePreparedInputTerminalsSafely(runtime);
+  runtime.promotePreparedInputTerminals = (scope) =>
+    promotePreparedInputTerminalsSafely(runtime, scope);
   const restoreQueuedInputs =
     options.restoreDurableQueuedInputs ?? restoreDurableQueuedInputs;
   runtime.restoreDurableQueuedInputs = () =>
@@ -412,7 +427,10 @@ export async function attachOpenListenerSocket(
   const fileCommandSession = createFileCommandSession({
     socket,
     safeSocketSend,
-    runDetachedListenerTask,
+    runDetachedListenerTask: bindJournalExecutor(
+      runtime,
+      runDetachedListenerTask,
+    ),
   });
 
   installExternalToolBridge(runtime);
@@ -721,7 +739,10 @@ async function connectWithRetry(
   const fileCommandSession = createFileCommandSession({
     socket,
     safeSocketSend,
-    runDetachedListenerTask,
+    runDetachedListenerTask: bindJournalExecutor(
+      runtime,
+      runDetachedListenerTask,
+    ),
   });
 
   runtime.socket = socket;

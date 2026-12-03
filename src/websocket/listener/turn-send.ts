@@ -13,12 +13,15 @@ import {
 import { getRetryStatusMessage } from "@/cli/helpers/error-formatter";
 import type { StopReasonType } from "@/types/protocol_v2";
 import {
+  consumeCommittedQueuedTurn,
+  consumeQueuedTurn,
+} from "@/websocket/listener/queue";
+import {
   CLOUD_API_DEPLOYMENT_RECOVERY_MAX_ATTEMPTS,
   LLM_API_ERROR_MAX_RETRIES,
 } from "./constants";
 import { appendQueuedTurnToInput } from "./continuation-input";
 import { emitDequeuedUserMessage } from "./protocol-outbound";
-import { consumeQueuedTurn } from "./queue";
 import { emitRecoverableRetryNotice } from "./recoverable-notices";
 import {
   finalizeHandledRecoveryTurn,
@@ -205,7 +208,10 @@ export async function sendPostStopRetry(
   const consumed =
     params.deploymentInterrupted || params.noCoalesce
       ? null
-      : consumeQueuedTurn(runtime, { continuation: true });
+      : runtime.listener.acceptedInputDispositionLedger?.journal
+        ? await consumeCommittedQueuedTurn(runtime, { continuation: true })
+        : consumeQueuedTurn(runtime, { continuation: true });
+  if (params.finishIfInterrupted(runId)) return { kind: "interrupted" };
   if (consumed) {
     const { dequeuedBatch, queuedTurn } = consumed;
     queuedTurn.messages = ensureTurnInputMessageOtids(queuedTurn.messages);

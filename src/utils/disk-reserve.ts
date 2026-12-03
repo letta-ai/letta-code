@@ -7,6 +7,7 @@ import {
   unlinkSync,
   writeSync,
 } from "node:fs";
+import { stat, unlink } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isManagedCloudRuntime } from "@/managed-cloud-runtime";
 
@@ -33,6 +34,23 @@ export class DiskReserve {
     try {
       if (device(writePath) !== device(this.path)) return false;
       unlinkSync(this.path);
+      try {
+        this.notify();
+      } catch {}
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async releaseAsync(writePath: string): Promise<boolean> {
+    try {
+      const [target, reserve] = await Promise.all([
+        stat(writePath),
+        stat(this.path),
+      ]);
+      if (target.dev !== reserve.dev) return false;
+      await unlink(this.path);
       try {
         this.notify();
       } catch {}
@@ -118,4 +136,16 @@ export function withDiskReserveRetry<T>(path: string, operation: () => T): T {
     }
     throw error;
   }
+}
+
+export async function releaseDiskReserveOnFull(
+  path: string,
+  error: unknown,
+): Promise<boolean> {
+  if (
+    !isManagedCloudRuntime() ||
+    (error as NodeJS.ErrnoException | null)?.code !== "ENOSPC"
+  )
+    return false;
+  return (await activeReserve?.releaseAsync(path)) ?? false;
 }

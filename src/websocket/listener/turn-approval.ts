@@ -16,6 +16,10 @@ import type {
 import { debugLog } from "@/utils/debug";
 import { mergeImageFailureModesByMessageOtid } from "@/utils/message-image-normalization";
 import {
+  consumeCommittedQueuedTurn,
+  consumeQueuedTurn,
+} from "@/websocket/listener/queue";
+import {
   clearPendingApprovalBatchIds,
   collectApprovalResultToolCallIds,
   collectDecisionToolCallIds,
@@ -58,7 +62,6 @@ import {
   emitRuntimeStateUpdates,
   type OutboundMessageDelivery,
 } from "./protocol-outbound";
-import { consumeQueuedTurn } from "./queue";
 import {
   createRecoveredApprovalEffectBoundary,
   recoveredApprovalFailureResults,
@@ -278,9 +281,8 @@ export async function handleApprovalStop(params: {
     agent_id: agentId,
     conversation_id: conversationId,
   };
-  const classificationPermissionMode = turnPermissionModeState.mode;
   const classificationPermissionModeState = {
-    mode: classificationPermissionMode,
+    mode: turnPermissionModeState.mode,
   };
   const { autoAllowed, autoDenied, needsUserInput } = await classifyApprovals(
     approvals,
@@ -321,7 +323,7 @@ export async function handleApprovalStop(params: {
     user_input_tool_call_ids: needsUserInput.map(
       (entry) => entry.approval.toolCallId,
     ),
-    permission_mode: classificationPermissionMode,
+    permission_mode: classificationPermissionModeState.mode,
   };
   emitCanonicalMessageDelta(
     socket,
@@ -445,9 +447,7 @@ export async function handleApprovalStop(params: {
       reason: formatPermissionDenial(ac.permission, ac.denyReason),
     })),
   ];
-  if (shouldInterrupt()) {
-    return interruptTermination();
-  }
+  if (shouldInterrupt()) return interruptTermination();
   if (pendingNeedsUserInput.length > 0) {
     if (shouldInterrupt()) {
       return interruptTermination();
@@ -580,9 +580,7 @@ export async function handleApprovalStop(params: {
     }
   }
 
-  if (shouldInterrupt()) {
-    return interruptTermination();
-  }
+  if (shouldInterrupt()) return interruptTermination();
 
   const approvedDecisions = decisions.filter(
     (decision): decision is Extract<Decision, { type: "approve" }> =>
@@ -600,9 +598,7 @@ export async function handleApprovalStop(params: {
     }
   }
 
-  if (shouldInterrupt()) {
-    return interruptTermination();
-  }
+  if (shouldInterrupt()) return interruptTermination();
   const effectBoundary = createRecoveredApprovalEffectBoundary({
     decisions,
     ownsClaim: () => !shouldInterrupt(),
@@ -637,9 +633,7 @@ export async function handleApprovalStop(params: {
     },
   );
 
-  if (shouldInterrupt()) {
-    return interruptTermination();
-  }
+  if (shouldInterrupt()) return interruptTermination();
 
   const onFileWrite = (filePath: string, content: string) => {
     if (!runtime.turnLifecycle.isCurrent(turnLease) || !authorityGuard())
@@ -817,9 +811,7 @@ export async function handleApprovalStop(params: {
     return interruptTermination();
   }
 
-  if (shouldInterrupt()) {
-    return interruptTermination();
-  }
+  if (shouldInterrupt()) return interruptTermination();
 
   const pendingTeleport = agentId
     ? claimPendingTeleportAtBoundary({
@@ -870,10 +862,13 @@ export async function handleApprovalStop(params: {
   const consumedQueuedTurn =
     params.allowQueuedContinuation === false
       ? null
-      : consumeQueuedTurn(runtime);
+      : runtime.listener.acceptedInputDispositionLedger?.journal
+        ? await consumeCommittedQueuedTurn(runtime)
+        : consumeQueuedTurn(runtime);
   if (consumedQueuedTurn) {
     const { dequeuedBatch, queuedTurn } = consumedQueuedTurn;
     await params.onConsumeQueuedTurn?.(queuedTurn);
+    if (shouldInterrupt()) return interruptTermination();
     sendOptions.actingUserId = queuedTurn.actingUserId ?? null;
     turnCorrelation?.appendDequeuedBatch(dequeuedBatch.batchId);
     continuationBatchId = dequeuedBatch.batchId;

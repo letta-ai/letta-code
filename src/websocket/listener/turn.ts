@@ -28,6 +28,7 @@ import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type { StopReasonType } from "@/types/protocol_v2";
 import { isCloudApiDeploymentInterrupted } from "@/utils/cloud-api-shutdown";
 import { isDebugEnabled } from "@/utils/debug";
+import { holdJournalExecutor } from "@/websocket/listener/state/journal-executors";
 import { EMPTY_RESPONSE_MAX_RETRIES } from "./constants";
 import { getConversationWorkingDirectory } from "./cwd";
 import { emitInterruptApprovals, populateInterruptQueue } from "./interrupts";
@@ -94,10 +95,12 @@ export async function handleIncomingMessage(
   ...args: Parameters<typeof handleIncomingMessageInner>
 ): Promise<void> {
   const [msg] = args;
-  notifyTurnStarted(msg);
+  const release = holdJournalExecutor(args[2].listener);
   try {
+    notifyTurnStarted(msg);
     await handleIncomingMessageInner(...args);
   } finally {
+    release?.();
     notifyTurnFinished(msg);
   }
 }

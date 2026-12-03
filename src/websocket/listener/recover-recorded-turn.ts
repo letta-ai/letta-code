@@ -4,6 +4,7 @@ import { getBackend } from "@/backend";
 import { getTeleportStatus } from "@/backend/api/environments";
 import type { StopReasonType } from "@/types/protocol_v2";
 import { debugWarn } from "@/utils/debug";
+import { holdJournalExecutor } from "@/websocket/listener/state/journal-executors";
 import { getOrCreateProcessTransport } from "./connection";
 import {
   getOrCreateScopedRuntime,
@@ -116,6 +117,7 @@ export async function recoverRecordedTurns(
   const terminalStore = deps.terminalStore ?? createTurnFinishedStore();
   const canRecover = deps.canRecover ?? canRecoverConversation;
   let deferred = false;
+  const release = holdJournalExecutor(listener);
   try {
     for (const record of store.list()) {
       if (record.revision) {
@@ -862,6 +864,7 @@ export async function recoverRecordedTurns(
           recoveryEvidenceWriter,
         );
         continuationStarted = true;
+        const releaseContinuation = holdJournalExecutor(listener);
         void continuationPromise
           .then(async () => {
             const completedSnapshot = store.readRecoverySnapshot(
@@ -942,6 +945,7 @@ export async function recoverRecordedTurns(
             );
           })
           .finally(() => {
+            releaseContinuation?.();
             if (
               recoveryClaim &&
               !recoveryClaim.owned &&
@@ -964,6 +968,7 @@ export async function recoverRecordedTurns(
       }
     }
   } finally {
+    release?.();
     recovering.delete(listener);
     const retryDelayMs = recoveryRetryDelay(
       listener,

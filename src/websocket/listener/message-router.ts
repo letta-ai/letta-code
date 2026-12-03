@@ -10,6 +10,11 @@ import type { SubagentStopCommand } from "@/types/subagent-protocol";
 import { isDebugEnabled } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
 import { sealStartupLogs } from "@/utils/startup-log-boundary";
+import { rawDataByteLength } from "@/websocket/listener/startup-frame-buffer";
+import {
+  bindJournalExecutor,
+  runJournalExecutor,
+} from "@/websocket/listener/state/journal-executors";
 import {
   handleTerminalInput,
   handleTerminalKill,
@@ -65,7 +70,6 @@ import {
 } from "./teleport";
 import { handleIncomingMessage } from "./turn";
 import { handleTurnFinishedAck } from "./turn-finished-ack";
-
 export function createListenerMessageHandler(
   params: MessageRouterParams,
 ): (data: WebSocket.RawData) => Promise<void> {
@@ -85,10 +89,11 @@ export function createListenerMessageHandler(
     handleAbortMessageInput,
     stampInboundUserMessageOtids,
     safeSocketSend,
-    runDetachedListenerTask,
+    runDetachedListenerTask: detach,
     trackListenerError,
     processIncomingMessage = handleIncomingMessage,
   } = params;
+  const runDetachedListenerTask = bindJournalExecutor(runtime, detach);
   const connectionId = explicitConnectionId ?? opts.connectionId;
   const lineageId =
     explicitLineageId ??
@@ -135,7 +140,7 @@ export function createListenerMessageHandler(
     );
   });
   socket.once?.("close", removeLocalStop);
-  return async (data: WebSocket.RawData): Promise<void> => {
+  async function handle(data: WebSocket.RawData): Promise<void> {
     if (
       !(await waitForListenerConnectionStartup(runtime, connectionId, socket))
     )
@@ -249,7 +254,7 @@ export function createListenerMessageHandler(
       }
 
       if (parsed.type === "teleport_failed") {
-        handleTeleportFailure({
+        await handleTeleportFailure({
           listener: runtime,
           command: parsed,
           socket,
@@ -353,6 +358,7 @@ export function createListenerMessageHandler(
 
       if (parsed.type === "input") {
         await routeInputFrame({
+          frameBytes: rawDataByteLength(data),
           runtime,
           socket,
           connectionId,
@@ -454,7 +460,7 @@ export function createListenerMessageHandler(
         parsed.type === "resume_queue" ||
         parsed.type === "remove_queue_item"
       ) {
-        handleQueueCommand(parsed, {
+        await handleQueueCommand(parsed, {
           listener: runtime,
           socket,
           opts,
@@ -710,5 +716,6 @@ export function createListenerMessageHandler(
         error,
       });
     }
-  };
+  }
+  return (data) => runJournalExecutor(runtime, () => handle(data));
 }
