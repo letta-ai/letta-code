@@ -18,6 +18,7 @@ import {
 import { migratePermissionMode } from "@/permissions/mode";
 import { canonicalizeRoot } from "@/permissions/sandbox-policy";
 import { resolveWorkspaceSandbox } from "@/permissions/workspace-sandbox";
+import { detectSandboxBackend } from "@/sandbox/availability";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import type { RuntimeScope, RuntimeStartCommand } from "@/types/protocol_v2";
@@ -358,6 +359,7 @@ async function applyRuntimeStartState(
   context: RuntimeStartCommandContext,
   scope: RuntimeStartScope,
   scopedRuntime: ConversationRuntime,
+  workspaceSandbox: ConversationRuntime["workspaceSandbox"],
 ): Promise<void> {
   if (parsed.execution_settings !== undefined) {
     if (
@@ -374,12 +376,6 @@ async function applyRuntimeStartState(
       parsed.execution_settings,
     );
   }
-  const workspaceSandbox = parsed.workspace_sandbox
-    ? resolveWorkspaceSandbox({
-        root: parsed.workspace_sandbox.root,
-        isolationRoot: parsed.workspace_sandbox.isolation_root,
-      })
-    : undefined;
   const requestedWorkingDirectory =
     parsed.cwd ??
     workspaceSandbox?.root ??
@@ -541,13 +537,28 @@ export async function handleRuntimeStartCommand(
         throw new Error("App-server connection closed during runtime start");
       }
     };
+    const workspaceSandbox = parsed.workspace_sandbox
+      ? resolveWorkspaceSandbox(
+          {
+            root: parsed.workspace_sandbox.root,
+            isolationRoot: parsed.workspace_sandbox.isolation_root,
+          },
+          { availability: await detectSandboxBackend() },
+        )
+      : undefined;
     assertConnectionOpen();
     scopedRuntime = context.getOrCreateScopedRuntime(
       context.runtime,
       runtimeScope.agent_id,
       runtimeScope.conversation_id,
     );
-    await applyRuntimeStartState(parsed, context, runtimeScope, scopedRuntime);
+    await applyRuntimeStartState(
+      parsed,
+      context,
+      runtimeScope,
+      scopedRuntime,
+      workspaceSandbox,
+    );
     if (parsed.teleport_id) {
       expectInboundTeleport(scopedRuntime, parsed.teleport_id);
     }
