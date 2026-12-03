@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { inheritForkToolset } from "@/agent/subagents/fork-conversation";
 import { settingsManager } from "@/settings-manager";
 import { removeTestDir } from "@/test-utils/test-fs";
 import {
@@ -32,6 +33,16 @@ afterEach(async () => {
   await removeTestDir(testHomeDir);
   if (originalHome === undefined) delete process.env.HOME;
   else process.env.HOME = originalHome;
+});
+
+test("a fork inherits the parent's interactive tool preference with an automatic toolset", async () => {
+  const preferences = { toolset: { include: ["AskUserQuestion"] } };
+  replaceClientPreferences("agent-a", "conv-parent", preferences);
+  await inheritForkToolset("agent-a", "conv-parent", "conv-fork");
+  expect(getStoredClientPreferences("agent-a", "conv-fork")).toEqual(
+    preferences,
+  );
+  expect(getStoredClientPreferences("agent-a", "conv-unrelated")).toEqual({});
 });
 
 function parsePreferences(

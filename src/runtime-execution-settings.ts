@@ -4,8 +4,11 @@ import {
   SUBAGENT_DEPTH_ENV,
 } from "@/utils/subagent-depth-env";
 
+export const RUNTIME_ALLOWED_TOOLS_ENV = "LETTA_RUNTIME_ALLOWED_TOOLS";
+
 export interface RuntimeExecutionSettings {
   tools?: string[];
+  runtime_allowed_tools?: string[];
   preload_skills?: string[];
   cloud_skill_repositories?: string[];
   allowed_tools: string[];
@@ -28,6 +31,8 @@ export function isRuntimeExecutionSettings(
   const strings = (items: unknown): items is string[] =>
     Array.isArray(items) && items.every((item) => typeof item === "string");
   return (
+    (settings.runtime_allowed_tools === undefined ||
+      strings(settings.runtime_allowed_tools)) &&
     strings(settings.allowed_tools) &&
     strings(settings.disallowed_tools) &&
     (settings.tools === undefined || strings(settings.tools)) &&
@@ -62,6 +67,10 @@ export function getRuntimeExecutionEnv(
 ): NodeJS.ProcessEnv {
   if (!settings) return env;
   const scoped = { ...env };
+  delete scoped[RUNTIME_ALLOWED_TOOLS_ENV];
+  if (settings.runtime_allowed_tools !== undefined)
+    scoped[RUNTIME_ALLOWED_TOOLS_ENV] =
+      settings.runtime_allowed_tools.join(",");
   delete scoped.LETTA_PARENT_AGENT_ID;
   delete scoped.LETTA_PARENT_CONVERSATION_ID;
   delete scoped.LETTA_CODE_AGENT_ROLE;
@@ -85,11 +94,21 @@ export function getRuntimeExecutionEnv(
   return scoped;
 }
 
+export function readRuntimeAllowedTools(
+  env: NodeJS.ProcessEnv,
+): string[] | undefined {
+  return env[RUNTIME_ALLOWED_TOOLS_ENV]?.split(",").filter(Boolean);
+}
+
 export function subagentExecutionSettings(
   env: NodeJS.ProcessEnv,
 ): Pick<
   RuntimeExecutionSettings,
-  "parent_agent_id" | "parent_conversation_id" | "agent_role" | "subagent_depth"
+  | "parent_agent_id"
+  | "parent_conversation_id"
+  | "agent_role"
+  | "subagent_depth"
+  | "runtime_allowed_tools"
 > {
   if (env.LETTA_CODE_AGENT_ROLE !== "subagent")
     return { parent_agent_id: env.LETTA_PARENT_AGENT_ID };
@@ -97,6 +116,9 @@ export function subagentExecutionSettings(
     parent_agent_id: env.LETTA_PARENT_AGENT_ID,
     parent_conversation_id: env.LETTA_PARENT_CONVERSATION_ID,
     agent_role: "subagent",
+    ...(env[RUNTIME_ALLOWED_TOOLS_ENV] !== undefined && {
+      runtime_allowed_tools: readRuntimeAllowedTools(env),
+    }),
     subagent_depth: readSubagentDepth(env),
   };
 }
