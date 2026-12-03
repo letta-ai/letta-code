@@ -1,12 +1,11 @@
 import {
-  appendFileSync,
-  chmodSync,
-  existsSync,
-  mkdirSync,
-  readFileSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+  appendFile,
+  chmod,
+  mkdir,
+  readFile,
+  stat,
+  writeFile,
+} from "node:fs/promises";
 import path from "node:path";
 import { debugWarn } from "@/utils/debug";
 import {
@@ -14,7 +13,7 @@ import {
   type CronRunReason,
   type CronTask,
   getCronFilePath,
-} from "./cron-file";
+} from "./cron-task-data";
 
 export type CronRunLogStatus = "ok" | "error" | "skipped";
 
@@ -84,59 +83,53 @@ export function getCronRunLogPath(jobId: string): string {
   return resolveCronRunLogPath({ storePath: getCronFilePath(), jobId });
 }
 
-function setSecureDirMode(dirPath: string): void {
-  try {
-    chmodSync(dirPath, 0o700);
-  } catch {}
-}
-
-function setSecureFileMode(filePath: string): void {
-  try {
-    chmodSync(filePath, 0o600);
-  } catch {}
-}
-
-function pruneIfNeeded(
+async function pruneIfNeeded(
   filePath: string,
   opts: { maxBytes: number; keepLines: number },
-): void {
-  let size = 0;
-  try {
-    size = statSync(filePath).size;
-  } catch {
-    return;
-  }
+): Promise<void> {
+  const { size } = await stat(filePath);
   if (size <= opts.maxBytes) {
     return;
   }
 
-  const raw = readFileSync(filePath, "utf-8");
+  const raw = await readFile(filePath, "utf-8");
   const lines = raw
     .split("\n")
     .map((line) => line.trim())
     .filter(Boolean);
   const kept = lines.slice(Math.max(0, lines.length - opts.keepLines));
-  writeFileSync(filePath, `${kept.join("\n")}\n`, { mode: 0o600 });
-  setSecureFileMode(filePath);
+  await writeFile(filePath, `${kept.join("\n")}\n`, { mode: 0o600 });
 }
 
-export function appendCronRunLog(
+const appends = new Map<string, Promise<void>>();
+
+export async function appendCronRunLog(
   filePath: string,
   entry: CronRunLogEntry,
   opts?: { maxBytes?: number; keepLines?: number },
-): void {
+): Promise<void> {
   const resolved = path.resolve(filePath);
-  const runDir = path.dirname(resolved);
-  if (!existsSync(runDir)) {
-    mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  const append = async () => {
+    const runDir = path.dirname(resolved);
+    await mkdir(runDir, { recursive: true, mode: 0o700 });
+    await chmod(runDir, 0o700).catch(() => {});
+    await appendFile(resolved, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+    await chmod(resolved, 0o600).catch(() => {});
+    await pruneIfNeeded(resolved, {
+      maxBytes: opts?.maxBytes ?? DEFAULT_CRON_RUN_LOG_MAX_BYTES,
+      keepLines: opts?.keepLines ?? DEFAULT_CRON_RUN_LOG_KEEP_LINES,
+    });
+  };
+  const next = (appends.get(resolved) ?? Promise.resolve()).then(
+    append,
+    append,
+  );
+  appends.set(resolved, next);
+  try {
+    await next;
+  } finally {
+    if (appends.get(resolved) === next) appends.delete(resolved);
   }
-  setSecureDirMode(runDir);
-  appendFileSync(resolved, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-  setSecureFileMode(resolved);
-  pruneIfNeeded(resolved, {
-    maxBytes: opts?.maxBytes ?? DEFAULT_CRON_RUN_LOG_MAX_BYTES,
-    keepLines: opts?.keepLines ?? DEFAULT_CRON_RUN_LOG_KEEP_LINES,
-  });
 }
 
 function parseAllRunLogEntries(
@@ -198,31 +191,34 @@ function parseAllRunLogEntries(
   return entries;
 }
 
-export function readCronRunLogEntries(
+export async function readCronRunLogEntries(
   filePath: string,
   opts?: { limit?: number; jobId?: string; runId?: string },
-): CronRunLogEntry[] {
+): Promise<CronRunLogEntry[]> {
   const limit = Math.max(1, Math.min(5000, Math.floor(opts?.limit ?? 200)));
   let raw = "";
   try {
-    raw = readFileSync(path.resolve(filePath), "utf-8");
+    await appends.get(path.resolve(filePath));
+    raw = await readFile(path.resolve(filePath), "utf-8");
   } catch {
     return [];
   }
   return parseAllRunLogEntries(raw, opts?.jobId, opts?.runId).slice(-limit);
 }
 
-export function readCronRunLogEntriesPage(
+export async function readCronRunLogEntriesPage(
   filePath: string,
   opts?: { limit?: number; offset?: number; jobId?: string; runId?: string },
-): CronRunLogPage {
+): Promise<CronRunLogPage> {
   const limit = Math.max(1, Math.min(200, Math.floor(opts?.limit ?? 50)));
   const offset = Math.max(0, Math.floor(opts?.offset ?? 0));
-  const entries = readCronRunLogEntries(filePath, {
-    limit: 5000,
-    jobId: opts?.jobId,
-    runId: opts?.runId,
-  }).toSorted((a, b) => b.ts - a.ts);
+  const entries = (
+    await readCronRunLogEntries(filePath, {
+      limit: 5000,
+      jobId: opts?.jobId,
+      runId: opts?.runId,
+    })
+  ).toSorted((a, b) => b.ts - a.ts);
   const pageEntries = entries.slice(offset, offset + limit);
   const nextOffset = offset + pageEntries.length;
   return {
@@ -235,13 +231,13 @@ export function readCronRunLogEntriesPage(
   };
 }
 
-export function appendCronRunLogForTask(
+export async function appendCronRunLogForTask(
   task: CronTask,
   entry: Omit<CronRunLogEntry, "action" | "agentId" | "jobId" | "ts"> & {
     ts?: number;
   },
-): void {
-  appendCronRunLog(getCronRunLogPath(task.id), {
+): Promise<void> {
+  await appendCronRunLog(getCronRunLogPath(task.id), {
     ts: entry.ts ?? Date.now(),
     jobId: task.id,
     action: "finished",
@@ -251,12 +247,12 @@ export function appendCronRunLogForTask(
   });
 }
 
-export function safeAppendCronRunLogForTask(
+export async function safeAppendCronRunLogForTask(
   task: CronTask,
   entry: Parameters<typeof appendCronRunLogForTask>[1],
-): void {
+): Promise<void> {
   try {
-    appendCronRunLogForTask(task, entry);
+    await appendCronRunLogForTask(task, entry);
   } catch (err) {
     debugWarn(
       "Cron",

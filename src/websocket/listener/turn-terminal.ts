@@ -1,3 +1,4 @@
+import { retireMcpOriginatorTokenOnTerminal } from "@/agent/mcp-originator-tokens";
 import type { Buffers } from "@/cli/helpers/accumulator";
 import { reportFilesystemDiskFull } from "@/telemetry/sandbox-failure-reporting";
 import type { UsageStatistics } from "@/types/protocol";
@@ -73,6 +74,7 @@ export function finishListenerTurn(
     >;
     usage?: UsageStatistics;
     terminalConsumerIds?: readonly string[];
+    mcpOriginatorSuperRunId?: string;
     durableInputIdentities?: readonly InputIdentity[];
     canCommit?: () => boolean;
     forgetWork?: () => void;
@@ -354,6 +356,9 @@ export function finishListenerTurn(
   const transition = runtime.turnLifecycle.finish(lease, options.stopReason);
   if (!transition.finished) {
     return transition;
+  }
+  if (options.mcpOriginatorSuperRunId) {
+    void retireMcpOriginatorTokenOnTerminal(options.mcpOriginatorSuperRunId);
   }
   if (mayEmit && options.socket && options.errorNotice) {
     const runId =

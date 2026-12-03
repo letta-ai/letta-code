@@ -3,7 +3,7 @@ import {
   type AttributedMessageCreate,
   withMessageAttribution,
 } from "@/agent/message-attribution";
-import { getTask } from "@/cron/cron-file";
+import { listTasks } from "@/cron/cron-store";
 import { safeAppendCronRunLogForTask } from "@/cron/run-log";
 import type {
   DequeuedBatch,
@@ -175,12 +175,18 @@ function buildQueuedTurnMessage(
       retireMcpOriginatorTokenOnMixedMerge(id);
     }
   }
+  const cronOccurrenceIds = batch.items.flatMap((item) =>
+    item.kind === "cron_prompt" && item.cronOccurrenceId
+      ? [item.cronOccurrenceId]
+      : [],
+  );
   const processOwnedTurn = !batch.items.some((item) => item.kind === "message");
   return {
     type: "message",
     agentId: scopeItem?.agentId ?? runtime.agentId ?? undefined,
     conversationId: scopeItem?.conversationId ?? runtime.conversationId,
     ...template,
+    ...(cronOccurrenceIds.length ? { cronOccurrenceIds } : {}),
     imageFailureMode,
     mcpOriginatorSuperRunId,
     ...(processOwnedTurn ? { processOwnedTurn: true } : {}),
@@ -337,23 +343,31 @@ export function consumeQueuedTurn(
     return null;
   }
 
-  for (const item of dequeuedBatch.items) {
-    if (item.kind !== "cron_prompt") continue;
-    try {
-      const task = getTask(item.cronTaskId);
-      if (task && task.agent_id === item.agentId) {
-        safeAppendCronRunLogForTask(task, {
-          status: "ok",
-          outcome: "delivered",
-          reason: "dequeued",
-          queueItemId: item.id,
-          conversationId: item.conversationId,
-          runAtMs: Date.now(),
-        });
-      }
-    } catch (error) {
-      debugWarn("Cron", "Error reading task for dequeued cron prompt:", error);
-    }
+  const cronItems = dequeuedBatch.items.filter(
+    (item) => item.kind === "cron_prompt",
+  );
+  if (cronItems.length) {
+    const runAtMs = Date.now();
+    void listTasks()
+      .then((tasks) => {
+        const byId = new Map(tasks.map((task) => [task.id, task]));
+        for (const item of cronItems) {
+          const task = byId.get(item.cronTaskId);
+          if (task && task.agent_id === item.agentId) {
+            void safeAppendCronRunLogForTask(task, {
+              status: "ok",
+              outcome: "delivered",
+              reason: "dequeued",
+              queueItemId: item.id,
+              conversationId: item.conversationId,
+              runAtMs,
+            });
+          }
+        }
+      })
+      .catch((error) =>
+        debugWarn("Cron", "Error reading dequeued cron tasks:", error),
+      );
   }
 
   const clientMessageIds = getDequeuedClientMessageIds(runtime, dequeuedBatch);

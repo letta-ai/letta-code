@@ -1,17 +1,60 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
+  closeSync,
   existsSync,
+  fsyncSync,
   mkdirSync,
+  openSync,
   readFileSync,
   renameSync,
+  rmdirSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { isLocalAgentId } from "@/agent/agent-id";
 import { resolveGlobalStateDir } from "@/utils/settings-path";
-import { estimatePeriodMs, isValidCron } from "./parse-interval";
+import { leaseRules, ownerMatches } from "./cron-lease";
+import {
+  type AddTaskInput,
+  type AddTaskResult,
+  type CronDraft,
+  type CronFileData,
+  type CronSchedulerScope,
+  type CronStateChangeResult,
+  type CronTask,
+  collectTasks,
+  editTask,
+  emptyFile,
+  filterTasks,
+  getCronFilePath,
+  insertTask,
+  NO_SCHEDULER_WARNING,
+  normalizeCronFileData,
+  pauseSchedule,
+  projectTaskQueued,
+  removeAgentTasks,
+  removeTask,
+  resumeSchedule,
+  type SchedulerOwner,
+} from "./cron-task-data";
+
+export {
+  type AddTaskInput,
+  type AddTaskResult,
+  type CancelReason,
+  type CronRunOutcome,
+  type CronRunReason,
+  type CronSchedulerScope,
+  type CronStateChangeResult,
+  type CronTask,
+  type CronTaskStatus,
+  computeJitter,
+  getCronFilePath,
+  type SchedulerOwner,
+} from "./cron-task-data";
+
 import { captureProcessIdentity, isProcessAlive } from "./process-identity";
 
 export {
@@ -19,140 +62,21 @@ export {
   isProcessAlive,
 } from "./process-identity";
 
-export type CronTaskStatus =
-  | "active"
-  | "paused"
-  | "fired"
-  | "missed"
-  | "cancelled";
-export type CancelReason = "conversation_not_found" | "expired";
-export type CronRunOutcome =
-  | "queued"
-  | "delivered"
-  | "missed"
-  | "failed"
-  | "skipped";
-export type CronRunReason =
-  | "scheduled_time_matched"
-  | "one_off_due"
-  | "dequeued"
-  | "scheduler_inactive"
-  | "started_too_late"
-  | "queue_full"
-  | "runtime_unavailable"
-  | "task_cancelled"
-  | "invalid_cron"
-  | "scheduler_error";
+import {
+  CRON_LOCK_NAME,
+  type CronLockOwner,
+  OWNER_FILE,
+  STALE_AGE_MS,
+} from "./cron-lock";
 
-export interface SchedulerOwner {
-  pid: number;
-  token: string;
-  started_at: string;
-  started?: string;
-  process_start_ticks?: string | null;
-  boot_id?: string | null;
-}
-
-export type CronSchedulerScope = "all" | "cloud" | "local";
-
-export interface CronTask {
-  id: string;
-  agent_id: string;
-  conversation_id: string;
-
-  name: string;
-  description: string;
-
-  cron: string;
-  timezone: string;
-  recurring: boolean;
-
-  prompt: string;
-
-  status: CronTaskStatus;
-  created_at: string;
-  expires_at: string | null;
-  last_fired_at: string | null;
-  fire_count: number;
-  cancel_reason: CancelReason | null;
-  jitter_offset_ms: number;
-
-  last_run_at: string | null;
-  last_run_outcome: CronRunOutcome | null;
-  last_run_reason: CronRunReason | null;
-  last_run_error: string | null;
-  last_missed_at: string | null;
-  missed_count: number;
-  failed_count: number;
-
-  scheduled_for: string | null;
-  fired_at: string | null;
-  missed_at: string | null;
-}
-
-interface CronFileData {
-  version: 1;
-  scheduler_owner: SchedulerOwner | null;
-  scheduler_owners: Partial<
-    Record<Exclude<CronSchedulerScope, "all">, SchedulerOwner>
-  >;
-  tasks: CronTask[];
-}
-
-const CRON_FILE_NAME = "crons.json";
-const LOCK_DIR_NAME = "crons.lock";
-const LOCK_TOKEN_FILE = "owner.json";
 const LOCK_TIMEOUT_MS = 5_000;
 const LOCK_RETRY_MS = 50;
-const LOCK_STALE_AGE_MS = 30_000;
-const MAX_ACTIVE_TASKS_PER_AGENT = 50;
-const TASK_ID_BYTES = 4;
-const GC_AGE_MS = 24 * 60 * 60 * 1000;
-
 function getLettaDir(): string {
   return resolveGlobalStateDir();
 }
 
-export function getCronFilePath(): string {
-  return join(getLettaDir(), CRON_FILE_NAME);
-}
-
 function getLockDirPath(): string {
-  return join(getLettaDir(), LOCK_DIR_NAME);
-}
-
-function emptyFile(): CronFileData {
-  return {
-    version: 1,
-    scheduler_owner: null,
-    scheduler_owners: {},
-    tasks: [],
-  };
-}
-
-function normalizeTask(task: CronTask): CronTask {
-  return {
-    ...task,
-    last_run_at: task.last_run_at ?? null,
-    last_run_outcome: task.last_run_outcome ?? null,
-    last_run_reason: task.last_run_reason ?? null,
-    last_run_error: task.last_run_error ?? null,
-    last_missed_at: task.last_missed_at ?? null,
-    missed_count: task.missed_count ?? 0,
-    failed_count: task.failed_count ?? 0,
-  };
-}
-
-function normalizeCronFileData(data: CronFileData): CronFileData {
-  return {
-    version: 1,
-    scheduler_owner: data.scheduler_owner ?? null,
-    scheduler_owners:
-      data.scheduler_owners && typeof data.scheduler_owners === "object"
-        ? data.scheduler_owners
-        : {},
-    tasks: Array.isArray(data.tasks) ? data.tasks.map(normalizeTask) : [],
-  };
+  return join(getLettaDir(), CRON_LOCK_NAME);
 }
 
 export function readCronFile(): CronFileData {
@@ -179,48 +103,56 @@ function writeCronFile(data: CronFileData): void {
   renameSync(tmp, path);
 }
 
-interface LockOwner {
-  pid: number;
-  token: string;
-  acquired_at: number;
-  started?: string;
-  process_start_ticks?: string | null;
-  boot_id?: string | null;
-}
-
-function readLockOwner(lockDir: string): LockOwner | null {
+function readLockOwner(lockDir: string): CronLockOwner | null {
   try {
-    const raw = readFileSync(join(lockDir, LOCK_TOKEN_FILE), "utf-8");
-    return JSON.parse(raw) as LockOwner;
+    const raw = readFileSync(join(lockDir, OWNER_FILE), "utf-8");
+    return JSON.parse(raw) as CronLockOwner;
   } catch {
     return null;
   }
 }
 
-function writeLockOwner(lockDir: string, owner: LockOwner): void {
-  writeFileSync(join(lockDir, LOCK_TOKEN_FILE), JSON.stringify(owner));
+function writeLockOwner(lockDir: string, owner: CronLockOwner): void {
+  writeFileSync(join(lockDir, OWNER_FILE), JSON.stringify(owner));
 }
 
-function isLockStale(lockDir: string): boolean {
-  const owner = readLockOwner(lockDir);
-  if (!owner) {
-    try {
-      const stat = statSync(lockDir);
-      return Date.now() - stat.mtimeMs > LOCK_STALE_AGE_MS;
-    } catch {
-      return true;
-    }
-  }
-
-  const pidDead = !isProcessAlive(owner.pid, owner);
-  const isOld = Date.now() - owner.acquired_at > LOCK_STALE_AGE_MS;
-  return pidDead && isOld;
-}
-
-function stealLock(lockDir: string): void {
+function reapStaleLock(lock: string): boolean {
+  const observed = statSync(lock, { bigint: true });
+  const prior = readLockOwner(lock);
+  if (
+    Date.now() - (prior?.acquired_at ?? Number(observed.mtimeMs)) <=
+      STALE_AGE_MS ||
+    (prior && isProcessAlive(prior.pid, prior))
+  )
+    return false;
+  const retired = `${lock}.stale-${observed.dev}-${observed.ino}`;
+  const pin = `.reap-${randomUUID()}`;
+  writeFileSync(join(lock, pin), "", { flag: "wx" });
   try {
-    rmSync(lockDir, { recursive: true, force: true });
-  } catch {}
+    const current = statSync(lock, { bigint: true });
+    if (
+      current.ino !== observed.ino ||
+      current.dev !== observed.dev ||
+      readLockOwner(lock)?.token !== prior?.token
+    )
+      return false;
+    renameSync(lock, retired);
+    if (process.platform !== "win32") {
+      const fd = openSync(dirname(lock), "r");
+      try {
+        fsyncSync(fd);
+      } finally {
+        closeSync(fd);
+      }
+    }
+    rmSync(join(retired, OWNER_FILE), { force: true });
+    return true;
+  } finally {
+    for (const dir of [lock, retired]) rmSync(join(dir, pin), { force: true });
+    try {
+      rmdirSync(retired);
+    } catch {}
+  }
 }
 
 export interface LockHandle {
@@ -235,7 +167,7 @@ export function acquireLock(): LockHandle {
   while (Date.now() < deadline) {
     try {
       mkdirSync(lockDir, { recursive: false });
-      const owner: LockOwner = {
+      const owner: CronLockOwner = {
         pid: process.pid,
         token,
         acquired_at: Date.now(),
@@ -255,9 +187,15 @@ export function acquireLock(): LockHandle {
     } catch (err: unknown) {
       const code = (err as NodeJS.ErrnoException).code;
       if (code === "EEXIST") {
-        if (isLockStale(lockDir)) {
-          stealLock(lockDir);
-          continue;
+        try {
+          if (reapStaleLock(lockDir)) continue;
+        } catch (error) {
+          if (
+            !["ENOENT", "ENOTEMPTY", "EEXIST", "EPERM"].includes(
+              (error as NodeJS.ErrnoException).code ?? "",
+            )
+          )
+            throw error;
         }
         const sleepMs = Math.min(
           LOCK_RETRY_MS + Math.random() * LOCK_RETRY_MS,
@@ -284,131 +222,20 @@ export function withLock<T>(fn: () => T): T {
   }
 }
 
-function generateTaskId(): string {
-  return randomBytes(TASK_ID_BYTES).toString("hex");
-}
-
-function assertValidCronForPersistence(cron: string): void {
-  if (!isValidCron(cron)) {
-    throw new Error(
-      `Invalid cron expression "${cron}". Schedule was not saved.`,
-    );
-  }
-}
-
-function simpleHash(s: string): number {
-  let hash = 0;
-  for (let i = 0; i < s.length; i++) {
-    const char = s.charCodeAt(i);
-    hash = ((hash << 5) - hash + char) | 0;
-  }
-  return Math.abs(hash);
-}
-
-export function computeJitter(
-  taskId: string,
-  cron: string,
-  recurring: boolean,
-  scheduledFor: Date | null,
-  createdAt: Date,
-): number {
-  if (recurring) {
-    const periodMs = estimatePeriodMs(cron);
-    if (periodMs <= 0) return 0;
-    const maxJitter = Math.min(periodMs * 0.1, 59_999);
-    return simpleHash(taskId) % Math.max(1, Math.floor(maxJitter));
-  }
-
-  if (!scheduledFor) return 0;
-
-  const min = scheduledFor.getMinutes();
-  if (min === 0 || min === 30) {
-    const offset = -(simpleHash(taskId) % 90_000);
-    if (scheduledFor.getTime() + offset < createdAt.getTime()) return 0;
-    return offset;
-  }
-
-  return 0;
-}
-
-export interface AddTaskInput {
-  agent_id: string;
-  conversation_id?: string;
-  name: string;
-  description: string;
-  cron: string;
-  timezone?: string;
-  recurring: boolean;
-  prompt: string;
-  scheduled_for?: Date;
-}
-
-export interface AddTaskResult {
-  task: CronTask;
-  warning?: string;
+function editCronFile<T>(edit: (draft: CronDraft) => T): T {
+  return withLock(() => {
+    const draft = { data: readCronFile(), changed: false };
+    const result = edit(draft);
+    if (draft.changed) writeCronFile(draft.data);
+    return result;
+  });
 }
 
 export function addTask(input: AddTaskInput): AddTaskResult {
   return withLock(() => {
     const data = readCronFile();
-    const agentId = input.agent_id;
-    const conversationId = input.conversation_id ?? "new";
-
-    const scheduledCount = data.tasks.filter(
-      (task) =>
-        task.agent_id === agentId && !TERMINAL_TASK_STATUSES.has(task.status),
-    ).length;
-    if (scheduledCount >= MAX_ACTIVE_TASKS_PER_AGENT) {
-      throw new Error(
-        `Agent ${agentId} has ${scheduledCount} active or paused tasks (max ${MAX_ACTIVE_TASKS_PER_AGENT}). Delete some before adding more.`,
-      );
-    }
-
-    assertValidCronForPersistence(input.cron);
-
-    const now = new Date();
-    const taskId = generateTaskId();
-    const timezone =
-      input.timezone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
-
-    const task: CronTask = {
-      id: taskId,
-      agent_id: agentId,
-      conversation_id: conversationId,
-      name: input.name,
-      description: input.description,
-      cron: input.cron,
-      timezone,
-      recurring: input.recurring,
-      prompt: input.prompt,
-      status: "active",
-      created_at: now.toISOString(),
-      expires_at: null,
-      last_fired_at: null,
-      fire_count: 0,
-      cancel_reason: null,
-      jitter_offset_ms: computeJitter(
-        taskId,
-        input.cron,
-        input.recurring,
-        input.scheduled_for ?? null,
-        now,
-      ),
-      last_run_at: null,
-      last_run_outcome: null,
-      last_run_reason: null,
-      last_run_error: null,
-      last_missed_at: null,
-      missed_count: 0,
-      failed_count: 0,
-      scheduled_for: input.scheduled_for?.toISOString() ?? null,
-      fired_at: null,
-      missed_at: null,
-    };
-
-    data.tasks.push(task);
+    const task = insertTask({ data, changed: false }, input);
     writeCronFile(data);
-
     let warning: string | undefined;
     if (
       !hasLiveSchedulerOwner(
@@ -416,8 +243,7 @@ export function addTask(input: AddTaskInput): AddTaskResult {
         isLocalAgentId(input.agent_id) ? "local" : "cloud",
       )
     ) {
-      warning =
-        "No letta server is currently running. This task will only execute when a WS listener is active.";
+      warning = NO_SCHEDULER_WARNING;
     }
 
     return { task, warning };
@@ -428,15 +254,7 @@ export function listTasks(filters?: {
   agent_id?: string;
   conversation_id?: string;
 }): CronTask[] {
-  const data = readCronFile();
-  let tasks = data.tasks;
-  if (filters?.agent_id) {
-    tasks = tasks.filter((t) => t.agent_id === filters.agent_id);
-  }
-  if (filters?.conversation_id) {
-    tasks = tasks.filter((t) => t.conversation_id === filters.conversation_id);
-  }
-  return tasks;
+  return filterTasks(readCronFile(), filters);
 }
 
 export function getTask(taskId: string): CronTask | null {
@@ -445,35 +263,17 @@ export function getTask(taskId: string): CronTask | null {
 }
 
 export function deleteTask(taskId: string): boolean {
-  return withLock(() => {
-    const data = readCronFile();
-    const idx = data.tasks.findIndex((t) => t.id === taskId);
-    if (idx === -1) return false;
-    data.tasks.splice(idx, 1);
-    writeCronFile(data);
-    return true;
-  });
+  return editCronFile((draft) => removeTask(draft, taskId));
 }
 
 export function deleteAllTasks(agentId: string): number {
-  return withLock(() => {
-    const data = readCronFile();
-    const before = data.tasks.length;
-    data.tasks = data.tasks.filter((t) => t.agent_id !== agentId);
-    const removed = before - data.tasks.length;
-    if (removed > 0) writeCronFile(data);
-    return removed;
-  });
+  return editCronFile((draft) => removeAgentTasks(draft, agentId));
 }
 
 function isLiveOwner(
   owner: SchedulerOwner | null | undefined,
 ): owner is SchedulerOwner {
   return Boolean(owner && isProcessAlive(owner.pid, owner));
-}
-
-function liveScopedOwners(data: CronFileData): SchedulerOwner[] {
-  return Object.values(data.scheduler_owners).filter(isLiveOwner);
 }
 
 function createSchedulerOwner(token: string): SchedulerOwner {
@@ -485,93 +285,21 @@ function createSchedulerOwner(token: string): SchedulerOwner {
   };
 }
 
-function ownerMatches(
-  owner: SchedulerOwner | null | undefined,
-  token: string,
-): owner is SchedulerOwner {
-  return (
-    owner !== null &&
-    owner !== undefined &&
-    owner.pid === process.pid &&
-    owner.token === token
-  );
-}
-
+const leases = leaseRules(isLiveOwner);
 export function hasLiveSchedulerOwner(
-  data: {
-    scheduler_owner: SchedulerOwner | null;
-    scheduler_owners?: Partial<
-      Record<Exclude<CronSchedulerScope, "all">, SchedulerOwner>
-    >;
-  },
-  backend: Exclude<CronSchedulerScope, "all">,
+  ...args: Parameters<typeof leases.hasLiveSchedulerOwner>
 ): boolean {
-  const scoped = data.scheduler_owners ?? {};
-  const hasTrueAllOwner =
-    isLiveOwner(data.scheduler_owner) &&
-    !isLiveOwner(scoped.local) &&
-    !isLiveOwner(scoped.cloud);
-  return hasTrueAllOwner || isLiveOwner(scoped[backend]);
+  return leases.hasLiveSchedulerOwner(...args);
 }
-
-function throwIfLiveAllLease(
-  owner: SchedulerOwner | null | undefined,
-  allowSelf: boolean,
-): void {
-  if (!isLiveOwner(owner)) return;
-  if (allowSelf && owner.pid === process.pid) return;
-  throw new Error(
-    `Scheduler lease held by PID ${owner.pid} (token ${owner.token}). Cannot claim.`,
+export function claimSchedulerLease(scope: CronSchedulerScope = "all"): string {
+  return editCronFile((draft) =>
+    leases.claim(
+      draft,
+      scope,
+      createSchedulerOwner(randomBytes(4).toString("hex")),
+    ),
   );
 }
-
-function throwIfLiveScopedLease(
-  existingOwner: SchedulerOwner | undefined,
-  scope: Exclude<CronSchedulerScope, "all">,
-): void {
-  if (
-    existingOwner &&
-    existingOwner.pid !== process.pid &&
-    isLiveOwner(existingOwner)
-  ) {
-    throw new Error(
-      `${scope} scheduler lease held by PID ${existingOwner.pid} (token ${existingOwner.token}). Cannot claim.`,
-    );
-  }
-}
-
-export function claimSchedulerLease(scope: CronSchedulerScope = "all"): string {
-  return withLock(() => {
-    const data = readCronFile();
-    const token = randomBytes(4).toString("hex");
-    const owner = createSchedulerOwner(token);
-    const liveScoped = liveScopedOwners(data);
-    const liveLegacy = isLiveOwner(data.scheduler_owner)
-      ? data.scheduler_owner
-      : null;
-
-    if (scope === "all") {
-      for (const existingOwner of liveScoped) {
-        throw new Error(
-          `Scoped scheduler lease held by PID ${existingOwner.pid}. Cannot claim all schedules.`,
-        );
-      }
-      throwIfLiveAllLease(liveLegacy, true);
-      data.scheduler_owners = {};
-      data.scheduler_owner = owner;
-    } else {
-      if (liveScoped.length === 0) {
-        throwIfLiveAllLease(liveLegacy, false);
-      }
-      throwIfLiveScopedLease(data.scheduler_owners[scope], scope);
-      data.scheduler_owners[scope] = owner;
-      if (!liveLegacy) data.scheduler_owner = owner;
-    }
-    writeCronFile(data);
-    return token;
-  });
-}
-
 export function verifySchedulerLease(
   token: string,
   scope: CronSchedulerScope = "all",
@@ -598,7 +326,7 @@ export function refreshSchedulerLease(
   scope: CronSchedulerScope = "all",
   knownTombstoneToken?: string,
 ): boolean {
-  return withLock(() => {
+  return editCronFile((draft) => {
     if (throwNextRefreshSchedulerLease) {
       throwNextRefreshSchedulerLease = false;
       throw new Error("Failed to acquire crons.lock — timed out after 5s");
@@ -607,34 +335,11 @@ export function refreshSchedulerLease(
       failNextRefreshSchedulerLease = false;
       return false;
     }
-    const data = readCronFile();
-    if (scope === "all") {
-      return ownerMatches(data.scheduler_owner, token);
-    }
-    const owner = data.scheduler_owners[scope];
-    if (ownerMatches(owner, token)) {
-      if (!isLiveOwner(data.scheduler_owner)) {
-        data.scheduler_owner = owner;
-        writeCronFile(data);
-      }
-      return true;
-    }
-    if (isLiveOwner(owner)) return false;
-    const tombstone = data.scheduler_owner;
-    if (
-      isLiveOwner(tombstone) &&
-      tombstone.token !== knownTombstoneToken &&
-      !ownerMatches(tombstone, token)
-    ) {
-      return false;
-    }
-    const restored = createSchedulerOwner(token);
-    data.scheduler_owners[scope] = restored;
-    if (!isLiveOwner(data.scheduler_owner)) {
-      data.scheduler_owner = restored;
-    }
-    writeCronFile(data);
-    return true;
+    return (
+      leases.refresh(draft, token, scope, knownTombstoneToken, () =>
+        createSchedulerOwner(token),
+      ) === true
+    );
   });
 }
 
@@ -642,44 +347,14 @@ export function releaseSchedulerLease(
   token: string,
   scope: CronSchedulerScope = "all",
 ): void {
-  withLock(() => {
-    const data = readCronFile();
-    const owner =
-      scope === "all" ? data.scheduler_owner : data.scheduler_owners[scope];
-    if (!ownerMatches(owner, token)) return;
-    if (scope === "all") {
-      data.scheduler_owner = null;
-    } else {
-      delete data.scheduler_owners[scope];
-      if (ownerMatches(data.scheduler_owner, token)) {
-        data.scheduler_owner = liveScopedOwners(data)[0] ?? null;
-      }
-    }
-    writeCronFile(data);
-  });
+  editCronFile((draft) => leases.release(draft, token, scope));
 }
 
 export function updateTask(
   taskId: string,
   updater: (task: CronTask) => void,
 ): CronTask | null {
-  return withLock(() => {
-    const data = readCronFile();
-    const task = data.tasks.find((t) => t.id === taskId);
-    if (!task) return null;
-    const originalCron = task.cron;
-    updater(task);
-    const cronChanged = task.cron !== originalCron;
-    if (cronChanged) assertValidCronForPersistence(task.cron);
-    if (cronChanged && task.last_run_reason === "invalid_cron") {
-      task.last_run_at = null;
-      task.last_run_outcome = null;
-      task.last_run_reason = null;
-      task.last_run_error = null;
-    }
-    writeCronFile(data);
-    return { ...task };
-  });
+  return editCronFile((draft) => editTask(draft, taskId, updater));
 }
 
 export function recordTaskQueued(
@@ -688,58 +363,12 @@ export function recordTaskQueued(
   queuedAt: Date,
 ): CronTask | null {
   return updateTask(taskId, (task) => {
-    const queuedAtIso = queuedAt.toISOString();
-    if (trigger === "automatic" && !task.recurring) {
-      task.status = "fired";
-      task.fired_at = queuedAtIso;
-    }
-    task.last_fired_at = queuedAtIso;
-    task.fire_count += 1;
-    task.last_run_at = queuedAtIso;
-    task.last_run_outcome = "queued";
-    task.last_run_reason = task.recurring
-      ? "scheduled_time_matched"
-      : "one_off_due";
-    task.last_run_error = null;
+    projectTaskQueued(task, trigger, queuedAt);
   });
 }
-
-export interface CronStateChangeResult {
-  success: boolean;
-  found: boolean;
-  task?: CronTask;
-  error?: string;
-}
-
-const TERMINAL_TASK_STATUSES = new Set<CronTaskStatus>([
-  "fired",
-  "missed",
-  "cancelled",
-]);
 
 export function pauseTask(taskId: string): CronStateChangeResult {
-  return withLock(() => {
-    const data = readCronFile();
-    const task = data.tasks.find((candidate) => candidate.id === taskId);
-    if (!task) {
-      return { success: false, found: false, error: "Schedule not found" };
-    }
-    if (task.status === "paused") {
-      return { success: true, found: true, task: { ...task } };
-    }
-    if (task.status !== "active") {
-      return {
-        success: false,
-        found: true,
-        task: { ...task },
-        error: "Completed schedules cannot be paused",
-      };
-    }
-
-    task.status = "paused";
-    writeCronFile(data);
-    return { success: true, found: true, task: { ...task } };
-  });
+  return editCronFile((draft) => pauseSchedule(draft, taskId));
 }
 
 export function resumeTask(
@@ -747,85 +376,13 @@ export function resumeTask(
   scheduledFor?: Date,
   now = new Date(),
 ): CronStateChangeResult {
-  return withLock(() => {
-    const data = readCronFile();
-    const task = data.tasks.find((candidate) => candidate.id === taskId);
-    if (!task) {
-      return { success: false, found: false, error: "Schedule not found" };
-    }
-    if (task.status === "active") {
-      return { success: true, found: true, task: { ...task } };
-    }
-    if (task.status !== "paused") {
-      return {
-        success: false,
-        found: true,
-        task: { ...task },
-        error: "Completed schedules cannot be resumed",
-      };
-    }
-
-    if (!task.recurring) {
-      const resumeAt =
-        scheduledFor ??
-        (task.scheduled_for ? new Date(task.scheduled_for) : null);
-      if (!resumeAt || Number.isNaN(resumeAt.getTime())) {
-        return {
-          success: false,
-          found: true,
-          task: { ...task },
-          error: "A one-off schedule requires a valid scheduled_for timestamp",
-        };
-      }
-      if (resumeAt.getTime() <= now.getTime()) {
-        return {
-          success: false,
-          found: true,
-          task: { ...task },
-          error:
-            "An overdue one-off schedule requires a new future scheduled_for timestamp",
-        };
-      }
-      if (scheduledFor) {
-        task.scheduled_for = scheduledFor.toISOString();
-        task.jitter_offset_ms = computeJitter(
-          task.id,
-          task.cron,
-          false,
-          scheduledFor,
-          new Date(task.created_at),
-        );
-      }
-    }
-
-    task.status = "active";
-    writeCronFile(data);
-    return { success: true, found: true, task: { ...task } };
-  });
+  return editCronFile((draft) =>
+    resumeSchedule(draft, taskId, scheduledFor, now),
+  );
 }
 
 export function garbageCollect(): number {
-  return withLock(() => {
-    const data = readCronFile();
-    const cutoff = Date.now() - GC_AGE_MS;
-    const before = data.tasks.length;
-
-    data.tasks = data.tasks.filter((t) => {
-      if (!TERMINAL_TASK_STATUSES.has(t.status)) return true;
-      const createdAt = new Date(t.created_at).getTime();
-      const terminalAt = Math.max(
-        t.last_fired_at ? new Date(t.last_fired_at).getTime() : 0,
-        t.fired_at ? new Date(t.fired_at).getTime() : 0,
-        t.missed_at ? new Date(t.missed_at).getTime() : 0,
-        createdAt,
-      );
-      return terminalAt > cutoff;
-    });
-
-    const removed = before - data.tasks.length;
-    if (removed > 0) writeCronFile(data);
-    return removed;
-  });
+  return editCronFile((draft) => collectTasks(draft));
 }
 
 export function getActiveTasks(): CronTask[] {

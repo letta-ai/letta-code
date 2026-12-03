@@ -1,10 +1,16 @@
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { uptime } from "node:os";
+import { promisify } from "node:util";
+import { linuxStartTicks } from "@/utils/durable-lock-async";
 import {
+  getOwnProcessStartTime,
   getOwnProcessStartTimeSync,
   getProcessCommand,
   getProcessStartTimeSync,
   isPidReusedByNonLetta,
+  isSameProcessRunning,
   isSameProcessRunningSync,
   processIdentityOf,
 } from "@/utils/process-liveness";
@@ -160,4 +166,66 @@ export function __testOverrideReadProcessIdentity(
   fn: ((pid: number) => ProcessIdentity | null) | null,
 ): void {
   readProcessIdentityOverride = fn;
+}
+
+async function linuxIdentity(pid: number): Promise<ProcessIdentity | null> {
+  if (process.platform !== "linux") return null;
+  const startTicks = await linuxStartTicks(pid);
+  if (!startTicks) return null;
+  const bootId = await readFile(
+    "/proc/sys/kernel/random/boot_id",
+    "utf8",
+  ).catch(() => "");
+  return { startTicks, bootId: bootId.trim() || null };
+}
+
+export async function currentCronIdentity() {
+  const [identity, started] = await Promise.all([
+    linuxIdentity(process.pid),
+    getOwnProcessStartTime(),
+  ]);
+  return {
+    process_start_ticks: identity?.startTicks ?? null,
+    boot_id: identity?.bootId ?? null,
+    ...(started ? { started } : {}),
+  };
+}
+
+export async function cronOwnerAlive(owner: {
+  pid: number;
+  started?: string;
+  process_start_ticks?: string | null;
+  boot_id?: string | null;
+  started_at?: string;
+}): Promise<boolean> {
+  if (!(await isSameProcessRunning(owner))) return false;
+  if (owner.boot_id || owner.process_start_ticks) {
+    const identity = await linuxIdentity(owner.pid);
+    if (owner.boot_id && identity?.bootId && owner.boot_id !== identity.bootId)
+      return false;
+    if (
+      owner.process_start_ticks &&
+      identity?.startTicks &&
+      owner.process_start_ticks !== identity.startTicks
+    )
+      return false;
+  }
+  if (
+    !owner.started &&
+    process.platform !== "linux" &&
+    process.platform !== "win32" &&
+    Date.parse(owner.started_at ?? "") <
+      Date.now() - uptime() * 1000 - BOOT_TIME_SLACK_MS
+  ) {
+    const command = await promisify(execFile)(
+      "ps",
+      ["-p", String(owner.pid), "-o", "command="],
+      { timeout: 1000 },
+    ).then(
+      (result) => result.stdout.trim(),
+      () => null,
+    );
+    return !isPidReusedByNonLetta(owner.pid, () => command);
+  }
+  return true;
 }

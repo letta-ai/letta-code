@@ -1,4 +1,5 @@
 import WebSocket from "ws";
+import { attachOriginatorIntentLog } from "@/agent/mcp-originator-authority";
 import { clearMcpOriginatorTokens } from "@/agent/mcp-originator-tokens";
 import {
   setExplicitOrganizationId,
@@ -279,7 +280,6 @@ export async function startConnectedListenerRuntime(
     runtime === getActiveRuntime() && !runtime.intentionallyClosed
       ? restoreQueuedInputs(runtime)
       : 0;
-  runtime.promotePreparedInputTerminals();
   const isExactOpenConnection = (): boolean =>
     runtime === getActiveRuntime() &&
     runtime.connections.get(startupConnection.id) === startupConnection &&
@@ -298,6 +298,11 @@ export async function startConnectedListenerRuntime(
   );
   let startupComplete = false;
   try {
+    if (opts.originatorIntentLog) {
+      await attachOriginatorIntentLog(opts.originatorIntentLog);
+      if (!isExactOpenConnection()) return;
+    }
+    runtime.promotePreparedInputTerminals();
     if (
       !(await completeInitialConnectionStartup(
         runtime,
@@ -358,7 +363,7 @@ export async function startConnectedListenerRuntime(
     });
 
     if (shouldStartCronScheduler) {
-      startCronScheduler(
+      await startCronScheduler(
         processTransport,
         opts as StartListenerOptions,
         processQueuedTurn,

@@ -38,12 +38,12 @@ afterEach(() => {
 });
 
 describe("cron run log", () => {
-  test("exports reference retention defaults", () => {
+  test("exports reference retention defaults", async () => {
     expect(DEFAULT_CRON_RUN_LOG_MAX_BYTES).toBe(2_000_000);
     expect(DEFAULT_CRON_RUN_LOG_KEEP_LINES).toBe(2_000);
   });
 
-  test("resolves crons.json to sibling runs/<jobId>.jsonl", () => {
+  test("resolves crons.json to sibling runs/<jobId>.jsonl", async () => {
     const storePath = path.join(os.tmpdir(), "letta", "crons.json");
     const logPath = resolveCronRunLogPath({ storePath, jobId: "job-1" });
     expect(
@@ -51,13 +51,13 @@ describe("cron run log", () => {
     ).toBe(true);
   });
 
-  test("resolves current LETTA_HOME run log path", () => {
+  test("resolves current LETTA_HOME run log path", async () => {
     expect(getCronRunLogPath("job-1")).toBe(
       path.join(TEST_DIR, "runs", "job-1.jsonl"),
     );
   });
 
-  test("rejects unsafe job ids", () => {
+  test("rejects unsafe job ids", async () => {
     const storePath = path.join(os.tmpdir(), "letta", "crons.json");
     expect(() =>
       resolveCronRunLogPath({ storePath, jobId: "../job-1" }),
@@ -70,10 +70,10 @@ describe("cron run log", () => {
     ).toThrow(/invalid cron run log job id/i);
   });
 
-  test("appends JSONL and prunes by line count", () => {
+  test("appends JSONL and prunes by line count", async () => {
     const logPath = getCronRunLogPath("job-1");
     for (let i = 0; i < 10; i++) {
-      appendCronRunLog(
+      await appendCronRunLog(
         logPath,
         {
           ts: 1000 + i,
@@ -93,16 +93,16 @@ describe("cron run log", () => {
     expect(JSON.parse(lines[2] ?? "{}")).toMatchObject({ ts: 1009 });
   });
 
-  test("reads entries and ignores invalid lines", () => {
+  test("reads entries and ignores invalid lines", async () => {
     const logPath = getCronRunLogPath("job-1");
-    appendCronRunLog(logPath, {
+    await appendCronRunLog(logPath, {
       ts: 1000,
       jobId: "job-1",
       action: "finished",
       status: "ok",
       queueItemId: "q-1",
     });
-    appendCronRunLog(logPath, {
+    await appendCronRunLog(logPath, {
       ts: 2000,
       jobId: "job-1",
       action: "finished",
@@ -112,7 +112,7 @@ describe("cron run log", () => {
       error: "boom",
       runId: "run-2",
     });
-    appendCronRunLog(logPath, {
+    await appendCronRunLog(logPath, {
       ts: 3000,
       jobId: "job-2",
       action: "finished",
@@ -121,7 +121,7 @@ describe("cron run log", () => {
     appendFileSync(logPath, "not-json\n");
     appendFileSync(logPath, '{"ts":4000,"jobId":"job-1","action":"started"}\n');
 
-    const entries = readCronRunLogEntries(logPath, {
+    const entries = await readCronRunLogEntries(logPath, {
       jobId: "job-1",
       limit: 10,
     });
@@ -132,16 +132,16 @@ describe("cron run log", () => {
     expect(entries[1]?.reason).toBe("queue_full");
   });
 
-  test("reads newest page first and filters by run id", () => {
+  test("reads newest page first and filters by run id", async () => {
     const logPath = getCronRunLogPath("job-1");
-    appendCronRunLog(logPath, {
+    await appendCronRunLog(logPath, {
       ts: 1000,
       jobId: "job-1",
       action: "finished",
       status: "ok",
       runId: "run-1",
     });
-    appendCronRunLog(logPath, {
+    await appendCronRunLog(logPath, {
       ts: 2000,
       jobId: "job-1",
       action: "finished",
@@ -149,14 +149,16 @@ describe("cron run log", () => {
       runId: "run-2",
     });
 
-    expect(readCronRunLogEntriesPage(logPath, { limit: 1 })).toMatchObject({
+    expect(
+      await readCronRunLogEntriesPage(logPath, { limit: 1 }),
+    ).toMatchObject({
       total: 2,
       hasMore: true,
       nextOffset: 1,
       entries: [{ ts: 2000 }],
     });
     expect(
-      readCronRunLogEntriesPage(logPath, { limit: 1, offset: 1 }),
+      await readCronRunLogEntriesPage(logPath, { limit: 1, offset: 1 }),
     ).toMatchObject({
       total: 2,
       offset: 1,
@@ -165,13 +167,13 @@ describe("cron run log", () => {
       entries: [{ ts: 1000 }],
     });
     expect(
-      readCronRunLogEntriesPage(logPath, { runId: "run-1" }).entries,
+      (await readCronRunLogEntriesPage(logPath, { runId: "run-1" })).entries,
     ).toEqual([expect.objectContaining({ runId: "run-1", ts: 1000 })]);
   });
 
-  test("finds a requested run older than the unfiltered entry limit", () => {
+  test("finds a requested run older than the unfiltered entry limit", async () => {
     const logPath = getCronRunLogPath("job-1");
-    appendCronRunLog(logPath, {
+    await appendCronRunLog(logPath, {
       ts: 1,
       jobId: "job-1",
       action: "finished",
@@ -191,7 +193,7 @@ describe("cron run log", () => {
     );
 
     expect(
-      readCronRunLogEntriesPage(logPath, {
+      await readCronRunLogEntriesPage(logPath, {
         jobId: "job-1",
         runId: "requested-run",
         limit: 1,
