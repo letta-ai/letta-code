@@ -36,6 +36,7 @@ import { getErrorMessage } from "@/utils/error";
 import {
   DISPATCH_WORKER_ENV,
   LISTENER_CONNECTION_ENV,
+  SUBAGENT_LAUNCH_TOOL_ENV,
 } from "@/utils/subagent-launch-marker";
 import { isSubagentStdoutLostError } from "@/utils/subagent-stdout-failure";
 import { wrapManagedWorkloadLauncher } from "@/utils/systemd-workload-scope";
@@ -376,6 +377,9 @@ async function executeSubagent(
     }
     if (config.dispatchWorker) childEnv[DISPATCH_WORKER_ENV] = "1";
     else delete childEnv[DISPATCH_WORKER_ENV];
+    if (config.launchTool)
+      childEnv[SUBAGENT_LAUNCH_TOOL_ENV] = config.launchTool;
+    else delete childEnv[SUBAGENT_LAUNCH_TOOL_ENV];
     delete childEnv[SUBAGENT_CLOUD_OPTIONS_ENV];
     if (cloudOptions)
       childEnv[SUBAGENT_CLOUD_OPTIONS_ENV] = JSON.stringify(cloudOptions);

@@ -4,7 +4,7 @@ import { getRuntimeContext } from "@/runtime-context";
 import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import {
   DISPATCH_CONVERSATION_TAG,
-  DISPATCH_WORKER_ENV,
+  SUBAGENT_LAUNCH_TOOL_ENV,
   SUBAGENT_NAME_ENV,
   SUBAGENT_SUMMARY_ENV,
 } from "@/utils/subagent-launch-marker";
@@ -51,7 +51,7 @@ export function resolveEphemeralSubagentLink(
     ...(summary ? { summary } : {}),
     parent_agent_id: parentAgentId,
     is_subagent: true,
-    ...(env[DISPATCH_WORKER_ENV] === "1"
+    ...(env[SUBAGENT_LAUNCH_TOOL_ENV] === "dispatch"
       ? { tags: [DISPATCH_CONVERSATION_TAG] }
       : {}),
     name: resolveCreatedAgentName(

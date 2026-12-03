@@ -556,6 +556,7 @@ export async function launchSubagent(
   toolCall?: { localAgent?: boolean; dispatchTimeoutMs?: number },
 ): Promise<SubagentLaunchResult> {
   const isDispatch = toolCall?.dispatchTimeoutMs !== undefined;
+  const launchTool = isDispatch ? "dispatch" : undefined;
   const localAgent = isDispatch || toolCall?.localAgent === true;
   const prepared =
     args.subagent_type === "custom" &&
@@ -626,8 +627,8 @@ export async function launchSubagent(
       error: `Invalid subagent_type "${configName}". Available subagent types: ${listSubagentTypes(Object.keys(allConfigs))}. Omit subagent_type for the default agent.`,
     };
   }
-  const config = localAgent
-    ? { ...resolvedConfig, dispatchWorker: true }
+  const config: SubagentConfig = localAgent
+    ? { ...resolvedConfig, dispatchWorker: true, launchTool }
     : resolvedConfig;
   const input = resolveTaskInput(
     args,
@@ -684,7 +685,7 @@ export async function launchSubagent(
         Boolean(config.fork),
         resolvedComputer.computer,
         cloud.options,
-        isDispatch ? "dispatch" : undefined,
+        launchTool,
       );
   let effectiveAgentId = args.agent_id;
   let effectiveConversationId = args.conversation_id;
@@ -899,7 +900,7 @@ export async function launchSubagent(
     subagentType: configName,
     displayType: isDispatch ? "Dispatch" : undefined,
     timeoutMs: toolCall?.dispatchTimeoutMs,
-    launchTool: isDispatch ? "dispatch" : undefined,
+    launchTool,
     deps:
       localAgent && config.fork
         ? {

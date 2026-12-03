@@ -4,6 +4,7 @@ import { join } from "node:path";
 import type { LocalMemoryFormat } from "@/agent/memory-format";
 import { getBackend } from "@/backend";
 import { findRemovedToolNames } from "@/tools/removed-tools";
+import type { SubagentLaunchTool } from "@/types/subagent-protocol";
 import { getErrorMessage } from "@/utils/error";
 import {
   getStringField,
@@ -75,6 +76,7 @@ export interface SubagentConfig {
   fork: boolean;
   launchProfile: SubagentLaunchProfile;
   dispatchWorker?: boolean;
+  launchTool?: SubagentLaunchTool;
 }
 
 export interface SubagentDiscoveryResult {

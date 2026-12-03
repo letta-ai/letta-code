@@ -62,10 +62,9 @@ test("Agent with fork_context applies explicit effort to the fork before launch"
 
     expect(fork).toHaveBeenCalledWith(
       sourceId,
-      expect.objectContaining({
-        tags: ["launch_tool:dispatch"],
-      }),
+      expect.objectContaining({ hidden: true }),
     );
+    expect(fork.mock.calls[0]?.[1]).not.toHaveProperty("tags");
     expect(events).toEqual([`fork:${sourceId}`, `update:${childId}`]);
     expect(update).toHaveBeenCalledWith(childId, {
       model_settings: {

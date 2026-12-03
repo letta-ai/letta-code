@@ -92,7 +92,7 @@ export async function forkParentConversation(
         ? { agentId: params.parentAgentId }
         : {}),
       hidden: true,
-      ...(params.config.dispatchWorker
+      ...(params.config.launchTool === "dispatch"
         ? { tags: [DISPATCH_CONVERSATION_TAG] }
         : {}),
       signal: params.signal,

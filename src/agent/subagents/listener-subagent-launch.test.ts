@@ -181,7 +181,11 @@ test("creates a fresh agent-backed child with skills disabled for reflection", a
         type: "reflection",
         parentAgentId: "agent-parent",
         parentConversationId: "conv-parent",
-        env: { ...options.env, LETTA_SUBAGENT_NAME: "Child" },
+        env: {
+          ...options.env,
+          LETTA_SUBAGENT_NAME: "Child",
+          LETTA_DISPATCH_WORKER: "1",
+        },
       },
       launch,
       create,
@@ -203,6 +207,36 @@ test("creates a fresh agent-backed child with skills disabled for reflection", a
   expect(launch).toHaveBeenCalledWith(
     expect.objectContaining({ skillSources: [] }),
   );
+});
+
+test("marks a Dispatch child conversation before its first listener run", async () => {
+  const { backend, options, launch } = fixture();
+  const create = mock<typeof createAgent>(async () => ({
+    agent: await backend.retrieveAgent(agentId),
+    provenance: { isNew: true, blocks: [] },
+  }));
+  await launchSameComputerListenerSubagent(
+    {
+      ...options,
+      existingConversationId: undefined,
+      parentAgentId: "agent-parent",
+      parentConversationId: "conv-parent",
+      env: {
+        ...options.env,
+        LETTA_DISPATCH_WORKER: "1",
+        LETTA_SUBAGENT_LAUNCH_TOOL: "dispatch",
+      },
+    },
+    launch,
+    create,
+  );
+  expect(backend.createConversation).toHaveBeenCalledWith({
+    agent_id: agentId,
+    parent_conversation_id: "conv-parent",
+    is_subagent: true,
+    hidden: true,
+    tags: ["launch_tool:dispatch"],
+  });
 });
 
 test("leaves existing detached conversations on the existing path", async () => {
