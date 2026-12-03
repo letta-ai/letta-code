@@ -118,8 +118,8 @@ describe("createStreamStallReconciler", () => {
   test("times out a hung status lookup before reconnecting", async () => {
     process.env.LETTA_STREAM_STALL_RECONCILE_MS = "10";
     process.env.LETTA_STREAM_STALL_STATUS_TIMEOUT_MS = "15";
-    let abortCount = 0;
-    let statusSignalAborted = false;
+    const events: string[] = [];
+    const httpReadAborted = Promise.withResolvers<void>();
     const reconciler = createStreamStallReconciler({
       getRunId: () => "run-1",
       getStopReason: () => null,
@@ -129,22 +129,25 @@ describe("createStreamStallReconciler", () => {
           signal.addEventListener(
             "abort",
             () => {
-              statusSignalAborted = true;
+              events.push("status lookup aborted");
               reject(signal.reason);
             },
             { once: true },
           );
         }),
       abortHttpRead: () => {
-        abortCount += 1;
+        events.push("HTTP read aborted");
+        httpReadAborted.resolve();
       },
     });
 
-    reconciler.arm();
-    await waitMs(50);
-    expect(statusSignalAborted).toBe(true);
-    expect(abortCount).toBe(1);
-    reconciler.clear();
+    try {
+      reconciler.arm();
+      await httpReadAborted.promise;
+      expect(events).toEqual(["status lookup aborted", "HTTP read aborted"]);
+    } finally {
+      reconciler.clear();
+    }
   });
 
   test("defers to the terminal-EOF guard once stop_reason arrived", async () => {
