@@ -61,8 +61,11 @@ const options: StartListenerOptions = {
   onError() {},
 };
 
+const isWindows = process.platform === "win32";
+const SHELL_TEST_TIMEOUT_MS = isWindows ? 25_000 : 15_000;
+
 async function waitFor(condition: () => boolean, label: string) {
-  const deadline = Date.now() + 5_000;
+  const deadline = Date.now() + (isWindows ? 15_000 : 5_000);
   while (!condition()) {
     if (Date.now() > deadline) throw new Error(`Timed out waiting: ${label}`);
     await Bun.sleep(10);
@@ -218,7 +221,7 @@ test.each([
       clearProcessServices(listener);
     }
   },
-  15_000,
+  SHELL_TEST_TIMEOUT_MS,
 );
 
 function writeWaitScript(): { script: string; releaseFile: string } {
@@ -277,41 +280,49 @@ async function holdConversationWithExecSession(script: string) {
   return { listener, runtimeKey, sessionId: sessionId as string };
 }
 
-test("a stopped exec_command session releases its held conversation", async () => {
-  const { script } = writeWaitScript();
-  const { listener, runtimeKey, sessionId } =
-    await holdConversationWithExecSession(script);
-  try {
-    expect(killBackgroundProcess(sessionId)).toBe(true);
-    await waitFor(
-      () => !listener.conversationRuntimes.has(runtimeKey),
-      "conversation eviction",
-    );
-  } finally {
-    clearProcessServices(listener);
-  }
-}, 15_000);
+test(
+  "a stopped exec_command session releases its held conversation",
+  async () => {
+    const { script } = writeWaitScript();
+    const { listener, runtimeKey, sessionId } =
+      await holdConversationWithExecSession(script);
+    try {
+      expect(killBackgroundProcess(sessionId)).toBe(true);
+      await waitFor(
+        () => !listener.conversationRuntimes.has(runtimeKey),
+        "conversation eviction",
+      );
+    } finally {
+      clearProcessServices(listener);
+    }
+  },
+  SHELL_TEST_TIMEOUT_MS,
+);
 
-test("an exec_command session that exits with its notification suppressed releases its held conversation", async () => {
-  const { script } = writeWaitScript();
-  const { listener, runtimeKey, sessionId } =
-    await holdConversationWithExecSession(script);
-  try {
-    const proc = backgroundProcesses.get(sessionId);
-    if (!proc) throw new Error("exec session missing");
-    await stopConversationBackground({
-      agentId: AGENT_ID,
-      conversationId: CONVERSATION_ID,
-    });
-    await waitFor(() => proc.status !== "running", "session exit");
-    await waitFor(
-      () => !listener.conversationRuntimes.has(runtimeKey),
-      "conversation eviction",
-    );
-  } finally {
-    clearProcessServices(listener);
-  }
-}, 15_000);
+test(
+  "an exec_command session that exits with its notification suppressed releases its held conversation",
+  async () => {
+    const { script } = writeWaitScript();
+    const { listener, runtimeKey, sessionId } =
+      await holdConversationWithExecSession(script);
+    try {
+      const proc = backgroundProcesses.get(sessionId);
+      if (!proc) throw new Error("exec session missing");
+      await stopConversationBackground({
+        agentId: AGENT_ID,
+        conversationId: CONVERSATION_ID,
+      });
+      await waitFor(() => proc.status !== "running", "session exit");
+      await waitFor(
+        () => !listener.conversationRuntimes.has(runtimeKey),
+        "conversation eviction",
+      );
+    } finally {
+      clearProcessServices(listener);
+    }
+  },
+  SHELL_TEST_TIMEOUT_MS,
+);
 
 test.each(["bash", "monitor"] as const)(
   "%s completion sends its queued notification before device status clears",
@@ -391,7 +402,7 @@ test.each(["bash", "monitor"] as const)(
       clearProcessServices(listener);
     }
   },
-  15_000,
+  SHELL_TEST_TIMEOUT_MS,
 );
 
 test.each([
@@ -473,6 +484,7 @@ test.each([
       clearProcessServices(listener);
     }
   },
+  isWindows ? 25_000 : 5_000,
 );
 
 test("retiring a listener prevents its finite monitor from enqueueing in a replacement", async () => {

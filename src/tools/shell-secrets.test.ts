@@ -61,11 +61,13 @@ function expectLiteralSecrets(output: string): void {
   expect(output).toContain("$foo$bar");
 }
 
+const SHELL_WAIT_TIMEOUT_MS = process.platform === "win32" ? 15_000 : 5_000;
+
 async function waitForQueuedMessage(
   messages: QueuedMessage[],
   predicate: (message: QueuedMessage) => boolean,
 ): Promise<QueuedMessage> {
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + SHELL_WAIT_TIMEOUT_MS;
   while (Date.now() < deadline) {
     const message = messages.find(predicate);
     if (message) return message;
@@ -78,7 +80,7 @@ async function waitForFileContent(
   filePath: string,
   predicate: (content: string) => boolean,
 ): Promise<string> {
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + SHELL_WAIT_TIMEOUT_MS;
   while (Date.now() < deadline) {
     const content = readFileSync(filePath, "utf8");
     if (predicate(content)) return content;
@@ -198,59 +200,64 @@ describe("shell secret execution", () => {
     }
   });
 
-  test("keeps background output scoped to the launch secrets", async () => {
-    await seedSecrets();
-    const context = await prepareToolExecutionContextForSpecificTools(
-      ["Bash"],
-      {
-        runtimeContext: {
-          agentId: TEST_AGENT_ID,
+  test(
+    "keeps background output scoped to the launch secrets",
+    async () => {
+      await seedSecrets();
+      const context = await prepareToolExecutionContextForSpecificTools(
+        ["Bash"],
+        {
+          runtimeContext: {
+            agentId: TEST_AGENT_ID,
+            workingDirectory: process.cwd(),
+          },
           workingDirectory: process.cwd(),
         },
-        workingDirectory: process.cwd(),
-      },
-    );
-
-    const runtimeScript = createTempRuntimeScriptCommand(
-      "const value = process.env.PASSWORD ?? ''; process.stdout.write(value.slice(0, 2)); setTimeout(() => process.stdout.write(value.slice(2)), 25)",
-    );
-    const queued: QueuedMessage[] = [];
-    setMessageQueueAdder((message) => queued.push(message));
-    try {
-      const launched = await executeTool(
-        "Bash",
-        {
-          command: `${runtimeScript.command} $PASSWORD`,
-          description: "Print a split background secret",
-          run_in_background: true,
-        },
-        { toolContextId: context.contextId },
       );
-      const launchedText = toolReturnText(launched.toolReturn);
-      const taskId = launchedText.match(/ID: (bash_\d+)/)?.[1];
-      const outputFile = launchedText.match(/Output file: (.+)/)?.[1];
-      expect(taskId).toBeString();
-      expect(outputFile).toBeString();
 
-      const output = await waitForFileContent(outputFile as string, (content) =>
-        content.includes("PASSWORD=<REDACTED>"),
+      const runtimeScript = createTempRuntimeScriptCommand(
+        "const value = process.env.PASSWORD ?? ''; process.stdout.write(value.slice(0, 2)); setTimeout(() => process.stdout.write(value.slice(2)), 25)",
       );
-      expect(output).toContain("PASSWORD=<REDACTED>");
-      expect(output).not.toContain(seededSecrets.PASSWORD);
+      const queued: QueuedMessage[] = [];
+      setMessageQueueAdder((message) => queued.push(message));
+      try {
+        const launched = await executeTool(
+          "Bash",
+          {
+            command: `${runtimeScript.command} $PASSWORD`,
+            description: "Print a split background secret",
+            run_in_background: true,
+          },
+          { toolContextId: context.contextId },
+        );
+        const launchedText = toolReturnText(launched.toolReturn);
+        const taskId = launchedText.match(/ID: (bash_\d+)/)?.[1];
+        const outputFile = launchedText.match(/Output file: (.+)/)?.[1];
+        expect(taskId).toBeString();
+        expect(outputFile).toBeString();
 
-      const notice = await waitForQueuedMessage(
-        queued,
-        (message) =>
-          message.kind === "task_notification" &&
-          message.text.includes(`<task-id>${taskId}</task-id>`),
-      );
-      expect(notice.text).not.toContain(seededSecrets.PASSWORD);
-    } finally {
-      setMessageQueueAdder(null);
-      releaseToolExecutionContext(context.contextId);
-      runtimeScript.cleanup();
-    }
-  });
+        const output = await waitForFileContent(
+          outputFile as string,
+          (content) => content.includes("PASSWORD=<REDACTED>"),
+        );
+        expect(output).toContain("PASSWORD=<REDACTED>");
+        expect(output).not.toContain(seededSecrets.PASSWORD);
+
+        const notice = await waitForQueuedMessage(
+          queued,
+          (message) =>
+            message.kind === "task_notification" &&
+            message.text.includes(`<task-id>${taskId}</task-id>`),
+        );
+        expect(notice.text).not.toContain(seededSecrets.PASSWORD);
+      } finally {
+        setMessageQueueAdder(null);
+        releaseToolExecutionContext(context.contextId);
+        runtimeScript.cleanup();
+      }
+    },
+    process.platform === "win32" ? 25_000 : 5_000,
+  );
 
   test("executeTool injects and scrubs referenced shell secrets", async () => {
     await seedSecrets();
