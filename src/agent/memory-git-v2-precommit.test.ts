@@ -1,6 +1,14 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  describe,
+  expect,
+  test,
+} from "bun:test";
 import { execFileSync, spawnSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -10,6 +18,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { removeTestDirWithLockRetry } from "@/test-utils/test-fs";
 import {
   MEMORY_CONSTRAINTS_CONFIG_PATH,
   MEMORY_CONSTRAINTS_UPDATE_ENV,
@@ -22,13 +31,20 @@ import {
   installSharedMemoryPreCommitHook,
 } from "./memory-git-hooks";
 
+let template: string;
+beforeAll(() => {
+  template = mkdtempSync(join(tmpdir(), "pc-"));
+  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: template });
+  execFileSync("git", ["config", "user.name", "Test Agent"], { cwd: template });
+  execFileSync("git", ["config", "user.email", "test@example.com"], {
+    cwd: template,
+  });
+});
+afterAll(() => removeTestDirWithLockRetry(template));
+
 function initRepo(prefix: string): string {
   const repo = mkdtempSync(join(tmpdir(), prefix));
-  execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
-  execFileSync("git", ["config", "user.name", "Test Agent"], { cwd: repo });
-  execFileSync("git", ["config", "user.email", "test@example.com"], {
-    cwd: repo,
-  });
+  cpSync(template, repo, { recursive: true });
   return repo;
 }
 
