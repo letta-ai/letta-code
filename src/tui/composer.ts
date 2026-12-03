@@ -53,7 +53,6 @@ export class ComposerEditor extends CustomEditor {
     const bindings = new KeybindingsManager();
     setKeybindings(bindings);
     super(tui, getEditorTheme(), bindings, {
-      paddingX: 1,
       embedWorkingStatus: true,
     });
     this.disableSubmit = true;
