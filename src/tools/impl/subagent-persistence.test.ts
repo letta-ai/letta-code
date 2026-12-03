@@ -19,8 +19,26 @@ test.each([true, false])(
     const previousLocal = process.env.LETTA_LOCAL_BACKEND_EXPERIMENTAL;
     process.env.LETTA_BASE_URL = LETTA_CLOUD_API_URL;
     delete process.env.LETTA_LOCAL_BACKEND_EXPERIMENTAL;
-    const fetch = spyOn(globalThis, "fetch").mockResolvedValue(
-      Response.json({ subagent_id: id }),
+    const credentials = spyOn(
+      settingsManager,
+      "getSettingsWithSecureTokens",
+    ).mockResolvedValue({
+      ...settingsManager.getSettings(),
+      env: { LETTA_API_KEY: "test-api-key" },
+    });
+    const terminal = Promise.withResolvers<void>();
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async (
+          _url: Parameters<typeof globalThis.fetch>[0],
+          init?: RequestInit,
+        ) => {
+          const { status } = JSON.parse(String(init?.body));
+          if (status === "completed" || status === "failed") terminal.resolve();
+          return Response.json({ subagent_id: id });
+        },
+        { preconnect: globalThis.fetch.preconnect },
+      ),
     );
     try {
       const scope = { agentId: "parent", conversationId: "conv-parent" };
@@ -51,7 +69,7 @@ test.each([true, false])(
       if (output) lifecycle.handle({ type: "model_output" });
       lifecycle.settle({ success: output, report: "" });
       completeSubagent(id, { success: output });
-      await Bun.sleep(0);
+      await terminal.promise;
       const writes = fetch.mock.calls.map(
         ([, init]) =>
           JSON.parse(String(init?.body)).status as string | undefined,
@@ -64,6 +82,7 @@ test.each([true, false])(
     } finally {
       clearSubagentsByIds([id]);
       fetch.mockRestore();
+      credentials.mockRestore();
       if (previousUrl === undefined) delete process.env.LETTA_BASE_URL;
       else process.env.LETTA_BASE_URL = previousUrl;
       if (previousLocal === undefined)
