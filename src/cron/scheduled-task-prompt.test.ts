@@ -39,3 +39,27 @@ test("parses a wrapped scheduled fire and an older unwrapped fire alike", () => 
     ).trim(),
   ).toBe(legacy);
 });
+
+test.each([
+  [3_600_000, false],
+  [3_600_001, true],
+])(
+  "warns only when the authored prompt age exceeds one hour (%i ms)",
+  (age, stale) => {
+    const writtenAt = new Date("2026-01-01T00:00:00Z");
+    const currentTime = new Date(writtenAt.getTime() + age);
+    const rendered = formatScheduledTaskPrompt({
+      name: "Status",
+      timezone: "UTC",
+      scheduledFor: currentTime,
+      currentTime,
+      promptWrittenAt: writtenAt,
+      recurrence: { type: "one-off" },
+      prompt: "Check the open items.",
+    });
+    expect(rendered.includes("Stale prompt alert")).toBe(stale);
+    expect(parseScheduledTaskPrompt(rendered)?.prompt).toBe(
+      "Check the open items.",
+    );
+  },
+);
