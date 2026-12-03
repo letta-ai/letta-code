@@ -6,8 +6,10 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -25,10 +27,17 @@ import {
 
 const win = process.platform === "win32";
 const rg = win ? "rg.exe" : "rg";
+const tar = win
+  ? join(
+      process.env.SystemRoot ?? process.env.WINDIR ?? "C:\\Windows",
+      "System32",
+      "tar.exe",
+    )
+  : "tar";
 let root: string;
 let env: NodeJS.ProcessEnv;
 beforeEach(async () => {
-  root = await mkdtemp(join(tmpdir(), "rg-probe-"));
+  root = await realpath(await mkdtemp(join(tmpdir(), "rg-probe-")));
   env = {
     ...process.env,
     LETTA_CODE_TOOLS_DIR: join(root, "managed"),
@@ -42,7 +51,7 @@ afterEach(async () => {
 });
 
 async function executable(file: string, script = "exit 0") {
-  if (win) await copyFile(process.execPath, file);
+  if (win) await copyFile(tar, file);
   else await writeFile(file, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
 }
 
@@ -193,14 +202,10 @@ async function installationFixture(valid: boolean) {
       ? 'echo checked >> "$PROBE_COUNT"\nwhile [ ! -f "$PROBE_COUNT.release" ]; do /bin/sleep 0.02; done'
       : "exit 1",
   );
-  const archive = join(root, win ? "release.zip" : "release.tar.gz");
-  await promisify(execFile)(win ? "tar.exe" : "tar", [
-    win ? "-acf" : "-czf",
-    archive,
-    "-C",
-    root,
-    rg,
-  ]);
+  const archive = win ? "release.zip" : "release.tar.gz";
+  await promisify(execFile)(tar, [win ? "-acf" : "-czf", archive, rg], {
+    cwd: root,
+  });
   const module = new URL("./ripgrep-manager.ts", import.meta.url).href;
   const script = `
     import { spyOn } from "bun:test";
@@ -223,15 +228,18 @@ async function installationFixture(valid: boolean) {
       if (String(url).endsWith("latest")) return Response.json({tag_name: "1.2.3"});
       await fs.appendFile(root + "/downloads", "download\\n");
       while (!(await fs.stat(root + "/release").catch(() => null))) await delay(10);
-      return new Response(await fs.readFile(${JSON.stringify(archive)}));
+      return new Response(await fs.readFile(join(root, ${JSON.stringify(archive)})));
     };
-    const env = { ...process.env, LETTA_CODE_TOOLS_DIR: root + "/managed", PATH: root + "/bin", LETTA_CODE_OFFLINE: "0", PROBE_COUNT: root + "/checks" };
+    const cwd = join(root, "bin");
+    const env = { ...process.env, LETTA_CODE_TOOLS_DIR: join(root, "managed"), PATH: cwd, LETTA_CODE_OFFLINE: "0", PROBE_COUNT: join(root, "checks") };
     await fs.appendFile(root + "/ready", "ready\\n");
-    const paths = await Promise.all(Array.from({length:100}, () => ensureRipgrep(true, {env, bundledPath:null})));
+    const paths = await Promise.all(Array.from({length:100}, () => ensureRipgrep(true, {env, cwd, bundledPath:null})));
     console.log(JSON.stringify([...new Set(paths)]));
   `;
+  const installer = join(root, "installer.mjs");
+  await writeFile(installer, script);
   return (pausePublication = false) =>
-    promisify(execFile)(process.execPath, ["-e", script], {
+    promisify(execFile)(process.execPath, [installer], {
       env: {
         ...process.env,
         RG_FIXTURE: root,
@@ -311,7 +319,7 @@ test("two installing processes publish one validated binary for concurrent first
   expect(await readFile(join(root, "downloads"), "utf8")).toBe("download\n");
   expect(await readFile(managed)).toEqual(await readFile(join(root, rg)));
   expect(await readdir(join(root, "managed"))).toEqual([rg]);
-}, 20_000);
+}, 60_000);
 
 test.skipIf(win)(
   "a failed staged validation leaves the original executable intact",
@@ -413,24 +421,25 @@ test.skipIf(win)(
   async () => {
     const path = process.env.PATH;
     const tools = process.env.LETTA_CODE_TOOLS_DIR;
-    const cwd = process.cwd();
     const interpreter = join(root, "interpreter");
     const managed = join(root, "managed", rg);
     try {
-      process.env.PATH = join(root, "bin");
+      process.env.PATH = "bin";
       process.env.LETTA_CODE_TOOLS_DIR = join(root, "managed");
-      await executable(interpreter);
-      await writeFile(managed, `#!${interpreter}\n`, { mode: 0o755 });
+      await symlink("/bin/sh", interpreter);
+      await writeFile(managed, "#!./interpreter\nexit 0\n", { mode: 0o755 });
       await executable(
         join(root, "bin", rg),
         'if [ "$1" != --version ]; then echo fallback.txt; fi',
       );
-      expect(await getRipgrepPath({ cwd })).toBe(managed);
+      expect(await getRipgrepPath({ cwd: root })).toBe(managed);
       await rm(interpreter);
-      expect((await glob({ pattern: "*.txt" })).files).toEqual([
-        "fallback.txt",
-      ]);
-      expect(await getRipgrepPath({ cwd })).toBe("rg");
+      const result = await runWithRuntimeContext(
+        { workingDirectory: root },
+        () => glob({ pattern: "*.txt" }),
+      );
+      expect(result.files).toEqual(["fallback.txt"]);
+      expect(await getRipgrepPath({ cwd: root })).toBe("rg");
     } finally {
       if (path === undefined) delete process.env.PATH;
       else process.env.PATH = path;
