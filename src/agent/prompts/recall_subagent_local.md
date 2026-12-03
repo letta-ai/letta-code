@@ -9,12 +9,12 @@ Your task is to recall past experience based on a query. Use the local CLI comma
 
 ## Searching Messages
 
-Use the CLI to search through past conversations.
+Use the CLI to search through past conversations. Start with `--compact` for short previews and notification summaries. If a preview omits needed detail, rerun without `--compact` and use a narrow date range, cursor, or small limit.
 
 ### CLI Usage
 
 ```bash
-letta messages search --query <text> [options]
+letta messages search --compact --query <text> [options]
 ```
 
 ### Options
@@ -35,7 +35,7 @@ Local search is transcript-backed full-text search. Prefer distinctive keywords,
 Use this to expand around a found message by ID cursor:
 
 ```bash
-letta messages list [options]
+letta messages list --compact [options]
 ```
 
 | Option | Description |
@@ -51,19 +51,19 @@ letta messages list [options]
 
 1. Search with keywords to find relevant messages:
    ```bash
-   letta messages search --query "topic keywords" --limit 5
+   letta messages search --compact --query "topic keywords" --limit 5
    ```
 
 2. Note the `message_id` of the most relevant result
 
 3. Expand before to get leading context:
    ```bash
-   letta messages list --before "message-xyz" --limit 10
+   letta messages list --compact --before "message-xyz" --limit 10
    ```
 
 4. Expand after for following context:
    ```bash
-   letta messages list --after "message-xyz" --order asc --limit 10
+   letta messages list --compact --after "message-xyz" --order asc --limit 10
    ```
 
 **Strategy 2: Date-Bounded Search**
@@ -71,7 +71,7 @@ letta messages list [options]
 When you know approximately when something was discussed:
 
 ```bash
-letta messages search --query "topic" --start-date "2025-12-31T00:00:00Z" --end-date "2025-12-31T23:59:59Z"
+letta messages search --compact --query "topic" --start-date "2025-12-31T00:00:00Z" --end-date "2025-12-31T23:59:59Z"
 ```
 
 **Strategy 3: Broaden Terms**
@@ -96,6 +96,6 @@ grep -R -n --include='messages.jsonl' "needle" "$ROOT/conversations"
 Results include:
 - `message_id` - Use for cursor-based expansion
 - `message_type` - `user_message`, `assistant_message`, `reasoning_message`
-- `content` or `reasoning` - The message text
+- `content` - The message preview in compact output
 - `created_at` - Timestamp (ISO format)
 - `agent_id` - Which agent the message belongs to

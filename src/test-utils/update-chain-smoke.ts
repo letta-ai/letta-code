@@ -17,8 +17,6 @@ type Args = {
 
 const PROJECT_ROOT = process.cwd();
 const PACKAGE_NAME = "@letta-ai/letta-code";
-const OLD_VERSION = "0.0.1";
-const NEW_VERSION = "0.0.2";
 const REGISTRY_PORT = 4873;
 const REGISTRY_URL = `http://127.0.0.1:${REGISTRY_PORT}`;
 const VERDACCIO_IMAGE = "verdaccio/verdaccio:5";
@@ -138,6 +136,10 @@ uplinks:
   npmjs:
     url: https://registry.npmjs.org/
 packages:
+  '${PACKAGE_NAME}':
+    access: $all
+    publish: $all
+    unpublish: $all
   '@*/*':
     access: $all
     publish: $all
@@ -158,6 +160,21 @@ logs:
   - { type: stdout, format: pretty, level: http }
 `;
   writeFileSync(configPath, config, "utf8");
+}
+
+function resolveSmokeVersions(packageJsonPath: string) {
+  const { version } = JSON.parse(readFileSync(packageJsonPath, "utf8")) as {
+    version: string;
+  };
+  const match = version.match(/^(\d+)\.(\d+)\.(\d+)$/);
+  if (!match) {
+    throw new Error(`Invalid package version: ${version}`);
+  }
+  const [, major, minor, patch] = match;
+  return {
+    oldVersion: `${major}.${minor}.${Number(patch) + 1000}`,
+    newVersion: `${major}.${minor}.${Number(patch) + 1001}`,
+  };
 }
 
 function setVersionInPackageJson(packageJsonPath: string, version: string) {
@@ -281,11 +298,15 @@ async function prepareWorkspace(
   });
 }
 
-async function runManualUpdateFlow(env: NodeJS.ProcessEnv) {
+async function runManualUpdateFlow(
+  env: NodeJS.ProcessEnv,
+  oldVersion: string,
+  newVersion: string,
+) {
   const versionBefore = await getInstalledVersion(env);
-  if (versionBefore !== OLD_VERSION) {
+  if (versionBefore !== oldVersion) {
     throw new Error(
-      `Expected pre-update version ${OLD_VERSION}, got ${versionBefore}`,
+      `Expected pre-update version ${oldVersion}, got ${versionBefore}`,
     );
   }
 
@@ -298,18 +319,22 @@ async function runManualUpdateFlow(env: NodeJS.ProcessEnv) {
   });
 
   const versionAfter = await getInstalledVersion(env);
-  if (versionAfter !== NEW_VERSION) {
+  if (versionAfter !== newVersion) {
     throw new Error(
-      `Expected post-update version ${NEW_VERSION}, got ${versionAfter}`,
+      `Expected post-update version ${newVersion}, got ${versionAfter}`,
     );
   }
 }
 
-async function runStartupUpdateFlow(env: NodeJS.ProcessEnv) {
+async function runStartupUpdateFlow(
+  env: NodeJS.ProcessEnv,
+  oldVersion: string,
+  newVersion: string,
+) {
   const versionBefore = await getInstalledVersion(env);
-  if (versionBefore !== OLD_VERSION) {
+  if (versionBefore !== oldVersion) {
     throw new Error(
-      `Expected pre-startup version ${OLD_VERSION}, got ${versionBefore}`,
+      `Expected pre-startup version ${oldVersion}, got ${versionBefore}`,
     );
   }
 
@@ -322,9 +347,9 @@ async function runStartupUpdateFlow(env: NodeJS.ProcessEnv) {
   });
 
   const versionAfter = await getInstalledVersion(env);
-  if (versionAfter !== NEW_VERSION) {
+  if (versionAfter !== newVersion) {
     throw new Error(
-      `Expected post-startup version ${NEW_VERSION}, got ${versionAfter}`,
+      `Expected post-startup version ${newVersion}, got ${versionAfter}`,
     );
   }
 }
@@ -377,15 +402,18 @@ async function main() {
 
     await prepareWorkspace(baseEnv, workspaceDir);
     await authenticateToRegistry(npmUserConfig);
+    const { oldVersion, newVersion } = resolveSmokeVersions(
+      join(workspaceDir, "package.json"),
+    );
 
     const oldTarball = await buildAndPackVersion(
       workspaceDir,
-      OLD_VERSION,
+      oldVersion,
       baseEnv,
     );
     const newTarball = await buildAndPackVersion(
       workspaceDir,
-      NEW_VERSION,
+      newVersion,
       baseEnv,
     );
 
@@ -396,7 +424,7 @@ async function main() {
       [
         "install",
         "-g",
-        `${PACKAGE_NAME}@${OLD_VERSION}`,
+        `${PACKAGE_NAME}@${oldVersion}`,
         "--registry",
         REGISTRY_URL,
       ],
@@ -427,10 +455,10 @@ async function main() {
     }
 
     if (mode === "manual") {
-      await runManualUpdateFlow(testEnv);
+      await runManualUpdateFlow(testEnv, oldVersion, newVersion);
       console.log("OK: manual update-chain smoke passed");
     } else {
-      await runStartupUpdateFlow(testEnv);
+      await runStartupUpdateFlow(testEnv, oldVersion, newVersion);
       console.log("OK: startup update-chain smoke passed");
     }
   } finally {

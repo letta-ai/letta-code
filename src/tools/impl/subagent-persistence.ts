@@ -1,8 +1,9 @@
-import type { SubagentState } from "@/agent/subagent-state";
+import { observeSubagentState } from "@/agent/subagent-state";
+import type { OpenSubagentStatusWriter } from "@/agent/subagents/lifecycle";
 import type { AgentSandboxOptions } from "@/backend/api/environments";
 import {
   createSubagentWriter,
-  type PersistedSubagentStatus,
+  resumeSubagentWriter,
   type SubagentLinks,
   type SubagentSpawn,
   usesCloudSubagents,
@@ -10,7 +11,7 @@ import {
 import { getRuntimeActingUserAttribution } from "@/runtime-context";
 import type { SubagentLaunchArgs } from "@/types/subagent-protocol";
 
-export function createLaunchSubagentObserver(
+export function createLaunchSubagentPersistence(
   scope: { agentId: string; conversationId: string } | undefined,
   args: Partial<SubagentLaunchArgs>,
   description: string,
@@ -19,11 +20,11 @@ export function createLaunchSubagentObserver(
   forkContext: boolean,
   computer?: string,
   cloud?: AgentSandboxOptions,
-): (() => (state: SubagentState, report?: string) => void) | undefined {
+): ((subagentId: string) => OpenSubagentStatusWriter) | undefined {
   if (!scope || scope.conversationId === "default" || !usesCloudSubagents())
     return;
   const actingUserId = getRuntimeActingUserAttribution();
-  const input: SubagentSpawn = {
+  const input: Omit<SubagentSpawn, "status"> = {
     parent_agent_id: scope.agentId,
     parent_conversation_id: scope.conversationId,
     description,
@@ -46,14 +47,11 @@ export function createLaunchSubagentObserver(
     sandbox_size: cloud?.sandboxSize ?? null,
     mcp_config: args.mcp ?? null,
     worker_session_id: null,
-    status: "running",
   };
-  return () => {
-    const write = createSubagentWriter(input, actingUserId);
-    let previous: string | undefined;
-    let stopped = false;
+  return (subagentId) => (status) => {
+    const write = createSubagentWriter({ ...input, status }, actingUserId);
     let resolvedLinks: SubagentLinks = {};
-    return (state, report) => {
+    observeSubagentState(subagentId, (state) => {
       const links: SubagentLinks =
         harness === "letta"
           ? {
@@ -65,29 +63,28 @@ export function createLaunchSubagentObserver(
           : state.agentId
             ? { worker_session_id: state.agentId }
             : {};
-      const status: PersistedSubagentStatus = stopped
-        ? "stopped"
-        : persistedSubagentStatus(state);
-      stopped = status === "stopped";
-      resolvedLinks = { ...resolvedLinks, ...links };
-      const change = {
-        ...resolvedLinks,
-        status,
-        ...(report ? { report } : {}),
-      };
-      const serialized = JSON.stringify(change);
-      if (serialized === previous) return;
-      previous = serialized;
-      write(change);
-    };
+      const next = { ...resolvedLinks, ...links };
+      if (JSON.stringify(next) === JSON.stringify(resolvedLinks)) return;
+      resolvedLinks = next;
+      write(next);
+    });
+    return (status, report) => write({ status, report });
   };
 }
 
-export function persistedSubagentStatus(
-  state: SubagentState,
-): PersistedSubagentStatus {
-  if (state.stopOutcome?.kind === "stopped") return "stopped";
-  if (state.status === "error" && !state.cancelPending) return "failed";
-  if (state.status === "completed") return "completed";
-  return "running";
+export function openExternalResumePersistence(
+  conversationId: string,
+  agentId: string,
+  actingUserId: string | null | undefined,
+): OpenSubagentStatusWriter {
+  return (initial) => {
+    const writer = resumeSubagentWriter(
+      conversationId,
+      { worker_session_id: agentId },
+      actingUserId,
+    );
+    writer?.update({ status: initial });
+    return (status, report) =>
+      writer?.update({ status, report, worker_session_id: agentId });
+  };
 }

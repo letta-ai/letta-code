@@ -52,7 +52,7 @@ import {
   resolveEffectiveAgentId,
   shouldRunSubagentEphemerally,
 } from "./ephemeral-subagent";
-import { launchAgentBackedListenerSubagent } from "./listener-subagent-launch";
+import { launchSameComputerListenerSubagent } from "./listener-subagent-launch";
 import { allocateSubagentName } from "./names";
 import { collectRemoteTurnResult } from "./remote-turn-wait";
 import { NO_BASE_TOOL_SUBAGENT_TYPES } from "./subagent-conversation";
@@ -256,6 +256,7 @@ async function executeSubagent(
   parentConversationId?: string,
   clientMessageId?: string,
   cloudOptions?: AgentSandboxOptions,
+  onSpawn?: () => void,
 ): Promise<SubagentResult> {
   const withModel = (result: SubagentResult): SubagentResult =>
     model ? { ...result, model } : result;
@@ -376,7 +377,7 @@ async function executeSubagent(
     if (cloudOptions)
       childEnv[SUBAGENT_CLOUD_OPTIONS_ENV] = JSON.stringify(cloudOptions);
 
-    const receipt = await launchAgentBackedListenerSubagent({
+    const receipt = await launchSameComputerListenerSubagent({
       backend: activeBackend,
       connectionId: childEnv[LISTENER_CONNECTION_ENV],
       environment,
@@ -401,7 +402,10 @@ async function executeSubagent(
       signal,
     });
     if (receipt) {
-      if (!signal?.aborted) updateSubagent(subagentId, { status: "running" });
+      if (!signal?.aborted) {
+        updateSubagent(subagentId, { status: "running" });
+        onSpawn?.();
+      }
       return withModel(
         await collectRemoteTurnResult(
           receipt,
@@ -478,6 +482,7 @@ async function executeSubagent(
 
     proc.once("spawn", () => {
       updateSubagent(subagentId, { status: "running" });
+      onSpawn?.();
     });
 
     const stdoutChunks: Buffer[] = [];
@@ -577,6 +582,7 @@ async function executeSubagent(
             parentConversationId,
             clientMessageId,
             cloudOptions,
+            onSpawn,
           );
         }
       }
@@ -607,6 +613,7 @@ async function executeSubagent(
           parentConversationId,
           clientMessageId,
           cloudOptions,
+          onSpawn,
         );
       }
 
@@ -715,6 +722,7 @@ async function executeSubagent(
           parentConversationId,
           clientMessageId,
           cloudOptions,
+          onSpawn,
         );
       }
     }
@@ -749,6 +757,7 @@ async function spawnSubagentInContext(
   resolvedConfig?: SubagentConfig,
   clientMessageId?: string,
   cloudOptions?: AgentSandboxOptions,
+  onSpawn?: () => void,
 ): Promise<SubagentResult> {
   const launchActingUserId =
     actingUserId !== undefined
@@ -882,6 +891,7 @@ async function spawnSubagentInContext(
     resolvedParentConversationId,
     clientMessageId,
     cloudOptions,
+    onSpawn,
   );
 }
 

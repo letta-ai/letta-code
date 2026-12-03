@@ -53,7 +53,7 @@ import {
   RemoteFollowUpTimeoutError,
   sendRemoteFollowUpWithReconnect,
 } from "./remote-follow-up-retry";
-import { followRemoteSubagentEvents } from "./remote-subagent-events";
+import { followRemoteTask } from "./remote-subagent-events";
 import { isExternalAgentHarnessOnly } from "./task-agent-selection";
 export const REMOTE_EXTERNAL_WORKER_STOPPED = Symbol(
   "remote external worker stopped",
@@ -540,7 +540,9 @@ export async function launchRemoteExternalCodingAgent(
         description: params.description,
         ...(params.model ? { model: params.model } : {}),
         ...(params.mcp ? { mcp: params.mcp } : {}),
-        ...((type === "claude-code" || type === "codex") &&
+        ...((type === "claude-code" ||
+          type === "codex" ||
+          type === "opencode") &&
           params.cloudOptions?.githubRepositories?.length && {
             cloud_skill_repositories:
               params.cloudOptions.githubRepositories.map(({ repo }) => repo),
@@ -655,18 +657,8 @@ export async function launchRemoteExternalCodingAgent(
       spawnSubagentImpl: async (_type, _prompt, model, subagentId, signal) => {
         const startedAt = Date.now();
         updateSubagent(subagentId, { status: "running" });
-        const progress = followRemoteSubagentEvents(subagentId, (afterSeq) =>
-          follower.readEvents(afterSeq),
-        );
         try {
-          const final = await follower.waitForTerminal(signal, (snapshot) => {
-            updateSubagent(subagentId, {
-              toolCalls: snapshot.tool_calls,
-              totalTokens: snapshot.total_tokens,
-            });
-            progress.recordSnapshot(snapshot);
-          });
-          await progress.finish(final);
+          const final = await followRemoteTask(follower, subagentId, signal);
           return {
             agentId: workerAgentId(),
             model: final.model ?? model,
@@ -909,10 +901,11 @@ async function deliverRemoteExternalCodingAgentMessage(
     return { delivery: response.delivery };
   }
   follower.markLaunched();
-  const completion = follower
-    .waitForTerminal(undefined, () => undefined)
-    .then(
-      (final): SubagentResult => ({
+  const localTask = Promise.withResolvers<string>();
+  const completion = localTask.promise
+    .then(async (subagentId): Promise<SubagentResult> => {
+      const final = await followRemoteTask(follower, subagentId);
+      return {
         agentId: bareAgentId,
         model: final.model,
         report: final.result ?? "",
@@ -922,8 +915,8 @@ async function deliverRemoteExternalCodingAgentMessage(
           : {}),
         totalTokens: final.total_tokens,
         durationMs: final.duration_ms,
-      }),
-    )
+      };
+    })
     .finally(() => follower.close());
   const interrupt = async () => {
     const resolved = await (deps.resolveComputer ?? resolveQualifiedComputer)(
@@ -961,12 +954,14 @@ async function deliverRemoteExternalCodingAgentMessage(
       completion,
       interrupt,
     });
+    localTask.resolve(tracked.subagentId);
   } catch (error) {
+    localTask.reject(error);
+    void completion.catch(() => undefined);
     try {
       await interrupt();
     } catch {}
     follower.close();
-    void completion.catch(() => undefined);
     throw error;
   }
   return {

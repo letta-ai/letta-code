@@ -23,6 +23,24 @@ export interface ExternalWorkerListeners {
   onReasoning?: (text: string) => void;
 }
 
+export function modelOutputListeners(
+  listeners: ExternalWorkerListeners,
+  onModelOutput: () => void,
+): ExternalWorkerListeners {
+  const afterModelOutput =
+    <T>(listener?: (value: T) => void) =>
+    (value: T) => {
+      onModelOutput();
+      listener?.(value);
+    };
+  return {
+    onText: afterModelOutput(listeners.onText),
+    onReasoning: afterModelOutput(listeners.onReasoning),
+    onToolCall: afterModelOutput(listeners.onToolCall),
+    onToolResult: listeners.onToolResult,
+  };
+}
+
 const MAX_TOOL_CALL_ARGS_LENGTH = 1_000;
 
 export function formatExternalToolCallArgs(value: unknown): string {

@@ -307,7 +307,7 @@ if (existsSync(bundledSkillsSrc)) {
     rmSync(bundledSkillsDst, { recursive: true });
   }
   cpSync(bundledSkillsSrc, bundledSkillsDst, { recursive: true });
-  console.log("📂 Copied bundled skills to skills/");
+  console.log("📂 Copied bundled skills to skills/shared/ and skills/letta/");
 }
 
 console.log("📝 Generating type declarations...");

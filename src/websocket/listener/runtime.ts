@@ -198,8 +198,7 @@ export function evictConversationRuntimeIfIdle(
     ((runtime.workspaceSandbox !== undefined ||
       runtime.executionSettings !== undefined) &&
       runtime.listener.connectionIdsByRuntimeKey.has(runtime.key)) ||
-    (runtime.agentId !== null &&
-      hasRunningBackgroundWork(runtime.agentId, runtime.conversationId))
+    hasRunningBackgroundWork(runtime.agentId, runtime.conversationId)
   ) {
     return false;
   }

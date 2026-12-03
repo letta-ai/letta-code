@@ -25,4 +25,9 @@ runs:
 
     - name: Install dependencies
       shell: bash
-      run: bun install --frozen-lockfile
+      run: |
+        if ! bun install --frozen-lockfile; then
+          bun pm cache rm || true
+          rm -rf node_modules
+          bun install --frozen-lockfile --no-cache
+        fi

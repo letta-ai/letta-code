@@ -22,7 +22,7 @@
       "type": "integer",
       "enum": [120, 300],
       "default": 120,
-      "description": "Wall-clock limit in seconds, including startup. Choose 300 if the work needs longer."
+      "description": "Wall-clock limit in seconds after the helper launches. Choose 300 if the work needs longer."
     }
   },
   "required": ["description"],

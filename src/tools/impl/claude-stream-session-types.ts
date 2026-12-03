@@ -1,5 +1,9 @@
 import type { ChildProcessWithoutNullStreams } from "node:child_process";
 import type { SubagentResult } from "@/agent/subagents";
+import type {
+  OpenSubagentStatusWriter,
+  SubagentLifecycle,
+} from "@/agent/subagents/lifecycle";
 import type { ExternalTraceContext } from "./external-llm-trace-session";
 import type {
   ExternalTextListener,
@@ -32,7 +36,9 @@ export interface ClaudeSession {
   model?: string;
   startedAt: number;
   stderr: string;
-  report: string;
+  lifecycle: SubagentLifecycle;
+  scrubText?: (text: string) => string;
+  stopRequested: boolean;
   protocolError?: string;
   settled: boolean;
   exited: boolean;
@@ -46,12 +52,8 @@ export interface ClaudeSession {
   awaitingReplacementStart: boolean;
   suppressedResult?: Record<string, unknown>;
   resultCount: number;
-  backgroundTasks: unknown[];
-  provisionalResult?: Record<string, unknown>;
   idleOnBackgroundTasks: boolean;
-  backgroundCapMs: number;
   controlResponseTimeoutMs: number;
-  backgroundCapTimer?: ReturnType<typeof setTimeout>;
   turnWaiters: Set<TurnWaiter>;
   writeLock: Promise<void>;
   completion: Promise<SubagentResult>;
@@ -74,7 +76,7 @@ export interface ClaudeTurnOptions
   prompt: string;
   parentAgentId: string;
   cwd: string;
-  cloudSkillRepositories?: string[];
+  skillRoots?: string[];
   model?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
@@ -86,6 +88,9 @@ export interface ClaudeTurnOptions
   onToolCall?: ExternalToolCallListener;
   onText?: ExternalTextListener;
   beforeStart?: () => Promise<void>;
+  lifecycle?: SubagentLifecycle;
+  openStatusWriter?: OpenSubagentStatusWriter;
+  scrubText?: (text: string) => string;
 }
 
 export interface ClaudeMessageReceipt {

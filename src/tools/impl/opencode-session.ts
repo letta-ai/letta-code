@@ -1,6 +1,7 @@
 import type { SubagentResult } from "@/agent/subagents";
 import { getCurrentSubagentDepth } from "@/agent/subagents/subagent-depth";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
+import { isRecord } from "@/utils/type-guards";
 import {
   type ExternalToolCallListener,
   type ExternalWorkerListeners,
@@ -14,6 +15,7 @@ interface OpenCodeTurnOptions {
   prompt: string;
   parentAgentId: string;
   cwd: string;
+  skillRoots?: string[];
   model?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
@@ -163,6 +165,27 @@ function onEvent(session: Session, event: OpenCodeEvent): void {
   }
 }
 
+export function withOpenCodeSkillRoots(
+  roots: readonly string[],
+  config = "{}",
+): string {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(config);
+  } catch {
+    return config;
+  }
+  if (!isRecord(parsed)) return config;
+  const { skills } = parsed;
+  if (skills !== undefined && !isRecord(skills)) return config;
+  const paths = skills?.paths;
+  if (paths !== undefined && !Array.isArray(paths)) return config;
+  return JSON.stringify({
+    ...parsed,
+    skills: { ...skills, paths: [...new Set([...roots, ...(paths ?? [])])] },
+  });
+}
+
 async function createSession(
   options: OpenCodeTurnOptions,
   env: NodeJS.ProcessEnv,
@@ -170,6 +193,14 @@ async function createSession(
   const model = parseOpenCodeModel(options.model);
   const server = new OpenCodeServer(options.cwd, {
     ...env,
+    ...(options.skillRoots?.length
+      ? {
+          OPENCODE_CONFIG_CONTENT: withOpenCodeSkillRoots(
+            options.skillRoots,
+            env.OPENCODE_CONFIG_CONTENT || undefined,
+          ),
+        }
+      : {}),
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
     LETTA_PARENT_AGENT_ID: options.parentAgentId,

@@ -1,4 +1,4 @@
-import { captureSubagentStop, getSubagents } from "@/agent/subagent-state.js";
+import { getSubagents } from "@/agent/subagent-state.js";
 import { getBackend } from "@/backend";
 import { ApiRequestError } from "@/backend/api/request";
 import { runWithRuntimeContext } from "@/runtime-context";
@@ -119,7 +119,8 @@ export async function task_stop(
     if (task.cancelPendingWakes) return finishPendingWakeCancellation(task);
     if (task.status === "running" && task.abortController) {
       const initialStop = task.stop;
-      const markStopped = captureSubagentStop(task.subagentId);
+      const markStopped = () =>
+        task.lifecycle?.handle({ type: "stopped", reason: "Aborted by user" });
       const child = getSubagents().find(
         (agent) => agent.id === task.subagentId,
       );

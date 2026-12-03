@@ -330,6 +330,32 @@ test.skipIf(process.platform === "win32")(
       tool_call_id: "resume-call",
     });
     expect(resumed).toMatchObject({ success: true, delivery: "resumed" });
+    await waitFor(async () => {
+      const records = (await readFile(logPath, "utf8"))
+        .trim()
+        .split("\n")
+        .map(
+          (line) =>
+            JSON.parse(line) as {
+              event: string;
+              resume?: string;
+              prompt?: string;
+            },
+        );
+      const resumeStart = records.findIndex(
+        (entry) =>
+          entry.event === "started" && entry.resume === bareAgentId.slice(7),
+      );
+      return resumeStart >= 0 &&
+        records
+          .slice(resumeStart + 1)
+          .some(
+            (entry) =>
+              entry.event === "prompt" && entry.prompt === "resume after idle",
+          )
+        ? true
+        : undefined;
+    }, "fake Claude resumed prompt");
     expect(
       await client.sendSubagentMessage({
         runtime: handoffRuntime,
@@ -359,17 +385,6 @@ test.skipIf(process.platform === "win32")(
         "resumed completion snapshot",
       ),
     ).toBeDefined();
-    const resumeStart = await waitFor(async () => {
-      const records = (await readFile(logPath, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line) as { event: string; resume?: string });
-      return records.find(
-        (entry) =>
-          entry.event === "started" && entry.resume === bareAgentId.slice(7),
-      );
-    }, "fake Claude --resume launch");
-    expect(resumeStart).toBeDefined();
 
     const stopLaunch = await client.launchSubagent({
       runtime,
