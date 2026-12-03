@@ -884,24 +884,7 @@
   "src/websocket/listener/interrupted-turn-input-ownership.ts": [
     "listInterruptedTurnMainSnapshot fs.readdirSync(directory)"
   ],
-  "src/websocket/listener/interrupted-turn-record.ts": [
-    "list fs.existsSync(destination)",
-    "listDurableInputOwnership fs.existsSync(path(agentId, conversationId))",
-    "mergeSettledRecoveryResult fs.mkdirSync(directory, { recursive: true, mode: 0o700 })",
-    "persist fs.rmSync(temporary, { force: true })",
-    "readRecordOrThrow fs.readFileSync(file, \"utf8\")",
-    "remove fs.readFileSync(destination, \"utf8\")",
-    "remove fs.unlinkSync(destination)",
-    "remove fs.writeFileSync(destination, evidence, { mode: 0o600, flush: true })",
-    "retireRecoveryClaimCompletion fs.readFileSync(destination, \"utf8\")",
-    "retireRecoveryClaimCompletion fs.unlinkSync(destination)",
-    "retireRecoveryClaimCompletion fs.writeFileSync(destination, evidence, { mode: 0o600, flush: true, })",
-    "write fs.mkdirSync(directory, { recursive: true, mode: 0o700 })"
-  ],
   "src/websocket/listener/interrupted-turn-storage.ts": [
-    "fsyncInterruptedTurnDirectory fs.closeSync(fd)",
-    "fsyncInterruptedTurnDirectory fs.fsyncSync(fd)",
-    "fsyncInterruptedTurnDirectory fs.openSync(directory, \"r\")",
     "writeInterruptedTurnRecordFile fs.writeFileSync(temporary, JSON.stringify(record), { mode: 0o600, flush: true, })"
   ],
   "src/websocket/listener/memfs-sync.ts": [
@@ -966,13 +949,16 @@
     "writeCwdRepairJournal fs.rmSync(tempPath, { force: true })",
     "writeCwdRepairJournal fs.writeFileSync(tempPath, JSON.stringify({ cwdDeletes, id }, null, 2))"
   ],
-  "src/websocket/listener/turn-finished-replay.ts": [
-    "fsyncDirectory fs.closeSync(fd)",
-    "fsyncDirectory fs.fsyncSync(fd)",
-    "fsyncDirectory fs.openSync(directory, \"r\")",
+  "src/websocket/listener/state/legacy-turn-files.ts": [
+    "mainExists fs.existsSync(destination)",
+    "persist fs.rmSync(temporary, { force: true })",
+    "prepare fs.mkdirSync(directory, { recursive: true, mode: 0o700 })",
     "readRecord fs.readFileSync(path(agentId, conversationId), \"utf8\")",
+    "readRecordOrThrow fs.readFileSync(file, \"utf8\")",
+    "removeMain fs.readFileSync(destination, \"utf8\")",
+    "removeMain fs.unlinkSync(destination)",
+    "removeMain fs.writeFileSync(destination, evidence, { mode: 0o600, flush: true, })",
     "removeRecordFile fs.rmSync(recordPath, { force: true })",
-    "sweepExpiredRecords fs.readdirSync(directory, { withFileTypes: true })",
     "write fs.mkdirSync(directory, { recursive: true, mode: 0o700 })",
     "write fs.rmSync(temporary, { force: true })",
     "write fs.writeFileSync(temporary, JSON.stringify(record), { mode: 0o600, flush: true, })"
