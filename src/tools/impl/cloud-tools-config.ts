@@ -1,4 +1,8 @@
-import { getCloudToolsClient, listCloudTools } from "@/backend/api/cloud-tools";
+import {
+  cloudToolServerNameSchema,
+  getCloudToolsClient,
+  listCloudTools,
+} from "@/backend/api/cloud-tools";
 import type { UnifiedMcpClient } from "@/backend/api/unified-mcp";
 import type { StdioMcpServerConfig } from "@/mcp-client";
 import { debugLog } from "@/utils/debug";
@@ -59,8 +63,9 @@ export function nativeCloudToolsConfig(config: StdioMcpServerConfig | null) {
 export function cloudToolsConfigArgs(
   config: StdioMcpServerConfig | null,
 ): string[] {
-  if (!config) return [];
-  const prefix = `mcp_servers.${JSON.stringify(config.name)}`;
+  if (!config || !cloudToolServerNameSchema.safeParse(config.name).success)
+    return [];
+  const prefix = `mcp_servers.${config.name}`;
   return [
     "-c",
     `${prefix}.command=${JSON.stringify(config.command)}`,

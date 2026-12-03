@@ -705,7 +705,9 @@ test("terminal replay expires at 24 hours and removes an empty scope file", () =
   expect(existsSync(recordPath)).toBe(true);
 
   setSystemTime(new Date(startedAt + TURN_FINISHED_REPLAY_TTL_MS));
-  createTurnFinishedStore(directory);
+  expect(
+    createTurnFinishedStore(directory).read("agent", "conversation"),
+  ).toBeNull();
   expect(existsSync(recordPath)).toBe(false);
   expect(
     readdirSync(directory).filter((name) => name.includes(".lock")),

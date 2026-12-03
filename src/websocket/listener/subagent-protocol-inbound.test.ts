@@ -165,6 +165,9 @@ describe("subagent control protocol", () => {
         type: "subagent_message",
         message: "Continue",
         tool_call_id: "call-2",
+        persist_status: true,
+        worker_session_id: base.agent_id,
+        notify_parent_on_completion: false,
       }),
     ).toBe(true);
     expect(isSubagentStopCommand({ ...base, type: "subagent_stop" })).toBe(
@@ -178,6 +181,10 @@ describe("subagent control protocol", () => {
     { runtime: { agent_id: "", conversation_id: "conv-parent" } },
     { message: "" },
     { tool_call_id: 42 },
+    { persist_status: "true" },
+    { worker_session_id: 42 },
+    { worker_session_id: " " },
+    { notify_parent_on_completion: "false" },
   ])("rejects invalid message commands %#", (override) => {
     expect(
       isSubagentMessageCommand({

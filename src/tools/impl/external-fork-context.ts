@@ -7,7 +7,6 @@ import {
   serializeHistoryRecord,
 } from "@/agent/subagents/parent-transcript";
 import { type Backend, getBackend } from "@/backend";
-import { buildAgentSendCliTarget } from "@/backend/api/agent-message";
 
 export const INLINE_CHARACTER_LIMIT = 50_000;
 export async function prependParentContext(params: {
@@ -113,14 +112,13 @@ export async function prependParentContext(params: {
 
 export function withReportBackInstruction(
   prompt: string,
-  parentAgentId: string,
   parentConversationId: string | undefined,
 ): string {
   if (!parentConversationId) return prompt;
   return [
     prompt,
     "",
-    `When you open a pull request (draft or ready) or hit a blocker you can't get past, tell the parent right away, then keep working. For a PR, run \`letta -p ${buildAgentSendCliTarget(parentAgentId, parentConversationId)} --no-wait "<what happened, with the link>. Start WatchPR on it, then tell the person who asked; a draft is a result."\`. For a blocker, use the same command and end the message with "Tell the person who asked now." Use the same command to ask the parent something mid-task.`,
+    "Your final message is delivered to the parent when your turn ends, and the parent can follow up in this session. When you hit a blocker, need a decision, or have opened a PR and are waiting on CI or review, end your turn and report it concisely.",
   ].join("\n");
 }
 
@@ -135,11 +133,7 @@ export async function prepareExternalWorkerPrompt(params: {
     params.parentConversationId ??
     getConversationId() ??
     (params.forkContext ? "default" : undefined);
-  const prompt = withReportBackInstruction(
-    params.prompt,
-    params.parentAgentId,
-    parentConversationId,
-  );
+  const prompt = withReportBackInstruction(params.prompt, parentConversationId);
   if (!params.forkContext || !parentConversationId) return { prompt };
   return prependParentContext({
     prompt,
