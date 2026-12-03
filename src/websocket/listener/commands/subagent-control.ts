@@ -128,6 +128,25 @@ function ownsNativeSession(
   return nativeSessionOwner(agentId)?.agentId === runtime.agentId;
 }
 
+function ownsRegisteredWorker(
+  command: SubagentMessageCommand | SubagentStopCommand,
+  parent: ConversationRuntime,
+  deviceId: string | undefined,
+  owner = nativeSessionOwner(command.agent_id),
+): boolean {
+  const workerId = command.worker_session_id;
+  return (
+    owner !== undefined &&
+    owner.agentId === parent.agentId &&
+    owner.conversationId === parent.conversationId &&
+    (workerId === undefined ||
+      workerId === command.agent_id ||
+      workerId === parseExternalCodingAgentId(command.agent_id)?.sessionId ||
+      (deviceId !== undefined &&
+        workerId === `${command.agent_id}@${deviceId}`))
+  );
+}
+
 function subagentAccessError(agentId: string): string {
   const known =
     getSubagents().some((entry) => entry.agentId === agentId) ||
@@ -165,6 +184,7 @@ export async function handleSubagentMessageCommand(
     sendCodex?: typeof sendCodexMessage;
     sendCursor?: typeof sendCursorMessage;
     track?: typeof trackExternalFollowupCompletion;
+    deviceId?: string;
     hasActiveTurn?: () => boolean;
     reserveCapture?: typeof reserveNativeSessionCapture;
     workerEnv?: ExternalWorkerResumeEnvDependencies;
@@ -203,9 +223,13 @@ export async function handleSubagentMessageCommand(
       if (!target.sessionId)
         throw new Error("External coding agent ID has no session ID");
       const sessionId = target.sessionId;
-      const cloudSkillRepositories = nativeSessionOwner(
-        command.agent_id,
-      )?.cloudSkillRepositories;
+      const owner = nativeSessionOwner(command.agent_id);
+      const workerSessionId = command.worker_session_id;
+      if (
+        (command.persist_status || workerSessionId !== undefined) &&
+        !ownsRegisteredWorker(command, parent, deps.deviceId, owner)
+      )
+        throw new Error(subagentAccessError(command.agent_id));
       const traceContext = {
         parent_agent_id: parent.agentId,
         parent_conversation_id: parent.conversationId,
@@ -273,7 +297,7 @@ export async function handleSubagentMessageCommand(
               skillRoots: resolveExternalCodingAgentSkillRoots(
                 options.cwd,
                 options.parentAgentId,
-                cloudSkillRepositories,
+                owner?.cloudSkillRepositories,
                 deps.workerEnv?.env ?? process.env,
               ),
               beforeStart: async () => {
@@ -320,8 +344,11 @@ export async function handleSubagentMessageCommand(
             return captureReservation;
           },
           toolCallId: command.tool_call_id,
-          publishResult: true,
-          emitCompletionNotification: false,
+          persistedWorkerSessionId: workerSessionId,
+          publishResult: !command.persist_status,
+          emitCompletionNotification: Boolean(
+            command.notify_parent_on_completion,
+          ),
           claimsParentRuntime: false,
         });
         updateSubagent(tracked.subagentId, { agentId: command.agent_id });
@@ -447,6 +474,7 @@ export async function handleSubagentMessageCommand(
 export async function handleSubagentStopCommand(
   command: SubagentStopCommand,
   parent: ConversationRuntime,
+  deviceId?: string,
 ): Promise<SubagentStopResponse> {
   const base: SubagentStopResponse = {
     type: "subagent_stop_response",
@@ -461,6 +489,11 @@ export async function handleSubagentStopCommand(
     parent.conversationId !== command.runtime.conversation_id
   )
     return { ...base, error: "Parent runtime does not match the stop request" };
+  if (
+    command.worker_session_id !== undefined &&
+    !ownsRegisteredWorker(command, parent, deviceId)
+  )
+    return { ...base, error: subagentAccessError(command.agent_id) };
   const owned = findOwnedTask(parent, command.agent_id);
   let nativeStopped = false;
   if (!owned && ownsNativeSession(parent, command.agent_id)) {

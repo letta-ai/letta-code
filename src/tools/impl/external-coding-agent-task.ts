@@ -43,6 +43,7 @@ export function trackExternalFollowupCompletion(args: {
   interrupt: () => Promise<void>;
   captureReservation?: NativeSessionCaptureReservation;
   toolCallId?: string;
+  persistedWorkerSessionId?: string;
   publishResult?: boolean;
   emitCompletionNotification?: boolean;
   claimsParentRuntime?: boolean;
@@ -55,7 +56,7 @@ export function trackExternalFollowupCompletion(args: {
         : () =>
             openExternalResumePersistence(
               args.parentScope.conversationId,
-              args.agentId,
+              args.persistedWorkerSessionId ?? args.agentId,
               args.parentScope.actingUserId === undefined
                 ? getRuntimeActingUserAttribution()
                 : args.parentScope.actingUserId,
