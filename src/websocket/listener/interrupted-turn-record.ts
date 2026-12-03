@@ -300,6 +300,8 @@ export function recordListenerWork(
       | "results"
       | "requestOtid"
       | "firstSendOtids"
+      | "pendingSend"
+      | "mcpOriginatorIds"
       | "actingUserId"
       | "recoveryClaimCompletion"
       | "durableInputIdentities"
@@ -338,6 +340,8 @@ export function recordListenerWork(
     unstartedToolCallIds: previous?.unstartedToolCallIds,
     results: previous?.results ?? [],
     settledRecoveryEffects: previous?.settledRecoveryEffects,
+    pendingSend: previous?.pendingSend,
+    mcpOriginatorIds: previous?.mcpOriginatorIds,
     firstSendOtids: previous?.firstSendOtids,
     requestOtid: previous?.requestOtid ?? randomUUID(),
     actingUserId: previous?.actingUserId,

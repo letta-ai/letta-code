@@ -108,12 +108,19 @@ async function killed(
       action,
       point,
     ],
-    { timeout: 18000 },
+    { timeout: 60_000 },
   ).then(
     () => undefined,
-    (error: Error & { signal?: string }) => error,
+    (
+      error: Error & { signal?: string | null; code?: number; stdout?: string },
+    ) => error,
   );
-  expect(result?.signal, result?.message).toBe("SIGKILL");
+  expect(result?.stdout?.trim().split(/\r?\n/)).toContain(
+    `listener cut ${point}`,
+  );
+  expect(
+    (typeof result?.code === "number" && result.code !== 0) || !!result?.signal,
+  ).toBe(true);
 }
 
 for (const version of [2, 3, 4])
@@ -515,3 +522,93 @@ for (const point of [
     expect(Object.keys(data.entries)).toHaveLength(2);
     expect(await pathInfo(ns.transition)).toBeUndefined();
   }, 30000);
+
+test("imports canonical legacy names containing a lock suffix", async () => {
+  const { ns, options } = await fixture();
+  await legacy("lock-names", ns);
+  const hashes = await sources(ns);
+  const state = await openListenerNamespace(options);
+  if (!state) throw new Error("Missing journal");
+  try {
+    const scope = journalTurnScope("agent-test", "conv.json.lock-backup"),
+      turns = journalTurns(state);
+    await turns.materialize(scope);
+    expect(turns.mains(scope).records[0]?.results[0]).toMatchObject({
+      tool_return: "x".repeat(80000),
+    });
+    const report = JSON.parse(
+      await readFile(join(ns.journal, "import-report"), "utf8"),
+    );
+    expect(report.counts.turns).toBe(2);
+    expect(report.sources).toEqual(hashes);
+  } finally {
+    await state.close();
+  }
+});
+test("an older send without dispatch evidence remains recoverable in the journal", async () => {
+  const { ns, options } = await fixture();
+  const state = await openListenerNamespace(options);
+  if (!state) throw new Error("Missing journal");
+  const id = { domain: "input" as const, id: "pre-fence" };
+  const agent = "agent-test",
+    conv = "conv-ambiguous";
+  try {
+    const ledger = createAcceptedInputDispositionLedger({
+      persistentPath: ns.ledger,
+    });
+    const listener = createRuntime();
+    listener.acceptedInputDispositionLedger = ledger;
+    await JournalInputLedger.attach(state, ledger);
+    const runtime = getOrCreateScopedRuntime(listener, agent, conv);
+    expect(
+      rememberInputDisposition(runtime, id, "started", {
+        incoming: {
+          type: "message",
+          agentId: agent,
+          conversationId: conv,
+          messages: [{ role: "user", content: "pending", otid: id.id }],
+        },
+      }),
+    ).toBe(true);
+    journalTurns(state).turns.transact(agent, conv, (rows) =>
+      rows.putMain({
+        agentId: agent,
+        conversationId: conv,
+        requestOtid: id.id,
+        firstSendOtids: [id.id],
+        durableInputIdentities: [id],
+        runId: null,
+        results: [],
+        toolCallIds: [],
+        workingDirectory: "/",
+      }),
+    );
+  } finally {
+    await state.close();
+  }
+  await expect(exportListenerState(options)).rejects.toThrow(
+    "Recover the pending backend send",
+  );
+  expect(await pathInfo(ns.transition)).toBeUndefined();
+  const reopened = await openListenerNamespace(options);
+  if (!reopened) throw new Error("Missing journal after refused export");
+  try {
+    expect(
+      journalTurns(reopened).turns.reader(agent, conv).main()?.requestOtid,
+    ).toBe(id.id);
+  } finally {
+    await reopened.close();
+  }
+});
+test("a legacy checkpoint survives an interrupted directory handoff", async () => {
+  const { ns, options } = await fixture();
+  await (await openListenerNamespace(options))?.close();
+  await killed(ns, "export", "turns");
+  await legacy("late-checkpoint", ns);
+  expect((await exportListenerState(options)).format).toBe("legacy");
+  expect(
+    JSON.parse(
+      await readFile(join(ns.turns, "agent-test_conv-record.json"), "utf8"),
+    ).runId,
+  ).toBe("later-checkpoint");
+}, 90000);

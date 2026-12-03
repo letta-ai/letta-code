@@ -168,6 +168,19 @@ export async function importLegacyRecords(
         throw new Error("Legacy record changed during import");
       report.sources[`${kind}/${name}`] = hash;
     }
+    const inventory = (await pathInfo(dir))
+      ? (await readdir(dir)).filter(
+          (name) =>
+            name.endsWith(".json") ||
+            /\.json\.recovery-[0-9a-f]{24}$/.test(name),
+        )
+      : [];
+    if (
+      inventory.some(
+        (name) => !Object.hasOwn(report.sources, `${kind}/${name}`),
+      )
+    )
+      throw new Error("Legacy record missing from import inventory");
     if (!isDeepStrictEqual(await recordFiles(dir), files))
       throw new Error("Legacy record directory changed during import");
   }

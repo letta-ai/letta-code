@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { channel } from "node:diagnostics_channel";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -231,12 +232,27 @@ test("waiting for a local format lease cannot trigger a remote socket reconnect"
   process.env.LETTA_LISTENER_STATE_JOURNAL = "1";
   const held = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const owner = withNamespaceLease(root, serverUrl, async () => {
+  let leaseDirectory: string;
+  const owner = withNamespaceLease(root, serverUrl, async (ns) => {
+    leaseDirectory = join(ns.directory, "listener-format-owners");
     held.resolve();
     await release.promise;
   });
   await Promise.race([held.promise, owner]);
   let ready = false;
+  const contention = channel("letta.listener.lease.wait");
+  let firstWait: number | undefined;
+  const observed = Promise.withResolvers<void>();
+  const onWait = (path: unknown) => {
+    if (path !== leaseDirectory) return;
+    firstWait ??= performance.now();
+    if (
+      performance.now() - firstWait >=
+      Number(process.env.LETTA_LISTENER_STARTUP_DEADLINE_MS)
+    )
+      observed.resolve();
+  };
+  contention.subscribe(onWait);
   const starting = startListenerClient({
     connectionId: "format-wait",
     wsUrl,
@@ -250,9 +266,17 @@ test("waiting for a local format lease cannot trigger a remote socket reconnect"
     },
   });
   try {
-    await Bun.sleep(250);
+    await Promise.race([
+      observed.promise,
+      starting.then(() => {
+        throw new Error(
+          "Listener returned before the blocked lease was observed",
+        );
+      }),
+    ]);
     expect(serverSockets).toHaveLength(0);
   } finally {
+    contention.unsubscribe(onWait);
     release.resolve();
     await owner;
     await starting;

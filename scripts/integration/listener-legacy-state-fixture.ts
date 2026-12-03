@@ -123,6 +123,22 @@ if (action === "seed") {
       "claim-token",
     ),
   );
+} else if (action === "lock-names" || action === "late-checkpoint") {
+  const files = createInterruptedTurnStore(turns);
+  const prev = files.readOrThrow(agentId, "conv-record");
+  assert.ok(prev);
+  if (action === "lock-names") {
+    const record = files.write({
+      ...prev,
+      revision: undefined,
+      conversationId: "conv.json.lock-backup",
+    });
+    assert.ok(record);
+  } else {
+    assert.ok(
+      files.write({ ...prev, runId: "later-checkpoint" }, prev.revision),
+    );
+  }
 } else if (action === "fenced") {
   assert.throws(
     () =>

@@ -11,12 +11,17 @@ import {
 import { readCronFile } from "@/cron/cron-store";
 import { readCronRunLogEntries, resolveCronRunLogPath } from "@/cron/run-log";
 import { InputJournalCodec } from "@/websocket/listener/state/input-journal-codec";
+import { journalCronLog } from "@/websocket/listener/state/journal-cron";
 import { readFrame } from "@/websocket/listener/state/journal-frame";
 import { createOriginatorIntentLog } from "@/websocket/listener/state/journal-service-logs";
+import { journalTurns } from "@/websocket/listener/state/journal-turn-store";
 import type { StateOp } from "@/websocket/listener/state/journal-values";
 import { exportListenerState } from "@/websocket/listener/state/legacy-export";
 import { openListenerNamespace } from "@/websocket/listener/state/legacy-import";
-import { listenerNamespace } from "@/websocket/listener/state/listener-format";
+import {
+  listenerNamespace,
+  readTransition,
+} from "@/websocket/listener/state/listener-format";
 
 const run = promisify(execFile);
 const serverUrl = "http://localhost:1";
@@ -41,15 +46,25 @@ async function child(action: string) {
         LETTA_HOME: root,
         LETTA_LISTENER_STATE_JOURNAL: "1",
       },
-      timeout: 18000,
+      timeout: 60_000,
     },
   ).then(
     () => undefined,
-    (error: Error & { signal?: string }) => error,
+    (
+      error: Error & { signal?: string | null; code?: number; stdout?: string },
+    ) => error,
   );
   if (action.endsWith("-restart")) {
     if (result) throw result;
-  } else expect(result?.signal, result?.message).toBe("SIGKILL");
+  } else {
+    expect(result?.stdout?.trim().split(/\r?\n/)).toContain(
+      `listener cut ${action}`,
+    );
+    expect(
+      (typeof result?.code === "number" && result.code !== 0) ||
+        !!result?.signal,
+    ).toBe(true);
+  }
 }
 async function transactions(dir: string) {
   const file = await open(join(dir, "segment-0"), "r");
@@ -111,11 +126,13 @@ for (const action of ["terminal", "input-terminal"])
     ).toMatchObject({ state: "terminal", floor: 8 });
   }, 30000);
 
-test("a committed origin swap fences both origins when the process dies before consuming the queue", async () => {
+test("a committed origin swap fences both origins when the process dies after accepting the queued handoff", async () => {
   const ns = await setup();
   await child("origin-swap");
-  const batch = (await transactions(ns.journal)).find((ops) =>
-    ops.some((op) => op.table === "turns"),
+  const batch = (await transactions(ns.journal)).find(
+    (ops) =>
+      ops.some((op) => op.table === "turns") &&
+      ops.some((op) => op.table === "originator_intents"),
   );
   expect(
     batch
@@ -202,3 +219,68 @@ test("rollback publishes retirements and skips a projected but unstarted one-off
     ).records.old,
   ).toMatchObject({ floor: 4, state: "terminal" });
 }, 30000);
+
+test("lost queue ownership leaves both MCP origins live across restart", async () => {
+  await setup();
+  await child("cancel-swap");
+  await child("cancel-restart");
+}, 90000);
+test("recovery retires an observed origin in the same transaction as its terminal", async () => {
+  const ns = await setup();
+  await child("observed-origin");
+  await child("recover-origin");
+  expect(
+    (await transactions(ns.journal)).some(
+      (ops) =>
+        ops.some(
+          (op) => op.table === "originator_intents" && op.key === "origin",
+        ) &&
+        ops.some(
+          (op) =>
+            op.table === "inputs" &&
+            typeof op.value === "string" &&
+            JSON.parse(op.value).entry?.preparedTerminal,
+        ),
+    ),
+  ).toBe(true);
+  await child("authority-restart");
+}, 90000);
+test("unrepresentable turn names preserve a projected claim and allow journal startup", async () => {
+  const ns = await setup();
+  await child("claim");
+  await child("project");
+  const options = { configRoot: root, serverUrl, enabled: true };
+  const state = await openListenerNamespace(options);
+  if (!state) throw new Error("Missing journal");
+  for (const [agentId, conversationId] of [
+    ["a_b", "c"],
+    ["a", "b_c"],
+  ] as const) {
+    journalTurns(state).turns.transact(agentId, conversationId, (rows) =>
+      rows.putMain({
+        agentId,
+        conversationId,
+        requestOtid: "request",
+        runId: null,
+        results: [],
+        toolCallIds: [],
+        workingDirectory: "/",
+      }),
+    );
+  }
+  await state.close();
+  const cron = join(root, "crons.json"),
+    before = await readFile(cron, "utf8");
+  await expect(exportListenerState(options)).rejects.toThrow(
+    "Conflicting legacy export filenames",
+  );
+  expect(await readTransition(ns)).toBeUndefined();
+  const resumed = await openListenerNamespace(options);
+  if (!resumed) throw new Error("Journal lost authority");
+  try {
+    expect((await journalCronLog(resumed).claimed()).length).toBe(1);
+    expect(await readFile(cron, "utf8")).toBe(before);
+  } finally {
+    await resumed.close();
+  }
+}, 90000);

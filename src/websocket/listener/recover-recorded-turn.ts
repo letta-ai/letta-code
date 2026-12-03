@@ -1,3 +1,4 @@
+import { getBackend } from "@/backend";
 import { debugWarn } from "@/utils/debug";
 import type {
   RecordedRecovery,
@@ -7,6 +8,7 @@ import { recoverPendingCompletion } from "@/websocket/listener/recover-pending-c
 import { recoverRunOutcome } from "@/websocket/listener/recover-run-outcome";
 import { recoverTeleportRecord } from "@/websocket/listener/recover-teleport-record";
 import { runJournalExecutor } from "@/websocket/listener/state/journal-executors";
+import { recoverPendingSend } from "@/websocket/listener/state/pending-turn-send";
 import { prepareScopeRead } from "@/websocket/listener/state/scoped-journal-read";
 import { usesDurableTurns } from "@/websocket/listener/state/turn-directories";
 import { journalTurnScope } from "@/websocket/listener/state/turn-scope";
@@ -122,6 +124,12 @@ export async function recoverRecordedTurns(
         const deferred = await runJournalExecutor(listener, () =>
           recoverRecord(record),
         );
+        if (
+          !deferred &&
+          listener.connectionGeneration === generation &&
+          !store.read(agentId, conversationId)
+        )
+          listener.scheduleRestoredQueuePumps?.(key);
         return deferred && listener.connectionGeneration === generation
           ? recoveryRetryDelay(listener, key, deps.retryDelayMs ?? 5000)
           : null;
@@ -253,6 +261,19 @@ export async function recoverRecordedTurns(
         attempt,
       };
       try {
+        if (recoveryRecord.pendingSend) {
+          const outcome = await recoverPendingSend(
+            runtime,
+            recoveryRecord,
+            deps.backend ?? getBackend(),
+            unchanged,
+          );
+          if (outcome === "deferred") return true;
+          if (outcome === "changed") {
+            const fresh = store.read(record.agentId, record.conversationId);
+            return fresh ? recoverRecord(fresh) : false;
+          }
+        }
         const pending = await recoverPendingCompletion(context);
         if (pending !== undefined) return pending;
         const teleport = await recoverTeleportRecord(context);

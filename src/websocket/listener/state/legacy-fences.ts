@@ -63,6 +63,8 @@ export async function withLedgerLock<T>(
 }
 
 export function legacyRecordLock(name: string) {
+  if (name.endsWith(".json") || /\.json\.recovery-[0-9a-f]{24}$/.test(name))
+    return;
   return /^(.+\.json)\.lock(?:$|\.|-)/.exec(name)?.[1];
 }
 

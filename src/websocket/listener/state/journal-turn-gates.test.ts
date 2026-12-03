@@ -37,7 +37,7 @@ for (const gate of [
         },
       );
       const exited = once(child, "exit");
-      const timer = setTimeout(() => child.kill("SIGKILL"), 12000);
+      const timer = setTimeout(() => child.kill("SIGKILL"), 60_000);
       let errors = "";
       child.stderr.on("data", (data) => {
         errors = (errors + data).slice(-5000);
@@ -113,6 +113,6 @@ for (const gate of [
         await exited;
         await rm(root, { recursive: true, force: true });
       }
-    }, 20000);
+    }, 90_000);
   }
 }

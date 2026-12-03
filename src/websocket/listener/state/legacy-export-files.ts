@@ -1,8 +1,15 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { validateDurableStore } from "@/websocket/listener/input-disposition-schema";
+import { acquireDurableFileLock } from "@/utils/durable-lock-async";
+import {
+  type DurableStore,
+  dispositionKey,
+  validateDurableStore,
+} from "@/websocket/listener/input-disposition-schema";
+import type { InterruptedTurnRecord } from "@/websocket/listener/interrupted-turn-types";
 import { recoverySidecarName } from "@/websocket/listener/recovery-lineage-sidecar";
+import { getConversationRuntimeKey } from "@/websocket/listener/scope";
 import { InputJournalCodec } from "@/websocket/listener/state/input-journal-codec";
 import { journalTurns } from "@/websocket/listener/state/journal-turn-store";
 import {
@@ -20,10 +27,13 @@ import {
 } from "@/websocket/listener/state/legacy-turn-files";
 import {
   type ListenerNamespace,
+  moveEntry,
+  pathInfo,
   removeEntry,
   writeDurableJson,
 } from "@/websocket/listener/state/listener-format";
 import type { ListenerStateStore } from "@/websocket/listener/state/listener-state-store";
+import { unsentPredecessor } from "@/websocket/listener/state/pending-turn-send";
 import {
   digest,
   durableDirectory,
@@ -60,11 +70,95 @@ export async function verifyExportStore(
   if (!isDeepStrictEqual(names.sort(), Object.keys(hashes).sort()))
     throw new Error("Exported file count mismatch");
   for (const name of names) {
-    const bytes = await readFile(store === "ledger" ? path : join(path, name));
-    if (digest(bytes) !== hashes[name])
-      throw new Error("Exported file checksum mismatch");
-    validate(store, name, JSON.parse(bytes.toString()));
+    await verifyFile(
+      store === "ledger" ? path : join(path, name),
+      store,
+      name,
+      hashes[name],
+    );
   }
+}
+
+async function verifyFile(
+  path: string,
+  store: LegacyStore,
+  name: string,
+  hash: string | undefined,
+) {
+  const bytes = await readFile(path);
+  if (digest(bytes) !== hash)
+    throw new Error("Exported file checksum mismatch");
+  validate(store, name, JSON.parse(bytes.toString()));
+}
+
+export async function mergeReleasedDirectory(
+  temp: string,
+  target: string,
+  store: "turns" | "terminals",
+  hashes: FileHashes,
+) {
+  for (const name of await readdir(temp)) {
+    if (!Object.hasOwn(hashes, name))
+      throw new Error("Unexpected legacy export file");
+    const source = join(temp, name),
+      destination = join(target, name);
+    const lock = name.replace(/(\.json)\.recovery-[0-9a-f]{24}$/, "$1");
+    const release = await acquireDurableFileLock(join(target, lock));
+    try {
+      await verifyFile(source, store, name, hashes[name]);
+      if (await pathInfo(destination)) await removeEntry(source);
+      else await moveEntry(source, destination);
+    } finally {
+      await release();
+    }
+  }
+  await removeEntry(temp, true);
+}
+
+function exportableTurn(record: InterruptedTurnRecord, ledger: DurableStore) {
+  const pending = record.pendingSend;
+  const scope = getConversationRuntimeKey(
+    record.agentId,
+    record.conversationId,
+  );
+  if (!pending) {
+    // Older journal headers do not distinguish a pre-send cut from a backend
+    // acceptance. Leave that decision to recovery before giving up the journal.
+    if (
+      record.runId ||
+      !record.firstSendOtids?.length ||
+      !record.durableInputIdentities?.some((id) => {
+        const entry = ledger.entries[dispositionKey(scope, id)];
+        return (
+          entry?.disposition === "started" &&
+          entry.queuedInput &&
+          !entry.replayCompleted &&
+          !entry.preparedTerminal
+        );
+      })
+    )
+      return record;
+  } else if (pending.phase === "prepared") {
+    const predecessor = unsentPredecessor(record);
+    for (const id of pending.identities) {
+      const entry = ledger.entries[dispositionKey(scope, id)];
+      if (
+        !entry?.queuedInput ||
+        entry.preparedTerminal ||
+        entry.replayCompleted
+      )
+        throw new Error(
+          "Pending input cannot be replayed by the legacy listener",
+        );
+      entry.disposition = "queued";
+    }
+    return predecessor
+      ? (JSON.parse(JSON.stringify(predecessor)) as InterruptedTurnRecord)
+      : null;
+  }
+  throw new Error(
+    "Recover the pending backend send before exporting listener state",
+  );
 }
 
 export async function stageLegacyExport(
@@ -95,7 +189,7 @@ export async function stageLegacyExport(
     files[store][name] = digest(bytes);
   }
   const codec = new InputJournalCodec(state.values);
-  await put("ledger", "ledger", await codec.decode(state));
+  const ledger = await codec.decode(state);
   const turns = journalTurns(state);
   for (const table of ["turns", "lineages", "terminals"] as const) {
     const scopes = new Set(Array.from(state.rows(table), (row) => row.scope));
@@ -105,14 +199,21 @@ export async function stageLegacyExport(
         const { records, unreadableScopes } = turns.mains(scope);
         if (unreadableScopes.length || records.length !== 1)
           throw new Error("Unreadable journal turn");
-        for (const record of records)
+        for (const header of records) {
+          const record = exportableTurn(header, ledger);
+          if (!record) continue;
           await put(
             "turns",
             interruptedTurnName(record.agentId, record.conversationId),
             record,
           );
+        }
       } else if (table === "lineages") {
-        for (const sidecar of turns.sidecars(scope))
+        for (const sidecar of turns.sidecars(scope)) {
+          if (sidecar.pendingSend)
+            throw new Error(
+              "Recover the pending lineage send before exporting listener state",
+            );
           await put(
             "turns",
             recoverySidecarName(
@@ -122,6 +223,7 @@ export async function stageLegacyExport(
             ),
             sidecar,
           );
+        }
       } else {
         const owner = parseJournalTurnScope(scope);
         if (!owner) throw new Error("Invalid journal terminal scope");
@@ -138,6 +240,7 @@ export async function stageLegacyExport(
       }
     }
   }
+  await put("ledger", "ledger", ledger);
   for (const store of legacyStores)
     await verifyExportStore(
       exportPath(ns, store, generation),

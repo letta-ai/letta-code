@@ -37,6 +37,7 @@ export type JournalIO = {
 type Batch = {
   lsn: number;
   ops: readonly StateOp[];
+  prepared?: Promise<readonly StateOp[]>;
   encoded?: EncodedTransaction;
   charge: number;
   scopes: string[];
@@ -199,13 +200,17 @@ export class GroupCommitJournal {
     if (this.failure) throw this.failure;
   }
 
-  append(ops: readonly StateOp[], charge: number): CommitTicket {
+  append(
+    ops: readonly StateOp[],
+    charge: number,
+    prepared?: Promise<readonly StateOp[]>,
+  ): CommitTicket {
     this.checkOpen();
     const scopes = [...new Set(ops.map((op) => op.scope).filter(Boolean))];
     if (!scopes.length) scopes.push("");
     if (!Number.isSafeInteger(this.next + 1))
       throw new Error("Listener journal sequence exhausted");
-    const batch = { lsn: ++this.next, ops, charge, scopes };
+    const batch = { lsn: ++this.next, ops, charge, scopes, prepared };
     this.queuedBytes += charge;
     for (const scope of scopes) {
       const charge = this.charges.get(scope) ?? { bytes: 0, count: 0 };
@@ -306,7 +311,9 @@ export class GroupCommitJournal {
             await yieldTurn();
             yieldAt = performance.now() + 2;
           }
-          item.encoded ??= await encodeTransaction(item.ops);
+          item.encoded ??= await encodeTransaction(
+            item.prepared ? await item.prepared : item.ops,
+          );
           const extra = item.encoded.bytes + (group.length ? 1 : 0);
           if (group.length && size + extra > GROUP_BYTES) break;
           size += extra;

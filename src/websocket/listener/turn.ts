@@ -260,6 +260,7 @@ async function handleIncomingMessageInner(
       overrideModel,
       responseFormat: msg.responseFormat,
       getActingUserId: () => durabilityOwnership.actingUserId,
+      recoveryLineageId,
       beforeFirstSend: runtime.listener.acceptedInputDispositionLedger?.journal
         ? (messages) =>
             commitFirstSend(

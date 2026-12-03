@@ -286,7 +286,8 @@ export async function sweepExpiredTurnFinished(
   directory = defaultTurnFinishedDirectory(),
   isCurrent = () => true,
 ): Promise<void> {
-  if (turnJournalAt(directory)) return;
+  const journal = turnJournalAt(directory);
+  if (journal) return journal.state.pruneTerminals();
   let entries: Dir;
   try {
     entries = await opendir(directory);

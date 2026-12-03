@@ -17,6 +17,7 @@ import type {
 import { debugLog } from "@/utils/debug";
 import { mergeImageFailureModesByMessageOtid } from "@/utils/message-image-normalization";
 import { recoveredApprovalFailureResults } from "@/websocket/listener/recovered-approval-checkpoint";
+import { gateTurnDispatch } from "@/websocket/listener/state/pending-turn-send";
 import {
   checkpointToolExecution,
   createTurnCheckpoint,
@@ -69,6 +70,7 @@ import {
   type ApprovalContinuationSendResult,
   markAwaitingAcceptedApprovalContinuationRunId,
   sendApprovalContinuationWithRetry,
+  sendMessageStreamWithRetry,
 } from "./send";
 import { injectQueuedSkillContent } from "./skill-injection";
 import { claimPendingTeleportAtBoundary } from "./teleport";
@@ -76,6 +78,7 @@ import type { ListenerTransport } from "./transport";
 import type { TurnCorrelation } from "./turn-correlation";
 import {
   createTurnInputState,
+  ensureTurnInputMessageOtids,
   type TurnInputState,
   updateTurnInputMessagesPreservingOtids,
 } from "./turn-input-state";
@@ -776,14 +779,27 @@ export async function handleApprovalStop(params: {
       sendOptions.imageFailureModesByMessageOtid,
       nextTurnInput.imageFailureModesByMessageOtid,
     );
+    const gateSend = (messages: TurnInputState["messages"]) =>
+      gateTurnDispatch(
+        runtime,
+        turnLease,
+        messages[0]?.otid,
+        recoveryLineageId,
+        authorityGuard,
+      );
+    const options = {
+      ...sendOptions,
+      ...(imageFailureModesByMessageOtid
+        ? { imageFailureModesByMessageOtid }
+        : {}),
+    };
+    const gate = gateSend(nextInputWithSkillContent);
+    if (gate) await gate;
     sendResult = await sendApprovalContinuation(
       conversationId,
       nextInputWithSkillContent,
       {
-        ...sendOptions,
-        ...(imageFailureModesByMessageOtid
-          ? { imageFailureModesByMessageOtid }
-          : {}),
+        ...options,
         ...(continuationWasFullyAutoHandled
           ? { allowResponseStateReuse: true }
           : {}),
@@ -793,6 +809,37 @@ export async function handleApprovalStop(params: {
       turnLease,
       { authorityGuard },
     );
+    if (
+      sendResult.kind === "terminal" &&
+      consumedQueuedTurn &&
+      runtime.listener.acceptedInputDispositionLedger?.journal
+    ) {
+      // Repair completed its own approval request. Dispatch the steering
+      // messages under their own OTID before completing those inputs.
+      const steering = ensureTurnInputMessageOtids(
+        nextInputWithSkillContent.filter((message) => "content" in message),
+      );
+      if (steering.length) {
+        nextTurnInput = updateTurnInputMessagesPreservingOtids(
+          nextTurnInput,
+          steering,
+        );
+        const dispatch = gateSend(steering);
+        if (dispatch) await dispatch;
+        sendResult = {
+          kind: "stream",
+          stream: await sendMessageStreamWithRetry(
+            conversationId,
+            steering,
+            options,
+            socket,
+            runtime,
+            turnLease,
+            { authorityGuard },
+          ),
+        };
+      }
+    }
   } catch (error) {
     if (shouldInterrupt()) {
       return interruptTermination(nextTurnInput, continuationBatchId);
@@ -861,6 +908,8 @@ export async function handleApprovalStop(params: {
     lastExecutionResults,
     lastExecutingToolCallIds,
     lastNeedsUserInputToolCallIds,
-    lastApprovalContinuationAccepted: true,
+    lastApprovalContinuationAccepted: nextTurnInput.messages.some(
+      (message) => "approvals" in message,
+    ),
   };
 }

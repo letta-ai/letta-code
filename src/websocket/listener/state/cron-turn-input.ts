@@ -17,7 +17,7 @@ export function cronTurnPayload(
     !item.cronOccurrenceId
   )
     return;
-  const identity = { domain: "input" as const, id: item.id };
+  const identity = { domain: "input" as const, id: item.cronOccurrenceId };
   return {
     identity,
     scope: { agentId: runtime.agentId, conversationId: runtime.conversationId },
@@ -29,7 +29,12 @@ export function cronTurnPayload(
       suppressActingUserFallback: true,
       durableInputIdentities: [identity],
       messages: [
-        { role: "user", content: item.text, otid: item.id, attribution: {} },
+        {
+          role: "user",
+          content: item.text,
+          otid: item.cronOccurrenceId,
+          attribution: {},
+        },
       ],
     },
   };

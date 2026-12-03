@@ -15,6 +15,7 @@ import { createOriginatorIntentLog } from "@/websocket/listener/state/journal-se
 import {
   type ExportProof,
   exportPath,
+  mergeReleasedDirectory,
   stageLegacyExport,
   verifyExportStore,
 } from "@/websocket/listener/state/legacy-export-files";
@@ -152,26 +153,36 @@ export async function exportLockedNamespace(
     configRoot: ns.root,
     serverUrl: ns.serverUrl,
     published: true,
+    offline: true,
     leaseWaitMs,
   });
   try {
     if (tx?.kind === "import") await finishLegacyImport(ns, gen);
     const cut = { epoch: state.lease.owner.epoch, lsn: state.revision };
     await state.durable(cut);
-    await writeDurableJson(ns.transition, { kind: "export", generation: gen });
-    await step?.("cut");
     const proofPath = join(ns.journal, "export-proof");
-    const existing = await optionalBytes(proofPath);
+    const existing =
+      tx?.kind === "export" ? await optionalBytes(proofPath) : undefined;
     let proof: ExportProof;
     if (existing) {
       proof = JSON.parse(existing.toString());
-      if (proof.generation !== gen || proof.cut !== state.revision)
+      if (
+        proof.generation !== gen ||
+        proof.cut > state.revision ||
+        (tx?.cut !== undefined && tx.cut !== proof.cut)
+      )
         throw new Error("Invalid listener export cut");
     } else {
-      await flushServices(ns, state, cronPath);
       proof = await stageLegacyExport(ns, state, gen);
       await writeDurableJson(proofPath, proof);
     }
+    await writeDurableJson(ns.transition, {
+      kind: "export",
+      generation: gen,
+      cut: proof.cut,
+    });
+    await step?.("cut");
+    await flushServices(ns, state, cronPath);
     await step?.("verified");
     await withLedgerLock(ns, async () => {
       const handoff = join(ns.journal, "export-handoff");
@@ -191,12 +202,28 @@ export async function exportLockedNamespace(
         for (const store of ["turns", "terminals", "ledger"] as const) {
           const path = ns[store],
             temp = exportPath(ns, store, gen);
+          const publication = join(ns.journal, `export-release-${store}`);
+          const granted =
+            store !== "ledger" &&
+            (await optionalBytes(publication))?.toString() ===
+              String(proof.cut);
+          if (granted && (await pathInfo(path))?.isDirectory()) {
+            if (await pathInfo(temp))
+              await mergeReleasedDirectory(
+                temp,
+                path,
+                store,
+                proof.files[store],
+              );
+            continue;
+          }
           if (await pathInfo(temp)) {
             await verifyExportStore(temp, store, proof.files[store]);
             if (await pathInfo(path)) {
               if (!(await isTombstone(path, gen)))
                 throw new Error("Legacy export destination is already in use");
               if (store !== "ledger") {
+                await writeDurableJson(publication, proof.cut);
                 await removeEntry(path);
                 await step?.(`${store}-unfenced`);
               }
@@ -205,9 +232,34 @@ export async function exportLockedNamespace(
               await writeDurableJson(handoff, proof.cut);
               await step?.("handoff");
             }
-            await moveEntry(temp, path);
+            if (store !== "ledger" && (await pathInfo(path))?.isDirectory()) {
+              await mergeReleasedDirectory(
+                temp,
+                path,
+                store,
+                proof.files[store],
+              );
+            } else {
+              try {
+                await moveEntry(temp, path);
+              } catch (error) {
+                if (
+                  store === "ledger" ||
+                  !(await pathInfo(path))?.isDirectory() ||
+                  !(await pathInfo(temp))
+                )
+                  throw error;
+                await mergeReleasedDirectory(
+                  temp,
+                  path,
+                  store,
+                  proof.files[store],
+                );
+              }
+            }
+          } else {
+            await verifyExportStore(path, store, proof.files[store]);
           }
-          await verifyExportStore(path, store, proof.files[store]);
           await step?.(store);
         }
       }

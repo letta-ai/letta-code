@@ -23,6 +23,8 @@ export interface RecoveryLineageSidecar {
   conversationId: string;
   lineageId: string;
   sourceMainRevision: string;
+  pendingSend?: InterruptedTurnRecord["pendingSend"];
+  mcpOriginatorIds?: string[];
   state: "running" | "pending" | "retired";
   runId: string | null;
   toolCallIds: string[];

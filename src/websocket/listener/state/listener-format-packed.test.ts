@@ -1,15 +1,47 @@
 import { expect, test } from "bun:test";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, open, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { readFrame } from "@/websocket/listener/state/journal-frame";
+import type { StateOp } from "@/websocket/listener/state/journal-values";
 import {
   listenerNamespace,
   readListenerFormat,
 } from "@/websocket/listener/state/listener-format";
 
+async function waitForPresend(journal: string, id: string) {
+  const until = performance.now() + 45000;
+  const file = await open(join(journal, "segment-0"), "r");
+  try {
+    let at = 0;
+    while (performance.now() < until) {
+      const frame = await readFrame(file, at);
+      if (frame && frame !== "incomplete") {
+        if (
+          at &&
+          (JSON.parse(frame.body.toString()) as StateOp[][])
+            .flat()
+            .some(
+              (row) =>
+                row.table === "turns" &&
+                typeof row.value === "string" &&
+                JSON.parse(row.value).pendingSend?.identities?.some(
+                  (entry: { id: string }) => entry.id === id,
+                ),
+            )
+        )
+          return;
+        at = frame.end;
+      } else await Bun.sleep(20);
+    }
+    throw new Error("Accepted input never reached its pre-send checkpoint");
+  } finally {
+    await file.close();
+  }
+}
 const run = promisify(execFile);
 const legacy = process.env.LETTA_TEST_LEGACY_CLI_BUNDLE;
 const journal = process.env.LETTA_TEST_CLI_BUNDLE;
@@ -18,10 +50,72 @@ test.skipIf(!legacy || !journal)(
   async () => {
     if (!legacy || !journal) throw new Error("Missing packed CLIs");
     const root = await mkdtemp(join(tmpdir(), "packed-format-"));
+    let recovering = false;
+    const submitted: string[] = [];
+    const requests: string[] = [];
+    const setup = Promise.withResolvers<void>();
     const backend = Bun.serve({
       port: 0,
       hostname: "127.0.0.1",
-      fetch: () => Response.json({ error: "offline" }, { status: 503 }),
+      async fetch(request) {
+        const path = new URL(request.url).pathname.replace(/\/$/, "");
+        requests.push(`${request.method} ${path}`);
+        if (path === "/v1/agents/agent-test") {
+          if (!recovering) await setup.promise;
+          return Response.json({
+            id: "agent-test",
+            name: "Test",
+            agent_type: "letta_v1_agent",
+            memory: { blocks: [] },
+            tools: [],
+            message_ids: [],
+            tags: ["origin:letta-code"],
+            metadata: {},
+            model: "anthropic/claude-sonnet-4-6",
+            llm_config: {
+              model: "claude-sonnet-4-6",
+              model_endpoint_type: "anthropic",
+              context_window: 16000,
+            },
+            system: "Test",
+          });
+        }
+        const conversation =
+          /^\/v1\/conversations\/(conv-(?:before|after))(\/messages)?$/.exec(
+            path,
+          );
+        if (conversation && !conversation[2])
+          return Response.json({
+            id: conversation[1],
+            agent_id: "agent-test",
+            in_context_message_ids: [],
+          });
+        if (conversation?.[1] && request.method === "POST") {
+          const body = (await request.json()) as {
+            messages: { content?: unknown }[];
+          };
+          const id = conversation[1].slice(5);
+          if (!recovering || !JSON.stringify(body.messages).includes(id))
+            return Response.json({ error: "Unexpected send" }, { status: 400 });
+          submitted.push(id);
+          const chunks = [
+            { message_type: "assistant_message", content: "finished" },
+            { message_type: "stop_reason", stop_reason: "end_turn" },
+          ];
+          return new Response(
+            chunks
+              .map(
+                (chunk, i) =>
+                  `data: ${JSON.stringify({ id: `message-${id}-${i}`, date: new Date().toISOString(), run_id: `run-${id}`, seq_id: i + 1, ...chunk })}\n\n`,
+              )
+              .join("") + "data: [DONE]\n\n",
+            { headers: { "content-type": "text/event-stream" } },
+          );
+        }
+        if (path.endsWith("/repositories"))
+          return Response.json({ repositories: [] });
+        return Response.json([]);
+      },
     });
     const serverUrl = backend.url.origin,
       ns = listenerNamespace(root, serverUrl);
@@ -43,7 +137,9 @@ test.skipIf(!legacy || !journal)(
       id: string,
       fenced = false,
       enabled = bundle === journal,
+      complete = false,
     ) {
+      const finished = new Set<string>();
       const child = spawn(
         "node",
         [bundle, "server", "--listen", "ws://127.0.0.1:0"],
@@ -76,8 +172,13 @@ test.skipIf(!legacy || !journal)(
       child.stdout.on("data", diagnostic);
       child.stderr.on("data", diagnostic);
       const timer = setTimeout(
-        () => done.reject(new Error(`No admission or fence evidence: ${logs}`)),
-        12000,
+        () =>
+          done.reject(
+            new Error(
+              `Timed out during ${id}: ${logs}; HTTP ${requests.slice(-30).join(", ")}`,
+            ),
+          ),
+        60000,
       );
       void exit.then(() => done.reject(new Error(`Listener exited: ${logs}`)));
       try {
@@ -89,14 +190,54 @@ test.skipIf(!legacy || !journal)(
           socket = new WebSocket(address);
           socket.onmessage = (e) => {
             const frame = JSON.parse(String(e.data));
-            if (frame.type === "input_accepted" && frame.request_id === "probe")
+            if (complete)
+              logs = (logs + "\n" + JSON.stringify(frame).slice(0, 650)).slice(
+                -9000,
+              );
+            if (complete && frame.type === "sync_response")
+              socket?.send(
+                JSON.stringify({
+                  type: "resume_queue",
+                  request_id: "pump",
+                  runtime: frame.runtime,
+                }),
+              );
+            if (
+              complete &&
+              frame.type === "turn_finished" &&
+              frame.stop_reason === "end_turn"
+            ) {
+              finished.add(frame.run_id);
+              if (finished.has("run-before") && finished.has("run-after"))
+                done.resolve(frame);
+            }
+            if (
+              !complete &&
+              frame.type === "input_accepted" &&
+              frame.request_id === "probe"
+            )
               done.resolve(frame);
           };
-          socket.onopen = () =>
+          socket.onopen = () => {
+            if (complete) {
+              for (const name of ["before", "after"])
+                socket?.send(
+                  JSON.stringify({
+                    type: "sync",
+                    request_id: `sync-${name}`,
+                    runtime: {
+                      agent_id: "agent-test",
+                      conversation_id: `conv-${name}`,
+                    },
+                  }),
+                );
+              return;
+            }
             socket?.send(
               JSON.stringify({
                 type: "input",
                 request_id: "probe",
+                terminal_consumer_id: "test-device",
                 runtime: {
                   agent_id: "agent-test",
                   conversation_id: `conv-${id}`,
@@ -109,6 +250,7 @@ test.skipIf(!legacy || !journal)(
                 },
               }),
             );
+          };
         }
         const frame = await done.promise;
         if (fenced) {
@@ -117,7 +259,11 @@ test.skipIf(!legacy || !journal)(
             expect(logs).not.toMatch(/WebSocket: ws/);
           return;
         }
-        expect(frame, logs).toMatchObject({ accepted: true });
+        if (complete)
+          expect([...finished].sort()).toEqual(["run-after", "run-before"]);
+        else expect(frame, logs).toMatchObject({ accepted: true });
+        if (bundle === journal && id === "after")
+          await waitForPresend(ns.journal, id);
         return frame;
       } finally {
         clearTimeout(timer);
@@ -143,7 +289,14 @@ test.skipIf(!legacy || !journal)(
         () => {
           throw new Error("Missing import cut");
         },
-        (err) => expect(err.signal).toBe("SIGKILL"),
+        (err) => {
+          expect(err.stdout.trim().split(/\r?\n/)).toContain(
+            "listener cut snapshot",
+          );
+          expect(
+            (typeof err.code === "number" && err.code !== 0) || !!err.signal,
+          ).toBe(true);
+        },
       );
       await input(legacy, "denied", true);
       expect(await input(journal, "after")).toBeDefined();
@@ -156,18 +309,21 @@ test.skipIf(!legacy || !journal)(
       const output = await run(
         "node",
         [journal, "server", "--export-listener-state"],
-        { env, cwd: root, timeout: 15000 },
+        { env, cwd: root, timeout: 60000 },
       );
       expect(JSON.parse(output.stdout.trim())).toEqual({
         format: "legacy",
         generation: 2,
       });
-      for (const id of ["before", "after"])
-        expect(await input(legacy, id)).toHaveProperty("duplicate_owner_live");
+      recovering = true;
+      setup.resolve();
+      await input(legacy, "restore", false, false, true);
+      expect(submitted.sort()).toEqual(["after", "before"]);
     } finally {
+      setup.resolve();
       backend.stop(true);
       await rm(root, { recursive: true, force: true });
     }
   },
-  90000,
+  240000,
 );

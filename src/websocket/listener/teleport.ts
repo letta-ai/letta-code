@@ -9,6 +9,7 @@ import type {
   TeleportReadyMessage,
   TeleportRequestCommand,
 } from "@/types/protocol_v2";
+import { prepareScopeRead } from "@/websocket/listener/state/scoped-journal-read";
 import { usesDurableTurns } from "@/websocket/listener/state/turn-directories";
 import {
   findPendingTeleportForRuntime,
@@ -796,7 +797,7 @@ export function clearAcceptedFailedTeleport(
   clearAcceptedFailedTeleportBounded(listener, pending, dependencies);
 }
 
-export function handleTeleportFailure(params: {
+type FailedTeleportParams = {
   listener: ListenerRuntime;
   command: TeleportFailedCommand;
   socket: ListenerTransport;
@@ -820,7 +821,33 @@ export function handleTeleportFailure(params: {
     dequeuedBatchId?: string,
   ) => Promise<void>;
   failedTeleportCleanup?: FailedTeleportCleanupDependencies;
-}): void | Promise<void> {
+};
+export function handleTeleportFailure(
+  params: FailedTeleportParams,
+): void | Promise<void> {
+  const { listener, connectionId, command } = params;
+  const owner = listener.connections.get(connectionId);
+  const load = prepareScopeRead(
+    listener,
+    {
+      agentId: command.runtime.agent_id,
+      conversationId: command.runtime.conversation_id,
+    },
+    true,
+  );
+  if (!load) return admitFailedTeleport(params);
+  return load.then(() => {
+    if (
+      !listener.intentionallyClosed &&
+      owner === listener.connections.get(connectionId) &&
+      !owner?.cancellation.signal.aborted
+    )
+      return admitFailedTeleport(params);
+  });
+}
+function admitFailedTeleport(
+  params: FailedTeleportParams,
+): void | Promise<void> {
   const runtime = params.getOrCreateScopedRuntime(
     params.listener,
     params.command.runtime.agent_id,

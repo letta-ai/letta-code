@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { readdir, readFile, readlink, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -124,6 +125,7 @@ function decodeOwner(bytes: Buffer, epoch: number): Owner {
   return record;
 }
 
+const leaseContention = channel("letta.listener.lease.wait");
 export class ProcessLease {
   private held = true;
   private releasing?: Promise<void>;
@@ -166,6 +168,8 @@ export class ProcessLease {
             const remaining = deadline - performance.now();
             if (remaining <= 0)
               throw new Error("Listener journal owner is still running");
+            if (leaseContention.hasSubscribers)
+              leaseContention.publish(directory);
             await delay(Math.min(50, remaining));
             continue;
           }

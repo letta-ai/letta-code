@@ -30,6 +30,7 @@ import {
 } from "@/websocket/listener/state/cron-turn-input";
 import type { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
 import { planRetirements } from "@/websocket/listener/state/journal-retirement";
+import { journalTurns } from "@/websocket/listener/state/journal-turn-store";
 import {
   inputOtids,
   planTurnInput,
@@ -162,6 +163,16 @@ function batchOrigin(
   return { id: mixed ? undefined : first, retire: mixed ? [...ids] : [] };
 }
 
+const requestOtids = new WeakMap<QueueItem, string>();
+function queueRequestOtid(item: QueueItem): string {
+  if (item.kind === "cron_prompt" && item.cronOccurrenceId)
+    return item.cronOccurrenceId;
+  if (item.clientMessageId) return item.clientMessageId;
+  const otid = requestOtids.get(item) ?? crypto.randomUUID();
+  requestOtids.set(item, otid);
+  return otid;
+}
+
 function buildQueuedTurnMessage(
   runtime: ConversationRuntime,
   batch: DequeuedBatch,
@@ -199,7 +210,7 @@ function buildQueuedTurnMessage(
           {
             role: "user",
             content: item.content,
-            otid: item.clientMessageId ?? item.id,
+            otid: queueRequestOtid(item),
           },
           item.actingUserId ?? undefined,
         ),
@@ -211,7 +222,7 @@ function buildQueuedTurnMessage(
           item.kind === "task_notification"
             ? buildTaskNotificationContent(item)
             : item.text,
-        otid: item.id,
+        otid: queueRequestOtid(item),
         attribution: {},
       } satisfies AttributedMessageCreate);
     }
@@ -479,7 +490,6 @@ export async function prepareCommittedQueuedTurn(
   const pending = pendingDequeues.get(journal) ?? new Set<string>();
   if (!selection || pending.has(runtime.key)) return () => null;
   const lease = runtime.turnLifecycle.currentLease;
-
   pendingDequeues.set(journal, pending);
   pending.add(runtime.key);
   try {
@@ -501,15 +511,23 @@ export async function prepareCommittedQueuedTurn(
       pending.delete(runtime.key);
       return () => null;
     }
+    if (!lease && runtime.agentId) {
+      const prior = journalTurns(journal.store)
+        .turns.reader(runtime.agentId, runtime.conversationId)
+        .main();
+      if (prior && !prior.recoveryClaimCompletion) {
+        runtime.listener.scheduleRecordedRecovery?.(runtime);
+        pending.delete(runtime.key);
+        return () => null;
+      }
+    }
     const identities = itemIdentities(runtime, selection.items);
     const inputs = selection.items.flatMap(
       (item) => runtime.queuedMessagesByItemId.get(item.id) ?? [],
     );
     const otids = selection.items.flatMap((item) => {
       const input = runtime.queuedMessagesByItemId.get(item.id);
-      return input
-        ? inputOtids(input.messages)
-        : [item.clientMessageId ?? item.id];
+      return input ? inputOtids(input.messages) : [queueRequestOtid(item)];
     });
     const header = planTurnInput(
       runtime,
@@ -530,23 +548,10 @@ export async function prepareCommittedQueuedTurn(
         origin.retire.push(options.parkedOriginator);
       if (origin.id) origin.retire.push(origin.id);
     }
-    const retirement = planRetirements(
-      journal.store,
-      runtime.key,
-      origin.retire,
-      "headerless",
-    );
-    const companion =
-      header || retirement
-        ? {
-            ops: [
-              ...(header?.ops ?? []),
-              ...(cron?.ops ?? []),
-              ...(retirement?.ops ?? []),
-            ],
-            installed: header?.installed,
-          }
-        : undefined;
+    const companion = header && {
+      ops: [...header.ops, ...(cron?.ops ?? [])],
+      installed: header.installed,
+    };
     if (
       !markQueuedInputDispositionsStarted(
         runtime,
@@ -583,7 +588,24 @@ export async function prepareCommittedQueuedTurn(
         const ready = runtime.queueRuntime.peekReady();
         if (selection.items.every((item, i) => item === ready[i])) {
           const batch = consumeSelection(runtime, selection);
-          if (batch) return batch;
+          if (batch) {
+            const retirement = planRetirements(
+              store,
+              runtime.key,
+              origin.retire,
+              "headerless",
+            );
+            if (retirement) {
+              const accepted =
+                header?.ops.filter(
+                  (row) =>
+                    (row.table === "turns" || row.table === "lineages") &&
+                    store.read(row.table, row.key)?.value === row.value,
+                ) ?? [];
+              store.apply(store.revision, [...accepted, ...retirement.ops]);
+            }
+            return batch;
+          }
         }
       }
       const undo = header?.undo();

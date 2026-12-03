@@ -58,7 +58,29 @@ export function planTurnInput(
         id,
       ]),
     );
+    const mcpOriginatorIds = [
+      ...new Set([
+        ...(owner?.mcpOriginatorIds ?? []),
+        ...inputs.flatMap((input) =>
+          input.mcpOriginatorSuperRunId ? [input.mcpOriginatorSuperRunId] : [],
+        ),
+      ]),
+    ];
     const update = {
+      pendingSend: {
+        phase: "prepared" as const,
+        otid: otids[0] ?? randomUUID(),
+        identities: [...identities],
+        predecessor: owner
+          ? {
+              durableInputIdentities: owner.durableInputIdentities,
+              terminalConsumerIds: owner.terminalConsumerIds,
+              mcpOriginatorIds: owner.mcpOriginatorIds,
+              actingUserId: owner.actingUserId,
+            }
+          : undefined,
+      },
+      mcpOriginatorIds: mcpOriginatorIds.length ? mcpOriginatorIds : undefined,
       durableInputIdentities: [...ids.values()],
       terminalConsumerIds: [
         ...new Set([
@@ -94,7 +116,7 @@ export function planTurnInput(
           prior?.workingDirectory ??
           process.cwd(),
         firstSendOtids,
-        requestOtid: owner?.requestOtid ?? firstSendOtids[0] ?? randomUUID(),
+        requestOtid: owner?.requestOtid ?? update.pendingSend.otid,
         recoveryClaimCompletion: inheritRecoveryCompletion(
           prior,
           update,

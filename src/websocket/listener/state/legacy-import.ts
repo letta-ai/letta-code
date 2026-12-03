@@ -2,6 +2,7 @@ import { join, resolve } from "node:path";
 import { importInputLedger } from "@/websocket/listener/state/input-journal-import";
 import { JournalLayout } from "@/websocket/listener/state/journal-layout";
 import {
+  INLINE_BYTES,
   JournalValues,
   type StateOp,
 } from "@/websocket/listener/state/journal-values";
@@ -116,10 +117,18 @@ async function buildGeneration(
         report,
         now,
       );
-      for (const row of [...rows, ...records])
+      for (const row of records) {
+        if (
+          typeof row.value === "string" &&
+          Buffer.byteLength(row.value) > INLINE_BYTES
+        )
+          rows.push({ ...row, value: await values.prepare(row.value) });
+        else rows.push(row);
+      }
+      for (const row of rows)
         if (row.value && typeof row.value === "object")
           await values.verify(row.value);
-      return rows.concat(records);
+      return rows;
     });
     await layout.close();
     await writeDurableJson(join(dir, "import-report"), report);

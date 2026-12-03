@@ -1,10 +1,11 @@
 import { exportListenerState } from "@/websocket/listener/state/legacy-export";
 import { openListenerNamespace } from "@/websocket/listener/state/legacy-import";
+import { killAtListenerCut } from "./listener-crash-cut";
 
 const [configRoot, serverUrl, action, point] = process.argv.slice(2);
 if (!configRoot || !serverUrl) throw new Error("Missing listener namespace");
 function stop(at: string) {
-  if (at === point) process.kill(process.pid, "SIGKILL");
+  if (at === point) killAtListenerCut(at);
 }
 if (action === "import")
   await (

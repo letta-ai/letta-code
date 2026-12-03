@@ -23,6 +23,12 @@ export function inheritRecoveryCompletion(
             update.runId !== undefined
               ? update.runId
               : previous.recoveryClaimCompletion.effectRunId,
+          effectMcpOriginatorIds:
+            update.mcpOriginatorIds ??
+            previous.recoveryClaimCompletion.effectMcpOriginatorIds,
+          effectPendingSend: Object.hasOwn(update, "pendingSend")
+            ? update.pendingSend
+            : previous.recoveryClaimCompletion.effectPendingSend,
           effectRequestOtid:
             update.requestOtid ??
             previous.recoveryClaimCompletion.effectRequestOtid,
@@ -64,6 +70,12 @@ export function inheritRecoveryCompletion(
             previous.recoveryClaimCompletion.effectRunId !== undefined
               ? previous.recoveryClaimCompletion.effectRunId
               : previous.runId,
+          effectMcpOriginatorIds:
+            previous.recoveryClaimCompletion.effectMcpOriginatorIds ??
+            previous.mcpOriginatorIds,
+          effectPendingSend:
+            previous.recoveryClaimCompletion.effectPendingSend ??
+            previous.pendingSend,
           effectRequestOtid:
             previous.recoveryClaimCompletion.effectRequestOtid ??
             previous.requestOtid,

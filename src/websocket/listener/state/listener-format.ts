@@ -84,6 +84,7 @@ export async function moveEntry(from: string, to: string) {
     return replaceFile(from, to);
   await rename(from, to);
   await syncDirectory(dirname(to));
+  if (dirname(from) !== dirname(to)) await syncDirectory(dirname(from));
 }
 
 export async function removeEntry(path: string, recursive = false) {
@@ -111,6 +112,7 @@ export type Transition = {
   kind: "import" | "export";
   generation: number;
   adopt?: boolean;
+  cut?: number;
 };
 export async function readTransition(
   ns: ListenerNamespace,
@@ -123,6 +125,8 @@ export async function readTransition(
     !["import", "export"].includes(value.kind) ||
     !Number.isSafeInteger(value.generation) ||
     value.generation < 1 ||
+    (value.cut !== undefined &&
+      (!Number.isSafeInteger(value.cut) || value.cut < 0)) ||
     (value.adopt !== undefined && typeof value.adopt !== "boolean")
   )
     throw new Error("Invalid listener format transition");

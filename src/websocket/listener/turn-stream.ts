@@ -10,6 +10,7 @@ import { debugLog } from "@/utils/debug";
 import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
 import { normalizeCloudRetryWireMessage } from "./cloud-retry-message";
 import { LISTENER_STREAM_RESUME_POLICY } from "./constants";
+import { readInterruptedTurn } from "./interrupted-turn-read";
 import {
   recordListenerWork,
   recordListenerWorkRetriably,
@@ -78,9 +79,20 @@ export async function drainTurnStreamWithEmission(
         runtime.turnLifecycle.setRunId(turnLease, maybeRunId);
         turnCorrelation.observeRun(maybeRunId);
         if (!runIdSent) {
+          const request = getStreamRequestContext(stream);
+          const proof =
+            request?.otid &&
+            agentId &&
+            runtime.listener.acceptedInputDispositionLedger?.journal
+              ? readInterruptedTurn(runtime, params.recoveryLineageId)
+                  ?.pendingSend
+              : undefined;
           const update = {
+            ...(proof?.phase === "dispatching" && proof.otid === request?.otid
+              ? { pendingSend: undefined, requestOtid: proof.otid }
+              : {}),
             runId: maybeRunId,
-            actingUserId: getStreamRequestContext(stream)?.actingUserId,
+            actingUserId: request?.actingUserId,
             durableInputIdentities: params.durableInputIdentities
               ? [...params.durableInputIdentities]
               : undefined,
