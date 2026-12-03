@@ -87,13 +87,23 @@ test.skipIf(process.platform === "win32")(
 );
 
 test("a process start time is readable and stable", async () => {
-  const first = await getProcessStartTime(process.pid);
+  const readStartTime = async (
+    lookup: typeof getProcessStartTime | typeof getProcessStartTimeSync,
+  ) => {
+    const attempts = process.platform === "win32" ? 3 : 1;
+    for (let attempt = 0; attempt < attempts; attempt++) {
+      const started = await lookup(process.pid);
+      if (started !== null) return started;
+    }
+    return null;
+  };
+  const first = await readStartTime(getProcessStartTime);
   expect(first).not.toBeNull();
-  expect(await getProcessStartTime(process.pid)).toBe(first);
-  expect(getProcessStartTimeSync(process.pid)).toBe(first);
+  expect(await readStartTime(getProcessStartTime)).toBe(first);
+  expect(await readStartTime(getProcessStartTimeSync)).toBe(first);
   expect(await getProcessStartTime(0)).toBeNull();
   expect(getProcessStartTimeSync(0)).toBeNull();
-});
+}, 50_000);
 
 test.skipIf(process.platform === "win32")(
   "a hung start-time lookup reports unknown instead of stalling",

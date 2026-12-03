@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -188,11 +188,27 @@ test.skipIf(process.platform === "win32")(
       agentId: runtime.agent_id,
       conversationId: runtime.conversation_id,
     };
+    const history = Array.from({ length: 12 }, (_, index) => ({
+      id: `parent-message-${index}`,
+      message_type: "user_message",
+      content: `Source-only history ${index} ${"界".repeat(3_900)}`,
+    }));
+    const listMessages = spyOn(
+      backend,
+      "listConversationMessages",
+    ).mockResolvedValueOnce({
+      getPaginatedItems: () => history,
+    } as Awaited<ReturnType<typeof backend.listConversationMessages>>);
+    const retrieveConversation = spyOn(
+      backend,
+      "retrieveConversation",
+    ).mockRejectedValueOnce(new Error("No context IDs"));
     const launched = await launchRemoteExternalCodingAgent(
       {
         type: "claude-code",
         computer: "test computer",
         prompt: "initial assignment",
+        forkContext: true,
         description: "remote fake Claude",
         toolCallId: "launch-call",
         parentScope,
@@ -214,6 +230,7 @@ test.skipIf(process.platform === "win32")(
             firstSeenAt: Date.now(),
             metadata: {
               launch_subagent_notify_caller: true,
+              external_fork_context: true,
               subagent_message: true,
             },
           },
@@ -236,6 +253,21 @@ test.skipIf(process.platform === "win32")(
         "launch snapshot agent ID",
       ),
     ).toBeDefined();
+
+    const initialPrompt = await waitFor(async () => {
+      const records = (await readFile(logPath, "utf8"))
+        .trim()
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { event: string; prompt?: string });
+      return records.find((entry) => entry.event === "prompt")?.prompt;
+    }, "initial worker prompt");
+    expect(initialPrompt).toContain("initial assignment");
+    expect(initialPrompt).toContain(history[0]?.content as string);
+    expect(Buffer.byteLength(initialPrompt)).toBeGreaterThan(128 * 1024);
+    expect(listMessages).toHaveBeenCalledTimes(1);
+    listMessages.mockRestore();
+    retrieveConversation.mockRestore();
 
     const steered = await client.sendSubagentMessage({
       runtime,

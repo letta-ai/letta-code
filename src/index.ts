@@ -515,8 +515,11 @@ async function main(): Promise<void> {
   markMilestone("CLI_START");
   await initializeDesktopCredentials();
   startOrphanDetection();
-
-  const rawCliArgs = process.argv.slice(2);
+  let rawCliArgs = process.argv.slice(2);
+  if (rawCliArgs[0] === "dream") {
+    const { expandDreamCommand } = await import("@/cli/subcommands/dream");
+    rawCliArgs = expandDreamCommand(rawCliArgs);
+  }
   let subcommandArgs = rawCliArgs;
   let explicitBackendMode: BackendMode | undefined;
   try {
@@ -537,7 +540,6 @@ async function main(): Promise<void> {
     );
     process.exit(1);
   }
-
   const localBackendEnvValue = process.env[LOCAL_BACKEND_EXPERIMENTAL_ENV];
   const envBackendMode =
     localBackendEnvValue === undefined
@@ -563,7 +565,6 @@ async function main(): Promise<void> {
       configureBackendMode(backendMode);
     }
   }
-
   const subcommandResult = await runSubcommand(subcommandArgs);
   if (subcommandResult !== null) {
     process.channel?.unref();
@@ -575,7 +576,6 @@ async function main(): Promise<void> {
     process.argv[1] ?? "letta",
     ...subcommandArgs,
   ]);
-
   let values: ParsedCliArgs["values"];
   let positionals: ParsedCliArgs["positionals"];
   try {

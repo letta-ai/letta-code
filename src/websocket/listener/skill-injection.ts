@@ -17,7 +17,11 @@ export function injectQueuedSkillContent(
   messages: Array<MessageCreate | ApprovalCreate>,
   context?: SkillInjectionContext,
 ): Array<MessageCreate | ApprovalCreate> {
-  const skillContents = consumeQueuedSkillContent();
+  const skillContents = consumeQueuedSkillContent(
+    context
+      ? { agentId: context.agentId, conversationId: context.conversationId }
+      : undefined,
+  );
   if (skillContents.length === 0) {
     return messages;
   }

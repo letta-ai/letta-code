@@ -37,6 +37,8 @@ interface CloudComment {
 export interface CloudPullRequestSnapshot {
   ref: GitHubPullRequestRef;
   head_sha: string;
+  created_at?: string;
+  submitted_review_count?: number;
   state: PullRequestState;
   is_draft: boolean;
   merged: boolean;
@@ -157,6 +159,8 @@ export function toClientSnapshot(
   return {
     ref: { ...ref, url: snapshot.ref.url },
     headSha: snapshot.head_sha,
+    createdAt: snapshot.created_at,
+    submittedReviewCount: snapshot.submitted_review_count,
     state: snapshot.merged ? "MERGED" : snapshot.state,
     isDraft: snapshot.is_draft,
     mergeable: snapshot.mergeable,

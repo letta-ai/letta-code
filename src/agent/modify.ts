@@ -48,6 +48,8 @@ export function buildModelSettings(
     modelHandle.startsWith(`${OPENAI_CODEX_PROVIDER_NAME}/`);
   const isAnthropic =
     explicitProviderType === "anthropic" ||
+    explicitProviderType === "anthropic_oauth" ||
+    explicitProviderType === "anthropic-cortex" ||
     modelHandle.startsWith("anthropic/") ||
     modelHandle.startsWith("lc-anthropic/") ||
     modelHandle.startsWith("claude-pro-max/") ||
