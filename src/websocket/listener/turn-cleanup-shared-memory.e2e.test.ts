@@ -11,7 +11,7 @@ import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime } from "./lifecycle";
 import { runListenerTurnCleanup } from "./turn-cleanup";
 
-const AGENT_ID = `agent-shared-memory-post-turn-e2e-${randomUUID()}`;
+const AGENT_ID = `agent-${randomUUID()}`;
 const REPOSITORY_NAME = "shared-notes";
 const originalFetch = globalThis.fetch;
 const originalMemfsBaseUrl = process.env.LETTA_MEMFS_BASE_URL;
@@ -71,7 +71,7 @@ afterAll(async () => {
 });
 
 test("completed listener turn cleanup pushes an attached shared-memory commit", async () => {
-  const root = mkdtempSync(join(tmpdir(), "shared-memory-post-turn-e2e-"));
+  const root = mkdtempSync(join(tmpdir(), "sm-"));
   tempDirs.push(root);
   const remote = join(root, "remote.git");
   const seed = join(root, "seed");
