@@ -14,7 +14,7 @@ import {
 } from "./antigravity-acp";
 import { traceAntigravityLaunch } from "./external-llm-trace-launch";
 import type { ExternalTraceContext } from "./external-llm-trace-session";
-import { resolveWorkerSkillRoots } from "./external-skill-workspaces";
+import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
 import {
   type ExternalWorkerListeners,
   emitProgress,
@@ -155,7 +155,7 @@ export async function runAntigravityTurn(
     signal?.throwIfAborted();
     const workspace = {
       cwd: options.cwd,
-      skillRoots: resolveWorkerSkillRoots(
+      skillRoots: resolveExternalCodingAgentSkillRoots(
         options.cwd,
         options.parentAgentId,
         options.cloudSkillRepositories,

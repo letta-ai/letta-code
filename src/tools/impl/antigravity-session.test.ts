@@ -10,6 +10,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import { runWithRuntimeContext } from "@/runtime-context";
 import {
   runAntigravityTurn,
@@ -61,11 +62,16 @@ lines.on("line", (line) => {
   switch (method) {
     case "initialize":
       fs.writeFileSync("temp-path", process.env.TMPDIR);
-      if (process.argv[3] === "--add-dir") {
-        const dir = process.argv[4];
-        const skill = require("node:path").join(dir, ".agents/skills/probe/SKILL.md");
-        fs.writeFileSync("skill-path", skill);
-        fs.writeFileSync("skill-contents", fs.readFileSync(skill));
+      for (let index = 3; process.argv[index] === "--add-dir"; index += 2) {
+        const dir = process.argv[index + 1];
+        const join = require("node:path").join;
+        for (const name of ["probe", "video-generation"]) {
+          const skill = join(dir, ".agents", "skills", name, "SKILL.md");
+          if (fs.existsSync(skill)) {
+            fs.writeFileSync("skill-" + name, skill);
+            fs.writeFileSync("contents-" + name, fs.readFileSync(skill));
+          }
+        }
       }
       result(id, {agentInfo: {version: process.env.TEST_AGY_VERSION}, agentCapabilities: {sessionCapabilities: {close: {}}}});
       break;
@@ -222,10 +228,18 @@ test.skipIf(process.platform === "win32")(
       expect(await readFile(join(cwd, "closed"), "utf8")).toBe("yes");
       const temp = await readFile(join(cwd, "temp-path"), "utf8");
       await expect(stat(temp)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(await readFile(join(cwd, "skill-contents"), "utf8")).toBe(
+      expect(await readFile(join(cwd, "contents-probe"), "utf8")).toBe(
         "fixture contents",
       );
-      const stagedSkill = await readFile(join(cwd, "skill-path"), "utf8");
+      const sharedSkill = join(
+        getSharedBuiltinSkillsDir(),
+        "video-generation",
+        "SKILL.md",
+      );
+      expect(
+        await readFile(join(cwd, "contents-video-generation"), "utf8"),
+      ).toBe(await readFile(sharedSkill, "utf8"));
+      const stagedSkill = await readFile(join(cwd, "skill-probe"), "utf8");
       await expect(stat(stagedSkill)).rejects.toMatchObject({ code: "ENOENT" });
       expect(await readFile(join(skill, "SKILL.md"), "utf8")).toBe(
         "fixture contents",

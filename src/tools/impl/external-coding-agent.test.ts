@@ -17,12 +17,12 @@ import {
   parseExternalCodingAgentId,
   parseExternalCodingAgentOutput,
   resolveExternalCodingAgentMcpReminder,
-  resolveExternalCodingAgentSkillRoots,
   runExternalCodingAgent,
   scrubWorkerListeners,
   selectExternalCodingAgentMcpEntries,
   validateExternalCodingAgentMcpOptions,
 } from "./external-coding-agent";
+import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
 import { clearNativeSessionCaptureForTests } from "./native-session-capture";
 
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";

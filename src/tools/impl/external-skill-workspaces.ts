@@ -1,3 +1,4 @@
+import { statSync } from "node:fs";
 import {
   cp,
   lstat,
@@ -9,11 +10,11 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
-import { fileURLToPath } from "node:url";
 import { resolveScopedMemoryDir } from "@/agent/memory-filesystem";
+import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import { cloudRepositoryRoots } from "@/utils/cloud-repository-roots";
 
-export function resolveWorkerSkillRoots(
+export function resolveExternalCodingAgentSkillRoots(
   cwd: string,
   parentAgentId: string,
   repositories: readonly string[] | undefined,
@@ -29,19 +30,15 @@ export function resolveWorkerSkillRoots(
       ? roots[0]
       : undefined);
   const memory = resolveScopedMemoryDir({ agentId: parentAgentId, env });
-  const shared = fileURLToPath(
-    new URL(
-      import.meta.url.endsWith("/external-skill-workspaces.ts")
-        ? "../../skills/builtin/shared"
-        : "./skills/shared",
-      import.meta.url,
-    ),
-  );
-  return [
-    ...(repo ? [join(repo, ".agents", "skills"), join(repo, ".skills")] : []),
-    ...(memory ? [join(memory, "skills")] : []),
-    shared,
-  ];
+  const skillRoots = [getSharedBuiltinSkillsDir()];
+  if (repo)
+    skillRoots.push(join(repo, ".agents", "skills"), join(repo, ".skills"));
+  if (memory) {
+    const skills = join(memory, "skills");
+    if (statSync(skills, { throwIfNoEntry: false })?.isDirectory())
+      skillRoots.push(skills);
+  }
+  return skillRoots;
 }
 
 export async function stageExternalSkillWorkspaces(

@@ -14,7 +14,7 @@ import {
 import { getMcpRelayEnv } from "@/utils/mcp-relay-env";
 import { isCursorModelRejection, retryCursorStart } from "./cursor-start-retry";
 import {
-  resolveWorkerSkillRoots,
+  resolveExternalCodingAgentSkillRoots,
   stageExternalSkillWorkspaces,
 } from "./external-skill-workspaces";
 
@@ -84,7 +84,7 @@ async function start(command: CursorWorkerStart): Promise<void> {
     });
   }
   await using skills = await stageExternalSkillWorkspaces(
-    resolveWorkerSkillRoots(
+    resolveExternalCodingAgentSkillRoots(
       config.cwd,
       command.parentAgentId,
       config.cloudSkillRepositories ?? command.cloudSkillRepositories,
