@@ -26,6 +26,7 @@ export interface SubagentSpawn extends SubagentLinks {
   description: string;
   prompt: string;
   harness: string;
+  launch_tool?: "dispatch";
   subagent_type: string | null;
   fork_context: boolean;
   model_config: Record<string, unknown> | null;

@@ -10,9 +10,12 @@ import { LETTA_CLOUD_API_URL } from "@/auth/oauth";
 import { settingsManager } from "@/settings-manager";
 import { createLaunchSubagentPersistence } from "./subagent-persistence";
 
-test.each([true, false])(
-  "serializes startup and terminal status across session discovery (output: %s)",
-  async (output) => {
+test.each([
+  { output: true, harness: "letta", launchTool: "dispatch" as const },
+  { output: false, harness: "claude-code", launchTool: undefined },
+])(
+  "serializes startup and terminal status across session discovery (%j)",
+  async ({ output, harness, launchTool }) => {
     await settingsManager.initialize();
     const id = "subagent-observed";
     const previousUrl = process.env.LETTA_BASE_URL;
@@ -47,29 +50,27 @@ test.each([true, false])(
         {},
         "work",
         "prompt",
-        "claude-code",
+        harness,
         false,
-      );
-      registerSubagent(
-        id,
-        "claude-code",
-        "work",
         undefined,
-        true,
-        false,
-        scope,
+        undefined,
+        launchTool,
       );
+      registerSubagent(id, harness, "work", undefined, true, false, scope);
       if (!observe) throw new Error("Expected cloud observer");
       const lifecycle = new SubagentLifecycle({
         taskId: id,
         description: "work",
         openStatusWriter: observe(id),
       });
-      updateSubagent(id, { agentId: "claude_session", status: "running" });
+      updateSubagent(id, { agentId: "agent-worker", status: "running" });
       if (output) lifecycle.handle({ type: "model_output" });
       lifecycle.settle({ success: output, report: "" });
       completeSubagent(id, { success: output });
       await terminal.promise;
+      const [, post] = fetch.mock.calls[0] ?? [];
+      expect(JSON.parse(String(post?.body))).toMatchObject({ harness });
+      expect(JSON.parse(String(post?.body)).launch_tool).toBe(launchTool);
       const writes = fetch.mock.calls.map(
         ([, init]) =>
           JSON.parse(String(init?.body)).status as string | undefined,
