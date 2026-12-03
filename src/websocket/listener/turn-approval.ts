@@ -336,8 +336,9 @@ export async function handleApprovalStop(params: {
   );
   let lastExecutionResults: ApprovalResult[] | null = null;
   let lastExecutingToolCallIds: string[] = [];
+  const listener = runtime.listener;
   const getSubscribedDeliveryOwnerId = (): string | null => {
-    const subscribers = getSubscribedListenerConnections(runtime.listener, {
+    const subscribers = getSubscribedListenerConnections(listener, {
       agent_id: runtime.agentId,
       conversation_id: runtime.conversationId,
     }).filter(
@@ -349,7 +350,12 @@ export async function handleApprovalStop(params: {
     if (preferred && subscribers.some(({ id }) => id === preferred)) {
       return preferred;
     }
-    if (originConnectionCanResume && preferred) return null;
+    if (
+      originConnectionCanResume &&
+      preferred &&
+      listener.connections.has(preferred)
+    )
+      return null;
     const replacementId = subscribers[0]?.id ?? null;
     if (replacementId && !originConnectionCanResume) {
       runtime.activeConnectionId = replacementId;
@@ -362,7 +368,6 @@ export async function handleApprovalStop(params: {
       !originConnectionId &&
       isListenerTransportOpen(socket));
   const getDeliveryOwnerId = (): string | null => {
-    const listener = runtime.listener;
     if (
       listener.connections.size === 0 &&
       isListenerTransportOpen(socket) &&
@@ -731,7 +736,11 @@ export async function handleApprovalStop(params: {
 
     emitToolExecutionOutput.flush();
     if (!shouldInterrupt() && !processOwnedTurn && !isDeliveryReady()) {
-      await waitForTransportOpen(isDeliveryReady, shouldInterrupt);
+      if (
+        (await waitForTransportOpen(isDeliveryReady, shouldInterrupt)) ===
+        "interrupted"
+      )
+        throw error;
     }
     if (!shouldInterrupt()) {
       const abortedDeliveries = emitToolExecutionAbortedEvents(

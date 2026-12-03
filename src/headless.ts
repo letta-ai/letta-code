@@ -2853,11 +2853,9 @@ export async function handleHeadlessCommand(
     agentId: agent.id,
     isEnabled: (id) => settingsManager.isMemfsEnabled(id),
     debugLabel: "Post-turn headless memory sync",
-    emitWarning: (text) => {
-      if (outputFormat !== "stream-json") {
-        console.error(text);
-      }
-    },
+    includeBlockedWarnings: true,
+    emitWarning:
+      outputFormat === "stream-json" ? undefined : (t) => console.error(t),
   });
 
   sessionStats.updateUsageFromBuffers(buffers);
@@ -4412,6 +4410,7 @@ async function runBidirectionalMode(
           agentId: agent.id,
           isEnabled: (id) => settingsManager.isMemfsEnabled(id),
           debugLabel: "Post-turn headless memory sync",
+          emitWarning: (text) => console.error(text),
         });
         turnInProgress = false;
         blockedEmittedThisTurn = false;

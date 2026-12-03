@@ -94,12 +94,12 @@ const store: SubagentStore = {
 
 const stateObservers = new WeakMap<
   SubagentState,
-  (state: SubagentState) => void
+  (state: SubagentState, report?: string) => void
 >();
 
 export function observeSubagentState(
   id: string,
-  observer: (state: SubagentState) => void,
+  observer: (state: SubagentState, report?: string) => void,
 ): void {
   const state = store.agents.get(id);
   if (state) stateObservers.set(state, observer);
@@ -122,6 +122,7 @@ function observeStateChange(
   previous: SubagentState,
   next: SubagentState,
   resultIdentity?: Pick<SubagentState, "agentId" | "conversationId">,
+  report?: string,
 ): void {
   const observer = stateObservers.get(previous);
   if (!observer) return;
@@ -143,6 +144,7 @@ function observeStateChange(
               resultIdentity.conversationId || next.conversationId,
           }
         : next,
+      report,
     );
   }
 }
@@ -407,6 +409,7 @@ export function completeSubagent(
     published?: boolean;
   },
   resultIdentity?: Pick<SubagentState, "agentId" | "conversationId">,
+  report?: string,
 ): void {
   const agent = store.agents.get(id);
   if (!agent) return;
@@ -424,7 +427,12 @@ export function completeSubagent(
     maxToolCallsSeen: Math.max(agent.maxToolCallsSeen, agent.toolCalls.length),
   } as SubagentState;
   store.agents.set(id, updatedAgent);
-  observeStateChange(agent, updatedAgent, resultIdentity);
+  observeStateChange(
+    agent,
+    updatedAgent,
+    resultIdentity,
+    report ?? result.error,
+  );
   scheduleCompletedSubagentCleanup(id);
   notifyListeners();
 }
@@ -584,12 +592,21 @@ export function clearSubagentAbortHook(id: string): void {
 
 export function interruptActiveSubagents(
   errorMessage: string,
-  scope?: { agentId?: string; conversationId?: string },
+  scope?: {
+    agentId?: string;
+    conversationId?: string;
+    exactConversation?: boolean;
+  },
 ): void {
   let anyInterrupted = false;
   for (const [id, agent] of store.agents.entries()) {
     if (agent.status === "pending" || agent.status === "running") {
       if (scope && !subagentMatchesScope(agent, scope)) continue;
+      if (
+        scope?.exactConversation &&
+        agent.parentConversationId !== scope.conversationId
+      )
+        continue;
       const hook = subagentAbortHooks.get(id);
       hook?.();
       subagentAbortHooks.delete(id);

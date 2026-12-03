@@ -143,12 +143,17 @@ const CONVERSATION_TITLE_MESSAGE_LIMIT = 10_000;
 export async function listConversationTitleMessages(
   backend: Pick<Backend, "listConversationMessages">,
   conversationId: string,
+  options?: Parameters<Backend["listConversationMessages"]>[2],
 ): Promise<ConversationTitleMessage[]> {
-  const page = await backend.listConversationMessages(conversationId, {
-    limit: CONVERSATION_TITLE_MESSAGE_LIMIT,
-    order: "desc",
-    include_return_message_types: ["user_message", "assistant_message"],
-  } as ConversationMessageListBody);
+  const page = await backend.listConversationMessages(
+    conversationId,
+    {
+      limit: CONVERSATION_TITLE_MESSAGE_LIMIT,
+      order: "desc",
+      include_return_message_types: ["user_message", "assistant_message"],
+    } as ConversationMessageListBody,
+    options,
+  );
 
   return buildConversationTitleMessages(
     paginatedItems(page as PaginatedItems<Message>).reverse(),
@@ -159,6 +164,7 @@ export async function generateConversationTitleFromSummary(
   conversationId: string,
   messages: ConversationTitleMessage[],
   model: string = DEFAULT_TITLE_SUMMARIZATION_MODEL,
+  actingUserId?: string | null,
 ): Promise<string | null> {
   if (messages.length === 0) {
     return null;
@@ -180,6 +186,7 @@ export async function generateConversationTitleFromSummary(
       },
       {
         signal: abortController.signal,
+        actingUserId,
       },
     );
     return normalizeConversationTitle(response.summary);

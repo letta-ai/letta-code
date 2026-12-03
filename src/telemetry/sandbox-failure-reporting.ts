@@ -69,6 +69,29 @@ export function classifyWorkerFailure(
   return "unknown";
 }
 
+const ERROR_SNIPPET_MAX_LENGTH = 160;
+
+export function scrubErrorSnippet(message: string): string | undefined {
+  const scrubbed = message
+    .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>")
+    .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<email>")
+    .replace(/\b(Bearer|Basic|Digest)\s+\S+/gi, "$1 <redacted>")
+    .replace(
+      /\b(\w*(?:key|token|secret|password|auth)\w*)(["']?\s*[:=]\s*)(?:(["'])(?:\\[\s\S]|(?!\3)[^\\])*(?:\3|$)|(?!(?:Bearer|Basic|Digest)\b|<)[^\s"',;&]+)/gi,
+      (_match: string, key: string, separator: string, quote?: string) =>
+        `${key}${separator}${quote ? `${quote}<redacted>${quote}` : "<redacted>"}`,
+    )
+    .replace(/\b[a-zA-Z]:\\[^\s"'`]*/g, "<path>")
+    .replace(/(^|[\s"'`(=:])(?:~|\.{1,2})?\/[^\s"'`)]*/g, "$1<path>")
+    .replace(/\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}\b/g, "<redacted>")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!scrubbed) return undefined;
+  return scrubbed.length > ERROR_SNIPPET_MAX_LENGTH
+    ? `${scrubbed.slice(0, ERROR_SNIPPET_MAX_LENGTH - 1)}…`
+    : scrubbed;
+}
+
 function isAbortMessage(message: string): boolean {
   return (
     /\babort(ed)?\b|interrupted by user|cancelled/i.test(message) ||
@@ -81,6 +104,7 @@ function isAbortMessage(message: string): boolean {
 export function reportExternalWorkerTurnFailure(options: {
   harness: string;
   error: string;
+  errorCode?: string;
   agentId?: string;
   conversationId?: string;
   taskId?: string;
@@ -99,6 +123,11 @@ export function reportExternalWorkerTurnFailure(options: {
         harness: /^[a-z-]{1,32}$/.test(options.harness)
           ? options.harness
           : undefined,
+        error_code:
+          options.errorCode && /^[a-zA-Z0-9_.:-]{1,64}$/.test(options.errorCode)
+            ? options.errorCode
+            : undefined,
+        error_snippet: scrubErrorSnippet(options.error),
         worker_kind: workerKind(),
         agent_id: safeId(options.agentId),
         conversation_id: conversationId,
@@ -113,6 +142,54 @@ export function reportExternalWorkerTurnFailure(options: {
 
 function workerKind(): "agent" | "subagent" {
   return process.env.LETTA_PARENT_AGENT_ID ? "subagent" : "agent";
+}
+
+export function reportDiskCleanupIneffective(options: {
+  usedFraction: number;
+  agentId?: string | null;
+  cwd?: string;
+  readSize?: (path?: string) => MachineSize;
+}): void {
+  try {
+    if (!shouldReportFailure(`${SANDBOX_DISK_FULL}:disk_cleanup`)) return;
+    const size = (options.readSize ?? readMachineSize)(options.cwd);
+    telemetry.trackError(
+      SANDBOX_DISK_FULL,
+      "Sandbox disk cleanup did not reclaim enough space",
+      JSON.stringify({
+        tool_name: "disk_cleanup",
+        worker_kind: workerKind(),
+        agent_id: safeId(options.agentId),
+        ...size,
+        disk_used_percent: Math.round(options.usedFraction * 100),
+      }),
+      { omitDebugLogTail: true },
+    );
+    void telemetry.flush().catch(() => {});
+  } catch {}
+}
+
+export function reportFilesystemDiskFull(
+  error: unknown,
+  scope: { agentId: string | null; conversationId: string },
+  operation: string,
+  cwd?: string,
+): void {
+  if (
+    typeof error !== "object" ||
+    error === null ||
+    !("code" in error) ||
+    error.code !== "ENOSPC"
+  ) {
+    return;
+  }
+  reportDiskFullIfDetected({
+    toolName: operation,
+    errorCode: error.code,
+    agentId: scope.agentId,
+    conversationId: scope.conversationId,
+    cwd,
+  });
 }
 
 export function reportDiskFullIfDetected(options: {
@@ -140,6 +217,7 @@ export function reportDiskFullIfDetected(options: {
       SANDBOX_DISK_FULL,
       "Sandbox disk full",
       JSON.stringify({
+        reason: "disk_full",
         tool_name: /^[a-zA-Z0-9_.-]{1,64}$/.test(options.toolName)
           ? options.toolName
           : undefined,

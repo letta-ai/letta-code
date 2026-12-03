@@ -373,6 +373,14 @@ export async function runAntigravityTurn(
   }
 }
 
+export function hasActiveAntigravityTurn(
+  parentAgentId: string,
+  sessionId: string,
+): boolean {
+  requireOwner(sessionId, parentAgentId);
+  return sessions.has(sessionId);
+}
+
 export function sendAntigravityMessage(
   options: Options & { resumeSessionId: string },
   env: NodeJS.ProcessEnv,

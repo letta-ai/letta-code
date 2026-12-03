@@ -4,6 +4,7 @@ import ApplyPatchDescription from "./descriptions/ApplyPatch.md";
 import AskUserQuestionDescription from "./descriptions/AskUserQuestion.md";
 import BashDescription from "./descriptions/Bash.md";
 import CodeModeDescription from "./descriptions/CodeMode.md";
+import DispatchDescription from "./descriptions/Dispatch.md";
 import EditDescription from "./descriptions/Edit.md";
 import EnterWorktreeDescription from "./descriptions/EnterWorktree.md";
 import ExecCommandDescription from "./descriptions/ExecCommand.md";
@@ -39,10 +40,12 @@ import { read_artifact_file, write_artifact_file } from "./impl/artifact-files";
 import { ask_user_question_async } from "./impl/ask-user-question";
 import { bash } from "./impl/bash";
 import { code_mode } from "./impl/code-mode";
+import { dispatch } from "./impl/dispatch";
 import { edit } from "./impl/edit";
 import { enter_worktree } from "./impl/enter-worktree";
 import { exec_command, write_stdin } from "./impl/exec-command";
 import { exit_worktree } from "./impl/exit-worktree";
+import { EXTERNAL_CODING_AGENT_TYPES } from "./impl/external-coding-agent";
 import { glob } from "./impl/glob";
 import { grep } from "./impl/grep";
 import { list_agents } from "./impl/list-agents";
@@ -57,6 +60,7 @@ import { set_working_directory } from "./impl/set-working-directory";
 import { skill } from "./impl/skill";
 import { resolveSubagentComputer } from "./impl/subagent-computer";
 import { task } from "./impl/task";
+import { isExternalAgentHarnessOnly } from "./impl/task-agent-selection";
 import { task_create } from "./impl/task-create";
 import { task_get } from "./impl/task-get";
 import { task_list } from "./impl/task-list";
@@ -72,6 +76,7 @@ import ApplyPatchSchema from "./schemas/ApplyPatch.json";
 import AskUserQuestionSchema from "./schemas/AskUserQuestion.json";
 import BashSchema from "./schemas/Bash.json";
 import CodeModeSchema from "./schemas/CodeMode.json";
+import DispatchSchema from "./schemas/Dispatch.json";
 import EditSchema from "./schemas/Edit.json";
 import EnterWorktreeSchema from "./schemas/EnterWorktree.json";
 import ExecCommandSchema from "./schemas/ExecCommand.json";
@@ -130,20 +135,35 @@ export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
     config: { fork: false, launchProfile: "default" },
     env,
   });
-  if (!computer) return TaskSchema;
+  const externalOnly = isExternalAgentHarnessOnly(env);
+  const schema = externalOnly
+    ? {
+        ...TaskSchema,
+        properties: {
+          ...TaskSchema.properties,
+          harness: {
+            ...TaskSchema.properties.harness,
+            enum: [...EXTERNAL_CODING_AGENT_TYPES],
+            description:
+              "Choose a listed coding CLI installed on the selected computer.",
+          },
+        },
+      }
+    : TaskSchema;
+  if (!computer) return schema;
 
   const destination =
     computer.toLowerCase() === "cloud"
-      ? "a fresh Cloud sandbox, where this machine's files are unavailable"
-      : `the connected computer ${JSON.stringify(computer)}; unless that is this machine, this machine's files are unavailable there`;
+      ? "a fresh Cloud sandbox"
+      : `the connected computer ${JSON.stringify(computer)}`;
 
   return {
-    ...TaskSchema,
+    ...schema,
     properties: {
-      ...TaskSchema.properties,
+      ...schema.properties,
       computer: {
         ...TaskSchema.properties.computer,
-        description: `Omitting computer sends subagents to ${destination}. memory and recall subagents always stay on this machine. Pass "local" to stay on this machine, "cloud" for a fresh Cloud sandbox, or a connected computer ID or name. Prefer a stable device ID or computer name; ephemeral connection IDs are also supported to pin a specific listener. Fails fast if the device is offline or does not support routing.`,
+        description: `Defaults to ${destination}. Use "local" for this machine, a connected computer name or ID, or "cloud" for a fresh sandbox. Other machines cannot access this machine's files.`,
       },
     },
   };
@@ -263,6 +283,11 @@ const toolDefinitions = {
     schema: SkillSchema,
     description: SkillDescription.trim(),
     impl: skill,
+  }),
+  Dispatch: defineTool({
+    schema: DispatchSchema,
+    description: DispatchDescription.trim(),
+    impl: dispatch,
   }),
   Task: defineTool({
     schema: buildTaskSchema(),

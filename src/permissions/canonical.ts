@@ -39,6 +39,7 @@ export function canonicalToolName(toolName: string): string {
   if (GLOB_TOOL_NAMES.has(toolName)) return "Glob";
   if (GREP_TOOL_NAMES.has(toolName)) return "Grep";
   if (LIST_TOOL_NAMES.has(toolName)) return "ListDir";
+  if (toolName === "dispatch") return "Dispatch";
   if (TASK_TOOL_NAMES.has(toolName)) return "Task";
   return toolName;
 }

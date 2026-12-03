@@ -3,15 +3,14 @@ import {
   isLettaCloud,
 } from "@/agent/memory-filesystem";
 import { detectMemoryFormat } from "@/agent/memory-format";
-import { withMemoryOperation } from "@/agent/memory-operation";
 import { type MemorySyncResult, syncMemoryRepo } from "@/agent/memory-sync";
 import {
-  buildReflectionIntegrationMemoryScope,
   buildReflectionMemoryScope,
   createReflectionMemoryWorktree,
   finalizeReflectionMemoryWorktree,
-  finalizeReflectionMemoryWorktreeUnlocked,
   inspectReflectionMemoryWorktree,
+  type PrepareReflectionIntegrationWorktreeResult,
+  prepareReflectionIntegrationWorktree,
   type ReflectionMemoryWorktree,
   type ReflectionMemoryWorktreeFinalizeResult,
   reflectionIntegrationConsumesTranscript,
@@ -34,7 +33,9 @@ import { finalizeAutoReflectionCompletion } from "@/cli/helpers/reflection-compl
 import { classifyReflectionConfigurationError } from "@/cli/helpers/reflection-configuration-error";
 import {
   buildReflectionIntegrationConversationTitle,
-  buildReflectionIntegrationPrompt,
+  type ReflectionIntegrationOutcome,
+  type RunExplicitReflectionIntegration,
+  runExplicitReflectionIntegration,
 } from "@/cli/helpers/reflection-integration";
 import {
   isReflectionRetryDeferred,
@@ -46,6 +47,7 @@ import {
   buildReflectionSubagentPrompt,
   getReflectionTranscriptState,
 } from "@/cli/helpers/reflection-transcript";
+import { removeAutoReflectionPayload } from "@/cli/helpers/reflection-transcript-paths";
 import { isAutoReflectionEnabled } from "@/reflection-settings";
 import { type ReflectionWorktreeCleanupOutcome, telemetry } from "@/telemetry";
 import { maybeSendReflectionThresholdFeedback } from "@/telemetry/reflection-threshold-feedback";
@@ -445,82 +447,6 @@ function getReflectionCompletionMessage(
   }
 }
 
-interface ReflectionIntegrationOutcome {
-  success: boolean;
-  error?: string;
-  conversationId?: string;
-}
-
-type RunExplicitReflectionIntegration = typeof runExplicitReflectionIntegration;
-
-async function runExplicitReflectionIntegration(params: {
-  agentId: string;
-  conversationId: string;
-  worktree: ReflectionMemoryWorktree;
-  instructions?: string;
-  reflectionSubagentId?: string;
-}): Promise<ReflectionIntegrationOutcome> {
-  const {
-    spawnBackgroundSubagentTask,
-    waitForBackgroundSubagentConversationId,
-  } = await import("@/tools/impl/task");
-  return await new Promise<ReflectionIntegrationOutcome>((resolve) => {
-    try {
-      const { subagentId } = spawnBackgroundSubagentTask({
-        subagentType: "general-purpose",
-        displayType: "reflection integration",
-        prompt: buildReflectionIntegrationPrompt({
-          worktree: params.worktree,
-          instructions: params.instructions,
-          reflectionSubagentId: params.reflectionSubagentId,
-        }),
-        description: "Integrate reflection memory changes",
-        existingAgentId: params.agentId,
-        memoryScope: buildReflectionIntegrationMemoryScope(params.worktree),
-        parentScope: {
-          agentId: params.agentId,
-          conversationId: params.conversationId,
-        },
-        silentCompletion: true,
-        onComplete: (result) => {
-          resolve({
-            success: result.success,
-            error: result.success
-              ? undefined
-              : (result.error ?? "Reflection integration did not complete"),
-            conversationId: result.conversationId,
-          });
-        },
-      });
-      void waitForBackgroundSubagentConversationId(
-        subagentId,
-        REFLECTION_AGENT_ID_WAIT_MS,
-      )
-        .then(async (conversationId) => {
-          if (!conversationId) return;
-          await getBackend().updateConversation(conversationId, {
-            summary: buildReflectionIntegrationConversationTitle(
-              params.reflectionSubagentId,
-            ),
-          });
-        })
-        .catch((error) => {
-          debugWarn(
-            "memory",
-            `Failed to title reflection integration conversation: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        });
-    } catch (error) {
-      resolve({
-        success: false,
-        error: error instanceof Error ? error.message : String(error),
-      });
-    }
-  });
-}
-
 export async function prepareReflectionMemoryWorktreeLaunch(params: {
   agentId: string;
   instruction?: string;
@@ -603,15 +529,9 @@ export async function finalizeReflectionMemoryWorktreeLaunch(params: {
   }
 
   let integrationRun: ReflectionIntegrationOutcome | undefined;
-  const finalizeOptions = () => ({
-    shouldMerge: params.subagentSuccess,
-    knownNoChanges: params.knownNoChanges,
-    requireAlreadyMerged:
-      params.mergePolicy === "explicit" && integrationRun !== undefined,
-    failureSummary: integrationRun?.error
-      ? `Reflection integration did not complete (${integrationRun.error}); the worktree was cleaned up so the transcript can be retried.`
-      : undefined,
-  });
+  let preparedIntegration:
+    | PrepareReflectionIntegrationWorktreeResult
+    | undefined;
   const explicitIntegration =
     params.subagentSuccess &&
     params.mergePolicy === "explicit" &&
@@ -620,26 +540,42 @@ export async function finalizeReflectionMemoryWorktreeLaunch(params: {
       : await inspectReflectionMemoryWorktree(params.worktree).then(
           (state) => state.commitCount > 0 || state.dirty,
         ));
-  const integration = explicitIntegration
-    ? await withMemoryOperation(params.worktree.parentMemoryDir, async () => {
-        integrationRun = await (
-          params.runExplicitIntegration ?? runExplicitReflectionIntegration
-        )({
-          agentId: params.agentId,
-          conversationId: params.conversationId,
-          worktree: params.worktree,
-          instructions: params.mergeInstructions,
-          reflectionSubagentId: params.subagentAgentId,
-        });
-        return finalizeReflectionMemoryWorktreeUnlocked(
-          params.worktree,
-          finalizeOptions(),
-        );
-      })
-    : await finalizeReflectionMemoryWorktree(
+  if (explicitIntegration) {
+    try {
+      preparedIntegration = await prepareReflectionIntegrationWorktree(
         params.worktree,
-        finalizeOptions(),
       );
+      integrationRun = await (
+        params.runExplicitIntegration ?? runExplicitReflectionIntegration
+      )({
+        agentId: params.agentId,
+        conversationId: params.conversationId,
+        worktree: params.worktree,
+        instructions: params.mergeInstructions,
+        reflectionSubagentId: params.subagentAgentId,
+        prepared: preparedIntegration,
+      });
+    } catch (error) {
+      integrationRun = {
+        success: false,
+        error: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+  const integrationFailed =
+    explicitIntegration && integrationRun?.success === false;
+  const integration = await finalizeReflectionMemoryWorktree(params.worktree, {
+    shouldMerge: params.subagentSuccess && !integrationFailed,
+    knownNoChanges: params.knownNoChanges,
+    failurePhase: integrationFailed ? "integration" : undefined,
+    failureSummary: integrationFailed
+      ? `Reflection integration did not complete (${integrationRun?.error ?? "unknown error"}); the worktree was cleaned up so the transcript can be retried.`
+      : undefined,
+    requiredAncestorHead: preparedIntegration?.mergedLiveHead
+      ? preparedIntegration.proposalHead
+      : undefined,
+    hadPreparedConflict: Boolean(preparedIntegration?.conflictSummary),
+  });
   if (explicitIntegration && integration.status === "merged") {
     try {
       const sync = params.syncIntegratedMemory
@@ -820,6 +756,7 @@ export async function launchReflectionSubagent(
   }
 
   let releaseOnComplete = false;
+  let removePayload: (() => Promise<void>) | undefined;
   let preparedWorktree: ReflectionMemoryWorktree | undefined;
   try {
     const autoPayload = await buildAutoReflectionPayload(
@@ -835,6 +772,12 @@ export async function launchReflectionSubagent(
       return { launched: false, reason: "no_payload" };
     }
 
+    removePayload = () =>
+      removeAutoReflectionPayload(
+        agentId,
+        conversationId,
+        autoPayload.payloadPath,
+      );
     const { worktree, reflectionPrompt } =
       await prepareReflectionMemoryWorktreeLaunch({
         agentId,
@@ -930,6 +873,9 @@ export async function launchReflectionSubagent(
               integrationConversationId,
             });
           }
+        } catch (error) {
+          await removePayload?.();
+          throw error;
         } finally {
           releaseReflectionLaunch(agentId);
         }
@@ -969,6 +915,7 @@ export async function launchReflectionSubagent(
       }).catch(() => {});
     }
     if (!releaseOnComplete) {
+      await removePayload?.();
       releaseReflectionLaunch(agentId);
     }
     debugWarn(

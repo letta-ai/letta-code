@@ -98,6 +98,7 @@ export async function grep(args: GrepArgs): Promise<GrepResult> {
     const { stdout } = await execFileAsync(rgPath, rgArgs, {
       maxBuffer: 10 * 1024 * 1024,
       cwd: userCwd,
+      windowsHide: true,
       signal,
     });
     if (output_mode === "files_with_matches") {

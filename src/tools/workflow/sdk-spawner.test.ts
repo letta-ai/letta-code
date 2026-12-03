@@ -193,6 +193,7 @@ describe("createSdkSpawner", () => {
     ["lc-bedrock/claude-sonnet-5", "bedrock", { effort: "high" }],
     ["lc-moonshot/kimi-k2.5", "moonshot", { reasoning_effort: "high" }],
     ["lc-zai/glm-5.3", "zai", { reasoning_effort: "high" }],
+    ["lc-zai-coding/glm-5.3", "zai_coding", { reasoning_effort: "high" }],
     ["lc-xai/grok-4", "xai", { reasoning: { reasoning_effort: "high" } }],
     [
       "openai/gpt-5.6-luna",
