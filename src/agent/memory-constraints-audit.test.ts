@@ -10,6 +10,8 @@ import {
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
+import { holdProcessDeadline } from "@/test-utils/process-deadline";
+import { initGitRepo } from "@/test-utils/temp-git-repo";
 import { validateMemoryConstraintsHead } from "./memory-constraints-audit";
 
 describe("committed MemFS constraints audit", () => {
@@ -47,6 +49,23 @@ describe("committed MemFS constraints audit", () => {
         encoding: "utf8",
       }).trim(),
     ).toBe("unindexed/notes.md");
+  });
+
+  test("requires the requested memory checkout and accepts its linked worktrees", async () => {
+    repo = mkdtempSync(join(tmpdir(), "memory-checkouts-"));
+    const checkout = join(repo, "checkout");
+    const nested = join(checkout, "memory");
+    const linked = join(repo, "linked");
+    mkdirSync(checkout);
+    const { git } = initGitRepo(checkout);
+    git("commit", "--allow-empty", "-qm", "initial");
+    mkdirSync(nested);
+    git("worktree", "add", "--quiet", "--detach", linked, "HEAD");
+    expect((await validateMemoryConstraintsHead(nested)).valid).toBe(false);
+    expect(await validateMemoryConstraintsHead(linked)).toEqual({
+      valid: true,
+      output: "",
+    });
   });
 
   test("reports structural and budget failures already committed at HEAD", async () => {
@@ -184,7 +203,7 @@ describe("committed MemFS constraints audit", () => {
           const fs = require("node:fs");
           fs.writeFileSync(${JSON.stringify(marker)} + ".tmp", JSON.stringify([process.pid, __filename]));
           fs.renameSync(${JSON.stringify(marker)} + ".tmp", ${JSON.stringify(marker)});
-          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30000);
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
         }
 ${contents}`;
         }
@@ -192,9 +211,13 @@ ${contents}`;
       },
     );
     let finished = false;
-    const pending = validateMemoryConstraintsHead(slow, 1500).finally(() => {
-      finished = true;
-    });
+    const timeoutMs = 60_001;
+    const deadline = holdProcessDeadline(timeoutMs);
+    const pending = validateMemoryConstraintsHead(slow, timeoutMs).finally(
+      () => {
+        finished = true;
+      },
+    );
     try {
       while (!existsSync(marker) && !finished) await Bun.sleep(5);
       const [pid, validator]: [number, string] = JSON.parse(
@@ -205,14 +228,16 @@ ${contents}`;
         output: "",
       });
       expect(finished).toBe(false);
+      deadline.expire();
       const result = await pending;
       expect(result.valid).toBe(false);
       expect(result.output).toContain("ETIMEDOUT");
       expect(() => process.kill(pid, 0)).toThrow();
       expect(existsSync(validator)).toBe(false);
     } finally {
+      deadline.restore();
       instrument.mockRestore();
       await pending;
     }
-  });
+  }, 30_000);
 });

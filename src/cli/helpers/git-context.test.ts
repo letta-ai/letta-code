@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { holdProcessDeadline } from "@/test-utils/process-deadline";
 import * as processRunner from "@/utils/bounded-process";
 import { gatherGitContextSnapshot } from "./git-context";
 
@@ -41,10 +42,12 @@ test("shared Git snapshots reap a stuck process tree while another checkout retu
       );
     },
   );
+  const timeoutMs = 60_001;
+  const deadline = holdProcessDeadline(timeoutMs);
   let finished = false;
   const pending = Promise.all(
     Array.from({ length: 8 }, () =>
-      gatherGitContextSnapshot({ cwd: slow, timeoutMs: 1500 }),
+      gatherGitContextSnapshot({ cwd: slow, timeoutMs }),
     ),
   ).finally(() => {
     finished = true;
@@ -56,14 +59,16 @@ test("shared Git snapshots reap a stuck process tree while another checkout retu
     expect(neighbor.branch).toBe("neighbor");
     expect(neighbor.isGitRepo).toBe(true);
     expect(finished).toBe(false);
+    deadline.expire();
     expect((await pending).every((snapshot) => !snapshot.isGitRepo)).toBe(true);
     expect(slowCalls).toBe(1);
     expect(() => process.kill(pid, 0)).toThrow();
     await disconnected.promise;
   } finally {
+    deadline.restore();
     fault.mockRestore();
     await pending;
     server.close();
     await rm(root, { recursive: true, force: true });
   }
-});
+}, 30_000);

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import {
   closeSync,
   constants,
@@ -6,6 +6,7 @@ import {
   ftruncateSync,
   lstatSync,
   openSync,
+  readSync,
   type Stats,
   statSync,
   unlinkSync,
@@ -24,7 +25,11 @@ import { dirname, resolve } from "node:path";
 import { promisify } from "node:util";
 import { isManagedCloudRuntime } from "@/managed-cloud-runtime";
 import { execBounded } from "@/utils/bounded-process";
-import { tryAcquireFileLock } from "@/utils/file-lock";
+import {
+  fileLockPermitPath,
+  MAX_FILE_LOCK_PERMIT_RECORD_BYTES,
+  tryAcquireFileLock,
+} from "@/utils/file-lock";
 
 export const DISK_RESERVE_BYTES = 512 * 1024 ** 2;
 
@@ -38,6 +43,23 @@ const RELEASE_PENDING_FLAGS =
   constants.O_WRONLY |
   (constants.O_NOFOLLOW ?? 0) |
   (constants.O_NONBLOCK ?? 0);
+const READ_LOCK_FLAGS =
+  constants.O_RDONLY |
+  (constants.O_NOFOLLOW ?? 0) |
+  (constants.O_NONBLOCK ?? 0);
+
+function lockRecordBuffer(info: Stats, dev: number): Buffer | null {
+  return info.isFile() &&
+    info.dev === dev &&
+    info.nlink >= 2 &&
+    info.size <= MAX_FILE_LOCK_PERMIT_RECORD_BYTES
+    ? Buffer.alloc(info.size)
+    : null;
+}
+
+function isLockPermit(permit: Stats, lock: Stats): boolean {
+  return permit.isFile() && permit.dev === lock.dev && permit.ino === lock.ino;
+}
 
 function isReserveFile(file: Stats, dev: number): boolean {
   return file.isFile() && file.dev === dev && file.nlink === 1;
@@ -117,11 +139,53 @@ export class DiskReserve {
     }
   }
 
+  private revokePublicationSync(dev: number): void {
+    const lock = `${this.path}.lock`;
+    const fd = openSync(lock, READ_LOCK_FLAGS);
+    try {
+      const info = fstatSync(fd);
+      const record = lockRecordBuffer(info, dev);
+      if (
+        record &&
+        readSync(fd, record, 0, record.length, 0) === record.length
+      ) {
+        const permit = fileLockPermitPath(
+          lock,
+          JSON.parse(record.toString()).token,
+        );
+        if (isLockPermit(lstatSync(permit), info)) unlinkSync(permit);
+      }
+    } finally {
+      closeSync(fd);
+    }
+  }
+
+  private async revokePublication(dev: number): Promise<void> {
+    const lock = `${this.path}.lock`;
+    const file = await open(lock, READ_LOCK_FLAGS);
+    try {
+      const info = await file.stat();
+      const record = lockRecordBuffer(info, dev);
+      if (record && (await file.read(record)).bytesRead === record.length) {
+        const permit = fileLockPermitPath(
+          lock,
+          JSON.parse(record.toString()).token,
+        );
+        if (isLockPermit(await lstat(permit), info)) await unlink(permit);
+      }
+    } finally {
+      await file.close();
+    }
+  }
+
   release(writePath: string): boolean {
     try {
       const dev = deviceSync(writePath);
       if (dev !== deviceSync(dirname(this.path))) return false;
       this.cancelCreation();
+      try {
+        this.revokePublicationSync(dev);
+      } catch {}
       let released = false;
       try {
         released = this.releasePending(dev);
@@ -190,6 +254,7 @@ export class DiskReserve {
   ): Promise<boolean> {
     let released = false;
     const path = `${this.path}.pending`;
+    await this.revokePublication(dev).catch(() => {});
     try {
       const file = await open(path, RELEASE_PENDING_FLAGS);
       try {
@@ -224,9 +289,13 @@ export class DiskReserve {
   private async allocate(signal: AbortSignal, dev: number): Promise<void> {
     if (await this.isAllocated(dev)) return;
     await mkdir(dirname(this.path), { recursive: true });
-    const unlock = await tryAcquireFileLock(`${this.path}.lock`, {
+    const lock = `${this.path}.lock`;
+    const publicationToken = randomUUID();
+    const permit = fileLockPermitPath(lock, publicationToken);
+    const unlock = await tryAcquireFileLock(lock, {
       timeoutMs: 0,
       reapOnlyDeadOwner: true,
+      publicationToken,
     });
     if (!unlock) return;
     const pending = `${this.path}.pending`;
@@ -235,6 +304,7 @@ export class DiskReserve {
       if (signal.aborted || (await this.isAllocated(dev))) return;
       const file = await open(pending, "wx", 0o600);
       try {
+        await lstat(permit);
         if (!isReserveFile(await file.stat(), dev)) return;
         await this.fill(file, signal);
         signal.throwIfAborted();
@@ -249,7 +319,10 @@ export class DiskReserve {
       } finally {
         await file.close();
       }
-      if (!signal.aborted) await rename(pending, this.path);
+      if (!signal.aborted) {
+        await lstat(permit);
+        await rename(pending, this.path);
+      }
     } finally {
       try {
         await rm(pending, { force: true });

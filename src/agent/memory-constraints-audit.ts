@@ -1,6 +1,6 @@
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { execBounded } from "@/utils/bounded-process";
 import { MEMORY_CONSTRAINTS_VALIDATOR_SCRIPT } from "./memory-constraints";
 
@@ -19,6 +19,8 @@ export async function validateMemoryConstraintsHead(
     cwd: memoryDir,
     env: {
       ...process.env,
+      GIT_DIR: resolve(memoryDir, ".git"),
+      GIT_WORK_TREE: resolve(memoryDir),
       GIT_INDEX_FILE: join(tempDir, "index"),
       ...(process.versions.electron && { ELECTRON_RUN_AS_NODE: "1" }),
     },

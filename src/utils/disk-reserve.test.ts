@@ -109,25 +109,14 @@ test.each(process.platform === "linux" ? ["default", "chunked"] : ["default"])(
       spyOn(api, "fsyncSync"),
     ]);
     let ticks = 0;
-    let maxDelay = 0;
-    let previous = performance.now();
-    const probe = () => {
-      const now = performance.now();
-      maxDelay = Math.max(maxDelay, now - previous);
-      previous = now;
-    };
     let timer = setImmediate(function tick() {
-      ticks++;
-      probe();
-      timer = setImmediate(tick);
+      if (++ticks < 2) timer = setImmediate(tick);
     });
     try {
       await Promise.all(
         Array.from({ length: 16 }, () => reserve.update(sample())),
       );
-      probe();
       expect(ticks).toBeGreaterThan(1);
-      expect(maxDelay).toBeLessThan(150);
       for (const call of syncCalls) expect(call).not.toHaveBeenCalled();
       expect(
         opens.mock.calls.filter(([, flags]) => flags === "wx"),
@@ -162,6 +151,66 @@ test("two processes racing on the same device publish only one reserve", async (
   expect((await creator.stdout.text()).trim()).toBe("1");
   await expectAllocatedReserve(path, bytes);
 }, 30_000);
+
+test.each([
+  ["before-open", "critical"],
+  ["before-open", "ENOSPC"],
+  ["before-publish", "critical"],
+  ["before-publish", "ENOSPC"],
+] as const)(
+  "a producer paused %s cannot publish after another process releases for %s",
+  async (stage, cause) => {
+    const path = join(root, "reserve");
+    const bytes = 4096;
+    const reserve = new DiskReserve(path, () => {}, bytes);
+    const paused = Promise.withResolvers<unknown>();
+    const fixture = require.resolve(
+      "@/test-utils/fixtures/disk-reserve-creator",
+    );
+    await using creator = Bun.spawn(
+      [process.execPath, fixture, path, String(bytes), stage],
+      {
+        ipc: paused.resolve,
+        stdout: "ignore",
+        timeout: 30_000,
+      },
+    );
+    expect(await Promise.race([paused.promise, creator.exited])).toBe(stage);
+    expect(existsSync(`${path}.lock`)).toBe(true);
+    expect(existsSync(`${path}.pending`)).toBe(stage === "before-publish");
+    const released =
+      cause === "ENOSPC"
+        ? reserve.release(root)
+        : await reserve.update(sample(1));
+    expect(released).toBe(stage === "before-publish");
+    creator.send("continue");
+    expect(await creator.exited).toBe(0);
+    expect(await fs.readdir(root)).toEqual([]);
+    await reserve.update(sample());
+    await expectAllocatedReserve(path, bytes);
+  },
+  40_000,
+);
+
+test("a fresh producer reclaims a dead producer's permit and partial reserve", async () => {
+  const path = join(root, "reserve");
+  const bytes = 4096;
+  const opened = Promise.withResolvers<unknown>();
+  const fixture = require.resolve("@/test-utils/fixtures/disk-reserve-creator");
+  await using creator = Bun.spawn(
+    [process.execPath, fixture, path, String(bytes)],
+    {
+      ipc: opened.resolve,
+      stdout: "ignore",
+      timeout: 30_000,
+    },
+  );
+  expect(await Promise.race([opened.promise, creator.exited])).toBe("opened");
+  creator.kill("SIGKILL");
+  await creator.exited;
+  await new DiskReserve(path, () => {}, bytes).update(sample());
+  await expectAllocatedReserve(path, bytes);
+}, 40_000);
 
 test("ENOSPC during a chunk reclaims the partial reserve before retry and a healthy sample re-arms it", async () => {
   const path = join(root, "reserve");

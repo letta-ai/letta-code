@@ -1,4 +1,37 @@
-import { spawn } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
+import { win32 } from "node:path";
+
+export async function terminateWindowsProcessTree(
+  child: ChildProcess,
+): Promise<void> {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null)
+    return;
+  const deadline = AbortSignal.timeout(5000);
+  const succeeded = Promise.withResolvers<boolean>();
+  const onTimeout = () => succeeded.resolve(false);
+  deadline.addEventListener("abort", onTimeout, { once: true });
+  try {
+    const systemRoot =
+      process.env.SystemRoot || process.env.WINDIR || "C:\\Windows";
+    const helper = spawn(
+      win32.join(systemRoot, "System32", "taskkill.exe"),
+      ["/pid", String(child.pid), "/t", "/f"],
+      {
+        stdio: "ignore",
+        windowsHide: true,
+        signal: deadline,
+        killSignal: "SIGKILL",
+      },
+    );
+    helper.once("error", () => succeeded.resolve(false));
+    helper.once("close", (code) => succeeded.resolve(code === 0));
+    if (await succeeded.promise) return;
+  } catch {
+  } finally {
+    deadline.removeEventListener("abort", onTimeout);
+  }
+  child.kill("SIGKILL");
+}
 
 export async function execBounded(
   command: string,
@@ -14,6 +47,8 @@ export async function execBounded(
   },
 ): Promise<{ stdout: string; stderr: string }> {
   options.signal?.throwIfAborted();
+  const deadline =
+    options.timeoutMs > 0 ? AbortSignal.timeout(options.timeoutMs) : undefined;
   let termination: Promise<void> | undefined;
   let timedOut = false;
   const child = spawn(command, args, {
@@ -48,50 +83,25 @@ export async function execBounded(
       }
     } else stdout += data;
   };
+  const exited = new Promise<void>((resolve) =>
+    child.once("exit", () => resolve()),
+  );
+  const finished = Promise.withResolvers<void>();
+  child.once("error", finished.reject);
+  child.once("close", () => finished.resolve());
   child.stdout
     ?.setEncoding("utf8")
     .on("data", (data) => collect("stdout", data));
   child.stderr
     ?.setEncoding("utf8")
     .on("data", (data) => collect("stderr", data));
-  const closed = new Promise<void>((resolve) => child.once("close", resolve));
-  const result = new Promise<{ stdout: string; stderr: string }>(
-    (resolve, reject) => {
-      child.once("error", reject);
-      child.once("close", (code, signal) => {
-        if (options.signal?.aborted) reject(options.signal.reason);
-        else if (timedOut || bufferError || (!stoppedReading && code !== 0)) {
-          reject(
-            Object.assign(
-              bufferError ??
-                new Error(
-                  `${command} ${args.join(" ")} failed${timedOut ? " (ETIMEDOUT)" : ""}: ${stderr}`,
-                ),
-              { code: timedOut ? "ETIMEDOUT" : code, signal, stdout, stderr },
-            ),
-          );
-        } else resolve({ stdout, stderr });
-      });
-    },
-  );
   function terminate(): void {
     if (!child.pid || termination) return;
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    finished.resolve(exited);
     if (process.platform === "win32") {
-      termination = new Promise<void>((resolve) => {
-        const killer = spawn(
-          "taskkill.exe",
-          ["/pid", String(child.pid), "/t", "/f"],
-          { stdio: "ignore", windowsHide: true },
-        );
-        killer.once("error", () => {
-          child.kill("SIGKILL");
-          resolve();
-        });
-        killer.once("close", (code) => {
-          if (code !== 0) child.kill("SIGKILL");
-          resolve();
-        });
-      });
+      termination = terminateWindowsProcessTree(child);
     } else {
       termination = Promise.resolve();
       try {
@@ -101,20 +111,36 @@ export async function execBounded(
       }
     }
   }
+  const expire = () => {
+    timedOut = true;
+    terminate();
+  };
+  deadline?.addEventListener("abort", expire, { once: true });
   options.signal?.addEventListener("abort", terminate, { once: true });
-  const timer =
-    options.timeoutMs > 0
-      ? setTimeout(() => {
-          timedOut = true;
-          terminate();
-        }, options.timeoutMs)
-      : undefined;
+  if (deadline?.aborted) expire();
+  if (options.signal?.aborted) terminate();
   try {
-    return await result;
+    await finished.promise;
   } finally {
-    clearTimeout(timer);
+    deadline?.removeEventListener("abort", expire);
     options.signal?.removeEventListener("abort", terminate);
     await termination;
-    await closed;
   }
+  if (options.signal?.aborted) throw options.signal.reason;
+  const code = child.exitCode;
+  if (timedOut || bufferError || (!stoppedReading && code !== 0)) {
+    throw Object.assign(
+      bufferError ??
+        new Error(
+          `${command} ${args.join(" ")} failed${timedOut ? " (ETIMEDOUT)" : ""}: ${stderr}`,
+        ),
+      {
+        code: timedOut ? "ETIMEDOUT" : code,
+        signal: child.signalCode,
+        stdout,
+        stderr,
+      },
+    );
+  }
+  return { stdout, stderr };
 }
