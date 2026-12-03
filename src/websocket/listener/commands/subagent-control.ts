@@ -294,7 +294,7 @@ export async function handleSubagentMessageCommand(
               );
             const nativeOptions = {
               ...tracedOptions,
-              skillRoots: resolveExternalCodingAgentSkillRoots(
+              skillRoots: await resolveExternalCodingAgentSkillRoots(
                 options.cwd,
                 options.parentAgentId,
                 owner?.cloudSkillRepositories,
@@ -311,6 +311,7 @@ export async function handleSubagentMessageCommand(
                 });
               },
             };
+            signal?.throwIfAborted();
             return target.type === "claude-code"
               ? (deps.sendClaude ?? sendClaudeMessage)(
                   { ...nativeOptions, sessionId },

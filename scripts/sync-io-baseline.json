@@ -468,9 +468,6 @@
   "src/tools/impl/external-llm-trace-proxy.ts": [
     "processCapture zlib.brotliDecompressSync|zlib.gunzipSync|zlib.inflateSync(responseRaw, { maxOutputLength: MAX_TRACE_BUFFER_BYTES, })"
   ],
-  "src/tools/impl/external-skill-workspaces.ts": [
-    "resolveExternalCodingAgentSkillRoots fs.statSync(skills, { throwIfNoEntry: false })"
-  ],
   "src/tools/impl/memory-git-identity.ts": [
     "ensureMemoryGitIdentityConfigFile fs.existsSync(filePath)",
     "ensureMemoryGitIdentityConfigFile fs.existsSync(filePath)",

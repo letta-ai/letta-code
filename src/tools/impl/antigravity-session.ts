@@ -156,13 +156,14 @@ export async function runAntigravityTurn(
     signal?.throwIfAborted();
     const workspace = {
       cwd: options.cwd,
-      skillRoots: resolveExternalCodingAgentSkillRoots(
+      skillRoots: await resolveExternalCodingAgentSkillRoots(
         options.cwd,
         options.parentAgentId,
         options.cloudSkillRepositories,
         env,
       ),
     };
+    signal?.throwIfAborted();
     return await withAntigravityAcp(workspace, launchEnv, async (client) => {
       const { setup, liveSteering, canClose } = await openAntigravitySession(
         client,

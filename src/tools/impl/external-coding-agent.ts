@@ -700,7 +700,7 @@ export async function runExternalCodingAgent(
       durationMs: Date.now() - startedAt,
     };
   }
-  const skillRoots = resolveExternalCodingAgentSkillRoots(
+  const skillRoots = await resolveExternalCodingAgentSkillRoots(
     cwd,
     options.parentAgentId,
     options.cloudSkillRepositories,

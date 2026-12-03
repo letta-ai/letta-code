@@ -30,7 +30,7 @@ const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 beforeAll(() => settingsManager.initialize());
 afterEach(() => clearNativeSessionCaptureForTests());
 
-test("scopes skill roots to the selected repository and explicit parent", () => {
+test("scopes skill roots to the selected repository and explicit parent", async () => {
   const configDir = mkdtempSync(join(tmpdir(), "agent-skill-roots-"));
   try {
     const cwd = join("/root/workspace", "api", "src");
@@ -42,11 +42,11 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
     const shared = getSharedBuiltinSkillsDir();
     mkdirSync(join(env.LETTA_MEMORY_DIR, "skills"), { recursive: true });
     expect(
-      resolveExternalCodingAgentSkillRoots(cwd, "parent", [], env),
+      await resolveExternalCodingAgentSkillRoots(cwd, "parent", [], env),
     ).toEqual([shared]);
     mkdirSync(join(memory, "skills"), { recursive: true });
     expect(
-      resolveExternalCodingAgentSkillRoots(
+      await resolveExternalCodingAgentSkillRoots(
         "/root/workspace",
         "parent",
         ["api"],
@@ -59,7 +59,12 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
       join(memory, "skills"),
     ]);
     expect(
-      resolveExternalCodingAgentSkillRoots(cwd, "parent", ["web", "api"], env),
+      await resolveExternalCodingAgentSkillRoots(
+        cwd,
+        "parent",
+        ["web", "api"],
+        env,
+      ),
     ).toEqual([
       shared,
       join("/root/workspace", "api", ".agents", "skills"),
@@ -67,7 +72,7 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
       join(memory, "skills"),
     ]);
     expect(
-      resolveExternalCodingAgentSkillRoots(
+      await resolveExternalCodingAgentSkillRoots(
         "/root/workspace",
         "parent",
         ["web", "api"],
@@ -79,7 +84,7 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
   }
 });
 
-test("only forwards an explicitly configured external skill directory", () => {
+test("only forwards an explicitly configured external skill directory", async () => {
   const directory = mkdtempSync(join(tmpdir(), "external-skills-"));
   try {
     const managed = join(directory, "managed");
@@ -90,7 +95,7 @@ test("only forwards an explicitly configured external skill directory", () => {
       LETTA_CONFIG_DIR: directory,
       LETTA_SKILLS_DIRECTORY: managed,
     };
-    const existing = resolveExternalCodingAgentSkillRoots(
+    const existing = await resolveExternalCodingAgentSkillRoots(
       directory,
       "parent",
       [],
@@ -98,7 +103,7 @@ test("only forwards an explicitly configured external skill directory", () => {
     );
     expect(existing).not.toContain(managed);
     expect(
-      resolveExternalCodingAgentSkillRoots(directory, "parent", [], {
+      await resolveExternalCodingAgentSkillRoots(directory, "parent", [], {
         ...env,
         LETTA_EXTERNAL_SKILLS_DIRECTORY: shared,
       }),

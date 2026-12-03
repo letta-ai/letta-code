@@ -315,7 +315,7 @@ export async function send_agent_message(
               )
             : await sendOpenCodeMessage({
                 ...messageOptions,
-                skillRoots: resolveExternalCodingAgentSkillRoots(
+                skillRoots: await resolveExternalCodingAgentSkillRoots(
                   messageOptions.cwd,
                   parentScope.agentId,
                   undefined,
@@ -379,7 +379,7 @@ export async function send_agent_message(
         externalTarget.type === "codex" ? "codex" : "claude_code",
         externalTarget.sessionId,
       );
-      const skillRoots = resolveExternalCodingAgentSkillRoots(
+      const skillRoots = await resolveExternalCodingAgentSkillRoots(
         cwd,
         parentScope.agentId,
         owner?.agentId === parentScope.agentId

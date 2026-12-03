@@ -472,7 +472,7 @@ describe("remote external subagent control", () => {
 
     now = REMOTE_SUBAGENT_MESSAGE_DEDUPE_PENDING_TTL_MS + 1;
     const afterCap = handleSubagentMessageCommand(command, parent, deps);
-    await new Promise<void>((resolve) => setImmediate(resolve));
+    await started[1].promise;
     expect(steers).toBe(2);
 
     receipts[0].resolve({ mode: "steered", sessionId: nativeId });
@@ -672,12 +672,12 @@ describe("remote external subagent control", () => {
 
   test("tracks resumed work with the caller tool call ID", async () => {
     const { parent } = fixture();
-    let tracked: Record<string, unknown> | undefined;
-    const completion = Promise.resolve({
+    let tracked: TrackedFollowup | undefined;
+    const completion = Promise.resolve<SubagentResult>({
       agentId: nativeId,
       success: true,
       report: "Done",
-    } satisfies SubagentResult);
+    });
     const response = await handleSubagentMessageCommand(
       {
         type: "subagent_message",
@@ -696,10 +696,10 @@ describe("remote external subagent control", () => {
           completion,
           interrupt: async () => {},
         }),
-        track: ((args: Record<string, unknown>) => {
+        track: (args) => {
           tracked = args;
           return trackedTask;
-        }) as never,
+        },
       },
     );
     expect(response).toMatchObject({ success: true, delivery: "resumed" });
@@ -707,16 +707,17 @@ describe("remote external subagent control", () => {
       toolCallId: "follow-call",
       publishResult: true,
     });
+    await tracked?.completion;
   });
 
   test("routes the resumed completion to the caller instead of running it here", async () => {
     const { parent } = fixture();
-    let tracked: Record<string, unknown> | undefined;
-    const completion = Promise.resolve({
+    let tracked: TrackedFollowup | undefined;
+    const completion = Promise.resolve<SubagentResult>({
       agentId: nativeId,
       success: true,
       report: "Done",
-    } satisfies SubagentResult);
+    });
     await handleSubagentMessageCommand(
       {
         type: "subagent_message",
@@ -734,10 +735,10 @@ describe("remote external subagent control", () => {
           completion,
           interrupt: async () => {},
         }),
-        track: ((args: Record<string, unknown>) => {
+        track: (args) => {
           tracked = args;
           return trackedTask;
-        }) as never,
+        },
       },
     );
     expect(tracked).toMatchObject({
@@ -745,6 +746,7 @@ describe("remote external subagent control", () => {
       emitCompletionNotification: false,
       claimsParentRuntime: false,
     });
+    await tracked?.completion;
   });
 
   test("interrupts untracked resumed work and allows the request to retry", async () => {
@@ -794,9 +796,7 @@ describe("remote external subagent control", () => {
 
     expect(first).toMatchObject({ success: false, error: "tracking failed" });
     expect(second).toMatchObject({ success: false, error: "tracking failed" });
-    expect(interrupts).toBe(2);
-    expect(sends).toBe(2);
-    expect(captures).toBe(2);
+    expect([interrupts, sends, captures]).toEqual([2, 2, 2]);
   });
 
   test("resumes Claude Code with the same environment as a launch", async () => {

@@ -85,7 +85,7 @@ async function start(command: CursorWorkerStart): Promise<void> {
     });
   }
   await using skills = await stageExternalSkillWorkspaces(
-    resolveExternalCodingAgentSkillRoots(
+    await resolveExternalCodingAgentSkillRoots(
       config.cwd,
       command.parentAgentId,
       config.cloudSkillRepositories ?? command.cloudSkillRepositories,

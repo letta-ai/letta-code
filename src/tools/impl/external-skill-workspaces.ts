@@ -1,4 +1,3 @@
-import { statSync } from "node:fs";
 import {
   cp,
   lstat,
@@ -14,12 +13,21 @@ import { resolveScopedMemoryDir } from "@/agent/memory-filesystem";
 import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import { cloudRepositoryRoots } from "@/utils/cloud-repository-roots";
 
-export function resolveExternalCodingAgentSkillRoots(
+async function isSkillDirectory(path: string): Promise<boolean> {
+  try {
+    return (await stat(path)).isDirectory();
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;
+    throw error;
+  }
+}
+
+export async function resolveExternalCodingAgentSkillRoots(
   cwd: string,
   parentAgentId: string,
   repositories: readonly string[] | undefined,
   env: NodeJS.ProcessEnv,
-): string[] {
+): Promise<string[]> {
   const roots = cloudRepositoryRoots(repositories);
   const repo =
     roots.find((root) => {
@@ -35,14 +43,13 @@ export function resolveExternalCodingAgentSkillRoots(
     skillRoots.push(join(repo, ".agents", "skills"), join(repo, ".skills"));
   if (memory) {
     const skills = join(memory, "skills");
-    if (statSync(skills, { throwIfNoEntry: false })?.isDirectory())
-      skillRoots.push(skills);
+    if (await isSkillDirectory(skills)) skillRoots.push(skills);
   }
   const externalSkills = env.LETTA_EXTERNAL_SKILLS_DIRECTORY;
   if (
     externalSkills &&
     isAbsolute(externalSkills) &&
-    statSync(externalSkills, { throwIfNoEntry: false })?.isDirectory()
+    (await isSkillDirectory(externalSkills))
   ) {
     skillRoots.push(externalSkills);
   }
