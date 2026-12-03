@@ -1,2 +1,2 @@
-- Stops a running background task or monitor by its `task_id`
+- Stops a running Agent, Handoff, background task, or monitor by its `task_id`
 - Returns `{ killed: boolean }` indicating whether the task was actively running and got terminated

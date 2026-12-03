@@ -35,7 +35,7 @@ afterAll(async () => {
 
 describe("headless subagent stdout loss", () => {
   test("retries once and recovers the report when the child's stream is truncated mid-result", async () => {
-    const summary = await runStdoutLossScenario("truncate-result", "Dispatch");
+    const summary = await runStdoutLossScenario("truncate-result");
 
     expect(summary.code, formatSummary(summary)).toBe(0);
     expect(summary.spawnArgvs, formatSummary(summary)).toHaveLength(2);
@@ -49,7 +49,7 @@ describe("headless subagent stdout loss", () => {
   }, 90_000);
 
   test("retries once and recovers the report when the child exits 1 with the stdout-lost marker", async () => {
-    const summary = await runStdoutLossScenario("stderr-marker", "Agent");
+    const summary = await runStdoutLossScenario("stderr-marker");
 
     expect(summary.code, formatSummary(summary)).toBe(0);
     expect(summary.spawnArgvs, formatSummary(summary)).toHaveLength(2);
@@ -62,7 +62,6 @@ describe("headless subagent stdout loss", () => {
 
 async function runStdoutLossScenario(
   mode: ChildFailMode,
-  launchTool: "Agent" | "Dispatch",
 ): Promise<ScenarioSummary> {
   const tmpRoot = realpathSync(
     await mkdtemp(join(tmpdir(), "letta-subagent-stdout-loss-")),
@@ -80,7 +79,7 @@ async function runStdoutLossScenario(
   const childScript = join(tmpRoot, "mock-subagent-child.ts");
   writeFileSync(childScript, buildMockChildScript());
 
-  const provider = startMockProvider(launchTool);
+  const provider = startMockProvider();
 
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const cliEntry = join(repoRoot, "src", "index.ts");
@@ -110,6 +109,8 @@ async function runStdoutLossScenario(
         HOME: homeDir,
         USERPROFILE: homeDir,
         LETTA_LOCAL_BACKEND_DIR: localBackendDir,
+        LETTA_DEFAULT_SUBAGENT_COMPUTER: "cloud",
+        LETTA_EXTERNAL_AGENT_HARNESS_ONLY: "1",
         LMSTUDIO_BASE_URL: `http://127.0.0.1:${provider.port}/v1`,
         LETTA_CODE_BIN: process.execPath,
         LETTA_CODE_BIN_ARGS_JSON: JSON.stringify(["run", childScript]),
@@ -222,7 +223,7 @@ process.exit(0);
 `;
 }
 
-function startMockProvider(launchTool: "Agent" | "Dispatch"): {
+function startMockProvider(): {
   server: ReturnType<typeof Bun.serve>;
   port: number;
   toolResults: string[];
@@ -253,7 +254,7 @@ function startMockProvider(launchTool: "Agent" | "Dispatch"): {
       };
       const agentToolName = (body.tools ?? [])
         .map((t) => t.function?.name)
-        .find((name) => name === launchTool);
+        .find((name) => name === "Agent");
       for (const message of body.messages ?? []) {
         if (message.role === "tool") {
           toolResults.push(JSON.stringify(message.content));

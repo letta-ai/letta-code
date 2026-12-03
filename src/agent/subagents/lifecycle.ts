@@ -86,7 +86,7 @@ function utcClock(time: number): string {
 export function subagentTerminalSummary(
   description: string,
   status: SubagentTerminalStatus,
-  label: "Agent" | "Dispatch" = "Agent",
+  label: "Agent" | "Dispatch" | "Handoff" = "Agent",
 ): string {
   return `${label} "${description}" ${status === "timed_out" ? "timed out" : status}`;
 }

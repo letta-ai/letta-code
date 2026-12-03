@@ -16,13 +16,23 @@
     "fork_context": {
       "type": "boolean",
       "default": true,
-      "description": "Set false to start a fresh worker. Presets decide their own fork behavior."
+      "description": "Set false for a fresh worker. Presets decide whether to fork. Omit when targeting an existing agent or conversation."
     },
-    "timeout_seconds": {
-      "type": "integer",
-      "enum": [120, 300],
-      "default": 120,
-      "description": "Wall-clock limit in seconds after the helper launches. Choose 300 if the work needs longer."
+    "model": {
+      "type": "string",
+      "description": "Model for the local worker. Defaults to the preset or this conversation’s model."
+    },
+    "reasoning_effort": {
+      "type": "string",
+      "description": "Reasoning level for the local worker."
+    },
+    "agent_id": {
+      "type": "string",
+      "description": "Start a new conversation with an existing agent."
+    },
+    "conversation_id": {
+      "type": "string",
+      "description": "Resume an existing conversation by ID."
     }
   },
   "required": ["description"],

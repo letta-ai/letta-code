@@ -375,6 +375,7 @@ async function executeSubagent(
       childEnv[RUNTIME_ALLOWED_TOOLS_ENV] = config.allowedTools.join(",");
     }
     if (config.dispatchWorker) childEnv[DISPATCH_WORKER_ENV] = "1";
+    else delete childEnv[DISPATCH_WORKER_ENV];
     delete childEnv[SUBAGENT_CLOUD_OPTIONS_ENV];
     if (cloudOptions)
       childEnv[SUBAGENT_CLOUD_OPTIONS_ENV] = JSON.stringify(cloudOptions);

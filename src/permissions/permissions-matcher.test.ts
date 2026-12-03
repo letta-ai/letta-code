@@ -461,3 +461,15 @@ test("Bash pattern: multiline command rules match", () => {
 
   expect(matchesBashPattern(query, pattern)).toBe(true);
 });
+
+test.each([false, true])(
+  "keeps local and external permissions distinct with permission v2 %s",
+  (canonicalizeToolNames) => {
+    const options = { canonicalizeToolNames };
+    expect(matchesToolPattern("Agent", "Dispatch", options)).toBe(true);
+    expect(matchesToolPattern("Handoff", "Task", options)).toBe(true);
+    expect(matchesToolPattern("Agent", "Task", options)).toBe(false);
+    expect(matchesToolPattern("Handoff", "Dispatch", options)).toBe(false);
+    expect(matchesToolPattern("Handoff", "Agent", options)).toBe(false);
+  },
+);
