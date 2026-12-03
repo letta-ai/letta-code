@@ -1,3 +1,4 @@
+import { inheritForkClientSkillsBaseline } from "@/agent/client-skills-baseline";
 import { updateConversationLLMConfig } from "@/agent/modify";
 import type { Backend } from "@/backend";
 import { settingsManager } from "@/settings-manager";
@@ -120,6 +121,14 @@ export async function forkParentConversation(
       params.parentAgentId,
       params.parentConversationId,
       forkedConversation.id,
+    );
+    inheritForkClientSkillsBaseline(
+      params.backend,
+      {
+        agentId: params.parentAgentId,
+        conversationId: params.parentConversationId,
+      },
+      { conversationId: forkedConversation.id },
     );
   } catch (error) {
     await params.backend

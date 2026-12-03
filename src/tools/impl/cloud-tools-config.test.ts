@@ -34,7 +34,6 @@ test("launch config uses cloud's name and no tool definitions or credential argu
     "example-agent": { command: "/opt/letta", args: ["mcp", "serve"] },
   });
   const args = cloudToolsConfigArgs(config);
-  expect(args.join(" ")).toContain('mcp_servers."example-agent"');
   expect(args.join(" ")).toContain("LETTA_MCP_SUBPROCESS_BROKER_KEY");
   const claudeArgs = buildClaudeStreamArgs({ mcpServers: native });
   expect(
@@ -42,6 +41,26 @@ test("launch config uses cloud's name and no tool definitions or credential argu
   ).toEqual({ mcpServers: native });
   for (const value of ["secret-key", "opaque-local-key", "future_tool"]) {
     expect(JSON.stringify([...args, ...claudeArgs])).not.toContain(value);
+  }
+});
+
+test("builds bare MCP override keys only for safe server names", () => {
+  const config = {
+    name: "example-agent_2",
+    transport: "stdio" as const,
+    command: "/opt/letta",
+    args: ["mcp", "serve"],
+  };
+  const keys = cloudToolsConfigArgs(config)
+    .filter((arg) => arg !== "-c")
+    .map((arg) => arg.split("=", 1)[0]);
+  expect(keys).toEqual([
+    "mcp_servers.example-agent_2.command",
+    "mcp_servers.example-agent_2.args",
+    "mcp_servers.example-agent_2.env_vars",
+  ]);
+  for (const name of ['"example-agent"', "nested.server", "server=value"]) {
+    expect(cloudToolsConfigArgs({ ...config, name })).toEqual([]);
   }
 });
 
