@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { clearSubagentsByIds } from "@/agent/subagent-state";
 import type { QueuedMessage } from "@/utils/message-queue-bridge";
 import {
   __resetClaudeSessionsForTests,
@@ -12,12 +13,24 @@ import {
   teardownOpenFixtures,
   trackedFixture,
 } from "./claude-stream-session.test-helpers";
-import { backgroundTasks } from "./process_manager";
+import { backgroundTasks, clearBackgroundTaskCleanup } from "./process_manager";
 import { spawnBackgroundSubagentTask } from "./task";
 
-afterEach(() => {
+let spawnedTask: { taskId: string; subagentId: string } | undefined;
+
+afterEach(async () => {
   teardownOpenFixtures();
   __resetClaudeSessionsForTests();
+  if (spawnedTask) {
+    const { taskId, subagentId } = spawnedTask;
+    spawnedTask = undefined;
+    await awaitWithLiveLoop(
+      backgroundTasks.get(taskId)?.completion ?? Promise.resolve(),
+    );
+    clearBackgroundTaskCleanup(taskId);
+    backgroundTasks.delete(taskId);
+    clearSubagentsByIds([subagentId]);
+  }
 });
 
 test(
@@ -26,7 +39,7 @@ test(
     const fixture = trackedFixture();
     const queued: QueuedMessage[] = [];
     const observedOutput: boolean[] = [];
-    const { taskId } = spawnBackgroundSubagentTask({
+    spawnedTask = spawnBackgroundSubagentTask({
       subagentType: "claude-code",
       prompt: "research",
       description: "research",
@@ -51,6 +64,7 @@ test(
           ),
       },
     });
+    const { taskId } = spawnedTask;
     await Bun.sleep(0);
     fixture.emit({ type: "stream_event", event: { type: "message_start" } });
     fixture.emit({
