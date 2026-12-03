@@ -8,11 +8,30 @@ import {
   getCommandProcessFactory,
   getPackageManagerProcessFactory,
   type PackageManagerProcessFactory,
+  resolveExecutableSearch,
 } from "@/utils/package-manager-spawn";
 
 function createChildProcess(): ChildProcess {
   return new EventEmitter() as ChildProcess;
 }
+
+test("quoted Windows PATH entries keep their directory and search order when a relative entry is present", () => {
+  const env = {
+    Path: '"C:\\Program Files\\Tools";"D:\\Dev;Tools";.\\bin;',
+    PathExt: ".EXE;.CMD",
+  };
+  const search = resolveExecutableSearch(env, "C:\\project", "win32");
+  expect(search.spawnEnv.Path).toBe(
+    '"C:\\Program Files\\Tools";"D:\\Dev;Tools";C:\\project\\bin;C:\\project',
+  );
+  expect(search.directories).toEqual([
+    "C:\\Program Files\\Tools",
+    "D:\\Dev;Tools",
+    ".\\bin",
+    "",
+  ]);
+  expect(search.extensions).toBe(".EXE;.CMD");
+});
 
 test.each(["npm.cmd", "npm.bat"])(
   "selects the Windows shim launcher for %s",

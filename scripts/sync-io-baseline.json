@@ -348,13 +348,6 @@
     "saveTargetStore fs.mkdirSync(dir, { recursive: true })",
     "saveTargetStore fs.writeFileSync(getChannelTargetsPath(channelId), `${JSON.stringify(getStore(channelId), null, 2)}\\n`, \"utf-8\")"
   ],
-  "src/channels/transcription/index.ts": [
-    "cleanup fs.rmSync(tempDir, { recursive: true, force: true })",
-    "prepareOpenAiTranscriptionFile child_process.execFileSync(\"ffmpeg\", [ \"-y\", \"-loglevel\", \"error\", \"-i\", localPath, \"-vn\", \"-c:a\", \"aac\", convertedPath, ], { stdio: \"ignore\", timeout: TRANSCRIPTION_TIMEOUT_MS })",
-    "prepareOpenAiTranscriptionFile fs.mkdtempSync(join(tmpdir(), \"letta-transcription-\"))",
-    "prepareOpenAiTranscriptionFile fs.rmSync(tempDir, { recursive: true, force: true })",
-    "transcribeAudioFile fs.readFileSync(prepared.localPath)"
-  ],
   "src/channels/whatsapp/attachment-policy.ts": [
     "decideWhatsAppAttachmentPolicy fs.realpathSync(directory)",
     "decideWhatsAppAttachmentPolicy fs.realpathSync(input.mediaPath)",
@@ -429,12 +422,6 @@
     "checkDirectoryTraversal fs.accessSync(dirPath, constants.X_OK)",
     "readDirectoryStats fs.statSync(dirPath, { throwIfNoEntry: false })"
   ],
-  "src/lsp/servers/python.ts": [
-    "check child_process.execSync(\"pyright-langserver --version\", { stdio: \"ignore\", })"
-  ],
-  "src/lsp/servers/typescript.ts": [
-    "check child_process.execSync(\"typescript-language-server --version\", { stdio: \"ignore\", })"
-  ],
   "src/mcp-event-state.ts": [
     "openMcpEventState fs.readFileSync(path, \"utf8\")",
     "save fs.mkdirSync(directory, { recursive: true, mode: 0o700 })",
@@ -494,13 +481,6 @@
   "src/permissions/workspace-sandbox.ts": [
     "resolveWorkspaceSandbox fs.statSync(isolationRoot, { throwIfNoEntry: false })",
     "resolveWorkspaceSandbox fs.statSync(root, { throwIfNoEntry: false })"
-  ],
-  "src/sandbox/availability.ts": [
-    "probe fs.existsSync(SANDBOX_EXEC_PATH)",
-    "probeBwrap child_process.spawnSync(bwrapPath, [\"--ro-bind\", \"/\", \"/\", \"--unshare-user\", \"/bin/true\"], { timeout: 5000 })",
-    "probeBwrap child_process.spawnSync(bwrapPath, [\"--version\"], { timeout: 5000 })",
-    "resolveExecutableOnPath fs.existsSync(candidate)",
-    "resolveExecutableOnPath fs.existsSync(executable)"
   ],
   "src/settings-manager.ts": [
     "readJsonObjectSync fs.readFileSync(path, \"utf-8\")"
@@ -605,29 +585,6 @@
     "scrubCompletedBackgroundOutput fs.readFileSync(processState.outputFile, \"utf8\")",
     "scrubCompletedBackgroundOutput fs.writeFileSync(processState.outputFile, scrubSecretsFromString(content, processState.secrets ?? {}), { mode: 0o600 })"
   ],
-  "src/tools/impl/ripgrep-manager.ts": [
-    "commandWorks child_process.spawnSync(command, [\"--version\"], { env, stdio: \"pipe\", windowsHide: true, })",
-    "downloadRipgrep fs.chmodSync(binaryPath, 0o755)",
-    "downloadRipgrep fs.existsSync(candidate)",
-    "downloadRipgrep fs.mkdirSync(extractDir, { recursive: true })",
-    "downloadRipgrep fs.mkdirSync(toolsDir, { recursive: true })",
-    "downloadRipgrep fs.renameSync(extractedBinary, binaryPath)",
-    "downloadRipgrep fs.rmSync(archivePath, { force: true })",
-    "downloadRipgrep fs.rmSync(extractDir, { recursive: true, force: true })",
-    "findBinaryRecursively fs.readdirSync(currentDir, { withFileTypes: true })",
-    "getRipgrepPath fs.existsSync(bundledPath)",
-    "getRipgrepPath fs.existsSync(managedPath)",
-    "getWindowsTarCommand fs.existsSync(systemTar)",
-    "runExtractionCommand child_process.spawnSync(command, args, { stdio: \"pipe\", windowsHide: true })"
-  ],
-  "src/tools/impl/shell-env.ts": [
-    "ensureLettaShimDir fs.mkdirSync(shimDir, { recursive: true })",
-    "ensureLettaShimDir fs.writeFileSync(cmdPath, `@echo off\\r\\n${quotedCommand} ${quotedArgs} %*\\r\\n`)",
-    "ensureLettaShimDir fs.writeFileSync(shimPath, `#!/bin/sh\\n${electronEnv}exec ${commandWithArgs} \"$@\"\\n`, { mode: 0o755 })"
-  ],
-  "src/tools/impl/shell-launchers.ts": [
-    "shellCandidateExists fs.lstatSync(candidate)"
-  ],
   "src/tools/impl/skill.ts": [
     "getMemorySkillsDirs fs.existsSync(scopedMemoryDir)",
     "walk fs.readdirSync(directory, { withFileTypes: true })"
@@ -720,34 +677,6 @@
     "writeFile fs.existsSync(dir)",
     "writeFile fs.mkdirSync(dir, { recursive: true, mode: options?.directoryMode })",
     "writeFile fs.writeFileSync(path, content, { encoding: \"utf-8\", flush: true, mode: options?.mode, })"
-  ],
-  "src/utils/image-resize.magick.ts": [
-    "compressToFitByteLimit child_process.execSync(`magick \"${tempInput}\" -quality ${quality} \"${tempOutput}\"`, { stdio: \"ignore\", })",
-    "compressToFitByteLimit child_process.execSync(`magick \"${tempInput}\" -resize ${scaledWidth}x${scaledHeight} -quality 70 \"${tempOutput}\"`, { stdio: \"ignore\", })",
-    "compressToFitByteLimit fs.readFileSync(tempOutput)",
-    "compressToFitByteLimit fs.readFileSync(tempOutput)",
-    "compressToFitByteLimit fs.unlinkSync(tempInput)",
-    "compressToFitByteLimit fs.unlinkSync(tempOutput)",
-    "compressToFitByteLimit fs.unlinkSync(tempOutput)",
-    "compressToFitByteLimit fs.writeFileSync(tempInput, buffer)",
-    "getImageDimensions child_process.execSync(`magick identify -format \"%w %h %m\" \"${tempInput}\"`, { encoding: \"utf-8\", })",
-    "getImageDimensions fs.unlinkSync(tempInput)",
-    "getImageDimensions fs.writeFileSync(tempInput, buffer)",
-    "resizeImageIfNeeded child_process.execSync(`magick \"${tempInput}\" \"${tempOutput}\"`, { stdio: \"ignore\", })",
-    "resizeImageIfNeeded child_process.execSync(`magick \"${tempInput}\" -resize ${MAX_IMAGE_WIDTH}x${MAX_IMAGE_HEIGHT}> \"${tempOutput}.png\"`, { stdio: \"ignore\", })",
-    "resizeImageIfNeeded child_process.execSync(`magick \"${tempInput}\" -resize ${MAX_IMAGE_WIDTH}x${MAX_IMAGE_HEIGHT}> -quality 85 \"${tempOutput}.jpg\"`, { stdio: \"ignore\", })",
-    "resizeImageIfNeeded fs.readFileSync(`${tempOutput}.jpg`)",
-    "resizeImageIfNeeded fs.readFileSync(`${tempOutput}.png`)",
-    "resizeImageIfNeeded fs.readFileSync(tempOutput)",
-    "resizeImageIfNeeded fs.unlinkSync(`${tempOutput}.jpg`)",
-    "resizeImageIfNeeded fs.unlinkSync(`${tempOutput}.png`)",
-    "resizeImageIfNeeded fs.unlinkSync(tempInput)",
-    "resizeImageIfNeeded fs.unlinkSync(tempOutput)",
-    "resizeImageIfNeeded fs.writeFileSync(tempInput, buffer)"
-  ],
-  "src/utils/image-resize.ts": [
-    "resolveImageWorkerPath fs.existsSync(bundledWorkerPath)",
-    "resolveImageWorkerPath fs.existsSync(sourceWorkerPath)"
   ],
   "src/utils/process-liveness.ts": [
     "getProcessCommand child_process.execFileSync(\"ps\", [\"-p\", String(pid), \"-o\", \"command=\"], { encoding: \"utf-8\", timeout: 1000, stdio: [\"ignore\", \"pipe\", \"ignore\"], windowsHide: true, })",

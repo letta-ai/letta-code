@@ -1,12 +1,8 @@
-import { execFile } from "node:child_process";
 import * as path from "node:path";
-import { promisify } from "node:util";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
-import { ensureRipgrep } from "./ripgrep-manager.js";
+import { ensureRipgrep, execRipgrep } from "./ripgrep-manager.js";
 import { LIMITS, truncateArray } from "./truncation.js";
 import { validateRequiredParams } from "./validation.js";
-
-const execFileAsync = promisify(execFile);
 
 interface GlobArgs {
   pattern: string;
@@ -52,7 +48,7 @@ export async function glob(args: GlobArgs): Promise<GlobResult> {
     throw new Error("Glob tool missing required parameter: pattern");
   }
   const userCwd = getCurrentWorkingDirectory();
-  const rgPath = await ensureRipgrep(true);
+  const rgPath = await ensureRipgrep(true, { cwd: userCwd, signal });
   if (!rgPath) {
     throw new Error(
       "Glob failed: ripgrep (rg) is not available and could not be downloaded",
@@ -76,10 +72,9 @@ export async function glob(args: GlobArgs): Promise<GlobResult> {
   ];
 
   try {
-    const { stdout } = await execFileAsync(rgPath, rgArgs, {
+    const { stdout } = await execRipgrep(rgPath, rgArgs, {
       maxBuffer: 50 * 1024 * 1024,
       cwd: userCwd,
-      windowsHide: true,
       signal,
     });
 
