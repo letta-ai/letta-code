@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import {
+  mkdirSync,
   mkdtempSync,
   readFileSync,
   renameSync,
@@ -331,7 +332,8 @@ async function runStartupUpdateFlow(
   oldVersion: string,
   newVersion: string,
 ) {
-  const versionBefore = await getInstalledVersion(env);
+  const versionEnv = { ...env, DISABLE_AUTOUPDATER: "1" };
+  const versionBefore = await getInstalledVersion(versionEnv);
   if (versionBefore !== oldVersion) {
     throw new Error(
       `Expected pre-startup version ${oldVersion}, got ${versionBefore}`,
@@ -346,7 +348,7 @@ async function runStartupUpdateFlow(
     timeoutMs: 120000,
   });
 
-  const versionAfter = await getInstalledVersion(env);
+  const versionAfter = await getInstalledVersion(versionEnv);
   if (versionAfter !== newVersion) {
     throw new Error(
       `Expected post-startup version ${newVersion}, got ${versionAfter}`,
@@ -458,7 +460,15 @@ async function main() {
       await runManualUpdateFlow(testEnv, oldVersion, newVersion);
       console.log("OK: manual update-chain smoke passed");
     } else {
-      await runStartupUpdateFlow(testEnv, oldVersion, newVersion);
+      const startupHome = join(tempRoot, "startup-home");
+      mkdirSync(startupHome);
+      const startupEnv: NodeJS.ProcessEnv = {
+        ...testEnv,
+        HOME: startupHome,
+        LETTA_DISABLE_SESSION_PERSIST: "1",
+      };
+      delete startupEnv.LETTA_CODE_AGENT_ROLE;
+      await runStartupUpdateFlow(startupEnv, oldVersion, newVersion);
       console.log("OK: startup update-chain smoke passed");
     }
   } finally {

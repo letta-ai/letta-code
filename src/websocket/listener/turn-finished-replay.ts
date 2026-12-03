@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { type Dirent, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { getServerUrl } from "@/backend/api/server-url";
 import { debugWarn } from "@/utils/debug";
@@ -11,10 +10,7 @@ import {
   type OutboundMessageDelivery,
 } from "./protocol-outbound";
 import { getConversationRuntimeKey } from "./runtime";
-import {
-  createLegacyTerminalFiles,
-  decodeTurnFinishedScope,
-} from "./state/legacy-turn-files";
+import { createLegacyTerminalFiles } from "./state/legacy-turn-files";
 import type {
   PersistedTurnFinished,
   PersistedTurnFinishedRecord,
@@ -200,32 +196,6 @@ export function createTurnFinishedStore(
       return null;
     }
   };
-  const sweepExpiredRecords = (): void => {
-    let entries: Dirent[];
-    try {
-      entries = readdirSync(directory, { withFileTypes: true });
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
-      throw error;
-    }
-    for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-      const scope = decodeTurnFinishedScope(entry.name.slice(0, -5));
-      if (!scope) continue;
-      try {
-        files.transact(scope[0], scope[1], pruneExpiredTerminals);
-      } catch (error) {
-        debugWarn(
-          "recovery",
-          "Ignoring unreadable turn-finished record",
-          error,
-        );
-      }
-    }
-  };
-
-  sweepExpiredRecords();
-
   return {
     read,
     readOrThrow,
