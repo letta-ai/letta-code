@@ -34,8 +34,8 @@ import { getInboundClientMessageIds } from "./inbound-queue";
 import {
   emitDequeuedUserMessage,
   emitLoopStatusUpdate,
-  emitQueueUpdate,
 } from "./protocol-outbound";
+import { emitQueueUpdate } from "./queue-update-outbound";
 import {
   emitListenerStatus,
   evictConversationRuntimeIfIdle,

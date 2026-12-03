@@ -3,15 +3,20 @@ import { EventEmitter } from "node:events";
 import type { AddressInfo } from "node:net";
 import WebSocket, { WebSocketServer } from "ws";
 import {
+  findListenerConnectionByTransport,
+  getSubscribedListenerConnections,
   markListenerConnectionInitialized,
   openListenerConnection,
+  resumeListenerConnectionIdentity,
   subscribeListenerConnection,
+  suspendListenerConnection,
 } from "./connection";
 import {
   cleanupListenerConnection,
   closeListenerRuntimeConnections,
   createConnectionTurnProcessor,
 } from "./connection-lifecycle";
+import { connectionOwners } from "./connection-owners";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import {
@@ -22,7 +27,7 @@ import {
   reserveInputDisposition,
 } from "./input-disposition";
 import { createRuntime } from "./lifecycle";
-import type { StartListenerOptions } from "./types";
+import type { IncomingMessage, StartListenerOptions } from "./types";
 
 class MockSocket extends EventEmitter {
   readonly bufferedAmount = 0;
@@ -286,4 +291,87 @@ describe("listener connection lifecycle", () => {
       });
     }
   });
+});
+
+test("transport, active, queued and pending-call ownership follow replacement and cleanup without foreign walks", () => {
+  const runtime = createRuntime();
+  const open = (id: string) => {
+    const connection = openListenerConnection({
+      runtime,
+      connectionId: id,
+      writer: new MockSocket() as never,
+      streamWriter: new MockSocket() as never,
+      options: makeOptions(id),
+    });
+    markListenerConnectionInitialized(runtime, id);
+    return connection;
+  };
+  const first = open("first"),
+    other = open("other");
+  const target = getOrCreateScopedRuntime(runtime, "agent", "one");
+  const foreign = getOrCreateScopedRuntime(runtime, "agent", "two");
+  const scope = { agent_id: "agent", conversation_id: "one" };
+  subscribeListenerConnection(runtime, first.id, scope);
+  foreign.activeConnectionId = other.id;
+  target.activeConnectionId = first.id;
+  const incoming = (id: string): IncomingMessage => ({
+    type: "message",
+    connectionId: id,
+    messages: [],
+  });
+  target.queuedMessagesByItemId.set("item", incoming(other.id));
+  target.queuedMessagesByItemId.set("item", incoming(first.id));
+  target.queuedMessagesByItemId.set("removed", incoming(first.id));
+  target.queuedMessagesByItemId.delete("removed");
+  foreign.queuedMessagesByItemId.set("keep", incoming(other.id));
+  const noWalk = () => {
+    throw new Error("foreign owner collection visited");
+  };
+  runtime.conversationRuntimes.values = noWalk;
+  runtime.conversationRuntimes[Symbol.iterator] = noWalk;
+  foreign.queuedMessagesByItemId[Symbol.iterator] = noWalk;
+  runtime.pendingExternalToolCalls[Symbol.iterator] = noWalk;
+  runtime.pendingExternalToolCalls.values = noWalk;
+  const owners = connectionOwners(runtime);
+  expect(findListenerConnectionByTransport(runtime, first.streamWriter!)).toBe(
+    first,
+  );
+  suspendListenerConnection(runtime, first.id);
+  expect(findListenerConnectionByTransport(runtime, first.writer)).toBeNull();
+  resumeListenerConnectionIdentity(runtime, first.id, "next");
+  const next = open("next");
+  expect(getSubscribedListenerConnections(runtime, scope)).toEqual([next]);
+  expect(owners.active.group(first.id).size).toBe(0);
+  expect(owners.active.group(next.id).has(target)).toBe(true);
+  expect(owners.queued.group(next.id).size).toBe(1);
+  expect(target.queuedMessagesByItemId.get("item")?.connectionId).toBe(next.id);
+  target.queuedMessagesByItemId.clear();
+  expect(owners.queued.group(next.id).size).toBe(0);
+  const reject = mock(() => {});
+  const call = (id: string) => ({
+    connectionId: id,
+    requestFrame: "{}",
+    sentOn: first.writer,
+    timeout: setTimeout(() => {}, 60000),
+    resolve: () => {},
+    reject,
+  });
+  const pending = call(other.id);
+  runtime.pendingExternalToolCalls.set("moved", pending);
+  runtime.pendingExternalToolCalls.set("moved", {
+    ...pending,
+    connectionId: next.id,
+  });
+  runtime.pendingExternalToolCalls.set("keep", call(other.id));
+  expect(runtime.pendingExternalToolCalls.group(other.id).size).toBe(1);
+  cleanupListenerConnection(runtime, next.id);
+  expect(reject).toHaveBeenCalledTimes(1);
+  expect(runtime.pendingExternalToolCalls.group(next.id).size).toBe(0);
+  expect(owners.active.group(other.id).has(foreign)).toBe(true);
+  expect(findListenerConnectionByTransport(runtime, next.writer)).toBeNull();
+  expect(foreign.queuedMessagesByItemId.get("keep")?.connectionId).toBe(
+    other.id,
+  );
+  cleanupListenerConnection(runtime, other.id);
+  expect(reject).toHaveBeenCalledTimes(2);
 });

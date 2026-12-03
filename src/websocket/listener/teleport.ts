@@ -14,6 +14,17 @@ import {
   buildTeleportFailureMessages,
   emitTeleportFailedAck,
 } from "@/websocket/listener/teleport-failed-ack";
+import {
+  findPendingTeleportForRuntime,
+  getPendingTeleports,
+  pendingTeleportKey,
+} from "./pending-teleports";
+
+export {
+  clearPriorReadyTeleports,
+  isRuntimeTeleportPending,
+} from "./pending-teleports";
+
 import { toListenerConnection } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
@@ -109,19 +120,6 @@ export function buildTeleportContinuationMessages(params: {
     otid: `${params.teleportId}:continue`,
   });
   return messages;
-}
-function getPendingTeleports(
-  runtime: ListenerRuntime,
-): Map<string, PendingTeleport> {
-  runtime.pendingTeleports ??= new Map();
-  return runtime.pendingTeleports;
-}
-function pendingTeleportKey(
-  agentId: string,
-  conversationId: string,
-  teleportId: string,
-): string {
-  return JSON.stringify([agentId, conversationId, teleportId]);
 }
 function persistedTeleportRecord(
   agentId: string,
@@ -235,59 +233,6 @@ function abandonTeleportIntent(
     ).revision;
   } catch {
     return undefined;
-  }
-}
-
-function findPendingTeleportForRuntime(
-  runtime: ListenerRuntime,
-  agentId: string,
-  conversationId: string,
-): PendingTeleport | null {
-  for (const pending of getPendingTeleports(runtime).values()) {
-    if (
-      pending.agentId === agentId &&
-      pending.conversationId === conversationId &&
-      pending.readyAt === undefined
-    ) {
-      return pending;
-    }
-  }
-  return null;
-}
-export function isRuntimeTeleportPending(
-  runtime: ListenerRuntime,
-  agentId: string | null,
-  conversationId: string,
-): boolean {
-  if (!agentId) return false;
-  return [...(runtime.pendingTeleports?.values() ?? [])].some(
-    (pending) =>
-      !pending.error &&
-      pending.agentId === agentId &&
-      pending.conversationId === conversationId,
-  );
-}
-export function clearPriorReadyTeleports(params: {
-  listener: ListenerRuntime;
-  agentId: string;
-  conversationId: string;
-  currentTeleportId: string;
-}): void {
-  const pendingTeleports = params.listener.pendingTeleports;
-  if (!pendingTeleports) return;
-  for (const [key, pending] of pendingTeleports) {
-    if (
-      pending.teleportId === params.currentTeleportId ||
-      pending.readyAt === undefined
-    ) {
-      continue;
-    }
-    if (
-      pending.agentId === params.agentId &&
-      pending.conversationId === params.conversationId
-    ) {
-      pendingTeleports.delete(key);
-    }
   }
 }
 

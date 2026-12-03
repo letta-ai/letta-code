@@ -37,6 +37,7 @@ import type {
   ServiceCommandRequest,
   ServiceCommandResponse,
 } from "@/types/service-protocol";
+import type { GroupedMap } from "@/utils/grouped-map";
 import type { ListenerTransport } from "./transport";
 import type { TurnLifecycle } from "./turn-lifecycle";
 
@@ -126,6 +127,7 @@ export type ListenerStreamObserver = (
 ) => void;
 
 export interface PendingExternalToolCall {
+  scope?: RuntimeScope<string | null>;
   isOwningTurnCurrent?: () => boolean;
   connectionId: ListenerConnectionId;
   requestFrame: string;
@@ -409,6 +411,9 @@ export type ListenerConnectionState = {
   cancellation: AbortController;
   initialized: boolean;
   ingressReady: boolean;
+  prepareIngressScope?: (
+    scope: RuntimeScope<string | null> | null,
+  ) => (() => Promise<void>) | undefined;
   startupReady: Promise<void>;
   resolveStartupReady: () => void;
   subscriptions: Set<string>;
@@ -497,7 +502,7 @@ export type ListenerRuntime = {
   secretsHydrationByAgent: Map<string, Promise<void>>;
   secretsHydrationFreshnessByAgent: Map<string, number>;
   secretsDirtyAgents: Set<string>;
-  pendingExternalToolCalls: Map<string, PendingExternalToolCall>;
+  pendingExternalToolCalls: GroupedMap<string, PendingExternalToolCall>;
   pendingTeleports?: Map<string, PendingTeleport>;
   agentMetadataByAgent: Map<
     string,

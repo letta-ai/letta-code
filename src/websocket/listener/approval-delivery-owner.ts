@@ -7,12 +7,24 @@ import { getOutboundQueueStats, OUTBOUND_QUEUE_LIMITS } from "./outbound-wire";
 import { isListenerTransportOpen, type ListenerTransport } from "./transport";
 import type { ConversationRuntime } from "./types";
 
+export function bindTurnDeliveryOwner(
+  runtime: ConversationRuntime,
+  connectionId?: string,
+): boolean {
+  if (!connectionId) return false;
+  runtime.activeConnectionId = connectionId;
+  return (
+    runtime.listener.connections.get(connectionId)?.options
+      .connectionIdCanResume !== false
+  );
+}
+
 export function createApprovalDeliveryOwner(
   runtime: ConversationRuntime,
   socket: ListenerTransport,
-  originConnectionId: string | undefined,
-  originConnectionCanResume: boolean | undefined,
   shouldInterrupt: () => boolean,
+  originConnectionId?: string,
+  originConnectionCanResume?: boolean,
 ) {
   const listener = runtime.listener;
   const getScopedSubscribers = () =>
@@ -79,6 +91,7 @@ export function createApprovalDeliveryOwner(
       return await awaitOrderedOutboundDeliveries({
         deliveries,
         getOwnerId: getDeliveryOwnerId,
+        getGeneration: (id) => runtime.listener.connections.get(id),
         shouldInterrupt,
         ...(originConnectionCanResume === false
           ? { ownerWaitTimeoutMs: OUTBOUND_QUEUE_LIMITS.MAX_BACKPRESSURE_MS }

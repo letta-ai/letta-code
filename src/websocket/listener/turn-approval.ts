@@ -338,9 +338,9 @@ export async function handleApprovalStop(params: {
     createApprovalDeliveryOwner(
       runtime,
       socket,
+      shouldInterrupt,
       originConnectionId,
       originConnectionCanResume,
-      shouldInterrupt,
     );
   const interruptTermination = (
     interruptedTurnInput: TurnInputState = turnInput,

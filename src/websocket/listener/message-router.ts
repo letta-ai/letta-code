@@ -48,21 +48,18 @@ import {
   handleExternalToolCallResponseCommand,
   updateRuntimeExternalTools,
 } from "./external-tools";
+import { decodeListenerFrame } from "./inbound-frame";
+import { getParsedRuntimeScope } from "./inbound-runtime-scope";
 import { routeInputFrame } from "./input-frame-router";
 import type {
   MessageRouterParams,
   ParsedRuntimeScope,
 } from "./message-router-types";
-import {
-  isExecuteCommandCommand,
-  parseServerLifecycleMessage,
-  parseServerMessage,
-} from "./protocol-inbound";
+import { isExecuteCommandCommand } from "./protocol-inbound";
 import { logV2Command, summarizeV2Command } from "./protocol-logging";
 import { emitDeviceStatusUpdate } from "./protocol-outbound";
 import { emitLoopErrorNotice } from "./recoverable-notices";
 import { getActiveRuntime, safeEmitWsEvent } from "./runtime";
-import { parseListenerReadyMessage } from "./split-stream-lifecycle";
 import {
   handleTeleportFailure,
   handleTeleportProbe,
@@ -70,6 +67,8 @@ import {
 } from "./teleport";
 import { handleIncomingMessage } from "./turn";
 import { handleTurnFinishedAck } from "./turn-finished-ack";
+import { inboundWireContext } from "./wire-payload";
+
 export function createListenerMessageHandler(
   params: MessageRouterParams,
 ): (data: WebSocket.RawData) => Promise<void> {
@@ -81,7 +80,6 @@ export function createListenerMessageHandler(
     opts,
     processQueuedTurn,
     fileCommandSession,
-    getParsedRuntimeScope,
     replaySyncStateForRuntime,
     getOrCreateScopedRuntime,
     handleApprovalResponseInput,
@@ -141,16 +139,41 @@ export function createListenerMessageHandler(
   });
   socket.once?.("close", removeLocalStop);
   async function handle(data: WebSocket.RawData): Promise<void> {
+    const owner = runtime.connections.get(connectionId);
     if (
-      !(await waitForListenerConnectionStartup(runtime, connectionId, socket))
+      !owner ||
+      !(await waitForListenerConnectionStartup(
+        runtime,
+        connectionId,
+        socket,
+      )) ||
+      owner.cancellation.signal.aborted
     )
       return;
+    const frame = decodeListenerFrame(data);
+    return inboundWireContext.run(
+      { scope: frame.scope, origin: socket, signal: owner.cancellation.signal },
+      handleDecoded,
+      frame,
+      rawDataByteLength(data),
+    );
+  }
 
-    const lifecycleMessage =
-      parseListenerReadyMessage(data) ?? parseServerLifecycleMessage(data);
+  async function handleDecoded(
+    {
+      lifecycle: lifecycleMessage,
+      command: parsed,
+      scope,
+    }: ReturnType<typeof decodeListenerFrame>,
+    frameBytes: number,
+  ): Promise<void> {
     if (lifecycleMessage?.type !== "pong") sealStartupLogs();
-    let parsedScope: ParsedRuntimeScope = null;
-
+    const parsedScope: ParsedRuntimeScope =
+      params.getParsedRuntimeScope === getParsedRuntimeScope
+        ? parsed && "runtime" in parsed
+          ? scope
+          : null
+        : params.getParsedRuntimeScope(parsed);
     try {
       if (lifecycleMessage) {
         if (lifecycleMessage.type === "pong") {
@@ -160,8 +183,6 @@ export function createListenerMessageHandler(
         return;
       }
 
-      const parsed = parseServerMessage(data);
-      parsedScope = getParsedRuntimeScope(parsed);
       if (parsed) {
         safeEmitWsEvent("recv", "client", parsed);
       } else {
@@ -173,7 +194,8 @@ export function createListenerMessageHandler(
         return;
       }
 
-      logV2Command(opts, `Received ${summarizeV2Command(parsed)}`);
+      if (opts.onLog || isDebugEnabled())
+        logV2Command(opts, `Received ${summarizeV2Command(parsed)}`);
 
       if (parsedScope) {
         subscribeListenerConnection(runtime, connectionId, parsedScope);
@@ -358,7 +380,7 @@ export function createListenerMessageHandler(
 
       if (parsed.type === "input") {
         await routeInputFrame({
-          frameBytes: rawDataByteLength(data),
+          frameBytes,
           runtime,
           socket,
           connectionId,

@@ -511,6 +511,7 @@ async function executeRecoveredApprovalContinuation(params: {
     return awaitOrderedOutboundDeliveries({
       deliveries,
       getOwnerId: getDeliveryOwnerId,
+      getGeneration: (id) => runtime.listener.connections.get(id),
       shouldInterrupt: shouldInterruptDelivery,
       ...(originConnectionCanResume === false
         ? { ownerWaitTimeoutMs: OUTBOUND_QUEUE_LIMITS.MAX_BACKPRESSURE_MS }
