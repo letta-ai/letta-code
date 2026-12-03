@@ -1,0 +1,4 @@
+/bench/
+/check-sync-io.js
+/check-sync-io.test.js
+/sync-io-baseline.json
