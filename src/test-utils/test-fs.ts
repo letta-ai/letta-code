@@ -56,9 +56,7 @@ export async function removeTestDir(path: string): Promise<void> {
   } catch {}
 }
 
-export async function removeTestDirAfterProcessExit(
-  path: string,
-): Promise<void> {
+export async function removeTestDirWithLockRetry(path: string): Promise<void> {
   const deadline = Date.now() + 5_000;
   for (;;) {
     try {
