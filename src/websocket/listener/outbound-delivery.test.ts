@@ -1,9 +1,21 @@
-import { expect, jest, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, jest, mock, test } from "bun:test";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   awaitOrderedOutboundDeliveries,
   type OutboundMessageDelivery,
 } from "./outbound-delivery";
-import { enqueueOutboundFrame, OUTBOUND_QUEUE_LIMITS } from "./outbound-wire";
+import {
+  enqueueOutboundFrame,
+  OUTBOUND_QUEUE_LIMITS,
+  type OutboundFrameSettlement,
+} from "./outbound-wire";
+
+beforeEach(() => {
+  jest.useFakeTimers();
+});
+afterEach(() => {
+  jest.useRealTimers();
+});
 
 test("a definite drop sleeps until a same-ID generation replaces the owner", async () => {
   const first = {};
@@ -41,9 +53,11 @@ test("a definite drop sleeps until a same-ID generation replaces the owner", asy
     shouldInterrupt: () => false,
     ownerWaitTimeoutMs: 1000,
   });
-  await Bun.sleep(110);
+  await nextTurn();
+  jest.advanceTimersByTime(110);
   expect(replayTo).not.toHaveBeenCalled();
   generation = {};
+  jest.advanceTimersByTime(50);
   expect(await work).toBe("sent");
   expect(replayTo).toHaveBeenCalledTimes(1);
 });
@@ -65,13 +79,15 @@ test("permanent builder failure settles with one attempt and releases its receip
       replayTo,
     };
   };
-  const result = await awaitOrderedOutboundDeliveries({
+  const result = awaitOrderedOutboundDeliveries({
     deliveries: [replayTo()],
     getOwnerId: () => "owner",
     shouldInterrupt: () => false,
     ownerWaitTimeoutMs: 20,
   });
-  expect(result).toBe("interrupted");
+  await nextTurn();
+  jest.advanceTimersByTime(50);
+  expect(await result).toBe("interrupted");
   expect(attempts).toBe(1);
   expect(cancel).toHaveBeenCalledTimes(1);
 });
@@ -114,9 +130,11 @@ test("new credit retries only the dropped receipt in an ordered pair", async () 
     getOwnerId: () => "owner",
     shouldInterrupt: () => false,
   });
-  await Bun.sleep(60);
+  await nextTurn();
+  jest.advanceTimersByTime(60);
   expect(replayTo).not.toHaveBeenCalled();
   credit = true;
+  jest.advanceTimersByTime(50);
   expect(await work).toBe("sent");
   expect(replayTo).toHaveBeenCalledTimes(1);
 });
@@ -151,14 +169,127 @@ test("handoff reuses a receipt already delivered to a different subscriber", asy
     getGeneration: (id) => (id === "a" ? a : b),
     shouldInterrupt: () => false,
   });
-  await Bun.sleep(10);
+  await nextTurn();
   owner = "b";
+  jest.advanceTimersByTime(50);
   expect(await work).toBe("sent");
   expect(replayTo).not.toHaveBeenCalled();
 });
 
+test.each([false, true])(
+  "an A to B to A handoff sends each item once per generation (replacement=%s)",
+  async (replaceA) => {
+    let owner = "a";
+    const generations = new Map([
+      ["a", {}],
+      ["b", {}],
+    ]);
+    let lastWritable = false;
+    const sent: string[] = [];
+    const attempted: string[] = [];
+    function item(name: string): OutboundMessageDelivery {
+      function replayTo(id: string): OutboundMessageDelivery {
+        const label = `${id}:${name}`;
+        attempted.push(label);
+        const receipt = Promise.withResolvers<OutboundFrameSettlement>();
+        if (name === "first" || lastWritable) {
+          sent.push(label);
+          receipt.resolve("sent");
+        }
+        return {
+          receipts: [
+            {
+              connectionId: id,
+              generation: generations.get(id),
+              settlement: receipt.promise,
+              cancel: () => receipt.resolve("dropped"),
+            },
+          ],
+          replayTo,
+        };
+      }
+      return { receipts: [], replayTo };
+    }
+    const work = awaitOrderedOutboundDeliveries({
+      deliveries: [item("first"), item("last")],
+      getOwnerId: () => owner,
+      getGeneration: (id) => generations.get(id),
+      shouldInterrupt: () => false,
+    });
+    await nextTurn();
+    expect(attempted).toEqual(["a:first", "a:last"]);
+    owner = "b";
+    jest.advanceTimersByTime(50);
+    await nextTurn();
+    expect(attempted).toEqual(["a:first", "a:last", "b:first", "b:last"]);
+    owner = "a";
+    if (replaceA) generations.set(owner, {});
+    lastWritable = true;
+    jest.advanceTimersByTime(50);
+    expect(await work).toBe("sent");
+    expect(sent).toEqual([
+      "a:first",
+      "b:first",
+      ...(replaceA ? ["a:first"] : []),
+      "a:last",
+    ]);
+  },
+);
+
+test.each(["during subscription", "at the deadline"])(
+  "a dropped receipt retries when credit returns %s",
+  async (when) => {
+    const cancel = () => {};
+    let writable = false;
+    const unsubscribe = mock(() => {});
+    const replayTo = mock(
+      (): OutboundMessageDelivery => ({
+        receipts: [
+          {
+            connectionId: "owner",
+            settlement: Promise.resolve("sent"),
+            cancel,
+          },
+        ],
+        replayTo,
+      }),
+    );
+    const work = awaitOrderedOutboundDeliveries({
+      deliveries: [
+        {
+          receipts: [
+            {
+              connectionId: "owner",
+              settlement: Promise.resolve("dropped"),
+              writable: () => writable,
+              onCredit: () => {
+                writable = when === "during subscription";
+                return unsubscribe;
+              },
+              cancel,
+            },
+          ],
+          replayTo,
+        },
+      ],
+      getOwnerId: () => "owner",
+      shouldInterrupt: () => false,
+    });
+    if (when === "at the deadline") {
+      await nextTurn();
+      jest.advanceTimersByTime(4999);
+      expect(replayTo).not.toHaveBeenCalled();
+      writable = true;
+      jest.advanceTimersByTime(1);
+    }
+    await nextTurn();
+    expect(replayTo).toHaveBeenCalledTimes(1);
+    expect(await work).toBe("sent");
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+  },
+);
+
 test("returning scoped wire credit wakes one retry and removes the subscription", async () => {
-  jest.useFakeTimers();
   const transport = {
     kind: "local" as const,
     bufferedAmount: 0,
@@ -224,6 +355,5 @@ test("returning scoped wire credit wakes one retry and removes the subscription"
     expect(unwatched).toHaveBeenCalledTimes(1);
   } finally {
     held.cancel();
-    jest.useRealTimers();
   }
 });

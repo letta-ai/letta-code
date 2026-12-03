@@ -30,6 +30,8 @@ type Lane<T> = {
   deficit: number;
 };
 
+const sharedCredit = Symbol("shared credit");
+
 export class OutboundScheduler<T extends ScheduledFrame> {
   private lanes = new Map<string, Lane<T>>();
   private control = new Set<Lane<T>>();
@@ -37,22 +39,27 @@ export class OutboundScheduler<T extends ScheduledFrame> {
   private controlBurst = 0;
   private controlBytes = 0;
   private overflow = new Set<string>();
-  private creditWaiters = new Map<string, Set<() => void>>();
+  private creditWaiters = new Map<
+    string | typeof sharedCredit,
+    Set<() => void>
+  >();
 
   constructor(
     private readonly pairedQueue: () => OutboundScheduler<T> | undefined,
   ) {}
 
-  onCredit(scope: string, wake: () => void): () => void {
-    let waiters = this.creditWaiters.get(scope);
+  onCredit(frame: T, wake: () => void): () => void {
+    const key =
+      this.creditLimit(frame) === "shared" ? sharedCredit : frame.scope;
+    let waiters = this.creditWaiters.get(key);
     if (!waiters) {
       waiters = new Set();
-      this.creditWaiters.set(scope, waiters);
+      this.creditWaiters.set(key, waiters);
     }
     waiters.add(wake);
     return () => {
       waiters.delete(wake);
-      if (!waiters.size) this.creditWaiters.delete(scope);
+      if (!waiters.size) this.creditWaiters.delete(key);
     };
   }
 
@@ -75,8 +82,11 @@ export class OutboundScheduler<T extends ScheduledFrame> {
     else this.data.delete(lane);
   }
 
-  fits(frame: T, replaced?: T): boolean {
+  private creditLimit(frame: T): "scope" | "shared" | undefined {
     const lane = this.lanes.get(frame.scope);
+    const replaced = frame.coalesceKey
+      ? lane?.snapshots.get(frame.coalesceKey)
+      : undefined;
     const paired = this.pairedQueue();
     const otherLane = paired?.lanes.get(frame.scope);
     const charge = frame.bytes - (replaced?.bytes ?? 0);
@@ -86,28 +96,34 @@ export class OutboundScheduler<T extends ScheduledFrame> {
       (frame.failure ? WIRE_LIMITS.FAILURE_RESERVE : 0);
     const reservedBytes =
       WIRE_LIMITS.CONTROL_RESERVE + WIRE_LIMITS.FAILURE_RESERVE - allowance;
-    return (
+    const fitsScope =
       (lane?.bytes ?? 0) + (otherLane?.bytes ?? 0) + charge <=
         WIRE_LIMITS.SCOPE_BYTES + allowance &&
       (lane?.frames.size ?? 0) + (otherLane?.frames.size ?? 0) + count <=
         WIRE_LIMITS.MAX_QUEUED_FRAMES +
           (frame.control ? 8 : 0) +
-          (frame.failure ? 1 : 0) &&
+          (frame.failure ? 1 : 0);
+    if (!fitsScope) return "scope";
+    const fitsShared =
       this.bytes + (paired?.bytes ?? 0) + charge <=
         WIRE_LIMITS.TOTAL_BYTES - reservedBytes &&
       this.count + (paired?.count ?? 0) + count <=
         WIRE_LIMITS.TOTAL_FRAMES +
           (frame.control ? 64 : 0) +
-          (frame.failure ? 8 : 0)
-    );
+          (frame.failure ? 8 : 0);
+    return fitsShared ? undefined : "shared";
+  }
+
+  fits(frame: T): boolean {
+    return this.creditLimit(frame) === undefined;
   }
 
   admit(frame: T): boolean {
+    if (!this.fits(frame)) return false;
     let lane = this.lanes.get(frame.scope);
     const replaced = frame.coalesceKey
       ? lane?.snapshots.get(frame.coalesceKey)
       : undefined;
-    if (!this.fits(frame, replaced)) return false;
     if (!lane) {
       lane = {
         scope: frame.scope,
@@ -154,6 +170,7 @@ export class OutboundScheduler<T extends ScheduledFrame> {
 
   private notifyCredit(scope: string): void {
     for (const wake of this.creditWaiters.get(scope) ?? []) wake();
+    for (const wake of this.creditWaiters.get(sharedCredit) ?? []) wake();
   }
 
   next(): T | undefined {

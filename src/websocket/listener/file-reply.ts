@@ -1,3 +1,4 @@
+import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { decodeUtf8TextStrict } from "@/utils/text-files";
 import { WIRE_LIMITS } from "./outbound-scheduler";
@@ -6,15 +7,20 @@ export async function readFileReply(
   path: string,
   encoding: "base64" | "utf8",
 ): Promise<string> {
-  const handle = await open(path, "r");
+  const flags =
+    process.platform === "win32"
+      ? constants.O_RDONLY
+      : constants.O_RDONLY | constants.O_NONBLOCK;
+  const handle = await open(path, flags);
   try {
     const budget = WIRE_LIMITS.SCOPE_BYTES - 8192;
     const maxBytes =
       encoding === "base64" ? Math.floor(budget / 4) * 3 : budget;
     const tooLarge = () =>
       new Error("File too large for a single read_file response");
-    const { size } = await handle.stat();
-    if (size > maxBytes) throw tooLarge();
+    const stat = await handle.stat();
+    if (!stat.isFile()) throw new Error("read_file requires a regular file");
+    if (stat.size > maxBytes) throw tooLarge();
     const chunks: Buffer[] = [];
     let length = 0;
     for (;;) {
