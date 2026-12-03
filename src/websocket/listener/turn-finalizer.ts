@@ -1,8 +1,5 @@
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
-import {
-  retireMcpOriginatorTokenOnTerminal,
-  retireMcpOriginatorTokensOnOriginSwap,
-} from "@/agent/mcp-originator-tokens";
+import { retireMcpOriginatorTokensOnOriginSwap } from "@/agent/mcp-originator-tokens";
 import type { createBuffers } from "@/cli/helpers/accumulator";
 import { rebindTurnToolContextMcpOriginator } from "@/tools/execution-context-mcp-originator";
 import { titleUntitledConversation } from "./conversation-title";
@@ -55,11 +52,34 @@ export function createQueuedTurnConsumer(params: {
   recoveryLineageId?: string;
   recoveryEvidenceWriter?: RecoveryEvidenceWriter;
 }) {
+  const lease = params.runtime.turnLifecycle.currentLease;
   return {
     allowQueuedContinuation: params.parkedInput.messages.some(
       (message) => "content" in message,
     ),
     onConsumeQueuedTurn: async (queuedTurn: IncomingMessage) => {
+      if (
+        queuedTurn.cronOccurrenceIds &&
+        params.runtime.listener.cronOccurrences
+      ) {
+        if (!lease) {
+          params.runtime.listener.cronOccurrences.release(
+            queuedTurn.cronOccurrenceIds,
+          );
+          throw new Error(
+            "Cannot start a cron occurrence without a turn lease",
+          );
+        }
+        await params.runtime.listener.cronOccurrences.started(
+          queuedTurn.cronOccurrenceIds,
+          { message: queuedTurn, runtime: params.runtime, lease },
+        );
+        if (
+          !params.runtime.turnLifecycle.isCurrent(lease) ||
+          lease.signal.aborted
+        )
+          throw new Error("Cron occurrence turn lease changed");
+      }
       applyTurnOriginSwap(
         params.parkedInput,
         queuedTurn,
@@ -118,6 +138,7 @@ export function createTurnFinalizer(params: {
         ...options,
         socket: options.socket ?? params.socket,
         turnId: params.ownership.terminalTurnId,
+        mcpOriginatorSuperRunId: params.mcpOriginatorSuperRunId,
         terminalConsumerIds: params.ownership.terminalConsumerIds,
         durableInputIdentities: params.ownership.durableInputIdentities,
         expectedInterruptedRevision:
@@ -177,9 +198,6 @@ export function createTurnFinalizer(params: {
         params.agentId,
         params.getCachedAgent?.(),
       );
-    }
-    if (transition.finished && params.mcpOriginatorSuperRunId) {
-      retireMcpOriginatorTokenOnTerminal(params.mcpOriginatorSuperRunId);
     }
     return transition;
   };

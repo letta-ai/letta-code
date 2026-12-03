@@ -1,6 +1,7 @@
 import { type QueueItem, QueueRuntime } from "@/queue/queue-runtime";
 import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
 import { debugWarn } from "@/utils/debug";
+import { cancelCronQueueItems, releaseCronQueueItem } from "./cron-queue";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import {
   forgetQueuedInputDispositions,
@@ -225,6 +226,7 @@ export function ensureConversationQueueRuntime(
   }
   runtime.queueRuntime = new QueueRuntime({
     callbacks: {
+      onCancelled: (items) => cancelCronQueueItems(runtime, items),
       beforeDequeued: (items) =>
         markQueuedInputDispositionsStarted(
           runtime,
@@ -264,12 +266,9 @@ export function ensureConversationQueueRuntime(
       },
       onCleared: (reason, _clearedCount, items) => {
         runtime.pendingTurns = 0;
-        if (reason === "shutdown") {
-          for (const item of items) {
-            runtime.queuedMessagesByItemId.delete(item.id);
-          }
-        } else {
-          for (const item of items) discardQueuedItem(runtime, item);
+        for (const item of items) {
+          discardQueuedItem(runtime, item);
+          if (reason !== "cancelled") releaseCronQueueItem(runtime, item);
         }
         scheduleQueueEmit(
           listener,
@@ -280,6 +279,7 @@ export function ensureConversationQueueRuntime(
         if (reason !== "shutdown") scheduleDurableQueueRestore(listener);
       },
       onDropped: (item, _reason, queueLen) => {
+        releaseCronQueueItem(runtime, item);
         runtime.pendingTurns = queueLen;
         discardQueuedItem(runtime, item);
         scheduleQueueEmit(listener, getQueueItemScope(item), [

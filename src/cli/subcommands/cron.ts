@@ -488,7 +488,7 @@ async function handleRuns(values: CronArgValues): Promise<number> {
   if (getTask(id)) {
     try {
       const logPath = getCronRunLogPath(id);
-      const page = readCronRunLogEntriesPage(logPath, {
+      const page = await readCronRunLogEntriesPage(logPath, {
         jobId: id,
         limit,
         ...(typeof runId === "string" && runId.trim() ? { runId } : {}),
