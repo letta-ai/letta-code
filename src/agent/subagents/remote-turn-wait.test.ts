@@ -212,10 +212,10 @@ test.each([
           }),
           sleep: async () => {
             expect(settled).toBe(false);
-            expect(queued).toHaveLength(2);
-            expect(queued[1]?.text).toContain("<status>waiting</status>");
-            expect(queued[1]?.text).toContain("Build is running.");
-            expect(queued[1]?.text).toContain("4 background jobs");
+            expect(queued).toHaveLength(1);
+            expect(queued[0]?.text).toContain("<status>waiting</status>");
+            expect(queued[0]?.text).toContain("Build is running.");
+            expect(queued[0]?.text).toContain("4 background jobs");
           },
           progressMs: 0,
         },
@@ -446,7 +446,7 @@ test.each(["startup failure", "same run completes", "wake-up run"] as const)(
             ]
           : ["starting", "failed"],
       );
-      expect(queued).toHaveLength(starts ? 3 : 1);
+      expect(queued).toHaveLength(starts ? 2 : 1);
       expect(queued.at(-1)).toMatchObject({
         agentId: "agent-parent",
         conversationId: "conv-parent",
