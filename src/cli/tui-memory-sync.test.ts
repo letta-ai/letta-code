@@ -1,16 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { execFileSync, spawn } from "node:child_process";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  removeTestDir,
+  removeTestDirWithLockRetry,
+} from "@/test-utils/test-fs";
 import { createIsolatedCliTestEnv } from "@/test-utils/test-process-env";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..");
@@ -390,7 +388,7 @@ describe("TUI memory sync waiting and exit behavior", () => {
       await new Promise<void>((resolveClose) =>
         server.close(() => resolveClose()),
       );
-      rmSync(home, { recursive: true, force: true });
+      await removeTestDirWithLockRetry(home);
     }
   }, 90_000);
 
@@ -468,7 +466,7 @@ describe("TUI memory sync waiting and exit behavior", () => {
         expect(payload).not.toContain("hook-reject-turn-1");
       }
     } finally {
-      rmSync(home, { recursive: true, force: true });
+      await removeTestDir(home);
     }
   }, 30_000);
 });

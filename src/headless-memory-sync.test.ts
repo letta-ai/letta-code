@@ -13,6 +13,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { initGitRepo, runTestGit } from "@/test-utils/temp-git-repo";
+import { removeTestDirWithLockRetry } from "@/test-utils/test-fs";
 import { createIsolatedCliTestEnv } from "@/test-utils/test-process-env";
 
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -445,7 +446,7 @@ describe("headless memory sync waiting and exit behavior", () => {
       await new Promise<void>((resolveClose) =>
         server.close(() => resolveClose()),
       );
-      rmSync(home, { recursive: true, force: true });
+      await removeTestDirWithLockRetry(home);
     }
   }, 30_000);
 
