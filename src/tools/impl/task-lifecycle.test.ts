@@ -122,7 +122,7 @@ test(
     const terminal = queued[1]?.text ?? "";
     expect(terminal).toContain("<seq>2</seq>");
     expect(terminal).toContain("<status>completed</status>");
-    expect(terminal).toContain('Agent "research" completed');
+    expect(terminal).toContain('Handoff "research" completed');
     expect(terminal.indexOf("FULL REPORT")).toBeGreaterThan(-1);
     expect(terminal.indexOf("nothing changes")).toBeGreaterThan(
       terminal.indexOf("FULL REPORT"),

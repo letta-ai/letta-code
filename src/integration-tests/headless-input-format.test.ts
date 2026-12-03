@@ -646,7 +646,7 @@ describe("input-format stream-json", () => {
               },
             }),
           ],
-          ["--tools", "Task", "--base-tools", "none"],
+          ["--tools", "Agent", "--base-tools", "none"],
           240000,
           1,
           { USER_CWD: fixture.rootDir },
