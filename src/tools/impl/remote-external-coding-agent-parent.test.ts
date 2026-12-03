@@ -22,6 +22,8 @@ const cloudResolutionCases: {
   attempts: number;
   connects: boolean;
   sandboxStatus?: number;
+  sandboxError?: { errorCode: string; message: string };
+  expectedDenial?: boolean;
   pollStatus?: number;
   offline?: boolean;
   errorCode?: string;
@@ -33,6 +35,28 @@ const cloudResolutionCases: {
   { parent: "default", status: 403, attempts: 1, connects: false },
   { parent: "conv-parent", status: 400, attempts: 1, connects: false },
   { parent: "conv-parent", status: 403, attempts: 2, connects: false },
+  {
+    parent: "default",
+    status: 200,
+    attempts: 1,
+    connects: false,
+    sandboxStatus: 403,
+    sandboxError: {
+      errorCode: "SANDBOX_SIZE_CHOICE_DISABLED",
+      message: "Selecting sandbox size is not supported on this org.",
+    },
+    expectedDenial: true,
+  },
+  {
+    parent: "default",
+    status: 200,
+    attempts: 1,
+    connects: false,
+    sandboxStatus: 403,
+    sandboxError: { errorCode: "FORBIDDEN", message: "Forbidden" },
+    errorCode: "cloud_sandbox_create_failed",
+    httpStatus: 403,
+  },
   {
     parent: "default",
     status: 200,
@@ -96,7 +120,7 @@ test.each(cloudResolutionCases)(
         expect(await request.json()).toEqual({ conversationId: "conv-worker" });
         if (options.sandboxStatus)
           return Response.json(
-            { detail: "private: 418" },
+            options.sandboxError ?? { detail: "private: 418" },
             { status: options.sandboxStatus },
           );
         return Response.json({
@@ -160,6 +184,12 @@ test.each(cloudResolutionCases)(
         success: false,
         error: "Can't reach cloud: Reached worker",
       });
+    } else if (options.expectedDenial && options.sandboxError) {
+      expect(result).toEqual({
+        success: false,
+        error: options.sandboxError.message,
+      });
+      expect(trackError).not.toHaveBeenCalled();
     } else {
       expect(trackError.mock.calls).toEqual([
         [

@@ -110,6 +110,46 @@ export class WorkerSandboxExpiredError extends Error {
   }
 }
 
+export class CloudSandboxAccessDeniedError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    cause: ApiRequestError,
+  ) {
+    super(message, { cause });
+    this.name = "CloudSandboxAccessDeniedError";
+  }
+}
+
+const SANDBOX_ACCESS_DENIAL_CODES = new Set([
+  "SANDBOX_SIZE_CHOICE_DISABLED",
+  "CLOUD_SANDBOX_DISABLED",
+  "CLOUD_SANDBOX_NOT_INCLUDED",
+]);
+
+function getSandboxAccessDeniedError(
+  error: unknown,
+): CloudSandboxAccessDeniedError | undefined {
+  if (!(error instanceof ApiRequestError) || error.status !== 403)
+    return undefined;
+  try {
+    const body = JSON.parse(error.responseText) as {
+      errorCode?: unknown;
+      code?: unknown;
+      message?: unknown;
+    } | null;
+    const code = body?.errorCode ?? body?.code;
+    if (typeof code === "string" && SANDBOX_ACCESS_DENIAL_CODES.has(code)) {
+      return new CloudSandboxAccessDeniedError(
+        code,
+        typeof body?.message === "string" ? body.message : error.message,
+        error,
+      );
+    }
+  } catch {}
+  return undefined;
+}
+
 function isSandboxExpiredResponse(error: unknown): boolean {
   if (!(error instanceof ApiRequestError)) return false;
   if (error.status === 410) return true;
@@ -159,6 +199,8 @@ export async function createAgentSandbox(
     } catch (error) {
       if (options.resumeOnly && isSandboxExpiredResponse(error))
         throw new WorkerSandboxExpiredError();
+      const accessDenied = getSandboxAccessDeniedError(error);
+      if (accessDenied) throw accessDenied;
       if (
         attempt >= 2 ||
         !(error instanceof ApiRequestError) ||
@@ -345,7 +387,11 @@ export async function resolveAgentSandboxConnectionId(
     deviceId = sandbox.deviceId || `sandbox-${agentId}`;
     connectionName = sandbox.connectionName;
   } catch (error) {
-    if (error instanceof WorkerSandboxExpiredError) throw error;
+    if (
+      error instanceof WorkerSandboxExpiredError ||
+      error instanceof CloudSandboxAccessDeniedError
+    )
+      throw error;
     throw new ComputerResolutionError(
       "cloud_sandbox_create_failed",
       error instanceof Error ? error.message : String(error),
