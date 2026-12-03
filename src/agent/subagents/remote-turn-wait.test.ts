@@ -29,6 +29,8 @@ import {
   setMessageQueueAdder,
 } from "@/utils/message-queue-bridge";
 import { stopListenerConversation } from "@/websocket/listener/commands/stop-conversation";
+import { trackChildSend } from "./child-send-tracking";
+import { SubagentLifecycle, type SubagentRowStatus } from "./lifecycle";
 import { collectRemoteTurnResult } from "./remote-turn-wait";
 import type { ExecutionState } from "./subagent-stream";
 
@@ -157,6 +159,25 @@ test.each([
     clearPendingMessages();
     setMessageQueueAdder((message) => queued.push(message));
     registerSubagent(SUBAGENT, "general-purpose", "test", undefined, true);
+    const statuses: SubagentRowStatus[] = [];
+    const lifecycle = new SubagentLifecycle({
+      taskId: SUBAGENT,
+      description: "test",
+      openStatusWriter: (initial) => {
+        statuses.push(initial);
+        return (status) => statuses.push(status);
+      },
+      deliver: (text) => queued.push({ kind: "task_notification", text }),
+    });
+    backgroundTasks.set(SUBAGENT, {
+      subagentId: SUBAGENT,
+      description: "test",
+      subagentType: "general-purpose",
+      status: "running",
+      startTime: new Date(),
+      outputFile: "",
+      lifecycle,
+    });
     let poll = 0;
     let settled = false;
     try {
@@ -192,15 +213,9 @@ test.each([
           sleep: async () => {
             expect(settled).toBe(false);
             expect(queued).toHaveLength(1);
-            expect(queued[0]).toMatchObject({ kind: "task_notification" });
-            expect(queued[0]?.text).toContain("<status>running</status>");
+            expect(queued[0]?.text).toContain("<status>waiting</status>");
             expect(queued[0]?.text).toContain("Build is running.");
-            expect(queued[0]?.text).toContain(
-              "loop has stopped with 4 background processes still running",
-            );
-            expect(queued[0]?.text).toContain(
-              "It will resume when they finish, and a final notification will follow.",
-            );
+            expect(queued[0]?.text).toContain("4 background jobs");
           },
           progressMs: 0,
         },
@@ -210,11 +225,18 @@ test.each([
       });
       expect(await pending).toMatchObject({
         success: true,
-        report: "Build passed.",
+        report: "Build is running.\n\nBuild passed.",
       });
       expect(poll).toBe(4);
-      expect(queued).toHaveLength(1);
+      expect(statuses).toEqual([
+        "starting",
+        "running",
+        "idle",
+        "running",
+        "completed",
+      ]);
     } finally {
+      backgroundTasks.delete(SUBAGENT);
       setMessageQueueAdder(null);
       clearSubagentsByIds([SUBAGENT]);
     }
@@ -354,5 +376,136 @@ test("TaskStop aborts a detached listener turn and cleans up by conversation", a
     dequeue.mockRestore();
     backgroundTasks.delete(taskId);
     clearSubagentsByIds([subagentId]);
+  }
+});
+
+test.each(["startup failure", "same run completes", "wake-up run"] as const)(
+  "a child send publishes one terminal result after %s",
+  async (scenario) => {
+    const starts = scenario !== "startup failure";
+    const wakes = scenario === "wake-up run";
+    const statuses: SubagentRowStatus[] = [];
+    const queued: QueuedMessage[] = [];
+    const receipt: EnqueueReceipt = {
+      status: "queued",
+      agent_id: "agent-child",
+      conversation_id: "conv-child",
+      super_run_id: "sr-1",
+      client_message_id: "message-child",
+      workflow_id: "workflow-child",
+    };
+    let finished!: () => void;
+    const terminal = new Promise<void>((resolve) => {
+      finished = resolve;
+    });
+    setMessageQueueAdder((message) => {
+      queued.push(message);
+      if (/<status>(completed|failed)<\/status>/.test(message.text)) finished();
+    });
+    let poll = 0;
+    const subagentId = trackChildSend({
+      receipt,
+      child: { name: "child", type: "general-purpose" },
+      prompt: "Check the build",
+      parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+      persistRun: ({ status }) => statuses.push(status),
+      waitDeps: {
+        exact: async () => {
+          if (!starts)
+            return { ...superRun([]), errored_at: "2026-11-01T10:00:00Z" };
+          return ++poll <= 2
+            ? superRun(["run-1"])
+            : superRun(wakes ? ["run-2", "run-1"] : ["run-1"], true);
+        },
+        run: async (id) => ({ id, status: "completed" }) as Run,
+        messages: async (id) => [
+          say(id, 1, id === "run-1" ? "The build is running." : "It passed."),
+        ],
+        runtimeStatus: async () => ({
+          conversation_id: receipt.conversation_id,
+          state: "ACTIVE",
+          loop_state: { status: "WAITING_ON_INPUT" },
+          active_run_ids: [],
+          active_bash_count: 1,
+          last_activity_at: 0,
+        }),
+        progressMs: 0,
+        sleep: async () => {},
+      },
+    });
+    try {
+      await terminal;
+      expect(statuses).toEqual(
+        starts
+          ? [
+              "starting",
+              "running",
+              "idle",
+              ...(wakes ? (["running"] as const) : []),
+              "completed",
+            ]
+          : ["starting", "failed"],
+      );
+      expect(queued).toHaveLength(starts ? 2 : 1);
+      expect(queued.at(-1)).toMatchObject({
+        agentId: "agent-parent",
+        conversationId: "conv-parent",
+      });
+      if (starts) {
+        const reports = queued.at(-1)?.text;
+        expect(reports?.match(/The build is running\./g)).toHaveLength(1);
+        if (wakes)
+          expect(reports).toContain("The build is running.\n\nIt passed.");
+      }
+    } finally {
+      setMessageQueueAdder(null);
+      clearSubagentsByIds([subagentId]);
+    }
+  },
+);
+
+test("a failed remote launch persists starting then failed without becoming active", async () => {
+  const statuses: SubagentRowStatus[] = [];
+  const lifecycle = new SubagentLifecycle({
+    taskId: SUBAGENT,
+    description: "remote launch",
+    openStatusWriter: (initial) => {
+      statuses.push(initial);
+      return (status) => statuses.push(status);
+    },
+  });
+  backgroundTasks.set(SUBAGENT, {
+    subagentId: SUBAGENT,
+    description: "remote launch",
+    subagentType: "general-purpose",
+    status: "running",
+    startTime: new Date(),
+    outputFile: "",
+    lifecycle,
+  });
+  try {
+    const result = await collectRemoteTurnResult(
+      {
+        status: "queued",
+        agent_id: "agent-1",
+        conversation_id: "conv-1",
+        super_run_id: "sr-1",
+        client_message_id: "message-1",
+        workflow_id: "workflow-1",
+      },
+      { displayedToolCalls: new Set() } as ExecutionState,
+      SUBAGENT,
+      undefined,
+      {
+        exact: async () => ({
+          ...superRun([]),
+          errored_at: "2026-11-01T10:00:00Z",
+        }),
+      },
+    );
+    expect(result.success).toBe(false);
+    expect(statuses).toEqual(["starting", "failed"]);
+  } finally {
+    backgroundTasks.delete(SUBAGENT);
   }
 });

@@ -30,7 +30,11 @@ export interface SubagentBackgroundJob {
 export type SubagentLifecycleEvent =
   | { type: "model_output" }
   | { type: "turn_ended"; text: string; turnId?: string; isError?: boolean }
-  | { type: "background_changed"; jobs: SubagentBackgroundJob[] }
+  | {
+      type: "background_changed";
+      jobs: SubagentBackgroundJob[];
+      count?: number;
+    }
   | { type: "woke" }
   | { type: "exited"; clean: boolean; error?: string }
   | { type: "error"; error: string }
@@ -82,6 +86,7 @@ export class SubagentLifecycle {
   private readonly turnIds = new Set<string>();
   private readonly listeners: Array<(outcome: SubagentOutcome) => void> = [];
   private jobs: SubagentBackgroundJob[] = [];
+  private jobCount = 0;
   private hasModelOutput = false;
   private seq = 0;
   private isWaiting = false;
@@ -146,6 +151,7 @@ export class SubagentLifecycle {
         return;
       case "background_changed":
         this.jobs = event.jobs;
+        this.jobCount = event.count ?? event.jobs.length;
         return;
       case "woke":
         if (this.isWaiting && this.hasModelOutput)
@@ -179,8 +185,7 @@ export class SubagentLifecycle {
     timedOut?: boolean;
   }): SubagentOutcome {
     if (this.outcome) return this.outcome;
-    if (result.report.trim() && this.turns.length === 0)
-      this.turns.push(result.report);
+    if (!this.hasTurns) this.recordTurn(result.report);
     return this.finish({
       status: result.timedOut
         ? "timed_out"
@@ -218,15 +223,19 @@ export class SubagentLifecycle {
     return true;
   }
 
+  recordTurn(text: string, turnId?: string): void {
+    if (this.outcome || (turnId !== undefined && this.turnIds.has(turnId)))
+      return;
+    if (turnId !== undefined) this.turnIds.add(turnId);
+    if (text.trim()) this.turns.push(text);
+  }
+
   private turnEnded(event: {
     text: string;
     turnId?: string;
     isError?: boolean;
   }): void {
-    if (event.turnId !== undefined) {
-      if (this.turnIds.has(event.turnId)) return;
-      this.turnIds.add(event.turnId);
-    }
+    if (event.turnId !== undefined && this.turnIds.has(event.turnId)) return;
     if (event.isError) {
       this.finish({
         status: "failed",
@@ -235,36 +244,40 @@ export class SubagentLifecycle {
       });
       return;
     }
-    if (event.text.trim()) this.turns.push(event.text);
-    if (this.jobs.length === 0) {
+    this.recordTurn(event.text, event.turnId);
+    if (this.jobCount === 0) {
       this.finish({ status: "completed", exited: false });
       return;
     }
     const timeoutMs = this.options.waitTimeoutMs ?? SUBAGENT_WAIT_TIMEOUT_MS;
-    const jobs = this.jobs;
+    const { jobs, jobCount } = this;
     if (!this.isWaiting) this.writeStatus?.("idle");
     this.stopWaiting();
     this.isWaiting = true;
     this.timer = setTimeout(
-      () => this.waitTimedOut(jobs, timeoutMs),
+      () => this.waitTimedOut(jobs, jobCount, timeoutMs),
       timeoutMs,
     );
     const deadline = utcClock(Date.now() + timeoutMs);
     this.emit({
       status: "waiting",
-      summary: `Agent "${this.options.description}" is waiting on ${plural(jobs.length, "background job")}`,
-      waitingOn: jobs.map(
-        (job) => `${job.id}: ${job.label} (deadline ${deadline})`,
-      ),
+      summary: `Agent "${this.options.description}" is waiting on ${plural(jobCount, "background job")}`,
+      waitingOn: jobs.length
+        ? jobs.map((job) => `${job.id}: ${job.label} (deadline ${deadline})`)
+        : [`${plural(jobCount, "background job")} (deadline ${deadline})`],
       result: event.text,
     });
   }
 
-  private waitTimedOut(jobs: SubagentBackgroundJob[], timeoutMs: number): void {
+  private waitTimedOut(
+    jobs: SubagentBackgroundJob[],
+    jobCount: number,
+    timeoutMs: number,
+  ): void {
     this.timer = undefined;
     if (this.outcome) return;
     const minutes = Math.round(timeoutMs / 60_000);
-    this.note = `[Timed out after waiting ${plural(minutes, "minute")} on ${plural(jobs.length, "background job")} (${jobs.map((job) => job.id).join(", ")}). The jobs were left running; this is the report so far.]`;
+    this.note = `[Timed out after waiting ${plural(minutes, "minute")} on ${plural(jobCount, "background job")}${jobs.length ? ` (${jobs.map((job) => job.id).join(", ")})` : ""}. The jobs were left running; this is the report so far.]`;
     this.finish({ status: "timed_out", exited: false });
   }
 
