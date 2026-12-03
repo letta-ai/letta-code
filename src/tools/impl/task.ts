@@ -370,11 +370,7 @@ export function spawnBackgroundSubagentTask(
       timedOut: outcome.timedOut,
       stopped: abortController.signal.aborted,
     });
-    const status = outcome.timedOut
-      ? "timed_out"
-      : outcome.success
-        ? "completed"
-        : "failed";
+    const status = terminal.status === "stopped" ? "failed" : terminal.status;
     bgTask.status = status;
     if (outcome.error) {
       bgTask.error = outcome.error;
@@ -444,12 +440,15 @@ export function spawnBackgroundSubagentTask(
       lifecycle.deliverTerminal({
         summary,
         header: outcome.header,
-        error: outcome.success
-          ? undefined
-          : formatSubagentError(outcome.error || "Subagent execution failed") +
-            (outcome.partialOutput
-              ? `\n\nPartial output:\n${outcome.partialOutput}`
-              : ""),
+        error:
+          outcome.success || (terminal.status === "timed_out" && !outcome.error)
+            ? undefined
+            : formatSubagentError(
+                outcome.error || "Subagent execution failed",
+              ) +
+              (outcome.partialOutput
+                ? `\n\nPartial output:\n${outcome.partialOutput}`
+                : ""),
         usage: {
           ...(outcome.totalTokens !== undefined
             ? { totalTokens: outcome.totalTokens }
