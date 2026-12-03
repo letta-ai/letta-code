@@ -58,6 +58,7 @@ export interface CronTask {
   expires_at: string | null;
   last_fired_at: string | null;
   last_occurrence_id?: string;
+  last_manual_occurrence_id?: string;
   fire_count: number;
   cancel_reason: CancelReason | null;
   jitter_offset_ms: number;
@@ -124,6 +125,13 @@ export function emptyFile(): CronFileData {
 function normalizeTask(task: CronTask): CronTask {
   return {
     ...task,
+    ...(task.last_occurrence_id?.startsWith(`${task.id}@manual:`)
+      ? {
+          last_manual_occurrence_id:
+            task.last_manual_occurrence_id ?? task.last_occurrence_id,
+          last_occurrence_id: undefined,
+        }
+      : {}),
     last_run_at: task.last_run_at ?? null,
     last_run_outcome: task.last_run_outcome ?? null,
     last_run_reason: task.last_run_reason ?? null,
@@ -284,10 +292,11 @@ export function editTask(
   draft: CronDraft,
   taskId: string,
   updater: (task: CronTask) => void,
+  matches?: (task: CronTask) => boolean,
 ): CronTask | null {
   const { data } = draft;
   const task = data.tasks.find((t) => t.id === taskId);
-  if (!task) return null;
+  if (!task || (matches && !matches(task))) return null;
   const originalCron = task.cron;
   updater(task);
   const cronChanged = task.cron !== originalCron;

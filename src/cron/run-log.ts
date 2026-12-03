@@ -1,13 +1,10 @@
-import {
-  appendFile,
-  chmod,
-  mkdir,
-  readFile,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { appendFile, chmod, readFile, stat } from "node:fs/promises";
 import path from "node:path";
 import { debugWarn } from "@/utils/debug";
+import {
+  acquireDurableFileLock,
+  publishFile,
+} from "@/utils/durable-lock-async";
 import {
   type CronRunOutcome,
   type CronRunReason,
@@ -98,7 +95,7 @@ async function pruneIfNeeded(
     .map((line) => line.trim())
     .filter(Boolean);
   const kept = lines.slice(Math.max(0, lines.length - opts.keepLines));
-  await writeFile(filePath, `${kept.join("\n")}\n`, { mode: 0o600 });
+  await publishFile(filePath, `${kept.join("\n")}\n`);
 }
 
 const appends = new Map<string, Promise<void>>();
@@ -110,15 +107,20 @@ export async function appendCronRunLog(
 ): Promise<void> {
   const resolved = path.resolve(filePath);
   const append = async () => {
-    const runDir = path.dirname(resolved);
-    await mkdir(runDir, { recursive: true, mode: 0o700 });
-    await chmod(runDir, 0o700).catch(() => {});
-    await appendFile(resolved, `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-    await chmod(resolved, 0o600).catch(() => {});
-    await pruneIfNeeded(resolved, {
-      maxBytes: opts?.maxBytes ?? DEFAULT_CRON_RUN_LOG_MAX_BYTES,
-      keepLines: opts?.keepLines ?? DEFAULT_CRON_RUN_LOG_KEEP_LINES,
-    });
+    const release = await acquireDurableFileLock(resolved);
+    try {
+      await appendFile(resolved, `${JSON.stringify(entry)}\n`, {
+        mode: 0o600,
+        flush: true,
+      });
+      await chmod(resolved, 0o600).catch(() => {});
+      await pruneIfNeeded(resolved, {
+        maxBytes: opts?.maxBytes ?? DEFAULT_CRON_RUN_LOG_MAX_BYTES,
+        keepLines: opts?.keepLines ?? DEFAULT_CRON_RUN_LOG_KEEP_LINES,
+      });
+    } finally {
+      await release();
+    }
   };
   const next = (appends.get(resolved) ?? Promise.resolve()).then(
     append,

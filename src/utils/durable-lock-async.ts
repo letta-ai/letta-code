@@ -6,7 +6,6 @@ import {
   mkdir,
   open,
   readdir,
-  readFile,
   rename,
   rm,
   rmdir,
@@ -14,6 +13,7 @@ import {
 } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { readLinuxProcessStat } from "./linux-process-stat";
 import { getProcessStartTime, isProcessAlive } from "./process-liveness";
 
 type Owner = { token: string; pid: number; processStart: string | null };
@@ -31,6 +31,15 @@ export async function syncDirectory(path: string): Promise<void> {
     if (!hasCode(error, "EINVAL", "ENOTSUP", "EOPNOTSUPP")) throw error;
   } finally {
     await directory.close();
+  }
+}
+
+export async function syncDirectoryAncestors(directory: string): Promise<void> {
+  let parent = dirname(directory);
+  while (parent !== directory) {
+    await syncDirectory(parent);
+    directory = parent;
+    parent = dirname(directory);
   }
 }
 
@@ -52,10 +61,15 @@ export async function publishFile(
   path: string,
   text: string,
   mode = 0o600,
+  staging?: { directory: string; assertOwner(): Promise<void> },
 ): Promise<void> {
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
+  const tmp = join(
+    staging?.directory ?? dirname(path),
+    `${basename(path)}.${randomUUID()}.tmp`,
+  );
   try {
     await writeExclusive(tmp, text, mode);
+    await staging?.assertOwner();
     await rename(tmp, path);
     await syncDirectory(dirname(path));
   } finally {
@@ -63,29 +77,21 @@ export async function publishFile(
   }
 }
 
-export async function linuxStartTicks(pid: number): Promise<string | null> {
-  try {
-    const stat = await readFile(`/proc/${pid}/stat`, "utf8");
-    const end = stat.lastIndexOf(")");
-    return end < 0
-      ? null
-      : (stat
-          .slice(end + 2)
-          .trim()
-          .split(/\s+/)[19] ?? null);
-  } catch {
-    return null;
-  }
-}
-
-function processStart(pid: number): Promise<string | null> {
+async function processStart(pid: number): Promise<string | null> {
   return process.platform === "linux"
-    ? linuxStartTicks(pid)
+    ? ((await readLinuxProcessStat(pid))?.startTicks ?? null)
     : getProcessStartTime(pid);
 }
 
 async function alive(owner: Owner): Promise<boolean> {
   if (!isProcessAlive(owner.pid)) return false;
+  if (process.platform === "linux") {
+    const proc = await readLinuxProcessStat(owner.pid);
+    return (
+      !proc?.dead &&
+      (!owner.processStart || !proc || proc.startTicks === owner.processStart)
+    );
+  }
   if (owner.processStart === null) return true;
   const actual = await processStart(owner.pid);
   return actual === null || actual === owner.processStart;
@@ -236,6 +242,7 @@ async function install(lock: string, owner: Owner): Promise<boolean> {
     await mkdir(lock, { mode: 0o700 });
     const directory = await identity(lock);
     const file = await identity(source);
+    let installed = false;
     try {
       await link(source, installing);
       const names = await readdir(lock);
@@ -250,15 +257,18 @@ async function install(lock: string, owner: Owner): Promise<boolean> {
       await unlink(installing);
       await syncDirectory(lock);
       await syncDirectory(dirname(lock));
+      installed = true;
       return true;
     } catch (error) {
       if (file) await removeLink(join(lock, name), file);
       throw error;
     } finally {
-      if (file) await removeLink(installing, file);
+      if (file && !installed) await removeLink(installing, file);
     }
   } finally {
-    await rm(candidate, { recursive: true, force: true });
+    await rm(candidate, { recursive: true, force: true, maxRetries: 3 }).catch(
+      () => {},
+    );
   }
 }
 

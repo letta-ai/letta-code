@@ -7,6 +7,7 @@ import {
   admitMcpOriginatorDelivery,
   attachOriginatorIntentLog,
   configureMcpOriginatorAuthorityPersistenceForTests,
+  configureOriginatorRetryClockForTests,
   markMcpOriginatorTerminal,
   mcpOriginatorAuthorityPermitsUse,
   type OriginatorIntent,
@@ -40,8 +41,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-test("a peer's retirement fences the next token use and admission", async () => {
-  expect(await getMcpOriginatorToken("run")).toBe("opaque");
+async function retireInPeer() {
   const peer = Bun.spawn(
     [
       process.execPath,
@@ -56,6 +56,11 @@ test("a peer's retirement fences the next token use and admission", async () => 
     { stdout: "ignore", stderr: "pipe" },
   );
   expect(await peer.exited).toBe(0);
+}
+
+test("a peer's retirement fences the next token use and admission", async () => {
+  expect(await getMcpOriginatorToken("run")).toBe("opaque");
+  await retireInPeer();
   expect(await getMcpOriginatorToken("run")).toBeUndefined();
   expect(mcpOriginatorTokenCount()).toBe(0);
   expect(await admitMcpOriginatorDelivery("run", 3)).toEqual({
@@ -63,6 +68,38 @@ test("a peer's retirement fences the next token use and admission", async () => 
     permanent: true,
   });
 });
+
+test("a use arriving after a peer retirement takes its own filesystem observation", async () => {
+  expect(await getMcpOriginatorToken("run")).toBe("opaque");
+  const sampled = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const original = fs.stat;
+  let observations = 0;
+  const probe = spyOn(fs, "stat").mockImplementation((async (
+    ...args: Parameters<typeof original>
+  ) => {
+    const result = await original(...args);
+    if (args[0] === path && ++observations === 1) {
+      sampled.resolve();
+      await resume.promise;
+    }
+    return result;
+  }) as typeof original);
+  try {
+    const early = getMcpOriginatorToken("run");
+    await sampled.promise;
+    await retireInPeer();
+    const late = getMcpOriginatorToken("run");
+    resume.resolve();
+    await early;
+    expect(await late).toBeUndefined();
+    expect(observations).toBe(2);
+    expect(mcpOriginatorTokenCount()).toBe(0);
+  } finally {
+    resume.resolve();
+    probe.mockRestore();
+  }
+}, 30_000);
 
 test("the legacy writer lock permits reads; an unreadable snapshot denies just one use", async () => {
   const peer = Bun.spawn(
@@ -163,16 +200,20 @@ test("a committed intent fences local use through a publication failure and repl
 });
 
 test("the writer retries unpublished retirements on an idle listener", async () => {
+  const scheduled = Promise.withResolvers<() => Promise<void>>();
+  configureOriginatorRetryClockForTests((retry, delay) => {
+    expect(delay).toBe(1000);
+    scheduled.resolve(retry);
+    return () => {};
+  });
   const original = await readFile(path);
   await writeFile(path, "{");
   expect(await markMcpOriginatorTerminal("run", 2)).toBe(false);
   await writeFile(path, original);
-  const deadline = Date.now() + 4500;
-  const published = async () =>
-    JSON.parse(await readFile(path, "utf8")).records.run.state;
-  while ((await published()) !== "terminal" && Date.now() < deadline)
-    await Bun.sleep(25);
-  expect(await published()).toBe("terminal");
+  await (await scheduled.promise)();
+  expect(JSON.parse(await readFile(path, "utf8")).records.run.state).toBe(
+    "terminal",
+  );
 });
 
 test("an older listener's pending retirement is enforced on read and completed on write", async () => {
@@ -199,3 +240,65 @@ test("an older listener's pending retirement is enforced on read and completed o
     "headerless",
   );
 });
+
+test.skipIf(process.platform === "win32")(
+  "first publication retains retirement intent until the new namespace is durable",
+  async () => {
+    const parent = join(dir, "fresh", "state");
+    const authority = join(parent, "server", "authority.json");
+    configureMcpOriginatorAuthorityPersistenceForTests(authority);
+    const rows = new Map<string, OriginatorIntent>();
+    await attachOriginatorIntentLog({
+      pending: () => rows,
+      put: (id, intent) => {
+        rows.set(id, intent);
+      },
+      remove: (id) => {
+        rows.delete(id);
+      },
+      durable: async () => {},
+    });
+    const synced = new Set<string>();
+    const original = fs.open;
+    let fail = true;
+    const open = spyOn(fs, "open").mockImplementation(async (...args) => {
+      const file = await original(...args);
+      if (
+        args[1] === "r" &&
+        typeof args[0] === "string" &&
+        args[0].startsWith(dir)
+      ) {
+        const directory = args[0];
+        const sync = file.sync.bind(file);
+        file.sync = async () => {
+          if (directory === parent && fail)
+            throw Object.assign(new Error("directory sync failed"), {
+              code: "EIO",
+            });
+          await sync();
+          synced.add(directory);
+        };
+      }
+      return file;
+    });
+    try {
+      expect(await markMcpOriginatorTerminal("fresh")).toBe(false);
+      expect(rows.has("fresh")).toBe(true);
+      fail = false;
+      expect(await markMcpOriginatorTerminal("fresh")).toBe(true);
+      for (const directory of [
+        dir,
+        join(dir, "fresh"),
+        parent,
+        join(parent, "server"),
+      ])
+        expect(synced.has(directory)).toBe(true);
+      expect(rows.size).toBe(0);
+      expect(
+        JSON.parse(await readFile(authority, "utf8")).records.fresh.state,
+      ).toBe("terminal");
+    } finally {
+      open.mockRestore();
+    }
+  },
+);

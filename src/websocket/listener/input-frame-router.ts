@@ -28,7 +28,7 @@ import type { MessageRouterParams } from "./message-router-types";
 import { logV2Command } from "./protocol-logging";
 import { scheduleQueuePump, shouldQueueInboundMessage } from "./queue";
 import { emitLoopErrorNotice } from "./recoverable-notices";
-import { getActiveRuntime } from "./runtime";
+import { getActiveRuntime, getConversationRuntimeKey } from "./runtime";
 import { validateResponseFormat } from "./structured-output";
 import { isRuntimeTeleportPending } from "./teleport";
 import { admitTeleportContinueInput } from "./teleport-continue-input";
@@ -55,9 +55,41 @@ export interface InputFrameRouterDeps
   >;
 }
 
-export async function routeInputFrame(
-  deps: InputFrameRouterDeps,
-): Promise<void> {
+const admissions = new WeakMap<
+  InputFrameRouterDeps["runtime"],
+  Map<string, Promise<void>>
+>();
+
+export function routeInputFrame(deps: InputFrameRouterDeps): Promise<void> {
+  const { runtime, parsed, connectionId } = deps;
+  let scopes = admissions.get(runtime);
+  if (!scopes) {
+    if (!parsed.super_run_id) return admitInputFrame(deps);
+    scopes = new Map();
+    admissions.set(runtime, scopes);
+  }
+  const scope = getConversationRuntimeKey(
+    parsed.runtime.agent_id,
+    parsed.runtime.conversation_id,
+  );
+  const previous = scopes.get(scope);
+  if (!previous && !parsed.super_run_id) return admitInputFrame(deps);
+  const connection = runtime.connections.get(connectionId);
+  const admit = () => {
+    if (runtime.connections.get(connectionId) !== connection) return;
+    return admitInputFrame(deps);
+  };
+  const result = previous ? previous.then(admit, admit) : admitInputFrame(deps);
+  scopes.set(scope, result);
+  return result.finally(() => {
+    if (scopes.get(scope) === result) {
+      scopes.delete(scope);
+      if (!scopes.size) admissions.delete(runtime);
+    }
+  });
+}
+
+async function admitInputFrame(deps: InputFrameRouterDeps): Promise<void> {
   const {
     runtime,
     socket,

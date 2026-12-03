@@ -10,7 +10,7 @@ import type {
 } from "@/websocket/listener/types";
 import type { GetOrCreateScopedRuntime, SafeSocketSend } from "./types";
 
-export function handleQueueCommand(
+export async function handleQueueCommand(
   command: ResumeQueueCommand | RemoveQueueItemCommand,
   deps: {
     listener: ListenerRuntime;
@@ -20,20 +20,22 @@ export function handleQueueCommand(
     getOrCreateScopedRuntime: GetOrCreateScopedRuntime;
     safeSocketSend: SafeSocketSend;
   },
-): void {
+): Promise<void> {
   const scopedRuntime = deps.getOrCreateScopedRuntime(
     deps.listener,
     command.runtime.agent_id,
     command.runtime.conversation_id || "default",
   );
   if (command.type === "remove_queue_item") {
-    const removed = scopedRuntime.queueRuntime.removeItem(command.item_id);
+    const removed = await scopedRuntime.queueRuntime
+      .cancelItems([command.item_id])
+      .catch(() => 0);
     deps.safeSocketSend(
       deps.socket,
       {
         type: "remove_queue_item_response",
         request_id: command.request_id,
-        success: removed !== null,
+        success: removed > 0,
         item_id: command.item_id,
       },
       "remove_queue_item_response",

@@ -427,7 +427,12 @@ export type ListenerConnectionState = {
 };
 
 export type ListenerRuntime = {
-  startCronOccurrences?: CronOccurrenceLog<CronTurnStart>["started"];
+  cronOccurrences?: {
+    started: CronOccurrenceLog<CronTurnStart>["started"];
+    release(ids: readonly string[]): void;
+    cancel(ids: readonly string[]): Promise<void>;
+    afterDispatch(ids: readonly string[]): () => void;
+  };
   socket: WebSocket | null;
   transport?: ListenerTransport | null;
   streamSocket?: WebSocket | null;

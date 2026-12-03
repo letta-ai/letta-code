@@ -105,15 +105,14 @@ export function createListenerMessageHandler(
       scope.conversation_id,
     );
     child.queueRuntime.pause();
-    for (const item of [...child.queueRuntime.items]) {
-      if (
+    const cancelled = child.queueRuntime.items.filter(
+      (item) =>
         item.source === "task_notification" ||
         item.source === "cron" ||
         (command.client_message_id !== undefined &&
-          item.clientMessageId === command.client_message_id)
-      )
-        child.queueRuntime.removeItem(item.id);
-    }
+          item.clientMessageId === command.client_message_id),
+    );
+    await child.queueRuntime.cancelItems(cancelled.map((item) => item.id));
     return handleAbortMessageInput(runtime, {
       command: {
         type: "abort_message",
@@ -454,7 +453,7 @@ export function createListenerMessageHandler(
         parsed.type === "resume_queue" ||
         parsed.type === "remove_queue_item"
       ) {
-        handleQueueCommand(parsed, {
+        await handleQueueCommand(parsed, {
           listener: runtime,
           socket,
           opts,

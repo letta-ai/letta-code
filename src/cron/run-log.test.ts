@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   appendFileSync,
   existsSync,
@@ -6,6 +6,7 @@ import {
   readFileSync,
   rmSync,
 } from "node:fs";
+import * as fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -208,3 +209,75 @@ describe("cron run log", () => {
     });
   });
 });
+
+test("a peer append waits for pruning and survives the atomic replacement", async () => {
+  const file = getCronRunLogPath("shared");
+  const entry = { ts: 1, jobId: "shared", action: "finished" as const };
+  await appendCronRunLog(file, { ...entry, runId: "old" });
+  const original = await fs.open(file, "r");
+  const sampled = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const read = fs.readFile;
+  const pause = spyOn(fs, "readFile").mockImplementation((async (
+    ...args: Parameters<typeof read>
+  ) => {
+    const contents = await read(...args);
+    if (args[0] === file) {
+      sampled.resolve();
+      await resume.promise;
+    }
+    return contents;
+  }) as typeof read);
+  const pruning = appendCronRunLog(
+    file,
+    { ...entry, runId: "pruner" },
+    { maxBytes: 1, keepLines: 1 },
+  );
+  try {
+    await sampled.promise;
+    const peer = Bun.spawn(
+      [
+        process.execPath,
+        "-e",
+        `
+      import { spyOn } from "bun:test";
+      import * as fs from "node:fs/promises";
+      import { appendCronRunLog } from "./src/cron/run-log";
+      const path = process.argv[1];
+      const read = fs.readdir;
+      const probe = spyOn(fs, "readdir").mockImplementation((dir, ...args) => {
+        if (dir === path + ".lock") {
+          probe.mockRestore();
+          process.stdout.write("contended");
+        }
+        return read(dir, ...args);
+      });
+      await appendCronRunLog(path, { ts: 2, jobId: "shared", action: "finished", runId: "peer" });
+    `,
+        file,
+      ],
+      { stdout: "pipe", stderr: "pipe" },
+    );
+    try {
+      const boundary = await peer.stdout.getReader().read();
+      expect(new TextDecoder().decode(boundary.value)).toBe("contended");
+    } finally {
+      resume.resolve();
+      await pruning;
+      expect({
+        exit: await peer.exited,
+        stderr: await new Response(peer.stderr).text(),
+      }).toEqual({ exit: 0, stderr: "" });
+    }
+    expect((await readCronRunLogEntries(file)).map((e) => e.runId)).toEqual([
+      "pruner",
+      "peer",
+    ]);
+    expect(await original.readFile("utf8")).toContain('"runId":"old"');
+  } finally {
+    resume.resolve();
+    await pruning.catch(() => {});
+    await original.close();
+    pause.mockRestore();
+  }
+}, 30_000);

@@ -1,7 +1,7 @@
 import { isLocalAgentId } from "@/agent/agent-id";
 import { getBackend } from "@/backend";
 import type { ConversationCreateBody } from "@/backend/backend";
-import type { DequeuedBatch } from "@/queue/queue-runtime";
+import type { DequeuedBatch, QueueRuntime } from "@/queue/queue-runtime";
 import { debugWarn } from "@/utils/debug";
 import { TO_SUBSCRIBERS } from "@/websocket/listener/connection";
 import { ensureConversationQueueRuntime } from "@/websocket/listener/conversation-runtime";
@@ -34,11 +34,7 @@ import {
   releaseSchedulerLease,
   updateTask,
 } from "./cron-store";
-import type {
-  CronRunReason,
-  CronSchedulerScope,
-  CronTask,
-} from "./cron-task-data";
+import type { CronSchedulerScope, CronTask } from "./cron-task-data";
 import { cronMatchesTime, isValidCron } from "./parse-interval";
 import {
   type CronPromptTiming,
@@ -183,13 +179,22 @@ export async function handleInvalidRecurringTask(
   const error = getInvalidCronError(task.cron);
   if (hasReportedInvalidCron(task)) return true;
 
-  await updateTask(task.id, (current) => {
-    current.last_run_at = now.toISOString();
-    current.last_run_outcome = "failed";
-    current.last_run_reason = "invalid_cron";
-    current.last_run_error = error;
-    current.failed_count++;
-  });
+  const updated = await updateTask(
+    task.id,
+    (current) => {
+      current.last_run_at = now.toISOString();
+      current.last_run_outcome = "failed";
+      current.last_run_reason = "invalid_cron";
+      current.last_run_error = error;
+      current.failed_count++;
+    },
+    (current) =>
+      current.status === "active" &&
+      current.recurring &&
+      current.cron === task.cron &&
+      !hasReportedInvalidCron(current),
+  );
+  if (!updated) return false;
   await safeAppendCronRunLogForTask(task, {
     status: "error",
     outcome: "failed",
@@ -205,38 +210,43 @@ export async function handleMissedOneShot(
   now: Date,
 ): Promise<boolean> {
   if (task.recurring || !task.scheduled_for) return false;
-  const scheduledMs = new Date(task.scheduled_for).getTime();
-  const missThreshold = 5 * 60_000;
-  if (now.getTime() > scheduledMs + missThreshold && task.status === "active") {
-    const reason: CronRunReason =
-      task.last_run_outcome === "failed"
-        ? (task.last_run_reason ?? "scheduler_error")
+  if (
+    task.status !== "active" ||
+    now.getTime() <= Date.parse(task.scheduled_for) + 5 * 60_000
+  )
+    return false;
+  const updated = await updateTask(
+    task.id,
+    (t) => {
+      const failed = t.last_run_outcome === "failed";
+      t.last_run_reason = failed
+        ? (t.last_run_reason ?? "scheduler_error")
         : "scheduler_inactive";
-    const error =
-      task.last_run_outcome === "failed" ? task.last_run_error : null;
-    await updateTask(task.id, (t) => {
+      if (!failed) t.last_run_error = null;
       t.status = "missed";
       t.missed_at = now.toISOString();
-      t.last_run_at = now.toISOString();
+      t.last_run_at = t.missed_at;
       t.last_run_outcome = "missed";
-      t.last_run_reason = reason;
-      t.last_run_error = error ?? null;
-      t.last_missed_at = task.scheduled_for;
-      t.missed_count = (t.missed_count ?? 0) + 1;
-    });
-    await safeAppendCronRunLogForTask(task, {
-      status: "skipped",
-      outcome: "missed",
-      reason,
-      summary: "missed",
-      error: error ?? undefined,
-      runAtMs: now.getTime(),
-      scheduledFor: task.scheduled_for,
-      missedCount: 1,
-    });
-    return true;
-  }
-  return false;
+      t.last_missed_at = t.scheduled_for;
+      t.missed_count++;
+    },
+    (t) =>
+      !t.recurring &&
+      t.status === "active" &&
+      t.scheduled_for === task.scheduled_for,
+  );
+  if (!updated) return false;
+  await safeAppendCronRunLogForTask(updated, {
+    status: "skipped",
+    outcome: "missed",
+    reason: updated.last_run_reason ?? "scheduler_inactive",
+    summary: "missed",
+    error: updated.last_run_error ?? undefined,
+    runAtMs: now.getTime(),
+    scheduledFor: updated.scheduled_for,
+    missedCount: 1,
+  });
+  return true;
 }
 
 export async function handleTaskPreflight(
@@ -268,7 +278,7 @@ function createContext(
     heartbeat: undefined as Promise<boolean> | undefined,
   };
   const listener = getActiveRuntime();
-  const queueItems = new Map<string, string>();
+  const queueItems = new Map<string, { queue: QueueRuntime; id: string }>();
   const fire: ReturnType<typeof createCronFire<CronTurnStart>> =
     createCronFire<CronTurnStart>({
       log: opts.cronOccurrenceLog,
@@ -319,9 +329,10 @@ function createContext(
             { preserveExisting: true },
           );
           if (item) {
-            queueItems.set(row.id, item.id);
-            if (opts.cronOccurrenceLog)
-              active.startCronOccurrences = fire.started;
+            queueItems.set(row.id, {
+              queue: runtime.queueRuntime,
+              id: item.id,
+            });
             return true;
           }
           error = "queue buffer limit";
@@ -342,8 +353,13 @@ function createContext(
         });
         return false;
       },
+      withdraw(row) {
+        const item = queueItems.get(row.id);
+        item?.queue.withdrawItem(item.id);
+        queueItems.delete(row.id);
+      },
       projected(row, task) {
-        const id = queueItems.get(row.id);
+        const id = queueItems.get(row.id)?.id;
         queueItems.delete(row.id);
         if (
           !listener ||
@@ -382,6 +398,9 @@ function createContext(
         });
       },
     });
+  if (listener && opts.cronOccurrenceLog) {
+    listener.cronOccurrences = fire;
+  }
   return { state, scope, fire, socket, opts };
 }
 
@@ -510,7 +529,12 @@ async function tick(ctx: Scheduler): Promise<void> {
         !taskMatchesCronSchedulerScope(task, scope)
       )
         continue;
-      if (!task.recurring && claimed.has(task.id)) continue;
+      const intended = getIntendedCronOccurrence(task, matched);
+      if (
+        !task.recurring &&
+        claimed.has(cronOccurrenceId(task.id, intended, "automatic"))
+      )
+        continue;
       if (await handleTaskPreflight(task, matched)) {
         if (task.recurring && !hasReportedInvalidCron(task))
           emitCronsUpdated(ctx.socket, task);
@@ -518,7 +542,6 @@ async function tick(ctx: Scheduler): Promise<void> {
       }
       if (state.fired.has(task.id) || !shouldFireTask(task, matched)) continue;
       state.fired.add(task.id);
-      const intended = getIntendedCronOccurrence(task, matched);
       if (!task.recurring || task.jitter_offset_ms <= 0) {
         due.push(prepare(task, intended, "automatic"));
       } else {

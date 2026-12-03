@@ -53,11 +53,11 @@ export async function editCronStore<T>(
   edit: (draft: CronDraft, publish: () => Promise<void>) => T | Promise<T>,
 ): Promise<T> {
   const path = getCronFilePath();
-  return withCronLock(dirname(path), async () => {
+  return withCronLock(dirname(path), async (lock) => {
     const draft = { data: await readCronFile(path), changed: false };
     const publish = async () => {
       if (!draft.changed) return;
-      await publishFile(path, JSON.stringify(draft.data, null, 2));
+      await publishFile(path, JSON.stringify(draft.data, null, 2), 0o600, lock);
       draft.changed = false;
     };
     const result = await edit(draft, publish);
@@ -81,6 +81,13 @@ async function leases(data: CronFileData) {
   return leaseRules(
     (owner): owner is SchedulerOwner => !!owner && live.has(owner),
   );
+}
+
+export async function hasLiveSchedulerOwner(
+  data: CronFileData,
+  scope: "local" | "cloud",
+) {
+  return (await leases(data)).hasLiveSchedulerOwner(data, scope);
 }
 
 async function schedulerOwner(token: string): Promise<SchedulerOwner> {
@@ -161,8 +168,12 @@ export function deleteTask(id: string) {
 export function deleteAllTasks(agentId: string) {
   return editCronStore((draft) => removeAgentTasks(draft, agentId));
 }
-export function updateTask(id: string, edit: (task: CronTask) => void) {
-  return editCronStore((draft) => editTask(draft, id, edit));
+export function updateTask(
+  id: string,
+  edit: (task: CronTask) => void,
+  matches?: (task: CronTask) => boolean,
+) {
+  return editCronStore((draft) => editTask(draft, id, edit, matches));
 }
 export function pauseTask(id: string) {
   return editCronStore((draft) => pauseSchedule(draft, id));

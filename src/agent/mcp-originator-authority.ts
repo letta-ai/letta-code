@@ -1,5 +1,9 @@
 import { stat } from "node:fs/promises";
-import { acquireDurableFileLock } from "@/utils/durable-lock-async";
+import { dirname } from "node:path";
+import {
+  acquireDurableFileLock,
+  syncDirectoryAncestors,
+} from "@/utils/durable-lock-async";
 import {
   type AuthorityRecord,
   authorityPersistentPath,
@@ -51,6 +55,14 @@ type Admission = {
   resolve: (value: McpOriginatorAdmission) => void;
 };
 
+type RetryClock = (retry: () => Promise<void>, delay: number) => () => void;
+
+const scheduleRetry: RetryClock = (retry, delay) => {
+  const timer = setTimeout(retry, delay);
+  timer.unref();
+  return () => clearTimeout(timer);
+};
+
 function createAuthority(path: string | null) {
   return {
     path,
@@ -58,8 +70,11 @@ function createAuthority(path: string | null) {
     log: memoryLog(),
     stamp: undefined as string | undefined,
     refreshing: undefined as Promise<void> | undefined,
+    nextRefresh: undefined as Promise<void> | undefined,
+    directorySynced: false,
     writing: false,
-    retry: undefined as ReturnType<typeof setTimeout> | undefined,
+    retryClock: scheduleRetry,
+    cancelRetry: undefined as (() => void) | undefined,
     retryMs: 1000,
     queue: [] as Admission[],
   };
@@ -88,10 +103,12 @@ function mergeSnapshot(state: Authority, disk: Map<string, AuthorityRecord>) {
   return disk;
 }
 
-async function refreshIfStale(state: Authority): Promise<void> {
+function refreshIfStale(state: Authority): Promise<void> {
   const path = state.path;
-  if (!path) return;
-  state.refreshing ??= (async () => {
+  if (!path) return Promise.resolve();
+  if (state.nextRefresh) return state.nextRefresh;
+  const observe = async () => {
+    state.nextRefresh = undefined;
     let stamp = "absent";
     try {
       const s = await stat(path, { bigint: true });
@@ -103,10 +120,13 @@ async function refreshIfStale(state: Authority): Promise<void> {
     const disk = await readAuthorityRecords(path);
     state.records = mergeSnapshot(state, disk);
     state.stamp = stamp;
-  })().finally(() => {
-    state.refreshing = undefined;
-  });
-  await state.refreshing;
+  };
+  const refresh = (state.refreshing ?? Promise.resolve()).then(
+    observe,
+    observe,
+  );
+  state.refreshing = state.nextRefresh = refresh;
+  return refresh;
 }
 
 function pending(state: Authority, id: string): boolean {
@@ -189,8 +209,13 @@ async function writeBatch(state: Authority): Promise<void> {
         }
         return { admitted: true };
       });
-      if (changed && state.path)
+      if (changed && state.path) {
+        if (!state.directorySynced) {
+          await syncDirectoryAncestors(dirname(state.path));
+          state.directorySynced = true;
+        }
         await writeAuthorityRecords(state.path, records);
+      }
       state.records = mergeSnapshot(state, records);
     } finally {
       await release?.();
@@ -229,16 +254,15 @@ function publish(
       } finally {
         state.writing = false;
         if (state !== current || !state.log.pending().size) {
-          clearTimeout(state.retry);
-          state.retry = undefined;
+          state.cancelRetry?.();
+          state.cancelRetry = undefined;
           state.retryMs = 1000;
-        } else if (!state.retry) {
-          state.retry = setTimeout(() => {
-            state.retry = undefined;
+        } else if (!state.cancelRetry) {
+          state.cancelRetry = state.retryClock(async () => {
+            state.cancelRetry = undefined;
             if (state === current && state.log.pending().size)
-              void publish(state);
+              await publish(state);
           }, state.retryMs);
-          state.retry.unref();
           state.retryMs = Math.min(state.retryMs * 2, 60_000);
         }
       }
@@ -351,7 +375,12 @@ export function configureMcpOriginatorAuthorityTtlForTests(
   recordTtlMs = ttlMs ?? AUTHORITY_RECORD_TTL_MS;
 }
 
+export function configureOriginatorRetryClockForTests(clock: RetryClock): void {
+  authority().retryClock = clock;
+}
+
 export function resetMcpOriginatorAuthority(): void {
+  current.cancelRetry?.();
   current = createAuthority(authorityPersistentPath());
   recordTtlMs = AUTHORITY_RECORD_TTL_MS;
 }

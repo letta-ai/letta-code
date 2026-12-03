@@ -3,8 +3,10 @@ import {
   closeSync,
   existsSync,
   fsyncSync,
+  linkSync,
   mkdirSync,
   openSync,
+  readdirSync,
   readFileSync,
   renameSync,
   rmdirSync,
@@ -65,6 +67,7 @@ export {
 import {
   CRON_LOCK_NAME,
   type CronLockOwner,
+  isCronLockPayload,
   OWNER_FILE,
   STALE_AGE_MS,
 } from "./cron-lock";
@@ -92,28 +95,51 @@ export function readCronFile(): CronFileData {
   }
 }
 
-function writeCronFile(data: CronFileData): void {
-  const path = getCronFilePath();
-  const dir = getLettaDir();
-  if (!existsSync(dir)) {
-    mkdirSync(dir, { recursive: true });
+function syncDirectory(dir: string): void {
+  if (process.platform === "win32") return;
+  const fd = openSync(dir, "r");
+  try {
+    fsyncSync(fd);
+  } catch (error) {
+    if (
+      !["EINVAL", "ENOTSUP", "EOPNOTSUPP"].includes(
+        (error as NodeJS.ErrnoException).code ?? "",
+      )
+    )
+      throw error;
+  } finally {
+    closeSync(fd);
   }
-  const tmp = `${path}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2), { flush: true });
-  renameSync(tmp, path);
 }
 
-function readLockOwner(lockDir: string): CronLockOwner | null {
+function writeCronFile(
+  data: CronFileData,
+  lock: ReturnType<typeof acquireCronLock>,
+): void {
+  const path = getCronFilePath();
+  const tmp = join(lock.directory, `crons.json.${randomUUID()}.tmp`);
+  try {
+    writeFileSync(tmp, JSON.stringify(data, null, 2), {
+      flag: "wx",
+      flush: true,
+    });
+    lock.assertOwner();
+    renameSync(tmp, path);
+    syncDirectory(dirname(path));
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+function readLockOwner(lockDir: string): CronLockOwner | null | undefined {
   try {
     const raw = readFileSync(join(lockDir, OWNER_FILE), "utf-8");
     return JSON.parse(raw) as CronLockOwner;
-  } catch {
-    return null;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    if (error instanceof SyntaxError) return null;
+    throw error;
   }
-}
-
-function writeLockOwner(lockDir: string, owner: CronLockOwner): void {
-  writeFileSync(join(lockDir, OWNER_FILE), JSON.stringify(owner));
 }
 
 function reapStaleLock(lock: string): boolean {
@@ -125,6 +151,11 @@ function reapStaleLock(lock: string): boolean {
     (prior && isProcessAlive(prior.pid, prior))
   )
     return false;
+  if (prior === undefined) {
+    rmdirSync(lock);
+    syncDirectory(dirname(lock));
+    return true;
+  }
   const retired = `${lock}.stale-${observed.dev}-${observed.ino}`;
   const pin = `.reap-${randomUUID()}`;
   writeFileSync(join(lock, pin), "", { flag: "wx" });
@@ -137,15 +168,10 @@ function reapStaleLock(lock: string): boolean {
     )
       return false;
     renameSync(lock, retired);
-    if (process.platform !== "win32") {
-      const fd = openSync(dirname(lock), "r");
-      try {
-        fsyncSync(fd);
-      } finally {
-        closeSync(fd);
-      }
+    syncDirectory(dirname(lock));
+    for (const name of readdirSync(retired).filter(isCronLockPayload)) {
+      rmSync(join(retired, name), { force: true });
     }
-    rmSync(join(retired, OWNER_FILE), { force: true });
     return true;
   } finally {
     for (const dir of [lock, retired]) rmSync(join(dir, pin), { force: true });
@@ -159,36 +185,52 @@ export interface LockHandle {
   release(): void;
 }
 
-export function acquireLock(): LockHandle {
-  const lockDir = getLockDirPath();
+function acquireCronLock() {
+  const lock = getLockDirPath();
+  const dir = dirname(lock);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
   const deadline = Date.now() + LOCK_TIMEOUT_MS;
-  const token = randomBytes(4).toString("hex");
-
-  while (Date.now() < deadline) {
-    try {
-      mkdirSync(lockDir, { recursive: false });
-      const owner: CronLockOwner = {
-        pid: process.pid,
-        token,
-        acquired_at: Date.now(),
-        ...captureProcessIdentity(process.pid),
-      };
-      writeLockOwner(lockDir, owner);
-      return {
-        release() {
-          try {
-            const current = readLockOwner(lockDir);
-            if (current && current.token === token) {
-              rmSync(lockDir, { recursive: true, force: true });
-            }
-          } catch {}
-        },
-      };
-    } catch (err: unknown) {
-      const code = (err as NodeJS.ErrnoException).code;
-      if (code === "EEXIST") {
+  const token = randomUUID();
+  const candidate = `${lock}.owner-${token}`;
+  const identity: CronLockOwner = {
+    pid: process.pid,
+    token,
+    acquired_at: Date.now(),
+    ...captureProcessIdentity(process.pid),
+  };
+  const handle = {
+    directory: lock,
+    assertOwner() {
+      if (readLockOwner(lock)?.token !== token)
+        throw new Error("Cron lock ownership changed");
+    },
+    release() {
+      if (readLockOwner(lock)?.token !== token) return;
+      const released = `${lock}.released-${token}`;
+      renameSync(lock, released);
+      syncDirectory(dir);
+      rmSync(released, { recursive: true, force: true });
+    },
+  };
+  try {
+    writeFileSync(candidate, JSON.stringify(identity), {
+      flag: "wx",
+      mode: 0o600,
+      flush: true,
+    });
+    while (Date.now() < deadline) {
+      try {
+        mkdirSync(lock, { mode: 0o700 });
+        linkSync(candidate, join(lock, OWNER_FILE));
+      } catch (error) {
+        if (
+          !["EEXIST", "ENOENT"].includes(
+            (error as NodeJS.ErrnoException).code ?? "",
+          )
+        )
+          throw error;
         try {
-          if (reapStaleLock(lockDir)) continue;
+          if (reapStaleLock(lock)) continue;
         } catch (error) {
           if (
             !["ENOENT", "ENOTEMPTY", "EEXIST", "EPERM"].includes(
@@ -201,41 +243,60 @@ export function acquireLock(): LockHandle {
           LOCK_RETRY_MS + Math.random() * LOCK_RETRY_MS,
           deadline - Date.now(),
         );
-        if (sleepMs > 0) {
+        if (sleepMs > 0)
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs);
-        }
         continue;
       }
-      throw err;
+      try {
+        syncDirectory(lock);
+        syncDirectory(dir);
+        handle.assertOwner();
+        return handle;
+      } catch (error) {
+        handle.release();
+        throw error;
+      }
     }
+    throw new Error("Failed to acquire crons.lock — timed out after 5s");
+  } finally {
+    try {
+      rmSync(candidate, { force: true, maxRetries: 3 });
+    } catch {}
   }
-
-  throw new Error("Failed to acquire crons.lock — timed out after 5s");
 }
 
-export function withLock<T>(fn: () => T): T {
-  const lock = acquireLock();
+export function acquireLock(): LockHandle {
+  return { release: acquireCronLock().release };
+}
+
+function withOwnedLock<T>(
+  fn: (lock: ReturnType<typeof acquireCronLock>) => T,
+): T {
+  const lock = acquireCronLock();
   try {
-    return fn();
+    return fn(lock);
   } finally {
     lock.release();
   }
 }
 
+export function withLock<T>(fn: () => T): T {
+  return withOwnedLock(() => fn());
+}
+
 function editCronFile<T>(edit: (draft: CronDraft) => T): T {
-  return withLock(() => {
+  return withOwnedLock((lock) => {
     const draft = { data: readCronFile(), changed: false };
     const result = edit(draft);
-    if (draft.changed) writeCronFile(draft.data);
+    if (draft.changed) writeCronFile(draft.data, lock);
     return result;
   });
 }
 
 export function addTask(input: AddTaskInput): AddTaskResult {
-  return withLock(() => {
-    const data = readCronFile();
-    const task = insertTask({ data, changed: false }, input);
-    writeCronFile(data);
+  return editCronFile((draft) => {
+    const data = draft.data;
+    const task = insertTask(draft, input);
     let warning: string | undefined;
     if (
       !hasLiveSchedulerOwner(

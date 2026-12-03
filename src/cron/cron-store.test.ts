@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -18,11 +19,14 @@ import {
 import {
   addTask,
   claimSchedulerLease,
+  editCronStore,
   getTask,
   refreshSchedulerLease,
   releaseSchedulerLease,
   updateTask,
 } from "./cron-store";
+
+import { fireShadowCronTask } from "./shadow-scheduler";
 
 const previous = process.env.LETTA_HOME;
 let root: string;
@@ -139,4 +143,80 @@ test("a scoped heartbeat ignores a held writer lock and repairs a stripped scope
   });
   await releaseSchedulerLease(lease.token, "cloud");
   expect(readSync().scheduler_owner).toBeNull();
+});
+
+test("an empty stale directory filled by a live owner at the removal boundary is preserved", async () => {
+  const lock = join(root, CRON_LOCK_NAME);
+  const live = { pid: process.pid, token: "live", acquired_at: Date.now() };
+  await mkdir(lock);
+  await fs.utimes(lock, 1, 1);
+  await reapStaleCronLock(lock, () =>
+    writeFile(join(lock, OWNER_FILE), JSON.stringify(live), { flag: "wx" }),
+  );
+  expect(JSON.parse(await readFile(join(lock, OWNER_FILE), "utf8"))).toEqual(
+    live,
+  );
+});
+
+test("a displaced async writer cannot publish its staged file after the ownership check", async () => {
+  const { task } = await addTask(input);
+  const lock = join(root, CRON_LOCK_NAME);
+  const prepared = Promise.withResolvers<void>();
+  const proceed = Promise.withResolvers<void>();
+  const original = fs.rename;
+  const renames = spyOn(fs, "rename").mockImplementation(async (from, to) => {
+    if (to === getCronFilePath()) {
+      prepared.resolve();
+      await proceed.promise;
+    }
+    return original(from, to);
+  });
+  const stale = updateTask(task.id, (current) => {
+    current.name = "stale draft";
+  });
+  try {
+    await prepared.promise;
+    await original(lock, join(root, "displaced"));
+    updateSync(task.id, (current) => {
+      current.name = "new owner";
+    });
+    proceed.resolve();
+    await expect(stale).rejects.toThrow();
+    expect((await getTask(task.id))?.name).toBe("new owner");
+  } finally {
+    proceed.resolve();
+    renames.mockRestore();
+    await stale.catch(() => {});
+  }
+});
+
+test("a TUI fire waits for an in-process writer and rechecks the schedule it published", async () => {
+  const due = new Date();
+  const { task } = await addTask({
+    ...input,
+    recurring: false,
+    scheduled_for: due,
+  });
+  const held = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const writer = editCronStore(async (draft) => {
+    const current = draft.data.tasks[0];
+    if (!current) throw new Error("Missing task");
+    held.resolve();
+    await resume.promise;
+    current.status = "paused";
+    draft.changed = true;
+  });
+  await held.promise;
+  let enqueued = 0;
+  const shadow = fireShadowCronTask(task.id, due, () => {
+    enqueued++;
+  });
+  resume.resolve();
+  await Promise.all([writer, shadow]);
+  expect(enqueued).toBe(0);
+  expect(await getTask(task.id)).toMatchObject({
+    status: "paused",
+    fire_count: 0,
+  });
 });

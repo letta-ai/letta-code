@@ -13,6 +13,7 @@ import {
   getMcpOriginatorToken,
 } from "@/agent/mcp-originator-tokens";
 import { clearExternalTools } from "@/tools/manager";
+import { acquireDurableFileLock } from "@/utils/durable-lock-async";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -130,6 +131,54 @@ describe("pre-commit originator admission gate", () => {
       },
     });
   }
+
+  test("a delayed stamped message keeps its place ahead of an unstamped message in the same scope", async () => {
+    const root = mkdtempSync(join(tmpdir(), "listener-admission-order-"));
+    const path = join(root, "authority.json");
+    configureMcpOriginatorAuthorityPersistenceForTests(path);
+    const release = await acquireDurableFileLock(path);
+    const listener = createRuntime();
+    const handle = makeHandlerHarness(listener, new MockSocket(), () => {});
+    const local = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
+    const neighbor = getOrCreateScopedRuntime(listener, "agent-1", "conv-2");
+    subscribeListenerConnection(listener, "conn-test", {
+      agent_id: "agent-1",
+      conversation_id: "conv-2",
+    });
+    const pump = Promise.withResolvers<void>();
+    local.messageQueue = neighbor.messageQueue = pump.promise;
+    const frame = (id: string, conversation: string, stamped = false) =>
+      Buffer.from(
+        JSON.stringify({
+          type: "input",
+          request_id: id,
+          runtime: { agent_id: "agent-1", conversation_id: conversation },
+          ...(stamped ? { super_run_id: "ordered-run" } : {}),
+          payload: {
+            kind: "create_message",
+            messages: [{ role: "user", content: id, client_message_id: id }],
+          },
+        }),
+      );
+    const first = handle(frame("first", "conv-1", true));
+    const second = handle(frame("second", "conv-1"));
+    try {
+      await handle(frame("neighbor", "conv-2"));
+      expect(
+        neighbor.queueRuntime.peek().map((item) => item.clientMessageId),
+      ).toEqual(["neighbor"]);
+      expect(local.queueRuntime.length).toBe(0);
+    } finally {
+      await release();
+      await Promise.all([first, second]);
+      pump.resolve();
+      rmSync(root, { recursive: true, force: true });
+    }
+    expect(
+      local.queueRuntime.peek().map((item) => item.clientMessageId),
+    ).toEqual(["first", "second"]);
+    await Promise.all([local.messageQueue, neighbor.messageQueue]);
+  });
 
   test("a retryable admission denial commits nothing and sends NO ack (redelivery retries the whole admission)", async () => {
     const root = mkdtempSync(join(tmpdir(), "letta-router-authority-"));

@@ -60,13 +60,17 @@ export function createQueuedTurnConsumer(params: {
     onConsumeQueuedTurn: async (queuedTurn: IncomingMessage) => {
       if (
         queuedTurn.cronOccurrenceIds &&
-        params.runtime.listener.startCronOccurrences
+        params.runtime.listener.cronOccurrences
       ) {
-        if (!lease)
+        if (!lease) {
+          params.runtime.listener.cronOccurrences.release(
+            queuedTurn.cronOccurrenceIds,
+          );
           throw new Error(
             "Cannot start a cron occurrence without a turn lease",
           );
-        await params.runtime.listener.startCronOccurrences(
+        }
+        await params.runtime.listener.cronOccurrences.started(
           queuedTurn.cronOccurrenceIds,
           { message: queuedTurn, runtime: params.runtime, lease },
         );

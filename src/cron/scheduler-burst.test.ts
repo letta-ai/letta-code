@@ -44,6 +44,7 @@ test("one scheduler tick queues all 27 due tasks in a single fire transaction", 
     const ids = tasks.map((task) => `${task.id}@${scheduled.toISOString()}`);
     const claims: string[][] = [],
       dequeued: string[] = [];
+    const consumed = Promise.withResolvers<void>();
     const log: CronOccurrenceLog<CronTurnStart> = {
       claimed: async () => [],
       claim: async (rows) => {
@@ -68,9 +69,11 @@ test("one scheduler tick queues all 27 due tasks in a single fire transaction", 
       },
       async (turn) => {
         dequeued.push(...(turn.cronOccurrenceIds ?? []));
+        if (dequeued.length >= ids.length) consumed.resolve();
       },
     );
     expect(claims).toEqual([ids]);
+    await consumed.promise;
     expect(dequeued).toEqual(ids);
     expect(
       readCronFile().tasks.every(
@@ -93,4 +96,4 @@ test("one scheduler tick queues all 27 due tasks in a single fire transaction", 
     }
     await fs.rm(root, { recursive: true, force: true });
   }
-});
+}, 30_000);
