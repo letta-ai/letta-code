@@ -457,6 +457,35 @@ test("a retired attachment is reclaimed after its durable cut while live rows, f
   expect(await readdir(next.values.directory)).toEqual([live.sha256]);
 });
 
+test("checkpoint releases the reserve and retries an ENOSPC during compaction", async () => {
+  const r = await root();
+  const full = Object.assign(new Error("snapshot full"), { code: "ENOSPC" });
+  let released = false;
+  const s = await start(r, {
+    releaseReserve: async (error) => {
+      expect(error).toBe(full);
+      expect(released).toBe(false);
+      released = true;
+      return true;
+    },
+  });
+  const finish = JournalLayout.prototype.finishCheckpoint;
+  const compact = spyOn(JournalLayout.prototype, "finishCheckpoint");
+  compact.mockImplementation(function (this: JournalLayout, cut) {
+    return released ? finish.call(this, cut) : Promise.reject(full);
+  });
+  try {
+    await s.durable(s.apply(0, [op("record", "data")]));
+    await s.checkpoint();
+    expect(released).toBe(true);
+    expect(compact).toHaveBeenCalledTimes(2);
+    await s.close();
+    expect((await start(r)).read("records", "record")?.value).toBe("data");
+  } finally {
+    compact.mockRestore();
+  }
+});
+
 test("checkpoint ENOSPC backs off while active commits and sealed recovery remain available", async () => {
   const r = await root();
   const s = await start(r);

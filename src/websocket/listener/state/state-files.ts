@@ -131,6 +131,18 @@ export async function optionalBytes(path: string): Promise<Buffer | undefined> {
   }
 }
 
+export async function retryOnFull<T>(
+  release: ((error: unknown) => Promise<boolean>) | undefined,
+  task: () => Promise<T>,
+): Promise<T> {
+  try {
+    return await task();
+  } catch (error) {
+    if (!hasCode(error, "ENOSPC") || !(await release?.(error))) throw error;
+    return task();
+  }
+}
+
 export async function writeAt(
   handle: FileHandle,
   bytes: Buffer,

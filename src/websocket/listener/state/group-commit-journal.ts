@@ -27,6 +27,7 @@ import {
   appendCommit,
   hasCode,
   redirtyFilePrefix,
+  retryOnFull,
   writeAt,
 } from "@/websocket/listener/state/state-files";
 
@@ -384,7 +385,9 @@ export class GroupCommitJournal {
     function* rows() {
       for (const table of tables.values()) yield* table.values();
     }
-    await this.layout.finishCheckpoint({ lsn: sealed.lsn, rows: rows() });
+    await retryOnFull(this.io.releaseReserve, () =>
+      this.layout.finishCheckpoint({ lsn: sealed.lsn, rows: rows() }),
+    );
   }
 
   private retryCheckpoint(): void {
@@ -413,7 +416,9 @@ export class GroupCommitJournal {
       reject: rotated.reject,
       run: async () => {
         try {
-          await this.layout.rotate(cut, this.offset, this.lease.owner.epoch);
+          await retryOnFull(this.io.releaseReserve, () =>
+            this.layout.rotate(cut, this.offset, this.lease.owner.epoch),
+          );
         } catch (error) {
           if (!hasCode(error, "ENOSPC")) throw error;
           rotated.reject(error);

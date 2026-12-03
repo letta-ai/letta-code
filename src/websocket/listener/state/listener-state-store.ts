@@ -16,8 +16,8 @@ import {
 } from "@/websocket/listener/state/journal-values";
 import { ProcessLease } from "@/websocket/listener/state/process-lease";
 import {
-  hasCode,
   listenerJournalDirectory,
+  retryOnFull,
 } from "@/websocket/listener/state/state-files";
 
 export interface StoreOptions {
@@ -26,18 +26,6 @@ export interface StoreOptions {
   leaseWaitMs?: number;
   initial?: (values: JournalValues) => Promise<StateOp[]>;
   io?: Partial<JournalIO>;
-}
-
-async function retryOnFull<T>(
-  release: JournalIO["releaseReserve"],
-  task: () => Promise<T>,
-): Promise<T> {
-  try {
-    return await task();
-  } catch (error) {
-    if (!hasCode(error, "ENOSPC") || !(await release?.(error))) throw error;
-    return task();
-  }
 }
 
 export class ListenerStateStore {
