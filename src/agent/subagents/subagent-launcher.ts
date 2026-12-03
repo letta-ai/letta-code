@@ -275,13 +275,10 @@ export function shouldLaunchThroughListener(options: {
   computer?: string;
   ephemeral?: boolean;
 }): boolean {
-  if (options.ephemeral) {
-    if (options.computer)
-      throw new Error(
-        "Ephemeral conversations cannot be routed to a Cloud computer",
-      );
-    return false;
-  }
+  if (options.ephemeral && options.computer)
+    throw new Error(
+      "Ephemeral conversations cannot be routed to a Cloud computer",
+    );
   if (options.launchProfile === "memory-subagent") {
     if (options.computer)
       throw new Error(

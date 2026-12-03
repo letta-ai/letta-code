@@ -7,13 +7,17 @@ export async function registerCodexRepositorySkills(
   if (scopedRoots.length === 0) return undefined;
   const roots = [...scopedRoots];
 
+  const register = () =>
+    setExtraRoots(roots).catch((error) => {
+      if (error?.code !== -32601) throw error;
+    });
   const revision = () => JSON.stringify(roots.map(cloudSkillDirectoryRevision));
   let registered = revision();
-  await setExtraRoots(roots);
+  await register();
   return async () => {
     const current = revision();
     if (current === registered) return;
-    await setExtraRoots(roots);
+    await register();
     registered = current;
   };
 }

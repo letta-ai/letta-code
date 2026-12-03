@@ -19,6 +19,7 @@ const addPermissionScript = join(
   "src",
   "skills",
   "builtin",
+  "letta",
   "self-configuration",
   "scripts",
   "add_permission.py",

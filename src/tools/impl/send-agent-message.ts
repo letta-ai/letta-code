@@ -41,6 +41,7 @@ import {
   type ExternalWorkerResumeEnvDependencies,
   parseExternalCodingAgentId,
   resolveExternalCodingAgentSecretEnv,
+  resolveExternalCodingAgentSkillRoots,
   scrubExternalWorkerResult,
 } from "./external-coding-agent";
 import { trackExternalFollowupCompletion } from "./external-coding-agent-task";
@@ -49,6 +50,7 @@ import {
   reportNativeSessionCaptureFailure,
   reserveNativeSessionCapture,
 } from "./native-session-capture";
+import { readNativeSessionOwner } from "./native-session-owner";
 import { sendOpenCodeMessage } from "./opencode-session";
 import { getNextTaskId } from "./process_manager";
 import { sendRemoteExternalCodingAgentMessage } from "./remote-external-coding-agent";
@@ -295,11 +297,22 @@ export async function send_agent_message(
             )
           : externalTarget.type === "cursor"
             ? await sendCursorMessage(
-                messageOptions,
+                {
+                  ...messageOptions,
+                  parentConversationId: parentScope.conversationId,
+                },
                 { ...process.env, ...secrets },
                 secrets,
               )
-            : await sendOpenCodeMessage(messageOptions);
+            : await sendOpenCodeMessage({
+                ...messageOptions,
+                skillRoots: resolveExternalCodingAgentSkillRoots(
+                  messageOptions.cwd,
+                  parentScope.agentId,
+                  undefined,
+                  deps.workerEnv?.env ?? process.env,
+                ),
+              });
         if (receipt.mode === "steered") {
           return {
             content: JSON.stringify({
@@ -351,6 +364,20 @@ export async function send_agent_message(
           throw error;
         }
       }
+      const cwd = getCurrentWorkingDirectory();
+      const owner = readNativeSessionOwner(
+        externalTarget.type === "codex" ? "codex" : "claude_code",
+        externalTarget.sessionId,
+      );
+      const skillRoots = resolveExternalCodingAgentSkillRoots(
+        cwd,
+        parentScope.agentId,
+        owner?.agentId === parentScope.agentId
+          ? owner.cloudSkillRepositories
+          : undefined,
+        deps.workerEnv?.env ?? process.env,
+        externalTarget.type,
+      );
       const worker = await buildExternalWorkerResumeEnv(
         {
           parentAgentId: parentScope.agentId,
@@ -375,7 +402,8 @@ export async function send_agent_message(
               threadId: externalTarget.sessionId,
               prompt: args.message,
               parentAgentId: parentScope.agentId,
-              cwd: getCurrentWorkingDirectory(),
+              cwd,
+              skillRoots,
               mcpReminder: worker.mcpReminder,
               signal: args.signal,
               beforeStart: async () => {
@@ -466,7 +494,8 @@ export async function send_agent_message(
             sessionId: externalTarget.sessionId,
             prompt: args.message,
             parentAgentId: parentScope.agentId,
-            cwd: getCurrentWorkingDirectory(),
+            cwd,
+            skillRoots,
             mcpReminder: worker.mcpReminder,
             signal: args.signal,
             beforeStart: async () => {

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
+import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import { settingsManager } from "@/settings-manager";
 import {
   __resetCodexSessionsForTests,
@@ -22,6 +23,7 @@ test("refreshes only the scoped Codex skill roots before the next turn", async (
   const scratch = mkdtempSync(join(tmpdir(), "codex-scoped-skills-"));
   try {
     const fake = new FakeCodexTransport();
+    const shared = getSharedBuiltinSkillsDir();
     const target = join(scratch, "api", ".agents", "skills");
     const other = join(scratch, "web", ".agents", "skills");
     const memory = join(scratch, "memory", "skills");
@@ -30,14 +32,14 @@ test("refreshes only the scoped Codex skill roots before the next turn", async (
       prompt: "Work",
       parentAgentId: "p",
       cwd: scratch,
-      skillRoots: [target, memory],
+      skillRoots: [shared, target, memory],
     };
     const initial = await startCodexTurn(options, {
       createTransport: () => fake.transport(),
     });
     const [roots, thread] = fake.requests.slice(-3, -1);
     expect(roots?.method).toBe("skills/extraRoots/set");
-    expect(roots?.params).toEqual({ extraRoots: [target, memory] });
+    expect(roots?.params).toEqual({ extraRoots: [shared, target, memory] });
     expect(thread?.method).toBe("thread/start");
     fake.complete("initial done");
     await initial.completion;
@@ -61,7 +63,7 @@ test("refreshes only the scoped Codex skill roots before the next turn", async (
     });
     const [refresh, turn] = fake.requests.slice(-2);
     expect(refresh?.method).toBe("skills/extraRoots/set");
-    expect(refresh?.params).toEqual({ extraRoots: [target, memory] });
+    expect(refresh?.params).toEqual({ extraRoots: [shared, target, memory] });
     expect(turn?.method).toBe("turn/start");
     fake.complete("third done");
     await third.completion;

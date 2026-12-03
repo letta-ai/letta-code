@@ -20,6 +20,7 @@ const scriptsDir = join(
   "src",
   "skills",
   "builtin",
+  "letta",
   "initializing-memory",
   "scripts",
 );

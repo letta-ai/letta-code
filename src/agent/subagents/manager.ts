@@ -52,7 +52,7 @@ import {
   resolveEffectiveAgentId,
   shouldRunSubagentEphemerally,
 } from "./ephemeral-subagent";
-import { launchAgentBackedListenerSubagent } from "./listener-subagent-launch";
+import { launchSameComputerListenerSubagent } from "./listener-subagent-launch";
 import { allocateSubagentName } from "./names";
 import { collectRemoteTurnResult } from "./remote-turn-wait";
 import { NO_BASE_TOOL_SUBAGENT_TYPES } from "./subagent-conversation";
@@ -376,7 +376,7 @@ async function executeSubagent(
     if (cloudOptions)
       childEnv[SUBAGENT_CLOUD_OPTIONS_ENV] = JSON.stringify(cloudOptions);
 
-    const receipt = await launchAgentBackedListenerSubagent({
+    const receipt = await launchSameComputerListenerSubagent({
       backend: activeBackend,
       connectionId: childEnv[LISTENER_CONNECTION_ENV],
       environment,

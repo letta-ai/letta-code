@@ -26,6 +26,7 @@ test("queues a slow steer while retaining the lock and applying its late reply",
       if (typeof request.id !== "number") continue;
       switch (request.method) {
         case "initialize":
+        case "skills/extraRoots/set":
           reply(request.id, {});
           break;
         case "account/read":

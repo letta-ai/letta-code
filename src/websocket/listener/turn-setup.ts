@@ -11,6 +11,7 @@ import {
 } from "@/agent/context";
 import { loadPreloadedSkills } from "@/agent/preloaded-skills";
 import { INTERRUPT_RECOVERY_ALERT } from "@/agent/prompt-assets";
+import { lookupDetachedConversationParent } from "@/agent/subagents/ephemeral-subagent";
 import { getBackend } from "@/backend";
 import type { Line } from "@/cli/helpers/accumulator";
 import {
@@ -18,12 +19,16 @@ import {
   prependReminderPartsToContent,
 } from "@/reminders/engine";
 import { buildListenReminderContext } from "@/reminders/listen-context";
+import { syncReminderStateFromContextMessages } from "@/reminders/state";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import { replaceClientPreferences } from "@/tools/client-preferences";
+import { getExecutionContextById } from "@/tools/manager";
 import { prepareToolExecutionContextForScope } from "@/tools/toolset";
 import { debugWarn, isDebugEnabled } from "@/utils/debug";
+import { linkSecretsVault } from "@/utils/secrets-store";
 import { detectShellContext } from "@/utils/shell-context";
+import { linkVariablesVault } from "@/utils/variables-store";
 import { publishChannelRuntimeToolsForTurn } from "./channel-runtime-tools";
 import { resolveTurnExecutionConnectionId } from "./connection";
 import {
@@ -43,6 +48,7 @@ import {
 import type { ConversationPermissionModeState } from "./permission-mode";
 import { retryApprovalRecoveryRead } from "./recovery-read";
 import { hasInterruptedCacheForScope, markLocalTurnScope } from "./runtime";
+import { ensureSecretsHydratedForAgent } from "./secrets-sync";
 import { emitListenerTurnStart } from "./turn-events";
 import {
   createTurnInputState,
@@ -177,6 +183,30 @@ export async function prepareListenerTurn(params: {
     firstMessage.type === "approval" &&
     "approvals" in firstMessage;
   let cachedAgent: AgentState | null = null;
+  let cachedConversation:
+    | Awaited<ReturnType<ReturnType<typeof getBackend>["retrieveConversation"]>>
+    | undefined;
+  try {
+    if (conversationId !== "default") {
+      cachedConversation = await retryApprovalRecoveryRead(
+        () =>
+          getBackend().retrieveConversation(conversationId, {
+            query: { include_context_message_ids: true },
+          }),
+        () => {
+          if (isInterrupted()) throw new Error("Cancelled by user");
+        },
+        turnLease.signal,
+      );
+      if (isInterrupted()) return { kind: "interrupted" };
+      syncReminderStateFromContextMessages(
+        runtime.reminderState,
+        cachedConversation.in_context_message_ids,
+      );
+    }
+  } catch (error) {
+    debugWarn("listen", "Failed to refresh conversation context", error);
+  }
 
   if (!isApprovalMessage && agentId) {
     try {
@@ -184,6 +214,13 @@ export async function prepareListenerTurn(params: {
         cachedAgent = (await getBackend().retrieveAgent(agentId, {
           include: ["agent.tags"],
         })) as AgentState;
+        if (isInterrupted()) return { kind: "interrupted" };
+        if (conversationId === "default") {
+          syncReminderStateFromContextMessages(
+            runtime.reminderState,
+            cachedAgent.message_ids,
+          );
+        }
         const {
           ensureLettaCodeOriginTag,
           getMemoryPromptModeForAgent,
@@ -302,6 +339,8 @@ export async function prepareListenerTurn(params: {
           query: { include_context_message_ids: false },
         },
       );
+      if (isInterrupted()) return { kind: "interrupted" };
+      cachedConversation = conversation;
       overrideModel = conversation.model ?? undefined;
     } catch {}
   }
@@ -351,6 +390,18 @@ export async function prepareListenerTurn(params: {
       connectionId,
     );
   }
+  const executionSettings = runtime.executionSettings;
+  const parentAgentId =
+    agentId === null && executionSettings?.agent_role === "subagent"
+      ? await lookupDetachedConversationParent(conversationId, getBackend())
+      : undefined;
+  if (isInterrupted()) return { kind: "interrupted" };
+  if (parentAgentId) {
+    linkSecretsVault(conversationId, parentAgentId);
+    linkVariablesVault(conversationId, parentAgentId);
+    await ensureSecretsHydratedForAgent(runtime.listener, parentAgentId);
+    if (isInterrupted()) return { kind: "interrupted" };
+  }
   const preparedToolContext = await prepareToolExecutionContextForScope({
     readScopeState: (read) =>
       retryApprovalRecoveryRead(
@@ -381,8 +432,12 @@ export async function prepareListenerTurn(params: {
     skillSources: runtime.skillSources,
     bundledSkills: runtime.bundledSkills,
     workspaceSandbox: runtime.workspaceSandbox,
-    executionSettings: runtime.executionSettings,
+    executionSettings:
+      parentAgentId && executionSettings
+        ? { ...executionSettings, parent_agent_id: parentAgentId }
+        : executionSettings,
     cachedAgent,
+    cachedConversation,
     ...(agentId ? { modContext: createListenerAgentModContext(agentId) } : {}),
     modAdapters,
     shouldEnqueueBackground: captureNotificationWait(
@@ -393,6 +448,13 @@ export async function prepareListenerTurn(params: {
   });
   if (isInterrupted()) {
     return { kind: "interrupted" };
+  }
+
+  if (parentAgentId) {
+    const context = getExecutionContextById(
+      preparedToolContext.preparedToolContext.contextId,
+    );
+    if (context) context.runtimeContext.agentId = conversationId;
   }
 
   const availableSkills = (

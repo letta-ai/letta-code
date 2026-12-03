@@ -6,7 +6,9 @@ import { ACTING_USER_ID_ENV } from "@/agent/acting-user";
 import { getConversationId } from "@/agent/context";
 import { resolveScopedMemoryDir } from "@/agent/memory-filesystem";
 import { buildParentMemoryNote } from "@/agent/parent-memory-note";
+import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import type { SubagentConfig, SubagentResult } from "@/agent/subagents";
+import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { getCurrentSubagentDepth } from "@/agent/subagents/subagent-depth";
 import {
   spawnManagedWorkloadProcess,
@@ -40,7 +42,10 @@ import { runAntigravityTurn } from "./antigravity-session";
 import { runClaudeTurn } from "./claude-stream-session";
 import { CODEX_NOT_SIGNED_IN_ERROR, runCodexTurn } from "./codex-app-server";
 import { runCursorTurn } from "./cursor-session";
-import type { ExternalWorkerListeners } from "./external-tool-call";
+import {
+  type ExternalWorkerListeners,
+  modelOutputListeners,
+} from "./external-tool-call";
 import {
   captureNativeSession,
   type NativeSessionCaptureReservation,
@@ -86,6 +91,7 @@ export interface ExternalCodingAgentRunOptions extends ExternalWorkerListeners {
   mcpReminder?: string;
   signal?: AbortSignal;
   onStarted?: (agentId: string) => void;
+  lifecycle?: SubagentLifecycle;
 }
 
 export function resolveExternalCodingAgentSkillRoots(
@@ -105,11 +111,12 @@ export function resolveExternalCodingAgentSkillRoots(
       ? roots[0]
       : undefined);
   const memory = resolveScopedMemoryDir({ agentId: parentAgentId, env });
-  const skillRoots = repo
-    ? [join(repo, ".agents", "skills"), join(repo, ".skills")]
-    : [];
-  if (repo && type === "claude-code")
-    skillRoots.unshift(join(repo, ".claude", "skills"));
+  const skillRoots = [getSharedBuiltinSkillsDir()];
+  if (repo) {
+    if (type === "claude-code")
+      skillRoots.push(join(repo, ".claude", "skills"));
+    skillRoots.push(join(repo, ".agents", "skills"), join(repo, ".skills"));
+  }
   if (memory) {
     const skills = join(memory, "skills");
     if (statSync(skills, { throwIfNoEntry: false })?.isDirectory())
@@ -777,10 +784,9 @@ export async function runExternalCodingAgent(
             signal: options.signal,
             resumeThreadId: options.resumeSessionId,
             threadName: options.description,
-            onToolCall: options.onToolCall,
-            onText: options.onText,
-            onToolResult: options.onToolResult,
-            onReasoning: options.onReasoning,
+            ...modelOutputListeners(options, () =>
+              options.lifecycle?.handle({ type: "model_output" }),
+            ),
             beforeStart: async (threadId) => {
               if (scope && !captureReservation) {
                 if (!options.resumeSessionId) {
@@ -843,6 +849,8 @@ export async function runExternalCodingAgent(
             onText: options.onText,
             onToolResult: options.onToolResult,
             onReasoning: options.onReasoning,
+            lifecycle: options.lifecycle,
+            scrubText: (text) => scrubSecretsFromString(text, secretEnv),
           },
           { env },
         ),

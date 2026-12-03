@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { buildParentMemoryNote } from "@/agent/parent-memory-note";
+import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
@@ -38,10 +39,11 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
       LETTA_MEMORY_DIR: join(configDir, "other", "memory"),
     };
     const memory = getScopedMemoryFilesystemRoot("parent", { env });
+    const shared = getSharedBuiltinSkillsDir();
     mkdirSync(join(env.LETTA_MEMORY_DIR, "skills"), { recursive: true });
     expect(
       resolveExternalCodingAgentSkillRoots(cwd, "parent", [], env),
-    ).toEqual([]);
+    ).toEqual([shared]);
     mkdirSync(join(memory, "skills"), { recursive: true });
     expect(
       resolveExternalCodingAgentSkillRoots(
@@ -51,6 +53,7 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
         env,
       ),
     ).toEqual([
+      shared,
       join("/root/workspace", "api", ".agents", "skills"),
       join("/root/workspace", "api", ".skills"),
       join(memory, "skills"),
@@ -58,6 +61,7 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
     expect(
       resolveExternalCodingAgentSkillRoots(cwd, "parent", ["web", "api"], env),
     ).toEqual([
+      shared,
       join("/root/workspace", "api", ".agents", "skills"),
       join("/root/workspace", "api", ".skills"),
       join(memory, "skills"),
@@ -69,7 +73,7 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
         ["web", "api"],
         env,
       ),
-    ).toEqual([join(memory, "skills")]);
+    ).toEqual([shared, join(memory, "skills")]);
     expect(
       resolveExternalCodingAgentSkillRoots(
         cwd,
@@ -79,6 +83,7 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
         "claude-code",
       ),
     ).toEqual([
+      shared,
       join("/root/workspace", "api", ".claude", "skills"),
       join("/root/workspace", "api", ".agents", "skills"),
       join("/root/workspace", "api", ".skills"),
@@ -92,7 +97,7 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
         env,
         "claude-code",
       ),
-    ).toEqual([join(memory, "skills")]);
+    ).toEqual([shared, join(memory, "skills")]);
   } finally {
     rmSync(configDir, { recursive: true, force: true });
   }

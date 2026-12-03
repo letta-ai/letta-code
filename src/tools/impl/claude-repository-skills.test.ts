@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import { stageClaudeRepositorySkills } from "./claude-repository-skills";
 
 test("stages repository and memory roots even when their directory names match", async () => {
@@ -14,7 +15,13 @@ test("stages repository and memory roots even when their directory names match",
     );
     const file = join(scratch, "repo", ".skills");
     await writeFile(file, "");
-    const staged = await stageClaudeRepositorySkills([repo, file, memory]);
+    const shared = getSharedBuiltinSkillsDir();
+    const staged = await stageClaudeRepositorySkills([
+      shared,
+      repo,
+      file,
+      memory,
+    ]);
     try {
       expect(
         await Promise.all(
@@ -23,7 +30,7 @@ test("stages repository and memory roots even when their directory names match",
           ),
         ),
       ).toEqual(
-        await Promise.all([repo, memory].map((root) => realpath(root))),
+        await Promise.all([shared, repo, memory].map((root) => realpath(root))),
       );
     } finally {
       await staged.cleanup();
@@ -39,24 +46,26 @@ test.skipIf(process.platform === "win32")(
     const scratch = await mkdtemp(join(tmpdir(), "claude-late-repo-"));
     const repo = join(scratch, "repo");
     try {
+      const shared = getSharedBuiltinSkillsDir();
+      const memory = join(scratch, "memory", "skills");
+      const target = join(repo, ".agents", "skills");
+      await mkdir(memory, { recursive: true });
       const staged = await stageClaudeRepositorySkills([
-        join(repo, ".claude", "skills"),
-        join(repo, ".agents", "skills"),
+        shared,
+        target,
+        memory,
       ]);
       try {
-        const target = join(repo, ".agents", "skills");
         const links = staged.directories.map((dir) =>
           join(dir, ".claude", "skills"),
         );
-        expect(links).toHaveLength(2);
+        expect(links).toHaveLength(3);
         await mkdir(target, { recursive: true });
-        const resolved = await Promise.allSettled(
-          links.map((link) => realpath(link)),
+        expect(await Promise.all(links.map((link) => realpath(link)))).toEqual(
+          await Promise.all(
+            [shared, target, memory].map((root) => realpath(root)),
+          ),
         );
-        expect(resolved[1]).toEqual({
-          status: "fulfilled",
-          value: await realpath(target),
-        });
       } finally {
         await staged.cleanup();
       }
