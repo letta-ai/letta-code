@@ -1,12 +1,11 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import {
   isCoreMemoryPath,
   isProjectedMemoryPath,
   type LocalMemoryFormat,
 } from "@/agent/memory-format";
+import { execBounded } from "@/utils/bounded-process";
 import { parseFrontmatter } from "@/utils/frontmatter";
 import type { LocalAgentRecord } from "./local-types";
 
@@ -54,49 +53,54 @@ function labelFromPath(relativePath: string): string {
   return normalizePath(relativePath).replace(/\.md$/, "");
 }
 
-function gitOutput(memoryDir: string, args: string[]): string {
-  return execFileSync("git", args, {
-    cwd: memoryDir,
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
-    windowsHide: true,
-  });
-}
-
-export function getCommittedMemfsRevision(
+async function gitOutput(
   memoryDir: string,
-): string | undefined {
-  if (!existsSync(memoryDir)) return undefined;
+  args: string[],
+  signal?: AbortSignal,
+): Promise<string | undefined> {
   try {
-    const revision = gitOutput(memoryDir, [
-      "rev-parse",
-      "--verify",
-      "HEAD",
-    ]).trim();
-    return revision.length > 0 ? revision : undefined;
-  } catch {
+    const { stdout } = await execBounded("git", ["--git-dir=.git", ...args], {
+      cwd: memoryDir,
+      timeoutMs: 5_000,
+      maxBuffer: 1024 ** 2,
+      signal,
+    });
+    return stdout;
+  } catch (error) {
+    signal?.throwIfAborted();
+    if ((error as NodeJS.ErrnoException).code === "ETIMEDOUT") throw error;
     return undefined;
   }
 }
 
-function collectCommittedMemoryFiles(memoryDir: string): {
+export async function getCommittedMemfsRevision(
+  memoryDir: string,
+  signal?: AbortSignal,
+): Promise<string | undefined> {
+  const revision = await gitOutput(
+    memoryDir,
+    ["rev-parse", "--verify", "HEAD"],
+    signal,
+  );
+  return revision?.trim() || undefined;
+}
+
+async function collectCommittedMemoryFiles(memoryDir: string): Promise<{
   files: LocalMemoryFile[];
   format: LocalMemoryFormat;
   revision?: string;
-} {
-  const revision = getCommittedMemfsRevision(memoryDir);
+}> {
+  const signal = AbortSignal.timeout(30_000);
+  const revision = await getCommittedMemfsRevision(memoryDir, signal);
   if (!revision) return { files: [], format: "memfs-v1", revision };
 
   const files: LocalMemoryFile[] = [];
-  let paths: string[] = [];
-  try {
-    paths = gitOutput(memoryDir, ["ls-tree", "-r", "--name-only", "HEAD"])
-      .split("\n")
-      .map((path) => normalizePath(path.trim()))
-      .filter((path) => path.length > 0 && path.endsWith(".md"));
-  } catch {
-    return { files: [], format: "memfs-v1", revision };
-  }
+  const tree = await gitOutput(
+    memoryDir,
+    ["ls-tree", "-rz", "--name-only", revision],
+    signal,
+  );
+  const paths = tree?.split("\0").filter((path) => path.endsWith(".md")) ?? [];
 
   const format: LocalMemoryFormat = paths.includes("MEMORY.md")
     ? "memfs-v2"
@@ -118,19 +122,22 @@ function collectCommittedMemoryFiles(memoryDir: string): {
       });
       continue;
     }
-    try {
-      const raw = gitOutput(memoryDir, ["show", `HEAD:${relativePath}`]);
-      const { frontmatter, body } = parseFrontmatter(raw);
-      files.push({
-        relativePath,
-        label: labelFromPath(relativePath),
-        value: body,
-        description:
-          typeof frontmatter.description === "string"
-            ? frontmatter.description.trim()
-            : "",
-      });
-    } catch {}
+    const raw = await gitOutput(
+      memoryDir,
+      ["show", `${revision}:${relativePath}`],
+      signal,
+    );
+    if (raw === undefined) continue;
+    const { frontmatter, body } = parseFrontmatter(raw);
+    files.push({
+      relativePath,
+      label: labelFromPath(relativePath),
+      value: body,
+      description:
+        typeof frontmatter.description === "string"
+          ? frontmatter.description.trim()
+          : "",
+    });
   }
 
   return {
@@ -300,12 +307,13 @@ function renderSystemTree(files: LocalMemoryFile[]): string {
   return lines.join("\n");
 }
 
-function renderMemfsProjection(memoryDir: string): {
+async function renderMemfsProjection(memoryDir: string): Promise<{
   content: string;
   format: LocalMemoryFormat;
   revision?: string;
-} {
-  const { files, format, revision } = collectCommittedMemoryFiles(memoryDir);
+}> {
+  const { files, format, revision } =
+    await collectCommittedMemoryFiles(memoryDir);
   if (files.length === 0) return { content: "", format, revision };
   if (format === "memfs-v2") {
     return { content: renderRootMemoryProjection(files), format, revision };
@@ -427,16 +435,16 @@ export function appendAvailableSkillsBlock(
   return `${systemPrompt.trimEnd()}\n\n${skillsBlock.trimStart()}`;
 }
 
-export function compileLocalSystemPrompt(
+export async function compileLocalSystemPrompt(
   options: CompileLocalSystemPromptOptions,
-): LocalCompiledSystemPrompt {
+): Promise<LocalCompiledSystemPrompt> {
   const compiledAt = options.now ?? new Date();
   const memoryDir =
     options.memoryDir ?? getScopedMemoryFilesystemRoot(options.agent.id);
   const memfs =
     options.includeMemfs === false
       ? { content: "", format: undefined, revision: undefined }
-      : renderMemfsProjection(memoryDir);
+      : await renderMemfsProjection(memoryDir);
   const metadata =
     memfs.format === "memfs-v2"
       ? ""

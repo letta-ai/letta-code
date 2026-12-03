@@ -1,4 +1,3 @@
-import { execFile as execFileCb } from "node:child_process";
 import {
   existsSync,
   mkdirSync,
@@ -9,7 +8,6 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import { promisify } from "node:util";
 import {
   GIT_MEMORY_ENABLED_TAG,
   LETTA_CODE_ORIGIN_TAG,
@@ -18,6 +16,7 @@ import { getBackend } from "@/backend";
 import { isCloudServerUrl } from "@/backend/api/server-url";
 import { memoryNameFromPath } from "@/backend/local/initial-memory";
 import { settingsManager } from "@/settings-manager";
+import { execBounded } from "@/utils/bounded-process";
 import type { CreateAgentOptions } from "./create";
 import { getDefaultMemoryBlocks, parseMdxFrontmatter } from "./memory";
 import {
@@ -44,8 +43,6 @@ import {
   serializeFrontmatter,
 } from "./personality-presets";
 
-const execFile = promisify(execFileCb);
-
 const PRIMARY_PERSONA_RELATIVE_PATH = "system/persona.md";
 const LEGACY_PERSONA_RELATIVE_PATH = "memory/system/persona.md";
 const PRIMARY_HUMAN_RELATIVE_PATH = "system/human.md";
@@ -71,15 +68,15 @@ function ensureTrailingNewline(content: string): string {
   return `${content.trimEnd()}\n`;
 }
 
-function getMemoryFileRelativePathForRepo(
+async function getMemoryFileRelativePathForRepo(
   repoDir: string,
   rootRelativePath: string,
   primaryRelativePath: string,
   legacyRelativePath: string,
-): string {
+): Promise<string> {
   if (
     existsSync(join(repoDir, rootRelativePath)) ||
-    hasRootMemoryMarker(repoDir)
+    (await hasRootMemoryMarker(repoDir))
   ) {
     return rootRelativePath;
   }
@@ -101,7 +98,7 @@ function getMemoryFileRelativePathForRepo(
   return primaryRelativePath;
 }
 
-function getPersonaRelativePathForRepo(repoDir: string): string {
+function getPersonaRelativePathForRepo(repoDir: string): Promise<string> {
   return getMemoryFileRelativePathForRepo(
     repoDir,
     ROOT_PERSONA_RELATIVE_PATH,
@@ -110,7 +107,7 @@ function getPersonaRelativePathForRepo(repoDir: string): string {
   );
 }
 
-function getHumanRelativePathForRepo(repoDir: string): string {
+function getHumanRelativePathForRepo(repoDir: string): Promise<string> {
   return getMemoryFileRelativePathForRepo(
     repoDir,
     ROOT_HUMAN_RELATIVE_PATH,
@@ -404,10 +401,10 @@ async function undoPersonalityFiles(
     } catch {}
   }
   try {
-    await execFile(
+    await execBounded(
       "git",
       ["reset", "-q", "--", ...undoLog.map((entry) => entry.absolutePath)],
-      { cwd: repoDir, timeout: 10_000, windowsHide: true },
+      { cwd: repoDir, timeoutMs: 10_000 },
     );
   } catch {}
 }
@@ -426,10 +423,9 @@ export async function applyPersonalityToMemory(
     ? getScopedMemoryFilesystemRoot(params.agentId)
     : getMemoryRepoDir(params.agentId);
 
-  const statusResult = await execFile("git", ["status", "--porcelain"], {
+  const statusResult = await execBounded("git", ["status", "--porcelain"], {
     cwd: repoDir,
-    timeout: 10_000,
-    windowsHide: true,
+    timeoutMs: 10_000,
   });
   if (statusResult.stdout?.toString().trim()) {
     throw new Error(
@@ -441,8 +437,8 @@ export async function applyPersonalityToMemory(
     await pullMemory(params.agentId);
   }
 
-  const personaRelativePath = getPersonaRelativePathForRepo(repoDir);
-  const humanRelativePath = getHumanRelativePathForRepo(repoDir);
+  const personaRelativePath = await getPersonaRelativePathForRepo(repoDir);
+  const humanRelativePath = await getHumanRelativePathForRepo(repoDir);
   const personaPath = join(repoDir, personaRelativePath);
   const humanPath = join(repoDir, humanRelativePath);
 

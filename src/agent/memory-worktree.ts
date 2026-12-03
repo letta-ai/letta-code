@@ -408,7 +408,9 @@ export async function landMemoryWorktreeUnlocked(
       ? createdMergeCommit
       : options.validate !== false;
   if (shouldValidate) {
-    const validation = validateMemoryConstraintsHead(worktree.worktreeDir);
+    const validation = await validateMemoryConstraintsHead(
+      worktree.worktreeDir,
+    );
     if (!validation.valid) {
       if (shouldCleanupOnFailure) {
         await cleanupMemoryWorktree(worktree, { force: true });

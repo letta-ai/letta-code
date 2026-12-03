@@ -183,14 +183,12 @@ export async function checkDiskSpaceNow(
       }
     }
     cache.sample = sample;
-    const reserveReleased = updateDiskReserve(sample);
     const level = alertLevel(sample);
-    if (level <= pushedLevel) {
-      if (level === 0) pushedLevel = 0;
-      return null;
-    }
+    if (level === 0) pushedLevel = 0;
+    const released = await updateDiskReserve(sample);
+    if (level <= pushedLevel) return null;
     pushedLevel = level;
-    return reserveReleased ? null : formatLowDiskSpaceReminder(sample);
+    return released ? null : formatLowDiskSpaceReminder(sample);
   } catch {
     return null;
   }
