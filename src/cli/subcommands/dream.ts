@@ -2,6 +2,10 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import dreamBudgetPrompt from "@/cli/subcommands/dream/dream-budget-prompt.md";
 import dreamPrompt from "@/cli/subcommands/dream/dream-prompt.md";
+import {
+  DREAM_HEADLESS_FLAGS,
+  parseDreamOptions,
+} from "@/cli/subcommands/dream-args";
 
 const DREAM_USAGE = `Usage: letta dream <trajectories-dir> [options]
 
@@ -33,18 +37,9 @@ export function expandDreamCommand(args: string[]): string[] {
     console.log(DREAM_USAGE);
     process.exit(dir === "-h" || dir === "--help" ? 0 : 1);
   }
-  let budget: string | undefined;
-  const rest: string[] = [];
-  for (let i = 0; i < options.length; i++) {
-    const arg = options[i] as string;
-    if (arg === "--budget-usd") budget = options[++i] ?? "";
-    else if (arg.startsWith("--budget-usd=")) budget = arg.slice(13);
-    // Headless applies this to the agent it creates (getNewAgentUpdateArgs).
-    else if (arg === "--reasoning-effort")
-      process.env.LETTA_DREAM_REASONING_EFFORT = options[++i] ?? "";
-    else if (arg.startsWith("--reasoning-effort="))
-      process.env.LETTA_DREAM_REASONING_EFFORT = arg.slice(19);
-    else rest.push(arg);
+  const { budget, reasoningEffort, rest } = parseDreamOptions(options);
+  if (reasoningEffort !== undefined) {
+    process.env.LETTA_DREAM_REASONING_EFFORT = reasoningEffort;
   }
   let prompt = dreamPrompt;
   if (budget !== undefined) {
@@ -52,7 +47,6 @@ export function expandDreamCommand(args: string[]): string[] {
     if (!Number.isFinite(usd) || usd <= 0) {
       usageError("--budget-usd needs a positive number.");
     }
-    // The headless run stops at the budget and keeps the spend in this file.
     const spendFile = join(tmpdir(), `letta-dream-spend-${process.pid}.json`);
     process.env.LETTA_RUN_MAX_COST_USD = String(usd);
     process.env.LETTA_RUN_SPEND_FILE = spendFile;
@@ -63,11 +57,7 @@ export function expandDreamCommand(args: string[]): string[] {
   return [
     "-p",
     prompt.replaceAll("{{corpus}}", resolve(dir)),
-    "--new-agent",
-    "--memfs",
-    "--base-tools",
-    "none",
-    "--yolo",
+    ...DREAM_HEADLESS_FLAGS,
     ...rest,
   ];
 }
