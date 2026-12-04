@@ -74,7 +74,13 @@ test("a refused memory sync stays unavailable and is not retried", async () => {
   ).mockReturnValue(false);
   const cloud = spyOn(memoryFilesystem, "isLettaCloud").mockResolvedValue(true);
   const apply = spyOn(memoryFilesystem, "applyMemfsFlags").mockRejectedValue(
-    new Error("fatal: The requested URL returned error: 403"),
+    new Error(
+      [
+        "git -c http.extraHeader=Authorization: Basic test-header-secret fetch origin failed:",
+        "fatal: unable to access 'https://user:test-url-secret@example.com/memory.git': The requested URL returned error: 403",
+        "hint: Check the repository configuration.",
+      ].join("\n"),
+    ),
   );
   const listener = { memfsSyncedAgents: new Map() } as ListenerRuntime;
   try {
@@ -87,7 +93,7 @@ test("a refused memory sync stays unavailable and is not retried", async () => {
       await ensureMemfsSyncedForAgent(listener, "refused-clone", warn),
     ).toBe(false);
     expect(warnings).toEqual([
-      "Memory sync failed (push_failed): Check the Git remote and credentials.",
+      "Memory sync failed (push_failed): unable to access 'https://user:***@example.com/memory.git': The requested URL returned error: 403 Check the Git remote and credentials.",
     ]);
     expect(apply).toHaveBeenCalledTimes(1);
     const { isActiveMemfsEnabled, getActiveMemoryDirectory } = await import(
@@ -283,12 +289,14 @@ test("warmup and post-turn share a warning until memory sync recovers", () => {
     localOnly: false,
   } as const;
 
-  expect(notices.failedWarmup("primary", false)).toContain("See the debug log");
+  expect(notices.failedWarmup("primary", "fatal: fetch failed")).toContain(
+    "fetch failed",
+  );
   expect(notices.postTurn.evaluate("primary", failed)).toBeNull();
   expect(
     notices.postTurn.evaluate("primary", { ...failed, status: "clean" }),
   ).toBeNull();
-  expect(notices.failedWarmup("primary", false)).toBeNull();
+  expect(notices.failedWarmup("primary", "fatal: retry failed")).toBeNull();
   expect(
     notices.postTurn.evaluate("primary", {
       ...failed,
@@ -298,8 +306,8 @@ test("warmup and post-turn share a warning until memory sync recovers", () => {
 
   notices.recoveredWarmup("primary");
   expect(notices.postTurn.evaluate("primary", failed)).toContain("Rejected");
-  expect(notices.failedWarmup("primary", false)).toBeNull();
-  expect(notices.failedWarmup("other", true)).toContain(
+  expect(notices.failedWarmup("primary", "fatal: fetch failed")).toBeNull();
+  expect(notices.failedWarmup("other", "HTTP 401")).toContain(
     "remote and credentials",
   );
 });

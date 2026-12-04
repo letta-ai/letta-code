@@ -3,12 +3,14 @@ import {
   listAttachedAgentRepositories,
 } from "@/agent/attached-repositories";
 import { getAuthToken } from "@/agent/memory-auth";
+import { redactGitAuthInText } from "@/agent/memory-git";
 import { recompileMemoryPromptIfSupported } from "@/agent/memory-repair";
 import {
   type MemorySyncResult,
   type SyncMemoryRepoParams,
   syncMemoryRepo,
 } from "@/agent/memory-sync";
+import { summarizeMemorySyncFailure } from "@/agent/memory-sync-summary";
 import type { recompileAgentSystemPrompt } from "@/agent/modify";
 import { resolveEffectiveAgentId } from "@/agent/subagents/ephemeral-subagent";
 import { isMemoryWorkerSession } from "@/agent/subagents/memory-worker-session";
@@ -104,16 +106,17 @@ export function getMemorySyncRepoKey(
 }
 
 export function formatMemorySyncWarning(result: MemorySyncResult): string {
+  const summary = summarizeMemorySyncFailure(result.summary);
   const scope = result.repositoryName
     ? `Shared memory "${result.repositoryName}"`
     : "Memory";
   if (result.status === "push_failed") {
-    return `${scope} sync failed (push_failed): ${result.summary}`;
+    return `${scope} sync failed (push_failed): ${summary}`;
   }
   if (result.status === "repair_gave_up") {
-    return `${scope} automatic repair gave up (repair_gave_up): ${result.summary}`;
+    return `${scope} automatic repair gave up (repair_gave_up): ${summary}`;
   }
-  return `${scope} sync (${result.status}): ${result.summary}`;
+  return `${scope} sync (${result.status}): ${summary}`;
 }
 
 function formatPlainSyncLine(result: MemorySyncResult): string {
@@ -196,7 +199,7 @@ async function reportSyncResult(
     tracker: MemorySyncNoticeTracker;
   },
 ): Promise<void> {
-  const line = formatPlainSyncLine(result);
+  const line = redactGitAuthInText(formatPlainSyncLine(result));
   if (DEBUG_WARN_STATUSES.has(result.status)) {
     debugWarn("memfs-git", line);
   } else {

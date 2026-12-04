@@ -25,13 +25,11 @@ class ListenerMemorySyncNotices {
     clear: (repoKey) => this.tracker.clear(repoKey),
   };
 
-  failedWarmup(agentId: string, authFailure: boolean): string | null {
+  failedWarmup(agentId: string, detail: string): string | null {
     this.failedWarmups.add(agentId);
     return this.tracker.evaluate(agentId, {
       status: "push_failed",
-      summary: authFailure
-        ? "Check the Git remote and credentials."
-        : "See the debug log for details.",
+      summary: detail,
       repoDir: "",
       localOnly: false,
     });

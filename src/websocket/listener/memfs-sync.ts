@@ -161,12 +161,10 @@ export async function ensureMemfsSyncedForAgent(
       return true;
     },
     async (err) => {
-      const detail = redactGitAuthInText(
-        err instanceof Error ? err.message : String(err),
-      );
+      const detail = err instanceof Error ? err.message : String(err);
       debugWarn(
         "memfs-sync",
-        `Failed to sync memfs for agent ${agentId}: ${detail}`,
+        `Failed to sync memfs for agent ${agentId}: ${redactGitAuthInText(detail)}`,
       );
       const refused = isMemoryAccessRefusal(err);
       if (refused) {
@@ -178,7 +176,7 @@ export async function ensureMemfsSyncedForAgent(
       if (emitWarning) {
         const warning = listenerMemorySyncNotices(listener).failedWarmup(
           agentId,
-          refused,
+          detail,
         );
         if (warning) emitWarning(warning);
       }
