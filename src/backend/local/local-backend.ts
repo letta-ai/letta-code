@@ -834,7 +834,11 @@ export class LocalBackend extends HeadlessBackend {
         { dryRun: true },
       );
     } catch (error) {
-      if (matching && (error as NodeJS.ErrnoException).code === "ETIMEDOUT")
+      const cause = error as NodeJS.ErrnoException | undefined;
+      if (
+        matching &&
+        (cause?.code === "ETIMEDOUT" || cause?.name === "TimeoutError")
+      )
         return matching;
       throw error;
     }

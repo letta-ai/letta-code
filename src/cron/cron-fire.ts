@@ -200,8 +200,15 @@ export function createCronFire<Turn>(options: {
             }
             projected.push([row, task]);
           }
+          let directorySyncError: unknown;
           try {
-            const published = publish();
+            const published = publish(
+              log
+                ? undefined
+                : (error) => {
+                    directorySyncError = error;
+                  },
+            );
             for (const [row] of projected) projection.set(row.id, published);
             await published;
           } catch (error) {
@@ -221,6 +228,7 @@ export function createCronFire<Turn>(options: {
             options.projected(row, task);
             if (!log) queued.delete(row.id);
           }
+          if (directorySyncError) throw directorySyncError;
         } while (pending.length);
       });
       for (const request of requests) request.resolve(successful);

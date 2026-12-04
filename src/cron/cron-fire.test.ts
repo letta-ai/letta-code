@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -486,3 +487,56 @@ test("failed legacy publication withdraws every enqueue and permits a fresh retr
   expect(enqueued).toEqual(rows.map((row) => row.id));
   expect(rows.map((row) => getTask(row.taskId)?.fire_count)).toEqual([1, 1]);
 });
+
+test.skipIf(process.platform === "win32")(
+  "directory fsync failure after rename preserves and dispatches a legacy one-off exactly once",
+  async () => {
+    const row = oneOff();
+    const queued = new Set<string>();
+    const dispatched: string[] = [];
+    const fire = createCronFire({
+      accepts: () => true,
+      enqueue(row) {
+        queued.add(row.id);
+        return true;
+      },
+      withdraw: (row) => {
+        queued.delete(row.id);
+      },
+      projected(row) {
+        expect(queued.delete(row.id)).toBe(true);
+        dispatched.push(row.id);
+      },
+      skipped: async () => {},
+    });
+    const original = fs.open;
+    const failure = Object.assign(new Error("directory fsync failed"), {
+      code: "EIO",
+    });
+    let injected = false;
+    const open = spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await original(...args);
+      if (
+        !injected &&
+        args[0] === dir &&
+        getTask(row.taskId)?.status === "fired"
+      ) {
+        injected = true;
+        spyOn(handle, "sync").mockRejectedValueOnce(failure);
+      }
+      return handle;
+    });
+    try {
+      await expect(fire.submit([row])).rejects.toThrow(failure.message);
+      expect(injected).toBe(true);
+      await fire.submit([row]);
+      expect(getTask(row.taskId)).toMatchObject({
+        status: "fired",
+        fire_count: 1,
+      });
+      expect(dispatched).toEqual([row.id]);
+    } finally {
+      open.mockRestore();
+    }
+  },
+);
