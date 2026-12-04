@@ -420,39 +420,46 @@ describe("listener file commands without file index", () => {
     }
   });
 
-  test("grep returns a bounded match and context for 5 MiB lines", async () => {
-    const root = await mkdtemp(join(tmpdir(), "grep-reply-limit-"));
-    tempDirs.push(root);
-    const line = '"'.repeat(5 * 1024 * 1024);
-    await writeFile(
-      join(root, "large.txt"),
-      `${line}\nneedle${line}\n${line}\n`,
-    );
-    const harness = createHarness();
-    harness.session.handle({
-      type: "grep_in_files",
-      request_id: "large-grep",
-      cwd: root,
-      query: "needle",
-    });
-    await harness.flush();
-    expect(harness.sent).toHaveLength(1);
-    expect(harness.frameBytes[0]).toBeLessThan(4 * 1024 * 1024);
-    expect(harness.sent[0]).toMatchObject({
-      request_id: "large-grep",
-      success: true,
-      truncated: true,
-      total_matches: 1,
-      total_files: 1,
-      matches: [
-        expect.objectContaining({
-          path: "large.txt",
-          line: 2,
-          text: expect.stringContaining("needle"),
-        }),
-      ],
-    });
-  });
+  test.each([0, 70_000])(
+    "grep returns a bounded match and context after %i characters on a 5 MiB line",
+    async (offset) => {
+      const root = await mkdtemp(join(tmpdir(), "grep-reply-limit-"));
+      tempDirs.push(root);
+      const line = '"'.repeat(5 * 1024 * 1024);
+      await writeFile(
+        join(root, "large.txt"),
+        `${line}\n${"é".repeat(offset)}needle${line}\n${line}\n`,
+      );
+      const harness = createHarness();
+      harness.session.handle({
+        type: "grep_in_files",
+        request_id: "large-grep",
+        cwd: root,
+        query: "needle",
+      });
+      await harness.flush();
+      expect(harness.sent).toHaveLength(1);
+      expect(harness.frameBytes[0]).toBeLessThan(4 * 1024 * 1024);
+      expect(harness.sent[0]).toMatchObject({
+        request_id: "large-grep",
+        success: true,
+        truncated: true,
+        total_matches: 1,
+        total_files: 1,
+        matches: [
+          expect.objectContaining({
+            path: "large.txt",
+            line: 2,
+            column: offset + 1,
+            column_end: offset + 7,
+            text: expect.stringMatching(
+              offset ? /^…é{32768}needle/ : /^needle/,
+            ),
+          }),
+        ],
+      });
+    },
+  );
 
   test("a grep result refused by the queue returns one correlated error", async () => {
     const root = await mkdtemp(join(tmpdir(), "grep-reply-backlog-"));

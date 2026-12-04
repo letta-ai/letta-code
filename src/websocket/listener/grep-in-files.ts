@@ -147,6 +147,17 @@ interface LineBuf {
   text: string;
 }
 
+function matchColumn(text: string, byteOffset: number): number {
+  let bytes = 0,
+    column = 1;
+  for (const char of text) {
+    if (bytes === byteOffset) break;
+    bytes += Buffer.byteLength(char);
+    column += char.length;
+  }
+  return column;
+}
+
 function parseRipgrepJson(
   stdout: string,
   opts: ParseOpts,
@@ -158,10 +169,19 @@ function parseRipgrepJson(
   let totalMatches = 0;
   let bytesLeft = WIRE_LIMITS.SCOPE_BYTES - 8192;
   let truncated = false;
-  function displayLine(text: string): string {
-    if (text.length <= 64 * 1024) return text;
+  function displayLine(text: string, matchStart = 0): string {
+    const width = 64 * 1024;
+    if (text.length <= width) return text;
     truncated = true;
-    return `${text.slice(0, 64 * 1024).replace(/[\uD800-\uDBFF]$/u, "")}…`;
+    const start = Math.max(
+      0,
+      Math.min(matchStart - width / 2, text.length - width),
+    );
+    const end = start + width;
+    const preview = text
+      .slice(start, end)
+      .replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, "");
+    return `${start > 0 ? "…" : ""}${preview}${end < text.length ? "…" : ""}`;
   }
   function addContext(lines: string[], text: string): boolean {
     const display = displayLine(text);
@@ -212,17 +232,15 @@ function parseRipgrepJson(
 
       const text = stripTrailingNewline(m.data.lines.text);
 
-      const prefix = m.data.lines.text.slice(0, first.start);
-      const column = prefix.length + 1;
-      const matchLen = first.match.text.length;
-
       if (matches.length < maxResults) {
+        const column = matchColumn(text, first.start);
+        const matchLen = first.match.text.length;
         const matchRecord: GrepInFilesMatch = {
           path: relPath,
           line: m.data.line_number,
           column,
           column_end: column + matchLen,
-          text: displayLine(text),
+          text: displayLine(text, column - 1),
           before: contextLines > 0 ? [] : undefined,
           after: contextLines > 0 ? [] : undefined,
         };

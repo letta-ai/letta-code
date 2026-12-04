@@ -218,10 +218,36 @@ describe("outbound wire queue", () => {
     }
   });
 
+  test.each([true, false])(
+    "a large frame has a bounded slow-link drain budget (drains=%s)",
+    async (drains) => {
+      jest.useFakeTimers();
+      const { transport, raw, wasTerminated } = makeWsTransport({
+        bufferedAmountAfterSend: 24 * 1024 * 1024,
+      });
+      try {
+        enqueueOutboundFrame(
+          transport,
+          frame("read_file_response", "critical"),
+        );
+        const next = enqueueOutboundFrame(transport, frame("next", "critical"));
+        jest.advanceTimersByTime(6_000);
+        expect(wasTerminated()).toBe(false);
+        if (drains) raw.bufferedAmount = 0;
+        jest.advanceTimersByTime(drains ? 50 : 120_000);
+        expect(wasTerminated()).toBe(!drains);
+        expect(await next.settlement).toBe(drains ? "sent" : "dropped");
+      } finally {
+        closeOutboundTransportQueue(transport);
+        jest.useRealTimers();
+      }
+    },
+  );
+
   test("only completed polls without byte progress count toward a stall", async () => {
     jest.useFakeTimers();
     const { transport, raw, wasTerminated } = makeWsTransport({
-      bufferedAmount: 32 * 1024 * 1024,
+      bufferedAmount: OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES + 1,
     });
     try {
       const receipt = enqueueOutboundFrame(

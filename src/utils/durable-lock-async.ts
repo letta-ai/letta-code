@@ -77,7 +77,7 @@ async function retryWindowsFileOperation(
   }
 }
 
-export async function publishFile(
+export async function replaceFile(
   path: string,
   text: string,
   mode = 0o600,
@@ -100,7 +100,13 @@ export async function publishFile(
     ).catch(() => {});
     throw error;
   }
-  await syncDirectory(dirname(path));
+}
+
+export async function publishFile(
+  ...args: Parameters<typeof replaceFile>
+): Promise<void> {
+  await replaceFile(...args);
+  await syncDirectory(dirname(args[0]));
 }
 
 async function processStart(pid: number): Promise<string | null> {
