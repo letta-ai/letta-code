@@ -4,6 +4,7 @@ import { WIRE_LIMITS } from "./outbound-scheduler";
 import {
   encodeWireJson,
   sendWirePayload,
+  WIRE_EVENT_SEQ_BYTES,
   type WireScope,
 } from "./wire-payload";
 
@@ -12,6 +13,7 @@ export function safeSocketSend(
   payload: unknown,
   errorType: string,
   context: string,
+  canSend?: () => boolean,
 ): boolean {
   if (socket.readyState !== WebSocket.OPEN) return false;
   const onError = (error: unknown) =>
@@ -29,16 +31,26 @@ export function safeSocketSend(
       type?: string;
       accepted?: boolean;
       success?: boolean;
-    } | null;
+      encoding?: string;
+    };
+    const readReply =
+      message.type === "read_file_response" && message.success === true;
+    const grepReply =
+      message.type === "grep_in_files_response" && message.success === true;
+    const maxBytes =
+      readReply && message.encoding === "base64"
+        ? WIRE_LIMITS.BASE64_REPLY_BYTES - WIRE_EVENT_SEQ_BYTES
+        : WIRE_LIMITS.SCOPE_BYTES;
     return sendWirePayload(
       socket,
-      encodeWireJson(payload),
-      message?.type ?? context,
+      encodeWireJson(payload, maxBytes),
+      message.type ?? context,
       {
-        scope: message?.runtime,
+        scope: message.runtime,
+        canSend,
         onError,
-        disconnectOnOverflow: true,
-        failure: message?.accepted === false || message?.success === false,
+        disconnectOnOverflow: !readReply && !grepReply,
+        failure: message.accepted === false || message.success === false,
       },
     ).accepted;
   } catch (error) {

@@ -1,4 +1,5 @@
 import type { ApprovalResult } from "@/agent/approval-execution";
+import { journalTurnScope } from "@/websocket/listener/state/turn-scope";
 import {
   createInterruptedTurnStore,
   type ListenerStateWritePhase,
@@ -93,6 +94,17 @@ export async function mergeSettledRecoveryResultRetriably(
   params: Parameters<typeof store.mergeSettledRecoveryResult>[0],
   retryDelayMs = 10,
 ): Promise<ReturnType<typeof store.mergeSettledRecoveryResult>> {
+  if (store.journal) {
+    using _stage = await store.journal.values.stage([params.result]);
+    const result = store.mergeSettledRecoveryResult(params);
+    const state = store.journal.state;
+    await state.durable(
+      state.scopeTicket(
+        journalTurnScope(params.agentId, params.conversationId),
+      ),
+    );
+    return result;
+  }
   while (true) {
     try {
       return store.mergeSettledRecoveryResult(params);

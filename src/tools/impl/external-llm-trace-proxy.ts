@@ -203,7 +203,7 @@ export async function startTraceProxy(options: {
           )
         : TRUNCATED_TRACE_JSON;
       const responseTruncated =
-        !responseBuffered || !tracePayloadFits(responseJson);
+        !responseBuffered || !tracePayloadFits(responseJson, true);
       if (responseBuffered && responseTruncated)
         responseJson = compactTracePayload(responseJson);
 
@@ -212,12 +212,9 @@ export async function startTraceProxy(options: {
         : TRUNCATED_TRACE_JSON;
       const request = JSON.parse(requestJson) as Record<string, unknown> | null;
       const items = request?.[historyKey];
-      const requestTruncated =
-        !requestBuffered || !tracePayloadFits(requestJson);
+      let requestTruncated = !requestBuffered || !tracePayloadFits(requestJson);
       let delta: { baseId: string; fallbackJson: string } | undefined;
       if (requestBuffered && requestTruncated) {
-        const fallbackJson = compactTracePayload(requestJson);
-        requestJson = fallbackJson;
         if (
           previous?.sessionId === scope.worker_session_id &&
           Array.isArray(items)
@@ -236,14 +233,21 @@ export async function startTraceProxy(options: {
               base_trace_id: previous.id,
               prefix_items: prefixItems,
             });
-            const deltaJson = tracePayloadFits(rawDelta)
+            const deltaJson = tracePayloadFits(rawDelta, true)
               ? rawDelta
               : compactTracePayload(rawDelta, "images");
             if (deltaJson !== TRUNCATED_TRACE_JSON) {
+              delta = {
+                baseId: previous.id,
+                fallbackJson: compactTracePayload(requestJson),
+              };
               requestJson = deltaJson;
-              delta = { baseId: previous.id, fallbackJson };
             }
           }
+        }
+        if (!delta) {
+          requestTruncated = !tracePayloadFits(requestJson, true);
+          if (requestTruncated) requestJson = compactTracePayload(requestJson);
         }
       }
       previous =

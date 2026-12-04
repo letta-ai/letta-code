@@ -87,6 +87,7 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
     signal?: AbortSignal;
     scope?: NotificationScope;
     runtimeScope?: {
+      toolContextId?: string | null;
       agentId?: string | null;
       conversationId?: string | null;
       actingUserId?: string;

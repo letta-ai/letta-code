@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import Ajv from "ajv";
 import {
   clearSubagentAbortHook,
@@ -7,12 +7,15 @@ import {
   registerSubagentAbortHook,
   updateSubagent,
 } from "@/agent/subagent-state";
+import * as subagentManager from "@/agent/subagents/manager";
+import * as backendModule from "@/backend";
 import {
   executeTool,
   prepareToolExecutionContextForSpecificTools,
 } from "@/tools/manager";
 import AgentSchema from "@/tools/schemas/Agent.json";
-import { buildHandoffSchema } from "@/tools/tool-definitions";
+import { buildHandoffSchema } from "@/tools/task-tool-assets";
+import * as messageQueue from "@/utils/message-queue-bridge";
 import {
   appendToOutputFile,
   backgroundTasks,
@@ -22,7 +25,7 @@ import { agent, handoff } from "./subagent-tools";
 import { spawnBackgroundSubagentTask } from "./task";
 import { recordTaskProgressText } from "./task-transcript";
 
-test("validates the local Agent and external Handoff schema boundaries", () => {
+test("validates the local Agent and Handoff schema boundaries", () => {
   const ajv = new Ajv();
   const validateAgent = ajv.compile(AgentSchema);
   expect(validateAgent({ description: "Find a number" })).toBe(true);
@@ -47,7 +50,9 @@ test("validates the local Agent and external Handoff schema boundaries", () => {
   expect(
     validateHandoff({ description: assignment.description, harness: "codex" }),
   ).toBe(false);
-  expect(validateHandoff({ ...assignment, harness: "letta" })).toBe(false);
+  expect(
+    validateHandoff({ ...assignment, harness: "letta", computer: "local" }),
+  ).toBe(true);
   expect(validateHandoff({ ...assignment, harness: "codex" })).toBe(true);
 });
 
@@ -82,14 +87,14 @@ test("keeps legacy aliases callable without advertising them or widening an allo
   expect(
     await executeTool(
       "Task",
-      { description: "Search", prompt: "Search", harness: "letta" },
+      { description: "Search", harness: "codex" },
       {
         toolContextId: contextId,
       },
     ),
   ).toMatchObject({
     status: "error",
-    toolReturn: expect.stringContaining("Handoff requires an external harness"),
+    toolReturn: expect.stringContaining("prompt is required"),
   });
   expect(
     await executeTool(
@@ -130,6 +135,12 @@ test("rejects cross-tool arguments at execution even with the legacy flag set", 
       content: expect.stringContaining("prompt is required"),
     });
     expect(
+      await handoff({ ...assignment, prompt: "Search", harness: "letta" }),
+    ).toMatchObject({
+      status: "error",
+      content: expect.stringContaining("Handoff requires an external harness"),
+    });
+    expect(
       await handoff({
         ...assignment,
         harness: "codex",
@@ -144,6 +155,66 @@ test("rejects cross-tool arguments at execution even with the legacy flag set", 
     else process.env[flag] = before;
   }
 });
+
+test.each([
+  [undefined, "0", "", undefined],
+  ["workstation", "0", "", "workstation"],
+  ["local", "external", "workstation", "workstation"],
+  [undefined, "1", "", "cloud"],
+] as const)(
+  "dispatches Letta Handoff with computer %s and local restriction %s",
+  async (computer, restriction, defaultComputer, destination) => {
+    const env = {
+      LETTA_BASE_URL: "https://api.letta.com",
+      LETTA_EXTERNAL_AGENT_HARNESS_ONLY: "0",
+      LETTA_DEFAULT_SUBAGENT_COMPUTER: defaultComputer,
+      LETTA_FORBID_LOCAL_SUBAGENTS: restriction,
+    };
+    const saved = Object.keys(env).map(
+      (key) => [key, process.env[key]] as const,
+    );
+    const getBackend = spyOn(backendModule, "getBackend").mockReturnValue(
+      new backendModule.APIBackend(),
+    );
+    const spawn = spyOn(subagentManager, "spawnSubagent").mockResolvedValue({
+      success: true,
+      agentId: "",
+      report: "Build passed.",
+    });
+    const notify = spyOn(messageQueue, "addToMessageQueue").mockImplementation(
+      () => {},
+    );
+    try {
+      Object.assign(process.env, env);
+      const result = await handoff({
+        description: "Check build",
+        prompt: "Run the build",
+        harness: "letta",
+        fork_context: false,
+        computer,
+        signal: AbortSignal.timeout(2_000),
+      });
+      expect(result).toContain("Task running in background");
+      expect(spawn.mock.calls.map((call) => call[14])).toEqual([destination]);
+    } finally {
+      const subagentId = spawn.mock.calls[0]?.[3];
+      for (const [id, task] of backgroundTasks) {
+        if (!subagentId || task.subagentId !== subagentId) continue;
+        await task.completion;
+        clearBackgroundTaskCleanup(id);
+        backgroundTasks.delete(id);
+      }
+      if (subagentId) clearSubagentsByIds([subagentId]);
+      spawn.mockRestore();
+      notify.mockRestore();
+      getBackend.mockRestore();
+      for (const [key, value] of saved) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  },
+);
 
 test("Agent respects the all-workers local placement guardrail", async () => {
   const key = "LETTA_FORBID_LOCAL_SUBAGENTS";

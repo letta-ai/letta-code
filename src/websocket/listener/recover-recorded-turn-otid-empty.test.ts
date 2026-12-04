@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { NotFoundError } from "@letta-ai/letta-client/core/error";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import { createRuntime } from "./lifecycle";
 import { recoverRecordedTurns } from "./recover-recorded-turn";
@@ -11,7 +12,7 @@ test.each(["empty", "missing", "late_run", "transient"])(
   "OTID lookup preserves empty streams and retires repeated 404s (missing=%s)",
   async (outcome) => {
     const directory = mkdtempSync(join(tmpdir(), "recorded-otid-empty-"));
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const listener = createRuntime();
     listener.connectionId = "conn-replacement";
     let starts = 0;
@@ -83,7 +84,7 @@ test.each(["empty", "missing", "late_run", "transient"])(
 
 test("empty OTID re-resolution never falls back to a retained old run", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-old-run-empty-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   let retrieveRunCalls = 0;

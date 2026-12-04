@@ -19,7 +19,10 @@ function truncateStr(value: unknown, maxLen: number): string {
   if (value === null || value === undefined) return "";
   const s = typeof value === "string" ? value : JSON.stringify(value);
   if (s.length <= maxLen) return s;
-  return `${s.slice(0, maxLen)}...[truncated, was ${s.length}b]`;
+  const preview = Buffer.from(s.slice(0, maxLen), "utf16le").toString(
+    "utf16le",
+  );
+  return `${preview}...[truncated, was ${s.length}b]`;
 }
 
 function truncateChunk(chunk: LettaStreamingResponse): Record<string, unknown> {

@@ -14,6 +14,7 @@ import {
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { getWorkingDirectoryScopeKey } from "./cwd";
 import { deviceGitContextCache } from "./device-git-context";
+import { listenerWorkBudget } from "./fifo-time-slice";
 import {
   createRuntime,
   startConnectedListenerRuntime,
@@ -392,9 +393,9 @@ test("primary reconnect publishes all cached statuses while four Git refreshes s
   }
 });
 
-test("a blocked initial Git refresh cannot emit into a same-ID replacement", async () => {
+test("a blocked initial Git refresh and queued scope replay cannot emit into a same-ID replacement", async () => {
   const listener = createRuntime();
-  getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
+  const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
   const staleTransport = new MockTransport();
   const replacementTransport = new MockTransport();
   const connectionId = "cloud-relay";
@@ -426,6 +427,17 @@ test("a blocked initial Git refresh cannot emit into a same-ID replacement", asy
   );
   await Promise.resolve();
 
+  const slice = Promise.withResolvers<void>();
+  const enter = spyOn(listenerWorkBudget, "enter").mockReturnValueOnce(
+    slice.promise,
+  );
+  const replay = replaySubscribedConnectionState(
+    listener,
+    staleTransport,
+    runtime,
+    { agent_id: "agent-1", conversation_id: "conv-1" },
+  );
+  enter.mockRestore();
   closeListenerConnection(listener, connectionId);
   const replacement = openListenerConnection({
     runtime: listener,
@@ -435,6 +447,8 @@ test("a blocked initial Git refresh cannot emit into a same-ID replacement", asy
   });
   markListenerConnectionInitialized(listener, connectionId, replacement);
   releaseGit();
+  slice.resolve();
+  await replay;
 
   expect(await initialState).toBe(true);
   expect(staleTransport.sent.map((p) => JSON.parse(p).type)).toEqual([

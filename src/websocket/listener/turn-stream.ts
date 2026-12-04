@@ -7,8 +7,11 @@ import { drainStreamWithResume } from "@/cli/helpers/stream";
 import type { StreamDelta } from "@/types/protocol_v2";
 import { isCloudApiDeploymentInterrupted } from "@/utils/cloud-api-shutdown";
 import { debugLog } from "@/utils/debug";
+import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
 import { normalizeCloudRetryWireMessage } from "./cloud-retry-message";
 import { LISTENER_STREAM_RESUME_POLICY } from "./constants";
+import { listenerWorkBudget } from "./fifo-time-slice";
+import { readInterruptedTurn } from "./interrupted-turn-read";
 import {
   recordListenerWork,
   recordListenerWorkRetriably,
@@ -57,6 +60,8 @@ export async function drainTurnStreamWithEmission(
   const { agentId, conversationId, turnLease, turnCorrelation, msgRunIds } =
     params;
   const turnAbortSignal = turnLease.signal;
+  const ownsTurn = () =>
+    !turnAbortSignal.aborted && runtime.turnLifecycle.isCurrent(turnLease);
   let runIdSent = false;
   let runId = params.runId;
 
@@ -67,19 +72,35 @@ export async function drainTurnStreamWithEmission(
     turnAbortSignal,
     undefined,
     async ({ chunk, shouldOutput, errorInfo }) => {
-      const ownsTurn = () =>
-        !turnAbortSignal.aborted && runtime.turnLifecycle.isCurrent(turnLease);
-      if (!ownsTurn()) return { shouldOutput: false, shouldAccumulate: false };
+      const nextSlice = listenerWorkBudget.enter();
+      if (nextSlice) await nextSlice;
+      if (!ownsTurn()) {
+        return { shouldOutput: false, shouldAccumulate: false };
+      }
       const maybeRunId = (chunk as { run_id?: unknown }).run_id;
       const hasAuthority = () => params.authorityGuard?.() !== false;
-      if (typeof maybeRunId === "string") {
+      if (
+        typeof maybeRunId === "string" &&
+        (!runIdSent || maybeRunId !== runId)
+      ) {
         runId = maybeRunId;
         runtime.turnLifecycle.setRunId(turnLease, maybeRunId);
         turnCorrelation.observeRun(maybeRunId);
         if (!runIdSent) {
+          const request = getStreamRequestContext(stream);
+          const proof =
+            request?.otid &&
+            agentId &&
+            runtime.listener.acceptedInputDispositionLedger?.journal
+              ? readInterruptedTurn(runtime, params.recoveryLineageId)
+                  ?.pendingSend
+              : undefined;
           const update = {
+            ...(proof?.phase === "dispatching" && proof.otid === request?.otid
+              ? { pendingSend: undefined, requestOtid: proof.otid }
+              : {}),
             runId: maybeRunId,
-            actingUserId: getStreamRequestContext(stream)?.actingUserId,
+            actingUserId: request?.actingUserId,
             durableInputIdentities: params.durableInputIdentities
               ? [...params.durableInputIdentities]
               : undefined,
@@ -140,6 +161,15 @@ export async function drainTurnStreamWithEmission(
           }
           if (!ownsTurn())
             return { shouldOutput: false, shouldAccumulate: false };
+          const gate = pendingTurnCommit(
+            runtime.listener.acceptedInputDispositionLedger?.journal?.store,
+            runtime,
+          );
+          if (gate) {
+            await gate;
+            if (!ownsTurn())
+              return { shouldOutput: false, shouldAccumulate: false };
+          }
           runIdSent = true;
           msgRunIds.push(maybeRunId);
           if (hasAuthority()) {

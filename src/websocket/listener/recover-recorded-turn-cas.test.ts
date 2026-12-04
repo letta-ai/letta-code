@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
   createAcceptedInputDispositionLedger,
@@ -15,7 +16,7 @@ import { setActiveRuntime } from "./runtime";
 
 test("completed teleport CAS loss preserves and rearms its successor", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-teleport-cas-"));
-  const realStore = createInterruptedTurnStore(directory);
+  const realStore = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   setActiveRuntime(listener);
@@ -88,7 +89,7 @@ test("failed teleport retirement CAS loss preserves and rearms its successor", a
   const directory = mkdtempSync(
     join(tmpdir(), "recorded-failed-teleport-cas-"),
   );
-  const realStore = createInterruptedTurnStore(directory);
+  const realStore = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   listener.acceptedInputDispositionLedger =
@@ -202,7 +203,7 @@ test("failed teleport retirement CAS loss preserves and rearms its successor", a
 
 test("empty-owned CAS loss preserves and rearms its successor", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-empty-owned-cas-"));
-  const realStore = createInterruptedTurnStore(directory);
+  const realStore = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   setActiveRuntime(listener);

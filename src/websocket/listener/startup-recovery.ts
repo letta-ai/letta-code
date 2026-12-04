@@ -27,6 +27,7 @@ import type {
 } from "./types";
 
 type Discovery = { flight?: Promise<void>; anchor: ListenerConnectionState };
+const coldRestored = new WeakSet<ListenerRuntime>();
 const discovery = new WeakMap<ListenerRuntime, Discovery>();
 
 function startConnectionRecovery(
@@ -36,8 +37,16 @@ function startConnectionRecovery(
   restore: () => void,
   report: (error: unknown) => void,
 ): void {
-  runtime.scheduleRecordedRecovery = () =>
-    scheduleRecordedTurnRecovery(runtime, recover);
+  runtime.scheduleRecordedRecovery = (scope) => {
+    if (!scope || !runtime.acceptedInputDispositionLedger?.journal) {
+      scheduleRecordedTurnRecovery(runtime, recover);
+      return;
+    }
+    setImmediate(() => {
+      if (getActiveRuntime() === runtime && !runtime.intentionallyClosed)
+        void recover(runtime, {}, scope).catch(report);
+    });
+  };
   let state = discovery.get(runtime);
   const primary = runtime.connectionId === connection.id;
   if (
@@ -55,7 +64,8 @@ function startConnectionRecovery(
           discovery.get(runtime) === started &&
           runtime.connections.size > 0;
         if (!isCurrent()) return;
-        void sweepExpiredTurnFinished(undefined, isCurrent).catch(report);
+        if (!runtime.acceptedInputDispositionLedger?.journal)
+          void sweepExpiredTurnFinished(undefined, isCurrent).catch(report);
         return recover(runtime);
       },
     );
@@ -67,7 +77,17 @@ function startConnectionRecovery(
       .finally(() => {
         started.flight = undefined;
       });
-    restore();
+    if (
+      !runtime.acceptedInputDispositionLedger?.journal ||
+      !coldRestored.has(runtime)
+    ) {
+      for (const scope of runtime.acceptedInputDispositionLedger?.journal
+        ?.preparedScopes ?? [])
+        runtime.promotePreparedInputTerminals?.(scope);
+      restore();
+      if (runtime.acceptedInputDispositionLedger?.journal)
+        coldRestored.add(runtime);
+    }
   }
   const background = state.flight;
   if (!background) return;
@@ -109,9 +129,9 @@ export async function restoreConnectionStartup(
     promotePreparedInputTerminalsSafely(runtime, scope);
   const restoreQueuedInputs =
     options.restoreDurableQueuedInputs ?? restoreDurableQueuedInputs;
-  runtime.restoreDurableQueuedInputs = () =>
+  runtime.restoreDurableQueuedInputs = (scope) =>
     runtime === getActiveRuntime() && !runtime.intentionallyClosed
-      ? restoreQueuedInputs(runtime)
+      ? restoreQueuedInputs(runtime, undefined, undefined, { scope })
       : 0;
   const isExactOpenConnection = (): boolean =>
     runtime === getActiveRuntime() &&
@@ -131,7 +151,10 @@ export async function restoreConnectionStartup(
   );
   let startupComplete = false;
   try {
-    if (opts.originatorIntentLog) {
+    if (
+      opts.originatorIntentLog &&
+      !runtime.acceptedInputDispositionLedger?.journal
+    ) {
       await attachOriginatorIntentLog(opts.originatorIntentLog);
       if (!isExactOpenConnection()) return false;
     }

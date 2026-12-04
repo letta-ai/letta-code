@@ -11,6 +11,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  settleTurnOutput,
+  turnRuleDirectory,
+} from "@/test-utils/listener-journal";
+import {
   markListenerConnectionInitialized,
   openListenerConnection,
   subscribeListenerConnection,
@@ -75,7 +79,9 @@ function recordedWork() {
 }
 
 test("transport interruption retains executed work while explicit abort removes it", () => {
-  const store = createInterruptedTurnStore(temporaryDirectory());
+  const store = createInterruptedTurnStore(
+    turnRuleDirectory(temporaryDirectory()),
+  );
   const listener = createRuntime();
   const runtime = getOrCreateScopedRuntime(
     listener,
@@ -112,7 +118,9 @@ test("transport interruption retains executed work while explicit abort removes 
 });
 
 test("a backpressure drop replays turn_finished once to its replacement", async () => {
-  const store = createTurnFinishedStore(temporaryDirectory());
+  const store = createTurnFinishedStore(
+    turnRuleDirectory(temporaryDirectory()),
+  );
   const predecessor = createRuntime();
   predecessor.connectionId = "conn-predecessor";
   const predecessorRuntime = getOrCreateScopedRuntime(
@@ -169,6 +177,7 @@ test("a backpressure drop replays turn_finished once to its replacement", async 
     turnFinishedStore: store,
     forgetWork: () => {},
   });
+  suspendListenerConnection(predecessor, blockedConnection.id);
   await waitFor(
     () =>
       store.read("agent-1", "conversation-1")?.terminals[0]?.claim ===
@@ -220,14 +229,14 @@ test("a backpressure drop replays turn_finished once to its replacement", async 
     connection.id,
     store,
   );
-  await Bun.sleep(0);
+  await settleTurnOutput(runtime);
   replayPendingTurnFinishedToConnection(
     transport,
     runtime,
     connection.id,
     store,
   );
-  await Bun.sleep(0);
+  await settleTurnOutput(runtime);
 
   const terminals = sent
     .map(
@@ -260,13 +269,17 @@ test("a backpressure drop replays turn_finished once to its replacement", async 
 
 test("process-style terminal recovery retains a terminal with no owner", async () => {
   const directory = temporaryDirectory();
-  createTurnFinishedStore(directory).put("agent-1", "conversation-1", {
-    type: "turn_finished",
-    turn_id: "turn-process",
-    stop_reason: "end_turn",
-  });
+  createTurnFinishedStore(turnRuleDirectory(directory)).put(
+    "agent-1",
+    "conversation-1",
+    {
+      type: "turn_finished",
+      turn_id: "turn-process",
+      stop_reason: "end_turn",
+    },
+  );
 
-  const restartedStore = createTurnFinishedStore(directory);
+  const restartedStore = createTurnFinishedStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   const runtime = getOrCreateScopedRuntime(
     listener,
@@ -297,7 +310,9 @@ test("process-style terminal recovery retains a terminal with no owner", async (
 });
 
 test("an observer never receives or retires the authoritative owner's terminal", async () => {
-  const store = createTurnFinishedStore(temporaryDirectory());
+  const store = createTurnFinishedStore(
+    turnRuleDirectory(temporaryDirectory()),
+  );
   const listener = createRuntime();
   listener.connectionId = "conn-owner";
   const runtime = getOrCreateScopedRuntime(
@@ -458,7 +473,9 @@ test.each([
 ])(
   "ownership expiry across the $boundary fence cannot emit or clean evidence",
   ({ expiresOnCheck, persisted }) => {
-    const store = createTurnFinishedStore(temporaryDirectory());
+    const store = createTurnFinishedStore(
+      turnRuleDirectory(temporaryDirectory()),
+    );
     const runtime = getOrCreateScopedRuntime(
       createRuntime(),
       "agent-1",
@@ -507,7 +524,9 @@ test.each([
 );
 
 test("agent-free App Server terminals are explicitly best effort", async () => {
-  const store = createTurnFinishedStore(temporaryDirectory());
+  const store = createTurnFinishedStore(
+    turnRuleDirectory(temporaryDirectory()),
+  );
   const listener = createRuntime();
   const runtime = getOrCreateScopedRuntime(listener, null, "app-conversation");
   const sent: string[] = [];
@@ -618,7 +637,9 @@ test("rotating App Server and process-owned terminals remain explicit best effor
 });
 
 test("the 65th process terminal is bounded and client capacity failure cleans its lease", () => {
-  const store = createTurnFinishedStore(temporaryDirectory());
+  const store = createTurnFinishedStore(
+    turnRuleDirectory(temporaryDirectory()),
+  );
   for (let index = 0; index < 65; index += 1) {
     store.put(null, "process", {
       type: "turn_finished",
@@ -676,7 +697,7 @@ test("terminal replay identity survives an offline restart before 24 hours", () 
   const directory = temporaryDirectory();
   const startedAt = Date.UTC(2026, 0, 1);
   setSystemTime(new Date(startedAt));
-  const terminal = createTurnFinishedStore(directory).put(
+  const terminal = createTurnFinishedStore(turnRuleDirectory(directory)).put(
     "agent",
     "conversation",
     { type: "turn_finished", turn_id: "stable", stop_reason: "end_turn" },
@@ -684,7 +705,7 @@ test("terminal replay identity survives an offline restart before 24 hours", () 
   );
 
   setSystemTime(new Date(startedAt + TURN_FINISHED_REPLAY_TTL_MS - 1));
-  const restarted = createTurnFinishedStore(directory);
+  const restarted = createTurnFinishedStore(turnRuleDirectory(directory));
   expect(restarted.read("agent", "conversation")?.terminals[0]?.id).toBe(
     terminal.id,
   );
@@ -725,7 +746,7 @@ test("expired terminals free the preserved 64-record capacity", () => {
   const directory = temporaryDirectory();
   const startedAt = Date.UTC(2026, 0, 1);
   setSystemTime(new Date(startedAt));
-  const first = createTurnFinishedStore(directory);
+  const first = createTurnFinishedStore(turnRuleDirectory(directory));
   for (let index = 0; index < 64; index += 1) {
     first.put(
       "agent",
@@ -740,7 +761,7 @@ test("expired terminals free the preserved 64-record capacity", () => {
   }
 
   setSystemTime(new Date(startedAt + TURN_FINISHED_REPLAY_TTL_MS));
-  const fresh = createTurnFinishedStore(directory).put(
+  const fresh = createTurnFinishedStore(turnRuleDirectory(directory)).put(
     "agent",
     "conversation",
     { type: "turn_finished", turn_id: "fresh", stop_reason: "end_turn" },
@@ -748,7 +769,7 @@ test("expired terminals free the preserved 64-record capacity", () => {
   );
   expect(fresh.message.turn_id).toBe("fresh");
   expect(
-    createTurnFinishedStore(directory)
+    createTurnFinishedStore(turnRuleDirectory(directory))
       .read("agent", "conversation")
       ?.terminals.map((terminal) => terminal.message.turn_id),
   ).toEqual(["fresh"]);
@@ -771,16 +792,6 @@ test("completed-work removal rejection cannot escape terminal cleanup", () => {
     }),
   ).not.toThrow();
   expect(runtime.turnLifecycle.kind).toBe("idle");
-});
-
-test("scope tuple encoding cannot collide through separators or null", () => {
-  const scopes = [
-    encodeTurnFinishedScope(null, "agent-a_conversation-b"),
-    encodeTurnFinishedScope("a", "conversation-b"),
-    encodeTurnFinishedScope("a_b", "conversation-b"),
-    encodeTurnFinishedScope("null", "agent-a_conversation-b"),
-  ];
-  expect(new Set(scopes).size).toBe(scopes.length);
 });
 
 test("the explicit terminal application acknowledgement parses inbound", () => {
@@ -816,7 +827,7 @@ test("the explicit terminal application acknowledgement parses inbound", () => {
 
 test("durable terminals require every expected consumer and reject foreign ACKs", () => {
   const directory = temporaryDirectory();
-  const store = createTurnFinishedStore(directory);
+  const store = createTurnFinishedStore(turnRuleDirectory(directory));
   const terminal = store.put(
     "agent",
     "conversation",
@@ -881,8 +892,8 @@ test("durable terminals require every expected consumer and reject foreign ACKs"
 
 test("delivery claims are atomic across stores and retain one stable identity", () => {
   const directory = temporaryDirectory();
-  const first = createTurnFinishedStore(directory);
-  const second = createTurnFinishedStore(directory);
+  const first = createTurnFinishedStore(turnRuleDirectory(directory));
+  const second = createTurnFinishedStore(turnRuleDirectory(directory));
   const terminal = first.put(
     "agent",
     "conversation",

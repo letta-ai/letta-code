@@ -1,10 +1,12 @@
 import { rmSync } from "node:fs";
 import { INTERRUPTED_BY_USER } from "@/constants";
+import { getRuntimeContext } from "@/runtime-context";
 import { resolveForegroundYieldMs } from "@/tools/foreground-yield";
 import {
   createScriptToolScope,
   resolveScriptParentAgentId,
 } from "@/tools/script-tool-scope";
+import { retainToolContext } from "@/tools/tool-context-retention";
 import { formatWorkflowDuration } from "@/tools/workflow/format-stats";
 import { executeToolScript } from "@/tools/workflow/workflow-engine";
 import {
@@ -114,6 +116,7 @@ export async function code_mode(args: CodeModeArgs) {
       appendToOutputFile(outputFile, `${event.message}\n`);
     },
   })
+    .finally(retainToolContext(getRuntimeContext()?.toolContextId))
     .then((result): Outcome => {
       try {
         return { ok: true, text: JSON.stringify({ result, output }) };

@@ -156,7 +156,7 @@ describe("listener stream resume policy", () => {
           conversationId: "conversation-1",
           turnLease,
           turnCorrelation: {
-            clientMessageIds: [],
+            resolveClientMessageIds: () => [],
             appendDequeuedBatch: () => {},
             observeRun: () => {},
           },
@@ -193,7 +193,7 @@ describe("listener stream resume policy", () => {
         msgRunIds,
         runId: undefined,
         turnCorrelation: {
-          clientMessageIds: [],
+          resolveClientMessageIds: () => [],
           appendDequeuedBatch: () => {},
           observeRun: () => {},
         },
@@ -239,7 +239,7 @@ describe("listener stream resume policy", () => {
           conversationId: "conversation-1",
           turnLease,
           turnCorrelation: {
-            clientMessageIds: [],
+            resolveClientMessageIds: () => [],
             appendDequeuedBatch: () => {},
             observeRun: () => {},
           },
@@ -305,7 +305,7 @@ describe("listener stream resume policy", () => {
           conversationId: "conversation-1",
           turnLease,
           turnCorrelation: {
-            clientMessageIds: [],
+            resolveClientMessageIds: () => [],
             appendDequeuedBatch: () => {},
             observeRun: () => {},
           },

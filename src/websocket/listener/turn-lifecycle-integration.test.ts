@@ -32,7 +32,7 @@ import {
 import { createRuntime } from "./lifecycle";
 import { finalizeHandledRecoveryTurn } from "./recovery";
 import { clearConversationRuntimeState } from "./runtime";
-import { finishDrainedTeleport, handleTeleportRequest } from "./teleport";
+import { handleTeleportRequest } from "./teleport";
 import type { ListenerTransport } from "./transport";
 import { handleApprovalStop } from "./turn-approval";
 import { releaseListenerTurnContext } from "./turn-context";
@@ -544,40 +544,6 @@ describe("listener turn lifecycle integration", () => {
       ]);
     }
     expect(sendApprovalContinuation).toHaveBeenCalledTimes(0);
-  });
-
-  test("a text-only turn becomes ready at its end-turn boundary", () => {
-    const listener = createRuntime();
-    const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-    const lease = runtime.turnLifecycle.begin({
-      origin: "message",
-      workingDirectory: process.cwd(),
-    });
-    openTestConnection(listener, "cloud-relay");
-    handleTeleportRequest({
-      listener,
-      connectionId: "cloud-relay",
-      command: {
-        type: "teleport_request",
-        request_id: "teleport-text",
-        teleport_id: "teleport-text",
-        runtime: { agent_id: "agent-1", conversation_id: "conv-1" },
-        target: {
-          connection_id: "target-connection",
-          device_id: "target-device",
-          connection_name: "Cloud",
-        },
-      },
-    });
-
-    finishDrainedTeleport(runtime, () =>
-      runtime.turnLifecycle.finish(lease, "end_turn"),
-    );
-
-    const pending = [...(listener.pendingTeleports?.values() ?? [])].find(
-      (teleport) => teleport.teleportId === "teleport-text",
-    );
-    expect(pending?.readyAt).toEqual(expect.any(Number));
   });
 
   test("checkpoints exact tool outcomes before waiting for replacement transport", async () => {

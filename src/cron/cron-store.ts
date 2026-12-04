@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { dirname } from "node:path";
 import { isLocalAgentId } from "@/agent/agent-id";
-import { publishFile } from "@/utils/durable-lock-async";
+import { replaceFile, syncDirectory } from "@/utils/durable-lock-async";
 import { leaseRules } from "./cron-lease";
 import { withCronLock } from "./cron-lock";
 import {
@@ -49,15 +49,20 @@ export async function readCronFile(
   return { ...data, ...normalizeCronFileData(data) };
 }
 
+type PublishCronStore = (
+  onDirectorySyncError?: (error: unknown) => void,
+) => Promise<void>;
+
 export async function editCronStore<T>(
-  edit: (draft: CronDraft, publish: () => Promise<void>) => T | Promise<T>,
+  edit: (draft: CronDraft, publish: PublishCronStore) => T | Promise<T>,
+  path = getCronFilePath(),
 ): Promise<T> {
-  const path = getCronFilePath();
   return withCronLock(dirname(path), async (lock) => {
     const draft = { data: await readCronFile(path), changed: false };
-    const publish = async () => {
+    const publish: PublishCronStore = async (onDirectorySyncError) => {
       if (!draft.changed) return;
-      await publishFile(path, JSON.stringify(draft.data, null, 2), 0o600, lock);
+      await replaceFile(path, JSON.stringify(draft.data, null, 2), 0o600, lock);
+      await syncDirectory(dirname(path)).catch(onDirectorySyncError);
       draft.changed = false;
     };
     const result = await edit(draft, publish);
