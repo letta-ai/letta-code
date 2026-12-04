@@ -289,7 +289,7 @@ test("splits batches when the encoded upload would exceed 8 MiB", async () => {
 });
 
 test.each([200, 400, 413])(
-  "uploads oversized screenshot turns in order with an ingest status of %i",
+  "uploads oversized screenshot turns in order and remembers size rejections (%i)",
   async (ingestStatus) => {
     const previous = process.env.LETTA_CODE_TELEM;
     process.env.LETTA_CODE_TELEM = "1";
@@ -365,13 +365,15 @@ test.each([200, 400, 413])(
       const largeBatches = uploads.filter((rows) =>
         rows.some((row) => Buffer.byteLength(row.request_json) > 2 * mib),
       );
-      expect(largeBatches.map((rows) => rows.length)).toEqual([1, 1]);
+      expect(largeBatches.map((rows) => rows.length)).toEqual(
+        ingestStatus === 200 ? [1, 1] : [1],
+      );
       const wideRows = largeBatches.flat();
       const wideDelta = JSON.parse(wideRows[0]?.request_json ?? "{}");
       expect(wideDelta.input).toEqual([result]);
       expect(wideDelta.truncated).toBeUndefined();
       expect(wideDelta.base_trace_id).toBe(received[0]?.id);
-      expect(JSON.parse(wideRows[1]?.response_json ?? "{}").truncated).toBe(
+      expect(JSON.parse(received[3]?.response_json ?? "{}").truncated).toBe(
         "size_limit",
       );
       const storedDelta = JSON.parse(received[1]?.request_json ?? "{}");
@@ -384,16 +386,17 @@ test.each([200, 400, 413])(
       if (ingestStatus === 200) {
         expect(storedDelta.input).toEqual([result]);
       } else {
-        for (const wideRow of wideRows) {
-          const attempts = uploads
-            .flat()
-            .filter((row) => row.id === wideRow.id);
-          expect(attempts).toHaveLength(2);
-          const retried = attempts[1];
+        const attempts = uploads.flat();
+        expect(
+          received.map(
+            ({ id }) => attempts.filter((row) => row.id === id).length,
+          ),
+        ).toEqual([1, 2, 1, 1]);
+        for (const compacted of [received[1], received[3]]) {
           expect(
-            Buffer.byteLength(retried?.request_json ?? ""),
+            Buffer.byteLength(compacted?.request_json ?? ""),
           ).toBeLessThanOrEqual(2 * mib);
-          expect(JSON.parse(retried?.request_json ?? "{}")).toMatchObject({
+          expect(JSON.parse(compacted?.request_json ?? "{}")).toMatchObject({
             truncated: "size_limit",
             input: [
               {

@@ -160,6 +160,7 @@ export async function createTraceSession(
     let bytes = 0;
     let draining: Promise<void> | undefined;
     let closed = false;
+    let serverRejectsOversizedImages = false;
     let lastWarnAt = Number.NEGATIVE_INFINITY;
     const flush = (): Promise<void> => {
       if (draining) return draining;
@@ -186,20 +187,30 @@ export async function createTraceSession(
                   capture_status: "size_limit",
                 }
               : entry.row;
-            const nextBytes =
-              Buffer.byteLength(JSON.stringify(row)) + (batch.length ? 1 : 0);
             const large = isLargeTraceRow(row);
+            if (large && batch.length > 0) break;
+            const legacy =
+              large && serverRejectsOversizedImages
+                ? legacyTraceRow(
+                    row,
+                    fallback ? undefined : entry.delta?.fallbackJson,
+                  )
+                : undefined;
+            const uploadRow = legacy?.row ?? row;
+            const nextBytes =
+              Buffer.byteLength(JSON.stringify(uploadRow)) +
+              (batch.length ? 1 : 0);
             if (
-              (large && batch.length > 0) ||
               batchBytes + nextBytes >
                 (large ? MAX_TRACE_INGEST_BYTES : MAX_TRACE_BATCH_BYTES) ||
               batch.length === 20
             )
               break;
-            batch.push(row);
+            batch.push(uploadRow);
             batchBytes += nextBytes;
             queuedBytes += entry.size;
-            baseId = fallback ? undefined : row.id;
+            baseId =
+              fallback || legacy?.canUseAsBase === false ? undefined : row.id;
             if (large) break;
           }
           let success = false;
@@ -219,6 +230,7 @@ export async function createTraceSession(
                 (error.status === 400 || error.status === 413) &&
                 isLargeTraceRow(row)
               ) {
+                serverRejectsOversizedImages = true;
                 const legacy = legacyTraceRow(
                   row,
                   row.capture_status === "delta"
