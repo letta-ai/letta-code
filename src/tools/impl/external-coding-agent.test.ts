@@ -1,4 +1,4 @@
-import { afterEach, beforeAll, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { buildParentMemoryNote } from "@/agent/parent-memory-note";
 import { getSharedBuiltinSkillsDir } from "@/agent/skills";
+import { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
@@ -422,43 +423,44 @@ describe("external coding agent output and preflight", () => {
     expect(result.report).toContain("configured provider");
   });
 
-  test.each([undefined, "bogus-effort"])(
-    "waits for Codex model output only with explicit effort (%s)",
-    async (reasoningEffort) => {
-      const onStarted = mock(() => {});
-      const error = "Invalid value for reasoning.effort";
-      const result = await runExternalCodingAgent(
-        {
-          type: "codex",
-          prompt: "test",
-          parentAgentId: "parent",
-          onStarted,
-          reasoningEffort,
+  test("acknowledges a Codex turn with explicit effort before model output", async () => {
+    const events: string[] = [];
+    const lifecycle = new SubagentLifecycle({
+      taskId: "task-1",
+      description: "Work",
+      onActive: () => events.push("model_output"),
+    });
+    const result = await runExternalCodingAgent(
+      {
+        type: "codex",
+        prompt: "test",
+        parentAgentId: "parent",
+        onStarted: (agentId) => events.push(agentId),
+        reasoningEffort: "high",
+        lifecycle,
+      },
+      {
+        resolveSecretEnv: async () => ({}),
+        runPreflight: async () => ({
+          exitCode: 0,
+          stdout: "codex-cli 0.151.0",
+          stderr: "",
+        }),
+        runCodexTurn: async (options) => {
+          options.onStarted?.("thread-1", "turn-1");
+          events.push("turn acknowledged");
+          options.onText?.("Hello");
+          return { agentId: "codex_thread-1", report: "Hello", success: true };
         },
-        {
-          resolveSecretEnv: async () => ({}),
-          runPreflight: async () => ({
-            exitCode: 0,
-            stdout: "codex-cli 0.151.0",
-            stderr: "",
-          }),
-          runCodexTurn: async (options) => {
-            options.onStarted?.("thread-1", "turn-1");
-            return {
-              agentId: "codex_thread-1",
-              report: "",
-              success: false,
-              error,
-            };
-          },
-        },
-      );
-      expect(result).toMatchObject({ success: false, error });
-      expect(onStarted).toHaveBeenCalledTimes(
-        reasoningEffort === undefined ? 1 : 0,
-      );
-    },
-  );
+      },
+    );
+    expect(result.success).toBe(true);
+    expect(events).toEqual([
+      "codex_thread-1",
+      "turn acknowledged",
+      "model_output",
+    ]);
+  });
 
   test("a failed new Codex start settles its thread capture admission", async () => {
     let starts = 0;
