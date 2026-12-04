@@ -4,6 +4,8 @@ import { WIRE_LIMITS } from "./outbound-scheduler";
 import { enqueueOutboundFrame } from "./outbound-wire";
 import type { ListenerTransport } from "./transport";
 
+export const WIRE_EVENT_SEQ_BYTES = 32;
+
 export type WireScope = {
   agent_id?: string | null;
   conversation_id?: string | null;
@@ -22,8 +24,11 @@ export function wireScopeKey(scope?: WireScope | null): string {
     : "";
 }
 
-export function encodeWireJson(value: unknown): string {
-  let budget = WIRE_LIMITS.SCOPE_BYTES as number;
+export function encodeWireJson(
+  value: unknown,
+  maxBytes: number = WIRE_LIMITS.SCOPE_BYTES,
+): string {
+  let budget = maxBytes;
   const body =
     value && typeof value === "object" && "event_seq" in value
       ? { ...value, event_seq: undefined }
@@ -37,7 +42,7 @@ export function encodeWireJson(value: unknown): string {
   if (
     typeof json !== "string" ||
     !json.startsWith("{") ||
-    Buffer.byteLength(json) > WIRE_LIMITS.SCOPE_BYTES
+    Buffer.byteLength(json) > maxBytes
   )
     throw new Error("Outbound frame exceeds the wire byte budget");
   return json;
@@ -65,7 +70,7 @@ export function sendWirePayload(
     failure: options.failure,
     disconnectOnOverflow: options.disconnectOnOverflow,
     scope: wireScopeKey(options.scope ?? context?.scope),
-    bytes: Buffer.byteLength(payload) + 32,
+    bytes: Buffer.byteLength(payload) + WIRE_EVENT_SEQ_BYTES,
     build: () =>
       signal?.aborted || (options.canSend && !options.canSend())
         ? null

@@ -22,7 +22,7 @@ import { setActiveRuntime } from "./runtime";
 import { handleIncomingMessage } from "./turn";
 import type { StartListenerOptions } from "./types";
 
-test("queued input cannot report completion before its first model request", async () => {
+test("a 5 MiB initial input reaches the model before completion with a bounded display echo", async () => {
   const storageDir = await mkdtemp(join(tmpdir(), "queue-start-completion-"));
   const backend = new LocalBackend({
     storageDir,
@@ -51,6 +51,7 @@ test("queued input cannot report completion before its first model request", asy
     return createStream(...args);
   });
   const frames: WsProtocolMessage[] = [];
+  const content = "x".repeat(5 * 1024 * 1024);
   let echoed = false;
   let prematureCompletion = false;
   let requestFinished = false;
@@ -124,7 +125,7 @@ test("queued input cannot report completion before its first model request", asy
         messages: [
           {
             role: "user",
-            content: "hello",
+            content,
             client_message_id: "cm-queue-start",
           },
         ],
@@ -162,7 +163,32 @@ test("queued input cannot report completion before its first model request", asy
         disposition: "queued",
       }),
     );
+    expect(frames).toContainEqual(
+      expect.objectContaining({
+        type: "update_queue",
+        queue: [
+          expect.objectContaining({ client_message_id: "cm-queue-start" }),
+        ],
+      }),
+    );
     expect(echoed).toBe(true);
+    expect(
+      frames.some((frame) =>
+        JSON.stringify(frame).includes("Outbound capacity exceeded"),
+      ),
+    ).toBe(false);
+    const echo = frames.find(
+      (frame) =>
+        frame.type === "stream_delta" &&
+        frame.delta.message_type === "user_message",
+    );
+    expect(echo).toMatchObject({ delta: { otid: "cm-queue-start" } });
+    expect(Buffer.byteLength(JSON.stringify(echo))).toBeLessThan(
+      4 * 1024 * 1024,
+    );
+    expect(
+      JSON.stringify(request.mock.calls[0]?.[1]?.messages).includes(content),
+    ).toBe(true);
     expect(prematureCompletion).toBe(false);
     expect(request).toHaveBeenCalledTimes(1);
     expect(runtime.turnLifecycle.kind).toBe("active");
@@ -176,6 +202,12 @@ test("queued input cannot report completion before its first model request", asy
     releaseRequest();
     await processing;
     expect(runtime.turnLifecycle.kind).toBe("idle");
+    expect(frames).toContainEqual(
+      expect.objectContaining({
+        type: "turn_finished",
+        stop_reason: "end_turn",
+      }),
+    );
     expect(frames).toContainEqual(
       expect.objectContaining({
         type: "update_loop_status",
