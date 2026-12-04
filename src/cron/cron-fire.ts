@@ -200,13 +200,19 @@ export function createCronFire<Turn>(options: {
             }
             projected.push([row, task]);
           }
-          const published = publish();
-          for (const [row] of projected) projection.set(row.id, published);
           try {
+            const published = publish();
+            for (const [row] of projected) projection.set(row.id, published);
             await published;
           } catch (error) {
-            if (log)
-              for (const [row] of projected) blockedTasks.add(row.taskId);
+            for (const [row] of projected) {
+              if (log) blockedTasks.add(row.taskId);
+              else {
+                options.withdraw?.(row);
+                projection.delete(row.id);
+                queued.delete(row.id);
+              }
+            }
             throw error;
           }
           for (const [row, task] of projected) {

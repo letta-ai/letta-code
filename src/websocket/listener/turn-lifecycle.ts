@@ -1,3 +1,4 @@
+import { releaseToolExecutionContext } from "@/tools/tool-context-retention";
 import type { LoopStatus, StopReasonType } from "@/types/protocol_v2";
 
 export type ActiveTurnLoopStatus = Exclude<
@@ -89,6 +90,7 @@ const IDLE_STATE: IdleTurnState = {
 };
 
 export class TurnLifecycle {
+  readonly #toolContextIds = new Set<string>();
   readonly #createId: () => string;
   #state: TurnState = IDLE_STATE;
   #lastStopReason: StopReasonType | null = null;
@@ -355,6 +357,16 @@ export class TurnLifecycle {
     };
   }
 
+  ownToolExecutionContext(lease: TurnLease, contextId: string): void {
+    if (this.isCurrent(lease)) this.#toolContextIds.add(contextId);
+    else releaseToolExecutionContext(contextId);
+  }
+
+  #releaseToolContexts(): void {
+    for (const id of this.#toolContextIds) releaseToolExecutionContext(id);
+    this.#toolContextIds.clear();
+  }
+
   finish(lease: TurnLease, stopReason: StopReasonType): TurnFinishTransition {
     const state = this.#state;
     if (
@@ -370,6 +382,7 @@ export class TurnLifecycle {
       };
     }
 
+    this.#releaseToolContexts();
     this.#lastStopReason = stopReason;
     if (state.kind === "cancelling" && state.externalSettlementPending) {
       this.#state = {
@@ -415,6 +428,7 @@ export class TurnLifecycle {
       if (!state.abortController.signal.aborted) {
         state.abortController.abort();
       }
+      this.#releaseToolContexts();
       this.#lastStopReason = stopReason;
       this.#state = IDLE_STATE;
       return {

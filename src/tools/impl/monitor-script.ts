@@ -10,10 +10,7 @@ import {
   captureSecretRedactions,
   scrubSecretsFromString,
 } from "@/tools/secret-substitution";
-import {
-  releaseRetainedToolContext,
-  retainToolContext,
-} from "@/tools/tool-context-retention";
+import { retainToolContext } from "@/tools/tool-context-retention";
 import { submitWorkflowDecision } from "@/tools/workflow/decide";
 import { executeToolScript } from "@/tools/workflow/workflow-engine";
 import { addToMessageQueue } from "@/utils/message-queue-bridge";
@@ -116,40 +113,20 @@ function formatReturnValue(value: unknown): string {
     : `${text.slice(0, MAX_RESULT_CHARS)}\n[truncated; see the output file]`;
 }
 
-async function releaseToolContext(contextId: string | null): Promise<void> {
-  if (!contextId || !releaseRetainedToolContext(contextId)) return;
-  const manager = await import("@/tools/manager");
-  manager.releaseToolExecutionContext(contextId);
-}
-
 export async function startScriptMonitor(
   args: ScriptMonitorArgs,
   hooks: ScriptMonitorHooks,
 ): Promise<{ taskId: string; outputFile: string }> {
   assertBackgroundProcessCapacity();
-  const toolContextId = getRuntimeContext()?.toolContextId ?? null;
-  if (toolContextId) retainToolContext(toolContextId);
   const controller = new AbortController();
-  const parentAgentId = await resolveScriptParentAgentId(args).catch(
-    async (error: unknown) => {
-      await releaseToolContext(toolContextId);
-      throw error;
-    },
-  );
+  const parentAgentId = await resolveScriptParentAgentId(args);
   const toolScope = await createScriptToolScope(
     parentAgentId,
     controller.signal,
-  ).catch(async (error: unknown) => {
-    await releaseToolContext(toolContextId);
-    throw error;
-  });
+  );
 
   if (args.signal?.aborted) {
-    try {
-      await toolScope.cleanup();
-    } finally {
-      await releaseToolContext(toolContextId);
-    }
+    await toolScope.cleanup();
     args.signal.throwIfAborted();
   }
 
@@ -300,6 +277,7 @@ export async function startScriptMonitor(
   });
   void run.catch(() => {});
   void Promise.race([run, stopped])
+    .finally(retainToolContext(getRuntimeContext()?.toolContextId))
     .then(
       (value) => finish("completed", scrub(formatReturnValue(value))),
       (error: unknown) =>
@@ -311,7 +289,6 @@ export async function startScriptMonitor(
     .finally(async () => {
       if (timeout) clearTimeout(timeout);
       await toolScope.cleanup();
-      await releaseToolContext(toolContextId);
     });
 
   if (!args.persistent) {

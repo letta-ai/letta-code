@@ -3,7 +3,7 @@ import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { runBoundedChild } from "./bounded-child";
+import { createBoundedChildRunner, runBoundedChild } from "./bounded-child";
 
 let root: string;
 beforeEach(async () => {
@@ -154,3 +154,35 @@ test("queued cancellation and timeout never spawn, and a released slot is reusab
     ).length,
   ).toBeGreaterThan(0);
 }, 60_000);
+
+test.skipIf(process.platform === "win32")(
+  "a timed-out child releases its slot while a detached descendant holds the pipes",
+  async () => {
+    const run = createBoundedChildRunner(1);
+    const file = join(root, "descendant");
+    const script = `
+      const descendant = require("node:child_process").spawn(
+        process.execPath, ["-e", "setTimeout(() => {}, 30000)"],
+        { detached: true, stdio: "inherit" }
+      );
+      require("node:fs").writeFileSync(process.argv[1], String(descendant.pid));
+      setInterval(() => {}, 10000);
+    `;
+    const stopped = run(process.execPath, ["-e", script, file], {
+      timeoutMs: 1000,
+    }).catch((error: Error) => error);
+    try {
+      const next = await run(process.execPath, ["--version"], {
+        timeoutMs: 5000,
+      });
+      expect(next.toString().trim()).not.toBe("");
+      expect(await stopped).toMatchObject({ name: "TimeoutError" });
+      expect(gone(Number(await readFile(file, "utf8")))).toBe(false);
+    } finally {
+      const pid = Number(await readFile(file, "utf8").catch(() => ""));
+      if (pid && !gone(pid)) process.kill(pid, "SIGKILL");
+      await stopped;
+    }
+  },
+  10_000,
+);

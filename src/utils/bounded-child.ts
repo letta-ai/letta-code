@@ -62,9 +62,19 @@ async function executeChild(
   let size = 0;
   let error: Error | undefined;
   let termination: Promise<void> | undefined;
+  const exited = new Promise<number | null>((resolve) =>
+    child.once("exit", resolve),
+  );
+  const finished = Promise.withResolvers<number | null>();
+  child.once("close", finished.resolve);
   const stop = (reason: Error) => {
     error ??= reason;
-    termination ??= killChildTree(child);
+    if (!child.pid || termination) return;
+    child.stdin?.destroy();
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+    finished.resolve(exited);
+    termination = killChildTree(child);
   };
   const abort = () => stop(signal.reason);
   const collect = (chunks: Buffer[], chunk: Buffer) => {
@@ -78,9 +88,6 @@ async function executeChild(
   child.once("error", (cause) => {
     error ??= cause;
   });
-  const closed = new Promise<number | null>((resolve) =>
-    child.once("close", resolve),
-  );
   let inputError: Error | undefined;
   child.stdin?.on("error", (cause) => {
     inputError = cause;
@@ -88,7 +95,8 @@ async function executeChild(
   child.stdin?.end(options.input);
   signal.addEventListener("abort", abort, { once: true });
   try {
-    const code = await closed;
+    if (signal.aborted) abort();
+    const code = await finished.promise;
     await termination;
     if (error) throw error;
     if (code !== 0) {
