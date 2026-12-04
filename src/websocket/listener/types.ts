@@ -5,10 +5,12 @@ import type {
   ApprovalDecision,
   ApprovalResult,
 } from "@/agent/approval-execution";
+import type { OriginatorIntentLog } from "@/agent/mcp-originator-authority";
 import type { AttributedMessageCreate } from "@/agent/message-attribution";
 import type { SkillSource } from "@/agent/skill-sources";
 import type { ContextTracker } from "@/cli/helpers/context-tracker";
 import type { ApprovalRequest } from "@/cli/helpers/stream";
+import type { CronOccurrenceLog } from "@/cron/cron-fire";
 import type { ModAdapter } from "@/mods/mod-adapter";
 import type {
   DequeuedBatch,
@@ -39,10 +41,18 @@ import type {
 } from "@/types/service-protocol";
 import type { GroupedMap } from "@/utils/grouped-map";
 import type { ListenerTransport } from "./transport";
-import type { TurnLifecycle } from "./turn-lifecycle";
+import type { TurnLease, TurnLifecycle } from "./turn-lifecycle";
+
+export interface CronTurnStart {
+  message: IncomingMessage;
+  runtime: ConversationRuntime;
+  lease: TurnLease;
+}
 
 export interface StartListenerOptions {
   keepRuntimeOnDisconnect?: boolean;
+  originatorIntentLog?: OriginatorIntentLog;
+  cronOccurrenceLog?: CronOccurrenceLog<CronTurnStart>;
   connectionId: string;
   wsUrl: string;
   supportsSplitStatusChannels?: boolean;
@@ -87,6 +97,7 @@ export type SyncReplayOptions = {
 };
 
 export interface IncomingMessage {
+  cronOccurrenceIds?: string[];
   receivedAt?: number;
   type: "message";
   connectionId?: ListenerConnectionId;
@@ -423,6 +434,13 @@ export type ListenerConnectionState = {
 };
 
 export type ListenerRuntime = {
+  cronOccurrences?: {
+    started: CronOccurrenceLog<CronTurnStart>["started"];
+    interruptStarted(ids: readonly string[]): Promise<void>;
+    release(ids: readonly string[]): void;
+    cancel(ids: readonly string[]): Promise<void>;
+    afterDispatch(ids: readonly string[]): () => void;
+  };
   socket: WebSocket | null;
   transport?: ListenerTransport | null;
   streamSocket?: WebSocket | null;
@@ -544,6 +562,8 @@ export type { DequeuedBatch, QueueBlockedReason, QueueItem };
 export type ConnectedListenerOptions = Pick<
   StartListenerOptions,
   | "connectionId"
+  | "originatorIntentLog"
+  | "cronOccurrenceLog"
   | "onConnected"
   | "onLog"
   | "onConnectionReady"

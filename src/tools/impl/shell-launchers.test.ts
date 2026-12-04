@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { selectAvailableShellLauncher } from "./shell-launchers";
@@ -8,7 +8,8 @@ test("Windows shell lookup coalesces without sharing arguments and follows quote
   const root = await mkdtemp(join(tmpdir(), "shell-path-"));
   const first = join(root, "first;bin");
   const second = join(root, "second");
-  const env = { PATH: `"${first}";${second}`, PATHEXT: ".EXE;.CMD" };
+  const extensions = ".EXE;.CMD";
+  const env = { PATH: `"${first}";${second}`, PATHEXT: extensions };
   const lookup = (arg: string) =>
     selectAvailableShellLauncher(
       [
@@ -30,13 +31,17 @@ test("Windows shell lookup coalesces without sharing arguments and follows quote
     );
     const earlier = join(first, "shell.CMD");
     await writeFile(earlier, "");
+    const addedAt = new Date("2020-01-01T00:00:00Z");
+    await utimes(first, addedAt, addedAt);
     expect(await lookup("new")).toEqual([earlier, "new"]);
     env.PATHEXT = ".EXE";
     expect(await lookup("extension")).toEqual([initial, "extension"]);
     env.PATH = `"${first}"`;
     expect(await lookup("missing")).toEqual(["fallback", "missing"]);
     await rm(earlier);
-    env.PATHEXT = ".CMD";
+    const removedAt = new Date("2020-01-02T00:00:00Z");
+    await utimes(first, removedAt, removedAt);
+    env.PATHEXT = extensions;
     expect(await lookup("removed")).toEqual(["fallback", "removed"]);
   } finally {
     await rm(root, { recursive: true, force: true });

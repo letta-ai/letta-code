@@ -11,16 +11,9 @@ import {
   listCloudSchedulesByExactMatch,
 } from "@/backend/api/schedules";
 import { resolveBackendMode } from "@/backend/backend-mode";
-import {
-  type AddTaskInput,
-  addTask,
-  type CronTask,
-  deleteTask,
-  getTask,
-  isValidCron,
-  listTasks,
-  parseRfc3339Timestamp,
-} from "@/cron";
+import { addTask, deleteTask, getTask, listTasks } from "@/cron/cron-store";
+import type { AddTaskInput, CronTask } from "@/cron/cron-task-data";
+import { isValidCron, parseRfc3339Timestamp } from "@/cron/parse-interval";
 import {
   buildCloudScheduleInput,
   resolveCronCreatePlacement,
@@ -216,10 +209,12 @@ async function listCurrentWakes(
   args: WakeArgs,
   deps: WakeDeps,
 ): Promise<{ wakes: WakeRecord[]; warnings: string[] }> {
-  const wakes = (deps.listLocal ?? listTasks)({
-    agent_id: scope.agentId,
-    conversation_id: scope.conversationId,
-  })
+  const wakes = (
+    await (deps.listLocal ?? listTasks)({
+      agent_id: scope.agentId,
+      conversation_id: scope.conversationId,
+    })
+  )
     .filter((task) => task.status === "active" || task.status === "paused")
     .map(localWakeRecord);
   const warnings: string[] = [];
@@ -341,7 +336,7 @@ async function createWake(
     prompt,
     scheduled_for: timing.scheduledFor,
   };
-  const created = (deps.addLocal ?? addTask)(input);
+  const created = await (deps.addLocal ?? addTask)(input);
   const warnings = [
     ...current.warnings,
     created.warning
@@ -368,13 +363,13 @@ async function cancelWake(
   if (!id) throw new Error("Wake cancel requires id.");
 
   args.signal?.throwIfAborted();
-  const local = (deps.getLocal ?? getTask)(id);
+  const local = await (deps.getLocal ?? getTask)(id);
   if (
     local?.agent_id === scope.agentId &&
     local.conversation_id === scope.conversationId &&
     (local.status === "active" || local.status === "paused")
   ) {
-    if (!(deps.deleteLocal ?? deleteTask)(id)) {
+    if (!(await (deps.deleteLocal ?? deleteTask)(id))) {
       throw new Error(`Wake ${id} was already removed.`);
     }
     return result("success", {

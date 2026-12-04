@@ -6,6 +6,7 @@ import {
   type recordListenerWork,
   recordListenerWorkRetriably,
 } from "./interrupted-turn-record";
+import { runDetachedListenerTask } from "./listener-task";
 import { getEffectiveMcpOriginatorId } from "./mcp-originator-scope";
 import type {
   ConversationRuntime,
@@ -133,9 +134,11 @@ export function applyTurnOriginSwap(
   consumedTurn: OriginCarrying,
   turnToolContextId: string | null,
 ): void {
-  retireMcpOriginatorTokensOnOriginSwap(
-    parkedInput.mcpOriginatorSuperRunId,
-    consumedTurn.mcpOriginatorSuperRunId,
+  runDetachedListenerTask("retire_mcp_originators_on_origin_swap", () =>
+    retireMcpOriginatorTokensOnOriginSwap(
+      parkedInput.mcpOriginatorSuperRunId,
+      consumedTurn.mcpOriginatorSuperRunId,
+    ),
   );
   rebindTurnToolContextMcpOriginator(
     turnToolContextId,
@@ -152,11 +155,33 @@ export function createQueuedTurnConsumer(params: {
   recoveryLineageId?: string;
   recoveryEvidenceWriter?: OwnershipEvidenceWriter;
 }) {
+  const lease = params.runtime.turnLifecycle.currentLease;
   return {
     allowQueuedContinuation: params.parkedInput.messages.some(
       (message) => "content" in message,
     ),
     onConsumeQueuedTurn: async (queuedTurn: IncomingMessage) => {
+      const cronOccurrences = params.runtime.listener.cronOccurrences;
+      if (queuedTurn.cronOccurrenceIds && cronOccurrences) {
+        if (!lease) {
+          cronOccurrences.release(queuedTurn.cronOccurrenceIds);
+          throw new Error(
+            "Cannot start a cron occurrence without a turn lease",
+          );
+        }
+        await cronOccurrences.started(queuedTurn.cronOccurrenceIds, {
+          message: queuedTurn,
+          runtime: params.runtime,
+          lease,
+        });
+        if (
+          !params.runtime.turnLifecycle.isCurrent(lease) ||
+          lease.signal.aborted
+        ) {
+          await cronOccurrences.interruptStarted(queuedTurn.cronOccurrenceIds);
+          throw new Error("Cron occurrence turn lease changed");
+        }
+      }
       applyTurnOriginSwap(
         params.parkedInput,
         queuedTurn,

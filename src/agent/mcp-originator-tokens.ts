@@ -18,13 +18,19 @@ type McpOriginatorTokenEntry = {
 
 const entriesBySuperRunId = new Map<string, McpOriginatorTokenEntry>();
 
-export function getMcpOriginatorToken(
+export async function getMcpOriginatorToken(
   superRunId: string | null | undefined,
-): string | undefined {
+): Promise<string | undefined> {
   if (!superRunId) return undefined;
   const entry = entriesBySuperRunId.get(superRunId);
   if (!entry || entry.token === null) return undefined;
-  if (!mcpOriginatorAuthorityPermitsUse(superRunId, entry.generation)) {
+  const verdict = await mcpOriginatorAuthorityPermitsUse(
+    superRunId,
+    entry.generation,
+  );
+  if (entriesBySuperRunId.get(superRunId) !== entry || verdict === "unknown")
+    return undefined;
+  if (verdict === "no") {
     deleteMcpOriginatorToken(superRunId);
     return undefined;
   }
@@ -44,7 +50,7 @@ export function deleteMcpOriginatorToken(superRunId: string): void {
 }
 
 function keepaliveHooks(superRunId: string): {
-  getToken: () => string | undefined;
+  getToken: () => Promise<string | undefined>;
   withdraw: () => void;
 } {
   return {
@@ -182,30 +188,22 @@ export function installPreGatedMcpOriginatorDelivery(
   stopMcpOriginatorKeepalive(delivery.superRunId);
 }
 
-export function recordMcpOriginatorDelivery(
+export async function recordMcpOriginatorDelivery(
   frame: unknown,
   options?: { allowCreate?: boolean; mayRecreateOwner?: () => boolean },
-): McpOriginatorDeliveryVerdict {
-  const delivery = readMcpOriginatorDelivery(frame);
-  if (!delivery.superRunId) return "none";
-  if (delivery.malformedGeneration) {
-    return denyMalformedGeneration(frame, delivery, "");
-  }
-  const admission = admitMcpOriginatorDelivery(
-    delivery.superRunId,
-    delivery.generation,
-  );
-  if (!admission.admitted) {
-    return admission.permanent ? "denied_permanent" : "denied_retryable";
-  }
-  installPreGatedMcpOriginatorDelivery(delivery, options);
-  return "admitted";
+): Promise<McpOriginatorDeliveryVerdict> {
+  const gate = await gateMcpOriginatorDeliveryAdmission(frame);
+  if (gate.delivery)
+    installPreGatedMcpOriginatorDelivery(gate.delivery, options);
+  return gate.verdict;
 }
 
-export function gateMcpOriginatorDeliveryAdmission(frame: unknown): {
+export async function gateMcpOriginatorDeliveryAdmission(
+  frame: unknown,
+): Promise<{
   verdict: McpOriginatorDeliveryVerdict;
   delivery?: McpOriginatorParsedDelivery;
-} {
+}> {
   const delivery = readMcpOriginatorDelivery(frame);
   if (!delivery.superRunId) return { verdict: "none" };
   if (delivery.malformedGeneration) {
@@ -213,7 +211,7 @@ export function gateMcpOriginatorDeliveryAdmission(frame: unknown): {
       verdict: denyMalformedGeneration(frame, delivery, "pre-commit gate "),
     };
   }
-  const admission = admitMcpOriginatorDelivery(
+  const admission = await admitMcpOriginatorDelivery(
     delivery.superRunId,
     delivery.generation,
   );
@@ -225,48 +223,39 @@ export function gateMcpOriginatorDeliveryAdmission(frame: unknown): {
   return { verdict: "admitted", delivery };
 }
 
-export function retireMcpOriginatorTokensOnOriginSwap(
+async function retireToken(
+  id: string | null | undefined,
+  mark: typeof markMcpOriginatorTerminal,
+): Promise<void> {
+  if (!id) return;
+  const entry = entriesBySuperRunId.get(id);
+  if (
+    (await mark(id, entry?.generation)) &&
+    entriesBySuperRunId.get(id) === entry
+  )
+    deleteMcpOriginatorToken(id);
+}
+
+export async function retireMcpOriginatorTokensOnOriginSwap(
   turnSuperRunId: string | null | undefined,
   queuedSuperRunId: string | null | undefined,
-): void {
+): Promise<void> {
   if (queuedSuperRunId === turnSuperRunId) return;
-  for (const runId of [turnSuperRunId, queuedSuperRunId]) {
-    if (!runId) continue;
-    const generation = entriesBySuperRunId.get(runId)?.generation;
-    if (markMcpOriginatorHeaderless(runId, generation)) {
-      deleteMcpOriginatorToken(runId);
-    } else {
-      console.error(
-        `[mcp-originator-tokens] headerless mark for ${runId} is NOT durable; keeping the volatile entry (unusable in this process) so restart cannot resurrect authority`,
-      );
-    }
-  }
+  await Promise.all(
+    [turnSuperRunId, queuedSuperRunId].map((id) =>
+      retireToken(id, markMcpOriginatorHeaderless),
+    ),
+  );
 }
 
 export function retireMcpOriginatorTokenOnTerminal(
-  superRunId: string | null | undefined,
-): void {
-  if (!superRunId) return;
-  const generation = entriesBySuperRunId.get(superRunId)?.generation;
-  if (markMcpOriginatorTerminal(superRunId, generation)) {
-    deleteMcpOriginatorToken(superRunId);
-  } else {
-    console.error(
-      `[mcp-originator-tokens] terminal mark for ${superRunId} is NOT durable; keeping the volatile entry (unusable in this process) so restart cannot resurrect authority`,
-    );
-  }
+  id: string | null | undefined,
+) {
+  return retireToken(id, markMcpOriginatorTerminal);
 }
 
 export function retireMcpOriginatorTokenOnMixedMerge(
-  superRunId: string | null | undefined,
-): void {
-  if (!superRunId) return;
-  const generation = entriesBySuperRunId.get(superRunId)?.generation;
-  if (markMcpOriginatorHeaderless(superRunId, generation)) {
-    deleteMcpOriginatorToken(superRunId);
-  } else {
-    console.error(
-      `[mcp-originator-tokens] mixed-merge headerless mark for ${superRunId} is NOT durable; keeping the volatile entry (unusable in this process) so restart cannot resurrect authority`,
-    );
-  }
+  id: string | null | undefined,
+) {
+  return retireToken(id, markMcpOriginatorHeaderless);
 }
