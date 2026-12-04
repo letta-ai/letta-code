@@ -126,13 +126,6 @@
   "src/agent/subagents/index.ts": [
     "discoverSubagentsFromDir fs.existsSync(agentsDir)"
   ],
-  "src/agent/subagents/manager.ts": [
-    "executeSubagent fs.rmSync(childEnv.LETTA_SCRATCHPAD, { recursive: true, force: true })"
-  ],
-  "src/agent/subagents/sandbox.ts": [
-    "wrapSubagentLauncher fs.mkdirSync(scratchRoot, { recursive: true })",
-    "wrapSubagentLauncher fs.mkdirSync(scratchpadDir, { recursive: true })"
-  ],
   "src/agent/system-prompt-size.ts": [
     "estimateSystemPromptSize fs.existsSync(memoryDir)",
     "estimateSystemPromptSize fs.readFileSync(filePath, \"utf8\")",
@@ -389,13 +382,17 @@
     "ensureRuntimeDependencySymlink fs.unlinkSync(linkPath)"
   ],
   "src/permissions/loader.ts": ["readSettings fs.readFileSync(path, \"utf8\")"],
-  "src/permissions/sandbox-policy.ts": [
-    "canonicalizeRoot fs.existsSync(dir)",
-    "canonicalizeRoot fs.realpathSync(dir)"
-  ],
   "src/permissions/workspace-sandbox.ts": [
     "resolveWorkspaceSandbox fs.statSync(isolationRoot, { throwIfNoEntry: false })",
     "resolveWorkspaceSandbox fs.statSync(root, { throwIfNoEntry: false })"
+  ],
+  "src/sandbox/bwrap.ts": ["buildBwrapArgs fs.existsSync(rule.root)"],
+  "src/sandbox/spec.ts": [
+    "canonicalizeRoot fs.existsSync(dir)",
+    "canonicalizeRoot fs.realpathSync(dir)"
+  ],
+  "src/sandbox/wrap.ts": [
+    "wrapLauncher fs.mkdirSync(root, { recursive: true })"
   ],
   "src/settings-manager.ts": [
     "readJsonObjectSync fs.readFileSync(path, \"utf-8\")"

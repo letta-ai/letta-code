@@ -19,7 +19,7 @@ import {
   resolveAllowedAgents,
 } from "@/permissions/cross-agent-guard";
 import { permissionMode } from "@/permissions/mode";
-import { SANDBOX_ENV_VAR } from "@/sandbox/policy";
+import { SANDBOX_ENV_VAR } from "@/sandbox/spec";
 
 const HOME = homedir();
 const SELF = "agent-self";

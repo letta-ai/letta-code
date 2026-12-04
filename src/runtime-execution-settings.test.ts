@@ -120,6 +120,12 @@ describe("runtime execution settings", () => {
 
   test("invalid wire settings cannot reach runtime execution", () => {
     expect(isRuntimeExecutionSettings(child("parent"))).toBe(true);
+    expect(
+      isRuntimeExecutionSettings({
+        ...child("parent"),
+        sandbox_profile: "read-only",
+      }),
+    ).toBe(true);
     for (const value of [
       null,
       {},
@@ -127,6 +133,9 @@ describe("runtime execution settings", () => {
       { ...child("p"), tools: [1] },
       { ...child("p"), allowed_tools: "Bash" },
       { ...child("p"), max_turns: Number.POSITIVE_INFINITY },
+      { ...child("p"), sandbox_profile: "memory-write" },
+      { ...child("p"), sandbox_profile: "none" },
+      { ...child("p"), sandbox_profile: 1 },
     ]) {
       expect(isRuntimeExecutionSettings(value)).toBe(false);
     }

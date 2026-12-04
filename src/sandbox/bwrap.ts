@@ -1,24 +1,56 @@
-import { type FsSandboxPolicy, getOrderedSandboxPathRules } from "./policy.js";
+import { existsSync } from "node:fs";
+import {
+  canonicalizeRoot,
+  getOrderedSandboxPathRules,
+  type SandboxSpec,
+} from "./spec";
 
 export const BWRAP_BIN = "bwrap";
 
-export function buildBwrapArgs(policy: FsSandboxPolicy): string[] {
-  const args: string[] = [];
+interface BuildBwrapArgsOptions {
+  pathExists?: (path: string) => boolean;
+  chdir?: string;
+}
 
-  args.push(policy.restrictWrites ? "--ro-bind" : "--bind", "/", "/");
+export function buildBwrapArgs(
+  spec: SandboxSpec,
+  options?: BuildBwrapArgsOptions,
+): string[] {
+  const args: string[] = ["--unshare-user"];
 
+  if (spec.process.isolatePid) {
+    args.push("--unshare-pid");
+    if (spec.process.newSession) {
+      args.push("--new-session");
+    }
+  }
+
+  args.push("--die-with-parent");
+
+  args.push(
+    spec.filesystem.defaultWrite === "deny" ? "--ro-bind" : "--bind",
+    "/",
+    "/",
+  );
   args.push("--dev", "/dev");
   args.push("--proc", "/proc");
 
-  for (const root of policy.baseWritableRoots) {
+  for (const root of spec.filesystem.baseWritableRoots) {
     args.push("--bind-try", root, root);
   }
 
-  for (const rule of getOrderedSandboxPathRules(policy)) {
+  const maskedRoots: string[] = [];
+  for (const rule of getOrderedSandboxPathRules(spec.filesystem)) {
     switch (rule.kind) {
-      case "deny":
+      case "deny": {
+        const exists = options?.pathExists
+          ? options.pathExists(rule.root)
+          : existsSync(rule.root);
+        if (!exists) break;
         args.push("--tmpfs", rule.root);
+        maskedRoots.push(rule.root);
         break;
+      }
       case "readonly":
         args.push("--ro-bind-try", rule.root, rule.root);
         break;
@@ -28,6 +60,13 @@ export function buildBwrapArgs(policy: FsSandboxPolicy): string[] {
     }
   }
 
-  args.push("--die-with-parent");
+  for (const root of maskedRoots) {
+    args.push("--remount-ro", root);
+  }
+
+  if (options?.chdir) {
+    args.push("--chdir", canonicalizeRoot(options.chdir));
+  }
+
   return args;
 }

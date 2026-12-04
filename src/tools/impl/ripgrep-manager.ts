@@ -19,6 +19,8 @@ import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
+import { getRuntimeContext } from "@/runtime-context";
+import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import {
   createBoundedChildRunner,
   runBoundedChild,
@@ -31,6 +33,7 @@ import {
   type SharedOperation,
   waitWithSignal,
 } from "@/utils/single-flight";
+import { applyShellSandbox } from "./shell-sandbox";
 
 const TOOLS_DIR_ENV = "LETTA_CODE_TOOLS_DIR";
 const OFFLINE_ENV = "LETTA_CODE_OFFLINE";
@@ -628,14 +631,33 @@ export async function execRipgrep(
   options: { cwd: string; maxBuffer: number; signal?: AbortSignal },
 ) {
   const context = resolution(options);
+  const runtimeEnv = getRuntimeExecutionEnv(
+    context.spawnEnv,
+    getRuntimeContext()?.executionSettings,
+  );
   const execOptions = {
     ...options,
     cwd: context.cwd,
-    env: context.spawnEnv,
+    env: runtimeEnv,
     windowsHide: true,
   };
-  const exec = (file: string) =>
-    execFileAsync(launchPath(file, context.cwd), args, execOptions);
+  const exec = async (file: string) => {
+    const rawLauncher = [launchPath(file, context.cwd), ...args];
+    const sandboxed = await applyShellSandbox(
+      rawLauncher,
+      context.cwd,
+      runtimeEnv,
+    );
+    options.signal?.throwIfAborted();
+    const [executable, ...executableArgs] = sandboxed.launcher;
+    if (!executable) {
+      throw new Error("Ripgrep sandbox failed to produce an executable");
+    }
+    return execFileAsync(executable, executableArgs, {
+      ...execOptions,
+      env: sandboxed.env,
+    });
+  };
   try {
     return await exec(command);
   } catch (error) {
