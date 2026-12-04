@@ -1,5 +1,8 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import type { AppServerClient } from "@/app-server-client";
+import {
+  type AppServerClient,
+  AppServerRequestTimeoutError,
+} from "@/app-server-client";
 import type { EnvironmentMetadata } from "@/backend/api/environments";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
@@ -388,10 +391,17 @@ test.each([200, 404])(
   },
 );
 
-test.each(["empty", "completed", "timeout"] as const)(
-  "same-connection launch recovery with %s",
-  async (scenario) => {
-    spyOn(telemetry, "trackError").mockImplementation(() => {});
+test.each([
+  { failure: "socket closed", hasWorker: false },
+  { failure: "socket closed", hasWorker: true },
+  { failure: "timeout", hasWorker: false },
+  { failure: "timeout", hasWorker: true },
+] as const)(
+  "same-connection launch recovery after $failure with worker snapshot=$hasWorker",
+  async ({ failure, hasWorker }) => {
+    const trackError = spyOn(telemetry, "trackError").mockImplementation(
+      () => {},
+    );
     spyOn(telemetry, "flush").mockResolvedValue(undefined);
     const runtime = {
       agent_id: "agent-parent",
@@ -403,14 +413,12 @@ test.each(["empty", "completed", "timeout"] as const)(
       onDisconnect: () => () => {},
       close: () => {},
     };
-    const firstLaunch = mock<
-      AppServerClient["launchSubagent"]
-    >().mockRejectedValue(
-      new Error(
-        scenario === "timeout"
-          ? "Timed out waiting for launch"
-          : "App-server socket closed",
-      ),
+    const firstLaunch = mock<AppServerClient["launchSubagent"]>(
+      async ({ request_id }) => {
+        if (failure === "timeout")
+          throw new AppServerRequestTimeoutError(request_id ?? "launch");
+        throw new Error("App-server socket closed");
+      },
     );
     const retryLaunch = mock<
       AppServerClient["launchSubagent"]
@@ -425,7 +433,7 @@ test.each(["empty", "completed", "timeout"] as const)(
     });
     let onMessage: Parameters<AppServerClient["onMessage"]>[0] | undefined;
     const sync = mock<AppServerClient["sync"]>(async () => {
-      if (scenario === "completed") {
+      if (hasWorker) {
         onMessage?.(
           {
             type: "update_subagent_state",
@@ -515,24 +523,34 @@ test.each(["empty", "completed", "timeout"] as const)(
       },
     );
 
-    if (scenario === "timeout") {
+    expect(connect.mock.calls.map(([id]) => id)).toEqual([
+      "conn-worker",
+      "conn-worker",
+    ]);
+    expect(sync).toHaveBeenCalledWith({ runtime, recover_approvals: false });
+    expect(firstLaunch).toHaveBeenCalledTimes(1);
+    if (failure === "timeout" && !hasWorker) {
+      const requestId = firstLaunch.mock.calls[0]?.[0].request_id;
       expect(result).toEqual({
         success: false,
-        error: "Couldn't launch codex on worker: Timed out waiting for launch",
+        error: `Couldn't launch codex on worker: Timed out waiting for ${requestId}`,
       });
-      expect(connect).toHaveBeenCalledTimes(1);
-      expect(sync).not.toHaveBeenCalled();
       expect(spawn).not.toHaveBeenCalled();
+      expect(trackError).toHaveBeenCalledTimes(1);
+      expect(trackError.mock.calls[0]?.[0]).toBe(
+        "external_worker_launch_failed",
+      );
+      expect(JSON.parse(trackError.mock.calls[0]?.[2] ?? "{}")).toMatchObject({
+        stage: "launch_request",
+        error_code: "launch_timeout",
+        tool_call_id: toolCallId,
+      });
     } else {
       expect(result.success).toBe(true);
-      expect(connect.mock.calls.map(([id]) => id)).toEqual([
-        "conn-worker",
-        "conn-worker",
-      ]);
-      expect(sync).toHaveBeenCalledWith({ runtime, recover_approvals: false });
       expect(spawn).toHaveBeenCalledTimes(1);
+      expect(trackError).not.toHaveBeenCalled();
     }
-    if (scenario === "empty") {
+    if (failure === "socket closed" && !hasWorker) {
       expect(retryLaunch).toHaveBeenCalledTimes(1);
       expect(retryLaunch.mock.calls[0]?.[0]).toEqual(
         firstLaunch.mock.calls[0]?.[0],
