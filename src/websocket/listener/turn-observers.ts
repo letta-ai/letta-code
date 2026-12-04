@@ -1,5 +1,6 @@
 import { debugWarn } from "@/utils/debug";
-import type { IncomingMessage } from "./types";
+import { holdJournalExecutor } from "@/websocket/listener/state/journal-executors";
+import type { IncomingMessage, ListenerRuntime } from "./types";
 
 export interface TurnLifecycleHooks {
   onStarted?: () => void;
@@ -46,5 +47,20 @@ export function notifyTurnFinished(msg: IncomingMessage): void {
     } catch (error) {
       debugWarn("Listen V2", "Turn observer onFinished failed", error);
     }
+  }
+}
+
+export async function observeListenerTurn(
+  msg: IncomingMessage,
+  runtime: ListenerRuntime,
+  run: () => Promise<void>,
+): Promise<void> {
+  const release = holdJournalExecutor(runtime);
+  try {
+    notifyTurnStarted(msg);
+    await run();
+  } finally {
+    release?.();
+    notifyTurnFinished(msg);
   }
 }

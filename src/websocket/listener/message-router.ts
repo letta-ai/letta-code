@@ -10,6 +10,11 @@ import type { SubagentStopCommand } from "@/types/subagent-protocol";
 import { isDebugEnabled } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
 import { sealStartupLogs } from "@/utils/startup-log-boundary";
+import { rawDataByteLength } from "@/websocket/listener/startup-frame-buffer";
+import {
+  bindJournalExecutor,
+  runJournalExecutor,
+} from "@/websocket/listener/state/journal-executors";
 import {
   handleTerminalInput,
   handleTerminalKill,
@@ -82,10 +87,11 @@ export function createListenerMessageHandler(
     handleAbortMessageInput,
     stampInboundUserMessageOtids,
     safeSocketSend,
-    runDetachedListenerTask,
+    runDetachedListenerTask: detach,
     trackListenerError,
     processIncomingMessage = handleIncomingMessage,
   } = params;
+  const runDetachedListenerTask = bindJournalExecutor(runtime, detach);
   const connectionId = explicitConnectionId ?? opts.connectionId;
   const lineageId =
     explicitLineageId ??
@@ -132,7 +138,7 @@ export function createListenerMessageHandler(
     );
   });
   socket.once?.("close", removeLocalStop);
-  return async (data: WebSocket.RawData): Promise<void> => {
+  async function handle(data: WebSocket.RawData): Promise<void> {
     const owner = runtime.connections.get(connectionId);
     if (
       !owner ||
@@ -149,14 +155,18 @@ export function createListenerMessageHandler(
       { scope: frame.scope, origin: socket, signal: owner.cancellation.signal },
       handleDecoded,
       frame,
+      rawDataByteLength(data),
     );
-  };
+  }
 
-  async function handleDecoded({
-    lifecycle: lifecycleMessage,
-    command: parsed,
-    scope,
-  }: ReturnType<typeof decodeListenerFrame>): Promise<void> {
+  async function handleDecoded(
+    {
+      lifecycle: lifecycleMessage,
+      command: parsed,
+      scope,
+    }: ReturnType<typeof decodeListenerFrame>,
+    frameBytes: number,
+  ): Promise<void> {
     if (lifecycleMessage?.type !== "pong") sealStartupLogs();
     const parsedScope: ParsedRuntimeScope =
       params.getParsedRuntimeScope === getParsedRuntimeScope
@@ -266,7 +276,7 @@ export function createListenerMessageHandler(
       }
 
       if (parsed.type === "teleport_failed") {
-        handleTeleportFailure({
+        await handleTeleportFailure({
           listener: runtime,
           command: parsed,
           socket,
@@ -370,6 +380,7 @@ export function createListenerMessageHandler(
 
       if (parsed.type === "input") {
         await routeInputFrame({
+          frameBytes,
           runtime,
           socket,
           connectionId,
@@ -471,7 +482,7 @@ export function createListenerMessageHandler(
         parsed.type === "resume_queue" ||
         parsed.type === "remove_queue_item"
       ) {
-        handleQueueCommand(parsed, {
+        await handleQueueCommand(parsed, {
           listener: runtime,
           socket,
           opts,
@@ -728,4 +739,5 @@ export function createListenerMessageHandler(
       });
     }
   }
+  return (data) => runJournalExecutor(runtime, () => handle(data));
 }

@@ -1,5 +1,4 @@
 import WebSocket from "ws";
-import { clearMcpOriginatorTokens } from "@/agent/mcp-originator-tokens";
 import {
   setExplicitOrganizationId,
   warmOrganizationId,
@@ -12,20 +11,17 @@ import {
   getTerminalTelemetrySurface,
   telemetry,
 } from "@/telemetry";
-import { retireFiniteMonitors } from "@/tools/impl/monitor";
 import { loadTools } from "@/tools/manager";
 import { isDebugEnabled } from "@/utils/debug";
 import { GroupedMap } from "@/utils/grouped-map";
+import { openConnectionInputJournal } from "@/websocket/listener/state/input-journal-runtime";
+import { bindJournalExecutor } from "@/websocket/listener/state/journal-executors";
 import {
   killAllTerminals,
   killListenerConnectionTerminals,
 } from "@/websocket/terminal-handler";
-import {
-  rejectPendingApprovalResolvers,
-  rejectPendingApprovalResolversForConnection,
-} from "./approval";
+import { rejectPendingApprovalResolversForConnection } from "./approval";
 import { resolveListenerReconnectAuth } from "./auth";
-import { disposeBrowserDeviceMcpOAuthOperationsForRuntime } from "./commands/browser-device-mcp-oauth";
 import {
   getOrCreateProcessTransport,
   isCurrentInitializedListenerConnection,
@@ -35,7 +31,6 @@ import {
 } from "./connection";
 import {
   cleanupListenerConnection,
-  closeListenerRuntimeConnections,
   createConnectionTurnProcessor,
 } from "./connection-lifecycle";
 import { connectionOwners } from "./connection-owners";
@@ -51,15 +46,11 @@ import {
   handleApprovalResponseInput,
   handleChangeDeviceStateInput,
 } from "./control-inputs";
-import {
-  clearPreparedTerminalPromotionTimers,
-  getOrCreateScopedRuntime,
-} from "./conversation-runtime";
+import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { loadPersistedCwdMap } from "./cwd";
 import {
   createExternalToolNotificationState,
   installExternalToolBridge,
-  rejectPendingExternalToolCalls,
   rejectPendingExternalToolCallsForConnection,
 } from "./external-tools";
 import { createFileCommandSession } from "./file-commands";
@@ -74,27 +65,22 @@ import {
   adoptListenerClientReplacement,
   createListenerClientReplacement,
 } from "./listener-replacement";
+import { stopRuntime } from "./listener-shutdown";
 import { runDetachedListenerTask, trackListenerError } from "./listener-task";
 import { createListenerMessageHandler } from "./message-router";
-import {
-  disposeListenerModAdapter,
-  reloadListenerModAdapter,
-} from "./mod-adapter";
+import { reloadListenerModAdapter } from "./mod-adapter";
 import { loadPersistedPermissionModeMap } from "./permission-mode";
 import {
   clearProcessServices,
   installProcessEventRouting,
-  invalidateProcessServices,
   waitForProcessServicesSlot,
 } from "./process-services";
 import { parseServerLifecycleMessage } from "./protocol-inbound";
 import { revokeRecoveryClaims } from "./recovery-ownership";
 import { createRestoredQueuePumpWake } from "./restored-queue-pump";
 import {
-  clearConversationRuntimeState,
   clearRuntimeTimers,
   getActiveRuntime,
-  getConversationRuntimeKey,
   safeEmitWsEvent,
   setActiveRuntime,
 } from "./runtime";
@@ -127,7 +113,6 @@ import {
   restoreConnectionStartup,
   type StartupRecoveryOptions,
 } from "./startup-recovery";
-import { notifyStreamObserversRuntimeStopped } from "./stream-observers";
 import { replaySyncStateForRuntime } from "./sync-replay";
 import {
   isListenerTransportOpen,
@@ -141,7 +126,6 @@ import type {
   StartListenerOptions,
 } from "./types";
 import { clearListenerWarmState } from "./warmup";
-import { stopAllWorktreeWatchers } from "./worktree-watcher";
 
 export function createRuntime(): ListenerRuntime {
   const bootWorkingDirectory = getCurrentWorkingDirectory();
@@ -201,45 +185,7 @@ export function createRuntime(): ListenerRuntime {
   };
 }
 
-export function stopRuntime(
-  runtime: ListenerRuntime,
-  suppressCallbacks: boolean,
-): void {
-  runtime.intentionallyClosed = true;
-  clearMcpOriginatorTokens();
-  disposeBrowserDeviceMcpOAuthOperationsForRuntime(runtime);
-  clearPreparedTerminalPromotionTimers(runtime);
-  revokeRecoveryClaims(runtime);
-  notifyStreamObserversRuntimeStopped(runtime);
-  disposeListenerModAdapter(runtime);
-  rejectPendingExternalToolCalls(runtime, "Listener runtime stopped");
-  invalidateProcessServices(runtime);
-  retireFiniteMonitors((agentId, conversationId) =>
-    runtime.conversationRuntimes.has(
-      getConversationRuntimeKey(agentId, conversationId),
-    ),
-  );
-  for (const conversationRuntime of runtime.conversationRuntimes.values()) {
-    rejectPendingApprovalResolvers(
-      conversationRuntime,
-      "Listener runtime stopped",
-    );
-    clearConversationRuntimeState(conversationRuntime);
-    conversationRuntime.queuedMessagesByItemId.clear();
-    conversationRuntime.queueRuntime?.clear("shutdown");
-  }
-  runtime.conversationRuntimes.clear();
-  closeListenerRuntimeConnections(runtime, suppressCallbacks);
-  runtime.processServicesReady = null;
-  runtime.processServicesReadyGeneration = null;
-  clearListenerWarmState(runtime);
-  runtime.reminderStateByConversation.clear();
-  runtime.skillSourcesByConversation.clear();
-  runtime.contextTrackerByConversation.clear();
-  runtime.systemPromptRecompileByConversation.clear();
-  runtime.queuedSystemPromptRecompileByConversation.clear();
-  stopAllWorktreeWatchers(runtime);
-}
+export { stopRuntime } from "./listener-shutdown";
 
 export async function startConnectedListenerRuntime(
   runtime: ListenerRuntime,
@@ -254,6 +200,8 @@ export async function startConnectedListenerRuntime(
   const shouldStartCronScheduler =
     options.startCronScheduler !== false &&
     process.env.LETTA_DISABLE_CRON_SCHEDULER !== "1";
+  const opening = openConnectionInputJournal(runtime, startupConnection);
+  if (opening && !(await opening)) return;
   const ready = await restoreConnectionStartup(
     runtime,
     startupConnection,
@@ -345,7 +293,10 @@ export async function attachOpenListenerSocket(
   const fileCommandSession = createFileCommandSession({
     socket,
     safeSocketSend,
-    runDetachedListenerTask,
+    runDetachedListenerTask: bindJournalExecutor(
+      runtime,
+      runDetachedListenerTask,
+    ),
   });
 
   installExternalToolBridge(runtime);
@@ -661,7 +612,10 @@ async function connectWithRetry(
   const fileCommandSession = createFileCommandSession({
     socket,
     safeSocketSend,
-    runDetachedListenerTask,
+    runDetachedListenerTask: bindJournalExecutor(
+      runtime,
+      runDetachedListenerTask,
+    ),
   });
 
   runtime.socket = socket;
