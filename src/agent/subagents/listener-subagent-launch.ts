@@ -11,7 +11,9 @@ import { cliPermissions } from "@/permissions/cli-permissions-instance";
 import { sessionPermissions } from "@/permissions/session";
 import { getRuntimeContext, runWithRuntimeContext } from "@/runtime-context";
 import { subagentExecutionSettings } from "@/runtime-execution-settings";
+import { isFsSandboxEnabled } from "@/sandbox/availability";
 import { SUBAGENT_NAME_ENV } from "@/utils/subagent-launch-marker";
+import type { SubagentSandboxProfile } from ".";
 import {
   applySubagentReasoningEffort,
   SUBAGENT_REASONING_EFFORT_ENV,
@@ -37,6 +39,7 @@ export async function launchSameComputerListenerSubagent(
     connectionId?: string;
     environment?: string;
     launchProfile?: string;
+    sandbox?: SubagentSandboxProfile;
     ephemeral: boolean;
     fork: boolean;
     existingAgentId?: string;
@@ -67,6 +70,7 @@ export async function launchSameComputerListenerSubagent(
     !shouldLaunchThroughListener({
       cloudBackend: backend.capabilities.environmentRouting,
       launchProfile: options.launchProfile,
+      sandbox: options.sandbox,
       connectionId,
       ephemeral: options.ephemeral,
     })
@@ -219,6 +223,10 @@ export async function launchSameComputerListenerSubagent(
             }),
           transcript_path: env.TRANSCRIPT_PATH,
           memory_directory: env.MEMORY_DIR ?? env.LETTA_MEMORY_DIR,
+          ...(options.sandbox === "read-only" &&
+            isFsSandboxEnabled(env) && {
+              sandbox_profile: "read-only" as const,
+            }),
         },
         skillSources: resolveSkillSourcesSelection({
           noSkills: fresh && (type === "reflection" || type === "memory"),

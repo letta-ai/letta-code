@@ -1,4 +1,4 @@
-import { type FsSandboxPolicy, getOrderedSandboxPathRules } from "./policy.js";
+import { getOrderedSandboxPathRules, type SandboxSpec } from "./spec";
 
 export const SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 
@@ -7,25 +7,24 @@ interface SeatbeltDefine {
   value: string;
 }
 
-export function buildSeatbeltProfile(policy: FsSandboxPolicy): {
+export function buildSeatbeltProfile(spec: SandboxSpec): {
   profile: string;
   defines: SeatbeltDefine[];
 } {
   const defines: SeatbeltDefine[] = [];
   const lines: string[] = ["(version 1)", "(allow default)"];
 
-  if (policy.restrictWrites) {
+  if (spec.filesystem.defaultWrite === "deny") {
     lines.push('(deny file-write* (subpath "/"))');
     lines.push('(allow file-write* (subpath "/dev"))');
+    spec.filesystem.baseWritableRoots.forEach((root, i) => {
+      const name = `BASEWRITABLE_${i}`;
+      defines.push({ name, value: root });
+      lines.push(`(allow file-write* (subpath (param "${name}")))`);
+    });
   }
 
-  policy.baseWritableRoots.forEach((root, i) => {
-    const name = `BASEWRITABLE_${i}`;
-    defines.push({ name, value: root });
-    lines.push(`(allow file-write* (subpath (param "${name}")))`);
-  });
-
-  for (const rule of getOrderedSandboxPathRules(policy)) {
+  for (const rule of getOrderedSandboxPathRules(spec.filesystem)) {
     const prefix =
       rule.kind === "deny"
         ? "DENIED"
@@ -37,7 +36,6 @@ export function buildSeatbeltProfile(policy: FsSandboxPolicy): {
 
     if (rule.kind === "deny") {
       lines.push(`(deny file-read* file-write* (subpath (param "${name}")))`);
-      lines.push(`(allow file-read-metadata (literal (param "${name}")))`);
     } else if (rule.kind === "readonly") {
       lines.push(`(deny file-write* (subpath (param "${name}")))`);
       lines.push(`(allow file-read* (subpath (param "${name}")))`);
@@ -46,11 +44,20 @@ export function buildSeatbeltProfile(policy: FsSandboxPolicy): {
     }
   }
 
+  lines.push("(allow file-read-metadata)");
+
+  if (spec.process.isolatePid) {
+    lines.push("(deny signal)");
+    lines.push("(allow signal (target same-sandbox))");
+    lines.push("(deny process-info*)");
+    lines.push("(allow process-info* (target same-sandbox))");
+  }
+
   return { profile: `${lines.join("\n")}\n`, defines };
 }
 
-export function buildSeatbeltArgs(policy: FsSandboxPolicy): string[] {
-  const { profile, defines } = buildSeatbeltProfile(policy);
+export function buildSeatbeltArgs(spec: SandboxSpec): string[] {
+  const { profile, defines } = buildSeatbeltProfile(spec);
   const args = ["-p", profile];
   for (const { name, value } of defines) {
     args.push(`-D${name}=${value}`);

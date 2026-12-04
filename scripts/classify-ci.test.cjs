@@ -15,7 +15,7 @@ test("platform and specialist selectors", () => {
   for (const [file, keys] of Object.entries({
     "src/version.ts": [],
     "src/utils/fs.ts": ["windows"],
-    "src/sandbox/policy.ts": ["windows", "macos"],
+    "src/sandbox/spec.ts": ["windows", "macos"],
     "python/build.py": ["windows", "macos", "arm64"],
     "src/tools/impl/cursor-worker.ts": ["workers"],
     "src/updater/index.ts": ["update_chain"],

@@ -212,3 +212,60 @@ test("rejects an explicit computer for an ephemeral launch", () => {
     }),
   ).toThrow("Ephemeral conversations cannot be routed to a Cloud computer");
 });
+test("keeps recall on the shared listener and passes sandbox_profile read-only unless LETTA_FS_SANDBOX=0", async () => {
+  const { options, launch } = fixture();
+  expect(
+    await launchSameComputerListenerSubagent(
+      {
+        ...options,
+        type: "recall",
+        fork: true,
+        sandbox: "read-only",
+        allowedTools: ["Bash", "Read"],
+        env: { ...options.env, LETTA_FS_SANDBOX: "1" },
+      },
+      launch,
+    ),
+  ).toEqual(receipt);
+  expect(launch.mock.calls[0]?.[0].settings?.sandbox_profile).toBe("read-only");
+
+  launch.mockClear();
+  expect(
+    await launchSameComputerListenerSubagent(
+      {
+        ...options,
+        type: "recall",
+        fork: true,
+        sandbox: "read-only",
+        allowedTools: ["Bash", "Read"],
+        env: { ...options.env, LETTA_FS_SANDBOX: "0" },
+      },
+      launch,
+    ),
+  ).toEqual(receipt);
+  expect(launch.mock.calls[0]?.[0].settings?.sandbox_profile).toBeUndefined();
+
+  launch.mockClear();
+  expect(
+    await launchSameComputerListenerSubagent(
+      {
+        ...options,
+        sandbox: "none",
+      },
+      launch,
+    ),
+  ).toEqual(receipt);
+  expect(launch.mock.calls[0]?.[0].settings?.sandbox_profile).toBeUndefined();
+});
+
+test.each(["memory-write", "cross-agent"] as const)(
+  "leaves %s sandbox subagents on the whole-process local subprocess path",
+  async (sandbox) => {
+    const { backend, options, launch } = fixture();
+    expect(
+      await launchSameComputerListenerSubagent({ ...options, sandbox }, launch),
+    ).toBeNull();
+    expect(backend.retrieveConversation).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  },
+);

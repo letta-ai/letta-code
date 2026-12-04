@@ -1,6 +1,14 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureLocalMemfsGitConfig } from "@/agent/memory-git";
@@ -20,6 +28,7 @@ const TRACKED_ENV_KEYS = [
   "LETTA_MEMORY_DIR_EXPLICIT",
   "LETTA_LOCAL_BACKEND_EXPERIMENTAL",
   "LETTA_SUBAGENT_LAUNCH_PROFILE",
+  "LETTA_SANDBOX_SCRATCH_DIR",
   "GIT_AUTHOR_NAME",
   "GIT_AUTHOR_EMAIL",
   "GIT_COMMITTER_NAME",
@@ -206,5 +215,57 @@ describe("memory git commit identity", () => {
     expect(runGit(repoDir, ["log", "-1", "--format=%ae"], gitEnv)).toBe(
       "agent-local-999@letta.com",
     );
+  });
+
+  test("writes git-identities into LETTA_SANDBOX_SCRATCH_DIR and commits when LETTA_CONFIG_DIR is read-only", async () => {
+    const tempRoot = createTempDir("confined-git-identity-");
+    const scratchDir = createTempDir("confined-git-scratch-");
+    const configDir = process.env.LETTA_CONFIG_DIR as string;
+    const parentAgentId = "agent-parent-ro";
+    const childAgentId = "agent-reflection-ro";
+    const parentMemoryDir = join(configDir, "agents", parentAgentId, "memory");
+
+    const baseGitEnv = createIsolatedGitEnv(process.env, tempRoot);
+    initRepoWithInitialCommit(
+      parentMemoryDir,
+      "Parent Agent",
+      `${parentAgentId}@letta.com`,
+      baseGitEnv,
+    );
+
+    process.env.AGENT_ID = childAgentId;
+    process.env.AGENT_NAME = "Reflection Bot";
+    process.env.LETTA_PARENT_AGENT_ID = parentAgentId;
+    process.env.MEMORY_DIR = parentMemoryDir;
+    process.env.LETTA_SANDBOX_SCRATCH_DIR = scratchDir;
+
+    if (process.platform !== "win32") {
+      chmodSync(configDir, 0o555);
+    }
+    try {
+      const shellEnv = await getShellEnv();
+      const scratchIdentities = join(scratchDir, "git-identities");
+      expect(existsSync(join(configDir, "git-identities"))).toBe(false);
+      expect(existsSync(scratchIdentities)).toBe(true);
+      expect(
+        readdirSync(scratchIdentities).some((f) => f.endsWith(".gitconfig")),
+      ).toBe(true);
+
+      const gitEnv = createIsolatedGitEnv(shellEnv, tempRoot);
+      writeFileSync(join(parentMemoryDir, "learned.md"), "insight\n", "utf8");
+      runGit(parentMemoryDir, ["add", "learned.md"], gitEnv);
+      runGit(
+        parentMemoryDir,
+        ["commit", "-m", "feat(reflection): note"],
+        gitEnv,
+      );
+      expect(
+        runGit(parentMemoryDir, ["log", "-1", "--format=%an <%ae>"], gitEnv),
+      ).toBe("Reflection Bot <agent-reflection-ro@letta.com>");
+    } finally {
+      if (process.platform !== "win32") {
+        chmodSync(configDir, 0o755);
+      }
+    }
   });
 });

@@ -41,10 +41,17 @@ function printDebugLine(line: string, level: "log" | "warn" = "log"): void {
   console.error(colored);
 }
 
-const DEBUG_LOG_DIR = join(resolveGlobalConfigDir(), "logs", "debug");
 const MAX_SESSION_FILES = 5;
 const MAX_LOG_BYTES = 10 * 1024 * 1024;
 const DEFAULT_TAIL_LINES = 50;
+
+function getDebugLogDir(env: NodeJS.ProcessEnv = process.env): string {
+  const scratchDir = env.LETTA_SANDBOX_SCRATCH_DIR?.trim();
+  if (scratchDir) {
+    return join(scratchDir, "debug");
+  }
+  return join(resolveGlobalConfigDir(env), "logs", "debug");
+}
 
 interface DebugLogFileOptions {
   dir?: string;
@@ -67,7 +74,7 @@ class DebugLogFile {
     const telem = process.env.LETTA_CODE_TELEM;
     if (telem === "0" || telem === "false") return;
 
-    this.agentDir = join(options.dir ?? DEBUG_LOG_DIR, agentId);
+    this.agentDir = join(options.dir ?? getDebugLogDir(), agentId);
     this.logPath = join(this.agentDir, `${sessionId}.log`);
     this.maxBytes = options.maxBytes ?? MAX_LOG_BYTES;
     this.dirCreated = false;
