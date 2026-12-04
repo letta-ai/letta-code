@@ -360,7 +360,7 @@ test.each(["claude_code", "codex"] as const)(
   },
 );
 
-test("moving cache breakpoints retains images once and oversized image deltas preserve tool results", async () => {
+test("moving cache breakpoints retains images once and oversized deltas keep new images", async () => {
   const forwarded: string[] = [];
   const upstream = createServer(async (req, res) => {
     const chunks: Buffer[] = [];
@@ -471,16 +471,27 @@ test("moving cache breakpoints retains images once and oversized image deltas pr
           {
             ...toolResult,
             content: [
-              { truncated: "size_limit" },
+              image("[REDACTED]".repeat(220_000)),
               ...toolResult.content.slice(1),
             ],
           },
         ],
       },
     ]);
-    expect(imageDelta.truncated).toBe("size_limit");
+    expect(imageDelta.truncated).toBeUndefined();
     const fallback = JSON.parse(fallbacks[1] ?? "");
-    expect(fallback.messages[2]).toEqual(imageDelta.messages[0]);
+    expect(fallback.messages[2]).toEqual({
+      ...result,
+      content: [
+        {
+          ...toolResult,
+          content: [
+            { truncated: "size_limit" },
+            ...toolResult.content.slice(1),
+          ],
+        },
+      ],
+    });
     expect(fallback.truncated).toBe("size_limit");
     expect(finalDelta.base_trace_id).toBe(rows[2]?.id);
     expect(finalDelta.messages).toEqual([last]);
