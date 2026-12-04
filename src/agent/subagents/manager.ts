@@ -33,6 +33,7 @@ import {
 import { settingsManager } from "@/settings-manager";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
+import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
 import {
   DISPATCH_WORKER_ENV,
   LISTENER_CONNECTION_ENV,
@@ -61,7 +62,6 @@ import { resolveSubagentHarnessTools } from "./subagent-depth";
 import {
   composeSubagentChildEnv,
   resolveSubagentInheritedPrimaryRoot,
-  resolveSubagentLauncher,
   resolveSubagentWorkingDirectory,
 } from "./subagent-launcher";
 import {
@@ -443,7 +443,7 @@ async function executeSubagent(
       },
     );
 
-    const launcher = resolveSubagentLauncher(cliArgs);
+    const launcher = resolveLettaCliLauncher(cliArgs);
     const sandbox = await wrapSubagentLauncher({
       launcher,
       launchProfile: effectiveLaunchProfile,
