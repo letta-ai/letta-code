@@ -222,6 +222,10 @@ export function enqueueOutboundFrame(
     frame,
     scope,
     control: frame.control === true,
+    largeFileReply:
+      frame.control &&
+      frame.typeLabel === "read_file_response" &&
+      (frame.bytes ?? 0) > WIRE_LIMITS.SCOPE_BYTES,
     failure: frame.failure,
     bytes: Math.max(1, frame.bytes ?? 1),
     coalesceKey: frame.frameClass === "status" ? frame.coalesceKey : undefined,
