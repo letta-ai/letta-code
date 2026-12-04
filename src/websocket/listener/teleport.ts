@@ -9,8 +9,13 @@ import type {
   TeleportReadyMessage,
   TeleportRequestCommand,
 } from "@/types/protocol_v2";
+import { afterInputCommit } from "@/websocket/listener/state/input-output";
 import { prepareScopeRead } from "@/websocket/listener/state/scoped-journal-read";
 import { usesDurableTurns } from "@/websocket/listener/state/turn-directories";
+import {
+  buildTeleportFailureMessages,
+  emitTeleportFailedAck,
+} from "@/websocket/listener/teleport-failed-ack";
 import {
   findPendingTeleportForRuntime,
   getPendingTeleports,
@@ -22,11 +27,6 @@ export {
   isRuntimeTeleportPending,
 } from "./pending-teleports";
 
-import { afterInputCommit } from "@/websocket/listener/state/input-output";
-import {
-  buildTeleportFailureMessages,
-  emitTeleportFailedAck,
-} from "@/websocket/listener/teleport-failed-ack";
 import { toListenerConnection } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
@@ -45,6 +45,7 @@ import {
 } from "./interrupted-turn-record";
 import { getOrCreateConversationPermissionModeStateRef } from "./permission-mode";
 import { emitProtocolV2Message } from "./protocol-outbound";
+import { withDirectInputHandoff } from "./queued-input-handoff";
 import { emitLoopErrorNotice } from "./recoverable-notices";
 import { getConversationRuntime } from "./runtime";
 import {
@@ -906,10 +907,10 @@ function admitFailedTeleport(
   }
   const reservation =
     admission.kind === "reserved" ? admission.reservation : undefined;
-  const result = commitAdmittedInput(runtime, reservation, "started", {
-    incoming,
-  });
-  const finish = (committed: boolean): void | Promise<void> => {
+  const finish = (
+    committed: boolean,
+    dispatch: typeof params.runDetachedListenerTask,
+  ): void | Promise<void> => {
     if (!committed) {
       rollbackInputDisposition(runtime, reservation);
       return;
@@ -937,7 +938,7 @@ function admitFailedTeleport(
         agentId: pending.agentId,
         conversationId: pending.conversationId,
       });
-      params.runDetachedListenerTask("teleport_failed", async () => {
+      dispatch("teleport_failed", async () => {
         try {
           await params.processIncomingMessage(
             incoming,
@@ -953,5 +954,17 @@ function admitFailedTeleport(
       });
     });
   };
-  return typeof result === "boolean" ? finish(result) : result.then(finish);
+  return withDirectInputHandoff(
+    runtime,
+    reservation,
+    params.runDetachedListenerTask,
+    (dispatch) => {
+      const result = commitAdmittedInput(runtime, reservation, "started", {
+        incoming,
+      });
+      return typeof result === "boolean"
+        ? finish(result, dispatch)
+        : result.then((committed) => finish(committed, dispatch));
+    },
+  );
 }

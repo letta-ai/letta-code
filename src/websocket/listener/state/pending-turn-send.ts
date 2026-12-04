@@ -81,6 +81,7 @@ export async function recoverPendingSend(
   record: InterruptedTurnRecord,
   backend: ReturnType<typeof getBackend>,
   current: () => boolean,
+  scopeCurrent: () => boolean,
 ): Promise<"changed" | "deferred" | undefined> {
   const pending = record.pendingSend;
   const ledger = runtime.listener.acceptedInputDispositionLedger.journal;
@@ -151,8 +152,9 @@ export async function recoverPendingSend(
     }
   ledger.returnQueuedInputs(runtime.key, claims, plan);
   await store.durable(turnCommitTicket(store, runtime));
+  if (!scopeCurrent()) return "deferred";
   if (claims.size) await runtime.listener.restoreDurableQueuedInputs?.(runtime);
-  return "changed";
+  return scopeCurrent() ? "changed" : "deferred";
 }
 
 export function gateTurnDispatch(

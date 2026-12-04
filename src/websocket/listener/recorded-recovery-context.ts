@@ -43,6 +43,7 @@ export type RecordedRecovery = {
   >;
   terminalAuthority: { revisionToken: string; lineageId: string } | undefined;
   unchanged: () => boolean;
+  scopeCurrent: () => boolean;
   retry: () => void;
   attempt: { claim?: RecoveryClaim | null; detached?: boolean };
 };

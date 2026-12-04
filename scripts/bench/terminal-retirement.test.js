@@ -24,7 +24,7 @@ function readyFor({ runtime, teleport_id }) {
   };
 }
 
-test("a legacy direct sync response overtakes a backpressured terminal, but the retirement marker exposes it", async () => {
+test("retirement markers catch a queued terminal even when sync responses arrive first", async () => {
   const check = new TerminalRetirement(2);
   const wire = [];
   const errors = [];

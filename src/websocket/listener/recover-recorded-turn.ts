@@ -209,10 +209,17 @@ export async function recoverRecordedTurns(
           : undefined;
       const recordKey = journalTurnScope(record.agentId, record.conversationId);
       const original = store.journal?.state.read("turns", recordKey);
-      const unchanged = () =>
+      const activity = runtime.turnLifecycle.activityRevision;
+      const scopeCurrent = () =>
         runtime.turnLifecycle.kind === "idle" &&
         !listener.intentionallyClosed &&
         listener.connectionGeneration === generation &&
+        (!store.journal ||
+          (store.journal.state.lease.isHeld &&
+            listener.conversationRuntimes.get(runtime.key) === runtime &&
+            runtime.turnLifecycle.activityRevision === activity));
+      const unchanged = () =>
+        scopeCurrent() &&
         (original
           ? store.journal?.state.read("turns", recordKey) === original
           : store.read(record.agentId, record.conversationId)?.revision ===
@@ -226,7 +233,7 @@ export async function recoverRecordedTurns(
       if (runtime.turnLifecycle.kind !== "idle") {
         return true;
       }
-      if (!(await canRecover(runtime))) {
+      if (!(await canRecover(runtime)) || !unchanged()) {
         return true;
       }
       const attempt: RecordedRecovery["attempt"] = {};
@@ -257,6 +264,7 @@ export async function recoverRecordedTurns(
         recoverySnapshot,
         terminalAuthority,
         unchanged,
+        scopeCurrent,
         retry,
         attempt,
       };
@@ -267,6 +275,7 @@ export async function recoverRecordedTurns(
             recoveryRecord,
             deps.backend ?? getBackend(),
             unchanged,
+            scopeCurrent,
           );
           if (outcome === "deferred") return true;
           if (outcome === "changed") {
@@ -276,8 +285,10 @@ export async function recoverRecordedTurns(
         }
         const pending = await recoverPendingCompletion(context);
         if (pending !== undefined) return pending;
+        if (!unchanged()) return true;
         const teleport = await recoverTeleportRecord(context);
         if (teleport !== undefined) return teleport;
+        if (!unchanged()) return true;
         return await recoverRunOutcome(context);
       } catch (error) {
         if (attempt.claim && !attempt.detached) {

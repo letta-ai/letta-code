@@ -533,3 +533,43 @@ test("completed cron claims cannot alias a new occurrence in the next process", 
     await reopen();
   }
 });
+
+test("recorded recovery cannot retire evidence after a replacement lease finishes", async () => {
+  const written = f.turns.write(original);
+  const probing = Promise.withResolvers<void>();
+  const resumeProbe = Promise.withResolvers<boolean>();
+  const recovering = recoverRecordedTurns(
+    f.listener,
+    {
+      store: f.turns,
+      terminalStore: f.terminals,
+      canRecover: async () => {
+        probing.resolve();
+        return resumeProbe.promise;
+      },
+      backend: {
+        retrieveAgent: async () => ({}),
+        retrieveRun: async () => ({ status: "completed" }),
+      } as unknown as Recovery["backend"],
+      resume: (async () => ({
+        pendingApprovals: [],
+      })) as unknown as Recovery["resume"],
+      acquireClaim: (async () => ({
+        owned: true,
+        release: async () => {},
+      })) as unknown as Recovery["acquireClaim"],
+    },
+    scope,
+  );
+  await probing.promise;
+  const replacement = f.runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: "/",
+  });
+  f.runtime.turnLifecycle.finish(replacement, "end_turn");
+  resumeProbe.resolve(true);
+  await recovering;
+  expect(f.turns.read(scope.agentId, scope.conversationId)?.revision).toBe(
+    written.revision,
+  );
+});

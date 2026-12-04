@@ -131,6 +131,6 @@ export function acknowledgeAdmissionDuplicate(
             terminalConsumerId,
           )
         : hasLiveAcceptedInputOwner(runtime, identity),
-    { ...extras, gate: extras?.gate ?? transport.gate },
+    { ...extras, gate: transport.gate },
   );
 }

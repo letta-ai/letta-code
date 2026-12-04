@@ -1,13 +1,14 @@
 import { expect, test } from "bun:test";
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, open, rm } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { readCommittedTurnGroup } from "@/test-utils/listener-journal-proof";
 import {
   listenerNamespace,
+  pathInfo,
   readListenerFormat,
 } from "@/websocket/listener/state/listener-format";
 
@@ -129,12 +130,13 @@ test.skipIf(!legacy || !journal)(
       LETTA_DISABLE_MODS: "1",
       LETTA_DESKTOP_CREDENTIALS_IPC: "0",
       NODE_ENV: "production",
+      LETTA_MANAGED_CLOUD_RUNTIME: "1",
     };
     async function input(
       bundle: string,
       id: string,
       fenced = false,
-      enabled = bundle === journal,
+      flag: "1" | "0" | "unset" = bundle === journal ? "1" : "0",
       complete = false,
     ) {
       const finished = new Set<string>();
@@ -145,7 +147,7 @@ test.skipIf(!legacy || !journal)(
           cwd: root,
           env: {
             ...env,
-            LETTA_LISTENER_STATE_JOURNAL: enabled ? "1" : "0",
+            LETTA_LISTENER_STATE_JOURNAL: flag === "unset" ? undefined : flag,
           },
           stdio: ["ignore", "pipe", "pipe"],
         },
@@ -253,7 +255,7 @@ test.skipIf(!legacy || !journal)(
         const frame = await done.promise;
         if (fenced) {
           expect(frame).toBeUndefined();
-          if (bundle === journal && !enabled)
+          if (bundle === journal && flag !== "1")
             expect(logs).not.toMatch(/WebSocket: ws/);
           return;
         }
@@ -271,7 +273,13 @@ test.skipIf(!legacy || !journal)(
       }
     }
     try {
-      expect(await input(legacy, "before")).toBeDefined();
+      expect(await input(journal, "before", false, "unset")).toBeDefined();
+      expect(await pathInfo(ns.selector)).toBeUndefined();
+      expect(await pathInfo(ns.journal)).toBeUndefined();
+      expect(JSON.parse(await readFile(ns.ledger, "utf8")).version).not.toBe(
+        99,
+      );
+      expect(await input(legacy, "before")).toMatchObject({ accepted: true });
       expect((await readListenerFormat(ns)).format).toBe("legacy");
       await run(
         process.execPath,
@@ -302,7 +310,8 @@ test.skipIf(!legacy || !journal)(
         format: "journal",
         generation: 1,
       });
-      await input(journal, "flag-off", true, false);
+      await input(journal, "flag-off", true, "0");
+      await input(journal, "flag-unset", true, "unset");
       await input(legacy, "denied", true);
       const output = await run(
         "node",
@@ -315,7 +324,7 @@ test.skipIf(!legacy || !journal)(
       });
       recovering = true;
       setup.resolve();
-      await input(legacy, "restore", false, false, true);
+      await input(legacy, "restore", false, "0", true);
       expect(submitted.sort()).toEqual(["after", "before"]);
     } finally {
       setup.resolve();

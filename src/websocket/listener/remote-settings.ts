@@ -400,43 +400,45 @@ function queueRemoteSettingsPatch(
 }
 
 function applySettingsMapPatch<T>(
-  map: Record<string, T>,
+  current: Record<string, T> | undefined,
   patch: SettingsMapPatch<T>,
   valuesEqual: (left: T, right: T) => boolean,
-): void {
+): Record<string, T> {
+  const result = { ...current };
   for (const [key, mutation] of Object.entries(patch)) {
     if (mutation.kind === "delete") {
-      const currentValue = map[key];
+      const currentValue = result[key];
       if (
         currentValue !== undefined &&
         valuesEqual(currentValue, mutation.expected)
       ) {
-        delete map[key];
+        delete result[key];
       }
     } else {
-      map[key] = mutation.value;
+      result[key] = mutation.value;
     }
   }
+  return result;
 }
 
 function applyPendingRemoteSettingsPatches(
   settings: RemoteSettings,
   generation: number,
-): void {
-  // Both writers own a freshly read snapshot under the settings lock.
+): RemoteSettings {
+  const result = { ...settings };
   for (const pending of _pendingPatches) {
     if (pending.generation > generation) continue;
     if (
       pending.patch.initializeCwdMap !== undefined &&
-      settings.cwdMap === undefined
+      result.cwdMap === undefined
     ) {
-      settings.cwdMap = { ...pending.patch.initializeCwdMap };
+      result.cwdMap = { ...pending.patch.initializeCwdMap };
     }
     if (pending.patch.cwdMap) {
       const repairAlreadyApplied =
         pending.repairJournalId !== undefined &&
-        Array.isArray(settings.cwdRepairJournalIds) &&
-        settings.cwdRepairJournalIds.includes(pending.repairJournalId);
+        Array.isArray(result.cwdRepairJournalIds) &&
+        result.cwdRepairJournalIds.includes(pending.repairJournalId);
       const cwdMapPatch = repairAlreadyApplied
         ? Object.fromEntries(
             Object.entries(pending.patch.cwdMap).filter(
@@ -445,23 +447,22 @@ function applyPendingRemoteSettingsPatches(
           )
         : pending.patch.cwdMap;
       if (Object.keys(cwdMapPatch).length > 0) {
-        settings.cwdMap ??= {};
-        applySettingsMapPatch(
-          settings.cwdMap,
+        result.cwdMap = applySettingsMapPatch(
+          result.cwdMap,
           cwdMapPatch,
           (left, right) => left === right,
         );
       }
     }
     if (pending.patch.permissionModeMap) {
-      settings.permissionModeMap ??= {};
-      applySettingsMapPatch(
-        settings.permissionModeMap,
+      result.permissionModeMap = applySettingsMapPatch(
+        result.permissionModeMap,
         pending.patch.permissionModeMap,
         permissionModeStatesEqual,
       );
     }
   }
+  return result;
 }
 
 function settleRemoteSettingsGeneration(generation: number): void {
@@ -493,8 +494,10 @@ function persistRemoteSettingsSync(generation: number): boolean {
   try {
     const current = readCurrentRemoteSettingsSync(settingsPath);
     if (current === null) return false;
-    const { settings } = current;
-    applyPendingRemoteSettingsPatches(settings, generation);
+    const settings = applyPendingRemoteSettingsPatches(
+      current.settings,
+      generation,
+    );
     writeFileSync(tempPath, JSON.stringify(settings, null, 2));
     renameSync(tempPath, settingsPath);
     settleRemoteSettingsGeneration(generation);
@@ -532,8 +535,10 @@ async function persistPendingRemoteSettings(): Promise<void> {
     try {
       const current = await readCurrentRemoteSettings(settingsPath);
       if (current === null) return;
-      const { settings } = current;
-      applyPendingRemoteSettingsPatches(settings, generation);
+      const settings = applyPendingRemoteSettingsPatches(
+        current.settings,
+        generation,
+      );
       await writeFile(tempPath, JSON.stringify(settings, null, 2));
 
       if (generation === _settingsGeneration) {

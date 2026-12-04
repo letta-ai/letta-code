@@ -13,9 +13,13 @@ import { addTask, getTask } from "@/cron/cron-store";
 import { handleQueueCommand } from "./commands/queue";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime } from "./lifecycle";
+import { getConversationPermissionModeState } from "./permission-mode";
 import { scheduleQueuePump } from "./queue";
 import { setActiveRuntime } from "./runtime";
-import type { CronTurnStart } from "./types";
+import { createTurnDurabilityOwnership } from "./turn-durability-ownership";
+import { createQueuedTurnConsumer } from "./turn-finalizer";
+import { prepareListenerTurn } from "./turn-setup";
+import type { CronTurnStart, IncomingMessage } from "./types";
 
 const priorHome = process.env.LETTA_HOME;
 let directory: string;
@@ -30,7 +34,10 @@ afterEach(async () => {
   await rm(directory, { recursive: true, force: true });
 });
 
-async function fixture(beforeDrop?: () => Promise<void>) {
+async function fixture(
+  beforeDrop?: () => Promise<void>,
+  beforeStart?: () => Promise<void>,
+) {
   const due = new Date();
   const scope = { agent_id: "agent", conversation_id: "conversation" };
   const { task } = await addTask({
@@ -53,6 +60,7 @@ async function fixture(beforeDrop?: () => Promise<void>) {
   };
   const rows = new Map<string, CronOccurrence>();
   const turns: CronTurnStart[] = [];
+  const interrupted: string[] = [];
   const log: CronOccurrenceLog<CronTurnStart> = {
     async claim(batch) {
       const fresh = batch.filter((r) => !rows.has(r.id));
@@ -61,11 +69,13 @@ async function fixture(beforeDrop?: () => Promise<void>) {
     },
     claimed: async () => [...rows.values()],
     async started(ids, turn) {
+      await beforeStart?.();
       for (const id of ids) expect(rows.delete(id)).toBe(true);
       turns.push(turn);
     },
-    async drop(ids) {
+    async drop(ids, reason) {
       await beforeDrop?.();
+      if (reason === "interrupted") interrupted.push(...ids);
       for (const id of ids) rows.delete(id);
     },
   };
@@ -80,6 +90,8 @@ async function fixture(beforeDrop?: () => Promise<void>) {
     const queue = runtime.queueRuntime;
     const fire = createCronFire({
       log,
+      canStart: ({ runtime, lease }) =>
+        runtime.turnLifecycle.isCurrent(lease) && !lease.signal.aborted,
       accepts: () => true,
       projected: () => {},
       skipped: async () => {},
@@ -131,7 +143,7 @@ async function fixture(beforeDrop?: () => Promise<void>) {
   };
   const live = start();
   await live.fire.submit([row]);
-  return { task, row, log, turns, start, ...live };
+  return { task, row, log, turns, interrupted, start, ...live };
 }
 
 test("a buffer eviction releases a claimed one-off for the next recovery in the same listener", async () => {
@@ -229,5 +241,94 @@ test.each(["cancelled", "shutdown"] as const)(
     await restarted.fire.recover();
     expect(restarted.queue.length).toBe(reason === "cancelled" ? 0 : 1);
     expect((await getTask(live.task.id))?.fire_count).toBe(1);
+  },
+);
+
+test.each(["before start", "initial turn", "continuation"] as const)(
+  "settles a cron occurrence correctly when its lease changes at %s",
+  async (phase) => {
+    const entered = Promise.withResolvers<void>();
+    const commit = Promise.withResolvers<void>();
+    let failDrop = phase === "continuation";
+    const { fire, runtime, row, queue, log, turns, interrupted } =
+      await fixture(
+        async () => {
+          if (!failDrop) return;
+          failDrop = false;
+          throw new Error("drop failed");
+        },
+        async () => {
+          entered.resolve();
+          await commit.promise;
+        },
+      );
+    queue.tryDequeue(null);
+    const workingDirectory = process.cwd();
+    const lease = runtime.turnLifecycle.begin({
+      origin: "message",
+      workingDirectory,
+    });
+    const message: IncomingMessage = {
+      type: "message",
+      messages: [{ role: "user", content: row.text }],
+      cronOccurrenceIds: [row.id],
+    };
+
+    const replaceLease = () => {
+      runtime.turnLifecycle.reset();
+      return runtime.turnLifecycle.begin({
+        origin: "message",
+        workingDirectory,
+      });
+    };
+    if (phase === "before start") {
+      const successor = replaceLease();
+      await expect(
+        fire.started([row.id], { message, runtime, lease }),
+      ).rejects.toThrow("lease changed");
+      await fire.recover();
+      expect(queue.peek()).toMatchObject([{ cronOccurrenceId: row.id }]);
+      expect(turns).toBeEmpty();
+      expect(interrupted).toBeEmpty();
+      expect(runtime.turnLifecycle.isCurrent(successor)).toBe(true);
+      return;
+    }
+
+    const setup =
+      phase === "initial turn"
+        ? prepareListenerTurn({
+            msg: message,
+            runtime,
+            agentId: row.agentId,
+            conversationId: row.conversationId,
+            workingDirectory,
+            permissionModeState: getConversationPermissionModeState(
+              runtime.listener,
+              row.agentId,
+              row.conversationId,
+            ),
+            turnLease: lease,
+          })
+        : createQueuedTurnConsumer({
+            parkedInput: message,
+            turnToolContextId: null,
+            runtime,
+            ownership: createTurnDurabilityOwnership(),
+            interruptedRevisionRef: { current: undefined },
+          }).onConsumeQueuedTurn(message);
+    await entered.promise;
+    const successor = replaceLease();
+    commit.resolve();
+    if (phase === "initial turn") {
+      expect(await setup).toEqual({ kind: "interrupted" });
+    } else {
+      await expect(setup).rejects.toThrow("drop failed");
+    }
+    await fire.recover();
+    expect(turns).toHaveLength(1);
+    expect(interrupted).toEqual([row.id]);
+    expect(await log.claimed()).toBeEmpty();
+    expect(queue.length).toBe(0);
+    expect(runtime.turnLifecycle.isCurrent(successor)).toBe(true);
   },
 );

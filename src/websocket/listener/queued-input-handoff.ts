@@ -31,3 +31,37 @@ export function isQueuedInputHandoffHeld(
       ?.has(dispositionKey(runtime.key, identity)) ?? false
   );
 }
+
+type Dispatch = (name: string, task: () => Promise<void>) => void;
+
+export function withDirectInputHandoff(
+  runtime: ConversationRuntime,
+  reservation: InputDispositionReservation | undefined,
+  dispatch: Dispatch,
+  admit: (dispatch: Dispatch) => void | Promise<void>,
+): void | Promise<void> {
+  if (!runtime.listener.acceptedInputDispositionLedger.journal || !reservation)
+    return admit(dispatch);
+  const release = holdQueuedInputHandoff(runtime, reservation);
+  let dispatched = false;
+  const finish = () => {
+    if (!dispatched) release();
+  };
+  try {
+    const result = admit((name, task) => {
+      dispatch(name, async () => {
+        try {
+          await task();
+        } finally {
+          release();
+        }
+      });
+      dispatched = true;
+    });
+    if (result) return result.finally(finish);
+    finish();
+  } catch (error) {
+    finish();
+    throw error;
+  }
+}

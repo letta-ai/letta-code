@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { createRuntime } from "@/websocket/listener/lifecycle";
 import { setActiveRuntime } from "@/websocket/listener/runtime";
 import type { CronTurnStart } from "@/websocket/listener/types";
-import { addTask, readCronFile } from "./cron-file";
+import { addTask, readCronFile } from "./cron-file.test-helpers";
 import type { CronOccurrenceLog } from "./cron-fire";
 import { getCronRunLogPath, readCronRunLogEntries } from "./run-log";
 import { startScheduler, stopScheduler } from "./scheduler";

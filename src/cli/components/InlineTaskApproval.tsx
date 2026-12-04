@@ -15,6 +15,7 @@ import { Text } from "./Text";
 
 type Props = {
   taskInfo: {
+    launchTool?: "Agent" | "Handoff";
     subagentType: string;
     description: string;
     prompt: string;
@@ -148,7 +149,9 @@ export const InlineTaskApproval = memo(
           <Text dimColor>{solidLine}</Text>
 
           <Text bold color={colors.approval.header}>
-            Dispatch subagent?
+            {taskInfo.launchTool === "Handoff"
+              ? "Hand off to an external harness?"
+              : "Launch a local subagent?"}
           </Text>
 
           <Box paddingLeft={2} flexDirection="column" marginTop={1}>

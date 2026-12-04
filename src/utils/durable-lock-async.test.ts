@@ -117,3 +117,45 @@ describe("atomic file replacement", () => {
     },
   );
 });
+
+test("a contender sees a complete owner when a stale lock is replaced", async () => {
+  const dir = await fs.mkdtemp(join(tmpdir(), "durable-reap-"));
+  const path = join(dir, "records");
+  const lock = `${path}.lock`;
+  const owner = { pid: 2_000_000_000, token: "dead", processStart: null };
+  await fs.mkdir(lock);
+  await fs.writeFile(
+    join(lock, `${owner.pid}-${owner.token}.json`),
+    JSON.stringify(owner),
+  );
+  let release: (() => Promise<void>) | undefined;
+  const published = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const rename = fs.rename;
+  const publication = spyOn(fs, "rename").mockImplementation(
+    async (from, to) => {
+      await rename(from, to);
+      if (to === lock) {
+        published.resolve();
+        await resume.promise;
+      }
+    },
+  );
+  const acquisition = acquireDurableFileLock(path);
+  try {
+    await Promise.race([published.promise, acquisition]);
+    const [file] = await fs.readdir(lock);
+    expect(file).toMatch(new RegExp(`^${process.pid}-.*\\.json$`));
+    expect(
+      JSON.parse(await fs.readFile(join(lock, file ?? ""), "utf8")).pid,
+    ).toBe(process.pid);
+    await expect(acquireDurableFileLock(path, 20)).rejects.toThrow("Timed out");
+    expect(publication).toHaveBeenCalled();
+  } finally {
+    resume.resolve();
+    publication.mockRestore();
+    release = await acquisition;
+    await release();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

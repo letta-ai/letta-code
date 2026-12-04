@@ -122,9 +122,7 @@
   "src/agent/shared-memory-skills.ts": [
     "discoverSharedMemorySkills fs.existsSync(repositoryMount)"
   ],
-  "src/agent/skills.ts": [
-    "discoverSkillsFromDir fs.existsSync(skillsPath)"
-  ],
+  "src/agent/skills.ts": ["discoverSkillsFromDir fs.existsSync(skillsPath)"],
   "src/agent/subagents/index.ts": [
     "discoverSubagentsFromDir fs.existsSync(agentsDir)"
   ],
@@ -330,38 +328,7 @@
     "pruneOldSessions fs.unlinkSync(join(this.agentDir, file))",
     "writeToDisk fs.writeFileSync(this.logPath, `${content}\\n`, \"utf8\")"
   ],
-  "src/cli/helpers/diff.ts": [
-    "readFileOrNull fs.readFileSync(p, \"utf-8\")"
-  ],
-  "src/cron/cron-file.ts": [
-    "acquireCronLock Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs)",
-    "acquireCronLock fs.linkSync(candidate, join(lock, OWNER_FILE))",
-    "acquireCronLock fs.mkdirSync(dir, { recursive: true, mode: 0o700 })",
-    "acquireCronLock fs.mkdirSync(lock, { mode: 0o700 })",
-    "acquireCronLock fs.rmSync(candidate, { force: true, maxRetries: 3 })",
-    "acquireCronLock fs.writeFileSync(candidate, JSON.stringify(identity), { flag: \"wx\", mode: 0o600, flush: true, })",
-    "getCronFileMtime fs.statSync(path)",
-    "readCronFile fs.existsSync(path)",
-    "readCronFile fs.readFileSync(path, \"utf-8\")",
-    "readLockOwner fs.readFileSync(join(lockDir, OWNER_FILE), \"utf-8\")",
-    "reapStaleLock fs.readdirSync(retired)",
-    "reapStaleLock fs.renameSync(lock, retired)",
-    "reapStaleLock fs.rmSync(join(dir, pin), { force: true })",
-    "reapStaleLock fs.rmSync(join(retired, name), { force: true })",
-    "reapStaleLock fs.rmdirSync(lock)",
-    "reapStaleLock fs.rmdirSync(retired)",
-    "reapStaleLock fs.statSync(lock, { bigint: true })",
-    "reapStaleLock fs.statSync(lock, { bigint: true })",
-    "reapStaleLock fs.writeFileSync(join(lock, pin), \"\", { flag: \"wx\" })",
-    "release fs.renameSync(lock, released)",
-    "release fs.rmSync(released, { recursive: true, force: true })",
-    "syncDirectory fs.closeSync(fd)",
-    "syncDirectory fs.fsyncSync(fd)",
-    "syncDirectory fs.openSync(dir, \"r\")",
-    "writeCronFile fs.renameSync(tmp, path)",
-    "writeCronFile fs.rmSync(tmp, { force: true })",
-    "writeCronFile fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { flag: \"wx\", flush: true, })"
-  ],
+  "src/cli/helpers/diff.ts": ["readFileOrNull fs.readFileSync(p, \"utf-8\")"],
   "src/cron/process-identity.ts": [
     "readLinuxProcessIdentity fs.readFileSync(\"/proc/sys/kernel/random/boot_id\", \"utf8\")",
     "readLinuxProcessIdentity fs.readFileSync(`/proc/${pid}/stat`, \"utf8\")"
@@ -421,9 +388,7 @@
     "ensureRuntimeDependencySymlink fs.symlinkSync(packageDirectory, linkPath, process.platform === \"win32\" ? \"junction\" : \"dir\")",
     "ensureRuntimeDependencySymlink fs.unlinkSync(linkPath)"
   ],
-  "src/permissions/loader.ts": [
-    "readSettings fs.readFileSync(path, \"utf8\")"
-  ],
+  "src/permissions/loader.ts": ["readSettings fs.readFileSync(path, \"utf8\")"],
   "src/permissions/sandbox-policy.ts": [
     "canonicalizeRoot fs.existsSync(dir)",
     "canonicalizeRoot fs.realpathSync(dir)"
@@ -438,9 +403,7 @@
   "src/telemetry/sandbox-failure-reporting.ts": [
     "readMachineSize fs.statfsSync(path)"
   ],
-  "src/tools/impl/bash.ts": [
-    "bash fs.rmSync(outputFile, { force: true })"
-  ],
+  "src/tools/impl/bash.ts": ["bash fs.rmSync(outputFile, { force: true })"],
   "src/tools/impl/code-mode.ts": [
     "code_mode fs.rmSync(outputFile, { force: true })"
   ],
@@ -459,6 +422,7 @@
     "processCapture zlib.brotliDecompressSync|zlib.gunzipSync|zlib.inflateSync(responseRaw, { maxOutputLength: MAX_TRACE_BUFFER_BYTES, })"
   ],
   "src/tools/impl/external-skill-workspaces.ts": [
+    "resolveExternalCodingAgentSkillRoots fs.statSync(externalSkills, { throwIfNoEntry: false })",
     "resolveExternalCodingAgentSkillRoots fs.statSync(skills, { throwIfNoEntry: false })"
   ],
   "src/tools/impl/memory-git-identity.ts": [

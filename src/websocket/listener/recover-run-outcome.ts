@@ -33,12 +33,14 @@ export async function recoverRunOutcome(context: RecordedRecovery) {
     recoverySnapshot,
     terminalAuthority,
     unchanged,
+    scopeCurrent,
     retry,
     attempt,
   } = context;
   let deferred = false;
   const backend = deps.backend ?? getBackend();
   const agent = await backend.retrieveAgent(record.agentId);
+  if (!unchanged()) return true;
   let pending = (
     await (deps.resume ?? getResumeDataFromBackend)(
       agent,
@@ -62,12 +64,12 @@ export async function recoverRunOutcome(context: RecordedRecovery) {
       await store.journal.state.durable(
         turnCommitTicket(store.journal.state, runtime),
       );
-      if (
-        await listener.restoreDurableQueuedInputs?.({
-          agentId: record.agentId,
-          conversationId: record.conversationId,
-        })
-      )
+      if (!scopeCurrent()) return true;
+      const restored = await listener.restoreDurableQueuedInputs?.({
+        agentId: record.agentId,
+        conversationId: record.conversationId,
+      });
+      if (restored && scopeCurrent())
         listener.scheduleRestoredQueuePumps?.(runtime.key);
     }
     deferred = !removed || deferred;
@@ -118,7 +120,7 @@ export async function recoverRunOutcome(context: RecordedRecovery) {
       if (!attempt.claim) {
         return true;
       }
-      if (!unchanged()) {
+      if (!attempt.claim.owned || !unchanged()) {
         await attempt.claim.release();
         attempt.claim = undefined;
         return true;

@@ -17,8 +17,8 @@ import {
 } from "@/websocket/listener/state/journal-values";
 import { ProcessLease } from "@/websocket/listener/state/process-lease";
 import {
-  hasCode,
   listenerJournalDirectory,
+  retryOnFull,
 } from "@/websocket/listener/state/state-files";
 import { isRetainedTerminal } from "@/websocket/listener/turn-finished-rules";
 
@@ -34,18 +34,6 @@ export interface StoreOptions {
 
 function isTurnDocument(table: string) {
   return table === "turns" || table === "lineages" || table === "terminals";
-}
-
-async function retryOnFull<T>(
-  release: JournalIO["releaseReserve"],
-  task: () => Promise<T>,
-): Promise<T> {
-  try {
-    return await task();
-  } catch (error) {
-    if (!hasCode(error, "ENOSPC") || !(await release?.(error))) throw error;
-    return task();
-  }
 }
 
 export class ListenerStateStore {

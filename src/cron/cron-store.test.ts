@@ -9,7 +9,7 @@ import {
   getCronFilePath,
   readCronFile as readSync,
   updateTask as updateSync,
-} from "./cron-file";
+} from "./cron-file.test-helpers";
 import {
   CRON_LOCK_NAME,
   OWNER_FILE,
@@ -126,7 +126,7 @@ test("a scoped heartbeat ignores a held writer lock and repairs a stripped scope
       process.execPath,
       "-e",
       `
-    import {claimSchedulerLease} from "./src/cron/cron-file";
+    import {claimSchedulerLease} from "./src/cron/cron-file.test-helpers";
     try { claimSchedulerLease("all"); throw new Error("unexpected lease"); } catch(e) { if (!String(e).includes("Scoped scheduler lease held")) throw e; }
   `,
     ],

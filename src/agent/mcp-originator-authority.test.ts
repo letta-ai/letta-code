@@ -652,3 +652,27 @@ test("an invalid retiringTo value degrades the WHOLE file (fail-closed, retryabl
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+test("an expired disk retirement cannot inherit a fresh cached timestamp", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mcp-authority-ttl-"));
+  const path = join(dir, "authority.json");
+  configureMcpOriginatorAuthorityPersistenceForTests(path);
+  try {
+    expect(await admitMcpOriginatorDelivery("run", 2)).toEqual({
+      admitted: true,
+    });
+    writeFileSync(
+      path,
+      JSON.stringify({
+        version: 1,
+        records: { run: { state: "terminal", floor: 9, updatedAtMs: 1 } },
+      }),
+    );
+    expect(await mcpOriginatorAuthorityPermitsUse("run", 2)).toBe("yes");
+    expect(await admitMcpOriginatorDelivery("run", 2)).toEqual({
+      admitted: true,
+    });
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

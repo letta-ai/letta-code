@@ -8,6 +8,7 @@ import {
   type OutboundFrame,
   type OutboundFrameClass,
 } from "@/websocket/listener/outbound-wire";
+import { safeSocketSend } from "@/websocket/listener/socket-send";
 import type { ListenerTransport } from "@/websocket/listener/transport";
 
 function makeLocalTransport(options?: { bufferedAmount?: number }) {
@@ -64,6 +65,31 @@ function frame(
 }
 
 describe("outbound wire queue", () => {
+  test("control response overflow disconnects the peer and settles queued replies", async () => {
+    const { transport, wasTerminated } = makeWsTransport({
+      bufferedAmount: OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES,
+    });
+    const pending = enqueueOutboundFrame(
+      transport,
+      frame("backlog", "critical", {
+        bytes: OUTBOUND_QUEUE_LIMITS.SCOPE_BYTES,
+      }),
+    );
+    const response = { type: "command_response", text: "x".repeat(8192) };
+    for (let i = 0; i < 7; i++) {
+      expect(
+        safeSocketSend(transport as WebSocket, response, "test", "test"),
+      ).toBe(true);
+    }
+
+    expect(
+      safeSocketSend(transport as WebSocket, response, "test", "test"),
+    ).toBe(false);
+    expect(wasTerminated()).toBe(true);
+    expect(await pending.settlement).toBe("dropped");
+    expect(getOutboundQueueStats(transport).queuedFrames).toBe(0);
+  });
+
   test("a terminal snapshot cannot overtake the failure it follows", () => {
     const { transport, sent, raw } = makeLocalTransport({
       bufferedAmount: OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES,

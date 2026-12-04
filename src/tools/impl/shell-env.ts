@@ -139,6 +139,13 @@ export function resolveLettaInvocation(
   }
 
   const scriptPath = argv[1] || "";
+  if (argv[0] === execPath && /(?:^|[/\\])letta\.js$/.test(scriptPath)) {
+    return {
+      command: execPath,
+      args: [resolveEntryScriptPath(scriptPath, cwd)],
+    };
+  }
+
   if (scriptPath && isDevLettaEntryScript(scriptPath, cwd)) {
     const resolvedScriptPath = resolveEntryScriptPath(scriptPath, cwd);
     const runtimeName = path.basename(execPath).toLowerCase();

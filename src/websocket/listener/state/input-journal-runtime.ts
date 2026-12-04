@@ -6,6 +6,7 @@ import {
 import { getServerUrl } from "@/backend/api/server-url";
 import { getCronFilePath } from "@/cron/cron-task-data";
 import { isManagedCloudRuntime } from "@/managed-cloud-runtime";
+import { getDiskReserve } from "@/utils/disk-reserve";
 import { releaseReserveOnFull } from "@/utils/disk-reserve-pressure";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { inputDispositionPersistentPath } from "@/websocket/listener/input-disposition-path";
@@ -27,15 +28,11 @@ import type {
   ListenerConnectionState,
   ListenerRuntime,
 } from "@/websocket/listener/types";
+import { journalRequested } from "./journal-requested";
 
 const unbind = new WeakMap<ListenerRuntime, () => void>();
 const opening = new WeakMap<ListenerRuntime, Promise<void>>();
 const closing = new Map<string, Promise<void>>();
-
-function journalRequested() {
-  const flag = process.env.LETTA_LISTENER_STATE_JOURNAL;
-  return flag === "1" || (flag === undefined && isManagedCloudRuntime());
-}
 
 export function exitOnJournalFailure(
   runtime: ListenerRuntime,
@@ -93,10 +90,11 @@ async function initialize(runtime: ListenerRuntime): Promise<void> {
     serverUrl: server,
     enabled,
     cronPath: getCronFilePath(),
-    explicit: process.env.LETTA_LISTENER_STATE_JOURNAL === "1",
+    explicit: requested,
     source: process.env.LETTA_LISTENER_STATE_IMPORT,
     io: {
-      releaseReserve: (error) => releaseReserveOnFull(dir, error),
+      releaseReserve: (error) =>
+        releaseReserveOnFull(getDiskReserve(), dir, error),
       onFatal: (error) => exitOnJournalFailure(runtime, error),
     },
   });

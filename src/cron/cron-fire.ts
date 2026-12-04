@@ -19,7 +19,7 @@ export interface CronOccurrenceLog<Turn> {
   claim(rows: readonly CronOccurrence[]): Promise<readonly string[]>;
   claimed(): Promise<readonly CronOccurrence[]>;
   started(ids: readonly string[], turn: Turn): Promise<void>;
-  drop(ids: readonly string[]): Promise<void>;
+  drop(ids: readonly string[], reason?: "interrupted"): Promise<void>;
 }
 
 export function cronOccurrenceId(
@@ -97,6 +97,7 @@ export function createCronFire<Turn>(options: {
   const pending: FireRequest[] = [];
   const queued = new Map<string, symbol>();
   const settled = new Set<string>();
+  const interrupted = new Set<readonly string[]>();
   const blockedTasks = new Set<string>();
   let draining = false;
   const projection = new Map<string, Promise<void>>();
@@ -246,6 +247,10 @@ export function createCronFire<Turn>(options: {
   }
   let recovering: Promise<Set<string>> | undefined;
   async function recover(): Promise<Set<string>> {
+    for (const ids of interrupted) {
+      await log?.drop(ids, "interrupted");
+      interrupted.delete(ids);
+    }
     const claimed = log ? orderedCronClaims(await log.claimed()) : [];
     const ids = new Set(claimed.map((row) => row.id));
     for (const id of settled) {
@@ -316,6 +321,14 @@ export function createCronFire<Turn>(options: {
           throw new Error("Cron occurrence turn lease changed");
         return log?.started(ids, turn);
       });
+    },
+    async interruptStarted(ids: readonly string[]) {
+      try {
+        await log?.drop(ids, "interrupted");
+      } catch (error) {
+        interrupted.add(ids);
+        throw error;
+      }
     },
   };
 }

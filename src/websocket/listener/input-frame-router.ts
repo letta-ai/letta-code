@@ -78,33 +78,22 @@ const admissions = new WeakMap<
 
 function routeLegacyInputFrame(deps: InputFrameRouterDeps): Promise<void> {
   const { runtime, parsed, connectionId } = deps;
-  const admitInputFrame = (params: InputFrameRouterDeps) =>
-    routeScopedInputFrame(
-      params,
-      getConversationRuntimeKey(
-        parsed.runtime.agent_id,
-        parsed.runtime.conversation_id,
-      ),
-      inputConnectionGuard(runtime, connectionId),
-    );
-  let scopes = admissions.get(runtime);
-  if (!scopes) {
-    if (!parsed.super_run_id) return admitInputFrame(deps);
-    scopes = new Map();
-    admissions.set(runtime, scopes);
-  }
   const scope = getConversationRuntimeKey(
     parsed.runtime.agent_id,
     parsed.runtime.conversation_id,
   );
+  const current = inputConnectionGuard(runtime, connectionId);
+  const admit = () =>
+    current() ? routeScopedInputFrame(deps, scope, current) : Promise.resolve();
+  let scopes = admissions.get(runtime);
+  if (!scopes) {
+    if (!parsed.super_run_id) return admit();
+    scopes = new Map();
+    admissions.set(runtime, scopes);
+  }
   const previous = scopes.get(scope);
-  if (!previous && !parsed.super_run_id) return admitInputFrame(deps);
-  const connection = runtime.connections.get(connectionId);
-  const admit = () => {
-    if (runtime.connections.get(connectionId) !== connection) return;
-    return admitInputFrame(deps);
-  };
-  const result = previous ? previous.then(admit, admit) : admitInputFrame(deps);
+  if (!previous && !parsed.super_run_id) return admit();
+  const result = previous ? previous.then(admit, admit) : admit();
   scopes.set(scope, result);
   return result.finally(() => {
     if (scopes.get(scope) === result) {
@@ -150,6 +139,7 @@ export async function routeInputFrame(
     },
   );
 }
+
 async function routeScopedInputFrame(
   deps: InputFrameRouterDeps,
   key: string,
@@ -195,24 +185,23 @@ async function routeScopedInputFrame(
     return;
   }
   const gateInputOriginatorAdmission = async (): Promise<boolean> => {
-    const connection = runtime.connections.get(connectionId);
-    const gate = await gateMcpOriginatorDeliveryAdmission(parsed);
+    const verdict = await gateMcpOriginatorDeliveryAdmission(parsed);
     if (
       runtime !== getActiveRuntime() ||
       runtime.intentionallyClosed ||
-      runtime.connections.get(connectionId) !== connection
+      !current()
     )
       return false;
-    if (gate.verdict === "denied_retryable") {
+    if (verdict.verdict === "denied_retryable") {
       console.error(
         "[message-router] originator admission is retryable-denied; leaving the input uncommitted and unacked so Cloud redelivers",
       );
       return false;
     }
     ackExtras =
-      gate.verdict === "denied_permanent"
+      verdict.verdict === "denied_permanent"
         ? { abortReason: MCP_ORIGINATOR_DENIED_PERMANENT_ABORT_REASON }
-        : { preGated: gate.delivery ?? null };
+        : { preGated: verdict.delivery ?? null };
     return true;
   };
   const rejectPermanentlyDeniedInput = (): boolean => {

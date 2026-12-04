@@ -157,34 +157,13 @@ export function getAgentSkillsDir(agentId: string): string {
   return join(resolveGlobalStateDir(), "agents", agentId, "memory/skills");
 }
 
-let bundledRead: { until: number; result: Promise<Skill[]> } | undefined;
-
 export async function getBundledSkills(): Promise<Skill[]> {
-  if (!bundledRead || performance.now() >= bundledRead.until) {
-    const read = {
-      until: Infinity,
-      result: Promise.all([
-        discoverSkillsFromDir(getSharedBuiltinSkillsDir(), "bundled"),
-        discoverSkillsFromDir(join(getBundledSkillsPath(), "letta"), "bundled"),
-      ]).then(
-        (results) => {
-          read.until = results.some(({ errors }) => errors.length)
-            ? 0
-            : performance.now() + 5_000;
-          return results.flatMap(({ skills }) => skills);
-        },
-        (error) => {
-          read.until = 0;
-          throw error;
-        },
-      ),
-    };
-    bundledRead = read;
-  }
-  return (await bundledRead.result).map((skill) => ({
-    ...skill,
-    ...(skill.tags && { tags: [...skill.tags] }),
-  }));
+  const bundledPath = getBundledSkillsPath();
+  const results = await Promise.all([
+    discoverSkillsFromDir(getSharedBuiltinSkillsDir(), "bundled"),
+    discoverSkillsFromDir(join(bundledPath, "letta"), "bundled"),
+  ]);
+  return results.flatMap(({ skills }) => skills);
 }
 
 async function discoverSkillsFromDir(

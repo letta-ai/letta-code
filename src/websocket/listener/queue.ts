@@ -184,6 +184,7 @@ function buildQueuedTurnMessage(
   const durableInputIdentities: InputIdentity[] = [];
   const terminalConsumerIds = new Set<string>();
   const origin = batchOrigin(runtime, batch.items);
+  const journal = runtime.listener.acceptedInputDispositionLedger?.journal;
   for (const item of batch.items) {
     const incoming = runtime.queuedMessagesByItemId.get(item.id);
     if (item.kind === "message" && incoming) {
@@ -211,7 +212,7 @@ function buildQueuedTurnMessage(
           {
             role: "user",
             content: item.content,
-            otid: queueRequestOtid(item),
+            ...(journal && { otid: queueRequestOtid(item) }),
           },
           item.actingUserId ?? undefined,
         ),
@@ -223,7 +224,7 @@ function buildQueuedTurnMessage(
           item.kind === "task_notification"
             ? buildTaskNotificationContent(item)
             : item.text,
-        otid: queueRequestOtid(item),
+        otid: journal ? queueRequestOtid(item) : crypto.randomUUID(),
         attribution: {},
       } satisfies AttributedMessageCreate);
     }

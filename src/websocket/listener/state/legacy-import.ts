@@ -189,7 +189,7 @@ export async function openListenerNamespace(
           (await pathInfo(join(ns.journal, "ready"))))
       )
         throw new Error(
-          "This namespace requires the listener journal or a verified reverse export",
+          "This namespace requires the listener journal. Set LETTA_LISTENER_STATE_JOURNAL=1 or run server --export-listener-state before starting in legacy mode",
         );
       if (
         !enabled ||

@@ -3,6 +3,7 @@ import { apiRequest } from "./request";
 export interface ForkConversationOptions {
   agentId?: string;
   hidden?: boolean;
+  tags?: string[];
   messageId?: string;
   headers?: Record<string, string>;
   signal?: AbortSignal;
@@ -34,7 +35,7 @@ export async function forkConversation(
   return apiRequest<{ id: string }>(
     "POST",
     `/v1/conversations/${encodeURIComponent(conversationId)}/fork`,
-    undefined,
+    options.tags ? { tags: options.tags } : undefined,
     {
       query,
       ...(options.headers ? { headers: options.headers } : {}),

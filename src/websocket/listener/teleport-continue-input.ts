@@ -13,6 +13,7 @@ import {
 } from "./input-disposition";
 import { hasLiveAcceptedInputOwnerWithOriginatorRetirement } from "./input-disposition-ownership";
 import { rollbackInputDisposition } from "./input-disposition-rollback";
+import { withDirectInputHandoff } from "./queued-input-handoff";
 import {
   buildTeleportContinuationMessages,
   clearExpectedInboundTeleport,
@@ -133,14 +134,10 @@ export function admitTeleportContinueInput(params: {
           }
         : {}),
     };
-    const pending = commitAdmittedInput(
-      scopedRuntime,
-      reservation,
-      "started",
-      { incoming: continuationInput },
-      params.commitDisposition,
-    );
-    const finish = (committed: boolean): void | Promise<void> => {
+    const finish = (
+      committed: boolean,
+      dispatch: typeof params.runDetachedListenerTask,
+    ): void | Promise<void> => {
       if (!committed) {
         rollbackInputDisposition(scopedRuntime, reservation);
         acknowledgeInput(
@@ -161,7 +158,7 @@ export function admitTeleportContinueInput(params: {
         const ack = waitForOutput(
           acknowledgeInput(true, undefined, "started", "refresh"),
         );
-        params.runDetachedListenerTask("teleport_continue", async () => {
+        dispatch("teleport_continue", async () => {
           if (ack) await ack;
           if (listener.intentionallyClosed) return;
           await params.processIncomingMessage(
@@ -175,12 +172,23 @@ export function admitTeleportContinueInput(params: {
         return ack;
       });
     };
-    return typeof pending === "boolean"
-      ? finish(pending)
-      : pending.then(finish, (error) => {
-          rollbackInputDisposition(scopedRuntime, reservation);
-          throw error;
-        });
+    return withDirectInputHandoff(
+      scopedRuntime,
+      reservation,
+      params.runDetachedListenerTask,
+      (dispatch) => {
+        const pending = commitAdmittedInput(
+          scopedRuntime,
+          reservation,
+          "started",
+          { incoming: continuationInput },
+          params.commitDisposition,
+        );
+        return typeof pending === "boolean"
+          ? finish(pending, dispatch)
+          : pending.then((committed) => finish(committed, dispatch));
+      },
+    );
   } catch (error) {
     rollbackInputDisposition(scopedRuntime, reservation);
     throw error;
