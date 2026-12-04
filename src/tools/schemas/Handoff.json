@@ -7,7 +7,7 @@
     },
     "prompt": {
       "type": "string",
-      "description": "State the goal, how to verify completion, and the paths, links, or IDs to read."
+      "description": "Specify the task to complete. Provide context from your memory, and specify any required paths, links, and IDs to read."
     },
     "harness": {
       "type": "string",
