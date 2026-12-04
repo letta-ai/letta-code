@@ -61,6 +61,7 @@ import { listPinnedAgentsForCurrentUser } from "./cli/helpers/pinned-agent-listi
 import type { ApprovalRequest } from "./cli/helpers/stream";
 import { initTerminalTheme } from "./cli/helpers/terminal-theme";
 import { ProfileSelectionInline } from "./cli/profile-selection";
+import { maybeReexecHeadlessSandbox } from "./cli/sandbox-reexec";
 import {
   createStartupAgentPickerHandler,
   getStartupBackendLookupOrder,
@@ -117,11 +118,7 @@ function trackCliBoundaryError(
   error: unknown,
   context: string,
 ): void {
-  trackBoundaryError({
-    errorType,
-    error,
-    context,
-  });
+  trackBoundaryError({ errorType, error, context });
 }
 
 async function refreshStartupOAuthToken(
@@ -539,9 +536,9 @@ async function getLocalBackendStartupFallbackSession(
 
 async function main(): Promise<void> {
   markMilestone("CLI_START");
+  let rawCliArgs = await maybeReexecHeadlessSandbox(process.argv.slice(2));
   await initializeDesktopCredentials();
   startOrphanDetection();
-  let rawCliArgs = process.argv.slice(2);
   if (rawCliArgs[0] === "dream") {
     const { expandDreamCommand } = await import("./cli/subcommands/dream");
     rawCliArgs = expandDreamCommand(rawCliArgs);
@@ -938,6 +935,8 @@ async function main(): Promise<void> {
       isHeadless,
       memfs: memfsFlag,
       memfsStartup: values["memfs-startup"],
+      sandbox: values.sandbox,
+      computer: values.computer ?? values.environment ?? values.env,
     });
   } catch (error) {
     console.error(

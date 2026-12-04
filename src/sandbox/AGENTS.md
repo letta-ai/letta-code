@@ -19,14 +19,14 @@ Every caller compiles down to one `SandboxSpec` IR (`src/sandbox/spec.ts`) via
 
 - **`memory-write`** — Whole-process (`defaultWrite: "deny"`, PID/session
   isolated). Default ON for `reflection`, `init`, and `memory` subagents;
-  opt-in via `@letta-ai/letta-code/memory-confinement`.
+  opt-in via `--sandbox memory-write` and `@letta-ai/letta-code/memory-confinement`.
   Writable only on the carved memory scope and per-run scratchpad (plus local
   backend storage minus `memfs/` in local mode); `~/.letta` stays read-only.
 - **`read-only`** — Whole-process (`defaultWrite: "deny"`, PID/session
   isolated). No writes to memory, workspace, or `~/.letta`. Default ON for
-  `recall`; opt-in via `createSandboxLauncher`.
+  `recall`; opt-in via `--sandbox read-only` and `createSandboxLauncher`.
 - **`cross-agent`** — Whole-process (`defaultWrite: "allow"`, `fail-closed`),
-  opt-in via `createSandboxLauncher`.
+  opt-in via `letta -p --sandbox cross-agent` and `createSandboxLauncher`.
   Workspace/home writable, self/parent agent dir writable, sibling agent memory
   and transcripts denied.
 - **`workspace`** — Per-command (`defaultWrite: "deny"`, `fail-closed`,
@@ -37,7 +37,7 @@ Every caller compiles down to one `SandboxSpec` IR (`src/sandbox/spec.ts`) via
 ## Enforcement Surfaces
 
 1. **Whole-process spawns:** `reflection`, `init`, `memory`, `recall`,
-   and programmatic launchers.
+   opt-in `letta -p --sandbox <profile>`, and programmatic launchers.
 2. **Per-command runtime sandboxes:** `workspace` wraps `Bash`, `exec_command`,
    `Monitor`, and `rg` (`Glob`/`Grep`).
 3. **In-process file guards:** `workspace-sandbox.ts` and legacy
@@ -78,7 +78,7 @@ live under `<configDir>/tmp/sandbox/<runId>`.
 ## Environment Variables
 
 - `LETTA_FS_SANDBOX=0|false` — disables default-on subagent sandboxing only
-  (never disables `workspace` or programmatic launchers)
+  (never disables explicit `--sandbox`, `workspace`, or programmatic launchers)
 - `LETTA_FS_SANDBOX=strict` — upgrades default-on subagents from `best-effort`
   to `fail-closed`
 - `LETTA_SANDBOX=<backend>` — sentinel exported into sandboxed children
