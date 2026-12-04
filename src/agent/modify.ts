@@ -11,7 +11,11 @@ import { debugLog } from "@/utils/debug";
 import { OPENAI_COMPATIBLE_PROXY_UPDATE_ARG } from "@/utils/openai-endpoint";
 import { normalizeReasoningEffortForModel } from "@/utils/openai-reasoning-effort";
 import { isRecord } from "@/utils/type-guards";
-import { getModelContextWindow } from "./available-models";
+import {
+  getCachedModelProviderType,
+  getModelContextWindow,
+  getModelProviderType,
+} from "./available-models";
 import { getModelInfo, type ModelReasoningSelection } from "./model";
 
 type ModelSettings =
@@ -34,6 +38,9 @@ export function buildModelSettings(
   updateArgs?: Record<string, unknown>,
   localModelCatalog = false,
 ): ModelSettings {
+  const reportedProviderType = localModelCatalog
+    ? undefined
+    : getCachedModelProviderType(modelHandle);
   const explicitProviderType =
     typeof updateArgs?.provider_type === "string"
       ? updateArgs.provider_type
@@ -48,6 +55,8 @@ export function buildModelSettings(
     modelHandle.startsWith(`${OPENAI_CODEX_PROVIDER_NAME}/`);
   const isAnthropic =
     explicitProviderType === "anthropic" ||
+    explicitProviderType === "anthropic_oauth" ||
+    explicitProviderType === "anthropic-cortex" ||
     modelHandle.startsWith("anthropic/") ||
     modelHandle.startsWith("lc-anthropic/") ||
     modelHandle.startsWith("claude-pro-max/") ||
@@ -100,8 +109,10 @@ export function buildModelSettings(
     }
     settings = moonshotSettings;
   } else if (isOpenAI || isOpenRouter) {
-    const openaiSettings: OpenAIModelSettings = {
-      provider_type: isOpenRouter ? "openrouter" : "openai",
+    const openaiSettings = {
+      provider_type: isOpenRouter
+        ? "openrouter"
+        : (reportedProviderType ?? "openai"),
       parallel_tool_calls: true,
     } as OpenAIModelSettings;
     if (isOpenAICodex) {
@@ -231,7 +242,7 @@ export function buildModelSettings(
     settings = bedrockSettings;
   } else {
     const openaiProxySettings = {
-      provider_type: explicitProviderType ?? "openai",
+      provider_type: reportedProviderType ?? explicitProviderType ?? "openai",
       parallel_tool_calls:
         typeof updateArgs?.parallel_tool_calls === "boolean"
           ? updateArgs.parallel_tool_calls
@@ -284,6 +295,29 @@ export function buildModelSettings(
       updateArgs.sampling_params;
   }
   return settings;
+}
+
+export async function buildModelSettingsForUpdate(
+  modelHandle: string,
+  updateArgs: Record<string, unknown> | undefined,
+  localModelCatalog: boolean,
+): Promise<ModelSettings> {
+  const settings = buildModelSettings(
+    modelHandle,
+    updateArgs,
+    localModelCatalog,
+  );
+  if (
+    localModelCatalog ||
+    settings.provider_type !== "openai" ||
+    modelHandle.startsWith("openai/")
+  ) {
+    return settings;
+  }
+  const providerType = await getModelProviderType(modelHandle).catch(
+    () => undefined,
+  );
+  return providerType ? { ...settings, provider_type: providerType } : settings;
 }
 
 export const __modifyTestUtils = {
@@ -378,7 +412,7 @@ export async function updateAgentLLMConfig(
   const backend = getBackend();
   const useBackendModelCatalog = backend.capabilities.localModelCatalog;
 
-  const modelSettings = buildModelSettings(
+  const modelSettings = await buildModelSettingsForUpdate(
     modelHandle,
     updateArgsForModelSettings(updateArgs, { useBackendModelCatalog }),
     useBackendModelCatalog,
@@ -423,7 +457,7 @@ export async function updateConversationLLMConfig(
   const backend = getBackend();
   const useBackendModelCatalog = backend.capabilities.localModelCatalog;
 
-  const modelSettings = buildModelSettings(
+  const modelSettings = await buildModelSettingsForUpdate(
     modelHandle,
     updateArgsForModelSettings(updateArgs, { useBackendModelCatalog }),
     useBackendModelCatalog,
@@ -552,7 +586,7 @@ export async function updateModelConfig(
 
   const modelSettings =
     touchesModelSettings && modelHandle
-      ? buildModelSettings(
+      ? await buildModelSettingsForUpdate(
           modelHandle,
           updateArgsForModelSettings(updateArgs, { useBackendModelCatalog }),
           useBackendModelCatalog,

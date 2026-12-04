@@ -1,10 +1,15 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import WebSocket from "ws";
+import {
+  isolateTurnFiles,
+  settleTurnOutput,
+} from "@/test-utils/listener-journal";
 import type { TeleportContinuation } from "@/types/protocol_v2";
 import {
   addToMessageQueue,
   clearPendingMessages,
 } from "@/utils/message-queue-bridge";
+import { finishListenerTurn } from "@/websocket/listener/turn-terminal";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -31,7 +36,7 @@ import { setActiveRuntime } from "./runtime";
 import {
   claimPendingTeleportAtBoundary,
   expectInboundTeleport,
-  finalizeClaimedTeleport,
+  finishClaimedTeleport,
   finishDrainedTeleport,
   handleTeleportRequest,
   isInboundTeleportExpected,
@@ -40,6 +45,8 @@ import {
 import { admitTeleportContinueInput } from "./teleport-continue-input";
 import { LocalListenerTransport } from "./transport";
 import type { IncomingMessage, StartListenerOptions } from "./types";
+
+isolateTurnFiles();
 
 class MockSocket {
   readonly bufferedAmount = 0;
@@ -139,6 +146,12 @@ test("new production input waits outside a pending teleport", async () => {
     runtime,
     ordinaryInputIdentity("cm-known"),
     "queued",
+    {
+      incoming: {
+        type: "message",
+        messages: [{ role: "user", content: "known", otid: "cm-known" }],
+      },
+    },
   );
   const handleMessage = createListenerMessageHandler({
     runtime: listener,
@@ -186,6 +199,7 @@ test("new production input waits outside a pending teleport", async () => {
 
 test("serialized direct input cannot start after source readiness", async () => {
   const listener = createRuntime();
+  listener.connectionId = "conn-source";
   const runtime = getOrCreateScopedRuntime(
     listener,
     "agent-1",
@@ -232,8 +246,12 @@ test("serialized direct input cannot start after source readiness", async () => 
   });
   expect(pending).not.toBeNull();
   if (!pending) throw new Error("Teleport did not reach the source boundary");
-  finalizeClaimedTeleport(listener, pending, () =>
-    runtime.turnLifecycle.finish(lease, "cancelled"),
+  finishClaimedTeleport(runtime, pending, (options) =>
+    finishListenerTurn(runtime, lease, {
+      ...options,
+      socket: socket as never,
+      turnId: "turn-original",
+    }),
   );
   releaseCurrentTurn?.();
   await runtime.messageQueue;
@@ -242,7 +260,7 @@ test("serialized direct input cannot start after source readiness", async () => 
   expect(processIncomingMessage).not.toHaveBeenCalled();
 });
 
-test("accepted queue drains before teleport readiness", () => {
+test("accepted queue drains before teleport readiness", async () => {
   const listener = createRuntime();
   const runtime = getOrCreateScopedRuntime(
     listener,
@@ -295,9 +313,15 @@ test("accepted queue drains before teleport readiness", () => {
       activeTurn: true,
     }),
   ).toBeNull();
-  finishDrainedTeleport(runtime, () =>
-    runtime.turnLifecycle.finish(queuedLease, "error"),
+  finishDrainedTeleport(runtime, (options) =>
+    finishListenerTurn(runtime, queuedLease, {
+      ...options,
+      stopReason: "error",
+      socket: socket as never,
+      turnId: "turn-queued",
+    }),
   );
+  await settleTurnOutput(runtime);
 
   expect(pending?.readyAt).toEqual(expect.any(Number));
   expect(pending?.activeTurn).toBe(false);
@@ -463,7 +487,7 @@ test.each([
   runtime.turnLifecycle.finish(lease, "end_turn");
 });
 
-test("fresh teleport accept is refresh-only with no recreate hatch; duplicate carries the live-owner gate", () => {
+test("fresh teleport accept is refresh-only with no recreate hatch; duplicate carries the live-owner gate", async () => {
   const listener = createRuntime();
   const runtime = getOrCreateScopedRuntime(
     listener,
@@ -507,7 +531,7 @@ test("fresh teleport accept is refresh-only with no recreate hatch; duplicate ca
     source: { device_id: "source-device", connection_name: "Source" },
   };
 
-  admitTeleportContinueInput({ ...base, payload });
+  await admitTeleportContinueInput({ ...base, payload });
   expect(acknowledgements.at(-1)).toEqual({
     accepted: true,
     error: undefined,
@@ -516,7 +540,7 @@ test("fresh teleport accept is refresh-only with no recreate hatch; duplicate ca
     mayRecreateOwner: undefined,
   });
 
-  admitTeleportContinueInput({ ...base, payload });
+  await admitTeleportContinueInput({ ...base, payload });
   const duplicate = acknowledgements.at(-1);
   expect(duplicate?.accepted).toBe(true);
   expect(duplicate?.deliveryHandling).toBe("refresh");
@@ -560,11 +584,11 @@ test("expected teleport id survives mismatches and failed durable admission", as
     source: { device_id: "source-device", connection_name: "Source" },
   });
 
-  admitTeleportContinueInput({ ...base, payload: payload("teleport-a") });
+  await admitTeleportContinueInput({ ...base, payload: payload("teleport-a") });
   expect(runtime.expectedTeleportId).toBe("teleport-b");
   expect(acknowledgements.at(-1)).toMatchObject({ accepted: false });
 
-  admitTeleportContinueInput({
+  await admitTeleportContinueInput({
     ...base,
     payload: payload("teleport-b"),
     commitDisposition: () => false,
@@ -573,17 +597,19 @@ test("expected teleport id survives mismatches and failed durable admission", as
   expect(acknowledgements.at(-1)).toMatchObject({ accepted: false });
 
   await expect(
-    admitTeleportContinueInput({
-      ...base,
-      payload: payload("teleport-b"),
-      commitDisposition: () => {
-        throw new Error("injected disposition failure");
-      },
-    }),
+    Promise.resolve().then(() =>
+      admitTeleportContinueInput({
+        ...base,
+        payload: payload("teleport-b"),
+        commitDisposition: () => {
+          throw new Error("injected disposition failure");
+        },
+      }),
+    ),
   ).rejects.toThrow("injected disposition failure");
   expect(runtime.expectedTeleportId).toBe("teleport-b");
 
-  admitTeleportContinueInput({ ...base, payload: payload("teleport-b") });
+  await admitTeleportContinueInput({ ...base, payload: payload("teleport-b") });
   expect(runtime.expectedTeleportId).toBeNull();
   expect(acknowledgements.at(-1)).toEqual({
     accepted: true,
@@ -745,7 +771,7 @@ test("a replaced connection cannot install a teleport after waiting for input se
   ).toBeUndefined();
 });
 
-test("teleport accepts re-assert but never create originator token entries (refresh-only)", () => {
+test("teleport accepts re-assert but never create originator token entries (refresh-only)", async () => {
   const listener = createRuntime();
   const runtime = getOrCreateScopedRuntime(
     listener,
@@ -782,13 +808,13 @@ test("teleport accepts re-assert but never create originator token entries (refr
     source: { device_id: "source-device", connection_name: "Source" },
   });
 
-  admitTeleportContinueInput({ ...base, payload: payload() });
+  await admitTeleportContinueInput({ ...base, payload: payload() });
   expect(acknowledgements.at(-1)).toMatchObject({
     accepted: true,
     deliveryHandling: "refresh",
   });
 
-  admitTeleportContinueInput({ ...base, payload: payload() });
+  await admitTeleportContinueInput({ ...base, payload: payload() });
   expect(acknowledgements.at(-1)).toMatchObject({
     accepted: true,
     deliveryHandling: "refresh",
@@ -801,7 +827,7 @@ test("teleport accepts re-assert but never create originator token entries (refr
   ).toEqual(["refresh", "refresh"]);
 });
 
-test("the continuation carries the frame's originator super run id so its finalizer can retire a recreated entry", () => {
+test("the continuation carries the frame's originator super run id so its finalizer can retire a recreated entry", async () => {
   const listener = createRuntime();
   const runtime = getOrCreateScopedRuntime(
     listener,
@@ -828,7 +854,7 @@ test("the continuation carries the frame's originator super run id so its finali
       },
     ),
   };
-  admitTeleportContinueInput({
+  await admitTeleportContinueInput({
     ...base,
     payload: {
       kind: "teleport_continue" as const,

@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
-import { type CronTask, readCronFile } from "@/cron/cron-file";
+import { type CronTask, readCronFile } from "@/cron/cron-file.test-helpers";
 import {
   isSchedulerRunning,
   startScheduler,
@@ -23,17 +23,17 @@ beforeEach(() => {
   delete process.env.LETTA_MANAGED_CLOUD_RUNTIME;
 });
 
-afterEach(() => {
+afterEach(async () => {
   if (originalDesktopMode === undefined) delete process.env.LETTA_DESKTOP_MODE;
   else process.env.LETTA_DESKTOP_MODE = originalDesktopMode;
-  stopScheduler();
+  await stopScheduler();
   if (existsSync(TEST_DIR)) rmSync(TEST_DIR, { recursive: true });
   if (origHome) process.env.LETTA_HOME = origHome;
   else delete process.env.LETTA_HOME;
   if (origSandboxId) process.env.LETTA_MANAGED_CLOUD_RUNTIME = origSandboxId;
 });
 
-test("slow lease retry claims the scheduler once the lease frees", () => {
+test("slow lease retry claims the scheduler once the lease frees", async () => {
   const cronPath = path.join(TEST_DIR, "crons.json");
   writeFileSync(
     cronPath,
@@ -60,7 +60,7 @@ test("slow lease retry claims the scheduler once the lease frees", () => {
 
   const logged: string[] = [];
   try {
-    startScheduler(
+    await startScheduler(
       {} as ListenerTransport,
       {
         connectionId: "conn-slow-retry",
@@ -80,7 +80,7 @@ test("slow lease retry claims the scheduler once the lease frees", () => {
     expect(slowRetries).toHaveLength(1);
     expect(isSchedulerRunning()).toBe(false);
 
-    slowRetries[0]?.();
+    await slowRetries[0]?.();
     expect(isSchedulerRunning()).toBe(false);
     expect(logged).toHaveLength(2);
 
@@ -88,7 +88,7 @@ test("slow lease retry claims the scheduler once the lease frees", () => {
       cronPath,
       JSON.stringify({ version: 1, scheduler_owner: null, tasks: [] }),
     );
-    slowRetries[0]?.();
+    await slowRetries[0]?.();
     expect(isSchedulerRunning()).toBe(true);
     expect(readCronFile().scheduler_owner?.pid).toBe(process.pid);
     expect(

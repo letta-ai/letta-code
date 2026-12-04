@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import type { SubagentResult } from "@/agent/subagents";
 import type { Backend } from "@/backend";
 import { ApiRequestError } from "@/backend/api/request";
@@ -229,6 +230,9 @@ test("steers an active Codex app-server turn without exec resume", async () => {
     turn_id: "turn-1",
   });
   expect(sends).toHaveLength(1);
+  expect(sends[0]).toMatchObject({
+    skillRoots: expect.arrayContaining([getSharedBuiltinSkillsDir()]),
+  });
   expect(launches).toHaveLength(0);
 });
 

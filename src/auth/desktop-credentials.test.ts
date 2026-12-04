@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { type ChildProcess, fork, spawnSync } from "node:child_process";
+import { type ChildProcess, execFile, fork } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 import { DesktopCredentialSession } from "./desktop-credentials";
 
 describe("DesktopCredentialSession", () => {
@@ -68,7 +69,7 @@ for (const runtime of [process.execPath, "node"]) {
   test(`SDK requests and subagent launches use Desktop IPC credentials under ${runtime}`, async () => {
     const directory = mkdtempSync(join(tmpdir(), "desktop-credentials-"));
     const entry = join(directory, "child.mjs");
-    const build = spawnSync(
+    const { stderr } = await promisify(execFile)(
       process.execPath,
       [
         "build",
@@ -81,8 +82,7 @@ for (const runtime of [process.execPath, "node"]) {
       ],
       { encoding: "utf8", timeout: 30_000 },
     );
-    expect(build.stderr).toBe("");
-    expect(build.status).toBe(0);
+    expect(stderr).toBe("");
     const child = fork(entry, [], {
       execPath: runtime,
       stdio: ["ignore", "ignore", "inherit", "ipc"],

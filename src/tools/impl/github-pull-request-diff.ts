@@ -71,6 +71,20 @@ function sameKnownValue(previous: string, current: string): boolean {
   return current === "UNKNOWN" || previous === current;
 }
 
+function checksFinishedEvent(snapshot: GitHubPullRequestSnapshot): string {
+  const summary = `Current-head checks finished: ${githubPullRequestCheckSummary(snapshot)}.`;
+  if (
+    !snapshot.isDraft &&
+    snapshot.checks.length > 0 &&
+    snapshot.checks.every(
+      (check) => check.phase !== "failure" && check.phase !== "pending",
+    )
+  ) {
+    return `${summary} If review is the next step, post this PR's link now; call it merge-ready only after a merge-ready event.`;
+  }
+  return summary;
+}
+
 export function diffGitHubPullRequestSnapshots(
   previous: GitHubPullRequestSnapshot,
   current: GitHubPullRequestSnapshot,
@@ -226,10 +240,7 @@ export function diffGitHubPullRequestSnapshots(
       }
     }
     if (previousPending > 0 && currentPending === 0) {
-      add(
-        "checks_done",
-        `Current-head checks finished: ${githubPullRequestCheckSummary(current)}.`,
-      );
+      add("checks_done", checksFinishedEvent(current));
     }
     const previousAttempts = new Set(
       previous.checkAttempts.map((attempt) => attempt.key),
@@ -287,10 +298,7 @@ export function diffGitHubPullRequestSnapshots(
     notifyOn?.includes("checks_done") &&
     pendingGitHubPullRequestChecks(current).length === 0
   ) {
-    add(
-      "checks_done",
-      `Current-head checks finished: ${githubPullRequestCheckSummary(current)}.`,
-    );
+    add("checks_done", checksFinishedEvent(current));
   }
 
   return {

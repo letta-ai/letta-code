@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { ApiRequestError, apiRequest } from "./request";
 
 export interface EnvironmentMetadata {
@@ -10,6 +11,7 @@ export interface EnvironmentMetadata {
   gitBranch?: string;
   supported_commands?: string[];
   launch_subagent_notify_caller?: boolean;
+  launch_subagent_reasoning_effort?: boolean;
   external_fork_context?: boolean;
   subagent_message?: boolean;
   [key: string]: unknown;
@@ -108,6 +110,46 @@ export class WorkerSandboxExpiredError extends Error {
   }
 }
 
+export class CloudSandboxAccessDeniedError extends Error {
+  constructor(
+    readonly code: string,
+    message: string,
+    cause: ApiRequestError,
+  ) {
+    super(message, { cause });
+    this.name = "CloudSandboxAccessDeniedError";
+  }
+}
+
+const SANDBOX_ACCESS_DENIAL_CODES = new Set([
+  "SANDBOX_SIZE_CHOICE_DISABLED",
+  "CLOUD_SANDBOX_DISABLED",
+  "CLOUD_SANDBOX_NOT_INCLUDED",
+]);
+
+function getSandboxAccessDeniedError(
+  error: unknown,
+): CloudSandboxAccessDeniedError | undefined {
+  if (!(error instanceof ApiRequestError) || error.status !== 403)
+    return undefined;
+  try {
+    const body = JSON.parse(error.responseText) as {
+      errorCode?: unknown;
+      code?: unknown;
+      message?: unknown;
+    } | null;
+    const code = body?.errorCode ?? body?.code;
+    if (typeof code === "string" && SANDBOX_ACCESS_DENIAL_CODES.has(code)) {
+      return new CloudSandboxAccessDeniedError(
+        code,
+        typeof body?.message === "string" ? body.message : error.message,
+        error,
+      );
+    }
+  } catch {}
+  return undefined;
+}
+
 function isSandboxExpiredResponse(error: unknown): boolean {
   if (!(error instanceof ApiRequestError)) return false;
   if (error.status === 410) return true;
@@ -118,40 +160,57 @@ function isSandboxExpiredResponse(error: unknown): boolean {
   }
 }
 
+const SANDBOX_CREATE_RETRY_STATUSES = new Set([502, 503, 504, 520, 522, 523]);
+
 export async function createAgentSandbox(
   agentId: string,
   options: AgentSandboxOptions & {
     conversationId?: string;
     resumeOnly?: boolean;
+    retryDelay?: (ms: number) => Promise<void>;
   } = {},
   request: typeof apiRequest = apiRequest,
 ): Promise<CreateAgentSandboxResponse> {
   const conversationId =
     options.conversationId === "default" ? undefined : options.conversationId;
-  let sandbox: CreateAgentSandboxResponse;
-  try {
-    sandbox = await request<CreateAgentSandboxResponse>(
-      "POST",
-      `/v1/agents/${encodeURIComponent(agentId)}/sandboxes`,
-      {
-        ...(conversationId && { conversationId }),
-        ...(options.resumeOnly && { resumeOnly: true }),
-        ...(options.githubRepositories !== undefined && {
-          githubRepositories: options.githubRepositories,
-        }),
-        ...(options.sandboxSize !== undefined && {
-          sandboxSize: options.sandboxSize,
-        }),
-      },
-    );
-  } catch (error) {
-    if (options.resumeOnly && isSandboxExpiredResponse(error))
-      throw new WorkerSandboxExpiredError();
-    throw error;
+  const path = `/v1/agents/${encodeURIComponent(agentId)}/sandboxes`;
+  const body = {
+    ...(conversationId && { conversationId }),
+    ...(options.resumeOnly && { resumeOnly: true }),
+    ...(options.githubRepositories !== undefined && {
+      githubRepositories: options.githubRepositories,
+    }),
+    ...(options.sandboxSize !== undefined && {
+      sandboxSize: options.sandboxSize,
+    }),
+  };
+  const retryDelay = options.retryDelay ?? delay;
+
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const sandbox = await request<CreateAgentSandboxResponse>(
+        "POST",
+        path,
+        body,
+      );
+      if (options.resumeOnly && sandbox.resumed === false)
+        throw new WorkerSandboxExpiredError();
+      return sandbox;
+    } catch (error) {
+      if (options.resumeOnly && isSandboxExpiredResponse(error))
+        throw new WorkerSandboxExpiredError();
+      const accessDenied = getSandboxAccessDeniedError(error);
+      if (accessDenied) throw accessDenied;
+      if (
+        attempt >= 2 ||
+        !(error instanceof ApiRequestError) ||
+        !SANDBOX_CREATE_RETRY_STATUSES.has(error.status)
+      ) {
+        throw error;
+      }
+    }
+    await retryDelay(1_000 * 2 ** attempt);
   }
-  if (options.resumeOnly && sandbox.resumed === false)
-    throw new WorkerSandboxExpiredError();
-  return sandbox;
 }
 
 export function isEnvironmentOnline(
@@ -316,6 +375,7 @@ export async function resolveAgentSandboxConnectionId(
     resumeOnly?: boolean;
     timeoutMs?: number;
     pollIntervalMs?: number;
+    retryDelay?: (ms: number) => Promise<void>;
   } = {},
 ): Promise<{ connectionId: string; environment: EnvironmentConnection }> {
   const timeoutMs = options.timeoutMs ?? 3 * 60_000;
@@ -327,7 +387,11 @@ export async function resolveAgentSandboxConnectionId(
     deviceId = sandbox.deviceId || `sandbox-${agentId}`;
     connectionName = sandbox.connectionName;
   } catch (error) {
-    if (error instanceof WorkerSandboxExpiredError) throw error;
+    if (
+      error instanceof WorkerSandboxExpiredError ||
+      error instanceof CloudSandboxAccessDeniedError
+    )
+      throw error;
     throw new ComputerResolutionError(
       "cloud_sandbox_create_failed",
       error instanceof Error ? error.message : String(error),

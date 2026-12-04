@@ -14,6 +14,7 @@ export function restoreInputRuntimeState(
     "external_tools" | "runtime_settings"
   >,
   assertTurnOwner?: () => void,
+  ownsActiveTurn = false,
 ): Promise<void> | undefined {
   assertTurnOwner?.();
   const scope = {
@@ -40,7 +41,12 @@ export function restoreInputRuntimeState(
   ) {
     const applying = applyInputRuntimeSettings(
       settings,
-      { runtime: scopedRuntime.listener, socket, assertTurnOwner },
+      {
+        runtime: scopedRuntime.listener,
+        socket,
+        assertTurnOwner,
+        ownsActiveTurn,
+      },
       scope,
       scopedRuntime,
     )

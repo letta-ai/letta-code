@@ -1,8 +1,10 @@
+import { retireMcpOriginatorTokenOnTerminal } from "@/agent/mcp-originator-tokens";
 import type { Buffers } from "@/cli/helpers/accumulator";
 import { reportFilesystemDiskFull } from "@/telemetry/sandbox-failure-reporting";
 import type { UsageStatistics } from "@/types/protocol";
 import type { StopReasonType } from "@/types/protocol_v2";
 import { debugWarn } from "@/utils/debug";
+import { planRetirements } from "@/websocket/listener/state/journal-retirement";
 import { TO_SUBSCRIBERS } from "./connection";
 import { snapshotInputTerminalConsumers } from "./input-terminal-consumer-snapshot";
 import {
@@ -17,6 +19,7 @@ import {
   createInterruptedTurnStore,
   forgetListenerWork,
 } from "./interrupted-turn-record";
+import { runDetachedListenerTask } from "./listener-task";
 import {
   emitInterruptedStatusDelta,
   emitRuntimeStateUpdates,
@@ -73,6 +76,7 @@ export function finishListenerTurn(
     >;
     usage?: UsageStatistics;
     terminalConsumerIds?: readonly string[];
+    mcpOriginatorSuperRunId?: string;
     durableInputIdentities?: readonly InputIdentity[];
     canCommit?: () => boolean;
     forgetWork?: () => void;
@@ -215,6 +219,20 @@ export function finishListenerTurn(
       }
     }
   }
+  const state = runtime.listener.acceptedInputDispositionLedger?.journal?.store;
+  const retirement = planRetirements(
+    state,
+    runtime.key,
+    [options.mcpOriginatorSuperRunId],
+    "terminal",
+  );
+  let recorded = false;
+  const companion = retirement && {
+    ops: retirement.ops,
+    installed() {
+      recorded = true;
+    },
+  };
   let preparedValidationRejected = false;
   if (
     inputTerminal &&
@@ -223,6 +241,7 @@ export function finishListenerTurn(
       options.durableInputIdentities ?? [],
       inputTerminal,
       {
+        companion,
         onPrepared: options.validatePreparedInputTerminal
           ? (terminal) => {
               const valid =
@@ -266,6 +285,7 @@ export function finishListenerTurn(
     ) {
       const preparedInputTerminal = loadPreparedInputTerminals(
         runtime.listener,
+        runtime.key,
       ).find(
         (prepared) =>
           prepared.scope.agentId === runtime.agentId &&
@@ -309,6 +329,7 @@ export function finishListenerTurn(
         options.turnFinishedStore,
         terminalOwner,
         options.persistTerminalWithoutConsumers || identitylessConsumerTerminal,
+        companion,
       );
     };
     if (
@@ -355,6 +376,15 @@ export function finishListenerTurn(
   const transition = runtime.turnLifecycle.finish(lease, options.stopReason);
   if (!transition.finished) {
     return transition;
+  }
+  if (state && companion && !recorded) {
+    state.apply(state.revision, companion.ops);
+    companion.installed();
+  }
+  if (options.mcpOriginatorSuperRunId) {
+    runDetachedListenerTask("retire_mcp_originator_on_terminal", () =>
+      retireMcpOriginatorTokenOnTerminal(options.mcpOriginatorSuperRunId),
+    );
   }
   if (mayEmit && options.socket && options.errorNotice) {
     const runId =

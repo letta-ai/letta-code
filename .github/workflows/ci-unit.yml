@@ -1,0 +1,52 @@
+name: Unit checks
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      platform:
+        type: string
+        required: true
+      shards:
+        type: string
+        required: true
+      total:
+        type: number
+        required: true
+      full:
+        type: boolean
+        required: true
+
+jobs:
+  unit:
+    name: Unit / ${{ inputs.platform }} / ${{ matrix.shard }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      max-parallel: ${{ inputs.platform == 'macos-15' && 2 || 8 }}
+      matrix:
+        shard: ${{ fromJSON(inputs.shards) }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 2
+
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Unlock GNOME Keyring
+        if: runner.os == 'Linux'
+        uses: ./.github/actions/unlock-keyring
+
+      - name: Run unit tests
+        shell: bash
+        env:
+          CI_FULL_UNIT: ${{ inputs.full }}
+        run: node scripts/run-unit-tests.cjs --shard ${{ matrix.shard }}/${{ inputs.total }}

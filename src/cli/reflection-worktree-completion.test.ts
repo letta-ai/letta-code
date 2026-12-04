@@ -1,6 +1,16 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  mock,
+  test,
+} from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
+  cpSync,
   existsSync,
   mkdtempSync,
   readFileSync,
@@ -22,6 +32,7 @@ import {
   isAutomaticReflectionSuppressed,
 } from "@/cli/helpers/reflection-launcher";
 import { telemetry } from "@/telemetry";
+import { removeTestDirWithLockRetry } from "@/test-utils/test-fs";
 
 const REMOTE_BACKEND = {
   capabilities: { remoteMemfs: true, localMemfs: false },
@@ -82,6 +93,18 @@ async function finalizeLaunch(
   });
 }
 
+let template: string;
+beforeAll(() => {
+  template = mkdtempSync(join(tmpdir(), "rc-"));
+  git(template, ["init", "-b", "main"]);
+  git(template, ["config", "core.autocrlf", "false"]);
+  git(template, ["config", "core.eol", "lf"]);
+  writeFileSync(join(template, "persona.md"), "base\n");
+  git(template, ["add", "persona.md"]);
+  git(template, ["commit", "-m", "init"]);
+});
+afterAll(() => removeTestDirWithLockRetry(template));
+
 beforeEach(() => {
   clearAutomaticReflectionSuppression("agent-test");
   telemetry.cleanup();
@@ -91,12 +114,7 @@ beforeEach(() => {
   process.env.LETTA_CODE_TELEM = "1";
   tempDir = mkdtempSync(join(tmpdir(), "reflection-completion-"));
   memoryDir = join(tempDir, "agent", "memory");
-  git(tempDir, ["init", "-b", "main", memoryDir]);
-  git(memoryDir, ["config", "core.autocrlf", "false"]);
-  git(memoryDir, ["config", "core.eol", "lf"]);
-  writeParentMemoryFile("persona.md", "base\n");
-  git(memoryDir, ["add", "persona.md"]);
-  git(memoryDir, ["commit", "-m", "init"]);
+  cpSync(template, memoryDir, { recursive: true });
 });
 
 afterEach(() => {

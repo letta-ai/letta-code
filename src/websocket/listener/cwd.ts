@@ -26,6 +26,18 @@ export function getWorkingDirectoryScopeKey(
   return `conversation:${normalizedConversationId}`;
 }
 
+export function getProjectedWorkingDirectory(
+  runtime: ListenerRuntime,
+  agentId?: string | null,
+  conversationId?: string | null,
+): string {
+  return (
+    runtime.workingDirectoryByConversation.get(
+      getWorkingDirectoryScopeKey(agentId, conversationId),
+    ) ?? runtime.bootWorkingDirectory
+  );
+}
+
 export function getConversationWorkingDirectory(
   runtime: ListenerRuntime,
   agentId?: string | null,

@@ -1,12 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import {
-  mkdirSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,6 +8,7 @@ import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { __testSetBackend, type Backend } from "@/backend";
 import { buildSharedReminderParts } from "@/reminders/engine";
 import { settingsManager } from "@/settings-manager";
+import { removeTestDirWithLockRetry } from "@/test-utils/test-fs";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime } from "./lifecycle";
 import { runListenerTurnCleanup } from "./turn-cleanup";
@@ -66,7 +61,7 @@ afterAll(async () => {
     if (value === undefined) delete process.env[name];
     else process.env[name] = value;
   }
-  rmSync(root, { recursive: true, force: true });
+  await removeTestDirWithLockRetry(root);
 });
 
 function setupAgent() {

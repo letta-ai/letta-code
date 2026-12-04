@@ -11,6 +11,7 @@ export interface SubagentLaunchArgs {
   description: string;
   client_message_id?: string;
   model?: string;
+  reasoning_effort?: string;
   agent_id?: string;
   conversation_id?: string;
   computer?: string;
@@ -64,6 +65,9 @@ export interface SubagentMessageCommand {
   runtime: AgentRuntimeScope;
   agent_id: string;
   message: string;
+  persist_status?: boolean;
+  worker_session_id?: string;
+  notify_parent_on_completion?: boolean;
   tool_call_id?: string;
 }
 
@@ -77,6 +81,7 @@ export type SubagentMessageResponse = {
 );
 
 export interface SubagentStopCommand {
+  worker_session_id?: string;
   conversation?: ConversationRuntimeScope;
   client_message_id?: string;
   type: "subagent_stop";

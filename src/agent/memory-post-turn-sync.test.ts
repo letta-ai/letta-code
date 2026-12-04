@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   createMemorySyncNoticeTracker,
+  formatMemorySyncWarning,
   resetPostTurnMemorySyncNotices,
   runPostTurnMemorySync,
 } from "@/agent/memory-post-turn-sync";
@@ -100,6 +101,31 @@ afterEach(() => {
 });
 
 describe("post-turn memory sync failure surfacing", () => {
+  test.each([
+    [
+      [
+        "To https://example.com/memory.git",
+        " ! [rejected] main -> main (non-fast-forward)",
+        "error: failed to push some refs",
+        "hint: Integrate the remote changes before pushing again.",
+      ].join("\n"),
+      "Remote rejected a non-fast-forward push.",
+    ],
+    [
+      "fatal: unable to access 'https://user:secret@example.com/memory.git/': The requested URL returned error: 403",
+      "unable to access 'https://user:***@example.com/memory.git/': The requested URL returned error: 403 Check the Git remote and credentials.",
+    ],
+  ])("renders one line for Git stderr %s", (stderr, summary) => {
+    expect(
+      formatMemorySyncWarning({
+        status: "push_failed",
+        summary: `git -c commit.gpgsign=false -c http.extraHeader=Authorization: Basic sample push -u origin main failed: ${stderr}`,
+        repoDir: "/tmp/memory",
+        localOnly: false,
+      }),
+    ).toBe(`Memory sync failed (push_failed): ${summary}`);
+  });
+
   test("deduplicates push_failed across consecutive failures and non-recovery statuses, then re-emits after recovery", async () => {
     const tracker = createMemorySyncNoticeTracker();
     const warnings: string[] = [];
@@ -532,93 +558,101 @@ describe("post-turn memory sync failure surfacing", () => {
     expect(blockedWarnings[0]).toContain("blocked");
   });
 
-  test("surfaces async repair_gave_up once without double-reporting on the next turn, and clears after later repair lands", async () => {
-    const { live, remote, cloneOther } = makeSyncedFixture();
-    commitFile(live, "note.md", "local version\n");
-    const other = cloneOther();
-    const firstRemoteSha = commitFile(other, "note.md", "remote version\n");
-    git(other, ["push", "origin", "main"]);
+  test(
+    "surfaces async repair_gave_up once without double-reporting on the next turn, and clears after later repair lands",
+    async () => {
+      const { live, remote, cloneOther } = makeSyncedFixture();
+      commitFile(live, "note.md", "local version\n");
+      const other = cloneOther();
+      const firstRemoteSha = commitFile(other, "note.md", "remote version\n");
+      git(other, ["push", "origin", "main"]);
 
-    const tracker = createMemorySyncNoticeTracker();
-    const warnings: string[] = [];
-    const spawned: SpawnBackgroundSubagentTaskArgs[] = [];
+      const tracker = createMemorySyncNoticeTracker();
+      const warnings: string[] = [];
+      const spawned: SpawnBackgroundSubagentTaskArgs[] = [];
 
-    const runSync = () =>
-      runPostTurnMemorySync(
+      const runSync = () =>
+        runPostTurnMemorySync(
+          {
+            agentId: "agent-async-repair",
+            conversationId: "conv-1",
+            noticeTracker: tracker,
+            emitWarning: (text) => {
+              warnings.push(text);
+            },
+          },
+          {
+            syncRepo: (params) =>
+              syncMemoryRepo({
+                ...params,
+                repoDir: live,
+                backend: REMOTE_BACKEND,
+                token: "test-token",
+                spawnRepair: (args) => {
+                  spawned.push(args);
+                },
+              }),
+            listRepositories: async () => [],
+          },
+        );
+
+      await runSync();
+      expect(spawned).toHaveLength(1);
+      expect(warnings).toHaveLength(0);
+
+      await spawned[0]?.onComplete?.({ success: true });
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("repair_gave_up");
+      expect(warnings[0]).not.toContain("<system-reminder>");
+
+      await runSync();
+      expect(warnings).toHaveLength(1);
+
+      commitFile(other, "extra.md", "new remote commit\n");
+      git(other, ["push", "origin", "main"]);
+
+      await runSync();
+      expect(spawned).toHaveLength(2);
+      expect(warnings).toHaveLength(1);
+
+      const worktreeDir = spawned[1]?.memoryScope?.primaryRoot;
+      if (!worktreeDir) throw new Error("Expected second repair worktree");
+      writeFileSync(
+        join(worktreeDir, "note.md"),
+        "resolved version\n",
+        "utf-8",
+      );
+      git(worktreeDir, ["add", "note.md"]);
+      git(worktreeDir, ["commit", "-m", "resolve conflict"]);
+
+      await spawned[1]?.onComplete?.({ success: true });
+      expect(git(remote, ["rev-parse", "main"])).toBe(
+        git(live, ["rev-parse", "HEAD"]),
+      );
+      expect(warnings).toHaveLength(1);
+
+      await runPostTurnMemorySync(
         {
           agentId: "agent-async-repair",
-          conversationId: "conv-1",
           noticeTracker: tracker,
           emitWarning: (text) => {
             warnings.push(text);
           },
         },
         {
-          syncRepo: (params) =>
-            syncMemoryRepo({
-              ...params,
-              repoDir: live,
-              backend: REMOTE_BACKEND,
-              token: "test-token",
-              spawnRepair: (args) => {
-                spawned.push(args);
-              },
-            }),
+          syncRepo: async () => ({
+            status: "repair_gave_up",
+            summary: "later conflict",
+            repoDir: live,
+            localOnly: false,
+            repairSignature: `conflict:${firstRemoteSha}`,
+          }),
           listRepositories: async () => [],
         },
       );
-
-    await runSync();
-    expect(spawned).toHaveLength(1);
-    expect(warnings).toHaveLength(0);
-
-    await spawned[0]?.onComplete?.({ success: true });
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("repair_gave_up");
-    expect(warnings[0]).not.toContain("<system-reminder>");
-
-    await runSync();
-    expect(warnings).toHaveLength(1);
-
-    commitFile(other, "extra.md", "new remote commit\n");
-    git(other, ["push", "origin", "main"]);
-
-    await runSync();
-    expect(spawned).toHaveLength(2);
-    expect(warnings).toHaveLength(1);
-
-    const worktreeDir = spawned[1]?.memoryScope?.primaryRoot;
-    if (!worktreeDir) throw new Error("Expected second repair worktree");
-    writeFileSync(join(worktreeDir, "note.md"), "resolved version\n", "utf-8");
-    git(worktreeDir, ["add", "note.md"]);
-    git(worktreeDir, ["commit", "-m", "resolve conflict"]);
-
-    await spawned[1]?.onComplete?.({ success: true });
-    expect(git(remote, ["rev-parse", "main"])).toBe(
-      git(live, ["rev-parse", "HEAD"]),
-    );
-    expect(warnings).toHaveLength(1);
-
-    await runPostTurnMemorySync(
-      {
-        agentId: "agent-async-repair",
-        noticeTracker: tracker,
-        emitWarning: (text) => {
-          warnings.push(text);
-        },
-      },
-      {
-        syncRepo: async () => ({
-          status: "repair_gave_up",
-          summary: "later conflict",
-          repoDir: live,
-          localOnly: false,
-          repairSignature: `conflict:${firstRemoteSha}`,
-        }),
-        listRepositories: async () => [],
-      },
-    );
-    expect(warnings).toHaveLength(2);
-    expect(warnings[1]).toContain("later conflict");
-  });
+      expect(warnings).toHaveLength(2);
+      expect(warnings[1]).toContain("later conflict");
+    },
+    process.platform === "win32" ? 45_000 : 15_000,
+  );
 });

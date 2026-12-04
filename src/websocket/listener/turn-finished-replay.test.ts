@@ -1,5 +1,12 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { acquireDurableFileLock } from "./durable-file-lock";
@@ -50,4 +57,48 @@ test("clean snapshots remain readable while a writer holds the lock", () => {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("opening a terminal store leaves unrelated conversation locks untouched", () => {
+  const directory = mkdtempSync(join(tmpdir(), "turn-finished-"));
+  try {
+    const store = createTurnFinishedStore(directory);
+    for (let index = 0; index < 64; index += 1) {
+      store.put("agent", `conversation-${index}`, {
+        type: "turn_finished",
+        turn_id: `turn-${index}`,
+        stop_reason: "end_turn",
+      });
+    }
+    const lockPath = join(
+      directory,
+      `${encodeTurnFinishedScope("agent", "conversation-63")}.json.lock`,
+    );
+    mkdirSync(lockPath);
+    const deadOwner = join(lockPath, "2147483647-dead.json");
+    writeFileSync(
+      deadOwner,
+      JSON.stringify({
+        token: "dead",
+        pid: 2_147_483_647,
+        processStart: "dead",
+      }),
+    );
+
+    const reopened = createTurnFinishedStore(directory);
+    expect(reopened.read("agent", "conversation-0")?.terminals).toHaveLength(1);
+    expect(existsSync(deadOwner)).toBe(true);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("scope tuple encoding cannot collide through separators or null", () => {
+  const scopes = [
+    encodeTurnFinishedScope(null, "agent-a_conversation-b"),
+    encodeTurnFinishedScope("a", "conversation-b"),
+    encodeTurnFinishedScope("a_b", "conversation-b"),
+    encodeTurnFinishedScope("null", "agent-a_conversation-b"),
+  ];
+  expect(new Set(scopes).size).toBe(scopes.length);
 });

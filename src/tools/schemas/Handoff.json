@@ -1,0 +1,93 @@
+{
+  "type": "object",
+  "properties": {
+    "description": {
+      "type": "string",
+      "description": "Short task title shown to the user."
+    },
+    "prompt": {
+      "type": "string",
+      "description": "State the goal, how to verify completion, and the paths, links, or IDs to read."
+    },
+    "harness": {
+      "type": "string",
+      "enum": [
+        "letta",
+        "claude-code",
+        "codex",
+        "cursor",
+        "opencode",
+        "antigravity"
+      ],
+      "description": "Choose a listed coding CLI installed on the selected computer."
+    },
+    "fork_context": {
+      "type": "boolean",
+      "description": "Defaults to true. Set false to start without this conversation’s context."
+    },
+    "model": {
+      "type": "string",
+      "description": "Optional except for new cursor sessions, which require a Cursor model ID (list IDs with `letta model list --worker cursor`). Other harnesses use their own default model when omitted."
+    },
+    "reasoning_effort": {
+      "type": "string",
+      "description": "Reasoning level passed to the selected harness (for example, high)."
+    },
+    "agent_id": {
+      "type": "string",
+      "description": "Reserved for compatibility. Use SendAgentMessage with the Agent ID from the launch receipt to continue an external session."
+    },
+    "conversation_id": {
+      "type": "string",
+      "description": "Reserved for compatibility. Use SendAgentMessage with the Agent ID from the launch receipt to continue an external session."
+    },
+    "computer": {
+      "type": "string",
+      "description": "Defaults to this machine. Choose a connected computer by name or ID, or use \"cloud\" for a fresh sandbox without access to this machine's files."
+    },
+    "cloud": {
+      "type": "object",
+      "description": "Options for computer: \"cloud\" only. Applied when the sandbox is created. Repositories are cloned to /root/workspace/<repo>.",
+      "properties": {
+        "repositories": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9._-]+(@[0-9a-fA-F]{40})?$"
+          },
+          "description": "GitHub repositories to clone, as \"owner/repo\" or \"owner/repo@<40-char commit SHA>\". Without a SHA you get the default branch. Only repos the org's GitHub App can access will clone."
+        },
+        "sandbox_size": {
+          "type": "string",
+          "enum": ["regular", "large", "xlarge"],
+          "description": "Machine size for a new sandbox. Omit to use the org default."
+        }
+      },
+      "additionalProperties": false
+    },
+    "mcp": {
+      "type": "object",
+      "description": "External coding workers automatically inherit parent MCP discovery. Use this to opt out or advertise a subset; it does not change authorization.",
+      "properties": {
+        "inherit": {
+          "type": "boolean",
+          "description": "Inherit MCP discovery metadata (default true). Set false to omit the discovery reminder."
+        },
+        "servers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "description": "Optional exact subset of parent MCP server names to advertise. Requires inherit: true."
+        }
+      },
+      "required": ["inherit"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["description", "prompt", "harness"],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

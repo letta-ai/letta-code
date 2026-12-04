@@ -68,8 +68,13 @@ const timer = setInterval(() => {
   };
 }
 
-async function waitForMarker(marker: string): Promise<void> {
-  for (let attempt = 0; attempt < 200 && !existsSync(marker); attempt++) {
+const isWindows = process.platform === "win32";
+const SHELL_TIMEOUT_MS = isWindows ? 15_000 : 5_000;
+const SHELL_TEST_TIMEOUT_MS = isWindows ? 25_000 : 10_000;
+const SHELL_MARKER_ATTEMPTS = isWindows ? 1_500 : 200;
+
+async function waitForMarker(marker: string, attempts = 200): Promise<void> {
+  for (let attempt = 0; attempt < attempts && !existsSync(marker); attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
   expect(existsSync(marker)).toBe(true);
@@ -90,82 +95,92 @@ describe("ambient runtime credential rotation", () => {
     }
   });
 
-  test("tool return retains the credential captured before rotation", async () => {
-    const held = createHeldCredentialScript();
-    const prepared = await prepareToolExecutionContextForSpecificTools(
-      ["Bash"],
-      {
-        runtimeContext: {
-          agentId: AGENT_A,
+  test(
+    "tool return retains the credential captured before rotation",
+    async () => {
+      const held = createHeldCredentialScript();
+      const prepared = await prepareToolExecutionContextForSpecificTools(
+        ["Bash"],
+        {
+          runtimeContext: {
+            agentId: AGENT_A,
+            workingDirectory: process.cwd(),
+          },
           workingDirectory: process.cwd(),
         },
-        workingDirectory: process.cwd(),
-      },
-    );
-    const execution = executeTool(
-      "Bash",
-      { command: held.command, timeout: 5000 },
-      { toolContextId: prepared.contextId },
-    );
+      );
+      const execution = executeTool(
+        "Bash",
+        { command: held.command, timeout: SHELL_TIMEOUT_MS },
+        { toolContextId: prepared.contextId },
+      );
 
-    try {
-      await waitForMarker(held.marker);
-      process.env.LETTA_API_KEY = "sk-lettatest-ROTATED-credential-9876543210";
-      held.release();
-      const result = await execution;
-      const text = asText(result.toolReturn);
-      expect(result.status).toBe("success");
-      expect(text).not.toContain(AMBIENT_SENTINEL);
-      expect(text).toContain(AMBIENT_PLACEHOLDER);
-    } finally {
-      held.release();
-      await execution.catch(() => undefined);
-      releaseToolExecutionContext(prepared.contextId);
-      held.cleanup();
-    }
-  }, 10_000);
+      try {
+        await waitForMarker(held.marker, SHELL_MARKER_ATTEMPTS);
+        process.env.LETTA_API_KEY =
+          "sk-lettatest-ROTATED-credential-9876543210";
+        held.release();
+        const result = await execution;
+        const text = asText(result.toolReturn);
+        expect(result.status).toBe("success");
+        expect(text).not.toContain(AMBIENT_SENTINEL);
+        expect(text).toContain(AMBIENT_PLACEHOLDER);
+      } finally {
+        held.release();
+        await execution.catch(() => undefined);
+        releaseToolExecutionContext(prepared.contextId);
+        held.cleanup();
+      }
+    },
+    SHELL_TEST_TIMEOUT_MS,
+  );
 
-  test("Bash foreground overflow file retains the credential captured before rotation", async () => {
-    const held = createHeldCredentialScript(31_000);
-    const prepared = await prepareToolExecutionContextForSpecificTools(
-      ["Bash"],
-      {
-        runtimeContext: {
-          agentId: AGENT_A,
+  test(
+    "Bash foreground overflow file retains the credential captured before rotation",
+    async () => {
+      const held = createHeldCredentialScript(31_000);
+      const prepared = await prepareToolExecutionContextForSpecificTools(
+        ["Bash"],
+        {
+          runtimeContext: {
+            agentId: AGENT_A,
+            workingDirectory: process.cwd(),
+          },
           workingDirectory: process.cwd(),
         },
-        workingDirectory: process.cwd(),
-      },
-    );
-    const execution = executeTool(
-      "Bash",
-      { command: held.command, timeout: 5000 },
-      { toolContextId: prepared.contextId },
-    );
+      );
+      const execution = executeTool(
+        "Bash",
+        { command: held.command, timeout: SHELL_TIMEOUT_MS },
+        { toolContextId: prepared.contextId },
+      );
 
-    try {
-      await waitForMarker(held.marker);
-      process.env.LETTA_API_KEY = "sk-lettatest-ROTATED-credential-9876543210";
-      held.release();
-      const result = await execution;
-      const text = asText(result.toolReturn);
-      expect(result.status).toBe("success");
-      expect(text).not.toContain(AMBIENT_SENTINEL);
-      const overflowPath = text.match(
-        /\[Full output written to: ([^\]]+)\]/,
-      )?.[1];
-      expect(overflowPath).toBeDefined();
-      if (!overflowPath) throw new Error("Expected overflow file pointer");
-      const overflow = readFileSync(overflowPath, "utf8");
-      expect(overflow).not.toContain(AMBIENT_SENTINEL);
-      expect(overflow).toContain(AMBIENT_PLACEHOLDER);
-    } finally {
-      held.release();
-      await execution.catch(() => undefined);
-      releaseToolExecutionContext(prepared.contextId);
-      held.cleanup();
-    }
-  }, 10_000);
+      try {
+        await waitForMarker(held.marker, SHELL_MARKER_ATTEMPTS);
+        process.env.LETTA_API_KEY =
+          "sk-lettatest-ROTATED-credential-9876543210";
+        held.release();
+        const result = await execution;
+        const text = asText(result.toolReturn);
+        expect(result.status).toBe("success");
+        expect(text).not.toContain(AMBIENT_SENTINEL);
+        const overflowPath = text.match(
+          /\[Full output written to: ([^\]]+)\]/,
+        )?.[1];
+        expect(overflowPath).toBeDefined();
+        if (!overflowPath) throw new Error("Expected overflow file pointer");
+        const overflow = readFileSync(overflowPath, "utf8");
+        expect(overflow).not.toContain(AMBIENT_SENTINEL);
+        expect(overflow).toContain(AMBIENT_PLACEHOLDER);
+      } finally {
+        held.release();
+        await execution.catch(() => undefined);
+        releaseToolExecutionContext(prepared.contextId);
+        held.cleanup();
+      }
+    },
+    SHELL_TEST_TIMEOUT_MS,
+  );
 
   test("background output scrub retains the credential captured before rotation", () => {
     const directory = mkdtempSync(join(tmpdir(), "letta-rotation-file-"));
@@ -191,63 +206,74 @@ describe("ambient runtime credential rotation", () => {
     }
   });
 
-  test("background command stores and reports a pre-rotation credential safely", async () => {
-    const queued: QueuedMessage[] = [];
-    setMessageQueueAdder((message) => queued.push(message));
-    const held = createHeldCredentialScript();
-    const prepared = await prepareToolExecutionContextForSpecificTools(
-      ["Bash"],
-      {
-        runtimeContext: {
-          agentId: AGENT_A,
+  test(
+    "background command stores and reports a pre-rotation credential safely",
+    async () => {
+      const queued: QueuedMessage[] = [];
+      setMessageQueueAdder((message) => queued.push(message));
+      const held = createHeldCredentialScript();
+      const prepared = await prepareToolExecutionContextForSpecificTools(
+        ["Bash"],
+        {
+          runtimeContext: {
+            agentId: AGENT_A,
+            workingDirectory: process.cwd(),
+          },
           workingDirectory: process.cwd(),
         },
-        workingDirectory: process.cwd(),
-      },
-    );
-
-    try {
-      const started = await executeTool(
-        "Bash",
-        { command: held.command, run_in_background: true, timeout: 5000 },
-        { toolContextId: prepared.contextId },
       );
-      const bashId = asText(started.toolReturn).match(/bash_\d+/)?.[0];
-      expect(bashId).toBeDefined();
-      if (!bashId) throw new Error("Expected background Bash id");
 
-      await waitForMarker(held.marker);
-      process.env.LETTA_API_KEY = "sk-lettatest-ROTATED-credential-9876543210";
-      held.release();
-      for (let attempt = 0; attempt < 200; attempt++) {
-        if (
-          backgroundProcesses.get(bashId)?.status !== "running" &&
-          queued.length
-        )
-          break;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
+      try {
+        const started = await executeTool(
+          "Bash",
+          {
+            command: held.command,
+            run_in_background: true,
+            timeout: SHELL_TIMEOUT_MS,
+          },
+          { toolContextId: prepared.contextId },
+        );
+        const bashId = asText(started.toolReturn).match(/bash_\d+/)?.[0];
+        expect(bashId).toBeDefined();
+        if (!bashId) throw new Error("Expected background Bash id");
 
-      const processState = backgroundProcesses.get(bashId);
-      expect(processState?.status).toBe("completed");
-      expect(Object.values(processState?.secrets ?? {})).toContain(
-        AMBIENT_SENTINEL,
-      );
-      const outputFile = processState?.outputFile;
-      expect(outputFile).toBeDefined();
-      if (!outputFile) throw new Error("Expected background output file");
-      expect(readFileSync(outputFile, "utf8")).not.toContain(AMBIENT_SENTINEL);
-      expect(queued.length).toBeGreaterThan(0);
-      for (const message of queued) {
-        expect(JSON.stringify(message)).not.toContain(AMBIENT_SENTINEL);
+        await waitForMarker(held.marker, SHELL_MARKER_ATTEMPTS);
+        process.env.LETTA_API_KEY =
+          "sk-lettatest-ROTATED-credential-9876543210";
+        held.release();
+        for (let attempt = 0; attempt < 200; attempt++) {
+          if (
+            backgroundProcesses.get(bashId)?.status !== "running" &&
+            queued.length
+          )
+            break;
+          await new Promise((resolve) => setTimeout(resolve, 10));
+        }
+
+        const processState = backgroundProcesses.get(bashId);
+        expect(processState?.status).toBe("completed");
+        expect(Object.values(processState?.secrets ?? {})).toContain(
+          AMBIENT_SENTINEL,
+        );
+        const outputFile = processState?.outputFile;
+        expect(outputFile).toBeDefined();
+        if (!outputFile) throw new Error("Expected background output file");
+        expect(readFileSync(outputFile, "utf8")).not.toContain(
+          AMBIENT_SENTINEL,
+        );
+        expect(queued.length).toBeGreaterThan(0);
+        for (const message of queued) {
+          expect(JSON.stringify(message)).not.toContain(AMBIENT_SENTINEL);
+        }
+      } finally {
+        held.release();
+        setMessageQueueAdder(null);
+        releaseToolExecutionContext(prepared.contextId);
+        held.cleanup();
       }
-    } finally {
-      held.release();
-      setMessageQueueAdder(null);
-      releaseToolExecutionContext(prepared.contextId);
-      held.cleanup();
-    }
-  }, 10_000);
+    },
+    SHELL_TEST_TIMEOUT_MS,
+  );
 
   test("hook output retains the credential captured before rotation", async () => {
     const held = createHeldCredentialScript();

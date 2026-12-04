@@ -73,6 +73,35 @@ describe("client tool foreground budget", () => {
     expect((notifications[0] as { text: string }).text).toContain("stopped");
   });
 
+  test.each([
+    ["Agent", "Agent"],
+    ["Dispatch", "Agent"],
+    ["Handoff", "Handoff"],
+    ["Task", "Handoff"],
+  ])(
+    "an auto-backgrounded %s call is reported to the parent as %s",
+    async (name, toolName) => {
+      const operation = deferred();
+      const notifications: Array<{ text: string }> = [];
+      const receipt = await autoBackgroundClientTool(name, operation.promise, {
+        yieldMs: 5,
+        runtimeScope: scope,
+        enqueue: (message) => notifications.push(message),
+      });
+      expect(receipt.toolReturn).toStartWith(
+        `Tool ${toolName} is still running`,
+      );
+      const [, entry] = backgroundEntry(receipt);
+      expect(entry?.description).toBe(`Tool ${toolName}`);
+      operation.resolve({ status: "success", toolReturn: "launched" });
+      await Bun.sleep(0);
+      expect(notifications).toHaveLength(1);
+      expect(notifications[0]?.text).toContain(
+        `<summary>Tool ${toolName} completed</summary>`,
+      );
+    },
+  );
+
   test("TaskStop aborts a local call, retains output, and suppresses its notification", async () => {
     const notifications: unknown[] = [];
     let signal!: AbortSignal;

@@ -1,7 +1,8 @@
-import { execFileSync } from "node:child_process";
-import { lstat, realpath, rm } from "node:fs/promises";
+import { lstat, realpath, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { claimMemoryOperation } from "@/agent/memory-operation";
 import { isLocalBackendEnvEnabled } from "@/backend/local/paths";
+import { execBounded } from "@/utils/bounded-process";
 import { debugLog, debugWarn } from "@/utils/debug";
 import {
   isMemoryAccessRefusal,
@@ -37,32 +38,49 @@ async function removeRefusedCheckout(
       return;
     const expected = join(configDir, "agents", agentId, "memory");
     const checkout = resolve(getScopedMemoryFilesystemRoot(agentId));
-    if (
-      (await realpath(checkout)) !== expected ||
-      !(await lstat(checkout)).isDirectory()
-    )
-      return;
-    const cwdRelative = relative(expected, await realpath(process.cwd()));
-    if (
-      !cwdRelative ||
-      (!cwdRelative.startsWith(`..${sep}`) &&
-        cwdRelative !== ".." &&
-        !isAbsolute(cwdRelative))
-    )
-      return;
-    if (!(await lstat(join(checkout, ".git"))).isDirectory()) return;
-    const origin = execFileSync(
+    const identity = async () => {
+      if (
+        isLocalBackendEnvEnabled() ||
+        resolve(getScopedMemoryFilesystemRoot(agentId)) !== checkout ||
+        (await realpath(checkout)) !== expected
+      )
+        return null;
+      const cwdRelative = relative(expected, await realpath(process.cwd()));
+      if (
+        !cwdRelative ||
+        (!cwdRelative.startsWith(`..${sep}`) &&
+          cwdRelative !== ".." &&
+          !isAbsolute(cwdRelative))
+      )
+        return null;
+      const dir = await lstat(checkout, { bigint: true });
+      const git = await lstat(join(checkout, ".git"), { bigint: true });
+      if (!dir.isDirectory() || !git.isDirectory()) return null;
+      const config = await stat(join(checkout, ".git", "config"), {
+        bigint: true,
+      });
+      return `${dir.dev}:${dir.ino}:${git.dev}:${git.ino}:${config.dev}:${config.ino}:${config.ctimeNs}`;
+    };
+    const before = await identity();
+    if (!before) return;
+    const { stdout } = await execBounded(
       "git",
-      ["-C", checkout, "remote", "get-url", "origin"],
-      {
-        encoding: "utf8",
-        timeout: 5000,
-        stdio: ["ignore", "pipe", "ignore"],
-        windowsHide: true,
-      },
-    ).trim();
-    if (!isMemfsRemoteUrlForAgent(origin, agentId)) return;
-    await rm(checkout, { recursive: true, force: true });
+      ["--git-dir", join(checkout, ".git"), "remote", "get-url", "origin"],
+      { cwd: checkout, timeoutMs: 5_000 },
+    );
+    if (
+      !isMemfsRemoteUrlForAgent(stdout.trim(), agentId) ||
+      (await identity()) !== before
+    )
+      return;
+    const release = await claimMemoryOperation(checkout);
+    if (!release) return;
+    try {
+      if ((await identity()) !== before) return;
+      await rm(checkout, { recursive: true, force: true });
+    } finally {
+      await release();
+    }
   } catch {}
 }
 

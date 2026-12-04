@@ -170,7 +170,7 @@ export async function expandBashCommands(content: string): Promise<string> {
     try {
       const cmdResult = await spawnCommand(command, {
         cwd: process.cwd(),
-        env: getShellEnv(),
+        env: await getShellEnv(),
         timeout: 10000,
       });
 

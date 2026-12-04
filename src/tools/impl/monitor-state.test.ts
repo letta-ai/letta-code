@@ -390,6 +390,7 @@ test.each([
       ...(saved && { note: saved }),
     });
     record.status = "paused";
+    record.started_at = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
 
     const { promise: notification, resolve: onNotification } =
       Promise.withResolvers<string>();
@@ -419,11 +420,12 @@ test.each([
     expect(text).toContain("<task-notification>");
     expect(text).toContain("PR merged at aaaaaaa");
     if (saved) {
-      expect(text).toContain(
-        "re-check current state before acting, as plans may have changed): Check deploy for &lt;release&gt;",
-      );
+      expect(text).toContain("Note written 2h ago.");
+      expect(text).toContain("Stale note alert");
+      expect(text).toContain("Note: Check deploy for &lt;release&gt;");
     } else {
-      expect(text).not.toContain("Note from when this watch was created");
+      expect(text).not.toContain("Note written");
+      expect(text).not.toContain("Stale note alert");
     }
   },
 );

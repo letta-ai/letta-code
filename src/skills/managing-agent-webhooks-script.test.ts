@@ -19,11 +19,11 @@ import {
   resolveAgentWebhookTarget,
   runAgentWebhookCli,
   safeAgentWebhook,
-} from "@/skills/builtin/managing-agent-webhooks/scripts/manage-agent-webhooks.mjs";
+} from "@/skills/builtin/letta/managing-agent-webhooks/scripts/manage-agent-webhooks.mjs";
 
 const SCRIPT_PATH = fileURLToPath(
   new URL(
-    "./builtin/managing-agent-webhooks/scripts/manage-agent-webhooks.mjs",
+    "./builtin/letta/managing-agent-webhooks/scripts/manage-agent-webhooks.mjs",
     import.meta.url,
   ),
 );
@@ -303,6 +303,7 @@ describe("managing-agent-webhooks helper", () => {
       "node_modules",
       "pkg",
       "skills",
+      "letta",
       "managing-agent-webhooks",
       "scripts",
       "manage-agent-webhooks.mjs",

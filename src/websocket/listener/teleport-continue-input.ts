@@ -1,14 +1,21 @@
 import type { InputTeleportContinuePayload } from "@/types/teleport-protocol";
+import {
+  afterInputCommit,
+  waitForOutput,
+} from "@/websocket/listener/state/input-output";
 import { getOrCreateProcessTransport } from "./connection";
 import { getConversationWorkingDirectory } from "./cwd";
 import {
-  commitInputDisposition,
-  reserveInputDisposition,
+  commitAdmittedInput,
+  type commitInputDisposition,
+  forgetQueuedInputDisposition,
+  reserveAdmittedInput,
   teleportInputIdentity,
 } from "./input-disposition";
 import { hasLiveAcceptedInputOwnerWithOriginatorRetirement } from "./input-disposition-ownership";
 import { rollbackInputDisposition } from "./input-disposition-rollback";
 import { restoreInputRuntimeState } from "./input-runtime-state";
+import { withDirectInputHandoff } from "./queued-input-handoff";
 import {
   buildTeleportContinuationMessages,
   clearExpectedInboundTeleport,
@@ -25,13 +32,16 @@ import type {
   StartListenerOptions,
 } from "./types";
 
+const HANDOFF_MISMATCH =
+  "Teleport continuation does not match the expected handoff";
+
 export type AcknowledgeInput = (
   accepted: boolean,
   error?: string,
   disposition?: "started" | "queued",
   deliveryHandling?: "create" | "refresh",
   mayRecreateOwner?: () => boolean,
-) => void;
+) => unknown;
 
 export async function admitTeleportContinueInput(params: {
   listener: ListenerRuntime;
@@ -50,6 +60,7 @@ export async function admitTeleportContinueInput(params: {
   processIncomingMessage: typeof handleIncomingMessage;
   socket?: ListenerTransport;
   subscribeToScope?: () => void;
+  connectionIsCurrent?: () => boolean;
   commitDisposition?: typeof commitInputDisposition;
 }): Promise<void> {
   const {
@@ -65,6 +76,7 @@ export async function admitTeleportContinueInput(params: {
   const expectedId = scopedRuntime.expectedTeleportId;
   const busyOnArrival = scopedRuntime.turnLifecycle.kind !== "idle";
   const connectionIsCurrent = () =>
+    (params.connectionIsCurrent?.() ?? true) &&
     !listener.intentionallyClosed &&
     listener.conversationRuntimes.get(scopedRuntime.key) === scopedRuntime &&
     (!params.socket || connection?.writer === params.socket) &&
@@ -78,27 +90,29 @@ export async function admitTeleportContinueInput(params: {
     acknowledgeInput(false, "Teleport continuation is no longer current");
     return;
   }
-  if (
+  const superseded = (): boolean =>
     isInboundTeleportExpected(scopedRuntime) &&
-    scopedRuntime.expectedTeleportId !== teleportId
-  ) {
-    acknowledgeInput(
-      false,
-      "Teleport continuation does not match the expected handoff",
-    );
+    scopedRuntime.expectedTeleportId !== teleportId;
+  if (superseded()) {
+    acknowledgeInput(false, HANDOFF_MISMATCH);
     return;
   }
-  const admission = reserveInputDisposition(
+  const admission = reserveAdmittedInput(
     scopedRuntime,
     teleportInputIdentity(teleportId),
   );
   if (admission.kind === "duplicate") {
     params.subscribeToScope?.();
-    acknowledgeInput(true, undefined, admission.disposition, "refresh", () =>
-      hasLiveAcceptedInputOwnerWithOriginatorRetirement(
-        scopedRuntime,
-        teleportInputIdentity(teleportId),
-      ),
+    await acknowledgeInput(
+      true,
+      undefined,
+      admission.disposition,
+      "refresh",
+      () =>
+        hasLiveAcceptedInputOwnerWithOriginatorRetirement(
+          scopedRuntime,
+          teleportInputIdentity(teleportId),
+        ),
     );
     return;
   }
@@ -155,90 +169,127 @@ export async function admitTeleportContinueInput(params: {
           }
         : {}),
     };
-    if (
-      !(params.commitDisposition ?? commitInputDisposition)(
-        scopedRuntime,
-        reservation,
-        "started",
-        {
-          incoming: continuationInput,
-        },
-      )
-    ) {
-      rollbackInputDisposition(scopedRuntime, reservation);
-      acknowledgeInput(
-        false,
-        "Stable input disposition could not be persisted",
-      );
-      return;
-    }
-    clearExpectedInboundTeleport(scopedRuntime);
-    const transport = params.socket ?? getOrCreateProcessTransport(listener);
-    const lease =
-      continuation?.runtime_settings || continuation?.external_tools
-        ? scopedRuntime.turnLifecycle.begin({
-            origin: "message",
-            workingDirectory: getConversationWorkingDirectory(
-              listener,
-              agentId,
-              conversationId,
-            ),
-            routingContexts: continuation.routing_contexts,
-          })
-        : undefined;
-    if (lease && continuation) {
-      scopedRuntime.activeConnectionId = connectionId;
-      const assertTurnOwner = () => {
-        if (
-          !connectionIsCurrent() ||
-          !scopedRuntime.turnLifecycle.isCurrent(lease) ||
-          lease.signal.aborted
-        )
-          throw new Error("Teleport continuation lost its turn owner");
-      };
-      try {
-        const applying = restoreInputRuntimeState(
-          scopedRuntime,
-          connectionId,
-          transport,
-          continuation,
-          assertTurnOwner,
+    const finish = (
+      committed: boolean,
+      dispatch: typeof params.runDetachedListenerTask,
+    ): void | Promise<void> => {
+      if (!committed) {
+        rollbackInputDisposition(scopedRuntime, reservation);
+        acknowledgeInput(
+          false,
+          "Stable input disposition could not be persisted",
         );
-        if (applying) await applying;
-        assertTurnOwner();
-        scopedRuntime.turnLifecycle.setWorkingDirectory(
-          lease,
-          getConversationWorkingDirectory(listener, agentId, conversationId),
-        );
-      } catch (error) {
-        if (connectionIsCurrent()) params.subscribeToScope?.();
-        acknowledgeInput(true, undefined, "started", "refresh");
-        finishListenerTurn(scopedRuntime, lease, {
-          agentId,
-          conversationId,
-          socket: transport,
-          turnId: lease.id,
-          stopReason: lease.signal.aborted ? "cancelled" : "error",
-          error: error instanceof Error ? error.message : String(error),
-          durableInputIdentities: [identity],
-          terminalConsumerIds: continuationInput.terminalConsumerIds,
-        });
         return;
       }
-    }
-    params.subscribeToScope?.();
-    acknowledgeInput(true, undefined, "started", "refresh");
-    params.runDetachedListenerTask("teleport_continue", async () => {
-      await params.processIncomingMessage(
-        continuationInput,
-        getOrCreateProcessTransport(listener),
-        scopedRuntime,
-        params.onStatusChange,
-        connectionId,
-        undefined,
-        lease,
-      );
-    });
+      return afterInputCommit(listener, scopedRuntime.key, async () => {
+        if (
+          !connectionIsCurrent() ||
+          superseded() ||
+          scopedRuntime.turnLifecycle.kind !== "idle"
+        ) {
+          if (!forgetQueuedInputDisposition(scopedRuntime, identity))
+            throw new Error("Superseded teleport input could not be withdrawn");
+          return afterInputCommit(listener, scopedRuntime.key, () =>
+            acknowledgeInput(false, HANDOFF_MISMATCH),
+          );
+        }
+        clearExpectedInboundTeleport(scopedRuntime);
+        const transport =
+          params.socket ?? getOrCreateProcessTransport(listener);
+        const lease =
+          continuation?.runtime_settings || continuation?.external_tools
+            ? scopedRuntime.turnLifecycle.begin({
+                origin: "message",
+                workingDirectory: getConversationWorkingDirectory(
+                  listener,
+                  agentId,
+                  conversationId,
+                ),
+                routingContexts: continuation.routing_contexts,
+              })
+            : undefined;
+        if (lease && continuation) {
+          scopedRuntime.activeConnectionId = connectionId;
+          const assertTurnOwner = () => {
+            if (
+              !connectionIsCurrent() ||
+              !scopedRuntime.turnLifecycle.isCurrent(lease) ||
+              lease.signal.aborted
+            )
+              throw new Error("Teleport continuation lost its turn owner");
+          };
+          try {
+            const applying = restoreInputRuntimeState(
+              scopedRuntime,
+              connectionId,
+              transport,
+              continuation,
+              assertTurnOwner,
+              true,
+            );
+            if (applying) await applying;
+            assertTurnOwner();
+            scopedRuntime.turnLifecycle.setWorkingDirectory(
+              lease,
+              getConversationWorkingDirectory(
+                listener,
+                agentId,
+                conversationId,
+              ),
+            );
+          } catch (error) {
+            if (connectionIsCurrent()) params.subscribeToScope?.();
+            await acknowledgeInput(true, undefined, "started", "refresh");
+            finishListenerTurn(scopedRuntime, lease, {
+              agentId,
+              conversationId,
+              socket: transport,
+              turnId: lease.id,
+              stopReason: lease.signal.aborted ? "cancelled" : "error",
+              error: error instanceof Error ? error.message : String(error),
+              durableInputIdentities: [identity],
+              terminalConsumerIds: continuationInput.terminalConsumerIds,
+            });
+            return;
+          }
+        }
+        params.subscribeToScope?.();
+        const ack = waitForOutput(
+          acknowledgeInput(true, undefined, "started", "refresh"),
+        );
+        dispatch("teleport_continue", async () => {
+          if (ack) await ack;
+          if (listener.intentionallyClosed) return;
+          await params.processIncomingMessage(
+            continuationInput,
+            getOrCreateProcessTransport(listener),
+            scopedRuntime,
+            params.onStatusChange,
+            connectionId,
+            undefined,
+            lease,
+          );
+        });
+        return ack;
+      });
+    };
+    return withDirectInputHandoff(
+      scopedRuntime,
+      reservation,
+      params.runDetachedListenerTask,
+      (dispatch) => {
+        const pending = commitAdmittedInput(
+          scopedRuntime,
+          reservation,
+          "started",
+          { incoming: continuationInput },
+          params.commitDisposition,
+        );
+        return typeof pending === "boolean"
+          ? finish(pending, dispatch)
+          : pending.then((committed) => finish(committed, dispatch));
+      },
+    );
   } catch (error) {
     rollbackInputDisposition(scopedRuntime, reservation);
     throw error;

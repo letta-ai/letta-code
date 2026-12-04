@@ -1,11 +1,28 @@
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
+import type {
+  ConversationRuntime,
+  IncomingMessage,
+  ListenerRuntime,
+} from "@/websocket/listener/types";
 import { markLocalTurnScope } from "./runtime";
-import type { ConversationRuntime, IncomingMessage } from "./types";
 
 export function getInboundClientMessageId(
   incoming: IncomingMessage,
 ): string | undefined {
   return getInboundClientMessageIds(incoming)[0];
+}
+
+export function getInboundAdmissionId(
+  incoming: IncomingMessage,
+  listener: ListenerRuntime,
+): string | undefined {
+  return (
+    getInboundClientMessageId(incoming) ??
+    (listener.acceptedInputDispositionLedger?.journal
+      ? (incoming.messages.find((message) => "content" in message)?.otid ??
+        undefined)
+      : undefined)
+  );
 }
 
 export function getInboundClientMessageIds(

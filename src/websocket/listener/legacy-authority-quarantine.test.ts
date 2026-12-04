@@ -31,10 +31,20 @@ import {
   publishPreparedInputTerminalIfCurrent,
   quarantinePreparedTerminalAuthority,
 } from "./input-terminal-journal";
-import { createRuntime, stopRuntime } from "./lifecycle";
+import {
+  createRuntime as createListenerRuntime,
+  stopRuntime,
+} from "./lifecycle";
 import { createTurnFinishedStore } from "./turn-finished-replay";
 import { finishListenerTurn } from "./turn-terminal";
 import type { AcceptedInputDispositionEntry } from "./types";
+
+function createRuntime() {
+  const listener = createListenerRuntime();
+  listener.acceptedInputDispositionLedger =
+    createAcceptedInputDispositionLedger({ persistentPath: null });
+  return listener;
+}
 
 function expireQuarantine(listener: ReturnType<typeof createRuntime>): void {
   const entry = [

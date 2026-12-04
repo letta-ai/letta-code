@@ -18,6 +18,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { parseLinuxProcessStart } from "@/utils/process-liveness";
 
 const MAX_OWNER_BYTES = 4096;
 const WAIT_SLICE_MS = 5;
@@ -137,9 +138,7 @@ export function getProcessStart(
   try {
     if (platform === "linux") {
       const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-      const closeParen = stat.lastIndexOf(")");
-      if (closeParen < 0) return null;
-      return stat.slice(closeParen + 2).split(" ")[19] ?? null;
+      return parseLinuxProcessStart(stat);
     }
     const started =
       platform === "win32"

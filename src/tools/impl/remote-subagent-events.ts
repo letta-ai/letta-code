@@ -1,3 +1,4 @@
+import { updateSubagent } from "@/agent/subagent-state";
 import type { SubagentSnapshot } from "@/types/protocol_v2";
 import type { ReadSubagentEventsResponse } from "@/types/subagent-protocol";
 import {
@@ -66,4 +67,29 @@ export function followRemoteSubagentEvents(
       }
     },
   };
+}
+
+export async function followRemoteTask(
+  follower: {
+    readEvents(afterSeq: number): Promise<EventPage>;
+    waitForTerminal(
+      signal: AbortSignal | undefined,
+      onProgress: (snapshot: SubagentSnapshot) => void,
+    ): Promise<SubagentSnapshot>;
+  },
+  subagentId: string,
+  signal?: AbortSignal,
+): Promise<SubagentSnapshot> {
+  const progress = followRemoteSubagentEvents(subagentId, (afterSeq) =>
+    follower.readEvents(afterSeq),
+  );
+  const final = await follower.waitForTerminal(signal, (snapshot) => {
+    updateSubagent(subagentId, {
+      toolCalls: snapshot.tool_calls,
+      totalTokens: snapshot.total_tokens,
+    });
+    progress.recordSnapshot(snapshot);
+  });
+  await progress.finish(final);
+  return final;
 }

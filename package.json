@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.80",
+  "version": "0.34.89",
   "lettaStartupLogProtocol": 1,
   "lettaConfigDirProtocol": 1,
   "description": "Letta Code is a CLI tool for interacting with stateful Letta agents from the terminal.",
@@ -147,9 +147,10 @@
     "ajv": "8.20.0",
     "cron-parser": "^5.6.1",
     "cross-spawn": "^7.0.6",
-    "glob": "^13.0.0",
+    "glob": "^14.0.6",
     "ink": "5.2.1",
     "ink-link": "^4.1.0",
+    "minimatch": "^11.0.8",
     "node-pty": "^1.1.0",
     "open": "^10.2.0",
     "react": "18.2.0",
@@ -178,7 +179,6 @@
     "ink-text-input": "^5.0.0",
     "lint-staged": "16.2.4",
     "madge": "^8.0.0",
-    "minimatch": "^10.0.3",
     "openai": "^6.48.0",
     "picomatch": "^2.3.1",
     "typescript": "^5.0.0"
@@ -193,6 +193,8 @@
     "check:exported-functions": "node scripts/check-exported-functions.js",
     "check:filename-casing": "node scripts/check-filename-casing.js",
     "check:file-size": "node scripts/check-source-file-size.js",
+    "check:sync-io": "node scripts/check-sync-io.js && bun test scripts/check-sync-io.test.js",
+    "test:shared-listener": "bun test scripts/bench",
     "check:module-ownership": "node scripts/check-module-ownership.js",
     "check:test-mock-isolation": "bun run scripts/check-test-mock-isolation.js",
     "check:test-coverage": "node scripts/check-test-coverage.cjs",
@@ -257,7 +259,7 @@
   },
   "lettaLifecycleProtocol": 1,
   "lettaRuntimeGraphProtocol": 1,
-  "lettaRuntimeGraphSha512": "sha512-POUuldlFJlsVqk3l1unY+5lK+BR4QimbFOKwxYQywXlpFtpRjCF2GUDN1KX8yLghdhgIdEAHi6m8+Z7Uj+Xdmg==",
+  "lettaRuntimeGraphSha512": "sha512-OY1VLKZ4TLWJs0lIhBi5NWylaSt9SIwRJY3mcX+fx4zkFnenuLjHnFjXuMJIaAP+BrzbkuYaYXtzU/A/0kDljQ==",
   "patchedDependencies": {
     "@earendil-works/pi-ai@1.6.0": "patches/@earendil-works%2Fpi-ai@1.6.0.patch"
   }

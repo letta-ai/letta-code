@@ -5,6 +5,8 @@ import {
   type ExternalToolDefinition,
 } from "@/tools/external-tool-types";
 
+import { retainToolContext } from "@/tools/tool-context-retention";
+
 type Options = Parameters<typeof autoBackgroundExternalTool>[3];
 type Result = {
   status: "success" | "error";
@@ -18,11 +20,15 @@ export async function autoBackgroundRemoteExternalTool<T extends Result>(
   execute: (signal?: AbortSignal) => Promise<T>,
   options: Options,
 ) {
+  const run = (signal?: AbortSignal) =>
+    execute(signal).finally(
+      retainToolContext(options?.runtimeScope?.toolContextId),
+    );
   if (!tool?.supportsCancellation) {
     return autoBackgroundExternalTool(
       name,
       tool,
-      execute(options?.signal),
+      run(options?.signal),
       options,
     );
   }
@@ -34,7 +40,7 @@ export async function autoBackgroundRemoteExternalTool<T extends Result>(
     );
   if (options?.signal?.aborted) abort();
   else options?.signal?.addEventListener("abort", abort, { once: true });
-  const operation = execute(controller.signal).finally(() =>
+  const operation = run(controller.signal).finally(() =>
     options?.signal?.removeEventListener("abort", abort),
   );
   return autoBackgroundExternalTool(name, tool, operation, {

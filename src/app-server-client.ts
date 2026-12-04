@@ -134,6 +134,13 @@ type PendingRequest = {
   timeout: ReturnType<typeof setTimeout>;
 };
 
+export class AppServerRequestTimeoutError extends Error {
+  constructor(requestId: string) {
+    super(`Timed out waiting for ${requestId}`);
+    this.name = "AppServerRequestTimeoutError";
+  }
+}
+
 const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const WEBSOCKET_OPEN_STATE = 1;
 
@@ -468,7 +475,7 @@ export class AppServerClient {
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pending.delete(command.request_id);
-        reject(new Error(`Timed out waiting for ${command.request_id}`));
+        reject(new AppServerRequestTimeoutError(command.request_id));
       }, timeoutMs);
 
       this.pending.set(command.request_id, {
@@ -529,7 +536,7 @@ export class AppServerClient {
     return new Promise((resolve, reject) => {
       const timeout = setTimeout(() => {
         this.pending.delete(command.request_id);
-        reject(new Error(`Timed out waiting for ${command.request_id}`));
+        reject(new AppServerRequestTimeoutError(command.request_id));
       }, timeoutMs);
 
       this.pending.set(command.request_id, {

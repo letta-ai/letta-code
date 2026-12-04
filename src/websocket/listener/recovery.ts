@@ -10,6 +10,7 @@ import { drainStreamWithResume } from "@/cli/helpers/stream";
 import { prepareToolExecutionContextForScope } from "@/tools/toolset";
 import type { StreamDelta } from "@/types/protocol_v2";
 import { debugWarn } from "@/utils/debug";
+import { runJournalExecutor } from "@/websocket/listener/state/journal-executors";
 import { normalizeCloudRetryWireMessage } from "./cloud-retry-message";
 import {
   findListenerConnectionByTransport,
@@ -221,7 +222,14 @@ type RecoveredContinuationOptions = {
   dependencies?: RecoveredContinuationDependencies;
   onLeaseAcquired?: () => Promise<void>;
 };
-export async function startRecoveredApprovalContinuation(
+export function startRecoveredApprovalContinuation(
+  ...args: Parameters<typeof runRecoveredApprovalContinuation>
+): Promise<boolean> {
+  return runJournalExecutor(args[0].listener, () =>
+    runRecoveredApprovalContinuation(...args),
+  );
+}
+async function runRecoveredApprovalContinuation(
   runtime: ConversationRuntime,
   socket: ListenerTransport,
   processTurn: RecoveredContinuationProcessTurn,
@@ -304,6 +312,7 @@ export async function startRecoveredApprovalContinuation(
   }
   recoveryLease = runtime.turnLifecycle.begin({
     origin: "approval_recovery",
+    routingContexts: recovered.routingContexts,
     workingDirectory,
     initialStatus: "EXECUTING_CLIENT_SIDE_TOOL",
   });
@@ -327,7 +336,10 @@ export async function startRecoveredApprovalContinuation(
   if (retryAfterClaimLoss && !runtime.listener.intentionallyClosed) {
     if (sideEffectMayHaveRun) {
       try {
-        promotePreparedInputTerminals(runtime.listener);
+        promotePreparedInputTerminals(runtime.listener, undefined, {
+          agentId: runtime.agentId,
+          conversationId: runtime.conversationId,
+        });
         const connectionId = runtime.activeConnectionId ?? opts?.connectionId;
         if (connectionId) {
           replayPendingTurnFinishedToConnection(socket, runtime, connectionId);
@@ -503,6 +515,7 @@ async function executeRecoveredApprovalContinuation(params: {
     return awaitOrderedOutboundDeliveries({
       deliveries,
       getOwnerId: getDeliveryOwnerId,
+      getGeneration: (id) => runtime.listener.connections.get(id),
       shouldInterrupt: shouldInterruptDelivery,
       ...(originConnectionCanResume === false
         ? { ownerWaitTimeoutMs: OUTBOUND_QUEUE_LIMITS.MAX_BACKPRESSURE_MS }
@@ -596,6 +609,10 @@ async function executeRecoveredApprovalContinuation(params: {
         ),
         modEvents: createListenerModEvents(modAdapters),
       });
+      runtime.turnLifecycle.ownToolExecutionContext(
+        recoveryLease,
+        preparedToolContext.preparedToolContext.contextId,
+      );
       if (!hasRecoveryOwnership()) {
         return;
       }
@@ -647,6 +664,7 @@ async function executeRecoveredApprovalContinuation(params: {
             effectInputIdentities: [
               ...(recovered.durableInputIdentities ?? []),
             ],
+            effectRoutingContexts: [...recoveryLease.routingContexts],
             effectTerminalConsumerIds: [
               ...(recovered.terminalConsumerIds ?? []),
             ],
@@ -767,7 +785,7 @@ async function executeRecoveredApprovalContinuation(params: {
           conversationId: recovered.conversationId,
           turnId,
         });
-        runtime.listener.scheduleRecordedRecovery?.();
+        runtime.listener.scheduleRecordedRecovery?.(runtime);
       }
       return;
     }
@@ -852,7 +870,7 @@ async function executeRecoveredApprovalContinuation(params: {
         ) {
           await recoveryClaim.release();
           claimSettled = true;
-          runtime.listener.scheduleRecordedRecovery?.();
+          runtime.listener.scheduleRecordedRecovery?.(runtime);
           return;
         }
         const pendingCompletionRevision = markRecoveryClaimCompletionPending(
@@ -863,7 +881,7 @@ async function executeRecoveredApprovalContinuation(params: {
         if (!pendingCompletionRevision) {
           await recoveryClaim.release();
           claimSettled = true;
-          runtime.listener.scheduleRecordedRecovery?.();
+          runtime.listener.scheduleRecordedRecovery?.(runtime);
           return;
         }
         claimSettled = await recoveryClaim.complete();
@@ -877,7 +895,7 @@ async function executeRecoveredApprovalContinuation(params: {
             })
           : "failed";
         if (retirement === "failed" || retirement === "preserved") {
-          runtime.listener.scheduleRecordedRecovery?.();
+          runtime.listener.scheduleRecordedRecovery?.(runtime);
         }
       }
     } else {

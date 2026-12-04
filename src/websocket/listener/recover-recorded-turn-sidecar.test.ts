@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import { createRuntime } from "./lifecycle";
 import { recoverRecordedTurns } from "./recover-recorded-turn";
@@ -28,7 +29,7 @@ const acquireTestClaim = async () => {
 
 test("restart launches a predecessor from sidecar ownership snapshots", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-sidecar-owner-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   const sent: IncomingMessage[] = [];
@@ -157,7 +158,7 @@ test("restart launches a predecessor from sidecar ownership snapshots", async ()
 
 test("restart defers when the recovery sidecar changes across a backend await", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-sidecar-fence-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   const lineageId = "lineage-fence";

@@ -1,6 +1,5 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, unlinkSync, writeFileSync } from "node:fs";
-import { readFile } from "node:fs/promises";
+import { chmod, readFile, rm, writeFile } from "node:fs/promises";
 import {
   createServer,
   request as httpRequest,
@@ -40,7 +39,7 @@ type McpBrokerScope = {
 };
 
 type ParsedMcpRequest = {
-  agentId: string;
+  agentId: string | null;
   path: string;
 };
 
@@ -107,6 +106,13 @@ function parseMcpRequest(
   requestPath: string,
 ): ParsedMcpRequest | null {
   if (requestPath.includes("?") || requestPath.includes("#")) return null;
+  if (
+    method === "POST" &&
+    (requestPath === "/v1/subagent-tools/list" ||
+      requestPath === "/v1/subagent-tools/call")
+  ) {
+    return { agentId: null, path: requestPath };
+  }
   const parts = requestPath.split("/");
   if (
     parts[0] !== "" ||
@@ -177,7 +183,7 @@ function sendJson(
 export function createMcpSubprocessBroker(options: {
   agentId: string;
   getAllowedAgentIds?: () => Promise<ReadonlySet<string>>;
-  getScope: () => McpBrokerScope | null;
+  getScope: () => McpBrokerScope | null | Promise<McpBrokerScope | null>;
   getClient: () => Promise<BrokerUpstreamClient>;
 }): McpSubprocessBroker {
   const socket = socketPath();
@@ -259,14 +265,14 @@ export function createMcpSubprocessBroker(options: {
           !parsed ||
           !initialScope ||
           initialScope.agentId !== options.agentId ||
-          !allowedAgents.has(parsed.agentId)
+          (parsed.agentId !== null && !allowedAgents.has(parsed.agentId))
         ) {
           sendJson(response, 403, { ok: false, error: "Forbidden" });
           return;
         }
 
         const client = await options.getClient();
-        const scope = options.getScope();
+        const scope = await options.getScope();
         if (closed) {
           response.destroy();
           return;
@@ -306,7 +312,7 @@ export function createMcpSubprocessBroker(options: {
     connections.add(connection);
     connection.once("close", () => connections.delete(connection));
   });
-  server.on("listening", () => {
+  server.on("listening", async () => {
     if (closed) {
       server.close();
       return;
@@ -315,18 +321,19 @@ export function createMcpSubprocessBroker(options: {
       const address = server.address();
       if (address && typeof address === "object") {
         try {
-          writeFileSync(socket, String(address.port), {
+          await writeFile(socket, String(address.port), {
             encoding: "utf8",
             flag: "wx",
             mode: 0o600,
           });
+          if (closed) await rm(socket, { force: true });
         } catch {
           server.close();
         }
       }
     } else {
       try {
-        chmodSync(socket, 0o600);
+        await chmod(socket, 0o600);
       } catch {}
     }
   });
@@ -352,11 +359,7 @@ export function createMcpSubprocessBroker(options: {
       try {
         server.close();
       } catch {}
-      if (existsSync(socket)) {
-        try {
-          unlinkSync(socket);
-        } catch {}
-      }
+      void rm(socket, { force: true }).catch(() => {});
     },
   };
 }

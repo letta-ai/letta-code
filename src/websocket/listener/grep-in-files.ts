@@ -1,9 +1,9 @@
-import { execFile } from "node:child_process";
 import { createRequire } from "node:module";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-
 import type { GrepInFilesMatch } from "@/types/protocol_v2";
+import { runBoundedChild } from "@/utils/bounded-child";
+import { WIRE_LIMITS } from "./outbound-scheduler";
 
 function getRipgrepPath(): string {
   try {
@@ -121,30 +121,19 @@ export async function runGrepInFiles(
   });
 }
 
-function runRipgrep(rgArgs: string[]): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = execFile(
-      rgPath,
-      rgArgs,
-      {
-        maxBuffer: 50 * 1024 * 1024,
-        windowsHide: true,
-      },
-      (error, stdout, _stderr) => {
-        if (error && error.code !== 1) {
-          reject(error);
-          return;
-        }
-        resolve(stdout);
-      },
-    );
-
-    const timer = setTimeout(() => {
-      child.kill("SIGTERM");
-      reject(new Error("grep_in_files timed out after 30s"));
-    }, 30_000);
-    child.on("exit", () => clearTimeout(timer));
-  });
+async function runRipgrep(args: string[]): Promise<string> {
+  try {
+    const stdout = await runBoundedChild(rgPath, args, {
+      timeoutMs: 30_000,
+      maxBuffer: 50 * 1024 * 1024,
+    });
+    return stdout.toString();
+  } catch (error) {
+    if ((error as { code?: number }).code === 1) return "";
+    if (error instanceof Error && error.name === "TimeoutError")
+      throw new Error("grep_in_files timed out after 30s");
+    throw error;
+  }
 }
 
 interface ParseOpts {
@@ -158,6 +147,17 @@ interface LineBuf {
   text: string;
 }
 
+function matchColumn(text: string, byteOffset: number): number {
+  let bytes = 0,
+    column = 1;
+  for (const char of text) {
+    if (bytes === byteOffset) break;
+    bytes += Buffer.byteLength(char);
+    column += char.length;
+  }
+  return column;
+}
+
 function parseRipgrepJson(
   stdout: string,
   opts: ParseOpts,
@@ -167,6 +167,33 @@ function parseRipgrepJson(
   const matches: GrepInFilesMatch[] = [];
   const filesHit = new Set<string>();
   let totalMatches = 0;
+  let bytesLeft = WIRE_LIMITS.SCOPE_BYTES - 8192;
+  let truncated = false;
+  function displayLine(text: string, matchStart = 0): string {
+    const width = 64 * 1024;
+    if (text.length <= width) return text;
+    truncated = true;
+    const start = Math.max(
+      0,
+      Math.min(matchStart - width / 2, text.length - width),
+    );
+    const end = start + width;
+    const preview = text
+      .slice(start, end)
+      .replace(/^[\uDC00-\uDFFF]|[\uD800-\uDBFF]$/gu, "");
+    return `${start > 0 ? "…" : ""}${preview}${end < text.length ? "…" : ""}`;
+  }
+  function addContext(lines: string[], text: string): boolean {
+    const display = displayLine(text);
+    const bytes = Buffer.byteLength(JSON.stringify(display)) + 1;
+    if (bytes > bytesLeft) {
+      truncated = true;
+      return false;
+    }
+    bytesLeft -= bytes;
+    lines.push(display);
+    return true;
+  }
 
   let currentFile: string | null = null;
   const ringBefore: LineBuf[] = [];
@@ -205,25 +232,29 @@ function parseRipgrepJson(
 
       const text = stripTrailingNewline(m.data.lines.text);
 
-      const prefix = m.data.lines.text.slice(0, first.start);
-      const column = prefix.length + 1;
-      const matchLen = first.match.text.length;
-
       if (matches.length < maxResults) {
+        const column = matchColumn(text, first.start);
+        const matchLen = first.match.text.length;
         const matchRecord: GrepInFilesMatch = {
           path: relPath,
           line: m.data.line_number,
           column,
           column_end: column + matchLen,
-          text,
-          before:
-            contextLines > 0
-              ? ringBefore
-                  .slice(-contextLines)
-                  .map((b) => stripTrailingNewline(b.text))
-              : undefined,
+          text: displayLine(text, column - 1),
+          before: contextLines > 0 ? [] : undefined,
           after: contextLines > 0 ? [] : undefined,
         };
+        const bytes = Buffer.byteLength(JSON.stringify(matchRecord)) + 1;
+        if (bytes > bytesLeft) {
+          truncated = true;
+          continue;
+        }
+        bytesLeft -= bytes;
+        if (matchRecord.before) {
+          for (const context of ringBefore) {
+            if (!addContext(matchRecord.before, context.text)) break;
+          }
+        }
         matches.push(matchRecord);
         if (contextLines > 0) {
           pendingAfters.push({ match: matchRecord, needed: contextLines });
@@ -246,7 +277,10 @@ function parseRipgrepJson(
         for (let i = pendingAfters.length - 1; i >= 0; i -= 1) {
           const p = pendingAfters[i];
           if (!p || !p.match.after) continue;
-          p.match.after.push(text);
+          if (!addContext(p.match.after, text)) {
+            pendingAfters.splice(i, 1);
+            continue;
+          }
           p.needed -= 1;
           if (p.needed === 0) {
             pendingAfters.splice(i, 1);
@@ -257,7 +291,7 @@ function parseRipgrepJson(
       if (contextLines > 0) {
         ringBefore.push({
           lineNumber: c.data.line_number,
-          text: c.data.lines.text,
+          text,
         });
         if (ringBefore.length > contextLines) {
           ringBefore.shift();
@@ -277,7 +311,7 @@ function parseRipgrepJson(
     matches,
     totalMatches,
     totalFiles: filesHit.size,
-    truncated: totalMatches > matches.length,
+    truncated: truncated || totalMatches > matches.length,
   };
 }
 

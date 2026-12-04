@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Letta } from "@letta-ai/letta-client";
@@ -12,6 +12,7 @@ import {
   setConfiguredBackendMode,
 } from "@/backend/backend-mode";
 import { runWithRuntimeContext } from "@/runtime-context";
+import { removeTestDirWithLockRetry } from "@/test-utils/test-fs";
 import { __clearExecSessionsForTests } from "@/tools/impl/exec-command";
 import { backgroundProcesses } from "@/tools/impl/process_manager";
 import {
@@ -42,19 +43,23 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 
 const originalActingUserId = process.env.LETTA_ACTING_USER_ID;
 let previousBackendMode = resolveBackendMode();
+let directory: string;
 
 beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), "notification-steering-"));
   previousBackendMode = resolveBackendMode();
   setConfiguredBackendMode("local");
   delete process.env.LETTA_ACTING_USER_ID;
 });
 
-afterEach(() => {
+afterEach(async () => {
   setConfiguredBackendMode(previousBackendMode);
-  for (const process of backgroundProcesses.values()) {
+  const processes = [...backgroundProcesses.values()];
+  for (const process of processes) {
     process.completionNotificationSuppressed = true;
-    process.process.kill("SIGKILL");
+    if (process.status === "running") process.process.kill("SIGKILL");
   }
+  await Promise.allSettled(processes.map((process) => process.completion));
   backgroundProcesses.clear();
   __clearExecSessionsForTests();
   clearPendingMessages();
@@ -64,7 +69,8 @@ afterEach(() => {
   } else {
     process.env.LETTA_ACTING_USER_ID = originalActingUserId;
   }
-});
+  await removeTestDirWithLockRetry(directory);
+}, 15_000);
 
 for (const producer of [
   "exec_command",
@@ -79,7 +85,6 @@ for (const producer of [
     [undefined, undefined],
   ]) {
     test(`${producer}: ${owner ?? "anonymous"} completion during ${activeUser ?? "anonymous"} turn`, async () => {
-      const directory = mkdtempSync(join(tmpdir(), "notification-steering-"));
       const releaseFile = join(directory, "release");
       const script = join(directory, "wait.cjs");
       writeFileSync(
@@ -296,14 +301,12 @@ for (const producer of [
         server.stop(true);
         for (const client of wsServer?.clients ?? []) client.terminate();
         wsServer?.close();
-        rmSync(directory, { recursive: true, force: true });
       }
     }, 15_000);
   }
 }
 
 test("an idle monitor notification starts its turn as the launch user", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "monitor-acting-user-"));
   const script = join(directory, "complete.cjs");
   writeFileSync(script, "console.log('monitor complete');");
   const listener = createRuntime();
@@ -356,6 +359,5 @@ test("an idle monitor notification starts its turn as the launch user", async ()
   } finally {
     clearProcessServices(listener);
     releaseToolExecutionContext(prepared.contextId);
-    rmSync(directory, { recursive: true, force: true });
   }
 }, 15_000);

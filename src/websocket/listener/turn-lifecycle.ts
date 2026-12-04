@@ -1,3 +1,4 @@
+import { releaseToolExecutionContext } from "@/tools/tool-context-retention";
 import type { InputRoutingContext } from "@/types/external-tool-protocol";
 import type { LoopStatus, StopReasonType } from "@/types/protocol_v2";
 
@@ -91,12 +92,18 @@ const IDLE_STATE: IdleTurnState = {
 };
 
 export class TurnLifecycle {
+  readonly #toolContextIds = new Set<string>();
   readonly #createId: () => string;
   #state: TurnState = IDLE_STATE;
+  #activityRevision = 0;
   #lastStopReason: StopReasonType | null = null;
 
   constructor(createId: () => string = () => crypto.randomUUID()) {
     this.#createId = createId;
+  }
+
+  get activityRevision(): number {
+    return this.#activityRevision;
   }
 
   get kind(): TurnState["kind"] {
@@ -191,6 +198,7 @@ export class TurnLifecycle {
       signal: abortController.signal,
       routingContexts: [...(options.routingContexts ?? [])],
     });
+    this.#activityRevision++;
     this.#state = {
       kind: "active",
       origin: options.origin,
@@ -364,6 +372,16 @@ export class TurnLifecycle {
     };
   }
 
+  ownToolExecutionContext(lease: TurnLease, contextId: string): void {
+    if (this.isCurrent(lease)) this.#toolContextIds.add(contextId);
+    else releaseToolExecutionContext(contextId);
+  }
+
+  #releaseToolContexts(): void {
+    for (const id of this.#toolContextIds) releaseToolExecutionContext(id);
+    this.#toolContextIds.clear();
+  }
+
   finish(lease: TurnLease, stopReason: StopReasonType): TurnFinishTransition {
     const state = this.#state;
     if (
@@ -379,6 +397,7 @@ export class TurnLifecycle {
       };
     }
 
+    this.#releaseToolContexts();
     this.#lastStopReason = stopReason;
     if (state.kind === "cancelling" && state.externalSettlementPending) {
       this.#state = {
@@ -419,11 +438,13 @@ export class TurnLifecycle {
   }
 
   reset(stopReason: StopReasonType = "cancelled"): TurnFinishTransition {
+    this.#activityRevision++;
     const state = this.#state;
     if (state.kind === "active" || state.kind === "cancelling") {
       if (!state.abortController.signal.aborted) {
         state.abortController.abort();
       }
+      this.#releaseToolContexts();
       this.#lastStopReason = stopReason;
       this.#state = IDLE_STATE;
       return {

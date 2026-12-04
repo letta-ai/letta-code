@@ -1,6 +1,7 @@
 import { getMcpOriginatorToken } from "@/agent/mcp-originator-tokens";
 import { LETTA_CLOUD_API_URL } from "@/auth/oauth";
 import { getBackend } from "@/backend";
+import { getMcpOriginatorRunId } from "@/backend/api/mcp-originator-resolver";
 import { getMcpSubprocessBrokerClientOrDefault } from "@/backend/api/mcp-subprocess-broker";
 import { getServerUrl } from "@/backend/api/server-url";
 import {
@@ -42,6 +43,7 @@ import {
   writeMcpStderr,
   writeMcpStdout,
 } from "./mcp-io";
+import { getLocalServers } from "./mcp-local-servers";
 import {
   mergeMcpSearchResults,
   runMcpSearch,
@@ -124,15 +126,6 @@ export interface McpSubcommandDependencies extends McpConnectDependencies {
   env?: NodeJS.ProcessEnv;
   stdout?: McpOutput;
   stderr?: McpOutput;
-}
-
-function getLocalServers(
-  deps: McpSubcommandDependencies,
-  agentId: string,
-): McpServerConfig[] {
-  return (deps.getLocalServers ?? ((id) => settingsManager.getMcpServers(id)))(
-    agentId,
-  );
 }
 
 function serverMcpAvailable(deps: McpSubcommandDependencies): boolean {
@@ -269,7 +262,7 @@ async function listUnifiedServers(
   deps: McpSubcommandDependencies,
   agentId: string,
 ): Promise<ServerTarget[]> {
-  const local = getLocalServers(deps, agentId).map(
+  const local = (await getLocalServers(deps, agentId)).map(
     (config): ServerTarget => ({ kind: "client", config }),
   );
   if (!serverMcpAvailable(deps)) return local;
@@ -642,7 +635,8 @@ async function runSearch(
   stdout: McpOutput,
 ): Promise<number> {
   const serverSearchAvailable = serverMcpAvailable(deps);
-  const hasClientLocalServers = getLocalServers(deps, agentId).length > 0;
+  const hasClientLocalServers =
+    (await getLocalServers(deps, agentId)).length > 0;
   return runMcpSearch({
     query: parsed.target,
     mode: stringValue(parsed.values.mode),
@@ -766,25 +760,28 @@ async function callCatalogTool(
       `MCP tool '${toolName}' is not available`,
     );
   }
-  const originatorSuperRunId = getRuntimeContext()?.mcpOriginatorSuperRunId;
-  const originatorToken = getMcpOriginatorToken(originatorSuperRunId);
-  if (originatorSuperRunId && !originatorToken) {
+  if (tool.target.kind === "client")
+    return tool.target.connection.callTool(tool.target.rawName, args, options);
+  const client = await getServerClient(deps);
+  const context = getRuntimeContext();
+  const currentOrigin = () => getMcpOriginatorRunId(context);
+  const runId = currentOrigin();
+  const token = await getMcpOriginatorToken(runId);
+  if (runId && !token) {
     console.warn(
-      `[mcp-originator] no originator token held for super run ${originatorSuperRunId}; running tool call unattributed (expected after listener restart)`,
+      `[mcp-originator] no originator token held for super run ${runId}; running tool call unattributed (expected after listener restart)`,
     );
   }
-  return tool.target.kind === "client"
-    ? await tool.target.connection.callTool(tool.target.rawName, args, options)
-    : mcpToolResultFromServer(
-        await runUnifiedMcpTool({
-          client: await getServerClient(deps),
-          agentId,
-          mcpServerId: tool.target.serverId,
-          toolId: tool.target.toolId,
-          args,
-          ...(originatorToken ? { originatorToken } : {}),
-        }),
-      );
+  return mcpToolResultFromServer(
+    await runUnifiedMcpTool({
+      client,
+      agentId,
+      mcpServerId: tool.target.serverId,
+      toolId: tool.target.toolId,
+      args,
+      ...(token && runId === currentOrigin() ? { originatorToken: token } : {}),
+    }),
+  );
 }
 
 export async function callAgentMcpTool(
@@ -928,7 +925,7 @@ export async function runMcpSubcommand(
       case "watch":
         return await runMcpEvents(
           parsed,
-          getLocalServers(deps, agentId),
+          await getLocalServers(deps, agentId),
           deps,
           stdout,
           {

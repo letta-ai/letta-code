@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 test("fresh local ChatGPT login emits an authorization URL for this installation", async () => {
   const directory = await mkdtemp(join(tmpdir(), "letta-connect-"));
   try {
-    const child = Bun.spawnSync(
+    const child = Bun.spawn(
       [
         process.execPath,
         "src/index.ts",
@@ -27,15 +27,29 @@ test("fresh local ChatGPT login emits an authorization URL for this installation
           WAYLAND_DISPLAY: "",
         },
         stdin: "ignore",
-        timeout: 10000,
+        stdout: "pipe",
+        stderr: "pipe",
       },
     );
-    const url = child.stdout
-      .toString()
-      .split("\n")
-      .find((line) => line.startsWith("https://"));
-    if (!url)
-      throw new Error(child.stderr.toString() || "Missing authorization URL");
+    const timeout = setTimeout(() => child.kill(), 10_000);
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(child.stdout).text(),
+      new Response(child.stderr).text(),
+      child.exited,
+    ]).finally(async () => {
+      clearTimeout(timeout);
+      if (child.exitCode === null) {
+        child.kill();
+        await child.exited;
+      }
+    });
+    const url = stdout.split("\n").find((line) => line.startsWith("https://"));
+    if (!url) {
+      throw new Error(
+        stderr ||
+          `Missing authorization URL (CLI exited with ${child.signalCode ?? exitCode})`,
+      );
+    }
     const { searchParams } = new URL(url);
     const settings = JSON.parse(
       await readFile(join(directory, "settings.json"), "utf8"),

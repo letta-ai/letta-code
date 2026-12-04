@@ -3,8 +3,10 @@ import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents"
 import type { createAgent } from "@/agent/create";
 import type { Backend } from "@/backend";
 import type { EnqueueReceipt } from "@/backend/api/conversation-enqueue";
+import type { createHeadlessEphemeralConversation } from "@/headless-ephemeral-startup";
 import type { launchListenerConversation } from "@/headless-listener-launch";
-import { launchAgentBackedListenerSubagent } from "./listener-subagent-launch";
+import { launchSameComputerListenerSubagent } from "./listener-subagent-launch";
+import { shouldLaunchThroughListener } from "./subagent-launcher";
 
 const agentId = "agent-child";
 const conversationId = "conv-child";
@@ -44,15 +46,18 @@ function fixture() {
         }) as Awaited<ReturnType<Backend["createConversation"]>>,
     ),
     retrieveRun: mock<Backend["retrieveRun"]>(),
+    updateAgent: mock<Backend["updateAgent"]>(),
+    updateConversation: mock<Backend["updateConversation"]>(),
   };
   const launch = mock<typeof launchListenerConversation>(async () => ({
     status: "queued",
     receipt,
   }));
-  const options: Parameters<typeof launchAgentBackedListenerSubagent>[0] = {
+  const options: Parameters<typeof launchSameComputerListenerSubagent>[0] = {
     backend,
     connectionId: "conn-device",
     ephemeral: false,
+    fork: false,
     existingConversationId: conversationId,
     type: "explore",
     model: null,
@@ -74,9 +79,9 @@ function fixture() {
   return { backend, launch, options };
 }
 
-test("launches a fork directly on the listener with scoped settings and returns the receipt", async () => {
+test("launches an existing conversation with scoped settings and returns the receipt", async () => {
   const { backend, options, launch } = fixture();
-  expect(await launchAgentBackedListenerSubagent(options, launch)).toEqual(
+  expect(await launchSameComputerListenerSubagent(options, launch)).toEqual(
     receipt,
   );
   expect(backend.retrieveConversation).toHaveBeenCalledWith(conversationId);
@@ -108,10 +113,18 @@ test("launches a fork directly on the listener with scoped settings and returns 
   );
 });
 
+test("sends a forked preset's allowlist only as execution settings", async () => {
+  const { options, launch } = fixture();
+  await launchSameComputerListenerSubagent({ ...options, fork: true }, launch);
+  const settings = launch.mock.calls[0]?.[0].settings;
+  expect(settings?.runtime_allowed_tools).toEqual(["Read"]);
+  expect(settings).not.toHaveProperty("tools");
+});
+
 test("creates a conversation when launching an existing agent without a conversation", async () => {
   const { backend, options, launch } = fixture();
   expect(
-    await launchAgentBackedListenerSubagent(
+    await launchSameComputerListenerSubagent(
       {
         ...options,
         existingAgentId: agentId,
@@ -130,12 +143,11 @@ test.each([
   { connectionId: "listener" },
   { launchProfile: "memory-subagent" },
   { environment: "other-device" },
-  { ephemeral: true },
 ])("leaves %o on the subprocess path", async (overrides) => {
   const { backend, options, launch } = fixture();
   expect(
-    await launchAgentBackedListenerSubagent(
-      { ...options, ...overrides },
+    await launchSameComputerListenerSubagent(
+      { ...options, ephemeral: true, ...overrides },
       launch,
     ),
   ).toBeNull();
@@ -146,7 +158,12 @@ test.each([
 test("leaves local backend launches on the subprocess path", async () => {
   const { backend, options, launch } = fixture();
   backend.capabilities.environmentRouting = false;
-  expect(await launchAgentBackedListenerSubagent(options, launch)).toBeNull();
+  expect(
+    await launchSameComputerListenerSubagent(
+      { ...options, ephemeral: true },
+      launch,
+    ),
+  ).toBeNull();
   expect(launch).not.toHaveBeenCalled();
 });
 
@@ -157,7 +174,7 @@ test("creates a fresh agent-backed child with skills disabled for reflection", a
     provenance: { isNew: true, blocks: [] },
   }));
   expect(
-    await launchAgentBackedListenerSubagent(
+    await launchSameComputerListenerSubagent(
       {
         ...options,
         existingConversationId: undefined,
@@ -195,7 +212,110 @@ test("leaves existing detached conversations on the existing path", async () => 
     id: conversationId,
     model: "provider/model",
   } as unknown as Awaited<ReturnType<Backend["retrieveConversation"]>>);
-  expect(await launchAgentBackedListenerSubagent(options, launch)).toBeNull();
+  expect(await launchSameComputerListenerSubagent(options, launch)).toBeNull();
   expect(backend.retrieveAgent).not.toHaveBeenCalled();
   expect(launch).not.toHaveBeenCalled();
+});
+
+test("launches a fresh ephemeral child directly with its detached scope", async () => {
+  const { backend, options, launch } = fixture();
+  options.env.LETTA_SUBAGENT_REASONING_EFFORT = "xhigh";
+  backend.retrieveConversation.mockResolvedValue({
+    id: conversationId,
+    agent_id: null,
+    model: "openai/gpt-5.4",
+  } as unknown as Awaited<ReturnType<Backend["retrieveConversation"]>>);
+  backend.updateConversation.mockImplementation(async () => {
+    expect(launch).not.toHaveBeenCalled();
+    return backend.retrieveConversation(conversationId);
+  });
+  const detachedReceipt = {
+    ...receipt,
+    agent_id: null,
+    parent_agent_id: "agent-parent",
+  };
+  launch.mockResolvedValue({ status: "queued", receipt: detachedReceipt });
+  const create = mock<typeof createAgent>();
+  const createEphemeral = mock<typeof createHeadlessEphemeralConversation>(
+    async () => ({
+      agent: { id: conversationId } as AgentState,
+      conversationId,
+      parentAgentId: "agent-parent",
+    }),
+  );
+  expect(
+    await launchSameComputerListenerSubagent(
+      {
+        ...options,
+        ephemeral: true,
+        existingConversationId: undefined,
+      },
+      launch,
+      create,
+      createEphemeral,
+    ),
+  ).toEqual(detachedReceipt);
+  expect(backend.retrieveAgent).not.toHaveBeenCalled();
+  expect(backend.updateAgent).not.toHaveBeenCalled();
+  expect(backend.updateConversation).toHaveBeenCalledWith(conversationId, {
+    model_settings: expect.objectContaining({
+      reasoning: expect.objectContaining({ reasoning_effort: "xhigh" }),
+    }),
+  });
+  expect(create).not.toHaveBeenCalled();
+  expect(backend.createConversation).not.toHaveBeenCalled();
+  expect(createEphemeral).toHaveBeenCalledWith(
+    expect.objectContaining({
+      backendMode: "api",
+      env: options.env,
+      systemPromptPreset: "explore",
+    }),
+  );
+  expect(launch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      connectionId: "conn-device",
+      scope: {
+        agent_id: null,
+        conversation_id: conversationId,
+        acting_user_id: "user-actor",
+      },
+      parentAgentId: "agent-parent",
+      noWait: true,
+    }),
+  );
+});
+
+test("rejects an explicit computer for an ephemeral launch", () => {
+  expect(() =>
+    shouldLaunchThroughListener({
+      cloudBackend: true,
+      ephemeral: true,
+      computer: "other-device",
+    }),
+  ).toThrow("Ephemeral conversations cannot be routed to a Cloud computer");
+});
+
+test("applies reasoning to the child conversation before listener enqueue", async () => {
+  const { backend, options, launch } = fixture();
+  backend.retrieveConversation.mockResolvedValue({
+    id: conversationId,
+    agent_id: agentId,
+    model: "openai/gpt-5.4",
+    model_settings: { provider_type: "openai", reasoning: { summary: "auto" } },
+  } as Awaited<ReturnType<Backend["retrieveConversation"]>>);
+  options.env.LETTA_SUBAGENT_REASONING_EFFORT = "xhigh";
+  backend.updateConversation.mockImplementation(async () => {
+    expect(launch).not.toHaveBeenCalled();
+    return backend.retrieveConversation(conversationId);
+  });
+  expect(await launchSameComputerListenerSubagent(options, launch)).toEqual(
+    receipt,
+  );
+  expect(backend.updateConversation).toHaveBeenCalledWith(conversationId, {
+    model_settings: {
+      provider_type: "openai",
+      reasoning: { summary: "auto", reasoning_effort: "xhigh" },
+    },
+  });
+  expect(backend.updateAgent).not.toHaveBeenCalled();
 });
