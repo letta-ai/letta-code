@@ -746,6 +746,56 @@ describe("Codex capacity failures", () => {
     expect(turnStarts(fake)).toHaveLength(3);
   });
 
+  test.each([
+    "No ChatGPT connection is available.",
+    "ChatGPT rejected the sign-in. Reconnect ChatGPT.",
+    "This session has no verified provider binding.",
+    "This session no longer has its original connection.",
+    "This session is already bound to another ChatGPT connection.",
+  ])(
+    "preserves a permanent conflict after one turn start (%s)",
+    async (detail) => {
+      const fake = new FakeCodexTransport();
+      fake.failNextTurns = 3;
+      const message = `unexpected status 409 Conflict: ${detail}`;
+      fake.failure = { message };
+      const handle = await startCodexTurn(
+        { prompt: "Implement it", parentAgentId: "parent", cwd: "/repo" },
+        { createTransport: () => fake.transport(), sleep: async () => {} },
+      );
+      const result = await handle.completion;
+      expect(turnStarts(fake)).toHaveLength(1);
+      expect(result).toMatchObject({ success: false, error: message });
+    },
+  );
+
+  test.each([
+    "chatgpt_not_connected",
+    "chatgpt_reconnect_required",
+    "chatgpt_unsafe_continuation",
+    "unsafe_continuation",
+  ])("preserves a structured permanent conflict (%s)", async (code) => {
+    const fake = new FakeCodexTransport();
+    fake.failNextTurns = 3;
+    const message = "The provider returned a conflict.";
+    fake.failure = {
+      message,
+      codexErrorInfo: {
+        responseStreamConnectionFailed: {
+          httpStatusCode: 409,
+          error: { code },
+        },
+      },
+    };
+    const handle = await startCodexTurn(
+      { prompt: "Implement it", parentAgentId: "parent", cwd: "/repo" },
+      { createTransport: () => fake.transport(), sleep: async () => {} },
+    );
+    const result = await handle.completion;
+    expect(turnStarts(fake)).toHaveLength(1);
+    expect(result).toMatchObject({ success: false, error: message });
+  });
+
   test("does not retry once a tool item has run in the turn", async () => {
     const fake = new FakeCodexTransport();
     let slept = false;
