@@ -19,20 +19,6 @@
   "src/agent/client-skills.ts": [
     "getMemorySkillsDirs fs.existsSync(scopedMemoryDir)"
   ],
-  "src/agent/mcp-originator-authority-file.ts": [
-    "readAuthorityRecords fs.existsSync(path)",
-    "readAuthorityRecords fs.readFileSync(path, \"utf8\")",
-    "writeAuthorityRecords fs.closeSync(fd)",
-    "writeAuthorityRecords fs.fsyncSync(fd)",
-    "writeAuthorityRecords fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 })",
-    "writeAuthorityRecords fs.openSync(tmp, \"r+\")",
-    "writeAuthorityRecords fs.renameSync(tmp, path)",
-    "writeAuthorityRecords fs.unlinkSync(tmp)",
-    "writeAuthorityRecords fs.writeFileSync(tmp, JSON.stringify(file), { mode: 0o600, flag: \"wx\" })"
-  ],
-  "src/agent/mcp-originator-authority.ts": [
-    "authorityTransaction fs.mkdirSync(dirname(path), { recursive: true, mode: 0o700 })"
-  ],
   "src/agent/memory-filesystem.ts": [
     "ensureMemoryFilesystemDirs fs.existsSync(root)",
     "ensureMemoryFilesystemDirs fs.existsSync(systemDir)",
@@ -153,12 +139,6 @@
     "estimateSystemPromptSize fs.readdirSync(memoryDir, { withFileTypes: true })",
     "walkMarkdownFiles fs.existsSync(dir)",
     "walkMarkdownFiles fs.readdirSync(dir, { withFileTypes: true })"
-  ],
-  "src/backend/api/mcp-subprocess-broker.ts": [
-    "close fs.existsSync(socket)",
-    "close fs.unlinkSync(socket)",
-    "createMcpSubprocessBroker fs.chmodSync(socket, 0o600)",
-    "createMcpSubprocessBroker fs.writeFileSync(socket, String(address.port), { encoding: \"utf8\", flag: \"wx\", mode: 0o600, })"
   ],
   "src/backend/backend.ts": [
     "configureEphemeralLocalBackend fs.mkdtempSync(join(tmpdir(), \"letta-code-ephemeral-local-\"))",
@@ -349,36 +329,9 @@
     "writeToDisk fs.writeFileSync(this.logPath, `${content}\\n`, \"utf8\")"
   ],
   "src/cli/helpers/diff.ts": ["readFileOrNull fs.readFileSync(p, \"utf-8\")"],
-  "src/cron/cron-file.ts": [
-    "acquireLock Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, sleepMs)",
-    "acquireLock fs.mkdirSync(lockDir, { recursive: false })",
-    "getCronFileMtime fs.statSync(path)",
-    "isLockStale fs.statSync(lockDir)",
-    "readCronFile fs.existsSync(path)",
-    "readCronFile fs.readFileSync(path, \"utf-8\")",
-    "readLockOwner fs.readFileSync(join(lockDir, LOCK_TOKEN_FILE), \"utf-8\")",
-    "release fs.rmSync(lockDir, { recursive: true, force: true })",
-    "stealLock fs.rmSync(lockDir, { recursive: true, force: true })",
-    "writeCronFile fs.existsSync(dir)",
-    "writeCronFile fs.mkdirSync(dir, { recursive: true })",
-    "writeCronFile fs.renameSync(tmp, path)",
-    "writeCronFile fs.writeFileSync(tmp, JSON.stringify(data, null, 2), { flush: true })",
-    "writeLockOwner fs.writeFileSync(join(lockDir, LOCK_TOKEN_FILE), JSON.stringify(owner))"
-  ],
   "src/cron/process-identity.ts": [
     "readLinuxProcessIdentity fs.readFileSync(\"/proc/sys/kernel/random/boot_id\", \"utf8\")",
     "readLinuxProcessIdentity fs.readFileSync(`/proc/${pid}/stat`, \"utf8\")"
-  ],
-  "src/cron/run-log.ts": [
-    "appendCronRunLog fs.appendFileSync(resolved, `${JSON.stringify(entry)}\\n`, { mode: 0o600 })",
-    "appendCronRunLog fs.existsSync(runDir)",
-    "appendCronRunLog fs.mkdirSync(runDir, { recursive: true, mode: 0o700 })",
-    "pruneIfNeeded fs.readFileSync(filePath, \"utf-8\")",
-    "pruneIfNeeded fs.statSync(filePath)",
-    "pruneIfNeeded fs.writeFileSync(filePath, `${kept.join(\"\\n\")}\\n`, { mode: 0o600 })",
-    "readCronRunLogEntries fs.readFileSync(path.resolve(filePath), \"utf-8\")",
-    "setSecureDirMode fs.chmodSync(dirPath, 0o700)",
-    "setSecureFileMode fs.chmodSync(filePath, 0o600)"
   ],
   "src/helpers/usable-directory.ts": [
     "checkDirectoryTraversal fs.accessSync(dirPath, constants.X_OK)",
@@ -469,6 +422,7 @@
     "processCapture zlib.brotliDecompressSync|zlib.gunzipSync|zlib.inflateSync(responseRaw, { maxOutputLength: MAX_TRACE_BUFFER_BYTES, })"
   ],
   "src/tools/impl/external-skill-workspaces.ts": [
+    "resolveExternalCodingAgentSkillRoots fs.statSync(externalSkills, { throwIfNoEntry: false })",
     "resolveExternalCodingAgentSkillRoots fs.statSync(skills, { throwIfNoEntry: false })"
   ],
   "src/tools/impl/memory-git-identity.ts": [

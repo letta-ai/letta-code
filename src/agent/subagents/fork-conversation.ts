@@ -2,6 +2,7 @@ import { inheritForkClientSkillsBaseline } from "@/agent/client-skills-baseline"
 import { updateConversationLLMConfig } from "@/agent/modify";
 import type { Backend } from "@/backend";
 import { settingsManager } from "@/settings-manager";
+import { DISPATCH_CONVERSATION_TAG } from "@/utils/subagent-launch-marker";
 import type { SubagentConfig } from ".";
 import { applySubagentReasoningEffort } from "./reasoning-effort";
 import {
@@ -91,6 +92,9 @@ export async function forkParentConversation(
         ? { agentId: params.parentAgentId }
         : {}),
       hidden: true,
+      ...(params.config.dispatchWorker
+        ? { tags: [DISPATCH_CONVERSATION_TAG] }
+        : {}),
       signal: params.signal,
     },
   );

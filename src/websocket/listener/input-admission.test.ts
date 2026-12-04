@@ -1,8 +1,14 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type WebSocket from "ws";
+import { emitQueueUpdateIfOpen } from "@/websocket/listener/queue-update-outbound";
+import { serializeInputAdmission } from "@/websocket/listener/state/input-output";
+import { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
+import { ListenerStateStore } from "@/websocket/listener/state/listener-state-store";
+import { writeAt } from "@/websocket/listener/state/state-files";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -115,6 +121,7 @@ function setupRouter(params: {
   runtime: ConversationRuntime;
   sent: unknown[];
   tasks: Promise<void>[];
+  wire?: string[];
   trackListenerError: (
     errorType: string,
     error: unknown,
@@ -124,10 +131,14 @@ function setupRouter(params: {
   processQueuedTurn?: ProcessQueuedTurn;
 }): (data: WebSocket.RawData) => Promise<void> {
   const options = makeOptions();
+  const writer = params.wire
+    ? { ...socket, send: (data: string) => params.wire?.push(data) }
+    : socket;
+  if (params.wire) params.listener.socket = writer as unknown as WebSocket;
   const connection = openListenerConnection({
     runtime: params.listener,
     connectionId: options.connectionId,
-    writer: socket as unknown as WebSocket,
+    writer: writer as unknown as WebSocket,
     options,
   });
   markListenerConnectionInitialized(
@@ -138,7 +149,7 @@ function setupRouter(params: {
   setActiveRuntime(params.listener);
   return createListenerMessageHandler({
     runtime: params.listener,
-    socket: socket as unknown as WebSocket,
+    socket: writer as unknown as WebSocket,
     opts: options,
     processQueuedTurn: params.processQueuedTurn ?? (async () => {}),
     fileCommandSession: { handle: () => false },
@@ -633,3 +644,340 @@ for (const [kind, frame] of [
     );
   });
 }
+
+test.each(["direct", "chain"])(
+  "%s G1 waits for its committed input and late consumer before acknowledging",
+  async (route) => {
+    const root = await mkdtemp(join(tmpdir(), "input-journal-gate-"));
+    let reached = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const store = await ListenerStateStore.open({
+      configRoot: root,
+      serverUrl: "fixture",
+      io: {
+        sync: async (f) => {
+          reached.resolve();
+          await release.promise;
+          await f.sync();
+        },
+      },
+    });
+    try {
+      const listener = createRuntime();
+      listener.acceptedInputDispositionLedger =
+        createAcceptedInputDispositionLedger({
+          persistentPath: join(root, "inputs.json"),
+        });
+      const journal = await JournalInputLedger.attach(
+        store,
+        listener.acceptedInputDispositionLedger,
+      );
+      const runtime = getOrCreateScopedRuntime(
+        listener,
+        "agent-1",
+        "conversation-1",
+      );
+      runtime.queueRuntime.pause();
+      const sent: unknown[] = [];
+      const router = setupRouter({
+        listener,
+        runtime,
+        sent,
+        tasks: [],
+        trackListenerError: () => {},
+        processIncomingMessage: async () => {},
+      });
+      const frame = JSON.parse(
+        createMessageFrame("first", "stable").toString(),
+      );
+      const dispatch = (id: string, consumer: string) => {
+        if (route === "direct")
+          return router(
+            Buffer.from(
+              JSON.stringify({
+                ...frame,
+                request_id: id,
+                terminal_consumer_id: consumer,
+              }),
+            ),
+          );
+        dispatchInboundMessageWhenReady({
+          listener,
+          runtime,
+          incoming: { ...incoming("stable"), terminalConsumerIds: [consumer] },
+          socket: socket as never,
+          options: makeOptions(),
+          processQueuedTurn: async () => {},
+          processIncomingMessage: async () => {},
+          trackListenerError: () => {},
+          onInputAccepted: (result) => {
+            result.mayRecreateOwner?.();
+            sent.push({
+              type: "input_accepted",
+              accepted: result.accepted,
+              request_id: id,
+            });
+          },
+        });
+        return runtime.messageQueue;
+      };
+      const first = dispatch("first", "one");
+      await reached.promise;
+      expect(sent).toHaveLength(0);
+      release.resolve();
+      await first;
+      expect(sent).toContainEqual(
+        expect.objectContaining({ request_id: "first", accepted: true }),
+      );
+      reached = Promise.withResolvers<void>();
+      release = Promise.withResolvers<void>();
+      const retry = dispatch("retry", "two");
+      await reached.promise;
+      expect(sent).toHaveLength(1);
+      release.resolve();
+      await retry;
+      expect(sent).toContainEqual(
+        expect.objectContaining({ request_id: "retry", accepted: true }),
+      );
+      await store.durable(store.scopeTicket(runtime.key));
+      const rows = Object.values(journal.snapshot().entries);
+      expect(rows).toHaveLength(1);
+      expect(rows[0]?.queuedInput?.incoming.terminalConsumerIds).toEqual([
+        "one",
+        "two",
+      ]);
+    } finally {
+      release.resolve();
+      await store.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test.each(["committed", "write failure", "lease handoff"] as const)(
+  "remove_queue_item fences the reply and removal event after %s",
+  async (outcome) => {
+    const root = await mkdtemp(join(tmpdir(), "remove-input-gate-"));
+    let block = false;
+    const reached = Promise.withResolvers<void>(),
+      release = Promise.withResolvers<void>();
+    const committed = Promise.withResolvers<void>();
+    const resumeOutput = Promise.withResolvers<void>();
+    const store = await ListenerStateStore.open({
+      configRoot: root,
+      serverUrl: "fixture",
+      io: {
+        write: async (file, bytes, offset) => {
+          if (block) {
+            reached.resolve();
+            await release.promise;
+            if (outcome === "write failure")
+              throw new Error("injected failed deletion");
+          }
+          await writeAt(file, bytes, offset);
+        },
+      },
+    });
+    const listener = createRuntime();
+    listener.acceptedInputDispositionLedger =
+      createAcceptedInputDispositionLedger({
+        persistentPath: join(root, "inputs.json"),
+      });
+    const pump = Promise.withResolvers<void>();
+    const runtime = getOrCreateScopedRuntime(
+      listener,
+      "agent-1",
+      "conversation-1",
+    );
+    runtime.messageQueue = pump.promise;
+    try {
+      await JournalInputLedger.attach(
+        store,
+        listener.acceptedInputDispositionLedger,
+      );
+      const sent: unknown[] = [],
+        wire: string[] = [];
+      const router = setupRouter({
+        listener,
+        runtime,
+        sent,
+        wire,
+        tasks: [],
+        trackListenerError: () => {},
+        processIncomingMessage: async () => {},
+      });
+      const scope = { agent_id: "agent-1", conversation_id: "conversation-1" };
+      subscribeListenerConnection(listener, "conn-admission", scope);
+      await router(createMessageFrame("enqueue", "to-remove"));
+      const item = runtime.queueRuntime.peek()[0];
+      if (!item) throw new Error("Missing queued item");
+      sent.length = 0;
+      wire.length = 0;
+      const removal = () =>
+        wire.some((frame) =>
+          JSON.parse(frame).removed?.some(
+            (entry: { client_message_id: string }) =>
+              entry.client_message_id === "to-remove",
+          ),
+        );
+      const published = Promise.withResolvers<void>();
+      const record = wire.push.bind(wire);
+      wire.push = (...frames) => {
+        const length = record(...frames);
+        if (removal()) published.resolve();
+        return length;
+      };
+      if (outcome === "lease handoff") {
+        const durable = store.durable.bind(store);
+        store.durable = async (ticket) => {
+          await durable(ticket);
+          committed.resolve();
+          await resumeOutput.promise;
+        };
+      }
+      block = true;
+      const requested = router(
+        Buffer.from(
+          JSON.stringify({
+            type: "remove_queue_item",
+            request_id: "removed",
+            runtime: scope,
+            item_id: item.id,
+          }),
+        ),
+      );
+      await reached.promise;
+      emitQueueUpdateIfOpen(listener, scope);
+      await Promise.resolve();
+      expect(wire).toHaveLength(0);
+      expect(sent).toHaveLength(0);
+      release.resolve();
+      if (outcome === "lease handoff") await committed.promise;
+      else {
+        await requested.catch(() => {});
+        if (outcome === "committed") await published.promise;
+      }
+      await store.close().catch(() => {});
+      const next = await ListenerStateStore.open({
+        configRoot: root,
+        serverUrl: "fixture",
+      });
+      try {
+        if (outcome === "lease handoff") {
+          expect(next.lease.owner.epoch).toBeGreaterThan(
+            store.lease.owner.epoch,
+          );
+          await JournalInputLedger.attach(
+            next,
+            listener.acceptedInputDispositionLedger,
+          );
+          resumeOutput.resolve();
+          await requested.catch(() => {});
+          expect(sent).toHaveLength(0);
+        }
+        expect(
+          sent.some((frame) => (frame as { success?: boolean }).success),
+        ).toBe(outcome === "committed");
+        expect(removal()).toBe(outcome === "committed");
+        expect([...next.scope("inputs", runtime.key)]).toHaveLength(
+          outcome === "write failure" ? 1 : 0,
+        );
+      } finally {
+        await next.close();
+      }
+    } finally {
+      listener.intentionallyClosed = true;
+      pump.resolve();
+      release.resolve();
+      resumeOutput.resolve();
+      await runtime.messageQueue;
+      await store.close().catch(() => {});
+      await rm(root, { recursive: true, force: true });
+    }
+  },
+  30_000,
+);
+
+test("the queue processor starts only after the queued-to-started transition is durable", async () => {
+  const root = await mkdtemp(join(tmpdir(), "started-gate-"));
+  const entered = Promise.withResolvers<void>(),
+    sync = Promise.withResolvers<void>(),
+    pump = Promise.withResolvers<void>();
+  let block = false;
+  const store = await ListenerStateStore.open({
+    configRoot: root,
+    serverUrl: "test",
+    io: {
+      sync: async (file) => {
+        if (block) {
+          entered.resolve();
+          await sync.promise;
+        }
+        await file.sync();
+      },
+    },
+  });
+  const listener = createRuntime();
+  listener.acceptedInputDispositionLedger =
+    createAcceptedInputDispositionLedger({
+      persistentPath: join(root, "inputs.json"),
+    });
+  await JournalInputLedger.attach(
+    store,
+    listener.acceptedInputDispositionLedger,
+  );
+  const runtime = getOrCreateScopedRuntime(
+    listener,
+    "agent-1",
+    "conversation-1",
+  );
+  runtime.messageQueue = pump.promise;
+  const processTurn = mock(async () => {});
+  try {
+    const router = setupRouter({
+      listener,
+      runtime,
+      sent: [],
+      tasks: [],
+      trackListenerError: () => {},
+      processIncomingMessage: async () => {},
+      processQueuedTurn: processTurn,
+    });
+    subscribeListenerConnection(listener, "conn-admission", {
+      agent_id: "agent-1",
+      conversation_id: "conversation-1",
+    });
+    await router(createMessageFrame("enqueue", "consume"));
+    block = true;
+    pump.resolve();
+    await entered.promise;
+    expect(processTurn).not.toHaveBeenCalled();
+    sync.resolve();
+    await runtime.messageQueue;
+    expect(processTurn).toHaveBeenCalledTimes(1);
+  } finally {
+    sync.resolve();
+    pump.resolve();
+    await runtime.messageQueue;
+    await store.close();
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("a blocked admission lane bounds retained frame bytes and frees capacity without delaying another scope", async () => {
+  const listener = createRuntime(),
+    hold = Promise.withResolvers<void>();
+  const bytes = 21 * 1024 * 1024;
+  const a = serializeInputAdmission(listener, "a", bytes, () => hold.promise);
+  const b = serializeInputAdmission(listener, "a", bytes, async () => {});
+  try {
+    await expect(
+      serializeInputAdmission(listener, "a", 1, async () => {}),
+    ).rejects.toThrow("backlog");
+    await serializeInputAdmission(listener, "idle", 1, async () => {});
+  } finally {
+    hold.resolve();
+    await Promise.all([a, b]);
+  }
+  await serializeInputAdmission(listener, "a", bytes, async () => {});
+});

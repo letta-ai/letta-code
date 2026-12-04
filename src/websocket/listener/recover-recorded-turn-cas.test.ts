@@ -69,10 +69,10 @@ test("completed teleport CAS loss preserves and rearms its successor", async () 
     );
     await Bun.sleep(5);
     expect(scans).toBe(1);
-    for (let attempt = 0; attempt < 100 && scans < 2; attempt += 1) {
+    for (let attempt = 0; attempt < 100 && statusChecks < 2; attempt += 1) {
       await Bun.sleep(2);
     }
-    expect(scans).toBe(2);
+    expect(scans).toBe(1);
     expect(statusChecks).toBe(2);
     expect(realStore.read("agent-1", "conv-1")?.teleportId).toBe(
       "teleport-successor",
@@ -182,10 +182,10 @@ test("failed teleport retirement CAS loss preserves and rearms its successor", a
     });
     await Bun.sleep(5);
     expect(scans).toBe(1);
-    for (let attempt = 0; attempt < 100 && scans < 2; attempt += 1) {
+    for (let attempt = 0; attempt < 100 && statusChecks < 2; attempt += 1) {
       await Bun.sleep(2);
     }
-    expect(scans).toBe(2);
+    expect(scans).toBe(1);
     expect(statusChecks).toBe(2);
     expect(realStore.read("agent-1", "conv-1")).toMatchObject({
       runId: "run-successor",
@@ -269,10 +269,10 @@ test("empty-owned CAS loss preserves and rearms its successor", async () => {
     );
     await Bun.sleep(5);
     expect(scans).toBe(1);
-    for (let attempt = 0; attempt < 100 && scans < 2; attempt += 1) {
+    for (let attempt = 0; attempt < 100 && successorChecks < 1; attempt += 1) {
       await Bun.sleep(2);
     }
-    expect(scans).toBe(2);
+    expect(scans).toBe(1);
     expect(successorChecks).toBe(1);
     expect(realStore.read("agent-1", "conv-1")?.teleportId).toBe(
       "teleport-successor",

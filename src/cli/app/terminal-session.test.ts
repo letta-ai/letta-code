@@ -310,8 +310,8 @@ test("turn and subagent frames from another runtime or an older snapshot cannot 
   });
   store.receiveRuntimeEvent(warning);
   store.receiveRuntimeEvent(warning);
-  expect(store.snapshot().notices.map((notice) => notice.text)).toEqual([
-    warning.message,
+  expect(store.snapshot().notices).toMatchObject([
+    { text: warning.message, level: "warning" },
   ]);
 
   const complete = {

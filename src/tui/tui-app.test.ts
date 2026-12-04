@@ -440,9 +440,33 @@ test("error envelopes display one message and no run metadata", async () => {
   ]) {
     ui.session.update({ error: JSON.stringify(obj) });
     const screen = (await ui.screen()).join("\n");
-    expect(screen.match(/Read failed/g)).toHaveLength(1);
+    expect(screen.match(/Error: Read failed/g)).toHaveLength(1);
     expect(screen).not.toMatch(/run_id|\{"error"/);
   }
+});
+test("coalesces adjacent statuses and shows warnings in the transcript", async () => {
+  const ui = mount(100, 30, {
+    rows: ROWS.slice(0, 1),
+    committed: 1,
+    notices: [
+      { id: "loading", index: 0, text: "Loading memory" },
+      { id: "ready", index: 0, text: "Memory ready" },
+      { id: "sync", index: 1, level: "warning", text: "Memory sync failed" },
+    ],
+  });
+  ui.app.addNotice("Registration unavailable");
+  const rows = await ui.screen();
+  const status = rows.findIndex((row) => row.includes("Memory ready"));
+  const message = rows.findIndex((row) => row.includes("transcript line 0"));
+  const warning = rows.findIndex((row) =>
+    row.includes("Warning: Memory sync failed"),
+  );
+  expect(status).toBeGreaterThan(0);
+  expect(message).toBeGreaterThan(status);
+  expect(warning).toBeGreaterThan(message);
+  expect(rows[warning - 1]?.trim()).toBe("");
+  expect(rows[warning + 2]).toContain("Warning: Registration unavailable");
+  expect(rows.join("\n")).not.toContain("Loading memory");
 });
 test("approval replaces the streaming status", async () => {
   const ui = mount(100, 35, { turnActive: true });

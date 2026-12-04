@@ -6,6 +6,28 @@ import { debugLog, debugWarn } from "@/utils/debug";
 
 type InProgressOperation = "rebase" | "merge" | "cherry-pick" | "revert";
 
+export async function getPrimaryMemoryBranchBlocker(
+  repoDir: string,
+): Promise<string | null> {
+  let checkout: string;
+  try {
+    const { stdout } = await runGit(repoDir, [
+      "symbolic-ref",
+      "--quiet",
+      "HEAD",
+    ]);
+    const head = stdout.trim();
+    if (head === "refs/heads/main") return null;
+    checkout = `on branch "${head.replace(/^refs\/heads\//, "")}"`;
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === 1)) {
+      throw error;
+    }
+    checkout = "in detached HEAD state";
+  }
+  return `Memory repo is ${checkout}. Switch to main and retry.`;
+}
+
 export async function tryRevParse(
   repoDir: string,
   ref: string,

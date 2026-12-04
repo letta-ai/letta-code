@@ -1,5 +1,9 @@
 import type { ConversationCreateBody } from "@/backend/backend";
-import { SUBAGENT_SUMMARY_ENV } from "@/utils/subagent-launch-marker";
+import {
+  DISPATCH_CONVERSATION_TAG,
+  DISPATCH_WORKER_ENV,
+  SUBAGENT_SUMMARY_ENV,
+} from "@/utils/subagent-launch-marker";
 
 export const NO_BASE_TOOL_SUBAGENT_TYPES = new Set([
   "reflection",
@@ -29,6 +33,9 @@ export async function createSubagentConversation(
     agent_id: agentId,
     parent_conversation_id: parentConversationId,
     is_subagent: true,
+    ...(env[DISPATCH_WORKER_ENV] === "1"
+      ? { tags: [DISPATCH_CONVERSATION_TAG] }
+      : {}),
     ...(summary ? { summary } : {}),
   };
   return (await create(body)).id;

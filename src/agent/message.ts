@@ -11,6 +11,7 @@ import { ACTING_USER_ID_ENV, ACTING_USER_ID_HEADER } from "@/agent/acting-user";
 import { getMcpOriginatorToken } from "@/agent/mcp-originator-tokens";
 import type { SkillSource } from "@/agent/skill-sources";
 import { type Backend, getBackend } from "@/backend";
+import { getMcpOriginatorRunId } from "@/backend/api/mcp-originator-resolver";
 import { isCompactionSummaryChunk } from "@/backend/compaction-events";
 import { takePendingDiskSpaceReminder } from "@/reminders/disk-space";
 import { getRuntimeContext } from "@/runtime-context";
@@ -507,15 +508,8 @@ export async function sendMessageStreamWithBackend(
   if (actingUserId) {
     extraHeaders[ACTING_USER_ID_HEADER] = actingUserId;
   }
-  const originatorSuperRunId = executionRuntimeContext
-    ? executionRuntimeContext.mcpOriginatorSuperRunId
-    : getRuntimeContext()?.mcpOriginatorSuperRunId;
-  const originatorToken = getMcpOriginatorToken(originatorSuperRunId);
-  if (originatorToken && originatorSuperRunId) {
-    extraHeaders[MCP_ORIGINATOR_TOKEN_HEADER] = originatorToken;
-    extraHeaders[MCP_ORIGINATOR_ISOLATION_HEADER] = "1";
-    extraHeaders[MCP_ORIGINATOR_SUPER_RUN_HEADER] = originatorSuperRunId;
-  }
+  const currentOriginator = () =>
+    getMcpOriginatorRunId(executionRuntimeContext ?? getRuntimeContext());
 
   const messageSummary = normalizedMessages
     .map((item) => {
@@ -556,6 +550,8 @@ export async function sendMessageStreamWithBackend(
   while (true) {
     const attemptStartedAt = performance.now();
     try {
+      const runId = currentOriginator();
+      const token = runId ? await getMcpOriginatorToken(runId) : undefined;
       stream = await backend.createConversationMessageStream(
         resolvedConversationId,
         requestBody,
@@ -565,6 +561,13 @@ export async function sendMessageStreamWithBackend(
           headers: {
             ...((requestOptions.headers as Record<string, string>) ?? {}),
             ...extraHeaders,
+            ...(token && runId && runId === currentOriginator()
+              ? {
+                  [MCP_ORIGINATOR_TOKEN_HEADER]: token,
+                  [MCP_ORIGINATOR_ISOLATION_HEADER]: "1",
+                  [MCP_ORIGINATOR_SUPER_RUN_HEADER]: runId,
+                }
+              : {}),
           },
         },
       );

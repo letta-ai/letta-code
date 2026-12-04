@@ -103,7 +103,7 @@ export class TuiApp {
     tools: false,
   };
   private readonly dialogs = new Map<string, [key: unknown, HostedDialog]>();
-  private readonly notices: string[] = [];
+  private readonly notices: Snapshot["notices"][number][] = [];
   private readonly host: DialogHost;
   private slot: HostedDialog;
   private unsubscribe?: () => void;
@@ -146,8 +146,6 @@ export class TuiApp {
       },
     );
     this.host = { session, render, draft, openUrl, rows, tui: this.tui };
-    if (options.updateNotification)
-      this.notices.push(`Update available: ${options.updateNotification}`);
     const search = (query: string) => session.searchFiles(query);
     this.editor = this.slot = new ComposerEditor(this.tui, search);
     this.editor.onSubmitText = (text) => void this.submit(text);
@@ -258,7 +256,14 @@ export class TuiApp {
       (row, at) =>
         ` ${row.replace(/[DF]/g, (cell) => theme.hex(cell === "F" ? "#8C8CF9" : "#7272E5", " "))}  ${info[at - 1] ?? ""}`,
     );
-    return [...logo, ...this.notices.map((text) => theme.warning(` ${text}`))];
+    return this.options.updateNotification
+      ? [
+          ...logo,
+          theme.warning(
+            ` Update available: ${sanitizeLine(this.options.updateNotification)}`,
+          ),
+        ]
+      : logo;
   }
 
   private queueLines(): string[] {
@@ -347,8 +352,13 @@ export class TuiApp {
   }
 
   addNotice(text: string): void {
-    this.notices.push(sanitizeLine(text));
-    this.tui.requestRender();
+    this.notices.push({
+      id: crypto.randomUUID(),
+      index: this.session.snapshot().committed,
+      level: "warning",
+      text,
+    });
+    this.sync();
   }
 
   hint(text: string, durationMs = 3000): void {
@@ -464,7 +474,11 @@ export class TuiApp {
     }
     this.confirmedMode = confirmed;
     this.epoch = state.epoch;
-    this.transcript.sync(state);
+    this.transcript.sync(
+      this.notices.length
+        ? { ...state, notices: [...state.notices, ...this.notices] }
+        : state,
+    );
     this.editor.setCommands(sessionCommands(state.device?.raw));
     const busy = state.turnActive && state.activity !== "Interrupted";
     if (!busy) this.streamStart = 0;

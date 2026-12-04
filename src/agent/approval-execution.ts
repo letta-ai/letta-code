@@ -106,6 +106,7 @@ const PARALLEL_SAFE_TOOLS = new Set([
   "Task",
   "Dispatch",
   "Agent",
+  "Handoff",
 ]);
 
 function isParallelSafe(toolName: string, toolContextId?: string): boolean {

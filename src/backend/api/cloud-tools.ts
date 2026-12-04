@@ -5,7 +5,10 @@ import {
 import { z } from "zod";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { getRuntimeContext } from "@/runtime-context";
-import { resolveMcpOriginatorToken } from "./mcp-originator-resolver";
+import {
+  getMcpOriginatorRunId,
+  resolveMcpOriginatorToken,
+} from "./mcp-originator-resolver";
 import { getMcpSubprocessBrokerClientOrDefault } from "./mcp-subprocess-broker";
 import type { UnifiedMcpClient } from "./unified-mcp";
 
@@ -35,15 +38,14 @@ export async function getCloudToolsClient(
   const client = await getMcpSubprocessBrokerClientOrDefault(env);
   return {
     get: (path) => client.get(path),
-    post: (path, options) => {
+    post: async (path, options) => {
       const context = getRuntimeContext();
-      const runId =
-        context?.resolveMcpOriginatorSuperRunId?.() ??
-        context?.mcpOriginatorSuperRunId;
-      const token = runId ? resolveMcpOriginatorToken(runId) : undefined;
+      const currentRunId = () => getMcpOriginatorRunId(context);
+      const runId = currentRunId();
+      const token = await resolveMcpOriginatorToken(runId);
       return client.post(path, {
         ...options,
-        ...(token
+        ...(token && currentRunId() === runId
           ? {
               headers: {
                 "x-letta-mcp-originator-token": token,

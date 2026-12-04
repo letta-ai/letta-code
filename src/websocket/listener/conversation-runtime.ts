@@ -1,6 +1,12 @@
 import { type QueueItem, QueueRuntime } from "@/queue/queue-runtime";
-import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
 import { debugWarn } from "@/utils/debug";
+import {
+  getQueueItemScope,
+  getQueueItemsScope,
+  itemIdentities,
+  queueRemovalTransition,
+} from "@/websocket/listener/queue";
+import { cancelCronQueueItems, releaseCronQueueItem } from "./cron-queue";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import {
   forgetQueuedInputDispositions,
@@ -24,8 +30,8 @@ import {
   type InterruptedTurnRecord,
 } from "./interrupted-turn-record";
 import { findRetiredSidecarQuarantine } from "./legacy-authority-quarantine";
-import { getQueueItemScope, getQueueItemsScope } from "./queue";
 import { scheduleQueueEmit } from "./queue-update-outbound";
+import { isQueuedInputHandoffHeld } from "./queued-input-handoff";
 import {
   evictConversationRuntimeIfIdle,
   getActiveRuntime,
@@ -48,19 +54,6 @@ import type {
 const discardQueuedItem = (runtime: ConversationRuntime, item: QueueItem) => {
   runtime.queuedMessagesByItemId.delete(item.id);
 };
-function itemIdentities(
-  runtime: ConversationRuntime,
-  items: readonly QueueItem[],
-) {
-  return items.flatMap((item) => {
-    const identities = runtime.queuedMessagesByItemId.get(
-      item.id,
-    )?.durableInputIdentities;
-    if (identities?.length) return [...identities];
-    const fallback = ordinaryInputIdentity(item.clientMessageId);
-    return fallback ? [fallback] : [];
-  });
-}
 const DURABLE_QUEUE_RESTORE_RETRY_DELAY_MS = 10;
 const DURABLE_QUEUE_RESTORE_MAX_RETRY_DELAY_MS = 250;
 const preparedTerminalPromotionRetries = new WeakMap<
@@ -206,16 +199,6 @@ export function scheduleDurableQueueRestore(
     })();
   });
 }
-function queueRemovalTransition(
-  item: QueueItem,
-  disposition: QueueRemovalTransition["disposition"],
-): QueueRemovalTransition {
-  return {
-    client_message_id: item.clientMessageId ?? `cm-${item.id}`,
-    disposition,
-    source: item.source,
-  };
-}
 export function ensureConversationQueueRuntime(
   listener: ListenerRuntime,
   runtime: ConversationRuntime,
@@ -225,6 +208,7 @@ export function ensureConversationQueueRuntime(
   }
   runtime.queueRuntime = new QueueRuntime({
     callbacks: {
+      onCancelled: (items) => cancelCronQueueItems(runtime, items),
       beforeDequeued: (items) =>
         markQueuedInputDispositionsStarted(
           runtime,
@@ -264,12 +248,9 @@ export function ensureConversationQueueRuntime(
       },
       onCleared: (reason, _clearedCount, items) => {
         runtime.pendingTurns = 0;
-        if (reason === "shutdown") {
-          for (const item of items) {
-            runtime.queuedMessagesByItemId.delete(item.id);
-          }
-        } else {
-          for (const item of items) discardQueuedItem(runtime, item);
+        for (const item of items) {
+          discardQueuedItem(runtime, item);
+          if (reason !== "cancelled") releaseCronQueueItem(runtime, item);
         }
         scheduleQueueEmit(
           listener,
@@ -280,6 +261,7 @@ export function ensureConversationQueueRuntime(
         if (reason !== "shutdown") scheduleDurableQueueRestore(listener);
       },
       onDropped: (item, _reason, queueLen) => {
+        releaseCronQueueItem(runtime, item);
         runtime.pendingTurns = queueLen;
         discardQueuedItem(runtime, item);
         scheduleQueueEmit(listener, getQueueItemScope(item), [
@@ -410,7 +392,8 @@ export function restoreDurableQueuedInputs(
             })[0],
           )?.id === payload.identity.id),
     );
-    if (alreadyRestored) continue;
+    if (alreadyRestored || isQueuedInputHandoffHeld(runtime, payload.identity))
+      continue;
     const replayOwner = [...listener.connections.values()].find(
       (connection) =>
         connection.initialized && connection.subscriptions.has(runtime.key),
@@ -457,8 +440,15 @@ export function promotePreparedInputTerminals(
   let preparedTerminals: ReturnType<typeof loadPreparedInputTerminals>;
   let completedAuthorities: ReturnType<typeof loadCompletedTerminalAuthorities>;
   try {
-    preparedTerminals = loadPreparedTerminals(listener);
-    completedAuthorities = loadCompletedTerminalAuthorities(listener);
+    const scopedKey =
+      onlyScope && listener.acceptedInputDispositionLedger?.journal
+        ? getConversationRuntimeKey(onlyScope.agentId, onlyScope.conversationId)
+        : undefined;
+    preparedTerminals = loadPreparedTerminals(listener, scopedKey);
+    completedAuthorities = loadCompletedTerminalAuthorities(
+      listener,
+      scopedKey,
+    );
   } catch (error) {
     debugWarn(
       "recovery",
@@ -891,6 +881,10 @@ export function promotePreparedInputTerminals(
       }
     }
   }
+  if (onlyScope && listener.acceptedInputDispositionLedger?.journal) {
+    if (deferred) schedulePreparedTerminalPromotion(listener);
+    return promoted;
+  }
   let quarantines: ReturnType<typeof loadLegacyAuthorityQuarantines> = [];
   try {
     quarantines = loadLegacyAuthorityQuarantines(listener);
@@ -984,9 +978,10 @@ export function promotePreparedInputTerminals(
 }
 export function promotePreparedInputTerminalsSafely(
   listener: ListenerRuntime,
+  scope?: { agentId: string | null; conversationId: string },
 ): number {
   try {
-    return promotePreparedInputTerminals(listener);
+    return promotePreparedInputTerminals(listener, undefined, scope);
   } catch (error) {
     debugWarn(
       "recovery",

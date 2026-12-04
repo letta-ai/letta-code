@@ -38,6 +38,14 @@ export function resolveExternalCodingAgentSkillRoots(
     if (statSync(skills, { throwIfNoEntry: false })?.isDirectory())
       skillRoots.push(skills);
   }
+  const externalSkills = env.LETTA_EXTERNAL_SKILLS_DIRECTORY;
+  if (
+    externalSkills &&
+    isAbsolute(externalSkills) &&
+    statSync(externalSkills, { throwIfNoEntry: false })?.isDirectory()
+  ) {
+    skillRoots.push(externalSkills);
+  }
   return skillRoots;
 }
 

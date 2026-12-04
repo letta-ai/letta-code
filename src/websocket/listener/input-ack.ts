@@ -2,10 +2,8 @@ import type WebSocket from "ws";
 import {
   installPreGatedMcpOriginatorDelivery,
   type McpOriginatorParsedDelivery,
-  recordMcpOriginatorDelivery,
 } from "@/agent/mcp-originator-tokens";
 import type { InputCommand } from "@/types/protocol_v2";
-import { getInputDisposition } from "./input-disposition";
 import {
   attachTerminalConsumerToLiveAcceptedInput,
   hasLiveAcceptedInputOwner,
@@ -23,6 +21,7 @@ export interface InputAckTransport {
   safeSocketSend: SafeSocketSend;
   socket: WebSocket;
   frame: Parameters<typeof acknowledgeInputFrame>[2];
+  gate?: InputAckExtras["gate"];
 }
 
 type InputAckFrame = Pick<
@@ -40,6 +39,7 @@ export const MCP_ORIGINATOR_DENIED_PERMANENT_ABORT_REASON =
   "mcp_originator_denied_permanent";
 
 export type InputAckExtras = {
+  gate?: (send: () => void) => void | Promise<void>;
   preGated?: McpOriginatorParsedDelivery | null;
   abortReason?: string;
 };
@@ -54,7 +54,7 @@ export function acknowledgeInputFrame(
   deliveryHandling?: "create" | "refresh",
   mayRecreateOwner?: () => boolean,
   extras?: InputAckExtras,
-): void {
+): void | Promise<void> {
   let duplicateOwnerLive: boolean | undefined;
   const trackRecreateOwnerProof = mayRecreateOwner
     ? () => {
@@ -64,53 +64,36 @@ export function acknowledgeInputFrame(
       }
     : undefined;
   if (accepted) trackRecreateOwnerProof?.();
-  if (accepted) {
-    const allowCreate =
-      (deliveryHandling ?? (disposition ? "create" : "refresh")) === "create";
-    if (extras?.preGated === null) {
-    } else if (extras?.preGated !== undefined) {
-      installPreGatedMcpOriginatorDelivery(extras.preGated, {
-        allowCreate,
-        mayRecreateOwner: trackRecreateOwnerProof,
-      });
-    } else {
-      const verdict = recordMcpOriginatorDelivery(frame, {
-        allowCreate,
-        mayRecreateOwner: trackRecreateOwnerProof,
-      });
-      if (verdict === "denied_retryable") {
-        console.error(
-          "[input-ack] originator admission is retryable-denied; suppressing the ack so Cloud redelivers",
-        );
-        return;
-      }
-      if (verdict === "denied_permanent") {
-        console.error(
-          "[input-ack] originator delivery is permanently denied (stale or retired authority); consuming the frame without the token",
-        );
-      }
-    }
+  if (accepted && extras?.preGated) {
+    installPreGatedMcpOriginatorDelivery(extras.preGated, {
+      allowCreate:
+        (deliveryHandling ?? (disposition ? "create" : "refresh")) === "create",
+      mayRecreateOwner: trackRecreateOwnerProof,
+    });
   }
   if (!frame.request_id) return;
-  send(
-    socket,
-    {
-      type: "input_accepted",
-      request_id: frame.request_id,
-      runtime: frame.runtime,
-      accepted,
-      ...(disposition ? { disposition } : {}),
-      ...(duplicateOwnerLive === undefined
-        ? {}
-        : { duplicate_owner_live: duplicateOwnerLive }),
-      ...(error ? { error } : {}),
-      ...(extras?.abortReason !== undefined && !accepted
-        ? { abortReason: extras.abortReason }
-        : {}),
-    },
-    "input_accepted_response",
-    "input",
-  );
+  const write = () => {
+    send(
+      socket,
+      {
+        type: "input_accepted",
+        request_id: frame.request_id,
+        runtime: frame.runtime,
+        accepted,
+        ...(disposition ? { disposition } : {}),
+        ...(duplicateOwnerLive === undefined
+          ? {}
+          : { duplicate_owner_live: duplicateOwnerLive }),
+        ...(error ? { error } : {}),
+        ...(extras?.abortReason !== undefined && !accepted
+          ? { abortReason: extras.abortReason }
+          : {}),
+      },
+      "input_accepted_response",
+      "input",
+    );
+  };
+  return accepted && extras?.gate ? extras.gate(write) : write();
 }
 
 export type InputAckArgs = [
@@ -121,28 +104,18 @@ export type InputAckArgs = [
   mayRecreateOwner?: () => boolean,
 ];
 
-export function acknowledgeIfAlreadyAdmitted(
-  transport: InputAckTransport,
-  runtime: ConversationRuntime,
-  identity: InputIdentity | undefined,
-): boolean {
-  const disposition = getInputDisposition(runtime, identity);
-  if (!disposition) return false;
-  acknowledgeAdmissionDuplicate(transport, runtime, identity, disposition);
-  return true;
-}
-
 export function acknowledgeAdmissionDuplicate(
   transport: InputAckTransport,
   runtime: ConversationRuntime,
   identity: InputIdentity | undefined,
   disposition: "started" | "queued",
-): void {
+  extras?: InputAckExtras,
+): void | Promise<void> {
   const terminalConsumerId =
     typeof transport.frame.terminal_consumer_id === "string"
       ? transport.frame.terminal_consumer_id
       : undefined;
-  acknowledgeInputFrame(
+  return acknowledgeInputFrame(
     transport.safeSocketSend,
     transport.socket,
     transport.frame,
@@ -158,5 +131,6 @@ export function acknowledgeAdmissionDuplicate(
             terminalConsumerId,
           )
         : hasLiveAcceptedInputOwner(runtime, identity),
+    { ...extras, gate: transport.gate },
   );
 }

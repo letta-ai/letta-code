@@ -1,6 +1,7 @@
 import { settingsManager } from "@/settings-manager";
 import { debugLog } from "@/utils/debug";
 import { isProjectSettingsPathGlobal } from "@/utils/settings-path";
+import { subagentToolAliases } from "@/utils/subagent-tool-names";
 import {
   type HookCommand,
   type HookEvent,
@@ -130,14 +131,19 @@ export function matchesTool(pattern: string, toolName: string): boolean {
 
   try {
     const regex = new RegExp(`^(?:${pattern})$`);
-    return regex.test(toolName);
+    return (
+      regex.test(toolName) ||
+      subagentToolAliases(toolName).some((alias) => regex.test(alias))
+    );
   } catch (error) {
     debugLog(
       "hooks",
       `matchesTool: Invalid regex pattern "${pattern}", falling back to exact match`,
       error,
     );
-    return pattern === toolName;
+    return (
+      pattern === toolName || subagentToolAliases(toolName).includes(pattern)
+    );
   }
 }
 

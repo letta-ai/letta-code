@@ -10,6 +10,7 @@ export interface EphemeralConversationCreateBody {
   is_subagent?: boolean;
   name?: string;
   summary?: string;
+  tags?: string[];
 }
 
 export interface EphemeralConversation {

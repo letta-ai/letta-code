@@ -10,6 +10,11 @@ import type { SubagentStopCommand } from "@/types/subagent-protocol";
 import { isDebugEnabled } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
 import { sealStartupLogs } from "@/utils/startup-log-boundary";
+import { rawDataByteLength } from "@/websocket/listener/startup-frame-buffer";
+import {
+  bindJournalExecutor,
+  runJournalExecutor,
+} from "@/websocket/listener/state/journal-executors";
 import {
   handleTerminalInput,
   handleTerminalKill,
@@ -43,21 +48,18 @@ import {
   handleExternalToolCallResponseCommand,
   updateRuntimeExternalTools,
 } from "./external-tools";
+import { decodeListenerFrame } from "./inbound-frame";
+import { getParsedRuntimeScope } from "./inbound-runtime-scope";
 import { routeInputFrame } from "./input-frame-router";
 import type {
   MessageRouterParams,
   ParsedRuntimeScope,
 } from "./message-router-types";
-import {
-  isExecuteCommandCommand,
-  parseServerLifecycleMessage,
-  parseServerMessage,
-} from "./protocol-inbound";
+import { isExecuteCommandCommand } from "./protocol-inbound";
 import { logV2Command, summarizeV2Command } from "./protocol-logging";
 import { emitDeviceStatusUpdate } from "./protocol-outbound";
 import { emitLoopErrorNotice } from "./recoverable-notices";
 import { getActiveRuntime, safeEmitWsEvent } from "./runtime";
-import { parseListenerReadyMessage } from "./split-stream-lifecycle";
 import {
   handleTeleportFailure,
   handleTeleportProbe,
@@ -65,6 +67,7 @@ import {
 } from "./teleport";
 import { handleIncomingMessage } from "./turn";
 import { handleTurnFinishedAck } from "./turn-finished-ack";
+import { inboundWireContext } from "./wire-payload";
 
 export function createListenerMessageHandler(
   params: MessageRouterParams,
@@ -77,7 +80,6 @@ export function createListenerMessageHandler(
     opts,
     processQueuedTurn,
     fileCommandSession,
-    getParsedRuntimeScope,
     replaySyncStateForRuntime,
     getOrCreateScopedRuntime,
     handleApprovalResponseInput,
@@ -85,10 +87,11 @@ export function createListenerMessageHandler(
     handleAbortMessageInput,
     stampInboundUserMessageOtids,
     safeSocketSend,
-    runDetachedListenerTask,
+    runDetachedListenerTask: detach,
     trackListenerError,
     processIncomingMessage = handleIncomingMessage,
   } = params;
+  const runDetachedListenerTask = bindJournalExecutor(runtime, detach);
   const connectionId = explicitConnectionId ?? opts.connectionId;
   const lineageId =
     explicitLineageId ??
@@ -105,15 +108,14 @@ export function createListenerMessageHandler(
       scope.conversation_id,
     );
     child.queueRuntime.pause();
-    for (const item of [...child.queueRuntime.items]) {
-      if (
+    const cancelled = child.queueRuntime.items.filter(
+      (item) =>
         item.source === "task_notification" ||
         item.source === "cron" ||
         (command.client_message_id !== undefined &&
-          item.clientMessageId === command.client_message_id)
-      )
-        child.queueRuntime.removeItem(item.id);
-    }
+          item.clientMessageId === command.client_message_id),
+    );
+    await child.queueRuntime.cancelItems(cancelled.map((item) => item.id));
     return handleAbortMessageInput(runtime, {
       command: {
         type: "abort_message",
@@ -135,17 +137,42 @@ export function createListenerMessageHandler(
     );
   });
   socket.once?.("close", removeLocalStop);
-  return async (data: WebSocket.RawData): Promise<void> => {
+  async function handle(data: WebSocket.RawData): Promise<void> {
+    const owner = runtime.connections.get(connectionId);
     if (
-      !(await waitForListenerConnectionStartup(runtime, connectionId, socket))
+      !owner ||
+      !(await waitForListenerConnectionStartup(
+        runtime,
+        connectionId,
+        socket,
+      )) ||
+      owner.cancellation.signal.aborted
     )
       return;
+    const frame = decodeListenerFrame(data);
+    return inboundWireContext.run(
+      { scope: frame.scope, origin: socket, signal: owner.cancellation.signal },
+      handleDecoded,
+      frame,
+      rawDataByteLength(data),
+    );
+  }
 
-    const lifecycleMessage =
-      parseListenerReadyMessage(data) ?? parseServerLifecycleMessage(data);
+  async function handleDecoded(
+    {
+      lifecycle: lifecycleMessage,
+      command: parsed,
+      scope,
+    }: ReturnType<typeof decodeListenerFrame>,
+    frameBytes: number,
+  ): Promise<void> {
     if (lifecycleMessage?.type !== "pong") sealStartupLogs();
-    let parsedScope: ParsedRuntimeScope = null;
-
+    const parsedScope: ParsedRuntimeScope =
+      params.getParsedRuntimeScope === getParsedRuntimeScope
+        ? parsed && "runtime" in parsed
+          ? scope
+          : null
+        : params.getParsedRuntimeScope(parsed);
     try {
       if (lifecycleMessage) {
         if (lifecycleMessage.type === "pong") {
@@ -155,8 +182,6 @@ export function createListenerMessageHandler(
         return;
       }
 
-      const parsed = parseServerMessage(data);
-      parsedScope = getParsedRuntimeScope(parsed);
       if (parsed) {
         safeEmitWsEvent("recv", "client", parsed);
       } else {
@@ -168,7 +193,8 @@ export function createListenerMessageHandler(
         return;
       }
 
-      logV2Command(opts, `Received ${summarizeV2Command(parsed)}`);
+      if (opts.onLog || isDebugEnabled())
+        logV2Command(opts, `Received ${summarizeV2Command(parsed)}`);
 
       if (parsedScope) {
         subscribeListenerConnection(runtime, connectionId, parsedScope);
@@ -249,7 +275,7 @@ export function createListenerMessageHandler(
       }
 
       if (parsed.type === "teleport_failed") {
-        handleTeleportFailure({
+        await handleTeleportFailure({
           listener: runtime,
           command: parsed,
           socket,
@@ -353,6 +379,7 @@ export function createListenerMessageHandler(
 
       if (parsed.type === "input") {
         await routeInputFrame({
+          frameBytes,
           runtime,
           socket,
           connectionId,
@@ -454,7 +481,7 @@ export function createListenerMessageHandler(
         parsed.type === "resume_queue" ||
         parsed.type === "remove_queue_item"
       ) {
-        handleQueueCommand(parsed, {
+        await handleQueueCommand(parsed, {
           listener: runtime,
           socket,
           opts,
@@ -710,5 +737,6 @@ export function createListenerMessageHandler(
         error,
       });
     }
-  };
+  }
+  return (data) => runJournalExecutor(runtime, () => handle(data));
 }

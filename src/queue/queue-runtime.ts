@@ -38,6 +38,7 @@ export type CronPromptQueueItem = QueueItemBase & {
   kind: "cron_prompt";
   text: string;
   cronTaskId: string;
+  cronOccurrenceId?: string;
 };
 
 export type ModContinueQueueItem = QueueItemBase & {
@@ -93,6 +94,7 @@ export interface QueueCallbacks {
     queueLen: number,
   ) => void;
   onRemoved?: (item: QueueItem, queueLen: number) => void;
+  onCancelled?: (items: readonly QueueItem[]) => Promise<void> | undefined;
   onPauseChanged?: (pausedCount: number, queueLen: number) => void;
 }
 
@@ -269,6 +271,20 @@ export class QueueRuntime {
   }
 
   removeItem(id: string): QueueItem | null {
+    const item = this.withdrawItem(id);
+    if (item) this.commitCancellation([item]);
+    return item;
+  }
+
+  async cancelItems(ids: readonly string[]): Promise<number> {
+    const removed = ids
+      .map((id) => this.withdrawItem(id))
+      .filter((item) => item !== null);
+    await this.commitCancellation(removed);
+    return removed.length;
+  }
+
+  withdrawItem(id: string): QueueItem | null {
     const idx = this.store.findIndex((item) => item.id === id);
     if (idx === -1) return null;
     const candidate = this.store[idx];
@@ -315,7 +331,7 @@ export class QueueRuntime {
     return changed;
   }
 
-  clear(reason: QueueClearedReason): void {
+  clear(reason: QueueClearedReason): Promise<void> | undefined {
     const count = this.store.length;
     const clearedItems = this.store.slice();
     if (!this.mutationAllowed("beforeCleared", reason, clearedItems)) return;
@@ -323,6 +339,21 @@ export class QueueRuntime {
     this.lastEmittedBlockedReason = null;
     this.blockedEmittedForNonEmpty = false;
     this.safeCallback("onCleared", reason, count, clearedItems);
+    return reason === "cancelled"
+      ? this.commitCancellation(clearedItems)
+      : undefined;
+  }
+
+  private commitCancellation(
+    items: readonly QueueItem[],
+  ): Promise<void> | undefined {
+    if (!items.length) return;
+    const committed = this.callbacks.onCancelled?.(items);
+    void committed?.catch((error) => {
+      if (isDebugEnabled())
+        console.error("[QueueRuntime] cancellation failed", error);
+    });
+    return committed;
   }
 
   get length(): number {

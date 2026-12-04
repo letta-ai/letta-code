@@ -1,5 +1,4 @@
 import type { ApprovalContext } from "@/permissions/analyzer";
-import { isExternalAgentHarnessOnly } from "@/tools/impl/task-agent-selection";
 import { checkToolPermission, getToolSchema } from "@/tools/manager";
 import type { PermissionModeState } from "@/tools/permission-mode-state";
 import { debugWarn } from "@/utils/debug";
@@ -51,13 +50,7 @@ export async function getMissingRequiredArgs(
   const properties = schema?.input_schema?.properties as
     | Record<string, unknown>
     | undefined;
-  const acceptsLegacyHarness =
-    schema?.name === "Task" &&
-    !isExternalAgentHarnessOnly() &&
-    (parsedArgs.harness === undefined ||
-      parsedArgs.subagent_type !== undefined);
   return required.filter((key) => {
-    if (key === "harness" && acceptsLegacyHarness) return false;
     if (!(key in parsedArgs) || parsedArgs[key] === undefined) return true;
     if (parsedArgs[key] === null) return !schemaAllowsNull(properties?.[key]);
     return false;

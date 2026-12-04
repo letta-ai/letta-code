@@ -8,6 +8,7 @@ import { permissionMode } from "@/permissions/mode";
 import type { TuiSession } from "@/tui/session-port";
 import { TuiApp, type TuiAppOptions } from "@/tui/tui-app";
 import { installConsoleSink } from "@/utils/console-sink";
+import { debugWarn } from "@/utils/debug";
 
 export async function runTuiSession(
   session: TuiSession,
@@ -77,13 +78,16 @@ export async function runEmbeddedTui(options: {
   const restoreConsole = installConsoleSink();
   const controller = new AbortController();
   const { agentId, conversationId, cloud, name, updateNotification } = options;
-  const notices = new Set<string>();
+  const notice =
+    "Cloud registration unavailable. See the debug log for details.";
   let app: TuiApp | undefined;
+  let registrationFailed = false;
   const report = (error?: string) => {
-    const notice = `Cloud registration unavailable: ${error}`;
-    if (!error || notices.has(notice)) return;
-    notices.add(notice);
-    app?.addNotice(notice);
+    if (error) {
+      debugWarn("embedded-terminal", error);
+      if (!registrationFailed) app?.addNotice(notice);
+    }
+    registrationFailed = Boolean(error);
   };
   try {
     const { signal } = controller;
@@ -99,7 +103,7 @@ export async function runEmbeddedTui(options: {
     try {
       await runTuiSession(embedded.store, host, (started) => {
         app = started;
-        for (const notice of notices) started.addNotice(notice);
+        if (registrationFailed) started.addNotice(notice);
       });
     } finally {
       controller.abort();

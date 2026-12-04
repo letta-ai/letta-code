@@ -1,0 +1,5 @@
+# Agent
+
+Run a parallel Letta Code subagent on this computer for searches, investigations, recall, or analysis. Fork this conversation to share its history and agent memory, or start a fresh worker. Choose a preset from Available Agents when it fits.
+
+You’ll get a notification when the worker finishes. Use SendAgentMessage to steer it and TaskStop to stop it. To inspect its full conversation, run `letta messages list --agent <agent_id> --conversation <conversation_id>`.

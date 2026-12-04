@@ -1,5 +1,6 @@
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { AssistantMessageComponent } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/assistant-message.js";
+import { ThemedText } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/themed-text.js";
 import { UserMessageComponent } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/user-message.js";
 import {
   type Component,
@@ -43,6 +44,17 @@ function assistant(
 }
 const note = (text: string) => new Text(text, 1, 0);
 
+function chatNotice(build: () => string): Container {
+  const block = new Container();
+  block.addChild(new Spacer(1));
+  block.addChild(new ThemedText(build, 1, 0));
+  return block;
+}
+
+function isStatus(notice: Snapshot["notices"][number] | undefined): boolean {
+  return !!notice && !notice.input && !notice.group && !notice.level;
+}
+
 function reasoning(text: string, live: boolean, ms = 0, open = false) {
   const took = ms ? ` for ${Math.max(1, Math.round(ms / 1000))}s` : "";
   const state = live ? "Thinking…" : `Thought${took}`;
@@ -57,18 +69,41 @@ function* entries(
   tui: TUI,
   previewsByCall: ReadonlyMap<string, readonly unknown[]>,
 ): Generator<Entry> {
-  if (state.status === "connecting" && !state.rows.length) return;
+  if (
+    state.status === "connecting" &&
+    !state.rows.length &&
+    !state.notices.length &&
+    !state.error
+  )
+    return;
   const { finished, durations } = session.rowLifecycle;
   const waiting = new Map(
     state.approvals.map((a) => [a.context?.toolCallId, a.context?.diffs]),
   );
   const queued = new Set(state.queue.map((item) => item.clientMessageId));
+  const byIndex = new Map<number, Snapshot["notices"][number][]>();
+  for (const notice of state.notices) {
+    const index = Math.min(state.committed, notice.index);
+    const atIndex = byIndex.get(index);
+    if (atIndex) atIndex.push(notice);
+    else byIndex.set(index, [notice]);
+  }
   function* notices(index: number): Generator<Entry> {
-    for (const notice of state.notices) {
-      if (Math.min(state.committed, notice.index) !== index) continue;
-      const command = notice.input ? `${sanitizeLine(notice.input)}\n` : "";
-      const text = theme.accent(command) + theme.dim(sanitizeText(notice.text));
-      yield [`notice:${notice.id}`, [notice], () => note(text)];
+    const atIndex = byIndex.get(index);
+    if (!atIndex) return;
+    for (const [position, notice] of atIndex.entries()) {
+      if (isStatus(notice) && isStatus(atIndex[position + 1])) continue;
+      const text = sanitizeText(notice.text);
+      const make = () => {
+        if (notice.level === "warning")
+          return chatNotice(() => theme.warning(`Warning: ${text}`));
+        if (notice.input || notice.group) {
+          const command = notice.input ? `${sanitizeLine(notice.input)}\n` : "";
+          return note(theme.accent(command) + theme.dim(text));
+        }
+        return chatNotice(() => theme.faint(text));
+      };
+      yield [`notice:${notice.id}`, [notice], make];
     }
   }
   const rowEntry = (row: TranscriptRow, index: number): Entry | undefined => {
@@ -134,7 +169,7 @@ function* entries(
         } catch {
           /* Plain-text errors are already displayable. */
         }
-        return note(theme.warning(`⚠ ${sanitizeText(message)}`));
+        return chatNotice(() => theme.error(`Error: ${sanitizeText(message)}`));
       },
     ];
 }

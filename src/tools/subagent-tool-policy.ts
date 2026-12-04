@@ -39,8 +39,8 @@ export function applySubagentToolPolicy<T extends PolicyToolDefinition>(
   if (depth === 0) return registry;
   const scoped = new Map(registry);
   if (!canLaunchSubagentsAtDepth(depth)) {
-    scoped.delete("Task");
-    scoped.delete("Dispatch");
+    scoped.delete("Handoff");
+    scoped.delete("Agent");
   }
   return scoped;
 }
