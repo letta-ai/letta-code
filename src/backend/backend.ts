@@ -182,6 +182,7 @@ export interface BackendCapabilities {
   localModelCatalog: boolean;
   localMemfs: boolean;
   environmentRouting: boolean;
+  streamResume: boolean;
 }
 
 export interface AgentSecret {
@@ -374,6 +375,7 @@ interface APIBackendDeps {
 export class APIBackend implements Backend {
   get capabilities(): BackendCapabilities {
     return {
+      streamResume: true,
       remoteMemfs: true,
       serverSideToolManagement: true,
       serverSecrets: true,

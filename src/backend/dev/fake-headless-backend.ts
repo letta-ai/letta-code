@@ -188,6 +188,7 @@ const COMPLETED_RUN_LIMIT = 1024;
 const FAKE_HEADLESS_MODEL = "dev/fake-headless";
 
 export const HEADLESS_BACKEND_CAPABILITIES: BackendCapabilities = {
+  streamResume: false,
   remoteMemfs: false,
   serverSideToolManagement: false,
   serverSecrets: false,
@@ -899,6 +900,12 @@ export class HeadlessBackend implements Backend {
         } catch (error) {
           backend.failRun(runId, error);
           throw error;
+        } finally {
+          const run = backend.runs.get(runId);
+          if (run && !isTerminalRun(run)) {
+            backend.cancelUnobservedRun(runId);
+            stream.controller.abort();
+          }
         }
       },
     } as unknown as Stream<LettaStreamingResponse>;

@@ -114,6 +114,43 @@ describe("FakeHeadlessBackend", () => {
     expect(JSON.stringify(chunks)).toContain("pong");
   });
 
+  test("closing an in-progress stream cancels the run and frees the conversation", async () => {
+    const agentId = "agent-fake-headless";
+    const backend = new FakeHeadlessBackend(agentId);
+    const conversation = await backend.createConversation({
+      agent_id: agentId,
+    });
+    const body: ConversationMessageCreateBody = {
+      agent_id: agentId,
+      messages: [{ role: "user", content: "ping" }],
+    };
+    const stream = await backend.createConversationMessageStream(
+      conversation.id,
+      body,
+    );
+    const iterator = stream[Symbol.asyncIterator]();
+
+    expect((await iterator.next()).value?.message_type).toBe(
+      "assistant_message",
+    );
+    await iterator.return?.();
+
+    expect(stream.controller.signal.aborted).toBe(true);
+    expect((await backend.latestConversationRun(conversation.id))?.status).toBe(
+      "cancelled",
+    );
+    const nextStream = await backend.createConversationMessageStream(
+      conversation.id,
+      body,
+    );
+    expect(await collect(nextStream)).toContainEqual(
+      expect.objectContaining({
+        message_type: "stop_reason",
+        stop_reason: "end_turn",
+      }),
+    );
+  });
+
   test("scopes active runs by agent when two agents share a conversation id", async () => {
     const backend = new FakeHeadlessBackend("agent-a");
     const runs = (
