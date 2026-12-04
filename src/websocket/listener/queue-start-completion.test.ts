@@ -7,6 +7,7 @@ import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
 import { __testSetBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local/local-backend";
 import { settingsManager } from "@/settings-manager";
+import type { InputCommand } from "@/types/input-command";
 import type { WsProtocolMessage } from "@/types/protocol_v2";
 import {
   markListenerConnectionInitialized,
@@ -114,26 +115,28 @@ test("queued input cannot report completion before its first model request", asy
       agent_id: agent.id,
       conversation_id: conversation.id,
     });
+    const frame: InputCommand = {
+      type: "input",
+      request_id: "queue-start-input",
+      runtime: { agent_id: agent.id, conversation_id: conversation.id },
+      payload: {
+        kind: "create_message",
+        messages: [
+          {
+            role: "user",
+            content: "hello",
+            client_message_id: "cm-queue-start",
+          },
+        ],
+      },
+    };
     await routeInputFrame({
       runtime: listener,
       socket,
       connectionId: options.connectionId,
       opts: options,
-      parsed: {
-        type: "input",
-        request_id: "queue-start-input",
-        runtime: { agent_id: agent.id, conversation_id: conversation.id },
-        payload: {
-          kind: "create_message",
-          messages: [
-            {
-              role: "user",
-              content: "hello",
-              client_message_id: "cm-queue-start",
-            },
-          ],
-        },
-      },
+      parsed: frame,
+      frameBytes: Buffer.byteLength(JSON.stringify(frame)),
       processQueuedTurn: createConnectionTurnProcessor(listener),
       getOrCreateScopedRuntime,
       handleApprovalResponseInput: async () => false,

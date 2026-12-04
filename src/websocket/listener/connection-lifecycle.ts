@@ -6,6 +6,7 @@ import {
   getOrCreateProcessTransport,
   getSubscribedListenerConnections,
 } from "./connection";
+import { connectionOwners, moveOwnedQueueItems } from "./connection-owners";
 import {
   getOrCreateScopedRuntime,
   scheduleDurableQueueRestore,
@@ -85,7 +86,10 @@ export function cleanupListenerConnection(
   connectionId: ListenerConnectionId,
 ): void {
   revokeRecoveryClaims(runtime, connectionId);
-  for (const conversationRuntime of runtime.conversationRuntimes.values()) {
+  moveOwnedQueueItems(runtime, connectionId);
+  for (const conversationRuntime of connectionOwners(runtime)
+    .active.group(connectionId)
+    .keys()) {
     if (conversationRuntime.activeConnectionId === connectionId) {
       const closingConnection = runtime.connections.get(connectionId);
       const hasEligibleFailover = getSubscribedListenerConnections(runtime, {
@@ -114,17 +118,10 @@ export function cleanupListenerConnection(
         }
       }
     }
-    for (const [
-      itemId,
-      queuedMessage,
-    ] of conversationRuntime.queuedMessagesByItemId) {
-      if (queuedMessage.connectionId === connectionId) {
-        conversationRuntime.queuedMessagesByItemId.set(itemId, {
-          ...queuedMessage,
-          connectionId: undefined,
-        });
-      }
-    }
+  }
+  for (const conversationRuntime of connectionOwners(runtime)
+    .approvalsByConnection.get(connectionId)
+    ?.keys() ?? []) {
     rejectPendingApprovalResolversForConnection(
       conversationRuntime,
       connectionId,

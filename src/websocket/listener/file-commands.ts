@@ -5,7 +5,8 @@ import picomatch from "picomatch";
 import type WebSocket from "ws";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import { debugLog, debugWarn } from "@/utils/debug";
-import { readUtf8TextStrict, writeUtf8Text } from "@/utils/text-files";
+import { writeUtf8Text } from "@/utils/text-files";
+import { readFileReply } from "./file-reply";
 import { runGrepInFiles } from "./grep-in-files";
 import {
   isEditFileCommand,
@@ -81,8 +82,6 @@ const PROTECTED_HOME_NAMES = new Set([
 const MAX_SEARCH_VISITED_ENTRIES = 50_000;
 const MAX_TREE_ENTRIES = 5_000;
 const MAX_SEARCH_RESULTS = 200;
-
-const MAX_BASE64_READ_BYTES = 25 * 1024 * 1024;
 
 interface IgnoreConfig {
   nameMatchers: picomatch.Matcher[];
@@ -402,6 +401,7 @@ export function createFileCommandSession(params: {
 } {
   const { socket, safeSocketSend, runDetachedListenerTask } = params;
 
+  let activeReads = 0;
   const fileWatchers = new Map<
     string,
     { watcher: import("node:fs").FSWatcher; refCount: number }
@@ -680,37 +680,30 @@ export function createFileCommandSession(params: {
         `[Listen] Received read_file command: path=${parsed.path}, encoding=${encoding}, request_id=${parsed.request_id}`,
       );
       runDetachedListenerTask("read_file", async () => {
+        const admitted = activeReads < 2;
+        if (admitted) activeReads++;
         try {
-          let content: string;
-          if (encoding === "base64") {
-            const { stat } = await import("node:fs/promises");
-            const stats = await stat(parsed.path);
-            if (stats.size > MAX_BASE64_READ_BYTES) {
-              throw new Error(
-                `File too large for base64 read (max ${Math.floor(MAX_BASE64_READ_BYTES / (1024 * 1024))}MB)`,
-              );
-            }
-            const bytes = await readFile(parsed.path);
-            content = bytes.toString("base64");
-          } else {
-            content = await readUtf8TextStrict(parsed.path);
-          }
+          if (!admitted) throw new Error("File read capacity reached");
+          const content = await readFileReply(parsed.path, encoding);
           logFileCommand(
             `[Listen] read_file success: ${parsed.path} (${content.length} bytes, ${encoding})`,
           );
-          safeSocketSend(
-            socket,
-            {
-              type: "read_file_response",
-              request_id: parsed.request_id,
-              path: parsed.path,
-              content,
-              encoding,
-              success: true,
-            },
-            "listener_read_file_send_failed",
-            "listener_read_file",
-          );
+          if (
+            !safeSocketSend(
+              socket,
+              {
+                type: "read_file_response",
+                request_id: parsed.request_id,
+                path: parsed.path,
+                content,
+                encoding,
+                success: true,
+              },
+              "listener_read_file_send_failed",
+              "listener_read_file",
+            )
+          )
+            throw new Error("File reply exceeds the available wire budget");
         } catch (err) {
           trackListenerError(
             "listener_read_file_failed",
@@ -734,6 +727,8 @@ export function createFileCommandSession(params: {
             "listener_read_file_send_failed",
             "listener_read_file",
           );
+        } finally {
+          if (admitted) activeReads--;
         }
       });
       return true;
@@ -903,7 +898,10 @@ export function createFileCommandSession(params: {
           );
           if (result.replacements > 0) {
             try {
-              const contentAfter = await readUtf8TextStrict(parsed.file_path);
+              const contentAfter = await readFileReply(
+                parsed.file_path,
+                "utf8",
+              );
               safeSocketSend(
                 socket,
                 {

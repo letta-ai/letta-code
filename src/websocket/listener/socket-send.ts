@@ -1,6 +1,11 @@
 import WebSocket from "ws";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
-import { isDebugEnabled } from "@/utils/debug";
+import { WIRE_LIMITS } from "./outbound-scheduler";
+import {
+  encodeWireJson,
+  sendWirePayload,
+  type WireScope,
+} from "./wire-payload";
 
 export function safeSocketSend(
   socket: WebSocket,
@@ -9,16 +14,35 @@ export function safeSocketSend(
   context: string,
 ): boolean {
   if (socket.readyState !== WebSocket.OPEN) return false;
-  try {
-    const serialized =
-      typeof payload === "string" ? payload : JSON.stringify(payload);
-    socket.send(serialized);
-    return true;
-  } catch (error) {
+  const onError = (error: unknown) =>
     trackBoundaryError({ errorType, error, context });
-    if (isDebugEnabled()) {
-      console.error(`[Listen] ${context} send failed:`, error);
+  try {
+    if (typeof payload === "string") {
+      if (Buffer.byteLength(payload) > WIRE_LIMITS.SCOPE_BYTES)
+        throw new Error("Outbound frame exceeds the wire byte budget");
+      payload = JSON.parse(payload);
     }
+    if (!payload || typeof payload !== "object" || Array.isArray(payload))
+      throw new Error("Expected a listener protocol object");
+    const message = payload as {
+      runtime?: WireScope;
+      type?: string;
+      accepted?: boolean;
+      success?: boolean;
+    } | null;
+    return sendWirePayload(
+      socket,
+      encodeWireJson(payload),
+      message?.type ?? context,
+      {
+        scope: message?.runtime,
+        onError,
+        disconnectOnOverflow: true,
+        failure: message?.accepted === false || message?.success === false,
+      },
+    ).accepted;
+  } catch (error) {
+    onError(error);
     return false;
   }
 }

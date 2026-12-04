@@ -1,7 +1,7 @@
-import { formatTaskLaunch, launchSubagent, type task } from "./task";
+import { formatTaskLaunch, launchSubagent } from "./task";
 
 export async function dispatch(
-  args: Parameters<typeof task>[0] & { timeout_seconds?: unknown },
+  args: Parameters<typeof launchSubagent>[0] & { timeout_seconds?: unknown },
 ): Promise<string | { content: string; status: "error" }> {
   const {
     timeout_seconds = 120,

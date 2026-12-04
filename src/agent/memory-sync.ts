@@ -23,6 +23,7 @@ import {
 } from "@/agent/memory-git";
 import {
   abortUnfinishedLiveOperationPreservingEdits,
+  getPrimaryMemoryBranchBlocker,
   tryRevParse,
 } from "@/agent/memory-live-abort";
 import { claimMemoryOperation } from "@/agent/memory-operation";
@@ -32,6 +33,10 @@ import {
   launchMemoryRepair,
   type MemoryRepairKind,
 } from "@/agent/memory-repair";
+import {
+  reportMemorySyncFailure,
+  summarizeMemorySyncFailure,
+} from "@/agent/memory-sync-summary";
 import {
   cleanupMemoryWorktree,
   createReflectionMemoryWorktreeUnlocked,
@@ -312,7 +317,10 @@ export async function syncMemoryRepo(
     }
 
     await abortUnfinishedLiveOperationPreservingEdits(repoDir);
-
+    if (!repository) {
+      const summary = await getPrimaryMemoryBranchBlocker(repoDir);
+      if (summary) return { ...base, status: "blocked", summary };
+    }
     if (fetchFirst) {
       await sweepAbandonedMemoryWorktrees(repoDir).catch(() => 0);
       const fetched = await fetchOriginMain(
@@ -853,7 +861,9 @@ export async function syncAttachedAgentRepositories(
       mounted: 0,
       skipped: 0,
       failed: 1,
-      summaries: [`Failed to list attached repositories: ${message}`],
+      summaries: [
+        `Failed to list attached repositories: ${summarizeMemorySyncFailure(message)}`,
+      ],
     };
   }
 
@@ -881,10 +891,8 @@ export async function syncAttachedAgentRepositories(
         result.reason instanceof Error
           ? result.reason.message
           : String(result.reason);
-      summaries.push(`${repository.name}: failed: ${message}`);
-      debugWarn(
-        "memfs-git",
-        `Failed to sync attached repository ${repository.name}: ${message}`,
+      summaries.push(
+        reportMemorySyncFailure(`${repository.name}: failed`, message),
       );
     }
   }
@@ -957,10 +965,9 @@ export async function pullMemory(
   options: PullMemoryOptions = {},
 ): Promise<{ updated: boolean; summary: string }> {
   startAttachedAgentRepositories(agentId);
-  const dir = getMemoryRepoDir(agentId);
   const result = await syncMemoryRepo({
     agentId,
-    repoDir: dir,
+    repoDir: getMemoryRepoDir(agentId),
     fetchFirst: true,
     allowRepair: false,
     waitForLock: true,
@@ -982,8 +989,7 @@ export async function pullMemory(
     return { updated: false, summary: result.summary };
   }
 
-  const failureSummary = `Pull failed: ${result.summary}\nHint: verify remote and auth:\n- git -C ${dir} remote -v\n- git -C ${dir} config --get-regexp '^credential\\..*\\.helper$'`;
-  debugWarn("memfs-git", `Pull failed: ${result.summary}`);
+  const failureSummary = reportMemorySyncFailure("Pull failed", result.summary);
   if (options.throwOnFailure) {
     throw new Error(failureSummary);
   }

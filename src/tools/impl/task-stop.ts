@@ -12,6 +12,7 @@ import {
   type BackgroundTask,
   backgroundProcesses,
   backgroundTasks,
+  notifyBackgroundProcessStateChanged,
   scheduleBackgroundTaskCleanup,
 } from "./process_manager.js";
 import {
@@ -196,6 +197,7 @@ export async function task_stop(
         remoteExternalStopped ? REMOTE_EXTERNAL_WORKER_STOPPED : undefined,
       );
       task.error = "Aborted by user";
+      notifyBackgroundProcessStateChanged(task.runtimeScope);
       try {
         if (!task.completion && (task.remote || external || initialStop))
           throw new Error("Subagent process exit cannot be confirmed");

@@ -114,7 +114,7 @@ afterEach(async () => {
 });
 
 test(
-  "a recovery fetch hung after reconnect closes the socket and retries",
+  "a hung scope recovery leaves the replacement socket ready",
   async () => {
     const logs: string[] = [];
     const requests: string[] = [];
@@ -175,13 +175,16 @@ test(
         () => readyCount === 2,
         "listener never became ready after a stalled reconnect",
       );
-      expect(requests).toContain("GET /v1/conversations/conv-1");
-      expect(logs).toContain(
+      await waitFor(
+        () => requests.includes("GET /v1/conversations/conv-1"),
+        "background recovery never visited the dormant scope",
+      );
+      await Bun.sleep(150);
+      expect(logs).not.toContain(
         "Listener startup did not finish within 100ms; reconnecting",
       );
-      expect(serverSockets).toHaveLength(3);
-      expect(serverSockets[1]?.readyState).toBe(WebSocket.CLOSED);
-      expect(serverSockets[2]?.readyState).toBe(WebSocket.OPEN);
+      expect(serverSockets).toHaveLength(2);
+      expect(serverSockets[1]?.readyState).toBe(WebSocket.OPEN);
       expect(onError).not.toHaveBeenCalled();
     } finally {
       stopListenerClient();
