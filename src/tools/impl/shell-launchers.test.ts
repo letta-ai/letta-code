@@ -1,4 +1,5 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -40,5 +41,32 @@ test("Windows shell lookup coalesces without sharing arguments and follows quote
     expect(await lookup("removed")).toEqual(["fallback", "removed"]);
   } finally {
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Windows shell lookup does not cache a miss when a new launcher can share the directory timestamp", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "shell-path-"));
+  const launcher = join(dir, "shell.CMD");
+  const lookup = () =>
+    selectAvailableShellLauncher(
+      [["shell", "-c"]],
+      { PATH: dir, PATHEXT: ".CMD" },
+      "win32",
+    );
+  const info = await fs.stat(dir, { bigint: true });
+  const modifiedAt = Number(info.ctimeMs);
+  const directoryStat = spyOn(fs, "stat")
+    .mockResolvedValueOnce(info)
+    .mockResolvedValueOnce(info);
+  const clock = spyOn(Date, "now").mockReturnValue(modifiedAt);
+  try {
+    expect(await lookup()).toEqual(["shell", "-c"]);
+    await writeFile(launcher, "");
+    clock.mockReturnValue(modifiedAt + 5_000);
+    expect(await lookup()).toEqual([launcher, "-c"]);
+  } finally {
+    clock.mockRestore();
+    directoryStat.mockRestore();
+    await rm(dir, { recursive: true, force: true });
   }
 });

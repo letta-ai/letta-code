@@ -213,6 +213,7 @@ async function shellCandidateExists(candidate: string): Promise<boolean> {
   }
 }
 
+const DIRECTORY_TIMESTAMP_WINDOW_NS = 2_000_000_000n;
 const cachedShellNames = new Map<string, { stamp: string; name?: string }>();
 const pendingShellPaths = new Map<string, Promise<string | null>>();
 
@@ -231,14 +232,17 @@ async function findWindowsShell(
       names.push(executable + extension);
     }
   }
+  const cacheBefore =
+    BigInt(Date.now()) * 1_000_000n - DIRECTORY_TIMESTAMP_WINDOW_NS;
   for (const dir of directories) {
     if (!dir) continue;
     signal.throwIfAborted();
     const key = JSON.stringify([resolve(dir), names]);
     const info = await stat(dir, { bigint: true }).catch(() => null);
     const stamp =
-      info &&
-      [info.dev, info.ino, info.mode, info.mtimeNs, info.ctimeNs].join(":");
+      info && info.mtimeNs < cacheBefore && info.ctimeNs < cacheBefore
+        ? [info.dev, info.ino, info.mode, info.mtimeNs, info.ctimeNs].join(":")
+        : null;
     const cached = cachedShellNames.get(key);
     if (stamp && cached?.stamp === stamp) {
       if (cached.name) return join(dir, cached.name);
