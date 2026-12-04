@@ -90,6 +90,29 @@ describe("outbound wire queue", () => {
     expect(getOutboundQueueStats(transport).queuedFrames).toBe(0);
   });
 
+  test("backlogged file replies share bounded credit and leave ordinary frames writable", () => {
+    const { transport } = makeLocalTransport();
+    const fileReply = frame("read_file_response", "critical", {
+      control: true,
+      bytes: OUTBOUND_QUEUE_LIMITS.BASE64_REPLY_BYTES,
+      ready: new Promise<void>(() => {}),
+    });
+    const first = enqueueOutboundFrame(transport, fileReply);
+    expect(first.accepted).toBe(true);
+    expect(enqueueOutboundFrame(transport, fileReply).accepted).toBe(false);
+    expect(
+      enqueueOutboundFrame(transport, frame("status", "status")).accepted,
+    ).toBe(true);
+    expect(getOutboundQueueStats(transport).queuedBytes).toBe(
+      OUTBOUND_QUEUE_LIMITS.BASE64_REPLY_BYTES + 1,
+    );
+    first.cancel();
+    expect(getOutboundQueueStats(transport).queuedBytes).toBe(0);
+    const next = enqueueOutboundFrame(transport, fileReply);
+    expect(next.accepted).toBe(true);
+    next.cancel();
+  });
+
   test("a terminal snapshot cannot overtake the failure it follows", () => {
     const { transport, sent, raw } = makeLocalTransport({
       bufferedAmount: OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES,

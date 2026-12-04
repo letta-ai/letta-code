@@ -14,6 +14,7 @@ import {
   createScriptToolScope,
   resolveScriptParentAgentId,
 } from "@/tools/script-tool-scope";
+import { retainToolContext } from "@/tools/tool-context-retention";
 import {
   finishWorkflowExecution,
   getWorkflowExecution,
@@ -608,6 +609,7 @@ export async function workflow(
       appendToOutputFile(outputFile, `${line}\n`);
     },
   })
+    .finally(retainToolContext(getRuntimeContext()?.toolContextId))
     .then(
       (run) => finish({ run }),
       (error: unknown) =>

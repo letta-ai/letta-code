@@ -329,6 +329,7 @@ export function emitProtocolV2Message(
     ready?: Promise<boolean | void>;
     claim?: () => boolean;
     resyncNotice?: boolean;
+    displayEcho?: boolean;
   },
 ): OutboundMessageDelivery {
   const listener = getListenerRuntime(runtime);
@@ -357,6 +358,10 @@ export function emitProtocolV2Message(
   };
   if (!envelope?.claim && !envelope?.ready) observe();
   const frameClass = classifyOutboundFrame(message);
+  const resyncOnOverflow =
+    frameClass === "critical" &&
+    !envelope?.resyncNotice &&
+    !envelope?.displayEcho;
   const failScope = (
     reason: "capacity" | "gate",
     connection?: ListenerConnectionState | null,
@@ -388,8 +393,7 @@ export function emitProtocolV2Message(
   } catch (error) {
     debugWarn("Listen V2", `Cannot encode ${message.type}`, error);
     for (const { connection } of targets) {
-      if (frameClass === "critical" && !envelope?.resyncNotice)
-        failScope("capacity", connection);
+      if (resyncOnOverflow) failScope("capacity", connection);
       receipts.push({
         connectionId: connection?.id ?? null,
         generation: connection ?? undefined,
@@ -441,10 +445,9 @@ export function emitProtocolV2Message(
       onGateRejected: envelope?.ready
         ? () => failScope("gate", connection)
         : undefined,
-      onOverflow:
-        frameClass === "critical" && !envelope?.resyncNotice
-          ? () => failScope("capacity", connection)
-          : undefined,
+      onOverflow: resyncOnOverflow
+        ? () => failScope("capacity", connection)
+        : undefined,
       onSendError: (error) => {
         debugWarn("Listen V2", `Failed to emit ${message.type}`, error);
         safeEmitWsEvent("send", "lifecycle", {
@@ -575,25 +578,31 @@ export function emitDequeuedUserMessage(
     payload.otid ??= payload.client_message_id ?? crypto.randomUUID();
     const otid = payload.otid;
 
-    emitCanonicalMessageDelta(
+    emitProtocolV2Message(
       socket,
       runtime,
       {
-        type: "message",
-        id: `user-msg-${crypto.randomUUID()}`,
-        date: new Date().toISOString(),
-        message_type: "user_message",
-        content,
-        otid,
-        created_by_id:
-          payload.attribution === undefined
-            ? incoming.actingUserId
-            : payload.attribution.acting_user_id,
-      } as StreamDelta,
+        type: "stream_delta",
+        delta: {
+          type: "message",
+          id: `user-msg-${crypto.randomUUID()}`,
+          date: new Date().toISOString(),
+          message_type: "user_message",
+          content,
+          otid,
+          created_by_id:
+            payload.attribution === undefined
+              ? incoming.actingUserId
+              : payload.attribution.acting_user_id,
+        } as StreamDelta,
+      },
       {
         agent_id: incoming.agentId,
         conversation_id: incoming.conversationId,
       },
+      TO_SUBSCRIBERS,
+      true,
+      { displayEcho: true },
     );
   }
 }

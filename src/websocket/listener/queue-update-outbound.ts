@@ -1,6 +1,8 @@
 import type { QueueMessage, QueueUpdateMessage } from "@/types/protocol_v2";
 import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
 import { TO_SUBSCRIBERS } from "./connection";
+import { boundedDisplayContent } from "./dequeued-display-content";
+import { WIRE_LIMITS } from "./outbound-scheduler";
 import { emitProtocolV2Message } from "./protocol-outbound";
 import { getConversationRuntime, getConversationRuntimeKey } from "./runtime";
 import {
@@ -94,12 +96,18 @@ export function buildQueueSnapshot(
     resolveScopedAgentId(listener, scope),
     resolveScopedConversationId(listener, scope),
   );
-  return (conversationRuntime?.queueRuntime.items ?? []).map((item) => ({
+  const items = conversationRuntime?.queueRuntime.items ?? [];
+  const contentBudget =
+    WIRE_LIMITS.SCOPE_BYTES / (2 * Math.max(1, items.length));
+  return items.map((item) => ({
     id: item.id,
     client_message_id: item.clientMessageId ?? `cm-${item.id}`,
     kind: item.kind,
     source: item.source,
-    content: item.kind === "message" ? item.content : item.text,
+    content: boundedDisplayContent(
+      item.kind === "message" ? item.content : item.text,
+      contentBudget,
+    ),
     enqueued_at: new Date(item.enqueuedAt).toISOString(),
     ...(item.paused ? { paused: true } : {}),
   }));

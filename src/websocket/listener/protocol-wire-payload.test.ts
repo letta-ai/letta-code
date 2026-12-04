@@ -28,6 +28,7 @@ import {
   OUTBOUND_QUEUE_LIMITS,
 } from "./outbound-wire";
 import {
+  emitDequeuedUserMessage,
   emitDeviceStatusUpdateIfChanged,
   emitProtocolV2Message,
 } from "./protocol-outbound";
@@ -40,6 +41,8 @@ import {
   prepareTurnFinished,
   replayPendingTurnFinishedToConnection,
 } from "./turn-finished-replay";
+
+import { wireScopeKey } from "./wire-payload";
 
 const id = "conn-owner";
 const scope = { agent_id: "agent-a", conversation_id: "conv-a" };
@@ -113,6 +116,40 @@ function socketPair(split: boolean, listener = createRuntime()) {
     events,
   };
 }
+
+test("a backlogged display echo cannot abort the turn that owns the input", () => {
+  const { owner, control, events } = socketPair(false);
+  const lease = owner.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: process.cwd(),
+  });
+  const backlog = enqueueOutboundFrame(control, {
+    typeLabel: "backlog",
+    frameClass: "critical",
+    scope: wireScopeKey(scope),
+    bytes: OUTBOUND_QUEUE_LIMITS.SCOPE_BYTES,
+    ready: new Promise<void>(() => {}),
+    build: () => null,
+  });
+  try {
+    expect(backlog.accepted).toBe(true);
+    emitDequeuedUserMessage(
+      control,
+      owner,
+      {
+        type: "message",
+        agentId: scope.agent_id,
+        conversationId: scope.conversation_id,
+        messages: [{ role: "user", content: "x".repeat(5 * 1024 * 1024) }],
+      },
+      { batchId: "large", items: [], mergedCount: 1, queueLenAfter: 0 },
+    );
+  } finally {
+    backlog.cancel();
+  }
+  expect(events).toHaveLength(0);
+  expect(lease.signal.aborted).toBe(false);
+});
 
 test.each([false, true])(
   "gated delivery preserves claims and sequence across physical writers (split=%s)",
