@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import {
   resolveExternalCodingAgentSkillRoots,
   stageExternalSkillWorkspaces,
@@ -73,7 +74,9 @@ test.each([
       {},
       "claude-code",
     );
-    expect(roots.filter((root) => root.startsWith("/root/workspace/"))).toEqual(
+    expect(
+      roots.filter((root) => root !== getSharedBuiltinSkillsDir()),
+    ).toEqual(
       visible.flatMap((repo) => [
         `/root/workspace/${repo}/.claude/skills`,
         `/root/workspace/${repo}/.agents/skills`,
