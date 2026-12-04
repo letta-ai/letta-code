@@ -6,6 +6,7 @@ import {
   mkdtemp,
   readdir,
   readFile,
+  realpath,
   rm,
   symlink,
   writeFile,
@@ -29,6 +30,7 @@ import {
   legacyStores,
 } from "@/websocket/listener/state/legacy-fences";
 import { openListenerNamespace } from "@/websocket/listener/state/legacy-import";
+import * as formatFiles from "@/websocket/listener/state/listener-format";
 import {
   type ListenerNamespace,
   listenerNamespace,
@@ -40,7 +42,6 @@ import { digest } from "@/websocket/listener/state/state-files";
 import { journalTurnScope } from "@/websocket/listener/state/turn-scope";
 import { createTurnFinishedStore } from "@/websocket/listener/turn-finished-replay";
 import { putTerminal } from "@/websocket/listener/turn-finished-rules";
-import * as formatFiles from "./listener-format";
 
 const run = promisify(execFile);
 const serverUrl = "https://listener.example.com";
@@ -699,7 +700,7 @@ test("a retried terminal merge uses the live ACKs and preserves both files on an
   );
   const [name] = await readdir(ns.terminals);
   if (!name) throw new Error("Missing terminal file");
-  const target = join(ns.terminals, name);
+  const target = join(await realpath(ns.terminals), name);
   await (await openListenerNamespace(options))?.close();
   const live = {
     agentId: scope[0],
