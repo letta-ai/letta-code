@@ -227,7 +227,7 @@ async function handleIncomingMessageInner(
       turnLease,
       onStatusChange,
       connectionId,
-      resolveClientMessageIds: () => turnCorrelation.clientMessageIds,
+      resolveClientMessageIds: turnCorrelation.resolveClientMessageIds,
     });
     if (setup.kind === "interrupted" || setup.kind === "cancelled") {
       finishTurn({

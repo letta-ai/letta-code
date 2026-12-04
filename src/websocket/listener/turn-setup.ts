@@ -458,6 +458,10 @@ export async function prepareListenerTurn(params: {
     ),
     modEvents: createListenerModEvents(modAdapters),
   });
+  runtime.turnLifecycle.ownToolExecutionContext(
+    turnLease,
+    preparedToolContext.preparedToolContext.contextId,
+  );
   if (isInterrupted()) {
     return { kind: "interrupted" };
   }

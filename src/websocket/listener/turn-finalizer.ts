@@ -97,7 +97,8 @@ export function createTurnFinalizer(params: {
           ? {
               errorNotice: {
                 ...options.errorNotice,
-                clientMessageIds: params.turnCorrelation.clientMessageIds,
+                clientMessageIds:
+                  params.turnCorrelation.resolveClientMessageIds(),
               },
             }
           : {}),
