@@ -22,13 +22,18 @@ import {
 const FAST_PROMPT =
   "This is a test. Do not call any tools. Just respond with the word OK and nothing else.";
 
+interface BackgroundExpectation {
+  toolName: string;
+  resultCount: number;
+  isComplete: (objects: object[]) => boolean;
+}
+
 async function runBidirectionalOnce(
   inputs: string[],
   extraArgs: string[] = [],
   timeoutMs = 180000,
   extraEnv: NodeJS.ProcessEnv = {},
-  backgroundResults = 0,
-  isBackgroundComplete: (objects: object[]) => boolean = () => true,
+  background?: BackgroundExpectation,
 ): Promise<object[]> {
   return new Promise((resolve, reject) => {
     const proc = spawn(
@@ -71,7 +76,8 @@ async function runBidirectionalOnce(
       }
     });
     const expectedUserResults =
-      inputTypes.filter((t) => t === "user").length + backgroundResults;
+      inputTypes.filter((t) => t === "user").length +
+      (background?.resultCount ?? 0);
     const expectedControlResponses = inputTypes.filter(
       (t) => t === "control_request",
     ).length;
@@ -95,7 +101,7 @@ async function runBidirectionalOnce(
         allInputsSent &&
         allUserResultsDone &&
         allControlResponsesDone &&
-        isBackgroundComplete(objects)
+        (background?.isComplete(objects) ?? true)
       ) {
         closing = true;
         setTimeout(() => proc.stdin?.end(), 500);
@@ -105,11 +111,21 @@ async function runBidirectionalOnce(
     const processLine = (line: string) => {
       if (!line.trim()) return;
       try {
-        const obj = JSON.parse(line);
+        const obj: WireMessage = JSON.parse(line);
         objects.push(obj);
 
         if (obj.type === "system" && obj.subtype === "init" && !initReceived) {
           initReceived = true;
+          if (background && !obj.tools.includes(background.toolName)) {
+            closing = true;
+            proc.kill();
+            reject(
+              new Error(
+                `Expected ${background.toolName} in the headless init tools. Received ${JSON.stringify(obj.tools)}.`,
+              ),
+            );
+            return;
+          }
           sendNextInput();
         }
 
@@ -164,7 +180,7 @@ async function runBidirectionalOnce(
 
       const gotExpectedResults =
         userResultsReceived >= expectedUserResults &&
-        isBackgroundComplete(objects) &&
+        (background?.isComplete(objects) ?? true) &&
         controlResponsesReceived >= expectedControlResponses &&
         (!hasInvalidInput || errorResponsesReceived > 0);
 
@@ -260,8 +276,7 @@ async function runBidirectionalWithRetry(
   timeoutMs = 180000,
   retryOnTimeouts = 1,
   extraEnv: NodeJS.ProcessEnv = {},
-  backgroundResults = 0,
-  isBackgroundComplete: (objects: object[]) => boolean = () => true,
+  background?: BackgroundExpectation,
 ): Promise<object[]> {
   let attempt = 0;
   const failedAttempts: Array<{ attempt: number; message: string }> = [];
@@ -272,8 +287,7 @@ async function runBidirectionalWithRetry(
         extraArgs,
         timeoutMs,
         extraEnv,
-        backgroundResults,
-        isBackgroundComplete,
+        background,
       );
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
@@ -646,19 +660,22 @@ describe("input-format stream-json", () => {
               },
             }),
           ],
-          ["--tools", "Task", "--base-tools", "none"],
+          ["--tools", "Agent", "--base-tools", "none"],
           240000,
           1,
           { USER_CWD: fixture.rootDir },
-          1,
-          (messages) =>
-            messages.some((message) => {
-              const result = message as Partial<ResultMessage>;
-              return (
-                result.type === "result" &&
-                result.result?.includes(fixture.expectedReport) === true
-              );
-            }),
+          {
+            toolName: "Agent",
+            resultCount: 1,
+            isComplete: (messages) =>
+              messages.some((message) => {
+                const result = message as Partial<ResultMessage>;
+                return (
+                  result.type === "result" &&
+                  result.result?.includes(fixture.expectedReport) === true
+                );
+              }),
+          },
         )) as WireMessage[];
 
         const results = objects.filter(

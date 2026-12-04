@@ -56,7 +56,7 @@ import {
   emitProtocolV2Message,
   emitRuntimeStateUpdates,
 } from "./protocol-outbound";
-import { consumeQueuedTurn } from "./queue";
+import { consumeQueuedTurn, prepareCommittedQueuedTurn } from "./queue";
 import {
   createRecoveredApprovalEffectBoundary,
   recoveredApprovalFailureResults,
@@ -794,7 +794,9 @@ export async function handleApprovalStop(params: {
   const consumedQueuedTurn =
     params.allowQueuedContinuation === false
       ? null
-      : consumeQueuedTurn(runtime);
+      : runtime.listener.acceptedInputDispositionLedger?.journal
+        ? (await prepareCommittedQueuedTurn(runtime))(!shouldInterrupt())
+        : consumeQueuedTurn(runtime);
   if (consumedQueuedTurn) {
     const { dequeuedBatch, queuedTurn } = consumedQueuedTurn;
     await params.onConsumeQueuedTurn?.(queuedTurn);

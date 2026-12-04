@@ -213,6 +213,11 @@ export async function replaySubscribedConnectionState(
       !connection.cancellation.signal.aborted);
   if (!isCurrent()) return;
   if (connection) {
+    if (listener.acceptedInputDispositionLedger?.journal)
+      listener.promotePreparedInputTerminals?.({
+        agentId: runtime.agentId,
+        conversationId: runtime.conversationId,
+      });
     replayPendingApprovalRequestsToConnection(
       runtime,
       connection.id,

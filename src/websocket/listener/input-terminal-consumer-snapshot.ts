@@ -22,11 +22,11 @@ export function snapshotInputTerminalConsumers(
   ];
   const ledger = getLedger(runtime.listener);
   const collect = (
-    entries: ReadonlyMap<string, AcceptedInputDispositionEntry>,
+    lookup: (key: string) => AcceptedInputDispositionEntry | undefined,
   ) => {
     const consumers = new Set(initial);
     for (const key of keys) {
-      const entry = entries.get(key);
+      const entry = lookup(key);
       for (const consumerId of entry?.queuedInput?.incoming
         .terminalConsumerIds ?? []) {
         consumers.add(consumerId);
@@ -34,12 +34,16 @@ export function snapshotInputTerminalConsumers(
     }
     return [...consumers];
   };
-  if (!ledger.persistentPath) return collect(ledger.entries);
-  return durableTransaction(ledger.persistentPath, (store) => {
-    syncMemoryFromDurable(ledger, store);
-    return {
-      result: collect(new Map(Object.entries(store.entries))),
-      changed: false,
-    };
-  });
+  if (!ledger.persistentPath) return collect((key) => ledger.entries.get(key));
+  return durableTransaction(
+    ledger,
+    (store) => {
+      syncMemoryFromDurable(ledger, store);
+      return {
+        result: collect((key) => store.entries[key]),
+        changed: false,
+      };
+    },
+    runtime.key,
+  );
 }

@@ -104,8 +104,8 @@ export async function restoreConnectionStartup(
         ? "_ws_open"
         : "_local_open",
   });
-  runtime.promotePreparedInputTerminals = () =>
-    promotePreparedInputTerminalsSafely(runtime);
+  runtime.promotePreparedInputTerminals = (scope) =>
+    promotePreparedInputTerminalsSafely(runtime, scope);
   const restoreQueuedInputs =
     options.restoreDurableQueuedInputs ?? restoreDurableQueuedInputs;
   runtime.restoreDurableQueuedInputs = () =>

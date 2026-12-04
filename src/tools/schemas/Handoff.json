@@ -11,35 +11,28 @@
     },
     "harness": {
       "type": "string",
-      "enum": [
-        "letta",
-        "claude-code",
-        "codex",
-        "cursor",
-        "opencode",
-        "antigravity"
-      ],
-      "description": "Use letta for a Letta Code worker or choose a listed coding CLI installed on the selected computer."
+      "enum": ["claude-code", "codex", "cursor", "opencode", "antigravity"],
+      "description": "Choose a listed coding CLI installed on the selected computer."
     },
     "fork_context": {
       "type": "boolean",
-      "description": "Defaults to true for new workers. A Letta fork shares this agent’s memory. Set false for a fresh session without this conversation. Omit when targeting an existing agent or conversation."
+      "description": "Defaults to true. Set false to start without this conversation’s context."
     },
     "model": {
       "type": "string",
-      "description": "Optional except for new cursor sessions, which require a Cursor model ID (list IDs with `letta model list --worker cursor`). When omitted, Letta subagents inherit the parent's model and other harnesses use their own default model."
+      "description": "Optional except for new cursor sessions, which require a Cursor model ID (list IDs with `letta model list --worker cursor`). Other harnesses use their own default model when omitted."
     },
     "reasoning_effort": {
       "type": "string",
-      "description": "Reasoning level passed to the chosen harness (for example, high). When omitted, the harness uses its default or inherits the parent's level."
+      "description": "Reasoning level passed to the selected harness (for example, high)."
     },
     "agent_id": {
       "type": "string",
-      "description": "Start a new conversation with an existing agent."
+      "description": "Reserved for compatibility. Use SendAgentMessage with the Agent ID from the launch receipt to continue an external session."
     },
     "conversation_id": {
       "type": "string",
-      "description": "Resume an existing conversation by ID."
+      "description": "Reserved for compatibility. Use SendAgentMessage with the Agent ID from the launch receipt to continue an external session."
     },
     "computer": {
       "type": "string",
@@ -76,7 +69,10 @@
         },
         "servers": {
           "type": "array",
-          "items": { "type": "string", "minLength": 1 },
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
           "description": "Optional exact subset of parent MCP server names to advertise. Requires inherit: true."
         }
       },

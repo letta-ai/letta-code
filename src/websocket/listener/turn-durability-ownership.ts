@@ -1,14 +1,21 @@
 import { randomUUID } from "node:crypto";
 import type { ApprovalResult } from "@/agent/approval-execution";
+import { retireMcpOriginatorTokensOnOriginSwap } from "@/agent/mcp-originator-tokens";
+import { rebindTurnToolContextMcpOriginator } from "@/tools/execution-context-mcp-originator";
 import {
   type recordListenerWork,
   recordListenerWorkRetriably,
 } from "./interrupted-turn-record";
+import { getEffectiveMcpOriginatorId } from "./mcp-originator-scope";
 import type {
   ConversationRuntime,
   IncomingMessage,
   InputIdentity,
 } from "./types";
+
+type OwnershipEvidenceWriter = (
+  ...args: Parameters<typeof recordListenerWork>
+) => unknown;
 
 export type TurnContinuationMetadata = {
   lastExecutionResults: ApprovalResult[] | null;
@@ -22,9 +29,7 @@ export async function checkpointTurnInputOwnership(
   expectedRevision?: string,
   actingUserId?: string,
   recoveryLineageId?: string,
-  recoveryEvidenceWriter?: (
-    ...args: Parameters<typeof recordListenerWork>
-  ) => unknown | Promise<unknown>,
+  recoveryEvidenceWriter?: OwnershipEvidenceWriter,
 ): Promise<string | undefined> {
   const update = {
     durableInputIdentities: [...ownership.durableInputIdentities],
@@ -114,6 +119,59 @@ export function createTurnDurabilityOwnership() {
         lastExecutingToolCallIds: [...executingToolCallIds],
         lastNeedsUserInputToolCallIds: [...needsUserInputToolCallIds],
       };
+    },
+  };
+}
+
+type OriginCarrying = Pick<
+  IncomingMessage,
+  "mcpOriginatorSuperRunId" | "mcpOriginatorTokenPresent"
+>;
+
+export function applyTurnOriginSwap(
+  parkedInput: OriginCarrying,
+  consumedTurn: OriginCarrying,
+  turnToolContextId: string | null,
+): void {
+  retireMcpOriginatorTokensOnOriginSwap(
+    parkedInput.mcpOriginatorSuperRunId,
+    consumedTurn.mcpOriginatorSuperRunId,
+  );
+  rebindTurnToolContextMcpOriginator(
+    turnToolContextId,
+    getEffectiveMcpOriginatorId(consumedTurn),
+  );
+}
+
+export function createQueuedTurnConsumer(params: {
+  parkedInput: IncomingMessage;
+  turnToolContextId: string | null;
+  runtime: ConversationRuntime;
+  ownership: ReturnType<typeof createTurnDurabilityOwnership>;
+  interruptedRevisionRef: { current: string | undefined };
+  recoveryLineageId?: string;
+  recoveryEvidenceWriter?: OwnershipEvidenceWriter;
+}) {
+  return {
+    allowQueuedContinuation: params.parkedInput.messages.some(
+      (message) => "content" in message,
+    ),
+    onConsumeQueuedTurn: async (queuedTurn: IncomingMessage) => {
+      applyTurnOriginSwap(
+        params.parkedInput,
+        queuedTurn,
+        params.turnToolContextId,
+      );
+      params.ownership.recordInput(queuedTurn, queuedTurn.actingUserId ?? null);
+      params.interruptedRevisionRef.current =
+        await checkpointTurnInputOwnership(
+          params.runtime,
+          params.ownership,
+          params.interruptedRevisionRef.current,
+          queuedTurn.actingUserId,
+          params.recoveryLineageId,
+          params.recoveryEvidenceWriter,
+        );
     },
   };
 }

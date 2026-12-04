@@ -4,7 +4,10 @@ import { runWithRuntimeContext } from "@/runtime-context";
 import { autoBackgroundExternalTool } from "@/tools/external-tool-background";
 import { appendToOutputFile } from "@/tools/impl/process_manager";
 import { scrubAmbientSecrets } from "@/tools/secret-substitution";
-import { getServerToolName } from "@/tools/tool-name-mapping";
+import {
+  getInternalToolName,
+  getServerToolName,
+} from "@/tools/tool-name-mapping";
 
 const FOREGROUND_TOOLS = new Set([
   "Edit",
@@ -101,7 +104,7 @@ export function autoBackgroundClientTool<
   if (SELF_BACKGROUNDING_TOOLS.has(name)) return pending;
   return runWithRuntimeContext(options.runtimeScope ?? {}, () =>
     autoBackgroundExternalTool(
-      getServerToolName(name),
+      getServerToolName(getInternalToolName(name)),
       { autoBackground: true },
       pending,
       {

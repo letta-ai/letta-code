@@ -10,8 +10,6 @@ import {
   updateSubagent,
 } from "@/agent/subagent-state.js";
 import {
-  clearSubagentConfigCache,
-  discoverSubagents,
   getAllSubagentConfigs,
   type SubagentConfig,
   type SubagentMemoryScope,
@@ -53,6 +51,7 @@ import {
 import {
   classifyExternalCodingAgentStartupError,
   createExternalCodingAgentConfig,
+  isExternalCodingAgentType,
   resolveExternalCodingAgentMcpReminder,
   runExternalCodingAgent,
   validateExternalCodingAgentMcpOptions,
@@ -82,7 +81,6 @@ import {
   listSubagentTypes,
   preparedConversationConfig,
   resolveTaskAgentSelection,
-  resolveTaskLaunchPath,
   shouldForkTaskContext,
 } from "./task-agent-selection";
 import { parseTaskCloudOptions } from "./task-cloud-options";
@@ -100,7 +98,6 @@ import {
 import { clampToolReturnText } from "./tool-return-clamp";
 
 interface TaskArgs extends Partial<SubagentLaunchArgs> {
-  command?: "run" | "refresh";
   cloud?: unknown;
   toolCallId?: string;
   signal?: AbortSignal;
@@ -293,7 +290,14 @@ export function spawnBackgroundSubagentTask(
       description,
       openStatusWriter: args.openPersistence?.(subagentId),
     });
+  const label =
+    displayType === "Dispatch"
+      ? "Dispatch"
+      : isExternalCodingAgentType(subagentType)
+        ? "Handoff"
+        : "Agent";
   lifecycle.attachDelivery({
+    label,
     onActive: () => updateSubagent(subagentId, { hasModelOutput: true }),
     outputFile,
     format: formatTaskNotificationFn,
@@ -433,7 +437,7 @@ export function spawnBackgroundSubagentTask(
       const defaultSummary = subagentTerminalSummary(
         description,
         terminal.status,
-        displayType === "Dispatch" ? "Dispatch" : "Agent",
+        label,
       );
       const summary = await resolveCompletionSummary(
         defaultSummary,
@@ -546,15 +550,15 @@ export function spawnBackgroundSubagentTask(
 export async function launchSubagent(
   args: TaskArgs,
   cloudSkillRepositories?: string[],
-  toolCall?: { dispatchTimeoutMs?: number; legacyArgs?: TaskArgs },
+  toolCall?: { localAgent?: boolean; dispatchTimeoutMs?: number },
 ): Promise<SubagentLaunchResult> {
   const isDispatch = toolCall?.dispatchTimeoutMs !== undefined;
-  const originalArgs = toolCall?.legacyArgs ?? args;
+  const localAgent = isDispatch || toolCall?.localAgent === true;
   const prepared =
     args.subagent_type === "custom" &&
     Boolean(args.agent_id || args.conversation_id);
-  if (!prepared) args = applySubagentPreset(args);
-  const resolvedSelection = resolveTaskAgentSelection(args, isDispatch);
+  if (!prepared && !toolCall?.localAgent) args = applySubagentPreset(args);
+  const resolvedSelection = resolveTaskAgentSelection(args);
   if ("error" in resolvedSelection)
     return { success: false, error: resolvedSelection.error };
   const { selection } = resolvedSelection;
@@ -605,7 +609,7 @@ export async function launchSubagent(
     prepared || isExternalCodingAgent
       ? {}
       : await getAllSubagentConfigs(getCurrentWorkingDirectory());
-  const config: SubagentConfig | undefined = isExternalCodingAgent
+  const resolvedConfig: SubagentConfig | undefined = isExternalCodingAgent
     ? createExternalCodingAgentConfig(
         externalCodingAgentType,
         shouldForkTaskContext(args),
@@ -613,15 +617,18 @@ export async function launchSubagent(
     : prepared
       ? preparedConversationConfig()
       : allConfigs[configName];
-  if (!config) {
+  if (!resolvedConfig) {
     return {
       success: false,
       error: `Invalid subagent_type "${configName}". Available subagent types: ${listSubagentTypes(Object.keys(allConfigs))}. Omit subagent_type for the default agent.`,
     };
   }
+  const config = localAgent
+    ? { ...resolvedConfig, dispatchWorker: true }
+    : resolvedConfig;
   const input = resolveTaskInput(
     args,
-    isDispatch ? Boolean(config.fork) : shouldForkTaskContext(args),
+    localAgent ? Boolean(config.fork) : shouldForkTaskContext(args),
   );
   if ("error" in input) return { success: false, error: input.error };
   const { description, prompt: inputPrompt } = input;
@@ -646,26 +653,21 @@ export async function launchSubagent(
     return { success: false, error: "max_turns must be a positive integer" };
   }
   const resolvedComputer = resolveLaunchComputer({
-    requested: isDispatch ? "local" : args.computer,
+    requested: localAgent ? "local" : args.computer,
     externalHarness: isExternalCodingAgent,
     subagentType: configName,
     config,
   });
-  if (isDispatch && (resolvedComputer.computer || resolvedComputer.error)) {
+  if (localAgent && (resolvedComputer.computer || resolvedComputer.error)) {
     return {
       success: false,
-      error: "Dispatch requires local subagent launches to be allowed.",
+      error: "Agent requires local subagent launches to be allowed.",
     };
   }
   if (resolvedComputer.error) {
     return { success: false, error: resolvedComputer.error };
   }
 
-  const usesDispatchPath =
-    isDispatch ||
-    (toolCall?.legacyArgs !== undefined &&
-      resolveTaskLaunchPath(originalArgs, resolvedComputer.computer) ===
-        "dispatch");
   const cloud = parseTaskCloudOptions(resolvedComputer.computer, args.cloud);
   if ("error" in cloud) return { success: false, error: cloud.error };
   const openPersistence = args.notifyCaller
@@ -679,6 +681,7 @@ export async function launchSubagent(
         Boolean(config.fork),
         resolvedComputer.computer,
         cloud.options,
+        localAgent ? "dispatch" : undefined,
       );
   let effectiveAgentId = args.agent_id;
   let effectiveConversationId = args.conversation_id;
@@ -864,7 +867,9 @@ export async function launchSubagent(
         parentConversationId,
         config,
         model,
-        reasoningEffort: isDispatch ? undefined : (reasoning_effort ?? null),
+        reasoningEffort: localAgent
+          ? reasoning_effort
+          : (reasoning_effort ?? null),
         signal: forkSignal,
       });
       forkSignal?.throwIfAborted();
@@ -875,7 +880,7 @@ export async function launchSubagent(
       );
     }
   };
-  if (config.fork && !isDispatch) {
+  if (config.fork && !localAgent) {
     try {
       const forked = await fork(signal);
       effectiveAgentId = forked.parentAgentId;
@@ -889,10 +894,10 @@ export async function launchSubagent(
 
   const { taskId, outputFile, subagentId } = spawnBackgroundSubagentTask({
     subagentType: configName,
-    displayType: usesDispatchPath ? "Dispatch" : undefined,
+    displayType: isDispatch ? "Dispatch" : undefined,
     timeoutMs: toolCall?.dispatchTimeoutMs,
     deps:
-      isDispatch && config.fork
+      localAgent && config.fork
         ? {
             spawnSubagentImpl: async (...spawnArgs) => {
               const forked = await fork(spawnArgs[4]);
@@ -902,12 +907,11 @@ export async function launchSubagent(
             },
           }
         : undefined,
-    config: isDispatch ? { ...config, dispatchWorker: true } : config,
+    config,
     prompt: inputPrompt,
     description,
     model,
-    reasoningEffort:
-      isDispatch || config.fork ? undefined : (reasoning_effort ?? null),
+    reasoningEffort: config.fork ? undefined : (reasoning_effort ?? null),
     toolCallId,
     openPersistence,
     existingAgentId: effectiveAgentId,
@@ -917,7 +921,7 @@ export async function launchSubagent(
     forkedContext: config.fork,
     parentScope: resolvedParentScope,
     ...callerNotification,
-    environment: usesDispatchPath ? undefined : resolvedComputer.computer,
+    environment: resolvedComputer.computer,
     cloudOptions: cloud.options,
   });
 
@@ -960,26 +964,6 @@ export async function launchSubagent(
     conversation_id: conversationId,
   };
 }
-export async function task(
-  args: TaskArgs,
-): Promise<string | { content: string; status: "error" }> {
-  if (args.command === "refresh") {
-    clearSubagentConfigCache();
-    const { subagents, errors } = await discoverSubagents();
-    const allConfigs = await getAllSubagentConfigs();
-    for (const error of errors) {
-      console.warn(`Subagent discovery error: ${error.path}: ${error.message}`);
-    }
-    const errorSuffix = errors.length > 0 ? `, ${errors.length} error(s)` : "";
-    return `Refreshed subagents list: found ${Object.keys(allConfigs).length} total (${subagents.length} custom)${errorSuffix}`;
-  }
-  return formatTaskLaunch(
-    await launchSubagent(applySubagentPreset(args), undefined, {
-      legacyArgs: args,
-    }),
-  );
-}
-
 export function formatTaskLaunch(
   result: SubagentLaunchResult,
 ): string | { content: string; status: "error" } {

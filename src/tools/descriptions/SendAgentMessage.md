@@ -1,9 +1,9 @@
-Send a message without waiting for its answer. Use this to coordinate with an agent already working, including an Agent child, or to contact any conversation you are authorized to access.
+Send a message without waiting for its answer. Use this to coordinate with an agent already working, including an Agent or Handoff worker, or to contact any conversation you are authorized to access.
 
 - Supply `conversation_id` to message an existing thread, or `agent_id` alone to start a new hidden thread with that agent. To use an agent's default conversation, supply its `agent_id` and `conversation_id: "default"`. Pass the full conversation ID; truncated IDs are rejected.
 - Your agent and conversation IDs are attached automatically as the return address. To reply, the recipient must explicitly send to that address. Ordinary assistant output is not forwarded back to you.
 - A successful send means the message was accepted or delivery started; the recipient may not have read it yet. Continue working rather than waiting for the answer.
-- To steer a child, use its launch receipt's Agent ID and Conversation ID when present. Keep any computer qualifier in a remote worker's ID. If the worker is mid-turn, the result says the message steered that turn; if it was idle, the result includes a `task_id` and you are notified when the new turn finishes.
+- To steer a child, use its launch receipt's Agent ID and Conversation ID when present. For Handoff, use the Agent ID from the launch receipt and keep any computer qualifier. If the worker is mid-turn, the result says the message steered that turn; if it was idle, the result includes a `task_id` and you are notified when the new turn finishes.
 - Omit `computer` unless a particular computer is needed. If the conversation is active on A, selecting B is rejected rather than moving the conversation.
 - If delivery cannot be confirmed, check the recipient's messages before resending to avoid duplicates.
 - Keep sends sparse and useful: concise assignments, specific questions, or material updates. Skip status pings and repeated acknowledgments; repeat a point only when you have something new to add.

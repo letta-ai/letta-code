@@ -1,9 +1,9 @@
-import { randomUUID } from "node:crypto";
 import { getResumeDataFromBackend } from "@/agent/check-approval";
 import { getBackend } from "@/backend";
 import { getTeleportStatus } from "@/backend/api/environments";
 import type { StopReasonType } from "@/types/protocol_v2";
 import { debugWarn } from "@/utils/debug";
+import { holdJournalExecutor } from "@/websocket/listener/state/journal-executors";
 import { getOrCreateProcessTransport } from "./connection";
 import {
   getOrCreateScopedRuntime,
@@ -13,11 +13,8 @@ import { setConversationWorkingDirectory } from "./cwd";
 import { loadDurableQueuedInputEntries } from "./input-disposition";
 import { hasCompletedInputTerminalRevision } from "./input-terminal-evidence";
 import { hasPreparedInputTerminalRevision } from "./input-terminal-journal";
-import {
-  allRecordedResults,
-  createInterruptedTurnStore,
-  recordedToolResults,
-} from "./interrupted-turn-record";
+import { createInterruptedTurnStore } from "./interrupted-turn-record";
+import { prepareRecordedContinuation } from "./recorded-continuation";
 import {
   resolveRecordedRunId,
   retireMissingRun,
@@ -152,7 +149,13 @@ export async function recoverRecordedTurns(
           return null;
         const record = store.read(agentId, conversationId);
         if (!record) return null;
-        const deferred = await recoverRecord(record);
+        const release = holdJournalExecutor(listener);
+        let deferred: boolean;
+        try {
+          deferred = await recoverRecord(record);
+        } finally {
+          release?.();
+        }
         return deferred && listener.connectionGeneration === generation
           ? recoveryRetryDelay(listener, key, deps.retryDelayMs ?? 5000)
           : null;
@@ -765,50 +768,12 @@ export async function recoverRecordedTurns(
           recoveryClaim = undefined;
           return true;
         }
-        const approvals = recordedToolResults(
-          recoveryRecord,
-          owned.map((approval) => approval.toolCallId),
-        );
-        const continuation = owned.every((approval) =>
-          recoveryRecord.toolCallIds.includes(approval.toolCallId),
-        )
-          ? recoveryRecord
-          : {
-              ...recoveryRecord,
-              toolCallIds: owned.map((approval) => approval.toolCallId),
-              results: approvals,
-              requestOtid: randomUUID(),
-            };
-        const recoveryLineageId = runningCompletion?.lineageId ?? randomUUID();
-        const persistedContinuation = runningCompletion
-          ? {
-              ...continuation,
-              revision: recoveryRecord.revision,
-              recoveryClaimCompletion: record.recoveryClaimCompletion,
-            }
-          : store.write(
-              {
-                ...continuation,
-                recoveryClaimCompletion: {
-                  lineageId: recoveryLineageId,
-                  state: "running",
-                  effectToolCallIds: continuation.toolCallIds,
-                  effectRunId: continuation.runId,
-                  effectRequestOtid: continuation.requestOtid,
-                  effectWorkingDirectory: continuation.workingDirectory,
-                  effectActingUserId: continuation.actingUserId ?? null,
-                  effectResults: allRecordedResults(continuation),
-                  effectUnstartedToolCallIds:
-                    continuation.unstartedToolCallIds ?? [],
-                  effectInputIdentities:
-                    continuation.durableInputIdentities ?? [],
-                  effectTerminalConsumerIds:
-                    continuation.terminalConsumerIds ?? [],
-                  effectTeleport: continuation.teleport,
-                },
-              },
-              record.revision ?? null,
-            );
+        const {
+          approvals,
+          continuation,
+          recoveryLineageId,
+          persistedContinuation,
+        } = prepareRecordedContinuation(store, record, recoveryRecord, owned);
         runtime.pendingInterruptedResults = null;
         runtime.pendingInterruptedContext = null;
         runtime.pendingInterruptedToolCallIds = null;
@@ -867,6 +832,7 @@ export async function recoverRecordedTurns(
           recoveryEvidenceWriter,
         );
         continuationStarted = true;
+        const releaseContinuation = holdJournalExecutor(listener);
         void continuationPromise
           .then(async () => {
             const completedSnapshot = store.readRecoverySnapshot(
@@ -947,6 +913,7 @@ export async function recoverRecordedTurns(
             );
           })
           .finally(() => {
+            releaseContinuation?.();
             if (
               recoveryClaim &&
               !recoveryClaim.owned &&
