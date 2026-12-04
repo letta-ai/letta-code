@@ -136,6 +136,7 @@ export interface SpawnBackgroundSubagentTaskArgs {
   memoryScope?: SubagentMemoryScope;
   environment?: string;
   remoteFollower?: boolean;
+  launchTool?: "dispatch";
   cloudOptions?: AgentSandboxOptions;
   silentCompletion?: boolean;
   emitCompletionNotification?: boolean;
@@ -263,6 +264,7 @@ export function spawnBackgroundSubagentTask(
     resolvedParentScope,
     prompt,
     claimsParentRuntime,
+    args.launchTool,
   );
 
   const taskId = args.taskId ?? getNextTaskId();
@@ -675,6 +677,7 @@ export async function launchSubagent(
 
   const cloud = parseTaskCloudOptions(resolvedComputer.computer, args.cloud);
   if ("error" in cloud) return { success: false, error: cloud.error };
+  const launchTool = localAgent ? "dispatch" : undefined;
   const openPersistence = args.notifyCaller
     ? undefined
     : createLaunchSubagentPersistence(
@@ -686,7 +689,7 @@ export async function launchSubagent(
         Boolean(config.fork),
         resolvedComputer.computer,
         cloud.options,
-        localAgent ? "dispatch" : undefined,
+        launchTool,
       );
   let effectiveAgentId = args.agent_id;
   let effectiveConversationId = args.conversation_id;
@@ -904,6 +907,7 @@ export async function launchSubagent(
       : toolCall?.handoff
         ? "Handoff"
         : undefined,
+    launchTool,
     timeoutMs: toolCall?.dispatchTimeoutMs,
     deps:
       localAgent && config.fork

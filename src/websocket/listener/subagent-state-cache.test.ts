@@ -76,6 +76,48 @@ test("owner changes invalidate only the affected projections and each recipient 
   }
 });
 
+test("live snapshots include the launch tool only for Dispatch subagents", () => {
+  const scope = { agent_id: "agent", conversation_id: "parent" };
+  const parentScope = { agentId: "agent", conversationId: "parent" };
+
+  try {
+    registerSubagent(
+      "local",
+      "Agent",
+      "local work",
+      undefined,
+      true,
+      false,
+      parentScope,
+      undefined,
+      undefined,
+      "dispatch",
+    );
+    registerSubagent(
+      "external",
+      "Handoff",
+      "external work",
+      undefined,
+      true,
+      false,
+      parentScope,
+    );
+    updateSubagent("local", { status: "running" });
+    updateSubagent("external", { status: "running" });
+
+    const snapshots = projectSubagents(scope);
+    expect(snapshots.find((s) => s.subagent_id === "local")).toHaveProperty(
+      "launch_tool",
+      "dispatch",
+    );
+    const external = snapshots.find((s) => s.subagent_id === "external");
+    expect(external).toBeDefined();
+    expect(external).not.toHaveProperty("launch_tool");
+  } finally {
+    clearAllSubagents();
+  }
+});
+
 test("task projections retain wildcard addressing and invalidate on in-place completion", () => {
   const task = {
     description: "work",
