@@ -1708,6 +1708,7 @@ async function executeToolInner(
   args: ToolArgs,
   options?: {
     signal?: AbortSignal;
+    disableAutoBackground?: boolean;
     toolCallId?: string;
     onOutput?: (chunk: string, stream: "stdout" | "stderr") => void;
     toolContextId?: string;
@@ -1742,6 +1743,7 @@ async function executeToolInner(
     runtimeScope: executionScope,
     signal: options?.signal,
     onOutput: options?.onOutput,
+    disableAutoBackground: options?.disableAutoBackground,
   };
   const workingDirectory =
     executionScope.workingDirectory ?? getCurrentWorkingDirectory();
@@ -1766,7 +1768,6 @@ async function executeToolInner(
       toolReturn: `Memory checkout is unavailable: ${String(error)}`,
     };
   }
-
   if (activeModTools.has(name)) {
     const modTool = activeModTools.get(name);
     if (!modTool) {
@@ -1878,12 +1879,15 @@ async function executeToolInner(
           externalTool?.executor ?? activeExternalExecutor,
           externalTool,
         ),
-        listenerExternalToolBackgroundOptions(
-          externalTool,
-          modEvents,
-          executionScope,
-          options?.signal,
-        ),
+        {
+          ...listenerExternalToolBackgroundOptions(
+            externalTool,
+            modEvents,
+            executionScope,
+            options?.signal,
+          ),
+          disableAutoBackground: options?.disableAutoBackground,
+        },
       ),
     );
   }
@@ -1900,7 +1904,6 @@ async function executeToolInner(
       status: "error",
     };
   }
-
   const { args: eventArgs, result } = await emitToolStartEvent({
     args,
     events: modEvents,
@@ -1932,7 +1935,6 @@ async function executeToolInner(
     }
   }
   const startTime = Date.now();
-
   const run = async (
     signal: AbortSignal,
     onOutput: NonNullable<typeof options>["onOutput"],
@@ -2163,7 +2165,6 @@ async function executeToolInner(
       };
     }
   };
-
   return runWithRuntimeContext(executionScope, () =>
     autoBackgroundClientTool(internalName, run, backgroundOptions, modEvents),
   );
@@ -2190,7 +2191,6 @@ export async function executeTool(
   if (!modEvents || typeof res.toolReturn !== "string") {
     return res;
   }
-
   const executionScope = context?.runtimeContext
     ? buildExecutionRuntimeContextSnapshot({
         workingDirectory: context.runtimeContext.workingDirectory ?? undefined,

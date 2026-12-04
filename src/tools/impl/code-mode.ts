@@ -72,6 +72,7 @@ export async function code_mode(args: CodeModeArgs) {
     scope = await createScriptToolScope(
       await resolveScriptParentAgentId(args),
       controller.signal,
+      { disableAutoBackground: true },
     );
   } catch (error) {
     signal?.removeEventListener("abort", forwardAbort);
