@@ -11,7 +11,14 @@
     },
     "harness": {
       "type": "string",
-      "enum": ["claude-code", "codex", "cursor", "opencode", "antigravity"],
+      "enum": [
+        "letta",
+        "claude-code",
+        "codex",
+        "cursor",
+        "opencode",
+        "antigravity"
+      ],
       "description": "Choose a listed coding CLI installed on the selected computer."
     },
     "fork_context": {

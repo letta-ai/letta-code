@@ -291,8 +291,8 @@ export function spawnBackgroundSubagentTask(
       openStatusWriter: args.openPersistence?.(subagentId),
     });
   const label =
-    displayType === "Dispatch"
-      ? "Dispatch"
+    displayType === "Dispatch" || displayType === "Handoff"
+      ? displayType
       : isExternalCodingAgentType(subagentType)
         ? "Handoff"
         : "Agent";
@@ -550,7 +550,11 @@ export function spawnBackgroundSubagentTask(
 export async function launchSubagent(
   args: TaskArgs,
   cloudSkillRepositories?: string[],
-  toolCall?: { localAgent?: boolean; dispatchTimeoutMs?: number },
+  toolCall?: {
+    localAgent?: boolean;
+    handoff?: boolean;
+    dispatchTimeoutMs?: number;
+  },
 ): Promise<SubagentLaunchResult> {
   const isDispatch = toolCall?.dispatchTimeoutMs !== undefined;
   const localAgent = isDispatch || toolCall?.localAgent === true;
@@ -655,6 +659,7 @@ export async function launchSubagent(
   const resolvedComputer = resolveLaunchComputer({
     requested: localAgent ? "local" : args.computer,
     externalHarness: isExternalCodingAgent,
+    handoff: toolCall?.handoff,
     subagentType: configName,
     config,
   });
@@ -894,7 +899,11 @@ export async function launchSubagent(
 
   const { taskId, outputFile, subagentId } = spawnBackgroundSubagentTask({
     subagentType: configName,
-    displayType: isDispatch ? "Dispatch" : undefined,
+    displayType: isDispatch
+      ? "Dispatch"
+      : toolCall?.handoff
+        ? "Handoff"
+        : undefined,
     timeoutMs: toolCall?.dispatchTimeoutMs,
     deps:
       localAgent && config.fork

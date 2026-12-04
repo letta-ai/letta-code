@@ -56,7 +56,6 @@ import { read_lsp } from "./impl/read-lsp";
 import { send_agent_message } from "./impl/send-agent-message";
 import { set_working_directory } from "./impl/set-working-directory";
 import { skill } from "./impl/skill";
-import { resolveSubagentComputer } from "./impl/subagent-computer";
 import { agent, handoff } from "./impl/subagent-tools";
 import { task_create } from "./impl/task-create";
 import { task_get } from "./impl/task-get";
@@ -123,32 +122,6 @@ export function buildBashDescriptionForPlatform(
   return platform === "win32"
     ? `${baseDescription}\n\n${WINDOWS_BASH_EXECUTION_GUIDANCE}`
     : baseDescription;
-}
-
-export function buildHandoffSchema(env: NodeJS.ProcessEnv = process.env) {
-  const { computer } = resolveSubagentComputer({
-    requested: undefined,
-    subagentType: "general-purpose",
-    config: { fork: false, launchProfile: "default" },
-    env,
-  });
-  if (!computer) return HandoffSchema;
-
-  const destination =
-    computer.toLowerCase() === "cloud"
-      ? "a fresh Cloud sandbox"
-      : `the connected computer ${JSON.stringify(computer)}`;
-
-  return {
-    ...HandoffSchema,
-    properties: {
-      ...HandoffSchema.properties,
-      computer: {
-        ...HandoffSchema.properties.computer,
-        description: `Defaults to ${destination}. Use "local" for this machine, a connected computer name or ID, or "cloud" for a fresh sandbox. Other machines cannot access this machine's files.`,
-      },
-    },
-  };
 }
 
 function execCommandDescription(): string {
@@ -272,7 +245,7 @@ const toolDefinitions = {
     impl: agent,
   }),
   Handoff: defineTool({
-    schema: buildHandoffSchema(),
+    schema: HandoffSchema,
     description: HandoffDescription.trim(),
     impl: handoff,
   }),
