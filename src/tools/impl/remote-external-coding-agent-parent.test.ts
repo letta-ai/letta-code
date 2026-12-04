@@ -1,5 +1,8 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import type { AppServerClient } from "@/app-server-client";
+import {
+  type AppServerClient,
+  AppServerRequestTimeoutError,
+} from "@/app-server-client";
 import type { EnvironmentMetadata } from "@/backend/api/environments";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
@@ -388,10 +391,28 @@ test.each([200, 404])(
   },
 );
 
-test.each(["empty", "completed", "timeout"] as const)(
+const launchRecoveryScenarios = [
+  "empty",
+  "completed",
+  "timeout without snapshot",
+  "timeout with snapshot",
+  "timeout with interrupted sync and snapshot",
+  "sync closes",
+  "replay closes",
+  "sync retries exhausted",
+  "snapshot before disconnect",
+];
+
+test.each(launchRecoveryScenarios)(
   "same-connection launch recovery with %s",
   async (scenario) => {
-    spyOn(telemetry, "trackError").mockImplementation(() => {});
+    const trackError = spyOn(telemetry, "trackError").mockImplementation(
+      () => {},
+    );
+    const timedOut = scenario.startsWith("timeout");
+    const syncCloses =
+      scenario === "sync closes" ||
+      scenario === "timeout with interrupted sync and snapshot";
     spyOn(telemetry, "flush").mockResolvedValue(undefined);
     const runtime = {
       agent_id: "agent-parent",
@@ -401,16 +422,16 @@ test.each(["empty", "completed", "timeout"] as const)(
     const transport = {
       onMessage: () => () => {},
       onDisconnect: () => () => {},
-      close: () => {},
+      close: mock(() => {}),
     };
-    const firstLaunch = mock<
-      AppServerClient["launchSubagent"]
-    >().mockRejectedValue(
-      new Error(
-        scenario === "timeout"
-          ? "Timed out waiting for launch"
-          : "App-server socket closed",
-      ),
+    const socketClosed = new Error("App-server socket closed");
+    const firstLaunch = mock<AppServerClient["launchSubagent"]>(
+      async ({ request_id }) => {
+        if (scenario === "snapshot before disconnect") emitSnapshot();
+        if (timedOut)
+          throw new AppServerRequestTimeoutError(request_id ?? "launch");
+        throw socketClosed;
+      },
     );
     const retryLaunch = mock<
       AppServerClient["launchSubagent"]
@@ -424,33 +445,46 @@ test.each(["empty", "completed", "timeout"] as const)(
       conversation_id: null,
     });
     let onMessage: Parameters<AppServerClient["onMessage"]>[0] | undefined;
+    const emitSnapshot = () => {
+      onMessage?.(
+        {
+          type: "update_subagent_state",
+          event_seq: 1,
+          emitted_at: "2026-01-01T00:00:00.000Z",
+          idempotency_key: "launch-replay",
+          runtime,
+          subagents: [
+            {
+              subagent_id: "existing-worker",
+              subagent_type: "codex",
+              description: "Worker task",
+              status: "completed",
+              agent_url: null,
+              tool_call_id: toolCallId,
+              start_time: 1,
+              tool_calls: [],
+              total_tokens: 0,
+              duration_ms: 5,
+            },
+          ],
+        },
+        "control",
+      );
+    };
+    let syncAttempts = 0;
     const sync = mock<AppServerClient["sync"]>(async () => {
-      if (scenario === "completed") {
-        onMessage?.(
-          {
-            type: "update_subagent_state",
-            event_seq: 1,
-            emitted_at: "2026-01-01T00:00:00.000Z",
-            idempotency_key: "launch-replay",
-            runtime,
-            subagents: [
-              {
-                subagent_id: "existing-worker",
-                subagent_type: "codex",
-                description: "Worker task",
-                status: "completed",
-                agent_url: null,
-                tool_call_id: toolCallId,
-                start_time: 1,
-                tool_calls: [],
-                total_tokens: 0,
-                duration_ms: 5,
-              },
-            ],
-          },
-          "control",
-        );
-      }
+      syncAttempts++;
+      if (
+        scenario === "sync retries exhausted" ||
+        (syncCloses && syncAttempts === 1)
+      )
+        throw socketClosed;
+      if (
+        scenario === "completed" ||
+        scenario === "timeout with snapshot" ||
+        syncAttempts === 2
+      )
+        emitSnapshot();
       return {
         type: "sync_response",
         runtime,
@@ -458,22 +492,26 @@ test.each(["empty", "completed", "timeout"] as const)(
         success: true,
       };
     });
+    if (scenario === "replay closes")
+      retryLaunch.mockRejectedValueOnce(socketClosed);
+    const onClientMessage: AppServerClient["onMessage"] = (listener) => {
+      onMessage = listener;
+      return () => {
+        onMessage = undefined;
+      };
+    };
     const connect = mock(
       async (_id: string) =>
         ({
           ...transport,
           launchSubagent: retryLaunch,
           sync,
-          onMessage: (listener: typeof onMessage) => {
-            onMessage = listener;
-            return () => {
-              onMessage = undefined;
-            };
-          },
+          onMessage: onClientMessage,
         }) as unknown as AppServerClient,
     ).mockResolvedValueOnce({
       ...transport,
       launchSubagent: firstLaunch,
+      onMessage: onClientMessage,
     } as unknown as AppServerClient);
     const spawn = mock(() => ({
       taskId: "local-task",
@@ -511,28 +549,52 @@ test.each(["empty", "completed", "timeout"] as const)(
           },
         }),
         connect,
+        reconnectDelayMs: 0,
         spawn,
       },
     );
 
-    if (scenario === "timeout") {
+    if (scenario === "timeout without snapshot") {
+      const requestId = firstLaunch.mock.calls[0]?.[0].request_id;
       expect(result).toEqual({
         success: false,
-        error: "Couldn't launch codex on worker: Timed out waiting for launch",
+        error: `Couldn't launch codex on worker: Timed out waiting for ${requestId}`,
       });
-      expect(connect).toHaveBeenCalledTimes(1);
-      expect(sync).not.toHaveBeenCalled();
+      expect(connect).toHaveBeenCalledTimes(2);
+      expect(sync).toHaveBeenCalledTimes(1);
+      expect(trackError).toHaveBeenCalledTimes(1);
+      expect(trackError.mock.calls[0]?.[0]).toBe(
+        "external_worker_launch_failed",
+      );
+      expect(JSON.parse(trackError.mock.calls[0]?.[2] ?? "{}")).toMatchObject({
+        stage: "launch_request",
+        error_code: "launch_timeout",
+        tool_call_id: toolCallId,
+      });
+      expect(spawn).not.toHaveBeenCalled();
+    } else if (scenario === "sync retries exhausted") {
+      expect(result).toEqual({
+        success: false,
+        error: "Couldn't launch codex on worker: App-server socket closed",
+      });
+      expect(connect).toHaveBeenCalledTimes(4);
+      expect(sync).toHaveBeenCalledTimes(3);
+      expect(transport.close).toHaveBeenCalledTimes(4);
       expect(spawn).not.toHaveBeenCalled();
     } else {
+      const retried = syncCloses || scenario === "replay closes";
       expect(result.success).toBe(true);
-      expect(connect.mock.calls.map(([id]) => id)).toEqual([
-        "conn-worker",
-        "conn-worker",
-      ]);
-      expect(sync).toHaveBeenCalledWith({ runtime, recover_approvals: false });
+      expect(connect.mock.calls.map(([id]) => id)).toEqual(
+        Array(retried ? 3 : 2).fill("conn-worker"),
+      );
+      expect(sync).toHaveBeenCalledTimes(retried ? 2 : 1);
+      expect(transport.close).toHaveBeenCalledTimes(retried ? 2 : 1);
       expect(spawn).toHaveBeenCalledTimes(1);
+      expect(trackError).not.toHaveBeenCalled();
     }
-    if (scenario === "empty") {
+    expect(sync).toHaveBeenCalledWith({ runtime, recover_approvals: false });
+    expect(firstLaunch).toHaveBeenCalledTimes(1);
+    if (scenario === "empty" || scenario === "replay closes") {
       expect(retryLaunch).toHaveBeenCalledTimes(1);
       expect(retryLaunch.mock.calls[0]?.[0]).toEqual(
         firstLaunch.mock.calls[0]?.[0],

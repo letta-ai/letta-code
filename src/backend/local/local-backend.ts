@@ -812,42 +812,42 @@ export class LocalBackend extends HeadlessBackend {
       conversationId,
       agentId,
     );
-    const rawSystemHash = hashRawSystemPrompt(agent.system);
-    const memfsRevision = this.isMemfsEnabledForAgent(agentId)
-      ? await getCommittedMemfsRevision(this.memoryDirForAgent(agentId))
-      : undefined;
-    if (
-      existing?.rawSystemHash === rawSystemHash &&
-      existing.memfsRevision === memfsRevision
-    ) {
-      return existing;
-    }
-    if (
-      existing?.rawSystemHash === rawSystemHash &&
-      existing.memfsRevision !== memfsRevision
-    ) {
-      const compiled = await this.compileAndMaybePersistSystemPrompt(
+    const matching =
+      existing?.rawSystemHash === hashRawSystemPrompt(agent.system)
+        ? existing
+        : undefined;
+    let compiled: LocalCompiledSystemPrompt;
+    try {
+      const revision = this.isMemfsEnabledForAgent(agentId)
+        ? await getCommittedMemfsRevision(this.memoryDirForAgent(agentId))
+        : undefined;
+      if (!matching)
+        return this.compileAndMaybePersistSystemPrompt(
+          conversationId,
+          agentId,
+          { dryRun: false },
+        );
+      if (matching.memfsRevision === revision) return matching;
+      compiled = await this.compileAndMaybePersistSystemPrompt(
         conversationId,
         agentId,
         { dryRun: true },
       );
-      if (compiled.memfsRevision !== existing.memfsRevision) {
-        const midConversationSystemPrompt =
-          formatMidConversationMemoryUpdate(compiled);
-        this.store.setCompiledSystemPrompt(conversationId, agentId, {
-          ...existing,
-          compiledAt: compiled.compiledAt,
-          coreMemory: compiled.coreMemory,
-          memfsRevision: compiled.memfsRevision,
-        });
-        return { ...existing, midConversationSystemPrompt };
-      }
-      return existing;
+    } catch (error) {
+      if (matching && (error as NodeJS.ErrnoException).code === "ETIMEDOUT")
+        return matching;
+      throw error;
     }
-
-    return this.compileAndMaybePersistSystemPrompt(conversationId, agentId, {
-      dryRun: false,
+    if (compiled.memfsRevision === matching.memfsRevision) return matching;
+    const midConversationSystemPrompt =
+      formatMidConversationMemoryUpdate(compiled);
+    this.store.setCompiledSystemPrompt(conversationId, agentId, {
+      ...matching,
+      compiledAt: compiled.compiledAt,
+      coreMemory: compiled.coreMemory,
+      memfsRevision: compiled.memfsRevision,
     });
+    return { ...matching, midConversationSystemPrompt };
   }
 
   private async compileAndMaybePersistSystemPrompt(

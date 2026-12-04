@@ -608,6 +608,10 @@ async function executeRecoveredApprovalContinuation(params: {
         ),
         modEvents: createListenerModEvents(modAdapters),
       });
+      runtime.turnLifecycle.ownToolExecutionContext(
+        recoveryLease,
+        preparedToolContext.preparedToolContext.contextId,
+      );
       if (!hasRecoveryOwnership()) {
         return;
       }

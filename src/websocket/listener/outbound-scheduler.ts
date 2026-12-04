@@ -1,6 +1,9 @@
+export const MAX_BASE64_READ_BYTES = 25 * 1024 * 1024;
+
 export const WIRE_LIMITS = {
   MAX_QUEUED_FRAMES: 256,
   SCOPE_BYTES: 4 * 1024 * 1024,
+  BASE64_REPLY_BYTES: 4 * Math.ceil(MAX_BASE64_READ_BYTES / 3) + 8192,
   TOTAL_BYTES: 32 * 1024 * 1024,
   TOTAL_FRAMES: 8192,
   CONTROL_RESERVE: 64 * 1024,
@@ -17,6 +20,7 @@ export interface ScheduledFrame {
   bytes: number;
   control: boolean;
   failure?: boolean;
+  largeFileReply?: boolean;
   coalesceKey?: string;
   ready(): boolean;
   drop(): void;
@@ -69,7 +73,12 @@ export class OutboundScheduler<T extends ScheduledFrame> {
     return true;
   }
   count = 0;
-  bytes = 0;
+  private ordinaryBytes = 0;
+  private fileReplyBytes = 0;
+
+  get bytes(): number {
+    return this.ordinaryBytes + this.fileReplyBytes;
+  }
 
   refresh(scope: string): void {
     const lane = this.lanes.get(scope);
@@ -89,13 +98,20 @@ export class OutboundScheduler<T extends ScheduledFrame> {
       : undefined;
     const paired = this.pairedQueue();
     const otherLane = paired?.lanes.get(frame.scope);
-    const charge = frame.bytes - (replaced?.bytes ?? 0);
+    const charge =
+      (frame.largeFileReply ? 0 : frame.bytes) - (replaced?.bytes ?? 0);
     const count = replaced ? 0 : 1;
     const allowance =
       (frame.control ? WIRE_LIMITS.CONTROL_RESERVE : 0) +
       (frame.failure ? WIRE_LIMITS.FAILURE_RESERVE : 0);
     const reservedBytes =
       WIRE_LIMITS.CONTROL_RESERVE + WIRE_LIMITS.FAILURE_RESERVE - allowance;
+    if (
+      frame.largeFileReply &&
+      this.fileReplyBytes + (paired?.fileReplyBytes ?? 0) + frame.bytes >
+        WIRE_LIMITS.BASE64_REPLY_BYTES
+    )
+      return "shared";
     const fitsScope =
       (lane?.bytes ?? 0) + (otherLane?.bytes ?? 0) + charge <=
         WIRE_LIMITS.SCOPE_BYTES + allowance &&
@@ -105,7 +121,7 @@ export class OutboundScheduler<T extends ScheduledFrame> {
           (frame.failure ? 1 : 0);
     if (!fitsScope) return "scope";
     const fitsShared =
-      this.bytes + (paired?.bytes ?? 0) + charge <=
+      this.ordinaryBytes + (paired?.ordinaryBytes ?? 0) + charge <=
         WIRE_LIMITS.TOTAL_BYTES - reservedBytes &&
       this.count + (paired?.count ?? 0) + count <=
         WIRE_LIMITS.TOTAL_FRAMES +
@@ -137,9 +153,11 @@ export class OutboundScheduler<T extends ScheduledFrame> {
     if (replaced) lane.frames.delete(replaced);
     lane.frames.add(frame);
     if (frame.coalesceKey) lane.snapshots.set(frame.coalesceKey, frame);
-    const charge = frame.bytes - (replaced?.bytes ?? 0);
+    const charge =
+      (frame.largeFileReply ? 0 : frame.bytes) - (replaced?.bytes ?? 0);
     lane.bytes += charge;
-    this.bytes += charge;
+    this.ordinaryBytes += charge;
+    if (frame.largeFileReply) this.fileReplyBytes += frame.bytes;
     if (!replaced) this.count++;
     this.refresh(frame.scope);
     replaced?.drop();
@@ -152,8 +170,11 @@ export class OutboundScheduler<T extends ScheduledFrame> {
     if (!lane?.frames.delete(frame)) return;
     if (frame.coalesceKey && lane.snapshots.get(frame.coalesceKey) === frame)
       lane.snapshots.delete(frame.coalesceKey);
-    this.bytes -= frame.bytes;
-    lane.bytes -= frame.bytes;
+    if (frame.largeFileReply) this.fileReplyBytes -= frame.bytes;
+    else {
+      this.ordinaryBytes -= frame.bytes;
+      lane.bytes -= frame.bytes;
+    }
     this.count--;
     this.refresh(frame.scope);
     if (!lane.frames.size) {

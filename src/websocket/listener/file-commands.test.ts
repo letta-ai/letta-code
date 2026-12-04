@@ -1,27 +1,32 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { constants } from "node:fs";
 import { mkdir, mkdtemp, open, truncate, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type WebSocket from "ws";
+import WebSocket from "ws";
 import { removeTestDir } from "@/test-utils/test-fs";
 import { createFileCommandSession } from "./file-commands";
+import { enqueueOutboundFrame, OUTBOUND_QUEUE_LIMITS } from "./outbound-wire";
 import { safeSocketSend } from "./socket-send";
 
-function createHarness() {
+function createHarness(writer?: WebSocket) {
   const sent: unknown[] = [];
   const frameBytes: number[] = [];
   const tasks: Promise<void>[] = [];
-  const session = createFileCommandSession({
-    socket: {
+  const socket =
+    writer ??
+    ({
       readyState: 1,
       bufferedAmount: 0,
       send: (raw: string) => {
         frameBytes.push(Buffer.byteLength(raw));
         sent.push(JSON.parse(raw));
       },
-    } as unknown as WebSocket,
+    } as unknown as WebSocket);
+  const session = createFileCommandSession({
+    socket,
     safeSocketSend,
     runDetachedListenerTask: (_commandName, task) => {
       tasks.push(task());
@@ -29,6 +34,7 @@ function createHarness() {
   });
 
   return {
+    socket,
     sent,
     frameBytes,
     session,
@@ -368,13 +374,130 @@ describe("listener file commands without file index", () => {
     },
   );
 
+  test("an entire 25 MiB base64 read passes through the wire sender", async () => {
+    const root = await mkdtemp(join(tmpdir(), "file-reply-limit-"));
+    tempDirs.push(root);
+    const path = join(root, "binary");
+    const bytes = Buffer.alloc(25 * 1024 * 1024, 0xa5);
+    await writeFile(path, bytes);
+    const { promise: received, resolve } = Promise.withResolvers<string>();
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch(request, server) {
+        return server.upgrade(request)
+          ? undefined
+          : new Response(null, { status: 400 });
+      },
+      websocket: {
+        maxPayloadLength: 40 * 1024 * 1024,
+        message(_socket, raw) {
+          resolve(raw.toString());
+        },
+      },
+    });
+    const socket = new WebSocket(`ws://127.0.0.1:${server.port}`);
+    try {
+      await once(socket, "open");
+      const harness = createHarness(socket);
+      harness.session.handle({
+        type: "read_file",
+        request_id: "at-limit",
+        path,
+        encoding: "base64",
+      });
+      await harness.flush();
+      const reply = JSON.parse(await received);
+      expect(reply).toMatchObject({
+        type: "read_file_response",
+        request_id: "at-limit",
+        success: true,
+      });
+      expect(Buffer.from(reply.content, "base64").equals(bytes)).toBe(true);
+    } finally {
+      socket.terminate();
+      await server.stop(true);
+    }
+  });
+
+  test("grep returns a bounded match and context for 5 MiB lines", async () => {
+    const root = await mkdtemp(join(tmpdir(), "grep-reply-limit-"));
+    tempDirs.push(root);
+    const line = '"'.repeat(5 * 1024 * 1024);
+    await writeFile(
+      join(root, "large.txt"),
+      `${line}\nneedle${line}\n${line}\n`,
+    );
+    const harness = createHarness();
+    harness.session.handle({
+      type: "grep_in_files",
+      request_id: "large-grep",
+      cwd: root,
+      query: "needle",
+    });
+    await harness.flush();
+    expect(harness.sent).toHaveLength(1);
+    expect(harness.frameBytes[0]).toBeLessThan(4 * 1024 * 1024);
+    expect(harness.sent[0]).toMatchObject({
+      request_id: "large-grep",
+      success: true,
+      truncated: true,
+      total_matches: 1,
+      total_files: 1,
+      matches: [
+        expect.objectContaining({
+          path: "large.txt",
+          line: 2,
+          text: expect.stringContaining("needle"),
+        }),
+      ],
+    });
+  });
+
+  test("a grep result refused by the queue returns one correlated error", async () => {
+    const root = await mkdtemp(join(tmpdir(), "grep-reply-backlog-"));
+    tempDirs.push(root);
+    await writeFile(join(root, "note.txt"), "needle");
+    const harness = createHarness();
+    const pending = enqueueOutboundFrame(harness.socket, {
+      typeLabel: "backlog",
+      frameClass: "critical",
+      control: true,
+      bytes:
+        OUTBOUND_QUEUE_LIMITS.SCOPE_BYTES +
+        OUTBOUND_QUEUE_LIMITS.CONTROL_RESERVE,
+      ready: new Promise<void>(() => {}),
+      build: () => null,
+    });
+    try {
+      expect(pending.accepted).toBe(true);
+      harness.session.handle({
+        type: "grep_in_files",
+        request_id: "backlogged-grep",
+        cwd: root,
+        query: "needle",
+      });
+      await harness.flush();
+    } finally {
+      pending.cancel();
+    }
+    expect(harness.sent).toEqual([
+      expect.objectContaining({
+        type: "grep_in_files_response",
+        request_id: "backlogged-grep",
+        success: false,
+        error: expect.any(String),
+      }),
+    ]);
+  });
+
   test.each(["base64", "utf8"])(
-    "a 25 MiB %s read returns one scoped failure before any file bytes",
+    "an oversized %s read returns one scoped failure before any file bytes",
     async (encoding) => {
       const root = await mkdtemp(join(tmpdir(), "file-reply-"));
       tempDirs.push(root);
       const path = join(root, "large");
-      const size = 25 * 1024 * 1024;
+      const size = 25 * 1024 * 1024 + 1;
       if (encoding === "utf8") {
         await writeFile(path, Buffer.alloc(size, "a"));
       } else {

@@ -1,12 +1,12 @@
 {
-  "src/agent/memory-git.ts": 1310,
+  "src/agent/memory-git.ts": 1308,
   "src/backend/local/local-store.ts": 3164,
-  "src/cli/app/AppCoordinator.tsx": 4708,
+  "src/cli/app/AppCoordinator.tsx": 4707,
   "src/cli/app/AppView.tsx": 1661,
   "src/cli/app/use-approval-flow.ts": 1030,
   "src/cli/app/use-configuration-handlers.ts": 1377,
   "src/cli/app/use-conversation-loop.ts": 2540,
-  "src/cli/app/use-submit-handler.ts": 3612,
+  "src/cli/app/use-submit-handler.ts": 3606,
   "src/cli/components/AgentSelector.tsx": 1032,
   "src/cli/components/InputRich.tsx": 1945,
   "src/cli/components/ModelSelector.tsx": 1177,
@@ -27,10 +27,10 @@
   "src/permissions/read-only-shell.test.ts": 1246,
   "src/permissions/read-only-shell.ts": 1858,
   "src/settings-manager.ts": 1711,
-  "src/tools/manager.ts": 2327,
+  "src/tools/manager.ts": 2291,
   "src/tools/tool-execution-context.test.ts": 1025,
   "src/types/protocol_v2.ts": 2128,
   "src/websocket/listen-client-concurrency.test.ts": 2469,
-  "src/websocket/listener/commands/memory.ts": 1047,
+  "src/websocket/listener/commands/memory.ts": 1034,
   "src/websocket/listener/protocol-inbound.ts": 2041
 }

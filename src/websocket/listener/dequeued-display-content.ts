@@ -5,6 +5,7 @@ import {
   stripNonScheduledSystemReminders,
 } from "@/cron/scheduled-task-prompt";
 import type { DequeuedBatch } from "@/queue/queue-runtime";
+import { WIRE_LIMITS } from "./outbound-scheduler";
 
 function isTextContentPart(
   part: unknown,
@@ -75,6 +76,29 @@ function replaceCronPromptsForDisplay(
   return displayText;
 }
 
+export function boundedDisplayContent(
+  content: MessageCreate["content"],
+  budget = WIRE_LIMITS.SCOPE_BYTES / 2,
+): MessageCreate["content"] {
+  if (
+    (typeof content === "string" && content.length * 6 + 2 <= budget) ||
+    (content.length <= budget &&
+      Buffer.byteLength(JSON.stringify(content)) <= budget)
+  )
+    return content;
+  const text =
+    typeof content === "string"
+      ? content
+      : (content.find(isTextContentPart)?.text ?? "");
+  const prefix = text
+    .slice(0, Math.min(8192, Math.max(0, Math.floor((budget - 64) / 6))))
+    .replace(/[\uD800-\uDBFF]$/u, "");
+  const preview = `${prefix}… [display truncated]`;
+  return typeof content === "string"
+    ? preview
+    : [{ type: "text", text: preview }];
+}
+
 export function dequeuedDisplayContent(
   rawContent: MessageCreate["content"],
   batch: DequeuedBatch,
@@ -103,5 +127,5 @@ export function dequeuedDisplayContent(
     typeof content === "string"
       ? content.length > 0
       : Array.isArray(content) && content.length > 0;
-  return hasContent ? content : undefined;
+  return hasContent ? boundedDisplayContent(content) : undefined;
 }

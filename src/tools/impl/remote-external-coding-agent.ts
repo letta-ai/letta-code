@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import WebSocket from "ws";
 import {
   DEFAULT_PUBLISHED_RESULT_RETENTION_MS,
   updateSubagent,
@@ -8,7 +7,7 @@ import type { SubagentConfig, SubagentResult } from "@/agent/subagents";
 import type { spawnSubagent } from "@/agent/subagents/manager";
 import {
   type AppServerClient,
-  createAppServerClient,
+  AppServerRequestTimeoutError,
 } from "@/app-server-client";
 import {
   type AgentSandboxOptions,
@@ -19,9 +18,7 @@ import {
   isEnvironmentOnline,
   WorkerSandboxExpiredError,
 } from "@/backend/api/environments";
-import { getApiRequestConfig } from "@/backend/api/request";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
-import { listenerControlUrl } from "@/headless-listener-launch";
 import {
   type ExternalWorkerFailureStage,
   reportExternalWorkerLaunchFailure,
@@ -44,7 +41,11 @@ import {
   parseExternalCodingAgentId,
 } from "./external-coding-agent";
 import { prependParentContext } from "./external-fork-context";
-import { connectRemoteWorkerWithRetry } from "./remote-connect-retry";
+import {
+  connectRemoteWorker,
+  connectRemoteWorkerWithRetry,
+  recoverRemoteLaunchWithRetry,
+} from "./remote-connect-retry";
 import {
   resolveExternalWorkerComputer,
   resolveQualifiedComputer,
@@ -147,25 +148,6 @@ export function formatOutdatedComputerError(
 
 function formatOutdatedSteeringError(computer: string): string {
   return `${computer} is running an older Letta Code that can't steer Claude Code subagents remotely. Update Letta Code on ${computer}.`;
-}
-
-async function defaultConnect(connectionId: string, scope: ParentScope) {
-  const auth = await getApiRequestConfig();
-  const client = createAppServerClient({
-    url: listenerControlUrl(auth.baseUrl, connectionId, {
-      agent_id: scope.agentId,
-      conversation_id: scope.conversationId,
-    }),
-    authToken: auth.apiKey,
-    WebSocket,
-    requestTimeoutMs: 30_000,
-  });
-  try {
-    return await client.connect();
-  } catch (error) {
-    client.close();
-    throw error;
-  }
 }
 
 function errorMessage(error: unknown): string {
@@ -321,10 +303,16 @@ class RemoteSubagentFollower {
     return this.latest?.agent_id ?? null;
   }
 
+  disconnect(): void {
+    this.detach?.();
+    this.detach = undefined;
+    this.client?.close();
+    this.client = undefined;
+  }
+
   close(): void {
     this.closed = true;
-    this.detach?.();
-    this.client?.close();
+    this.disconnect();
     this.wake.resolve();
     this.stopping.abort();
   }
@@ -510,7 +498,7 @@ export async function launchRemoteExternalCodingAgent(
   }
 
   const connect = () =>
-    (deps.connect ?? defaultConnect)(connectionId, parentScope);
+    (deps.connect ?? connectRemoteWorker)(connectionId, parentScope);
   const toolCallId = params.toolCallId ?? `remote-${randomUUID()}`;
   let client: AppServerClient;
   try {
@@ -518,17 +506,15 @@ export async function launchRemoteExternalCodingAgent(
   } catch (error) {
     return fail("connect", `Can't reach ${computer}: ${errorMessage(error)}`);
   }
-  const createFollower = () => {
-    const next = new RemoteSubagentFollower(
+  const createFollower = () =>
+    new RemoteSubagentFollower(
       parentScope,
       toolCallId,
       connect,
       deps.reconnectDelayMs ?? 2_000,
     );
-    next.attach(client);
-    return next;
-  };
   let follower = createFollower();
+  follower.attach(client);
   const launch = (requestId = `launch-subagent-${randomUUID()}`) =>
     client.launchSubagent({
       request_id: requestId,
@@ -561,7 +547,6 @@ export async function launchRemoteExternalCodingAgent(
       tool_call_id: toolCallId,
       notify: "caller",
     });
-
   const requestId = `launch-subagent-${randomUUID()}`;
   let launched:
     | Awaited<ReturnType<AppServerClient["launchSubagent"]>>
@@ -570,7 +555,7 @@ export async function launchRemoteExternalCodingAgent(
     try {
       launched = await launch(requestId);
     } catch (error) {
-      follower.close();
+      follower.disconnect();
       let resolved: Awaited<ReturnType<typeof resolveComputer>>;
       try {
         if (isCloudEnvironmentSelector(computer)) {
@@ -598,30 +583,52 @@ export async function launchRemoteExternalCodingAgent(
       )
         throw error;
       if (resolved.connectionId === connectionId) {
-        if (errorMessage(error) !== "App-server socket closed") throw error;
-        client = await connectRemoteWorkerWithRetry(connect, params.signal);
-        follower = createFollower();
-        const synced = await follower.sync(client);
-        params.signal?.throwIfAborted();
-        if (!synced.success)
-          throw new Error(
-            synced.error ?? "Could not recover remote launch state",
-          );
-        if (!follower.hasSnapshot()) launched = await launch(requestId);
+        const timedOut = error instanceof AppServerRequestTimeoutError;
+        if (!timedOut && errorMessage(error) !== "App-server socket closed")
+          throw error;
+        await recoverRemoteLaunchWithRetry(
+          connect,
+          async (reconnected) => {
+            client = reconnected;
+            follower.attach(client);
+            const synced = await follower.sync(client);
+            params.signal?.throwIfAborted();
+            if (!synced.success)
+              throw new Error(
+                synced.error ?? "Could not recover remote launch state",
+              );
+            if (follower.hasSnapshot()) return;
+            if (timedOut) throw error;
+            launched = await launch(requestId);
+          },
+          () => follower.disconnect(),
+          params.signal,
+          deps.reconnectDelayMs,
+        );
       } else {
+        follower.close();
         const outdated = configureComputer(resolved);
         if (outdated) throw new Error(outdated);
         params.signal?.throwIfAborted();
         client = await connect();
         follower = createFollower();
+        follower.attach(client);
         launched = await launch();
       }
     }
   } catch (error) {
     follower.close();
+    const message = errorMessage(error);
+    const errorCode =
+      error instanceof AppServerRequestTimeoutError
+        ? "launch_timeout"
+        : message === "App-server socket closed"
+          ? "socket_closed"
+          : undefined;
     return fail(
       "launch_request",
-      `Couldn't launch ${type} on ${computer}: ${errorMessage(error)}`,
+      `Couldn't launch ${type} on ${computer}: ${message}`,
+      errorCode,
     );
   }
   if (launched && !launched.success) {
@@ -763,7 +770,7 @@ async function connectQualifiedTarget(
     target,
     lettaCodeVersion: resolved.environment.metadata?.lettaCodeVersion,
     client: await connectRemoteWorkerWithRetry(() =>
-      (deps.connect ?? defaultConnect)(resolved.connectionId, parentScope),
+      (deps.connect ?? connectRemoteWorker)(resolved.connectionId, parentScope),
     ),
   };
 }
@@ -857,7 +864,7 @@ async function deliverRemoteExternalCodingAgentMessage(
       params.parentScope,
       true,
     );
-    return (deps.connect ?? defaultConnect)(
+    return (deps.connect ?? connectRemoteWorker)(
       resolved.connectionId,
       params.parentScope,
     );
@@ -937,7 +944,7 @@ async function deliverRemoteExternalCodingAgentMessage(
       target.computer as string,
       params.parentScope,
     );
-    const stopClient = await (deps.connect ?? defaultConnect)(
+    const stopClient = await (deps.connect ?? connectRemoteWorker)(
       resolved.connectionId,
       params.parentScope,
     );

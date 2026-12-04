@@ -3,6 +3,7 @@ import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { GrepInFilesMatch } from "@/types/protocol_v2";
 import { runBoundedChild } from "@/utils/bounded-child";
+import { WIRE_LIMITS } from "./outbound-scheduler";
 
 function getRipgrepPath(): string {
   try {
@@ -155,6 +156,24 @@ function parseRipgrepJson(
   const matches: GrepInFilesMatch[] = [];
   const filesHit = new Set<string>();
   let totalMatches = 0;
+  let bytesLeft = WIRE_LIMITS.SCOPE_BYTES - 8192;
+  let truncated = false;
+  function displayLine(text: string): string {
+    if (text.length <= 64 * 1024) return text;
+    truncated = true;
+    return `${text.slice(0, 64 * 1024).replace(/[\uD800-\uDBFF]$/u, "")}…`;
+  }
+  function addContext(lines: string[], text: string): boolean {
+    const display = displayLine(text);
+    const bytes = Buffer.byteLength(JSON.stringify(display)) + 1;
+    if (bytes > bytesLeft) {
+      truncated = true;
+      return false;
+    }
+    bytesLeft -= bytes;
+    lines.push(display);
+    return true;
+  }
 
   let currentFile: string | null = null;
   const ringBefore: LineBuf[] = [];
@@ -203,15 +222,21 @@ function parseRipgrepJson(
           line: m.data.line_number,
           column,
           column_end: column + matchLen,
-          text,
-          before:
-            contextLines > 0
-              ? ringBefore
-                  .slice(-contextLines)
-                  .map((b) => stripTrailingNewline(b.text))
-              : undefined,
+          text: displayLine(text),
+          before: contextLines > 0 ? [] : undefined,
           after: contextLines > 0 ? [] : undefined,
         };
+        const bytes = Buffer.byteLength(JSON.stringify(matchRecord)) + 1;
+        if (bytes > bytesLeft) {
+          truncated = true;
+          continue;
+        }
+        bytesLeft -= bytes;
+        if (matchRecord.before) {
+          for (const context of ringBefore) {
+            if (!addContext(matchRecord.before, context.text)) break;
+          }
+        }
         matches.push(matchRecord);
         if (contextLines > 0) {
           pendingAfters.push({ match: matchRecord, needed: contextLines });
@@ -234,7 +259,10 @@ function parseRipgrepJson(
         for (let i = pendingAfters.length - 1; i >= 0; i -= 1) {
           const p = pendingAfters[i];
           if (!p || !p.match.after) continue;
-          p.match.after.push(text);
+          if (!addContext(p.match.after, text)) {
+            pendingAfters.splice(i, 1);
+            continue;
+          }
           p.needed -= 1;
           if (p.needed === 0) {
             pendingAfters.splice(i, 1);
@@ -245,7 +273,7 @@ function parseRipgrepJson(
       if (contextLines > 0) {
         ringBefore.push({
           lineNumber: c.data.line_number,
-          text: c.data.lines.text,
+          text,
         });
         if (ringBefore.length > contextLines) {
           ringBefore.shift();
@@ -265,7 +293,7 @@ function parseRipgrepJson(
     matches,
     totalMatches,
     totalFiles: filesHit.size,
-    truncated: totalMatches > matches.length,
+    truncated: truncated || totalMatches > matches.length,
   };
 }
 

@@ -1,4 +1,6 @@
 import { createHash } from "node:crypto";
+import { stat } from "node:fs/promises";
+import { join } from "node:path";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import {
   isCoreMemoryPath,
@@ -57,32 +59,45 @@ async function gitOutput(
   memoryDir: string,
   args: string[],
   signal?: AbortSignal,
-): Promise<string | undefined> {
-  try {
-    const { stdout } = await execBounded("git", ["--git-dir=.git", ...args], {
-      cwd: memoryDir,
-      timeoutMs: 5_000,
-      maxBuffer: 1024 ** 2,
-      signal,
-    });
-    return stdout;
-  } catch (error) {
-    signal?.throwIfAborted();
-    if ((error as NodeJS.ErrnoException).code === "ETIMEDOUT") throw error;
-    return undefined;
-  }
+): Promise<string> {
+  const { stdout } = await execBounded("git", ["--git-dir=.git", ...args], {
+    cwd: memoryDir,
+    timeoutMs: 5_000,
+    maxBuffer: 1024 ** 2,
+    signal,
+  });
+  return stdout;
 }
 
 export async function getCommittedMemfsRevision(
   memoryDir: string,
   signal?: AbortSignal,
 ): Promise<string | undefined> {
-  const revision = await gitOutput(
-    memoryDir,
-    ["rev-parse", "--verify", "HEAD"],
-    signal,
-  );
-  return revision?.trim() || undefined;
+  try {
+    const revision = await gitOutput(
+      memoryDir,
+      ["rev-parse", "--verify", "--quiet", "HEAD"],
+      signal,
+    );
+    return revision.trim() || undefined;
+  } catch (error) {
+    signal?.throwIfAborted();
+    const { code, stderr } = error as {
+      code?: number | string;
+      stderr?: string;
+    };
+    if (code === 1 && !stderr?.trim()) return undefined;
+    if (code === 128 || code === "ENOENT") {
+      const repo = await stat(join(memoryDir, ".git")).catch(
+        (cause: NodeJS.ErrnoException) => {
+          if (cause.code === "ENOENT") return undefined;
+          throw cause;
+        },
+      );
+      if (!repo) return undefined;
+    }
+    throw error;
+  }
 }
 
 async function collectCommittedMemoryFiles(memoryDir: string): Promise<{
@@ -100,7 +115,7 @@ async function collectCommittedMemoryFiles(memoryDir: string): Promise<{
     ["ls-tree", "-rz", "--name-only", revision],
     signal,
   );
-  const paths = tree?.split("\0").filter((path) => path.endsWith(".md")) ?? [];
+  const paths = tree.split("\0").filter((path) => path.endsWith(".md"));
 
   const format: LocalMemoryFormat = paths.includes("MEMORY.md")
     ? "memfs-v2"
@@ -127,7 +142,6 @@ async function collectCommittedMemoryFiles(memoryDir: string): Promise<{
       ["show", `${revision}:${relativePath}`],
       signal,
     );
-    if (raw === undefined) continue;
     const { frontmatter, body } = parseFrontmatter(raw);
     files.push({
       relativePath,

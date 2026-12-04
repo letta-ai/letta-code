@@ -453,3 +453,36 @@ test.each(["snapshot", "claimed"] as const)(
     });
   },
 );
+
+test("failed legacy publication withdraws every enqueue and permits a fresh retry", async () => {
+  const rows = [oneOff(), oneOff()];
+  const enqueued: string[] = [];
+  let fail = true;
+  const fire = createCronFire({
+    transaction: (operation) =>
+      editCronStore((draft, publish) =>
+        operation(draft, async () => {
+          if (fail) throw new Error("publication failed");
+          await publish();
+        }),
+      ),
+    accepts: () => true,
+    enqueue(row) {
+      enqueued.push(row.id);
+      return true;
+    },
+    withdraw(row) {
+      expect(enqueued).toContain(row.id);
+      enqueued.splice(enqueued.indexOf(row.id), 1);
+    },
+    projected: () => {},
+    skipped: async () => {},
+  });
+  await expect(fire.submit(rows)).rejects.toThrow("publication failed");
+  expect(enqueued).toEqual([]);
+  expect(rows.map((row) => getTask(row.taskId)?.fire_count)).toEqual([0, 0]);
+  fail = false;
+  await fire.submit(rows);
+  expect(enqueued).toEqual(rows.map((row) => row.id));
+  expect(rows.map((row) => getTask(row.taskId)?.fire_count)).toEqual([1, 1]);
+});
