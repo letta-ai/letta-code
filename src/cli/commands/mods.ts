@@ -2,7 +2,7 @@ import path from "node:path";
 import memoryCitationsEnvJson from "@/../docs/examples/mods/learning/memory-citations.env.json";
 import type { AppCommandRunner } from "@/cli/app/types";
 import type { CommandHandle } from "@/cli/commands/runner";
-import { BRAILLE_ANIMATIONS } from "@/cli/components/spinners/animations";
+import { BRAILLE_ANIMATIONS } from "@/cli/helpers/spinner-animations";
 import { parseModCommandArgv } from "@/cli/mods/command-runtime";
 import type {
   CommandRunner,

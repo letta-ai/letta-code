@@ -1,17 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import type { PhaseVisual } from "@/cli/helpers/phase-visuals";
 import {
-  effectiveBaseColor,
-  type PhaseVisual,
-} from "@/cli/helpers/phase-visuals";
-
-const SWEEP_TAIL = 10;
-const OFFSCREEN = -3;
-
-export type ShimmerAnimation = {
-  offset: number;
-  baseColor: string;
-};
-
+  SHIMMER_OFFSCREEN,
+  type ShimmerFrame,
+  startShimmer,
+} from "@/cli/helpers/shimmer";
+export type ShimmerAnimation = ShimmerFrame;
 export function useShimmerAnimation({
   active,
   textLength,
@@ -21,53 +15,17 @@ export function useShimmerAnimation({
   textLength: number;
   phaseVisual: PhaseVisual;
 }): ShimmerAnimation {
-  const [offset, setOffset] = useState(OFFSCREEN);
-  const [baseColor, setBaseColor] = useState<string>(phaseVisual.baseColor);
-  const positionRef = useRef<number>(OFFSCREEN);
-  const lastFrameRef = useRef<number>(0);
-  const phaseStartedAtRef = useRef<number>(0);
-
+  const position = useRef(SHIMMER_OFFSCREEN);
+  const [frame, setFrame] = useState({
+    offset: SHIMMER_OFFSCREEN,
+    baseColor: phaseVisual.baseColor,
+  });
   useEffect(() => {
-    if (!active) return;
-
-    lastFrameRef.current = performance.now();
-    phaseStartedAtRef.current = performance.now();
-
-    const tick = () => {
-      const now = performance.now();
-      const dt = now - lastFrameRef.current;
-      lastFrameRef.current = now;
-
-      const minPos = -SWEEP_TAIL;
-      const maxPos = textLength + SWEEP_TAIL;
-      const cycleLen = maxPos - minPos;
-
-      const dir = phaseVisual.direction === "ltr" ? 1 : -1;
-      const raw = positionRef.current + (dt * dir) / phaseVisual.tickMs;
-      const wrapped =
-        ((((raw - minPos) % cycleLen) + cycleLen) % cycleLen) + minPos;
-      positionRef.current = wrapped;
-
-      const renderedOffset =
-        phaseVisual.hasSweep === false ? OFFSCREEN : Math.floor(wrapped);
-      setOffset(renderedOffset);
-      setBaseColor(
-        effectiveBaseColor(phaseVisual, now - phaseStartedAtRef.current),
-      );
-    };
-
-    tick();
-    const id = setInterval(tick, phaseVisual.tickMs);
-    return () => clearInterval(id);
+    if (active)
+      return startShimmer(phaseVisual, textLength, position, setFrame);
+    position.current = SHIMMER_OFFSCREEN;
+    setFrame({ offset: SHIMMER_OFFSCREEN, baseColor: phaseVisual.baseColor });
+    return undefined;
   }, [active, textLength, phaseVisual]);
-
-  useEffect(() => {
-    if (!active) {
-      setOffset(OFFSCREEN);
-      setBaseColor(phaseVisual.baseColor);
-      positionRef.current = OFFSCREEN;
-    }
-  }, [active, phaseVisual]);
-
-  return { offset, baseColor };
+  return frame;
 }

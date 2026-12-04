@@ -36,6 +36,10 @@ import {
   getPhaseVisual,
 } from "@/cli/helpers/phase-visuals";
 import {
+  contextTierFromRatio,
+  spinnerWidthForTier,
+} from "@/cli/helpers/spinner-animations";
+import {
   findCursorLine,
   getVisualLines,
   truncateEnd,
@@ -62,10 +66,6 @@ import { PasteAwareTextInput } from "./PasteAwareTextInput";
 import { getPermissionModeTransientHintInfo } from "./permission-mode-hint";
 import { QueuedMessages } from "./QueuedMessages";
 import { ShimmerText } from "./ShimmerText";
-import {
-  contextTierFromRatio,
-  spinnerWidthForTier,
-} from "./spinners/animations.js";
 import { StreamingStatusSpinner } from "./spinners/StreamingStatusSpinner.js";
 import { Text } from "./Text";
 import { handleTranscriptDisplayShortcut } from "./transcript-display-state";

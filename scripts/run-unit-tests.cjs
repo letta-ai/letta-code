@@ -30,6 +30,7 @@ const dirs = [
   "src/telemetry",
   "src/test-utils",
   "src/tools",
+  "src/tui",
   "src/types",
   "src/updater",
   "src/utils",

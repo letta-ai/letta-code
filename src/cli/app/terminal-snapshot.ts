@@ -36,10 +36,12 @@ export type Snapshot = {
     group?: import("@/cli/helpers/subagent-aggregation").SubagentGroupItem;
     toolCallIds?: string[];
     input?: string;
+    level?: "warning";
     text: string;
   }[];
   turnBytes: number;
   turnActive: boolean;
+  executionPhase?: import("@/cli/helpers/phase-visuals").ExecutionPhase;
   epoch: number;
   queue: readonly SDKQueueItem[];
   pausedQueueIds?: readonly string[];

@@ -6,9 +6,8 @@ import { useAnimation } from "@/cli/contexts/AnimationContext.js";
 import {
   BRAILLE_ANIMATIONS,
   type BrailleAnimationKey,
-  CONTEXT_TIER_ANIMATIONS,
-  STREAMING_STATUS_ANIMATION_KEYS,
-} from "./animations.js";
+  resolveAnimationKey,
+} from "@/cli/helpers/spinner-animations";
 import { useFrameCycle } from "./use-frame-cycle.js";
 
 interface StreamingStatusSpinnerProps {
@@ -18,31 +17,6 @@ interface StreamingStatusSpinnerProps {
   streamSeed?: number;
   width?: number;
   marginRight?: number;
-}
-
-function pickFromPool(
-  pool: readonly BrailleAnimationKey[],
-  seed: number,
-): BrailleAnimationKey {
-  if (pool.length === 0) return "orbit";
-  const idx = ((seed % pool.length) + pool.length) % pool.length;
-  return pool[idx] ?? pool[0] ?? "orbit";
-}
-
-function resolveAnimationKey(
-  animation: BrailleAnimationKey | undefined,
-  tier: number | undefined,
-  seed: number,
-): BrailleAnimationKey {
-  if (animation) return animation;
-  if (tier !== undefined) {
-    const clamped = Math.max(
-      0,
-      Math.min(CONTEXT_TIER_ANIMATIONS.length - 1, tier),
-    );
-    return pickFromPool(CONTEXT_TIER_ANIMATIONS[clamped] ?? [], seed);
-  }
-  return pickFromPool(STREAMING_STATUS_ANIMATION_KEYS, seed);
 }
 
 export const StreamingStatusSpinner = memo(
