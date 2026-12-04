@@ -8,6 +8,7 @@ import type { SubagentConfig, SubagentResult } from "@/agent/subagents";
 import type { spawnSubagent } from "@/agent/subagents/manager";
 import {
   type AppServerClient,
+  AppServerRequestTimeoutError,
   createAppServerClient,
 } from "@/app-server-client";
 import {
@@ -598,7 +599,9 @@ export async function launchRemoteExternalCodingAgent(
       )
         throw error;
       if (resolved.connectionId === connectionId) {
-        if (errorMessage(error) !== "App-server socket closed") throw error;
+        const timedOut = error instanceof AppServerRequestTimeoutError;
+        if (!timedOut && errorMessage(error) !== "App-server socket closed")
+          throw error;
         client = await connectRemoteWorkerWithRetry(connect, params.signal);
         follower = createFollower();
         const synced = await follower.sync(client);
@@ -607,7 +610,10 @@ export async function launchRemoteExternalCodingAgent(
           throw new Error(
             synced.error ?? "Could not recover remote launch state",
           );
-        if (!follower.hasSnapshot()) launched = await launch(requestId);
+        if (!follower.hasSnapshot()) {
+          if (timedOut) throw error;
+          launched = await launch(requestId);
+        }
       } else {
         const outdated = configureComputer(resolved);
         if (outdated) throw new Error(outdated);
@@ -619,9 +625,17 @@ export async function launchRemoteExternalCodingAgent(
     }
   } catch (error) {
     follower.close();
+    const message = errorMessage(error);
+    const errorCode =
+      error instanceof AppServerRequestTimeoutError
+        ? "launch_timeout"
+        : message === "App-server socket closed"
+          ? "socket_closed"
+          : undefined;
     return fail(
       "launch_request",
-      `Couldn't launch ${type} on ${computer}: ${errorMessage(error)}`,
+      `Couldn't launch ${type} on ${computer}: ${message}`,
+      errorCode,
     );
   }
   if (launched && !launched.success) {
