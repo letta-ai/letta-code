@@ -1,10 +1,9 @@
 import AgentSchema from "@/tools/schemas/Agent.json";
 import HandoffSchema from "@/tools/schemas/Handoff.json";
-import {
-  EXTERNAL_CODING_AGENT_TYPES,
-  isExternalCodingAgentType,
-} from "./external-coding-agent";
+import { isExternalAgentHarnessOnly } from "@/tools/subagent-tool-policy";
+import { EXTERNAL_CODING_AGENT_TYPES } from "./external-coding-agent";
 import { formatTaskLaunch, launchSubagent } from "./task";
+import { TASK_HARNESSES } from "./task-agent-selection";
 
 type LaunchArgs = Parameters<typeof launchSubagent>[0];
 
@@ -49,14 +48,18 @@ export async function handoff(args: LaunchArgs) {
     });
   }
   const harness = typeof args.harness === "string" ? args.harness.trim() : "";
-  if (!isExternalCodingAgentType(harness)) {
+  const externalOnly = isExternalAgentHarnessOnly();
+  const choices = externalOnly ? EXTERNAL_CODING_AGENT_TYPES : TASK_HARNESSES;
+  if (!choices.some((choice) => choice === harness)) {
     return formatTaskLaunch({
       success: false,
-      error: `Handoff requires an external harness. Use one of: ${EXTERNAL_CODING_AGENT_TYPES.join(", ")}`,
+      error: `Handoff requires ${externalOnly ? "an external" : "a supported"} harness. Use one of: ${choices.join(", ")}`,
     });
   }
   if (typeof args.prompt !== "string" || !args.prompt.trim()) {
     return formatTaskLaunch({ success: false, error: "prompt is required" });
   }
-  return formatTaskLaunch(await launchSubagent({ ...args, harness }));
+  return formatTaskLaunch(
+    await launchSubagent({ ...args, harness }, undefined, { handoff: true }),
+  );
 }
