@@ -134,14 +134,10 @@ export function resolveLettaCliLauncher(
   const currentScript = argv[1] || "";
   const resolvedCurrentScript = resolveEntryScriptPath(currentScript, cwd);
 
-  if (currentScript.endsWith(".ts")) {
-    return {
-      command: execPath,
-      args: [resolvedCurrentScript, ...cliArgs],
-    };
-  }
-
-  if (currentScript.endsWith(".js") && platform === "win32") {
+  if (
+    currentScript.endsWith(".ts") ||
+    (currentScript.endsWith(".js") && platform === "win32")
+  ) {
     return {
       command: execPath,
       args: [resolvedCurrentScript, ...cliArgs],
