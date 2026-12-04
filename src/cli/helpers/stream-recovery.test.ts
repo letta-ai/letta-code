@@ -1,10 +1,13 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
-import type { Stream } from "@letta-ai/letta-client/core/streaming";
+import { Stream } from "@letta-ai/letta-client/core/streaming";
 import type {
   LettaStreamingResponse,
   Run,
 } from "@letta-ai/letta-client/resources/agents/messages";
+import { getStreamRequestContext, sendMessageStream } from "@/agent/message";
 import { __testSetBackend, type Backend } from "@/backend";
+import { HeadlessBackend } from "@/backend/dev/fake-headless-backend";
+import { createAssistantMessageStream } from "@/backend/dev/headless-turn-executor";
 import { createBuffers } from "@/cli/helpers/accumulator";
 import { drainStreamWithResume } from "@/cli/helpers/stream";
 import type { StreamResumePolicy } from "@/cli/helpers/stream-resume";
@@ -86,6 +89,54 @@ afterEach(() => {
 });
 
 describe("stream recovery", () => {
+  test("a local turn completes when the first chunk arrives after the stall threshold", async () => {
+    const originalInterval = process.env.LETTA_STREAM_STALL_RECONCILE_MS;
+    process.env.LETTA_STREAM_STALL_RECONCILE_MS = "5";
+    try {
+      const agentId = "agent-1";
+      const backend = new HeadlessBackend(agentId, {
+        async execute() {
+          const response = createAssistantMessageStream();
+          return new Stream(async function* () {
+            await Bun.sleep(40);
+            yield* response;
+          }, response.controller);
+        },
+      });
+      __testSetBackend(backend);
+      const conversation = await backend.createConversation({
+        agent_id: agentId,
+      });
+      const initial = await sendMessageStream(
+        conversation.id,
+        [{ role: "user", content: "ping", otid: "local-user-message" }],
+        {
+          agentId,
+          skillSources: [],
+          preparedToolContext: {
+            contextId: "ctx-local-stream",
+            clientTools: [],
+            loadedToolNames: [],
+          },
+        },
+      );
+
+      expect(getStreamRequestContext(initial)?.otid).toBe("local-user-message");
+      const result = await drain(initial);
+      expect(result.stopReason).toBe("end_turn");
+      expect(initial.controller.signal.aborted).toBe(false);
+      expect(
+        (await backend.latestConversationRun(conversation.id))?.status,
+      ).toBe("completed");
+    } finally {
+      if (originalInterval === undefined) {
+        delete process.env.LETTA_STREAM_STALL_RECONCILE_MS;
+      } else {
+        process.env.LETTA_STREAM_STALL_RECONCILE_MS = originalInterval;
+      }
+    }
+  });
+
   test("retries the same run when the first resume request fails", async () => {
     const startingAfter: number[] = [];
     const streamRunMessages = mock(

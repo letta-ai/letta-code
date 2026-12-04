@@ -313,6 +313,7 @@ describe("APIBackend", () => {
       forkConversation: forkConversationMock,
     });
     expect(backend.capabilities).toEqual({
+      streamResume: true,
       remoteMemfs: true,
       serverSideToolManagement: true,
       serverSecrets: true,
