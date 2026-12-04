@@ -42,6 +42,11 @@ const LOCAL_MEMFS_BUILTIN_SOURCES = [
 const MEMFS_V2_BUILTIN_SOURCES = [initV2AgentMd, reflectionV2AgentMd];
 
 export type SubagentLaunchProfile = "default" | "memory-subagent";
+export type SubagentSandboxProfile =
+  | "none"
+  | "read-only"
+  | "memory-write"
+  | "cross-agent";
 export type SubagentRecommendedModelSource = "builtin" | "user";
 
 export interface SubagentMemoryScope {
@@ -74,6 +79,7 @@ export interface SubagentConfig {
   skills: string[];
   fork: boolean;
   launchProfile: SubagentLaunchProfile;
+  sandbox: SubagentSandboxProfile;
   dispatchWorker?: boolean;
 }
 
@@ -134,6 +140,58 @@ function parseLaunchProfile(
   return launchProfile === "memory-subagent" ? "memory-subagent" : "default";
 }
 
+function parseSandboxProfileValue(
+  sandbox: string | undefined,
+): SubagentSandboxProfile | undefined {
+  const normalized = sandbox?.trim().toLowerCase();
+  if (
+    normalized === "none" ||
+    normalized === "read-only" ||
+    normalized === "memory-write" ||
+    normalized === "cross-agent"
+  ) {
+    return normalized;
+  }
+  return undefined;
+}
+
+function parseSandboxProfile(
+  sandbox: string | undefined,
+  launchProfile: SubagentLaunchProfile,
+): SubagentSandboxProfile {
+  return (
+    parseSandboxProfileValue(sandbox) ??
+    (launchProfile === "memory-subagent" ? "memory-write" : "none")
+  );
+}
+
+function resolveOverlaySandbox(
+  inherited: SubagentConfig,
+  frontmatter: Record<string, string | string[]>,
+  nextLaunchProfile: SubagentLaunchProfile,
+): SubagentSandboxProfile {
+  if (!hasFrontmatterField(frontmatter, "sandbox")) {
+    if (
+      nextLaunchProfile === "memory-subagent" &&
+      inherited.sandbox === "none"
+    ) {
+      return "memory-write";
+    }
+    return inherited.sandbox;
+  }
+
+  const requested = parseSandboxProfileValue(
+    getStringField(frontmatter, "sandbox"),
+  );
+  if (!requested) {
+    return inherited.sandbox;
+  }
+  if (inherited.sandbox !== "none" && requested === "none") {
+    return inherited.sandbox;
+  }
+  return requested;
+}
+
 function validateFrontmatter(
   frontmatter: Record<string, string | string[]>,
   options: { requireDescription?: boolean } = {},
@@ -184,6 +242,9 @@ function applySubagentOverlay(
   modelSource: SubagentRecommendedModelSource | undefined,
 ): SubagentConfig {
   const hasModel = hasFrontmatterField(frontmatter, "model");
+  const nextLaunchProfile = hasFrontmatterField(frontmatter, "launchProfile")
+    ? parseLaunchProfile(getStringField(frontmatter, "launchProfile"))
+    : inherited.launchProfile;
 
   return {
     ...inherited,
@@ -207,9 +268,8 @@ function applySubagentOverlay(
     fork: hasFrontmatterField(frontmatter, "fork")
       ? getStringField(frontmatter, "fork")?.toLowerCase() === "true"
       : inherited.fork,
-    launchProfile: hasFrontmatterField(frontmatter, "launchProfile")
-      ? parseLaunchProfile(getStringField(frontmatter, "launchProfile"))
-      : inherited.launchProfile,
+    launchProfile: nextLaunchProfile,
+    sandbox: resolveOverlaySandbox(inherited, frontmatter, nextLaunchProfile),
   };
 }
 
@@ -247,6 +307,9 @@ function parseSubagentContent(
 
   const description = frontmatter.description as string;
   const hasModel = hasFrontmatterField(frontmatter, "model");
+  const launchProfile = parseLaunchProfile(
+    getStringField(frontmatter, "launchProfile"),
+  );
 
   return {
     name,
@@ -257,8 +320,10 @@ function parseSubagentContent(
     recommendedModelSource: hasModel ? options.modelSource : undefined,
     skills: parseSkills(getStringField(frontmatter, "skills")),
     fork: getStringField(frontmatter, "fork")?.toLowerCase() === "true",
-    launchProfile: parseLaunchProfile(
-      getStringField(frontmatter, "launchProfile"),
+    launchProfile,
+    sandbox: parseSandboxProfile(
+      getStringField(frontmatter, "sandbox"),
+      launchProfile,
     ),
   };
 }

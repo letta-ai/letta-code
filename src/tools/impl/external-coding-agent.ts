@@ -110,6 +110,7 @@ export function createExternalCodingAgentConfig(
     skills: [],
     fork,
     launchProfile: "default",
+    sandbox: "none",
   };
 }
 

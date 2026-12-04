@@ -28,7 +28,7 @@ test.skipIf(process.platform !== "linux")(
     const sync = () =>
       createMemoryConfinementLauncher({
         launcher: ["node"],
-        env: { MEMORY_DIR: root },
+        env: { MEMORY_DIR: root, LETTA_CONFIG_DIR: join(root, ".letta") },
       });
     try {
       process.env.PATH = root;
@@ -58,7 +58,7 @@ test.skipIf(process.platform !== "linux")(
       ).toBe(true);
       expect(sync().backend).toBe("bwrap");
       expect(await readFile(file + ".calls", "utf8")).toBe(
-        "--version\n" + "--version\n--ro-bind\n".repeat(2),
+        "--version\n" + "--version\n--unshare-user\n".repeat(2),
       );
     } finally {
       clock.mockRestore();
@@ -88,7 +88,8 @@ test.skipIf(process.platform !== "linux")(
       )) {
         expect(result).toMatchObject({ backend: "bwrap", bwrapPath: file });
       }
-      const calls = "--version\n--ro-bind / / --unshare-user /bin/true\n";
+      const calls =
+        "--version\n--unshare-user --unshare-pid --ro-bind / / --proc /proc /bin/true\n";
       expect(await readFile(log, "utf8")).toBe(calls);
       await writeFile(
         file,

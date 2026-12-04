@@ -24,6 +24,7 @@ test.each([
         skills: [],
         fork: true,
         launchProfile: "default",
+        sandbox: name === "recall" ? "read-only" : "none",
       },
       null,
       "Recall earlier work",

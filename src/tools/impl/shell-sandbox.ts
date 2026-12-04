@@ -1,19 +1,24 @@
-import { resolveShellSandboxContext } from "@/permissions/sandbox-gate";
+import { join } from "node:path";
 import {
-  buildCrossAgentSandboxPolicy,
-  deriveSelfAgentRootsForTrees,
-} from "@/permissions/sandbox-policy";
-import {
-  buildWorkspaceSandboxPolicy,
-  resolveWorkspaceSandbox,
-} from "@/permissions/workspace-sandbox";
+  getCrossBackendAgentsTreeRoots,
+  safePathSegment,
+} from "@/permissions/memory-perimeter";
+import { buildSandboxProfileSpec } from "@/permissions/sandbox-profiles";
+import { resolveWorkspaceSandbox } from "@/permissions/workspace-sandbox";
 import { getRuntimeContext } from "@/runtime-context";
+import type { RuntimeExecutionSettings } from "@/runtime-execution-settings";
 import {
   detectSandboxBackend,
+  isFsSandboxEnabled,
+  resolveDefaultSandboxEnforcement,
   type SandboxAvailability,
 } from "@/sandbox/availability";
-import { SANDBOX_ENV_VAR, type SandboxBackend } from "@/sandbox/policy";
+import { SANDBOX_ENV_VAR, type SandboxBackend } from "@/sandbox/spec";
 import { wrapLauncher } from "@/sandbox/wrap";
+
+interface ApplyShellSandboxOptions {
+  availability?: SandboxAvailability;
+}
 
 export interface ShellSandboxResult {
   launcher: string[];
@@ -21,65 +26,131 @@ export interface ShellSandboxResult {
   backend: SandboxBackend | null;
 }
 
+function resolveReadOnlyRuntimeInputs(
+  env: NodeJS.ProcessEnv,
+  agentId: string | null | undefined,
+  executionSettings: RuntimeExecutionSettings | undefined,
+): {
+  agentIds: string[];
+  memoryRoots: string[];
+  agentsTreeRoots: string[];
+  transcriptPath?: string;
+} {
+  const agentIds = new Set<string>();
+  for (const candidate of [
+    agentId,
+    executionSettings?.parent_agent_id,
+    env.LETTA_AGENT_ID,
+    env.AGENT_ID,
+    env.LETTA_PARENT_AGENT_ID,
+  ]) {
+    const trimmed = candidate?.trim();
+    if (trimmed) agentIds.add(trimmed);
+  }
+
+  const agentsTreeRoots = getCrossBackendAgentsTreeRoots({ env });
+  const memoryRoots = new Set<string>();
+  for (const candidate of [
+    executionSettings?.memory_directory,
+    env.MEMORY_DIR,
+    env.LETTA_MEMORY_DIR,
+  ]) {
+    const trimmed = candidate?.trim();
+    if (trimmed) memoryRoots.add(trimmed);
+  }
+  for (const id of agentIds) {
+    const segment = safePathSegment(id);
+    if (!segment || segment !== id) continue;
+    for (const tree of agentsTreeRoots) {
+      memoryRoots.add(join(tree, id));
+    }
+  }
+
+  const transcriptPath =
+    executionSettings?.transcript_path?.trim() ||
+    env.TRANSCRIPT_PATH?.trim() ||
+    undefined;
+
+  return {
+    agentIds: [...agentIds],
+    memoryRoots: [...memoryRoots],
+    agentsTreeRoots,
+    transcriptPath,
+  };
+}
+
 export async function applyShellSandbox(
   launcher: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
-  availability?: SandboxAvailability,
+  options: ApplyShellSandboxOptions = {},
 ): Promise<ShellSandboxResult> {
   const unchanged: ShellSandboxResult = { launcher, env, backend: null };
+  const runtimeContext = getRuntimeContext();
+  const chdir = cwd.trim() || undefined;
 
-  const requestedWorkspaceSandbox = getRuntimeContext()?.workspaceSandbox;
+  const requestedWorkspaceSandbox = runtimeContext?.workspaceSandbox;
   if (requestedWorkspaceSandbox) {
-    const available = availability ?? (await detectSandboxBackend());
-    const backend = available.backend;
-    if (!backend) {
-      throw new Error(
-        `workspace sandbox requires a kernel sandbox backend (${available.reason})`,
-      );
-    }
+    const available = options.availability ?? (await detectSandboxBackend());
     const workspaceSandbox = resolveWorkspaceSandbox(
       requestedWorkspaceSandbox,
       { availability: available },
     );
-    const wrapped = wrapLauncher(
-      launcher,
-      buildWorkspaceSandboxPolicy(workspaceSandbox),
-      {
-        backend,
-        bwrapPath: available.bwrapPath,
-      },
-    );
-    if (!wrapped || wrapped.length === 0) {
+    const spec = buildSandboxProfileSpec({
+      profile: "workspace",
+      root: workspaceSandbox.root,
+      isolationRoot: workspaceSandbox.isolationRoot,
+      env,
+    });
+    const wrapped = wrapLauncher(launcher, spec, available, {
+      context: "workspace sandbox",
+      chdir,
+    });
+    if (!wrapped || wrapped.length === 0 || !available.backend) {
       throw new Error("workspace sandbox failed to wrap shell command");
     }
     return {
       launcher: wrapped,
-      env: { ...env, [SANDBOX_ENV_VAR]: backend },
-      backend,
+      env: { ...env, [SANDBOX_ENV_VAR]: available.backend },
+      backend: available.backend,
     };
   }
 
-  const ctx = await resolveShellSandboxContext(cwd, env, availability);
-  if (!ctx) return unchanged;
+  const executionSettings = runtimeContext?.executionSettings;
+  if (executionSettings?.sandbox_profile === "read-only") {
+    if (!isFsSandboxEnabled(env) || env[SANDBOX_ENV_VAR]?.trim()) {
+      return unchanged;
+    }
+    const available = options.availability ?? (await detectSandboxBackend());
+    const { agentIds, memoryRoots, agentsTreeRoots, transcriptPath } =
+      resolveReadOnlyRuntimeInputs(
+        env,
+        runtimeContext?.agentId,
+        executionSettings,
+      );
+    const spec = buildSandboxProfileSpec({
+      profile: "read-only",
+      mode: "per-command",
+      enforcement: resolveDefaultSandboxEnforcement(env),
+      memoryRoots,
+      agentIds,
+      agentsTreeRoots,
+      transcriptPath,
+      env,
+    });
+    const wrapped = wrapLauncher(launcher, spec, available, {
+      context: "read-only runtime sandbox",
+      chdir,
+    });
+    if (!wrapped || wrapped.length === 0 || !available.backend) {
+      return unchanged;
+    }
+    return {
+      launcher: wrapped,
+      env: { ...env, [SANDBOX_ENV_VAR]: available.backend },
+      backend: available.backend,
+    };
+  }
 
-  const selfRoots = deriveSelfAgentRootsForTrees(
-    ctx.memoryRoots,
-    ctx.agentsTreeRoots,
-  );
-  const policy = buildCrossAgentSandboxPolicy({
-    selfRoots,
-    agentsTreeRoots: ctx.agentsTreeRoots,
-  });
-  const wrapped = wrapLauncher(launcher, policy, {
-    backend: ctx.backend,
-    bwrapPath: ctx.bwrapPath,
-  });
-  if (!wrapped || wrapped.length === 0) return unchanged;
-
-  return {
-    launcher: wrapped,
-    env: { ...env, [SANDBOX_ENV_VAR]: ctx.backend },
-    backend: ctx.backend,
-  };
+  return unchanged;
 }
