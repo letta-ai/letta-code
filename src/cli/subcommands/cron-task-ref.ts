@@ -25,7 +25,7 @@ export async function resolveTaskName(
 ): Promise<ResolvedTaskRef | { ambiguous: ResolvedTaskRef[] } | null> {
   const matches: ResolvedTaskRef[] = [];
 
-  for (const task of listTasks()) {
+  for (const task of await listTasks()) {
     if (task.name === name) {
       matches.push({ id: task.id, store: "local" });
     }

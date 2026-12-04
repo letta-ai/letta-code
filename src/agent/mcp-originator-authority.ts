@@ -1,471 +1,366 @@
-import { mkdirSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { dirname } from "node:path";
-import { acquireDurableFileLock } from "@/websocket/listener/durable-file-lock";
+import {
+  acquireDurableFileLock,
+  syncDirectoryAncestors,
+} from "@/utils/durable-lock-async";
 import {
   type AuthorityRecord,
   authorityPersistentPath,
   configureAuthorityPersistencePathForTests,
   isValidGeneration,
-  type McpOriginatorAuthorityState,
   type McpOriginatorRetirementState,
   mergeRecords,
   mergeRetirementIntents,
   readAuthorityRecords,
-  STATE_RANK,
   writeAuthorityRecords,
 } from "./mcp-originator-authority-file";
 
-export type {
-  McpOriginatorAuthorityState,
-  McpOriginatorRetirementState,
-} from "./mcp-originator-authority-file";
-
 const AUTHORITY_RECORD_TTL_MS = 2 * 60 * 60 * 1000;
-
 let recordTtlMs = AUTHORITY_RECORD_TTL_MS;
 
-const recordsBySuperRunId = new Map<string, AuthorityRecord>();
+export type OriginatorIntent = {
+  floor?: number;
+  retiringTo: McpOriginatorRetirementState;
+  at: number;
+};
 
-function pruneExpired(nowMs: number): boolean {
-  let pruned = false;
-  for (const [runId, record] of recordsBySuperRunId) {
-    if (nowMs - record.updatedAtMs > recordTtlMs) {
-      recordsBySuperRunId.delete(runId);
-      pruned = true;
-    }
-  }
-  return pruned;
+export interface OriginatorIntentLog {
+  pending(): ReadonlyMap<string, OriginatorIntent>;
+  put(runId: string, intent: OriginatorIntent): void;
+  remove(runId: string, published: OriginatorIntent): void;
+  durable(): Promise<void>;
 }
 
-function authorityTransaction<T>(
-  mutate: (
-    records: Map<string, AuthorityRecord>,
-    ctx: { degraded: boolean },
-  ) => {
-    result: T;
-    changed: boolean;
-  },
-): T {
-  const path = authorityPersistentPath();
-  if (!path) {
-    return mutate(recordsBySuperRunId, { degraded: false }).result;
-  }
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
-  const release = acquireDurableFileLock(path, { waitMs: 2_000 });
-  try {
-    const { records: disk, degraded } = readAuthorityRecords(path);
-    if (!degraded) {
-      const memory = new Map(recordsBySuperRunId);
-      recordsBySuperRunId.clear();
-      for (const [runId, record] of disk) {
-        recordsBySuperRunId.set(
-          runId,
-          mergeRecords(record, memory.get(runId)) ?? record,
-        );
-      }
-      for (const [runId, record] of memory) {
-        if (!disk.has(runId)) recordsBySuperRunId.set(runId, record);
-      }
-      pruneExpired(Date.now());
-      resumeDurableRetirementIntents();
-    }
-    const { result, changed } = mutate(recordsBySuperRunId, { degraded });
-    if (changed && !degraded) writeAuthorityRecords(path, recordsBySuperRunId);
-    return result;
-  } finally {
-    release();
-  }
-}
-
-function mutateDurableFirst(
-  label: string,
-  mutate: (records: Map<string, AuthorityRecord>) => void,
-): boolean {
-  if (!authorityPersistentPath()) {
-    mutate(recordsBySuperRunId);
-    return true;
-  }
-  for (let attempt = 1; attempt <= 3; attempt += 1) {
-    try {
-      const persisted = authorityTransaction((records, ctx) => {
-        if (ctx.degraded) return { result: false, changed: false };
-        mutate(records);
-        return { result: true, changed: true };
-      });
-      if (persisted) return true;
-      console.error(
-        `[mcp-originator-authority] durable file is degraded for ${label}; the boundary holds in this process but is NOT durable across restart`,
-      );
-      mutate(recordsBySuperRunId);
-      return false;
-    } catch (error) {
-      console.error(
-        `[mcp-originator-authority] durable write failed for ${label} (attempt ${attempt}/3)`,
-        error,
-      );
-    }
-  }
-  console.error(
-    `[mcp-originator-authority] durable write failed for ${label} after retries; the boundary still holds in this process but is NOT durable across restart`,
-  );
-  mutate(recordsBySuperRunId);
-  return false;
-}
-
-const pendingRetirements = new Map<
-  string,
-  {
-    state: McpOriginatorRetirementState;
-    generation?: number;
-    createdAtMs: number;
-  }
->();
-let retirementRetryTimer: ReturnType<typeof setTimeout> | undefined;
-const retirementRetryIntervalMs = 30_000;
-const MAX_RETIREMENT_RETRIES_PER_TICK = 25;
-
-function scheduleRetirementRetry(): void {
-  if (pendingRetirements.size === 0) return;
-  if (retirementRetryTimer !== undefined) return;
-  if (process.env.NODE_ENV === "test") return;
-  retirementRetryTimer = setTimeout(() => {
-    retirementRetryTimer = undefined;
-    retryPendingMcpOriginatorRetirements();
-  }, retirementRetryIntervalMs);
-  retirementRetryTimer.unref?.();
-}
-
-export function retryPendingMcpOriginatorRetirements(): void {
-  const nowMs = Date.now();
-  let processed = 0;
-  for (const [runId, pending] of pendingRetirements) {
-    if (nowMs - pending.createdAtMs > recordTtlMs) {
-      console.error(
-        `[mcp-originator-authority] pending ${pending.state} retirement for ${runId} outlived the ${Math.round(recordTtlMs / 60_000)}-minute record TTL; dropping the retry (any token it fenced is dead at the server-side ceiling)`,
-      );
-      pendingRetirements.delete(runId);
-      continue;
-    }
-    if (processed >= MAX_RETIREMENT_RETRIES_PER_TICK) {
-      continue;
-    }
-    processed += 1;
-    const durable = mutateDurableFirst(
-      `retirement retry (${pending.state}) for ${runId}`,
-      (records) =>
-        touchRecords(records, runId, pending.generation, pending.state, {
-          preserveUpdatedAt: true,
-        }),
-    );
-    if (durable) pendingRetirements.delete(runId);
-  }
-  if (pendingRetirements.size > 0) scheduleRetirementRetry();
-}
-
-function persistRetirementIntent(
-  runId: string,
-  state: McpOriginatorRetirementState,
-  generation: number | undefined,
-): void {
-  const path = authorityPersistentPath();
-  if (!path) return;
-  try {
-    const release = acquireDurableFileLock(path, { waitMs: 2_000 });
-    try {
-      const { records: disk, degraded } = readAuthorityRecords(path);
-      if (degraded) {
-        console.error(
-          `[mcp-originator-authority] durable file is degraded for the retirement intent (${state}) for ${runId}; the boundary holds in this process only`,
-        );
-        return;
-      }
-      const existing = disk.get(runId);
-      if (existing && existing.state !== "live") return;
-      const floor =
-        generation !== undefined && isValidGeneration(generation)
-          ? Math.max(existing?.floor ?? -1, generation)
-          : existing?.floor;
-      disk.set(runId, {
-        ...(floor !== undefined && floor >= 0 ? { floor } : {}),
-        state: "live",
-        retiringTo:
-          mergeRetirementIntents(existing?.retiringTo, state) ?? state,
-        updatedAtMs: existing?.updatedAtMs ?? Date.now(),
-      });
-      writeAuthorityRecords(path, disk);
-    } finally {
-      release();
-    }
-  } catch (error) {
-    console.error(
-      `[mcp-originator-authority] durable retirement intent (${state}) write failed for ${runId}; peers cannot see the boundary until a retry lands the mark`,
-      error,
-    );
-  }
-}
-
-function resumeDurableRetirementIntents(): void {
-  for (const [runId, record] of recordsBySuperRunId) {
-    if (record.state !== "live" || record.retiringTo === undefined) continue;
-    const existing = pendingRetirements.get(runId);
-    if (existing && existing.createdAtMs <= record.updatedAtMs) continue;
-    pendingRetirements.set(runId, {
-      state: record.retiringTo,
-      ...(record.floor !== undefined ? { generation: record.floor } : {}),
-      createdAtMs: Math.min(
-        existing?.createdAtMs ?? record.updatedAtMs,
-        record.updatedAtMs,
-      ),
-    });
-  }
-  scheduleRetirementRetry();
-}
-
-function registerPendingRetirement(
-  runId: string,
-  state: McpOriginatorRetirementState,
-  generation: number | undefined,
-  durable: boolean,
-): void {
-  if (durable) {
-    const pending = pendingRetirements.get(runId);
-    if (pending && STATE_RANK[pending.state] <= STATE_RANK[state]) {
-      pendingRetirements.delete(runId);
-    }
-    return;
-  }
-  persistRetirementIntent(runId, state, generation);
-  const existing = pendingRetirements.get(runId);
-  const merged: {
-    state: McpOriginatorRetirementState;
-    generation?: number;
-    createdAtMs: number;
-  } = {
-    state:
-      existing && STATE_RANK[existing.state] > STATE_RANK[state]
-        ? existing.state
-        : state,
-    createdAtMs: existing?.createdAtMs ?? Date.now(),
+function memoryLog(): OriginatorIntentLog {
+  const rows = new Map<string, OriginatorIntent>();
+  return {
+    pending: () => rows,
+    put: (id, intent) => {
+      rows.set(id, intent);
+    },
+    remove: (id, intent) => {
+      if (rows.get(id) === intent) rows.delete(id);
+    },
+    durable: async () => {},
   };
-  const mergedGeneration = generation ?? existing?.generation;
-  if (mergedGeneration !== undefined) merged.generation = mergedGeneration;
-  pendingRetirements.set(runId, merged);
-  scheduleRetirementRetry();
-}
-
-export function readPendingMcpOriginatorRetirementsForTests(): ReadonlyMap<
-  string,
-  {
-    state: McpOriginatorRetirementState;
-    generation?: number;
-    createdAtMs: number;
-  }
-> {
-  return pendingRetirements;
-}
-
-function touchRecords(
-  records: Map<string, AuthorityRecord>,
-  runId: string,
-  generation: number | undefined,
-  state?: McpOriginatorAuthorityState,
-  options?: {
-    preserveUpdatedAt?: boolean;
-  },
-): void {
-  const existing = records.get(runId);
-  const usableGeneration =
-    generation !== undefined && isValidGeneration(generation)
-      ? generation
-      : undefined;
-  const floor =
-    usableGeneration === undefined
-      ? existing?.floor
-      : Math.max(existing?.floor ?? -1, usableGeneration);
-  const nextState =
-    state === undefined
-      ? (existing?.state ?? "live")
-      : existing?.state !== undefined &&
-          STATE_RANK[existing.state] > STATE_RANK[state]
-        ? existing.state
-        : state;
-  records.set(runId, {
-    ...(floor !== undefined ? { floor } : {}),
-    state: nextState,
-    ...(nextState === "live" && existing?.retiringTo !== undefined
-      ? { retiringTo: existing.retiringTo }
-      : {}),
-    updatedAtMs:
-      options?.preserveUpdatedAt === true && existing !== undefined
-        ? existing.updatedAtMs
-        : Date.now(),
-  });
-}
-
-export function noteMcpOriginatorDelivery(
-  runId: string,
-  generation: number | undefined,
-): boolean {
-  return mutateDurableFirst(`floor bump for ${runId}`, (records) =>
-    touchRecords(records, runId, generation),
-  );
 }
 
 export type McpOriginatorAdmission =
   | { admitted: true }
   | { admitted: false; permanent: boolean };
+type Admission = {
+  id?: string;
+  generation?: number;
+  resolve: (value: McpOriginatorAdmission) => void;
+};
 
-export function admitMcpOriginatorDelivery(
-  runId: string,
-  generation: number | undefined,
-): McpOriginatorAdmission {
-  if (generation !== undefined && !isValidGeneration(generation)) {
-    console.error(
-      `[mcp-originator-authority] malformed generation for ${runId}; denying admission (fail-closed)`,
-    );
-    return { admitted: false, permanent: true };
+type RetryClock = (retry: () => Promise<void>, delay: number) => () => void;
+
+const scheduleRetry: RetryClock = (retry, delay) => {
+  const timer = setTimeout(retry, delay);
+  timer.unref();
+  return () => clearTimeout(timer);
+};
+
+function createAuthority(path: string | null) {
+  return {
+    path,
+    records: new Map<string, AuthorityRecord>(),
+    log: memoryLog(),
+    stamp: undefined as string | undefined,
+    refreshing: undefined as Promise<void> | undefined,
+    nextRefresh: undefined as Promise<void> | undefined,
+    directorySynced: false,
+    writing: false,
+    retryClock: scheduleRetry,
+    cancelRetry: undefined as (() => void) | undefined,
+    retryMs: 1000,
+    queue: [] as Admission[],
+  };
+}
+let current = createAuthority(null);
+function authority() {
+  const path = authorityPersistentPath();
+  if (current.path !== path) current = createAuthority(path);
+  return current;
+}
+
+type Authority = ReturnType<typeof createAuthority>;
+
+function expired(at: number) {
+  return Date.now() - at > recordTtlMs;
+}
+
+function mergeSnapshot(state: Authority, disk: Map<string, AuthorityRecord>) {
+  for (const [id, record] of disk) {
+    if (expired(record.updatedAtMs)) disk.delete(id);
   }
-  if (!authorityPersistentPath()) {
-    const record = recordsBySuperRunId.get(runId);
-    if (record) {
-      if (record.state !== "live" || record.retiringTo !== undefined)
-        return { admitted: false, permanent: true };
-      if (
-        record.floor !== undefined &&
-        (generation === undefined || generation < record.floor)
-      )
-        return { admitted: false, permanent: true };
+  for (const [id, record] of state.records) {
+    if (!expired(record.updatedAtMs))
+      disk.set(id, mergeRecords(record, disk.get(id)));
+  }
+  return disk;
+}
+
+function refreshIfStale(state: Authority): Promise<void> {
+  const path = state.path;
+  if (!path) return Promise.resolve();
+  if (state.nextRefresh) return state.nextRefresh;
+  const observe = async () => {
+    state.nextRefresh = undefined;
+    let stamp = "absent";
+    try {
+      const s = await stat(path, { bigint: true });
+      stamp = `${s.ino}:${s.mtimeNs}:${s.size}`;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
     }
-    touchRecords(recordsBySuperRunId, runId, generation);
-    return { admitted: true };
-  }
-  try {
-    return authorityTransaction<McpOriginatorAdmission>((records, ctx) => {
-      if (ctx.degraded) {
-        console.error(
-          `[mcp-originator-authority] durable file is degraded; denying admission for ${runId} (fail-closed, retryable)`,
-        );
-        return {
-          result: { admitted: false, permanent: false },
-          changed: false,
-        };
-      }
-      const record = records.get(runId);
-      if (record) {
-        if (record.state !== "live" || record.retiringTo !== undefined)
-          return {
-            result: { admitted: false, permanent: true },
-            changed: false,
-          };
-        if (
-          record.floor !== undefined &&
-          (generation === undefined || generation < record.floor)
-        )
-          return {
-            result: { admitted: false, permanent: true },
-            changed: false,
-          };
-      }
-      touchRecords(records, runId, generation);
-      return { result: { admitted: true }, changed: true };
-    });
-  } catch (error) {
-    console.error(
-      `[mcp-originator-authority] admission transaction failed for ${runId}; denying the delivery (fail-closed, retryable)`,
-      error,
-    );
-    return { admitted: false, permanent: false };
-  }
-}
-
-export function mcpOriginatorAuthorityPermitsUse(
-  runId: string,
-  generation: number | undefined,
-): boolean {
-  if (generation !== undefined && !isValidGeneration(generation)) {
-    console.error(
-      `[mcp-originator-authority] malformed generation for ${runId}; withdrawing the token (fail-closed)`,
-    );
-    return false;
-  }
-  try {
-    return authorityTransaction((records, ctx) => {
-      if (ctx.degraded) return { result: false, changed: false };
-      const record = records.get(runId);
-      if (!record) return { result: true, changed: false };
-      if (record.state !== "live" || record.retiringTo !== undefined)
-        return { result: false, changed: false };
-      if (
-        record.floor !== undefined &&
-        generation !== undefined &&
-        generation < record.floor
-      )
-        return { result: false, changed: false };
-      return { result: true, changed: false };
-    });
-  } catch (error) {
-    console.error(
-      `[mcp-originator-authority] use check failed for ${runId}; withdrawing the token (fail-closed)`,
-      error,
-    );
-    return false;
-  }
-}
-
-export function markMcpOriginatorHeaderless(
-  runId: string,
-  deletedGeneration?: number,
-): boolean {
-  const durable = mutateDurableFirst(
-    `headerless mark for ${runId}`,
-    (records) => touchRecords(records, runId, deletedGeneration, "headerless"),
+    if (state.stamp === stamp) return;
+    const disk = await readAuthorityRecords(path);
+    state.records = mergeSnapshot(state, disk);
+    state.stamp = stamp;
+  };
+  const refresh = (state.refreshing ?? Promise.resolve()).then(
+    observe,
+    observe,
   );
-  registerPendingRetirement(runId, "headerless", deletedGeneration, durable);
-  return durable;
+  state.refreshing = state.nextRefresh = refresh;
+  return refresh;
 }
 
-export function markMcpOriginatorTerminal(
-  runId: string,
-  deletedGeneration?: number,
-): boolean {
-  const durable = mutateDurableFirst(`terminal mark for ${runId}`, (records) =>
-    touchRecords(records, runId, deletedGeneration, "terminal"),
-  );
-  registerPendingRetirement(runId, "terminal", deletedGeneration, durable);
-  return durable;
+function pending(state: Authority, id: string): boolean {
+  const intent = state.log.pending().get(id);
+  return !!intent && !expired(intent.at);
 }
 
-export function mcpOriginatorAuthorityAllows(
-  runId: string,
+function allows(
+  record: AuthorityRecord | undefined,
   generation: number | undefined,
-): boolean {
+  use: boolean,
+) {
+  return (
+    !record ||
+    expired(record.updatedAtMs) ||
+    (record.state === "live" &&
+      !record.retiringTo &&
+      (record.floor === undefined ||
+        (generation === undefined ? use : generation >= record.floor)))
+  );
+}
+
+async function writeBatch(state: Authority): Promise<void> {
+  const batch = state.queue.splice(0);
+  const log = state.log;
   try {
-    return authorityTransaction((records, ctx) => {
-      if (ctx.degraded) {
-        console.error(
-          `[mcp-originator-authority] durable file is degraded; denying the delivery for ${runId} (fail-closed)`,
-        );
-        return { result: false, changed: false };
-      }
-      const record = records.get(runId);
-      let allows = true;
-      if (record) {
-        if (record.state !== "live" || record.retiringTo !== undefined) {
-          allows = false;
-        } else if (record.floor !== undefined) {
-          if (generation === undefined || generation < record.floor)
-            allows = false;
+    const intents = [...log.pending()];
+    if (intents.length) await log.durable();
+    const release = state.path
+      ? await acquireDurableFileLock(state.path)
+      : undefined;
+    let verdicts: McpOriginatorAdmission[];
+    try {
+      const records = mergeSnapshot(
+        state,
+        state.path ? await readAuthorityRecords(state.path) : new Map(),
+      );
+      const nextPublication = state.queue.findIndex(
+        (request) => request.id === undefined,
+      );
+      batch.push(
+        ...state.queue.splice(
+          0,
+          nextPublication < 0 ? state.queue.length : nextPublication,
+        ),
+      );
+      let changed = false;
+      for (const [id, record] of records) {
+        if (record.retiringTo) {
+          records.set(id, {
+            ...record,
+            state: record.retiringTo,
+            retiringTo: undefined,
+          });
+          changed = true;
         }
       }
-      return { result: allows, changed: false };
-    });
+      for (const [id, intent] of intents) {
+        if (expired(intent.at)) continue;
+        const record = {
+          floor: intent.floor,
+          state: intent.retiringTo,
+          updatedAtMs: intent.at,
+        };
+        records.set(id, mergeRecords(record, records.get(id)));
+        changed = true;
+      }
+      verdicts = batch.map(({ id, generation }): McpOriginatorAdmission => {
+        if (id !== undefined) {
+          if (pending(state, id) || !allows(records.get(id), generation, false))
+            return { admitted: false, permanent: true };
+          records.set(
+            id,
+            mergeRecords(
+              { state: "live", floor: generation, updatedAtMs: Date.now() },
+              records.get(id),
+            ),
+          );
+          changed = true;
+        }
+        return { admitted: true };
+      });
+      if (changed && state.path) {
+        if (!state.directorySynced) {
+          await syncDirectoryAncestors(dirname(state.path));
+          state.directorySynced = true;
+        }
+        await writeAuthorityRecords(state.path, records);
+      }
+      state.records = mergeSnapshot(state, records);
+    } finally {
+      await release?.();
+    }
+    for (const [id, intent] of intents) log.remove(id, intent);
+    if (intents.length) await log.durable();
+    for (const [index, request] of batch.entries()) {
+      request.resolve(
+        request.id !== undefined && pending(state, request.id)
+          ? { admitted: false, permanent: true }
+          : (verdicts[index] ?? { admitted: false, permanent: false }),
+      );
+    }
   } catch (error) {
-    console.error(
-      `[mcp-originator-authority] authority read failed for ${runId}; denying the delivery (fail-closed)`,
-      error,
-    );
+    console.error("[mcp-originator-authority] publication failed", error);
+    for (const request of batch)
+      request.resolve({ admitted: false, permanent: false });
+  }
+}
+
+function publish(
+  state: Authority,
+  id?: string,
+  generation?: number,
+): Promise<McpOriginatorAdmission> {
+  const result = new Promise<McpOriginatorAdmission>((resolve) =>
+    state.queue.push({ id, generation, resolve }),
+  );
+  if (!state.writing) {
+    state.writing = true;
+    void (async () => {
+      try {
+        do {
+          await writeBatch(state);
+        } while (state.queue.length);
+      } finally {
+        state.writing = false;
+        if (state !== current || !state.log.pending().size) {
+          state.cancelRetry?.();
+          state.cancelRetry = undefined;
+          state.retryMs = 1000;
+        } else if (!state.cancelRetry) {
+          state.cancelRetry = state.retryClock(async () => {
+            state.cancelRetry = undefined;
+            if (state === current && state.log.pending().size)
+              await publish(state);
+          }, state.retryMs);
+          state.retryMs = Math.min(state.retryMs * 2, 60_000);
+        }
+      }
+    })();
+  }
+  return result;
+}
+
+function putIntent(
+  log: OriginatorIntentLog,
+  id: string,
+  retiringTo: McpOriginatorRetirementState,
+  generation: number | undefined,
+  at: number,
+): void {
+  const existing = log.pending().get(id);
+  const prior = existing && !expired(existing.at) ? existing : undefined;
+  const floor = Math.max(
+    prior?.floor ?? -1,
+    isValidGeneration(generation) ? generation : -1,
+  );
+  log.put(id, {
+    retiringTo:
+      mergeRetirementIntents(prior?.retiringTo, retiringTo) ?? retiringTo,
+    ...(floor >= 0 ? { floor } : {}),
+    at: Math.max(prior?.at ?? 0, at),
+  });
+}
+
+export async function attachOriginatorIntentLog(
+  log: OriginatorIntentLog,
+): Promise<void> {
+  const state = authority();
+  if (state.log !== log) {
+    for (const [id, row] of state.log.pending()) {
+      if (!expired(row.at))
+        putIntent(log, id, row.retiringTo, row.floor, row.at);
+    }
+    state.log = log;
+  }
+  if (log.pending().size && !(await publish(state)).admitted)
+    throw new Error("Cannot publish pending MCP originator retirements");
+}
+
+export async function admitMcpOriginatorDelivery(
+  id: string,
+  generation: number | undefined,
+): Promise<McpOriginatorAdmission> {
+  const state = authority();
+  if (
+    pending(state, id) ||
+    (generation !== undefined && !isValidGeneration(generation))
+  )
+    return { admitted: false, permanent: true };
+  return publish(state, id, generation);
+}
+
+export async function mcpOriginatorAuthorityPermitsUse(
+  id: string,
+  generation?: number,
+): Promise<"yes" | "no" | "unknown"> {
+  const state = authority();
+  if (
+    pending(state, id) ||
+    (generation !== undefined && !isValidGeneration(generation))
+  )
+    return "no";
+  try {
+    await refreshIfStale(state);
+    return !pending(state, id) &&
+      allows(state.records.get(id), generation, true)
+      ? "yes"
+      : "no";
+  } catch {
+    return "unknown";
+  }
+}
+
+async function retire(
+  id: string,
+  retiringTo: McpOriginatorRetirementState,
+  generation?: number,
+): Promise<boolean> {
+  const state = authority();
+  try {
+    putIntent(state.log, id, retiringTo, generation, Date.now());
+  } catch (error) {
+    console.error("[mcp-originator-authority] retirement intent failed", error);
     return false;
   }
+  return (await publish(state)).admitted;
+}
+
+export function markMcpOriginatorHeaderless(id: string, generation?: number) {
+  return retire(id, "headerless", generation);
+}
+export function markMcpOriginatorTerminal(id: string, generation?: number) {
+  return retire(id, "terminal", generation);
 }
 
 export function configureMcpOriginatorAuthorityPersistenceForTests(
@@ -480,34 +375,23 @@ export function configureMcpOriginatorAuthorityTtlForTests(
   recordTtlMs = ttlMs ?? AUTHORITY_RECORD_TTL_MS;
 }
 
-export function resetMcpOriginatorAuthority(): void {
-  recordsBySuperRunId.clear();
-  pendingRetirements.clear();
-  recordTtlMs = AUTHORITY_RECORD_TTL_MS;
-  if (retirementRetryTimer !== undefined) {
-    clearTimeout(retirementRetryTimer);
-    retirementRetryTimer = undefined;
-  }
+export function configureOriginatorRetryClockForTests(clock: RetryClock): void {
+  authority().retryClock = clock;
 }
 
-export function readMcpOriginatorAuthorityForTests(runId: string):
-  | {
-      floor?: number;
-      state: McpOriginatorAuthorityState;
-      retiringTo?: McpOriginatorRetirementState;
-    }
-  | undefined {
-  const record = authorityTransaction((records) => ({
-    result: records.get(runId),
-    changed: false,
-  }));
-  return record
-    ? {
-        ...(record.floor !== undefined ? { floor: record.floor } : {}),
-        state: record.state,
-        ...(record.retiringTo !== undefined
-          ? { retiringTo: record.retiringTo }
-          : {}),
-      }
-    : undefined;
+export function resetMcpOriginatorAuthority(): void {
+  current.cancelRetry?.();
+  current = createAuthority(authorityPersistentPath());
+  recordTtlMs = AUTHORITY_RECORD_TTL_MS;
+}
+
+export async function readMcpOriginatorAuthorityForTests(id: string) {
+  const state = authority();
+  try {
+    await refreshIfStale(state);
+  } catch {
+    return undefined;
+  }
+  const record = state.records.get(id);
+  return record && !expired(record.updatedAtMs) ? record : undefined;
 }
