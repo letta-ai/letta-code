@@ -2472,9 +2472,7 @@ export function useSubmitHandler(ctx: SubmitHandlerContext) {
                   true,
                 );
               } catch (error) {
-                const errorText =
-                  error instanceof Error ? error.message : String(error);
-                cmd.fail(`Failed: ${errorText}`);
+                cmd.fail(reportMemorySyncFailure("Sync failed", error));
               }
               return { submitted: true };
             }
@@ -2554,11 +2552,9 @@ export function useSubmitHandler(ctx: SubmitHandlerContext) {
                 msg,
               );
             } catch (error) {
-              const errorText =
-                error instanceof Error ? error.message : String(error);
               updateMemorySyncCommand(
                 cmdId,
-                `Failed to reset memfs: ${errorText}`,
+                reportMemorySyncFailure("Failed to reset memfs", error),
                 false,
                 msg,
               );
