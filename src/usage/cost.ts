@@ -13,6 +13,9 @@ const providerAliases: Readonly<Record<string, string>> = {
   moonshot: "moonshotai",
   "kimi-code": "kimi-coding",
   moonshot_coding: "kimi-coding",
+  "lc-openrouter": "openrouter",
+  "x-ai": "xai",
+  "z-ai": "zai",
   "zai-coding": "zai",
   "azure-openai-responses": "azure",
   zai_coding: "zai",
@@ -25,9 +28,11 @@ export function resolveCostModel(handle: string): Model<Api> | undefined {
   const slash = handle.indexOf("/");
   if (slash < 1) return undefined;
   const provider = handle.slice(0, slash);
-  return catalog.getModel(
-    providerAliases[provider] ?? provider,
-    handle.slice(slash + 1),
+  return (
+    catalog.getModel(
+      providerAliases[provider] ?? provider,
+      handle.slice(slash + 1),
+    ) ?? catalog.getModel("openrouter", handle)
   );
 }
 
