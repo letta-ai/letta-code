@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { channel } from "node:diagnostics_channel";
 import { mkdtemp } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -13,6 +13,7 @@ import {
   stopListenerClient,
 } from "@/websocket/listen-client";
 import { createInterruptedTurnStore } from "@/websocket/listener/interrupted-turn-record";
+import * as format from "@/websocket/listener/state/listener-format";
 import { withNamespaceLease } from "@/websocket/listener/state/listener-format";
 
 type ListenerSettings = Awaited<
@@ -20,6 +21,7 @@ type ListenerSettings = Awaited<
 >;
 
 const ENV_KEYS = [
+  "NODE_ENV",
   "HOME",
   "LETTA_DISABLE_CRON_SCHEDULER",
   "LETTA_DISABLE_MODS",
@@ -286,4 +288,45 @@ test("waiting for a local format lease cannot trigger a remote socket reconnect"
     "listener did not become ready after format handoff",
   );
   expect(serverSockets).toHaveLength(1);
+});
+
+test("flag-off startup waits for transient selector access before connecting", async () => {
+  process.env.NODE_ENV = "production";
+  process.env.LETTA_CONFIG_DIR = testHome;
+  process.env.LETTA_LISTENER_STARTUP_DEADLINE_MS = "2000";
+  delete process.env.LETTA_LISTENER_STATE_JOURNAL;
+  const original = format.pathInfo;
+  const errors = ["EACCES", "EPERM", "EBUSY"];
+  const probe = spyOn(format, "pathInfo").mockImplementation(async (path) => {
+    if (path.endsWith("listener-format")) {
+      const code = errors.shift();
+      if (code) {
+        expect(serverSockets).toHaveLength(0);
+        throw Object.assign(new Error(code), { code });
+      }
+    }
+    return original(path);
+  });
+  let ready = false;
+  try {
+    await startListenerClient({
+      connectionId: "selector-wait",
+      wsUrl,
+      deviceId: "device-id",
+      connectionName: "listener-name",
+      onConnected() {},
+      onDisconnected() {},
+      onError(error) {
+        throw error;
+      },
+      onConnectionReady: async () => {
+        ready = true;
+      },
+    });
+    await waitFor(() => ready, "startup never recovered selector access");
+    expect(errors).toHaveLength(0);
+    expect(serverSockets).toHaveLength(1);
+  } finally {
+    probe.mockRestore();
+  }
 });

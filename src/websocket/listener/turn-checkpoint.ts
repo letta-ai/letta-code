@@ -21,8 +21,10 @@ export function createTurnCheckpoint(
     shouldContinue?: () => boolean,
   ) => {
     const operation = tail.then(async () => {
-      if (writer && state && update.results)
-        await journalTurns(state).values.stage(update.results);
+      using _stage =
+        writer && state && update.results
+          ? await journalTurns(state).values.stage(update.results)
+          : undefined;
       if (shouldContinue?.() === false)
         throw new Error("Turn checkpoint lost its execution lease");
       const revision = await (writer ?? recordListenerWorkRetriably)(

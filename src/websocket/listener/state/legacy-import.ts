@@ -171,13 +171,13 @@ export async function openListenerNamespace(
       if (format.generation > 0)
         await maintainLegacyArchives(ns, format.generation);
       if (tx?.kind === "export") {
-        await exportLockedNamespace(
+        format = await exportLockedNamespace(
           ns,
           options.cronPath ?? join(ns.root, "crons.json"),
           undefined,
           options.leaseWaitMs,
         );
-        return;
+        tx = undefined;
       }
       if (tx && format.format === "legacy") {
         await recoverUnpublishedImport(ns, format, tx);

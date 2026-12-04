@@ -10,6 +10,7 @@ import {
   parseDispositionKey,
   validateDurableStore,
 } from "@/websocket/listener/input-disposition-schema";
+import { InputJournalByteCapacityError } from "@/websocket/listener/state/journal-input-ledger";
 import {
   inputOtids,
   type JournalCompanion,
@@ -309,6 +310,25 @@ function legacyCapacityAvailable(
   );
 }
 
+function durableAdmission<T>(
+  ledger: AcceptedInputDispositionLedger,
+  admit: (store: DurableStore) => { result: T; changed: boolean },
+  scope?: string,
+  companion?: JournalCompanion,
+): T {
+  try {
+    return durableTransaction(ledger, admit, scope, companion);
+  } catch (error) {
+    if (
+      !ledger.journal ||
+      scope === undefined ||
+      !(error instanceof InputJournalByteCapacityError)
+    )
+      throw error;
+    return durableTransaction(ledger, admit, undefined, companion);
+  }
+}
+
 function reserveDurably(
   ledger: AcceptedInputDispositionLedger,
   runtime: ConversationRuntime,
@@ -317,7 +337,7 @@ function reserveDurably(
   const runtimeKey = runtime.key;
   try {
     if (!ledger.persistentPath) throw new Error("Missing persistent path");
-    const result = durableTransaction<InputDispositionAdmission>(
+    const result = durableAdmission<InputDispositionAdmission>(
       ledger,
       (store) => {
         syncMemoryFromDurable(ledger, store);
@@ -517,7 +537,7 @@ export function commitInputDisposition(
   }
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(
+      return durableAdmission(
         ledger,
         (store) => {
           const held = store.reservations[reservation.key];

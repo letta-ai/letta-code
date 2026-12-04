@@ -679,3 +679,35 @@ test.skipIf(process.platform !== "linux")(
     );
   },
 );
+
+test("empty scope revisions retire only after their last tombstone becomes durable", async () => {
+  const gate = Promise.withResolvers<void>();
+  const store = await start(await root(), {
+    sync: async (file) => {
+      await gate.promise;
+      await file.sync();
+    },
+  });
+  const keys = Array.from({ length: 500 }, (_, i) => String(i));
+  try {
+    store.apply(
+      0,
+      keys.map((key) => op(key, "first")),
+    );
+    const cut = store.apply(
+      1,
+      keys.map((key) => op(key, null)),
+    );
+    expect(store.scopeTicket("1")).toEqual(cut);
+    const revived = store.apply(2, [op("0", "again")]);
+    gate.resolve();
+    await store.durable(cut);
+    await store.checkpoint();
+    expect(store.scopeTicket("0")).toEqual(revived);
+    expect(keys.slice(1).every((key) => store.scopeTicket(key).lsn === 0)).toBe(
+      true,
+    );
+  } finally {
+    gate.resolve();
+  }
+});

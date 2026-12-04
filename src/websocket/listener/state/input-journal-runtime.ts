@@ -1,4 +1,5 @@
 import { dirname, isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import {
   attachOriginatorIntentLog,
   detachOriginatorIntentLog,
@@ -10,6 +11,7 @@ import { getDiskReserve } from "@/utils/disk-reserve";
 import { releaseReserveOnFull } from "@/utils/disk-reserve-pressure";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { inputDispositionPersistentPath } from "@/websocket/listener/input-disposition-path";
+import { listenerStartupDeadlineMs } from "@/websocket/listener/startup-deadline";
 import { journalCronLog } from "@/websocket/listener/state/journal-cron";
 import { drainJournalExecutors } from "@/websocket/listener/state/journal-executors";
 import { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
@@ -43,6 +45,36 @@ export function exitOnJournalFailure(
   return process.exit(1);
 }
 
+async function openSelectedLegacyNamespace(
+  runtime: ListenerRuntime,
+  ns: ReturnType<typeof listenerNamespace>,
+  open: () => ReturnType<typeof openListenerNamespace>,
+) {
+  const deadline = performance.now() + listenerStartupDeadlineMs();
+  for (;;) {
+    if (runtime.intentionallyClosed) return;
+    try {
+      if (
+        !(await pathInfo(ns.selector)) &&
+        !(await pathInfo(ns.transition)) &&
+        !(await pathInfo(join(ns.journal, "ready")))
+      )
+        return;
+      return await open();
+    } catch (error) {
+      const remaining = deadline - performance.now();
+      if (
+        remaining <= 0 ||
+        !["EACCES", "EPERM", "EBUSY"].includes(
+          (error as NodeJS.ErrnoException)?.code ?? "",
+        )
+      )
+        throw error;
+      await delay(Math.min(100, remaining));
+    }
+  }
+}
+
 async function initialize(runtime: ListenerRuntime): Promise<void> {
   const ledger = runtime.acceptedInputDispositionLedger;
   const requested = journalRequested();
@@ -67,16 +99,7 @@ async function initialize(runtime: ListenerRuntime): Promise<void> {
     ledger.persistentPath = canonical;
   const dir = join(dirname(path), "listener-journal");
   const configRoot = resolveGlobalConfigDir();
-  const ns = listenerNamespace(configRoot, server);
-  if (!enabled) {
-    if (path !== canonical) return;
-    if (
-      !(await pathInfo(ns.selector)) &&
-      !(await pathInfo(ns.transition)) &&
-      !(await pathInfo(join(dir, "ready")))
-    )
-      return;
-  }
+  if (!enabled && path !== canonical) return;
   const root = process.env.LETTA_CONFIG_DIR;
   if (enabled && !isManagedCloudRuntime() && (!root || !isAbsolute(root)))
     throw new Error(
@@ -85,19 +108,27 @@ async function initialize(runtime: ListenerRuntime): Promise<void> {
   if (runtime.intentionallyClosed) return;
   await closing.get(path);
   if (runtime.intentionallyClosed) return;
-  const store = await openListenerNamespace({
-    configRoot,
-    serverUrl: server,
-    enabled,
-    cronPath: getCronFilePath(),
-    explicit: requested,
-    source: process.env.LETTA_LISTENER_STATE_IMPORT,
-    io: {
-      releaseReserve: (error) =>
-        releaseReserveOnFull(getDiskReserve(), dir, error),
-      onFatal: (error) => exitOnJournalFailure(runtime, error),
-    },
-  });
+  const open = () =>
+    openListenerNamespace({
+      configRoot,
+      serverUrl: server,
+      enabled,
+      cronPath: getCronFilePath(),
+      explicit: requested,
+      source: process.env.LETTA_LISTENER_STATE_IMPORT,
+      io: {
+        releaseReserve: (error) =>
+          releaseReserveOnFull(getDiskReserve(), dir, error),
+        onFatal: (error) => exitOnJournalFailure(runtime, error),
+      },
+    });
+  const store = enabled
+    ? await open()
+    : await openSelectedLegacyNamespace(
+        runtime,
+        listenerNamespace(configRoot, server),
+        open,
+      );
   if (!store) return;
   ledger.persistentPath = path;
   try {

@@ -391,7 +391,7 @@ test("cold teleport failure materializes its continuation before admission", asy
     tool_call_id: "effect",
     tool_return: "A".repeat(80000),
   };
-  await journalTurns(f.state).values.stage([evidence]);
+  using _stage = await journalTurns(f.state).values.stage([evidence]);
   f.turns.write({
     ...original,
     toolCallIds: ["effect"],

@@ -429,8 +429,10 @@ export async function recordListenerWorkRetriably(
     createInterruptedTurnStore(defaultInterruptedTurnDirectory(), {
       lockWaitMs: options.lockWaitMs ?? 25,
     });
-  if (store.journal && update.results)
-    await store.journal.values.stage(update.results);
+  using _stage =
+    store.journal && update.results
+      ? await store.journal.values.stage(update.results)
+      : undefined;
   let retryExpectedRevision = expectedRevision;
   while (options.shouldContinue?.() !== false) {
     try {

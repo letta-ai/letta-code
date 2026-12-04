@@ -36,6 +36,8 @@ function emptyBytes(generation: number): number {
   );
 }
 
+export class InputJournalByteCapacityError extends Error {}
+
 export class JournalInputLedger {
   private reservations = new Map<string, DurableReservation>();
   private counts = new Map<string, number>();
@@ -187,13 +189,16 @@ export class JournalInputLedger {
     allowExistingExcess = false,
   ): void {
     const priorBytes = allowExistingExcess ? this.logicalBytes() : 0;
+    if (bytes > Math.max(MAX_INPUT_DISPOSITION_STORE_BYTES, priorBytes))
+      throw new InputJournalByteCapacityError(
+        "Input journal exceeds its byte capacity",
+      );
     if (
       count >
         Math.max(
           MAX_ACCEPTED_INPUT_DISPOSITIONS,
           allowExistingExcess ? this.counted : 0,
         ) ||
-      bytes > Math.max(MAX_INPUT_DISPOSITION_STORE_BYTES, priorBytes) ||
       [...counts].some(
         ([scope, n]) =>
           n >

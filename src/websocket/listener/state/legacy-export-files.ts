@@ -37,8 +37,10 @@ import { unsentPredecessor } from "@/websocket/listener/state/pending-turn-send"
 import {
   digest,
   durableDirectory,
+  installExclusive,
 } from "@/websocket/listener/state/state-files";
 import { parseJournalTurnScope } from "@/websocket/listener/state/turn-scope";
+import type { PersistedTurnFinishedRecord } from "./turn-rows";
 
 type FileHashes = Record<string, string>;
 export type ExportProof = {
@@ -88,7 +90,92 @@ async function verifyFile(
   const bytes = await readFile(path);
   if (digest(bytes) !== hash)
     throw new Error("Exported file checksum mismatch");
-  validate(store, name, JSON.parse(bytes.toString()));
+  const raw: unknown = JSON.parse(bytes.toString());
+  validate(store, name, raw);
+  return raw;
+}
+
+function mergeTerminals(
+  staged: PersistedTurnFinishedRecord,
+  live: PersistedTurnFinishedRecord,
+) {
+  const terminals = new Map(live.terminals.map((row) => [row.id, row]));
+  if (terminals.size !== live.terminals.length)
+    throw new Error("Duplicate live terminal ID during listener export");
+  for (const row of staged.terminals) {
+    const current = terminals.get(row.id);
+    if (!current) {
+      terminals.set(row.id, row);
+      continue;
+    }
+    const { acknowledgedConsumerIds, claim: _claim, ...original } = row;
+    const {
+      acknowledgedConsumerIds: liveAcks,
+      claim: _liveClaim,
+      ...published
+    } = current;
+    if (!isDeepStrictEqual(original, published))
+      throw new Error("Conflicting terminal records during listener export");
+    current.acknowledgedConsumerIds = [
+      ...new Set([...liveAcks, ...acknowledgedConsumerIds]),
+    ];
+    if (
+      current.requiredConsumerIds.length &&
+      current.requiredConsumerIds.every((id) =>
+        current.acknowledgedConsumerIds.includes(id),
+      )
+    )
+      terminals.delete(row.id);
+  }
+  const identities = new Set<string>();
+  for (const row of terminals.values()) {
+    const identity = JSON.stringify(
+      row.owner.terminalIdentity === undefined
+        ? ["turn", row.message.turn_id]
+        : ["owner", row.owner.terminalIdentity],
+    );
+    if (identities.has(identity))
+      throw new Error("Conflicting terminal identities during listener export");
+    identities.add(identity);
+  }
+  return {
+    ...live,
+    terminals: [...terminals.values()].sort(
+      (a, b) => a.createdAt - b.createdAt,
+    ),
+  };
+}
+
+async function installReleasedTerminals(
+  source: string,
+  destination: string,
+  originals: string,
+  name: string,
+  hash: string | undefined,
+) {
+  const collision = await pathInfo(destination);
+  const original = join(originals, name);
+  if (collision || (await pathInfo(original))) {
+    await durableDirectory(originals);
+    await installExclusive(source, original);
+    const staged = decodeLegacyTerminals(
+      name,
+      await verifyFile(original, "terminals", name, hash),
+    );
+    const merged = collision
+      ? mergeTerminals(
+          staged,
+          decodeLegacyTerminals(
+            name,
+            JSON.parse(await readFile(destination, "utf8")),
+          ),
+        )
+      : staged;
+    const pending = join(originals, "merged");
+    await writeDurableJson(pending, merged);
+    await moveEntry(pending, source);
+  } else await verifyFile(source, "terminals", name, hash);
+  await moveEntry(source, destination);
 }
 
 export async function mergeReleasedDirectory(
@@ -105,13 +192,25 @@ export async function mergeReleasedDirectory(
     const lock = name.replace(/(\.json)\.recovery-[0-9a-f]{24}$/, "$1");
     const release = await acquireDurableFileLock(join(target, lock));
     try {
-      await verifyFile(source, store, name, hashes[name]);
-      if (await pathInfo(destination)) await removeEntry(source);
-      else await moveEntry(source, destination);
+      if (store === "terminals") {
+        await installReleasedTerminals(
+          source,
+          destination,
+          `${temp}.originals`,
+          name,
+          hashes[name],
+        );
+      } else {
+        await verifyFile(source, store, name, hashes[name]);
+        if (await pathInfo(destination)) await removeEntry(source);
+        else await moveEntry(source, destination);
+      }
     } finally {
       await release();
     }
   }
+  if (store === "terminals" && (await pathInfo(`${temp}.originals`)))
+    await removeEntry(`${temp}.originals`, true);
   await removeEntry(temp, true);
 }
 

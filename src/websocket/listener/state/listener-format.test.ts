@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, spyOn, test } from "bun:test";
 import { execFile } from "node:child_process";
 import {
   cp,
@@ -38,7 +38,9 @@ import {
 } from "@/websocket/listener/state/listener-format";
 import { digest } from "@/websocket/listener/state/state-files";
 import { journalTurnScope } from "@/websocket/listener/state/turn-scope";
+import { createTurnFinishedStore } from "@/websocket/listener/turn-finished-replay";
 import { putTerminal } from "@/websocket/listener/turn-finished-rules";
+import * as formatFiles from "./listener-format";
 
 const run = promisify(execFile);
 const serverUrl = "https://listener.example.com";
@@ -627,3 +629,135 @@ test("a legacy checkpoint survives an interrupted directory handoff", async () =
     ).runId,
   ).toBe("later-checkpoint");
 }, 90000);
+
+test("terminal collisions during export preserve both writers' pending deliveries and ACKs", async () => {
+  const { ns, options } = await fixture();
+  const scope = ["agent-test", "conv-legacy"] as const;
+  const files = createTurnFinishedStore(ns.terminals);
+  const message = (id: string) => ({
+    type: "turn_finished" as const,
+    turn_id: id,
+    stop_reason: "end_turn" as const,
+    terminal_consumer_ids: ["one", "two"],
+  });
+  const old = files.put(...scope, message("old-pending"));
+  files.claim(...scope, old.id, "first");
+  expect(files.acknowledge(...scope, old.id, "first", "one")).toBe(true);
+  await (await openListenerNamespace(options))?.close();
+  let freshId: string | undefined;
+  const exported = await exportListenerState({
+    ...options,
+    step(point) {
+      if (point !== "terminals-unfenced") return;
+      const fresh = files.put(...scope, message("new-pending"));
+      freshId = fresh.id;
+      files.claim(...scope, fresh.id, "second");
+      expect(files.acknowledge(...scope, fresh.id, "second", "two")).toBe(true);
+    },
+  });
+  expect(exported).toEqual({ format: "legacy", generation: 2 });
+  const pending = files.readOrThrow(...scope)?.terminals;
+  expect(pending?.find((row) => row.id === old.id)).toEqual(
+    expect.objectContaining({ acknowledgedConsumerIds: ["one"] }),
+  );
+  expect(pending?.find((row) => row.id === freshId)).toEqual(
+    expect.objectContaining({ acknowledgedConsumerIds: ["two"] }),
+  );
+  expect(files.acknowledge(...scope, old.id, "first", "two")).toBe(true);
+});
+
+test("an explicit journal open completes the interrupted export and reimports before returning", async () => {
+  const { ns, options } = await fixture();
+  await (await openListenerNamespace(options))?.close();
+  await killed(ns, "export", "cut");
+  const opened = await openListenerNamespace({ ...options, explicit: true });
+  try {
+    expect(await readListenerFormat(ns)).toEqual({
+      format: "journal",
+      generation: 3,
+    });
+    expect(opened?.rowCount("inputs")).toBe(2);
+    expect(await pathInfo(ns.transition)).toBeUndefined();
+  } finally {
+    await opened?.close();
+  }
+}, 30000);
+
+test("a retried terminal merge uses the live ACKs and preserves both files on an identity conflict", async () => {
+  const { ns, options } = await fixture();
+  const scope = ["agent-test", "conv-legacy"] as const;
+  const files = createTurnFinishedStore(ns.terminals);
+  const shared = files.put(...scope, {
+    type: "turn_finished",
+    turn_id: "shared",
+    stop_reason: "end_turn",
+    terminal_consumer_ids: ["one", "two", "three"],
+  });
+  files.claim(...scope, shared.id, "journal-owner");
+  expect(files.acknowledge(...scope, shared.id, "journal-owner", "one")).toBe(
+    true,
+  );
+  const [name] = await readdir(ns.terminals);
+  if (!name) throw new Error("Missing terminal file");
+  const target = join(ns.terminals, name);
+  await (await openListenerNamespace(options))?.close();
+  const live = {
+    agentId: scope[0],
+    conversationId: scope[1],
+    terminals: [shared],
+  };
+  await expect(
+    exportListenerState({
+      ...options,
+      async step(point) {
+        if (point !== "terminals-unfenced") return;
+        await mkdir(ns.terminals);
+        await writeDurableJson(target, {
+          ...live,
+          terminals: [{ ...shared, createdAt: shared.createdAt + 1 }],
+        });
+      },
+    }),
+  ).rejects.toThrow("Conflicting terminal records");
+  expect((await readListenerFormat(ns)).format).toBe("journal");
+  expect(
+    await pathInfo(join(`${ns.terminals}.exporting-1`, name)),
+  ).toBeDefined();
+
+  await writeDurableJson(target, live);
+  const later = files.put(...scope, {
+    ...shared.message,
+    turn_id: "later",
+    terminal_consumer_ids: ["two"],
+  });
+  const move = formatFiles.moveEntry;
+  const fault = spyOn(formatFiles, "moveEntry").mockImplementation(
+    async (from, to) => {
+      if (to === target)
+        throw new Error("Interrupted before merge publication");
+      return move(from, to);
+    },
+  );
+  try {
+    await expect(exportListenerState(options)).rejects.toThrow(
+      "Interrupted before merge publication",
+    );
+  } finally {
+    fault.mockRestore();
+  }
+  files.claim(...scope, later.id, "live-owner");
+  expect(files.acknowledge(...scope, later.id, "live-owner", "two")).toBe(true);
+  files.claim(...scope, shared.id, "live-owner");
+  expect(files.acknowledge(...scope, shared.id, "live-owner", "two")).toBe(
+    true,
+  );
+  expect((await exportListenerState(options)).generation).toBe(2);
+  const merged = files.readOrThrow(...scope)?.terminals;
+  expect(merged?.find((row) => row.id === later.id)).toBeUndefined();
+  expect(
+    merged?.find((row) => row.id === shared.id)?.acknowledgedConsumerIds.sort(),
+  ).toEqual(["one", "two"]);
+  expect(files.acknowledge(...scope, shared.id, "live-owner", "three")).toBe(
+    true,
+  );
+});

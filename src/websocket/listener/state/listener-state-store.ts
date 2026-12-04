@@ -175,7 +175,7 @@ export class ListenerStateStore {
         keys?.delete(op.key);
         if (!keys?.size) index?.delete(op.table);
         if (!index?.size) this.scopes.delete(old.scope);
-        this.revisions.set(old.scope, lsn);
+        if (old.scope !== op.scope) this.recordScopeRevision(old.scope, lsn);
       }
       if (op.value === null) {
         table.delete(op.key);
@@ -191,8 +191,27 @@ export class ListenerStateStore {
         this.scopes.set(op.scope, index);
       }
       this.tableRevisions.set(op.table, lsn);
-      this.revisions.set(op.scope, lsn);
+      this.recordScopeRevision(op.scope, lsn);
     }
+  }
+
+  private recordScopeRevision(scope: string, lsn: number): void {
+    if (this.scopes.has(scope)) {
+      this.revisions.set(scope, lsn);
+      return;
+    }
+    if (!this.journal) {
+      this.revisions.delete(scope);
+      return;
+    }
+    this.revisions.set(scope, lsn);
+    void this.journal.durable(this.journal.ticket(lsn)).then(
+      () => {
+        if (this.revisions.get(scope) === lsn && !this.scopes.has(scope))
+          this.revisions.delete(scope);
+      },
+      () => {},
+    );
   }
 
   assertReadable(): void {
@@ -294,6 +313,28 @@ export class ListenerStateStore {
     if (!this.values.has(attachment))
       staging.push(this.retryOnFull(() => this.values.store(bytes)));
     return attachment;
+  }
+
+  async stageJson(evidence: unknown, cached?: StateValue) {
+    let value: StateValue;
+    if (typeof cached === "string") value = cached;
+    else if (cached && this.values.has(cached)) {
+      this.values.retain(cached);
+      value = cached;
+    } else {
+      value = await this.retryOnFull(() =>
+        this.values.prepareJson(evidence, Infinity, true),
+      );
+    }
+    return {
+      value,
+      release: () => {
+        if (!isAttachment(value)) return true;
+        const referenced = this.values.release(value, this.revision);
+        if (!referenced) void this.reclaim();
+        return referenced;
+      },
+    };
   }
 
   private reclaim(): Promise<void> {

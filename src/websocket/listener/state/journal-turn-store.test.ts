@@ -1,6 +1,6 @@
 import { expect, mock, spyOn, test } from "bun:test";
 import fs from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -54,6 +54,7 @@ import {
   createTurnFinishedStore,
   replayPendingTurnFinishedToConnection,
 } from "@/websocket/listener/turn-finished-replay";
+import { attachmentFor } from "./journal-values";
 
 async function fixture(io?: StoreOptions["io"]) {
   const root = await mkdtemp(join(tmpdir(), "turn-store-"));
@@ -385,7 +386,7 @@ test("large results survive lineage transitions, compaction and scope-local mate
     tool_return: "x".repeat(256 * 1024),
   };
   try {
-    await journal.values.stage([result]);
+    using _stage = await journal.values.stage([result]);
     const initial = store.write({
       agentId: "agent",
       conversationId: "A",
@@ -577,7 +578,7 @@ test("reusing a tool call id never retargets retained evidence to a newer result
       tool_return: text,
     });
     const first = make("x".repeat(100_000));
-    await journalTurns(state).values.stage([first]);
+    using _stage = await journalTurns(state).values.stage([first]);
     turns.write({ ...header, results: [first] });
     const saved = turns.read("agent", "A")?.results[0];
     if (!saved) throw new Error("Missing first result");
@@ -625,7 +626,7 @@ test("a corrupt lineage attachment quarantines its ownership without blocking ot
       tool_return: "x".repeat(100_000),
     };
     const journal = journalTurns(state);
-    await journal.values.stage([evidence]);
+    using _stage = await journal.values.stage([evidence]);
     journal.turns.transact("agent", "A", (rows) =>
       rows.putSidecar({
         ...main,
@@ -729,6 +730,100 @@ test("superseding the teleport before sync preserves its suppressed terminal and
     expect(f.frames).toHaveLength(0);
   } finally {
     stall?.resolve();
+    await f.close();
+  }
+});
+
+function largeResult() {
+  return {
+    type: "tool" as const,
+    tool_call_id: "call",
+    status: "success" as const,
+    tool_return: "result".repeat(16000),
+  };
+}
+
+test("a lost checkpoint lease releases staged evidence without reclaiming another writer's identical result", async () => {
+  const f = await fixture();
+  const held = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const evidence = largeResult();
+  const ref = attachmentFor(Buffer.from(JSON.stringify(evidence)));
+  const winner = createTurnCheckpoint(
+    f.runtime,
+    undefined,
+    undefined,
+    async () => {
+      held.resolve();
+      await finish.promise;
+      createInterruptedTurnStore().write({
+        agentId: "agent",
+        conversationId: "A",
+        runId: "run",
+        requestOtid: "first",
+        workingDirectory: "/",
+        toolCallIds: ["call"],
+        results: [evidence],
+      });
+    },
+  );
+  const loser = createTurnCheckpoint(f.runtime, undefined, undefined, () => {
+    throw new Error("stale write");
+  });
+  const other = { ...evidence, tool_call_id: "other" };
+  const abandoned = attachmentFor(Buffer.from(JSON.stringify(other)));
+  const winning = winner({ results: [evidence] }, "after_tool_execution");
+  try {
+    await Promise.race([held.promise, winning]);
+    await expect(
+      loser(
+        { results: [{ ...evidence }, other] },
+        "after_tool_execution",
+        () => false,
+      ),
+    ).rejects.toThrow("execution lease");
+    await f.state.checkpoint();
+    expect(await readdir(f.state.values.directory)).toEqual([ref.sha256]);
+    expect(f.state.values.has(abandoned)).toBe(false);
+    expect(f.state.values.has(ref)).toBe(true);
+    finish.resolve();
+    await winning;
+    expect(f.state.rowCount("tool_results")).toBe(1);
+  } finally {
+    finish.resolve();
+    await winning.finally(() => f.close());
+  }
+});
+
+test("tool evidence staging releases the ENOSPC reserve before the next checkpoint on the chain", async () => {
+  const full = Object.assign(new Error("staging full"), { code: "ENOSPC" });
+  const release = mock(async (error: unknown) => error === full);
+  const f = await fixture({ releaseReserve: release });
+  const staging = spyOn(f.state.values, "prepareJson").mockRejectedValueOnce(
+    full,
+  );
+  try {
+    const checkpoint = createTurnCheckpoint(
+      f.runtime,
+      { current: undefined },
+      undefined,
+    );
+    const result = largeResult();
+    const first = checkpoint(
+      { runId: "run", toolCallIds: ["call"], results: [result] },
+      "after_tool_execution",
+    );
+    const next = checkpoint({ runId: "next" }, "run_observed");
+    await Promise.all([first, next]);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(full);
+    expect(staging).toHaveBeenCalledTimes(2);
+    expect(createInterruptedTurnStore().read("agent", "A")).toMatchObject({
+      runId: "next",
+      results: [result],
+    });
+  } finally {
+    staging.mockRestore();
     await f.close();
   }
 });

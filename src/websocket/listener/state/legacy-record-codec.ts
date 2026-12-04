@@ -105,6 +105,10 @@ export async function importLegacyRecords(
   }
   const codec = new JournalTurnValues({
     values,
+    stageJson: async (evidence, cached) => ({
+      value: cached ?? (await values.prepareJson(evidence, Infinity)),
+      release: () => true,
+    }),
     read: (table, key) => rows.get(id(table, key)),
     *rows() {},
   });
@@ -148,7 +152,7 @@ export async function importLegacyRecords(
             : (header.recoveryClaimCompletion?.lineageId ?? null);
         const results = new Map<string, StateOp>(),
           snapshots = new Map<string, TurnEvidence>();
-        await codec.stage(evidence(header));
+        using _stage = await codec.stage(evidence(header));
         const value = codec.encode(header, scope, lineage, results, snapshots);
         const table = sidecar ? "lineages" : "turns";
         const row = {

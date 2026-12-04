@@ -95,7 +95,7 @@ export async function mergeSettledRecoveryResultRetriably(
   retryDelayMs = 10,
 ): Promise<ReturnType<typeof store.mergeSettledRecoveryResult>> {
   if (store.journal) {
-    await store.journal.values.stage([params.result]);
+    using _stage = await store.journal.values.stage([params.result]);
     const result = store.mergeSettledRecoveryResult(params);
     const state = store.journal.state;
     await state.durable(

@@ -54,17 +54,27 @@ function sameValue(
   );
 }
 
+type Stage = Awaited<ReturnType<ListenerStateStore["stageJson"]>>;
+
 export class JournalTurnValues {
   private readonly staged = new WeakMap<
     object,
-    { value: StateValue; evidence: TurnEvidence }
+    {
+      ready: Promise<Stage>;
+      stage?: Stage;
+      evidence: TurnEvidence;
+      users: number;
+    }
   >();
   private readonly loading = new Map<string, Promise<void>>();
   private readonly links = new WeakMap<object, { ref: Link; row: StateOp }>();
   private readonly loaded = new WeakMap<StateOp, TurnEvidence>();
   private readonly cold = new Map<string, Set<StateOp>>();
   constructor(
-    private store: Pick<ListenerStateStore, "values" | "read" | "rows">,
+    private store: Pick<
+      ListenerStateStore,
+      "values" | "read" | "rows" | "stageJson"
+    >,
   ) {
     for (const row of store.rows("tool_results")) this.registerCold(row);
   }
@@ -74,12 +84,36 @@ export class JournalTurnValues {
     rows.add(row);
     this.cold.set(row.scope, rows);
   }
-  async stage(results: readonly TurnEvidence[]): Promise<void> {
-    for (const result of results) {
-      if (this.staged.has(result) || this.links.has(result)) continue;
-      const evidence = immutableEvidence(result);
-      const value = await this.store.values.prepareJson(evidence, Infinity);
-      this.staged.set(result, { value, evidence });
+  async stage(results: readonly TurnEvidence[]): Promise<Disposable> {
+    const held: TurnEvidence[] = [];
+    const release = () => {
+      for (const result of held.splice(0)) {
+        const entry = this.staged.get(result);
+        if (entry && --entry.users === 0 && !entry.stage?.release())
+          this.staged.delete(result);
+      }
+    };
+    try {
+      for (const result of results) {
+        if (this.links.has(result)) continue;
+        let entry = this.staged.get(result);
+        if (!entry || entry.users === 0) {
+          const evidence = entry?.evidence ?? immutableEvidence(result);
+          entry = {
+            ready: this.store.stageJson(evidence, entry?.stage?.value),
+            evidence,
+            users: 0,
+          };
+          this.staged.set(result, entry);
+        }
+        entry.users++;
+        held.push(result);
+        entry.stage ??= await entry.ready;
+      }
+      return { [Symbol.dispose]: release };
+    } catch (error) {
+      release();
+      throw error;
     }
   }
   materialize(scope: string): Promise<void> | undefined {
@@ -122,7 +156,7 @@ export class JournalTurnValues {
       )
         return linked.ref;
       const staged = this.staged.get(result);
-      const value = linked?.row.value ?? staged?.value ?? inline(result);
+      const value = linked?.row.value ?? staged?.stage?.value ?? inline(result);
       const id = result.tool_call_id as string;
       let key = JSON.stringify([scope, lineage, id]);
       const prior = ops.get(key) ?? this.store.read("tool_results", key);
