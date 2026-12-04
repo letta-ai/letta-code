@@ -120,7 +120,10 @@ test.each(cloudResolutionCases)(
         return Response.json({ id: "conv-worker" });
       }
       if (path === "/v1/agents/agent-parent/sandboxes") {
-        expect(await request.json()).toEqual({ conversationId: "conv-worker" });
+        expect(await request.json()).toEqual({
+          conversationId: "conv-worker",
+          wait_for_clones: true,
+        });
         if (options.sandboxStatus)
           return Response.json(
             options.sandboxError ?? { detail: "private: 418" },
