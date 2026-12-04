@@ -386,6 +386,7 @@ export async function send_agent_message(
           ? owner.cloudSkillRepositories
           : undefined,
         deps.workerEnv?.env ?? process.env,
+        externalTarget.type,
       );
       const worker = await buildExternalWorkerResumeEnv(
         {

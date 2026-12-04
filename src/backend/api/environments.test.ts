@@ -187,3 +187,21 @@ test.each([403, 410, 500, 524])(
     expect(fetchMock).toHaveBeenCalledTimes(1);
   },
 );
+
+test.each([
+  [{ waitForClones: false }, {}],
+  [{ waitForClones: true, resumeOnly: true }, { resumeOnly: true }],
+] as const)(
+  "omits the clone wait flag for sandbox options %j",
+  async (options, body) => {
+    const fetchMock = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+      Response.json({ deviceId: "device-test", resumed: true }),
+    );
+
+    await createAgentSandbox("agent-test", options);
+
+    expect(fetchMock.mock.calls.map(([, init]) => init?.body)).toEqual([
+      JSON.stringify(body),
+    ]);
+  },
+);

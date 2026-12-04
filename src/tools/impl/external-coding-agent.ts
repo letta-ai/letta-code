@@ -705,6 +705,7 @@ export async function runExternalCodingAgent(
     options.parentAgentId,
     options.cloudSkillRepositories,
     deps.env ?? process.env,
+    options.type,
   );
   if (options.type === "opencode") {
     return runOpenCodeTurn(

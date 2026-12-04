@@ -1,10 +1,16 @@
 import { existsSync } from "node:fs";
 import { join, resolve } from "node:path";
 import type { MessageCreateParams as ConversationMessageCreateParams } from "@letta-ai/letta-client/resources/conversations/messages";
-import { getRuntimeContext } from "@/runtime-context";
+import {
+  getCurrentWorkingDirectory,
+  getRuntimeContext,
+} from "@/runtime-context";
 import type { AvailableSkillSummary } from "@/types/protocol_v2";
 import { getCheckoutGeneration } from "@/utils/checkout-readiness";
-import { cloudRepositoryRoots } from "@/utils/cloud-repository-roots";
+import {
+  cloudRepositoryRoots,
+  scopeCloudRepositoryRoots,
+} from "@/utils/cloud-repository-roots";
 import type { AttachedAgentRepository } from "./attached-repositories";
 import { ClientSkillsWatcher } from "./client-skills-watcher";
 import {
@@ -353,8 +359,12 @@ function toClientSkill(skill: Skill): ClientSkill {
 export function getCloudProjectSkillDirectories(
   repositories: readonly string[] | undefined = getRuntimeContext()
     ?.executionSettings?.cloud_skill_repositories,
+  workingDirectory = getCurrentWorkingDirectory(),
 ): string[] {
-  const roots = cloudRepositoryRoots(repositories);
+  const roots = scopeCloudRepositoryRoots(
+    workingDirectory,
+    cloudRepositoryRoots(repositories),
+  );
   return roots.flatMap((root) => [
     join(root, SKILLS_DIR),
     join(root, PROJECT_SKILLS_DIR),
@@ -391,6 +401,7 @@ function resolveSkillDiscoveryContext(
     primaryProjectSkillsDirectory,
     extraProjectSkillsDirectories: getCloudProjectSkillDirectories(
       options.cloudSkillRepositories,
+      workingDirectory,
     ),
     skillSources,
     bundledSkills,

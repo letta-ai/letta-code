@@ -74,7 +74,14 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
         ["web", "api"],
         env,
       ),
-    ).toEqual([shared, join(memory, "skills")]);
+    ).toEqual([
+      shared,
+      join("/root/workspace", "web", ".agents", "skills"),
+      join("/root/workspace", "web", ".skills"),
+      join("/root/workspace", "api", ".agents", "skills"),
+      join("/root/workspace", "api", ".skills"),
+      join(memory, "skills"),
+    ]);
   } finally {
     rmSync(configDir, { recursive: true, force: true });
   }
