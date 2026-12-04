@@ -4,27 +4,33 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { registerCodexRepositorySkills } from "./codex-repository-skills";
 
-test("registers missing skill roots and refreshes once when they appear", async () => {
+test("refreshes all configured skill roots as repositories arrive separately", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "codex-late-repo-"));
   try {
     const repo = join(scratch, "repo");
     const target = join(repo, ".agents", "skills");
+    const second = join(scratch, "second", ".skills");
+    const roots = [target, second];
     const registered: string[][] = [];
     const registration = await registerCodexRepositorySkills(
-      [target],
+      roots,
       async (paths) => {
         registered.push(paths);
       },
     );
-    expect(registered).toEqual([[target]]);
+    expect(registered).toEqual([roots]);
     await registration?.refresh();
     await mkdir(repo);
     await registration?.refresh();
-    expect(registered).toEqual([[target]]);
+    expect(registered).toEqual([roots]);
     await mkdir(target, { recursive: true });
     await registration?.refresh();
     await registration?.refresh();
-    expect(registered).toEqual([[target], [target]]);
+    expect(registered).toEqual([roots, roots]);
+    await mkdir(second, { recursive: true });
+    await registration?.refresh();
+    await registration?.refresh();
+    expect(registered).toEqual([roots, roots, roots]);
     registration?.stop();
   } finally {
     await rm(scratch, { recursive: true, force: true });

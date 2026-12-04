@@ -52,6 +52,7 @@ import type {
   SubagentStopResponse,
 } from "@/types/subagent-protocol";
 import { getConversationWorkingDirectory } from "@/websocket/listener/cwd";
+import { prepareSubagentParentMemfs } from "@/websocket/listener/memfs-sync";
 import type { ConversationRuntime } from "@/websocket/listener/types";
 
 const DEDUPE_TTL_MS = 30_000;
@@ -248,6 +249,13 @@ export async function handleSubagentMessageCommand(
         runOutsideRuntimeContext(() =>
           runWithRuntimeContext(context, async () => {
             signal?.throwIfAborted();
+            if (signal) {
+              await prepareSubagentParentMemfs(
+                parent.listener,
+                command.runtime.agent_id,
+                signal,
+              );
+            }
             const options = {
               prompt: command.message,
               signal,

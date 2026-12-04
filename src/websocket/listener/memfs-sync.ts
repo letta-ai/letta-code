@@ -10,6 +10,7 @@ import {
   markMemoryUnavailable,
 } from "@/utils/memory-access";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
+import { waitForStartupOrAbort } from "./startup-ingress";
 import type { ListenerRuntime } from "./types";
 
 async function removeRefusedCheckout(
@@ -171,4 +172,33 @@ export async function ensureMemfsSyncedForAgent(
 
   listener.memfsSyncedAgents.set(agentId, promise);
   return promise;
+}
+
+const SUBAGENT_MEMFS_WAIT_MS = 5_000;
+
+export async function prepareSubagentParentMemfs(
+  listener: ListenerRuntime,
+  agentId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  signal.throwIfAborted();
+  const deadline = AbortSignal.timeout(SUBAGENT_MEMFS_WAIT_MS);
+  const sync = ensureMemfsSyncedForAgent(listener, agentId).then(
+    () => undefined,
+  );
+  try {
+    await waitForStartupOrAbort(sync, AbortSignal.any([signal, deadline]));
+    if (deadline.aborted && !signal.aborted) {
+      debugWarn(
+        "memfs-sync",
+        "Timed out waiting for parent memory before starting subagent",
+      );
+    }
+  } catch (error) {
+    debugWarn(
+      "memfs-sync",
+      `Failed to prepare parent memory for subagent: ${error}`,
+    );
+  }
+  signal.throwIfAborted();
 }

@@ -12,13 +12,13 @@ afterAll(() => {
   mock.module("@/utils/cloud-repository-roots", () => realRootsModule);
 });
 
-test("a late cloud checkout sends one skill update on the next turn", async () => {
+test("each late cloud checkout sends one skill update on the next turn", async () => {
   const scratch = await mkdtemp(join(tmpdir(), "letta-cloud-skills-"));
-  const repo = join(scratch, "repo");
+  const repos = ["first", "second"];
   mock.module("@/utils/cloud-repository-roots", () => ({
     ...realRootsModule,
     cloudRepositoryRoots: (names?: readonly string[]) =>
-      names?.length ? [repo] : [],
+      names?.map((name) => join(scratch, name)) ?? [],
   }));
   const { sendMessageStreamWithBackend } = await import("./message");
   const requests: MessageCreateParams[] = [];
@@ -41,7 +41,7 @@ test("a late cloud checkout sends one skill update on the next turn", async () =
             allowed_tools: [],
             disallowed_tools: [],
             disable_memory_guard: false,
-            cloud_skill_repositories: ["repo"],
+            cloud_skill_repositories: repos,
           },
         },
       });
@@ -54,20 +54,29 @@ test("a late cloud checkout sends one skill update on the next turn", async () =
         { skillSources: ["project"], preparedToolContext },
       );
     await sendTurn();
-    const skill = join(repo, ".agents", "skills", "late-skill");
-    await mkdir(skill, { recursive: true });
-    await writeFile(
-      join(skill, "SKILL.md"),
-      "---\nname: late-skill\ndescription: Late repository skill\n---\nSkill body\n",
-    );
-    await sendTurn();
-    await sendTurn();
+    for (const repo of repos) {
+      const skill = join(scratch, repo, ".agents", "skills", `${repo}-skill`);
+      await mkdir(skill, { recursive: true });
+      await writeFile(
+        join(skill, "SKILL.md"),
+        `---\nname: ${repo}-skill\ndescription: Skill from ${repo} checkout\n---\nSkill body\n`,
+      );
+      await sendTurn();
+      await sendTurn();
+    }
 
-    expect(requests.map(({ messages }) => messages?.length)).toEqual([1, 2, 1]);
+    expect(requests.map(({ messages }) => messages?.length)).toEqual([
+      1, 2, 1, 2, 1,
+    ]);
     expect(JSON.stringify(requests[1]?.messages?.[1])).toContain(
-      "Late repository skill",
+      "Skill from first checkout",
+    );
+    expect(JSON.stringify(requests[3]?.messages?.[1])).toContain(
+      "Skill from second checkout",
     );
     expect(requests.map(({ client_skills }) => client_skills)).toEqual([
+      [],
+      [],
       [],
       [],
       [],
