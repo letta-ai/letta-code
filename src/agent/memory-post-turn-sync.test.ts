@@ -109,7 +109,7 @@ describe("post-turn memory sync failure surfacing", () => {
         "error: failed to push some refs",
         "hint: Integrate the remote changes before pushing again.",
       ].join("\n"),
-      "! [rejected] main -> main (non-fast-forward)",
+      "Remote rejected a non-fast-forward push.",
     ],
     [
       "fatal: unable to access 'https://user:secret@example.com/memory.git/': The requested URL returned error: 403",

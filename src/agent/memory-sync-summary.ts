@@ -15,10 +15,12 @@ export function summarizeMemorySyncFailure(detail: string): string {
         !/^(?:hint:|To |From |Cloning into |Command failed:)/i.test(line),
     );
   const cause = lines.find((line) => remoteOrAuthFailure.test(line));
-  const summary = (cause ?? lines[0] ?? "Git operation failed.").replace(
-    /^(?:fatal|error|remote):\s*/i,
-    "",
-  );
+  const summary = (cause ?? lines[0] ?? "Git operation failed.")
+    .replace(/^(?:fatal|error|remote):\s*/i, "")
+    .replace(
+      /^!\s*\[rejected\].*\(non-fast-forward\)$/,
+      "Remote rejected a non-fast-forward push.",
+    );
   const compact = summary.length > 160 ? `${summary.slice(0, 157)}…` : summary;
   return cause && !compact.endsWith("Check the Git remote and credentials.")
     ? `${compact} Check the Git remote and credentials.`
