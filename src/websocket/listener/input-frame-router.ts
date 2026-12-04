@@ -21,7 +21,6 @@ import {
 } from "./inbound-queue";
 import {
   acknowledgeAdmissionDuplicate,
-  acknowledgeIfAlreadyAdmitted,
   acknowledgeInputFrame,
   type InputAckArgs,
   type InputAckExtras,
@@ -30,6 +29,7 @@ import {
 import {
   commitAdmittedInput,
   forgetQueuedInputDisposition,
+  getInputDisposition,
   ordinaryInputIdentity,
   reserveAdmittedInput,
 } from "./input-disposition";
@@ -66,23 +66,44 @@ export interface InputFrameRouterDeps
   >;
 }
 
-export async function routeInputFrame(
-  deps: InputFrameRouterDeps,
-): Promise<void> {
-  const key = getConversationRuntimeKey(
-    deps.parsed.runtime.agent_id,
-    deps.parsed.runtime.conversation_id,
+const admissions = new WeakMap<
+  InputFrameRouterDeps["runtime"],
+  Map<string, Promise<void>>
+>();
+
+export function routeInputFrame(deps: InputFrameRouterDeps): Promise<void> {
+  const { runtime, parsed, connectionId } = deps;
+  const scope = getConversationRuntimeKey(
+    parsed.runtime.agent_id,
+    parsed.runtime.conversation_id,
   );
-  if (!deps.runtime.acceptedInputDispositionLedger?.journal)
-    return routeScopedInputFrame(deps, key, () => true);
-  const current = inputConnectionGuard(deps.runtime, deps.connectionId);
-  const run = () =>
-    current() ? routeScopedInputFrame(deps, key, current) : Promise.resolve();
-  return deps.parsed.payload.kind === "create_message"
-    ? serializeInputAdmission(deps.runtime, key, deps.frameBytes, run)
-    : run();
+  const current = inputConnectionGuard(runtime, connectionId);
+  const admit = () =>
+    current() ? admitInputFrame(deps, scope, current) : Promise.resolve();
+  if (runtime.acceptedInputDispositionLedger?.journal)
+    return parsed.payload.kind === "create_message"
+      ? serializeInputAdmission(runtime, scope, deps.frameBytes, admit)
+      : admit();
+
+  let scopes = admissions.get(runtime);
+  if (!scopes) {
+    if (!parsed.super_run_id) return admit();
+    scopes = new Map();
+    admissions.set(runtime, scopes);
+  }
+  const previous = scopes.get(scope);
+  if (!previous && !parsed.super_run_id) return admit();
+  const result = previous ? previous.then(admit, admit) : admit();
+  scopes.set(scope, result);
+  return result.finally(() => {
+    if (scopes.get(scope) === result) {
+      scopes.delete(scope);
+      if (!scopes.size) admissions.delete(runtime);
+    }
+  });
 }
-async function routeScopedInputFrame(
+
+async function admitInputFrame(
   deps: InputFrameRouterDeps,
   key: string,
   current: () => boolean,
@@ -125,28 +146,35 @@ async function routeScopedInputFrame(
     acknowledgeInput(false, "Runtime is no longer active");
     return;
   }
-  const gateInputOriginatorAdmission = (): boolean => {
-    const gate = gateMcpOriginatorDeliveryAdmission(parsed);
-    if (gate.verdict === "denied_retryable") {
+  const gateInputOriginatorAdmission = async (): Promise<boolean> => {
+    const verdict = await gateMcpOriginatorDeliveryAdmission(parsed);
+    if (
+      runtime !== getActiveRuntime() ||
+      runtime.intentionallyClosed ||
+      !current()
+    )
+      return false;
+    if (verdict.verdict === "denied_retryable") {
       console.error(
         "[message-router] originator admission is retryable-denied; leaving the input uncommitted and unacked so Cloud redelivers",
       );
       return false;
     }
-    if (gate.verdict === "denied_permanent") {
-      ackExtras = {
-        abortReason: MCP_ORIGINATOR_DENIED_PERMANENT_ABORT_REASON,
-      };
-      console.error(
-        "[message-router] originator admission is permanently denied; rejecting the input without committing work",
-      );
-      acknowledgeInput(
-        false,
-        "Originator authority for this input was permanently rejected",
-      );
-      return false;
-    }
-    ackExtras = { preGated: gate.delivery ?? null };
+    ackExtras =
+      verdict.verdict === "denied_permanent"
+        ? { abortReason: MCP_ORIGINATOR_DENIED_PERMANENT_ABORT_REASON }
+        : { preGated: verdict.delivery ?? null };
+    return true;
+  };
+  const rejectPermanentlyDeniedInput = (): boolean => {
+    if (!ackExtras?.abortReason) return false;
+    console.error(
+      "[message-router] originator admission is permanently denied; rejecting the input without committing work",
+    );
+    acknowledgeInput(
+      false,
+      "Originator authority for this input was permanently rejected",
+    );
     return true;
   };
   if (parsed.payload.kind === "teleport_continue") {
@@ -155,9 +183,12 @@ async function routeScopedInputFrame(
       acknowledgeInput(false, "Teleport requires an agent-backed runtime");
       return;
     }
-    if (!gateInputOriginatorAdmission()) {
+    if (
+      parsed.super_run_id &&
+      (!(await gateInputOriginatorAdmission()) ||
+        rejectPermanentlyDeniedInput())
+    )
       return;
-    }
     await admitTeleportContinueInput({
       listener: runtime,
       scopedRuntime: getOrCreateScopedRuntime(
@@ -178,6 +209,7 @@ async function routeScopedInputFrame(
     return;
   }
   if (parsed.payload.kind === "approval_response") {
+    if (parsed.super_run_id && !(await gateInputOriginatorAdmission())) return;
     const handled = await handleApprovalResponseInput(runtime, {
       runtime: parsed.runtime,
       response: parsed.payload,
@@ -270,25 +302,32 @@ async function routeScopedInputFrame(
     const identity = ordinaryInputIdentity(
       getInboundClientMessageId(stampedIncoming),
     );
-    const seen = acknowledgeIfAlreadyAdmitted(
-      ackTransport,
-      scopedRuntime,
-      identity,
-    );
-    if (typeof seen === "boolean" ? seen : await seen) {
-      return;
-    }
-    if (
+    const disposition = () => getInputDisposition(scopedRuntime, identity);
+    const switching = () =>
       isRuntimeTeleportPending(
         runtime,
         scopedRuntime.agentId,
         scopedRuntime.conversationId,
-      )
-    ) {
+      );
+    if (switching() && !disposition()) {
       acknowledgeInput(false, "Conversation is switching computers");
       return;
     }
-    if (!gateInputOriginatorAdmission()) {
+    if (parsed.super_run_id && !(await gateInputOriginatorAdmission())) return;
+    const existing = disposition();
+    if (existing) {
+      await acknowledgeAdmissionDuplicate(
+        ackTransport,
+        scopedRuntime,
+        identity,
+        existing,
+        ackExtras,
+      );
+      return;
+    }
+    if (rejectPermanentlyDeniedInput()) return;
+    if (switching()) {
+      acknowledgeInput(false, "Conversation is switching computers");
       return;
     }
     const admission = reserveAdmittedInput(scopedRuntime, identity);
@@ -298,6 +337,7 @@ async function routeScopedInputFrame(
         scopedRuntime,
         identity,
         admission.disposition,
+        ackExtras,
       );
       return;
     }
@@ -383,9 +423,11 @@ async function routeScopedInputFrame(
     return;
   }
 
-  if (!gateInputOriginatorAdmission()) {
+  if (
+    parsed.super_run_id &&
+    (!(await gateInputOriginatorAdmission()) || rejectPermanentlyDeniedInput())
+  )
     return;
-  }
   dispatchNonContentMessage(incoming);
   return;
 }

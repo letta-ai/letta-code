@@ -1,7 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { getClient } from "@/backend/api/client";
-import { resolveMcpOriginatorToken } from "@/backend/api/mcp-originator-resolver";
+import {
+  getMcpOriginatorRunId,
+  resolveMcpOriginatorToken,
+} from "@/backend/api/mcp-originator-resolver";
 import {
   createMcpSubprocessBroker,
   type McpSubprocessBroker,
@@ -391,14 +394,14 @@ export function startShellProcess(
   options: ShellSpawnOptions,
 ): RunningShellProcess {
   const runtimeContext = getRuntimeContext();
-  const dynamicOrigin = runtimeContext?.resolveMcpOriginatorSuperRunId;
-  const initialOrigin =
-    dynamicOrigin?.() ?? runtimeContext?.mcpOriginatorSuperRunId;
+  const currentRunId = () => getMcpOriginatorRunId(runtimeContext);
   const brokerAgentId = runtimeContext?.agentId;
   let broker: McpSubprocessBroker | null = null;
   if (
     brokerAgentId &&
-    (initialOrigin || (runtimeContext.connectionId && dynamicOrigin))
+    (currentRunId() ||
+      (runtimeContext.connectionId &&
+        runtimeContext.resolveMcpOriginatorSuperRunId))
   ) {
     try {
       broker = createMcpSubprocessBroker({
@@ -413,14 +416,12 @@ export function startShellProcess(
           );
           return new Set([brokerAgentId, inheritedAgentId]);
         },
-        getScope: () => {
-          const superRunId =
-            dynamicOrigin?.() ?? runtimeContext.mcpOriginatorSuperRunId;
+        getScope: async () => {
+          const runId = currentRunId();
+          const token = await resolveMcpOriginatorToken(runId);
           return {
             agentId: brokerAgentId,
-            ...(superRunId
-              ? { originatorToken: resolveMcpOriginatorToken(superRunId) }
-              : {}),
+            originatorToken: runId === currentRunId() ? token : undefined,
           };
         },
         getClient: async () => await getClient(),

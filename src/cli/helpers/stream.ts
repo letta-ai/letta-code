@@ -152,6 +152,8 @@ export async function drainStream(
 
   const requestContext = getStreamRequestContext(stream);
   const recoveryActingUserId = actingUserId ?? requestContext?.actingUserId;
+  const supportsStreamResume =
+    getBackend().capabilities?.streamResume !== false;
   const stallReconciler = createStreamStallReconciler({
     getRunId: () => streamProcessor.lastRunId,
     getStopReason: () => streamProcessor.stopReason,
@@ -191,13 +193,13 @@ export async function drainStream(
       );
     }
 
-    stallReconciler.arm();
+    if (supportsStreamResume) stallReconciler.arm();
     iterator = terminalEofGuard.untilEof(stream)[Symbol.asyncIterator]();
     while (true) {
       const next = await Promise.race([iterator.next(), abandoned.promise]);
       if (next.done) break;
       const chunk = next.value;
-      stallReconciler.arm();
+      if (supportsStreamResume) stallReconciler.arm();
       lastChunkDebugSummary = summarizeChunkForDebug(chunk);
       recordTuiJsonPayload(
         `stream_chunk:${chunk.message_type ?? "unknown"}`,
@@ -512,11 +514,14 @@ export async function drainStreamWithResume(
     true,
   );
 
+  const supportsStreamResume =
+    getBackend().capabilities?.streamResume !== false;
   let runIdToResume = result.lastRunId ?? null;
   let runIdSource: "stream_chunk" | "discovery" | "otid" | null =
     result.lastRunId ? "stream_chunk" : null;
 
   if (
+    supportsStreamResume &&
     result.stopReason === "error" &&
     !runIdToResume &&
     streamRequestContext &&
@@ -573,6 +578,7 @@ export async function drainStreamWithResume(
     false;
   let replayGenericError = false;
   if (
+    supportsStreamResume &&
     resumePolicy &&
     result.stopReason === "error" &&
     result.sawStopReasonChunk &&
@@ -587,6 +593,7 @@ export async function drainStreamWithResume(
     } catch {}
   }
   const canResume =
+    supportsStreamResume &&
     result.stopReason === "error" &&
     (!result.sawStopReasonChunk || replayGenericError) &&
     !isApprovalPendingConflict &&
@@ -823,6 +830,8 @@ export async function drainStreamWithResume(
 
   if (result.stopReason === "error") {
     const skipReasons: string[] = [];
+    if (!supportsStreamResume)
+      skipReasons.push("backend_does_not_support_resume");
     if (result.sawStopReasonChunk && !replayGenericError)
       skipReasons.push("terminal_stop_reason");
     if (!result.lastRunId && runIdSource !== "otid")

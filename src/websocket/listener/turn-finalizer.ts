@@ -1,5 +1,4 @@
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
-import { retireMcpOriginatorTokenOnTerminal } from "@/agent/mcp-originator-tokens";
 import type { createBuffers } from "@/cli/helpers/accumulator";
 import { titleUntitledConversation } from "./conversation-title";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
@@ -59,6 +58,7 @@ export function createTurnFinalizer(params: {
         ...options,
         socket: options.socket ?? params.socket,
         turnId: params.ownership.terminalTurnId,
+        mcpOriginatorSuperRunId: params.mcpOriginatorSuperRunId,
         terminalConsumerIds: params.ownership.terminalConsumerIds,
         durableInputIdentities: params.ownership.durableInputIdentities,
         expectedInterruptedRevision:
@@ -118,9 +118,6 @@ export function createTurnFinalizer(params: {
         params.agentId,
         params.getCachedAgent?.(),
       );
-    }
-    if (transition.finished && params.mcpOriginatorSuperRunId) {
-      retireMcpOriginatorTokenOnTerminal(params.mcpOriginatorSuperRunId);
     }
     return transition;
   };

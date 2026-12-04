@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   createMemorySyncNoticeTracker,
+  formatMemorySyncWarning,
   resetPostTurnMemorySyncNotices,
   runPostTurnMemorySync,
 } from "@/agent/memory-post-turn-sync";
@@ -100,6 +101,31 @@ afterEach(() => {
 });
 
 describe("post-turn memory sync failure surfacing", () => {
+  test.each([
+    [
+      [
+        "To https://example.com/memory.git",
+        " ! [rejected] main -> main (non-fast-forward)",
+        "error: failed to push some refs",
+        "hint: Integrate the remote changes before pushing again.",
+      ].join("\n"),
+      "Remote rejected a non-fast-forward push.",
+    ],
+    [
+      "fatal: unable to access 'https://user:secret@example.com/memory.git/': The requested URL returned error: 403",
+      "unable to access 'https://user:***@example.com/memory.git/': The requested URL returned error: 403 Check the Git remote and credentials.",
+    ],
+  ])("renders one line for Git stderr %s", (stderr, summary) => {
+    expect(
+      formatMemorySyncWarning({
+        status: "push_failed",
+        summary: `git -c commit.gpgsign=false -c http.extraHeader=Authorization: Basic sample push -u origin main failed: ${stderr}`,
+        repoDir: "/tmp/memory",
+        localOnly: false,
+      }),
+    ).toBe(`Memory sync failed (push_failed): ${summary}`);
+  });
+
   test("deduplicates push_failed across consecutive failures and non-recovery statuses, then re-emits after recovery", async () => {
     const tracker = createMemorySyncNoticeTracker();
     const warnings: string[] = [];

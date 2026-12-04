@@ -254,7 +254,7 @@ async function handleAdd(values: CronArgValues): Promise<number> {
   }
 
   try {
-    const result = addTask({
+    const result = await addTask({
       agent_id: agentId,
       conversation_id: conversationId,
       name,
@@ -381,10 +381,12 @@ async function handleList(values: CronArgValues): Promise<number> {
   const conversationId = resolveCronConversationFilter(values.conversation);
   if (conversationId === null) return 1;
 
-  const output: Array<Record<string, unknown>> = listTasks({
-    agent_id: agentId,
-    conversation_id: conversationId,
-  }).map((task) => ({ ...task }));
+  const output: Array<Record<string, unknown>> = (
+    await listTasks({
+      agent_id: agentId,
+      conversation_id: conversationId,
+    })
+  ).map((task) => ({ ...task }));
 
   if (agentId && canManageCloudSchedules(agentId)) {
     try {
@@ -428,7 +430,7 @@ async function handleGet(
   }
 
   const agentId = resolveCronAgentId(values.agent);
-  const task = getTask(taskRef);
+  const task = await getTask(taskRef);
   if (task) {
     console.log(JSON.stringify({ ...task }, null, 2));
     return 0;
@@ -456,7 +458,7 @@ async function handleGet(
     return 1;
   }
   if (resolved?.store === "local") {
-    const task = getTask(resolved.id);
+    const task = await getTask(resolved.id);
     if (task) {
       console.log(JSON.stringify({ ...task }, null, 2));
       return 0;
@@ -485,10 +487,10 @@ async function handleRuns(values: CronArgValues): Promise<number> {
   const limit = Number.isFinite(limitRaw) && limitRaw > 0 ? limitRaw : 50;
   const runId = values["run-id"];
 
-  if (getTask(id)) {
+  if (await getTask(id)) {
     try {
       const logPath = getCronRunLogPath(id);
-      const page = readCronRunLogEntriesPage(logPath, {
+      const page = await readCronRunLogEntriesPage(logPath, {
         jobId: id,
         limit,
         ...(typeof runId === "string" && runId.trim() ? { runId } : {}),
@@ -551,7 +553,7 @@ async function handleDelete(
     return 1;
   }
 
-  const found = deleteTask(taskRef);
+  const found = await deleteTask(taskRef);
   if (found) {
     console.log(JSON.stringify({ deleted: taskRef }));
     return 0;
@@ -581,7 +583,7 @@ async function handleDelete(
     printAmbiguousTaskName(taskRef, resolved.ambiguous);
     return 1;
   }
-  if (resolved?.store === "local" && deleteTask(resolved.id)) {
+  if (resolved?.store === "local" && (await deleteTask(resolved.id))) {
     console.log(JSON.stringify({ deleted: resolved.id, name: taskRef }));
     return 0;
   }
@@ -614,7 +616,7 @@ async function handleDeleteAll(values: CronArgValues): Promise<number> {
     return 1;
   }
 
-  const localDeleted = deleteAllTasks(agentId);
+  const localDeleted = await deleteAllTasks(agentId);
   let cloudDeleted = 0;
   if (canManageCloudSchedules(agentId)) {
     try {
