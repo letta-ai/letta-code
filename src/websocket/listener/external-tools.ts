@@ -589,8 +589,12 @@ export function updateRuntimeExternalTools(
           runtimeScope.conversation_id,
         ),
       );
-      if (conversation?.inputRuntimeSettings?.tool_policy)
-        conversation.inputRuntimeSettings = undefined;
+      if (conversation?.inputRuntimeSettings?.tool_policy) {
+        const { tool_policy: _removed, ...rest } =
+          conversation.inputRuntimeSettings;
+        conversation.inputRuntimeSettings =
+          Object.keys(rest).length > 0 ? rest : undefined;
+      }
       registerRuntimeExternalTools(
         runtime,
         connectionId,

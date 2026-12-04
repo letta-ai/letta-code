@@ -19,6 +19,7 @@ import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
   rejectPendingExternalToolCalls,
   resolveRuntimeToolContextOptions,
+  updateRuntimeExternalTools,
 } from "./external-tools";
 import { routeInputFrame } from "./input-frame-router";
 import { createRuntime } from "./lifecycle";
@@ -149,4 +150,28 @@ test("admission installs changed tool hashes, preserves warm settings and clears
     await store.close();
     await rm(root, { recursive: true, force: true });
   }
+});
+
+test("external tool updates clear the input tool policy while retaining other runtime settings", () => {
+  const listener = createRuntime();
+  const agentId = "agent-input";
+  const mixed = getOrCreateScopedRuntime(listener, agentId, "mixed-settings");
+  const policyOnly = getOrCreateScopedRuntime(listener, agentId, "policy-only");
+  const settings = { cwd: process.cwd(), skill_sources: ["bundled"] as const };
+  const policy = { allowlist: ["reply"] };
+  mixed.inputRuntimeSettings = { ...settings, tool_policy: policy };
+  policyOnly.inputRuntimeSettings = { tool_policy: policy };
+
+  updateRuntimeExternalTools(listener, "conn-admission", [
+    {
+      runtimes: [
+        { agent_id: agentId, conversation_id: mixed.conversationId },
+        { agent_id: agentId, conversation_id: policyOnly.conversationId },
+      ],
+      external_tools: [],
+    },
+  ]);
+
+  expect(mixed.inputRuntimeSettings).toEqual(settings);
+  expect(policyOnly.inputRuntimeSettings).toBeUndefined();
 });
