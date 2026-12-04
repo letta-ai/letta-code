@@ -2,6 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
   commitInputDisposition,
@@ -33,7 +34,7 @@ async function eventually(assertion: () => void): Promise<void> {
 test("completion-pending transition rejects a newer same-lineage revision", () => {
   const directory = mkdtempSync(join(tmpdir(), "recovery-pending-cas-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const prepared = store.write({
       agentId: "agent-1",
       conversationId: "conv-1",
@@ -74,7 +75,7 @@ test("completion-pending transition rejects a newer same-lineage revision", () =
 test("completion-pending transitions an independent predecessor sidecar", () => {
   const directory = mkdtempSync(join(tmpdir(), "recovery-sidecar-pending-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const predecessor = store.write({
       agentId: "agent-1",
       conversationId: "conv-1",
@@ -189,8 +190,12 @@ test.each([
   "terminal running-marker recovery performs completion-only on $name",
   async ({ completeResult, loseClaim, throws, capacityFull }) => {
     const directory = mkdtempSync(join(tmpdir(), "recorded-running-marker-"));
-    const store = createInterruptedTurnStore(join(directory, "interrupted"));
-    const terminalStore = createTurnFinishedStore(join(directory, "terminals"));
+    const store = createInterruptedTurnStore(
+      turnRuleDirectory(join(directory, "interrupted")),
+    );
+    const terminalStore = createTurnFinishedStore(
+      turnRuleDirectory(join(directory, "terminals")),
+    );
     const listener = createRuntime();
     listener.connectionId = "conn-replacement";
     listener.acceptedInputDispositionLedger =
@@ -345,7 +350,7 @@ test.each([
 
 test("pending completion ACK preserves and automatically revisits successor evidence", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-pending-successor-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   setActiveRuntime(listener);

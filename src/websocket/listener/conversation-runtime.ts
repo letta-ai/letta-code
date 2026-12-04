@@ -1,11 +1,20 @@
 import { type QueueItem, QueueRuntime } from "@/queue/queue-runtime";
 import { debugWarn } from "@/utils/debug";
+import { getSubscribedListenerConnections } from "@/websocket/listener/connection";
 import {
   getQueueItemScope,
   getQueueItemsScope,
   itemIdentities,
   queueRemovalTransition,
 } from "@/websocket/listener/queue";
+import { scheduleJournalQueueRefill } from "@/websocket/listener/scoped-queue-refill";
+import { journalTurnScope } from "@/websocket/listener/state/turn-scope";
+import {
+  resetPreparedTerminalPromotionRetry,
+  scheduleLegacyAuthorityQuarantineCleanup,
+  schedulePreparedTerminalPromotion,
+  scheduleRetiredAuthorityCleanup,
+} from "@/websocket/listener/terminal-promotion-retry";
 import { cancelCronQueueItems, releaseCronQueueItem } from "./cron-queue";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import {
@@ -14,7 +23,6 @@ import {
   markQueuedInputDispositionsStarted,
   ordinaryInputIdentity,
 } from "./input-disposition";
-import { PERMANENT_LEGACY_AUTHORITY_QUARANTINE_EXPIRY } from "./input-disposition-retention";
 import {
   clearPreparedInputTerminal,
   discardPreparedInputTerminal,
@@ -51,74 +59,13 @@ import type {
   ListenerRuntime,
 } from "./types";
 
+export { clearPreparedTerminalPromotionTimers } from "@/websocket/listener/terminal-promotion-retry";
+
 const discardQueuedItem = (runtime: ConversationRuntime, item: QueueItem) => {
   runtime.queuedMessagesByItemId.delete(item.id);
 };
 const DURABLE_QUEUE_RESTORE_RETRY_DELAY_MS = 10;
 const DURABLE_QUEUE_RESTORE_MAX_RETRY_DELAY_MS = 250;
-const preparedTerminalPromotionRetries = new WeakMap<
-  ListenerRuntime,
-  { timer?: ReturnType<typeof setTimeout>; delayMs: number }
->();
-const retiredAuthorityCleanupTimers = new WeakMap<
-  ListenerRuntime,
-  { timer: ReturnType<typeof setTimeout>; expiresAt: number }
->();
-function scheduleRetiredAuthorityCleanup(
-  listener: ListenerRuntime,
-  expiresAt: number,
-): void {
-  const existing = retiredAuthorityCleanupTimers.get(listener);
-  if (existing && existing.expiresAt <= expiresAt) return;
-  if (existing) clearTimeout(existing.timer);
-  const timer = setTimeout(
-    () => {
-      retiredAuthorityCleanupTimers.delete(listener);
-      if (!listener.intentionallyClosed) {
-        listener.promotePreparedInputTerminals?.();
-      }
-    },
-    Math.max(0, expiresAt - Date.now() + 1),
-  );
-  timer.unref?.();
-  retiredAuthorityCleanupTimers.set(listener, { timer, expiresAt });
-}
-function scheduleLegacyAuthorityQuarantineCleanup(
-  listener: ListenerRuntime,
-  expiresAt: number,
-): void {
-  if (expiresAt === PERMANENT_LEGACY_AUTHORITY_QUARANTINE_EXPIRY) return;
-  scheduleRetiredAuthorityCleanup(listener, expiresAt);
-}
-function schedulePreparedTerminalPromotion(listener: ListenerRuntime): void {
-  if (!listener.promotePreparedInputTerminals) return;
-  const retry = preparedTerminalPromotionRetries.get(listener) ?? {
-    delayMs: 25,
-  };
-  if (retry.timer) return;
-  retry.timer = setTimeout(() => {
-    retry.timer = undefined;
-    if (!listener.intentionallyClosed) {
-      listener.promotePreparedInputTerminals?.();
-    }
-  }, retry.delayMs);
-  retry.timer.unref?.();
-  retry.delayMs = Math.min(1_000, retry.delayMs * 2);
-  preparedTerminalPromotionRetries.set(listener, retry);
-}
-function resetPreparedTerminalPromotionRetry(listener: ListenerRuntime): void {
-  const retry = preparedTerminalPromotionRetries.get(listener);
-  if (retry?.timer) clearTimeout(retry.timer);
-  preparedTerminalPromotionRetries.delete(listener);
-}
-export function clearPreparedTerminalPromotionTimers(
-  listener: ListenerRuntime,
-): void {
-  resetPreparedTerminalPromotionRetry(listener);
-  const cleanup = retiredAuthorityCleanupTimers.get(listener);
-  if (cleanup) clearTimeout(cleanup.timer);
-  retiredAuthorityCleanupTimers.delete(listener);
-}
 function durableQueueRestoreIsActive(listener: ListenerRuntime): boolean {
   return listener === getActiveRuntime() && !listener.intentionallyClosed;
 }
@@ -132,7 +79,12 @@ function clearDurableQueueRestoreRetry(listener: ListenerRuntime): void {
 export function scheduleDurableQueueRestore(
   listener: ListenerRuntime,
   capacityReleased = true,
+  scope?: ConversationRuntime,
 ): void {
+  if (scope && listener.acceptedInputDispositionLedger?.journal) {
+    scheduleJournalQueueRefill(scope, capacityReleased);
+    return;
+  }
   if (
     !durableQueueRestoreIsActive(listener) ||
     !listener.restoreDurableQueuedInputs
@@ -232,7 +184,7 @@ export function ensureConversationQueueRuntime(
           getQueueItemsScope(batch.items),
           batch.items.map((item) => queueRemovalTransition(item, "dequeued")),
         );
-        scheduleDurableQueueRestore(listener);
+        scheduleDurableQueueRestore(listener, true, runtime);
       },
       onBlocked: () => {
         scheduleQueueEmit(listener, {
@@ -258,7 +210,8 @@ export function ensureConversationQueueRuntime(
           items.map((item) => queueRemovalTransition(item, "cancelled")),
         );
         evictConversationRuntimeIfIdle(runtime);
-        if (reason !== "shutdown") scheduleDurableQueueRestore(listener);
+        if (reason !== "shutdown")
+          scheduleDurableQueueRestore(listener, true, runtime);
       },
       onDropped: (item, _reason, queueLen) => {
         releaseCronQueueItem(runtime, item);
@@ -276,7 +229,7 @@ export function ensureConversationQueueRuntime(
           queueRemovalTransition(item, "cancelled"),
         ]);
         evictConversationRuntimeIfIdle(runtime);
-        scheduleDurableQueueRestore(listener);
+        scheduleDurableQueueRestore(listener, true, runtime);
       },
     },
   });
@@ -298,13 +251,21 @@ export function restoreDurableQueuedInputs(
   providedInterruptedRecords?: InterruptedTurnRecord[],
   options: {
     queuedOnly?: boolean;
+    scope?: { agentId: string | null; conversationId: string };
     interruptedStore?: Pick<
       ReturnType<typeof createInterruptedTurnStore>,
       "listDurableInputOwnership"
     >;
   } = {},
 ): number {
-  promotePreparedInputTerminals(listener, terminalStore);
+  if (!listener.acceptedInputDispositionLedger?.journal)
+    promotePreparedInputTerminals(listener, terminalStore);
+  const scopeKey =
+    options.scope &&
+    getConversationRuntimeKey(
+      options.scope.agentId,
+      options.scope.conversationId,
+    );
   let restored = 0;
   const interruptedOwnership = providedInterruptedRecords
     ? providedInterruptedRecords.map((record) => ({
@@ -315,7 +276,7 @@ export function restoreDurableQueuedInputs(
       }))
     : (
         options.interruptedStore ?? createInterruptedTurnStore()
-      ).listDurableInputOwnership();
+      ).listDurableInputOwnership(options.scope);
   const interruptedIdentityKeys = new Set(
     interruptedOwnership.flatMap((record) =>
       (record.durableInputIdentities ?? []).map((identity) =>
@@ -336,7 +297,12 @@ export function restoreDurableQueuedInputs(
     ),
   );
   const volatileStartedIdentityKeys = new Set(
-    [...listener.conversationRuntimes.values()].flatMap((runtime) =>
+    (scopeKey
+      ? [listener.conversationRuntimes.get(scopeKey)].filter(
+          (r) => r !== undefined,
+        )
+      : [...listener.conversationRuntimes.values()]
+    ).flatMap((runtime) =>
       [...runtime.dequeuedInputIdentitiesByBatchId.values()].flatMap(
         (identities) =>
           identities.map((identity) =>
@@ -352,6 +318,7 @@ export function restoreDurableQueuedInputs(
   );
   for (const { disposition, payload } of loadDurableQueuedInputEntries(
     listener,
+    scopeKey,
   )) {
     if (options.queuedOnly && disposition !== "queued") continue;
     const identityKey = JSON.stringify([
@@ -394,10 +361,15 @@ export function restoreDurableQueuedInputs(
     );
     if (alreadyRestored || isQueuedInputHandoffHeld(runtime, payload.identity))
       continue;
-    const replayOwner = [...listener.connections.values()].find(
-      (connection) =>
-        connection.initialized && connection.subscriptions.has(runtime.key),
-    );
+    const replayOwner = listener.acceptedInputDispositionLedger?.journal
+      ? getSubscribedListenerConnections(listener, {
+          agent_id: payload.scope.agentId,
+          conversation_id: payload.scope.conversationId,
+        })[0]
+      : [...listener.connections.values()].find(
+          (connection) =>
+            connection.initialized && connection.subscriptions.has(runtime.key),
+        );
     const incoming = {
       ...payload.incoming,
       connectionId: replayOwner?.id,
@@ -435,15 +407,16 @@ export function promotePreparedInputTerminals(
   clearPreparedTerminal = clearPreparedInputTerminal,
   loadPreparedTerminals = loadPreparedInputTerminals,
 ): number {
+  if (listener.acceptedInputDispositionLedger?.journal && !onlyScope) return 0;
   let promoted = 0;
   let deferred = false;
   let preparedTerminals: ReturnType<typeof loadPreparedInputTerminals>;
   let completedAuthorities: ReturnType<typeof loadCompletedTerminalAuthorities>;
+  const scopedKey =
+    onlyScope && listener.acceptedInputDispositionLedger?.journal
+      ? getConversationRuntimeKey(onlyScope.agentId, onlyScope.conversationId)
+      : undefined;
   try {
-    const scopedKey =
-      onlyScope && listener.acceptedInputDispositionLedger?.journal
-        ? getConversationRuntimeKey(onlyScope.agentId, onlyScope.conversationId)
-        : undefined;
     preparedTerminals = loadPreparedTerminals(listener, scopedKey);
     completedAuthorities = loadCompletedTerminalAuthorities(
       listener,
@@ -455,7 +428,7 @@ export function promotePreparedInputTerminals(
       "Failed to load prepared input terminals; deferring startup promotion",
       error,
     );
-    schedulePreparedTerminalPromotion(listener);
+    schedulePreparedTerminalPromotion(listener, onlyScope);
     return 0;
   }
   for (const prepared of preparedTerminals) {
@@ -881,13 +854,23 @@ export function promotePreparedInputTerminals(
       }
     }
   }
-  if (onlyScope && listener.acceptedInputDispositionLedger?.journal) {
-    if (deferred) schedulePreparedTerminalPromotion(listener);
+  const lineageKey =
+    onlyScope && scopedKey
+      ? journalTurnScope(onlyScope.agentId, onlyScope.conversationId)
+      : undefined;
+  if (
+    lineageKey &&
+    !listener.acceptedInputDispositionLedger.journal?.store
+      .scope("lineages", lineageKey)
+      .next().value
+  ) {
+    if (deferred) schedulePreparedTerminalPromotion(listener, onlyScope);
+    else resetPreparedTerminalPromotionRetry(listener, onlyScope);
     return promoted;
   }
   let quarantines: ReturnType<typeof loadLegacyAuthorityQuarantines> = [];
   try {
-    quarantines = loadLegacyAuthorityQuarantines(listener);
+    quarantines = loadLegacyAuthorityQuarantines(listener, scopedKey);
   } catch (error) {
     deferred = true;
     debugWarn("recovery", "Failed to load legacy authority quarantines", error);
@@ -897,9 +880,9 @@ export function promotePreparedInputTerminals(
     interruptedStore.removeRetiredRecoverySidecar
   ) {
     try {
-      const remainingJournals = loadPreparedTerminals(listener);
+      const remainingJournals = loadPreparedTerminals(listener, scopedKey);
       for (const retired of interruptedStore
-        .listRecoverySidecars()
+        .listRecoverySidecars(lineageKey)
         .filter((sidecar) => sidecar.state === "retired")) {
         const interruptedRevision =
           retired.retiredInterruptedRevision ?? retired.sourceMainRevision;
@@ -920,6 +903,7 @@ export function promotePreparedInputTerminals(
           scheduleLegacyAuthorityQuarantineCleanup(
             listener,
             quarantineReference.expiresAt,
+            scopedKey ? onlyScope : undefined,
           );
           if (!interruptedStore.compactRetiredRecoverySidecar?.(retired)) {
             deferred = true;
@@ -940,6 +924,7 @@ export function promotePreparedInputTerminals(
           scheduleRetiredAuthorityCleanup(
             listener,
             completedReference.expiresAt,
+            scopedKey ? onlyScope : undefined,
           );
           continue;
         }
@@ -970,10 +955,14 @@ export function promotePreparedInputTerminals(
     }
   }
   for (const quarantine of quarantines) {
-    scheduleLegacyAuthorityQuarantineCleanup(listener, quarantine.expiresAt);
+    scheduleLegacyAuthorityQuarantineCleanup(
+      listener,
+      quarantine.expiresAt,
+      scopedKey ? onlyScope : undefined,
+    );
   }
-  if (deferred) schedulePreparedTerminalPromotion(listener);
-  else resetPreparedTerminalPromotionRetry(listener);
+  if (deferred) schedulePreparedTerminalPromotion(listener, onlyScope);
+  else resetPreparedTerminalPromotionRetry(listener, onlyScope);
   return promoted;
 }
 export function promotePreparedInputTerminalsSafely(
@@ -988,7 +977,7 @@ export function promotePreparedInputTerminalsSafely(
       "Prepared terminal promotion failed during listener startup",
       error,
     );
-    schedulePreparedTerminalPromotion(listener);
+    schedulePreparedTerminalPromotion(listener, scope);
     return 0;
   }
 }

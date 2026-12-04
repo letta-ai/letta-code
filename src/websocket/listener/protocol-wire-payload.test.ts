@@ -6,6 +6,11 @@ import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type WebSocket from "ws";
 import {
+  settleTurnOutput,
+  turnRuleDirectory,
+} from "@/test-utils/listener-journal";
+import { handleQueueCommand } from "./commands/queue";
+import {
   closeListenerConnection,
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -14,8 +19,12 @@ import {
   TO_SUBSCRIBERS,
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import { enqueueInboundUserMessage } from "./inbound-queue";
 import { getParsedRuntimeScope } from "./inbound-runtime-scope";
-import { createAcceptedInputDispositionLedger } from "./input-disposition";
+import {
+  createAcceptedInputDispositionLedger,
+  rememberInputDisposition,
+} from "./input-disposition";
 import { createRuntime } from "./lifecycle";
 import { createListenerMessageHandler } from "./message-router";
 import {
@@ -34,6 +43,8 @@ import {
 } from "./protocol-outbound";
 import { getActiveRuntime, setActiveRuntime } from "./runtime";
 import { safeSocketSend } from "./socket-send";
+import { JournalInputLedger } from "./state/journal-input-ledger";
+import { ListenerStateStore } from "./state/listener-state-store";
 import {
   acknowledgeTurnFinished,
   createTurnFinishedStore,
@@ -117,6 +128,77 @@ function socketPair(split: boolean, listener = createRuntime()) {
   };
 }
 
+test("backpressure cannot deliver a committed queue removal after lease release", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "listener-wire-lease-"));
+  const state = await ListenerStateStore.open({
+    configRoot: directory,
+    serverUrl: "fixture",
+  });
+  const { listener, control, controlWriter, owner, events } = socketPair(false);
+  listener.socket = control;
+  try {
+    const ledger = createAcceptedInputDispositionLedger({
+      persistentPath: join(directory, "inputs.json"),
+    });
+    listener.acceptedInputDispositionLedger = ledger;
+    await JournalInputLedger.attach(state, ledger);
+    const identity = { domain: "input" as const, id: "to-remove" };
+    const incoming = {
+      type: "message" as const,
+      agentId: scope.agent_id,
+      conversationId: scope.conversation_id,
+      messages: [
+        {
+          role: "user" as const,
+          content: "queued",
+          client_message_id: identity.id,
+        },
+      ],
+    };
+    expect(
+      rememberInputDisposition(owner, identity, "queued", { incoming }),
+    ).toBe(true);
+    expect(enqueueInboundUserMessage(owner, incoming)).toBe(true);
+    const [item] = owner.queueRuntime.peek();
+    if (!item) throw new Error("Missing queued input");
+    await state.durable(state.scopeTicket(owner.key));
+    await nextTurn();
+    events.length = 0;
+    controlWriter.bufferedAmount =
+      OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES;
+    await handleQueueCommand(
+      {
+        type: "remove_queue_item",
+        runtime: scope,
+        item_id: item.id,
+        request_id: "remove",
+      },
+      {
+        listener,
+        socket: control,
+        opts: options,
+        processQueuedTurn: async () => {},
+        getOrCreateScopedRuntime,
+        safeSocketSend,
+      },
+    );
+    expect([...state.scope("inputs", owner.key)]).toHaveLength(0);
+    expect(getOutboundQueueStats(control).queuedFrames).toBeGreaterThanOrEqual(
+      2,
+    );
+    expect(events).toBeEmpty();
+    await state.close();
+    controlWriter.bufferedAmount = 0;
+    safeSocketSend(control, { type: "ping" }, "ping", "ping");
+    expect(events.map((event) => event.type)).toEqual(["ping"]);
+    expect(getOutboundQueueStats(control).queuedFrames).toBe(0);
+  } finally {
+    closeListenerConnection(listener, id);
+    await state.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test("a backlogged display echo cannot abort the turn that owns the input", () => {
   const { owner, control, events } = socketPair(false);
   const lease = owner.turnLifecycle.begin({
@@ -156,7 +238,7 @@ test.each([false, true])(
   async (split) => {
     const directory = mkdtempSync(join(tmpdir(), "listener-wire-"));
     const { listener, control, owner, events } = socketPair(split);
-    const store = createTurnFinishedStore(directory);
+    const store = createTurnFinishedStore(turnRuleDirectory(directory));
     let release!: () => void;
     const ready = new Promise<void>((r) => {
       release = r;
@@ -205,12 +287,15 @@ test.each([false, true])(
       const before = store.read(scope.agent_id, scope.conversation_id)
         ?.terminals[0];
       expect(before).toBeDefined();
-      expect(before?.claim).toBeUndefined();
+      if (listener.acceptedInputDispositionLedger.journal)
+        expect(before?.claim?.connectionId).toBe(id);
+      else expect(before?.claim).toBeUndefined();
       expect(events.map(({ type, event_seq }) => [type, event_seq])).toEqual([
         ["stream_delta", 1],
       ]);
       release();
       expect(await head.receipts[0]?.settlement).toBe("sent");
+      await settleTurnOutput(owner);
       expect(events.map(({ type, event_seq }) => [type, event_seq])).toEqual([
         ["stream_delta", 1],
         ["stream_delta", 2],
@@ -345,7 +430,7 @@ test.each([false, true])(
 
 test("a definite socket drop releases the terminal claim and concurrent replays hand each key off once", async () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-wire-"));
-  const store = createTurnFinishedStore(directory);
+  const store = createTurnFinishedStore(turnRuleDirectory(directory));
   const first = socketPair(true);
   const { listener, owner } = first;
   const terminal = (turnId: string) => ({
@@ -369,6 +454,7 @@ test("a definite socket drop releases the terminal claim and concurrent replays 
       TO_SUBSCRIBERS,
       store,
     );
+    await settleTurnOutput(owner);
     expect(claimAtWrite).toBe(id);
     expect(first.events).toHaveLength(0);
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -392,6 +478,7 @@ test("a definite socket drop releases the terminal claim and concurrent replays 
       Promise.resolve().then(replay),
     ]);
     expect(getOutboundQueueStats(replacement.control).queuedFrames).toBe(2);
+    await settleTurnOutput(owner);
     replacement.controlWriter.bufferedAmount = 0;
     safeSocketSend(replacement.control, { type: "ping" }, "ping", "ping");
     expect(
@@ -543,7 +630,7 @@ test("withholding a terminal ACK leaves healthy input_accepted p99 unchanged on 
     const { listener, control, controlWriter, owner, events } =
       socketPair(false);
     const directory = mkdtempSync(join(tmpdir(), "listener-latency-"));
-    const store = createTurnFinishedStore(directory);
+    const store = createTurnFinishedStore(turnRuleDirectory(directory));
     const previous = getActiveRuntime();
     const requests = new Map<string, number>();
     const latencies: number[] = [];

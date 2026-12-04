@@ -16,6 +16,7 @@ import {
   consumeQueuedTurn,
   prepareCommittedQueuedTurn,
 } from "@/websocket/listener/queue";
+import { gateTurnDispatch } from "@/websocket/listener/state/pending-turn-send";
 import {
   CLOUD_API_DEPLOYMENT_RECOVERY_MAX_ATTEMPTS,
   LLM_API_ERROR_MAX_RETRIES,
@@ -63,6 +64,9 @@ export async function startTurnInput(
     responseFormat?: SendOptions["responseFormat"];
     getActingUserId: () => SendOptions["actingUserId"];
     getInput: () => TurnInputState;
+    beforeFirstSend?: (
+      messages: TurnInputState["messages"],
+    ) => Promise<boolean>;
     getInterruptedToolCallIds: () => string[];
   },
 ) {
@@ -106,6 +110,8 @@ export async function startTurnInput(
   const sender = createTurnInputSender(sendParams);
   const input = params.getInput();
   const withSkills = injectQueuedSkillContent(input.messages, params);
+  if (params.beforeFirstSend && !(await params.beforeFirstSend(withSkills)))
+    return null;
   const result = await sender.send(withSkills);
   return {
     sender,
@@ -189,6 +195,8 @@ export async function sendPostStopRetry(
     finishIfInterrupted: (runId?: string | null) => boolean;
     turnCorrelation: TurnCorrelation;
     noCoalesce?: boolean;
+    recoveryLineageId?: string;
+    parkedOriginator?: string | null;
     onConsumeQueuedTurn: (queuedTurn: IncomingMessage) => Promise<void>;
     onDequeued: (batchId: string) => void;
   },
@@ -210,6 +218,8 @@ export async function sendPostStopRetry(
     if (runtime.listener.acceptedInputDispositionLedger?.journal) {
       const take = await prepareCommittedQueuedTurn(runtime, {
         continuation: true,
+        parkedOriginator: params.parkedOriginator,
+        recoveryLineageId: params.recoveryLineageId,
       });
       const interrupted = params.finishIfInterrupted(runId);
       consumed = take(!interrupted);
@@ -277,6 +287,7 @@ export function createTurnInputSender(params: {
     options: Parameters<typeof finishListenerTurn>[2],
   ) => TurnFinishTransition;
   getTurnId: () => string;
+  recoveryLineageId?: string;
   authorityGuard?: () => boolean;
 }): {
   send: (
@@ -288,6 +299,14 @@ export function createTurnInputSender(params: {
 } {
   return {
     async send(input) {
+      const gate = gateTurnDispatch(
+        params.runtime,
+        params.turnLease,
+        input[0]?.otid,
+        params.recoveryLineageId,
+        params.authorityGuard,
+      );
+      if (gate) await gate;
       if (isApprovalOnlyInput(input)) {
         return sendApprovalContinuationWithRetry(
           params.conversationId,

@@ -1,11 +1,20 @@
 import { randomUUID } from "node:crypto";
 import { reportListenerStateWriteFailure } from "@/telemetry/error-reporting";
 import { debugWarn } from "@/utils/debug";
+import {
+  type JournalTurnStore,
+  turnJournalAt,
+} from "@/websocket/listener/state/journal-turn-store";
+import { usesDurableTurns } from "@/websocket/listener/state/turn-directories";
+import {
+  journalTurnScope,
+  turnCommitTicket,
+} from "@/websocket/listener/state/turn-scope";
+import { inheritRecoveryCompletion } from "@/websocket/listener/turn-record-update";
 import { withInterruptedTurnDiskReserve } from "./interrupted-turn-disk-reserve";
 import { collectInterruptedTurnInputOwnershipWithSidecars } from "./interrupted-turn-input-ownership";
 import { defaultInterruptedTurnDirectory } from "./interrupted-turn-storage";
 import type { InterruptedTurnRecord } from "./interrupted-turn-types";
-import { allRecordedResults } from "./recorded-tool-results";
 import type { RecoveryLineageSidecar } from "./recovery-lineage-sidecar";
 import { createLegacyTurnFiles } from "./state/legacy-turn-files";
 import {
@@ -42,63 +51,96 @@ export type ListenerStateWritePhase =
   | "run_observed"
   | "before_tool_execution"
   | "after_tool_execution";
+type FileOptions = {
+  fsyncDirectory?: (directory: string) => void;
+  lockWaitMs?: number;
+};
+const journalRecords = new WeakMap<
+  JournalTurnStore,
+  ReturnType<typeof buildInterruptedTurnStore>
+>();
 export function createInterruptedTurnStore(
   directory = defaultInterruptedTurnDirectory(),
-  dependencies: {
-    fsyncDirectory?: (directory: string) => void;
-    lockWaitMs?: number;
-  } = {},
+  dependencies: FileOptions = {},
 ) {
-  const files = createLegacyTurnFiles(directory, dependencies);
+  const journal = turnJournalAt(directory);
+  if (!journal) return buildInterruptedTurnStore(directory, dependencies);
+  let store = journalRecords.get(journal);
+  if (!store) {
+    store = buildInterruptedTurnStore(directory, dependencies, journal);
+    journalRecords.set(journal, store);
+  }
+  return store;
+}
+function buildInterruptedTurnStore(
+  directory = defaultInterruptedTurnDirectory(),
+  dependencies: FileOptions = {},
+  journal?: JournalTurnStore,
+) {
+  const files =
+    journal?.turns ?? createLegacyTurnFiles(directory, dependencies);
   const readMainView = (record: InterruptedTurnRecord) =>
     mainView(files.reader(record.agentId, record.conversationId), record);
-  return withInterruptedTurnDiskReserve(directory, {
-    list(): InterruptedTurnRecord[] {
-      try {
-        const rawRecords = files.mains().records;
-        const liveLineages = new Set(
-          rawRecords.flatMap((record) => {
-            const lineageId = record.recoveryClaimCompletion?.lineageId;
-            return lineageId
-              ? [`${record.agentId}\0${record.conversationId}\0${lineageId}`]
-              : [];
-          }),
-        );
-        for (const sidecar of files.sidecars()) {
-          if (sidecar.state === "retired") {
-            continue;
-          }
-          const key = `${sidecar.agentId}\0${sidecar.conversationId}\0${sidecar.lineageId}`;
-          if (liveLineages.has(key)) continue;
-          files.transact(sidecar.agentId, sidecar.conversationId, (rows) =>
-            removeOrphanedSidecar(rows, sidecar),
-          );
+  type TurnScope = Pick<InterruptedTurnRecord, "agentId" | "conversationId">;
+  function list(): InterruptedTurnRecord[];
+  function list(projection: "scopes"): TurnScope[];
+  function list(projection?: "scopes"): TurnScope[] {
+    if (projection === "scopes" && journal) return journal.scopes();
+    try {
+      const rawRecords = files.mains().records;
+      const liveLineages = new Set(
+        rawRecords.flatMap((record) => {
+          const lineageId = record.recoveryClaimCompletion?.lineageId;
+          return lineageId
+            ? [`${record.agentId}\0${record.conversationId}\0${lineageId}`]
+            : [];
+        }),
+      );
+      for (const sidecar of journal ? [] : files.sidecars()) {
+        if (sidecar.state === "retired") {
+          continue;
         }
-        return rawRecords.flatMap((record) => {
-          try {
-            return [readMainView(record)];
-          } catch (error) {
-            debugWarn(
-              "recovery",
-              "Ignoring interrupted-turn record with unreadable lineage sidecar",
-              record.agentId,
-              record.conversationId,
-              error,
-            );
-            return [];
-          }
-        });
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
-        throw error;
+        const key = `${sidecar.agentId}\0${sidecar.conversationId}\0${sidecar.lineageId}`;
+        if (liveLineages.has(key)) continue;
+        files.transact(sidecar.agentId, sidecar.conversationId, (rows) =>
+          removeOrphanedSidecar(rows, sidecar),
+        );
       }
-    },
-    listDurableInputOwnership() {
-      const snapshot = files.mains();
+      return rawRecords.flatMap((record) => {
+        try {
+          return [readMainView(record)];
+        } catch (error) {
+          debugWarn(
+            "recovery",
+            "Ignoring interrupted-turn record with unreadable lineage sidecar",
+            record.agentId,
+            record.conversationId,
+            error,
+          );
+          return [];
+        }
+      });
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+      throw error;
+    }
+  }
+  const store = {
+    journal,
+    list,
+    listDurableInputOwnership(scope?: {
+      agentId: string | null;
+      conversationId: string;
+    }) {
+      const key =
+        scope && journalTurnScope(scope.agentId, scope.conversationId);
+      const snapshot = key && journal ? journal.mains(key) : files.mains();
       return collectInterruptedTurnInputOwnershipWithSidecars(
         snapshot.records,
         readMainView,
-        files.sidecars(),
+        journal
+          ? journal.sidecars(key, snapshot.unreadableScopes)
+          : files.sidecars(),
         (agentId, conversationId) =>
           files.reader(agentId, conversationId).mainExists(),
         snapshot.unreadableScopes,
@@ -147,6 +189,16 @@ export function createInterruptedTurnStore(
       expectedRevision: string;
       action: () => boolean;
     }): boolean {
+      if (journal) {
+        const snapshot = store.readRecoverySnapshot(
+          params.agentId,
+          params.conversationId,
+          params.lineageId,
+        );
+        return (
+          snapshot?.revisionToken === params.expectedRevision && params.action()
+        );
+      }
       return files.transact(params.agentId, params.conversationId, (rows) =>
         withRecoveryAuthority(rows, params),
       );
@@ -163,8 +215,8 @@ export function createInterruptedTurnStore(
         lineageId,
       );
     },
-    listRecoverySidecars(): RecoveryLineageSidecar[] {
-      return files.sidecars();
+    listRecoverySidecars(scope?: string): RecoveryLineageSidecar[] {
+      return journal ? journal.sidecars(scope) : files.sidecars();
     },
     compactRetiredRecoverySidecar(sidecar: RecoveryLineageSidecar) {
       return files.transact(sidecar.agentId, sidecar.conversationId, (rows) =>
@@ -234,7 +286,8 @@ export function createInterruptedTurnStore(
         removeTurnRecord(rows, expectedRevision),
       );
     },
-  });
+  };
+  return journal ? store : withInterruptedTurnDiskReserve(directory, store);
 }
 export function recordListenerWork(
   runtime: ConversationRuntime,
@@ -246,6 +299,9 @@ export function recordListenerWork(
       | "unstartedToolCallIds"
       | "results"
       | "requestOtid"
+      | "firstSendOtids"
+      | "pendingSend"
+      | "mcpOriginatorIds"
       | "actingUserId"
       | "recoveryClaimCompletion"
       | "durableInputIdentities"
@@ -258,96 +314,16 @@ export function recordListenerWork(
   recoveryLineageId?: string,
   store = createInterruptedTurnStore(),
 ): string | undefined {
-  if (!runtime.agentId || !runtime.listener.connectionId?.startsWith("conn-"))
-    return undefined;
+  if (!runtime.agentId || !usesDurableTurns(runtime.listener)) return undefined;
   const previous = store.read(runtime.agentId, runtime.conversationId);
   const sameRecoveryLineage =
     previous?.recoveryClaimCompletion !== undefined &&
     recoveryLineageId === previous.recoveryClaimCompletion.lineageId;
-  const inheritedCompletion = previous?.recoveryClaimCompletion
-    ? sameRecoveryLineage
-      ? {
-          ...previous.recoveryClaimCompletion,
-          effectToolCallIds: update.toolCallIds
-            ? [
-                ...new Set([
-                  ...(previous.recoveryClaimCompletion.effectToolCallIds ??
-                    previous.toolCallIds),
-                  ...update.toolCallIds,
-                ]),
-              ]
-            : previous.recoveryClaimCompletion.effectToolCallIds,
-          effectRunId:
-            update.runId !== undefined
-              ? update.runId
-              : previous.recoveryClaimCompletion.effectRunId,
-          effectRequestOtid:
-            update.requestOtid ??
-            previous.recoveryClaimCompletion.effectRequestOtid,
-          effectResults:
-            update.results ?? previous.recoveryClaimCompletion.effectResults,
-          effectUnstartedToolCallIds: Object.hasOwn(
-            update,
-            "unstartedToolCallIds",
-          )
-            ? update.unstartedToolCallIds
-            : previous.recoveryClaimCompletion.effectUnstartedToolCallIds,
-          effectInputIdentities:
-            update.durableInputIdentities ??
-            previous.recoveryClaimCompletion.effectInputIdentities,
-          effectActingUserId: Object.hasOwn(update, "actingUserId")
-            ? (update.actingUserId ?? null)
-            : previous.recoveryClaimCompletion.effectActingUserId,
-          effectTerminalConsumerIds:
-            update.terminalConsumerIds ??
-            previous.recoveryClaimCompletion.effectTerminalConsumerIds,
-          effectTeleport: Object.hasOwn(update, "teleport")
-            ? update.teleport
-            : previous.recoveryClaimCompletion.effectTeleport,
-        }
-      : {
-          ...previous.recoveryClaimCompletion,
-          independentSuccessor: true,
-          effectRevision:
-            previous.recoveryClaimCompletion.effectRevision ??
-            previous.revision,
-          effectInputIdentities:
-            previous.recoveryClaimCompletion.effectInputIdentities ??
-            previous.durableInputIdentities ??
-            [],
-          effectToolCallIds:
-            previous.recoveryClaimCompletion.effectToolCallIds ??
-            previous.toolCallIds,
-          effectRunId:
-            previous.recoveryClaimCompletion.effectRunId !== undefined
-              ? previous.recoveryClaimCompletion.effectRunId
-              : previous.runId,
-          effectRequestOtid:
-            previous.recoveryClaimCompletion.effectRequestOtid ??
-            previous.requestOtid,
-          effectWorkingDirectory:
-            previous.recoveryClaimCompletion.effectWorkingDirectory ??
-            previous.workingDirectory,
-          effectActingUserId:
-            previous.recoveryClaimCompletion.effectActingUserId !== undefined
-              ? previous.recoveryClaimCompletion.effectActingUserId
-              : (previous.actingUserId ?? null),
-          effectResults:
-            previous.recoveryClaimCompletion.effectResults ??
-            allRecordedResults(previous),
-          effectUnstartedToolCallIds:
-            previous.recoveryClaimCompletion.effectUnstartedToolCallIds ??
-            previous.unstartedToolCallIds ??
-            [],
-          effectTerminalConsumerIds:
-            previous.recoveryClaimCompletion.effectTerminalConsumerIds ??
-            previous.terminalConsumerIds ??
-            [],
-          effectTeleport:
-            previous.recoveryClaimCompletion.effectTeleport ??
-            previous.teleport,
-        }
-    : undefined;
+  const inheritedCompletion = inheritRecoveryCompletion(
+    previous,
+    update,
+    sameRecoveryLineage,
+  );
   const consumesInheritedTeleport =
     previous?.teleport !== undefined &&
     update.durableInputIdentities?.some(
@@ -364,6 +340,9 @@ export function recordListenerWork(
     unstartedToolCallIds: previous?.unstartedToolCallIds,
     results: previous?.results ?? [],
     settledRecoveryEffects: previous?.settledRecoveryEffects,
+    pendingSend: previous?.pendingSend,
+    mcpOriginatorIds: previous?.mcpOriginatorIds,
+    firstSendOtids: previous?.firstSendOtids,
     requestOtid: previous?.requestOtid ?? randomUUID(),
     actingUserId: previous?.actingUserId,
     recoveryClaimCompletion: inheritedCompletion,
@@ -450,10 +429,14 @@ export async function recordListenerWorkRetriably(
     createInterruptedTurnStore(defaultInterruptedTurnDirectory(), {
       lockWaitMs: options.lockWaitMs ?? 25,
     });
+  using _stage =
+    store.journal && update.results
+      ? await store.journal.values.stage(update.results)
+      : undefined;
   let retryExpectedRevision = expectedRevision;
   while (options.shouldContinue?.() !== false) {
     try {
-      return recordListenerWork(
+      const revision = recordListenerWork(
         runtime,
         update,
         phase,
@@ -461,8 +444,17 @@ export async function recordListenerWorkRetriably(
         recoveryLineageId,
         store,
       );
+      if (store.journal)
+        await store.journal.state.durable(
+          turnCommitTicket(store.journal.state, runtime),
+        );
+      return revision;
     } catch (error) {
-      if (!(error instanceof Error)) throw error;
+      if (
+        !(error instanceof Error) ||
+        (store.journal && phase === "after_tool_execution")
+      )
+        throw error;
       if (
         error.message === "Interrupted-turn revision changed" ||
         error.message === "Recovery lineage revision changed" ||
@@ -505,7 +497,7 @@ export function forgetListenerWork(
   runtime: ConversationRuntime,
   expectedRevision?: string | null,
 ): void {
-  if (runtime.agentId && runtime.listener.connectionId?.startsWith("conn-")) {
+  if (runtime.agentId && usesDurableTurns(runtime.listener)) {
     const store = createInterruptedTurnStore();
     if (expectedRevision !== undefined) {
       const current = store.read(runtime.agentId, runtime.conversationId);

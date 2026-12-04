@@ -34,13 +34,13 @@ export function rehydrateClaimLostQueuedTurn(
       queuedTurn.durableInputIdentities ?? [],
     )
   ) {
-    scheduleDurableQueueRestore(runtime.listener, false);
+    scheduleDurableQueueRestore(runtime.listener, false, runtime);
     throw new Error("Failed to requeue claim-lost durable continuation");
   }
   if (
     !enqueueInboundUserMessage(runtime, queuedTurn, queuedTurn.actingUserId)
   ) {
-    scheduleDurableQueueRestore(runtime.listener, false);
+    scheduleDurableQueueRestore(runtime.listener, false, runtime);
     throw new Error("Failed to rehydrate claim-lost queued continuation");
   }
   scheduleQueuePump(

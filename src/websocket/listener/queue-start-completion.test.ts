@@ -7,6 +7,7 @@ import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
 import { __testSetBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local/local-backend";
 import { settingsManager } from "@/settings-manager";
+import { settleTurnOutput } from "@/test-utils/listener-journal";
 import type { InputCommand } from "@/types/input-command";
 import type { WsProtocolMessage } from "@/types/protocol_v2";
 import {
@@ -202,6 +203,7 @@ test("a 5 MiB initial input reaches the model before completion with a bounded d
     releaseRequest();
     await processing;
     expect(runtime.turnLifecycle.kind).toBe("idle");
+    await settleTurnOutput(runtime);
     expect(frames).toContainEqual(
       expect.objectContaining({
         type: "turn_finished",

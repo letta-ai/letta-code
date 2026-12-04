@@ -13,6 +13,7 @@ export function safeSocketSend(
   payload: unknown,
   errorType: string,
   context: string,
+  canSend?: () => boolean,
 ): boolean {
   if (socket.readyState !== WebSocket.OPEN) return false;
   const onError = (error: unknown) =>
@@ -46,6 +47,7 @@ export function safeSocketSend(
       message.type ?? context,
       {
         scope: message.runtime,
+        canSend,
         onError,
         disconnectOnOverflow: !readReply && !grepReply,
         failure: message.accepted === false || message.success === false,

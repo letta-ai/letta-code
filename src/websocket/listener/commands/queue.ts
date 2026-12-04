@@ -31,12 +31,15 @@ export async function handleQueueCommand(
     command.runtime.conversation_id || "default",
   );
   if (command.type === "remove_queue_item") {
-    const current = deps.listener.acceptedInputDispositionLedger?.journal
+    const journal = deps.listener.acceptedInputDispositionLedger?.journal;
+    const current = journal
       ? inputConnectionGuard(deps.listener, deps.opts.connectionId)
       : undefined;
-    const removed = await scopedRuntime.queueRuntime
-      .cancelItems([command.item_id])
-      .catch(() => 0);
+    const cancelled = scopedRuntime.queueRuntime.cancelItems([command.item_id]);
+    const ticket = journal?.store.scopeTicket(scopedRuntime.key);
+    const removed = await cancelled.catch(() => 0);
+    if (deps.listener.acceptedInputDispositionLedger?.journal !== journal)
+      return;
     return afterInputCommit(
       deps.listener,
       scopedRuntime.key,
@@ -51,10 +54,12 @@ export async function handleQueueCommand(
           },
           "remove_queue_item_response",
           "remove_queue_item",
+          current,
         );
         emitQueueUpdateIfOpen(deps.listener, command.runtime);
       },
       current,
+      ticket,
     );
   }
 

@@ -1,7 +1,9 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import WebSocket from "ws";
 import { createBuffers } from "@/cli/helpers/accumulator";
+import { settleTurnOutput } from "@/test-utils/listener-journal";
 import type { InputCommand } from "@/types/input-command";
+import { stampInboundUserMessageOtids } from "@/websocket/listener/inbound-runtime-scope";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -183,7 +185,7 @@ test.each(["tool return", "end turn"] as const)(
       processQueuedTurn,
       getOrCreateScopedRuntime,
       handleApprovalResponseInput: async () => false,
-      stampInboundUserMessageOtids: (incoming) => incoming,
+      stampInboundUserMessageOtids,
       safeSocketSend: (_socket, payload) => {
         frames.push(payload as unknown as Record<string, unknown>);
         return true;
@@ -197,6 +199,7 @@ test.each(["tool return", "end turn"] as const)(
       },
     });
     await runtime.messageQueue;
+    await settleTurnOutput(runtime);
     expect(turns).toBe(1);
     expect(sendContinuation).not.toHaveBeenCalled();
     expect(frames).toContainEqual(

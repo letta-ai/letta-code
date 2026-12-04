@@ -8,6 +8,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
+import { createAcceptedInputDispositionLedger } from "@/websocket/listener/input-disposition";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -29,7 +31,7 @@ import { finishListenerTurn } from "./turn-terminal";
 test("agent-free replay never deletes recovery-lineage evidence it cannot validate", () => {
   const directory = mkdtempSync(join(tmpdir(), "agent-free-terminal-"));
   try {
-    const store = createTurnFinishedStore(directory);
+    const store = createTurnFinishedStore(turnRuleDirectory(directory));
     store.put(
       null,
       "conversation-agent-free",
@@ -103,7 +105,7 @@ test("agent-free replay never deletes recovery-lineage evidence it cannot valida
 test("a stale finalizer cannot delete a newer authority terminal", () => {
   const directory = mkdtempSync(join(tmpdir(), "terminal-authority-race-"));
   try {
-    const store = createTurnFinishedStore(directory);
+    const store = createTurnFinishedStore(turnRuleDirectory(directory));
     const staleRuntime = getOrCreateScopedRuntime(
       createRuntime(),
       "agent-1",
@@ -200,7 +202,7 @@ test("recovery teleport journaling preserves sidecar authority", () => {
       origin: "approval_recovery",
       workingDirectory: process.cwd(),
     });
-    const store = createTurnFinishedStore(directory);
+    const store = createTurnFinishedStore(turnRuleDirectory(directory));
     const transition = finishListenerTurn(runtime, lease, {
       socket: {
         kind: "local",
@@ -445,7 +447,8 @@ test.each(["exact", "legacy"] as const)(
           preparationSequence: 2,
         },
       };
-      listener.acceptedInputDispositionLedger.persistentPath = null;
+      listener.acceptedInputDispositionLedger =
+        createAcceptedInputDispositionLedger({ persistentPath: null });
       listener.acceptedInputDispositionLedger.entries.set(
         "completed-winner",
         completedEntry,

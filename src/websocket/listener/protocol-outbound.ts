@@ -327,6 +327,7 @@ export function emitProtocolV2Message(
   envelope?: {
     idempotencyKey?: string;
     ready?: Promise<boolean | void>;
+    isCurrent?: () => boolean;
     claim?: () => boolean;
     resyncNotice?: boolean;
     displayEcho?: boolean;
@@ -366,7 +367,10 @@ export function emitProtocolV2Message(
     reason: "capacity" | "gate",
     connection?: ListenerConnectionState | null,
   ): void => {
-    if (connection && listener?.connections.get(connection.id) !== connection)
+    if (
+      envelope?.isCurrent?.() === false ||
+      (connection && listener?.connections.get(connection.id) !== connection)
+    )
       return;
     invalidateDeviceStatus(connection?.writer ?? socket, runtimeScope);
     emitProtocolV2Message(
@@ -428,6 +432,7 @@ export function emitProtocolV2Message(
       build: () => {
         if (
           !listener ||
+          envelope?.isCurrent?.() === false ||
           (connection && listener.connections.get(connection.id) !== connection)
         )
           return null;

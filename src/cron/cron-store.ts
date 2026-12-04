@@ -55,8 +55,8 @@ type PublishCronStore = (
 
 export async function editCronStore<T>(
   edit: (draft: CronDraft, publish: PublishCronStore) => T | Promise<T>,
+  path = getCronFilePath(),
 ): Promise<T> {
-  const path = getCronFilePath();
   return withCronLock(dirname(path), async (lock) => {
     const draft = { data: await readCronFile(path), changed: false };
     const publish: PublishCronStore = async (onDirectorySyncError) => {

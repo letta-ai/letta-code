@@ -2,6 +2,7 @@ import type WebSocket from "ws";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type { RuntimeScope } from "@/types/protocol_v2";
 import { isDebugEnabled } from "@/utils/debug";
+import { prepareScopeRead } from "@/websocket/listener/state/scoped-journal-read";
 import { getOrCreateProcessTransport } from "./connection";
 import { replaySubscribedConnectionState } from "./connection-state-sync";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
@@ -48,6 +49,11 @@ export async function replaySyncStateForRuntime(
     scope.agent_id,
     scope.conversation_id,
   );
+  const readable = prepareScopeRead(listenerRuntime, syncScopedRuntime);
+  if (readable) {
+    await readable;
+    if (!isCurrent()) return;
+  }
   const recoverFn =
     opts?.recoverApprovalStateForSync ?? recoverApprovalStateForSync;
   const canRecover = !isSidebandOnlyScope(

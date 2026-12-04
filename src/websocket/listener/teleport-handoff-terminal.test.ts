@@ -1,7 +1,12 @@
 import { expect, mock, test } from "bun:test";
 import WebSocket from "ws";
 import { createBuffers } from "@/cli/helpers/accumulator";
+import {
+  isolateTurnFiles,
+  settleTurnOutput,
+} from "@/test-utils/listener-journal";
 import { TestDirectory } from "@/test-utils/test-fs";
+import { finishListenerTurn } from "@/websocket/listener/turn-terminal";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -9,10 +14,11 @@ import {
 } from "./connection";
 import {
   getOrCreateScopedRuntime,
-  restoreDurableQueuedInputs,
+  promotePreparedInputTerminals,
 } from "./conversation-runtime";
 import {
   commitInputDisposition,
+  createAcceptedInputDispositionLedger,
   ordinaryInputIdentity,
   reserveInputDisposition,
 } from "./input-disposition";
@@ -26,7 +32,13 @@ import {
   recordListenerWork,
 } from "./interrupted-turn-record";
 import { createRuntime } from "./lifecycle";
-import { handleTeleportRequest } from "./teleport";
+import {
+  claimPendingTeleportAtBoundary,
+  finalizeClaimedTeleport,
+  finishClaimedTeleport,
+  finishDrainedTeleport,
+  handleTeleportRequest,
+} from "./teleport";
 import { TeleportTerminalPreparedError } from "./teleport-terminal-transfer";
 import { createTurnCorrelation } from "./turn-correlation";
 import { createTurnDurabilityOwnership } from "./turn-durability-ownership";
@@ -40,6 +52,8 @@ import type { IncomingMessage, StartListenerOptions } from "./types";
 const AGENT_ID = "agent-1";
 const CONVERSATION_ID = "conversation-1";
 const SLACK_CONSUMER = "slack:agent-1";
+
+isolateTurnFiles();
 
 class MockSocket {
   readonly bufferedAmount = 0;
@@ -74,6 +88,9 @@ function yieldSourceTurnToTeleport(
   forceTerminalStoreFailure = false,
 ) {
   const listener = createRuntime();
+  if (!durableListener)
+    listener.acceptedInputDispositionLedger =
+      createAcceptedInputDispositionLedger({ persistentPath: null });
   const scheduleRecordedRecovery = mock(() => {});
   listener.scheduleRecordedRecovery = scheduleRecordedRecovery;
   listener.connectionId = durableListener ? "conn-source" : "source";
@@ -199,8 +216,8 @@ function yieldSourceTurnToTeleport(
   return { listener, runtime, socket, scheduleRecordedRecovery };
 }
 
-test("a post-prepare terminal-store failure preserves transferred ownership", () => {
-  withTemporaryHome(() => {
+test("a post-prepare terminal-store failure preserves transferred ownership", async () => {
+  await withTemporaryHome(async () => {
     const { listener, scheduleRecordedRecovery } = yieldSourceTurnToTeleport(
       false,
       true,
@@ -223,12 +240,12 @@ test("a post-prepare terminal-store failure preserves transferred ownership", ()
   });
 });
 
-function withTemporaryHome(run: () => void): void {
+async function withTemporaryHome(run: () => Promise<void>): Promise<void> {
   const oldHome = process.env.HOME;
   const directory = new TestDirectory();
   process.env.HOME = directory.path;
   try {
-    run();
+    await run();
   } finally {
     createInterruptedTurnStore().remove(AGENT_ID, CONVERSATION_ID);
     directory.cleanup();
@@ -237,9 +254,10 @@ function withTemporaryHome(run: () => void): void {
   }
 }
 
-test("an active-turn teleport handoff publishes readiness without a source turn_finished", () => {
-  withTemporaryHome(() => {
+test("an active-turn teleport handoff publishes readiness without a source turn_finished", async () => {
+  await withTemporaryHome(async () => {
     const { runtime, socket } = yieldSourceTurnToTeleport(false, true);
+    await settleTurnOutput(runtime);
     const types = socket.sent.map((message) => message.type);
 
     expect(types).toContain("teleport_ready");
@@ -278,9 +296,10 @@ test("an active-turn teleport handoff publishes readiness without a source turn_
   });
 });
 
-test("a drained teleport still reports the finished turn before readiness", () => {
-  withTemporaryHome(() => {
-    const { socket } = yieldSourceTurnToTeleport(true);
+test("a drained teleport still reports the finished turn before readiness", async () => {
+  await withTemporaryHome(async () => {
+    const { runtime, socket } = yieldSourceTurnToTeleport(true);
+    await settleTurnOutput(runtime);
     const types = socket.sent.map((message) => message.type);
     const finishedIndex = types.indexOf("turn_finished");
     const readyIndex = types.indexOf("teleport_ready");
@@ -295,8 +314,8 @@ test("a drained teleport still reports the finished turn before readiness", () =
   });
 });
 
-test("restart promotion keeps transferred consumers off the source terminal", () => {
-  withTemporaryHome(() => {
+test("restart promotion keeps transferred consumers off the source terminal", async () => {
+  await withTemporaryHome(async () => {
     const listener = createRuntime();
     const runtime = getOrCreateScopedRuntime(
       listener,
@@ -336,7 +355,10 @@ test("restart promotion keeps transferred consumers off the source terminal", ()
       }),
     ).toBe(true);
     const terminalStore = createTurnFinishedStore();
-    restoreDurableQueuedInputs(listener, terminalStore);
+    promotePreparedInputTerminals(listener, terminalStore, {
+      agentId: AGENT_ID,
+      conversationId: CONVERSATION_ID,
+    });
 
     expect(
       terminalStore.read(AGENT_ID, CONVERSATION_ID)?.terminals[0]?.message,
@@ -346,4 +368,129 @@ test("restart promotion keeps transferred consumers off the source terminal", ()
       stop_reason: "cancelled",
     });
   });
+});
+
+test("teleport readiness is fenced by durable source terminal commit", async () => {
+  const listener = createRuntime();
+  listener.connectionId = "conn-source";
+  const runtime = getOrCreateScopedRuntime(
+    listener,
+    "agent-1",
+    "conversation-1",
+  );
+  const lease = runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: process.cwd(),
+  });
+  const socket = new MockSocket();
+  openListenerConnection({
+    runtime: listener,
+    connectionId: "source",
+    writer: socket as never,
+    options: makeOptions(),
+  });
+  subscribeListenerConnection(listener, "source", {
+    agent_id: "agent-1",
+    conversation_id: "conversation-1",
+  });
+  markListenerConnectionInitialized(listener, "source");
+  handleTeleportRequest({
+    listener,
+    connectionId: "source",
+    command: {
+      type: "teleport_request",
+      request_id: "teleport-gated",
+      teleport_id: "teleport-gated",
+      runtime: { agent_id: "agent-1", conversation_id: "conversation-1" },
+      target: {
+        connection_id: "target",
+        device_id: "target-device",
+        connection_name: "Target",
+      },
+    },
+  });
+  const pending = claimPendingTeleportAtBoundary({
+    listener,
+    agentId: "agent-1",
+    conversationId: runtime.conversationId,
+    activeTurn: true,
+  });
+  if (!pending) throw new Error("expected claimed teleport");
+  socket.sent.length = 0;
+
+  expect(
+    finalizeClaimedTeleport(listener, pending, () => ({ finished: false })),
+  ).toEqual({ finished: false });
+  expect(socket.sent).toEqual([]);
+  expect(pending.readyAt).toBeUndefined();
+  expect(
+    finalizeClaimedTeleport(
+      listener,
+      pending,
+      () => ({ finished: true }),
+      () => false,
+    ),
+  ).toEqual({ finished: true });
+  expect(socket.sent).toEqual([]);
+  expect(pending.readyAt).toBeUndefined();
+  expect(
+    finishClaimedTeleport(runtime, pending, (options) =>
+      finishListenerTurn(runtime, lease, {
+        ...options,
+        socket: socket as never,
+        turnId: "turn-gated",
+      }),
+    ).finished,
+  ).toBe(true);
+  await settleTurnOutput(runtime);
+  expect(socket.sent).toContainEqual(
+    expect.objectContaining({
+      type: "teleport_ready",
+      teleport_id: "teleport-gated",
+    }),
+  );
+});
+
+test("a text-only turn becomes ready at its end-turn boundary", () => {
+  const listener = createRuntime();
+  const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
+  const lease = runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: process.cwd(),
+  });
+  const socket = new MockSocket();
+  openListenerConnection({
+    runtime: listener,
+    connectionId: "cloud-relay",
+    writer: socket as never,
+    options: makeOptions(),
+  });
+  handleTeleportRequest({
+    listener,
+    connectionId: "cloud-relay",
+    command: {
+      type: "teleport_request",
+      request_id: "teleport-text",
+      teleport_id: "teleport-text",
+      runtime: { agent_id: "agent-1", conversation_id: "conv-1" },
+      target: {
+        connection_id: "target-connection",
+        device_id: "target-device",
+        connection_name: "Cloud",
+      },
+    },
+  });
+
+  finishDrainedTeleport(runtime, (options) =>
+    finishListenerTurn(runtime, lease, {
+      ...options,
+      socket: socket as never,
+      turnId: "turn-text",
+    }),
+  );
+
+  const pending = [...(listener.pendingTeleports?.values() ?? [])].find(
+    (teleport) => teleport.teleportId === "teleport-text",
+  );
+  expect(pending?.readyAt).toEqual(expect.any(Number));
 });

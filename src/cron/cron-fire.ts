@@ -56,7 +56,9 @@ function projectionField(row: CronOccurrence) {
     : "last_occurrence_id";
 }
 
-function orderedClaims(rows: readonly CronOccurrence[]): CronOccurrence[] {
+export function orderedCronClaims(
+  rows: readonly CronOccurrence[],
+): CronOccurrence[] {
   const remaining = new Map(rows.map((row) => [row.id, row]));
   const ordered: CronOccurrence[] = [];
   for (const row of rows) {
@@ -263,7 +265,7 @@ export function createCronFire<Turn>(options: {
       await log?.drop(ids, "interrupted");
       interrupted.delete(ids);
     }
-    const claimed = log ? orderedClaims(await log.claimed()) : [];
+    const claimed = log ? orderedCronClaims(await log.claimed()) : [];
     const ids = new Set(claimed.map((row) => row.id));
     for (const id of settled) {
       if (!ids.has(id)) {
@@ -310,6 +312,10 @@ export function createCronFire<Turn>(options: {
         recovering = undefined;
       });
       return recovering;
+    },
+    async projected(ids: readonly string[]) {
+      await Promise.resolve();
+      await Promise.all(ids.map((id) => projection.get(id)));
     },
     release,
     afterDispatch(ids: readonly string[]) {

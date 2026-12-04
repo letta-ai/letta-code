@@ -10,6 +10,8 @@ import type {
   TeleportRequestCommand,
 } from "@/types/protocol_v2";
 import { afterInputCommit } from "@/websocket/listener/state/input-output";
+import { prepareScopeRead } from "@/websocket/listener/state/scoped-journal-read";
+import { usesDurableTurns } from "@/websocket/listener/state/turn-directories";
 import {
   buildTeleportFailureMessages,
   emitTeleportFailedAck,
@@ -53,6 +55,7 @@ import {
   persistSuccessorTeleportReady,
   retainDurableTeleportTerminal,
   retireTeleportTerminalProof,
+  teleportReadyDeliveryGate,
 } from "./teleport-terminal-transfer";
 import { isListenerTransportOpen, type ListenerTransport } from "./transport";
 import type { TurnFinishTransition } from "./turn-lifecycle";
@@ -285,6 +288,8 @@ function sendTeleportReady(
     message,
     message.runtime,
     toListenerConnection(pending.connectionId),
+    true,
+    teleportReadyDeliveryGate(runtime, pending, connection, input.success),
   );
   return true;
 }
@@ -378,7 +383,7 @@ export function handleTeleportRequest(params: {
     drainAcceptedInputs: false,
     activeTurn: false,
   };
-  const persistedForScope = listener.connectionId?.startsWith("conn-")
+  const persistedForScope = usesDurableTurns(listener)
     ? createInterruptedTurnStore().read(pending.agentId, pending.conversationId)
     : null;
   const persisted =
@@ -450,7 +455,7 @@ export function handleTeleportRequest(params: {
       pendingTeleports.delete(key);
       return;
     }
-    if (!listener.connectionId?.startsWith("conn-")) {
+    if (!usesDurableTurns(listener)) {
       if (emitClaimedTeleportReady(listener, pending))
         pending.readyAt = Date.now();
       return;
@@ -529,7 +534,7 @@ export function emitClaimedTeleportReady(
   if (sent) {
     pending.readyAt = Date.now();
     retainTeleportForRecovery(listener, pending);
-    listener.scheduleRecordedRecovery?.();
+    listener.scheduleRecordedRecovery?.(pending);
   }
   return sent;
 }
@@ -637,7 +642,7 @@ export function finishClaimedTeleport(
   try {
     record = store.readOrThrow(pending.agentId, pending.conversationId);
   } catch {
-    runtime.listener.scheduleRecordedRecovery?.();
+    runtime.listener.scheduleRecordedRecovery?.(runtime);
     return transition;
   }
   if (!record) {
@@ -652,7 +657,7 @@ export function finishClaimedTeleport(
   }
   if (record.revision !== intentRevision) {
     if (options.canCommit?.() === false) {
-      runtime.listener.scheduleRecordedRecovery?.();
+      runtime.listener.scheduleRecordedRecovery?.(runtime);
       return transition;
     }
     const readyRecord = persistSuccessorTeleportReady(
@@ -674,12 +679,12 @@ export function finishClaimedTeleport(
     if (terminalProof === "absent") {
       abandonTeleportIntent(runtime.listener, pending, intentRevision);
     } else {
-      runtime.listener.scheduleRecordedRecovery?.();
+      runtime.listener.scheduleRecordedRecovery?.(runtime);
     }
     return transition;
   }
   if (terminalProof !== "present") {
-    runtime.listener.scheduleRecordedRecovery?.();
+    runtime.listener.scheduleRecordedRecovery?.(runtime);
     return transition;
   }
   try {
@@ -699,7 +704,7 @@ export function finishClaimedTeleport(
     retireTeleportTerminalProof(readyRecord, intentRevision);
     emitClaimedTeleportReady(runtime.listener, pending);
   } catch {
-    runtime.listener.scheduleRecordedRecovery?.();
+    runtime.listener.scheduleRecordedRecovery?.(runtime);
   }
   return transition;
 }
@@ -793,7 +798,7 @@ export function clearAcceptedFailedTeleport(
   clearAcceptedFailedTeleportBounded(listener, pending, dependencies);
 }
 
-export function handleTeleportFailure(params: {
+type FailedTeleportParams = {
   listener: ListenerRuntime;
   command: TeleportFailedCommand;
   socket: ListenerTransport;
@@ -817,7 +822,33 @@ export function handleTeleportFailure(params: {
     dequeuedBatchId?: string,
   ) => Promise<void>;
   failedTeleportCleanup?: FailedTeleportCleanupDependencies;
-}): void | Promise<void> {
+};
+export function handleTeleportFailure(
+  params: FailedTeleportParams,
+): void | Promise<void> {
+  const { listener, connectionId, command } = params;
+  const owner = listener.connections.get(connectionId);
+  const load = prepareScopeRead(
+    listener,
+    {
+      agentId: command.runtime.agent_id,
+      conversationId: command.runtime.conversation_id,
+    },
+    true,
+  );
+  if (!load) return admitFailedTeleport(params);
+  return load.then(() => {
+    if (
+      !listener.intentionallyClosed &&
+      owner === listener.connections.get(connectionId) &&
+      !owner?.cancellation.signal.aborted
+    )
+      return admitFailedTeleport(params);
+  });
+}
+function admitFailedTeleport(
+  params: FailedTeleportParams,
+): void | Promise<void> {
   const runtime = params.getOrCreateScopedRuntime(
     params.listener,
     params.command.runtime.agent_id,

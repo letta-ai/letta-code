@@ -8,6 +8,7 @@ import {
   resetFailureRateLimitForTest,
   SANDBOX_DISK_FULL,
 } from "@/telemetry/sandbox-failure-reporting";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { readInterruptedTurnAuthorityRevision } from "./interrupted-turn-read";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
@@ -43,7 +44,7 @@ test("recovery terminal fencing can read predecessor lineage instead of successo
 
 test("recovery terminal fencing rejects a stale sidecar generation", () => {
   const directory = mkdtempSync(join(tmpdir(), "terminal-sidecar-fence-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const lineageId = "lineage-terminal";
   const listener = createRuntime();
   const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");

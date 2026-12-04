@@ -222,6 +222,33 @@ test("a 21 MiB queued input stages in a separate file and the exact durable limi
   ]);
 }, 30000);
 
+test("rolling back a reservation while its input body is staging leaves no attachment after checkpoint", async () => {
+  const { store, runtime } = await start(await scratch());
+  const reserved = reserveInputDisposition(runtime, {
+    domain: "input",
+    id: "rolled-back",
+  });
+  if (reserved.kind !== "reserved") throw new Error("Expected reservation");
+  const admission = commitAdmittedInput(
+    runtime,
+    reserved.reservation,
+    "queued",
+    {
+      incoming: {
+        type: "message",
+        agentId: "agent",
+        conversationId: "s0",
+        messages: [{ role: "user", content: "x".repeat(96 * 1024) }],
+      },
+    },
+  );
+  expect(rollbackInputDisposition(runtime, reserved.reservation)).toBe(true);
+  expect(await admission).toBe(false);
+  await store.checkpoint();
+  expect(store.rowCount("payloads")).toBe(0);
+  expect(await readdir(store.values.directory)).toEqual([]);
+});
+
 test("a 70 KiB terminal error is staged out of line and restored with its accepted input", async () => {
   const root = await scratch(),
     { store, runtime } = await start(root);
@@ -305,37 +332,68 @@ test("ENOSPC while staging a large input releases the reserve once and admits it
   }
 });
 
-test("logical 128 MiB limit includes referenced payload bytes and rolls back only the failing transaction", async () => {
-  const { store, runtime } = await start(await scratch());
-  const content = "x".repeat(20 * 1024 * 1024);
-  for (let n = 0; n < 7; n++) {
-    const identity = { domain: "input" as const, id: `bytes-${n}` };
-    const reserved = reserveInputDisposition(runtime, identity);
-    if (reserved.kind !== "reserved") throw new Error("Expected reservation");
-    const committed = await commitAdmittedInput(
-      runtime,
-      reserved.reservation,
-      "queued",
-      {
-        incoming: {
-          type: "message",
-          agentId: "agent",
-          conversationId: "s0",
-          messages: [{ role: "user", content }],
-        },
-      },
+for (const expired of [false, true])
+  test(expired
+    ? "byte pressure prunes an inactive scope and admits the pending input"
+    : "logical 128 MiB limit includes referenced payload bytes and rolls back only the failing transaction", async () => {
+    const data = emptyDurableStore();
+    const key = marker(
+      data,
+      getConversationRuntimeKey("agent", "inactive"),
+      "m".repeat(1024 * 1024),
     );
-    expect(committed).toBe(n < 6);
-    if (!committed) rollbackInputDisposition(runtime, reserved.reservation);
-    await store.durable(store.scopeTicket(runtime.key));
-  }
-  expect(getInputDisposition(runtime, { domain: "input", id: "bytes-0" })).toBe(
-    "queued",
-  );
-  expect(
-    getInputDisposition(runtime, { domain: "input", id: "bytes-6" }),
-  ).toBeUndefined();
-}, 60000);
+    const entry = data.entries[key];
+    if (!entry) throw new Error("Missing completion marker");
+    if (expired) entry.expiresAt = Date.now() - 1;
+    const { store, runtime } = await start(await scratch(), (values) =>
+      new InputJournalCodec(values).import(data),
+    );
+    const content = "x".repeat(20 * 1024 * 1024);
+    for (let n = 0; n < 7; n++) {
+      const identity = { domain: "input" as const, id: `bytes-${n}` };
+      const reserved = reserveInputDisposition(runtime, identity);
+      if (reserved.kind !== "reserved") throw new Error("Expected reservation");
+      expect(store.read("inputs", key)).toBeDefined();
+      const committed = await commitAdmittedInput(
+        runtime,
+        reserved.reservation,
+        "queued",
+        {
+          incoming: {
+            type: "message",
+            agentId: "agent",
+            conversationId: "s0",
+            messages: [
+              {
+                role: "user",
+                content:
+                  n === 6 ? content.slice(0, 7.5 * 1024 * 1024) : content,
+              },
+            ],
+          },
+        },
+      );
+      expect(committed).toBe(n < 6 || expired);
+      if (!committed) rollbackInputDisposition(runtime, reserved.reservation);
+      await store.durable(store.scopeTicket(runtime.key));
+    }
+    expect(
+      getInputDisposition(runtime, { domain: "input", id: "bytes-0" }),
+    ).toBe("queued");
+    expect(
+      getInputDisposition(runtime, { domain: "input", id: "bytes-6" }),
+    ).toBe(expired ? "queued" : undefined);
+    expect(Boolean(store.read("inputs", key))).toBe(!expired);
+    await store.checkpoint();
+    const referenced = Array.from(store.rows("payloads"), ({ value }) => {
+      if (!isAttachment(value)) throw new Error("Expected payload attachment");
+      return value.sha256;
+    });
+    expect(referenced).toHaveLength(expired ? 7 : 6);
+    expect((await readdir(store.values.directory)).sort()).toEqual(
+      referenced.sort(),
+    );
+  }, 60000);
 
 test("verified import and reverse export retain opaque routing, expiry, generations and source bytes", async () => {
   const root = await scratch(),
@@ -658,6 +716,7 @@ test("aborting a dequeue during sync keeps original inputs, order, and attributi
   try {
     await entered.promise;
     expect(getInputDisposition(runtime, identity)).toBe("started");
+    expect(store.read("turns", runtime.key)?.value).toBeString();
     expect(runtime.queueRuntime.peek()).toEqual(original);
     runtime.turnLifecycle.requestCancellation({ cause: "explicit_user" });
     expect((await prepareCommittedQueuedTurn(runtime))()).toBeNull();
@@ -667,6 +726,7 @@ test("aborting a dequeue during sync keeps original inputs, order, and attributi
   expect((await gate)()).toBeNull();
   await store.durable(store.scopeTicket(runtime.key));
   expect(getInputDisposition(runtime, identity)).toBe("queued");
+  expect(store.read("turns", runtime.key)).toBeUndefined();
   expect(runtime.queueRuntime.peek()).toEqual(original);
   expect(runtime.queuedMessagesByItemId.get(original[0]?.id ?? "")).toBe(
     incoming,

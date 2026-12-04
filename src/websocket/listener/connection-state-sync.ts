@@ -1,6 +1,8 @@
 import { isDeepStrictEqual } from "node:util";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type { RuntimeScope } from "@/types/protocol_v2";
+import { openConnectionInputJournal } from "@/websocket/listener/state/input-journal-runtime";
+import { prepareScopeRead } from "@/websocket/listener/state/scoped-journal-read";
 import { replayPendingApprovalRequestsToConnection } from "./approval";
 import {
   findListenerConnectionByTransport,
@@ -9,6 +11,7 @@ import {
   toListenerConnection,
 } from "./connection";
 import { connectionOwners } from "./connection-owners";
+import { listenerWorkBudget } from "./fifo-time-slice";
 import {
   emitDeviceStatusUpdate,
   emitDeviceStatusUpdateIfChanged,
@@ -158,6 +161,8 @@ export async function completeInitialConnectionStartup(
 
   await options.onConnected(options.connectionId);
   if (!isCurrent()) return false;
+  const opening = openConnectionInputJournal(listener, connection);
+  if (opening && (!(await opening) || !isCurrent())) return false;
   if (
     !(await emitInitialConnectionState(listener, connection, transport, {
       emitInitialState: startupOptions.emitInitialState,
@@ -212,8 +217,22 @@ export async function replaySubscribedConnectionState(
         connection.streamWriter === transport) &&
       !connection.cancellation.signal.aborted);
   if (!isCurrent()) return;
+  const nextSlice = listenerWorkBudget.enter();
+  if (nextSlice) {
+    await nextSlice;
+    if (!isCurrent()) return;
+  }
+  const gate = prepareScopeRead(listener, runtime);
+  if (gate) {
+    await gate;
+    if (!isCurrent()) return;
+  }
   if (connection) {
-    if (listener.acceptedInputDispositionLedger?.journal)
+    if (
+      listener.acceptedInputDispositionLedger?.journal?.needsPromotion(
+        runtime.key,
+      )
+    )
       listener.promotePreparedInputTerminals?.({
         agentId: runtime.agentId,
         conversationId: runtime.conversationId,

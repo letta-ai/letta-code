@@ -23,6 +23,8 @@ export interface RecoveryLineageSidecar {
   conversationId: string;
   lineageId: string;
   sourceMainRevision: string;
+  pendingSend?: InterruptedTurnRecord["pendingSend"];
+  mcpOriginatorIds?: string[];
   state: "running" | "pending" | "retired";
   runId: string | null;
   toolCallIds: string[];
@@ -47,6 +49,74 @@ export const __recoveryLineageSidecarTestUtils = {
   sidecarWriterInstanceId,
 };
 
+export function recoverySidecarName(
+  agentId: string,
+  conversationId: string,
+  lineageId: string,
+): string {
+  return `${encodeURIComponent(agentId)}_${encodeURIComponent(conversationId)}.json.recovery-${createHash(
+    "sha256",
+  )
+    .update(lineageId)
+    .digest("hex")
+    .slice(0, 24)}`;
+}
+
+export function isRecoverySidecar(
+  value: unknown,
+): value is RecoveryLineageSidecar {
+  if (!value || typeof value !== "object") return false;
+  const candidate = value as Partial<RecoveryLineageSidecar>;
+  return (
+    typeof candidate.revision === "string" &&
+    typeof candidate.lineageId === "string" &&
+    typeof candidate.sourceMainRevision === "string" &&
+    (candidate.state === "running" ||
+      candidate.state === "pending" ||
+      candidate.state === "retired") &&
+    typeof candidate.agentId === "string" &&
+    typeof candidate.conversationId === "string" &&
+    (candidate.runId === null || typeof candidate.runId === "string") &&
+    Array.isArray(candidate.toolCallIds) &&
+    candidate.toolCallIds.every((id) => typeof id === "string") &&
+    Array.isArray(candidate.results) &&
+    candidate.results.every(
+      (result) => result && typeof result.tool_call_id === "string",
+    ) &&
+    (candidate.exactResults === undefined ||
+      (Array.isArray(candidate.exactResults) &&
+        candidate.exactResults.every(
+          (result) => result && typeof result.tool_call_id === "string",
+        ))) &&
+    (candidate.unstartedToolCallIds === undefined ||
+      (Array.isArray(candidate.unstartedToolCallIds) &&
+        candidate.unstartedToolCallIds.every(
+          (id) => typeof id === "string",
+        ))) &&
+    (candidate.actingUserId === undefined ||
+      typeof candidate.actingUserId === "string") &&
+    (candidate.durableInputIdentities === undefined ||
+      (Array.isArray(candidate.durableInputIdentities) &&
+        candidate.durableInputIdentities.every(isInputIdentity))) &&
+    (candidate.terminalConsumerIds === undefined ||
+      (Array.isArray(candidate.terminalConsumerIds) &&
+        candidate.terminalConsumerIds.every(isTerminalConsumerId))) &&
+    (candidate.teleport === undefined ||
+      isTeleportIntent(candidate.teleport)) &&
+    (candidate.pendingAuthorityRevision === undefined ||
+      typeof candidate.pendingAuthorityRevision === "string") &&
+    (candidate.state !== "retired" ||
+      (candidate.retiredInterruptedRevision === undefined &&
+        candidate.retiredAuthorityRevision === undefined &&
+        candidate.retiredAt === undefined) ||
+      (typeof candidate.retiredInterruptedRevision === "string" &&
+        typeof candidate.retiredAuthorityRevision === "string" &&
+        typeof candidate.retiredAt === "number")) &&
+    typeof candidate.requestOtid === "string" &&
+    typeof candidate.workingDirectory === "string"
+  );
+}
+
 export function createRecoveryLineageSidecarAccess(params: {
   directory: string;
   syncDirectory: (directory: string) => void;
@@ -59,73 +129,8 @@ export function createRecoveryLineageSidecarAccess(params: {
     /^(.+\.json)\.recovery-[0-9a-f]{24}\.(\d+)\.[0-9a-f-]{36}\.tmp$/;
   const staleTemporaryAgeMs = 60_000;
   const maximumTemporaryAgeMs = 24 * 60 * 60 * 1_000;
-  const path = (
-    agentId: string,
-    conversationId: string,
-    lineageId: string,
-  ): string =>
-    join(
-      params.directory,
-      `${encodeURIComponent(agentId)}_${encodeURIComponent(conversationId)}.json.recovery-${createHash(
-        "sha256",
-      )
-        .update(lineageId)
-        .digest("hex")
-        .slice(0, 24)}`,
-    );
-
-  const isSidecar = (value: unknown): value is RecoveryLineageSidecar => {
-    if (!value || typeof value !== "object") return false;
-    const candidate = value as Partial<RecoveryLineageSidecar>;
-    return (
-      typeof candidate.revision === "string" &&
-      typeof candidate.lineageId === "string" &&
-      typeof candidate.sourceMainRevision === "string" &&
-      (candidate.state === "running" ||
-        candidate.state === "pending" ||
-        candidate.state === "retired") &&
-      typeof candidate.agentId === "string" &&
-      typeof candidate.conversationId === "string" &&
-      (candidate.runId === null || typeof candidate.runId === "string") &&
-      Array.isArray(candidate.toolCallIds) &&
-      candidate.toolCallIds.every((id) => typeof id === "string") &&
-      Array.isArray(candidate.results) &&
-      candidate.results.every(
-        (result) => result && typeof result.tool_call_id === "string",
-      ) &&
-      (candidate.exactResults === undefined ||
-        (Array.isArray(candidate.exactResults) &&
-          candidate.exactResults.every(
-            (result) => result && typeof result.tool_call_id === "string",
-          ))) &&
-      (candidate.unstartedToolCallIds === undefined ||
-        (Array.isArray(candidate.unstartedToolCallIds) &&
-          candidate.unstartedToolCallIds.every(
-            (id) => typeof id === "string",
-          ))) &&
-      (candidate.actingUserId === undefined ||
-        typeof candidate.actingUserId === "string") &&
-      (candidate.durableInputIdentities === undefined ||
-        (Array.isArray(candidate.durableInputIdentities) &&
-          candidate.durableInputIdentities.every(isInputIdentity))) &&
-      (candidate.terminalConsumerIds === undefined ||
-        (Array.isArray(candidate.terminalConsumerIds) &&
-          candidate.terminalConsumerIds.every(isTerminalConsumerId))) &&
-      (candidate.teleport === undefined ||
-        isTeleportIntent(candidate.teleport)) &&
-      (candidate.pendingAuthorityRevision === undefined ||
-        typeof candidate.pendingAuthorityRevision === "string") &&
-      (candidate.state !== "retired" ||
-        (candidate.retiredInterruptedRevision === undefined &&
-          candidate.retiredAuthorityRevision === undefined &&
-          candidate.retiredAt === undefined) ||
-        (typeof candidate.retiredInterruptedRevision === "string" &&
-          typeof candidate.retiredAuthorityRevision === "string" &&
-          typeof candidate.retiredAt === "number")) &&
-      typeof candidate.requestOtid === "string" &&
-      typeof candidate.workingDirectory === "string"
-    );
-  };
+  const path = (agent: string, conversation: string, id: string) =>
+    join(params.directory, recoverySidecarName(agent, conversation, id));
 
   const read = (
     agentId: string,
@@ -137,7 +142,7 @@ export function createRecoveryLineageSidecarAccess(params: {
         readFileSync(path(agentId, conversationId, lineageId), "utf8"),
       );
       if (
-        !isSidecar(parsed) ||
+        !isRecoverySidecar(parsed) ||
         parsed.agentId !== agentId ||
         parsed.conversationId !== conversationId ||
         parsed.lineageId !== lineageId
@@ -252,7 +257,7 @@ export function createRecoveryLineageSidecarAccess(params: {
               readFileSync(join(params.directory, file), "utf8"),
             );
             if (
-              isSidecar(value) &&
+              isRecoverySidecar(value) &&
               join(params.directory, file) ===
                 path(value.agentId, value.conversationId, value.lineageId)
             ) {

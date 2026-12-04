@@ -1,5 +1,10 @@
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
 import type { createBuffers } from "@/cli/helpers/accumulator";
+import { trackBoundaryError } from "@/telemetry/error-reporting";
+import { getTranscriptLoopErrorMessage as getSafeTerminalError } from "@/websocket/listener/recoverable-notices";
+import { evictConversationRuntimeIfIdle } from "@/websocket/listener/runtime";
+import { runListenerTurnCleanup } from "@/websocket/listener/turn-cleanup";
+import { releaseListenerTurnContext } from "@/websocket/listener/turn-context";
 import { titleUntitledConversation } from "./conversation-title";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import type { RecoveryAuthorityStore } from "./recovery-evidence";
@@ -168,7 +173,48 @@ export function createTurnFinalizer(params: {
     });
     return true;
   };
+  async function close(
+    connectionId: string | undefined,
+    fallbackRunId: string | undefined,
+  ) {
+    const { runtime, turnLease, agentId, conversationId, socket } = params;
+    const turnAbortSignal = turnLease.signal;
+    if (runtime.turnLifecycle.isCurrent(turnLease)) {
+      trackBoundaryError({
+        errorType: "listener_turn_unfinalized_exit",
+        error: new Error("Turn owner exited without a terminal transition"),
+        context: "listener_turn_finalization",
+        runId: runtime.activeRunId || fallbackRunId,
+      });
+      finishTurn({
+        stopReason: turnAbortSignal.aborted ? "cancelled" : "error",
+        socket,
+        runId: runtime.activeRunId || fallbackRunId,
+        agentId: agentId || null,
+        conversationId,
+        error: turnAbortSignal.aborted
+          ? undefined
+          : getSafeTerminalError({ message: "Unexpected turn failure" }),
+      });
+    }
+    if (runtime.activeConnectionId === connectionId) {
+      runtime.activeConnectionId = null;
+    }
+    try {
+      await runListenerTurnCleanup({
+        runtime,
+        agentId,
+        normalizedAgentId: agentId,
+        conversationId,
+        finalized,
+      });
+    } finally {
+      releaseListenerTurnContext({ runtime, agentId, conversationId });
+    }
+    evictConversationRuntimeIfIdle(runtime);
+  }
   return {
+    close,
     finishIfInterrupted,
     finishTurn,
     finishClaimedTurn: commitTurn,

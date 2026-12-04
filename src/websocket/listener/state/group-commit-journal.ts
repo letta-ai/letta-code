@@ -1,3 +1,4 @@
+import { channel } from "node:diagnostics_channel";
 import type { FileHandle } from "node:fs/promises";
 import { setImmediate as yieldTurn } from "node:timers/promises";
 import {
@@ -37,7 +38,10 @@ export type JournalIO = {
   onFatal?: (error: Error) => void;
   releaseReserve?: (error: unknown) => Promise<boolean>;
 };
+const commitEvents = channel("letta.listener.journal.commit");
+
 type Batch = {
+  queuedAt: number;
   lsn: number;
   ops: readonly StateOp[];
   staged?: Promise<unknown>;
@@ -179,6 +183,9 @@ export class GroupCommitJournal {
     return journal;
   }
 
+  get committedLsn(): number {
+    return this.committed;
+  }
   get failed(): boolean {
     return this.failure !== undefined;
   }
@@ -218,7 +225,14 @@ export class GroupCommitJournal {
     if (!scopes.length) scopes.push("");
     if (!Number.isSafeInteger(this.next + 1))
       throw new Error("Listener journal sequence exhausted");
-    const batch = { lsn: ++this.next, ops, charge, scopes, staged };
+    const batch = {
+      lsn: ++this.next,
+      ops,
+      charge,
+      scopes,
+      staged,
+      queuedAt: commitEvents.hasSubscribers ? performance.now() : 0,
+    };
     this.queuedBytes += charge;
     for (const scope of scopes) {
       const charge = this.charges.get(scope) ?? { bytes: 0, count: 0 };
@@ -334,12 +348,24 @@ export class GroupCommitJournal {
           size,
         );
         this.assertReadable();
+        const started = commitEvents.hasSubscribers ? performance.now() : 0;
         await this.write(frame);
+        const frameSynced = started ? performance.now() : 0;
         await this.write(
           encodeCommit(this.lease.owner.epoch, first.lsn + group.length - 1),
         );
         this.lease.assertHeld();
         this.assertReadable();
+        if (started && commitEvents.hasSubscribers) {
+          const finished = performance.now();
+          commitEvents.publish({
+            frameMs: frameSynced - started,
+            markerMs: finished - frameSynced,
+            ticketsMs: batches
+              .filter((batch) => batch.queuedAt)
+              .map((batch) => finished - batch.queuedAt),
+          });
+        }
         for (const batch of batches) {
           this.committed = batch.lsn;
           this.queuedBytes -= batch.charge;

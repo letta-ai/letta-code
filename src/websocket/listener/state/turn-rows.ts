@@ -2,6 +2,7 @@ import type { TurnFinishedMessage } from "@/types/protocol_v2";
 import type { InterruptedTurnMainSnapshot } from "@/websocket/listener/interrupted-turn-input-ownership";
 import type { InterruptedTurnRecord } from "@/websocket/listener/interrupted-turn-types";
 import type { RecoveryLineageSidecar } from "@/websocket/listener/recovery-lineage-sidecar";
+import type { JournalCompanion } from "@/websocket/listener/state/turn-input-header";
 
 export interface TurnRowReader {
   main(): InterruptedTurnRecord | null;
@@ -87,5 +88,6 @@ export interface TerminalRowStore {
     agentId: string | null,
     conversationId: string,
     rule: (rows: TerminalRows) => T,
+    companion?: JournalCompanion,
   ): T;
 }

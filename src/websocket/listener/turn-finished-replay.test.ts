@@ -92,3 +92,13 @@ test("opening a terminal store leaves unrelated conversation locks untouched", (
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("scope tuple encoding cannot collide through separators or null", () => {
+  const scopes = [
+    encodeTurnFinishedScope(null, "agent-a_conversation-b"),
+    encodeTurnFinishedScope("a", "conversation-b"),
+    encodeTurnFinishedScope("a_b", "conversation-b"),
+    encodeTurnFinishedScope("null", "agent-a_conversation-b"),
+  ];
+  expect(new Set(scopes).size).toBe(scopes.length);
+});

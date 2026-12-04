@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { recordCompletedTerminalAuthority } from "@/websocket/listener/input-terminal-evidence";
+import type { JournalCompanion } from "@/websocket/listener/state/turn-input-header";
 import {
   deleteCurrentEntry,
   dispositionKey,
@@ -67,6 +68,7 @@ export function prepareInputTerminal(
   identities: readonly InputIdentity[],
   terminal: DurablePreparedInputTerminal,
   options?: {
+    companion?: JournalCompanion;
     mergeTerminalConsumerIds?: boolean;
     onPrepared?: (terminal: DurablePreparedInputTerminal) => boolean;
   },
@@ -148,6 +150,7 @@ export function prepareInputTerminal(
           return { result: true, changed };
         },
         runtime.key,
+        options?.companion,
       );
     } catch {
       return false;
@@ -761,6 +764,7 @@ export function loadCompletedTerminalAuthorities(
 
 export function loadLegacyAuthorityQuarantines(
   listener: ListenerRuntime,
+  scope?: string,
 ): NonNullable<AcceptedInputDispositionEntry["legacyAuthorityQuarantine"]>[] {
   const ledger = getLedger(listener);
   const collect = (entries: Iterable<AcceptedInputDispositionEntry>) => {
@@ -787,13 +791,17 @@ export function loadLegacyAuthorityQuarantines(
     expireAcceptedInputDispositions(ledger, Date.now());
     return collect(ledger.entries.values());
   }
-  return durableTransaction(ledger, (store) => {
-    syncMemoryFromDurable(ledger, store);
-    return {
-      result: collect(Object.values(store.entries)),
-      changed: false,
-    };
-  });
+  return durableTransaction(
+    ledger,
+    (store) => {
+      syncMemoryFromDurable(ledger, store);
+      return {
+        result: collect(Object.values(store.entries)),
+        changed: false,
+      };
+    },
+    scope,
+  );
 }
 
 export function hasPreparedInputTerminalRevision(
