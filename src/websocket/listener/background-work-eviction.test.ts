@@ -92,6 +92,7 @@ let previousBackendMode = resolveBackendMode();
 let previousManagedCloud: string | undefined;
 
 beforeEach(() => {
+  clearPendingMessages();
   previousBackendMode = resolveBackendMode();
   setConfiguredBackendMode("local");
   previousManagedCloud = process.env[MANAGED_CLOUD_RUNTIME_ENV];

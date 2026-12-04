@@ -4,6 +4,7 @@ import { clearSubagentsByIds } from "@/agent/subagent-state";
 import { type Backend, getBackend } from "@/backend";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
+import { clearPendingMessages } from "@/utils/message-queue-bridge";
 import {
   backgroundScopeKey,
   backgroundTasks,
@@ -94,6 +95,7 @@ test("Agent with fork_context applies explicit effort to the fork before launch"
       backgroundTasks.delete(id);
       if (task.subagentId) clearSubagentsByIds([task.subagentId]);
     }
+    clearPendingMessages();
     agent.mockRestore();
     conversation.mockRestore();
     fork.mockRestore();
