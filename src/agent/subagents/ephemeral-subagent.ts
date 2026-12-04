@@ -1,6 +1,10 @@
 import { getCurrentAgentId } from "@/agent/context";
 import type { BackendMode } from "@/backend";
+import { getRuntimeContext } from "@/runtime-context";
+import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import {
+  DISPATCH_CONVERSATION_TAG,
+  DISPATCH_WORKER_ENV,
   SUBAGENT_NAME_ENV,
   SUBAGENT_SUMMARY_ENV,
 } from "@/utils/subagent-launch-marker";
@@ -33,6 +37,7 @@ export interface EphemeralSubagentLink {
   is_subagent: true;
   name: string;
   summary?: string;
+  tags?: string[];
 }
 
 export function resolveEphemeralSubagentLink(
@@ -46,6 +51,9 @@ export function resolveEphemeralSubagentLink(
     ...(summary ? { summary } : {}),
     parent_agent_id: parentAgentId,
     is_subagent: true,
+    ...(env[DISPATCH_WORKER_ENV] === "1"
+      ? { tags: [DISPATCH_CONVERSATION_TAG] }
+      : {}),
     name: resolveCreatedAgentName(
       undefined,
       true,
@@ -73,15 +81,16 @@ export function resolveEffectiveAgentId(
 ): string | undefined;
 export function resolveEffectiveAgentId(
   agentId: string | undefined,
-  env: NodeJS.ProcessEnv = process.env,
+  env = getRuntimeExecutionEnv(
+    process.env,
+    getRuntimeContext()?.executionSettings,
+  ),
 ): string | undefined {
   if (!agentId) return agentId;
   return resolveDetachedSubagentEnvAgentId(agentId, env) ?? agentId;
 }
 
-export function getEffectiveAgentId(
-  env: NodeJS.ProcessEnv = process.env,
-): string {
+export function getEffectiveAgentId(env?: NodeJS.ProcessEnv): string {
   return resolveEffectiveAgentId(getCurrentAgentId(), env);
 }
 

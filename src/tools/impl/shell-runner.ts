@@ -1,7 +1,11 @@
 import { type ChildProcess, spawn } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { getClient } from "@/backend/api/client";
-import { resolveMcpOriginatorToken } from "@/backend/api/mcp-originator-resolver";
+import {
+  getMcpOriginatorRunId,
+  hasMcpOriginatorToken,
+  resolveMcpOriginatorToken,
+} from "@/backend/api/mcp-originator-resolver";
 import {
   createMcpSubprocessBroker,
   type McpSubprocessBroker,
@@ -391,14 +395,15 @@ export function startShellProcess(
   options: ShellSpawnOptions,
 ): RunningShellProcess {
   const runtimeContext = getRuntimeContext();
-  const dynamicOrigin = runtimeContext?.resolveMcpOriginatorSuperRunId;
-  const initialOrigin =
-    dynamicOrigin?.() ?? runtimeContext?.mcpOriginatorSuperRunId;
+  const currentRunId = () => getMcpOriginatorRunId(runtimeContext);
+  const initialOrigin = currentRunId();
   const brokerAgentId = runtimeContext?.agentId;
   let broker: McpSubprocessBroker | null = null;
   if (
     brokerAgentId &&
-    (initialOrigin || (runtimeContext.connectionId && dynamicOrigin))
+    (initialOrigin ||
+      (runtimeContext.connectionId &&
+        runtimeContext.resolveMcpOriginatorSuperRunId))
   ) {
     try {
       broker = createMcpSubprocessBroker({
@@ -413,26 +418,22 @@ export function startShellProcess(
           );
           return new Set([brokerAgentId, inheritedAgentId]);
         },
-        getScope: () => {
-          const superRunId =
-            dynamicOrigin?.() ?? runtimeContext.mcpOriginatorSuperRunId;
+        getScope: async () => {
+          const runId = currentRunId();
+          const token = await resolveMcpOriginatorToken(runId);
           return {
             agentId: brokerAgentId,
-            ...(superRunId
-              ? { originatorToken: resolveMcpOriginatorToken(superRunId) }
-              : {}),
+            originatorToken: runId === currentRunId() ? token : undefined,
           };
         },
-        getGoogleWorkspaceOriginatorToken: initialOrigin
-          ? () => {
-              const activeOrigin = dynamicOrigin
-                ? dynamicOrigin()
-                : runtimeContext.mcpOriginatorSuperRunId;
-              return activeOrigin === initialOrigin
-                ? resolveMcpOriginatorToken(initialOrigin)
-                : undefined;
-            }
-          : undefined,
+        getGoogleWorkspaceOriginatorToken:
+          initialOrigin && hasMcpOriginatorToken(initialOrigin)
+            ? async () => {
+                if (currentRunId() !== initialOrigin) return undefined;
+                const token = await resolveMcpOriginatorToken(initialOrigin);
+                return currentRunId() === initialOrigin ? token : undefined;
+              }
+            : undefined,
         getClient: async () => await getClient(),
       });
     } catch {}

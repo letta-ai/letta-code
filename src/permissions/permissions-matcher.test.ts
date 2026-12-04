@@ -243,14 +243,14 @@ test("Bash pattern: special characters in command", () => {
 test("Bash pattern: skill-scoped prefix matches same skill scripts", () => {
   expect(
     matchesBashPattern(
-      "Bash(npx tsx /tmp/letta/src/skills/builtin/creating-skills/scripts/init-skill.ts foo)",
-      "Bash(npx tsx /tmp/letta/src/skills/builtin/creating-skills:*)",
+      "Bash(npx tsx /tmp/letta/src/skills/builtin/letta/creating-skills/scripts/init-skill.ts foo)",
+      "Bash(npx tsx /tmp/letta/src/skills/builtin/letta/creating-skills:*)",
     ),
   ).toBe(true);
   expect(
     matchesBashPattern(
-      "Bash(npx tsx /tmp/letta/src/skills/builtin/creating-skills/scripts/package-skill.ts bar)",
-      "Bash(npx tsx /tmp/letta/src/skills/builtin/creating-skills:*)",
+      "Bash(npx tsx /tmp/letta/src/skills/builtin/letta/creating-skills/scripts/package-skill.ts bar)",
+      "Bash(npx tsx /tmp/letta/src/skills/builtin/letta/creating-skills:*)",
     ),
   ).toBe(true);
 });
@@ -258,8 +258,8 @@ test("Bash pattern: skill-scoped prefix matches same skill scripts", () => {
 test("Bash pattern: skill-scoped prefix does not match other skills", () => {
   expect(
     matchesBashPattern(
-      "Bash(npx tsx /tmp/letta/src/skills/builtin/messaging-agents/scripts/send.ts)",
-      "Bash(npx tsx /tmp/letta/src/skills/builtin/creating-skills:*)",
+      "Bash(npx tsx /tmp/letta/src/skills/builtin/letta/messaging-agents/scripts/send.ts)",
+      "Bash(npx tsx /tmp/letta/src/skills/builtin/letta/creating-skills:*)",
     ),
   ).toBe(false);
 });
@@ -461,3 +461,15 @@ test("Bash pattern: multiline command rules match", () => {
 
   expect(matchesBashPattern(query, pattern)).toBe(true);
 });
+
+test.each([false, true])(
+  "keeps local and external permissions distinct with permission v2 %s",
+  (canonicalizeToolNames) => {
+    const options = { canonicalizeToolNames };
+    expect(matchesToolPattern("Agent", "Dispatch", options)).toBe(true);
+    expect(matchesToolPattern("Handoff", "Task", options)).toBe(true);
+    expect(matchesToolPattern("Agent", "Task", options)).toBe(false);
+    expect(matchesToolPattern("Handoff", "Dispatch", options)).toBe(false);
+    expect(matchesToolPattern("Handoff", "Agent", options)).toBe(false);
+  },
+);

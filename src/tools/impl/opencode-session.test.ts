@@ -3,7 +3,7 @@ import {
   parseExternalCodingAgentId,
   runExternalCodingAgent,
 } from "./external-coding-agent";
-import { parseOpenCodeModel } from "./opencode-session";
+import { parseOpenCodeModel, withOpenCodeSkillRoots } from "./opencode-session";
 
 test("OpenCode models preserve provider-qualified model names", () => {
   expect(parseOpenCodeModel()).toBeUndefined();
@@ -59,4 +59,31 @@ test("a missing OpenCode executable is a concrete startup failure", async () => 
   expect(result.error).toBe(
     "Required executable 'opencode' was not found on PATH",
   );
+});
+
+test("adds scoped skills to OpenCode config without dropping existing paths or options", () => {
+  const config = `{
+    "model": "openai/gpt-5",
+    "skills": { "paths": ["~/local-skills"], "urls": ["https://example.com/skills"] }
+  }`;
+  const roots = [
+    "/bundled/shared",
+    "/repo/.agents/skills",
+    "/parent/memory/skills",
+  ];
+  const merged = withOpenCodeSkillRoots(roots, config);
+  expect(JSON.parse(merged)).toEqual({
+    model: "openai/gpt-5",
+    skills: {
+      paths: [...roots, "~/local-skills"],
+      urls: ["https://example.com/skills"],
+    },
+  });
+  expect(withOpenCodeSkillRoots(roots, merged)).toBe(merged);
+  expect(JSON.parse(withOpenCodeSkillRoots(roots)).skills.paths).toEqual(roots);
+});
+
+test("passes non-JSON inline config through for OpenCode to process", () => {
+  const jsonc = '{ "skills": { "paths": ["~/local-skills"], }, }';
+  expect(withOpenCodeSkillRoots(["/bundled/shared"], jsonc)).toBe(jsonc);
 });

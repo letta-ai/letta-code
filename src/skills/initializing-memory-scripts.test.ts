@@ -12,7 +12,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
+import { renderSession } from "@/cli/subcommands/trajectories/review";
 import { appendJournalEntry } from "@/tools/workflow/journal";
+import { prepareHistory } from "./builtin/letta/initializing-memory/scripts/prepare-history.mjs";
 
 const repoRoot = process.cwd();
 const scriptsDir = join(
@@ -20,6 +22,7 @@ const scriptsDir = join(
   "src",
   "skills",
   "builtin",
+  "letta",
   "initializing-memory",
   "scripts",
 );
@@ -115,7 +118,7 @@ function makeExport(project: string): string {
   return exportDir;
 }
 
-function prepare(exportDir: string, extra: string[] = []) {
+function prepareWithCli(exportDir: string) {
   const outDir = makeTempDir();
   const result = runScript("prepare-history.mjs", [
     "--export",
@@ -126,10 +129,30 @@ function prepare(exportDir: string, extra: string[] = []) {
     lettaCmd[0],
     "--letta-arg",
     lettaCmd[1],
-    ...extra,
   ]);
   expect(result.stderr).toBe("");
   expect(result.status).toBe(0);
+  return outDir;
+}
+
+function prepare(exportDir: string, maxSessions = 20): string {
+  const outDir = makeTempDir();
+  prepareHistory({
+    exportDir,
+    outDir,
+    maxBytes: 200000,
+    maxSessions,
+    renderFile(dir: string, file: string, path: string) {
+      try {
+        const records = JSON.parse(readFileSync(join(dir, file), "utf8"));
+        const text = `${renderSession(records, { tools: true })}\n`;
+        writeFileSync(path, text);
+        return { bytes: Buffer.byteLength(text) };
+      } catch (error) {
+        return { error: String(error) };
+      }
+    },
+  });
   return outDir;
 }
 
@@ -186,7 +209,7 @@ describe("prepare-history.mjs", () => {
       `START-${"x".repeat(32_000)}-END`,
     );
 
-    const outDir = prepare(exportDir);
+    const outDir = prepareWithCli(exportDir);
     const first = readCohorts(outDir)
       .flatMap((c) => c.sessions)
       .find((s) => s.sessionId === "aaaa");
@@ -219,14 +242,17 @@ describe("prepare-history.mjs", () => {
       executable,
       "--letta-arg",
       entry,
+      "--max-sessions",
+      "1",
     ]);
     expect(result.status).toBe(0);
+    expect(readCohorts(outDir)).toHaveLength(2);
     expect(readCohorts(outDir).flatMap((c) => c.sessions)).toHaveLength(2);
   });
 
   test("splits cohorts at the session cap with unique ids", () => {
     const project = makeTempDir();
-    const outDir = prepare(makeExport(project), ["--max-sessions", "1"]);
+    const outDir = prepare(makeExport(project), 1);
 
     const cohorts = readCohorts(outDir);
     expect(cohorts.map((c) => c.sessions.length)).toEqual([1, 1]);

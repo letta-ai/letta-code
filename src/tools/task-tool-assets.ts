@@ -5,7 +5,7 @@ import MonitorCloudDescription from "./descriptions/MonitorCloud.md";
 import type { JsonSchema } from "./model-facing-tool";
 import MonitorCloudSchema from "./schemas/MonitorCloud.json";
 
-export function stripComputerFromTaskSchema(schema: JsonSchema): JsonSchema {
+export function stripRoutingFromHandoffSchema(schema: JsonSchema): JsonSchema {
   const properties = schema.properties;
   if (!properties || !Object.hasOwn(properties, "computer")) {
     return schema;
@@ -35,7 +35,7 @@ export async function resolveBackendSpecificToolAssets(
       inputSchema,
     };
   }
-  if (name !== "Task") {
+  if (name !== "Handoff") {
     return { description, inputSchema };
   }
   let environmentRouting = false;
@@ -49,11 +49,11 @@ export async function resolveBackendSpecificToolAssets(
   }
   return {
     description,
-    inputSchema: stripComputerFromTaskSchema(inputSchema),
+    inputSchema: stripRoutingFromHandoffSchema(inputSchema),
   };
 }
 
-export function injectSubagentsIntoDispatchDescription(
+export function injectSubagentsIntoAgentDescription(
   baseDescription: string,
   subagents: Array<{
     name: string;

@@ -6,6 +6,7 @@ import type { Backend } from "@/backend";
 import { notifyConversationCompacted } from "@/backend/compaction-events";
 import { parseSkillDeltaReminder } from "@/test-utils/skill-delta-reminder";
 import {
+  inheritForkClientSkillsBaseline,
   planClientSkillsRequest,
   resetClientSkillsBaselinesForTests,
 } from "./client-skills-baseline";
@@ -92,6 +93,35 @@ describe("client_skills baseline persistence", () => {
     expect(plan.clientSkills).toEqual([alpha]);
     const delta = parseSkillDeltaReminder(plan.reminder);
     expect(delta?.added).toEqual(["charlie"]);
+  });
+
+  test("a fork keeps the parent's advertised skills across a listener restart and reports its own updates", () => {
+    const parent = { conversationId: "default", agentId: "agent-parent" };
+    const fork = { conversationId: "conv-fork", agentId: "agent-parent" };
+    const before = backendFor("srv");
+    planClientSkillsRequest(before, parent, [alpha]).accept();
+    inheritForkClientSkillsBaseline(before, parent, fork);
+
+    resetClientSkillsBaselinesForTests();
+    const after = backendFor("srv");
+    const firstForkTurn = planClientSkillsRequest(after, fork, [alpha, bravo]);
+    expect(firstForkTurn.clientSkills).toEqual([alpha]);
+    expect(parseSkillDeltaReminder(firstForkTurn.reminder)?.added).toEqual([
+      "bravo",
+    ]);
+    firstForkTurn.accept();
+
+    expect(planClientSkillsRequest(after, parent, [alpha]).reminder).toBeNull();
+    expect(
+      planClientSkillsRequest(after, fork, [alpha, bravo]).reminder,
+    ).toBeNull();
+    notifyConversationCompacted({ backend: after, ...fork });
+    expect(planClientSkillsRequest(after, fork, [bravo]).clientSkills).toEqual([
+      bravo,
+    ]);
+    expect(
+      planClientSkillsRequest(after, parent, [alpha]).clientSkills,
+    ).toEqual([alpha]);
   });
 
   test("an unaccepted plan after a restart does not consume the delta", () => {

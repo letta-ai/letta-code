@@ -53,7 +53,6 @@ import {
   unrefTimer,
 } from "./process_manager.js";
 import { getShellEnv } from "./shell-env.js";
-import { withStrictShellPrelude } from "./shell-launchers.js";
 import { startShellProcess } from "./shell-runner.js";
 import { applyShellSandbox } from "./shell-sandbox.js";
 import { assertSafeWindowsCommand } from "./windows-command-safety.js";
@@ -405,22 +404,22 @@ export function markMonitorFinished(
   scheduleBackgroundProcessCleanup(taskId);
 }
 
-function startCommandMonitor(args: MonitorSourceArgs): MonitorResult {
-  assertBackgroundProcessCapacity();
+async function startCommandMonitor(
+  args: MonitorSourceArgs,
+): Promise<MonitorResult> {
   const command = args.command as string;
   const cwd = getCurrentWorkingDirectory();
-  const env = { ...getShellEnv(), ...args.variableEnv, ...args.secretEnv };
+  const overrides = { ...args.variableEnv, ...args.secretEnv };
+  const env = { ...(await getShellEnv(args.signal, cwd)), ...overrides };
   assertSafeWindowsCommand(command, { cwd, env });
-  const commandToRun = withStrictShellPrelude(command, env);
-  const launcher = getBackgroundLauncher(commandToRun, env, {
-    ...args.variableEnv,
-    ...args.secretEnv,
-  });
+  const launcher = await getBackgroundLauncher(command, env, overrides);
   if (!launcher[0]) {
     throw new Error("No shell available");
   }
   noteExpectedWorktreeForLauncher(launcher, cwd);
-  const sandboxed = applyShellSandbox(launcher, cwd, env);
+  const sandboxed = await applyShellSandbox(launcher, cwd, env);
+  args.signal?.throwIfAborted();
+  assertBackgroundProcessCapacity();
   const taskId = args.taskId;
   const outputFile = createBackgroundOutputFile(taskId);
   const output = new MonitorOutputWriter(outputFile);

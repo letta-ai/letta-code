@@ -303,6 +303,7 @@ testWithAPI.each([
               ? (environment?.connectionId ?? undefined)
               : undefined;
           },
+          { timeoutMs: 120_000 },
         );
         stage = `${role} status WebSocket readiness`;
         const client = await connectStatusWebSocket(

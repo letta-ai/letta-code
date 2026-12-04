@@ -26,7 +26,10 @@ import {
   getRuntimeContext,
   runWithRuntimeContext,
 } from "@/runtime-context";
-import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
+import {
+  getRuntimeExecutionEnv,
+  RUNTIME_ALLOWED_TOOLS_ENV,
+} from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
@@ -49,8 +52,9 @@ import {
   resolveEffectiveAgentId,
   shouldRunSubagentEphemerally,
 } from "./ephemeral-subagent";
-import { launchAgentBackedListenerSubagent } from "./listener-subagent-launch";
+import { launchSameComputerListenerSubagent } from "./listener-subagent-launch";
 import { allocateSubagentName } from "./names";
+import { SUBAGENT_REASONING_EFFORT_ENV } from "./reasoning-effort";
 import { collectRemoteTurnResult } from "./remote-turn-wait";
 import { NO_BASE_TOOL_SUBAGENT_TYPES } from "./subagent-conversation";
 import { resolveSubagentHarnessTools } from "./subagent-depth";
@@ -192,6 +196,7 @@ export function buildSubagentArgs(
   }
 
   if (
+    !config.fork &&
     config.allowedTools !== "all" &&
     Array.isArray(config.allowedTools) &&
     config.allowedTools.length > 0
@@ -252,6 +257,8 @@ async function executeSubagent(
   parentConversationId?: string,
   clientMessageId?: string,
   cloudOptions?: AgentSandboxOptions,
+  onSpawn?: () => void,
+  reasoningEffort?: string,
 ): Promise<SubagentResult> {
   const withModel = (result: SubagentResult): SubagentResult =>
     model ? { ...result, model } : result;
@@ -359,17 +366,31 @@ async function executeSubagent(
           : allocateSubagentName(parentAgentName),
     });
 
+    delete childEnv[RUNTIME_ALLOWED_TOOLS_ENV];
+    if (
+      config.fork &&
+      Array.isArray(config.allowedTools) &&
+      config.allowedTools.length > 0
+    ) {
+      childEnv[RUNTIME_ALLOWED_TOOLS_ENV] = config.allowedTools.join(",");
+    }
     if (config.dispatchWorker) childEnv[DISPATCH_WORKER_ENV] = "1";
+    else delete childEnv[DISPATCH_WORKER_ENV];
     delete childEnv[SUBAGENT_CLOUD_OPTIONS_ENV];
     if (cloudOptions)
       childEnv[SUBAGENT_CLOUD_OPTIONS_ENV] = JSON.stringify(cloudOptions);
 
-    const receipt = await launchAgentBackedListenerSubagent({
+    delete childEnv[SUBAGENT_REASONING_EFFORT_ENV];
+    if (reasoningEffort !== undefined)
+      childEnv[SUBAGENT_REASONING_EFFORT_ENV] = reasoningEffort;
+
+    const receipt = await launchSameComputerListenerSubagent({
       backend: activeBackend,
       connectionId: childEnv[LISTENER_CONNECTION_ENV],
       environment,
       launchProfile: effectiveLaunchProfile,
       ephemeral,
+      fork: config.fork,
       existingAgentId,
       existingConversationId,
       type,
@@ -388,7 +409,10 @@ async function executeSubagent(
       signal,
     });
     if (receipt) {
-      if (!signal?.aborted) updateSubagent(subagentId, { status: "running" });
+      if (!signal?.aborted) {
+        updateSubagent(subagentId, { status: "running" });
+        onSpawn?.();
+      }
       return withModel(
         await collectRemoteTurnResult(
           receipt,
@@ -420,7 +444,7 @@ async function executeSubagent(
     );
 
     const launcher = resolveSubagentLauncher(cliArgs);
-    const sandbox = wrapSubagentLauncher({
+    const sandbox = await wrapSubagentLauncher({
       launcher,
       launchProfile: effectiveLaunchProfile,
       backendMode,
@@ -465,6 +489,7 @@ async function executeSubagent(
 
     proc.once("spawn", () => {
       updateSubagent(subagentId, { status: "running" });
+      onSpawn?.();
     });
 
     const stdoutChunks: Buffer[] = [];
@@ -564,6 +589,8 @@ async function executeSubagent(
             parentConversationId,
             clientMessageId,
             cloudOptions,
+            onSpawn,
+            reasoningEffort,
           );
         }
       }
@@ -594,6 +621,8 @@ async function executeSubagent(
           parentConversationId,
           clientMessageId,
           cloudOptions,
+          onSpawn,
+          reasoningEffort,
         );
       }
 
@@ -702,6 +731,8 @@ async function executeSubagent(
           parentConversationId,
           clientMessageId,
           cloudOptions,
+          onSpawn,
+          reasoningEffort,
         );
       }
     }
@@ -736,6 +767,8 @@ async function spawnSubagentInContext(
   resolvedConfig?: SubagentConfig,
   clientMessageId?: string,
   cloudOptions?: AgentSandboxOptions,
+  onSpawn?: () => void,
+  reasoningEffort?: string | null,
 ): Promise<SubagentResult> {
   const launchActingUserId =
     actingUserId !== undefined
@@ -773,11 +806,14 @@ async function spawnSubagentInContext(
       resolvedParentConversationId = getConversationId() ?? undefined;
     } catch {}
   }
-  const { handle: parentModelHandle, agent: parentAgent } =
-    await getPrimaryAgentModelHandle({
-      agentId: resolvedParentAgentId,
-      conversationId: resolvedParentConversationId,
-    });
+  const {
+    handle: parentModelHandle,
+    agent: parentAgent,
+    reasoningEffort: parentEffort,
+  } = await getPrimaryAgentModelHandle({
+    agentId: resolvedParentAgentId,
+    conversationId: resolvedParentConversationId,
+  });
   const formatConfig = resolveSubagentConfigForMemoryFormat(
     config,
     resolvedParentAgentId
@@ -835,7 +871,17 @@ async function spawnSubagentInContext(
     } catch {}
   }
 
-  if ((forkedContext || type === "custom") && existingConversationId) {
+  const effectiveReasoningEffort =
+    reasoningEffort === null
+      ? !isDeployingExisting
+        ? parentEffort
+        : undefined
+      : reasoningEffort;
+  if (
+    (forkedContext ||
+      (type === "custom" && effectiveReasoningEffort === undefined)) &&
+    existingConversationId
+  ) {
     const forkAgentURL = existingAgentId
       ? buildAgentReference(existingAgentId, {
           conversationId: existingConversationId,
@@ -869,6 +915,8 @@ async function spawnSubagentInContext(
     resolvedParentConversationId,
     clientMessageId,
     cloudOptions,
+    onSpawn,
+    effectiveReasoningEffort,
   );
 }
 

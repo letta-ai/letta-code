@@ -3,233 +3,196 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
-import Letta from "@letta-ai/letta-client";
-import { deleteCloudFixture } from "@/test-utils/teleport-fixture-retry";
-import { createAuthenticatedCliTestEnv } from "@/test-utils/test-process-env";
+import { createIsolatedCliTestEnv } from "@/test-utils/test-process-env";
 
-type Sandbox = { sandboxId: string; conversationId?: string | null };
-
-test.skipIf(!process.env.LETTA_API_KEY)(
-  "sandbox transfers honor explicit Cloud targets instead of ambient sessions",
-  async () => {
-    const baseURL = process.env.LETTA_BASE_URL || "https://api.letta.com";
-    const sdk = new Letta({
-      apiKey: process.env.LETTA_API_KEY,
-      baseURL,
-      timeout: 30000,
-      maxRetries: 2,
-    });
-    const home = await mkdtemp(join(tmpdir(), "letta-sandbox-transfer-"));
-    let agentId: string | undefined;
-    let conversationId: string | undefined;
-    async function sandboxRequest(path: string, method = "GET") {
-      const response = await fetch(new URL(`/v1/sandboxes${path}`, baseURL), {
-        method,
-        headers: { Authorization: `Bearer ${process.env.LETTA_API_KEY}` },
-        signal: AbortSignal.timeout(30000),
-      });
-      if (!response.ok)
-        throw Object.assign(
-          new Error(`Sandbox ${method} failed: ${response.status}`),
-          { status: response.status },
-        );
-      return response;
-    }
-    async function listSandboxes(): Promise<Sandbox[]> {
-      const response = await sandboxRequest(
-        `?agentId=${agentId}&includeConversationScoped=true`,
-      );
-      return ((await response.json()) as { sandboxes: Sandbox[] }).sandboxes;
-    }
-    async function cli(args: string[], ambient: NodeJS.ProcessEnv = {}) {
-      const artifact = process.env.LETTA_TEST_CLI_PATH;
-      const child = Bun.spawn(
-        [
-          artifact ? "node" : process.execPath,
-          ...(artifact
-            ? []
-            : [
-                "--loader=.md:text",
-                "--loader=.mdx:text",
-                "--loader=.txt:text",
-              ]),
-          artifact
-            ? resolve(artifact)
-            : resolve(import.meta.dir, "../index.ts"),
-          "--backend",
-          "cloud",
-          "sandbox",
-          ...args,
-        ],
-        {
-          cwd: home,
-          env: createAuthenticatedCliTestEnv({
-            HOME: home,
-            LETTA_BASE_URL: baseURL,
-            LETTA_DISABLE_MODS: "1",
-            LETTA_SKIP_KEYCHAIN_CHECK: "1",
-            LETTA_AGENT_ID: `agent-local-${randomUUID()}`,
-            LETTA_CONVERSATION_ID: `conv-${randomUUID()}`,
-            AGENT_ID: `agent-${randomUUID()}`,
-            CONVERSATION_ID: `conv-${randomUUID()}`,
-            ...ambient,
-          }),
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      );
-      let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        child.kill("SIGKILL");
-      }, 90000);
-      try {
-        const [stdout, stderr, code] = await Promise.all([
-          new Response(child.stdout).text(),
-          new Response(child.stderr).text(),
-          child.exited,
-        ]);
-        if (timedOut) {
-          throw new Error(
-            `Sandbox CLI timed out after 90000ms: ${args.join(" ")}\nstdout: ${stdout}\nstderr: ${stderr}`,
-          );
+test("sandbox transfers honor explicit Cloud targets instead of ambient sessions", async () => {
+  const home = await mkdtemp(join(tmpdir(), "letta-sandbox-transfer-"));
+  const agentId = `agent-${randomUUID()}`;
+  const conversationId = `conv-${randomUUID()}`;
+  const sandboxes = new Map<string, Map<string, File>>();
+  let transferRequests = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      const { pathname, searchParams } = new URL(request.url);
+      if (
+        pathname === `/v1/conversations/${conversationId}` &&
+        request.method === "GET"
+      ) {
+        return Response.json({ id: conversationId, agent_id: agentId });
+      }
+      if (
+        /^\/v1\/agents\/[^/]+\/sandboxes$/.test(pathname) &&
+        request.method === "POST"
+      ) {
+        if (pathname !== `/v1/agents/${agentId}/sandboxes`)
+          return new Response(null, { status: 404 });
+        transferRequests++;
+        const body = (await request.json()) as { conversationId?: string };
+        if (
+          body.conversationId !== undefined &&
+          body.conversationId !== conversationId
+        ) {
+          return new Response(null, { status: 404 });
         }
-        return { stdout, stderr, code };
-      } finally {
-        clearTimeout(timer);
-      }
-    }
-    try {
-      const agent = await sdk.agents.create({
-        name: "Sandbox transfer integration",
-        agent_type: "letta_v1_agent",
-        model: "openai/gpt-5.6-luna",
-        include_base_tools: false,
-        include_base_tool_rules: false,
-        initial_message_sequence: [],
-      });
-      agentId = agent.id;
-      conversationId = (await sdk.conversations.create({ agent_id: agentId }))
-        .id;
-      const localPath = join(home, "payload.bin");
-      const scenarios = [
-        { target: conversationId, flags: ["--conversation", conversationId] },
-        {
-          target: "default",
-          flags: ["--conversation", "default", "--agent", agentId],
-        },
-        { target: "default", flags: ["--agent", agentId] },
-      ].map((scenario, i) => ({
-        ...scenario,
-        localPath: i === 0 ? localPath : join(home, `payload-${i}.bin`),
-        payload: Buffer.from([0, 255, 128, 13, 10, i, 0, 254]),
-        remotePath: "",
-      }));
-      for (const scenario of scenarios) {
-        const { target, payload, localPath: uploadPath, flags } = scenario;
-        await writeFile(uploadPath, payload);
-        const upload = await cli(["upload", uploadPath, ...flags]);
-        expect(upload.code, upload.stderr).toBe(0);
-        const output = JSON.parse(upload.stdout);
-        expect(output).toMatchObject({ agentId, conversationId: target });
-        expect(output.files).toHaveLength(1);
-        expect(output.files[0].size).toBe(payload.length);
-        expect(output.files[0].path).toStartWith("/root/downloads/");
-        scenario.remotePath = output.files[0].path;
-      }
-      const sandboxes = await listSandboxes();
-      expect(sandboxes).toHaveLength(2);
-      const concrete = sandboxes.find(
-        (s) => s.conversationId === conversationId,
-      );
-      const defaultSandbox = sandboxes.find((s) => s.conversationId === null);
-      expect(concrete?.sandboxId).toBeTruthy();
-      expect(defaultSandbox?.sandboxId).toBeTruthy();
-      expect(concrete?.sandboxId).not.toBe(defaultSandbox?.sandboxId);
-      for (const { target, payload, remotePath, flags } of scenarios) {
-        const destination = join(home, `download-${target}.bin`);
-        const download = await cli([
-          "download",
-          remotePath,
-          "--to",
-          destination,
-          ...flags,
-        ]);
-        expect(download.code, download.stderr).toBe(0);
-        expect(JSON.parse(download.stdout)).toMatchObject({
-          agentId,
-          conversationId: target,
+        const sandboxId = body.conversationId ?? "default";
+        if (!sandboxes.has(sandboxId)) sandboxes.set(sandboxId, new Map());
+        return Response.json({
+          sandboxId,
+          conversationId: body.conversationId ?? null,
         });
-        expect(await readFile(destination)).toEqual(payload);
       }
-      const ambient = {
-        LETTA_AGENT_ID: agentId,
-        LETTA_CONVERSATION_ID: conversationId,
-        AGENT_ID: agentId,
-        CONVERSATION_ID: conversationId,
-      };
-      const legacy = await cli(["upload", localPath], ambient);
-      expect(legacy.code, legacy.stderr).toBe(0);
-      const ambientPath = JSON.parse(legacy.stdout).files[0].path;
-      for (const action of ["upload", "download"]) {
-        for (const flags of [
-          [
-            "--conversation",
-            conversationId,
-            "--agent",
-            `agent-${randomUUID()}`,
-          ],
-          ["--conversation", `conv-${randomUUID()}`],
-          ["--agent", `agent-${randomUUID()}`],
-          ["--conversation", "default"],
-          ["--agent", " "],
-          ["--agent", agentId, "--conversation", ""],
-        ]) {
-          const failed = await cli(
-            [action, action === "upload" ? localPath : ambientPath, ...flags],
-            ambient,
-          );
-          expect(failed.code, failed.stdout).toBe(1);
-          expect(failed.stderr).toContain("Error:");
-          expect(failed.stdout.trim()).toBe("");
-        }
+      const sandboxId = /^\/v1\/sandboxes\/([^/]+)\/files$/.exec(pathname)?.[1];
+      const files = sandboxId ? sandboxes.get(sandboxId) : undefined;
+      if (files && request.method === "POST") {
+        transferRequests++;
+        const file = (await request.formData()).get("file");
+        if (!(file instanceof File)) return new Response(null, { status: 400 });
+        const path = `/root/downloads/${file.name}`;
+        files.set(path, file);
+        return Response.json({
+          files: [{ path, name: file.name, size: file.size }],
+        });
       }
-      expect((await listSandboxes()).map((s) => s.sandboxId).sort()).toEqual(
-        sandboxes.map((s) => s.sandboxId).sort(),
-      );
+      if (files && request.method === "GET") {
+        transferRequests++;
+        const file = files.get(searchParams.get("path") ?? "");
+        if (file) return new Response(file);
+      }
+      return new Response(null, { status: 404 });
+    },
+  });
+  async function cli(args: string[], ambient: NodeJS.ProcessEnv = {}) {
+    const artifact = process.env.LETTA_TEST_CLI_PATH;
+    const child = Bun.spawn(
+      [
+        artifact ? "node" : process.execPath,
+        ...(artifact
+          ? []
+          : ["--loader=.md:text", "--loader=.mdx:text", "--loader=.txt:text"]),
+        artifact ? resolve(artifact) : resolve(import.meta.dir, "../index.ts"),
+        "--backend",
+        "cloud",
+        "sandbox",
+        ...args,
+      ],
+      {
+        cwd: home,
+        env: createIsolatedCliTestEnv({
+          HOME: home,
+          LETTA_BASE_URL: server.url.origin,
+          LETTA_API_KEY: "local-desktop",
+          LETTA_MEMFS_LOCAL: undefined,
+          LETTA_DISABLE_MODS: "1",
+          LETTA_SKIP_KEYCHAIN_CHECK: "1",
+          LETTA_AGENT_ID: `agent-local-${randomUUID()}`,
+          LETTA_CONVERSATION_ID: `conv-${randomUUID()}`,
+          AGENT_ID: `agent-${randomUUID()}`,
+          CONVERSATION_ID: `conv-${randomUUID()}`,
+          ...ambient,
+        }),
+        stdout: "pipe",
+        stderr: "pipe",
+      },
+    );
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill("SIGKILL");
+    }, 90000);
+    try {
+      const [stdout, stderr, code] = await Promise.all([
+        new Response(child.stdout).text(),
+        new Response(child.stderr).text(),
+        child.exited,
+      ]);
+      if (timedOut) {
+        throw new Error(
+          `Sandbox CLI timed out after 90000ms: ${args.join(" ")}\nstdout: ${stdout}\nstderr: ${stderr}`,
+        );
+      }
+      return { stdout, stderr, code };
     } finally {
-      try {
-        if (agentId) {
-          const results = await Promise.allSettled(
-            (await listSandboxes()).map((s) =>
-              deleteCloudFixture(() =>
-                sandboxRequest(
-                  `/${encodeURIComponent(s.sandboxId)}/terminate`,
-                  "POST",
-                ),
-              ),
-            ),
-          );
-          expect(
-            results.filter((result) => result.status === "rejected"),
-          ).toEqual([]);
-        }
-      } finally {
-        try {
-          if (conversationId)
-            await deleteCloudFixture(() =>
-              sdk.conversations.delete(conversationId!),
-            );
-        } finally {
-          try {
-            if (agentId)
-              await deleteCloudFixture(() => sdk.agents.delete(agentId!));
-          } finally {
-            await rm(home, { recursive: true, force: true });
-          }
-        }
+      clearTimeout(timer);
+    }
+  }
+  try {
+    const localPath = join(home, "payload.bin");
+    const scenarios = [
+      { target: conversationId, flags: ["--conversation", conversationId] },
+      {
+        target: "default",
+        flags: ["--conversation", "default", "--agent", agentId],
+      },
+      { target: "default", flags: ["--agent", agentId] },
+    ].map((scenario, i) => ({
+      ...scenario,
+      localPath: i === 0 ? localPath : join(home, `payload-${i}.bin`),
+      payload: Buffer.from([0, 255, 128, 13, 10, i, 0, 254]),
+      remotePath: "",
+    }));
+    for (const scenario of scenarios) {
+      const { target, payload, localPath: uploadPath, flags } = scenario;
+      await writeFile(uploadPath, payload);
+      const upload = await cli(["upload", uploadPath, ...flags]);
+      expect(upload.code, upload.stderr).toBe(0);
+      const output = JSON.parse(upload.stdout);
+      expect(output).toMatchObject({ agentId, conversationId: target });
+      expect(output.files).toHaveLength(1);
+      expect(output.files[0].size).toBe(payload.length);
+      expect(output.files[0].path).toStartWith("/root/downloads/");
+      scenario.remotePath = output.files[0].path;
+    }
+    expect([...sandboxes.keys()].sort()).toEqual([conversationId, "default"]);
+    for (const { target, payload, remotePath, flags } of scenarios) {
+      const destination = join(home, `download-${target}.bin`);
+      const download = await cli([
+        "download",
+        remotePath,
+        "--to",
+        destination,
+        ...flags,
+      ]);
+      expect(download.code, download.stderr).toBe(0);
+      expect(JSON.parse(download.stdout)).toMatchObject({
+        agentId,
+        conversationId: target,
+      });
+      expect(await readFile(destination)).toEqual(payload);
+    }
+    const ambient = {
+      LETTA_AGENT_ID: agentId,
+      LETTA_CONVERSATION_ID: conversationId,
+      AGENT_ID: agentId,
+      CONVERSATION_ID: conversationId,
+    };
+    const legacy = await cli(["upload", localPath], ambient);
+    expect(legacy.code, legacy.stderr).toBe(0);
+    const ambientPath = JSON.parse(legacy.stdout).files[0].path;
+    const requestsBeforeInvalidTargets = transferRequests;
+    for (const action of ["upload", "download"]) {
+      for (const flags of [
+        ["--conversation", conversationId, "--agent", `agent-${randomUUID()}`],
+        ["--conversation", `conv-${randomUUID()}`],
+        ["--agent", `agent-${randomUUID()}`],
+        ["--conversation", "default"],
+        ["--agent", " "],
+        ["--agent", agentId, "--conversation", ""],
+      ]) {
+        const failed = await cli(
+          [action, action === "upload" ? localPath : ambientPath, ...flags],
+          ambient,
+        );
+        expect(failed.code, failed.stdout).toBe(1);
+        expect(failed.stderr).toContain("Error:");
+        expect(failed.stdout.trim()).toBe("");
       }
     }
-  },
-  360000,
-);
+    expect(transferRequests).toBe(requestsBeforeInvalidTargets);
+    expect([...sandboxes.keys()].sort()).toEqual([conversationId, "default"]);
+  } finally {
+    await server.stop(true);
+    await rm(home, { recursive: true, force: true });
+  }
+}, 360000);

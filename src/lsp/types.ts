@@ -47,10 +47,7 @@ export interface LSPServerInfo {
   command: string[];
   env?: Record<string, string>;
   initialization?: Record<string, unknown>;
-  autoInstall?: {
-    check: () => Promise<boolean>;
-    install: () => Promise<void>;
-  };
+  installPackages?: string[];
 }
 
 export interface TextDocument {

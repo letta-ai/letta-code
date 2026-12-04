@@ -61,6 +61,8 @@ export interface GitHubPullRequestSnapshot {
   workflowRun?: WorkflowRun;
   ref: GitHubPullRequestRef;
   headSha: string;
+  createdAt?: string;
+  submittedReviewCount?: number;
   state: PullRequestState;
   isDraft: boolean;
   mergeable: string;

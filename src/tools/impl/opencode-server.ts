@@ -37,8 +37,10 @@ export interface OpenCodeEvent {
   type: string;
   properties: {
     sessionID?: string;
+    info?: { id: string; role: string; sessionID: string };
     part?: {
       sessionID: string;
+      messageID?: string;
       type: string;
       callID?: string;
       tool?: string;

@@ -1,4 +1,6 @@
 import { expect, mock, spyOn, test } from "bun:test";
+import { join } from "node:path";
+import { setImmediate as nextTurn } from "node:timers/promises";
 import {
   closeListenerConnection,
   markListenerConnectionInitialized,
@@ -10,6 +12,7 @@ import {
   replaySubscribedConnectionState,
 } from "./connection-state-sync";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import { getWorkingDirectoryScopeKey } from "./cwd";
 import { deviceGitContextCache } from "./device-git-context";
 import {
   createRuntime,
@@ -139,7 +142,7 @@ test("protocol initialization completes without publishing ingress readiness", a
   }
 });
 
-test("local-channel lifecycle readiness is not emitted when initial state sync fails", async () => {
+test("cached local state is ready while a Git refresh fails", async () => {
   const runtime = createRuntime();
   getOrCreateScopedRuntime(runtime, "agent-local", "conversation-local");
   const transport = new MockTransport();
@@ -176,10 +179,10 @@ test("local-channel lifecycle readiness is not emitted when initial state sync f
           },
         },
       ),
-    ).rejects.toThrow("sync failed");
+    ).resolves.toBe(true);
     expect(onConnected).toHaveBeenCalledTimes(1);
     expect(onConnectionReady).not.toHaveBeenCalled();
-    expect(connection.initialized).toBe(false);
+    expect(connection.initialized).toBe(true);
   } finally {
     stopRuntime(runtime, true);
     setActiveRuntime(null);
@@ -308,6 +311,87 @@ test("replays state without waiting for Git and sends fresh device status afterw
   }
 });
 
+test("primary reconnect publishes all cached statuses while four Git refreshes share the listener", async () => {
+  const listener = createRuntime();
+  const connectionId = "primary";
+  const options = {
+    connectionId,
+    wsUrl: "local://primary",
+    deviceId: "device",
+    connectionName: "primary",
+    onConnected() {},
+    onDisconnected() {},
+    onError() {},
+  };
+  const conversations = Array.from({ length: 12 }, (_, i) => `conv-${i}`);
+  const directories = conversations.map((id) => {
+    getOrCreateScopedRuntime(listener, "agent", id);
+    const cwd = join(process.cwd(), id);
+    listener.workingDirectoryByConversation.set(
+      getWorkingDirectoryScopeKey("agent", id),
+      cwd,
+    );
+    return cwd;
+  });
+  const starts: string[] = [];
+  const releases: Array<() => void> = [];
+  let active = 0;
+  let peak = 0;
+  let block = true;
+  const refresh = spyOn(deviceGitContextCache, "refresh").mockImplementation(
+    async (cwd) => {
+      starts.push(cwd);
+      peak = Math.max(peak, ++active);
+      if (block) await new Promise<void>((resolve) => releases.push(resolve));
+      active--;
+      return null;
+    },
+  );
+  async function reconnect() {
+    const transport = new MockTransport();
+    const connection = openListenerConnection({
+      runtime: listener,
+      connectionId,
+      writer: transport,
+      options,
+    });
+    expect(
+      await emitInitialConnectionState(listener, connection, transport),
+    ).toBe(true);
+    const frames = transport.sent.map((payload) => JSON.parse(payload));
+    for (const type of ["update_device_status", "update_loop_status"]) {
+      expect(
+        frames
+          .filter((frame) => frame.type === type)
+          .map((frame) => frame.runtime.conversation_id),
+      ).toEqual(conversations);
+    }
+  }
+  try {
+    await reconnect();
+    expect(starts).toEqual(directories.slice(0, 4));
+    releases.shift()?.();
+    await nextTurn();
+    expect(starts).toEqual(directories.slice(0, 5));
+
+    closeListenerConnection(listener, connectionId);
+    await reconnect();
+    expect(starts).toHaveLength(5);
+    block = false;
+    for (const release of releases) release();
+    await nextTurn();
+    expect(starts.slice(5)).toEqual(directories);
+    expect(peak).toBe(4);
+    expect(active).toBe(0);
+  } finally {
+    block = false;
+    closeListenerConnection(listener, connectionId);
+    for (const release of releases) release();
+    await nextTurn();
+    refresh.mockRestore();
+  }
+});
+
 test("a blocked initial Git refresh cannot emit into a same-ID replacement", async () => {
   const listener = createRuntime();
   getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
@@ -352,8 +436,11 @@ test("a blocked initial Git refresh cannot emit into a same-ID replacement", asy
   markListenerConnectionInitialized(listener, connectionId, replacement);
   releaseGit();
 
-  expect(await initialState).toBe(false);
-  expect(staleTransport.sent).toEqual([]);
+  expect(await initialState).toBe(true);
+  expect(staleTransport.sent.map((p) => JSON.parse(p).type)).toEqual([
+    "update_device_status",
+    "update_loop_status",
+  ]);
   expect(replacementTransport.sent).toEqual([]);
 });
 

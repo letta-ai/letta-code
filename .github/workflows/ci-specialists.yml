@@ -1,0 +1,196 @@
+name: Specialist checks
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      runner:
+        type: string
+        required: true
+      workers:
+        type: boolean
+        required: true
+      update_chain:
+        type: boolean
+        required: true
+      headless:
+        type: boolean
+        required: true
+      live:
+        type: boolean
+        required: true
+      extended:
+        type: boolean
+        required: true
+
+jobs:
+  update-chain-smoke:
+    if: inputs.update_chain
+    name: Update Chain Smoke
+    runs-on: ${{ inputs.runner }}
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build bundle
+        run: bun run build
+
+      - name: Manual update-chain smoke test
+        run: bun run test:update-chain:manual
+
+  worker-model-discovery:
+    if: inputs.workers
+    name: External worker model discovery
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install native worker CLIs
+        run: npm install --prefix "$RUNNER_TEMP/workers" @anthropic-ai/claude-code@2.1.310 @openai/codex@0.164.0 opencode-ai@1.19.0
+      - name: Discover models without inference
+        run: |
+          export PATH="$RUNNER_TEMP/workers/node_modules/.bin:$PATH"
+          bun test ./src/tools/impl/external-worker-models.integration.ts
+          bun run build
+          LETTA_TEST_CLI_BUNDLE="$PWD/letta.js" bun test ./src/tools/impl/external-worker-models.integration.ts
+
+  opencode-integration:
+    if: inputs.workers && inputs.live
+    name: OpenCode native lifecycle
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install OpenCode
+        run: npm install --prefix "$RUNNER_TEMP/opencode" opencode-ai@1.19.0
+      - name: Run native OpenCode tests
+        run: |
+          export PATH="$RUNNER_TEMP/opencode/node_modules/.bin:$PATH"
+          bun test ./src/tools/impl/opencode-session.integration.ts
+          bun build src/tools/impl/opencode-session.node-test.ts --target=node --format=esm --outfile="$RUNNER_TEMP/opencode-node-test.mjs"
+          node --test "$RUNNER_TEMP/opencode-node-test.mjs"
+
+  cursor-integration:
+    if: inputs.workers && inputs.live
+    name: Cursor native lifecycle
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Run native Cursor tests
+        env:
+          CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
+          CURSOR_TEST_MODEL: auto
+        run: |
+          bun test ./src/tools/impl/cursor-session.integration.ts
+          bun run build
+          bun build src/tools/impl/cursor-session.node-test.ts --target=node --format=esm --outfile=cursor-lifecycle-test.mjs
+          node --test cursor-lifecycle-test.mjs
+
+  antigravity-integration:
+    if: inputs.workers && inputs.live
+    name: Antigravity native lifecycle
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Antigravity CLI
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSLo agy.tar.gz https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.15-5514532022517760/linux-x64/cli_linux_x64.tar.gz
+          echo 'af3f0be58b8475940d79f9abea19e762ecc3d265ea9f56cff8dd805e27ba299b44a305a79504a7ffe6ebdfa29a294c56edc4caed1875990bfaf2fef1508ec8b0  agy.tar.gz' | sha512sum -c -
+          tar -xzf agy.tar.gz antigravity
+          install -Dm755 antigravity "$HOME/.local/bin/agy"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - name: Run native Antigravity tests
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: bun test ./src/tools/impl/antigravity-session.integration.ts
+
+  headless:
+    if: inputs.headless && inputs.live
+    name: Headless / ${{ matrix.model }}
+    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(inputs.extended && '["gpt-5.4-mini-medium", "sonnet-4.6-low", "haiku", "gemini-3.6-flash"]' || '["sonnet-4.6-low"]') }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run headless scenario (all outputs)
+        env:
+          LETTA_API_KEY: ${{ secrets.LETTA_API_KEY }}
+        run: |
+          pids=()
+          for output in text json stream-json; do
+            bun run src/test-utils/headless-scenario.ts --model "${{ matrix.model }}" --output "$output" --parallel on &
+            pids+=("$!")
+          done
+          status=0
+          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+          exit "$status"
+
+  headless-local:
+    if: inputs.headless && inputs.live
+    name: Headless Local / ${{ matrix.model }}
+    runs-on: ${{ inputs.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        model: ${{ fromJSON(inputs.extended && '["openai/gpt-5-mini", "sonnet-4.6-low", "haiku", "gemini-3.6-flash"]' || '["haiku"]') }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+
+      - uses: ./.github/actions/setup-ci
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Run local backend headless scenario (all outputs)
+        env:
+          OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GOOGLE_GENERATIVE_AI_API_KEY: ${{ secrets.GOOGLE_GENERATIVE_AI_API_KEY }}
+        run: |
+          pids=()
+          for output in text json stream-json; do
+            bun run src/test-utils/headless-scenario.ts --backend local --model "${{ matrix.model }}" --output "$output" --parallel on &
+            pids+=("$!")
+          done
+          status=0
+          for pid in "${pids[@]}"; do wait "$pid" || status=1; done
+          exit "$status"

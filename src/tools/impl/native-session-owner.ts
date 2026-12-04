@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { isCloudRepositoryNames } from "@/utils/cloud-repository-roots";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 
-type NativeSessionSource = "claude_code" | "codex" | "antigravity";
+type NativeSessionSource = "claude_code" | "codex" | "antigravity" | "cursor";
 export interface NativeSessionOwner {
   agentId: string;
   conversationId: string;

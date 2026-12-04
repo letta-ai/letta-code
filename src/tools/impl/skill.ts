@@ -24,9 +24,15 @@ import {
   SKILLS_DIR,
 } from "@/agent/skills";
 import { SKILL_CONTENT_TAG } from "@/constants";
-import { getCurrentWorkingDirectory } from "@/runtime-context";
+import {
+  getCurrentWorkingDirectory,
+  getRuntimeContext,
+} from "@/runtime-context";
 import { parseFrontmatter } from "@/utils/frontmatter";
-import { queueSkillContent } from "./skill-content-registry";
+import {
+  queueSkillContent,
+  type SkillContentScope,
+} from "./skill-content-registry";
 import { validateRequiredParams } from "./validation.js";
 
 interface SkillArgs {
@@ -239,6 +245,20 @@ function getResolvedAgentId(args: SkillArgs): string | undefined {
   }
 }
 
+function getSkillContentScope(args: SkillArgs): SkillContentScope | undefined {
+  if (args.parentScope) {
+    return args.parentScope;
+  }
+  const runtimeContext = getRuntimeContext();
+  if (!runtimeContext?.agentId && !runtimeContext?.conversationId) {
+    return undefined;
+  }
+  return {
+    agentId: runtimeContext.agentId ?? null,
+    conversationId: runtimeContext.conversationId ?? null,
+  };
+}
+
 export interface RenderSkillContentOptions {
   allowDisabledModelInvocation?: boolean;
 }
@@ -344,7 +364,11 @@ export async function skill(
     });
 
     if (toolCallId) {
-      queueSkillContent(toolCallId, wrapSkillContent(skillName, fullContent));
+      queueSkillContent(
+        toolCallId,
+        wrapSkillContent(skillName, fullContent),
+        getSkillContentScope(args),
+      );
     }
 
     return { message: `Launching skill: ${skillName}` };

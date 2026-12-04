@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { promisify } from "node:util";
 
@@ -35,8 +36,10 @@ function buildStartTimeCommand(pid: number): {
         command: "powershell",
         args: [
           "-NoProfile",
+          "-NonInteractive",
+          "-NoLogo",
           "-Command",
-          `(Get-Process -Id ${pid}).StartTime.ToFileTimeUtc()`,
+          `[System.Diagnostics.Process]::GetProcessById(${pid}).StartTime.ToFileTimeUtc()`,
         ],
       }
     : {
@@ -62,22 +65,46 @@ export async function getProcessStartTime(pid: number): Promise<string | null> {
   }
 }
 
-export function getProcessStartTimeSync(pid: number): string | null {
+export function parseLinuxProcessStart(stat: string): string | null {
+  const end = stat.lastIndexOf(")");
+  if (end < 0) return null;
+  const ticks = stat.slice(end + 2).split(" ")[19];
+  return ticks && /^\d+$/.test(ticks) ? ticks : null;
+}
+
+export async function getDurableProcessStart(
+  pid: number,
+): Promise<string | null> {
+  if (process.platform !== "linux") return getProcessStartTime(pid);
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
-  const { command, args, env } = buildStartTimeCommand(pid);
   try {
-    const stdout = execFileSync(command, args, {
-      ...(env ? { env } : {}),
-      encoding: "utf-8",
-      timeout: PROCESS_START_LOOKUP_TIMEOUT_MS,
-      stdio: ["ignore", "pipe", "ignore"],
-      windowsHide: true,
-    });
-    const started = stdout.trim();
-    return started.length > 0 ? started : null;
+    return parseLinuxProcessStart(await readFile(`/proc/${pid}/stat`, "utf8"));
   } catch {
     return null;
   }
+}
+
+export function getProcessStartTimeSync(pid: number): string | null {
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  const { command, args, env } = buildStartTimeCommand(pid);
+  const attempts = process.platform === "win32" ? 2 : 1;
+  const deadline = performance.now() + PROCESS_START_LOOKUP_TIMEOUT_MS;
+  let timeout = PROCESS_START_LOOKUP_TIMEOUT_MS;
+  for (let attempt = 0; attempt < attempts && timeout > 0; attempt++) {
+    try {
+      const stdout = execFileSync(command, args, {
+        ...(env ? { env } : {}),
+        encoding: "utf-8",
+        timeout,
+        stdio: ["ignore", "pipe", "ignore"],
+        windowsHide: true,
+      });
+      const started = stdout.trim();
+      if (started.length > 0) return started;
+    } catch {}
+    timeout = Math.floor(deadline - performance.now());
+  }
+  return null;
 }
 
 let ownStartTime: Promise<string | null> | undefined;

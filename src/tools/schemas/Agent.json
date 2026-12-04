@@ -1,0 +1,41 @@
+{
+  "type": "object",
+  "properties": {
+    "description": {
+      "type": "string",
+      "description": "Short title shown to the user."
+    },
+    "prompt": {
+      "type": "string",
+      "description": "Instructions for the parallel work. When forking, omit to use the title as the assignment."
+    },
+    "subagent_type": {
+      "type": "string",
+      "description": "Choose a preset from Available Agents or omit for a general worker. The preset decides whether to fork."
+    },
+    "fork_context": {
+      "type": "boolean",
+      "default": true,
+      "description": "Set false for a fresh worker. Presets decide whether to fork. Omit when targeting an existing agent or conversation."
+    },
+    "model": {
+      "type": "string",
+      "description": "Model for the local worker. Defaults to the preset or this conversation’s model."
+    },
+    "reasoning_effort": {
+      "type": "string",
+      "description": "Reasoning level for the local worker."
+    },
+    "agent_id": {
+      "type": "string",
+      "description": "Start a new conversation with an existing agent."
+    },
+    "conversation_id": {
+      "type": "string",
+      "description": "Resume an existing conversation by ID."
+    }
+  },
+  "required": ["description"],
+  "additionalProperties": false,
+  "$schema": "http://json-schema.org/draft-07/schema#"
+}

@@ -1,19 +1,9 @@
-import { createHash, randomUUID } from "node:crypto";
-import {
-  closeSync,
-  existsSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  renameSync,
-  unlinkSync,
-  writeFileSync,
-} from "node:fs";
-import { dirname, join } from "node:path";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { getServerUrl } from "@/backend/api/server-url";
+import { publishFile } from "@/utils/durable-lock-async";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
-import { fsyncDirectory } from "@/websocket/listener/durable-file-lock";
 
 export type McpOriginatorAuthorityState = "live" | "headerless" | "terminal";
 
@@ -123,81 +113,65 @@ export function mergeRecords(
   };
 }
 
-export function readAuthorityRecords(path: string): {
-  records: Map<string, AuthorityRecord>;
-  degraded: boolean;
-} {
+export async function readAuthorityRecords(
+  path: string,
+): Promise<Map<string, AuthorityRecord>> {
   const records = new Map<string, AuthorityRecord>();
-  if (!existsSync(path)) return { records, degraded: false };
+  let raw: string;
   try {
-    const parsed = JSON.parse(readFileSync(path, "utf8")) as unknown;
-    if (
-      typeof parsed !== "object" ||
-      parsed === null ||
-      (parsed as { version?: unknown }).version !== 1 ||
-      typeof (parsed as { records?: unknown }).records !== "object" ||
-      (parsed as { records?: unknown }).records === null ||
-      Array.isArray((parsed as { records?: unknown }).records)
-    )
-      return { records, degraded: true };
-    const nowMs = Date.now();
-    for (const [runId, record] of Object.entries(
-      (parsed as AuthorityFile).records,
-    )) {
-      const retiringTo = (record as AuthorityRecord | undefined)?.retiringTo;
-      if (
-        record &&
-        (record.state === "live" ||
-          record.state === "headerless" ||
-          record.state === "terminal") &&
-        (retiringTo === undefined ||
-          retiringTo === "headerless" ||
-          retiringTo === "terminal") &&
-        isValidUpdatedAtMs(record.updatedAtMs, nowMs) &&
-        (record.floor === undefined || isValidGeneration(record.floor))
-      ) {
-        records.set(runId, {
-          ...(record.floor !== undefined ? { floor: record.floor } : {}),
-          state: record.state,
-          ...(record.state === "live" && retiringTo !== undefined
-            ? { retiringTo }
-            : {}),
-          updatedAtMs: record.updatedAtMs,
-        });
-      } else {
-        return { records, degraded: true };
-      }
-    }
-    return { records, degraded: false };
-  } catch {
-    return { records, degraded: true };
+    raw = await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return records;
+    throw error;
   }
+  const parsed = JSON.parse(raw) as unknown;
+  if (
+    typeof parsed !== "object" ||
+    parsed === null ||
+    (parsed as { version?: unknown }).version !== 1 ||
+    typeof (parsed as { records?: unknown }).records !== "object" ||
+    (parsed as { records?: unknown }).records === null ||
+    Array.isArray((parsed as { records?: unknown }).records)
+  )
+    throw new Error("Invalid MCP originator authority file");
+  const nowMs = Date.now();
+  for (const [runId, record] of Object.entries(
+    (parsed as AuthorityFile).records,
+  )) {
+    const retiringTo = (record as AuthorityRecord | undefined)?.retiringTo;
+    if (
+      record &&
+      (record.state === "live" ||
+        record.state === "headerless" ||
+        record.state === "terminal") &&
+      (retiringTo === undefined ||
+        retiringTo === "headerless" ||
+        retiringTo === "terminal") &&
+      isValidUpdatedAtMs(record.updatedAtMs, nowMs) &&
+      (record.floor === undefined || isValidGeneration(record.floor))
+    ) {
+      records.set(runId, {
+        ...(record.floor !== undefined ? { floor: record.floor } : {}),
+        state: record.state,
+        ...(record.state === "live" && retiringTo !== undefined
+          ? { retiringTo }
+          : {}),
+        updatedAtMs: record.updatedAtMs,
+      });
+    } else {
+      throw new Error("Invalid MCP originator authority file");
+    }
+  }
+  return records;
 }
 
-export function writeAuthorityRecords(
+export async function writeAuthorityRecords(
   path: string,
   records: Map<string, AuthorityRecord>,
-): void {
-  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+): Promise<void> {
   const file: AuthorityFile = {
     version: 1,
     records: Object.fromEntries(records),
   };
-  const tmp = `${path}.${process.pid}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(tmp, JSON.stringify(file), { mode: 0o600, flag: "wx" });
-    const fd = openSync(tmp, "r+");
-    try {
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(tmp, path);
-    fsyncDirectory(dirname(path));
-  } catch (error) {
-    try {
-      unlinkSync(tmp);
-    } catch {}
-    throw error;
-  }
+  await publishFile(path, JSON.stringify(file));
 }

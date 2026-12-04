@@ -1,83 +1,23 @@
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
-import {
-  retireMcpOriginatorTokenOnTerminal,
-  retireMcpOriginatorTokensOnOriginSwap,
-} from "@/agent/mcp-originator-tokens";
 import type { createBuffers } from "@/cli/helpers/accumulator";
-import { rebindTurnToolContextMcpOriginator } from "@/tools/execution-context-mcp-originator";
 import { titleUntitledConversation } from "./conversation-title";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
-import { getEffectiveMcpOriginatorId } from "./mcp-originator-scope";
-import type {
-  RecoveryAuthorityStore,
-  RecoveryEvidenceWriter,
-} from "./recovery-evidence";
+import type { RecoveryAuthorityStore } from "./recovery-evidence";
 import {
   claimPendingTeleportAtBoundary,
   finishClaimedTeleport,
 } from "./teleport";
 import type { ListenerTransport } from "./transport";
 import type { TurnCorrelation } from "./turn-correlation";
-import {
-  checkpointTurnInputOwnership,
-  type createTurnDurabilityOwnership,
-} from "./turn-durability-ownership";
+import type { createTurnDurabilityOwnership } from "./turn-durability-ownership";
 import type { TurnLease } from "./turn-lifecycle";
 import { buildTurnUsage, finishListenerTurn } from "./turn-terminal";
-import type { ConversationRuntime, IncomingMessage } from "./types";
+import type { ConversationRuntime } from "./types";
 
-type OriginCarrying = Pick<
-  IncomingMessage,
-  "mcpOriginatorSuperRunId" | "mcpOriginatorTokenPresent"
->;
-
-export function applyTurnOriginSwap(
-  parkedInput: OriginCarrying,
-  consumedTurn: OriginCarrying,
-  turnToolContextId: string | null,
-): void {
-  retireMcpOriginatorTokensOnOriginSwap(
-    parkedInput.mcpOriginatorSuperRunId,
-    consumedTurn.mcpOriginatorSuperRunId,
-  );
-  rebindTurnToolContextMcpOriginator(
-    turnToolContextId,
-    getEffectiveMcpOriginatorId(consumedTurn),
-  );
-}
-
-export function createQueuedTurnConsumer(params: {
-  parkedInput: IncomingMessage;
-  turnToolContextId: string | null;
-  runtime: ConversationRuntime;
-  ownership: ReturnType<typeof createTurnDurabilityOwnership>;
-  interruptedRevisionRef: { current: string | undefined };
-  recoveryLineageId?: string;
-  recoveryEvidenceWriter?: RecoveryEvidenceWriter;
-}) {
-  return {
-    allowQueuedContinuation: params.parkedInput.messages.some(
-      (message) => "content" in message,
-    ),
-    onConsumeQueuedTurn: async (queuedTurn: IncomingMessage) => {
-      applyTurnOriginSwap(
-        params.parkedInput,
-        queuedTurn,
-        params.turnToolContextId,
-      );
-      params.ownership.recordInput(queuedTurn, queuedTurn.actingUserId ?? null);
-      params.interruptedRevisionRef.current =
-        await checkpointTurnInputOwnership(
-          params.runtime,
-          params.ownership,
-          params.interruptedRevisionRef.current,
-          queuedTurn.actingUserId,
-          params.recoveryLineageId,
-          params.recoveryEvidenceWriter,
-        );
-    },
-  };
-}
+export {
+  applyTurnOriginSwap,
+  createQueuedTurnConsumer,
+} from "./turn-durability-ownership";
 
 export function createTurnFinalizer(params: {
   runtime: ConversationRuntime;
@@ -118,6 +58,7 @@ export function createTurnFinalizer(params: {
         ...options,
         socket: options.socket ?? params.socket,
         turnId: params.ownership.terminalTurnId,
+        mcpOriginatorSuperRunId: params.mcpOriginatorSuperRunId,
         terminalConsumerIds: params.ownership.terminalConsumerIds,
         durableInputIdentities: params.ownership.durableInputIdentities,
         expectedInterruptedRevision:
@@ -177,9 +118,6 @@ export function createTurnFinalizer(params: {
         params.agentId,
         params.getCachedAgent?.(),
       );
-    }
-    if (transition.finished && params.mcpOriginatorSuperRunId) {
-      retireMcpOriginatorTokenOnTerminal(params.mcpOriginatorSuperRunId);
     }
     return transition;
   };

@@ -37,6 +37,9 @@ import type { ListenerTransport } from "./transport";
 import { finishListenerTurn } from "./turn-terminal";
 import type { IncomingMessage, StartListenerOptions } from "./types";
 
+const MONITOR_WAIT_TIMEOUT_MS = process.platform === "win32" ? 15_000 : 4_000;
+const MONITOR_TEST_TIMEOUT_MS = process.platform === "win32" ? 30_000 : 15_000;
+
 function requireFixture<T>(value: T | undefined): T {
   if (value === undefined) throw new Error("Missing interrupt test fixture");
   return value;
@@ -79,214 +82,228 @@ async function waitFor(
 describe("listener interrupt queue handoff", () => {
   afterEach(() => setActiveRuntime(null));
 
-  test("abort preserves earlier-turn Monitor sources", async () => {
-    const listener = createRuntime();
-    const socket = createOpenTransport();
-    const options = {} as StartListenerOptions;
-    const scopes = [
-      { agentId: "agent-monitor-a", conversationId: "shared" },
-      { agentId: "agent-monitor-a", conversationId: "other" },
-      { agentId: "agent-monitor-b", conversationId: "shared" },
-    ];
-    const runtimes = scopes.map((scope) =>
-      getOrCreateScopedRuntime(listener, scope.agentId, scope.conversationId),
-    );
-    const target = requireFixture(runtimes[0]);
-    const scratchpad = mkdtempSync(join(tmpdir(), "interrupt-monitors-"));
-    const previousScratchpad = process.env.LETTA_SCRATCHPAD;
-    process.env.LETTA_SCRATCHPAD = scratchpad;
-    const taskIds: string[] = [];
-    const peers: WebSocket[] = [];
-    const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
-    server.on("connection", (peer) => peers.push(peer));
-    const processQueuedTurn = mock(async (_incoming: IncomingMessage) => {});
-    setActiveRuntime(listener);
-    addToMessageQueue({
-      kind: "task_notification",
-      text: "Unrelated background task completed",
-      agentId: "agent-unrelated-completion",
-      conversationId: "unrelated-completion",
-    });
-    installProcessEventRouting({
-      runtime: listener,
-      processTransport: socket,
-      opts: options,
-      processQueuedTurn,
-    });
-    try {
-      await new Promise<void>((resolve) => server.once("listening", resolve));
-      const address = server.address();
-      if (!address || typeof address === "string")
-        throw new Error("No WS port");
-      const earlier = target.turnLifecycle.begin({
-        origin: "message",
-        workingDirectory: process.cwd(),
+  test(
+    "abort preserves earlier-turn Monitor sources",
+    async () => {
+      const listener = createRuntime();
+      const socket = createOpenTransport();
+      const options = {} as StartListenerOptions;
+      const scopes = [
+        { agentId: "agent-monitor-a", conversationId: "shared" },
+        { agentId: "agent-monitor-a", conversationId: "other" },
+        { agentId: "agent-monitor-b", conversationId: "shared" },
+      ];
+      const runtimes = scopes.map((scope) =>
+        getOrCreateScopedRuntime(listener, scope.agentId, scope.conversationId),
+      );
+      const target = requireFixture(runtimes[0]);
+      const scratchpad = mkdtempSync(join(tmpdir(), "interrupt-monitors-"));
+      const previousScratchpad = process.env.LETTA_SCRATCHPAD;
+      process.env.LETTA_SCRATCHPAD = scratchpad;
+      const taskIds: string[] = [];
+      const peers: WebSocket[] = [];
+      const server = new WebSocketServer({ port: 0, host: "127.0.0.1" });
+      server.on("connection", (peer) => peers.push(peer));
+      const processQueuedTurn = mock(async (_incoming: IncomingMessage) => {});
+      setActiveRuntime(listener);
+      addToMessageQueue({
+        kind: "task_notification",
+        text: "Unrelated background task completed",
+        agentId: "agent-unrelated-completion",
+        conversationId: "unrelated-completion",
       });
-      for (const runtime of runtimes.slice(1)) {
-        runtime.turnLifecycle.begin({
+      installProcessEventRouting({
+        runtime: listener,
+        processTransport: socket,
+        opts: options,
+        processQueuedTurn,
+      });
+      try {
+        await new Promise<void>((resolve) => server.once("listening", resolve));
+        const address = server.address();
+        if (!address || typeof address === "string")
+          throw new Error("No WS port");
+        const earlier = target.turnLifecycle.begin({
           origin: "message",
           workingDirectory: process.cwd(),
         });
-      }
-      const script = join(scratchpad, "source.js");
-      writeFileSync(
-        script,
-        "console.log(process.pid); setInterval(() => {}, 1000);",
-      );
-      const command = await monitor({
-        command: `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`,
-        description: "target command",
-        persistent: true,
-        parentScope: scopes[0],
-      });
-      taskIds.push(command.taskId);
-      for (const scope of scopes) {
-        const result = await monitor({
-          ws: { url: `ws://127.0.0.1:${address.port}` },
-          description: `socket ${scope.agentId}/${scope.conversationId}`,
+        for (const runtime of runtimes.slice(1)) {
+          runtime.turnLifecycle.begin({
+            origin: "message",
+            workingDirectory: process.cwd(),
+          });
+        }
+        const script = join(scratchpad, "source.js");
+        writeFileSync(
+          script,
+          "console.log(process.pid); setInterval(() => {}, 1000);",
+        );
+        const command = await monitor({
+          command: `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`,
+          description: "target command",
           persistent: true,
-          parentScope: scope,
+          parentScope: scopes[0],
         });
-        taskIds.push(result.taskId);
-        await waitFor(() => peers.length === taskIds.length - 1, 4000);
-      }
-      const beforeBash = new Set(backgroundProcesses.keys());
-      await bash({
-        command: `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`,
-        description: "ordinary background task survives turn interruption",
-        run_in_background: true,
-        parentScope: scopes[0],
-      });
-      const bashId = requireFixture(
-        [...backgroundProcesses.keys()].find((id) => !beforeBash.has(id)),
-      );
-      taskIds.push(bashId);
-      const bashState = requireFixture(backgroundProcesses.get(bashId));
-      await waitFor(() => (bashState.totalStdoutLines ?? 0) > 0, 4000);
-      const bashPid = Number(
-        readFileSync(requireFixture(bashState.outputFile), "utf8").trim(),
-      );
-      expect(bashPid).toBeGreaterThan(0);
-      const commandState = requireFixture(
-        backgroundProcesses.get(command.taskId),
-      );
-      await waitFor(
-        () =>
-          readFileSync(requireFixture(commandState.outputFile), "utf8").trim()
-            .length > 0,
-        4000,
-      );
-      const pid = Number(
-        readFileSync(requireFixture(commandState.outputFile), "utf8").trim(),
-      );
-      expect(pid).toBeGreaterThan(0);
-      process.kill(pid, 0);
-      await waitFor(() => target.queueRuntime.length > 0, 4000);
-      finishListenerTurn(target, earlier, {
-        stopReason: "end_turn",
-        socket,
-        agentId: requireFixture(scopes[0]).agentId,
-        conversationId: requireFixture(scopes[0]).conversationId,
-      });
-      const later = target.turnLifecycle.begin({
-        origin: "message",
-        workingDirectory: process.cwd(),
-      });
-      target.turnLifecycle.setRunId(later, "run-later");
-      const baseline = target.queueRuntime.peek().map((item) => item.id);
-      requireFixture(peers[0]).send("buffered-before-interrupt");
-      const wsState = requireFixture(
-        backgroundProcesses.get(requireFixture(taskIds[1])),
-      );
-      await waitFor(
-        () =>
-          readFileSync(requireFixture(wsState.outputFile), "utf8").includes(
-            "buffered-before-interrupt",
-          ),
-        4000,
-      );
-      expect(target.queueRuntime.peek().map((item) => item.id)).toEqual(
-        baseline,
-      );
-      const cancellation = createDeferred();
-      expect(
-        await handleAbortMessageInput(
-          listener,
-          {
-            command: {
-              type: "abort_message",
-              runtime: {
-                agent_id: requireFixture(scopes[0]).agentId,
-                conversation_id: requireFixture(scopes[0]).conversationId,
+        taskIds.push(command.taskId);
+        for (const scope of scopes) {
+          const result = await monitor({
+            ws: { url: `ws://127.0.0.1:${address.port}` },
+            description: `socket ${scope.agentId}/${scope.conversationId}`,
+            persistent: true,
+            parentScope: scope,
+          });
+          taskIds.push(result.taskId);
+          await waitFor(
+            () => peers.length === taskIds.length - 1,
+            MONITOR_WAIT_TIMEOUT_MS,
+          );
+        }
+        const beforeBash = new Set(backgroundProcesses.keys());
+        await bash({
+          command: `${JSON.stringify(process.execPath)} ${JSON.stringify(script)}`,
+          description: "ordinary background task survives turn interruption",
+          run_in_background: true,
+          parentScope: scopes[0],
+        });
+        const bashId = requireFixture(
+          [...backgroundProcesses.keys()].find((id) => !beforeBash.has(id)),
+        );
+        taskIds.push(bashId);
+        const bashState = requireFixture(backgroundProcesses.get(bashId));
+        await waitFor(
+          () => (bashState.totalStdoutLines ?? 0) > 0,
+          MONITOR_WAIT_TIMEOUT_MS,
+        );
+        const bashPid = Number(
+          readFileSync(requireFixture(bashState.outputFile), "utf8").trim(),
+        );
+        expect(bashPid).toBeGreaterThan(0);
+        const commandState = requireFixture(
+          backgroundProcesses.get(command.taskId),
+        );
+        await waitFor(
+          () =>
+            readFileSync(requireFixture(commandState.outputFile), "utf8").trim()
+              .length > 0,
+          MONITOR_WAIT_TIMEOUT_MS,
+        );
+        const pid = Number(
+          readFileSync(requireFixture(commandState.outputFile), "utf8").trim(),
+        );
+        expect(pid).toBeGreaterThan(0);
+        process.kill(pid, 0);
+        await waitFor(
+          () => target.queueRuntime.length > 0,
+          MONITOR_WAIT_TIMEOUT_MS,
+        );
+        finishListenerTurn(target, earlier, {
+          stopReason: "end_turn",
+          socket,
+          agentId: requireFixture(scopes[0]).agentId,
+          conversationId: requireFixture(scopes[0]).conversationId,
+        });
+        const later = target.turnLifecycle.begin({
+          origin: "message",
+          workingDirectory: process.cwd(),
+        });
+        target.turnLifecycle.setRunId(later, "run-later");
+        const baseline = target.queueRuntime.peek().map((item) => item.id);
+        requireFixture(peers[0]).send("buffered-before-interrupt");
+        const wsState = requireFixture(
+          backgroundProcesses.get(requireFixture(taskIds[1])),
+        );
+        await waitFor(
+          () =>
+            readFileSync(requireFixture(wsState.outputFile), "utf8").includes(
+              "buffered-before-interrupt",
+            ),
+          MONITOR_WAIT_TIMEOUT_MS,
+        );
+        expect(target.queueRuntime.peek().map((item) => item.id)).toEqual(
+          baseline,
+        );
+        const cancellation = createDeferred();
+        expect(
+          await handleAbortMessageInput(
+            listener,
+            {
+              command: {
+                type: "abort_message",
+                runtime: {
+                  agent_id: requireFixture(scopes[0]).agentId,
+                  conversation_id: requireFixture(scopes[0]).conversationId,
+                },
+                run_id: "run-later",
               },
-              run_id: "run-later",
+              socket,
+              opts: options,
+              processQueuedTurn,
             },
-            socket,
-            opts: options,
-            processQueuedTurn,
-          },
-          {
-            cancelRun: async () => cancellation.promise,
-            cancelConversation: async () => {},
-          },
-        ),
-      ).toBe(true);
-      expect(commandState.status).toBe("running");
-      expect(wsState.status).toBe("running");
-      expect(requireFixture(peers[0]).readyState).toBe(1);
-      process.kill(pid, 0);
-      for (const peer of peers) peer.send("still-delivering-after-interrupt");
-      await waitFor(
-        () =>
-          runtimes.every((runtime) =>
-            JSON.stringify(runtime.queueRuntime.peek()).includes(
-              "still-delivering-after-interrupt",
+            {
+              cancelRun: async () => cancellation.promise,
+              cancelConversation: async () => {},
+            },
+          ),
+        ).toBe(true);
+        expect(commandState.status).toBe("running");
+        expect(wsState.status).toBe("running");
+        expect(requireFixture(peers[0]).readyState).toBe(1);
+        process.kill(pid, 0);
+        for (const peer of peers) peer.send("still-delivering-after-interrupt");
+        await waitFor(
+          () =>
+            runtimes.every((runtime) =>
+              JSON.stringify(runtime.queueRuntime.peek()).includes(
+                "still-delivering-after-interrupt",
+              ),
+            ),
+          MONITOR_WAIT_TIMEOUT_MS,
+        );
+        await Bun.sleep(MONITOR_EVENT_BATCH_MS * 2);
+        expect(JSON.stringify(target.queueRuntime.peek())).toContain(
+          "buffered-before-interrupt",
+        );
+        for (const id of taskIds.slice(0, -1))
+          expect(backgroundProcesses.get(id)?.status).toBe("running");
+        for (const runtime of runtimes) {
+          expect(JSON.stringify(runtime.queueRuntime.peek())).toContain(
+            "still-delivering-after-interrupt",
+          );
+        }
+        expect(bashState.status).toBe("running");
+        process.kill(bashPid, 0);
+        expect(
+          processQueuedTurn.mock.calls.filter(([incoming]) =>
+            scopes.some(
+              (scope) =>
+                incoming.agentId === scope.agentId &&
+                incoming.conversationId === scope.conversationId,
             ),
           ),
-        4000,
-      );
-      await Bun.sleep(MONITOR_EVENT_BATCH_MS * 2);
-      expect(JSON.stringify(target.queueRuntime.peek())).toContain(
-        "buffered-before-interrupt",
-      );
-      for (const id of taskIds.slice(0, -1))
-        expect(backgroundProcesses.get(id)?.status).toBe("running");
-      for (const runtime of runtimes) {
-        expect(JSON.stringify(runtime.queueRuntime.peek())).toContain(
-          "still-delivering-after-interrupt",
-        );
-      }
-      expect(bashState.status).toBe("running");
-      process.kill(bashPid, 0);
-      expect(
-        processQueuedTurn.mock.calls.filter(([incoming]) =>
-          scopes.some(
-            (scope) =>
-              incoming.agentId === scope.agentId &&
-              incoming.conversationId === scope.conversationId,
-          ),
-        ),
-      ).toEqual([]);
-      cancellation.resolve();
-    } finally {
-      for (const id of taskIds) {
-        const state = backgroundProcesses.get(id);
-        if (state) {
-          state.completionNotificationSuppressed = true;
-          state.status = "failed";
-          state.process.kill("SIGKILL");
-          clearBackgroundProcessCleanup(id);
-          backgroundProcesses.delete(id);
+        ).toEqual([]);
+        cancellation.resolve();
+      } finally {
+        for (const id of taskIds) {
+          const state = backgroundProcesses.get(id);
+          if (state) {
+            state.completionNotificationSuppressed = true;
+            state.status = "failed";
+            state.process.kill("SIGKILL");
+            clearBackgroundProcessCleanup(id);
+            backgroundProcesses.delete(id);
+          }
         }
+        for (const peer of peers) peer.terminate();
+        server.close();
+        clearProcessServices(listener);
+        if (previousScratchpad === undefined)
+          delete process.env.LETTA_SCRATCHPAD;
+        else process.env.LETTA_SCRATCHPAD = previousScratchpad;
+        rmSync(scratchpad, { recursive: true, force: true });
       }
-      for (const peer of peers) peer.terminate();
-      server.close();
-      clearProcessServices(listener);
-      if (previousScratchpad === undefined) delete process.env.LETTA_SCRATCHPAD;
-      else process.env.LETTA_SCRATCHPAD = previousScratchpad;
-      rmSync(scratchpad, { recursive: true, force: true });
-    }
-  }, 15000);
+    },
+    MONITOR_TEST_TIMEOUT_MS,
+  );
 
   test("does not release the next turn before cancellation fallback settles", async () => {
     const listener = createRuntime();

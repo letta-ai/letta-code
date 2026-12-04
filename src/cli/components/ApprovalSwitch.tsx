@@ -8,6 +8,7 @@ import {
   isShellTool,
   isTaskTool,
 } from "@/cli/helpers/tool-name-mapping.js";
+import { subagentToolName } from "@/utils/subagent-tool-names";
 import { InlineBashApproval } from "./InlineBashApproval";
 import { InlineFileEditApproval } from "./InlineFileEditApproval";
 import { InlineGenericApproval } from "./InlineGenericApproval";
@@ -31,6 +32,7 @@ type FileEditInfo = {
 };
 
 type TaskInfo = {
+  launchTool?: "Agent" | "Handoff";
   subagentType: string;
   description: string;
   prompt: string;
@@ -140,6 +142,7 @@ function getTaskInfo(approval: ApprovalRequest): TaskInfo | null {
     const args = JSON.parse(approval.toolArgs || "{}");
     const requestedType = args.subagent_type ?? args.harness ?? "letta";
     return {
+      launchTool: subagentToolName(approval.toolName),
       subagentType:
         typeof requestedType === "string" ? requestedType : "unknown",
       description:
@@ -152,6 +155,7 @@ function getTaskInfo(approval: ApprovalRequest): TaskInfo | null {
     };
   } catch {
     return {
+      launchTool: subagentToolName(approval.toolName),
       subagentType: "unknown",
       description: "(parse error)",
       prompt: "(parse error)",

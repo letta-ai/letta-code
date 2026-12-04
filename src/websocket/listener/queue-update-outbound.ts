@@ -1,12 +1,22 @@
+import type { QueueMessage, QueueUpdateMessage } from "@/types/protocol_v2";
 import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
-import { emitQueueUpdateIfOpen } from "./protocol-outbound";
-import type { ListenerRuntime } from "./types";
+import { TO_SUBSCRIBERS } from "./connection";
+import { emitProtocolV2Message } from "./protocol-outbound";
+import { getConversationRuntime, getConversationRuntimeKey } from "./runtime";
+import {
+  getListenerRuntime,
+  getScopeForRuntime,
+  type PartialRuntimeScope,
+  type RuntimeCarrier,
+  resolveScopedAgentId,
+  resolveScopedConversationId,
+} from "./scope";
+import { publishCommittedQueue } from "./state/input-output";
+import { isListenerTransportOpen, type ListenerTransport } from "./transport";
+import type { ListenerMessageRouting, ListenerRuntime } from "./types";
 
 type PendingQueueEmit = {
-  scope?: {
-    agent_id?: string | null;
-    conversation_id?: string | null;
-  };
+  scope?: PartialRuntimeScope;
   removed: QueueRemovalTransition[];
 };
 
@@ -42,10 +52,7 @@ function appendQueueRemovals(
 
 export function scheduleQueueEmit(
   runtime: ListenerRuntime,
-  scope?: {
-    agent_id?: string | null;
-    conversation_id?: string | null;
-  },
+  scope?: PartialRuntimeScope,
   removed: readonly QueueRemovalTransition[] = [],
 ): void {
   runtime.pendingQueueEmitScope = scope;
@@ -71,4 +78,75 @@ export function scheduleQueueEmit(
       emitQueueUpdateIfOpen(runtime, pendingEmit.scope, pendingEmit.removed);
     }
   });
+}
+
+export function buildQueueSnapshot(
+  runtime: RuntimeCarrier,
+  params?: PartialRuntimeScope,
+): QueueMessage[] {
+  const listener = getListenerRuntime(runtime);
+  if (!listener) {
+    return [];
+  }
+  const scope = getScopeForRuntime(runtime, params);
+  const conversationRuntime = getConversationRuntime(
+    listener,
+    resolveScopedAgentId(listener, scope),
+    resolveScopedConversationId(listener, scope),
+  );
+  return (conversationRuntime?.queueRuntime.items ?? []).map((item) => ({
+    id: item.id,
+    client_message_id: item.clientMessageId ?? `cm-${item.id}`,
+    kind: item.kind,
+    source: item.source,
+    content: item.kind === "message" ? item.content : item.text,
+    enqueued_at: new Date(item.enqueuedAt).toISOString(),
+    ...(item.paused ? { paused: true } : {}),
+  }));
+}
+
+export function emitQueueUpdate(
+  socket: ListenerTransport,
+  runtime: RuntimeCarrier,
+  scope?: PartialRuntimeScope,
+  routing: ListenerMessageRouting = TO_SUBSCRIBERS,
+  removed: readonly QueueRemovalTransition[] = [],
+): void {
+  const listener = getListenerRuntime(runtime);
+  if (!listener) {
+    return;
+  }
+  const resolvedScope = getScopeForRuntime(runtime, scope);
+  const message: Omit<
+    QueueUpdateMessage,
+    "runtime" | "event_seq" | "emitted_at" | "idempotency_key"
+  > = {
+    type: "update_queue",
+    queue: buildQueueSnapshot(runtime, resolvedScope),
+    removed: [...removed],
+  };
+  const emit = () => {
+    emitProtocolV2Message(socket, runtime, message, resolvedScope, routing);
+  };
+  if (!listener.acceptedInputDispositionLedger?.journal) {
+    emit();
+    return;
+  }
+  const key = getConversationRuntimeKey(
+    resolvedScope.agent_id,
+    resolvedScope.conversation_id,
+  );
+  publishCommittedQueue(listener, key, routing, emit);
+}
+
+export function emitQueueUpdateIfOpen(
+  runtime: RuntimeCarrier,
+  scope?: PartialRuntimeScope,
+  removed: readonly QueueRemovalTransition[] = [],
+): void {
+  const listener = getListenerRuntime(runtime);
+  const transport = listener?.transport ?? listener?.socket;
+  if (transport && isListenerTransportOpen(transport)) {
+    emitQueueUpdate(transport, runtime, scope, TO_SUBSCRIBERS, removed);
+  }
 }

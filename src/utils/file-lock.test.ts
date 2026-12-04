@@ -1,11 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { removeTestDir } from "@/test-utils/test-fs";
 import { tryAcquireFileLock, withFileLock } from "@/utils/file-lock";
-import { getProcessStartTime } from "@/utils/process-liveness";
+import * as processLiveness from "@/utils/process-liveness";
 
 describe("withFileLock", () => {
   let tmpDir: string;
@@ -24,6 +24,23 @@ describe("withFileLock", () => {
       expect(existsSync(lockPath)).toBe(true);
     });
     expect(existsSync(lockPath)).toBe(false);
+  });
+
+  test("reuses the owner record on release when the start time is unknown", async () => {
+    const lockPath = join(tmpDir, "a.lock");
+    const lookup = spyOn(
+      processLiveness,
+      "getOwnProcessStartTime",
+    ).mockResolvedValue(null);
+    try {
+      await withFileLock(lockPath, async () => {
+        expect(existsSync(lockPath)).toBe(true);
+      });
+      expect(existsSync(lockPath)).toBe(false);
+      expect(lookup).toHaveBeenCalledTimes(1);
+    } finally {
+      lookup.mockRestore();
+    }
   });
 
   test("serializes concurrent critical sections", async () => {
@@ -126,7 +143,7 @@ describe("withFileLock", () => {
       lockPath,
       JSON.stringify({
         pid: process.pid,
-        started: await getProcessStartTime(process.pid),
+        started: await processLiveness.getProcessStartTime(process.pid),
         acquiredAt: Date.now() - 10 * 60_000,
       }),
     );
@@ -172,7 +189,7 @@ describe("withFileLock", () => {
       reapPath,
       JSON.stringify({
         pid: process.pid,
-        started: await getProcessStartTime(process.pid),
+        started: await processLiveness.getProcessStartTime(process.pid),
         acquiredAt: Date.now(),
       }),
     );

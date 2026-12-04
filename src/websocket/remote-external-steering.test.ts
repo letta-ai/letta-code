@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -62,6 +62,31 @@ async function waitFor<T>(
   }
   throw new Error(`Timed out waiting for ${description}`);
 }
+
+function parseWorkerLog(text: string) {
+  return text
+    .split("\n")
+    .slice(0, -1)
+    .filter(Boolean)
+    .map(
+      (line) =>
+        JSON.parse(line) as {
+          event: string;
+          resume?: string;
+          prompt?: string;
+        },
+    );
+}
+
+test("reads complete worker log records while the next append is in progress", () => {
+  const started = { event: "started" };
+  const partial = `${JSON.stringify(started)}\n{"event":"prompt","prompt":"work`;
+  expect(parseWorkerLog(partial)).toEqual([started]);
+  expect(parseWorkerLog(`${partial}"}\n`)).toEqual([
+    started,
+    { event: "prompt", prompt: "work" },
+  ]);
+});
 
 const fakeClaude = String.raw`#!/usr/bin/env bun
 import { appendFileSync } from "node:fs";
@@ -188,11 +213,27 @@ test.skipIf(process.platform === "win32")(
       agentId: runtime.agent_id,
       conversationId: runtime.conversation_id,
     };
+    const history = Array.from({ length: 12 }, (_, index) => ({
+      id: `parent-message-${index}`,
+      message_type: "user_message",
+      content: `Source-only history ${index} ${"界".repeat(3_900)}`,
+    }));
+    const listMessages = spyOn(
+      backend,
+      "listConversationMessages",
+    ).mockResolvedValueOnce({
+      getPaginatedItems: () => history,
+    } as Awaited<ReturnType<typeof backend.listConversationMessages>>);
+    const retrieveConversation = spyOn(
+      backend,
+      "retrieveConversation",
+    ).mockRejectedValueOnce(new Error("No context IDs"));
     const launched = await launchRemoteExternalCodingAgent(
       {
         type: "claude-code",
         computer: "test computer",
         prompt: "initial assignment",
+        forkContext: true,
         description: "remote fake Claude",
         toolCallId: "launch-call",
         parentScope,
@@ -214,6 +255,7 @@ test.skipIf(process.platform === "win32")(
             firstSeenAt: Date.now(),
             metadata: {
               launch_subagent_notify_caller: true,
+              external_fork_context: true,
               subagent_message: true,
             },
           },
@@ -237,6 +279,17 @@ test.skipIf(process.platform === "win32")(
       ),
     ).toBeDefined();
 
+    const initialPrompt = await waitFor(async () => {
+      const records = parseWorkerLog(await readFile(logPath, "utf8"));
+      return records.find((entry) => entry.event === "prompt")?.prompt;
+    }, "initial worker prompt");
+    expect(initialPrompt).toContain("initial assignment");
+    expect(initialPrompt).toContain(history[0]?.content as string);
+    expect(Buffer.byteLength(initialPrompt)).toBeGreaterThan(128 * 1024);
+    expect(listMessages).toHaveBeenCalledTimes(1);
+    listMessages.mockRestore();
+    retrieveConversation.mockRestore();
+
     const steered = await client.sendSubagentMessage({
       runtime,
       agent_id: bareAgentId,
@@ -255,10 +308,7 @@ test.skipIf(process.platform === "win32")(
       "steered completion snapshot",
     );
     const steeredLog = await waitFor(async () => {
-      const records = (await readFile(logPath, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line) as { event: string; prompt?: string });
+      const records = parseWorkerLog(await readFile(logPath, "utf8"));
       return records.some((entry) => entry.event === "interrupt") &&
         records.some(
           (entry) =>
@@ -298,6 +348,22 @@ test.skipIf(process.platform === "win32")(
       tool_call_id: "resume-call",
     });
     expect(resumed).toMatchObject({ success: true, delivery: "resumed" });
+    await waitFor(async () => {
+      const records = parseWorkerLog(await readFile(logPath, "utf8"));
+      const resumeStart = records.findIndex(
+        (entry) =>
+          entry.event === "started" && entry.resume === bareAgentId.slice(7),
+      );
+      return resumeStart >= 0 &&
+        records
+          .slice(resumeStart + 1)
+          .some(
+            (entry) =>
+              entry.event === "prompt" && entry.prompt === "resume after idle",
+          )
+        ? true
+        : undefined;
+    }, "fake Claude resumed prompt");
     expect(
       await client.sendSubagentMessage({
         runtime: handoffRuntime,
@@ -327,17 +393,6 @@ test.skipIf(process.platform === "win32")(
         "resumed completion snapshot",
       ),
     ).toBeDefined();
-    const resumeStart = await waitFor(async () => {
-      const records = (await readFile(logPath, "utf8"))
-        .trim()
-        .split("\n")
-        .map((line) => JSON.parse(line) as { event: string; resume?: string });
-      return records.find(
-        (entry) =>
-          entry.event === "started" && entry.resume === bareAgentId.slice(7),
-      );
-    }, "fake Claude --resume launch");
-    expect(resumeStart).toBeDefined();
 
     const stopLaunch = await client.launchSubagent({
       runtime,

@@ -29,11 +29,10 @@ test("directs Cursor users to the Letta installation", () => {
   expect(error).toContain("Check the Letta installation");
 });
 
-test("keeps sign-in guidance for authentication failures", () => {
-  const error = formatRemoteStartupError(
-    "antigravity",
-    "workstation",
-    "not_signed_in",
+test("offers another supported harness after a sign-in failure", () => {
+  expect(
+    formatRemoteStartupError("antigravity", "workstation", "not_signed_in"),
+  ).toContain(
+    "Ask the user to sign in there or choose another supported harness on that computer.",
   );
-  expect(error).toContain("Sign in there");
 });

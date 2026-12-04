@@ -5,10 +5,12 @@ import type {
   ApprovalDecision,
   ApprovalResult,
 } from "@/agent/approval-execution";
+import type { OriginatorIntentLog } from "@/agent/mcp-originator-authority";
 import type { AttributedMessageCreate } from "@/agent/message-attribution";
 import type { SkillSource } from "@/agent/skill-sources";
 import type { ContextTracker } from "@/cli/helpers/context-tracker";
 import type { ApprovalRequest } from "@/cli/helpers/stream";
+import type { CronOccurrenceLog } from "@/cron/cron-fire";
 import type { ModAdapter } from "@/mods/mod-adapter";
 import type {
   DequeuedBatch,
@@ -37,10 +39,19 @@ import type {
   ServiceCommandRequest,
   ServiceCommandResponse,
 } from "@/types/service-protocol";
+import type { GroupedMap } from "@/utils/grouped-map";
 import type { ListenerTransport } from "./transport";
-import type { TurnLifecycle } from "./turn-lifecycle";
+import type { TurnLease, TurnLifecycle } from "./turn-lifecycle";
+
+export interface CronTurnStart {
+  message: IncomingMessage;
+  runtime: ConversationRuntime;
+  lease: TurnLease;
+}
 
 export interface StartListenerOptions {
+  originatorIntentLog?: OriginatorIntentLog;
+  cronOccurrenceLog?: CronOccurrenceLog<CronTurnStart>;
   connectionId: string;
   wsUrl: string;
   supportsSplitStatusChannels?: boolean;
@@ -85,6 +96,7 @@ export type SyncReplayOptions = {
 };
 
 export interface IncomingMessage {
+  cronOccurrenceIds?: string[];
   receivedAt?: number;
   type: "message";
   connectionId?: ListenerConnectionId;
@@ -126,6 +138,7 @@ export type ListenerStreamObserver = (
 ) => void;
 
 export interface PendingExternalToolCall {
+  scope?: RuntimeScope<string | null>;
   isOwningTurnCurrent?: () => boolean;
   connectionId: ListenerConnectionId;
   requestFrame: string;
@@ -282,6 +295,7 @@ export type ActiveRecoveryClaim = {
 };
 
 export type AcceptedInputDispositionLedger = {
+  journal?: import("./state/journal-input-ledger").JournalInputLedger;
   entries: Map<string, AcceptedInputDispositionEntry>;
   scopeCounts: Map<string, number>;
   quarantinedCount: number;
@@ -408,6 +422,9 @@ export type ListenerConnectionState = {
   cancellation: AbortController;
   initialized: boolean;
   ingressReady: boolean;
+  prepareIngressScope?: (
+    scope: RuntimeScope<string | null> | null,
+  ) => (() => Promise<void>) | undefined;
   startupReady: Promise<void>;
   resolveStartupReady: () => void;
   subscriptions: Set<string>;
@@ -416,6 +433,13 @@ export type ListenerConnectionState = {
 };
 
 export type ListenerRuntime = {
+  cronOccurrences?: {
+    started: CronOccurrenceLog<CronTurnStart>["started"];
+    interruptStarted(ids: readonly string[]): Promise<void>;
+    release(ids: readonly string[]): void;
+    cancel(ids: readonly string[]): Promise<void>;
+    afterDispatch(ids: readonly string[]): () => void;
+  };
   socket: WebSocket | null;
   transport?: ListenerTransport | null;
   streamSocket?: WebSocket | null;
@@ -442,7 +466,10 @@ export type ListenerRuntime = {
   processServicesReady: Promise<void> | null;
   processServicesReadyGeneration: number | null;
   scheduleRecordedRecovery?: () => void;
-  promotePreparedInputTerminals?: () => number;
+  promotePreparedInputTerminals?: (scope?: {
+    agentId: string | null;
+    conversationId: string;
+  }) => number;
   restoreDurableQueuedInputs?: () => number | Promise<number>;
   scheduleRestoredQueuePumps?: () => void;
   durableQueueRestoreScheduled?: boolean;
@@ -493,7 +520,7 @@ export type ListenerRuntime = {
   secretsHydrationByAgent: Map<string, Promise<void>>;
   secretsHydrationFreshnessByAgent: Map<string, number>;
   secretsDirtyAgents: Set<string>;
-  pendingExternalToolCalls: Map<string, PendingExternalToolCall>;
+  pendingExternalToolCalls: GroupedMap<string, PendingExternalToolCall>;
   pendingTeleports?: Map<string, PendingTeleport>;
   agentMetadataByAgent: Map<
     string,
@@ -534,6 +561,8 @@ export type { DequeuedBatch, QueueBlockedReason, QueueItem };
 export type ConnectedListenerOptions = Pick<
   StartListenerOptions,
   | "connectionId"
+  | "originatorIntentLog"
+  | "cronOccurrenceLog"
   | "onConnected"
   | "onLog"
   | "onConnectionReady"

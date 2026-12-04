@@ -1,8 +1,16 @@
-import { closeSync, fstatSync, openSync, readSync } from "node:fs";
+import {
+  closeSync,
+  createReadStream,
+  fstatSync,
+  openSync,
+  readSync,
+} from "node:fs";
+import { createInterface } from "node:readline";
 import { getSubagents, interruptActiveSubagents } from "@/agent/subagent-state";
 import { getBackend } from "@/backend";
 import { backgroundTasks } from "./process_manager";
 import { stopConversationBackground } from "./stop-conversation-background";
+import { taskEventsFileFor } from "./task-transcript";
 import { LIMITS } from "./truncation";
 
 export class DispatchTimeout extends Error {
@@ -15,19 +23,26 @@ export async function runWithDispatchTimeout<T>(
   timeoutMs: number,
   controller: AbortController,
   subagentId: string,
-  run: () => Promise<T>,
+  run: (onSpawn: () => void) => Promise<T>,
 ): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let start: () => void = () => {};
   const expired = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      const error = new DispatchTimeout(timeoutMs);
-      reject(error);
-      controller.abort(error);
-      stopDispatchChildren(subagentId, error.message);
-    }, timeoutMs);
+    start = () => {
+      if (timer !== undefined || controller.signal.aborted) return;
+      timer = setTimeout(() => {
+        const error = new DispatchTimeout(timeoutMs);
+        reject(error);
+        controller.abort(error);
+        stopDispatchChildren(subagentId, error.message);
+      }, timeoutMs);
+    };
   });
   try {
-    return await Promise.race([expired, Promise.resolve().then(run)]);
+    return await Promise.race([
+      expired,
+      Promise.resolve().then(() => run(start)),
+    ]);
   } finally {
     clearTimeout(timer);
   }
@@ -84,7 +99,30 @@ export async function stopDispatchScope(
   await Promise.allSettled(stopping);
 }
 
-export function readDispatchPartialOutput(path: string): string {
+export async function readDispatchPartialOutput(path: string): Promise<string> {
+  let lastText = "";
+  try {
+    const lines = createInterface({
+      input: createReadStream(taskEventsFileFor(path), { encoding: "utf8" }),
+      crlfDelay: Infinity,
+    });
+    for await (const line of lines) {
+      try {
+        const event = JSON.parse(line);
+        if (
+          event?.type === "text" &&
+          typeof event.text === "string" &&
+          event.text.trim()
+        ) {
+          lastText = event.text;
+        }
+      } catch {}
+    }
+  } catch {}
+  return lastText || readProgressTail(path);
+}
+
+function readProgressTail(path: string): string {
   try {
     const fd = openSync(path, "r");
     try {

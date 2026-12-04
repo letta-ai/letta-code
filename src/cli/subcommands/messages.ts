@@ -4,6 +4,7 @@ import { parseArgs } from "node:util";
 import { getBackend } from "@/backend";
 import { searchMessagesForBackend } from "@/backend/message-search";
 import { settingsManager } from "@/settings-manager";
+import { extractTaskNotificationsForDisplay } from "@/utils/task-notifications";
 import { readMessageStatus } from "./message-status";
 
 type SearchMode = "vector" | "fts" | "hybrid";
@@ -98,6 +99,7 @@ Transcript options:
 
 Notes:
   - Output is JSON only.
+  - Use --compact with search or list for up to 500 characters per message preview.
   - Uses CLI auth; override with LETTA_API_KEY/LETTA_BASE_URL if needed.
   - For agent-to-agent messaging, use: letta -p --from-agent <sender-id> --agent <target-id> "message"
 `.trim(),
@@ -146,6 +148,63 @@ function pageItems<T>(page: unknown): T[] {
   return [];
 }
 
+function renderText(value: unknown): string {
+  if (typeof value === "string") return value;
+  if (!Array.isArray(value)) return "";
+
+  return value
+    .map((part) => {
+      if (
+        part &&
+        typeof part === "object" &&
+        "type" in part &&
+        part.type === "text" &&
+        "text" in part
+      ) {
+        return typeof part.text === "string" ? part.text : "";
+      }
+      return "";
+    })
+    .filter((text) => text.length > 0)
+    .join("\n");
+}
+
+function compactPreview(text: string): string {
+  const { cleanedText, notifications } =
+    extractTaskNotificationsForDisplay(text);
+  const preview = [cleanedText, ...notifications].filter(Boolean).join("\n");
+  const characters = Array.from(preview.slice(0, 1002));
+  return characters.length > 500
+    ? `${characters.slice(0, 499).join("")}…`
+    : preview;
+}
+
+function compactMessage(
+  message: TranscriptMessage & {
+    message_id?: string;
+    created_at?: string;
+    agent_id?: string | null;
+    conversation_id?: string | null;
+  },
+) {
+  return {
+    id: message.id,
+    message_id: message.message_id,
+    date: message.date,
+    created_at: message.created_at,
+    message_type: message.message_type,
+    agent_id: message.agent_id,
+    conversation_id: message.conversation_id,
+    tool_call_id: message.tool_call_id,
+    status: message.status,
+    content: compactPreview(
+      renderText(message.content) ||
+        message.reasoning ||
+        renderText(message.tool_return ?? message.func_response),
+    ),
+  };
+}
+
 const MESSAGES_OPTIONS = {
   help: { type: "boolean", short: "h" },
   query: { type: "string" },
@@ -153,6 +212,7 @@ const MESSAGES_OPTIONS = {
   "start-date": { type: "string" },
   "end-date": { type: "string" },
   limit: { type: "string" },
+  compact: { type: "boolean" },
   "all-agents": { type: "boolean" },
   agent: { type: "string" },
   "agent-id": { type: "string" },
@@ -219,27 +279,6 @@ export async function runMessagesSubcommand(
     }
     const searchMessages =
       deps.searchMessagesForBackend ?? searchMessagesForBackend;
-
-    const renderText = (value: unknown): string => {
-      if (typeof value === "string") return value;
-      if (!Array.isArray(value)) return "";
-
-      return value
-        .map((part) => {
-          if (
-            part &&
-            typeof part === "object" &&
-            "type" in part &&
-            part.type === "text" &&
-            "text" in part
-          ) {
-            return typeof part.text === "string" ? part.text : "";
-          }
-          return "";
-        })
-        .filter((text) => text.length > 0)
-        .join("\n");
-    };
 
     const renderUnknown = (value: unknown): string => {
       if (typeof value === "string") return value;
@@ -437,7 +476,11 @@ export async function runMessagesSubcommand(
 
       const result = await searchMessages(searchBody);
 
-      console.log(JSON.stringify(result, null, 2));
+      console.log(
+        parsed.values.compact
+          ? JSON.stringify(result.map(compactMessage))
+          : JSON.stringify(result, null, 2),
+      );
       return 0;
     }
 
@@ -495,7 +538,12 @@ export async function runMessagesSubcommand(
         });
       }
 
-      console.log(JSON.stringify(sortChronological(filtered), null, 2));
+      const ordered = sortChronological(filtered);
+      console.log(
+        parsed.values.compact
+          ? JSON.stringify(ordered.map(compactMessage))
+          : JSON.stringify(ordered, null, 2),
+      );
       return 0;
     }
 

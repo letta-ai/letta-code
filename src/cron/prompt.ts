@@ -1,4 +1,4 @@
-import type { CronTask } from "./cron-file";
+import type { CronTask } from "./cron-task-data";
 import { formatScheduledTaskPrompt } from "./scheduled-task-prompt";
 
 export {
@@ -49,5 +49,6 @@ export function formatCronPrompt(
         }
       : { type: "one-off" },
     prompt: task.prompt,
+    promptWrittenAt: new Date(task.created_at),
   });
 }

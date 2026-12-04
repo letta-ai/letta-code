@@ -80,12 +80,13 @@ export function projectConversationState(conversation: {
 
 export async function createEphemeralConversation(
   options: CreateEphemeralConversationOptions,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<{
   agent: AgentState;
   conversationId: string;
   parentAgentId: string | null;
 }> {
-  const body = await buildEphemeralConversationCreateBody(options);
+  const body = await buildEphemeralConversationCreateBody(options, env);
   const conversation = await createEphemeralConversationRequest(body);
   return {
     agent: projectConversationState({ ...body, id: conversation.id }),

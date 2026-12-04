@@ -1,6 +1,7 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import WebSocket from "ws";
 import { createBuffers } from "@/cli/helpers/accumulator";
+import type { InputCommand } from "@/types/input-command";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -163,20 +164,22 @@ test.each(["tool return", "end turn"] as const)(
         }).finished,
       ).toBe(true);
     };
+    const frame: InputCommand = {
+      type: "input",
+      request_id: "slack-input",
+      runtime: { agent_id: "agent-1", conversation_id: "conv-1" },
+      payload: {
+        kind: "create_message",
+        messages: [{ role: "user", content: "reply in Slack" }],
+      },
+    };
     await routeInputFrame({
       runtime: listener,
       socket,
       connectionId: "source",
       opts: options,
-      parsed: {
-        type: "input",
-        request_id: "slack-input",
-        runtime: { agent_id: "agent-1", conversation_id: "conv-1" },
-        payload: {
-          kind: "create_message",
-          messages: [{ role: "user", content: "reply in Slack" }],
-        },
-      },
+      parsed: frame,
+      frameBytes: Buffer.byteLength(JSON.stringify(frame)),
       processQueuedTurn,
       getOrCreateScopedRuntime,
       handleApprovalResponseInput: async () => false,

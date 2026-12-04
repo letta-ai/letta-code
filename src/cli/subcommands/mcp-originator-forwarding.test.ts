@@ -149,7 +149,6 @@ describe("MCP originator token forwarding", () => {
     const broker = createMcpSubprocessBroker({
       agentId: "agent-cloud",
       getScope: () => ({ agentId: "agent-cloud" }),
-      getGoogleWorkspaceOriginatorToken: () => undefined,
       getClient: async () => {
         throw new Error("Unexpected upstream request");
       },
@@ -171,7 +170,7 @@ describe("MCP originator token forwarding", () => {
       const broker = createMcpSubprocessBroker({
         agentId: "agent-cloud",
         getScope: () => ({ agentId: "agent-cloud" }),
-        getGoogleWorkspaceOriginatorToken: () => token,
+        getGoogleWorkspaceOriginatorToken: async () => token,
         getClient: async () => upstream,
       });
       const endpoint = new URL(
