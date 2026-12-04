@@ -746,14 +746,6 @@ export async function runExternalCodingAgent(
       if (scope && options.resumeSessionId) {
         await reserveCapture(options.resumeSessionId);
       }
-      const waitForModelOutput = options.reasoningEffort !== undefined;
-      let threadId: string | undefined;
-      const publishStarted = () => {
-        if (!threadId) return;
-        const agentId = formatExternalCodingAgentId("codex", threadId);
-        threadId = undefined;
-        options.onStarted?.(agentId);
-      };
       const result = await (deps.runCodexTurn ?? runCodexTurn)(
         {
           traceContext,
@@ -769,7 +761,9 @@ export async function runExternalCodingAgent(
           threadName: options.description,
           lifecycle: options.lifecycle,
           scrubText: (text) => scrubSecretsFromString(text, secretEnv),
-          ...modelOutputListeners(options, publishStarted),
+          ...modelOutputListeners(options, () =>
+            options.lifecycle?.handle({ type: "model_output" }),
+          ),
           beforeStart: async (threadId) => {
             if (scope && !captureReservation) {
               if (!options.resumeSessionId) {
@@ -778,14 +772,13 @@ export async function runExternalCodingAgent(
               await reserveCapture(threadId);
             }
           },
-          onStarted: (nativeThreadId) => {
-            threadId = nativeThreadId;
-            if (!waitForModelOutput) publishStarted();
-          },
+          onStarted: (nativeThreadId) =>
+            options.onStarted?.(
+              formatExternalCodingAgentId("codex", nativeThreadId),
+            ),
         },
         { env },
       );
-      if (result.success) publishStarted();
       return capture(result);
     } catch (error) {
       return capture({

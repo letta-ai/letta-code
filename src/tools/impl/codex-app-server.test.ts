@@ -1,13 +1,10 @@
 import { afterEach, beforeAll, describe, expect, jest, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { settingsManager } from "@/settings-manager";
 import {
   __resetCodexSessionsForTests,
   CODEX_NOT_SIGNED_IN_ERROR,
-  listCodexModels,
   sendCodexMessage,
   startCodexTurn,
   stopCodexSession,
@@ -36,24 +33,49 @@ test("registers Codex repository skills before thread startup", async () => {
 });
 describe("Codex app-server lifecycle", () => {
   test.each([
-    [undefined, undefined],
-    ["xhigh", "xhigh"],
-  ])("passes effort %s to Codex as %s", async (reasoningEffort, effort) => {
-    const fake = new FakeCodexTransport();
-    await startCodexTurn(
-      {
-        prompt: "Work",
-        parentAgentId: "parent",
-        cwd: "/repo",
-        reasoningEffort,
-      },
-      { createTransport: () => fake.transport() },
-    );
-    const turn = fake.requests.find(({ method }) => method === "turn/start");
-    expect(turn).toBeDefined();
-    if (effort === undefined) expect(turn?.params).not.toHaveProperty("effort");
-    else expect(turn).toMatchObject({ params: { effort } });
-  });
+    ["thread/start", undefined],
+    ["thread/start", "xhigh"],
+    ["thread/resume", undefined],
+    ["thread/resume", "xhigh"],
+  ])(
+    "sends %s with selected effort %s",
+    async (threadMethod, reasoningEffort) => {
+      const fake = new FakeCodexTransport();
+      await startCodexTurn(
+        {
+          prompt: "Work",
+          parentAgentId: "parent",
+          cwd: "/repo",
+          reasoningEffort,
+          resumeThreadId:
+            threadMethod === "thread/resume" ? "thread-1" : undefined,
+        },
+        { createTransport: () => fake.transport() },
+      );
+      const requests = fake.requests.filter(
+        ({ method }) =>
+          method === threadMethod ||
+          method === "model/list" ||
+          method === "turn/start",
+      );
+      expect(requests.map(({ method }) => method)).toEqual(
+        reasoningEffort === undefined
+          ? [threadMethod, "turn/start"]
+          : [threadMethod, "model/list", "turn/start"],
+      );
+      const thread = requests[0];
+      const turn = requests.at(-1);
+      if (reasoningEffort === undefined) {
+        expect(thread?.params).not.toHaveProperty("config");
+        expect(turn?.params).not.toHaveProperty("effort");
+      } else {
+        expect(thread?.params).toHaveProperty("config", {
+          model_reasoning_effort: reasoningEffort,
+        });
+        expect(turn?.params).toHaveProperty("effort", reasoningEffort);
+      }
+    },
+  );
 
   test("starts a native thread and turn, then resolves completion", async () => {
     const fake = new FakeCodexTransport();
@@ -929,19 +951,6 @@ describe("Codex capacity failures", () => {
     const result = await handle.completion;
     expect(result.error).toStartWith(CODEX_CAPACITY_ERROR);
     expect(result.error).toContain("409 Conflict");
-  });
-});
-
-describe("Codex model discovery", () => {
-  test("reports a missing codex executable instead of a stdin EPIPE", async () => {
-    const emptyPath = mkdtempSync(join(tmpdir(), "letta-codex-missing-"));
-    try {
-      await expect(
-        listCodexModels(process.cwd(), { PATH: emptyPath, Path: emptyPath }),
-      ).rejects.toThrow("Required executable 'codex' was not found on PATH");
-    } finally {
-      rmSync(emptyPath, { force: true, recursive: true });
-    }
   });
 });
 
