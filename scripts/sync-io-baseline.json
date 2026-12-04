@@ -469,6 +469,7 @@
     "processCapture zlib.brotliDecompressSync|zlib.gunzipSync|zlib.inflateSync(responseRaw, { maxOutputLength: MAX_TRACE_BUFFER_BYTES, })"
   ],
   "src/tools/impl/external-skill-workspaces.ts": [
+    "resolveExternalCodingAgentSkillRoots fs.statSync(externalSkills, { throwIfNoEntry: false })",
     "resolveExternalCodingAgentSkillRoots fs.statSync(skills, { throwIfNoEntry: false })"
   ],
   "src/tools/impl/memory-git-identity.ts": [

@@ -1,9 +1,9 @@
 import type { AgentSandboxOptions } from "@/backend/api/environments";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
-import taskSchema from "@/tools/schemas/Task.json";
+import HandoffSchema from "@/tools/schemas/Handoff.json";
 
 const repositoryPattern = new RegExp(
-  taskSchema.properties.cloud.properties.repositories.items.pattern,
+  HandoffSchema.properties.cloud.properties.repositories.items.pattern,
 );
 
 export function parseTaskCloudOptions(
@@ -41,7 +41,7 @@ export function parseTaskCloudOptions(
   if (
     !Array.isArray(repositories) ||
     repositories.length >
-      taskSchema.properties.cloud.properties.repositories.maxItems
+      HandoffSchema.properties.cloud.properties.repositories.maxItems
   ) {
     return {
       error: "cloud.repositories must be an array of up to 10 repositories",

@@ -3,6 +3,7 @@ import {
   truncateChannelProgressText,
 } from "@/channels/progress-formatting";
 import type { ChannelTurnProgressEvent } from "@/channels/types";
+import { subagentToolName } from "@/utils/subagent-tool-names";
 import { isNonEmptyString } from "./public-utils";
 
 export const SLACK_ASSISTANT_STARTUP_STATUS = "is thinking...";
@@ -23,13 +24,7 @@ export function sanitizeSlackStatusText(
 }
 
 export function formatSlackToolNameForDisplay(toolName: string): string {
-  if (
-    toolName === "Dispatch" ||
-    toolName === "dispatch" ||
-    toolName === "Task" ||
-    toolName === "task" ||
-    toolName === "Agent"
-  ) {
+  if (subagentToolName(toolName)) {
     return "Subagent";
   }
   if (

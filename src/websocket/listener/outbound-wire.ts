@@ -2,278 +2,287 @@ import { appendFileSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { debugWarn, isDebugEnabled } from "@/utils/debug";
 import {
+  getOutboundOwner,
+  isOutboundOwnerClosed,
+  joinOutboundOrder,
+  subscribeOutboundGate,
+} from "./outbound-order";
+import {
+  OutboundScheduler,
+  type ScheduledFrame,
+  WIRE_LIMITS,
+} from "./outbound-scheduler";
+import {
   getListenerTransportKind,
   isListenerTransportOpen,
   type ListenerTransport,
 } from "./transport";
 
+export const OUTBOUND_QUEUE_LIMITS = WIRE_LIMITS;
 export type OutboundFrameClass = "critical" | "status";
-
 export interface OutboundFrame {
   typeLabel: string;
   frameClass: OutboundFrameClass;
+  scope?: string;
+  bytes?: number;
+  control?: boolean;
+  failure?: boolean;
+  disconnectOnOverflow?: boolean;
+  ready?: Promise<boolean | void>;
   coalesceKey?: string;
   build(): { payload: string; perfKey: string; onSent?: () => void } | null;
   onSendError?(error: unknown): void;
   onDropped?(): void;
+  onOverflow?(): void;
+  onGateRejected?(): void;
 }
 
 export type OutboundFrameSettlement = "sent" | "dropped";
 export interface OutboundFrameReceipt {
   settlement: Promise<OutboundFrameSettlement>;
+  accepted: boolean;
+  sent: boolean;
   cancel(): void;
+  writable?: () => boolean;
+  onCredit?: (wake: () => void) => () => void;
 }
-
-export const OUTBOUND_QUEUE_LIMITS = {
-  MAX_QUEUED_FRAMES: 512,
-  HIGH_WATERMARK_BUFFERED_BYTES: 512 * 1024,
-  KILL_THRESHOLD_BUFFERED_BYTES: 16 * 1024 * 1024,
-  DRAIN_POLL_MS: 50,
-  MAX_BACKPRESSURE_MS: 5_000,
-} as const;
-
-type OutboundQueueState = {
-  frames: OutboundFrame[];
-  pollTimer: ReturnType<typeof setTimeout> | null;
-  draining: boolean;
-  killed: boolean;
-  backpressureStartedAt: number | null;
+type Entry = ScheduledFrame & {
+  frame: OutboundFrame;
+  sent(onSent?: () => void): void;
 };
+class WireWriter {
+  queue: OutboundScheduler<Entry> = new OutboundScheduler<Entry>(() => {
+    const owner = getOutboundOwner(this.transport);
+    if (!owner?.streamWriter || owner.streamWriter === owner.writer)
+      return undefined;
+    const paired =
+      owner.writer === this.transport ? owner.streamWriter : owner.writer;
+    return writers.get(paired)?.queue;
+  });
+  killed = false;
+  draining = false;
+  timer?: ReturnType<typeof setTimeout>;
+  immediate?: ReturnType<typeof setImmediate>;
+  previousBuffered = 0;
+  stalledPolls = 0;
 
-const queueByTransport = new WeakMap<ListenerTransport, OutboundQueueState>();
+  constructor(readonly transport: ListenerTransport) {}
 
-function getQueueState(transport: ListenerTransport): OutboundQueueState {
-  let state = queueByTransport.get(transport);
-  if (!state) {
-    state = {
-      frames: [],
-      pollTimer: null,
-      draining: false,
-      killed: false,
-      backpressureStartedAt: null,
-    };
-    queueByTransport.set(transport, state);
+  close(): void {
+    this.killed = true;
+    clearTimeout(this.timer);
+    clearImmediate(this.immediate);
+    this.queue.clear();
   }
-  return state;
-}
 
-function terminateStalledTransport(
-  transport: ListenerTransport,
-  state: OutboundQueueState,
-  reason: string,
-): void {
-  state.killed = true;
-  for (const frame of state.frames.splice(0)) frame.onDropped?.();
-  if (state.pollTimer) {
-    clearTimeout(state.pollTimer);
-    state.pollTimer = null;
+  remove(entry: Entry): void {
+    this.queue.remove(entry);
+    if (!this.queue.count) this.timer?.unref?.();
   }
-  recordOutboundQueuePerf("queue:killed", 1);
-  debugWarn("Listen Wire", `Terminating stalled transport (${reason})`);
-  if (getListenerTransportKind(transport) === "websocket") {
-    const ws = transport as { terminate?: () => void; close?: () => void };
+
+  terminate(reason: string): void {
+    this.close();
+    recordOutboundQueuePerf("queue:killed", 1);
+    debugWarn("Listen Wire", `Terminating stalled transport (${reason})`);
+    if (getListenerTransportKind(this.transport) === "websocket") {
+      const ws = this.transport as { terminate?(): void; close?(): void };
+      try {
+        ws.terminate ? ws.terminate() : ws.close?.();
+      } catch {}
+    }
+  }
+
+  private poll(): void {
+    if (this.timer) {
+      if (this.queue.count) this.timer.ref?.();
+      return;
+    }
+    this.previousBuffered = this.transport.bufferedAmount;
+    this.timer = setTimeout(() => {
+      this.timer = undefined;
+      const buffered = this.transport.bufferedAmount;
+      this.stalledPolls =
+        buffered >= WIRE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES &&
+        buffered >= this.previousBuffered
+          ? this.stalledPolls + 1
+          : 0;
+      if (this.stalledPolls >= WIRE_LIMITS.STALL_POLLS)
+        this.terminate("no socket write progress");
+      else this.drain();
+    }, WIRE_LIMITS.DRAIN_POLL_MS);
+    if (!this.queue.count) this.timer.unref?.();
+  }
+
+  drain(): void {
+    if (this.draining || this.killed || this.immediate) return;
+    this.draining = true;
     try {
-      ws.terminate ? ws.terminate() : ws.close?.();
-    } catch {}
+      if (
+        !isListenerTransportOpen(this.transport) ||
+        isOutboundOwnerClosed(this.transport)
+      ) {
+        this.close();
+        return;
+      }
+      for (let n = 0; n < 32; n++) {
+        const buffered = this.transport.bufferedAmount;
+        if (buffered >= WIRE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES) {
+          this.poll();
+          return;
+        }
+        this.stalledPolls = 0;
+        const entry = this.queue.next();
+        if (!entry) return;
+        const start = PERF_ENABLED ? performance.now() : 0;
+        let built: ReturnType<OutboundFrame["build"]>;
+        try {
+          built = entry.frame.build();
+        } catch (error) {
+          entry.drop();
+          entry.frame.onSendError?.(error);
+          continue;
+        }
+        if (!built) {
+          entry.drop();
+          continue;
+        }
+        const sendStart = PERF_ENABLED ? performance.now() : 0;
+        try {
+          this.transport.send(built.payload);
+        } catch (error) {
+          this.terminate("socket write failed");
+          entry.frame.onSendError?.(error);
+          return;
+        }
+        if (PERF_ENABLED)
+          recordWirePerfSample(built.perfKey, {
+            bytes: Buffer.byteLength(built.payload),
+            stringifyMs: sendStart - start,
+            sendMs: performance.now() - sendStart,
+            bufferedBefore: buffered,
+            bufferedAfter: this.transport.bufferedAmount,
+          });
+        entry.sent(built.onSent);
+      }
+      if (
+        this.transport.bufferedAmount >=
+        WIRE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES
+      )
+        this.poll();
+      else if (this.queue.runnable) {
+        this.immediate = setImmediate(() => {
+          this.immediate = undefined;
+          this.drain();
+        });
+      }
+    } finally {
+      this.draining = false;
+    }
   }
 }
 
+const writers = new WeakMap<ListenerTransport, WireWriter>();
 export function enqueueOutboundFrame(
   transport: ListenerTransport,
   frame: OutboundFrame,
 ): OutboundFrameReceipt {
-  let settled = false;
-  let settle!: (result: OutboundFrameSettlement) => void;
-  const settlement = new Promise<OutboundFrameSettlement>((resolve) => {
-    settle = resolve;
+  let writer = writers.get(transport);
+  if (!writer) {
+    writer = new WireWriter(transport);
+    writers.set(transport, writer);
+  }
+  const scope = frame.scope ?? "";
+  let resolve!: (value: OutboundFrameSettlement) => void;
+  const settlement = new Promise<OutboundFrameSettlement>((r) => {
+    resolve = r;
   });
-  const queuedFrame: OutboundFrame = {
-    ...frame,
-    onDropped: () => {
-      frame.onDropped?.();
-      if (!settled) {
-        settled = true;
-        settle("dropped");
-      }
-    },
-    build: () => {
-      const built = frame.build();
-      if (!built) {
-        queuedFrame.onDropped?.();
-        return null;
-      }
-      return {
-        ...built,
-        onSent: () => {
-          built.onSent?.();
-          if (!settled) {
-            settled = true;
-            settle("sent");
+  let state: OutboundFrameSettlement | undefined;
+  let gateOpen = !frame.ready;
+  const wake = () => {
+    writer.queue.refresh(scope);
+    writer.drain();
+  };
+  const order = joinOutboundOrder(transport, scope, wake);
+  let unwatch: (() => void) | undefined;
+  const settle = (result: OutboundFrameSettlement, onSent?: () => void) => {
+    if (state) return;
+    state = result;
+    unwatch?.();
+    const wakeNext = order.leave();
+    writer.remove(entry);
+    resolve(result);
+    try {
+      if (result === "dropped") frame.onDropped?.();
+      else onSent?.();
+    } finally {
+      wakeNext?.();
+    }
+  };
+  const entry: Entry = {
+    frame,
+    scope,
+    control: frame.control === true,
+    failure: frame.failure,
+    bytes: Math.max(1, frame.bytes ?? 1),
+    coalesceKey: frame.frameClass === "status" ? frame.coalesceKey : undefined,
+    ready: () => gateOpen && order.ready(),
+    drop: () => settle("dropped"),
+    sent: (notify) => settle("sent", notify),
+  };
+  const admitted = !writer.killed && writer.queue.admit(entry);
+  if (!admitted) {
+    entry.drop();
+    if (!writer.killed) {
+      if (frame.disconnectOnOverflow)
+        writer.terminate("outbound queue capacity exceeded");
+      else if (frame.onOverflow && writer.queue.firstOverflow(scope))
+        frame.onOverflow();
+      frame.onSendError?.(new Error("Outbound scope queue capacity exceeded"));
+    }
+  } else {
+    if (frame.ready && !state)
+      unwatch = subscribeOutboundGate(frame.ready, (ok) => {
+        if (state) return;
+        if (!ok) {
+          try {
+            frame.onGateRejected?.();
+          } finally {
+            entry.drop();
           }
-        },
-      };
-    },
-  };
-  const state = getQueueState(transport);
-  if (state.killed) {
-    queuedFrame.onDropped?.();
-    return { settlement, cancel: () => undefined };
-  }
-
-  if (queuedFrame.frameClass === "status" && queuedFrame.coalesceKey) {
-    const index = state.frames.findIndex(
-      (f) =>
-        f.frameClass === "status" && f.coalesceKey === queuedFrame.coalesceKey,
-    );
-    if (index !== -1) {
-      state.frames.splice(index, 1)[0]?.onDropped?.();
-    }
-  }
-
-  state.frames.push(queuedFrame);
-  if (state.frames.length > OUTBOUND_QUEUE_LIMITS.MAX_QUEUED_FRAMES) {
-    terminateStalledTransport(transport, state, "outbound queue full");
-    return { settlement, cancel: () => undefined };
-  }
-  drainOutboundQueue(transport, state);
-  return {
-    settlement,
-    cancel: () => {
-      const index = state.frames.indexOf(queuedFrame);
-      if (index !== -1) state.frames.splice(index, 1)[0]?.onDropped?.();
-    },
-  };
-}
-
-function scheduleDrainPoll(
-  transport: ListenerTransport,
-  state: OutboundQueueState,
-): void {
-  if (state.pollTimer) return;
-  state.pollTimer = setTimeout(() => {
-    state.pollTimer = null;
-    drainOutboundQueue(transport, state);
-  }, OUTBOUND_QUEUE_LIMITS.DRAIN_POLL_MS);
-  (state.pollTimer as { unref?: () => void }).unref?.();
-}
-
-function drainOutboundQueue(
-  transport: ListenerTransport,
-  state: OutboundQueueState,
-): void {
-  if (state.draining || state.killed) return;
-  state.draining = true;
-  try {
-    while (state.frames.length > 0) {
-      if (!isListenerTransportOpen(transport)) {
-        for (const frame of state.frames.splice(0)) frame.onDropped?.();
-        return;
-      }
-      const buffered = transport.bufferedAmount;
-      if (buffered >= OUTBOUND_QUEUE_LIMITS.KILL_THRESHOLD_BUFFERED_BYTES) {
-        terminateStalledTransport(transport, state, "socket buffer stalled");
-        return;
-      }
-      if (buffered >= OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES) {
-        const now = Date.now();
-        state.backpressureStartedAt ??= now;
-        if (
-          now - state.backpressureStartedAt >=
-          OUTBOUND_QUEUE_LIMITS.MAX_BACKPRESSURE_MS
-        ) {
-          terminateStalledTransport(
-            transport,
-            state,
-            "socket buffer stayed above the high watermark",
-          );
-          return;
+        } else {
+          gateOpen = true;
+          wake();
         }
-        scheduleDrainPoll(transport, state);
-        return;
-      }
-      state.backpressureStartedAt = null;
-
-      const frame = state.frames.shift();
-      if (!frame) return;
-      const buildStartedAt = PERF_ENABLED ? performance.now() : 0;
-      let built: ReturnType<OutboundFrame["build"]>;
-      try {
-        built = frame.build();
-      } catch (error) {
-        frame.onSendError?.(error);
-        frame.onDropped?.();
-        terminateStalledTransport(transport, state, "frame build failed");
-        return;
-      }
-      if (!built) continue;
-      const stringifyMs = PERF_ENABLED ? performance.now() - buildStartedAt : 0;
-      const sendStartedAt = PERF_ENABLED ? performance.now() : 0;
-      try {
-        transport.send(built.payload);
-      } catch (error) {
-        frame.onSendError?.(error);
-        frame.onDropped?.();
-        terminateStalledTransport(transport, state, "socket write failed");
-        return;
-      }
-      const bufferedAfter = transport.bufferedAmount;
-      if (PERF_ENABLED) {
-        recordWirePerfSample(built.perfKey, {
-          bytes: Buffer.byteLength(built.payload),
-          stringifyMs,
-          sendMs: performance.now() - sendStartedAt,
-          bufferedBefore: buffered,
-          bufferedAfter,
-        });
-      }
-      built.onSent?.();
-      if (
-        bufferedAfter >= OUTBOUND_QUEUE_LIMITS.KILL_THRESHOLD_BUFFERED_BYTES
-      ) {
-        terminateStalledTransport(
-          transport,
-          state,
-          "socket buffer exceeded kill threshold",
-        );
-        return;
-      }
-      if (
-        state.frames.length > 0 &&
-        bufferedAfter >= OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES
-      ) {
-        state.backpressureStartedAt ??= Date.now();
-        scheduleDrainPoll(transport, state);
-        return;
-      }
-    }
-    state.backpressureStartedAt = null;
-  } finally {
-    state.draining = false;
+      });
+    writer.drain();
   }
+  return {
+    accepted: admitted && state !== "dropped",
+    sent: state === "sent",
+    settlement,
+    cancel: entry.drop,
+    ...(!admitted && !writer.killed
+      ? {
+          writable: () => !writer.killed && writer.queue.fits(entry),
+          onCredit: (wake: () => void) => writer.queue.onCredit(entry, wake),
+        }
+      : {}),
+  };
 }
 
-export function getOutboundQueueStats(transport: ListenerTransport): {
-  queuedFrames: number;
-  killed: boolean;
-} {
-  const state = queueByTransport.get(transport);
+export function getOutboundQueueStats(transport: ListenerTransport) {
+  const writer = writers.get(transport);
   return {
-    queuedFrames: state?.frames.length ?? 0,
-    killed: state?.killed ?? false,
+    queuedFrames: writer?.queue.count ?? 0,
+    queuedBytes: writer?.queue.bytes ?? 0,
+    killed: writer?.killed ?? false,
   };
 }
 
 export function closeOutboundTransportQueue(
   transport: ListenerTransport,
 ): void {
-  const state = queueByTransport.get(transport);
-  if (!state) return;
-  if (state.pollTimer) {
-    clearTimeout(state.pollTimer);
-    state.pollTimer = null;
-  }
-  for (const frame of state.frames.splice(0)) frame.onDropped?.();
-  if (!state.killed) queueByTransport.delete(transport);
+  writers.get(transport)?.close();
 }
 
 const PERF_FLUSH_INTERVAL_MS = 1_000;
@@ -468,9 +477,3 @@ function flushWirePerfTelemetry(): void {
   wirePerfBuckets.clear();
   wirePerfWindowStartedAt = 0;
 }
-
-export const __outboundWireTestUtils = {
-  clearTransportQueue(transport: ListenerTransport): void {
-    queueByTransport.delete(transport);
-  },
-};

@@ -16,8 +16,15 @@ import {
   getStoredClientPreferences,
   normalizeClientPreferences,
 } from "@/tools/client-preferences";
+import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
 import { debugWarn } from "@/utils/debug";
 import { getListenerBlockedReason } from "@/websocket/helpers/listener-queue-adapter";
+import {
+  markQueuedInputDispositionsStarted,
+  ordinaryInputIdentity,
+} from "@/websocket/listener/input-disposition";
+import { dispositionKey } from "@/websocket/listener/input-disposition-schema";
+import type { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
 import {
   getOrCreateProcessTransport,
   getSubscribedListenerConnections,
@@ -27,8 +34,8 @@ import { getInboundClientMessageIds } from "./inbound-queue";
 import {
   emitDequeuedUserMessage,
   emitLoopStatusUpdate,
-  emitQueueUpdate,
 } from "./protocol-outbound";
+import { emitQueueUpdate } from "./queue-update-outbound";
 import {
   emitListenerStatus,
   evictConversationRuntimeIfIdle,
@@ -45,6 +52,29 @@ import type {
   StartListenerOptions,
 } from "./types";
 
+export function itemIdentities(
+  runtime: ConversationRuntime,
+  items: readonly QueueItem[],
+) {
+  return items.flatMap((item) => {
+    const identities = runtime.queuedMessagesByItemId.get(
+      item.id,
+    )?.durableInputIdentities;
+    if (identities?.length) return [...identities];
+    const fallback = ordinaryInputIdentity(item.clientMessageId);
+    return fallback ? [fallback] : [];
+  });
+}
+export function queueRemovalTransition(
+  item: QueueItem,
+  disposition: QueueRemovalTransition["disposition"],
+): QueueRemovalTransition {
+  return {
+    client_message_id: item.clientMessageId ?? `cm-${item.id}`,
+    disposition,
+    source: item.source,
+  };
+}
 export function getQueueItemScope(item?: QueueItem | null): {
   agent_id?: string;
   conversation_id?: string;
@@ -229,13 +259,10 @@ export function shouldQueueInboundMessage(parsed: IncomingMessage): boolean {
   return parsed.messages.some((payload) => "content" in payload);
 }
 
-export function consumeQueuedTurn(
+function selectQueuedItems(
   runtime: ConversationRuntime,
   options?: { continuation?: boolean },
-): {
-  dequeuedBatch: DequeuedBatch;
-  queuedTurn: IncomingMessage;
-} | null {
+) {
   const queuedItems = runtime.queueRuntime.peekReady();
   const firstQueuedItem = queuedItems[0];
   if (!firstQueuedItem) {
@@ -332,7 +359,18 @@ export function consumeQueuedTurn(
     return null;
   }
 
-  const dequeuedBatch = runtime.queueRuntime.consumeItems(queueLen);
+  return {
+    items: queuedItems.slice(0, queueLen),
+    imageFailureMode: batchImageFailureMode ?? undefined,
+  };
+}
+
+type Selection = NonNullable<ReturnType<typeof selectQueuedItems>>;
+
+function consumeSelection(runtime: ConversationRuntime, selection: Selection) {
+  const dequeuedBatch = runtime.queueRuntime.consumeItems(
+    selection.items.length,
+  );
   if (!dequeuedBatch) {
     return null;
   }
@@ -360,7 +398,7 @@ export function consumeQueuedTurn(
   const queuedTurn = buildQueuedTurnMessage(
     runtime,
     dequeuedBatch,
-    batchImageFailureMode ?? undefined,
+    selection.imageFailureMode,
   );
   if (!queuedTurn) {
     return null;
@@ -380,6 +418,69 @@ export function consumeQueuedTurn(
   return {
     dequeuedBatch,
     queuedTurn,
+  };
+}
+
+export function consumeQueuedTurn(
+  runtime: ConversationRuntime,
+  options?: { continuation?: boolean },
+) {
+  const selection = selectQueuedItems(runtime, options);
+  return selection ? consumeSelection(runtime, selection) : null;
+}
+
+const pendingDequeues = new WeakMap<JournalInputLedger, Set<string>>();
+
+export async function prepareCommittedQueuedTurn(
+  runtime: ConversationRuntime,
+  options?: { continuation?: boolean },
+) {
+  const journal = runtime.listener.acceptedInputDispositionLedger.journal;
+  if (!journal) throw new Error("Missing listener journal");
+  const selection = selectQueuedItems(runtime, options);
+  const pending = pendingDequeues.get(journal) ?? new Set<string>();
+  if (!selection || pending.has(runtime.key)) return () => null;
+  const lease = runtime.turnLifecycle.currentLease;
+  const identities = itemIdentities(runtime, selection.items);
+  if (!markQueuedInputDispositionsStarted(runtime, identities))
+    return () => null;
+  const claimed = new Map<string, number | undefined>();
+  for (const identity of identities) {
+    const key = dispositionKey(runtime.key, identity);
+    const entry =
+      runtime.listener.acceptedInputDispositionLedger.entries.get(key);
+    claimed.set(key, entry?.generation);
+  }
+  pendingDequeues.set(journal, pending);
+  pending.add(runtime.key);
+  const store = journal.store;
+  try {
+    await store.durable(store.scopeTicket(runtime.key));
+  } catch (error) {
+    pending.delete(runtime.key);
+    throw error;
+  }
+  let settled = false;
+  return (current = true) => {
+    if (settled) return null;
+    settled = true;
+    pending.delete(runtime.key);
+    if (
+      current &&
+      !runtime.listener.intentionallyClosed &&
+      !lease?.signal.aborted &&
+      runtime.listener.conversationRuntimes.get(runtime.key) === runtime &&
+      runtime.turnLifecycle.currentLease === lease &&
+      journal.ownsQueuedInputs(claimed)
+    ) {
+      const ready = runtime.queueRuntime.peekReady();
+      if (selection.items.every((item, i) => item === ready[i])) {
+        const batch = consumeSelection(runtime, selection);
+        if (batch) return batch;
+      }
+    }
+    journal.returnQueuedInputs(runtime.key, claimed);
+    return null;
   };
 }
 
@@ -532,7 +633,10 @@ async function drainQueuedMessages(
         return;
       }
 
-      const consumedQueuedTurn = consumeQueuedTurn(runtime);
+      const consumedQueuedTurn = runtime.listener.acceptedInputDispositionLedger
+        ?.journal
+        ? (await prepareCommittedQueuedTurn(runtime))()
+        : consumeQueuedTurn(runtime);
       if (!consumedQueuedTurn) {
         return;
       }

@@ -65,6 +65,7 @@ import { autoBackgroundRemoteExternalTool } from "@/tools/remote-external-tool-b
 import * as contextRetention from "@/tools/tool-context-retention";
 import { getToolExecutionError } from "@/tools/tool-execution-policy";
 import { trackToolOutcome } from "@/tools/tool-outcome-telemetry";
+import { dispatch } from "./impl/dispatch";
 
 export type {
   ClientTool,
@@ -114,7 +115,7 @@ import {
   resolvedModelForm,
 } from "./subagent-tool-policy";
 import {
-  injectSubagentsIntoDispatchDescription,
+  injectSubagentsIntoAgentDescription,
   resolveBackendSpecificToolAssets,
 } from "./task-tool-assets";
 import { TOOL_DEFINITIONS, type ToolName } from "./tool-definitions";
@@ -135,11 +136,11 @@ const SCOPED_BACKGROUND_TOOLS = new Set([
   "Monitor",
   "Workflow",
   "CodeMode",
-  "Dispatch",
+  "Agent",
 ]);
 const TOOL_CALL_ID_TOOLS = new Set([
-  "Task",
-  "Dispatch",
+  "Handoff",
+  "Agent",
   "Skill",
   "Monitor",
   "WatchPR",
@@ -169,7 +170,7 @@ function filterBuiltInToolNamesByClientAllowlist(
     return toolNames;
   }
 
-  const allowSet = new Set(clientToolAllowlist);
+  const allowSet = new Set(clientToolAllowlist.map(getInternalToolName));
   return toolNames.filter((toolName) =>
     matchesClientToolAllowlistEntry(
       allowSet,
@@ -237,7 +238,7 @@ function filterToolRegistryByClientAllowlist(
     return new Map(registry);
   }
 
-  const allowSet = new Set(clientToolAllowlist);
+  const allowSet = new Set(clientToolAllowlist.map(getInternalToolName));
   return new Map(
     Array.from(registry.entries()).filter(([internalName]) =>
       matchesClientToolAllowlistEntry(
@@ -1059,13 +1060,10 @@ async function buildToolRegistry(
     );
     let { description } = resolvedAssets;
     const { inputSchema } = resolvedAssets;
-    if (internalName === "Dispatch") {
+    if (internalName === "Agent") {
       const subagents =
         await getModelFacingSubagentDescriptors(workingDirectory);
-      description = injectSubagentsIntoDispatchDescription(
-        description,
-        subagents,
-      );
+      description = injectSubagentsIntoAgentDescription(description, subagents);
     }
 
     const toolSchema: ToolSchema = {
@@ -2039,7 +2037,7 @@ async function executeToolInner(
       if (
         parentScope &&
         (STREAMING_SHELL_TOOLS.has(internalName) ||
-          ["Task", "Dispatch", "Skill", "CodeMode"].includes(internalName))
+          ["Handoff", "Agent", "Skill", "CodeMode"].includes(internalName))
       ) {
         enhancedArgs = { ...enhancedArgs, parentScope };
       }
@@ -2059,9 +2057,11 @@ async function executeToolInner(
         };
       }
 
-      const result = await tool
-        .fn(enhancedArgs)
-        .finally(() => outputStreamer?.flush());
+      const execute =
+        name === "Dispatch" || name === "dispatch" ? dispatch : tool.fn;
+      const result = await execute(enhancedArgs).finally(() =>
+        outputStreamer?.flush(),
+      );
       const duration = Date.now() - startTime;
 
       if (options?.onFileWrite && FILE_MUTATING_TOOLS.has(internalName)) {

@@ -1,4 +1,5 @@
 import { execFile, execFileSync } from "node:child_process";
+import { readFile } from "node:fs/promises";
 import { basename } from "node:path";
 import { promisify } from "node:util";
 
@@ -59,6 +60,25 @@ export async function getProcessStartTime(pid: number): Promise<string | null> {
     });
     const started = stdout.trim();
     return started.length > 0 ? started : null;
+  } catch {
+    return null;
+  }
+}
+
+export function parseLinuxProcessStart(stat: string): string | null {
+  const end = stat.lastIndexOf(")");
+  if (end < 0) return null;
+  const ticks = stat.slice(end + 2).split(" ")[19];
+  return ticks && /^\d+$/.test(ticks) ? ticks : null;
+}
+
+export async function getDurableProcessStart(
+  pid: number,
+): Promise<string | null> {
+  if (process.platform !== "linux") return getProcessStartTime(pid);
+  if (!Number.isSafeInteger(pid) || pid <= 0) return null;
+  try {
+    return parseLinuxProcessStart(await readFile(`/proc/${pid}/stat`, "utf8"));
   } catch {
     return null;
   }

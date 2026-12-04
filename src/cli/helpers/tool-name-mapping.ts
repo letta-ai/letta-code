@@ -1,3 +1,5 @@
+import { subagentToolName } from "@/utils/subagent-tool-names";
+
 const MEMORY_TOOL_NAMES = new Set(["memory", "memory_apply_patch"]);
 
 export function getDisplayToolName(rawName: string): string {
@@ -45,14 +47,7 @@ export function getDisplayToolName(rawName: string): string {
 }
 
 export function isTaskTool(name: string): boolean {
-  return (
-    name === "Dispatch" ||
-    name === "dispatch" ||
-    name === "Task" ||
-    name === "task" ||
-    name === "Agent" ||
-    name === "agent"
-  );
+  return subagentToolName(name) !== undefined;
 }
 
 export function isWorkflowTool(name: string): boolean {

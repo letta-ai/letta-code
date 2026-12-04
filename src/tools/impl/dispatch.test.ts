@@ -7,89 +7,137 @@ import {
   registerSubagentAbortHook,
   updateSubagent,
 } from "@/agent/subagent-state";
-import { prepareToolExecutionContextForSpecificTools } from "@/tools/manager";
-import DispatchSchema from "@/tools/schemas/Dispatch.json";
-import { buildTaskSchema } from "@/tools/tool-definitions";
-import { dispatch } from "./dispatch";
+import {
+  executeTool,
+  prepareToolExecutionContextForSpecificTools,
+} from "@/tools/manager";
+import AgentSchema from "@/tools/schemas/Agent.json";
+import { buildHandoffSchema } from "@/tools/tool-definitions";
 import {
   appendToOutputFile,
   backgroundTasks,
   clearBackgroundTaskCleanup,
 } from "./process_manager";
-import { spawnBackgroundSubagentTask, task } from "./task";
+import { agent, handoff } from "./subagent-tools";
+import { spawnBackgroundSubagentTask } from "./task";
 import { recordTaskProgressText } from "./task-transcript";
 
-test("allows a title-only Dispatch and requires a prompt and harness for Agent", () => {
+test("validates the local Agent and external Handoff schema boundaries", () => {
   const ajv = new Ajv();
-  const validateDispatch = ajv.compile(DispatchSchema);
-  expect(validateDispatch({ description: "Find a number" })).toBe(true);
+  const validateAgent = ajv.compile(AgentSchema);
+  expect(validateAgent({ description: "Find a number" })).toBe(true);
   for (const args of [
     { harness: "letta" },
     { computer: "cloud" },
-    { timeout_seconds: 60 },
+    { cloud: {} },
+    { mcp: { inherit: false } },
+    { timeout_seconds: 120 },
   ]) {
-    expect(validateDispatch({ description: "Find a number", ...args })).toBe(
+    expect(validateAgent({ description: "Find a number", ...args })).toBe(
       false,
     );
   }
-  const validateAgent = ajv.compile(buildTaskSchema({}));
+
+  const validateHandoff = ajv.compile(buildHandoffSchema({}));
   const assignment = {
     description: "Update docs",
     prompt: "Update the install instructions and verify the command.",
   };
-  expect(validateAgent(assignment)).toBe(false);
+  expect(validateHandoff(assignment)).toBe(false);
   expect(
-    validateAgent({ description: assignment.description, harness: "letta" }),
+    validateHandoff({ description: assignment.description, harness: "codex" }),
   ).toBe(false);
-  expect(validateAgent({ ...assignment, harness: "letta" })).toBe(true);
+  expect(validateHandoff({ ...assignment, harness: "letta" })).toBe(false);
+  expect(validateHandoff({ ...assignment, harness: "codex" })).toBe(true);
 });
 
-test("exposes presets only on Dispatch and respects tool allowlists", async () => {
-  const { clientTools } = await prepareToolExecutionContextForSpecificTools([
-    "Task",
-    "Dispatch",
-  ]);
-  expect(
-    clientTools.find((tool) => tool.name === "Dispatch")?.description,
-  ).toContain("## Available Agents");
+test("keeps legacy aliases callable without advertising them or widening an allowlist", async () => {
+  const { clientTools, contextId } =
+    await prepareToolExecutionContextForSpecificTools(["Task", "Dispatch"]);
+  expect(clientTools.map((tool) => tool.name)).toEqual(["Handoff", "Agent"]);
   expect(
     clientTools.find((tool) => tool.name === "Agent")?.description,
+  ).toContain("## Available Agents");
+  expect(
+    clientTools.find((tool) => tool.name === "Handoff")?.description,
   ).not.toContain("## Available Agents");
+
   const scoped = await prepareToolExecutionContextForSpecificTools(
-    ["Task", "Dispatch"],
+    ["Handoff", "Agent"],
     { clientToolAllowlist: ["Dispatch"] },
   );
-  expect(scoped.clientTools.map((tool) => tool.name)).toEqual(["Dispatch"]);
+  expect(scoped.clientTools.map((tool) => tool.name)).toEqual(["Agent"]);
+  expect(
+    await executeTool(
+      "Dispatch",
+      { description: "Search", timeout_seconds: 60 },
+      {
+        toolContextId: contextId,
+      },
+    ),
+  ).toMatchObject({
+    status: "error",
+    toolReturn: expect.stringContaining("timeout_seconds"),
+  });
+  expect(
+    await executeTool(
+      "Task",
+      { description: "Search", prompt: "Search", harness: "letta" },
+      {
+        toolContextId: contextId,
+      },
+    ),
+  ).toMatchObject({
+    status: "error",
+    toolReturn: expect.stringContaining("Handoff requires an external harness"),
+  });
+  expect(
+    await executeTool(
+      "Task",
+      { description: "Search", prompt: "Search", harness: "codex" },
+      {
+        toolContextId: scoped.contextId,
+      },
+    ),
+  ).toMatchObject({
+    status: "error",
+    toolReturn: expect.stringContaining("not found"),
+  });
 });
 
-test("validates Dispatch arguments while external-only Agent policy is active", async () => {
+test("rejects cross-tool arguments at execution even with the legacy flag set", async () => {
   const flag = "LETTA_EXTERNAL_AGENT_HARNESS_ONLY";
   const before = process.env[flag];
   process.env[flag] = "1";
   try {
-    expect(
-      await dispatch({ description: "Search", timeout_seconds: 60 }),
-    ).toMatchObject({
+    const assignment = { description: "Search" };
+    for (const args of [
+      { computer: "cloud" },
+      { harness: "codex" },
+      { timeout_seconds: 120 },
+    ]) {
+      expect(await agent({ ...assignment, ...args })).toMatchObject({
+        status: "error",
+        content: expect.stringContaining("Unsupported Agent argument"),
+      });
+    }
+    expect(await agent({ ...assignment, fork_context: false })).toMatchObject({
       status: "error",
-      content: expect.stringContaining("timeout_seconds"),
+      content: expect.stringContaining("prompt is required unless"),
     });
-    expect(
-      await dispatch({ description: "Search", computer: "cloud" }),
-    ).toMatchObject({
-      status: "error",
-      content: expect.stringContaining("unsupported Dispatch argument"),
-    });
-    expect(
-      await dispatch({ description: "Search", fork_context: false }),
-    ).toMatchObject({
+    expect(await handoff({ ...assignment, harness: "codex" })).toMatchObject({
       status: "error",
       content: expect.stringContaining("prompt is required"),
     });
     expect(
-      await task({ description: "Search", subagent_type: "recall" }),
+      await handoff({
+        ...assignment,
+        harness: "codex",
+        subagent_type: "recall",
+      }),
     ).toMatchObject({
       status: "error",
-      content: expect.stringContaining("Agent requires an external harness"),
+      content: expect.stringContaining("Unsupported Handoff argument"),
     });
   } finally {
     if (before === undefined) delete process.env[flag];
@@ -97,13 +145,13 @@ test("validates Dispatch arguments while external-only Agent policy is active", 
   }
 });
 
-test("Dispatch respects the all-workers local placement guardrail", async () => {
+test("Agent respects the all-workers local placement guardrail", async () => {
   const key = "LETTA_FORBID_LOCAL_SUBAGENTS";
   const previous = process.env[key];
   try {
     process.env[key] = "all";
     expect(
-      await dispatch({ description: "Search", prompt: "Search" }),
+      await agent({ description: "Search", prompt: "Search" }),
     ).toMatchObject({
       status: "error",
       content: expect.stringContaining("requires local subagent launches"),
