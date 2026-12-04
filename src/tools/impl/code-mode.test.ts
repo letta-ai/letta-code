@@ -8,6 +8,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { clearAllSubagents } from "@/agent/subagent-state";
 import { configureBackendMode, getBackend } from "@/backend";
@@ -18,6 +19,7 @@ import {
 } from "@/mods/permission-registry";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
+import { enableListenerExternalToolBackground } from "@/tools/external-tool-background-eligibility";
 import { __resetClaudeSessionsForTests } from "@/tools/impl/claude-stream-session";
 import {
   clearCapturedToolExecutionContexts,
@@ -39,6 +41,7 @@ import {
 } from "@/utils/secrets-store";
 import { killBackgroundProcess } from "./kill-bash";
 import { backgroundProcesses, backgroundTasks } from "./process_manager";
+import { task_stop } from "./task-stop";
 
 const originalHome = process.env.HOME;
 const originalLocalDir = process.env.LETTA_LOCAL_BACKEND_DIR;
@@ -362,6 +365,72 @@ test("a script still running after the foreground wait yields, and TaskStop abor
   expect(killBackgroundProcess(taskId as string)).toBe(true);
   await new Promise((resolve) => setTimeout(resolve, 50));
   expect(backgroundProcesses.has(taskId as string)).toBe(false);
+  expect(queued).toHaveLength(0);
+});
+
+test("slow nested tools return their result to the script and cancel with TaskStop", async () => {
+  let waitingForAbort = false;
+  let cancelled = false;
+  registerExternalTools([
+    enableListenerExternalToolBackground(
+      {
+        name: "fetch_thread",
+        description: "Fetch a thread",
+        parameters: {},
+        autoBackground: true,
+        supportsCancellation: true,
+      },
+      {
+        yieldMs: 1,
+        createNotificationGuard: () => ({
+          isCurrent: () => true,
+          waitUntilCurrent: async () => true,
+        }),
+      },
+    ),
+  ]);
+  setExternalToolExecutor(async (_id, _name, input, context) => {
+    if (input.waitForAbort) {
+      waitingForAbort = true;
+      try {
+        await delay(1_000, undefined, { signal: context?.signal });
+      } catch {
+        cancelled = true;
+        return { content: [], isError: true, cancellation: "cancelled" };
+      }
+    } else {
+      await delay(25);
+    }
+    return {
+      content: [{ type: "text", text: '{"value":42}' }],
+      isError: false,
+    };
+  });
+
+  const completed = await run(
+    "return JSON.parse(await tools.fetch_thread({}));",
+  );
+  expect(completed.status).toBe("success");
+  expect(JSON.parse(String(completed.toolReturn)).result).toEqual({
+    value: 42,
+  });
+
+  const launch = await run(
+    "return await tools.fetch_thread({ waitForAbort: true });",
+    "unrestricted",
+    undefined,
+    "default",
+    { run_in_background: true },
+  );
+  const taskId = String(launch.toolReturn).match(
+    /with ID: (code_mode_\S+)/,
+  )?.[1];
+  if (!taskId)
+    throw new Error(`Missing CodeMode task ID: ${launch.toolReturn}`);
+  await waitFor(() => waitingForAbort);
+  await delay(25);
+  expect(await task_stop({ task_id: taskId })).toMatchObject({ killed: true });
+  await waitFor(() => cancelled);
   expect(queued).toHaveLength(0);
 });
 
