@@ -80,15 +80,20 @@ export class InputJournalCodec {
   private bodies = new WeakMap<DurableQueuedInput, Body>();
   constructor(private values: JournalValues) {}
 
-  async prepare(payload: DurableQueuedInput): Promise<void> {
+  async prepare(
+    payload: DurableQueuedInput,
+    retain = false,
+  ): Promise<StateValue> {
     const overhead = bodySize(0, payload.incoming.terminalConsumerIds);
     const value = await this.values.prepareJson(
       immutableBody(payload),
       MAX_DURABLE_QUEUED_INPUT_BYTES - overhead,
+      retain,
     );
     const size =
       typeof value === "string" ? Buffer.byteLength(value) : value.bytes;
     this.bodies.set(payload, { value, size });
+    return value;
   }
 
   draft(entry: AcceptedInputDispositionEntry): AcceptedInputDispositionEntry {

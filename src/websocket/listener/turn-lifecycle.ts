@@ -93,10 +93,15 @@ export class TurnLifecycle {
   readonly #toolContextIds = new Set<string>();
   readonly #createId: () => string;
   #state: TurnState = IDLE_STATE;
+  #activityRevision = 0;
   #lastStopReason: StopReasonType | null = null;
 
   constructor(createId: () => string = () => crypto.randomUUID()) {
     this.#createId = createId;
+  }
+
+  get activityRevision(): number {
+    return this.#activityRevision;
   }
 
   get kind(): TurnState["kind"] {
@@ -189,6 +194,7 @@ export class TurnLifecycle {
       id: this.#createId(),
       signal: abortController.signal,
     });
+    this.#activityRevision++;
     this.#state = {
       kind: "active",
       origin: options.origin,
@@ -423,6 +429,7 @@ export class TurnLifecycle {
   }
 
   reset(stopReason: StopReasonType = "cancelled"): TurnFinishTransition {
+    this.#activityRevision++;
     const state = this.#state;
     if (state.kind === "active" || state.kind === "cancelling") {
       if (!state.abortController.signal.aborted) {

@@ -19,11 +19,15 @@ const REGISTRATION_OPTIONS = new Set([
 function printServerHelp(): void {
   console.log(`Usage:
   letta server [remote options]
+  letta server --export-listener-state
   letta server --listen [url] [App Server options]
   letta server --listen [url] --computer-name <name> [--org <id>] [App Server options]
 
 Run the local agent server as a remote computer, with messaging channels, or as an App Server.
 With --listen plus --computer-name, --org or --token, the App Server also registers this machine as a computer, so Cloud delivers its conversations' queued messages here.
+
+State maintenance:
+  --export-listener-state  Export the stopped listener journal to legacy files for rollback
 
 Remote computer options:
   --computer-name <name>  Friendly name for this computer (uses hostname if not provided)
@@ -150,6 +154,31 @@ export async function runServerSubcommand(argv: string[]): Promise<number> {
   ) {
     printServerHelp();
     return 0;
+  }
+
+  if (argv.includes("--export-listener-state")) {
+    try {
+      if (argv.length !== 1)
+        throw new Error("--export-listener-state must run alone");
+      const { settingsManager } = await import("@/settings-manager");
+      const { getServerUrl } = await import("@/backend/api/server-url");
+      const { resolveGlobalConfigDir } = await import("@/utils/settings-path");
+      const { getCronFilePath } = await import("@/cron/cron-task-data");
+      const { exportListenerState } = await import(
+        "@/websocket/listener/state/legacy-export"
+      );
+      await settingsManager.initialize();
+      const result = await exportListenerState({
+        configRoot: resolveGlobalConfigDir(),
+        serverUrl: getServerUrl(),
+        cronPath: getCronFilePath(),
+      });
+      console.log(JSON.stringify(result));
+      return 0;
+    } catch (error) {
+      console.error(error instanceof Error ? error.message : error);
+      return 1;
+    }
   }
 
   let command: ServerCommand;

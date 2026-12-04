@@ -67,7 +67,7 @@ export function createConnectionTurnProcessor(
       scopedRuntime.dequeuedInputIdentitiesByBatchId.delete(
         dequeuedBatch.batchId,
       );
-      scheduleDurableQueueRestore(runtime, false);
+      scheduleDurableQueueRestore(runtime, false, scopedRuntime);
       return;
     }
     await handleIncomingMessage(

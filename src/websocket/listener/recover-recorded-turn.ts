@@ -1,51 +1,33 @@
-import { getResumeDataFromBackend } from "@/agent/check-approval";
 import { getBackend } from "@/backend";
-import { getTeleportStatus } from "@/backend/api/environments";
-import type { StopReasonType } from "@/types/protocol_v2";
 import { debugWarn } from "@/utils/debug";
-import { holdJournalExecutor } from "@/websocket/listener/state/journal-executors";
-import { getOrCreateProcessTransport } from "./connection";
+import type {
+  RecordedRecovery,
+  RecoveryDependencies,
+} from "@/websocket/listener/recorded-recovery-context";
+import { recoverPendingCompletion } from "@/websocket/listener/recover-pending-completion";
+import { recoverRunOutcome } from "@/websocket/listener/recover-run-outcome";
+import { recoverTeleportRecord } from "@/websocket/listener/recover-teleport-record";
+import { runJournalExecutor } from "@/websocket/listener/state/journal-executors";
+import { recoverPendingSend } from "@/websocket/listener/state/pending-turn-send";
+import { prepareScopeRead } from "@/websocket/listener/state/scoped-journal-read";
+import { usesDurableTurns } from "@/websocket/listener/state/turn-directories";
+import { journalTurnScope } from "@/websocket/listener/state/turn-scope";
 import {
   getOrCreateScopedRuntime,
   promotePreparedInputTerminals,
 } from "./conversation-runtime";
-import { setConversationWorkingDirectory } from "./cwd";
-import { loadDurableQueuedInputEntries } from "./input-disposition";
 import { hasCompletedInputTerminalRevision } from "./input-terminal-evidence";
 import { hasPreparedInputTerminalRevision } from "./input-terminal-journal";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
-import { prepareRecordedContinuation } from "./recorded-continuation";
 import {
-  resolveRecordedRunId,
-  retireMissingRun,
-} from "./recorded-run-resolution";
-import {
-  hasCompletedTeleportInput,
-  hasRecordedTerminalEvidence,
-  prepareRecordedInputTerminal,
-} from "./recorded-turn-terminal";
-import {
-  markRecoveryClaimCompletionPending,
-  retireAcknowledgedRecoveryClaim,
-} from "./recovery-claim-completion";
-import { createStoreBoundRecoveryEvidenceWriter } from "./recovery-evidence";
-import {
-  acquireRecoveryClaim,
   canRecoverConversation,
-  type RecoveryClaim,
   recoveryRefusalCount,
   recoveryRetryDelay,
-  resolveRecoveryEligibility,
 } from "./recovery-ownership";
 import { getActiveRuntime, getConversationRuntimeKey } from "./runtime";
 import { runScopedRecovery, visitRecoveryScopes } from "./scoped-recovery";
-import { retireReadyTeleportRecord } from "./teleport-ready-cleanup";
-import { retireTeleportTerminalProof } from "./teleport-terminal-transfer";
-import { handleIncomingMessage } from "./turn";
 import { createTurnFinishedStore } from "./turn-finished-replay";
-import type { TurnLease } from "./turn-lifecycle";
 import type { ListenerRuntime } from "./types";
-
 export function scheduleRecordedTurnRecovery(
   listener: ListenerRuntime,
   recover = recoverRecordedTurns,
@@ -86,29 +68,12 @@ const retryTimers = new WeakMap<
   ListenerRuntime,
   ReturnType<typeof setTimeout>
 >();
-type RecoveryDependencies = Partial<{
-  store: ReturnType<typeof createInterruptedTurnStore>;
-  backend: ReturnType<typeof getBackend>;
-  resume: typeof getResumeDataFromBackend;
-  canRecover: typeof canRecoverConversation;
-  acquireClaim: typeof acquireRecoveryClaim;
-  processTurn: typeof handleIncomingMessage;
-  setCwd: typeof setConversationWorkingDirectory;
-  teleportStatus: typeof getTeleportStatus;
-  terminalStore: ReturnType<typeof createTurnFinishedStore>;
-  retryDelayMs: number;
-}>;
-
 export async function recoverRecordedTurns(
   listener: ListenerRuntime,
   deps: RecoveryDependencies = {},
   scope?: { agentId: string | null; conversationId: string },
 ): Promise<void> {
-  if (
-    !listener.connectionId?.startsWith("conn-") ||
-    listener.intentionallyClosed
-  )
-    return;
+  if (!usesDurableTurns(listener) || listener.intentionallyClosed) return;
   const generation = listener.connectionGeneration;
   if (
     !scope &&
@@ -147,15 +112,24 @@ export async function recoverRecordedTurns(
           !agentId
         )
           return null;
+        const readable = prepareScopeRead(listener, target, true);
+        if (readable) await readable;
+        if (
+          listener.connectionGeneration !== generation ||
+          listener.intentionallyClosed
+        )
+          return null;
         const record = store.read(agentId, conversationId);
         if (!record) return null;
-        const release = holdJournalExecutor(listener);
-        let deferred: boolean;
-        try {
-          deferred = await recoverRecord(record);
-        } finally {
-          release?.();
-        }
+        const deferred = await runJournalExecutor(listener, () =>
+          recoverRecord(record),
+        );
+        if (
+          !deferred &&
+          listener.connectionGeneration === generation &&
+          !store.read(agentId, conversationId)
+        )
+          listener.scheduleRestoredQueuePumps?.(key);
         return deferred && listener.connectionGeneration === generation
           ? recoveryRetryDelay(listener, key, deps.retryDelayMs ?? 5000)
           : null;
@@ -233,12 +207,23 @@ export async function recoverRecordedTurns(
               lineageId: runningCompletion.lineageId,
             }
           : undefined;
-      const unchanged = () =>
+      const recordKey = journalTurnScope(record.agentId, record.conversationId);
+      const original = store.journal?.state.read("turns", recordKey);
+      const activity = runtime.turnLifecycle.activityRevision;
+      const scopeCurrent = () =>
         runtime.turnLifecycle.kind === "idle" &&
         !listener.intentionallyClosed &&
         listener.connectionGeneration === generation &&
-        store.read(record.agentId, record.conversationId)?.revision ===
-          record.revision &&
+        (!store.journal ||
+          (store.journal.state.lease.isHeld &&
+            listener.conversationRuntimes.get(runtime.key) === runtime &&
+            runtime.turnLifecycle.activityRevision === activity));
+      const unchanged = () =>
+        scopeCurrent() &&
+        (original
+          ? store.journal?.state.read("turns", recordKey) === original
+          : store.read(record.agentId, record.conversationId)?.revision ===
+            record.revision) &&
         (recoverySnapshot === null ||
           store.readRecoverySnapshot(
             record.agentId,
@@ -248,684 +233,66 @@ export async function recoverRecordedTurns(
       if (runtime.turnLifecycle.kind !== "idle") {
         return true;
       }
-      if (!(await canRecover(runtime))) {
+      if (!(await canRecover(runtime)) || !unchanged()) {
         return true;
       }
-      let recoveryClaim: RecoveryClaim | null | undefined;
-      let continuationStarted = false;
-      let continuationLease: TurnLease | undefined;
-      try {
-        if (record.recoveryClaimCompletion?.state === "pending") {
-          const eligibility = await resolveRecoveryEligibility(
-            runtime,
-            deps.canRecover,
-          );
-          if (eligibility !== "owned") {
-            return true;
-          }
-          if (!unchanged()) {
-            return true;
-          }
-          recoveryClaim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
-            runtime,
-            () =>
-              scheduleRecordedTurnRecovery(listener, () =>
-                recoverRecordedTurns(listener, deps),
-              ),
-          );
-          if (!recoveryClaim) {
-            return true;
-          }
-          if (!unchanged()) {
-            await recoveryClaim.release();
-            recoveryClaim = undefined;
-            return true;
-          }
-          if (!(await recoveryClaim.complete())) {
-            recoveryClaim.abandon();
-            recoveryClaim = undefined;
-            return true;
-          }
-          recoveryClaim = undefined;
-          const retirement = record.revision
-            ? retireAcknowledgedRecoveryClaim(store, {
-                agentId: record.agentId,
-                conversationId: record.conversationId,
-                lineageId: record.recoveryClaimCompletion.lineageId,
-                pendingRevision: record.revision,
-              })
-            : "failed";
-          if (retirement === "failed" || retirement === "preserved") {
-            deferred = true;
-          }
-          return deferred;
-        }
-        if (
-          runningCompletion?.state === "running" &&
-          runningCompletion.independentSuccessor &&
-          runningCompletion.effectRevision &&
-          hasRecordedTerminalEvidence(listener, terminalStore, {
-            agentId: record.agentId,
-            conversationId: record.conversationId,
-            runtimeKey: runtime.key,
-            identities:
-              runningCompletion.effectInputIdentities ??
-              record.durableInputIdentities,
-            revision: runningCompletion.effectRevision,
-            authorityRevision: recoverySnapshot?.revisionToken,
-            recoveryLineageId: runningCompletion.lineageId,
-          })
-        ) {
-          const eligibility = await resolveRecoveryEligibility(
-            runtime,
-            deps.canRecover,
-          );
-          if (eligibility !== "owned" || !unchanged()) {
-            return true;
-          }
-          recoveryClaim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
-            runtime,
-            () =>
-              scheduleRecordedTurnRecovery(listener, () =>
-                recoverRecordedTurns(listener, deps),
-              ),
-          );
-          if (!recoveryClaim?.owned || !unchanged()) {
-            await recoveryClaim?.release();
-            recoveryClaim = undefined;
-            return true;
-          }
-          const pendingCompletion = markRecoveryClaimCompletionPending(
-            store,
-            record,
-            recoverySnapshot?.revisionToken ?? record.revision,
-          );
+      const attempt: RecordedRecovery["attempt"] = {};
+      const retry = () =>
+        setImmediate(() => {
           if (
-            !pendingCompletion?.revision ||
-            !recoveryClaim.owned ||
-            !(await recoveryClaim.complete())
-          ) {
-            recoveryClaim.abandon();
-            recoveryClaim = undefined;
-            return true;
-          }
-          recoveryClaim = undefined;
-          const retirement = retireAcknowledgedRecoveryClaim(store, {
-            agentId: record.agentId,
-            conversationId: record.conversationId,
-            lineageId: runningCompletion.lineageId,
-            pendingRevision: pendingCompletion.revision,
-          });
-          if (retirement !== "removed" && retirement !== "stale") {
-            deferred = true;
-          }
-          return deferred;
-        }
-        const teleportId =
-          recoveryRecord.teleport?.teleportId ?? recoveryRecord.teleportId;
-        if (teleportId) {
-          const teleport = await (deps.teleportStatus ?? getTeleportStatus)(
-            record.agentId,
-            record.conversationId,
-            teleportId,
-          );
-          if (!unchanged()) {
-            return true;
-          }
-          if (teleport.status === "completed") {
-            if (runningCompletion?.independentSuccessor && record.revision) {
-              markRecoveryClaimCompletionPending(
-                store,
-                record,
-                recoverySnapshot?.revisionToken ?? record.revision,
-              );
-              return true;
-            }
-            if (!retireReadyTeleportRecord(store, record)) deferred = true;
-          } else if (teleport.status === "failed") {
-            const failureWasAdmitted =
-              loadDurableQueuedInputEntries(listener).some(
-                ({ disposition, payload }) =>
-                  (disposition === "queued" || disposition === "started") &&
-                  payload.scope.agentId === record.agentId &&
-                  payload.scope.conversationId === record.conversationId &&
-                  payload.identity.domain === "teleport" &&
-                  payload.identity.id === teleportId,
-              ) ||
-              hasCompletedTeleportInput(
-                listener,
-                getConversationRuntimeKey(
-                  record.agentId,
-                  record.conversationId,
-                ),
-                teleportId,
-              );
-            if (
-              failureWasAdmitted &&
-              runningCompletion?.independentSuccessor &&
-              record.revision
-            ) {
-              markRecoveryClaimCompletionPending(
-                store,
-                record,
-                recoverySnapshot?.revisionToken ?? record.revision,
-              );
-              return true;
-            }
-            if (
-              !failureWasAdmitted ||
-              !recoveryRecord.teleport ||
-              !record.revision
-            ) {
-              deferred = true;
-            } else if (
-              recoveryRecord.teleport.readyRevision === record.revision
-            ) {
-              if (!retireReadyTeleportRecord(store, record)) deferred = true;
-            } else {
-              try {
-                store.write(
-                  { ...record, teleportId: undefined, teleport: undefined },
-                  record.revision,
-                );
-              } catch {
-                deferred = true;
-              }
-            }
-          } else if (
-            recoveryRecord.teleport &&
-            !recoveryRecord.teleport.ready &&
-            record.revision
-          ) {
-            const teleportIntent = recoveryRecord.teleport;
-            const intentAuthority = teleportIntent.terminalAuthority;
-            if (
-              intentAuthority?.recoveryLineageId &&
-              (terminalAuthority?.lineageId !==
-                intentAuthority.recoveryLineageId ||
-                terminalAuthority.revisionToken !==
-                  intentAuthority.authorityRevision)
-            ) {
-              return true;
-            }
-            const eligibility = await resolveRecoveryEligibility(
-              runtime,
-              deps.canRecover,
-            );
-            if (eligibility !== "owned" || !unchanged()) {
-              return true;
-            }
-            recoveryClaim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
-              runtime,
-              () =>
-                scheduleRecordedTurnRecovery(listener, () =>
-                  recoverRecordedTurns(listener, deps),
-                ),
-            );
-            if (!recoveryClaim?.owned || !unchanged()) {
-              await recoveryClaim?.release();
-              recoveryClaim = undefined;
-              return true;
-            }
-            const terminalReady =
-              !teleportIntent.activeTurn ||
-              prepareRecordedInputTerminal(
-                listener,
-                terminalStore,
-                runtime,
-                recoveryRecord,
-                recoveryRecord.runId,
-                "end_turn",
-                terminalAuthority,
-              );
-            if (!terminalReady || !recoveryClaim.owned || !unchanged()) {
-              await recoveryClaim.release();
-              recoveryClaim = undefined;
-              return true;
-            }
-            try {
-              const committedRevision =
-                teleportIntent.committedRevision ??
-                teleportIntent.intentRevision ??
-                runningCompletion?.effectRevision ??
-                record.revision;
-              if (runningCompletion?.independentSuccessor) {
-                store.writeRecoveryLineageSnapshot({
-                  agentId: record.agentId,
-                  conversationId: record.conversationId,
-                  lineageId: runningCompletion.lineageId,
-                  update: {
-                    teleport: {
-                      ...teleportIntent,
-                      ready: true,
-                      committedRevision,
-                      preserveSuccessorWork: true,
-                    },
-                  },
-                });
-                retireTeleportTerminalProof(recoveryRecord, committedRevision);
-              } else {
-                const readyRecord = store.write(
-                  {
-                    ...record,
-                    teleport: {
-                      ...teleportIntent,
-                      ready: true,
-                      committedRevision,
-                      ...(record.revision !== committedRevision
-                        ? { preserveSuccessorWork: true }
-                        : {}),
-                    },
-                  },
-                  record.revision,
-                );
-                retireTeleportTerminalProof(readyRecord, committedRevision);
-              }
-            } catch {
-              deferred = true;
-            }
-            await recoveryClaim.release();
-            recoveryClaim = undefined;
-          } else {
-            deferred = true;
-          }
-          return deferred;
-        }
-        const backend = deps.backend ?? getBackend();
-        const agent = await backend.retrieveAgent(record.agentId);
-        let pending = (
-          await (deps.resume ?? getResumeDataFromBackend)(
-            agent,
-            record.conversationId,
-            { includeMessageHistory: false, throwOnReadError: true },
+            getActiveRuntime() === listener &&
+            !listener.intentionallyClosed &&
+            listener.connectionGeneration === generation
           )
-        ).pendingApprovals;
-        if (!unchanged()) {
-          return true;
-        }
-        const resolution = await resolveRecordedRunId(
-          backend,
-          recoveryRecord,
-          pending,
-          runtime,
-        );
-        if (resolution.status !== "found") {
-          const missing = resolution.status === "not_found" && unchanged();
-          deferred = !retireMissingRun(store, record, missing) || deferred;
-          return deferred;
-        }
-        const recordedRunId = resolution.runId;
-        const recordedRun =
-          recordedRunId && typeof backend.retrieveRun === "function"
-            ? await backend.retrieveRun(recordedRunId)
-            : null;
-        if (!unchanged()) {
-          return true;
-        }
-        if (
-          recordedRun &&
-          recordedRun.status !== "running" &&
-          recordedRun.status !== "created" &&
-          recordedRun.stop_reason !== "requires_approval"
-        ) {
-          pending = [];
-        }
-        if (!pending.length) {
-          const run = recordedRun;
-          if (!unchanged()) {
-            return true;
-          }
-          if (run?.status === "running" || run?.status === "created") {
-            return true;
-          }
-          const recoveredStopReason: StopReasonType =
-            run?.status === "failed"
-              ? "error"
-              : run?.status === "cancelled"
-                ? "cancelled"
-                : "end_turn";
-          if (record.recoveryClaimCompletion?.state === "running") {
-            const eligibility = await resolveRecoveryEligibility(
-              runtime,
-              deps.canRecover,
-            );
-            if (eligibility !== "owned" || !unchanged()) {
-              return true;
-            }
-            recoveryClaim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
-              runtime,
-              () =>
-                scheduleRecordedTurnRecovery(listener, () =>
-                  recoverRecordedTurns(listener, deps),
-                ),
-            );
-            if (!recoveryClaim) {
-              return true;
-            }
-            if (!unchanged()) {
-              await recoveryClaim.release();
-              recoveryClaim = undefined;
-              return true;
-            }
-            if (
-              !prepareRecordedInputTerminal(
-                listener,
-                terminalStore,
-                runtime,
-                runningCompletion?.independentSuccessor &&
-                  runningCompletion.effectRevision
-                  ? {
-                      ...recoveryRecord,
-                      revision: runningCompletion.effectRevision,
-                    }
-                  : recoveryRecord,
-                recordedRunId,
-                recoveredStopReason,
-                terminalAuthority,
-              )
-            ) {
-              await recoveryClaim.release();
-              recoveryClaim = undefined;
-              return true;
-            }
-            const pendingCompletion = markRecoveryClaimCompletionPending(
-              store,
-              record,
-              recoverySnapshot?.revisionToken ?? record.revision,
-            );
-            if (!pendingCompletion?.revision) {
-              await recoveryClaim.release();
-              recoveryClaim = undefined;
-              return true;
-            }
-            if (!recoveryClaim.owned || !(await recoveryClaim.complete())) {
-              recoveryClaim.abandon();
-              recoveryClaim = undefined;
-              return true;
-            }
-            recoveryClaim = undefined;
-            const retirement = retireAcknowledgedRecoveryClaim(store, {
-              agentId: record.agentId,
-              conversationId: record.conversationId,
-              lineageId: record.recoveryClaimCompletion.lineageId,
-              pendingRevision: pendingCompletion.revision,
-            });
-            if (retirement === "failed" || retirement === "preserved") {
-              deferred = true;
-            }
-            return deferred;
-          }
-          const completionEligibility = await resolveRecoveryEligibility(
-            runtime,
-            deps.canRecover,
-          );
-          if (completionEligibility !== "owned" || !unchanged()) {
-            return true;
-          }
-          recoveryClaim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
-            runtime,
-            () =>
-              scheduleRecordedTurnRecovery(listener, () =>
-                recoverRecordedTurns(listener, deps),
+            void visit(target).catch((error) =>
+              debugWarn(
+                "recovery",
+                "Scoped recorded turn recovery failed",
+                error,
               ),
-          );
-          if (!recoveryClaim?.owned || !unchanged()) {
-            await recoveryClaim?.release();
-            recoveryClaim = undefined;
-            return true;
-          }
-          if (
-            !prepareRecordedInputTerminal(
-              listener,
-              terminalStore,
-              runtime,
-              record,
-              recordedRunId,
-              recoveredStopReason,
-              terminalAuthority,
-            ) ||
-            !recoveryClaim.owned ||
-            !unchanged()
-          ) {
-            await recoveryClaim.release();
-            recoveryClaim = undefined;
-            return true;
-          }
-          const removed = store.remove(
-            record.agentId,
-            record.conversationId,
-            record.revision ?? null,
-          );
-          await recoveryClaim.release();
-          recoveryClaim = undefined;
-          if (!removed) return true;
-        }
-        const owned = [];
-        for (const approval of pending) {
-          if (recoveryRecord.toolCallIds.includes(approval.toolCallId)) {
-            owned.push(approval);
-            continue;
-          }
-          if (!approval.messageId || !recordedRunId) continue;
-          const messages = await backend.retrieveMessage(approval.messageId);
-          if (
-            messages.some(
-              (message) =>
-                "run_id" in message && message.run_id === recordedRunId,
-            )
-          )
-            owned.push(approval);
-        }
-        if (!unchanged()) {
-          return true;
-        }
-        if (!owned.length) {
-          if (runningCompletion) {
-            return true;
-          }
-          if (
-            !store.remove(
-              record.agentId,
-              record.conversationId,
-              record.revision ?? null,
-            )
-          ) {
-            deferred = true;
-          }
-          return deferred;
-        }
-        const eligibility = await resolveRecoveryEligibility(
-          runtime,
-          deps.canRecover,
-        );
-        if (eligibility !== "owned") {
-          return true;
-        }
-        if (!unchanged()) {
-          return true;
-        }
-        recoveryClaim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
-          runtime,
-          () => {
-            scheduleRecordedTurnRecovery(listener, () =>
-              recoverRecordedTurns(listener, deps),
             );
-          },
-        );
-        if (listener.connectionId?.startsWith("conn-") && !recoveryClaim) {
-          return true;
-        }
-        if (!unchanged()) {
-          await recoveryClaim?.release();
-          recoveryClaim = undefined;
-          return true;
-        }
-        const hasProvablyUnstartedApproval = owned.some((approval) =>
-          recoveryRecord.unstartedToolCallIds?.includes(approval.toolCallId),
-        );
-        if (hasProvablyUnstartedApproval) {
-          await recoveryClaim?.release();
-          recoveryClaim = undefined;
-          return true;
-        }
-        const {
-          approvals,
-          continuation,
-          recoveryLineageId,
-          persistedContinuation,
-        } = prepareRecordedContinuation(store, record, recoveryRecord, owned);
-        runtime.pendingInterruptedResults = null;
-        runtime.pendingInterruptedContext = null;
-        runtime.pendingInterruptedToolCallIds = null;
-        (deps.setCwd ?? setConversationWorkingDirectory)(
-          listener,
-          recoveryRecord.agentId,
-          recoveryRecord.conversationId,
-          recoveryRecord.workingDirectory,
-        );
-        continuationLease = runtime.turnLifecycle.begin({
-          origin: "approval_recovery",
-          workingDirectory: recoveryRecord.workingDirectory,
         });
-        const activeContinuationLease = continuationLease;
-        const hasRecoveryOwnership = () =>
-          !recoveryClaim || recoveryClaim.owned;
-        const recoveryEvidenceWriter = createStoreBoundRecoveryEvidenceWriter(
-          store,
-          () =>
-            runtime.turnLifecycle.isCurrent(activeContinuationLease) &&
-            hasRecoveryOwnership(),
-        );
-        const continuationPromise = (deps.processTurn ?? handleIncomingMessage)(
-          {
-            type: "message",
-            agentId: recoveryRecord.agentId,
-            conversationId: recoveryRecord.conversationId,
-            actingUserId: recoveryRecord.actingUserId,
-            suppressActingUserFallback:
-              recoveryRecord.actingUserId === undefined,
-            connectionId: [...listener.connections.values()].find(
-              (connection) =>
-                connection.initialized &&
-                connection.subscriptions.has(runtime.key),
-            )?.id,
-            durableInputIdentities: recoveryRecord.durableInputIdentities,
-            terminalConsumerIds: recoveryRecord.terminalConsumerIds,
-            messages: [
-              { type: "approval", approvals, otid: continuation.requestOtid },
-            ],
-          },
-          getOrCreateProcessTransport(listener),
-          runtime,
-          undefined,
-          undefined,
-          undefined,
-          continuationLease,
-          undefined,
-          hasRecoveryOwnership,
-          false,
-          recoverySnapshot?.revisionToken ?? persistedContinuation.revision,
-          recoveryClaim !== null && recoveryClaim !== undefined,
-          recoveryLineageId,
-          recoveryRecord.revision,
-          store,
-          recoveryEvidenceWriter,
-        );
-        continuationStarted = true;
-        const releaseContinuation = holdJournalExecutor(listener);
-        void continuationPromise
-          .then(async () => {
-            const completedSnapshot = store.readRecoverySnapshot(
-              continuation.agentId,
-              continuation.conversationId,
-              recoveryLineageId,
-            );
-            const completed = completedSnapshot?.record;
-            if (
-              !completed?.revision ||
-              completed.recoveryClaimCompletion?.lineageId !==
-                recoveryLineageId ||
-              !hasRecordedTerminalEvidence(listener, terminalStore, {
-                agentId: continuation.agentId,
-                conversationId: continuation.conversationId,
-                runtimeKey: runtime.key,
-                identities: completed.durableInputIdentities,
-                revision: completed.revision,
-                authorityRevision: completedSnapshot?.revisionToken,
-                recoveryLineageId,
-              })
-            ) {
-              await recoveryClaim?.release();
-              scheduleRecordedTurnRecovery(listener, () =>
-                recoverRecordedTurns(listener, deps),
-              );
-              return;
-            }
-            const pendingCompletion = markRecoveryClaimCompletionPending(
-              store,
-              completed,
-              completedSnapshot?.revisionToken,
-            );
-            if (!pendingCompletion) {
-              await recoveryClaim?.release();
-              scheduleRecordedTurnRecovery(listener, () =>
-                recoverRecordedTurns(listener, deps),
-              );
-              return;
-            }
-            if (recoveryClaim && !(await recoveryClaim.complete())) {
-              recoveryClaim.abandon();
-              scheduleRecordedTurnRecovery(listener, () =>
-                recoverRecordedTurns(listener, deps),
-              );
-              return;
-            }
-            const retirement = pendingCompletion.revision
-              ? retireAcknowledgedRecoveryClaim(store, {
-                  agentId: continuation.agentId,
-                  conversationId: continuation.conversationId,
-                  lineageId: recoveryLineageId,
-                  pendingRevision: pendingCompletion.revision,
-                })
-              : "failed";
-            if (retirement === "failed" || retirement === "preserved") {
-              scheduleRecordedTurnRecovery(listener, () =>
-                recoverRecordedTurns(listener, deps),
-              );
-            }
-          })
-          .catch(async (error) => {
-            if (
-              continuationLease &&
-              runtime.turnLifecycle.isCurrent(continuationLease)
-            ) {
-              runtime.turnLifecycle.requestCancellation({ cause: "transport" });
-              runtime.turnLifecycle.finish(continuationLease, "cancelled");
-            }
-            await recoveryClaim?.release();
-            debugWarn(
-              "recovery",
-              "Recorded continuation failed; retaining local work",
-              error,
-            );
-            scheduleRecordedTurnRecovery(listener, () =>
-              recoverRecordedTurns(listener, deps),
-            );
-          })
-          .finally(() => {
-            releaseContinuation?.();
-            if (
-              recoveryClaim &&
-              !recoveryClaim.owned &&
-              continuationLease &&
-              runtime.turnLifecycle.isCurrent(continuationLease)
-            ) {
-              runtime.turnLifecycle.finish(continuationLease, "cancelled");
-            }
-          });
+      const context: RecordedRecovery = {
+        listener,
+        deps,
+        runtime,
+        store,
+        terminalStore,
+        record,
+        recoveryRecord,
+        runningCompletion,
+        recoverySnapshot,
+        terminalAuthority,
+        unchanged,
+        scopeCurrent,
+        retry,
+        attempt,
+      };
+      try {
+        if (recoveryRecord.pendingSend) {
+          const outcome = await recoverPendingSend(
+            runtime,
+            recoveryRecord,
+            deps.backend ?? getBackend(),
+            unchanged,
+            scopeCurrent,
+          );
+          if (outcome === "deferred") return true;
+          if (outcome === "changed") {
+            const fresh = store.read(record.agentId, record.conversationId);
+            return fresh ? recoverRecord(fresh) : false;
+          }
+        }
+        const pending = await recoverPendingCompletion(context);
+        if (pending !== undefined) return pending;
+        if (!unchanged()) return true;
+        const teleport = await recoverTeleportRecord(context);
+        if (teleport !== undefined) return teleport;
+        if (!unchanged()) return true;
+        return await recoverRunOutcome(context);
       } catch (error) {
-        if (recoveryClaim && !continuationStarted) {
-          await recoveryClaim.release();
+        if (attempt.claim && !attempt.detached) {
+          await attempt.claim.release();
         }
         deferred = true;
         debugWarn(
@@ -939,7 +306,19 @@ export async function recoverRecordedTurns(
   };
   if (scope) return visit(scope);
   try {
-    await visitRecoveryScopes(store.list(), visit);
+    await visitRecoveryScopes(store.list("scopes"), (target) => {
+      const recovery = visit(target);
+      return store.journal
+        ? recovery.catch((error) =>
+            debugWarn(
+              "recovery",
+              "Retaining unreadable recorded scope",
+              target,
+              error,
+            ),
+          )
+        : recovery;
+    });
   } finally {
     if (recovering.get(listener) === generation) {
       recovering.delete(listener);

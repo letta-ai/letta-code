@@ -2,6 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
   commitInputDisposition,
@@ -13,7 +14,7 @@ import { prepareInputTerminal } from "./input-terminal-journal";
 
 test("one recovered long-running turn does not block another conversation", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-many-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   const sent: string[] = [];
@@ -52,7 +53,7 @@ test("one recovered long-running turn does not block another conversation", asyn
 
 test("a successful teleport receipt retires saved work without sending results", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-teleport-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   try {
@@ -83,8 +84,12 @@ test("a successful teleport receipt retires saved work without sending results",
 
 test("startup recovery suppresses source consumers after pre-prepare teleport crash", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-teleport-terminal-"));
-  const store = createInterruptedTurnStore(join(directory, "interrupted"));
-  const terminalStore = createTurnFinishedStore(join(directory, "terminals"));
+  const store = createInterruptedTurnStore(
+    turnRuleDirectory(join(directory, "interrupted")),
+  );
+  const terminalStore = createTurnFinishedStore(
+    turnRuleDirectory(join(directory, "terminals")),
+  );
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   try {
@@ -144,8 +149,12 @@ test("startup recovery suppresses source consumers after pre-prepare teleport cr
 
 test("a revision-matched durable terminal retires the interrupted record", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-terminal-revision-"));
-  const store = createInterruptedTurnStore(join(directory, "interrupted"));
-  const terminalStore = createTurnFinishedStore(join(directory, "terminals"));
+  const store = createInterruptedTurnStore(
+    turnRuleDirectory(join(directory, "interrupted")),
+  );
+  const terminalStore = createTurnFinishedStore(
+    turnRuleDirectory(join(directory, "terminals")),
+  );
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   try {
@@ -186,8 +195,12 @@ test("a revision-matched durable terminal retires the interrupted record", async
 
 test("a prepared revision is promoted before recorded work can replay", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-prepared-revision-"));
-  const store = createInterruptedTurnStore(join(directory, "interrupted"));
-  const terminalStore = createTurnFinishedStore(join(directory, "terminals"));
+  const store = createInterruptedTurnStore(
+    turnRuleDirectory(join(directory, "interrupted")),
+  );
+  const terminalStore = createTurnFinishedStore(
+    turnRuleDirectory(join(directory, "terminals")),
+  );
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   listener.acceptedInputDispositionLedger =
@@ -309,7 +322,7 @@ const acquireTestClaim = async () => {
 
 test("a failed deferred retry rearms recorded recovery", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-deferred-retry-"));
-  const realStore = createInterruptedTurnStore(directory);
+  const realStore = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-retry";
   setActiveRuntime(listener);
@@ -352,7 +365,7 @@ test("a failed deferred retry rearms recorded recovery", async () => {
 
 test("post-start claim loss never completes without a durable terminal", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-claim-loss-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   setActiveRuntime(listener);
@@ -434,7 +447,7 @@ test("post-start claim loss never completes without a durable terminal", async (
 
 test("a detached recovered turn rejection releases its lease and retries", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-rejection-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   setActiveRuntime(listener);
@@ -489,7 +502,7 @@ test("a detached recovered turn rejection releases its lease and retries", async
 
 test("a request accepted before any run or result chunk is retained by OTID while generating", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-generating-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   try {
@@ -535,7 +548,7 @@ test("a request accepted before any run or result chunk is retained by OTID whil
 
 test("accepted result request is found by OTID if the listener died before seeing its new run", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-ack-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   const sent: IncomingMessage[] = [];
@@ -600,7 +613,7 @@ test("accepted result request is found by OTID if the listener died before seein
 
 test("denial-only saved results restart with their exact request identity", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-denial-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   const sent: IncomingMessage[] = [];
@@ -655,7 +668,7 @@ test("denial-only saved results restart with their exact request identity", asyn
 
 test("normal delivery during the final ownership lookup keeps its newer work", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-race-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   const record = {
@@ -707,7 +720,7 @@ test("normal delivery during the final ownership lookup keeps its newer work", a
 
 test("a tool generated while the listener was down is recovered only from its recorded run", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-model-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const runtime = createRuntime();
   runtime.connectionId = "conn-replacement";
   const sent: IncomingMessage[] = [];
@@ -775,7 +788,7 @@ test("a tool generated while the listener was down is recovered only from its re
 });
 test("mixed predecessor and successor approvals advance the sidecar owner first", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-mixed-owned-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-replacement";
   setActiveRuntime(listener);
@@ -864,7 +877,7 @@ test("mixed predecessor and successor approvals advance the sidecar owner first"
 });
 test("restart sends saved results with the same request identity, never an unrelated pending tool", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-recovery-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const runtime = createRuntime();
   runtime.connectionId = "conn-replacement";
   const sent: IncomingMessage[] = [];

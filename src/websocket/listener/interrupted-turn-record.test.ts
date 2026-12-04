@@ -2,6 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { acquireDurableFileLock } from "./durable-file-lock";
 import {
@@ -105,7 +106,7 @@ test.each(["direct", "detached"])(
   "%s recovery completion preserves an independent successor write",
   (path) => {
     const directory = mkdtempSync(join(tmpdir(), "listener-successor-"));
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const listener = createRuntime();
     listener.connectionId = "conn-successor";
     const runtime = getOrCreateScopedRuntime(
@@ -248,7 +249,7 @@ test.each(["direct", "detached"])(
 
 test("matching continuation identity consumes only its inherited teleport intent", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-teleport-owner-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-successor";
   const runtime = getOrCreateScopedRuntime(listener, "agent-test", "conv-test");
@@ -330,7 +331,7 @@ test("matching continuation identity consumes only its inherited teleport intent
 test("round-trips persisted teleport text and image ToolReturn parts", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-teleport-parts-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const written = store.write({
       agentId: "agent-test",
       conversationId: "conv-test",
@@ -434,7 +435,7 @@ test.each([
 test("a queued unattributed user clears inherited actor in restart evidence", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-actor-clear-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const first = store.write({
       agentId: "agent-test",
       conversationId: "conv-test",
@@ -457,7 +458,7 @@ test.each([undefined, "user-1"])(
   (actingUserId) => {
     const directory = mkdtempSync(join(tmpdir(), "listener-valid-actor-"));
     try {
-      const store = createInterruptedTurnStore(directory);
+      const store = createInterruptedTurnStore(turnRuleDirectory(directory));
       const written = store.write({
         agentId: "agent-test",
         conversationId: "conv-test",
@@ -552,7 +553,7 @@ test("does not fsync when removing a checkpoint that does not exist", () => {
 test("revision snapshots cannot recreate any retired generation", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-retired-revision-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const first = store.write({
       agentId: "agent-test",
       conversationId: "conv-test",
@@ -594,7 +595,7 @@ test("revision snapshots cannot recreate any retired generation", () => {
 test("retirements leave no per-scope tombstones or inode growth", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-retirement-bounded-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     for (let index = 0; index < 10; index += 1) {
       const agentId = `agent-${index}`;
       const conversationId = `conversation-${index}`;
@@ -618,7 +619,7 @@ test("retirements leave no per-scope tombstones or inode growth", () => {
 test("stale owners cannot overwrite or remove a successor checkpoint", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-revision-cas-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const first = store.write({
       agentId: "agent-test",
       conversationId: "conv-test",
@@ -700,7 +701,7 @@ test("a replacement reads completed results; another sandbox has nothing to reco
 test("a settled recovery result survives an independent successor snapshot", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-settled-effect-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const predecessor = store.write({
       agentId: "agent-test",
       conversationId: "conv-test",

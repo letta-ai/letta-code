@@ -79,8 +79,12 @@ export class JournalValues {
     return this.stage(encodeChunks(stringParts(text)), Infinity);
   }
 
-  prepareJson(value: unknown, maxBytes: number): Promise<StateValue> {
-    return this.stage(encodeChunks(jsonParts(value)), maxBytes);
+  prepareJson(
+    value: unknown,
+    maxBytes: number,
+    retain = false,
+  ): Promise<StateValue> {
+    return this.stage(encodeChunks(jsonParts(value)), maxBytes, retain);
   }
 
   store(bytes: Buffer): Promise<StateValue> {
@@ -102,14 +106,15 @@ export class JournalValues {
     this.retired.delete(ref.sha256);
   }
 
-  release(ref: Attachment, lsn: number): void {
+  release(ref: Attachment, lsn: number): boolean {
     const count = (this.references.get(ref.sha256) ?? 0) - 1;
     if (count > 0) {
       this.references.set(ref.sha256, count);
-      return;
+      return true;
     }
     this.references.delete(ref.sha256);
     this.retired.set(ref.sha256, lsn);
+    return false;
   }
 
   async reclaim(durableLsn: number): Promise<void> {
@@ -117,9 +122,9 @@ export class JournalValues {
       if (lsn > durableLsn) continue;
       await this.exclusive(async () => {
         if (this.retired.get(name) !== lsn) return;
-        this.retired.delete(name);
         this.verified.delete(name);
         await rm(join(this.directory, name), { force: true });
+        if (this.retired.get(name) === lsn) this.retired.delete(name);
       });
     }
   }
@@ -133,10 +138,11 @@ export class JournalValues {
   private stage(
     chunks: Iterator<Buffer>,
     maxBytes: number,
+    retain = false,
   ): Promise<StateValue> {
     if (this.closed)
       return Promise.reject(new Error("Journal attachment staging is closed"));
-    const task = this.write(chunks, maxBytes);
+    const task = this.write(chunks, maxBytes, retain);
     this.stages.add(task);
     return task.finally(() => {
       this.stages.delete(task);
@@ -146,6 +152,7 @@ export class JournalValues {
   private async write(
     chunks: Iterator<Buffer>,
     maxBytes: number,
+    retain = false,
   ): Promise<StateValue> {
     const first = chunks.next();
     if (first.done) return "";
@@ -180,7 +187,8 @@ export class JournalValues {
       await this.exclusive(async () => {
         await replaceFile(temp, join(this.directory, sha256));
         this.verified.set(sha256, bytes);
-        this.retired.delete(sha256);
+        if (retain) this.retain(ref);
+        else this.retired.delete(sha256);
       });
       return ref;
     } finally {

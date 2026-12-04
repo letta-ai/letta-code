@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createBackend } from "./backend.js";
 import { prepareDisk } from "./disk.js";
 import { DurableScopes } from "./durable-scopes.js";
+import { verifyStorage } from "./journal-evidence.js";
 import {
   canTrace,
   describeArm,
@@ -101,12 +102,12 @@ export async function runTrial(options) {
       "listener-reported connection and agent for every attached scope",
     );
   };
-  const finishProbe = async () => {
+  const finishProbe = async (timeoutMs = drain * 1000) => {
     if (!listener) return;
     const remaining = Math.max(1000, Math.ceil(deadline - performance.now()));
     const histogram = await listener.probe(
       "stop",
-      Math.min(remaining, drain * 1000),
+      Math.min(remaining, timeoutMs),
     );
     result.loopMs.push({ pid: listener.pid, ...histogram });
   };
@@ -136,7 +137,14 @@ export async function runTrial(options) {
       disk === "contended" ? options.writers : 0,
     );
     await launch();
-    if (!floor) await attachAll();
+    if (!floor) {
+      await attachAll();
+      result.storage = await verifyStorage(
+        root,
+        relay.baseUrl,
+        options.journal,
+      );
+    }
     if (storm) {
       metrics.phase = "prime";
       for (const [i, scope] of scopes.entries())
@@ -170,6 +178,7 @@ export async function runTrial(options) {
             relay.baseUrl,
             work.firstKeys,
             relay.generation,
+            options.journal,
           );
           return (
             result.durableScopes.length === scopes.length &&
@@ -237,7 +246,11 @@ export async function runTrial(options) {
       if (crash) {
         await wait(async () => {
           if (work.held.size !== scopes.length) return false;
-          const rows = await readPendingTerminals(root, relay.baseUrl);
+          const rows = await readPendingTerminals(
+            root,
+            relay.baseUrl,
+            options.journal,
+          );
           return (
             rows.length === scopes.length &&
             rows.every(
@@ -293,7 +306,8 @@ export async function runTrial(options) {
       }, "all required terminal consumers");
       await wait(
         async () =>
-          (await readPendingTerminals(root, relay.baseUrl)).length === 0,
+          (await readPendingTerminals(root, relay.baseUrl, options.journal))
+            .length === 0,
         "final ACK retirement",
       );
       if (crash) {
@@ -319,10 +333,12 @@ export async function runTrial(options) {
   } catch (error) {
     failures.push(error.message);
     if (listener && start && !end) {
+      stopSchedule?.(true);
       try {
-        await finishProbe();
+        await finishProbe(10_000);
       } catch (error) {
         failures.push(error.message);
+        result.partialLoopMs = listener.lastLoopSample;
       }
     }
   } finally {

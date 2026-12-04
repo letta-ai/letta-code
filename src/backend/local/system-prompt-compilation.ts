@@ -100,12 +100,14 @@ export async function getCommittedMemfsRevision(
   }
 }
 
-async function collectCommittedMemoryFiles(memoryDir: string): Promise<{
+async function collectCommittedMemoryFiles(
+  memoryDir: string,
+  signal: AbortSignal,
+): Promise<{
   files: LocalMemoryFile[];
   format: LocalMemoryFormat;
   revision?: string;
 }> {
-  const signal = AbortSignal.timeout(30_000);
   const revision = await getCommittedMemfsRevision(memoryDir, signal);
   if (!revision) return { files: [], format: "memfs-v1", revision };
 
@@ -326,8 +328,21 @@ async function renderMemfsProjection(memoryDir: string): Promise<{
   format: LocalMemoryFormat;
   revision?: string;
 }> {
-  const { files, format, revision } =
-    await collectCommittedMemoryFiles(memoryDir);
+  const deadline = new AbortController();
+  const timer = setTimeout(
+    () =>
+      deadline.abort(
+        new DOMException(
+          "Memfs Git reads exceeded the 30s deadline",
+          "TimeoutError",
+        ),
+      ),
+    30_000,
+  );
+  const { files, format, revision } = await collectCommittedMemoryFiles(
+    memoryDir,
+    deadline.signal,
+  ).finally(() => clearTimeout(timer));
   if (files.length === 0) return { content: "", format, revision };
   if (format === "memfs-v2") {
     return { content: renderRootMemoryProjection(files), format, revision };

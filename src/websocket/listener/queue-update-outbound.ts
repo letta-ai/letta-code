@@ -13,7 +13,6 @@ import {
   resolveScopedAgentId,
   resolveScopedConversationId,
 } from "./scope";
-import { publishCommittedQueue } from "./state/input-output";
 import { isListenerTransportOpen, type ListenerTransport } from "./transport";
 import type { ListenerMessageRouting, ListenerRuntime } from "./types";
 
@@ -133,18 +132,26 @@ export function emitQueueUpdate(
     queue: buildQueueSnapshot(runtime, resolvedScope),
     removed: [...removed],
   };
-  const emit = () => {
-    emitProtocolV2Message(socket, runtime, message, resolvedScope, routing);
-  };
-  if (!listener.acceptedInputDispositionLedger?.journal) {
-    emit();
-    return;
-  }
-  const key = getConversationRuntimeKey(
-    resolvedScope.agent_id,
-    resolvedScope.conversation_id,
+  const state = listener.acceptedInputDispositionLedger?.journal?.store;
+  const isCurrent = state
+    ? () => state.lease.isHeld && !listener.intentionallyClosed
+    : undefined;
+  if (isCurrent?.() === false) return;
+  const ready = state?.pendingDurability(
+    getConversationRuntimeKey(
+      resolvedScope.agent_id,
+      resolvedScope.conversation_id,
+    ),
   );
-  publishCommittedQueue(listener, key, routing, emit);
+  emitProtocolV2Message(
+    socket,
+    runtime,
+    message,
+    resolvedScope,
+    routing,
+    true,
+    { ready, isCurrent },
+  );
 }
 
 export function emitQueueUpdateIfOpen(

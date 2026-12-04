@@ -209,6 +209,7 @@ export function assembleTraceResponse(
 
 export const MAX_TRACE_BUFFER_BYTES = 16 * 1024 * 1024;
 const MAX_ENCODED_PAYLOAD_BYTES = 3 * 1024 * 1024;
+const MAX_ENCODED_IMAGE_PAYLOAD_BYTES = 14 * 1024 * 1024;
 const truncated = { truncated: "size_limit" };
 export const TRUNCATED_TRACE_JSON = JSON.stringify(truncated);
 
@@ -219,11 +220,27 @@ function traceJsonFits(bytes: number, encodedBytes: number): boolean {
   );
 }
 
-export function tracePayloadFits(json: string): boolean {
-  return traceJsonFits(
-    Buffer.byteLength(json),
-    Buffer.byteLength(JSON.stringify(json)),
-  );
+export function tracePayloadFits(
+  json: string,
+  allowLargeImages = false,
+): boolean {
+  const bytes = Buffer.byteLength(json);
+  const limit = allowLargeImages
+    ? MAX_ENCODED_IMAGE_PAYLOAD_BYTES
+    : MAX_TRACE_PAYLOAD_BYTES;
+  if (bytes > limit) return false;
+  const encodedBytes = Buffer.byteLength(JSON.stringify(json));
+  if (traceJsonFits(bytes, encodedBytes)) return true;
+  if (!allowLargeImages || encodedBytes > limit) return false;
+  let hasImage = false;
+  const withoutImages = JSON.stringify(JSON.parse(json), (_key, value) => {
+    if (value && typeof value === "object" && isInlineImage(value)) {
+      hasImage = true;
+      return truncated;
+    }
+    return value;
+  });
+  return hasImage && tracePayloadFits(withoutImages);
 }
 
 function isInlineImage(value: JsonObject): boolean {

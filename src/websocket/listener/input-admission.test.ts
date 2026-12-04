@@ -754,9 +754,15 @@ test.each(["direct", "chain"])(
   },
 );
 
-test.each(["committed", "write failure", "lease handoff"] as const)(
+test.each([
+  "committed",
+  "write failure",
+  "lease handoff",
+  "cancellation handoff",
+] as const)(
   "remove_queue_item fences the reply and removal event after %s",
   async (outcome) => {
+    const handoff = outcome.endsWith("handoff");
     const root = await mkdtemp(join(tmpdir(), "remove-input-gate-"));
     let block = false;
     const reached = Promise.withResolvers<void>(),
@@ -827,7 +833,17 @@ test.each(["committed", "write failure", "lease handoff"] as const)(
         if (removal()) published.resolve();
         return length;
       };
-      if (outcome === "lease handoff") {
+      if (outcome === "cancellation handoff") {
+        const cancel = runtime.queueRuntime.cancelItems.bind(
+          runtime.queueRuntime,
+        );
+        runtime.queueRuntime.cancelItems = async (ids) => {
+          const result = await cancel(ids);
+          await resumeOutput.promise;
+          return result;
+        };
+      }
+      if (handoff) {
         const durable = store.durable.bind(store);
         store.durable = async (ticket) => {
           await durable(ticket);
@@ -852,7 +868,7 @@ test.each(["committed", "write failure", "lease handoff"] as const)(
       expect(wire).toHaveLength(0);
       expect(sent).toHaveLength(0);
       release.resolve();
-      if (outcome === "lease handoff") await committed.promise;
+      if (handoff) await committed.promise;
       else {
         await requested.catch(() => {});
         if (outcome === "committed") await published.promise;
@@ -863,7 +879,7 @@ test.each(["committed", "write failure", "lease handoff"] as const)(
         serverUrl: "fixture",
       });
       try {
-        if (outcome === "lease handoff") {
+        if (handoff) {
           expect(next.lease.owner.epoch).toBeGreaterThan(
             store.lease.owner.epoch,
           );

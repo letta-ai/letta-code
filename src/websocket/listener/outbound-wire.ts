@@ -50,6 +50,16 @@ type Entry = ScheduledFrame & {
   frame: OutboundFrame;
   sent(onSent?: () => void): void;
 };
+const MIN_DRAIN_BYTES_PER_SECOND = 512 * 1024;
+function stallPollLimit(buffered: number): number {
+  const { STALL_POLLS, DRAIN_POLL_MS, BASE64_REPLY_BYTES } = WIRE_LIMITS;
+  const bytesPerPoll = (MIN_DRAIN_BYTES_PER_SECOND * DRAIN_POLL_MS) / 1000;
+  return Math.max(
+    STALL_POLLS,
+    Math.ceil(Math.min(buffered, BASE64_REPLY_BYTES) / bytesPerPoll),
+  );
+}
+
 class WireWriter {
   queue: OutboundScheduler<Entry> = new OutboundScheduler<Entry>(() => {
     const owner = getOutboundOwner(this.transport);
@@ -106,7 +116,7 @@ class WireWriter {
         buffered >= this.previousBuffered
           ? this.stalledPolls + 1
           : 0;
-      if (this.stalledPolls >= WIRE_LIMITS.STALL_POLLS)
+      if (this.stalledPolls >= stallPollLimit(buffered))
         this.terminate("no socket write progress");
       else this.drain();
     }, WIRE_LIMITS.DRAIN_POLL_MS);

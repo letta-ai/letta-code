@@ -1,12 +1,17 @@
 import { randomUUID } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import type { ApprovalResult } from "@/agent/approval-execution";
 import { retireMcpOriginatorTokensOnOriginSwap } from "@/agent/mcp-originator-tokens";
 import { rebindTurnToolContextMcpOriginator } from "@/tools/execution-context-mcp-originator";
+import { runDetachedListenerTask } from "@/websocket/listener/listener-task";
+import { inputOtids } from "@/websocket/listener/state/turn-input-header";
+import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
+import type { TurnLease } from "@/websocket/listener/turn-lifecycle";
 import {
+  createInterruptedTurnStore,
   type recordListenerWork,
   recordListenerWorkRetriably,
 } from "./interrupted-turn-record";
-import { runDetachedListenerTask } from "./listener-task";
 import { getEffectiveMcpOriginatorId } from "./mcp-originator-scope";
 import type {
   ConversationRuntime,
@@ -157,6 +162,7 @@ export function createQueuedTurnConsumer(params: {
 }) {
   const lease = params.runtime.turnLifecycle.currentLease;
   return {
+    parkedOriginator: params.parkedInput.mcpOriginatorSuperRunId ?? null,
     allowQueuedContinuation: params.parkedInput.messages.some(
       (message) => "content" in message,
     ),
@@ -199,4 +205,62 @@ export function createQueuedTurnConsumer(params: {
         );
     },
   };
+}
+
+export async function commitFirstSend(
+  runtime: ConversationRuntime,
+  lease: TurnLease,
+  messages: IncomingMessage["messages"],
+  ownership: ReturnType<typeof createTurnDurabilityOwnership>,
+  revision: { current: string | undefined },
+  recoveryLineageId?: string,
+  guard?: () => boolean,
+): Promise<boolean> {
+  const state = runtime.listener.acceptedInputDispositionLedger.journal?.store;
+  if (!state) return true;
+  const current = () =>
+    runtime.turnLifecycle.isCurrent(lease) &&
+    !lease.signal.aborted &&
+    !runtime.listener.intentionallyClosed &&
+    guard?.() !== false;
+  if (!current()) return false;
+  const prior = runtime.agentId
+    ? createInterruptedTurnStore().read(runtime.agentId, runtime.conversationId)
+    : null;
+  const otids = inputOtids(messages);
+  const update = {
+    firstSendOtids: otids,
+    requestOtid: otids[0] ?? prior?.requestOtid ?? randomUUID(),
+    durableInputIdentities: ownership.durableInputIdentities,
+    terminalConsumerIds: ownership.terminalConsumerIds,
+    actingUserId: ownership.actingUserId ?? undefined,
+  };
+  if (
+    !recoveryLineageId &&
+    (!prior ||
+      prior.recoveryClaimCompletion ||
+      prior.requestOtid !== update.requestOtid ||
+      prior.actingUserId !== update.actingUserId ||
+      !isDeepStrictEqual(prior.firstSendOtids, otids) ||
+      !isDeepStrictEqual(
+        prior.durableInputIdentities,
+        update.durableInputIdentities,
+      ) ||
+      !isDeepStrictEqual(prior.terminalConsumerIds, update.terminalConsumerIds))
+  ) {
+    revision.current = await recordListenerWorkRetriably(
+      runtime,
+      update,
+      "run_observed",
+      revision.current,
+      undefined,
+      { shouldContinue: current },
+    );
+  } else {
+    if (!recoveryLineageId && prior) revision.current = prior.revision;
+    const gate = pendingTurnCommit(state, runtime);
+    if (gate) await gate;
+  }
+  state.assertReadable();
+  return current();
 }

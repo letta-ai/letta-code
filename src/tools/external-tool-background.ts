@@ -94,6 +94,7 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
       suppressActingUserFallback?: boolean;
     };
     canBackground?: boolean | (() => boolean);
+    disableAutoBackground?: boolean;
     enqueue?: (message: QueuedMessage) => void;
     shouldEnqueue?: () => boolean | Promise<boolean>;
   },
@@ -118,6 +119,7 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
       ? options.canBackground()
       : options?.canBackground !== false;
   if (
+    options?.disableAutoBackground ||
     tool?.autoBackground !== true ||
     !canBackground() ||
     !scope ||
