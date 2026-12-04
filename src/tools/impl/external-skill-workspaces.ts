@@ -35,7 +35,11 @@ export function resolveExternalCodingAgentSkillRoots(
       skillRoots.push(join(repo, ".claude", "skills"));
     skillRoots.push(join(repo, ".agents", "skills"), join(repo, ".skills"));
   }
-  if (memory) skillRoots.push(join(memory, "skills"));
+  if (memory) {
+    const skills = join(memory, "skills");
+    if (statSync(skills, { throwIfNoEntry: false })?.isDirectory())
+      skillRoots.push(skills);
+  }
   const externalSkills = env.LETTA_EXTERNAL_SKILLS_DIRECTORY;
   if (
     externalSkills &&
@@ -45,10 +49,6 @@ export function resolveExternalCodingAgentSkillRoots(
     skillRoots.push(externalSkills);
   }
   return skillRoots;
-}
-
-function ignoreMissingRoot(error: NodeJS.ErrnoException): undefined {
-  if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
 }
 
 export async function stageExternalSkillWorkspaces(
@@ -63,10 +63,12 @@ export async function stageExternalSkillWorkspaces(
   const seen = new Set<string>();
   try {
     for (const root of skillRoots) {
-      const source = await realpath(root).catch(ignoreMissingRoot);
-      if (!source || seen.has(source)) continue;
-      const info = await stat(source).catch(ignoreMissingRoot);
-      if (!info?.isDirectory()) continue;
+      const source = await realpath(root).catch((error) => {
+        if (error.code !== "ENOENT" && error.code !== "ENOTDIR") throw error;
+        return undefined;
+      });
+      if (!source || seen.has(source) || !(await stat(source)).isDirectory())
+        continue;
       seen.add(source);
       staging ??= await mkdtemp(join(tmpdir(), "letta-worker-skills-"));
       const workspace = join(staging, String(directories.length));

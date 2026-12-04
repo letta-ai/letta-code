@@ -1,9 +1,8 @@
 import { afterEach, beforeAll, describe, expect, jest, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
-import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import { settingsManager } from "@/settings-manager";
 import {
   __resetCodexSessionsForTests,
@@ -19,89 +18,22 @@ import { CAPACITY_MESSAGE, FakeCodexTransport } from "./codex-test-transport";
 beforeAll(() => settingsManager.initialize());
 afterEach(() => __resetCodexSessionsForTests());
 
-test("refreshes only the scoped Codex skill roots before the next turn", async () => {
-  const scratch = mkdtempSync(join(tmpdir(), "codex-scoped-skills-"));
-  try {
-    const fake = new FakeCodexTransport();
-    const shared = getSharedBuiltinSkillsDir();
-    const target = join(scratch, "api", ".agents", "skills");
-    const other = join(scratch, "web", ".agents", "skills");
-    const memory = join(scratch, "memory", "skills");
-    mkdirSync(memory, { recursive: true });
-    const options = {
-      prompt: "Work",
-      parentAgentId: "p",
-      cwd: scratch,
-      skillRoots: [shared, target, memory],
-    };
-    const initial = await startCodexTurn(options, {
-      createTransport: () => fake.transport(),
-    });
-    const [roots, thread] = fake.requests.slice(-3, -1);
-    expect(roots?.method).toBe("skills/extraRoots/set");
-    expect(roots?.params).toEqual({ extraRoots: [shared, target, memory] });
-    expect(thread?.method).toBe("thread/start");
-    fake.complete("initial done");
-    await initial.completion;
-
-    mkdirSync(other, { recursive: true });
-    const second = await sendCodexMessage({
-      ...options,
-      threadId: initial.threadId,
-    });
-    expect(
-      fake.requests.filter(({ method }) => method === "skills/extraRoots/set"),
-    ).toHaveLength(1);
-    expect(second.mode).toBe("new_turn");
-    fake.complete("second done");
-    await second.completion;
-
-    mkdirSync(target, { recursive: true });
-    const third = await sendCodexMessage({
-      ...options,
-      threadId: initial.threadId,
-    });
-    const [refresh, turn] = fake.requests.slice(-2);
-    expect(refresh?.method).toBe("skills/extraRoots/set");
-    expect(refresh?.params).toEqual({ extraRoots: [shared, target, memory] });
-    expect(turn?.method).toBe("turn/start");
-    fake.complete("third done");
-    await third.completion;
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
+test("registers Codex repository skills before thread startup", async () => {
+  const fake = new FakeCodexTransport();
+  const options = {
+    prompt: "Work",
+    parentAgentId: "p",
+    cwd: "/",
+    skillRoots: [join("/root/workspace", "api", ".agents", "skills")],
+  };
+  await startCodexTurn(options, { createTransport: () => fake.transport() });
+  const [roots, thread] = fake.requests.slice(-3, -1);
+  expect(roots?.method).toBe("skills/extraRoots/set");
+  expect(roots?.params).toEqual({
+    extraRoots: [join("/root/workspace", "api", ".agents", "skills")],
+  });
+  expect(thread?.method).toBe("thread/start");
 });
-test("registers late parent memory skills during the first Codex turn", async () => {
-  const scratch = mkdtempSync(join(tmpdir(), "codex-late-memory-"));
-  try {
-    const fake = new FakeCodexTransport();
-    const target = join(scratch, "memory", "skills");
-    const handle = await startCodexTurn(
-      {
-        prompt: "Work",
-        parentAgentId: "p",
-        cwd: scratch,
-        skillRoots: [target],
-      },
-      { createTransport: () => fake.transport() },
-    );
-    mkdirSync(target, { recursive: true });
-    const registrations = () =>
-      fake.requests.filter(({ method }) => method === "skills/extraRoots/set");
-    const deadline = Date.now() + 3_000;
-    while (registrations().length < 2 && Date.now() < deadline)
-      await Bun.sleep(10);
-    expect(registrations()).toHaveLength(2);
-    expect(
-      fake.requests.filter(({ method }) => method === "turn/start"),
-    ).toHaveLength(1);
-    fake.complete();
-    expect((await handle.completion).success).toBe(true);
-  } finally {
-    rmSync(scratch, { recursive: true, force: true });
-  }
-});
-
 describe("Codex app-server lifecycle", () => {
   test.each([
     [undefined, undefined],

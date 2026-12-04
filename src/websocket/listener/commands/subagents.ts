@@ -115,9 +115,9 @@ async function runLaunch(
     controller.abort(error);
     timedOut.reject(error);
   }, startupTimeoutMs);
-  const args = toSubagentLaunchArgs(command.args);
   try {
     signal.throwIfAborted();
+    const args = toSubagentLaunchArgs(command.args);
     const result = await Promise.race([
       timedOut.promise,
       runOutsideRuntimeContext(() =>

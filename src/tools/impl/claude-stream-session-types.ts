@@ -33,7 +33,6 @@ export interface TurnWaiter {
 export interface ClaudeSession {
   sessionId: string;
   transport: ClaudeSessionTransport;
-  missingSkillRoots: string[];
   model?: string;
   startedAt: number;
   stderr: string;

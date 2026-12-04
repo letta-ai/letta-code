@@ -28,7 +28,6 @@ import {
   turnFailureMessage,
   turnReport,
 } from "./codex-app-server-payloads";
-import { registerCodexRepositorySkills } from "./codex-repository-skills";
 import {
   waitForRejectedCodexSteer,
   withCodexSteerReceipt,
@@ -89,7 +88,6 @@ interface CodexSession {
   activeTurnId?: string;
   activeWaiter?: TurnWaiter;
   startLock: Promise<void>;
-  repositorySkills?: Awaited<ReturnType<typeof registerCodexRepositorySkills>>;
   pendingNotifications: JsonRpcMessage[];
   idleTimer?: ReturnType<typeof setTimeout>;
   idleTimeoutMs: number;
@@ -235,7 +233,6 @@ function spawnTransport(options: {
   };
 }
 function failSession(session: CodexSession, error: Error): void {
-  session.repositorySkills?.stop();
   clearIdleSessionCleanup(session);
   if (sessions.get(session.threadId) === session)
     sessions.delete(session.threadId);
@@ -441,7 +438,6 @@ function clearIdleSessionCleanup(session: CodexSession): void {
 }
 
 function disposeSession(session: CodexSession): void {
-  session.repositorySkills?.stop();
   clearIdleSessionCleanup(session);
   if (sessions.get(session.threadId) === session)
     sessions.delete(session.threadId);
@@ -515,7 +511,6 @@ async function createSession(
   let client = makeClient();
   let trace: Awaited<ReturnType<typeof traceCodexLaunch>>;
   let response: Record<string, unknown>;
-  let repositorySkills: CodexSession["repositorySkills"];
   try {
     await client.initialize();
     await assertCodexSignedIn(client);
@@ -541,10 +536,15 @@ async function createSession(
       void transport.exited
         ?.finally(() => trace?.close())
         .catch(() => undefined);
-    repositorySkills = await registerCodexRepositorySkills(
-      options.skillRoots ?? [],
-      (extraRoots) => client.request("skills/extraRoots/set", { extraRoots }),
-    );
+    if (options.skillRoots?.length) {
+      await client
+        .request("skills/extraRoots/set", {
+          extraRoots: options.skillRoots,
+        })
+        .catch((error) => {
+          if (error.code !== -32601) throw error;
+        });
+    }
     const method = options.resumeThreadId ? "thread/resume" : "thread/start";
     const params = options.resumeThreadId
       ? {
@@ -585,7 +585,6 @@ async function createSession(
     parentAgentId: options.parentAgentId,
     model: readString(response, "model") ?? options.model,
     startLock: Promise.resolve(),
-    repositorySkills,
     pendingNotifications,
     finishedTurns: new Set(),
     idleTimeoutMs: deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
@@ -620,7 +619,6 @@ async function startTurnAttempt(
     throw new Error("Codex thread already has an active turn");
   }
   clearIdleSessionCleanup(session);
-  await session.repositorySkills?.refresh();
   const response = await session.client.request("turn/start", {
     threadId: session.threadId,
     input: textInput(prompt),
@@ -958,7 +956,8 @@ export function hasActiveCodexTurn(threadId: string): boolean {
 export function __resetCodexSessionsForTests(): void {
   for (const session of sessions.values()) {
     session.execution?.stop();
-    disposeSession(session);
+    session.client.dispose();
   }
+  sessions.clear();
   sessionCreations.clear();
 }

@@ -12,13 +12,9 @@ import {
   type RunningSubagentProcess,
   spawnManagedWorkloadProcess,
 } from "@/agent/subagents/subagent-process";
-import { cloudSkillDirectoryRevision } from "@/utils/cloud-repository-roots";
 import { confirmProcessExit } from "@/utils/confirm-process-exit";
 import { withNativeCliPath } from "@/utils/native-cli-env";
-import {
-  reloadClaudeSkills,
-  stageClaudeRepositorySkills,
-} from "./claude-repository-skills";
+import { stageClaudeRepositorySkills } from "./claude-repository-skills";
 import {
   CLAUDE_CONTROL_RESPONSE_TIMEOUT_MS,
   CLAUDE_INTERRUPT_ACK_TIMEOUT_ERROR,
@@ -294,7 +290,7 @@ function handleControlResponse(
     const detail =
       typeof response.error === "string"
         ? response.error
-        : `Claude control request was rejected (${String(response.subtype ?? "unknown")})`;
+        : `Claude interrupt was rejected (${String(response.subtype ?? "unknown")})`;
     pending.reject(new Error(detail));
   }
 }
@@ -497,9 +493,6 @@ async function launchSession(
   const trace = deps.createTransport
     ? undefined
     : await traceClaudeLaunch(options.traceContext, env, sessionId);
-  const missingSkillRoots = (options.skillRoots ?? []).filter(
-    (root) => cloudSkillDirectoryRevision(root) === null,
-  );
   let skills:
     | Awaited<ReturnType<typeof stageClaudeRepositorySkills>>
     | undefined;
@@ -542,7 +535,6 @@ async function launchSession(
   const session: ClaudeSession = {
     sessionId,
     transport,
-    missingSkillRoots,
     model: options.model,
     startedAt: Date.now(),
     stderr: "",
@@ -764,32 +756,14 @@ export async function runClaudeTurn(
 async function steerSession(
   session: ClaudeSession,
   prompt: string,
-  signal: AbortSignal | undefined,
-  deps: ClaudeSessionDependencies,
-): Promise<"steered" | "queued" | "recycled"> {
+  signal?: AbortSignal,
+): Promise<"steered" | "queued"> {
   return withWriteLock(session, async () => {
     signal?.throwIfAborted();
     await waitForTurnStart(session, signal);
     if (session.idleOnBackgroundTasks) {
       if (session.settled || sessions.get(session.sessionId) !== session) {
         throw new Error("Claude Code session is no longer active");
-      }
-      const stillMissing = session.missingSkillRoots.filter(
-        (root) => cloudSkillDirectoryRevision(root) === null,
-      );
-      if (stillMissing.length < session.missingSkillRoots.length) {
-        const reloaded = await reloadClaudeSkills(session, (data) =>
-          writeRaw(session.transport.process.stdin, data),
-        );
-        signal?.throwIfAborted();
-        if (session.settled)
-          throw new Error("Claude Code session is no longer active");
-        if (!reloaded) {
-          closeInput(session);
-          await waitForSettledExit(session, deps, signal);
-          return "recycled";
-        }
-        session.missingSkillRoots = stillMissing;
       }
       session.idleOnBackgroundTasks = false;
       await writeInput(session, prompt);
@@ -909,9 +883,7 @@ async function deliverClaudeMessage(
         existing,
         options.prompt,
         options.signal,
-        deps,
       );
-      if (delivery === "recycled") continue;
       return {
         mode: "steered",
         queued: delivery === "queued",

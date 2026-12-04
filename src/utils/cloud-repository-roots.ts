@@ -1,4 +1,3 @@
-import { statSync } from "node:fs";
 import { isAbsolute, join, relative, sep } from "node:path";
 
 export function isCloudRepositoryNames(value: unknown): value is string[] {
@@ -34,15 +33,4 @@ export function scopeCloudRepositoryRoots(
   };
   const repo = roots.find((root) => contains(root, cwd));
   return repo ? [repo] : roots.filter((root) => contains(cwd, root));
-}
-
-export function cloudSkillDirectoryRevision(path: string): string | null {
-  try {
-    const stats = statSync(path, { throwIfNoEntry: false });
-    return stats?.isDirectory()
-      ? JSON.stringify([stats.dev, stats.ino, stats.mtimeMs, stats.ctimeMs])
-      : null;
-  } catch {
-    return null;
-  }
 }

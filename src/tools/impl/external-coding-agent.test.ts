@@ -43,10 +43,15 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
     mkdirSync(join(env.LETTA_MEMORY_DIR, "skills"), { recursive: true });
     expect(
       resolveExternalCodingAgentSkillRoots(cwd, "parent", [], env),
-    ).toEqual([shared, join(memory, "skills")]);
+    ).toEqual([shared]);
     mkdirSync(join(memory, "skills"), { recursive: true });
     expect(
-      resolveExternalCodingAgentSkillRoots("/root", "parent", ["api"], env),
+      resolveExternalCodingAgentSkillRoots(
+        "/root/workspace",
+        "parent",
+        ["api"],
+        env,
+      ),
     ).toEqual([
       shared,
       join("/root/workspace", "api", ".agents", "skills"),
@@ -72,39 +77,6 @@ test("scopes skill roots to the selected repository and explicit parent", () => 
       shared,
       join("/root/workspace", "web", ".agents", "skills"),
       join("/root/workspace", "web", ".skills"),
-      join("/root/workspace", "api", ".agents", "skills"),
-      join("/root/workspace", "api", ".skills"),
-      join(memory, "skills"),
-    ]);
-    expect(
-      resolveExternalCodingAgentSkillRoots(
-        cwd,
-        "parent",
-        ["web", "api"],
-        env,
-        "claude-code",
-      ),
-    ).toEqual([
-      shared,
-      join("/root/workspace", "api", ".claude", "skills"),
-      join("/root/workspace", "api", ".agents", "skills"),
-      join("/root/workspace", "api", ".skills"),
-      join(memory, "skills"),
-    ]);
-    expect(
-      resolveExternalCodingAgentSkillRoots(
-        "/root/workspace",
-        "parent",
-        ["web", "api"],
-        env,
-        "claude-code",
-      ),
-    ).toEqual([
-      shared,
-      join("/root/workspace", "web", ".claude", "skills"),
-      join("/root/workspace", "web", ".agents", "skills"),
-      join("/root/workspace", "web", ".skills"),
-      join("/root/workspace", "api", ".claude", "skills"),
       join("/root/workspace", "api", ".agents", "skills"),
       join("/root/workspace", "api", ".skills"),
       join(memory, "skills"),

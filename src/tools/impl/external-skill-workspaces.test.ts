@@ -58,56 +58,6 @@ test("concurrent workers get separate skill workspaces and clean up independentl
   }
 });
 
-test.each([".cursor", ".agents"] as const)(
-  "%s stages existing roots when another root is missing and includes it on the next launch",
-  async (namespace) => {
-    const source = await mkdtemp(join(tmpdir(), "worker-late-skill-"));
-    try {
-      const late = join(source, "repo", "skills");
-      const existing = join(source, "memory", "skills");
-      const file = join(source, "file");
-      await mkdir(join(existing, "parent-skill"), { recursive: true });
-      await writeFile(join(existing, "parent-skill", "SKILL.md"), "parent");
-      await writeFile(file, "file");
-      const roots = [late, join(file, "skills"), existing];
-
-      await using first = await stageExternalSkillWorkspaces(roots, namespace);
-      expect(first.directories).toHaveLength(1);
-      expect(
-        await readFile(
-          join(
-            first.directories[0] ?? "",
-            namespace,
-            "skills",
-            "parent-skill",
-            "SKILL.md",
-          ),
-          "utf8",
-        ),
-      ).toBe("parent");
-
-      await mkdir(join(late, "repo-skill"), { recursive: true });
-      await writeFile(join(late, "repo-skill", "SKILL.md"), "repo");
-      await using next = await stageExternalSkillWorkspaces(roots, namespace);
-      expect(next.directories).toHaveLength(2);
-      expect(
-        await readFile(
-          join(
-            next.directories[0] ?? "",
-            namespace,
-            "skills",
-            "repo-skill",
-            "SKILL.md",
-          ),
-          "utf8",
-        ),
-      ).toBe("repo");
-    } finally {
-      await rm(source, { recursive: true, force: true });
-    }
-  },
-);
-
 test.each([
   ["/root", ["first", "second"]],
   ["/root/workspace", ["first", "second"]],
