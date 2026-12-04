@@ -30,14 +30,22 @@ export interface SubagentRequest {
   callIndex: number;
 }
 
-export interface SubagentOutcome {
+export interface SubagentUsage {
+  totalTokens?: number;
+  promptTokens?: number;
+  completionTokens?: number;
+  cachedInputTokens?: number;
+  cacheWriteTokens?: number;
+  cacheWrite1hTokens?: number;
+  costUsd?: number | null;
+}
+
+export interface SubagentOutcome extends SubagentUsage {
   conversationId?: string;
   value: unknown;
   failed: boolean;
   error?: string;
   durationMs?: number;
-  totalTokens?: number;
-  costUsd?: number | null;
 }
 
 export interface SubagentSpawnHooks {
