@@ -6,7 +6,12 @@ import {
 } from "@/backend/api/request";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { debugWarn } from "@/utils/debug";
-import { traceCaptureEnabled } from "./external-llm-trace-payload";
+import {
+  compactTracePayload,
+  TRUNCATED_TRACE_JSON,
+  traceCaptureEnabled,
+  tracePayloadFits,
+} from "./external-llm-trace-payload";
 import {
   type ExternalTraceRow,
   type ExternalTraceScope,
@@ -47,7 +52,43 @@ interface TraceSessionDependencies {
 
 const WARN_INTERVAL_MS = 60_000;
 const MAX_TRACE_BATCH_BYTES = 8 * 1024 * 1024;
+const MAX_TRACE_INGEST_BYTES = 20 * 1024 * 1024;
 const TRACE_BATCH_ENVELOPE_BYTES = Buffer.byteLength('{"rows":[]}');
+
+function isLargeTraceRow(row: ExternalTraceRow): boolean {
+  return (
+    !tracePayloadFits(row.request_json) || !tracePayloadFits(row.response_json)
+  );
+}
+
+function compactTraceResponse(row: ExternalTraceRow): ExternalTraceRow {
+  return {
+    ...row,
+    response_json: compactTracePayload(row.response_json),
+    capture_status: row.capture_status === "delta" ? "delta" : "size_limit",
+  };
+}
+
+function legacyTraceRow(
+  row: ExternalTraceRow,
+  fallbackJson: string | undefined,
+): { row: ExternalTraceRow; canUseAsBase: boolean } {
+  if (!tracePayloadFits(row.response_json)) row = compactTraceResponse(row);
+  if (tracePayloadFits(row.request_json)) return { row, canUseAsBase: true };
+  const requestJson = compactTracePayload(row.request_json, "images");
+  const canUseAsBase = requestJson !== TRUNCATED_TRACE_JSON;
+  return {
+    row: {
+      ...row,
+      request_json: canUseAsBase
+        ? requestJson
+        : (fallbackJson ?? compactTracePayload(row.request_json)),
+      capture_status:
+        row.capture_status === "delta" && canUseAsBase ? "delta" : "size_limit",
+    },
+    canUseAsBase,
+  };
+}
 
 function describeUploadError(error: unknown, secrets: string[]): string {
   if (!(error instanceof Error)) return "error=unknown";
@@ -119,6 +160,7 @@ export async function createTraceSession(
     let bytes = 0;
     let draining: Promise<void> | undefined;
     let closed = false;
+    let serverRejectsOversizedImages = false;
     let lastWarnAt = Number.NEGATIVE_INFINITY;
     const flush = (): Promise<void> => {
       if (draining) return draining;
@@ -145,17 +187,31 @@ export async function createTraceSession(
                   capture_status: "size_limit",
                 }
               : entry.row;
+            const large = isLargeTraceRow(row);
+            if (large && batch.length > 0) break;
+            const legacy =
+              large && serverRejectsOversizedImages
+                ? legacyTraceRow(
+                    row,
+                    fallback ? undefined : entry.delta?.fallbackJson,
+                  )
+                : undefined;
+            const uploadRow = legacy?.row ?? row;
             const nextBytes =
-              Buffer.byteLength(JSON.stringify(row)) + (batch.length ? 1 : 0);
+              Buffer.byteLength(JSON.stringify(uploadRow)) +
+              (batch.length ? 1 : 0);
             if (
-              batchBytes + nextBytes > MAX_TRACE_BATCH_BYTES ||
+              batchBytes + nextBytes >
+                (large ? MAX_TRACE_INGEST_BYTES : MAX_TRACE_BATCH_BYTES) ||
               batch.length === 20
             )
               break;
-            batch.push(row);
+            batch.push(uploadRow);
             batchBytes += nextBytes;
             queuedBytes += entry.size;
-            baseId = fallback ? undefined : row.id;
+            baseId =
+              fallback || legacy?.canUseAsBase === false ? undefined : row.id;
+            if (large) break;
           }
           let success = false;
           let lastError: unknown;
@@ -166,6 +222,30 @@ export async function createTraceSession(
               break;
             } catch (error) {
               lastError = error;
+              const row = batch[0];
+              if (
+                row &&
+                batch.length === 1 &&
+                error instanceof ApiRequestError &&
+                (error.status === 400 || error.status === 413) &&
+                isLargeTraceRow(row)
+              ) {
+                serverRejectsOversizedImages = true;
+                const legacy = legacyTraceRow(
+                  row,
+                  row.capture_status === "delta"
+                    ? queue[0]?.delta?.fallbackJson
+                    : undefined,
+                );
+                try {
+                  await deps.upload([legacy.row], config, context);
+                  success = true;
+                  if (!legacy.canUseAsBase) baseId = undefined;
+                } catch (retryError) {
+                  lastError = retryError;
+                }
+                break;
+              }
               if (attempt < 2)
                 await new Promise((resolve) =>
                   setTimeout(resolve, 250 * 2 ** attempt),
@@ -210,21 +290,37 @@ export async function createTraceSession(
           !traceCaptureEnabled(process.env, config.baseUrl, config.apiKey)
         )
           return;
-        const rowBytes = Buffer.byteLength(JSON.stringify(row));
-        const fallbackBytes = delta
-          ? Buffer.byteLength(
-              JSON.stringify({
-                ...row,
-                request_json: delta.fallbackJson,
-                capture_status: "size_limit",
-              }),
-            )
-          : 0;
+        let rowBytes = Buffer.byteLength(JSON.stringify(row));
         if (
-          Math.max(rowBytes, fallbackBytes) + TRACE_BATCH_ENVELOPE_BYTES >
-          MAX_TRACE_BATCH_BYTES
-        )
-          return;
+          rowBytes + TRACE_BATCH_ENVELOPE_BYTES > MAX_TRACE_INGEST_BYTES &&
+          !tracePayloadFits(row.response_json)
+        ) {
+          row = compactTraceResponse(row);
+          rowBytes = Buffer.byteLength(JSON.stringify(row));
+        }
+        const fitsBatch = (
+          candidate: ExternalTraceRow,
+          candidateBytes: number,
+        ) =>
+          candidateBytes + TRACE_BATCH_ENVELOPE_BYTES <=
+          (isLargeTraceRow(candidate)
+            ? MAX_TRACE_INGEST_BYTES
+            : MAX_TRACE_BATCH_BYTES);
+        if (!fitsBatch(row, rowBytes)) return;
+        if (delta) {
+          const fallbackRow = {
+            ...row,
+            request_json: delta.fallbackJson,
+            capture_status: "size_limit",
+          };
+          if (
+            !fitsBatch(
+              fallbackRow,
+              Buffer.byteLength(JSON.stringify(fallbackRow)),
+            )
+          )
+            return;
+        }
         const size =
           rowBytes + (delta ? Buffer.byteLength(delta.fallbackJson) : 0);
         if (bytes + size > 64 * 1024 * 1024) return;

@@ -485,7 +485,11 @@ async function createSession(
   });
   const cloudConfigArgs = deps.createTransport
     ? []
-    : cloudToolsConfigArgs(await discoverCloudToolsConfig(env));
+    : await cloudToolsConfigArgs(
+        await discoverCloudToolsConfig(env),
+        env,
+        options.cwd,
+      );
   let transport = (deps.createTransport ?? spawnTransport)({
     configArgs: cloudConfigArgs,
     cwd: options.cwd,

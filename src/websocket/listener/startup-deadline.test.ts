@@ -385,3 +385,76 @@ test("a terminal 1008 reconnects with the journal disabled while the old turn is
     turn.resolve();
   }
 });
+
+test("a 25.3 MB input receives a correlated rejection and the next input succeeds on the same socket", async () => {
+  const ready = Promise.withResolvers<void>();
+  await startListenerClient({
+    connectionId: "large-input",
+    wsUrl,
+    deviceId: "device",
+    connectionName: "listener",
+    onConnected: () => {},
+    onConnectionReady: async () => ready.resolve(),
+    onDisconnected: () => {},
+    onError: (error) => ready.reject(error),
+  });
+  await ready.promise;
+  const peer = serverSockets[0];
+  const listener = getActiveRuntime();
+  if (!peer || !listener) throw new Error("Listener is unavailable");
+  const scope = { agent_id: "agent-large", conversation_id: "conv-large" };
+  const runtime = getOrCreateScopedRuntime(
+    listener,
+    scope.agent_id,
+    scope.conversation_id,
+  );
+  const lease = runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: process.cwd(),
+  });
+  const replies: Record<string, unknown>[] = [];
+  peer.on("message", (raw) => {
+    const reply = JSON.parse(raw.toString());
+    if (reply.type === "input_accepted") replies.push(reply);
+  });
+  const send = (request_id: string, content: string) =>
+    peer.send(
+      JSON.stringify({
+        payload: {
+          kind: "create_message",
+          messages: [{ role: "user", content, client_message_id: request_id }],
+        },
+        type: "input",
+        request_id,
+        runtime: scope,
+      }),
+    );
+  try {
+    send("large", "x".repeat(25_300_000));
+    await waitFor(
+      () => replies.length > 0,
+      "No acknowledgement for oversized input",
+      2_000,
+    );
+    expect(replies[0]).toMatchObject({
+      request_id: "large",
+      runtime: scope,
+      accepted: false,
+      error: expect.any(String),
+    });
+    send("healthy", "hello");
+    await waitFor(
+      () => replies.length > 1,
+      "No acknowledgement for healthy input",
+      2_000,
+    );
+    expect(replies[1]).toMatchObject({
+      request_id: "healthy",
+      runtime: scope,
+      accepted: true,
+    });
+    expect(peer.readyState).toBe(WebSocket.OPEN);
+  } finally {
+    runtime.turnLifecycle.finish(lease, "end_turn");
+  }
+});

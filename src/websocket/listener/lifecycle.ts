@@ -72,6 +72,7 @@ import { stopRuntime } from "./listener-shutdown";
 import { runDetachedListenerTask, trackListenerError } from "./listener-task";
 import { createListenerMessageHandler } from "./message-router";
 import { reloadListenerModAdapter } from "./mod-adapter";
+import { rejectOversizedFrame } from "./oversized-frame";
 import { loadPersistedPermissionModeMap } from "./permission-mode";
 import {
   clearProcessServices,
@@ -360,6 +361,7 @@ export async function attachOpenListenerSocket(
   );
   socket.on("message", (data: WebSocket.RawData) => {
     if (runtime.connections.get(opts.connectionId) !== connection) return;
+    if (rejectOversizedFrame(socket, data)) return;
     if (parseServerLifecycleMessage(data)?.type === "pong") {
       recordListenerPong(runtime, socket);
       return;
@@ -767,6 +769,7 @@ async function connectWithRetry(
 
   socket.on("message", (data: WebSocket.RawData) => {
     if (!isCurrentSocketPair(runtime, socket, streamSocket)) return;
+    if (rejectOversizedFrame(socket, data)) return;
     if (parseServerLifecycleMessage(data)?.type === "pong") {
       recordListenerPong(runtime, socket);
       return;

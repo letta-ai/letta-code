@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, jest, spyOn, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -95,6 +95,7 @@ test("a timed-out memfs probe reuses a matching compilation and retries on the n
     memfsEnabled: true,
     executor,
   });
+  const originalExec = processRunner.execBounded;
   const probe = spyOn(processRunner, "execBounded");
   try {
     const file = join(repo.dir, "MEMORY.md");
@@ -118,23 +119,55 @@ test("a timed-out memfs probe reuses a matching compilation and retries on the n
     expect(original).toContain("Original memory");
 
     await writeFile(file, "# Updated memory");
-    repo.git("commit", "-qam", "update");
+    for (let i = 0; i < 8; i++)
+      await writeFile(
+        join(repo.dir, `note-${i}.md`),
+        `---\nname: note-${i}\ndescription: Test note\n---\nnote`,
+      );
+    repo.git("add", ".");
+    repo.git("commit", "-qm", "update");
     const timeout = Object.assign(new Error("Git timed out"), {
       code: "ETIMEDOUT",
     });
-    probe.mockRejectedValueOnce(timeout);
-    await turn();
-    expect(dispatch.mock.calls.at(-1)?.[0]).toMatchObject({
-      systemPrompt: original,
+    for (const error of [
+      timeout,
+      new DOMException("Git timed out", "TimeoutError"),
+    ]) {
+      probe.mockRejectedValueOnce(error);
+      await turn();
+      expect(dispatch.mock.calls.at(-1)?.[0].systemPrompt).toBe(original);
+      expect(
+        dispatch.mock.calls.at(-1)?.[0].midConversationSystemPrompt,
+      ).toBeUndefined();
+    }
+    let reads = 0;
+    jest.useFakeTimers();
+    probe.mockImplementation(async (command, args, options) => {
+      if (options.signal) {
+        expect(options.timeoutMs).toBe(5_000);
+        reads++;
+        jest.advanceTimersByTime(4_000);
+      }
+      return originalExec(command, args, options);
     });
-    expect(
-      dispatch.mock.calls.at(-1)?.[0].midConversationSystemPrompt,
-    ).toBeUndefined();
+    try {
+      await turn();
+      expect(reads).toBe(8);
+      expect(dispatch.mock.calls.at(-1)?.[0].systemPrompt).toBe(original);
+      expect(
+        dispatch.mock.calls.at(-1)?.[0].midConversationSystemPrompt,
+      ).toBeUndefined();
+    } finally {
+      jest.useRealTimers();
+      probe.mockImplementation(originalExec);
+    }
     await turn();
     expect(
       dispatch.mock.calls.at(-1)?.[0].midConversationSystemPrompt,
     ).toContain("Updated memory");
 
+    probe.mockRejectedValueOnce(new DOMException("Cancelled", "AbortError"));
+    await expect(turn()).rejects.toThrow("Cancelled");
     const corrupt = Object.assign(new Error("corrupt Git object"), {
       code: 128,
     });
