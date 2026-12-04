@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getSubagents, subscribe } from "@/agent/subagent-state";
@@ -40,27 +40,50 @@ afterAll(async () => {
 });
 
 test("Cursor edits files, streams tool calls, and resumes history and checkout through SendAgentMessage", async () => {
-  const tools: string[] = [];
-  let handle = "";
-  const first = await runExternalCodingAgent({
-    type: "cursor",
-    parentAgentId,
-    cwd,
-    model,
-    prompt:
-      "Remember the phrase CURSOR_PROOF_731 and write it to proof.txt. Reply DONE.",
-    onStarted: (id) => {
-      handle = id;
-    },
-    onToolCall: (call) => tools.push(call.name),
-  });
+  async function startTurn(project: string) {
+    const tools: string[] = [];
+    let handle = "";
+    const signal = AbortSignal.timeout(120_000);
+    const result = await runExternalCodingAgent({
+      type: "cursor",
+      parentAgentId,
+      cwd: project,
+      model,
+      signal,
+      prompt:
+        "Use the edit tool to create proof.txt in your working directory containing exactly CURSOR_PROOF_731. Remember this phrase. Reply DONE after writing the file.",
+      onStarted: (id) => {
+        handle = id;
+      },
+      onToolCall: (call) => tools.push(`${call.name} ${call.args}`),
+    });
+    return { result, tools, handle, timedOut: signal.aborted };
+  }
+
+  let project = cwd;
+  let turn = await startTurn(project);
+  if (!turn.result.success && turn.timedOut) {
+    console.warn(
+      `Initial Cursor turn exceeded 120s; retrying in a fresh checkout. Tools: ${JSON.stringify(turn.tools)}`,
+    );
+    project = await mkdtemp(join(root, "retry-project-"));
+    turn = await startTurn(project);
+  }
+  const { result: first, tools, handle } = turn;
   expect(first.success, first.error).toBe(true);
   expect(first.model).toBe(model === "auto" ? "default" : model);
   expect(first.agentId).toBe(handle);
   expect(tools.length).toBeGreaterThan(0);
-  expect((await readFile(join(cwd, "proof.txt"), "utf8")).trim()).toBe(
-    "CURSOR_PROOF_731",
+  const proof = await readFile(join(project, "proof.txt"), "utf8").catch(
+    (error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+      throw new Error(
+        `Cursor did not write proof.txt. Reply: ${first.report}. Tools: ${JSON.stringify(tools)}`,
+        { cause: error },
+      );
+    },
   );
+  expect(proof.trim()).toBe("CURSOR_PROOF_731");
   await closeCursorSessions();
   await runWithRuntimeContext(
     {
@@ -72,7 +95,7 @@ test("Cursor edits files, streams tool calls, and resumes history and checkout t
       const response = await send_agent_message({
         agent_id: handle,
         message:
-          "Without reading any files, write the phrase I asked you to remember into resumed.txt. Reply DONE.",
+          "Use the edit tool to create resumed.txt in your working directory containing the phrase I asked you to remember. Do not read any files. Reply DONE after writing the file.",
       });
       expect(response.status).toBe("success");
       const receipt = JSON.parse(response.content);
@@ -80,12 +103,12 @@ test("Cursor edits files, streams tool calls, and resumes history and checkout t
       expect(task).toBeDefined();
       await task?.completion;
       expect(task?.status, task?.error).toBe("completed");
-      expect((await readFile(join(cwd, "resumed.txt"), "utf8")).trim()).toBe(
-        "CURSOR_PROOF_731",
-      );
+      expect(
+        (await readFile(join(project, "resumed.txt"), "utf8")).trim(),
+      ).toBe("CURSOR_PROOF_731");
     },
   );
-}, 180_000);
+}, 360_000);
 
 test("Cursor in-flight messages execute once whether delivered as steering or a follow-up", async () => {
   let id = "";
@@ -132,6 +155,10 @@ test("Cursor in-flight messages execute once whether delivered as steering or a 
 }, 180_000);
 
 test("Agent returns a native Cursor handle and TaskStop terminates its running shell", async () => {
+  await writeFile(
+    join(cwd, "cursor-stop.sh"),
+    'echo "$$" > cursor-shell.pid\nsleep 30\necho SURVIVED > cursor-after-stop.txt\n',
+  );
   await runWithRuntimeContext(
     {
       agentId: parentAgentId,
@@ -145,7 +172,7 @@ test("Agent returns a native Cursor handle and TaskStop terminates its running s
         model,
         description: "Cursor cancellation proof",
         prompt:
-          "Run exactly this shell command: echo $$ > cursor-shell.pid; sleep 30; echo SURVIVED > cursor-after-stop.txt. Do not skip the command. Then reply DONE.",
+          "Use the shell tool to run exactly `bash ./cursor-stop.sh` from your working directory. Wait for the command before replying.",
         mcp: { inherit: false },
       });
       if (!launch.success || !launch.task_id || !launch.agent_id)
@@ -162,7 +189,11 @@ test("Agent returns a native Cursor handle and TaskStop terminates its running s
                 getSubagents().some(
                   (child) =>
                     child.agentId === launch.agent_id &&
-                    child.toolCalls.length > 0,
+                    child.toolCalls.some(
+                      (call) =>
+                        call.name === "shell" &&
+                        call.args.includes("cursor-stop.sh"),
+                    ),
                 )
               )
                 resolve();
@@ -171,7 +202,12 @@ test("Agent returns a native Cursor handle and TaskStop terminates its running s
             check();
           }),
           task.completion.then(() => {
-            throw new Error("Task ended before cancellation");
+            const calls = getSubagents().find(
+              (child) => child.agentId === launch.agent_id,
+            )?.toolCalls;
+            throw new Error(
+              `Task ended before starting the cancellation script (${task.status}): ${task.error ?? ""}. Tools: ${JSON.stringify(calls)}`,
+            );
           }),
         ]);
         let pid = 0;
@@ -197,6 +233,8 @@ test("Agent returns a native Cursor handle and TaskStop terminates its running s
         ).toBeNull();
       } finally {
         unsubscribe();
+        if (task.status === "running")
+          await task_stop({ task_id: launch.task_id });
       }
     },
   );

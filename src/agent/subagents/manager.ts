@@ -511,7 +511,7 @@ async function executeSubagent(
       stdoutBuffer = lines.pop() ?? "";
 
       for (const line of lines) {
-        processStreamEvent(line, state, subagentId);
+        processStreamEvent(line, state, subagentId, !environment);
       }
     });
 
@@ -542,7 +542,7 @@ async function executeSubagent(
     }
 
     if (stdoutBuffer.length > 0) {
-      processStreamEvent(stdoutBuffer, state, subagentId);
+      processStreamEvent(stdoutBuffer, state, subagentId, !environment);
     }
     flushPendingProgressText(state, subagentId);
 
@@ -878,6 +878,7 @@ async function spawnSubagentInContext(
         : undefined
       : reasoningEffort;
   if (
+    !environment &&
     (forkedContext ||
       (type === "custom" && effectiveReasoningEffort === undefined)) &&
     existingConversationId
