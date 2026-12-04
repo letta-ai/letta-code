@@ -17,6 +17,7 @@ import {
 import type { ModCapabilities } from "@/mods/types";
 import { getAllLettaToolNames, getServerToolName } from "@/tools/manager";
 import { getRemovedToolNames } from "@/tools/removed-tools";
+import { subagentToolAliases } from "@/utils/subagent-tool-names";
 import { TUI_MOD_CAPABILITIES } from "./capabilities";
 
 function stripSlash(command: string): string {
@@ -32,6 +33,7 @@ function getDefaultReservedToolNames(): Set<string> {
   for (const toolName of getAllLettaToolNames()) {
     reserved.add(toolName);
     reserved.add(getServerToolName(toolName));
+    for (const alias of subagentToolAliases(toolName)) reserved.add(alias);
   }
   return reserved;
 }

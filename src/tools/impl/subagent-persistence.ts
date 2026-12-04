@@ -20,6 +20,7 @@ export function createLaunchSubagentPersistence(
   forkContext: boolean,
   computer?: string,
   cloud?: AgentSandboxOptions,
+  launchTool?: "dispatch",
 ): ((subagentId: string) => OpenSubagentStatusWriter) | undefined {
   if (!scope || scope.conversationId === "default" || !usesCloudSubagents())
     return;
@@ -30,6 +31,7 @@ export function createLaunchSubagentPersistence(
     description,
     prompt,
     harness,
+    launch_tool: launchTool,
     subagent_type: args.subagent_type ?? null,
     fork_context: forkContext,
     model_config: args.model ? { model: args.model } : null,

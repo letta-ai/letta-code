@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { type Backend, getBackend } from "@/backend";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
-import { launchSubagent } from "./task";
+import { agent as launchAgent } from "./subagent-tools";
 
 test("Agent with fork_context applies explicit effort to the fork before launch", async () => {
   await settingsManager.initialize();
@@ -51,18 +51,21 @@ test("Agent with fork_context applies explicit effort to the fork before launch"
     const result = await runWithRuntimeContext(
       { agentId: parentId, conversationId: sourceId },
       () =>
-        launchSubagent({
-          harness: "letta",
-          computer: "local",
+        launchAgent({
           description: "Check effort in the fork",
           prompt: "Inspect the configuration.",
           fork_context: true,
           reasoning_effort: "high",
-          notifyCaller: true,
           signal: AbortSignal.timeout(2_000),
         }),
     );
 
+    expect(fork).toHaveBeenCalledWith(
+      sourceId,
+      expect.objectContaining({
+        tags: ["launch_tool:dispatch"],
+      }),
+    );
     expect(events).toEqual([`fork:${sourceId}`, `update:${childId}`]);
     expect(update).toHaveBeenCalledWith(childId, {
       model_settings: {
@@ -72,8 +75,9 @@ test("Agent with fork_context applies explicit effort to the fork before launch"
     });
     expect(remove).toHaveBeenCalledWith(childId);
     expect(result).toEqual({
-      success: false,
-      error: "Failed to fork parent conversation: backend rejected effort",
+      status: "error",
+      content:
+        "Error: Failed to fork parent conversation: backend rejected effort",
     });
   } finally {
     agent.mockRestore();
