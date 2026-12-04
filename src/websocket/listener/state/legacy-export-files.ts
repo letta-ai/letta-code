@@ -38,6 +38,7 @@ import {
   digest,
   durableDirectory,
   installExclusive,
+  optionalBytes,
 } from "@/websocket/listener/state/state-files";
 import { parseJournalTurnScope } from "@/websocket/listener/state/turn-scope";
 import type { PersistedTurnFinishedRecord } from "./turn-rows";
@@ -98,6 +99,7 @@ async function verifyFile(
 function mergeTerminals(
   staged: PersistedTurnFinishedRecord,
   live: PersistedTurnFinishedRecord,
+  seenLive: ReadonlySet<string>,
 ) {
   const terminals = new Map(live.terminals.map((row) => [row.id, row]));
   if (terminals.size !== live.terminals.length)
@@ -105,7 +107,7 @@ function mergeTerminals(
   for (const row of staged.terminals) {
     const current = terminals.get(row.id);
     if (!current) {
-      terminals.set(row.id, row);
+      if (!seenLive.has(row.id)) terminals.set(row.id, row);
       continue;
     }
     const { acknowledgedConsumerIds, claim: _claim, ...original } = row;
@@ -153,28 +155,47 @@ async function installReleasedTerminals(
   name: string,
   hash: string | undefined,
 ) {
-  const collision = await pathInfo(destination);
   const original = join(originals, name);
-  if (collision || (await pathInfo(original))) {
-    await durableDirectory(originals);
+  const historyPath = join(originals, "live", name);
+  const history = await optionalBytes(historyPath);
+  const liveBytes = await optionalBytes(destination);
+  const backedUp = await pathInfo(original);
+  const staged = decodeLegacyTerminals(
+    name,
+    await verifyFile(backedUp ? original : source, "terminals", name, hash),
+  );
+  if (liveBytes || history || backedUp) {
+    const live = liveBytes
+      ? decodeLegacyTerminals(name, JSON.parse(liveBytes.toString()))
+      : { ...staged, terminals: [] };
+    const ids: unknown = history ? JSON.parse(history.toString()) : [];
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === "string"))
+      throw new Error("Invalid terminal collision history");
+    const seenLive = new Set<string>(ids);
+    const liveIds = new Set(live.terminals.map((row) => row.id));
+    if (
+      backedUp &&
+      !history &&
+      staged.terminals.some((row) => !liveIds.has(row.id))
+    )
+      throw new Error("Missing live IDs for an interrupted terminal export");
+    for (const row of staged.terminals)
+      if (liveIds.has(row.id)) seenLive.add(row.id);
+    if (!history || seenLive.size !== ids.length) {
+      await durableDirectory(join(originals, "live"));
+      await writeDurableJson(historyPath, [...seenLive]);
+    }
     await installExclusive(source, original);
-    const staged = decodeLegacyTerminals(
-      name,
-      await verifyFile(original, "terminals", name, hash),
-    );
-    const merged = collision
-      ? mergeTerminals(
-          staged,
-          decodeLegacyTerminals(
-            name,
-            JSON.parse(await readFile(destination, "utf8")),
-          ),
-        )
-      : staged;
+    const merged = mergeTerminals(staged, live, seenLive);
+    if (!merged.terminals.length) {
+      if (liveBytes) await removeEntry(destination);
+      await removeEntry(source);
+      return;
+    }
     const pending = join(originals, "merged");
     await writeDurableJson(pending, merged);
     await moveEntry(pending, source);
-  } else await verifyFile(source, "terminals", name, hash);
+  }
   await moveEntry(source, destination);
 }
 
@@ -221,8 +242,6 @@ function exportableTurn(record: InterruptedTurnRecord, ledger: DurableStore) {
     record.conversationId,
   );
   if (!pending) {
-    // Older journal headers do not distinguish a pre-send cut from a backend
-    // acceptance. Leave that decision to recovery before giving up the journal.
     if (
       record.runId ||
       !record.firstSendOtids?.length ||

@@ -12,7 +12,10 @@ import {
 } from "@/websocket/listener/state/input-journal-codec";
 import { InputTransaction } from "@/websocket/listener/state/input-transaction";
 import { copyInputJson } from "@/websocket/listener/state/journal-json";
-import type { StateOp } from "@/websocket/listener/state/journal-values";
+import type {
+  StateOp,
+  StateValue,
+} from "@/websocket/listener/state/journal-values";
 import type { ListenerStateStore } from "@/websocket/listener/state/listener-state-store";
 import type { JournalCompanion } from "@/websocket/listener/state/turn-input-header";
 import type {
@@ -104,8 +107,23 @@ export class JournalInputLedger {
     const { token, pid, started } = this.store.lease.owner;
     return { token, pid, processStart: started };
   }
-  prepare(payload: DurableQueuedInput): Promise<void> {
-    return this.store.retryOnFull(() => this.codec.prepare(payload));
+  async stageInputs(
+    payloads: readonly DurableQueuedInput[],
+  ): Promise<Disposable> {
+    const held: StateValue[] = [];
+    const release = () => {
+      for (const value of held.splice(0)) this.store.releaseStaged(value);
+    };
+    try {
+      for (const payload of payloads)
+        held.push(
+          await this.store.retryOnFull(() => this.codec.prepare(payload, true)),
+        );
+      return { [Symbol.dispose]: release };
+    } catch (error) {
+      release();
+      throw error;
+    }
   }
   get atServerLimit(): boolean {
     return this.counted >= MAX_ACCEPTED_INPUT_DISPOSITIONS;

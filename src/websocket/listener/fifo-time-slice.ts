@@ -46,7 +46,6 @@ export class FifoTimeSlice {
     this.head = waiter.next;
     if (!this.head) this.tail = undefined;
     waiter.wake();
-    // The resumed caller spends this slice before we check the next grant.
     if (this.head) queueMicrotask(this.wakeNext);
   };
 }

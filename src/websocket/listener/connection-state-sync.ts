@@ -217,8 +217,6 @@ export async function replaySubscribedConnectionState(
         connection.streamWriter === transport) &&
       !connection.cancellation.signal.aborted);
   if (!isCurrent()) return;
-  // One scoped replay emits several frames. Spread bursts before reading the
-  // scope so a delayed reply still observes its current durability fence.
   const nextSlice = listenerWorkBudget.enter();
   if (nextSlice) {
     await nextSlice;

@@ -608,8 +608,9 @@ export function commitAdmittedInput(
       makeQueuedInput(runtime, { domain, id }, input),
     );
     if (!payload) return false;
-    return journal.prepare(payload).then(
-      async () => {
+    return journal.stageInputs([payload]).then(
+      async (stage) => {
+        using _stage = stage;
         if (
           runtime.listener.intentionallyClosed ||
           !commit(

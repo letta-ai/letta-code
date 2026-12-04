@@ -328,13 +328,15 @@ export class ListenerStateStore {
     }
     return {
       value,
-      release: () => {
-        if (!isAttachment(value)) return true;
-        const referenced = this.values.release(value, this.revision);
-        if (!referenced) void this.reclaim();
-        return referenced;
-      },
+      release: () => this.releaseStaged(value),
     };
+  }
+
+  releaseStaged(value: StateValue): boolean {
+    if (!isAttachment(value)) return true;
+    const referenced = this.values.release(value, this.revision);
+    if (!referenced) void this.reclaim();
+    return referenced;
   }
 
   private reclaim(): Promise<void> {
@@ -422,6 +424,7 @@ export class ListenerStateStore {
     await this.pruneTerminals();
     await this.journal.checkpoint();
     await this.reclaiming;
+    await this.values.reclaim(this.journal.committedLsn);
   }
   close(): Promise<void> {
     if (!this.closing) {

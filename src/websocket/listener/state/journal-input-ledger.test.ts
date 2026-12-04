@@ -222,6 +222,33 @@ test("a 21 MiB queued input stages in a separate file and the exact durable limi
   ]);
 }, 30000);
 
+test("rolling back a reservation while its input body is staging leaves no attachment after checkpoint", async () => {
+  const { store, runtime } = await start(await scratch());
+  const reserved = reserveInputDisposition(runtime, {
+    domain: "input",
+    id: "rolled-back",
+  });
+  if (reserved.kind !== "reserved") throw new Error("Expected reservation");
+  const admission = commitAdmittedInput(
+    runtime,
+    reserved.reservation,
+    "queued",
+    {
+      incoming: {
+        type: "message",
+        agentId: "agent",
+        conversationId: "s0",
+        messages: [{ role: "user", content: "x".repeat(96 * 1024) }],
+      },
+    },
+  );
+  expect(rollbackInputDisposition(runtime, reserved.reservation)).toBe(true);
+  expect(await admission).toBe(false);
+  await store.checkpoint();
+  expect(store.rowCount("payloads")).toBe(0);
+  expect(await readdir(store.values.directory)).toEqual([]);
+});
+
 test("a 70 KiB terminal error is staged out of line and restored with its accepted input", async () => {
   const root = await scratch(),
     { store, runtime } = await start(root);
@@ -357,6 +384,15 @@ for (const expired of [false, true])
       getInputDisposition(runtime, { domain: "input", id: "bytes-6" }),
     ).toBe(expired ? "queued" : undefined);
     expect(Boolean(store.read("inputs", key))).toBe(!expired);
+    await store.checkpoint();
+    const referenced = Array.from(store.rows("payloads"), ({ value }) => {
+      if (!isAttachment(value)) throw new Error("Expected payload attachment");
+      return value.sha256;
+    });
+    expect(referenced).toHaveLength(expired ? 7 : 6);
+    expect((await readdir(store.values.directory)).sort()).toEqual(
+      referenced.sort(),
+    );
   }, 60000);
 
 test("verified import and reverse export retain opaque routing, expiry, generations and source bytes", async () => {

@@ -181,7 +181,11 @@ export function initializeInputJournal(
 export function closeInputJournal(runtime: ListenerRuntime): void {
   const ledger = runtime.acceptedInputDispositionLedger,
     path = ledger.persistentPath;
-  if (!path || (!ledger.journal && !opening.has(runtime))) return;
+  if (
+    !path ||
+    (!ledger.journal && (!opening.has(runtime) || !journalRequested()))
+  )
+    return;
   const done = Promise.allSettled([
     opening.get(runtime),
     drainJournalExecutors(runtime),

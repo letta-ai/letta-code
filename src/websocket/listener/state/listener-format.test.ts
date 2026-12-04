@@ -762,3 +762,63 @@ test("a retried terminal merge uses the live ACKs and preserves both files on an
     true,
   );
 });
+
+for (const withSibling of [false, true])
+  test(
+    withSibling
+      ? "export retry preserves a staged-only sibling after the last live terminal is acknowledged and deleted"
+      : "export retry leaves the terminal file deleted when every staged terminal retired live",
+    async () => {
+      const { ns, options } = await fixture();
+      const scope = ["agent-test", "conv-legacy"] as const;
+      const files = createTurnFinishedStore(ns.terminals);
+      const sibling = files.readOrThrow(...scope)?.terminals[0];
+      if (!sibling) throw new Error("Missing staged terminal");
+      if (!withSibling) files.remove(...scope, sibling.id);
+      const shared = files.put(...scope, {
+        type: "turn_finished",
+        turn_id: "shared",
+        stop_reason: "end_turn",
+        terminal_consumer_ids: ["consumer"],
+      });
+      const [name] = await readdir(ns.terminals);
+      if (!name) throw new Error("Missing terminal file");
+      const target = join(await realpath(ns.terminals), name);
+      await (await openListenerNamespace(options))?.close();
+      const move = formatFiles.moveEntry;
+      const fault = spyOn(formatFiles, "moveEntry").mockImplementation(
+        async (from, to) => {
+          if (to === target)
+            throw new Error("Interrupted before merge publication");
+          return move(from, to);
+        },
+      );
+      try {
+        await expect(
+          exportListenerState({
+            ...options,
+            async step(point) {
+              if (point !== "terminals-unfenced") return;
+              await mkdir(ns.terminals);
+              await writeDurableJson(target, {
+                agentId: scope[0],
+                conversationId: scope[1],
+                terminals: [shared],
+              });
+            },
+          }),
+        ).rejects.toThrow("Interrupted before merge publication");
+      } finally {
+        fault.mockRestore();
+      }
+      files.claim(...scope, shared.id, "live");
+      expect(files.acknowledge(...scope, shared.id, "live", "consumer")).toBe(
+        true,
+      );
+      expect(await pathInfo(target)).toBeUndefined();
+      await exportListenerState(options);
+      if (withSibling)
+        expect(files.readOrThrow(...scope)?.terminals).toEqual([sibling]);
+      else expect(await pathInfo(target)).toBeUndefined();
+    },
+  );

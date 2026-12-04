@@ -122,9 +122,9 @@ export class JournalValues {
       if (lsn > durableLsn) continue;
       await this.exclusive(async () => {
         if (this.retired.get(name) !== lsn) return;
-        this.retired.delete(name);
         this.verified.delete(name);
         await rm(join(this.directory, name), { force: true });
+        if (this.retired.get(name) === lsn) this.retired.delete(name);
       });
     }
   }

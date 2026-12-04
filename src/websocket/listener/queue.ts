@@ -504,6 +504,7 @@ export async function prepareCommittedQueuedTurn(
       selection.items.some((i) => i.kind === "cron_prompt")
         ? await prepareCronTurn(runtime, selection.items)
         : undefined;
+    using _stage = cron && (await journal.stageInputs(cron.payloads));
     const ready = cron && runtime.queueRuntime.peekReady();
     if (
       cron &&

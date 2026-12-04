@@ -73,7 +73,6 @@ export async function prepareCronTurn(
     const key = dispositionKey(runtime.key, payload.identity);
     if (runtime.listener.acceptedInputDispositionLedger.entries.has(key))
       throw new Error("Cron input identity already exists");
-    await journal.prepare(payload);
     keys.add(key);
     payloads.push(payload);
     ops.push(

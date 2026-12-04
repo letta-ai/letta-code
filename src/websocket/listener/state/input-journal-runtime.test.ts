@@ -5,6 +5,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import WebSocket from "ws";
+import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
 import { createAcceptedInputDispositionLedger } from "@/websocket/listener/input-disposition";
 import { createRuntime, stopRuntime } from "@/websocket/listener/lifecycle";
 import { runJournalExecutor } from "@/websocket/listener/state/journal-executors";
@@ -12,44 +13,52 @@ import { JournalInputLedger } from "@/websocket/listener/state/journal-input-led
 import { ListenerStateStore } from "@/websocket/listener/state/listener-state-store";
 import { ProcessLease } from "@/websocket/listener/state/process-lease";
 
-test("orderly stop retains the exact epoch while a detached executor drains", async () => {
-  const configRoot = await mkdtemp(join(tmpdir(), "executor-stop-"));
-  const listener = createRuntime();
-  const store = await ListenerStateStore.open({
-    configRoot,
-    serverUrl: "test",
-  });
-  listener.acceptedInputDispositionLedger =
-    createAcceptedInputDispositionLedger({
-      persistentPath: join(configRoot, "inputs.json"),
+test.each(["turn", "detached executor"])(
+  "orderly stop retains the journal epoch while an in-flight %s drains",
+  async (owner) => {
+    const configRoot = await mkdtemp(join(tmpdir(), "executor-stop-"));
+    const listener = createRuntime();
+    const store = await ListenerStateStore.open({
+      configRoot,
+      serverUrl: "test",
     });
-  await JournalInputLedger.attach(
-    store,
-    listener.acceptedInputDispositionLedger,
-  );
-  const release = Promise.withResolvers<void>();
-  const task = runJournalExecutor(listener, () => release.promise);
-  try {
-    stopRuntime(listener, true);
-    await expect(
-      ProcessLease.acquire(store.lease.directory, 30),
-    ).rejects.toThrow("still running");
-    await expect(runJournalExecutor(listener, async () => {})).rejects.toThrow(
-      "stopping",
+    listener.acceptedInputDispositionLedger =
+      createAcceptedInputDispositionLedger({
+        persistentPath: join(configRoot, "inputs.json"),
+      });
+    await JournalInputLedger.attach(
+      store,
+      listener.acceptedInputDispositionLedger,
     );
-    release.resolve();
-    await task;
-    await store.close();
-    const next = await ProcessLease.acquire(store.lease.directory);
-    expect(next.owner.epoch).toBe(store.lease.owner.epoch + 1);
-    await next.release();
-  } finally {
-    release.resolve();
-    await task;
-    await store.close();
-    await rm(configRoot, { recursive: true, force: true });
-  }
-});
+    const release = Promise.withResolvers<void>();
+    const task =
+      owner === "turn"
+        ? release.promise
+        : runJournalExecutor(listener, () => release.promise);
+    if (owner === "turn")
+      getOrCreateScopedRuntime(listener, "agent", "conversation").messageQueue =
+        task;
+    try {
+      stopRuntime(listener, true);
+      await expect(
+        ProcessLease.acquire(store.lease.directory, 30),
+      ).rejects.toThrow("still running");
+      await expect(
+        runJournalExecutor(listener, async () => {}),
+      ).rejects.toThrow("stopping");
+      release.resolve();
+      await task;
+      const next = await ProcessLease.acquire(store.lease.directory);
+      expect(next.owner.epoch).toBe(store.lease.owner.epoch + 1);
+      await next.release();
+    } finally {
+      release.resolve();
+      await task;
+      await store.close();
+      await rm(configRoot, { recursive: true, force: true });
+    }
+  },
+);
 
 test("the listener recovers an acknowledged input after process death and deduplicates its retransmission", async () => {
   const root = await mkdtemp(join(tmpdir(), "listener-restart-"));

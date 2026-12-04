@@ -12,7 +12,9 @@ import {
   startListenerClient,
   stopListenerClient,
 } from "@/websocket/listen-client";
+import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
 import { createInterruptedTurnStore } from "@/websocket/listener/interrupted-turn-record";
+import { getActiveRuntime } from "@/websocket/listener/runtime";
 import * as format from "@/websocket/listener/state/listener-format";
 import { withNamespaceLease } from "@/websocket/listener/state/listener-format";
 
@@ -328,5 +330,58 @@ test("flag-off startup waits for transient selector access before connecting", a
     expect(serverSockets).toHaveLength(1);
   } finally {
     probe.mockRestore();
+  }
+});
+
+test("a terminal 1008 reconnects with the journal disabled while the old turn is draining", async () => {
+  process.env.NODE_ENV = "production";
+  process.env.LETTA_CONFIG_DIR = testHome;
+  process.env.LETTA_LISTENER_STATE_JOURNAL = "0";
+  const reregister = Promise.withResolvers<void>();
+  const options = {
+    connectionId: "original",
+    wsUrl,
+    deviceId: "device-id",
+    connectionName: "listener-name",
+    onConnected() {},
+    onDisconnected() {},
+    onError(error: Error) {
+      throw error;
+    },
+    onNeedsReregister: () => reregister.resolve(),
+  };
+  await startListenerClient(options);
+  await waitFor(
+    () => getActiveRuntime()?.connections.get("original")?.initialized === true,
+    "initial connection did not open",
+  );
+  const listener = getActiveRuntime();
+  if (!listener) throw new Error("Missing listener");
+  expect(listener.acceptedInputDispositionLedger.persistentPath).toBeTruthy();
+  const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
+  runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: testHome,
+    initialStatus: "PROCESSING_API_RESPONSE",
+  });
+  const turn = Promise.withResolvers<void>();
+  runtime.messageQueue = turn.promise;
+  try {
+    serverSockets[0]?.close(1008, "Listener pair is not current");
+    await reregister.promise;
+    expect(listener.intentionallyClosed).toBe(true);
+    await Promise.all([
+      startListenerClient({ ...options, connectionId: "replacement" }),
+      waitFor(
+        () =>
+          getActiveRuntime()?.connections.get("replacement")?.initialized ===
+          true,
+        "fresh connection waited for the old turn",
+        3000,
+      ),
+    ]);
+    expect(getActiveRuntime()).not.toBe(listener);
+  } finally {
+    turn.resolve();
   }
 });
