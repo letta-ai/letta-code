@@ -3,13 +3,11 @@ import {
   runWithRuntimeContext,
 } from "@/runtime-context";
 import { launchSubagent } from "@/tools/impl/task";
-import { resolveTaskAgentSelection } from "@/tools/impl/task-agent-selection";
 import type {
   LaunchSubagentCommand,
   LaunchSubagentResponse,
 } from "@/types/subagent-protocol";
 import { getConversationWorkingDirectory } from "@/websocket/listener/cwd";
-import { prepareSubagentParentMemfs } from "@/websocket/listener/memfs-sync";
 import { toSubagentLaunchArgs } from "@/websocket/listener/subagent-protocol-inbound";
 import type { ConversationRuntime } from "@/websocket/listener/types";
 
@@ -117,7 +115,6 @@ async function runLaunch(
   }, startupTimeoutMs);
   try {
     signal.throwIfAborted();
-    const args = toSubagentLaunchArgs(command.args);
     const result = await Promise.race([
       timedOut.promise,
       runOutsideRuntimeContext(() =>
@@ -140,21 +137,10 @@ async function runLaunch(
             workspaceSandbox: parent.workspaceSandbox,
             executionSettings: parent.executionSettings,
           },
-          async () => {
-            const selection = resolveTaskAgentSelection(args);
-            if (
-              "selection" in selection &&
-              selection.selection.kind === "external"
-            ) {
-              await prepareSubagentParentMemfs(
-                parent.listener,
-                command.runtime.agent_id,
-                signal,
-              );
-            }
-            return launch(
+          () =>
+            launch(
               {
-                ...args,
+                ...toSubagentLaunchArgs(command.args),
                 ...(command.notify === "caller" &&
                   command.args.computer === undefined && { computer: "local" }),
                 signal,
@@ -166,8 +152,7 @@ async function runLaunch(
                 },
               },
               command.args.cloud_skill_repositories,
-            );
-          },
+            ),
         ),
       ),
     ]);
