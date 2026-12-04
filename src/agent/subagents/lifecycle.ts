@@ -53,12 +53,13 @@ type LifecycleNotification = Pick<
 
 type LifecycleDelivery = Pick<
   SubagentLifecycleOptions,
-  "outputFile" | "deliver" | "format" | "onActive"
+  "outputFile" | "deliver" | "format" | "onActive" | "label"
 >;
 
 export interface SubagentLifecycleOptions {
   taskId: string;
   description: string;
+  label?: "Agent" | "Dispatch" | "Handoff";
   outputFile?: string;
   waitTimeoutMs?: number;
   deferDelivery?: boolean;
@@ -86,7 +87,7 @@ function utcClock(time: number): string {
 export function subagentTerminalSummary(
   description: string,
   status: SubagentTerminalStatus,
-  label: "Agent" | "Dispatch" = "Agent",
+  label: SubagentLifecycleOptions["label"] = "Agent",
 ): string {
   return `${label} "${description}" ${status === "timed_out" ? "timed out" : status}`;
 }
@@ -245,7 +246,11 @@ export class SubagentLifecycle {
       status: this.outcome.status,
       summary:
         delivery.summary ??
-        subagentTerminalSummary(this.options.description, this.outcome.status),
+        subagentTerminalSummary(
+          this.options.description,
+          this.outcome.status,
+          this.delivery.label,
+        ),
       result: this.terminalResult(delivery),
       usage: delivery.usage,
     });
@@ -290,7 +295,7 @@ export class SubagentLifecycle {
     const deadline = utcClock(Date.now() + timeoutMs);
     this.emit({
       status: "waiting",
-      summary: `Agent "${this.options.description}" is waiting on ${plural(jobCount, "background job")}`,
+      summary: `${this.delivery.label ?? "Agent"} "${this.options.description}" is waiting on ${plural(jobCount, "background job")}`,
       waitingOn: jobs.length
         ? jobs.map((job) => `${job.id}: ${job.label} (deadline ${deadline})`)
         : [`${plural(jobCount, "background job")} (deadline ${deadline})`],

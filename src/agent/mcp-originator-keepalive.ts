@@ -29,7 +29,7 @@ type KeepaliveEntry = {
 };
 
 export type KeepaliveHooks = {
-  getToken: () => string | undefined;
+  getToken: () => Promise<string | undefined>;
   withdraw: () => void;
 };
 
@@ -40,15 +40,20 @@ let schedulingEnabled = process.env.NODE_ENV !== "test";
 async function runKeepaliveTick(superRunId: string): Promise<void> {
   const entry = keepalives.get(superRunId);
   if (!entry || entry.ticking) return;
-  const token = entry.hooks?.getToken();
-  if (!token) {
+  entry.ticking = true;
+  const hooks = entry.hooks;
+  if (!hooks) {
     stopMcpOriginatorKeepalive(superRunId);
     return;
   }
-  entry.ticking = true;
+  let token: string | undefined;
+  const current = () =>
+    keepalives.get(superRunId) === entry && entry.hooks === hooks;
   try {
+    token = await hooks.getToken();
+    if (!token || !current()) return;
     const result = await verifyWithHardBound(token, verifyTimeoutMs);
-    if (entry.hooks?.getToken() !== token) {
+    if (!current() || (await hooks.getToken()) !== token || !current()) {
       return;
     }
     entry.consecutiveFailures = 0;
@@ -56,12 +61,12 @@ async function runKeepaliveTick(superRunId: string): Promise<void> {
       console.warn(
         `[mcp-originator-keepalive] server denied the originator token for super run ${superRunId}; withdrawing it (turn continues unattributed)`,
       );
-      entry.hooks?.withdraw();
+      hooks.withdraw();
       stopMcpOriginatorKeepalive(superRunId);
       return;
     }
   } catch (error) {
-    if (entry.hooks?.getToken() !== token) {
+    if (!current() || (await hooks.getToken()) !== token || !current()) {
       return;
     }
     entry.consecutiveFailures += 1;

@@ -55,7 +55,6 @@ import {
   sendRemoteFollowUpWithReconnect,
 } from "./remote-follow-up-retry";
 import { followRemoteTask } from "./remote-subagent-events";
-import { isExternalAgentHarnessOnly } from "./task-agent-selection";
 export const REMOTE_EXTERNAL_WORKER_STOPPED = Symbol(
   "remote external worker stopped",
 );
@@ -127,7 +126,6 @@ export function formatRemoteStartupError(
   type: ExternalCodingAgentType,
   computer: string,
   code: SubagentStartupErrorCode,
-  env = process.env,
 ): string {
   const name = DISPLAY_NAMES[type];
   if (code === "not_installed") {
@@ -137,10 +135,7 @@ export function formatRemoteStartupError(
     }
     return `The Letta process on ${computer} couldn't find or start ${name} (\`${executable}\`). Check the CLI installation and PATH on that computer. If you just installed the CLI, restart the Letta listener.`;
   }
-  const guidance = isExternalAgentHarnessOnly(env)
-    ? "Ask the user to sign in there, or use another supported harness on that computer instead."
-    : "Sign in there, or run a Letta subagent on that computer instead.";
-  return `${name} is installed on ${computer} but not signed in. ${guidance}`;
+  return `${name} is installed on ${computer} but not signed in. Ask the user to sign in there or choose another supported harness on that computer.`;
 }
 
 export function formatOutdatedComputerError(

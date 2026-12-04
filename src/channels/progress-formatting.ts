@@ -1,3 +1,5 @@
+import { subagentToolName } from "@/utils/subagent-tool-names";
+
 const MAX_PROGRESS_TEXT_LENGTH = 140;
 export const MAX_PROGRESS_DETAILS_LENGTH = 180;
 const MAX_SHELL_PROGRESS_DETAILS_LENGTH = 64;
@@ -10,14 +12,7 @@ const SECRET_JSON_RE =
   /(["']?(?:token|secret|password|api[_-]?key|access[_-]?key)["']?\s*[:=]\s*)("[^"]*"|'[^']*'|\S+)/gi;
 
 function isTaskTool(name: string): boolean {
-  return (
-    name === "Dispatch" ||
-    name === "dispatch" ||
-    name === "Task" ||
-    name === "task" ||
-    name === "Agent" ||
-    name === "agent"
-  );
+  return subagentToolName(name) !== undefined;
 }
 
 function isShellTool(name: string): boolean {

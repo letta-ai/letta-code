@@ -17,7 +17,7 @@ The current filesystem is not the full set of computers you can use. When a requ
 
 | Intent | Mechanism |
 |---|---|
-| Run work elsewhere while staying here | `Agent` |
+| Run work elsewhere while staying here | `Handoff` |
 | Bring a remote file into a Cloud conversation | Remote agent: `sandbox upload` |
 | Put a Cloud file onto another computer | Remote agent: `sandbox download` |
 | Publish an app running in this managed Cloud sandbox | `sandbox expose` |
@@ -25,7 +25,7 @@ The current filesystem is not the full set of computers you can use. When a requ
 
 Conversation history and agent memory follow the conversation. Files, working directories, installed tools, credentials, and running services belong to each computer; teleporting does not copy the workspace.
 
-For remote subagents, set `computer` and pass source paths and destination conversation IDs explicitly. Use the `Agent` tool definition for invocation and resume options.
+Use `Handoff` with `computer` for remote work. Give the external harness the paths and conversation IDs it needs in the prompt. Use `SendAgentMessage` with the launch receipt’s Agent ID for follow-ups.
 
 If the user wants to connect a new computer, `letta teleport list` has no suitable target, or the requested local machine is missing or unreachable, read [Connect a computer for remote access](references/connect-a-computer-for-remote-access.md).
 

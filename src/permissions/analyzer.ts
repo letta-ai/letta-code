@@ -151,8 +151,8 @@ export function analyzeApprovalContext(
         workingDirectory,
       );
 
-    case "Task":
-    case "Dispatch":
+    case "Agent":
+    case "Handoff":
       return {
         recommendedRule: canonicalTool,
         ruleDescription: "subagent operations",

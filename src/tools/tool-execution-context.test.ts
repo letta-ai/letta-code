@@ -316,10 +316,10 @@ describe("tool execution context snapshot", () => {
     expect(prepared.clientTools).toEqual([]);
   });
 
-  test("request-scoped allowlist accepts server-facing Agent alias", async () => {
+  test("request-scoped allowlist accepts the legacy Dispatch alias", async () => {
     const prepared = await prepareToolExecutionContextForModel(
       "anthropic/claude-sonnet-4",
-      { clientToolAllowlist: ["Agent"] },
+      { clientToolAllowlist: ["Dispatch"] },
     );
 
     expect(prepared.loadedToolNames).toEqual(["Agent"]);

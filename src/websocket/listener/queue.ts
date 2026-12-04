@@ -3,7 +3,7 @@ import {
   type AttributedMessageCreate,
   withMessageAttribution,
 } from "@/agent/message-attribution";
-import { getTask } from "@/cron/cron-file";
+import { listTasks } from "@/cron/cron-store";
 import { safeAppendCronRunLogForTask } from "@/cron/run-log";
 import type {
   DequeuedBatch,
@@ -31,6 +31,7 @@ import {
 } from "./connection";
 import { getInboundImageFailureMode, hasImageContent } from "./image-policy";
 import { getInboundClientMessageIds } from "./inbound-queue";
+import { runDetachedListenerTask } from "./listener-task";
 import {
   emitDequeuedUserMessage,
   emitLoopStatusUpdate,
@@ -202,15 +203,23 @@ function buildQueuedTurnMessage(
       : undefined;
   if (distinctOriginatorVotes.size > 1) {
     for (const id of messageOriginatorIds) {
-      retireMcpOriginatorTokenOnMixedMerge(id);
+      runDetachedListenerTask("retire_mcp_originator_on_mixed_merge", () =>
+        retireMcpOriginatorTokenOnMixedMerge(id),
+      );
     }
   }
+  const cronOccurrenceIds = batch.items.flatMap((item) =>
+    item.kind === "cron_prompt" && item.cronOccurrenceId
+      ? [item.cronOccurrenceId]
+      : [],
+  );
   const processOwnedTurn = !batch.items.some((item) => item.kind === "message");
   return {
     type: "message",
     agentId: scopeItem?.agentId ?? runtime.agentId ?? undefined,
     conversationId: scopeItem?.conversationId ?? runtime.conversationId,
     ...template,
+    ...(cronOccurrenceIds.length ? { cronOccurrenceIds } : {}),
     imageFailureMode,
     mcpOriginatorSuperRunId,
     ...(processOwnedTurn ? { processOwnedTurn: true } : {}),
@@ -375,23 +384,31 @@ function consumeSelection(runtime: ConversationRuntime, selection: Selection) {
     return null;
   }
 
-  for (const item of dequeuedBatch.items) {
-    if (item.kind !== "cron_prompt") continue;
-    try {
-      const task = getTask(item.cronTaskId);
-      if (task && task.agent_id === item.agentId) {
-        safeAppendCronRunLogForTask(task, {
-          status: "ok",
-          outcome: "delivered",
-          reason: "dequeued",
-          queueItemId: item.id,
-          conversationId: item.conversationId,
-          runAtMs: Date.now(),
-        });
-      }
-    } catch (error) {
-      debugWarn("Cron", "Error reading task for dequeued cron prompt:", error);
-    }
+  const cronItems = dequeuedBatch.items.filter(
+    (item) => item.kind === "cron_prompt",
+  );
+  if (cronItems.length) {
+    const runAtMs = Date.now();
+    void listTasks()
+      .then((tasks) => {
+        const byId = new Map(tasks.map((task) => [task.id, task]));
+        for (const item of cronItems) {
+          const task = byId.get(item.cronTaskId);
+          if (task && task.agent_id === item.agentId) {
+            void safeAppendCronRunLogForTask(task, {
+              status: "ok",
+              outcome: "delivered",
+              reason: "dequeued",
+              queueItemId: item.id,
+              conversationId: item.conversationId,
+              runAtMs,
+            });
+          }
+        }
+      })
+      .catch((error) =>
+        debugWarn("Cron", "Error reading dequeued cron tasks:", error),
+      );
   }
 
   const clientMessageIds = getDequeuedClientMessageIds(runtime, dequeuedBatch);
@@ -672,7 +689,16 @@ async function drainQueuedMessages(
           reportQueueStatusCallbackError(error);
         }
       }
-      await processQueuedTurn(queuedTurn, dequeuedBatch);
+      const release =
+        queuedTurn.cronOccurrenceIds &&
+        runtime.listener.cronOccurrences?.afterDispatch(
+          queuedTurn.cronOccurrenceIds,
+        );
+      try {
+        await processQueuedTurn(queuedTurn, dequeuedBatch);
+      } finally {
+        release?.();
+      }
       emitQueueListenerStatus(runtime, opts);
       const endTransport = resolveQueuePumpTransport(runtime, socket);
       if (endTransport) {

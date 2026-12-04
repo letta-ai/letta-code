@@ -1,16 +1,26 @@
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
+import { readFile } from "node:fs/promises";
 import { uptime } from "node:os";
+import { promisify } from "node:util";
 import {
+  parseLinuxProcessStat,
+  readLinuxProcessStat,
+} from "@/utils/linux-process-stat";
+import {
+  getOwnProcessStartTime,
   getOwnProcessStartTimeSync,
   getProcessCommand,
   getProcessStartTimeSync,
   isPidReusedByNonLetta,
+  isSameProcessRunning,
   isSameProcessRunningSync,
   processIdentityOf,
 } from "@/utils/process-liveness";
 
 interface ProcessIdentity {
   startTicks: string | null;
+  dead?: boolean;
   bootId: string | null;
 }
 
@@ -40,19 +50,8 @@ let readProcessIdentityOverride:
 function readLinuxProcessIdentity(pid: number): ProcessIdentity | null {
   try {
     const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
-    const endCommand = stat.lastIndexOf(")");
-    if (endCommand === -1) {
-      return null;
-    }
-
-    const fields = stat
-      .slice(endCommand + 2)
-      .trim()
-      .split(/\s+/);
-    const startTicks = fields[19] ?? null;
-    if (!startTicks) {
-      return null;
-    }
+    const proc = parseLinuxProcessStat(stat);
+    if (!proc) return null;
 
     let bootId: string | null = null;
     try {
@@ -60,7 +59,7 @@ function readLinuxProcessIdentity(pid: number): ProcessIdentity | null {
         readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim() || null;
     } catch {}
 
-    return { startTicks, bootId };
+    return { ...proc, bootId };
   } catch {
     return null;
   }
@@ -112,23 +111,22 @@ export function isProcessAlive(
     return false;
   }
 
-  if (owner) {
-    const procIdentity = readProcessIdentity(pid);
-    if (procIdentity) {
-      if (
-        owner.boot_id &&
-        procIdentity.bootId &&
-        owner.boot_id !== procIdentity.bootId
-      ) {
-        return false;
-      }
-      if (
-        owner.process_start_ticks &&
-        procIdentity.startTicks &&
-        owner.process_start_ticks !== procIdentity.startTicks
-      ) {
-        return false;
-      }
+  const procIdentity = readProcessIdentity(pid);
+  if (procIdentity?.dead) return false;
+  if (owner && procIdentity) {
+    if (
+      owner.boot_id &&
+      procIdentity.bootId &&
+      owner.boot_id !== procIdentity.bootId
+    ) {
+      return false;
+    }
+    if (
+      owner.process_start_ticks &&
+      procIdentity.startTicks &&
+      owner.process_start_ticks !== procIdentity.startTicks
+    ) {
+      return false;
     }
   }
 
@@ -160,4 +158,66 @@ export function __testOverrideReadProcessIdentity(
   fn: ((pid: number) => ProcessIdentity | null) | null,
 ): void {
   readProcessIdentityOverride = fn;
+}
+
+async function linuxIdentity(pid: number): Promise<ProcessIdentity | null> {
+  const proc = await readLinuxProcessStat(pid);
+  if (!proc) return null;
+  const bootId = await readFile(
+    "/proc/sys/kernel/random/boot_id",
+    "utf8",
+  ).catch(() => "");
+  return { ...proc, bootId: bootId.trim() || null };
+}
+
+export async function currentCronIdentity() {
+  const [identity, started] = await Promise.all([
+    linuxIdentity(process.pid),
+    getOwnProcessStartTime(),
+  ]);
+  return {
+    process_start_ticks: identity?.startTicks ?? null,
+    boot_id: identity?.bootId ?? null,
+    ...(started ? { started } : {}),
+  };
+}
+
+export async function cronOwnerAlive(owner: {
+  pid: number;
+  started?: string;
+  process_start_ticks?: string | null;
+  boot_id?: string | null;
+  started_at?: string;
+}): Promise<boolean> {
+  if (!(await isSameProcessRunning(owner))) return false;
+  if (process.platform === "linux") {
+    const identity = await linuxIdentity(owner.pid);
+    if (identity?.dead) return false;
+    if (owner.boot_id && identity?.bootId && owner.boot_id !== identity.bootId)
+      return false;
+    if (
+      owner.process_start_ticks &&
+      identity?.startTicks &&
+      owner.process_start_ticks !== identity.startTicks
+    )
+      return false;
+  }
+  if (
+    !owner.started &&
+    process.platform !== "linux" &&
+    process.platform !== "win32" &&
+    Date.parse(owner.started_at ?? "") <
+      Date.now() - uptime() * 1000 - BOOT_TIME_SLACK_MS
+  ) {
+    const command = await promisify(execFile)(
+      "ps",
+      ["-p", String(owner.pid), "-o", "command="],
+      { timeout: 1000 },
+    ).then(
+      (result) => result.stdout.trim(),
+      () => null,
+    );
+    return !isPidReusedByNonLetta(owner.pid, () => command);
+  }
+  return true;
 }

@@ -1,6 +1,7 @@
 import { getMcpOriginatorToken } from "@/agent/mcp-originator-tokens";
 import { LETTA_CLOUD_API_URL } from "@/auth/oauth";
 import { getBackend } from "@/backend";
+import { getMcpOriginatorRunId } from "@/backend/api/mcp-originator-resolver";
 import { getMcpSubprocessBrokerClientOrDefault } from "@/backend/api/mcp-subprocess-broker";
 import { getServerUrl } from "@/backend/api/server-url";
 import {
@@ -759,25 +760,28 @@ async function callCatalogTool(
       `MCP tool '${toolName}' is not available`,
     );
   }
-  const originatorSuperRunId = getRuntimeContext()?.mcpOriginatorSuperRunId;
-  const originatorToken = getMcpOriginatorToken(originatorSuperRunId);
-  if (originatorSuperRunId && !originatorToken) {
+  if (tool.target.kind === "client")
+    return tool.target.connection.callTool(tool.target.rawName, args, options);
+  const client = await getServerClient(deps);
+  const context = getRuntimeContext();
+  const currentOrigin = () => getMcpOriginatorRunId(context);
+  const runId = currentOrigin();
+  const token = await getMcpOriginatorToken(runId);
+  if (runId && !token) {
     console.warn(
-      `[mcp-originator] no originator token held for super run ${originatorSuperRunId}; running tool call unattributed (expected after listener restart)`,
+      `[mcp-originator] no originator token held for super run ${runId}; running tool call unattributed (expected after listener restart)`,
     );
   }
-  return tool.target.kind === "client"
-    ? await tool.target.connection.callTool(tool.target.rawName, args, options)
-    : mcpToolResultFromServer(
-        await runUnifiedMcpTool({
-          client: await getServerClient(deps),
-          agentId,
-          mcpServerId: tool.target.serverId,
-          toolId: tool.target.toolId,
-          args,
-          ...(originatorToken ? { originatorToken } : {}),
-        }),
-      );
+  return mcpToolResultFromServer(
+    await runUnifiedMcpTool({
+      client,
+      agentId,
+      mcpServerId: tool.target.serverId,
+      toolId: tool.target.toolId,
+      args,
+      ...(token && runId === currentOrigin() ? { originatorToken: token } : {}),
+    }),
+  );
 }
 
 export async function callAgentMcpTool(

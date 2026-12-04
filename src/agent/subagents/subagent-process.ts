@@ -1,6 +1,9 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { getClient } from "@/backend/api/client";
-import { resolveMcpOriginatorToken } from "@/backend/api/mcp-originator-resolver";
+import {
+  getMcpOriginatorRunId,
+  resolveMcpOriginatorToken,
+} from "@/backend/api/mcp-originator-resolver";
 import {
   createMcpSubprocessBroker,
   MCP_SUBPROCESS_BROKER_SOCKET_ENV,
@@ -122,15 +125,13 @@ export function spawnSubagentProcess(
                 (id): id is string => !!id,
               ),
             ),
-          getScope: () => {
-            const runId =
-              context.resolveMcpOriginatorSuperRunId?.() ??
-              context.mcpOriginatorSuperRunId;
+          getScope: async () => {
+            const currentRunId = () => getMcpOriginatorRunId(context);
+            const runId = currentRunId();
+            const token = await resolveMcpOriginatorToken(runId);
             return {
               agentId: brokerAgentId,
-              ...(runId
-                ? { originatorToken: resolveMcpOriginatorToken(runId) }
-                : {}),
+              originatorToken: runId === currentRunId() ? token : undefined,
             };
           },
           getClient: async () => await getClient(),
