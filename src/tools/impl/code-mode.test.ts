@@ -9,8 +9,10 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { createLocalEphemeralConversation } from "@/agent/ephemeral-conversation";
 import { configureBackendMode, getBackend } from "@/backend";
 import { resolveBackendMode } from "@/backend/backend-mode";
+import { prepareHeadlessToolExecutionContext } from "@/headless-tool-context";
 import {
   clearModPermissions,
   registerModPermission,
@@ -22,6 +24,7 @@ import {
   clearExternalTools,
   executeTool,
   registerExternalTools,
+  releaseToolExecutionContext,
   setExternalToolExecutor,
 } from "@/tools/manager";
 import { prepareToolExecutionContextForResolvedTarget } from "@/tools/toolset";
@@ -34,6 +37,7 @@ import {
   __testSeedSecretsCache,
   clearSecretsCache,
 } from "@/utils/secrets-store";
+import { killBackgroundProcess } from "./kill-bash";
 
 const originalHome = process.env.HOME;
 const originalLocalDir = process.env.LETTA_LOCAL_BACKEND_DIR;
@@ -85,12 +89,14 @@ async function run(
   signal?: AbortSignal,
   conversationId = "default",
   background: { run_in_background?: boolean; foregroundYieldMs?: number } = {},
+  extraTools: string[] = [],
 ) {
   const { preparedToolContext } =
     await prepareToolExecutionContextForResolvedTarget({
       toolsetPreference: "letta",
       clientToolAllowlist: [
         "CodeMode",
+        ...extraTools,
         "Read",
         "Write",
         "Agent",
@@ -126,6 +132,178 @@ async function run(
       ),
   );
 }
+
+test.each([
+  ["anthropic/claude-sonnet-4-6", "Bash", "command"],
+  ["openai/gpt-5.3-codex", "exec_command", "cmd"],
+] as const)(
+  "%s exposes control tools and runs sh through its scoped shell",
+  async (modelIdentifier, shell, parameter) => {
+    const { preparedToolContext } =
+      await prepareToolExecutionContextForResolvedTarget({
+        modelIdentifier,
+        toolsetPreference: "codemode",
+        workingDirectory: home,
+        permissionModeState: { mode: "unrestricted" },
+        runtimeContext: { agentId, conversationId: "default" },
+      });
+    const clientTools = preparedToolContext.clientTools;
+    expect(clientTools.map(({ name }) => name).sort()).toEqual([
+      "CodeMode",
+      "TaskStop",
+    ]);
+    const description = clientTools.find(
+      ({ name }) => name === "CodeMode",
+    )?.description;
+    expect(description).toContain(`${shell}(args: { ${parameter}: string`);
+    expect(description).not.toContain("TaskStop(args");
+    expect(description).toContain("declare function store");
+
+    const result = await runWithRuntimeContext(
+      { toolContextId: preparedToolContext.contextId },
+      () =>
+        executeTool(
+          "CodeMode",
+          {
+            code: `return [await sh("printf codemode-ok"), await sh\`printf tagged-\${"ok"}\`];`,
+          },
+          { toolContextId: preparedToolContext.contextId },
+        ),
+    );
+    expect(result.status).toBe("success");
+    expect(result.toolReturn).toContain("codemode-ok");
+    expect(result.toolReturn).toContain("tagged-ok");
+  },
+);
+
+test("a successful Bash call returns its text directly to the script", async () => {
+  const result = await run(
+    'return await tools.Bash({ command: "printf plain-output" });',
+    "unrestricted",
+    undefined,
+    "default",
+    {},
+    ["Bash"],
+  );
+  expect(result.status).toBe("success");
+  expect(JSON.parse(result.toolReturn as string).result).toBe("plain-output");
+});
+
+test("sh returns Bash exit failures as plain text and direct Bash calls still throw", async () => {
+  const command =
+    "bun -e 'process.stdout.write(`stdout`); process.stderr.write(`stderr`); process.exitCode = 1'";
+  const result = await run(
+    `
+const output = await sh(${JSON.stringify(command)});
+const direct = await Promise.allSettled([tools.Bash({ command: "exit 1" })]);
+return [output, direct[0].status, direct[0].reason?.message];
+`,
+    "unrestricted",
+    undefined,
+    "default",
+    {},
+    ["Bash"],
+  );
+  expect(result.status).toBe("success");
+  const [output, status, message] = JSON.parse(
+    result.toolReturn as string,
+  ).result;
+  expect(output).toBe("Exit code: 1\nstdout\nstderr");
+  expect(status).toBe("rejected");
+  expect(message).toContain("Exit code: 1");
+});
+
+test("sh preserves Bash permission errors", async () => {
+  const result = await run(
+    'return await sh("printf unexpected");',
+    "strict",
+    undefined,
+    "default",
+    {},
+    ["Bash"],
+  );
+  expect(result.status).toBe("error");
+  expect(result.toolReturn).toContain("Bash needs approval");
+});
+
+test("sleep resolves and a stop cancels a pending sleep before the next statement", async () => {
+  const completed = await run("await sleep(1); return 'awake';");
+  expect(completed.status).toBe("success");
+  expect(JSON.parse(completed.toolReturn as string).result).toBe("awake");
+
+  const launch = await run(
+    `try {
+  await sleep(60_000);
+} catch (error) {
+  state.sleepError = error.name;
+  throw error;
+}
+return tools.Write({ file_path: args.path, content: "unexpected" });`,
+    "unrestricted",
+    undefined,
+    "default",
+    { foregroundYieldMs: 20 },
+  );
+  const taskId = (launch.toolReturn as string).match(/task ID: (\S+)/)?.[1];
+  expect(taskId).toStartWith("code_mode_");
+  expect(killBackgroundProcess(taskId as string)).toBe(true);
+  const observed = await run("return state.sleepError;");
+  expect(JSON.parse(observed.toolReturn as string).result).toBe("AbortError");
+  expect(existsSync(join(home, "input.txt"))).toBe(false);
+});
+
+test("keeps stored data and state within a conversation while isolating bindings", async () => {
+  const first = await run(
+    'const local = 1; store("item", { count: local }); state.count = 2;',
+    "unrestricted",
+    undefined,
+    "default",
+  );
+  expect(first.status).toBe("success");
+
+  const script =
+    'return [load("item") ?? null, state.count ?? null, typeof local];';
+  const read = (conversationId: string) =>
+    run(script, "unrestricted", undefined, conversationId);
+  const retained = await read("default");
+  const isolated = await read("conv-code-mode-other");
+  expect(JSON.parse(retained.toolReturn as string).result).toEqual([
+    { count: 1 },
+    2,
+    "undefined",
+  ]);
+  expect(JSON.parse(isolated.toolReturn as string).result).toEqual([
+    null,
+    null,
+    "undefined",
+  ]);
+});
+
+test("honors the requested toolset when preparing an agent turn", async () => {
+  const model = "openai/gpt-5.3-codex";
+  const { agent, conversationId } = await createLocalEphemeralConversation({
+    model,
+    systemPromptCustom: "headless toolset override test",
+  });
+  const prepared = await prepareHeadlessToolExecutionContext({
+    agentId: agent.id,
+    conversationId,
+    cachedAgent: agent,
+    toolsetPreference: "codemode",
+  });
+
+  try {
+    expect([...prepared.availableTools].sort()).toEqual([
+      "CodeMode",
+      "TaskStop",
+    ]);
+    expect(prepared.preparedToolContext.toolset).toBe("codemode");
+  } finally {
+    releaseToolExecutionContext(
+      prepared.preparedToolContext.preparedToolContext.contextId,
+    );
+  }
+});
 
 test("combines a real file read and MCP calls without Workflow metadata or model setup", async () => {
   writeFileSync(join(home, "input.txt"), "hello from a file");

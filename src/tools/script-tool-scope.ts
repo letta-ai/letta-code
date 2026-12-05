@@ -6,12 +6,17 @@ import {
   getCurrentWorkingDirectory,
   getRuntimeContext,
 } from "@/runtime-context";
-import { serializeClientTools } from "@/tools/client-tool-serialization";
+import {
+  SCRIPT_EXCLUDED_TOOLS,
+  serializeClientTools,
+} from "@/tools/client-tool-serialization";
 import type {
   WorkflowToolCaller,
   WorkflowToolInfo,
   WorkflowToolResult,
 } from "@/tools/workflow/types";
+
+import { debugLog } from "@/utils/debug";
 
 interface ScriptScopeArgs {
   parentScope?: { agentId: string; conversationId: string };
@@ -25,13 +30,6 @@ export interface ScriptToolScope {
   env: Readonly<Record<string, string>>;
   cleanup(): Promise<void>;
 }
-
-const SCRIPT_EXCLUDED_TOOLS = new Set([
-  "AskUserQuestion",
-  "Workflow",
-  "CodeMode",
-  "Monitor",
-]);
 
 interface ServerTool extends WorkflowToolInfo {
   requiresApproval: boolean;
@@ -232,16 +230,28 @@ export async function createScriptToolScope(
         );
       }
       if (builtins.has(toolName)) {
+        debugLog("script-tools", "Calling %s", toolName);
         const result = await manager.executeTool(toolName, toolArgs, {
           toolCallId,
           disableAutoBackground: options?.disableAutoBackground,
           ...(toolContextId ? { toolContextId } : {}),
           ...(signal ? { signal } : {}),
         });
-        const text =
-          typeof result.toolReturn === "string"
-            ? result.toolReturn
-            : JSON.stringify(result.toolReturn);
+        const { toolReturn } = result;
+        let text = toolReturn;
+        if (Array.isArray(toolReturn)) {
+          const textParts = toolReturn.flatMap((part) =>
+            part.type === "text" &&
+            "text" in part &&
+            typeof part.text === "string"
+              ? [part.text]
+              : [],
+          );
+          text =
+            textParts.length === toolReturn.length
+              ? textParts.join("\n")
+              : JSON.stringify(toolReturn);
+        }
         return {
           content: [{ type: "text", text }],
           isError: result.status === "error",
