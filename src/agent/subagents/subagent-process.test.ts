@@ -104,7 +104,7 @@ test.skipIf(process.platform !== "win32")(
 test("subagent launch inherits an ephemeral broker and closes it on process exit", async () => {
   const { runWithRuntimeContext } = await import("@/runtime-context");
   const { createMcpSubprocessBrokerClient } = await import(
-    "@/backend/api/mcp-subprocess-broker"
+    "@/backend/api/mcp-subprocess-client"
   );
   const running = runWithRuntimeContext({ agentId: "parent" }, () =>
     spawnSubagentProcess(
