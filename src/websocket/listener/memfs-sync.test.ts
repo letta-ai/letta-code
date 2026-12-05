@@ -20,6 +20,7 @@ import * as memfsProxy from "@/backend/api/memfs-git-proxy";
 import { settingsManager } from "@/settings-manager";
 import * as processRunner from "@/utils/bounded-process";
 import { ensureMemfsSyncedForAgent } from "./memfs-sync";
+import { listenerMemorySyncNotices } from "./memory-sync-notices";
 import type { ListenerRuntime } from "./types";
 
 test("a refused memory sync stays unavailable and is not retried", async () => {
@@ -33,16 +34,27 @@ test("a refused memory sync stays unavailable and is not retried", async () => {
   ).mockReturnValue(false);
   const cloud = spyOn(memoryFilesystem, "isLettaCloud").mockResolvedValue(true);
   const apply = spyOn(memoryFilesystem, "applyMemfsFlags").mockRejectedValue(
-    new Error("fatal: The requested URL returned error: 403"),
+    new Error(
+      [
+        "git -c http.extraHeader=Authorization: Basic test-header-secret fetch origin failed:",
+        "fatal: unable to access 'https://user:test-url-secret@example.com/memory.git': The requested URL returned error: 403",
+        "hint: Check the repository configuration.",
+      ].join("\n"),
+    ),
   );
   const listener = { memfsSyncedAgents: new Map() } as ListenerRuntime;
   try {
-    expect(await ensureMemfsSyncedForAgent(listener, "refused-clone")).toBe(
-      false,
-    );
-    expect(await ensureMemfsSyncedForAgent(listener, "refused-clone")).toBe(
-      false,
-    );
+    const warnings: string[] = [];
+    const warn = (message: string) => warnings.push(message);
+    expect(
+      await ensureMemfsSyncedForAgent(listener, "refused-clone", warn),
+    ).toBe(false);
+    expect(
+      await ensureMemfsSyncedForAgent(listener, "refused-clone", warn),
+    ).toBe(false);
+    expect(warnings).toEqual([
+      "Memory sync failed (push_failed): unable to access 'https://user:***@example.com/memory.git': The requested URL returned error: 403 Check the Git remote and credentials.",
+    ]);
     expect(apply).toHaveBeenCalledTimes(1);
     const { isActiveMemfsEnabled, getActiveMemoryDirectory } = await import(
       "@/agent/memory-runtime"
@@ -225,4 +237,37 @@ test("only HTTP 403 removes a verified local memory checkout", async () => {
     else process.env.LETTA_CONFIG_DIR = previous;
     rmSync(configDir, { recursive: true, force: true });
   }
+});
+
+test("warmup and post-turn share a warning until memory sync recovers", () => {
+  const listener = { memfsSyncedAgents: new Map() } as ListenerRuntime;
+  const notices = listenerMemorySyncNotices(listener);
+  const failed = {
+    status: "push_failed",
+    summary: "Rejected",
+    repoDir: "/tmp/memory",
+    localOnly: false,
+  } as const;
+
+  expect(notices.failedWarmup("primary", "fatal: fetch failed")).toContain(
+    "fetch failed",
+  );
+  expect(notices.postTurn.evaluate("primary", failed)).toBeNull();
+  expect(
+    notices.postTurn.evaluate("primary", { ...failed, status: "clean" }),
+  ).toBeNull();
+  expect(notices.failedWarmup("primary", "fatal: retry failed")).toBeNull();
+  expect(
+    notices.postTurn.evaluate("primary", {
+      ...failed,
+      repositoryName: "shared",
+    }),
+  ).toContain("Shared memory");
+
+  notices.recoveredWarmup("primary");
+  expect(notices.postTurn.evaluate("primary", failed)).toContain("Rejected");
+  expect(notices.failedWarmup("primary", "fatal: fetch failed")).toBeNull();
+  expect(notices.failedWarmup("other", "HTTP 401")).toContain(
+    "remote and credentials",
+  );
 });

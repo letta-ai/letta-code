@@ -10,6 +10,7 @@ import {
   selectChatGPTQuotaFailoverHandle,
 } from "@/agent/turn-recovery-policy";
 import { getBackend } from "@/backend";
+import { clearModelProviderCache } from "@/backend/api/providers";
 import type { ChatGPTUsageSnapshot } from "@/providers/chatgpt-usage-service";
 import { isRecord } from "@/utils/type-guards";
 
@@ -266,6 +267,8 @@ export async function rotateChatGPTPlanOnQuotaLimit(params: {
   } catch {
     return null;
   }
+
+  clearModelProviderCache();
 
   return {
     fromProvider,

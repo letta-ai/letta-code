@@ -257,6 +257,27 @@ describe("update model protocol-inbound validator", () => {
 
 describe("agent/conversation management protocol-inbound validators", () => {
   test.each([
+    {
+      type: "agent_picker_page",
+      request_id: "picker",
+      collection: "shared",
+      after: "cursor",
+      query: "test",
+    },
+    {
+      type: "list_memory",
+      request_id: "memory",
+      agent_id: "agent-1",
+      include_frontmatter: true,
+    },
+    { type: "agent_picker_page", request_id: "picker", collection: "local" },
+    { type: "agent_picker_unpin", request_id: "unpin", agent_id: "agent-1" },
+  ])("accepts $type", (message) => {
+    const parsed = parseServerMessage(Buffer.from(JSON.stringify(message)));
+    expect(parsed).toEqual(message);
+  });
+
+  test.each([
     { type: "runtime_start", request_id: "r0", create_agent: { body: [] } },
     {
       type: "runtime_start",
@@ -358,6 +379,14 @@ describe("agent/conversation management protocol-inbound validators", () => {
       personality: "tutorial",
       tags: ["origin:onboarding", 1],
     },
+    {
+      type: "list_memory",
+      request_id: "memory",
+      agent_id: "agent-1",
+      include_frontmatter: "yes",
+    },
+    { type: "agent_picker_page", request_id: "picker", collection: "invalid" },
+    { type: "agent_picker_unpin", request_id: "unpin", agent_id: "" },
     { type: "agent_list", request_id: "r1", query: "bad" },
     { type: "agent_retrieve", request_id: "r2" },
     { type: "agent_create", request_id: "r3", body: null },

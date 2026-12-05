@@ -200,7 +200,7 @@ export function buildModelSettings(
     const effort = updateArgs?.reasoning_effort;
     const hasEffort = typeof effort === "string";
     const thinkingConfig =
-      updateArgs?.thinking_budget !== undefined
+      typeof updateArgs?.thinking_budget === "number"
         ? { thinking_budget: updateArgs.thinking_budget }
         : hasEffort
           ? { thinking_level: effort.toUpperCase() }

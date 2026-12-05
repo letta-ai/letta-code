@@ -772,7 +772,6 @@ export async function launchSubagent(
         error: error instanceof Error ? error.message : String(error),
       };
     }
-
     const { taskId, outputFile, subagentId } = spawnBackgroundSubagentTask({
       subagentType: configName,
       config,
