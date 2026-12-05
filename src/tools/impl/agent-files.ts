@@ -3,7 +3,10 @@ import { open, realpath, stat } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import type { EnvironmentConnection } from "@/backend/api/environments";
-import { uploadAgentFiles } from "@/backend/api/sandbox-files";
+import {
+  type AgentFileDestination,
+  uploadAgentFiles,
+} from "@/backend/api/sandbox-files";
 import {
   getCurrentWorkingDirectory,
   getRuntimeContext,
@@ -206,12 +209,7 @@ export async function agentFileContent(
 
 export async function stageAgentFiles(
   files: AgentFile[],
-  destination: {
-    agentId?: string;
-    conversationId: string;
-    computer?: string;
-    sandboxId?: string;
-  },
+  destination: AgentFileDestination,
   signal?: AbortSignal,
   upload = uploadAgentFiles,
 ) {
@@ -252,7 +250,11 @@ export async function externalFileInput(
 export async function remoteFileInput(
   files: AgentFile[] | undefined,
   prompt: string,
-  parent: { agentId: string; conversationId: string },
+  parent: {
+    agentId: string;
+    conversationId: string;
+    actingUserId?: string | null;
+  },
   environment: EnvironmentConnection,
   signal?: AbortSignal,
 ) {
