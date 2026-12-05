@@ -1,12 +1,15 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
 import type { createAgent } from "@/agent/create";
 import type { Backend } from "@/backend";
 import type { EnqueueReceipt } from "@/backend/api/conversation-enqueue";
-import type { createHeadlessEphemeralConversation } from "@/headless-ephemeral-startup";
 import type { launchListenerConversation } from "@/headless-listener-launch";
+import { type Settings, settingsManager } from "@/settings-manager";
+import { setupRuntimeModelCatalogFixture } from "@/test-utils/runtime-model-catalog";
 import { launchSameComputerListenerSubagent } from "./listener-subagent-launch";
 import { shouldLaunchThroughListener } from "./subagent-launcher";
+
+setupRuntimeModelCatalogFixture();
 
 const agentId = "agent-child";
 const conversationId = "conv-child";
@@ -220,15 +223,16 @@ test("leaves existing detached conversations on the existing path", async () => 
 test("launches a fresh ephemeral child directly with its detached scope", async () => {
   const { backend, options, launch } = fixture();
   options.env.LETTA_SUBAGENT_REASONING_EFFORT = "xhigh";
+  options.model = "sonnet-4.6";
+  options.systemPromptOverride = "Inspect the fixtures.";
   backend.retrieveConversation.mockResolvedValue({
     id: conversationId,
     agent_id: null,
-    model: "openai/gpt-5.4",
+    model: "anthropic/claude-sonnet-4-6",
   } as unknown as Awaited<ReturnType<Backend["retrieveConversation"]>>);
-  backend.updateConversation.mockImplementation(async () => {
-    expect(launch).not.toHaveBeenCalled();
-    return backend.retrieveConversation(conversationId);
-  });
+  backend.updateConversation.mockRejectedValue(
+    new Error("403: model configuration updates are forbidden"),
+  );
   const detachedReceipt = {
     ...receipt,
     agent_id: null,
@@ -236,41 +240,47 @@ test("launches a fresh ephemeral child directly with its detached scope", async 
   };
   launch.mockResolvedValue({ status: "queued", receipt: detachedReceipt });
   const create = mock<typeof createAgent>();
-  const createEphemeral = mock<typeof createHeadlessEphemeralConversation>(
-    async () => ({
-      agent: { id: conversationId } as AgentState,
-      conversationId,
-      parentAgentId: "agent-parent",
-    }),
+  const settingsMock = spyOn(
+    settingsManager,
+    "getSettingsWithSecureTokens",
+  ).mockResolvedValue({ env: {} } as Settings);
+  const fetchMock = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({ id: conversationId, agent_id: null }),
   );
-  expect(
-    await launchSameComputerListenerSubagent(
-      {
-        ...options,
-        ephemeral: true,
-        existingConversationId: undefined,
+  try {
+    expect(
+      await launchSameComputerListenerSubagent(
+        {
+          ...options,
+          ephemeral: true,
+          existingConversationId: undefined,
+        },
+        launch,
+        create,
+      ),
+    ).toEqual(detachedReceipt);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, request] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBeInstanceOf(URL);
+    expect((url as URL).pathname).toBe("/v1/conversations/ephemeral");
+    expect(request?.method).toBe("POST");
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      model: "anthropic/claude-sonnet-4-6",
+      model_settings: {
+        provider_type: "anthropic",
+        effort: "max",
+        max_output_tokens: 128000,
       },
-      launch,
-      create,
-      createEphemeral,
-    ),
-  ).toEqual(detachedReceipt);
+    });
+  } finally {
+    fetchMock.mockRestore();
+    settingsMock.mockRestore();
+  }
   expect(backend.retrieveAgent).not.toHaveBeenCalled();
   expect(backend.updateAgent).not.toHaveBeenCalled();
-  expect(backend.updateConversation).toHaveBeenCalledWith(conversationId, {
-    model_settings: expect.objectContaining({
-      reasoning: expect.objectContaining({ reasoning_effort: "xhigh" }),
-    }),
-  });
+  expect(backend.updateConversation).not.toHaveBeenCalled();
   expect(create).not.toHaveBeenCalled();
   expect(backend.createConversation).not.toHaveBeenCalled();
-  expect(createEphemeral).toHaveBeenCalledWith(
-    expect.objectContaining({
-      backendMode: "api",
-      env: options.env,
-      systemPromptPreset: "explore",
-    }),
-  );
   expect(launch).toHaveBeenCalledWith(
     expect.objectContaining({
       connectionId: "conn-device",
