@@ -434,27 +434,31 @@ export async function send_agent_message(
       context.connectionId &&
       destination.agentId
     ) {
-      const { getAgentRuntimeStatus } = await import("@/backend/api/agents");
-      const snapshot = await getAgentRuntimeStatus(
-        destination.agentId,
-        [destination.conversationId],
-        args.signal,
-      );
-      if (
-        snapshot.statuses.some(
-          (entry) =>
-            entry.conversation_id === destination?.conversationId &&
-            !entry.has_conflicting_listeners &&
-            entry.active_harness?.connection_id === context.connectionId,
+      try {
+        const { getAgentRuntimeStatus } = await import("@/backend/api/agents");
+        const snapshot = await getAgentRuntimeStatus(
+          destination.agentId,
+          [destination.conversationId],
+          args.signal,
+        );
+        if (
+          snapshot.statuses.some(
+            (entry) =>
+              entry.conversation_id === destination?.conversationId &&
+              !entry.has_conflicting_listeners &&
+              entry.active_harness?.connection_id === context.connectionId,
+          )
         )
-      )
-        sharedDevice = context.environmentDeviceId;
+          sharedDevice = context.environmentDeviceId;
+      } catch (err) {
+        if (args.signal?.aborted) throw err;
+      }
     }
     const staged =
       files.length && !sharedDevice
         ? await stageAgentFiles(
             files,
-            { ...destination, computer },
+            { ...destination, computer, actingUserId },
             args.signal,
           )
         : undefined;

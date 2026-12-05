@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { actingUserRequestOptions } from "@/agent/acting-user";
 import { getLettaCodeHeaders } from "@/backend/api/http-headers";
 import {
   type ApiRequestConfig,
@@ -45,11 +46,11 @@ async function throwResponseError(response: Response): Promise<never> {
 
 async function request(
   path: string,
-  init: RequestInit,
+  { actingUserId, ...init }: RequestInit & { actingUserId?: string | null },
   deps: SandboxFilesApiDeps,
 ): Promise<Response> {
   const config = await deps.getConfig();
-  const headers = new Headers(getLettaCodeHeaders(config.apiKey));
+  const headers = new Headers(getLettaCodeHeaders(config.apiKey, actingUserId));
   new Headers(init.headers).forEach((value, key) => {
     headers.set(key, value);
   });
@@ -100,13 +101,16 @@ export async function uploadFileToSandbox(
   return (await response.json()) as { files: SandboxFileMetadata[] };
 }
 
+export interface AgentFileDestination {
+  agentId?: string;
+  conversationId: string;
+  computer?: string;
+  sandboxId?: string;
+  actingUserId?: string | null;
+}
+
 export async function uploadAgentFiles(
-  destination: {
-    agentId?: string;
-    conversationId: string;
-    computer?: string;
-    sandboxId?: string;
-  },
+  destination: AgentFileDestination,
   form: FormData,
   signal?: AbortSignal,
   deps: SandboxFilesApiDeps = defaultDeps,
@@ -121,14 +125,14 @@ export async function uploadAgentFiles(
     ? `/v1/sandboxes/${encodeURIComponent(destination.sandboxId)}/files`
     : `/v1/conversations/${encodeURIComponent(destination.conversationId)}/files?${query}`;
   const { getRuntimeActingUserAttribution } = await import("@/runtime-context");
-  const actor = getRuntimeActingUserAttribution();
+  const { actingUserId = getRuntimeActingUserAttribution() } = destination;
   const response = await request(
     path,
     {
       method: "POST",
       body: form,
       signal,
-      headers: actor ? { "X-Letta-Acting-User-Id": actor } : {},
+      ...actingUserRequestOptions(actingUserId),
     },
     deps,
   );

@@ -1735,15 +1735,17 @@ export async function handleHeadlessCommand(
         outputFormat,
       );
     const { connectionId, responseEnvironment } = target;
+    const actingUserId = resolveActingUserId();
+    const remoteFiles =
+      files.length > 0 && responseEnvironment.source !== "same-environment";
     const staged =
-      files.length &&
-      responseEnvironment.source !== "same-environment" &&
-      connectionId !== inheritedListenerConnectionId
+      remoteFiles && connectionId !== inheritedListenerConnectionId
         ? await stageAgentFiles(files, {
             agentId: publicAgentId ?? parentAgentId ?? undefined,
             conversationId,
             computer: connectionId,
             sandboxId: target.sandboxId,
+            actingUserId,
           })
         : undefined;
     const launchParams: Parameters<typeof launchListenerConversation>[0] = {
@@ -1754,14 +1756,12 @@ export async function handleHeadlessCommand(
       scope: {
         agent_id: publicAgentId,
         conversation_id: conversationId,
-        acting_user_id: resolveActingUserId(),
+        acting_user_id: actingUserId,
       },
       content: await agentFileContent(contentParts, staged?.files ?? files),
       deviceId:
         staged?.deviceId ??
-        (files.length && responseEnvironment.source !== "same-environment"
-          ? responseEnvironment.device_id
-          : undefined),
+        (remoteFiles ? responseEnvironment.device_id : undefined),
       backend,
       onMessage:
         outputFormat === "stream-json"

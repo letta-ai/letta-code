@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import {
   mkdir,
   mkdtemp,
@@ -11,7 +11,14 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
+import * as agents from "@/backend/api/agents";
+import * as sandboxFiles from "@/backend/api/sandbox-files";
 import { runWithRuntimeContext } from "@/runtime-context";
+import {
+  caller,
+  message,
+  sendAgentMessageFixture,
+} from "@/test-utils/send-agent-message-fixture";
 import {
   agentFileContent,
   agentFilePrompt,
@@ -19,6 +26,7 @@ import {
   stageAgentFiles,
   validateAgentFiles,
 } from "./agent-files";
+import { send_agent_message } from "./send-agent-message";
 
 describe("agent file delivery", () => {
   let dir: string;
@@ -132,6 +140,72 @@ describe("agent file delivery", () => {
         async () => ({ files: [] }),
       ),
     ).rejects.toThrow("incomplete");
+  });
+  test.each([undefined, "sandbox-recipient"])(
+    "attributes the file upload to the destination actor (sandbox %s)",
+    async (sandboxId) => {
+      const form = new FormData();
+      const destination = {
+        conversationId: "conv-recipient",
+        sandboxId,
+        actingUserId: "user-destination",
+      };
+      await runWithRuntimeContext(caller, () =>
+        sandboxFiles.uploadAgentFiles(destination, form, undefined, {
+          getConfig: async () => ({
+            baseUrl: "https://example.com",
+            apiKey: "test",
+          }),
+          fetch: async (_url, init) => {
+            expect(
+              new Headers(init?.headers).get("X-Letta-Acting-User-Id"),
+            ).toBe("user-destination");
+            return Response.json({ device_id: "device-recipient", files: [] });
+          },
+        }),
+      );
+    },
+  );
+  test("stages an attachment and sends the recipient path when the runtime status lookup fails", async () => {
+    await writeFile(join(dir, "note.txt"), "attached note");
+    const saved = "/recipient/download/note.txt";
+    const status = spyOn(agents, "getAgentRuntimeStatus").mockRejectedValue(
+      new Error("Runtime status unavailable"),
+    );
+    const upload = spyOn(sandboxFiles, "uploadAgentFiles").mockResolvedValue({
+      device_id: "device-recipient",
+      files: [{ path: saved, name: "note.txt" }],
+    });
+    try {
+      const f = sendAgentMessageFixture();
+      const result = await runWithRuntimeContext(
+        {
+          ...caller,
+          workingDirectory: dir,
+          connectionId: "listener-sender",
+          environmentDeviceId: "device-sender",
+        },
+        () =>
+          send_agent_message(
+            { ...message, agent_id: "agent-target", file_paths: ["note.txt"] },
+            f,
+          ),
+      );
+      expect(status).toHaveBeenCalledTimes(1);
+      expect(upload.mock.calls[0]?.[0].actingUserId).toBe(caller.actingUserId);
+      expect(result.status).toBe("success");
+      expect(f.submissions).toMatchObject([
+        {
+          deviceId: "device-recipient",
+          content: expect.arrayContaining([
+            expect.objectContaining({ text: expect.stringContaining(saved) }),
+          ]),
+        },
+      ]);
+    } finally {
+      status.mockRestore();
+      upload.mockRestore();
+    }
   });
   test("adds a native image and falls back to an explicit path when the preview does not fit", async () => {
     const path = join(dir, "pixel.png");
