@@ -261,8 +261,5 @@
   },
   "lettaLifecycleProtocol": 1,
   "lettaRuntimeGraphProtocol": 1,
-  "lettaRuntimeGraphSha512": "sha512-vkye/9QRtOny0eJvCChQTqrDig4QLei53RbQYcFgj0MC6SdcAXeP+ojAu2BfMpJZcJi4WVwUiMhqA5Lw1zfgUw==",
-  "patchedDependencies": {
-    "@earendil-works/pi-ai@1.6.0": "patches/@earendil-works%2Fpi-ai@1.6.0.patch"
-  }
+  "lettaRuntimeGraphSha512": "sha512-vkye/9QRtOny0eJvCChQTqrDig4QLei53RbQYcFgj0MC6SdcAXeP+ojAu2BfMpJZcJi4WVwUiMhqA5Lw1zfgUw=="
 }
