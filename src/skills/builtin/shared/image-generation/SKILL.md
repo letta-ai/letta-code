@@ -87,7 +87,7 @@ read `billing.credits_charged` from the saved response.
 | `svg` | `{ "model"?, "reasoning"?: { "effort" } }` | Optional, `svg` only. Model that writes the SVG: `gpt-6.1-terra` (default), `gpt-6.1-sol`, `gpt-6-luna` or `gpt-6-astra`. |
 | `input_images` | string[] (max 14) | Optional. Base64 **data URLs** for edit/remix. Up to 10 on FLUX 3.1. |
 | `markup_image` | string | Optional (OpenAI edits). Base64 data URL of a transparent annotation layer marking where to change the first input image. |
-| `seed` | int | Optional. Ignored on FLUX 3.1. |
+| `seed` | int | Optional. Ignored on FLUX 3.1 and Gemini. |
 
 ## Choose a model for the task
 
@@ -103,8 +103,9 @@ These choices reflect models tested as of December 2026; image models change oft
   edits best.
 - `flux` (`model: "flux-3.1-image"`, the default, or `"flux-3.1-image-fast"`
   for faster, cheaper runs) handles multi-reference edits (up to 10 images) and
-  output up to 4K. It and `gemini` (`model: "gemini-3-pro-image"`) are optional
-  alternatives when face consistency isn't needed; both can drift faces.
+  output up to 4K. It and `gemini` (`model: "gemini-nano-banana-2.1"`, the
+  default; `"gemini-3-pro-image"` is still available) are optional alternatives
+  when face consistency isn't needed; both can drift faces.
 - Animated GIFs, SVG vectors and markup-guided edits are `openai` only.
 
 ## Response
@@ -112,7 +113,7 @@ These choices reflect models tested as of December 2026; image models change oft
 ```json
 {
   "provider": "gemini",
-  "model": "gemini-3-pro-image",
+  "model": "gemini-nano-banana-2.1",
   "images": [{ "b64_json": "<base64>", "mime_type": "image/png" }],
   "billing": { "credits_charged": 12, "...": "..." }
 }
