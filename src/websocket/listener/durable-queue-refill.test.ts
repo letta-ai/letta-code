@@ -223,6 +223,44 @@ function admitQueuedInputs(
   }
 }
 
+test.each([
+  { disposition: "started", batches: [["cm-restored-0"], ["cm-fresh"]] },
+  { disposition: "queued", batches: [["cm-restored-0", "cm-fresh"]] },
+])(
+  "restored $disposition inputs form the expected batches with fresh input",
+  ({ disposition, batches }) => {
+    const root = mkdtempSync(join(tmpdir(), "letta-restore-batching-"));
+    try {
+      const path = join(root, "state.json");
+      const runtime = createDurableRuntime(path);
+      admitQueuedInputs(runtime, 1, "cm-restored");
+      if (disposition === "started") {
+        expect(
+          restoreDurableQueuedInputs(runtime.listener, undefined, []),
+        ).toBe(1);
+        expect(consumeQueuedTurn(runtime)).not.toBeNull();
+      }
+
+      const restarted = createDurableRuntime(path);
+      expect(
+        restoreDurableQueuedInputs(restarted.listener, undefined, []),
+      ).toBe(1);
+      expect(
+        enqueueInboundUserMessage(restarted, durableIncoming("cm-fresh")),
+      ).toBe(true);
+
+      for (const ids of batches) {
+        expect(consumeQueuedTurn(restarted)?.queuedTurn.messages).toEqual(
+          ids.map((id) => expect.objectContaining({ client_message_id: id })),
+        );
+      }
+      expect(consumeQueuedTurn(restarted)).toBeNull();
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
 async function installLifecycleRefill(
   runtime: ReturnType<typeof createDurableRuntime>,
 ) {
