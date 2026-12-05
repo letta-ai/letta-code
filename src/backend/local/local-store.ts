@@ -13,6 +13,7 @@ import { join } from "node:path";
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import type { Conversation } from "@letta-ai/letta-client/resources/conversations/conversations";
+import type { EphemeralConversationCreateBody } from "@/backend/api/ephemeral-conversations";
 import type {
   AgentCreateBody,
   AgentListBody,
@@ -677,15 +678,9 @@ export class LocalStore {
     return conversation;
   }
 
-  createEphemeralConversation(body: {
-    model: string;
-    system: string;
-    model_settings?: Record<string, unknown>;
-    context_window_limit?: number | null;
-    parent_agent_id?: string | null;
-    name?: string;
-    is_subagent?: boolean;
-  }): StoredConversation {
+  createEphemeralConversation(
+    body: EphemeralConversationCreateBody,
+  ): StoredConversation {
     const conversationId = `local-conv-${randomUUID()}`;
     const executionAgentId =
       this.executionAgentIdForConversation(conversationId);

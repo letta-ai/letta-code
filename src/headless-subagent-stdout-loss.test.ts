@@ -5,10 +5,13 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { LocalBackend } from "@/backend/local/local-backend";
+import { LocalStore } from "@/backend/local/local-store";
 import { createIsolatedCliTestEnv } from "@/test-utils/test-process-env";
+import { DISPATCH_CONVERSATION_TAG } from "@/utils/subagent-launch-marker";
 import { SUBAGENT_STDOUT_LOST_MARKER } from "@/utils/subagent-stdout-failure";
 
-type ChildFailMode = "truncate-result" | "stderr-marker";
+type ChildMode = "truncate-result" | "stderr-marker" | "live";
 
 interface ScenarioSummary {
   code: number | null;
@@ -17,6 +20,14 @@ interface ScenarioSummary {
   taskOutput: string;
   stdoutTail: string;
   stderrTail: string;
+  worker?: {
+    agentId: string | null;
+    hidden: unknown;
+    listed: boolean;
+    tags: string[];
+  };
+  agentIds: string[];
+  workerMessages: string;
 }
 
 const cliProcesses = new Set<ChildProcessWithoutNullStreams>();
@@ -35,22 +46,50 @@ afterAll(async () => {
 
 describe("headless subagent stdout loss", () => {
   test("retries once and recovers the report when the child's stream is truncated mid-result", async () => {
-    const summary = await runStdoutLossScenario("truncate-result");
+    const summary = await runStdoutLossScenario("truncate-result", "Agent");
 
     expect(summary.code, formatSummary(summary)).toBe(0);
     expect(summary.spawnArgvs, formatSummary(summary)).toHaveLength(2);
     expect(summary.spawnArgvs[1]).toEqual(summary.spawnArgvs[0]);
+    expect(summary.spawnArgvs[0]).toContain("--conv");
+    expect(summary.spawnArgvs[0]).not.toContain("--new-agent");
     expect(summary.taskOutput, formatSummary(summary)).toContain(
       "SUBAGENT-REPORT-OK",
     );
+    expect(summary.agentIds).toHaveLength(1);
+    expect(summary.worker).toEqual({
+      agentId: summary.agentIds[0] ?? null,
+      hidden: true,
+      listed: false,
+      tags: [DISPATCH_CONVERSATION_TAG],
+    });
     expect(summary.taskOutput, formatSummary(summary)).not.toContain(
       "Failed to parse subagent output",
     );
   }, 90_000);
 });
 
+test.each(["Agent", "Dispatch", "Handoff", "Task"] as const)(
+  "%s runs a fresh hidden local conversation and retains its result",
+  async (tool) => {
+    const detached = tool === "Handoff" || tool === "Task";
+    const summary = await runStdoutLossScenario("live", tool);
+    expect(summary.code, formatSummary(summary)).toBe(0);
+    expect(summary.agentIds).toHaveLength(1);
+    expect(summary.worker).toEqual({
+      agentId: detached ? null : (summary.agentIds[0] ?? null),
+      hidden: true,
+      listed: false,
+      tags: detached ? [] : [DISPATCH_CONVERSATION_TAG],
+    });
+    expect(summary.workerMessages).toContain("provider-done");
+  },
+  90_000,
+);
+
 async function runStdoutLossScenario(
-  mode: ChildFailMode,
+  mode: ChildMode,
+  launchTool: "Agent" | "Dispatch" | "Handoff" | "Task",
 ): Promise<ScenarioSummary> {
   const tmpRoot = realpathSync(
     await mkdtemp(join(tmpdir(), "letta-subagent-stdout-loss-")),
@@ -68,7 +107,8 @@ async function runStdoutLossScenario(
   const childScript = join(tmpRoot, "mock-subagent-child.ts");
   writeFileSync(childScript, buildMockChildScript());
 
-  const provider = startMockProvider();
+  const provider = startMockProvider(launchTool, mode);
+  const detached = launchTool === "Handoff" || launchTool === "Task";
 
   const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
   const cliEntry = join(repoRoot, "src", "index.ts");
@@ -98,11 +138,15 @@ async function runStdoutLossScenario(
         HOME: homeDir,
         USERPROFILE: homeDir,
         LETTA_LOCAL_BACKEND_DIR: localBackendDir,
-        LETTA_DEFAULT_SUBAGENT_COMPUTER: "cloud",
-        LETTA_EXTERNAL_AGENT_HARNESS_ONLY: "1",
+        LETTA_EXTERNAL_AGENT_HARNESS_ONLY: "0",
+        ...(!detached && {
+          LETTA_DEFAULT_SUBAGENT_COMPUTER: "cloud",
+        }),
         LMSTUDIO_BASE_URL: `http://127.0.0.1:${provider.port}/v1`,
-        LETTA_CODE_BIN: process.execPath,
-        LETTA_CODE_BIN_ARGS_JSON: JSON.stringify(["run", childScript]),
+        ...(mode !== "live" && {
+          LETTA_CODE_BIN: process.execPath,
+          LETTA_CODE_BIN_ARGS_JSON: JSON.stringify(["run", childScript]),
+        }),
         CHILD_STATE_DIR: childStateDir,
         CHILD_FAIL_MODE: mode,
         LETTA_FS_SANDBOX: "0",
@@ -146,9 +190,40 @@ async function runStdoutLossScenario(
   const outputFile = toolResults.match(/Output file: ([^\r\n]+)/)?.[1];
   const taskOutput = outputFile ? readFileSync(outputFile, "utf-8") : "";
 
+  const spawnArgvs = readSpawnArgvs(childStateDir);
+  const convArg = spawnArgvs[0]?.indexOf("--conv") ?? -1;
+  const workerId =
+    convArg >= 0
+      ? spawnArgvs[0]?.[convArg + 1]
+      : toolResults.match(/Conversation ID: ([^\r\n]+)/)?.[1];
+  const backend = new LocalBackend({ storageDir: localBackendDir });
+  const worker = workerId
+    ? await backend.retrieveConversation(workerId)
+    : undefined;
+  const store = new LocalStore("agent-local-default", {
+    storageDir: localBackendDir,
+    seedDefaultAgent: false,
+  });
+  const listed = store
+    .listConversations()
+    .some((conversation) => conversation.id === workerId);
   return {
     code,
-    spawnArgvs: readSpawnArgvs(childStateDir),
+    spawnArgvs,
+    agentIds: store.listAgents().items.map((agent) => agent.id),
+    workerMessages: workerId
+      ? JSON.stringify(
+          (
+            await backend.listConversationMessages(workerId)
+          ).getPaginatedItems(),
+        )
+      : "",
+    worker: worker && {
+      agentId: worker.agent_id,
+      hidden: Reflect.get(worker, "hidden"),
+      listed,
+      tags: Reflect.get(worker, "tags") ?? [],
+    },
     toolResults,
     taskOutput,
     stdoutTail: tail(stdout),
@@ -212,11 +287,16 @@ process.exit(0);
 `;
 }
 
-function startMockProvider(): {
+function startMockProvider(
+  launchTool: "Agent" | "Dispatch" | "Handoff" | "Task",
+  mode: ChildMode,
+): {
   server: ReturnType<typeof Bun.serve>;
   port: number;
   toolResults: string[];
 } {
+  const detached = launchTool === "Handoff" || launchTool === "Task";
+  const advertisedTool = detached ? "Handoff" : "Agent";
   let chatRequests = 0;
   const toolResults: string[] = [];
 
@@ -241,22 +321,28 @@ function startMockProvider(): {
         tools?: Array<{ function?: { name?: string } }>;
         messages?: Array<{ role?: string; content?: unknown }>;
       };
-      const agentToolName = (body.tools ?? [])
+      const hasLaunchTool = (body.tools ?? [])
         .map((t) => t.function?.name)
-        .find((name) => name === "Agent");
+        .includes(advertisedTool);
       for (const message of body.messages ?? []) {
         if (message.role === "tool") {
           toolResults.push(JSON.stringify(message.content));
         }
       }
 
-      if (round > 1) {
+      if (
+        round > 1 &&
+        body.messages?.some((message) => message.role === "tool")
+      ) {
         const outputFile = toolResults
           .map((result) => JSON.parse(result) as string)
           .join("\n")
           .match(/Output file: ([^\r\n]+)/)?.[1];
         if (outputFile) {
-          await waitForTaskOutput(outputFile, "SUBAGENT-REPORT-OK");
+          await waitForTaskOutput(
+            outputFile,
+            mode === "live" ? "provider-done" : "SUBAGENT-REPORT-OK",
+          );
         }
       }
 
@@ -267,7 +353,7 @@ function startMockProvider(): {
         model: "gpt-4",
       };
       const chunks =
-        round === 1 && agentToolName
+        round === 1 && hasLaunchTool
           ? [
               {
                 ...base,
@@ -282,10 +368,14 @@ function startMockProvider(): {
                           id: "call_subagent_1",
                           type: "function",
                           function: {
-                            name: agentToolName,
+                            name: launchTool,
                             arguments: JSON.stringify({
                               description: "run test subagent",
                               prompt: "produce the test report",
+                              fork_context: false,
+                              ...(detached && {
+                                harness: "letta",
+                              }),
                             }),
                           },
                         },

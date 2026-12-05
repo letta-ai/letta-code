@@ -631,7 +631,13 @@ export async function launchSubagent(
   }
   const config = localAgent
     ? { ...resolvedConfig, dispatchWorker: true }
-    : resolvedConfig;
+    : {
+        ...resolvedConfig,
+        detachedWorker:
+          selection.kind === "letta" &&
+          !isDeployingExisting &&
+          !resolvedConfig.fork,
+      };
   const input = resolveTaskInput(
     args,
     localAgent ? Boolean(config.fork) : shouldForkTaskContext(args),
