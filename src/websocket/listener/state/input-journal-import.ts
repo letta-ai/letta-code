@@ -5,6 +5,7 @@ import {
   getDurableProcessStart,
   isSameProcessRunning,
 } from "@/utils/process-liveness";
+import { pruneExpiredEntries } from "@/websocket/listener/input-disposition-retention";
 import {
   MAX_INPUT_DISPOSITION_STORE_BYTES,
   validateDurableStore,
@@ -23,6 +24,10 @@ import {
 export async function importInputLedger(
   path: string,
   values: JournalValues,
+  verify?: {
+    now: number;
+    report: (sha256: string, entries: number, reservations: number) => void;
+  },
 ): Promise<StateOp[]> {
   const file = await open(path, "r");
   try {
@@ -42,6 +47,7 @@ export async function importInputLedger(
       )
         throw new Error("Input import contains a live reservation");
     }
+    if (verify) pruneExpiredEntries(parsed, verify.now);
     const codec = new InputJournalCodec(values);
     const rows = await codec.import(parsed);
     const index = new Map<string, Map<string, StateOp>>();
@@ -57,7 +63,7 @@ export async function importInputLedger(
         yield* index.get(table)?.values() ?? [];
       },
     });
-    if (!isDeepStrictEqual(parsed, restored))
+    if (!isDeepStrictEqual(JSON.parse(JSON.stringify(parsed)), restored))
       throw new Error("Imported ledger does not match its source");
 
     const check = Buffer.alloc(64 * 1024);
@@ -83,6 +89,11 @@ export async function importInputLedger(
       digest(source) !== hash.digest("hex")
     )
       throw new Error("Input import changed");
+    verify?.report(
+      digest(source),
+      Object.keys(restored.entries).length,
+      Object.keys(restored.reservations).length,
+    );
     return rows;
   } finally {
     await file.close();

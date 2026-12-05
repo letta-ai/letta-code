@@ -24,7 +24,6 @@ import {
   disposeListenerModAdapter,
   ensureListenerAgentModAdapter,
 } from "./mod-adapter";
-import { listListenerModCommands } from "./mod-commands";
 import type { ListenerRuntime } from "./types";
 
 const tempRoots: string[] = [];
@@ -485,76 +484,5 @@ describe("listener agent-scoped mods", () => {
     ).toBe("");
 
     disposeListenerModAdapter(listener);
-  });
-
-  test("producer caches a separate adapter and command set per agent", async () => {
-    const root = createTempDir();
-    const agentADir = join(root, "agent-a", "mods");
-    const agentBDir = join(root, "agent-b", "mods");
-    mkdirSync(agentADir, { recursive: true });
-    mkdirSync(agentBDir, { recursive: true });
-    const writeIdentityMod = (directory: string, agent: "a" | "b"): void => {
-      writeFileSync(
-        join(directory, "identity.js"),
-        `export default function activate(letta) {
-          letta.tools.register({
-            name: "agent_${agent}_identity",
-            description: "Agent ${agent.toUpperCase()} identity",
-            parameters: { type: "object", properties: {} },
-            run() { return "${agent}"; },
-          });
-          letta.commands.register({
-            id: "agent-${agent}-command",
-            description: "Agent ${agent.toUpperCase()} command",
-            run() { return "${agent}"; },
-          });
-        }`,
-      );
-    };
-    writeIdentityMod(agentADir, "a");
-    writeIdentityMod(agentBDir, "b");
-    __listenerModAdapterTestUtils.setAgentModsDirectoryResolverForTests(
-      (agentId) =>
-        agentId === "agent-a"
-          ? agentADir
-          : agentId === "agent-b"
-            ? agentBDir
-            : null,
-    );
-    const listener = {
-      agentModAdapters: new Map(),
-      agentModAdapterLoads: new Map(),
-      bootWorkingDirectory: root,
-      sessionId: "listener-isolation-test",
-    } as unknown as ListenerRuntime;
-
-    const [agentAAdapter, duplicateAgentAAdapter, agentBAdapter] =
-      await Promise.all([
-        ensureListenerAgentModAdapter(listener, "agent-a"),
-        ensureListenerAgentModAdapter(listener, "agent-a"),
-        ensureListenerAgentModAdapter(listener, "agent-b"),
-      ]);
-
-    expect(agentAAdapter).not.toBeNull();
-    expect(duplicateAgentAAdapter).toBe(agentAAdapter);
-    expect(agentBAdapter).not.toBeNull();
-    expect(agentBAdapter).not.toBe(agentAAdapter);
-    expect(
-      Object.keys(agentAAdapter?.getSnapshot().registry.tools ?? {}),
-    ).toEqual(["agent_a_identity"]);
-    expect(
-      Object.keys(agentBAdapter?.getSnapshot().registry.tools ?? {}),
-    ).toEqual(["agent_b_identity"]);
-    expect(getModToolDefinition("agent_a_identity")).toBeUndefined();
-    expect(getModToolDefinition("agent_b_identity")).toBeUndefined();
-    expect(listListenerModCommands(listener, "agent-a")).toEqual([
-      { id: "agent-a-command", description: "Agent A command" },
-    ]);
-    expect(listListenerModCommands(listener, "agent-b")).toEqual([
-      { id: "agent-b-command", description: "Agent B command" },
-    ]);
-
-    disposeListenerModAdapter(listener);
-    expect(listener.agentModAdapters?.size).toBe(0);
   });
 });

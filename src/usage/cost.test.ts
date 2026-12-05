@@ -35,12 +35,14 @@ describe("client usage cost", () => {
       calculateUsageCost(`${provider}/custom`, { input: 100, output: 20 }),
     ).toBe(0);
   });
-  test.each(["unknown/model", "ollama-cloud/custom", "openai/not-a-model"])(
-    "%s is unpriced",
-    (handle) => {
-      expect(calculateUsageCost(handle, { input: 100, output: 20 })).toBeNull();
-    },
-  );
+  test.each([
+    "unknown/model",
+    "ollama-cloud/custom",
+    "openai/not-a-model",
+    "lc-openrouter/unknown/not-a-model",
+  ])("%s is unpriced", (handle) => {
+    expect(calculateUsageCost(handle, { input: 100, output: 20 })).toBeNull();
+  });
   test("zero rates and malformed usage fail closed", () => {
     expect(
       calculateUsageCost(
@@ -55,16 +57,20 @@ describe("client usage cost", () => {
       calculateUsageCost(model, { input: Number.NaN, output: 20 }),
     ).toBeNull();
   });
-  test("cloud handles map to exact catalog entries", () => {
-    expect(resolveCostModel("anthropic/claude-sonnet-4-5")?.id).toBe(model.id);
-    expect(resolveCostModel("openai/gpt-4o")?.provider).toBe("openai");
-    expect(resolveCostModel("google_ai/gemini-2.5-pro")?.provider).toBe(
-      "google",
-    );
+  test.each([
+    ["lc-openrouter/qwen/qwen4-max", "openrouter"],
+    ["lc-openrouter/deepseek/deepseek-v4.1-flash", "openrouter"],
+    ["lc-openrouter/moonshotai/kimi-k3.1-pro", "openrouter"],
+    ["z-ai/glm-5.3", "zai"],
+    ["x-ai/grok-4.7", "xai"],
+    ["meta/muse-wonder", "openrouter"],
+    ["meta/muse-ember", "openrouter"],
+    ["deepseek/deepseek-v4.1-flash", "openrouter"],
+  ])("prices %s using %s", (handle, provider) => {
+    expect(resolveCostModel(handle)?.provider).toBe(provider);
     expect(
-      resolveCostModel("bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0")
-        ?.provider,
-    ).toBe("amazon-bedrock");
+      calculateUsageCost(handle, { input: 100, output: 20 }),
+    ).toBeGreaterThan(0);
   });
   test("context tier rates are selected using all input tokens", () => {
     const tiered = {

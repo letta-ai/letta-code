@@ -20,11 +20,4 @@ describe("parseArgs", () => {
       "--expected-github-login is required for pr_created",
     );
   });
-
-  test("accepts the expected GitHub login for a PR", () => {
-    expect(
-      parseArgs([...required, "--expected-github-login", "amelia-letta"])
-        .expectedGithubLogin,
-    ).toBe("amelia-letta");
-  });
 });

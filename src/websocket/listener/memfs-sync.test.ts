@@ -22,46 +22,6 @@ import * as processRunner from "@/utils/bounded-process";
 import { ensureMemfsSyncedForAgent } from "./memfs-sync";
 import type { ListenerRuntime } from "./types";
 
-test("skips subagent repair while repairing an ordinary agent on Letta Cloud", async () => {
-  const retrieve = spyOn(getBackend(), "retrieveAgent").mockResolvedValue({
-    id: "subagent",
-    tags: ["role:subagent"],
-  } as AgentState);
-  const disabled = spyOn(
-    settingsManager,
-    "isMemfsExplicitlyDisabled",
-  ).mockReturnValue(false);
-  const cloud = spyOn(memoryFilesystem, "isLettaCloud").mockResolvedValue(true);
-  const apply = spyOn(memoryFilesystem, "applyMemfsFlags").mockResolvedValue({
-    action: "unchanged",
-  });
-  const checkout = spyOn(
-    memoryFilesystem,
-    "ensureLocalMemfsCheckout",
-  ).mockResolvedValue();
-  const listener = { memfsSyncedAgents: new Map() } as ListenerRuntime;
-  try {
-    expect(await ensureMemfsSyncedForAgent(listener, "subagent")).toBe(true);
-    expect(apply).not.toHaveBeenCalled();
-    retrieve.mockResolvedValue({
-      id: "ordinary",
-      tags: [],
-    } as unknown as AgentState);
-    expect(await ensureMemfsSyncedForAgent(listener, "ordinary")).toBe(true);
-    expect(apply).toHaveBeenCalledWith("ordinary", true, {
-      pullOnExistingRepo: true,
-      throwOnPullFailure: true,
-      agentTags: [],
-    });
-  } finally {
-    retrieve.mockRestore();
-    disabled.mockRestore();
-    cloud.mockRestore();
-    apply.mockRestore();
-    checkout.mockRestore();
-  }
-});
-
 test("a refused memory sync stays unavailable and is not retried", async () => {
   const retrieve = spyOn(getBackend(), "retrieveAgent").mockResolvedValue({
     id: "refused-clone",

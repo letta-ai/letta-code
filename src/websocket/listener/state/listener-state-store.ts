@@ -1,3 +1,4 @@
+import { setImmediate as yieldTurn } from "node:timers/promises";
 import {
   GroupCommitJournal,
   type JournalIO,
@@ -19,18 +20,29 @@ import {
   listenerJournalDirectory,
   retryOnFull,
 } from "@/websocket/listener/state/state-files";
+import { isRetainedTerminal } from "@/websocket/listener/turn-finished-rules";
 
 export interface StoreOptions {
   configRoot: string;
   serverUrl: string;
   leaseWaitMs?: number;
+  published?: boolean;
+  offline?: boolean;
   initial?: (values: JournalValues) => Promise<StateOp[]>;
   io?: Partial<JournalIO>;
 }
 
+function isTurnDocument(table: string) {
+  return table === "turns" || table === "lineages" || table === "terminals";
+}
+
 export class ListenerStateStore {
+  private maintenance?: ReturnType<typeof setInterval>;
+  private pruning?: Promise<void>;
   private tables = new Map<string, Map<string, StateOp>>();
+  private documents = new WeakMap<StateOp, StateOp>();
   private scopes = new Map<string, Map<string, Set<string>>>();
+  private tableRevisions = new Map<string, number>();
   private revisions = new Map<string, number>();
   private journal!: GroupCommitJournal;
   private closing?: Promise<void>;
@@ -67,11 +79,15 @@ export class ListenerStateStore {
     );
     let layout: JournalLayout | undefined;
     try {
-      layout = await JournalLayout.open(root, async () => {
-        const rows = (await options.initial?.(store.values)) ?? [];
-        await store.verifyAttachments(rows);
-        return rows;
-      });
+      layout = await JournalLayout.open(
+        root,
+        async () => {
+          const rows = (await options.initial?.(store.values)) ?? [];
+          await store.verifyAttachments(rows);
+          return rows;
+        },
+        options.published,
+      );
       store.journal = await GroupCommitJournal.open(
         layout,
         lease,
@@ -82,6 +98,14 @@ export class ListenerStateStore {
         await store.verifyAttachments(store.snapshot(), layout.wasActive),
       );
       await layout.activate();
+      if (!options.offline)
+        store.maintenance = setInterval(
+          () => {
+            void store.pruneTerminals().catch(() => {});
+          },
+          60 * 60 * 1000,
+        );
+      store.maintenance?.unref();
       return store;
     } catch (error) {
       try {
@@ -109,9 +133,17 @@ export class ListenerStateStore {
         this.quarantined.add(row);
         continue;
       }
-      if (refs.has(value.sha256) && this.values.has(value)) continue;
+      if (
+        !isTurnDocument(row.table) &&
+        refs.has(value.sha256) &&
+        this.values.has(value)
+      )
+        continue;
       try {
-        await this.values.verify(value);
+        if (isTurnDocument(row.table) && this.journal) {
+          const text = await this.values.read(value);
+          this.documents.set(row, Object.freeze({ ...row, value: text }));
+        } else await this.values.verify(value);
       } catch (error) {
         if (!recovering || !(error instanceof AttachmentIntegrityError))
           throw error;
@@ -143,7 +175,7 @@ export class ListenerStateStore {
         keys?.delete(op.key);
         if (!keys?.size) index?.delete(op.table);
         if (!index?.size) this.scopes.delete(old.scope);
-        this.revisions.set(old.scope, lsn);
+        if (old.scope !== op.scope) this.recordScopeRevision(old.scope, lsn);
       }
       if (op.value === null) {
         table.delete(op.key);
@@ -158,8 +190,28 @@ export class ListenerStateStore {
         index.set(op.table, keys);
         this.scopes.set(op.scope, index);
       }
-      this.revisions.set(op.scope, lsn);
+      this.tableRevisions.set(op.table, lsn);
+      this.recordScopeRevision(op.scope, lsn);
     }
+  }
+
+  private recordScopeRevision(scope: string, lsn: number): void {
+    if (this.scopes.has(scope)) {
+      this.revisions.set(scope, lsn);
+      return;
+    }
+    if (!this.journal) {
+      this.revisions.delete(scope);
+      return;
+    }
+    this.revisions.set(scope, lsn);
+    void this.journal.durable(this.journal.ticket(lsn)).then(
+      () => {
+        if (this.revisions.get(scope) === lsn && !this.scopes.has(scope))
+          this.revisions.delete(scope);
+      },
+      () => {},
+    );
   }
 
   assertReadable(): void {
@@ -177,20 +229,23 @@ export class ListenerStateStore {
   read(table: string, key: string): StateOp | undefined {
     this.journal.assertReadable();
     const row = this.tables.get(table)?.get(key);
-    return row && !this.quarantined.has(row) ? row : undefined;
+    return row && !this.quarantined.has(row)
+      ? (this.documents.get(row) ?? row)
+      : undefined;
   }
   *scope(table: string, scope: string): IterableIterator<StateOp> {
     this.journal.assertReadable();
     const rows = this.tables.get(table);
     for (const key of this.scopes.get(scope)?.get(table) ?? []) {
       const row = rows?.get(key);
-      if (row && !this.quarantined.has(row)) yield row;
+      if (row && !this.quarantined.has(row))
+        yield this.documents.get(row) ?? row;
     }
   }
   *rows(table: string): IterableIterator<StateOp> {
     this.journal.assertReadable();
     for (const row of this.tables.get(table)?.values() ?? []) {
-      if (!this.quarantined.has(row)) yield row;
+      if (!this.quarantined.has(row)) yield this.documents.get(row) ?? row;
     }
   }
   *quarantinedRows(): IterableIterator<StateOp> {
@@ -224,9 +279,19 @@ export class ListenerStateStore {
         64;
     }
     const staging: Promise<unknown>[] = [];
-    const changes = ops.map((op) =>
-      Object.freeze({ ...op, value: this.stored(op.value, staging) }),
-    );
+    const changes = ops.map((op) => {
+      const row = Object.freeze({
+        ...op,
+        value: this.stored(op.value, staging),
+      });
+      if (
+        isTurnDocument(op.table) &&
+        typeof op.value === "string" &&
+        isAttachment(row.value)
+      )
+        this.documents.set(row, Object.freeze({ ...op }));
+      return row;
+    });
     const staged = staging.length ? Promise.all(staging) : undefined;
     staged?.catch(() => {});
     const ticket = this.journal.append(changes, charge, staged);
@@ -250,6 +315,30 @@ export class ListenerStateStore {
     return attachment;
   }
 
+  async stageJson(evidence: unknown, cached?: StateValue) {
+    let value: StateValue;
+    if (typeof cached === "string") value = cached;
+    else if (cached && this.values.has(cached)) {
+      this.values.retain(cached);
+      value = cached;
+    } else {
+      value = await this.retryOnFull(() =>
+        this.values.prepareJson(evidence, Infinity, true),
+      );
+    }
+    return {
+      value,
+      release: () => this.releaseStaged(value),
+    };
+  }
+
+  releaseStaged(value: StateValue): boolean {
+    if (!isAttachment(value)) return true;
+    const referenced = this.values.release(value, this.revision);
+    if (!referenced) void this.reclaim();
+    return referenced;
+  }
+
   private reclaim(): Promise<void> {
     this.reclaiming ??= this.sweep()
       .catch(() => {})
@@ -267,18 +356,79 @@ export class ListenerStateStore {
     }
   }
 
-  scopeTicket(scope: string): CommitTicket {
-    return this.journal.ticket(this.revisions.get(scope) ?? 0);
+  tableTicket(table: string): CommitTicket {
+    return this.journal.ticket(this.tableRevisions.get(table) ?? 0);
+  }
+  rowCount(table: string): number {
+    this.journal.assertReadable();
+    return this.tables.get(table)?.size ?? 0;
+  }
+
+  scopeTicket(scope: string, relatedScope?: string): CommitTicket {
+    const lsn = this.revisions.get(scope) ?? 0;
+    return this.journal.ticket(
+      relatedScope && relatedScope !== scope
+        ? Math.max(lsn, this.revisions.get(relatedScope) ?? 0)
+        : lsn,
+    );
+  }
+  pendingDurability(
+    scope: string,
+    relatedScope?: string,
+  ): Promise<void> | undefined {
+    this.assertReadable();
+    const ticket = this.scopeTicket(scope, relatedScope);
+    return ticket.lsn > this.journal.committedLsn
+      ? this.durable(ticket)
+      : undefined;
   }
   durable(ticket: CommitTicket): Promise<void> {
     return this.journal.durable(ticket);
   }
+  pruneTerminals(): Promise<void> {
+    this.pruning ??= this.sweepTerminals().finally(() => {
+      this.pruning = undefined;
+    });
+    return this.pruning;
+  }
+  private async sweepTerminals() {
+    const now = Date.now();
+    let scanned = 0;
+    let yieldAt = performance.now() + 2;
+    let expired: StateOp[] = [];
+    const remove = () => {
+      const ops = expired
+        .filter((row) => this.read(row.table, row.key) === row)
+        .map((row) => ({ ...row, value: null }));
+      if (ops.length) this.apply(this.revision, ops);
+      expired = [];
+    };
+    for (const row of this.rows("terminals")) {
+      if (this.closing) return;
+      if (
+        typeof row.value === "string" &&
+        !isRetainedTerminal(JSON.parse(row.value), now)
+      )
+        expired.push(row);
+      scanned++;
+      if (scanned === 32 || performance.now() >= yieldAt) {
+        remove();
+        await yieldTurn();
+        scanned = 0;
+        yieldAt = performance.now() + 2;
+      }
+    }
+    if (!this.closing) remove();
+  }
   async checkpoint(): Promise<void> {
+    await this.pruneTerminals();
     await this.journal.checkpoint();
     await this.reclaiming;
+    await this.values.reclaim(this.journal.committedLsn);
   }
   close(): Promise<void> {
     if (!this.closing) {
+      clearInterval(this.maintenance);
       const staged = this.values.close();
       this.closing = this.journal
         .close()

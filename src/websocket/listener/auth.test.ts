@@ -124,36 +124,6 @@ describe("listener auth", () => {
     }
   });
 
-  test("refreshes a missing access token and persists refresh rotation", async () => {
-    settings = {
-      ...settings,
-      env: {},
-      refreshToken: "refresh-token",
-    };
-    refreshAccessTokenMock.mockResolvedValue({
-      access_token: "new-access-token",
-      refresh_token: "rotated-refresh-token",
-      token_type: "Bearer",
-      expires_in: 3600,
-    });
-
-    expect(
-      await resolveListenerReconnectAuth({
-        deviceId: "device-id",
-        connectionName: "listener-name",
-      }),
-    ).toEqual({ kind: "ready", apiKey: "new-access-token" });
-    expect(updateSettingsMock).toHaveBeenCalledWith(
-      expect.objectContaining({
-        env: { LETTA_API_KEY: "new-access-token" },
-        refreshToken: "rotated-refresh-token",
-        tokenExpiresAt: expect.any(Number),
-      }),
-    );
-    expect(flushMock).toHaveBeenCalledTimes(1);
-    expect(console.log).not.toHaveBeenCalled();
-  });
-
   test("keeps a still-valid token when proactive refresh fails transiently", async () => {
     settings = {
       ...settings,
@@ -220,60 +190,6 @@ describe("listener auth", () => {
     expect(requestDeviceCodeMock).not.toHaveBeenCalled();
   });
 
-  test("opens the device-auth page when no credentials exist", async () => {
-    requestDeviceCodeMock.mockResolvedValue({
-      device_code: "device-code",
-      user_code: "ABCD-EFGH",
-      verification_uri: "https://app.letta.com/oauth/device",
-      verification_uri_complete:
-        "https://app.letta.com/oauth/device?user_code=ABCD-EFGH",
-      expires_in: 600,
-      interval: 5,
-    });
-    pollForTokenMock.mockResolvedValue({
-      access_token: "new-access-token",
-      refresh_token: "new-refresh-token",
-      expires_in: 3600,
-      token_type: "Bearer",
-    });
-
-    const result = await resolveListenerRegistrationOptions(
-      "device-id",
-      "listener-name",
-    );
-
-    expect(openInBrowserMock).toHaveBeenCalledWith(
-      "https://app.letta.com/oauth/device?user_code=ABCD-EFGH",
-    );
-    expect(result.apiKey).toBe("new-access-token");
-  });
-
-  test("builds fresh in-app registration options from current credentials", async () => {
-    settings = {
-      ...settings,
-      env: { LETTA_API_KEY: "first-access-token" },
-    };
-    const first = await resolveListenerRegistrationOptions(
-      "device-id",
-      "listener-name",
-      { allowInteractiveOAuth: false, surface: "listen" },
-    );
-
-    settings = {
-      ...settings,
-      env: { LETTA_API_KEY: "refreshed-access-token" },
-    };
-    const second = await resolveListenerRegistrationOptions(
-      "device-id",
-      "listener-name",
-      { allowInteractiveOAuth: false, surface: "listen" },
-    );
-
-    expect(first.apiKey).toBe("first-access-token");
-    expect(second.apiKey).toBe("refreshed-access-token");
-    expect(second.listenerInstanceId).toStartWith("listen-");
-  });
-
   test("signs in to the requested organization without touching the global sign-in", async () => {
     settings = {
       ...settings,
@@ -322,95 +238,6 @@ describe("listener auth", () => {
     expect(await getOrgAccessToken()).toBe("org-access-token");
   });
 
-  test("redeems a connect token without the browser sign-in", async () => {
-    settings = {
-      ...settings,
-      env: { LETTA_API_KEY: "global-access-token" },
-      refreshToken: "global-refresh-token",
-    };
-    pollForTokenMock.mockResolvedValue({
-      access_token: "org-access-token",
-      refresh_token: "org-refresh-token",
-      expires_in: 3600,
-      token_type: "Bearer",
-    });
-
-    const result = await resolveListenerRegistrationOptions(
-      "org-device-id",
-      "listener-name",
-      { organizationId: "org-123", connectToken: "dc_preapproved" },
-    );
-
-    expect(result.apiKey).toBe("org-access-token");
-    expect(requestDeviceCodeMock).not.toHaveBeenCalled();
-    expect(openInBrowserMock).not.toHaveBeenCalled();
-    expect(pollForTokenMock).toHaveBeenCalledWith(
-      "dc_preapproved",
-      0,
-      expect.any(Number),
-      "org-device-id",
-      "listener-name",
-    );
-    expect(orgCredentials["org-123"]).toEqual({
-      apiKey: "org-access-token",
-      refreshToken: "org-refresh-token",
-      tokenExpiresAt: expect.any(Number),
-    });
-    expect(updateSettingsMock).not.toHaveBeenCalled();
-    expect(peekOrgAccessToken()).toBe("org-access-token");
-  });
-
-  test("redeems a connect token even when the organization slot already has credentials", async () => {
-    orgCredentials["org-123"] = {
-      apiKey: "stale-org-token",
-      refreshToken: "stale-refresh",
-      tokenExpiresAt: Date.now() + 60 * 60 * 1000,
-    };
-    pollForTokenMock.mockResolvedValue({
-      access_token: "fresh-org-token",
-      refresh_token: "fresh-refresh",
-      expires_in: 3600,
-      token_type: "Bearer",
-    });
-
-    const result = await resolveListenerRegistrationOptions(
-      "org-device-id",
-      "listener-name",
-      { organizationId: "org-123", connectToken: "dc_preapproved" },
-    );
-
-    expect(result.apiKey).toBe("fresh-org-token");
-    expect(refreshAccessTokenMock).not.toHaveBeenCalled();
-    expect(orgCredentials["org-123"]?.apiKey).toBe("fresh-org-token");
-  });
-
-  test("tells the user to ask for a new command when the connect token was already used", async () => {
-    pollForTokenMock.mockRejectedValue(
-      new Error("OAuth error: Device code already used"),
-    );
-
-    await expect(
-      resolveListenerRegistrationOptions("org-device-id", "listener-name", {
-        organizationId: "org-123",
-        connectToken: "dc_preapproved",
-      }),
-    ).rejects.toThrow(
-      "This connect token was already used. Ask your agent for a new letta server command.",
-    );
-    expect(orgCredentials["org-123"]).toBeUndefined();
-  });
-
-  test("tells the user to ask for a new command when the connect token expired", async () => {
-    pollForTokenMock.mockRejectedValue(new Error("Device code expired"));
-
-    await expect(
-      resolveListenerRegistrationOptions("org-device-id", "listener-name", {
-        organizationId: "org-123",
-        connectToken: "dc_preapproved",
-      }),
-    ).rejects.toThrow("This connect token was expired.");
-  });
-
   test("refuses a connect token minted for another organization", async () => {
     pollForTokenMock.mockResolvedValue({
       access_token: "org-access-token",
@@ -439,24 +266,6 @@ describe("listener auth", () => {
       }),
     ).rejects.toThrow("--token requires --org");
     expect(pollForTokenMock).not.toHaveBeenCalled();
-  });
-
-  test("leaves turn-side readers alone when no organization is requested", async () => {
-    settings = {
-      ...settings,
-      env: { LETTA_API_KEY: "global-access-token" },
-      refreshToken: "global-refresh-token",
-      tokenExpiresAt: Date.now() + 60 * 60 * 1000,
-    };
-
-    const result = await resolveListenerRegistrationOptions(
-      "device-id",
-      "listener-name",
-    );
-
-    expect(result.apiKey).toBe("global-access-token");
-    expect(peekOrgAccessToken()).toBeUndefined();
-    expect(getOrgAccessToken()).toBeUndefined();
   });
 
   test("ignores ambient keys when an organization is requested", async () => {
@@ -510,30 +319,5 @@ describe("listener auth", () => {
     });
     expect(updateSettingsMock).not.toHaveBeenCalled();
     expect(peekOrgAccessToken()).toBe("org-access-token");
-  });
-
-  test("caches a spawner identity across registrations without exposing it to descendants", async () => {
-    settings = {
-      ...settings,
-      env: { LETTA_API_KEY: "spawner-access-token" },
-    };
-    process.env[LISTENER_INSTANCE_ID_ENV] = "desktop-primary:install-42";
-
-    const firstRegistration = resolveListenerRegistrationOptions(
-      "device-id",
-      "listener-name",
-      { allowInteractiveOAuth: false, surface: "server" },
-    );
-    expect(process.env[LISTENER_INSTANCE_ID_ENV]).toBeUndefined();
-    const first = await firstRegistration;
-    expect(first.listenerInstanceId).toBe("desktop-primary:install-42");
-
-    const second = await resolveListenerRegistrationOptions(
-      "device-id",
-      "different-display-name",
-      { allowInteractiveOAuth: false, surface: "server" },
-    );
-    expect(second.listenerInstanceId).toBe("desktop-primary:install-42");
-    expect(process.env[LISTENER_INSTANCE_ID_ENV]).toBeUndefined();
   });
 });

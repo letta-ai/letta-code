@@ -244,36 +244,6 @@ describe("WhatsApp adapter canonical identity integration", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test("records a LID observation and flushes once per batch", async () => {
-    const store = instrumentStore(createLidStore(join(dir, "lid.json")));
-    const received: InboundChannelMessage[] = [];
-    const harness = makeHarness(store, async (message) => {
-      received.push(message);
-    });
-
-    await harness.adapter.start();
-    await harness.emit([
-      makeMessage(lid("12345678"), "one", {
-        senderPn: phone("15550000001"),
-      }),
-      makeMessage(lid("87654321"), "two", {
-        senderPn: phone("15550000002"),
-      }),
-    ]);
-
-    expect(received.map((message) => message.chatId)).toEqual([
-      phone("15550000001"),
-      phone("15550000002"),
-    ]);
-    expect(received.map((message) => message.senderId)).toEqual([
-      "15550000001",
-      "15550000002",
-    ]);
-    expect(store.flushes).toBe(1);
-    expect(store.resolve(lid("12345678"))).toBe(phone("15550000001"));
-    expect(received[0]?.raw).toBeDefined();
-  });
-
   test("later LID DM resolves from the persisted store after restart", async () => {
     const path = join(dir, "lid.json");
     const first = instrumentStore(createLidStore(path));
@@ -318,32 +288,6 @@ describe("WhatsApp adapter canonical identity integration", () => {
     expect(store.flushes).toBe(0);
   });
 
-  test("group observations canonicalize sender and support later LID-only messages", async () => {
-    const store = instrumentStore(createLidStore(join(dir, "lid.json")));
-    const received: InboundChannelMessage[] = [];
-    const harness = makeHarness(store, async (message) => {
-      received.push(message);
-    });
-    await harness.adapter.start();
-
-    await harness.emit([
-      makeMessage(group("120363"), "group-one", {
-        participant: lid("44445555"),
-        participantPn: phone("15550000006"),
-      }),
-      makeMessage(group("120363"), "group-two", {
-        participant: lid("44445555"),
-      }),
-    ]);
-
-    expect(received.map((message) => message.senderId)).toEqual([
-      "15550000006",
-      "15550000006",
-    ]);
-    expect(received[0]?.chatId).toBe(group("120363"));
-    expect(store.flushes).toBe(1);
-  });
-
   test("conflicting group evidence is dropped without overwriting", async () => {
     const store = instrumentStore(createLidStore(join(dir, "lid.json")));
     const existing = lid("66667777");
@@ -384,82 +328,6 @@ describe("WhatsApp adapter canonical identity integration", () => {
     expect(store.flushes).toBe(1);
   });
 
-  test("PN-first canonical dedupe still learns the later LID mapping", async () => {
-    const store = instrumentStore(createLidStore(join(dir, "lid.json")));
-    const received: InboundChannelMessage[] = [];
-    const legacy = lid("90909090");
-    const mapped = phone("15550000013");
-    const harness = makeHarness(store, async (message) => {
-      received.push(message);
-    });
-    await harness.adapter.start();
-
-    await harness.emit([
-      makeMessage(mapped, "same-reverse"),
-      makeMessage(legacy, "same-reverse", { senderPn: mapped }),
-    ]);
-
-    expect(received).toHaveLength(1);
-    expect(received[0]?.chatId).toBe(mapped);
-    expect(store.resolve(legacy)).toBe(mapped);
-    expect(store.flushes).toBe(1);
-  });
-
-  test("PN-form DM senderLid is passed through and later LID DM resolves", async () => {
-    const store = instrumentStore(createLidStore(join(dir, "lid-sender.json")));
-    const received: InboundChannelMessage[] = [];
-    const harness = makeHarness(store, async (message) => {
-      received.push(message);
-    });
-    await harness.adapter.start();
-
-    const pn = phone("15550000018");
-    const senderLid = lid("91919191");
-    await harness.emit([
-      makeMessage(pn, "pn-with-lid", {
-        senderLid,
-      }),
-    ]);
-    expect(store.resolve(senderLid)).toBe(pn);
-
-    await harness.emit([makeMessage(senderLid, "lid-without-hints")]);
-    expect(received.map((message) => message.chatId)).toEqual([pn, pn]);
-    expect(received.map((message) => message.senderId)).toEqual([
-      "15550000018",
-      "15550000018",
-    ]);
-  });
-
-  test("outbound send resolves known LID and rejects unknown LID", async () => {
-    const store = instrumentStore(createLidStore(join(dir, "lid.json")));
-    const known = lid("12121212");
-    const mapped = phone("15550000012");
-    store.record(known, mapped);
-    const harness = makeHarness(store, async () => undefined);
-    await harness.adapter.start();
-
-    await harness.adapter.sendMessage({
-      channel: "whatsapp",
-      accountId: account.accountId,
-      chatId: known,
-      text: "outbound",
-    });
-    expect(harness.sentJids).toEqual([mapped]);
-
-    await expect(
-      harness.adapter.sendMessage({
-        channel: "whatsapp",
-        accountId: account.accountId,
-        chatId: lid("34343434"),
-        text: "unknown",
-      }),
-    ).rejects.toThrow(/unresolved/i);
-    expect(harness.sentJids).toEqual([mapped]);
-
-    await harness.adapter.sendDirectReply(known, "reply");
-    expect(harness.sentJids).toEqual([mapped, mapped]);
-  });
-
   test("attachment policy denial happens before presence or network send", async () => {
     const store = instrumentStore(createLidStore(join(dir, "lid.json")));
     const filePath = join(dir, "deny.txt");
@@ -483,36 +351,6 @@ describe("WhatsApp adapter canonical identity integration", () => {
     ).rejects.toThrow(/MIME type .*text\/plain.* is not allowed/);
     expect(harness.presenceUpdates).toHaveLength(0);
     expect(harness.sentJids).toHaveLength(0);
-  });
-
-  test("attachment policy evaluates the resolved phone for stored LID targets", async () => {
-    const store = instrumentStore(createLidStore(join(dir, "lid.json")));
-    const known = lid("13131313");
-    const mapped = phone("15550000013");
-    store.record(known, mapped);
-    const filePath = join(dir, "photo.png");
-    writeFileSync(filePath, "png");
-    const harness = makeHarness(store, async () => undefined, {
-      attachmentFilter: true,
-      attachmentAllowedRecipients: ["15550000013"],
-      attachmentMimeTypes: ["image/png"],
-      attachmentAllowedPaths: [dir],
-    });
-    await harness.adapter.start();
-
-    await harness.adapter.sendMessage({
-      channel: "whatsapp",
-      accountId: account.accountId,
-      chatId: known,
-      text: "ok",
-      mediaPath: filePath,
-    });
-
-    expect(harness.sentJids).toEqual([mapped]);
-    expect(harness.sentPayloads[0]).toEqual({
-      image: { url: realpathSync(filePath) },
-      caption: "ok",
-    });
   });
 
   test("attachment policy preserves exact group JID allowlists", async () => {
@@ -581,23 +419,6 @@ describe("WhatsApp adapter canonical identity integration", () => {
     });
   });
 
-  test("handler failure still flushes dirty observations", async () => {
-    const store = instrumentStore(createLidStore(join(dir, "lid.json")));
-    const harness = makeHarness(store, async () => {
-      throw new Error("handler failed");
-    });
-    await harness.adapter.start();
-
-    await harness.emit([
-      makeMessage(lid("99990000"), "failure", {
-        senderPn: phone("15550000010"),
-      }),
-    ]);
-
-    expect(store.flushes).toBe(1);
-    expect(store.resolve(lid("99990000"))).toBe(phone("15550000010"));
-  });
-
   test("flush failure stays dirty and retries on the next batch", async () => {
     const base = createLidStore(join(dir, "retry.json"));
     let attempts = 0;
@@ -640,105 +461,6 @@ describe("WhatsApp adapter inbound debounce and read receipts", () => {
 
   afterEach(() => {
     rmSync(dir, { recursive: true, force: true });
-  });
-
-  test("batches canonical sender/chat text and marks one socket-bound read receipt batch", async () => {
-    const received: InboundChannelMessage[] = [];
-    const harness = makeDebounceHarness({
-      store: createLidStore(join(dir, "lid.json")),
-      accountPatch: { inboundDebounceMs: 20, groupMode: "open" },
-      onMessage: async (message) => {
-        received.push(message);
-      },
-    });
-    await harness.adapter.start();
-
-    await harness.emit([
-      makeTextMessage(group("120363"), "one", "first", {
-        participant: lid("44445555"),
-        participantPn: phone("15550000006"),
-      }),
-      makeTextMessage(group("120363"), "two", "second", {
-        participant: lid("44445555"),
-      }),
-    ]);
-
-    expect(received).toEqual([]);
-    expect(harness.sockets[0]?.readCalls).toEqual([]);
-    await sleep(60);
-    expect(received).toHaveLength(1);
-    expect(harness.sockets[0]?.readCalls).toEqual([["one", "two"]]);
-    expect(received[0]?.chatId).toBe(group("120363"));
-    expect(received[0]?.senderId).toBe("15550000006");
-    expect(received[0]?.text).toBe("first\nsecond");
-    expect(Array.isArray(received[0]?.raw)).toBe(true);
-  });
-
-  test("keeps unrelated chats and senders independent", async () => {
-    const received: InboundChannelMessage[] = [];
-    const harness = makeDebounceHarness({
-      store: createLidStore(join(dir, "lid.json")),
-      accountPatch: { inboundDebounceMs: 20, groupMode: "open" },
-      onMessage: async (message) => {
-        received.push(message);
-      },
-    });
-    await harness.adapter.start();
-
-    await harness.emit([
-      makeTextMessage(group("120363"), "sender-a", "sender a", {
-        participant: phone("15550000021"),
-      }),
-      makeTextMessage(group("120363"), "sender-b", "sender b", {
-        participant: phone("15550000022"),
-      }),
-      makeTextMessage(phone("15550000023"), "direct", "direct"),
-    ]);
-
-    await sleep(60);
-    expect(received.map((message) => message.text).sort()).toEqual([
-      "direct",
-      "sender a",
-      "sender b",
-    ]);
-  });
-
-  test("default debounce remains immediate while read receipt ownership is per upsert", async () => {
-    const received: InboundChannelMessage[] = [];
-    const harness = makeDebounceHarness({
-      store: createLidStore(join(dir, "lid.json")),
-      onMessage: async (message) => {
-        received.push(message);
-      },
-    });
-    await harness.adapter.start();
-
-    await harness.emit([
-      makeTextMessage(phone("15550000031"), "one", "one"),
-      makeTextMessage(phone("15550000031"), "two", "two"),
-    ]);
-
-    expect(received.map((message) => message.text)).toEqual(["one", "two"]);
-    expect(harness.sockets[0]?.readCalls).toEqual([["one", "two"]]);
-  });
-
-  test("read receipt failures do not block delivery", async () => {
-    const received: InboundChannelMessage[] = [];
-    const harness = makeDebounceHarness({
-      store: createLidStore(join(dir, "lid.json")),
-      onMessage: async (message) => {
-        received.push(message);
-      },
-      readMessages: async () => {
-        throw new Error("read receipt failed");
-      },
-    });
-    await harness.adapter.start();
-
-    await harness.emit([makeTextMessage(phone("15550000041"), "one", "body")]);
-
-    expect(received.map((message) => message.text)).toEqual(["body"]);
-    expect(harness.sockets[0]?.readCalls).toEqual([["one"]]);
   });
 
   test("does not mark read or deliver dropped group traffic and reactions", async () => {

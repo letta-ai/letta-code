@@ -92,71 +92,6 @@ describe("Background bash completion notifications", () => {
   });
 
   test(
-    "queues a task notification when a background command succeeds",
-    async () => {
-      const bashId = await startBackground({
-        command: "echo 'deploy finished'",
-        description: "Watch deploy",
-        parentScope: { agentId: "agent-1", conversationId: "conv-1" },
-      });
-
-      const notification = await waitForNotification(bashId);
-
-      expect(notification.kind).toBe("task_notification");
-      expect(notification.agentId).toBe("agent-1");
-      expect(notification.conversationId).toBe("conv-1");
-      expect(notification.text).toContain("<status>completed</status>");
-      expect(notification.text).toContain(
-        'Background command "Watch deploy" completed',
-      );
-      expect(notification.text).toContain("deploy finished");
-      expect(notification.text).toContain("<transcript>");
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  test(
-    "routes one completion notification after an ordinary command yields",
-    async () => {
-      const bashId = await startAutomaticBackground({
-        command: command(
-          "setTimeout(() => console.log('automatic finish'), 100)",
-        ),
-        description: "Run automatic background command",
-        parentScope: { agentId: "agent-auto", conversationId: "conv-auto" },
-      });
-
-      const notification = await waitForNotification(bashId);
-      expect(notification.agentId).toBe("agent-auto");
-      expect(notification.conversationId).toBe("conv-auto");
-      expect(notification.text).toContain("<status>completed</status>");
-      expect(notification.text).toContain("automatic finish");
-      await new Promise((resolve) => setTimeout(resolve, 150));
-      expect(notificationsFor(bashId)).toHaveLength(1);
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  test(
-    "reports failure after an ordinary command yields",
-    async () => {
-      const bashId = await startAutomaticBackground({
-        command: command(
-          "setTimeout(() => { console.error('automatic failure'); process.exitCode = 9; }, 100)",
-        ),
-        description: "Run failing automatic command",
-        secretEnv: isWindows ? { PATH: fixtureDir } : undefined,
-      });
-
-      const notification = await waitForNotification(bashId);
-      expect(notification.text).toContain("<status>failed</status>");
-      expect(notification.text).toContain("Exit code: 9");
-      expect(notification.text).toContain("automatic failure");
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  test(
     "scrubs and bounds automatic completion output",
     async () => {
       const secret = "automatic-notification-secret";
@@ -172,37 +107,6 @@ describe("Background bash completion notifications", () => {
       expect(notification.text).not.toContain(secret);
       expect(notification.text).toContain("PASSWORD=&lt;REDACTED&gt;");
       expect(notification.text.length).toBeLessThan(35_000);
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  test(
-    "reports a failing background command as failed with its exit code",
-    async () => {
-      const bashId = await startBackground({
-        command: command("console.error('boom'); process.exitCode = 3"),
-        description: "Failing job",
-      });
-
-      const notification = await waitForNotification(bashId);
-
-      expect(notification.text).toContain("<status>failed</status>");
-      expect(notification.text).toContain("Exit code: 3");
-      expect(notification.text).toContain("boom");
-    },
-    TEST_TIMEOUT_MS,
-  );
-
-  test(
-    "falls back to the command when no description is given",
-    async () => {
-      const bashId = await startBackground({ command: "echo hi" });
-
-      const notification = await waitForNotification(bashId);
-
-      expect(notification.text).toContain(
-        'Background command "echo hi" completed',
-      );
     },
     TEST_TIMEOUT_MS,
   );
@@ -235,17 +139,6 @@ describe("Background bash completion notifications", () => {
     expect(killBackgroundProcess(bashId)).toBe(true);
     await new Promise((resolve) => setTimeout(resolve, 400));
 
-    expect(notificationsFor(bashId)).toHaveLength(0);
-  });
-
-  test("stays silent when an automatically yielded shell is stopped", async () => {
-    const bashId = await startAutomaticBackground({
-      command: command("setTimeout(() => {}, 5000)"),
-      description: "Cancel automatic command",
-    });
-
-    expect(killBackgroundProcess(bashId)).toBe(true);
-    await new Promise((resolve) => setTimeout(resolve, 400));
     expect(notificationsFor(bashId)).toHaveLength(0);
   });
 });

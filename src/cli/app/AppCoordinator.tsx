@@ -22,6 +22,7 @@ import { regenerateConversationDescription } from "@/agent/conversation-descript
 import { buildConversationModelCarryoverUpdate } from "@/agent/conversation-model-carryover";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { isActiveMemfsEnabled } from "@/agent/memory-runtime";
+import { reportMemorySyncFailure } from "@/agent/memory-sync-summary";
 import {
   CHATGPT_FAST_SERVICE_TIER,
   getChatGptFastRegistryHandleForModelHandle,
@@ -3210,9 +3211,7 @@ export function App({
           await memorySync.pullMemory(agentId);
         }
       } catch (err) {
-        const errMsg = err instanceof Error ? err.message : String(err);
-        debugWarn("memfs-git", `Startup sync failed: ${errMsg}`);
-        appendError(`Memory git sync failed: ${errMsg}`);
+        appendError(reportMemorySyncFailure("Memory git sync failed", err));
       }
     })();
   }, [agentId, agentName, loadingState, appendError]);

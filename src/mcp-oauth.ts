@@ -24,11 +24,7 @@ import {
   legacyMcpOAuthCredentialKeys,
   mcpOAuthCredentialKey,
 } from "@/mcp-oauth-identity";
-import {
-  deleteSecretValue,
-  getSecretValue,
-  setSecretValue,
-} from "@/utils/secrets";
+import { localMcpOAuthStorage } from "@/mcp-oauth-storage";
 
 const credentialCoordinators = new Map<string, CredentialCoordinator>();
 const storageObjectIds = new WeakMap<object, number>();
@@ -108,14 +104,15 @@ export async function clearMcpOAuthCredentials(
   serverName: string,
   serverUrl: string,
 ): Promise<boolean> {
+  const { storage, namespace } = localMcpOAuthStorage();
   const credentialKey = mcpOAuthCredentialKey(agentId, serverName, serverUrl);
   const coordinationKey = storageCoordinationKey(
-    bunSecretStorage,
+    storage,
     credentialKey,
-    "bun-secrets",
+    namespace,
   );
   const { result } = await clearStoredCredentials(
-    bunSecretStorage,
+    storage,
     credentialKey,
     coordinationKey,
   );
@@ -125,7 +122,7 @@ export async function clearMcpOAuthCredentials(
     serverName,
     serverUrl,
   )) {
-    if ((await bunSecretStorage.delete(legacyKey)) === true) cleared = true;
+    if ((await storage.delete(legacyKey)) === true) cleared = true;
   }
   return cleared;
 }
@@ -136,16 +133,17 @@ export async function createMcpOAuthSession(
   serverUrl: string,
   options: McpOAuthSessionOptions,
 ): Promise<McpOAuthSession | undefined> {
+  const { storage, namespace } = localMcpOAuthStorage();
   const credentialKey = await migrateLegacyMcpOAuthCredentials(
-    bunSecretStorage,
+    storage,
     agentId,
     serverName,
     serverUrl,
   );
   return createMcpOAuthSessionWithStorage({
     credentialKey,
-    storageNamespace: "bun-secrets",
-    storage: bunSecretStorage,
+    storageNamespace: namespace,
+    storage,
     interactive: options.interactive,
     onStatus: options.onStatus,
     openBrowser: options.openBrowser ?? openSystemBrowser,
@@ -231,13 +229,6 @@ export async function createMcpOAuthSessionWithStorage(
     throw error;
   }
 }
-
-const bunSecretStorage: McpOAuthStorage = {
-  get: (credentialKey) =>
-    getSecretValue(credentialKey, "MCP OAuth credentials"),
-  set: setSecretValue,
-  delete: deleteSecretValue,
-};
 
 class PersistentMcpOAuthProvider implements OAuthClientProvider {
   private stateData: PersistedMcpOAuthState;

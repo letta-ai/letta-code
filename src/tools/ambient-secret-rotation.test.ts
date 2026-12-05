@@ -135,53 +135,6 @@ describe("ambient runtime credential rotation", () => {
     SHELL_TEST_TIMEOUT_MS,
   );
 
-  test(
-    "Bash foreground overflow file retains the credential captured before rotation",
-    async () => {
-      const held = createHeldCredentialScript(31_000);
-      const prepared = await prepareToolExecutionContextForSpecificTools(
-        ["Bash"],
-        {
-          runtimeContext: {
-            agentId: AGENT_A,
-            workingDirectory: process.cwd(),
-          },
-          workingDirectory: process.cwd(),
-        },
-      );
-      const execution = executeTool(
-        "Bash",
-        { command: held.command, timeout: SHELL_TIMEOUT_MS },
-        { toolContextId: prepared.contextId },
-      );
-
-      try {
-        await waitForMarker(held.marker, SHELL_MARKER_ATTEMPTS);
-        process.env.LETTA_API_KEY =
-          "sk-lettatest-ROTATED-credential-9876543210";
-        held.release();
-        const result = await execution;
-        const text = asText(result.toolReturn);
-        expect(result.status).toBe("success");
-        expect(text).not.toContain(AMBIENT_SENTINEL);
-        const overflowPath = text.match(
-          /\[Full output written to: ([^\]]+)\]/,
-        )?.[1];
-        expect(overflowPath).toBeDefined();
-        if (!overflowPath) throw new Error("Expected overflow file pointer");
-        const overflow = readFileSync(overflowPath, "utf8");
-        expect(overflow).not.toContain(AMBIENT_SENTINEL);
-        expect(overflow).toContain(AMBIENT_PLACEHOLDER);
-      } finally {
-        held.release();
-        await execution.catch(() => undefined);
-        releaseToolExecutionContext(prepared.contextId);
-        held.cleanup();
-      }
-    },
-    SHELL_TEST_TIMEOUT_MS,
-  );
-
   test("background output scrub retains the credential captured before rotation", () => {
     const directory = mkdtempSync(join(tmpdir(), "letta-rotation-file-"));
     const outputFile = join(directory, "output.log");

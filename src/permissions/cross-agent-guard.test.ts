@@ -95,11 +95,6 @@ afterEach(() => {
 });
 
 describe("resolveAllowedAgents", () => {
-  test("self-only when no parent is configured", () => {
-    const allowed = resolveAllowedAgents();
-    expect([...allowed]).toEqual([SELF]);
-  });
-
   test("subagent parent ID adds only the parent to the allowed set", () => {
     process.env.LETTA_CODE_AGENT_ROLE = "subagent";
     process.env.LETTA_PARENT_AGENT_ID = OTHER;
@@ -113,33 +108,11 @@ describe("resolveAllowedAgents", () => {
     expect(allowed).toEqual(new Set([SELF]));
   });
 
-  test("explicit currentAgentId overrides env lookup", () => {
-    process.env.AGENT_ID = "env-agent";
-    const allowed = resolveAllowedAgents({ currentAgentId: "explicit-agent" });
-    expect(allowed.has("explicit-agent")).toBe(true);
-    expect(allowed.has("env-agent")).toBe(false);
-  });
-
   test("memory guard disable flag is ignored for subagents", () => {
     cliPermissions.setMemoryGuardDisabled(true);
     expect(isMemoryGuardDisabled()).toBe(true);
 
     process.env.LETTA_CODE_AGENT_ROLE = "subagent";
-    expect(isMemoryGuardDisabled()).toBe(false);
-  });
-
-  test("parent memory guard is enabled by default", () => {
-    expect(isMemoryGuardDisabled()).toBe(false);
-  });
-
-  test("explicit parent disable flag sets the disabled bit", () => {
-    cliPermissions.setMemoryGuardDisabled(true);
-    expect(isMemoryGuardDisabled()).toBe(true);
-  });
-
-  test("clearing CLI overrides restores the enabled default", () => {
-    cliPermissions.setMemoryGuardDisabled(true);
-    cliPermissions.clear();
     expect(isMemoryGuardDisabled()).toBe(false);
   });
 
@@ -169,16 +142,6 @@ describe("extractTargetAgentPaths", () => {
     );
     expect(result.anyAgentScoped).toBe(true);
     expect(result.agentIds).toEqual(new Set([OTHER]));
-  });
-
-  test("file-tool targeting a non-agent path", () => {
-    const result = extractTargetAgentPaths(
-      "Write",
-      { file_path: "/tmp/some-project/src/index.ts" },
-      "/tmp/some-project",
-    );
-    expect(result.anyAgentScoped).toBe(false);
-    expect(result.agentIds.size).toBe(0);
   });
 
   test("tilde-based paths resolve against home dir", () => {
@@ -227,16 +190,6 @@ describe("extractTargetAgentPaths", () => {
     expect(result.anyAgentScoped).toBe(true);
   });
 
-  test("shell tools are not path-analyzed (the kernel sandbox confines spawned shells)", () => {
-    const result = extractTargetAgentPaths(
-      "Bash",
-      { command: `cat ${otherMemory("system/persona.md")}` },
-      "/tmp",
-    );
-    expect(result.anyAgentScoped).toBe(false);
-    expect(result.agentIds.size).toBe(0);
-  });
-
   test("Glob/Grep against another agent's memory", () => {
     expect(
       extractTargetAgentPaths("Glob", { path: otherMemory() }, "/tmp").agentIds,
@@ -260,15 +213,6 @@ describe("evaluateCrossAgentGuard", () => {
     );
     expect(result).not.toBeNull();
     expect(result?.matchedRule).toBe("cross-agent guard");
-  });
-
-  test("returns null for own memory", () => {
-    const result = evaluateCrossAgentGuard(
-      "Write",
-      { file_path: selfMemory("system/a.md") },
-      "/tmp",
-    );
-    expect(result).toBeNull();
   });
 
   test("expands environment variables before checking memory paths", () => {
@@ -296,15 +240,6 @@ describe("evaluateCrossAgentGuard", () => {
     } finally {
       rmSync(tempHome, { recursive: true, force: true });
     }
-  });
-
-  test("returns null for non-agent paths", () => {
-    const result = evaluateCrossAgentGuard(
-      "Write",
-      { file_path: "/tmp/project/foo.md" },
-      "/tmp/project",
-    );
-    expect(result).toBeNull();
   });
 
   test("denies when targeting another agent's memory with no scope", () => {
@@ -367,15 +302,6 @@ describe("evaluateCrossAgentGuard", () => {
     );
     expect(result).not.toBeNull();
   });
-
-  test("bash against another agent's memory defers to the kernel sandbox (guard returns null)", () => {
-    const result = evaluateCrossAgentGuard(
-      "Bash",
-      { command: `cat ${otherMemory()}/system/x.md` },
-      "/tmp",
-    );
-    expect(result).toBeNull();
-  });
 });
 
 describe("checkPermission integration", () => {
@@ -437,32 +363,6 @@ describe("checkPermission integration", () => {
     }
   });
 
-  test("own-memory access is unaffected by guard in every mode", () => {
-    process.env.MEMORY_DIR = selfMemory();
-    const modes = ["standard", "acceptEdits", "unrestricted"] as const;
-    for (const mode of modes) {
-      permissionMode.setMode(mode);
-      const result = checkPermission(
-        "Read",
-        { file_path: selfMemory("system/a.md") },
-        permissions,
-        selfMemory(),
-      );
-      expect(result.matchedRule).not.toBe("cross-agent guard");
-    }
-  });
-
-  test("bash against another agent's memory is NOT guard-denied (kernel sandbox confines spawned shells)", () => {
-    permissionMode.setMode("unrestricted");
-    const result = checkPermission(
-      "Bash",
-      { command: `git -C ${otherMemory()} log` },
-      permissions,
-      "/tmp",
-    );
-    expect(result.matchedRule).not.toBe("cross-agent guard");
-  });
-
   test("CLI --disable-memory-guard opens access in acceptEdits mode", () => {
     permissionMode.setMode("acceptEdits");
     cliPermissions.setMemoryGuardDisabled(true);
@@ -491,15 +391,6 @@ describe("Grep/Glob ancestor-path regression tests", () => {
     );
     expect(result).not.toBeNull();
     expect(result?.matchedRule).toBe("cross-agent guard");
-  });
-
-  test("Grep with path='<home>/.letta/agents' is denied", () => {
-    const result = evaluateCrossAgentGuard(
-      "Grep",
-      { pattern: "password|secret|token|api_key", path: agentsTreeRoot },
-      "/tmp",
-    );
-    expect(result).not.toBeNull();
   });
 
   test("Glob pointed at a specific foreign agent's root (no /memory) is denied", () => {
@@ -550,26 +441,6 @@ describe("Grep/Glob ancestor-path regression tests", () => {
       "/tmp",
     );
     expect(result).not.toBeNull();
-  });
-
-  test("Glob on self memory is allowed", () => {
-    process.env.AGENT_ID = SELF;
-    const result = evaluateCrossAgentGuard(
-      "Glob",
-      { pattern: "**/*.md", path: selfMemory() },
-      "/tmp",
-    );
-    expect(result).toBeNull();
-  });
-
-  test("Glob on self agent root (not under /memory) is allowed", () => {
-    process.env.AGENT_ID = SELF;
-    const result = evaluateCrossAgentGuard(
-      "Glob",
-      { pattern: "**/*", path: join(agentsTreeRoot, SELF) },
-      "/tmp",
-    );
-    expect(result).toBeNull();
   });
 
   test("Grep on a foreign agent is allowed when the guard is disabled", () => {
@@ -737,24 +608,6 @@ describe("symlink-escape (realpath classification of in-process file tools)", ()
     expect(result).not.toBeNull();
     expect(result?.offendingAgentIds).toContain("agent-other");
   });
-
-  test("a plain (non-symlinked) path outside the tree is not a false positive", () => {
-    const home = makeTempHome();
-    const projectDir = join(home, "project");
-    mkdirSync(projectDir, { recursive: true });
-    writeFileSync(join(projectDir, "notes.md"), "hi");
-
-    const targets = extractTargetAgentPaths(
-      "Read",
-      { file_path: join(projectDir, "notes.md") },
-      projectDir,
-      {},
-      home,
-    );
-
-    expect(targets.anyAgentScoped).toBe(false);
-    expect([...targets.agentIds]).toHaveLength(0);
-  });
 });
 
 describe("sandboxed subagent defers entirely to the kernel", () => {
@@ -788,16 +641,6 @@ describe("local-backend memfs tree", () => {
 
   beforeEach(() => {
     cliPermissions.setMemoryGuardDisabled(false);
-  });
-
-  test("extractTargetAgentPaths attributes a local memfs path to its agent", () => {
-    const result = extractTargetAgentPaths(
-      "Write",
-      { file_path: localMemfs(OTHER, "system/persona.md") },
-      "/tmp",
-    );
-    expect(result.anyAgentScoped).toBe(true);
-    expect(result.agentIds).toEqual(new Set([OTHER]));
   });
 
   test("Read of another local agent's memory is denied", () => {

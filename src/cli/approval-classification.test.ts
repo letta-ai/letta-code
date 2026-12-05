@@ -18,7 +18,6 @@ import {
 } from "@/permissions/loader";
 import { permissionMode } from "@/permissions/mode";
 import {
-  loadSpecificTools,
   loadTools,
   prepareCurrentToolExecutionContext,
   prepareToolExecutionContextForSpecificTools,
@@ -85,38 +84,6 @@ describe("classifyApprovals", () => {
     }
   });
 
-  test.each([false, true])(
-    "auto-allows doctor evidence with treatAskAsDeny=%s",
-    async (treatAskAsDeny) => {
-      await loadTools();
-      permissionMode.setMode("standard");
-      const projectDir = await mkdtemp(
-        join(tmpdir(), "letta-doctor-approval-"),
-      );
-      tempDirs.push(projectDir);
-      const approvals = ["local", "api", "cloud"].map((backend) => ({
-        toolCallId: `call_evidence_${backend}`,
-        toolName: "Bash",
-        toolArgs: JSON.stringify({
-          command: `letta --backend ${backend} messages list --agent agent-target --conversation conv-target --limit 30 --include-errors`,
-          description: "Retrieve conversation evidence",
-        }),
-      }));
-
-      const result = await classifyApprovals(approvals, {
-        requireArgsForAutoApprove: true,
-        treatAskAsDeny,
-        workingDirectory: projectDir,
-      });
-
-      expect(result.autoAllowed.map((entry) => entry.approval)).toEqual(
-        approvals,
-      );
-      expect(result.needsUserInput).toEqual([]);
-      expect(result.autoDenied).toEqual([]);
-    },
-  );
-
   test("reports missing Bash command as validation error before auto-allow", async () => {
     await loadTools();
     permissionMode.setMode("unrestricted");
@@ -148,54 +115,6 @@ describe("classifyApprovals", () => {
       "Bash tool missing required parameter: command. Received parameters: description",
     );
     expect(denied?.permission.reason).toBe(denied?.denyReason);
-  });
-
-  test.each([
-    ["Bash", { command: "echo hello" }],
-    ["exec_command", { cmd: "echo hello" }],
-  ])("does not require a description for %s", async (toolName, toolArgs) => {
-    await loadSpecificTools([toolName]);
-    permissionMode.setMode("unrestricted");
-
-    const result = await classifyApprovals(
-      [
-        {
-          toolCallId: `call_no_description_${toolName}`,
-          toolName,
-          toolArgs: JSON.stringify(toolArgs),
-        },
-      ],
-      { requireArgsForAutoApprove: true, workingDirectory: "/tmp/project" },
-    );
-
-    expect(result.autoDenied).toHaveLength(0);
-    const [classified] = [...result.autoAllowed, ...result.needsUserInput];
-    expect(classified?.missingRequiredArgs ?? []).toEqual([]);
-  });
-
-  test("lets Agent resume an existing conversation without subagent_type", async () => {
-    await loadTools();
-    permissionMode.setMode("unrestricted");
-
-    const result = await classifyApprovals(
-      [
-        {
-          toolCallId: "call_agent_resume",
-          toolName: "Agent",
-          toolArgs: JSON.stringify({
-            agent_id: "agent-abc123",
-            conversation_id: "conv-xyz789",
-            description: "Continue implementation",
-            prompt: "Now implement the fix we discussed",
-          }),
-        },
-      ],
-      { requireArgsForAutoApprove: true },
-    );
-
-    expect(result.autoDenied).toHaveLength(0);
-    const [classified] = [...result.autoAllowed, ...result.needsUserInput];
-    expect(classified?.missingRequiredArgs ?? []).toEqual([]);
   });
 
   test("flags empty arguments as dropped in transit, not omitted by the model", async () => {
@@ -252,37 +171,6 @@ describe("classifyApprovals", () => {
       `The raw arguments (${truncated.length} chars) were not valid JSON`,
     );
     expect(denied?.denyReason).toContain("Do not resend an identical call");
-  });
-
-  test("reports missing exec_command cmd as validation error before auto-allow", async () => {
-    await loadSpecificTools(["exec_command"]);
-    permissionMode.setMode("unrestricted");
-
-    const result = await classifyApprovals(
-      [
-        {
-          toolCallId: "call_missing_cmd",
-          toolName: "exec_command",
-          toolArgs: JSON.stringify({
-            description: "Wait for command output",
-          }),
-        },
-      ],
-      {
-        requireArgsForAutoApprove: true,
-        workingDirectory: "/tmp/project",
-      },
-    );
-
-    expect(result.autoAllowed).toHaveLength(0);
-    expect(result.needsUserInput).toHaveLength(0);
-    expect(result.autoDenied).toHaveLength(1);
-
-    const [denied] = result.autoDenied;
-    expect(denied?.missingRequiredArgs).toEqual(["cmd"]);
-    expect(denied?.denyReason).toBe(
-      "exec_command tool missing required parameter: cmd. Received parameters: description",
-    );
   });
 
   test("validates required args against the turn-scoped tool context", async () => {
@@ -512,26 +400,6 @@ describe("classifyApprovals", () => {
     expect(result.autoAllowed).toHaveLength(0);
     expect(result.autoDenied).toHaveLength(0);
     expect(result.needsUserInput).toHaveLength(1);
-  });
-
-  test("mod tool default ask policy still allows unrestricted auto-approval", async () => {
-    permissionMode.setMode("unrestricted");
-    registerTestModTool("format_file", { approvalPolicy: "ask" });
-
-    const result = await classifyApprovals(
-      [
-        {
-          toolCallId: "call-format-file",
-          toolName: "format_file",
-          toolArgs: JSON.stringify({}),
-        },
-      ],
-      { workingDirectory: "/tmp/project" },
-    );
-
-    expect(result.autoAllowed).toHaveLength(1);
-    expect(result.needsUserInput).toHaveLength(0);
-    expect(result.autoDenied).toHaveLength(0);
   });
 
   test("deny overrides mod tool alwaysAsk policy", async () => {

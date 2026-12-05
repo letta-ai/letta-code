@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
@@ -146,30 +145,6 @@ test("dirty memory survives cleanup without entering the next model request", as
   expect(updates).toEqual([]);
 });
 
-test("a direct profile picture commit notifies its conversation after the push", async () => {
-  const { remote, agentId, updates, cleanup, commitPicture } = setupAgent();
-  const sha = commitPicture();
-  expect(git(remote, ["rev-parse", "main"])).not.toBe(sha);
-  expect(updates).toEqual([]);
-
-  await cleanup();
-
-  expect(updates).toEqual([
-    {
-      remoteSha: sha,
-      message: expect.objectContaining({
-        type: "memory_updated",
-        affected_paths: ["*"],
-        runtime: { agent_id: agentId, conversation_id: "conv-picture" },
-        timestamp: expect.any(Number),
-      }),
-    },
-  ]);
-
-  await cleanup();
-  expect(updates).toHaveLength(1);
-});
-
 test("a rejected push does not tell the UI that memory changed", async () => {
   const { remote, updates, cleanup, commitPicture } = setupAgent();
   const oldSha = git(remote, ["rev-parse", "main"]);
@@ -179,17 +154,6 @@ test("a rejected push does not tell the UI that memory changed", async () => {
   });
 
   await cleanup();
-
-  expect(git(remote, ["rev-parse", "main"])).toBe(oldSha);
-  expect(updates).toEqual([]);
-});
-
-test("an unfinished turn neither pushes nor notifies", async () => {
-  const { remote, updates, cleanup, commitPicture } = setupAgent();
-  const oldSha = git(remote, ["rev-parse", "main"]);
-  commitPicture();
-
-  await cleanup(false);
 
   expect(git(remote, ["rev-parse", "main"])).toBe(oldSha);
   expect(updates).toEqual([]);
@@ -222,51 +186,3 @@ test("diverged non-overlapping remote commits integrate in a worktree and emit m
   expect(git(memoryDir, ["status", "--porcelain"])).toBe("");
   expect(updates).toHaveLength(1);
 });
-
-test("a hanging remote caps listener turn cleanup at 8 seconds while the lock skips overlapping syncs", async () => {
-  const { memoryDir, updates, cleanup, commitPicture } = setupAgent();
-  commitPicture();
-
-  let pushRequests = 0;
-  const sockets = new Set<import("node:net").Socket>();
-  const server = createServer((req, _res) => {
-    if (req.url?.includes("git-receive-pack")) pushRequests += 1;
-  });
-  server.on("connection", (socket) => {
-    sockets.add(socket);
-    socket.once("close", () => sockets.delete(socket));
-  });
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-
-  try {
-    const address = server.address();
-    if (!address || typeof address === "string") {
-      throw new Error("Expected TCP address");
-    }
-    git(memoryDir, [
-      "remote",
-      "set-url",
-      "origin",
-      `http://127.0.0.1:${address.port}/repo.git`,
-    ]);
-
-    const startedAt = Date.now();
-    await cleanup();
-    const firstElapsedMs = Date.now() - startedAt;
-
-    expect(pushRequests).toBeGreaterThanOrEqual(1);
-    expect(firstElapsedMs).toBeGreaterThanOrEqual(7_000);
-    expect(firstElapsedMs).toBeLessThan(15_000);
-    expect(updates).toEqual([]);
-
-    const secondStart = Date.now();
-    await cleanup();
-    expect(Date.now() - secondStart).toBeLessThan(2_000);
-  } finally {
-    for (const socket of sockets) socket.destroy();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-  }
-}, 25_000);

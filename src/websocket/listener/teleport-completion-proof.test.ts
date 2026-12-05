@@ -2,6 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import {
   getOrCreateScopedRuntime,
   restoreDurableQueuedInputs,
@@ -68,7 +69,7 @@ test.each(["completed", "queued", "started"] as const)(
     );
     const dispositionPath = join(directory, "dispositions.json");
     const realStore = createInterruptedTurnStore(
-      join(directory, "interrupted"),
+      turnRuleDirectory(join(directory, "interrupted")),
     );
     const original = createRuntime();
     const restarted = createRuntime();
@@ -181,7 +182,9 @@ test.each(["missing", "different"] as const)(
       join(tmpdir(), `recorded-teleport-${proof}-`),
     );
     const dispositionPath = join(directory, "dispositions.json");
-    const store = createInterruptedTurnStore(join(directory, "interrupted"));
+    const store = createInterruptedTurnStore(
+      turnRuleDirectory(join(directory, "interrupted")),
+    );
     const listener = createRuntime();
     try {
       listener.connectionId = "conn-restarted";

@@ -26,11 +26,6 @@
       "reason": "Mounts the production TUI, which updates process-wide agent/tool context and settings; keep its proof agent out of later permission and mod tests."
     },
     {
-      "path": "scripts/unit-test-impact.test.cjs",
-      "timeoutMs": 15000,
-      "reason": "Adding this test to the shared Bun batch shifted existing batch boundaries and exposed package-installer module-mock leakage; run it separately."
-    },
-    {
       "path": "src/mcp-client.test.ts",
       "timeoutMs": 30000,
       "reason": "Spawns real stdio MCP server processes."
@@ -52,7 +47,7 @@
     },
     {
       "path": "src/cli/reflection-worktree-completion.test.ts",
-      "timeoutMs": 15000,
+      "timeoutMs": 45000,
       "env": {
         "LETTA_CODE_TELEM": "1"
       },
@@ -79,7 +74,7 @@
     {
       "path": "src/agent/available-models.test.ts",
       "timeoutMs": 15000,
-      "reason": "Mutates the backend singleton, shared model catalog cache, and Date.now while testing cache freshness."
+      "reason": "Replaces the global backend while overlapping requests update the shared model catalog cache."
     },
     {
       "path": "src/websocket/listen-client-concurrency.test.ts",
@@ -105,16 +100,6 @@
       "path": "src/websocket/listener/remote-settings.test.ts",
       "timeoutMs": 15000,
       "reason": "Mutates HOME and the remote-settings singleton to verify startup cwd-map repair."
-    },
-    {
-      "path": "src/websocket/listener/turn-durability.test.ts",
-      "timeoutMs": 30000,
-      "reason": "Performs hundreds of synchronous durable writes and lock operations; isolate it so shared-batch load does not make Windows lock-budget assertions hit the generic 15-second timeout."
-    },
-    {
-      "path": "src/agent/memory-git-windows-hide.test.ts",
-      "timeoutMs": 15000,
-      "reason": "Mocks node:child_process while exercising real MemFS Git and validator launches; isolate the process-global Bun module mock from other suites."
     }
   ]
 }

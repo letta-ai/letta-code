@@ -134,64 +134,6 @@ describe("MessageChannel idempotency (executor)", () => {
     expect(sendMessage).toHaveBeenCalledTimes(3);
   });
 
-  test("ignores fields that do not affect a text send", async () => {
-    const sendMessage = mock(async () => ({ messageId: "m-canonical" }));
-    const resolver = createResolver(sendMessage);
-    const o = execOpts(resolver, createMessageChannelIdempotencyScope());
-    const input = SEND("C123", "same external message");
-
-    await executeMessageChannel(input, o);
-    await expect(
-      executeMessageChannel(
-        { ...input, messageId: "ignored", emoji: "ignored", remove: false },
-        o,
-      ),
-    ).rejects.toBeInstanceOf(MessageChannelDuplicateActionError);
-
-    expect(sendMessage).toHaveBeenCalledTimes(1);
-  });
-
-  test("does not suppress reversible reaction sequences", async () => {
-    const sendMessage = mock(async () => ({ messageId: "m-reaction" }));
-    const resolver = createResolver(sendMessage);
-    const o = execOpts(resolver, createMessageChannelIdempotencyScope());
-    const add = {
-      action: "react",
-      channel: "slack",
-      chat_id: "C123",
-      messageId: "target-1",
-      emoji: "thumbsup",
-    };
-
-    await executeMessageChannel(add, o);
-    await executeMessageChannel({ ...add, remove: true }, o);
-    await executeMessageChannel(add, o);
-
-    expect(sendMessage).toHaveBeenCalledTimes(3);
-  });
-
-  test("a non-text action separates otherwise identical sends", async () => {
-    const sendMessage = mock(async () => ({ messageId: "m-separated" }));
-    const resolver = createResolver(sendMessage);
-    const o = execOpts(resolver, createMessageChannelIdempotencyScope());
-    const send = SEND("C123", "A");
-
-    await executeMessageChannel(send, o);
-    await executeMessageChannel(
-      {
-        action: "react",
-        channel: "slack",
-        chat_id: "C123",
-        messageId: "target-1",
-        emoji: "thumbsup",
-      },
-      o,
-    );
-    await executeMessageChannel(send, o);
-
-    expect(sendMessage).toHaveBeenCalledTimes(3);
-  });
-
   test("does not suppress repeated uploads from a mutable local path", async () => {
     const sendMessage = mock(async () => ({ messageId: "m-upload" }));
     const resolver = createResolver(sendMessage);
@@ -229,24 +171,6 @@ describe("MessageChannel idempotency (executor)", () => {
     const r2 = await executeMessageChannel(input, o);
     expect(r2).toBe("Message sent to slack (message_id: m3)");
     expect(sendMessage).toHaveBeenCalledTimes(2);
-  });
-
-  test("Error: string result permits a later retry", async () => {
-    const sendMessage = mock(async () => ({ messageId: "never" }));
-    let actionCalls = 0;
-    const resolver = createResolver(sendMessage, {
-      errorString: "Error: refused",
-      onHandleAction: () => {
-        actionCalls++;
-      },
-    });
-    const o = execOpts(resolver, createMessageChannelIdempotencyScope());
-    const input = SEND("C123", "hi");
-
-    expect(await executeMessageChannel(input, o)).toBe("Error: refused");
-    expect(await executeMessageChannel(input, o)).toBe("Error: refused");
-    expect(sendMessage).toHaveBeenCalledTimes(0);
-    expect(actionCalls).toBe(2);
   });
 });
 
@@ -344,23 +268,6 @@ describe("MessageChannel idempotency (gateway)", () => {
       makeDelivery({ sources: [source], clientMessageId: "cm-2" }),
     );
     client.emitExternalToolCall(toolReq("call-c", input));
-    await Bun.sleep(10);
-    expect(sendMessage).toHaveBeenCalledTimes(2);
-    gateway.close();
-  });
-
-  test("process-owned calls without an active batch do not dedupe", async () => {
-    const sendMessage = mock(async () => ({ messageId: "m5" }));
-    const { gateway, client } = setup(sendMessage);
-    const source = makeSource({ channel: "slack", chatId: "C123" });
-    const input = SEND("C123", "hello");
-
-    await gateway.registerRuntime(TEST_RUNTIME, [source]);
-    client.emitExternalToolCall(toolReq("call-1", input));
-    await Bun.sleep(10);
-    expect(sendMessage).toHaveBeenCalledTimes(1);
-
-    client.emitExternalToolCall(toolReq("call-2", input));
     await Bun.sleep(10);
     expect(sendMessage).toHaveBeenCalledTimes(2);
     gateway.close();

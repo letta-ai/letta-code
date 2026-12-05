@@ -2,7 +2,11 @@ import { expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { stageExternalSkillWorkspaces } from "./external-skill-workspaces";
+import { getSharedBuiltinSkillsDir } from "@/agent/skills";
+import {
+  resolveExternalCodingAgentSkillRoots,
+  stageExternalSkillWorkspaces,
+} from "./external-skill-workspaces";
 
 test("concurrent workers get separate skill workspaces and clean up independently", async () => {
   const source = await mkdtemp(join(tmpdir(), "worker-skill-fixture-"));
@@ -54,3 +58,30 @@ test("concurrent workers get separate skill workspaces and clean up independentl
     await rm(source, { recursive: true, force: true });
   }
 });
+
+test.each([
+  ["/root", ["first", "second"]],
+  ["/root/workspace", ["first", "second"]],
+  ["/root/workspace/second/src", ["second"]],
+  ["/root/workspace/first-copy", []],
+] as const)(
+  "scopes external skills to configured repositories from %s",
+  (cwd, visible) => {
+    const roots = resolveExternalCodingAgentSkillRoots(
+      cwd,
+      "parent",
+      ["first", "second"],
+      {},
+      "claude-code",
+    );
+    expect(
+      roots.filter((root) => root !== getSharedBuiltinSkillsDir()),
+    ).toEqual(
+      visible.flatMap((repo) => [
+        join("/root/workspace", repo, ".claude", "skills"),
+        join("/root/workspace", repo, ".agents", "skills"),
+        join("/root/workspace", repo, ".skills"),
+      ]),
+    );
+  },
+);

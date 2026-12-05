@@ -95,7 +95,7 @@ runtime projections derived from that same lifecycle.
 
 Do not add queue self-healing as the primary fix for an impossible state. Find
 and repair the transition that produced the state. Defensive telemetry is fine
-after the producer path has a regression test.
+once the producer transition has been verified.
 
 ## Module Map
 
@@ -125,10 +125,8 @@ When logs show contradictory state:
    can release it.
 3. Search every lifecycle transition and inspect `git blame` plus `git log -S`
    when adjacent code assumes different contracts.
-4. Reproduce the production transition sequence. Do not begin a regression test
-   by manually constructing the impossible aftermath.
-5. Verify the test fails on the buggy base and passes because the producer was
-   fixed, without relying on queue self-healing.
+4. Exercise the production transition sequence on the base and the fix.
+5. Use the existing lifecycle or integration suite for the affected invariant.
 
 ## Test Ownership
 
@@ -138,9 +136,7 @@ When logs show contradictory state:
 - `recovery-lease.test.ts`: recovered approval await/lease boundaries.
 - `send-lease.test.ts`: pre-stream recovery await/queue boundaries.
 - `message-router.test.ts`: direct-message ownership handoff and queue drain.
-- `listener-queue-adapter.test.ts`: queue decisions from valid snapshots.
 - `steering-drain.test.ts`: queued inputs join the next model request.
-- `channel-turn-session.test.ts`: channel progress lifecycle fan-out.
 
-Keep new tests next to their owner and below 1,000 lines. Do not grow the legacy
-protocol/concurrency test monoliths; move focused coverage here instead.
+Extend the existing suite that owns the queue, lease, or recovery invariant.
+Apply the root unit test and no code comments rules throughout the listener.

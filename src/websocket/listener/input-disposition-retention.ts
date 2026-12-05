@@ -1,3 +1,7 @@
+import {
+  ACCEPTED_INPUT_DISPOSITION_TTL_MS,
+  type DurableStore,
+} from "@/websocket/listener/input-disposition-schema";
 import type {
   AcceptedInputDispositionEntry,
   DurablePreparedInputTerminal,
@@ -224,4 +228,39 @@ export function hasLegacyAuthorityQuarantine(
     }
   }
   return false;
+}
+
+export function pruneExpiredEntries(
+  store: DurableStore,
+  now: number,
+  foreignAliases?: ReadonlyMap<string, number>,
+): boolean {
+  let changed = false;
+  changed =
+    settleExpiredQuarantineJournals(
+      Object.entries(store.entries),
+      now,
+      (key) => delete store.entries[key],
+    ) || changed;
+  const references = buildLegacyAuthorityReferenceIndex(
+    Object.values(store.entries),
+  );
+  const preparedAliasKeys = buildPreparedTerminalAliasIndex(
+    Object.values(store.entries),
+  );
+  for (const [key, entry] of Object.entries(store.entries)) {
+    if (entry.expiresAt <= now) {
+      if (
+        preparedAliasKeys.has(key) ||
+        foreignAliases?.has(key) ||
+        shouldRetainDisposition(entry, () => references)
+      ) {
+        entry.expiresAt = now + ACCEPTED_INPUT_DISPOSITION_TTL_MS;
+      } else {
+        delete store.entries[key];
+      }
+      changed = true;
+    }
+  }
+  return changed;
 }

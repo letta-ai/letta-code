@@ -26,7 +26,8 @@ export type OriginatorIntent = {
 };
 
 export interface OriginatorIntentLog {
-  pending(): ReadonlyMap<string, OriginatorIntent>;
+  pending(): Pick<ReadonlyMap<string, OriginatorIntent>, "get" | "size"> &
+    Iterable<[string, OriginatorIntent]>;
   put(runId: string, intent: OriginatorIntent): void;
   remove(runId: string, published: OriginatorIntent): void;
   durable(): Promise<void>;
@@ -278,18 +279,29 @@ function putIntent(
   generation: number | undefined,
   at: number,
 ): void {
-  const existing = log.pending().get(id);
+  log.put(
+    id,
+    mergedOriginatorIntent(log.pending().get(id), retiringTo, generation, at),
+  );
+}
+
+export function mergedOriginatorIntent(
+  existing: OriginatorIntent | undefined,
+  retiringTo: McpOriginatorRetirementState,
+  generation: number | undefined,
+  at: number,
+): OriginatorIntent {
   const prior = existing && !expired(existing.at) ? existing : undefined;
   const floor = Math.max(
     prior?.floor ?? -1,
     isValidGeneration(generation) ? generation : -1,
   );
-  log.put(id, {
+  return {
     retiringTo:
       mergeRetirementIntents(prior?.retiringTo, retiringTo) ?? retiringTo,
     ...(floor >= 0 ? { floor } : {}),
     at: Math.max(prior?.at ?? 0, at),
-  });
+  };
 }
 
 export async function attachOriginatorIntentLog(
@@ -303,6 +315,20 @@ export async function attachOriginatorIntentLog(
     }
     state.log = log;
   }
+  if (log.pending().size && !(await publish(state)).admitted)
+    throw new Error("Cannot publish pending MCP originator retirements");
+}
+
+export function detachOriginatorIntentLog(log: OriginatorIntentLog): void {
+  if (current.log === log) current.log = memoryLog();
+}
+
+export async function publishOfflineOriginatorIntents(
+  path: string,
+  log: OriginatorIntentLog,
+): Promise<void> {
+  const state = createAuthority(path);
+  state.log = log;
   if (log.pending().size && !(await publish(state)).admitted)
     throw new Error("Cannot publish pending MCP originator retirements");
 }

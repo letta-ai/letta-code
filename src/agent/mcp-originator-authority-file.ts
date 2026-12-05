@@ -66,13 +66,16 @@ export function authorityPersistentPath(): string | null {
   return authorityPersistentPathForServer(serverUrl);
 }
 
-export function authorityPersistentPathForServer(serverUrl: string): string {
+export function authorityPersistentPathForServer(
+  serverUrl: string,
+  configRoot = resolveGlobalConfigDir(),
+): string {
   const namespace = createHash("sha256")
     .update(serverUrl)
     .digest("hex")
     .slice(0, 24);
   return join(
-    resolveGlobalConfigDir(),
+    configRoot,
     "state",
     namespace,
     "mcp-originator-authority-v1.json",

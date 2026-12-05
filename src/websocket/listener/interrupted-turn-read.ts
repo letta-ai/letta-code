@@ -1,3 +1,4 @@
+import { usesDurableTurns } from "@/websocket/listener/state/turn-directories";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import type { ConversationRuntime } from "./types";
 
@@ -5,8 +6,7 @@ export function readInterruptedTurn(
   runtime: ConversationRuntime,
   recoveryLineageId?: string,
 ) {
-  if (!runtime.agentId || !runtime.listener.connectionId?.startsWith("conn-"))
-    return null;
+  if (!runtime.agentId || !usesDurableTurns(runtime.listener)) return null;
   const store = createInterruptedTurnStore();
   return recoveryLineageId
     ? store.readRecoveryView(
@@ -21,8 +21,7 @@ export function readInterruptedTurnAuthorityRevision(
   runtime: ConversationRuntime,
   recoveryLineageId: string,
 ): string | undefined {
-  if (!runtime.agentId || !runtime.listener.connectionId?.startsWith("conn-"))
-    return undefined;
+  if (!runtime.agentId || !usesDurableTurns(runtime.listener)) return undefined;
   const store = createInterruptedTurnStore();
   const main = store.read(runtime.agentId, runtime.conversationId);
   const completion = main?.recoveryClaimCompletion;

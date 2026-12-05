@@ -1,0 +1,57 @@
+import type { getResumeDataFromBackend } from "@/agent/check-approval";
+import type { getBackend } from "@/backend";
+import type { getTeleportStatus } from "@/backend/api/environments";
+import type { setConversationWorkingDirectory } from "@/websocket/listener/cwd";
+import type { createInterruptedTurnStore } from "@/websocket/listener/interrupted-turn-record";
+import type { InterruptedTurnRecord } from "@/websocket/listener/interrupted-turn-types";
+import type {
+  acquireRecoveryClaim,
+  canRecoverConversation,
+  RecoveryClaim,
+} from "@/websocket/listener/recovery-ownership";
+import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
+import type { handleIncomingMessage } from "@/websocket/listener/turn";
+import type { createTurnFinishedStore } from "@/websocket/listener/turn-finished-replay";
+import type {
+  ConversationRuntime,
+  ListenerRuntime,
+} from "@/websocket/listener/types";
+export type RecoveryDependencies = Partial<{
+  store: ReturnType<typeof createInterruptedTurnStore>;
+  backend: ReturnType<typeof getBackend>;
+  resume: typeof getResumeDataFromBackend;
+  canRecover: typeof canRecoverConversation;
+  acquireClaim: typeof acquireRecoveryClaim;
+  processTurn: typeof handleIncomingMessage;
+  setCwd: typeof setConversationWorkingDirectory;
+  teleportStatus: typeof getTeleportStatus;
+  terminalStore: ReturnType<typeof createTurnFinishedStore>;
+  retryDelayMs: number;
+}>;
+
+export type RecordedRecovery = {
+  listener: ListenerRuntime;
+  deps: RecoveryDependencies;
+  runtime: ConversationRuntime;
+  store: ReturnType<typeof createInterruptedTurnStore>;
+  terminalStore: ReturnType<typeof createTurnFinishedStore>;
+  record: InterruptedTurnRecord;
+  recoveryRecord: InterruptedTurnRecord;
+  runningCompletion: InterruptedTurnRecord["recoveryClaimCompletion"];
+  recoverySnapshot: ReturnType<
+    RecordedRecovery["store"]["readRecoverySnapshot"]
+  >;
+  terminalAuthority: { revisionToken: string; lineageId: string } | undefined;
+  unchanged: () => boolean;
+  scopeCurrent: () => boolean;
+  retry: () => void;
+  attempt: { claim?: RecoveryClaim | null; detached?: boolean };
+};
+export async function completeRecordedClaim(
+  context: RecordedRecovery,
+  claim: RecoveryClaim,
+) {
+  const gate = pendingTurnCommit(context.store.journal?.state, context.runtime);
+  if (gate) await gate;
+  return claim.owned && claim.complete();
+}

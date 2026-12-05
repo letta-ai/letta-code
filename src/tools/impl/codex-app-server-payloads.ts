@@ -11,6 +11,13 @@ export const CAPACITY_RETRY_DELAYS_MS = [1_000, 2_000] as const;
 export const CODEX_CAPACITY_ERROR =
   "Codex is out of capacity for this session; start a new codex session or use claude-code";
 
+const NON_CAPACITY_CONFLICT_PATTERNS = [
+  /\b(?:chatgpt_not_connected|chatgpt_reconnect_required|(?:chatgpt_)?unsafe_continuation)\b/i,
+  /\bno ChatGPT connection is available\b/i,
+  /\b(?:ChatGPT rejected the sign-in|reconnect ChatGPT)\b/i,
+  /\b(?:no verified provider binding|no longer has its original connection|already bound to another ChatGPT connection)\b/i,
+];
+
 export function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value && typeof value === "object"
     ? (value as Record<string, unknown>)
@@ -24,17 +31,28 @@ export function readString(value: unknown, key: string): string | undefined {
     : undefined;
 }
 
-export function isCapacityError(error: Record<string, unknown>): boolean {
-  const info = asRecord(error.codexErrorInfo);
-  if (
-    info &&
-    Object.values(info).some(
-      (detail) => asRecord(detail)?.httpStatusCode === 409,
-    )
-  ) {
-    return true;
+function hasNonCapacityConflict(value: unknown): boolean {
+  if (typeof value === "string") {
+    return NON_CAPACITY_CONFLICT_PATTERNS.some((pattern) =>
+      pattern.test(value),
+    );
   }
-  return /\b409 Conflict\b/i.test(readString(error, "message") ?? "");
+  return Object.values(asRecord(value) ?? {}).some(hasNonCapacityConflict);
+}
+
+export function isCapacityError(error: Record<string, unknown>): boolean {
+  const message = readString(error, "message") ?? "";
+  const info = error.codexErrorInfo;
+  const isConflict =
+    /\b409 Conflict\b/i.test(message) ||
+    Object.values(asRecord(info) ?? {}).some(
+      (detail) => asRecord(detail)?.httpStatusCode === 409,
+    );
+  return (
+    isConflict &&
+    !hasNonCapacityConflict(message) &&
+    !hasNonCapacityConflict(info)
+  );
 }
 
 export function turnFailureMessage(

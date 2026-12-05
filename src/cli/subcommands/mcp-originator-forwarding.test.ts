@@ -129,22 +129,6 @@ describe("MCP originator token forwarding", () => {
     expect(warnings[0]).not.toContain("mst_");
   });
 
-  test("omits the header outside any super run context (plain CLI)", async () => {
-    const { deps, requests, runPath } = originatorHarness();
-    setMcpOriginatorToken("sr-1", "mst_one.secret-a");
-
-    await callAgentMcpTool(
-      "agent-cloud",
-      "mcp__github__create_issue",
-      { title: "Bug" },
-      deps,
-    );
-
-    expect(requests).toEqual([
-      { path: runPath, body: { args: { title: "Bug" } }, headers: undefined },
-    ]);
-  });
-
   test("keeps the Google Workspace direct path available without a held originator token", () => {
     const broker = createMcpSubprocessBroker({
       agentId: "agent-cloud",

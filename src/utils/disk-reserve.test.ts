@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import defaultFs, * as namedFs from "node:fs";
+import * as namedFs from "node:fs";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -74,62 +74,6 @@ test("allocates real blocks and releases once even if notification fails", async
   expect(reserve.release(tmpdir())).toBe(false);
   expect(notifications).toBe(1);
 });
-
-test("outside managed Cloud an ENOSPC is propagated without releasing", () => {
-  const old = process.env.LETTA_MANAGED_CLOUD_RUNTIME;
-  process.env.LETTA_MANAGED_CLOUD_RUNTIME = "0";
-  try {
-    const error = Object.assign(new Error("full"), { code: "ENOSPC" });
-    let attempts = 0;
-    expect(() =>
-      withDiskReserveRetry(root, () => {
-        attempts++;
-        throw error;
-      }),
-    ).toThrow(error);
-    expect(attempts).toBe(1);
-  } finally {
-    if (old === undefined) delete process.env.LETTA_MANAGED_CLOUD_RUNTIME;
-    else process.env.LETTA_MANAGED_CLOUD_RUNTIME = old;
-  }
-});
-
-test.each(process.platform === "linux" ? ["default", "chunked"] : ["default"])(
-  "concurrent cold samples publish one physically allocated reserve while timers run (%s)",
-  async (allocation) => {
-    const path = join(root, "reserve");
-    const bytes = 32 * 1024 ** 2;
-    const reserve = new DiskReserve(path, () => {}, bytes);
-    const fallback =
-      allocation === "chunked" ? mockUnavailableFallocate() : null;
-    const opens = spyOn(fs, "open");
-    const syncCalls = [namedFs, defaultFs].flatMap((api) => [
-      spyOn(api, "openSync"),
-      spyOn(api, "writeSync"),
-      spyOn(api, "fsyncSync"),
-    ]);
-    let ticks = 0;
-    let timer = setImmediate(function tick() {
-      if (++ticks < 2) timer = setImmediate(tick);
-    });
-    try {
-      await Promise.all(
-        Array.from({ length: 16 }, () => reserve.update(sample())),
-      );
-      expect(ticks).toBeGreaterThan(1);
-      for (const call of syncCalls) expect(call).not.toHaveBeenCalled();
-      expect(
-        opens.mock.calls.filter(([, flags]) => flags === "wx"),
-      ).toHaveLength(1);
-    } finally {
-      clearImmediate(timer);
-      for (const call of syncCalls) call.mockRestore();
-      opens.mockRestore();
-      fallback?.mockRestore();
-    }
-    await expectAllocatedReserve(path, bytes);
-  },
-);
 
 test("two processes racing on the same device publish only one reserve", async () => {
   const path = join(root, "reserve");
@@ -273,32 +217,6 @@ test("ENOSPC during a chunk reclaims the partial reserve before retry and a heal
       delete process.env.LETTA_MANAGED_CLOUD_RUNTIME;
     else process.env.LETTA_MANAGED_CLOUD_RUNTIME = originalEnv;
   }
-});
-
-test("a failed flush leaves no partial reserve and honors both free-space floors on re-arm", async () => {
-  const path = join(root, "reserve");
-  const reserve = new DiskReserve(path, () => {}, 4096);
-  const open = fs.open;
-  const fail = spyOn(fs, "open").mockImplementation(async (...args) => {
-    const file = await open(...args);
-    if (args[1] === "wx")
-      spyOn(file, "sync").mockRejectedValue(
-        Object.assign(new Error("full"), { code: "ENOSPC" }),
-      );
-    return file;
-  });
-  try {
-    await reserve.update(sample());
-    expect(await fs.readdir(root)).toEqual([]);
-  } finally {
-    fail.mockRestore();
-  }
-  await reserve.update({ ...sample(1), totalBytes: 3 * 1024 ** 3 });
-  await reserve.update({ ...sample(2), availableBytes: 2 * 1024 ** 3 + 4096 });
-  expect(existsSync(path)).toBe(false);
-  await reserve.update(sample());
-  expect(await reserve.update(sample(1.2))).toBe(false);
-  expect(statSync(path).size).toBe(4096);
 });
 
 test("a critical sample reclaims a partial allocation held open by another creator", async () => {

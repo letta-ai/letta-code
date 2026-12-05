@@ -56,7 +56,9 @@ function projectionField(row: CronOccurrence) {
     : "last_occurrence_id";
 }
 
-function orderedClaims(rows: readonly CronOccurrence[]): CronOccurrence[] {
+export function orderedCronClaims(
+  rows: readonly CronOccurrence[],
+): CronOccurrence[] {
   const remaining = new Map(rows.map((row) => [row.id, row]));
   const ordered: CronOccurrence[] = [];
   for (const row of rows) {
@@ -200,13 +202,26 @@ export function createCronFire<Turn>(options: {
             }
             projected.push([row, task]);
           }
-          const published = publish();
-          for (const [row] of projected) projection.set(row.id, published);
+          let directorySyncError: unknown;
           try {
+            const published = publish(
+              log
+                ? undefined
+                : (error) => {
+                    directorySyncError = error;
+                  },
+            );
+            for (const [row] of projected) projection.set(row.id, published);
             await published;
           } catch (error) {
-            if (log)
-              for (const [row] of projected) blockedTasks.add(row.taskId);
+            for (const [row] of projected) {
+              if (log) blockedTasks.add(row.taskId);
+              else {
+                options.withdraw?.(row);
+                projection.delete(row.id);
+                queued.delete(row.id);
+              }
+            }
             throw error;
           }
           for (const [row, task] of projected) {
@@ -215,6 +230,7 @@ export function createCronFire<Turn>(options: {
             options.projected(row, task);
             if (!log) queued.delete(row.id);
           }
+          if (directorySyncError) throw directorySyncError;
         } while (pending.length);
       });
       for (const request of requests) request.resolve(successful);
@@ -249,7 +265,7 @@ export function createCronFire<Turn>(options: {
       await log?.drop(ids, "interrupted");
       interrupted.delete(ids);
     }
-    const claimed = log ? orderedClaims(await log.claimed()) : [];
+    const claimed = log ? orderedCronClaims(await log.claimed()) : [];
     const ids = new Set(claimed.map((row) => row.id));
     for (const id of settled) {
       if (!ids.has(id)) {
@@ -296,6 +312,10 @@ export function createCronFire<Turn>(options: {
         recovering = undefined;
       });
       return recovering;
+    },
+    async projected(ids: readonly string[]) {
+      await Promise.resolve();
+      await Promise.all(ids.map((id) => projection.get(id)));
     },
     release,
     afterDispatch(ids: readonly string[]) {

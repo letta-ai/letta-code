@@ -75,7 +75,11 @@ export function parseLinuxProcessStart(stat: string): string | null {
 export async function getDurableProcessStart(
   pid: number,
 ): Promise<string | null> {
-  if (process.platform !== "linux") return getProcessStartTime(pid);
+  if (process.platform !== "linux") {
+    return pid === process.pid
+      ? getOwnProcessStartTime()
+      : getProcessStartTime(pid);
+  }
   if (!Number.isSafeInteger(pid) || pid <= 0) return null;
   try {
     return parseLinuxProcessStart(await readFile(`/proc/${pid}/stat`, "utf8"));

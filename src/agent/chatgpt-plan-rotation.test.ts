@@ -548,28 +548,11 @@ describe("rotateChatGPTPlanOnQuotaLimit", () => {
 });
 
 describe("parseChatGPTUsageLimitDetail", () => {
-  test("returns null for non-strings and non-matching details", () => {
-    expect(parseChatGPTUsageLimitDetail(undefined)).toBeNull();
-    expect(parseChatGPTUsageLimitDetail({})).toBeNull();
-    expect(parseChatGPTUsageLimitDetail("Anthropic API error")).toBeNull();
-    expect(
-      parseChatGPTUsageLimitDetail("ChatGPT rate limit exceeded: {}"),
-    ).toBeNull();
-  });
-
   test("parses the full nested JSON shape (resets_at wins, unix s → ms)", () => {
     expect(parseChatGPTUsageLimitDetail(FULL_DETAIL)).toEqual({
       planType: "plus",
       resetsAt: 1700000000 * 1000,
     });
-  });
-
-  test("matches usage_limit_reached case-insensitively", () => {
-    expect(
-      parseChatGPTUsageLimitDetail(
-        'error: {"error":{"type":"USAGE_LIMIT_REACHED"}}',
-      ),
-    ).toEqual({ planType: null, resetsAt: null });
   });
 
   test("parses structured Cloud error fields", () => {

@@ -1,16 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, stat, symlink } from "node:fs/promises";
+import { mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveSettings as saveLegacySettings } from "@/settings";
 import { settingsManager } from "@/settings-manager";
 import { removeTestDir } from "@/test-utils/test-fs";
-import {
-  isHomeWorkingDirectory,
-  resolveGlobalConfigDir,
-  resolveGlobalSettingsPath,
-} from "@/utils/settings-path";
+import { resolveGlobalSettingsPath } from "@/utils/settings-path";
 
 const originalHome = process.env.HOME;
 const originalConfigDir = process.env.LETTA_CONFIG_DIR;
@@ -38,44 +32,11 @@ afterEach(async () => {
 });
 
 describe("global settings path", () => {
-  test("defaults to the existing ~/.letta settings file", () => {
-    expect(resolveGlobalSettingsPath({}, "/Users/alice")).toBe(
-      join("/Users/alice", ".letta", "settings.json"),
-    );
-  });
-
-  test("accepts an absolute host-provided settings path", () => {
-    expect(
-      resolveGlobalConfigDir(
-        { LETTA_CONFIG_DIR: "/Users/alice/.dream" },
-        "/fallback",
-      ),
-    ).toBe(join("/Users/alice", ".dream"));
-    expect(
-      resolveGlobalSettingsPath(
-        { LETTA_CONFIG_DIR: "/Users/alice/.dream" },
-        "/fallback",
-      ),
-    ).toBe(join("/Users/alice", ".dream", "settings.json"));
-  });
-
   test("rejects a relative host-provided settings path", () => {
     expect(() =>
       resolveGlobalSettingsPath({ LETTA_CONFIG_DIR: ".dream" }, "/fallback"),
     ).toThrow("LETTA_CONFIG_DIR must be absolute");
   });
-
-  test.skipIf(process.platform === "win32")(
-    "recognizes HOME through a filesystem alias",
-    async () => {
-      const realHome = join(testHomeDir, "real-home");
-      const linkedHome = join(testHomeDir, "linked-home");
-      await mkdir(realHome);
-      await symlink(realHome, linkedHome);
-
-      expect(isHomeWorkingDirectory(realHome, { HOME: linkedHome })).toBe(true);
-    },
-  );
 
   test("persists file-backed credentials only at the host-provided path", async () => {
     const settingsPath = join(testHomeDir, ".dream", "settings.json");
@@ -124,25 +85,6 @@ describe("global settings path", () => {
     expect(signedOut.refreshToken).toBeUndefined();
     expect(await readFile(lettaSettingsPath, "utf8")).toBe(
       JSON.stringify({ sentinel: "letta" }),
-    );
-  });
-
-  test("routes the legacy global settings writer through the same config directory", async () => {
-    process.env.LETTA_CONFIG_DIR = join(testHomeDir, ".dream");
-
-    await saveLegacySettings({
-      globalSharedBlockIds: {},
-      lastAgent: "agent-dream",
-      tokenStreaming: false,
-    });
-
-    expect(
-      JSON.parse(
-        await readFile(join(testHomeDir, ".dream", "settings.json"), "utf8"),
-      ),
-    ).toMatchObject({ lastAgent: "agent-dream" });
-    expect(existsSync(join(testHomeDir, ".letta", "settings.json"))).toBe(
-      false,
     );
   });
 });

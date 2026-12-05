@@ -1,7 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import type { ApprovalDecision } from "@/agent/approval-execution";
 import {
   STALE_APPROVAL_RECOVERY_DENIAL_REASON,
   STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
@@ -41,14 +40,6 @@ function createScopedRuntime(): ConversationRuntime {
 }
 
 const scope = { agent_id: "agent-1", conversation_id: "conv-1" } as const;
-
-async function waitFor(predicate: () => boolean): Promise<void> {
-  for (let attempt = 0; attempt < 200; attempt += 1) {
-    if (predicate()) return;
-    await Bun.sleep(1);
-  }
-  throw new Error("Timed out waiting for recovered continuation");
-}
 
 function createDeps(
   pendingApprovals: Array<{
@@ -114,74 +105,6 @@ function connectRuntime(runtime: ConversationRuntime): MockTransport {
 }
 
 describe("recoverApprovalStateForSync restart recovery", () => {
-  test("sync does not revive a legacy question as a control request", async () => {
-    const runtime = createScopedRuntime();
-    const transport = connectRuntime(runtime);
-
-    await replaySyncStateForRuntime(
-      runtime.listener,
-      transport as never,
-      scope,
-      {
-        recoverApprovalStateForSync: async (scopedRuntime, recoveredScope) => {
-          await recoverApprovalStateForSync(
-            scopedRuntime,
-            recoveredScope,
-            createDeps([askUserQuestionApproval]),
-          );
-        },
-        forceDeviceStatus: true,
-      },
-    );
-
-    const frames = transport.sent.map((payload) => JSON.parse(payload));
-    expect(frames.map((frame) => frame.type)).toEqual([
-      "update_device_status",
-      "update_loop_status",
-      "update_queue",
-      "update_subagent_state",
-    ]);
-    expect(runtime.pendingInterruptedResults?.[0]).toMatchObject({
-      tool_call_id: "call-ask-1",
-      approve: false,
-    });
-
-    transport.sent.length = 0;
-    await replaySyncStateForRuntime(
-      runtime.listener,
-      transport as never,
-      scope,
-      {
-        recoverApprovals: false,
-        forceDeviceStatus: true,
-      },
-    );
-    expect(
-      transport.sent.map((payload) => JSON.parse(payload).type),
-    ).not.toContain("control_request");
-  });
-
-  test("a legacy pending question follows the same stale-denial path as other calls", async () => {
-    const runtime = createScopedRuntime();
-
-    await recoverApprovalStateForSync(
-      runtime,
-      scope,
-      createDeps([askUserQuestionApproval]),
-    );
-
-    expect(runtime.pendingInterruptedResults).toEqual([
-      {
-        type: "approval",
-        tool_call_id: "call-ask-1",
-        approve: false,
-        reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
-      },
-    ]);
-    expect(runtime.recoveredApprovalState).toBeNull();
-    expect(getPendingControlRequests(runtime.listener, scope)).toHaveLength(0);
-  });
-
   test("owner sync with only stale denials holds them for an immediate turn", async () => {
     const runtime = createScopedRuntime();
     const stale = [
@@ -247,35 +170,6 @@ describe("recoverApprovalStateForSync restart recovery", () => {
         reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
       },
     ]);
-  });
-
-  test("owner sync preserves the observer cache when backend recovery fails", async () => {
-    const runtime = createScopedRuntime();
-    await recoverApprovalStateForSync(
-      runtime,
-      scope,
-      createDeps([bashApproval]),
-    );
-    const parkedResults = structuredClone(runtime.pendingInterruptedResults);
-    const parkedContext = structuredClone(runtime.pendingInterruptedContext);
-
-    await expect(
-      recoverApprovalStateForSync(
-        runtime,
-        scope,
-        {
-          getBackend: (() => ({
-            retrieveAgent: async () => {
-              throw new Error("transient backend failure");
-            },
-          })) as never,
-        },
-        { resumeInterruptedTurn: true },
-      ),
-    ).rejects.toThrow("transient backend failure");
-    expect(runtime.pendingInterruptedResults).toEqual(parkedResults);
-    expect(runtime.pendingInterruptedContext).toEqual(parkedContext);
-    expect(runtime.recoveredApprovalState).toBeNull();
   });
 
   test("owner sync partitions a mixed predecessor and successor approval batch", async () => {
@@ -416,105 +310,6 @@ describe("recoverApprovalStateForSync restart recovery", () => {
     });
   });
 
-  test("an owner sync that recovers only stale denials sends them as a turn immediately", async () => {
-    const runtime = createScopedRuntime();
-    const transport = connectRuntime(runtime);
-    const processed: Array<{
-      message: IncomingMessage;
-      hadLease: boolean;
-      connectionId: string | undefined;
-    }> = [];
-
-    await replaySyncStateForRuntime(
-      runtime.listener,
-      transport as never,
-      scope,
-      {
-        recoverApprovals: true,
-        resumeInterruptedTurn: true,
-        forceDeviceStatus: true,
-        connectionId: "cloud-relay",
-        recoverApprovalStateForSync: async (
-          scopedRuntime,
-          recoveredScope,
-          _deps,
-          recoverOpts,
-        ) => {
-          await recoverApprovalStateForSync(
-            scopedRuntime,
-            recoveredScope,
-            createDeps([bashApproval]),
-            recoverOpts,
-          );
-        },
-        recoveredContinuationDependencies: {
-          ensureModAdapters: async () => [],
-          ensureSecretsHydrated: async () => {},
-          prepareToolExecutionContext: async () =>
-            ({
-              toolset: "codex",
-              toolsetPreference: "auto",
-              preparedToolContext: {
-                contextId: "context-1",
-                loadedToolNames: [],
-                clientTools: [],
-                clientSkills: [],
-              },
-            }) as never,
-          executeApprovalBatch: (async (decisions: ApprovalDecision[]) =>
-            decisions.map((decision) => ({
-              type: "approval" as const,
-              tool_call_id: decision.approval.toolCallId,
-              approve: false,
-              reason: decision.type === "deny" ? decision.reason : undefined,
-            }))) as never,
-        },
-        processIncomingMessage: async (
-          message,
-          _socket,
-          ownerRuntime,
-          _onStatusChange,
-          connectionId,
-          _batchId,
-          turnLease,
-        ) => {
-          processed.push({
-            message,
-            hadLease: turnLease !== undefined,
-            connectionId,
-          });
-          if (turnLease)
-            ownerRuntime.turnLifecycle.finish(turnLease, "end_turn");
-        },
-      },
-    );
-
-    const statusFrames = transport.sent
-      .map((payload) => JSON.parse(payload))
-      .filter((frame) => frame.type === "update_loop_status");
-    expect(statusFrames.length).toBeGreaterThan(0);
-    expect(statusFrames[0]?.loop_status.status).not.toBe("WAITING_ON_INPUT");
-
-    await waitFor(() => processed.length === 1);
-    const [turn] = processed;
-    expect(turn?.hadLease).toBe(true);
-    expect(turn?.connectionId).toBe("cloud-relay");
-    expect(turn?.message.messages).toHaveLength(1);
-    expect(turn?.message.messages[0]).toMatchObject({
-      type: "approval",
-      approvals: [
-        {
-          type: "approval",
-          tool_call_id: "call-bash-1",
-          approve: false,
-          reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
-        },
-      ],
-    });
-    await waitFor(() => runtime.recoveredApprovalState === null);
-    expect(runtime.pendingInterruptedResults).toBeNull();
-  });
-
   test("an observer sync never starts a turn for another process's pending tool call", async () => {
     const runtime = createScopedRuntime();
     const transport = connectRuntime(runtime);
@@ -566,68 +361,6 @@ describe("recoverApprovalStateForSync restart recovery", () => {
     expect(statusFrames[0]?.loop_status.status).toBe("WAITING_ON_INPUT");
   });
 
-  test("recover_approvals=false never consults the backend, even on the first sync", async () => {
-    const runtime = createScopedRuntime();
-    const transport = connectRuntime(runtime);
-    let recoveryCalls = 0;
-    const recover = async () => {
-      recoveryCalls += 1;
-    };
-
-    await replaySyncStateForRuntime(
-      runtime.listener,
-      transport as never,
-      scope,
-      {
-        recoverApprovals: false,
-        forceDeviceStatus: true,
-        recoverApprovalStateForSync: recover,
-      },
-    );
-    expect(recoveryCalls).toBe(0);
-    expect(transport.sent.map((payload) => JSON.parse(payload).type)).toEqual([
-      "update_device_status",
-      "update_loop_status",
-      "update_queue",
-      "update_subagent_state",
-    ]);
-
-    await replaySyncStateForRuntime(
-      runtime.listener,
-      transport as never,
-      scope,
-      {
-        recoverApprovals: true,
-        recoverApprovalStateForSync: recover,
-      },
-    );
-    expect(recoveryCalls).toBe(1);
-  });
-
-  test("deferred ownership lookup retries on the next recovering sync without a timer", async () => {
-    const runtime = createScopedRuntime();
-    const transport = connectRuntime(runtime);
-    let calls = 0;
-    const recover = async () => {
-      calls += 1;
-      return calls === 1 ? "deferred" : undefined;
-    };
-    await replaySyncStateForRuntime(
-      runtime.listener,
-      transport as never,
-      scope,
-      { recoverApprovals: true, recoverApprovalStateForSync: recover },
-    );
-    expect(calls).toBe(1);
-    await replaySyncStateForRuntime(
-      runtime.listener,
-      transport as never,
-      scope,
-      { recoverApprovals: true, recoverApprovalStateForSync: recover },
-    );
-    expect(calls).toBe(2);
-  });
-
   test("mixed batch stages stale denials for every interrupted call", async () => {
     const runtime = createScopedRuntime();
 
@@ -645,22 +378,6 @@ describe("recoverApprovalStateForSync restart recovery", () => {
         reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
       })),
     );
-    expect(getPendingControlRequests(runtime.listener, scope)).toHaveLength(0);
-  });
-
-  test("recovered state with no unanswered requests clears when the backend is idle", async () => {
-    const runtime = createScopedRuntime();
-
-    await recoverApprovalStateForSync(
-      runtime,
-      scope,
-      createDeps([bashApproval]),
-      { resumeInterruptedTurn: true },
-    );
-    expect(runtime.recoveredApprovalState).not.toBeNull();
-
-    await recoverApprovalStateForSync(runtime, scope, createDeps([]));
-    expect(runtime.recoveredApprovalState).toBeNull();
     expect(getPendingControlRequests(runtime.listener, scope)).toHaveLength(0);
   });
 

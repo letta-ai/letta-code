@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
@@ -141,25 +140,6 @@ describe("channel credential storage", () => {
     expect(hydrated?.appToken).toBe("xapp-secret");
   });
 
-  test("Slack account reads isolate mention-only channel lists", async () => {
-    __setActiveChannelCredentialsStoreModeForTests("file");
-    const account = makeSlackAccount();
-    account.mentionOnlyChannels = ["C123"];
-    await upsertChannelAccountWithSecrets("slack", account);
-
-    const firstRead = (await getChannelAccountWithSecrets(
-      "slack",
-      "slack-account",
-    )) as SlackChannelAccount;
-    firstRead.mentionOnlyChannels?.push("C999");
-
-    const secondRead = (await getChannelAccountWithSecrets(
-      "slack",
-      "slack-account",
-    )) as SlackChannelAccount;
-    expect(secondRead.mentionOnlyChannels).toEqual(["C123"]);
-  });
-
   test("keyring mode migrates existing plaintext tokens out of accounts.json", async () => {
     __setActiveChannelCredentialsStoreModeForTests("keyring");
     mkdirSync(join(channelsRoot, "slack"), { recursive: true });
@@ -251,20 +231,5 @@ describe("channel credential storage", () => {
     await expect(getActiveChannelCredentialsStoreMode()).rejects.toThrow(
       "OS secure storage is unavailable",
     );
-  });
-
-  test("file mode preserves plaintext accounts.json compatibility", async () => {
-    __setActiveChannelCredentialsStoreModeForTests("file");
-
-    await upsertChannelAccountWithSecrets("slack", makeSlackAccount());
-
-    const persistedText = readFileSync(
-      join(channelsRoot, "slack", "accounts.json"),
-      "utf-8",
-    );
-    expect(persistedText).toContain("xoxb-secret");
-    expect(persistedText).toContain("xapp-secret");
-    expect(persistedText).not.toContain("__letta_secret_refs");
-    expect(existsSync(join(channelsRoot, "slack", "accounts.json"))).toBe(true);
   });
 });

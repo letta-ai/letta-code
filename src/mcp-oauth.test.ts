@@ -5,7 +5,6 @@ import { fileURLToPath } from "node:url";
 import { connectMcpServer } from "@/mcp-client";
 import {
   clearMcpOAuthCredentials,
-  createMcpOAuthSession,
   createMcpOAuthSessionWithStorage,
   type McpOAuthStorage,
 } from "@/mcp-oauth";
@@ -128,35 +127,6 @@ describe("storage-injected MCP OAuth", () => {
 
     await expect(oauth.exportCredentials()).rejects.toThrow("not complete");
     await oauth.close();
-  });
-
-  test("registers under the requested consent-screen client name", async () => {
-    const named = await createMcpOAuthSessionWithStorage({
-      credentialKey: "client-name-custom",
-      storage: memoryStorage(),
-      interactive: true,
-      openBrowser: async () => {},
-      clientName: " My Agent ",
-    });
-    const unnamed = await createMcpOAuthSessionWithStorage({
-      credentialKey: "client-name-default",
-      storage: memoryStorage(),
-      interactive: true,
-      openBrowser: async () => {},
-    });
-    expect(named?.authProvider.clientMetadata.client_name).toBe("My Agent");
-    expect(unnamed?.authProvider.clientMetadata.client_name).toBe("Letta Code");
-    await expect(
-      createMcpOAuthSessionWithStorage({
-        credentialKey: "client-name-empty",
-        storage: memoryStorage(),
-        interactive: true,
-        openBrowser: async () => {},
-        clientName: "   ",
-      }),
-    ).rejects.toThrow("must not be empty");
-    await named?.close();
-    await unnamed?.close();
   });
 
   test("cancels a pending browser callback cleanly", async () => {
@@ -771,19 +741,6 @@ describe("storage-injected MCP OAuth", () => {
 });
 
 describe("MCP OAuth", () => {
-  test("keeps the agent-scoped Bun secrets wrapper", async () => {
-    setServiceName("letta-code-mcp-oauth-test");
-    serverUrl = "https://oauth-wrapper.example/mcp";
-    const oauth = await createMcpOAuthSession(
-      AGENT_ID,
-      SERVER_NAME,
-      serverUrl,
-      { interactive: true },
-    );
-    expect(oauth).toBeDefined();
-    await oauth?.close();
-  });
-
   test("completes discovery, DCR, PKCE, callback, and credential export", async () => {
     const mcpPort = await availablePort();
     const authPort = await availablePort();

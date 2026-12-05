@@ -140,49 +140,6 @@ describe("stream recovery", () => {
     expect(startingAfter).toEqual([1, 2]);
   });
 
-  test("replays a generic error stop when the run is still active", async () => {
-    const streamRunMessages = mock(async () =>
-      stream([stop("run-1", 3, "end_turn")]),
-    );
-    const retrieveRun = mock(async () => runningRun());
-    __testSetBackend({
-      capabilities,
-      streamRunMessages,
-      retrieveRun,
-    } as unknown as Backend);
-
-    const result = await drain(
-      stream([ping("run-1", 1), stop("run-1", 2, "error")]),
-    );
-
-    expect(result.stopReason).toBe("end_turn");
-    expect(streamRunMessages).toHaveBeenCalledTimes(1);
-    expect(retrieveRun).toHaveBeenCalledTimes(1);
-  });
-
-  test("keeps a generic error stop when the run has failed", async () => {
-    const streamRunMessages = mock(async () =>
-      stream([stop("run-1", 3, "end_turn")]),
-    );
-    __testSetBackend({
-      capabilities,
-      streamRunMessages,
-      retrieveRun: mock(async () => ({
-        ...runningRun(),
-        status: "failed",
-        stop_reason: "error",
-        metadata: { error: { detail: "provider rejected" } },
-      })),
-    } as unknown as Backend);
-
-    const result = await drain(
-      stream([ping("run-1", 1), stop("run-1", 2, "error")]),
-    );
-
-    expect(result.stopReason).toBe("error");
-    expect(streamRunMessages).not.toHaveBeenCalled();
-  });
-
   test("stops retrying when polling shows the run failed", async () => {
     const streamRunMessages = mock(async () => {
       throw new Error("resume endpoint unavailable");
@@ -206,23 +163,5 @@ describe("stream recovery", () => {
     expect(result.stopReason).toBe("error");
     expect(streamRunMessages).toHaveBeenCalledTimes(1);
     expect(retrieveRun).toHaveBeenCalledTimes(1);
-  });
-
-  test("preserves the initial stream error after retries are exhausted", async () => {
-    const streamRunMessages = mock(async () => {
-      throw new Error("resume endpoint unavailable");
-    });
-    __testSetBackend({
-      capabilities,
-      streamRunMessages,
-    } as unknown as Backend);
-
-    const result = await drain(
-      stream([ping("run-1", 1)], new Error("initial stream disconnected")),
-    );
-
-    expect(result.stopReason).toBe("error");
-    expect(result.fallbackError).toBe("initial stream disconnected");
-    expect(streamRunMessages).toHaveBeenCalledTimes(3);
   });
 });

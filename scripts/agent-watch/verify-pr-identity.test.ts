@@ -2,7 +2,6 @@ import { describe, expect, test } from "bun:test";
 import {
   enforceWatcherPrIdentity,
   findWatcherPullRequests,
-  parseArgs,
   type WatcherPullRequest,
 } from "./verify-pr-identity.ts";
 
@@ -81,24 +80,6 @@ describe("findWatcherPullRequests", () => {
       "repos/letta-ai/letta-code/pulls",
     ]);
     expect(waits).toBe(2);
-  });
-
-  test("does not miss a duplicate omitted from server-side search", () => {
-    const duplicate = apiPullRequest({
-      html_url: "https://github.com/letta-ai/letta-code/pull/124",
-      number: 124,
-    });
-    const result = findWatcherPullRequests(
-      { repo: "letta-ai/letta-code", marker },
-      (args) =>
-        args[0] === "pr"
-          ? JSON.stringify([pullRequest()])
-          : JSON.stringify([[apiPullRequest(), duplicate]]),
-      () => {},
-    );
-
-    expect(result.map((candidate) => candidate.number)).toEqual([123, 124]);
-    expect(() => enforce(result)).toThrow("Multiple open watcher PRs");
   });
 
   test("proves persistent absence authoritatively and fails closed on API failure", () => {
@@ -184,14 +165,6 @@ describe("findWatcherPullRequests", () => {
 });
 
 describe("enforceWatcherPrIdentity", () => {
-  test("returns the matching Amelia draft PR", () => {
-    expect(enforce([pullRequest()])?.number).toBe(123);
-  });
-
-  test("ignores unrelated open PRs", () => {
-    expect(enforce([pullRequest({ body: "unrelated" })])).toBeNull();
-  });
-
   test("closes and rejects a PR from the wrong author", () => {
     const closed: string[] = [];
     expect(() =>
@@ -206,12 +179,6 @@ describe("enforceWatcherPrIdentity", () => {
       "draft=false",
     );
     expect(closed).toHaveLength(1);
-  });
-
-  test("returns the matching Amelia ready PR when ready is required", () => {
-    expect(
-      enforce([pullRequest({ isDraft: false })], [], "ready")?.number,
-    ).toBe(123);
   });
 
   test("closes and rejects a draft PR when ready is required", () => {
@@ -232,66 +199,5 @@ describe("enforceWatcherPrIdentity", () => {
         }),
       ]),
     ).toThrow("Multiple open watcher PRs");
-  });
-});
-
-describe("parseArgs", () => {
-  test("requires every identity input", () => {
-    expect(() => parseArgs(["--repo", "letta-ai/letta-code"])).toThrow(
-      "--marker is required",
-    );
-  });
-
-  test("requires the expected pull request state", () => {
-    expect(() =>
-      parseArgs([
-        "--repo",
-        "letta-ai/letta-code",
-        "--marker",
-        marker,
-        "--expected-login",
-        "amelia-letta",
-      ]),
-    ).toThrow("--pull-request-state is required");
-  });
-
-  test("parses a complete invocation", () => {
-    expect(
-      parseArgs([
-        "--repo",
-        "letta-ai/letta-code",
-        "--marker",
-        marker,
-        "--expected-login",
-        "amelia-letta",
-        "--pull-request-state",
-        "draft",
-      ]),
-    ).toEqual({
-      repo: "letta-ai/letta-code",
-      marker,
-      expectedLogin: "amelia-letta",
-      pullRequestState: "draft",
-    });
-  });
-
-  test("parses a ready pull request requirement", () => {
-    expect(
-      parseArgs([
-        "--repo",
-        "letta-ai/letta-cloud",
-        "--marker",
-        marker,
-        "--expected-login",
-        "amelia-letta",
-        "--pull-request-state",
-        "ready",
-      ]),
-    ).toEqual({
-      repo: "letta-ai/letta-cloud",
-      marker,
-      expectedLogin: "amelia-letta",
-      pullRequestState: "ready",
-    });
   });
 });

@@ -472,50 +472,42 @@ export function createFileCommandSession(params: {
       runDetachedListenerTask("grep_in_files", async () => {
         try {
           const searchRoot = parsed.cwd ?? process.cwd();
-          if (isHomeDirectory(searchRoot)) {
-            safeSocketSend(
+          const { matches, totalMatches, totalFiles, truncated } =
+            isHomeDirectory(searchRoot)
+              ? {
+                  matches: [],
+                  totalMatches: 0,
+                  totalFiles: 0,
+                  truncated: false,
+                }
+              : await runGrepInFiles({
+                  searchRoot,
+                  query: parsed.query,
+                  isRegex: parsed.is_regex ?? false,
+                  caseSensitive: parsed.case_sensitive ?? false,
+                  wholeWord: parsed.whole_word ?? false,
+                  glob: parsed.glob,
+                  maxResults: parsed.max_results ?? 500,
+                  contextLines: parsed.context_lines ?? 2,
+                });
+
+          if (
+            !safeSocketSend(
               socket,
               {
                 type: "grep_in_files_response",
                 request_id: parsed.request_id,
                 success: true,
-                matches: [],
-                total_matches: 0,
-                total_files: 0,
-                truncated: false,
+                matches,
+                total_matches: totalMatches,
+                total_files: totalFiles,
+                truncated,
               },
               "listener_grep_in_files_send_failed",
               "listener_grep_in_files",
-            );
-            return;
-          }
-
-          const { matches, totalMatches, totalFiles, truncated } =
-            await runGrepInFiles({
-              searchRoot,
-              query: parsed.query,
-              isRegex: parsed.is_regex ?? false,
-              caseSensitive: parsed.case_sensitive ?? false,
-              wholeWord: parsed.whole_word ?? false,
-              glob: parsed.glob,
-              maxResults: parsed.max_results ?? 500,
-              contextLines: parsed.context_lines ?? 2,
-            });
-
-          safeSocketSend(
-            socket,
-            {
-              type: "grep_in_files_response",
-              request_id: parsed.request_id,
-              success: true,
-              matches,
-              total_matches: totalMatches,
-              total_files: totalFiles,
-              truncated,
-            },
-            "listener_grep_in_files_send_failed",
-            "listener_grep_in_files",
-          );
+            )
+          )
+            throw new Error("Grep reply exceeds the available wire budget");
         } catch (error) {
           trackListenerError(
             "listener_grep_in_files_failed",
@@ -534,7 +526,7 @@ export function createFileCommandSession(params: {
               truncated: false,
               error:
                 error instanceof Error
-                  ? error.message
+                  ? error.message.slice(0, 1024)
                   : "Failed to search file contents",
             },
             "listener_grep_in_files_send_failed",

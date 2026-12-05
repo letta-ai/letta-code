@@ -28,6 +28,8 @@ export type RecoveryLineageSnapshotWrite = {
       | "toolCallIds"
       | "unstartedToolCallIds"
       | "results"
+      | "pendingSend"
+      | "mcpOriginatorIds"
       | "requestOtid"
       | "actingUserId"
       | "durableInputIdentities"
@@ -93,6 +95,8 @@ function initialSidecar(
       : undefined,
     results: [...(marker.effectResults ?? [])],
     exactResults,
+    pendingSend: marker.effectPendingSend,
+    mcpOriginatorIds: marker.effectMcpOriginatorIds,
     requestOtid: marker.effectRequestOtid ?? current.requestOtid,
     workingDirectory: marker.effectWorkingDirectory ?? current.workingDirectory,
     actingUserId: marker.effectActingUserId ?? undefined,
@@ -125,6 +129,8 @@ function retireSidecar(
           toolCallIds: [...current.toolCallIds],
           unstartedToolCallIds: current.unstartedToolCallIds,
           results: [...current.results],
+          pendingSend: current.pendingSend,
+          mcpOriginatorIds: current.mcpOriginatorIds,
           requestOtid: current.requestOtid,
           workingDirectory: current.workingDirectory,
           actingUserId: current.actingUserId,
@@ -210,12 +216,10 @@ function compactRetiredSidecarReference(
     runId: null,
     toolCallIds: [...current.toolCallIds],
     results: [],
-    exactResults: current.exactResults
-      ? structuredClone(current.exactResults)
-      : undefined,
+    exactResults: current.exactResults,
     requestOtid: "",
     workingDirectory: "",
-    teleport: current.teleport ? structuredClone(current.teleport) : undefined,
+    teleport: current.teleport,
     retiredInterruptedRevision: current.retiredInterruptedRevision,
     retiredAuthorityRevision: current.retiredAuthorityRevision,
     retiredAt: current.retiredAt,
@@ -274,6 +278,8 @@ export function recoveryView(
       : undefined,
     results: [...results.values()],
     settledRecoveryEffects: undefined,
+    pendingSend: effect.pendingSend,
+    mcpOriginatorIds: effect.mcpOriginatorIds,
     requestOtid: effect.requestOtid,
     workingDirectory: effect.workingDirectory,
     actingUserId: effect.actingUserId,
@@ -565,6 +571,12 @@ export function writeRecoveryLineageSnapshot(
                   (toolCallId) => !exactResultIds.has(toolCallId),
                 ),
         }
+      : {}),
+    ...(Object.hasOwn(params.update, "pendingSend")
+      ? { pendingSend: params.update.pendingSend }
+      : {}),
+    ...(Object.hasOwn(params.update, "mcpOriginatorIds")
+      ? { mcpOriginatorIds: params.update.mcpOriginatorIds }
       : {}),
     ...(params.update.requestOtid
       ? { requestOtid: params.update.requestOtid }

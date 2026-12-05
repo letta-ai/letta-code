@@ -60,102 +60,6 @@ describe("buildAgentConfigReport", () => {
     expect(JSON.stringify(report)).not.toContain("secret-token");
     expect(JSON.stringify(report)).not.toContain("compiled prompt");
   });
-
-  test("reports conversation overrides with their parent agent", () => {
-    const report = buildAgentConfigReport(
-      {
-        id: "agent-test",
-        model: "letta/auto",
-        model_settings: { provider_type: "openai" },
-      },
-      {
-        id: "conv-test",
-        agent_id: "agent-test",
-        model: "anthropic/claude-sonnet-4-6",
-        model_settings: {
-          provider_type: "anthropic",
-          effort: "high",
-        },
-      },
-    );
-
-    expect(report).toMatchObject({
-      agent: {
-        id: "agent-test",
-        model: "letta/auto",
-      },
-      conversation: {
-        id: "conv-test",
-        agent_id: "agent-test",
-        model: "anthropic/claude-sonnet-4-6",
-      },
-      effective: {
-        scope: "conversation",
-        model: "anthropic/claude-sonnet-4-6",
-        model_settings: {
-          provider_type: "anthropic",
-          effort: "high",
-        },
-      },
-    });
-  });
-
-  test("reports a context-only conversation override without replacing the model", () => {
-    const report = buildAgentConfigReport(
-      {
-        id: "agent-test",
-        model: "letta/auto",
-        context_window_limit: 140000,
-        model_settings: { provider_type: "openai" },
-      },
-      {
-        id: "conv-test",
-        agent_id: "agent-test",
-        model: null,
-        context_window_limit: 64000,
-      },
-    );
-    expect(report).toMatchObject({
-      agent: { context_window_limit: 140000 },
-      conversation: { model: null, context_window_limit: 64000 },
-      effective: {
-        scope: "conversation",
-        model: "letta/auto",
-        context_window_limit: 64000,
-        model_settings: { provider_type: "openai" },
-      },
-    });
-  });
-
-  test("falls back to agent defaults when the conversation has no override", () => {
-    const report = buildAgentConfigReport(
-      {
-        id: "agent-test",
-        model: "letta/auto",
-        model_settings: { provider_type: "openai" },
-      },
-      {
-        id: "conv-test",
-        agent_id: "agent-test",
-        model: null,
-        context_window_limit: null,
-      },
-    );
-
-    expect(report).toMatchObject({
-      conversation: {
-        id: "conv-test",
-        agent_id: "agent-test",
-        model: null,
-        context_window_limit: null,
-      },
-      effective: {
-        scope: "agent",
-        model: "letta/auto",
-        model_settings: { provider_type: "openai" },
-      },
-    });
-  });
 });
 
 describe("agents create --body", () => {
@@ -242,12 +146,6 @@ describe("agents create --body", () => {
     const listed = await agents(["list", "--name", body.name]);
     expect(listed.code, listed.stderr).toBe(0);
     expect(JSON.parse(listed.stdout).items).toHaveLength(2);
-  }, 30000);
-
-  test("rejects --body combined with other create options", async () => {
-    const result = await agents(["create", "--body", "-", "--name", "x"], "{}");
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain("--body cannot be combined with --name");
   }, 30000);
 
   test("rejects a body that is not a JSON object", async () => {

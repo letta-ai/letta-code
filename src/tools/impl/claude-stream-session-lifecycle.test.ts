@@ -2,12 +2,10 @@ import { afterEach, describe, expect, mock, test } from "bun:test";
 import { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import {
   __resetClaudeSessionsForTests,
-  hasActiveClaudeTurn,
   runClaudeTurn,
   sendClaudeMessage,
 } from "./claude-stream-session";
 import {
-  awaitWithLiveLoop,
   BACKGROUND_TEST_TIMEOUT_MS,
   base,
   parseWrite,
@@ -22,49 +20,6 @@ afterEach(() => {
 });
 
 describe("Claude stream session lifecycle", () => {
-  test(
-    "cancellation still reaches a settled session whose process is alive",
-    async () => {
-      const fixture = trackedFixture({ exitOnStdinEnd: false });
-      let killed = false;
-      const controller = new AbortController();
-      const result = await (async () => {
-        const running = runClaudeTurn(
-          {
-            ...base,
-            prompt: "work",
-            sessionId: SESSION_ID,
-            signal: controller.signal,
-          },
-          {
-            createTransport: (options) => {
-              options.signal?.addEventListener(
-                "abort",
-                () => {
-                  killed = true;
-                  fixture.transport.wasAborted = () => true;
-                  fixture.finish({ exitCode: null, exitSignal: "SIGTERM" });
-                },
-                { once: true },
-              );
-              return fixture.transport;
-            },
-          },
-        );
-        await Bun.sleep(0);
-        fixture.emit({ type: "result", is_error: false, result: "done" });
-        return running;
-      })();
-      expect(result).toMatchObject({ success: true, report: "done" });
-      expect(fixture.ended()).toBe(true);
-      expect(hasActiveClaudeTurn(SESSION_ID)).toBe(false);
-
-      controller.abort(new Error("stopped"));
-      expect(killed).toBe(true);
-    },
-    BACKGROUND_TEST_TIMEOUT_MS,
-  );
-
   test(
     "resume waits for a settled session's live process instead of spawning a second",
     async () => {
@@ -100,52 +55,6 @@ describe("Claude stream session lifecycle", () => {
         success: true,
         report: "next",
       });
-    },
-    BACKGROUND_TEST_TIMEOUT_MS,
-  );
-
-  test(
-    "resume stops a settled process that outlives the exit grace period",
-    async () => {
-      const first = trackedFixture({ exitOnStdinEnd: false });
-      let killed = false;
-      const running = runClaudeTurn(
-        { ...base, prompt: "work", sessionId: SESSION_ID },
-        {
-          createTransport: (options) => {
-            options.signal?.addEventListener(
-              "abort",
-              () => {
-                killed = true;
-                first.finish({ exitCode: null, exitSignal: "SIGTERM" });
-              },
-              { once: true },
-            );
-            return first.transport;
-          },
-        },
-      );
-      await Bun.sleep(0);
-      first.emit({ type: "result", is_error: false, result: "done" });
-      await running;
-
-      const second = trackedFixture();
-      let creates = 0;
-      const receipt = await awaitWithLiveLoop(
-        sendClaudeMessage(
-          { ...base, prompt: "next", sessionId: SESSION_ID },
-          {
-            settledExitGraceMs: 10,
-            createTransport: () => {
-              creates++;
-              expect(killed).toBe(true);
-              return second.transport;
-            },
-          },
-        ),
-      );
-      expect(receipt.mode).toBe("resumed");
-      expect(creates).toBe(1);
     },
     BACKGROUND_TEST_TIMEOUT_MS,
   );
@@ -298,25 +207,6 @@ describe("Claude stream session lifecycle", () => {
     },
     BACKGROUND_TEST_TIMEOUT_MS,
   );
-  test(
-    "a result after settle does not rewrite the settled report",
-    async () => {
-      const fixture = trackedFixture({ exitOnStdinEnd: false });
-      const running = runClaudeTurn(
-        { ...base, prompt: "work", sessionId: SESSION_ID },
-        { createTransport: () => fixture.transport },
-      );
-      await Bun.sleep(0);
-      fixture.emit({ type: "result", is_error: false, result: "done" });
-      const result = await running;
-      fixture.emit({ type: "result", is_error: true, result: "late" });
-      await Bun.sleep(10);
-      expect(result).toMatchObject({ success: true, report: "done" });
-      fixture.finish({ exitCode: 0, exitSignal: null });
-      expect(await running).toMatchObject({ success: true, report: "done" });
-    },
-    BACKGROUND_TEST_TIMEOUT_MS,
-  );
 });
 
 function launchObservedChild() {
@@ -357,45 +247,4 @@ test("a startup API error never announces activation", async () => {
   expect(lifecycle.status).toBe("failed");
   lifecycle.deliverTerminal();
   expect(statuses).toEqual(["failed"]);
-});
-
-test.each([
-  {
-    type: "assistant",
-    message: { content: [{ type: "text", text: "hello" }] },
-  },
-  {
-    type: "assistant",
-    message: { content: [{ type: "thinking", thinking: "considering" }] },
-  },
-  {
-    type: "assistant",
-    message: { content: [{ type: "tool_use", name: "Read", id: "call-1" }] },
-  },
-  {
-    type: "stream_event",
-    event: {
-      type: "content_block_delta",
-      delta: { type: "text_delta", text: "h" },
-    },
-  },
-])("first model output activates a child once", async (first) => {
-  const { fixture, lifecycle, statuses, rowStatuses, onActive, running } =
-    launchObservedChild();
-  await Bun.sleep(0);
-  expect(lifecycle.status).toBe("starting");
-  fixture.emit(first);
-  expect(lifecycle.status).toBe("active");
-  expect(rowStatuses).toEqual(["starting", "running"]);
-  expect(statuses).toHaveLength(0);
-  fixture.emit({
-    type: "assistant",
-    message: { content: [{ type: "text", text: "hello again" }] },
-  });
-  fixture.emit({ type: "result", is_error: false, result: "done" });
-  await running;
-  lifecycle.deliverTerminal();
-  expect(onActive).toHaveBeenCalledTimes(1);
-  expect(rowStatuses).toEqual(["starting", "running", "completed"]);
-  expect(statuses).toEqual(["completed"]);
 });

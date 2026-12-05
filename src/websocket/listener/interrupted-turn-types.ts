@@ -2,7 +2,21 @@ import type { ApprovalResult } from "@/agent/approval-execution";
 import type { TeleportContinuation } from "@/types/protocol_v2";
 import type { InputIdentity, InterruptedTerminalAuthority } from "./types";
 
+export interface PendingTurnSend {
+  phase: "prepared" | "dispatching";
+  otid: string;
+  identities: InputIdentity[];
+  predecessor?: {
+    durableInputIdentities?: InputIdentity[];
+    terminalConsumerIds?: string[];
+    mcpOriginatorIds?: string[];
+    actingUserId?: string;
+  };
+}
+
 export interface InterruptedTurnRecord {
+  pendingSend?: PendingTurnSend;
+  mcpOriginatorIds?: string[];
   revision?: string;
   teleportId?: string;
   teleport?: {
@@ -27,6 +41,8 @@ export interface InterruptedTurnRecord {
     effectToolCallIds?: string[];
     effectRunId?: string | null;
     effectRequestOtid?: string;
+    effectMcpOriginatorIds?: string[];
+    effectPendingSend?: PendingTurnSend;
     effectWorkingDirectory?: string;
     effectActingUserId?: string | null;
     effectResults?: ApprovalResult[];
@@ -45,6 +61,7 @@ export interface InterruptedTurnRecord {
     lineageId: string;
     result: ApprovalResult;
   }>;
+  firstSendOtids?: string[];
   requestOtid: string;
   workingDirectory: string;
   durableInputIdentities?: InputIdentity[];

@@ -1,13 +1,10 @@
 import { type ChildProcess, spawn } from "node:child_process";
-import {
-  resolveEntryScriptPath,
-  resolveLettaInvocation,
-} from "@/tools/impl/shell-env";
 import type {
   ServiceCommandRequest,
   ServiceCommandResponse,
   ServiceEvent,
 } from "@/types/service-protocol";
+import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
 import type { ChannelRestoreAgentScope } from "./restore-scope";
 
 const SHUTDOWN_TIMEOUT_MS = 5000;
@@ -70,36 +67,13 @@ export interface ChannelGatewaySupervisor {
   request(command: ServiceCommandRequest): Promise<ServiceCommandResponse>;
 }
 
-function resolveLauncher(cwd: string): { command: string; args: string[] } {
-  const invocation = resolveLettaInvocation(
-    process.env,
-    process.argv,
-    process.execPath,
-    cwd,
-  );
-  if (invocation) return invocation;
-
-  const currentScript = process.argv[1] ?? "";
-  const entrypoint = resolveEntryScriptPath(currentScript, cwd);
-  if (currentScript.endsWith(".ts")) {
-    return { command: process.execPath, args: [entrypoint] };
-  }
-  if (currentScript.endsWith(".js") && process.platform === "win32") {
-    return { command: process.execPath, args: [entrypoint] };
-  }
-  if (currentScript.endsWith(".js")) {
-    return { command: entrypoint, args: [] };
-  }
-  return { command: "letta", args: [] };
-}
-
 export async function startChannelGatewaySupervisor(
   options: StartChannelGatewaySupervisorOptions,
 ): Promise<ChannelGatewaySupervisor> {
   const cwd = options.cwd ?? process.cwd();
   const launcher = options.launcher
     ? { command: options.launcher.command, args: options.launcher.args ?? [] }
-    : resolveLauncher(cwd);
+    : resolveLettaCliLauncher([], { cwd });
   const childArgs = [
     ...launcher.args,
     "channel-gateway",

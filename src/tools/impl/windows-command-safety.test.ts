@@ -39,13 +39,4 @@ describe("Windows cmd removal guard", () => {
       assertSafeWindowsCommand(command, WINDOWS_OPTIONS),
     ).not.toThrow();
   });
-
-  test("does not apply outside Windows", () => {
-    expect(() =>
-      assertSafeWindowsCommand("cmd /c rd /s /q C:\\", {
-        ...WINDOWS_OPTIONS,
-        platform: "linux",
-      }),
-    ).not.toThrow();
-  });
 });

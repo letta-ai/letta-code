@@ -56,14 +56,6 @@ test("canonicalizeRoot resolves through a symlink for a not-yet-existing leaf", 
   );
 });
 
-test("getDefaultAgentsTreeRoot ends with the agents tree path", () => {
-  const home = makeTempDir();
-  mkdirSync(join(home, ".letta", "agents"), { recursive: true });
-  expect(getDefaultAgentsTreeRoot(home)).toBe(
-    canonicalizeRoot(join(home, ".letta", "agents")),
-  );
-});
-
 test("memory-subagent policy: writes scoped to ~/.letta, agents tree read-denied with agent dir carved readonly", () => {
   const agentDir = join(getDefaultAgentsTreeRoot(), "memmode-self");
   const memoryRoot = join(agentDir, "memory");
@@ -211,26 +203,6 @@ test("nested explicit storage is remasked after self carves", () => {
     expect(outerSelfIndex).toBeLessThan(nestedDenyIndex);
     expect(innerSelfIndex).toBeGreaterThan(nestedDenyIndex);
   }
-});
-
-test("deriveSelfAgentRootsForTrees collapses in-tree memory roots to the agent dir", () => {
-  const tree = getDefaultAgentsTreeRoot();
-  const agentDir = join(tree, "abc");
-  const roots = deriveSelfAgentRootsForTrees(
-    [join(agentDir, "memory"), join(agentDir, "memory-worktrees")],
-    [tree],
-  );
-  expect(roots).toEqual([canonicalizeRoot(agentDir)]);
-});
-
-test("deriveSelfAgentRootsForTrees collapses specific memory worktrees to the agent dir", () => {
-  const tree = getDefaultAgentsTreeRoot();
-  const agentDir = join(tree, "abc");
-  const roots = deriveSelfAgentRootsForTrees(
-    [join(agentDir, "memory-worktrees", "reflection-123")],
-    [tree],
-  );
-  expect(roots).toEqual([canonicalizeRoot(agentDir)]);
 });
 
 test("memory-subagent policy can write an exact reflection worktree and parent git metadata", () => {

@@ -21,7 +21,7 @@ function takeDequeuedClientMessageIds(
 }
 
 export interface TurnCorrelation {
-  readonly clientMessageIds: string[];
+  resolveClientMessageIds: () => string[];
   appendDequeuedBatch: (batchId: string) => void;
   observeRun: (runId: string) => void;
 }
@@ -37,6 +37,10 @@ export function buildTurnCorrelationSnapshot(
   return correlations && correlations.size > 0
     ? { client_message_ids_by_run_id: Object.fromEntries(correlations) }
     : {};
+}
+
+function clientMessageIdResolver(ids: Set<string>): () => string[] {
+  return () => [...ids];
 }
 
 export function createTurnCorrelation(
@@ -78,9 +82,7 @@ export function createTurnCorrelation(
     }
   }
   return {
-    get clientMessageIds() {
-      return [...clientMessageIds];
-    },
+    resolveClientMessageIds: clientMessageIdResolver(clientMessageIds),
     appendDequeuedBatch(nextBatchId) {
       for (const clientMessageId of takeDequeuedClientMessageIds(
         runtime,

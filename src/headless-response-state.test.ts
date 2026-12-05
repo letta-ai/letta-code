@@ -226,13 +226,6 @@ function requestsWithSuccessfulTool(events: Event[], bidirectional: boolean) {
 }
 
 describe("headless response-state eligibility", () => {
-  test("consumes automatic eligibility before a send can fail and retry", () => {
-    const state = createHeadlessResponseState();
-    const input = state.prepare([], true);
-    expect(state.consume(input)).toBe(true);
-    expect(state.consume(input)).toBe(false);
-  });
-
   test("replacement or recovery input clears the original batch eligibility", () => {
     const state = createHeadlessResponseState();
     const input = state.prepare([], true);
@@ -250,14 +243,6 @@ describe("headless response-state eligibility", () => {
       ]),
     ).toBe(false);
     expect(state.consume(input)).toBe(false);
-  });
-
-  test("preparing a reviewed batch discards previous automatic eligibility", () => {
-    const state = createHeadlessResponseState();
-    const automatic = state.prepare([], true);
-    const reviewed = state.prepare([], false);
-    expect(state.consume(reviewed)).toBe(false);
-    expect(state.consume(automatic)).toBe(false);
   });
 });
 

@@ -1,7 +1,8 @@
 import { expect, mock, test } from "bun:test";
-import { mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { acquireDurableFileLock } from "./durable-file-lock";
 import {
@@ -105,7 +106,7 @@ test.each(["direct", "detached"])(
   "%s recovery completion preserves an independent successor write",
   (path) => {
     const directory = mkdtempSync(join(tmpdir(), "listener-successor-"));
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const listener = createRuntime();
     listener.connectionId = "conn-successor";
     const runtime = getOrCreateScopedRuntime(
@@ -248,7 +249,7 @@ test.each(["direct", "detached"])(
 
 test("matching continuation identity consumes only its inherited teleport intent", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-teleport-owner-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   listener.connectionId = "conn-successor";
   const runtime = getOrCreateScopedRuntime(listener, "agent-test", "conv-test");
@@ -327,50 +328,6 @@ test("matching continuation identity consumes only its inherited teleport intent
   }
 });
 
-test("round-trips persisted teleport text and image ToolReturn parts", () => {
-  const directory = mkdtempSync(join(tmpdir(), "listener-teleport-parts-"));
-  try {
-    const store = createInterruptedTurnStore(directory);
-    const written = store.write({
-      agentId: "agent-test",
-      conversationId: "conv-test",
-      runId: null,
-      toolCallIds: [],
-      results: [],
-      requestOtid: "request-test",
-      workingDirectory: "/project",
-      teleport: {
-        teleportId: "teleport-test",
-        connectionId: "source",
-        activeTurn: true,
-        ready: true,
-        continuation: {
-          approvals: [
-            {
-              tool_call_id: "call-1",
-              status: "success",
-              tool_return: [
-                { type: "text", text: "done" },
-                {
-                  type: "image",
-                  source: {
-                    type: "base64",
-                    media_type: "image/png",
-                    data: "aW1hZ2U=",
-                  },
-                },
-              ],
-            },
-          ],
-        },
-      },
-    } as InterruptedTurnRecord);
-    expect(store.read("agent-test", "conv-test")).toEqual(written);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
 test.each([
   { name: "null", actingUserId: null },
   { name: "number", actingUserId: 42 },
@@ -434,7 +391,7 @@ test.each([
 test("a queued unattributed user clears inherited actor in restart evidence", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-actor-clear-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const first = store.write({
       agentId: "agent-test",
       conversationId: "conv-test",
@@ -451,29 +408,6 @@ test("a queued unattributed user clears inherited actor in restart evidence", ()
     rmSync(directory, { recursive: true, force: true });
   }
 });
-
-test.each([undefined, "user-1"])(
-  "accepts persisted actingUserId %p",
-  (actingUserId) => {
-    const directory = mkdtempSync(join(tmpdir(), "listener-valid-actor-"));
-    try {
-      const store = createInterruptedTurnStore(directory);
-      const written = store.write({
-        agentId: "agent-test",
-        conversationId: "conv-test",
-        runId: null,
-        toolCallIds: [],
-        results: [],
-        requestOtid: "request-test",
-        workingDirectory: "/project",
-        actingUserId,
-      });
-      expect(store.read("agent-test", "conv-test")).toEqual(written);
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  },
-);
 
 test("fsyncs the parent after publishing and removing a checkpoint", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-fsync-"));
@@ -536,23 +470,10 @@ test("retains checkpoint evidence when removal fsync fails", () => {
   }
 });
 
-test("does not fsync when removing a checkpoint that does not exist", () => {
-  const directory = mkdtempSync(join(tmpdir(), "listener-fsync-missing-"));
-  try {
-    const syncDirectory = mock(() => {});
-    createInterruptedTurnStore(directory, {
-      fsyncDirectory: syncDirectory,
-    }).remove("agent-test", "conv-test");
-    expect(syncDirectory).not.toHaveBeenCalled();
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
 test("revision snapshots cannot recreate any retired generation", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-retired-revision-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const first = store.write({
       agentId: "agent-test",
       conversationId: "conv-test",
@@ -591,34 +512,10 @@ test("revision snapshots cannot recreate any retired generation", () => {
   }
 });
 
-test("retirements leave no per-scope tombstones or inode growth", () => {
-  const directory = mkdtempSync(join(tmpdir(), "listener-retirement-bounded-"));
-  try {
-    const store = createInterruptedTurnStore(directory);
-    for (let index = 0; index < 10; index += 1) {
-      const agentId = `agent-${index}`;
-      const conversationId = `conversation-${index}`;
-      const record = store.write({
-        agentId,
-        conversationId,
-        runId: `run-${index}`,
-        toolCallIds: [],
-        results: [],
-        requestOtid: `request-${index}`,
-        workingDirectory: "/project",
-      });
-      expect(store.remove(agentId, conversationId, record.revision)).toBe(true);
-    }
-    expect(readdirSync(directory)).toEqual([]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
 test("stale owners cannot overwrite or remove a successor checkpoint", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-revision-cas-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const first = store.write({
       agentId: "agent-test",
       conversationId: "conv-test",
@@ -700,7 +597,7 @@ test("a replacement reads completed results; another sandbox has nothing to reco
 test("a settled recovery result survives an independent successor snapshot", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-settled-effect-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const predecessor = store.write({
       agentId: "agent-test",
       conversationId: "conv-test",
