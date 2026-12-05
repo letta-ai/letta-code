@@ -12,7 +12,10 @@ import {
   type RunningSubagentProcess,
   spawnManagedWorkloadProcess,
 } from "@/agent/subagents/subagent-process";
-import { confirmProcessExit } from "@/utils/confirm-process-exit";
+import {
+  confirmProcessExit,
+  STDOUT_EXIT_GRACE_MS,
+} from "@/utils/confirm-process-exit";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { stageClaudeRepositorySkills } from "./claude-repository-skills";
 import {
@@ -21,6 +24,13 @@ import {
   CLAUDE_TURN_START_TIMEOUT_ERROR,
   CLAUDE_TURN_START_TIMEOUT_MS,
 } from "./claude-steer-timeouts";
+import { buildClaudeStreamArgs } from "./claude-stream-args";
+import {
+  handleAssistant,
+  handleToolResults,
+  hasStreamModelOutput,
+  readRecord,
+} from "./claude-stream-output";
 import type {
   ClaudeMessageReceipt,
   ClaudeSession,
@@ -33,13 +43,9 @@ import {
   nativeCloudToolsConfig,
 } from "./cloud-tools-config";
 import { traceClaudeLaunch } from "./external-llm-trace-launch";
-import {
-  emitProgress,
-  formatExternalToolCallArgs,
-  modelOutputListeners,
-  toolOutputText,
-} from "./external-tool-call";
+import { modelOutputListeners } from "./external-tool-call";
 
+export { buildClaudeStreamArgs } from "./claude-stream-args";
 export type {
   ClaudeMessageReceipt,
   ClaudeSessionDependencies,
@@ -54,50 +60,6 @@ export const SETTLED_EXIT_GRACE_MS = 10_000;
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-export function buildClaudeStreamArgs(options: {
-  model?: string;
-  reasoningEffort?: string;
-  mcpReminder?: string;
-  mcpServers?: Record<
-    string,
-    { command: string; args?: string[]; env?: Record<string, string> }
-  >;
-  resumeSessionId?: string;
-  sessionId?: string;
-  sessionName?: string;
-  skillDirectories?: string[];
-}): string[] {
-  const args = [
-    "--print",
-    "--verbose",
-    "--input-format",
-    "stream-json",
-    "--output-format",
-    "stream-json",
-    "--include-partial-messages",
-    "--replay-user-messages",
-    "--permission-mode",
-    "bypassPermissions",
-  ];
-  if (options.mcpServers && Object.keys(options.mcpServers).length)
-    args.push(
-      "--mcp-config",
-      JSON.stringify({ mcpServers: options.mcpServers }),
-    );
-  if (options.model) args.push("--model", options.model);
-  if (options.reasoningEffort !== undefined)
-    args.push("--effort", options.reasoningEffort);
-  if (options.resumeSessionId) args.push("--resume", options.resumeSessionId);
-  else if (options.sessionId) args.push("--session-id", options.sessionId);
-  if (options.sessionName && !options.resumeSessionId)
-    args.push("--name", options.sessionName);
-  if (options.mcpReminder)
-    args.push("--append-system-prompt", options.mcpReminder);
-  if (options.skillDirectories?.length)
-    args.push("--add-dir", ...options.skillDirectories);
-  return args;
 }
 
 function createTransport(options: {
@@ -204,6 +166,8 @@ function waitForTurnStart(
 function settle(session: ClaudeSession, result: SubagentResult): void {
   if (session.settled) return;
   session.settled = true;
+  clearTimeout(session.stdoutCloseTimer);
+  session.stdoutCloseTimer = undefined;
   session.idleOnBackgroundTasks = false;
   const completedError = new Error("Claude Code session completed");
   rejectControls(session, completedError);
@@ -268,12 +232,6 @@ async function withWriteLock<T>(
   }
 }
 
-function readRecord(value: unknown): Record<string, unknown> | undefined {
-  return value && typeof value === "object"
-    ? (value as Record<string, unknown>)
-    : undefined;
-}
-
 function handleControlResponse(
   session: ClaudeSession,
   value: Record<string, unknown>,
@@ -292,96 +250,6 @@ function handleControlResponse(
         ? response.error
         : `Claude interrupt was rejected (${String(response.subtype ?? "unknown")})`;
     pending.reject(new Error(detail));
-  }
-}
-
-function hasStreamModelOutput(event: Record<string, unknown>): boolean {
-  const block =
-    event.type === "content_block_start"
-      ? readRecord(event.content_block)
-      : event.type === "content_block_delta"
-        ? readRecord(event.delta)
-        : undefined;
-  switch (block?.type) {
-    case "text":
-    case "text_delta":
-      return typeof block.text === "string" && block.text.length > 0;
-    case "thinking":
-    case "thinking_delta":
-      return typeof block.thinking === "string" && block.thinking.length > 0;
-    case "tool_use":
-      return typeof block.id === "string" && typeof block.name === "string";
-    default:
-      return false;
-  }
-}
-
-function reportText(
-  session: ClaudeSession,
-  messageId: unknown,
-  text: unknown,
-): void {
-  if (!session.onText || typeof text !== "string" || !text.trim()) return;
-  const key = `${typeof messageId === "string" ? messageId : ""}\u0000${text.slice(0, 1_000)}`;
-  if (session.seenTextBlocks.has(key)) return;
-  session.seenTextBlocks.add(key);
-  emitProgress(session.onText, text);
-}
-
-function handleAssistant(
-  session: ClaudeSession,
-  value: Record<string, unknown>,
-): void {
-  const message = readRecord(value.message);
-  const content = message?.content;
-  if (!Array.isArray(content)) return;
-  for (const entry of content) {
-    const block = readRecord(entry);
-    if (block?.type === "text") {
-      reportText(session, message?.id, block.text);
-      continue;
-    }
-    if (block?.type === "thinking" && typeof block.thinking === "string") {
-      if (block.thinking.trim())
-        emitProgress(session.onReasoning, block.thinking);
-      continue;
-    }
-    if (
-      block?.type !== "tool_use" ||
-      typeof block.id !== "string" ||
-      typeof block.name !== "string" ||
-      session.seenToolCallIds.has(block.id)
-    )
-      continue;
-    session.seenToolCallIds.add(block.id);
-    session.toolNames.set(block.id, block.name);
-    emitProgress(session.onToolCall, {
-      id: block.id,
-      name: block.name,
-      args: formatExternalToolCallArgs(block.input),
-      input: block.input,
-    });
-  }
-}
-
-function handleToolResults(
-  session: ClaudeSession,
-  value: Record<string, unknown>,
-): void {
-  const content = readRecord(value.message)?.content;
-  if (!Array.isArray(content)) return;
-  for (const entry of content) {
-    const block = readRecord(entry);
-    const id = block?.tool_use_id;
-    if (block?.type !== "tool_result" || typeof id !== "string") continue;
-    const name = session.toolNames.get(id);
-    if (!session.toolNames.delete(id)) continue;
-    emitProgress(session.onToolResult, {
-      id,
-      name,
-      isError: block.is_error === true,
-      output: toolOutputText(block.content),
-    });
   }
 }
 
@@ -616,33 +484,68 @@ async function launchSession(
   void transport.completion
     .finally(() => Promise.allSettled([trace?.close(), skills?.cleanup()]))
     .catch(() => undefined);
-  transport.completion
-    .then(({ exitCode, exitSignal }) => {
-      if (session.settled) return;
-      const clean = exitCode === 0 && !transport.wasAborted();
-      if (clean && lifecycle.waiting) {
-        lifecycle.handle({ type: "exited", clean });
-        return;
-      }
-      const detail = session.stderr.trim();
-      const protocolDetail = session.protocolError
-        ? `; protocol error: ${session.protocolError}`
-        : "";
-      const oomDetail =
-        exitCode === 143 || exitSignal === "SIGTERM" || exitSignal === "SIGKILL"
-          ? "; possibly out of memory"
-          : "";
-      const error = transport.wasAborted()
+  const finishTransport = (status: string, clean: boolean, oom = false) => {
+    if (session.settled) return;
+    const aborted = transport.wasAborted();
+    if (clean && !aborted && lifecycle.waiting) {
+      lifecycle.handle({ type: "exited", clean: true });
+      return;
+    }
+    const detail = session.stderr.trim();
+    const protocolDetail = session.protocolError
+      ? `; protocol error: ${session.protocolError}`
+      : "";
+    const oomDetail = oom ? "; possibly out of memory" : "";
+    const error = errorMessage(
+      aborted
         ? (abortController.signal.reason ?? "Claude Code turn cancelled")
-        : `Claude Code exited before a final result with ${exitCode ?? exitSignal ?? "unknown status"}${oomDetail}${detail ? `: ${detail}` : ""}${protocolDetail}`;
-      rejectControls(session, new Error(errorMessage(error)));
-      lifecycle.handle(
-        transport.wasAborted() &&
-          (options.signal?.aborted || session.stopRequested)
-          ? { type: "stopped", reason: errorMessage(error) }
-          : { type: "exited", clean: false, error: errorMessage(error) },
-      );
-    })
+        : `Claude Code ${status}${oomDetail}${detail ? `: ${detail}` : ""}${protocolDetail}`,
+    );
+    rejectControls(session, new Error(error));
+    lifecycle.handle(
+      aborted && (options.signal?.aborted || session.stopRequested)
+        ? { type: "stopped", reason: error }
+        : { type: "exited", clean: false, error },
+    );
+  };
+  const processExited = (
+    exitCode: number | null,
+    exitSignal: NodeJS.Signals | null,
+  ) =>
+    finishTransport(
+      `exited before a final result with ${exitCode ?? exitSignal ?? "unknown status"}`,
+      exitCode === 0,
+      exitCode === 143 || exitSignal === "SIGTERM" || exitSignal === "SIGKILL",
+    );
+  const finishStdoutClose = () => {
+    if (session.settled) return;
+    const wasWaiting = lifecycle.waiting;
+    finishTransport("stdout closed before a final result", true);
+    if (!wasWaiting) abortController.abort();
+  };
+  const stdoutClosed = () => {
+    if (session.settled || session.stdoutCloseTimer !== undefined) return;
+    if (abortController.signal.aborted) {
+      finishStdoutClose();
+      return;
+    }
+    session.stdoutCloseTimer = setTimeout(
+      finishStdoutClose,
+      STDOUT_EXIT_GRACE_MS,
+    );
+  };
+  const abortDuringStdoutClose = () => {
+    if (session.stdoutCloseTimer !== undefined) finishStdoutClose();
+  };
+  abortController.signal.addEventListener("abort", abortDuringStdoutClose, {
+    once: true,
+  });
+  stdout.once("close", stdoutClosed);
+  stdout.once("error", stdoutClosed);
+  transport.process.stdout.once("close", stdoutClosed);
+  transport.process.once("exit", processExited);
+  transport.completion
+    .then(({ exitCode, exitSignal }) => processExited(exitCode, exitSignal))
     .catch((error) => {
       rejectControls(session, new Error(errorMessage(error)));
       lifecycle.handle({
@@ -653,6 +556,10 @@ async function launchSession(
     })
     .finally(() => {
       session.exited = true;
+      abortController.signal.removeEventListener(
+        "abort",
+        abortDuringStdoutClose,
+      );
       removeUpstreamAbort();
       if (sessions.get(sessionId) === session) sessions.delete(sessionId);
       resolveExit();
