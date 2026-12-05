@@ -33,7 +33,10 @@ import {
   monitor,
   stopMonitorsForProcessExit,
 } from "./monitor";
-import { MONITOR_EVENT_BUFFER_CHARS } from "./monitor-event-stream";
+import {
+  MONITOR_EVENT_BUFFER_CHARS,
+  MONITOR_EVENT_LINE_CHARS,
+} from "./monitor-event-stream";
 import { backgroundProcesses } from "./process_manager";
 import { task_stop } from "./task-stop";
 
@@ -452,12 +455,14 @@ describe("Monitor", () => {
   test(
     "streams command stdout as scoped notifications and records stderr",
     async () => {
+      const prefix = "🧡".padEnd(MONITOR_EVENT_LINE_CHARS - 1, "a");
+      const stdout = `first\nsecond\n${prefix}🧡tail\n`;
       const result = await monitor({
         description: "build output",
         timeout_ms: 5000,
         persistent: false,
         command: nodeCommand(
-          'process.stdout.write("first\\nsecond\\n"); process.stderr.write("warning\\n")',
+          `process.stdout.write(${JSON.stringify(stdout)}); process.stderr.write("warning\\n")`,
         ),
         parentScope: {
           agentId: "agent-monitor",
@@ -484,6 +489,8 @@ describe("Monitor", () => {
       });
       expect(event?.text).toContain("<summary>Monitor: build output</summary>");
       expect(event?.text).toContain("first\nsecond");
+      expect(event?.text.isWellFormed()).toBe(true);
+      expect(event?.text).toContain(`${prefix}...(truncated)`);
       expect(event?.text.match(/first\nsecond/g)).toHaveLength(1);
       expect(event?.text).not.toContain("warning");
 
