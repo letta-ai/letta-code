@@ -17,6 +17,10 @@ import {
   requestApprovalOverWS,
   resolvePendingApprovalResolver,
 } from "@/websocket/listener/approval";
+import {
+  closeListenerConnection,
+  openListenerConnection,
+} from "@/websocket/listener/connection";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
 import { createRuntime } from "@/websocket/listener/lifecycle";
 import {
@@ -26,8 +30,11 @@ import {
 import {
   handleListenerSocketOpenFailure,
   isCurrentSocketPair,
+  shouldRecoverOrphanedControlClose,
   terminateControlAfterStreamClose,
+  trackReconnectInFlight,
 } from "@/websocket/listener/split-stream-lifecycle";
+import { LocalListenerTransport } from "@/websocket/listener/transport";
 
 type ListenerSettings = Awaited<
   ReturnType<typeof settingsManager.getSettingsWithSecureTokens>
@@ -400,6 +407,57 @@ describe("split stream listener lifecycle", () => {
     );
   });
 
+  test("orphaned Cloud close can recover while a local connection is open", async () => {
+    const runtime = createRuntime();
+    setActiveRuntime(runtime);
+    const options = {
+      connectionId: "local",
+      wsUrl,
+      deviceId: "device-id",
+      connectionName: "local",
+      onConnected: () => {},
+      onDisconnected: () => {},
+      onError: () => {},
+    };
+    const localSocket = { readyState: WebSocket.OPEN } as WebSocket;
+    openListenerConnection({
+      runtime,
+      connectionId: options.connectionId,
+      writer: localSocket,
+      options,
+    });
+    try {
+      expect(runtime.socket).toBe(localSocket);
+      expect(shouldRecoverOrphanedControlClose(runtime, "cloud")).toBe(true);
+      runtime.socket = null;
+      expect(shouldRecoverOrphanedControlClose(runtime, "local")).toBe(false);
+
+      runtime.socket = { readyState: WebSocket.CONNECTING } as WebSocket;
+      expect(shouldRecoverOrphanedControlClose(runtime, "cloud")).toBe(false);
+      runtime.socket = localSocket;
+      runtime.reconnectTimeout = setTimeout(() => {}, 60_000);
+      try {
+        expect(shouldRecoverOrphanedControlClose(runtime, "cloud")).toBe(false);
+      } finally {
+        clearTimeout(runtime.reconnectTimeout);
+        runtime.reconnectTimeout = null;
+      }
+
+      const reconnect = Promise.withResolvers<void>();
+      const tracked = trackReconnectInFlight(runtime, reconnect.promise);
+      try {
+        expect(shouldRecoverOrphanedControlClose(runtime, "cloud")).toBe(false);
+      } finally {
+        reconnect.resolve();
+        await tracked;
+      }
+      expect(shouldRecoverOrphanedControlClose(runtime, "cloud")).toBe(true);
+    } finally {
+      runtime.socket = null;
+      closeListenerConnection(runtime, options.connectionId);
+    }
+  });
+
   test("mismatched acceptance reconnects with a new generation and attempt", async () => {
     const onConnected = mock(() => {});
     const onError = mock(() => {});
@@ -433,6 +491,37 @@ describe("split stream listener lifecycle", () => {
       () => countConnectionsForChannel("stream") === 1,
       "replacement paired stream did not open",
     );
+    const runtime = getActiveRuntime();
+    const control = runtime?.socket;
+    const stream = runtime?.streamSocket;
+    if (!runtime || !control || !stream) {
+      throw new Error("replacement socket pair missing");
+    }
+    const connectionId = "local";
+    openListenerConnection({
+      runtime,
+      connectionId,
+      writer: new LocalListenerTransport(),
+      options: {
+        connectionId,
+        wsUrl,
+        deviceId: "device-id",
+        connectionName: "local",
+        onConnected: () => {},
+        onDisconnected: () => {},
+        onError: () => {},
+      },
+    });
+    const pairSurvivedOpen = isCurrentSocketPair(runtime, control, stream);
+    closeListenerConnection(runtime, connectionId);
+    const pairSurvivedClose = isCurrentSocketPair(runtime, control, stream);
+    if (!pairSurvivedClose) {
+      control.terminate();
+      stream.terminate();
+    }
+    expect(pairSurvivedOpen).toBe(true);
+    expect(pairSurvivedClose).toBe(true);
+
     acceptConnection(lastConnectionIndexForChannel("stream"));
     await waitFor(
       () => onConnected.mock.calls.length === 1,
