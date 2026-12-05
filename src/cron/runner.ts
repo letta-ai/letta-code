@@ -6,6 +6,7 @@ import { isCloudServerUrl } from "@/backend/api/server-url";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { isManagedCloudRuntime } from "@/managed-cloud-runtime";
 import { getRuntimeContext, getRuntimeSessionSource } from "@/runtime-context";
+import { settingsManager } from "@/settings-manager";
 
 export type CronRunner = "local" | "cloud";
 
@@ -93,11 +94,6 @@ export function getLocalCronExecutionError(action = "run"): string | undefined {
   return undefined;
 }
 
-async function ensureSettingsForCloud(): Promise<void> {
-  const { settingsManager } = await import("@/settings-manager");
-  await settingsManager.initialize();
-}
-
 async function probeCloudScheduleSupport(agentId: string): Promise<boolean> {
   try {
     await listCloudSchedules(agentId, { limit: 1 });
@@ -119,7 +115,6 @@ export async function resolveCronRunnerForAgent(
   const backendMode = isLocalAgentId(agentId) ? "local" : resolveBackendMode();
   const managedCloudSandbox = isManagedCloudSandbox();
   const localSchedulesAllowed = allowsLocalCloudSchedules();
-  const cloudServer = isCloudServerUrl();
   if (
     backendMode === "local" ||
     (!managedCloudSandbox && localSchedulesAllowed)
@@ -130,17 +125,20 @@ export async function resolveCronRunnerForAgent(
       localSchedulesAllowed,
     });
   }
-  const deviceId =
-    getRuntimeContext()?.environmentDeviceId?.trim() ||
-    process.env.LETTA_RUNTIME_ENVIRONMENT_DEVICE_ID?.trim();
+  await settingsManager.initialize();
+  const cloudServer = isCloudServerUrl();
+  const deviceId = managedCloudSandbox
+    ? undefined
+    : getRuntimeContext()?.environmentDeviceId?.trim() ||
+      process.env.LETTA_RUNTIME_ENVIRONMENT_DEVICE_ID?.trim() ||
+      settingsManager.getSetting("deviceId");
   let listenerDeviceId: string | undefined;
-  if (!managedCloudSandbox && deviceId) {
+  if (deviceId) {
     const environment = await lookupEnvironmentForTarget(deviceId);
     if (environment && validateTargetDevice(deviceId, environment).ok) {
       listenerDeviceId = deviceId;
     }
   }
-  await ensureSettingsForCloud();
   const cloudSchedulesSupported = await probeCloudScheduleSupport(agentId);
   return resolveCronRunner({
     managedCloudSandbox,
