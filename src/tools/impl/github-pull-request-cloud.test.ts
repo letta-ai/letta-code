@@ -431,6 +431,22 @@ describe("Cloud snapshot fetcher", () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
+  test("inaccessible PR tells the agent to offer connecting GitHub", async () => {
+    const inaccessible = success();
+    Object.assign(inaccessible.body.snapshots[0] ?? {}, {
+      inaccessible: true,
+      snapshot: null,
+    });
+    await expect(
+      createGitHubPullRequestSnapshotFetcher({
+        isCloud: () => true,
+        request: async () => inaccessible,
+      })(ref, options),
+    ).rejects.toThrow(
+      `Cloud could not access ${ref.url}, so WatchPR cannot monitor it without GitHub access. Tell the user you can't monitor PRs directly until GitHub is connected and offer to connect it, instead of polling manually.`,
+    );
+  });
+
   test("inaccessible, missing and server failures do not switch to gh", async () => {
     const fetchGh = mock(async () => expected);
     const inaccessible = success();
