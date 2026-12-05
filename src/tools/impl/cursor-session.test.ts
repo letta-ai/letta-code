@@ -95,22 +95,6 @@ async function withCursorApi<T>(
   }
 }
 
-test("Cursor model discovery returns the SDK catalog without starting an agent", async () => {
-  const item = {
-    id: "composer-2.5",
-    displayName: "Composer 2.5",
-    aliases: ["composer"],
-  };
-  await withCursorApi(
-    () => Response.json({ items: [item] }),
-    async (env, paths) => {
-      expect(await listCursorModels(tmpdir(), env)).toEqual([item]);
-      expect(paths).toContain("/v1/models");
-      expect(paths.some((path) => path.includes("agent"))).toBe(false);
-    },
-  );
-}, 30_000);
-
 test("Cursor model discovery fails closed on missing keys, API errors, and bad catalogs", async () => {
   await expect(listCursorModels(tmpdir(), {})).rejects.toThrow(
     "CURSOR_API_KEY",

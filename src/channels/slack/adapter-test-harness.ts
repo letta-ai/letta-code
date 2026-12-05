@@ -1,9 +1,5 @@
 import { afterEach, beforeEach, mock } from "bun:test";
-import type {
-  ChannelMessageAttachment,
-  ChannelTurnSource,
-  SlackChannelAccount,
-} from "@/channels/types";
+import type { ChannelMessageAttachment } from "@/channels/types";
 
 type SlackMessageHandler = (args: {
   message: {
@@ -428,46 +424,4 @@ export function installSlackAdapterTestHooks(): void {
     }
     globalThis.fetch = originalFetch;
   });
-}
-
-export async function createStartedSlackAdapter(
-  overrides: Partial<SlackChannelAccount> = {},
-) {
-  const adapter = createSlackAdapter({
-    ...slackAccountDefaults,
-    channel: "slack",
-    enabled: true,
-    mode: "socket",
-    botToken: "xoxb-test-token-1234567890",
-    appToken: "xapp-test-token-1234567890",
-    dmPolicy: "pairing",
-    allowedUsers: [],
-    ...overrides,
-  });
-  await adapter.start();
-  return adapter;
-}
-
-export function createSlackTurnSource(
-  overrides: Partial<ChannelTurnSource> = {},
-): ChannelTurnSource {
-  return {
-    channel: "slack",
-    accountId: "slack-test-account",
-    chatId: "C123",
-    chatType: "channel",
-    senderId: "U123",
-    senderTeamId: "T123",
-    messageId: "1712800000.000200",
-    threadId: "1712800000.000100",
-    agentId: "agent-1",
-    conversationId: "conv-1",
-    ...overrides,
-  };
-}
-
-export function getSlackWriteClient(): FakeSlackWriteClient {
-  const client = FakeSlackWriteClient.instances[0];
-  if (!client) throw new Error("Expected Slack write client");
-  return client;
 }

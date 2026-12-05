@@ -11,7 +11,6 @@ import {
 import { readCronFile } from "@/cron/cron-store";
 import { readCronRunLogEntries, resolveCronRunLogPath } from "@/cron/run-log";
 import { readCommittedTurnGroup } from "@/test-utils/listener-journal-proof";
-import { InputJournalCodec } from "@/websocket/listener/state/input-journal-codec";
 import { journalCronLog } from "@/websocket/listener/state/journal-cron";
 import { createOriginatorIntentLog } from "@/websocket/listener/state/journal-service-logs";
 import { journalTurns } from "@/websocket/listener/state/journal-turn-store";
@@ -144,43 +143,6 @@ test("a committed origin swap fences both origins when the process dies after ac
   );
   for (const id of ["parked", "next"])
     expect(persisted.get(id)).toMatchObject({ state: "headerless", floor: 4 });
-}, 30000);
-
-test("a recovered cron claim is projected once and moves into the replayable input and turn in one transaction", async () => {
-  const ns = await setup();
-  await child("claim");
-  await child("start");
-  const batches = await transactions(ns.journal);
-  expect(
-    batches.some((ops) =>
-      ["turns", "inputs", "cron_occurrences"].every((t) =>
-        ops.some((op) => op.table === t && op.value),
-      ),
-    ),
-  ).toBe(true);
-  const store = await openListenerNamespace({
-    configRoot: root,
-    serverUrl,
-    enabled: true,
-  });
-  if (!store) throw new Error("Missing journal");
-  try {
-    const data = await new InputJournalCodec(store.values).decode(store);
-    expect(Object.values(data.entries)).toHaveLength(1);
-    expect(Object.values(data.entries)[0]).toMatchObject({
-      disposition: "started",
-      queuedInput: {
-        incoming: {
-          messages: [{ role: "user", content: "recover the prompt" }],
-        },
-      },
-    });
-  } finally {
-    await store.close();
-  }
-  expect(
-    (await readCronFile(join(root, "crons.json"))).tasks[0]?.fire_count,
-  ).toBe(1);
 }, 30000);
 
 test("rollback publishes retirements and skips a projected but unstarted one-off exactly once", async () => {

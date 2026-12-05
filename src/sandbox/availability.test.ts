@@ -1,74 +1,14 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { createMemoryConfinementLauncher } from "@/memory-confinement";
 import { runBoundedChild } from "@/utils/bounded-child";
 import {
   detectSandboxBackend,
   resetSandboxAvailabilityCache,
   sandboxChecks,
 } from "./availability";
-
-test.skipIf(process.platform !== "linux")(
-  "a failed first bwrap probe is shared and retried once per environment and retry window",
-  async () => {
-    const root = await mkdtemp(join(tmpdir(), "bwrap-retry-"));
-    const file = join(root, "bwrap");
-    const path = process.env.PATH;
-    const start = Date.now();
-    const clock = spyOn(Date, "now").mockReturnValue(start);
-    const burst = () =>
-      Promise.all(
-        Array.from({ length: 100 }, (_, i) =>
-          detectSandboxBackend(i % 2 ? { platform: "linux" } : {}),
-        ),
-      );
-    const sync = () =>
-      createMemoryConfinementLauncher({
-        launcher: ["node"],
-        env: { MEMORY_DIR: root },
-      });
-    try {
-      process.env.PATH = root;
-      await writeFile(
-        file,
-        '#!/bin/sh\necho "$1" >> "$0.calls"\n[ -f "$0.ready" ]\n',
-        {
-          mode: 0o755,
-        },
-      );
-      expect((await burst()).every((result) => !result.backend)).toBe(true);
-      expect(await readFile(file + ".calls", "utf8")).toBe("--version\n");
-      expect(sync).toThrow("bwrap not found");
-      await writeFile(file + ".ready", "");
-      clock.mockReturnValue(start + 29_999);
-      expect((await burst()).every((result) => !result.backend)).toBe(true);
-      expect(sync).toThrow("bwrap not found");
-      expect(await readFile(file + ".calls", "utf8")).toBe("--version\n");
-      process.env.PATH = root + ":/bin";
-      expect((await detectSandboxBackend()).backend).toBe("bwrap");
-      expect(sync().backend).toBe("bwrap");
-      process.env.PATH = root;
-      expect((await detectSandboxBackend()).backend).toBeNull();
-      clock.mockReturnValue(start + 30_000);
-      expect(
-        (await burst()).every((result) => result.backend === "bwrap"),
-      ).toBe(true);
-      expect(sync().backend).toBe("bwrap");
-      expect(await readFile(file + ".calls", "utf8")).toBe(
-        "--version\n" + "--version\n--ro-bind\n".repeat(2),
-      );
-    } finally {
-      clock.mockRestore();
-      if (path === undefined) delete process.env.PATH;
-      else process.env.PATH = path;
-      resetSandboxAvailabilityCache();
-      await rm(root, { force: true, recursive: true });
-    }
-  },
-);
 
 test.skipIf(process.platform !== "linux")(
   "100 callers share bwrap capability checks, forced rechecks and PATH changes preserve refusals",

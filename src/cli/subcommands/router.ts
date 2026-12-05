@@ -13,6 +13,7 @@ import { runMessagesSubcommand } from "./messages";
 import { runModelSubcommand } from "./model";
 import { runModsSubcommand } from "./mods";
 import { runMonitorsSubcommand } from "./monitors";
+import { isRouterSubcommand } from "./names";
 import { runPermissionsSubcommand } from "./permissions";
 import { runSandboxSubcommand } from "./sandbox";
 import { runSecretSubcommand } from "./secret";
@@ -80,7 +81,7 @@ export function subcommandNeedsEarlyBackendMode(
 export async function runSubcommand(argv: string[]): Promise<number | null> {
   const [command, ...rest] = argv;
 
-  if (!command) {
+  if (!isRouterSubcommand(command)) {
     return null;
   }
 
@@ -164,7 +165,5 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
     case "trajectories":
     case "trajectory":
       return runTrajectoriesSubcommand(rest);
-    default:
-      return null;
   }
 }

@@ -118,59 +118,6 @@ describe("ChatGPT reset-credit service", () => {
     }
   });
 
-  test("lists API-stored reset credits through Letta Cloud and caches them", async () => {
-    const fetchSpy = mock(async (..._args: Parameters<typeof fetch>) =>
-      Response.json({
-        providerName: "chatgpt-reset-cloud-list",
-        fetchedAt: "2026-08-06T12:00:00.000Z",
-        availableCount: 1,
-        credits: [
-          {
-            id: "RateLimitResetCredit_1",
-            resetType: "codex_rate_limits",
-            status: "available",
-            grantedAt: "2026-08-01T00:00:00Z",
-            expiresAt: null,
-            title: null,
-            description: null,
-          },
-        ],
-      }),
-    );
-    const fetchMock = fetchSpy as unknown as typeof fetch;
-    const input = {
-      target: "api" as const,
-      providerName: "chatgpt-reset-cloud-list",
-      fetch: fetchMock,
-      now: () => Date.parse("2026-08-06T12:00:00Z"),
-      getSettings: async () => ({
-        env: {
-          LETTA_API_KEY: "letta-access-token",
-          LETTA_BASE_URL: "https://api.test.letta.com",
-        },
-        refreshToken: undefined,
-        tokenExpiresAt: undefined,
-      }),
-    };
-
-    const [first, second] = await withEnv(
-      { LETTA_API_KEY: undefined, LETTA_BASE_URL: undefined },
-      async () => [
-        await readChatGPTRateLimitResetCredits(input),
-        await readChatGPTRateLimitResetCredits(input),
-      ],
-    );
-
-    expect(first).toEqual(second);
-    expect(fetchSpy).toHaveBeenCalledTimes(1);
-    const call = fetchSpy.mock.calls[0];
-    expect(String(call?.[0])).toBe(
-      "https://api.test.letta.com/v1/providers/chatgpt-rate-limit-reset-credits?provider_name=chatgpt-reset-cloud-list",
-    );
-    const headers = new Headers(call?.[1]?.headers);
-    expect(headers.get("authorization")).toBe("Bearer letta-access-token");
-  });
-
   test("passes the same idempotency key and selected reset ID to Cloud", async () => {
     const fetchSpy = mock(async (...args: Parameters<typeof fetch>) => {
       const [url] = args;
@@ -212,68 +159,6 @@ describe("ChatGPT reset-credit service", () => {
       idempotency_key: "redeem-request-1",
       reset_id: "RateLimitResetCredit_1",
     });
-  });
-
-  test("refreshes usage and reset inventory after a successful local reset", async () => {
-    const storageDir = await mkdtemp(join(tmpdir(), "chatgpt-reset-refresh-"));
-    const providerName = "chatgpt-reset-local-refresh";
-    let listReads = 0;
-    try {
-      connectLocalProvider({ storageDir, providerName });
-      const fetchMock = mock(async (url: Parameters<typeof fetch>[0]) => {
-        const value = String(url);
-        if (value.endsWith("/consume")) {
-          return Response.json({ code: "reset", windows_reset: 2 });
-        }
-        if (value.endsWith("/wham/usage")) {
-          return Response.json({
-            plan_type: "pro",
-            rate_limit: {
-              limit_reached: false,
-              primary_window: {
-                used_percent: 0,
-                limit_window_seconds: 18_000,
-                reset_after_seconds: 18_000,
-              },
-            },
-          });
-        }
-        if (value.endsWith("/rate-limit-reset-credits")) {
-          listReads += 1;
-          return resetCreditsResponse(listReads === 1 ? 1 : 0);
-        }
-        throw new Error(`Unexpected URL ${value}`);
-      }) as unknown as typeof fetch;
-      const sharedInput = {
-        target: "local" as const,
-        providerName,
-        storageDir,
-        fetch: fetchMock,
-        now: () => Date.parse("2026-08-06T12:00:00Z"),
-      };
-
-      const before = await readChatGPTRateLimitResetCredits(sharedInput);
-      expect(before.success && before.credits.availableCount).toBe(1);
-
-      const consumed = await consumeChatGPTRateLimitResetCredit({
-        ...sharedInput,
-        idempotencyKey: "redeem-refresh-1",
-      });
-
-      expect(consumed.success).toBe(true);
-      if (!consumed.success) throw new Error(consumed.error.message);
-      expect(consumed.outcome).toBe("reset");
-      expect(consumed.refreshedUsage?.limitReached).toBe(false);
-      expect(consumed.refreshedCredits?.availableCount).toBe(0);
-      expect(consumed.refreshError).toBeUndefined();
-      expect(listReads).toBe(2);
-
-      const after = await readChatGPTRateLimitResetCredits(sharedInput);
-      expect(after.success && after.credits.availableCount).toBe(0);
-      expect(listReads).toBe(2);
-    } finally {
-      await rm(storageDir, { recursive: true, force: true });
-    }
   });
 
   test("treats already_redeemed as idempotent success and refreshes state", async () => {

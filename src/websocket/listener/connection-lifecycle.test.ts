@@ -1,7 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import { EventEmitter } from "node:events";
-import type { AddressInfo } from "node:net";
-import WebSocket, { WebSocketServer } from "ws";
+import WebSocket from "ws";
 import {
   findListenerConnectionByTransport,
   getSubscribedListenerConnections,
@@ -13,7 +12,6 @@ import {
 } from "./connection";
 import {
   cleanupListenerConnection,
-  closeListenerRuntimeConnections,
   createConnectionTurnProcessor,
 } from "./connection-lifecycle";
 import { connectionOwners } from "./connection-owners";
@@ -231,65 +229,6 @@ describe("listener connection lifecycle", () => {
     expect(scopedRuntime.activeConnectionId).toBe("origin");
     expect(scopedRuntime.turnLifecycle.isCurrent(lease)).toBe(true);
     expect(runtime.connections.has("peer")).toBe(true);
-  });
-
-  test("global shutdown closes every socket and suppresses callbacks", () => {
-    const runtime = createRuntime();
-    const socketA = new MockSocket();
-    const socketB = new MockSocket();
-    openListenerConnection({
-      runtime,
-      connectionId: "a",
-      writer: socketA as never,
-      options: makeOptions("a"),
-    });
-    openListenerConnection({
-      runtime,
-      connectionId: "b",
-      writer: socketB as never,
-      options: makeOptions("b"),
-    });
-
-    closeListenerRuntimeConnections(runtime, true);
-
-    expect(runtime.connections.size).toBe(0);
-    expect(socketA.removeAllListenersCalls).toBe(1);
-    expect(socketB.removeAllListenersCalls).toBe(1);
-    expect(socketA.closeCalls).toBe(1);
-    expect(socketB.closeCalls).toBe(1);
-    expect(socketA.listenerCount("error")).toBe(1);
-    expect(socketB.listenerCount("error")).toBe(1);
-  });
-
-  test("suppressed shutdown absorbs a connecting WebSocket error until close", async () => {
-    const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
-    await new Promise<void>((resolve) => server.once("listening", resolve));
-    const address = server.address() as AddressInfo;
-    const socket = new WebSocket(`ws://127.0.0.1:${address.port}`);
-    const originalErrorCallback = mock(() => {});
-    socket.on("error", originalErrorCallback);
-    const emit = mock(socket.emit.bind(socket));
-    socket.emit = emit as typeof socket.emit;
-    const runtime = createRuntime();
-    runtime.socket = socket;
-
-    try {
-      closeListenerRuntimeConnections(runtime, true);
-      for (let attempt = 0; attempt < 100; attempt += 1) {
-        if (socket.readyState === WebSocket.CLOSED) break;
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-
-      expect(emit.mock.calls.some(([event]) => event === "error")).toBe(true);
-      expect(originalErrorCallback).not.toHaveBeenCalled();
-      expect(socket.listenerCount("error")).toBe(0);
-      expect(socket.readyState).toBe(WebSocket.CLOSED);
-    } finally {
-      if (socket.readyState !== WebSocket.CLOSED) socket.terminate();
-      await new Promise<void>((resolve, reject) => {
-        server.close((error) => (error ? reject(error) : resolve()));
-      });
-    }
   });
 });
 

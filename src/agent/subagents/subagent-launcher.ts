@@ -9,10 +9,6 @@ import {
 } from "@/mods/capabilities";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
-import {
-  resolveEntryScriptPath,
-  resolveLettaInvocation,
-} from "@/tools/impl/shell-env";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import {
   readSubagentDepth,
@@ -29,19 +25,6 @@ import { TRANSCRIPT_ROOT_ENV } from "@/utils/transcript-paths";
 import { getActiveRuntime } from "@/websocket/listener/runtime";
 import type { SubagentLaunchProfile, SubagentMemoryScope } from ".";
 import { MEMORY_WORKER_SESSION_ENV } from "./memory-worker-session";
-
-interface ResolveSubagentLauncherOptions {
-  env?: NodeJS.ProcessEnv;
-  argv?: string[];
-  execPath?: string;
-  platform?: NodeJS.Platform;
-  cwd?: string;
-}
-
-interface SubagentLauncher {
-  command: string;
-  args: string[];
-}
 
 export function resolveSubagentWorkingDirectory(
   env: NodeJS.ProcessEnv = process.env,
@@ -80,54 +63,6 @@ export function resolveSubagentWorkingDirectory(
   }
 
   return env.USER_CWD || fallbackCwd;
-}
-
-export function resolveSubagentLauncher(
-  cliArgs: string[],
-  options: ResolveSubagentLauncherOptions = {},
-): SubagentLauncher {
-  const env = options.env ?? process.env;
-  const argv = options.argv ?? process.argv;
-  const execPath = options.execPath ?? process.execPath;
-  const platform = options.platform ?? process.platform;
-  const cwd = options.cwd ?? process.cwd();
-
-  const invocation = resolveLettaInvocation(env, argv, execPath, cwd);
-  if (invocation) {
-    return {
-      command: invocation.command,
-      args: [...invocation.args, ...cliArgs],
-    };
-  }
-
-  const currentScript = argv[1] || "";
-  const resolvedCurrentScript = resolveEntryScriptPath(currentScript, cwd);
-
-  if (currentScript.endsWith(".ts")) {
-    return {
-      command: execPath,
-      args: [resolvedCurrentScript, ...cliArgs],
-    };
-  }
-
-  if (currentScript.endsWith(".js") && platform === "win32") {
-    return {
-      command: execPath,
-      args: [resolvedCurrentScript, ...cliArgs],
-    };
-  }
-
-  if (currentScript.endsWith(".js")) {
-    return {
-      command: resolvedCurrentScript,
-      args: cliArgs,
-    };
-  }
-
-  return {
-    command: "letta",
-    args: cliArgs,
-  };
 }
 
 export interface ComposeSubagentChildEnvOptions {

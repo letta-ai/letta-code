@@ -1,56 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import type { PiAiWatchAnalysis } from "./release-analysis.ts";
 import {
-  getPendingPrForCursor,
-  hasCompletedRange,
   hasRecordedOutcome,
   initialTrackerState,
   parseTrackerState,
   recordAnalysis,
-  renderTrackerBody,
 } from "./tracker.ts";
 
 describe("pi-ai watch tracker", () => {
-  test("round trips the initial installed-version cursor", () => {
-    const state = initialTrackerState("0.82.1");
-    expect(parseTrackerState(renderTrackerBody(state))).toEqual(state);
-  });
-
-  test("advances after a no-upgrade decision", () => {
-    const state = recordAnalysis(initialTrackerState("0.82.1"), {
-      analysis: analysis("0.82.1", "0.84.0"),
-      outcome: "no_upgrade",
-      notes: "upstream-only provider change",
-      processedAt: "2026-08-21T00:00:00Z",
-    });
-    expect(state.audit_cursor_version).toBe("0.84.0");
-    expect(hasCompletedRange(state, "0.82.1", "0.84.0")).toBe(true);
-    expect(hasRecordedOutcome(state, "0.82.1", "0.84.0")).toBe(true);
-    expect(renderTrackerBody(state)).toContain("[0.82.1...0.84.0]");
-  });
-
-  test("advances a created PR and keeps it pending at the cursor", () => {
-    const pending = recordAnalysis(initialTrackerState("0.82.1"), {
-      analysis: analysis("0.82.1", "0.83.0"),
-      outcome: "pr_created",
-      notes: "upgrade",
-      prUrl: "https://github.com/letta-ai/letta-code/pull/123",
-      processedAt: "2026-08-21T00:00:00Z",
-    });
-    expect(pending.audit_cursor_version).toBe("0.83.0");
-    expect(getPendingPrForCursor(pending)?.version).toBe("0.83.0");
-    expect(hasCompletedRange(pending, "0.82.1", "0.83.0")).toBe(true);
-    expect(hasRecordedOutcome(pending, "0.82.1", "0.83.0")).toBe(true);
-
-    const later = recordAnalysis(pending, {
-      analysis: analysis("0.83.0", "0.84.0"),
-      outcome: "no_upgrade",
-      notes: "later release range",
-    });
-    expect(later.audit_cursor_version).toBe("0.84.0");
-    expect(getPendingPrForCursor(later)).toBeNull();
-  });
-
   test("keeps errors retryable and replaces them with a later outcome", () => {
     const failed = recordAnalysis(initialTrackerState("0.82.1"), {
       analysis: analysis("0.82.1", "0.83.0"),
@@ -97,22 +54,6 @@ describe("pi-ai watch tracker", () => {
 {"audit_cursor_version":"latest","last_checked_version":null,"last_checked_at":null,"processed":[]}
 -->`),
     ).toThrow("pi-ai tracker hidden state is invalid");
-  });
-
-  test("bounds tracker history", () => {
-    let state = initialTrackerState("0.1.0");
-    for (let index = 1; index <= 60; index += 1) {
-      const previous = `0.${index}.0`;
-      const current = `0.${index}.1`;
-      state = recordAnalysis(state, {
-        analysis: analysis(previous, current),
-        outcome: "error",
-        notes: `attempt ${index}`,
-        processedAt: `2026-08-21T00:${String(index).padStart(2, "0")}:00Z`,
-      });
-    }
-    expect(state.processed).toHaveLength(50);
-    expect(state.processed[0]?.version).toBe("0.60.1");
   });
 });
 

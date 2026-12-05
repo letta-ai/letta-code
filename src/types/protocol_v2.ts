@@ -496,10 +496,10 @@ export interface SubagentSnapshotToolCall {
   name: string;
   args: string;
 }
-
 export interface SubagentSnapshot extends SubagentProtocol.SubagentEvents {
   subagent_id: string;
   subagent_type: string;
+  launch_tool?: "dispatch";
   description: string;
   prompt?: string;
   status: "pending" | "running" | "completed" | "error";

@@ -153,3 +153,6 @@ dispatch time, not as persistent env vars. Only literal `$NAME` references work
   work, default panel omits URL entirely.
 - Spinner state is host-owned, fed to default panel via options. A user mod at
   `order: 1` runs its own `setInterval` + `panel.update()` to animate.
+
+Use the existing activation or installation flow to verify capability isolation,
+rollback, and stale activation handling. Do not add callback-count tests.

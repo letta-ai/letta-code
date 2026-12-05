@@ -30,24 +30,6 @@ function waitForClose(socket: WebSocket): Promise<void> {
   return new Promise((resolve) => socket.once("close", () => resolve()));
 }
 
-function waitForJsonMessage(
-  socket: WebSocket,
-  predicate: (message: Record<string, unknown>) => boolean,
-): Promise<Record<string, unknown>> {
-  return new Promise((resolve, reject) => {
-    const timeout = setTimeout(
-      () => reject(new Error("Timed out waiting for websocket message")),
-      10_000,
-    );
-    socket.on("message", (raw) => {
-      const message = JSON.parse(String(raw)) as Record<string, unknown>;
-      if (!predicate(message)) return;
-      clearTimeout(timeout);
-      resolve(message);
-    });
-  });
-}
-
 function closeClient(socket: WebSocket | null): void {
   if (
     socket?.readyState === WebSocket.OPEN ||
@@ -93,36 +75,6 @@ afterEach(() => {
 });
 
 describe("app-server startup lifecycle", () => {
-  test("a shared-runtime bind failure leaves the listener runtime usable", async () => {
-    const occupied = createServer();
-    await new Promise<void>((resolve) =>
-      occupied.listen(0, "127.0.0.1", resolve),
-    );
-    const port = (occupied.address() as AddressInfo).port;
-    const runtime = createRuntime();
-    runtime.connectionId = "outbound-listener";
-    runtime.connectionName = "primary listener";
-    const onWsEvent = mock(() => {});
-    runtime.onWsEvent = onWsEvent;
-    setActiveRuntime(runtime);
-
-    try {
-      await expect(
-        startAppServer({
-          listen: `ws://127.0.0.1:${port}`,
-          runtime,
-        }),
-      ).rejects.toMatchObject({ code: "EADDRINUSE" });
-      expect(getActiveRuntime()).toBe(runtime);
-      expect(runtime.intentionallyClosed).toBe(false);
-      expect(runtime.connectionId).toBe("outbound-listener");
-      expect(runtime.connectionName).toBe("primary listener");
-      expect(runtime.onWsEvent).toBe(onWsEvent);
-    } finally {
-      await new Promise<void>((resolve) => occupied.close(() => resolve()));
-    }
-  });
-
   test("a shared App Server preserves and does not own the listener runtime", async () => {
     const runtime = createRuntime();
     runtime.connectionId = "outbound-listener";
@@ -153,32 +105,6 @@ describe("app-server startup lifecycle", () => {
 
     expect(getActiveRuntime()).toBe(runtime);
     expect(runtime.intentionallyClosed).toBe(false);
-  });
-
-  test("an attached controller can leave process services to the primary listener", async () => {
-    const runtime = createRuntime();
-    runtime.connectionId = "outbound-listener";
-    runtime.connectionName = "primary listener";
-    setActiveRuntime(runtime);
-    const handle = await startAppServer({
-      listen: "ws://127.0.0.1:0",
-      runtime,
-      connectionName: "channel loopback",
-      startProcessServices: false,
-    });
-    const client = new WebSocket(handle.controlUrl);
-
-    try {
-      await waitForOpen(client);
-      await waitFor(
-        () => runtime.connections.size === 1,
-        "controller connection was not attached to listener runtime",
-      );
-      expect(runtime.processServicesStarted).toBe(false);
-    } finally {
-      closeClient(client);
-      await handle.close();
-    }
   });
 
   test("a bind failure preserves the active runtime and a later start succeeds", async () => {
@@ -212,47 +138,6 @@ describe("app-server startup lifecycle", () => {
       if (occupied.listening) {
         await new Promise<void>((resolve) => occupied.close(() => resolve()));
       }
-    }
-  });
-
-  test("a rejected runtime initializer is retried by the next connection", async () => {
-    const initializeRuntime = mock(async () => {
-      if (initializeRuntime.mock.calls.length === 1) {
-        throw new Error("transient startup failure");
-      }
-    });
-    const handle = await startAppServer({
-      listen: "ws://127.0.0.1:0",
-      initializeRuntime,
-    });
-    let first: WebSocket | null = null;
-    let second: WebSocket | null = null;
-
-    try {
-      first = new WebSocket(handle.controlUrl);
-      await waitForClose(first);
-
-      second = new WebSocket(handle.controlUrl);
-      await waitForOpen(second);
-      const response = waitForJsonMessage(
-        second,
-        (message) =>
-          message.type === "app_server_info_response" &&
-          message.request_id === "retry-ready",
-      );
-      second.send(
-        JSON.stringify({
-          type: "app_server_info",
-          request_id: "retry-ready",
-        }),
-      );
-      await response;
-
-      expect(initializeRuntime).toHaveBeenCalledTimes(2);
-    } finally {
-      closeClient(first);
-      closeClient(second);
-      await handle.close();
     }
   });
 

@@ -173,12 +173,14 @@ export async function launchSameComputerListenerSubagent(
       }
 
       options.signal?.throwIfAborted();
-      await applySubagentReasoningEffort(
-        backend,
-        agentId,
-        conversationId,
-        env[SUBAGENT_REASONING_EFFORT_ENV],
-      );
+      if (!options.ephemeral) {
+        await applySubagentReasoningEffort(
+          backend,
+          agentId,
+          conversationId,
+          env[SUBAGENT_REASONING_EFFORT_ENV],
+        );
+      }
       const narrowedTools =
         options.allowedTools === "all" ? [] : options.allowedTools;
       const allowedTools = new Set([

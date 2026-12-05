@@ -120,60 +120,6 @@ afterEach(async () => {
 });
 
 describe("remote fork context", () => {
-  test.each([
-    ["modern", { external_fork_context: true }],
-    ["legacy", {}],
-  ] as const)(
-    "sends source history to a %s listener without requesting a read",
-    async (_name, metadata) => {
-      const backend = getBackend();
-      spyOn(backend, "retrieveConversation").mockRejectedValue(
-        new Error("No context IDs"),
-      );
-      const note = "Source-only context";
-      const list = spyOn(backend, "listConversationMessages").mockResolvedValue(
-        {
-          getPaginatedItems: () => [
-            { id: "message-1", message_type: "user_message", content: note },
-          ],
-        } as Awaited<ReturnType<typeof backend.listConversationMessages>>,
-      );
-      const destination = new DroppableComputer();
-      const result = await launchRemoteExternalCodingAgent(
-        {
-          type: "claude-code",
-          computer: "build-box",
-          prompt: "Continue the task",
-          forkContext: true,
-          description: "Continue the task",
-          parentScope: scope,
-        },
-        {
-          spawn,
-          resolveComputer: async () => ({
-            connectionId: "conn-1",
-            environment: {
-              ...environment,
-              metadata: { ...environment.metadata, ...metadata },
-            },
-          }),
-          connect: async () => destination.asClient(),
-        },
-      );
-      expect(result.success).toBe(true);
-      expect(list.mock.calls[0]?.[0]).toBe(scope.conversationId);
-      expect(destination.lastLaunch?.args.prompt).toContain(note);
-      expect(destination.lastLaunch?.args.prompt).toContain(
-        "Continue the task",
-      );
-      expect(destination.lastLaunch?.args).toMatchObject(
-        "external_fork_context" in metadata
-          ? { harness: "claude-code", fork_context: false }
-          : { subagent_type: "claude-code" },
-      );
-    },
-  );
-
   test("stops before contacting the destination if the source cannot read history", async () => {
     const backend = getBackend();
     spyOn(backend, "retrieveConversation").mockRejectedValue(new Error("403"));

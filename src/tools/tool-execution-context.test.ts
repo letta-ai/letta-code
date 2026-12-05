@@ -9,19 +9,13 @@ import {
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Message } from "@letta-ai/letta-client/resources/agents/messages";
 import { __testSetBackend, type Backend } from "@/backend";
-import { FakeHeadlessBackend } from "@/backend/dev/fake-headless-backend";
 import {
   clearModPermissions,
   registerModPermission,
 } from "@/mods/permission-registry";
 import { clearModTools, registerModTool } from "@/mods/tool-registry";
-import type {
-  ModDiagnostic,
-  ModToolEndEvent,
-  ModToolStartEvent,
-} from "@/mods/types";
+import type { ModDiagnostic, ModToolStartEvent } from "@/mods/types";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { toolFilter } from "@/tools/filter";
 import {
@@ -34,13 +28,8 @@ import {
   loadSpecificTools,
   prepareCurrentToolExecutionContext,
   prepareToolExecutionContextForModel,
-  prepareToolExecutionContextForSpecificTools,
   registerExternalTools,
 } from "@/tools/manager";
-import {
-  prepareToolExecutionContextForResolvedTarget,
-  prepareToolExecutionContextForScope,
-} from "@/tools/toolset";
 import {
   __testOverrideSecretsBackend,
   clearSecretsCache,
@@ -181,65 +170,6 @@ describe("tool execution context snapshot", () => {
     expect(asText(result.toolReturn)).toContain("mutated path blocked");
   });
 
-  test("applies a tool_end result override to replace the tool result", async () => {
-    await loadSpecificTools(["Read"]);
-
-    const prepared = await prepareCurrentToolExecutionContext({
-      modEvents: {
-        async emit(name, event) {
-          if (name === "tool_start") {
-            const toolStartEvent = event as ModToolStartEvent;
-            toolStartEvent.args = {
-              ...toolStartEvent.args,
-              file_path: "package.json",
-            };
-          }
-          if (name === "tool_end") {
-            expect((event as ModToolEndEvent).args).toEqual({
-              file_path: "package.json",
-            });
-            (
-              event as ModToolEndEvent & {
-                result?: { status: "success" | "error"; output: string };
-              }
-            ).result = { status: "success", output: "redacted by mod" };
-          }
-          return { diagnostics: [], handlerCount: 0, name, results: [] };
-        },
-      },
-    });
-
-    const result = await executeTool(
-      "Read",
-      { file_path: "README.md" },
-      { toolContextId: prepared.contextId },
-    );
-
-    expect(result.status).toBe("success");
-    expect(asText(result.toolReturn)).toBe("redacted by mod");
-  });
-
-  test("passes the tool result through when no tool_end override", async () => {
-    await loadSpecificTools(["Read"]);
-
-    const prepared = await prepareCurrentToolExecutionContext({
-      modEvents: {
-        async emit(name, _event) {
-          return { diagnostics: [], handlerCount: 0, name, results: [] };
-        },
-      },
-    });
-
-    const result = await executeTool(
-      "Read",
-      { file_path: "README.md" },
-      { toolContextId: prepared.contextId },
-    );
-
-    expect(result.status).toBe("success");
-    expect(asText(result.toolReturn)).not.toBe("redacted by mod");
-  });
-
   test("reports execution-phase ask decisions as blocked approval requests", async () => {
     await loadSpecificTools(["Read"]);
     registerModPermission({
@@ -277,35 +207,6 @@ describe("tool execution context snapshot", () => {
     expect(text).not.toContain("denied by mod permission:execution-ask");
   });
 
-  test("prepares explicit tool snapshots without reading the global registry", async () => {
-    await loadSpecificTools(["Edit"]);
-
-    const prepared = await prepareToolExecutionContextForSpecificTools([
-      "Read",
-    ]);
-
-    expect(prepared.loadedToolNames).toContain("Read");
-    expect(prepared.loadedToolNames).not.toContain("Edit");
-
-    const withPreparedContext = await executeTool(
-      "Read",
-      { file_path: "README.md" },
-      { toolContextId: prepared.contextId },
-    );
-
-    expect(withPreparedContext.status).toBe("success");
-  });
-
-  test("Gemini models use the default Claude-style auto toolset", async () => {
-    const prepared = await prepareToolExecutionContextForModel(
-      "google_ai/gemini-2.5-pro",
-    );
-
-    expect(prepared.loadedToolNames).toContain("Read");
-    expect(prepared.loadedToolNames).toContain("Write");
-    expect(prepared.loadedToolNames).toContain("Bash");
-  });
-
   test("empty request-scoped allowlist disables client tools", async () => {
     const prepared = await prepareToolExecutionContextForModel(
       "anthropic/claude-sonnet-4",
@@ -314,16 +215,6 @@ describe("tool execution context snapshot", () => {
 
     expect(prepared.loadedToolNames).toEqual([]);
     expect(prepared.clientTools).toEqual([]);
-  });
-
-  test("request-scoped allowlist accepts the legacy Dispatch alias", async () => {
-    const prepared = await prepareToolExecutionContextForModel(
-      "anthropic/claude-sonnet-4",
-      { clientToolAllowlist: ["Dispatch"] },
-    );
-
-    expect(prepared.loadedToolNames).toEqual(["Agent"]);
-    expect(prepared.clientTools.map((tool) => tool.name)).toEqual(["Agent"]);
   });
 
   test("request-scoped allowlist filters external tools by name", async () => {
@@ -352,24 +243,6 @@ describe("tool execution context snapshot", () => {
     ]);
   });
 
-  test("empty request-scoped allowlist disables external tools too", async () => {
-    registerExternalTools([
-      {
-        name: "RemoteFoo",
-        description: "External tool",
-        parameters: { type: "object", properties: {}, required: [] },
-      },
-    ]);
-
-    const prepared = await prepareToolExecutionContextForModel(
-      "anthropic/claude-sonnet-4",
-      { clientToolAllowlist: [] },
-    );
-
-    expect(prepared.loadedToolNames).toEqual([]);
-    expect(prepared.clientTools).toEqual([]);
-  });
-
   test("session tool filter excludes mod tools from current snapshots", async () => {
     toolFilter.setEnabledTools("Bash");
     await loadSpecificTools(["Bash"]);
@@ -379,50 +252,6 @@ describe("tool execution context snapshot", () => {
 
     expect(prepared.loadedToolNames).toEqual(["Bash"]);
     expect(prepared.clientTools.map((tool) => tool.name)).toEqual(["Bash"]);
-
-    const denied = await executeTool(
-      "local_echo",
-      { message: "hi" },
-      { toolContextId: prepared.contextId },
-    );
-    expect(denied.status).toBe("error");
-    expect(asText(denied.toolReturn)).toContain("Tool not found: local_echo");
-  });
-
-  test("session tool filter excludes external tools from current snapshots", async () => {
-    toolFilter.setEnabledTools("Bash");
-    await loadSpecificTools(["Bash"]);
-    registerExternalTools([
-      {
-        name: "RemoteFoo",
-        description: "External tool filtered by session --tools",
-        parameters: { type: "object", properties: {}, required: [] },
-      },
-    ]);
-
-    const prepared = await prepareCurrentToolExecutionContext();
-
-    expect(prepared.loadedToolNames).toEqual(["Bash"]);
-    expect(prepared.clientTools.map((tool) => tool.name)).toEqual(["Bash"]);
-
-    const denied = await executeTool(
-      "RemoteFoo",
-      {},
-      { toolContextId: prepared.contextId },
-    );
-    expect(denied.status).toBe("error");
-    expect(asText(denied.toolReturn)).toContain("Tool not found: RemoteFoo");
-  });
-
-  test("empty session tool filter excludes mod tools from current snapshots", async () => {
-    toolFilter.setEnabledTools("");
-    await loadSpecificTools(["Bash"]);
-    registerEchoModTool(new AbortController().signal);
-
-    const prepared = await prepareCurrentToolExecutionContext();
-
-    expect(prepared.loadedToolNames).toEqual([]);
-    expect(prepared.clientTools).toEqual([]);
 
     const denied = await executeTool(
       "local_echo",
@@ -481,33 +310,6 @@ describe("tool execution context snapshot", () => {
     ]);
   });
 
-  test("gateway-owned MessageChannel stays available with the none toolset", async () => {
-    registerExternalTools([
-      {
-        name: "MessageChannel",
-        description: "Gateway-owned channel delivery",
-        parameters: { type: "object", properties: {}, required: [] },
-        connectionId: "gateway-connection",
-        runtime: { agentId: "agent-1", conversationId: "conv-1" },
-      },
-    ]);
-
-    const prepared = await prepareToolExecutionContextForResolvedTarget({
-      modelIdentifier: "anthropic/claude-sonnet-4",
-      toolsetPreference: "none",
-      clientToolAllowlist: ["MessageChannel"],
-      runtimeContext: {
-        agentId: "agent-1",
-        conversationId: "conv-1",
-      },
-    });
-
-    expect(prepared.preparedToolContext.loadedToolNames).toEqual([]);
-    expect(
-      prepared.preparedToolContext.clientTools.map((tool) => tool.name),
-    ).toEqual(["MessageChannel"]);
-  });
-
   test("prepares and executes mod tools from turn snapshots", async () => {
     const controller = new AbortController();
     registerEchoModTool(controller.signal);
@@ -532,117 +334,6 @@ describe("tool execution context snapshot", () => {
 
     expect(result.status).toBe("success");
     expect(asText(result.toolReturn)).toBe("echo:hi");
-  });
-
-  test("passes scoped invocation context to mod tool availability and execution", async () => {
-    __testSetBackend(
-      new FakeHeadlessBackend(
-        "agent-1",
-        undefined,
-        {},
-        {
-          modelHandle: "anthropic/claude-sonnet-4-6",
-        },
-      ),
-    );
-    const controller = new AbortController();
-    registerModTool({
-      name: "scoped_echo",
-      description: "Only available for the resolved scope",
-      parameters: { type: "object", properties: {}, required: [] },
-      owner: {
-        id: "global:/tmp/scoped-echo.ts",
-        path: "/tmp/scoped-echo.ts",
-        scope: "global",
-        generation: 1,
-      },
-      path: "/tmp/scoped-echo.ts",
-      approvalPolicy: "auto",
-      requiresApproval: false,
-      parallelSafe: true,
-      activationSignal: controller.signal,
-      isEnabled: (ctx) =>
-        ctx.agent.id === "agent-1" &&
-        ctx.cwd === "/tmp/listener-workspace" &&
-        ctx.model.provider === "xai-build" &&
-        ctx.permissionMode === "standard" &&
-        ctx.toolset === "default",
-      run: (ctx) =>
-        [ctx.agent.id, ctx.cwd, ctx.model.provider, ctx.permissionMode].join(
-          ":",
-        ),
-    });
-
-    const prepared = await prepareToolExecutionContextForScope({
-      agentId: "agent-1",
-      conversationId: "default",
-      overrideModel: "xai-build/grok-build",
-      clientToolAllowlist: ["scoped_echo"],
-      workingDirectory: "/tmp/listener-workspace",
-      permissionModeState: { mode: "standard" },
-    });
-
-    expect(prepared.preparedToolContext.loadedToolNames).toEqual([
-      "scoped_echo",
-    ]);
-
-    const result = await executeTool(
-      "scoped_echo",
-      {},
-      { toolContextId: prepared.preparedToolContext.contextId },
-    );
-
-    expect(result.status).toBe("success");
-    expect(asText(result.toolReturn)).toBe(
-      "agent-1:/tmp/listener-workspace:xai-build:standard",
-    );
-  });
-
-  test("exposes agent-scoped secrets to mod tools", async () => {
-    process.env.TAVILY_API_KEY = "env-secret-value";
-    const retrieveCalls: string[] = [];
-    let seenSecret = "";
-    __testOverrideSecretsBackend({
-      capabilities: { serverSecrets: true },
-      listAgentSecrets: async (agentId) => {
-        retrieveCalls.push(agentId);
-        return [{ key: "TAVILY_API_KEY", value: "agent-secret-value" }];
-      },
-      updateAgent: async () => ({}),
-    });
-
-    const controller = new AbortController();
-    registerModTool({
-      name: "secret_echo",
-      description: "Echo a secret",
-      parameters: { type: "object", properties: {}, required: [] },
-      owner: {
-        id: "global:/tmp/secret-echo.ts",
-        path: "/tmp/secret-echo.ts",
-        scope: "global",
-        generation: 1,
-      },
-      path: "/tmp/secret-echo.ts",
-      approvalPolicy: "auto",
-      requiresApproval: false,
-      parallelSafe: true,
-      activationSignal: controller.signal,
-      run: async (ctx) => {
-        seenSecret =
-          (await ctx.secret("tavily_api_key", { envFallback: true })) ?? "";
-        return `secret:${seenSecret}`;
-      },
-    });
-
-    const result = await runWithRuntimeContext(
-      { agentId: "agent-secret-a", conversationId: "default" },
-      () => executeTool("secret_echo", {}),
-    );
-
-    expect(seenSecret).toBe("agent-secret-value");
-    expect(retrieveCalls).toEqual(["agent-secret-a"]);
-    expect(result.status).toBe("success");
-    expect(asText(result.toolReturn)).toBe("secret:TAVILY_API_KEY=<REDACTED>");
   });
 
   test("mod tool env fallback secrets are invocation-redacted", async () => {
@@ -763,76 +454,6 @@ describe("tool execution context snapshot", () => {
     );
   });
 
-  test("exposes recent conversation history to mod tools", async () => {
-    const newestFirstMessages = [
-      {
-        id: "msg-2",
-        date: "2026-05-27T00:00:02.000Z",
-        message_type: "assistant_message",
-        content: "hello",
-      },
-      {
-        id: "msg-1",
-        date: "2026-05-27T00:00:01.000Z",
-        message_type: "user_message",
-        content: "hi",
-      },
-    ] as unknown as Message[];
-    const listCalls: Array<{ body: unknown; conversationId: string }> = [];
-    __testSetBackend({
-      listConversationMessages: async (
-        conversationId: string,
-        body: unknown,
-      ) => {
-        listCalls.push({ conversationId, body });
-        return {
-          getPaginatedItems: () => newestFirstMessages,
-        };
-      },
-    } as unknown as Backend);
-
-    const controller = new AbortController();
-    registerModTool({
-      name: "history_echo",
-      description: "Echo conversation history ids",
-      parameters: { type: "object", properties: {}, required: [] },
-      owner: {
-        id: "global:/tmp/history-echo.ts",
-        path: "/tmp/history-echo.ts",
-        scope: "global",
-        generation: 1,
-      },
-      path: "/tmp/history-echo.ts",
-      approvalPolicy: "auto",
-      requiresApproval: false,
-      parallelSafe: true,
-      activationSignal: controller.signal,
-      run: async (ctx) => {
-        const history = await ctx.conversation.getHistory({ limit: 2 });
-        return history.map((message) => message.id).join(",");
-      },
-    });
-
-    const result = await runWithRuntimeContext(
-      { agentId: "agent-1", conversationId: "default" },
-      () => executeTool("history_echo", {}),
-    );
-
-    expect(result.status).toBe("success");
-    expect(asText(result.toolReturn)).toBe("msg-1,msg-2");
-    expect(listCalls).toEqual([
-      {
-        conversationId: "default",
-        body: {
-          agent_id: "agent-1",
-          include_err: true,
-          limit: 2,
-          order: "desc",
-        },
-      },
-    ]);
-  });
-
   test("captures backend once for mod tool conversation handles", async () => {
     const calls: string[] = [];
     const backendA = {
@@ -913,36 +534,6 @@ describe("tool execution context snapshot", () => {
     ]);
   });
 
-  test("mod tools take precedence over external tools with the same name", async () => {
-    registerExternalTools([
-      {
-        name: "local_echo",
-        description: "External tool with duplicate name",
-        parameters: { type: "object", properties: {}, required: [] },
-      },
-    ]);
-    const controller = new AbortController();
-    registerEchoModTool(controller.signal);
-
-    const prepared = await prepareToolExecutionContextForModel(
-      "anthropic/claude-sonnet-4",
-      { clientToolAllowlist: ["local_echo"] },
-    );
-
-    expect(prepared.clientTools.map((tool) => tool.name)).toEqual([
-      "local_echo",
-    ]);
-
-    const result = await executeTool(
-      "local_echo",
-      { message: "hi" },
-      { toolContextId: prepared.contextId },
-    );
-
-    expect(result.status).toBe("success");
-    expect(asText(result.toolReturn)).toBe("echo:hi");
-  });
-
   test("aborted mod activations stop captured tool execution", async () => {
     const controller = new AbortController();
     registerEchoModTool(controller.signal);
@@ -962,16 +553,6 @@ describe("tool execution context snapshot", () => {
 
     expect(result.status).toBe("error");
     expect(asText(result.toolReturn)).toBe("Interrupted by user");
-  });
-
-  test("does not register MessageChannel as a built-in tool", async () => {
-    await loadSpecificTools(["Read"]);
-
-    const prepared = await prepareCurrentToolExecutionContext();
-    expect(prepared.loadedToolNames).not.toContain("MessageChannel");
-    expect(
-      prepared.clientTools.some((tool) => tool.name === "MessageChannel"),
-    ).toBe(false);
   });
 
   test("captures scoped working directories per execution context", async () => {

@@ -1,4 +1,3 @@
-"""Install and exercise a wheel offline, outside the checkout and without Node/npm on PATH."""
 
 import json
 import os

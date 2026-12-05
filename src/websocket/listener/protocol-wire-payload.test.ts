@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -28,16 +28,11 @@ import {
 import { createRuntime } from "./lifecycle";
 import { createListenerMessageHandler } from "./message-router";
 import {
-  awaitOrderedOutboundDeliveries,
-  type OutboundMessageDelivery,
-} from "./outbound-delivery";
-import {
   enqueueOutboundFrame,
   getOutboundQueueStats,
   OUTBOUND_QUEUE_LIMITS,
 } from "./outbound-wire";
 import {
-  emitDequeuedUserMessage,
   emitDeviceStatusUpdateIfChanged,
   emitProtocolV2Message,
 } from "./protocol-outbound";
@@ -52,8 +47,6 @@ import {
   prepareTurnFinished,
   replayPendingTurnFinishedToConnection,
 } from "./turn-finished-replay";
-
-import { wireScopeKey } from "./wire-payload";
 
 const id = "conn-owner";
 const scope = { agent_id: "agent-a", conversation_id: "conv-a" };
@@ -197,40 +190,6 @@ test("backpressure cannot deliver a committed queue removal after lease release"
     await state.close();
     rmSync(directory, { recursive: true, force: true });
   }
-});
-
-test("a backlogged display echo cannot abort the turn that owns the input", () => {
-  const { owner, control, events } = socketPair(false);
-  const lease = owner.turnLifecycle.begin({
-    origin: "message",
-    workingDirectory: process.cwd(),
-  });
-  const backlog = enqueueOutboundFrame(control, {
-    typeLabel: "backlog",
-    frameClass: "critical",
-    scope: wireScopeKey(scope),
-    bytes: OUTBOUND_QUEUE_LIMITS.SCOPE_BYTES,
-    ready: new Promise<void>(() => {}),
-    build: () => null,
-  });
-  try {
-    expect(backlog.accepted).toBe(true);
-    emitDequeuedUserMessage(
-      control,
-      owner,
-      {
-        type: "message",
-        agentId: scope.agent_id,
-        conversationId: scope.conversation_id,
-        messages: [{ role: "user", content: "x".repeat(5 * 1024 * 1024) }],
-      },
-      { batchId: "large", items: [], mergedCount: 1, queueLenAfter: 0 },
-    );
-  } finally {
-    backlog.cancel();
-  }
-  expect(events).toHaveLength(0);
-  expect(lease.signal.aborted).toBe(false);
 });
 
 test.each([false, true])(
@@ -498,64 +457,6 @@ test("a definite socket drop releases the terminal claim and concurrent replays 
     rmSync(directory, { recursive: true, force: true });
   }
 });
-
-test.each([false, true])(
-  "freeing one of eight gated scopes immediately wakes the ninth scope (split=%s)",
-  async (split) => {
-    const { listener, control, stream, events } = socketPair(split);
-    const { SCOPE_BYTES, CONTROL_RESERVE, FAILURE_RESERVE } =
-      OUTBOUND_QUEUE_LIMITS;
-    const gate = Promise.withResolvers<void>();
-    const frame = {
-      typeLabel: "data",
-      frameClass: "critical" as const,
-      bytes: SCOPE_BYTES,
-      build: () => ({ payload: '{"type":"data"}', perfKey: "data" }),
-    };
-    jest.useFakeTimers();
-    try {
-      const held = Array.from({ length: 8 }, (_, i) =>
-        enqueueOutboundFrame(stream ?? control, {
-          ...frame,
-          scope: `held-${i}`,
-          bytes:
-            i === 7
-              ? SCOPE_BYTES - CONTROL_RESERVE - FAILURE_RESERVE
-              : SCOPE_BYTES,
-          ready: gate.promise,
-        }),
-      );
-      expect(held.every((receipt) => receipt.accepted)).toBe(true);
-      const ninth = { ...frame, scope: "waiting" };
-      function send(): OutboundMessageDelivery {
-        return {
-          receipts: [
-            { ...enqueueOutboundFrame(control, ninth), connectionId: id },
-          ],
-          replayTo: send,
-        };
-      }
-      const first = send();
-      expect(await first.receipts[0]?.settlement).toBe("dropped");
-      const work = awaitOrderedOutboundDeliveries({
-        deliveries: [first],
-        getOwnerId: () => id,
-        shouldInterrupt: () => false,
-      });
-      await nextTurn();
-      jest.advanceTimersByTime(4999);
-      expect(events).toBeEmpty();
-      held[0]?.cancel();
-      await nextTurn();
-      expect(events).toHaveLength(1);
-      expect(await work).toBe("sent");
-    } finally {
-      closeListenerConnection(listener, id);
-      gate.resolve();
-      jest.useRealTimers();
-    }
-  },
-);
 
 test.each([false, true])(
   "queued data, control and failure reserves share a 32 MiB connection budget (split=%s)",

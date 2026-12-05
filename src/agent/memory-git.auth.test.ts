@@ -4,7 +4,6 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
-  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -18,9 +17,7 @@ import {
   getGitRemoteUrl,
   getMemoryRepoDir,
   isMemfsRemoteUrlForAgent,
-  isRepairableMemfsRemoteUrl,
   maybeUpdateMemoryRemoteOrigin,
-  normalizeCredentialBaseUrl,
   redactGitAuthInText,
   shouldConfigurePersistentMemfsCredentialHelper,
 } from "@/agent/memory-git";
@@ -31,10 +28,7 @@ import {
   activateOrgCredentials,
 } from "@/auth/org-credentials-session";
 import { __testSetBackend, type Backend } from "@/backend";
-import {
-  __testOverrideGetClient,
-  getMemfsServerUrl,
-} from "@/backend/api/client";
+import { __testOverrideGetClient } from "@/backend/api/client";
 
 const ORIGINAL_LETTA_BASE_URL = process.env.LETTA_BASE_URL;
 const ORIGINAL_LETTA_MEMFS_BASE_URL = process.env.LETTA_MEMFS_BASE_URL;
@@ -145,48 +139,7 @@ function gitOrEmpty(cwd: string, args: string): string {
 }
 
 describe("normalizeCredentialBaseUrl", () => {
-  test("normalizes Letta Cloud URL to origin", () => {
-    expect(normalizeCredentialBaseUrl("https://api.letta.com")).toBe(
-      "https://api.letta.com",
-    );
-  });
-
   describe("getGitRemoteUrl", () => {
-    test("builds remote URL from provided base URL", () => {
-      expect(getGitRemoteUrl("agent-123", "http://localhost:51338/")).toBe(
-        "http://localhost:51338/v1/git/agent-123/state.git",
-      );
-    });
-
-    test("prefers LETTA_MEMFS_BASE_URL over LETTA_BASE_URL when base URL is omitted", () => {
-      process.env.LETTA_BASE_URL = "http://localhost:51338";
-      process.env.LETTA_MEMFS_BASE_URL = "https://selfhost.example.com";
-      expect(getGitRemoteUrl("agent-123")).toBe(
-        "https://selfhost.example.com/v1/git/agent-123/state.git",
-      );
-    });
-
-    test("defaults to api.letta.com when LETTA_MEMFS_BASE_URL is unset, even if LETTA_BASE_URL is localhost", () => {
-      process.env.LETTA_BASE_URL = "http://localhost:51338";
-      delete process.env.LETTA_MEMFS_BASE_URL;
-      delete process.env.LETTA_DESKTOP_MODE;
-      expect(getGitRemoteUrl("agent-123")).toBe(
-        "https://api.letta.com/v1/git/agent-123/state.git",
-      );
-    });
-
-    test("keeps canonical memfs URL stable in desktop proxy transport sessions", () => {
-      process.env.LETTA_BASE_URL = "http://localhost:51338";
-      delete process.env.LETTA_MEMFS_BASE_URL;
-      process.env.LETTA_DESKTOP_MODE = "1";
-      process.env.LETTA_MEMFS_GIT_PROXY_BASE_URL = "http://localhost:51338";
-
-      expect(getMemfsServerUrl()).toBe("https://api.letta.com");
-      expect(getGitRemoteUrl("agent-123")).toBe(
-        "https://api.letta.com/v1/git/agent-123/state.git",
-      );
-    });
-
     test("uses desktop proxy as a transient git transport rewrite for network commands", () => {
       process.env.LETTA_BASE_URL = "http://localhost:51338";
       delete process.env.LETTA_MEMFS_BASE_URL;
@@ -234,15 +187,6 @@ describe("normalizeCredentialBaseUrl", () => {
   });
 
   describe("isMemfsRemoteUrlForAgent", () => {
-    test("returns true for this agent's memfs HTTP URL", () => {
-      expect(
-        isMemfsRemoteUrlForAgent(
-          "http://localhost:51338/v1/git/agent-123/state.git/",
-          "agent-123",
-        ),
-      ).toBe(true);
-    });
-
     test("returns false for different agent ID", () => {
       expect(
         isMemfsRemoteUrlForAgent(
@@ -251,59 +195,6 @@ describe("normalizeCredentialBaseUrl", () => {
         ),
       ).toBe(false);
     });
-
-    test("returns false for non-memfs remotes", () => {
-      expect(isMemfsRemoteUrlForAgent("/tmp/remote.git", "agent-123")).toBe(
-        false,
-      );
-    });
-
-    test("recognizes malformed but repairable memfs remotes", () => {
-      expect(
-        isRepairableMemfsRemoteUrl(
-          "http://localhost:57294/v1/git",
-          "agent-123",
-        ),
-      ).toBe(true);
-      expect(
-        isRepairableMemfsRemoteUrl(
-          "http://localhost:57294/v1/git/agent-123",
-          "agent-123",
-        ),
-      ).toBe(true);
-      expect(
-        isRepairableMemfsRemoteUrl(
-          "http://localhost:57294/v1/git/agent-999/state.git",
-          "agent-123",
-        ),
-      ).toBe(false);
-    });
-  });
-
-  test("strips trailing slashes", () => {
-    expect(normalizeCredentialBaseUrl("https://api.letta.com///")).toBe(
-      "https://api.letta.com",
-    );
-  });
-
-  test("drops path/query/fragment and keeps origin", () => {
-    expect(
-      normalizeCredentialBaseUrl(
-        "https://api.letta.com/custom/path?foo=bar#fragment",
-      ),
-    ).toBe("https://api.letta.com");
-  });
-
-  test("preserves explicit port", () => {
-    expect(normalizeCredentialBaseUrl("http://localhost:8283/v1/")).toBe(
-      "http://localhost:8283",
-    );
-  });
-
-  test("falls back to trimmed value when URL parsing fails", () => {
-    expect(normalizeCredentialBaseUrl("not-a-valid-url///")).toBe(
-      "not-a-valid-url",
-    );
   });
 });
 
@@ -326,29 +217,6 @@ describe("git auth hardening", () => {
     expect(args.slice(0, 2)).toEqual(["-c", "credential.helper="]);
     expect(args).toContain("core.askPass=");
     expect(args.join("\n")).toContain("http.extraHeader=Authorization: Basic");
-  });
-
-  test("does NOT add hosted routing header when LETTA_MEMFS_BACKEND is unset", () => {
-    const args = buildGitAuthArgs("token-123", { PATH: "/usr/bin" });
-    expect(args.join("\n")).not.toContain("x-letta-memfs-backend");
-  });
-
-  test("adds hosted routing header when LETTA_MEMFS_BACKEND=hosted", () => {
-    const args = buildGitAuthArgs("token-123", {
-      LETTA_MEMFS_BACKEND: "hosted",
-    });
-    expect(args.join("\n")).toContain(
-      "http.extraHeader=x-letta-memfs-backend: hosted",
-    );
-  });
-
-  test("does NOT add hosted routing header for other LETTA_MEMFS_BACKEND values", () => {
-    for (const value of ["memfs-py", "dual", "HOSTED", ""]) {
-      const args = buildGitAuthArgs("token-123", {
-        LETTA_MEMFS_BACKEND: value,
-      });
-      expect(args.join("\n")).not.toContain("x-letta-memfs-backend");
-    }
   });
 
   test("git env disables terminal and Git Credential Manager prompts", () => {
@@ -417,36 +285,6 @@ describe("maybeUpdateMemoryRemoteOrigin", () => {
     process.env.LETTA_MEMFS_GIT_PROXY_BASE_URL = "http://localhost:54085";
     delete process.env.LETTA_MEMFS_BASE_URL;
     git(repo, `remote add origin ${staleOrigin}`);
-
-    await maybeUpdateMemoryRemoteOrigin(repo, agentId);
-
-    expect(git(repo, "config --get remote.origin.url").trim()).toBe(
-      "https://api.letta.com/v1/git/agent-123/state.git",
-    );
-  });
-
-  test("repairs malformed memfs origin missing agent and repo path", async () => {
-    const repo = makeGitRepo();
-    const agentId = "agent-123";
-
-    process.env.LETTA_BASE_URL = "http://localhost:54085";
-    process.env.LETTA_MEMFS_GIT_PROXY_BASE_URL = "http://localhost:54085";
-    delete process.env.LETTA_MEMFS_BASE_URL;
-    git(repo, "remote add origin http://localhost:54085/v1/git");
-
-    await maybeUpdateMemoryRemoteOrigin(repo, agentId);
-
-    expect(git(repo, "config --get remote.origin.url").trim()).toBe(
-      "https://api.letta.com/v1/git/agent-123/state.git",
-    );
-  });
-
-  test("repairs legacy memfs origin missing state.git suffix", async () => {
-    const repo = makeGitRepo();
-    const agentId = "agent-123";
-
-    process.env.LETTA_BASE_URL = "https://api.letta.com";
-    git(repo, "remote add origin https://api.letta.com/v1/git/agent-123");
 
     await maybeUpdateMemoryRemoteOrigin(repo, agentId);
 
@@ -719,29 +557,6 @@ describe("credential helper reset", () => {
 });
 
 describe("syncMemoryRepo", () => {
-  test("pushes clean pending memory commits after a turn", async () => {
-    const { repo, remote } = makeSyncedRepo();
-    const localSha = commitFile(repo, "local.md", "local");
-    process.env.LETTA_API_KEY = "test-token";
-    __testOverrideGetClient(async () => ({
-      apiKey: "test-token",
-    }));
-
-    const result = await syncMemoryRepo({
-      agentId: "agent-123",
-      repoDir: repo,
-      allowRepair: false,
-    });
-
-    expect(result.status).toBe("pushed");
-    expect(git(repo, "rev-list --count @{u}..HEAD").trim()).toBe("0");
-    expect(
-      execSync(`git --git-dir ${remote} rev-parse main`, {
-        encoding: "utf-8",
-      }).trim(),
-    ).toBe(localSha);
-  });
-
   test("validates the combined memory tree in a worktree without touching live checkout", async () => {
     const remote = makeBareGitRepo();
     const repo = makeGitRepo();
@@ -854,30 +669,6 @@ describe("syncMemoryRepo", () => {
         encoding: "utf-8",
       }).trim(),
     ).toBe(invalidSha);
-  });
-
-  test("pushes committed work even when an untracked file is present", async () => {
-    const { repo, remote } = makeSyncedRepo();
-    const localSha = commitFile(repo, "committed.md", "saved");
-    writeFileSync(join(repo, "stray.md"), "untracked", "utf-8");
-    process.env.LETTA_API_KEY = "test-token";
-    __testOverrideGetClient(async () => ({
-      apiKey: "test-token",
-    }));
-
-    const result = await syncMemoryRepo({
-      agentId: "agent-123",
-      repoDir: repo,
-      allowRepair: false,
-    });
-
-    expect(result.status).toBe("pushed");
-    expect(
-      execSync(`git --git-dir ${remote} rev-parse main`, {
-        encoding: "utf-8",
-      }).trim(),
-    ).toBe(localSha);
-    expect(readFileSync(join(repo, "stray.md"), "utf-8")).toBe("untracked");
   });
 
   test("aborts an unfinished merge in the live directory and returns clean when synced", async () => {

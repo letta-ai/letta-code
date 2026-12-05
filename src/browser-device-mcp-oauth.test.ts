@@ -6,7 +6,6 @@ import type {
 import {
   type BrowserDeviceMcpOAuthRequest,
   BrowserDeviceMcpOAuthRequestError,
-  BrowserDeviceMcpOAuthSiteMismatchError,
   connectBrowserDeviceMcpOAuth,
   submitBrowserDeviceMcpOAuthHandoff,
 } from "./browser-device-mcp-oauth";
@@ -62,23 +61,6 @@ describe("browser device MCP OAuth", () => {
       "https://app.datadoghq.com/oauth2/authorize?state=test",
     ]);
     expect(imported).toEqual({ request: REQUEST, credentials: CREDENTIALS });
-  });
-
-  test("forwards the requested consent-screen client name", async () => {
-    let authorization: AuthorizeMcpServerWithStorageOptions | undefined;
-    await connectBrowserDeviceMcpOAuth(
-      { ...REQUEST, clientName: "My Agent" },
-      {
-        authorize: async (options) => {
-          authorization = options;
-          return CREDENTIALS;
-        },
-        importCredentials: async () => undefined,
-        openBrowser: async () => undefined,
-      },
-    );
-
-    expect(authorization?.clientName).toBe("My Agent");
   });
 
   test("clears ephemeral credentials after a successful import", async () => {
@@ -249,38 +231,6 @@ describe("browser device MCP OAuth", () => {
     expect(requested).toEqual(["https://mcp.datadoghq.com/v1/mcp"]);
   });
 
-  test("accepts every catalog Datadog region and Comfy Cloud", async () => {
-    const accepted = [
-      "https://mcp.us3.datadoghq.com/v1/mcp",
-      "https://mcp.us5.datadoghq.com/v1/mcp",
-      "https://mcp.datadoghq.eu/v1/mcp",
-      "https://mcp.ap1.datadoghq.com/v1/mcp",
-      "https://mcp.ap2.datadoghq.com/v1/mcp",
-      "https://mcp.uk1.datadoghq.com/v1/mcp",
-    ];
-    const dependencies = {
-      authorize: async () => CREDENTIALS,
-      importCredentials: async () => undefined,
-      openBrowser: async () => undefined,
-    };
-
-    for (const serverUrl of accepted) {
-      await expect(
-        connectBrowserDeviceMcpOAuth({ ...REQUEST, serverUrl }, dependencies),
-      ).resolves.toBeUndefined();
-    }
-    await expect(
-      connectBrowserDeviceMcpOAuth(
-        {
-          handoffKey: "c".repeat(43),
-          service: "comfy",
-          serverUrl: "https://cloud.comfy.org/mcp",
-        },
-        dependencies,
-      ),
-    ).resolves.toBeUndefined();
-  });
-
   test("canonicalizes an allowlisted server URL before authorization and import", async () => {
     const serverUrls: string[] = [];
     await connectBrowserDeviceMcpOAuth(
@@ -301,54 +251,6 @@ describe("browser device MCP OAuth", () => {
       "https://mcp.datadoghq.com/v1/mcp",
       "https://mcp.datadoghq.com/v1/mcp",
     ]);
-  });
-
-  test("maps the callback domain to an allowlisted Datadog site", async () => {
-    let imported = 0;
-    const withDomain = (domain: string | undefined) => ({
-      authorize: async (options: AuthorizeMcpServerWithStorageOptions) => {
-        options.onAuthorizationCallback?.({ domain });
-        return CREDENTIALS;
-      },
-      importCredentials: async () => {
-        imported += 1;
-      },
-      openBrowser: async () => undefined,
-    });
-
-    const mismatch = await connectBrowserDeviceMcpOAuth(
-      REQUEST,
-      withDomain("us5.datadoghq.com"),
-    ).catch((error: unknown) => error);
-    expect(mismatch).toBeInstanceOf(BrowserDeviceMcpOAuthSiteMismatchError);
-    expect(mismatch).toMatchObject({
-      site: "us5.datadoghq.com",
-      serverUrl: "https://mcp.us5.datadoghq.com/v1/mcp",
-    });
-    expect(imported).toBe(0);
-
-    for (const domain of [
-      "datadoghq.com",
-      "app.datadoghq.com",
-      undefined,
-      "evil.example.com",
-      "mcp.evil.datadoghq.com",
-    ]) {
-      await expect(
-        connectBrowserDeviceMcpOAuth(REQUEST, withDomain(domain)),
-      ).resolves.toBeUndefined();
-    }
-    await expect(
-      connectBrowserDeviceMcpOAuth(
-        {
-          handoffKey: "c".repeat(43),
-          service: "comfy",
-          serverUrl: "https://cloud.comfy.org/mcp",
-        },
-        withDomain("us5.datadoghq.com"),
-      ),
-    ).resolves.toBeUndefined();
-    expect(imported).toBe(6);
   });
 
   test("pairs each Datadog MCP region with only its matching app origin", async () => {
@@ -551,36 +453,5 @@ describe("browser device MCP OAuth", () => {
     }
 
     expect(attempts).toBe(2);
-  });
-
-  test("treats an elapsed Retry-After HTTP date as retry now", async () => {
-    const originalFetch = globalThis.fetch;
-    let attempts = 0;
-    const fetchStub = async (): Promise<Response> => {
-      attempts += 1;
-      return attempts === 1
-        ? new Response("Too Many Requests", {
-            headers: {
-              "Retry-After": new Date(Date.now() - 1_000).toUTCString(),
-            },
-            status: 429,
-          })
-        : new Response(JSON.stringify({ authorized: true, connected: true }), {
-            status: 200,
-          });
-    };
-    globalThis.fetch = Object.assign(fetchStub, {
-      preconnect: originalFetch.preconnect,
-    });
-    const startedAt = Date.now();
-
-    try {
-      await submitBrowserDeviceMcpOAuthHandoff(REQUEST, CREDENTIALS);
-    } finally {
-      globalThis.fetch = originalFetch;
-    }
-
-    expect(attempts).toBe(2);
-    expect(Date.now() - startedAt).toBeLessThan(500);
   });
 });

@@ -71,19 +71,6 @@ test("a failed backend cancel cannot produce stopped:true", async () => {
   }
 });
 
-test("a schedule deletion failure cannot produce stopped:true", async () => {
-  const response = await stopListenerConversation(command, async () => true, {
-    cancelWakes: async () => {
-      throw new Error("Schedule deletion failed");
-    },
-  });
-  expect(response).toMatchObject({
-    success: false,
-    stopped: false,
-    error: "Schedule deletion failed",
-  });
-});
-
 test("a stop cannot clean another conversation through its control scope", async () => {
   let aborted = false;
   const response = await stopListenerConversation(

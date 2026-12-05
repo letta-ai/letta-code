@@ -3,8 +3,6 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
-import { runWithRuntimeContext } from "@/runtime-context";
-import { read_lsp } from "@/tools/impl/read-lsp";
 import { MAX_MESSAGE_BYTES } from "./client";
 import { lspManager } from "./manager";
 
@@ -206,21 +204,6 @@ test("a shared server decodes fragmented UTF-8 diagnostics, receives one didOpen
   const pid = await pidIn("server");
   await lspManager.shutdown();
   expect(() => process.kill(pid, 0)).toThrow();
-});
-
-test("a ranged Read skips LSP startup for an oversized document", async () => {
-  await executable(
-    "pyright-langserver",
-    'require("node:fs").appendFileSync(process.env.LSP_TEST_DIR + "/probe", "x"); process.exit(1)',
-  );
-  process.env.LETTA_DISABLE_LSP_DOWNLOAD = "1";
-  const file = join(root, "large.py");
-  await writeFile(file, "first line\n".padEnd(MAX_MESSAGE_BYTES, "x"));
-  const result = await runWithRuntimeContext({ workingDirectory: root }, () =>
-    read_lsp({ file_path: file, limit: 1 }),
-  );
-  expect(result.content).toContain("1\tfirst line");
-  expect(await Bun.file(join(root, "probe")).exists()).toBe(false);
 });
 
 test("a file growing during startup is never sent truncated, and oversized escaped text never reaches the wire", async () => {

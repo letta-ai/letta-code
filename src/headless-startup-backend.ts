@@ -97,7 +97,7 @@ export async function openHeadlessConversation(options: {
     id = conversation.id;
     reason = "new";
   }
-  if (options.isSubagent)
+  if (options.isSubagent && !options.ephemeralConversationId)
     await applySubagentReasoningEffort(
       backend,
       agentId,

@@ -148,3 +148,37 @@ test("module ownership checker rejects forwarding adapter exports", async () => 
   expect(result.exitCode).toBe(1);
   expect(result.output).toContain("forwarding exports hide module ownership");
 });
+
+test("comment checker distinguishes source comments from JSX text, literals, and directives", async () => {
+  createFixtureRoot("code-comments-");
+  if (!fixtureRoot) throw new Error("fixture root not initialized");
+  expect(
+    Bun.spawnSync(["git", "init", "--quiet"], { cwd: fixtureRoot }).exitCode,
+  ).toBe(0);
+  writeFixtureFile(
+    "src/view.tsx",
+    [
+      "/// <reference types='bun' />",
+      "const url = 'https://example.org';",
+      "const literal = `/* // still text */`;",
+      "const matcher = /[/*]+/g;",
+      "const view = <p>// text {/* prose */}{literal}</p>;",
+      "/** prose */",
+      "// @ts-expect-error: fixture",
+      "const value: number = url; // trailing prose",
+    ].join("\n"),
+  );
+  writeFixtureFile(
+    "src/typed.js",
+    "#!/usr/bin/env node\n// @ts-check\n/** @type {number} */\nconst value = 1;\n",
+  );
+  writeFixtureFile(
+    "vendor/example.js",
+    "/*! Copyright 2026 Example */\nexport const value = 1;\n",
+  );
+  const result = await runChecker("check-code-comments.js");
+  expect(result.exitCode).toBe(1);
+  expect(result.output.trim().split("\n")).toEqual(
+    [5, 6, 8].map((line) => `src/view.tsx:${line}: remove prose comment`),
+  );
+});

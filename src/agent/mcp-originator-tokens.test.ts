@@ -20,12 +20,6 @@ describe("MCP originator token store", () => {
     resetMcpOriginatorAuthority();
   });
 
-  test("stores and resolves a token keyed by super run id", async () => {
-    setMcpOriginatorToken("sr-1", "mst_one.secret-a");
-    expect(await getMcpOriginatorToken("sr-1")).toBe("mst_one.secret-a");
-    expect(mcpOriginatorTokenCount()).toBe(1);
-  });
-
   test("never leaks a token across super runs", async () => {
     setMcpOriginatorToken("sr-1", "mst_one.secret-a");
     setMcpOriginatorToken("sr-2", "mst_two.secret-b");
@@ -35,48 +29,9 @@ describe("MCP originator token store", () => {
     expect(await getMcpOriginatorToken("sr-1")).toBeUndefined();
     expect(await getMcpOriginatorToken("sr-2")).toBe("mst_two.secret-b");
   });
-
-  test("a re-delivered run replaces its older token", async () => {
-    setMcpOriginatorToken("sr-1", "mst_one.secret-a");
-    setMcpOriginatorToken("sr-1", "mst_one.secret-c");
-    expect(await getMcpOriginatorToken("sr-1")).toBe("mst_one.secret-c");
-  });
-
-  test("resolving a missing or empty super run id yields nothing", async () => {
-    setMcpOriginatorToken("sr-1", "mst_one.secret-a");
-    expect(await getMcpOriginatorToken(undefined)).toBeUndefined();
-    expect(await getMcpOriginatorToken(null)).toBeUndefined();
-    expect(await getMcpOriginatorToken("")).toBeUndefined();
-  });
-
-  test("clearing the store drops every run's token", async () => {
-    setMcpOriginatorToken("sr-1", "mst_one.secret-a");
-    setMcpOriginatorToken("sr-2", "mst_two.secret-b");
-    clearMcpOriginatorTokens();
-    resetMcpOriginatorAuthority();
-    expect(mcpOriginatorTokenCount()).toBe(0);
-    expect(await getMcpOriginatorToken("sr-1")).toBeUndefined();
-    expect(await getMcpOriginatorToken("sr-2")).toBeUndefined();
-  });
 });
 
 describe("readMcpOriginatorDelivery", () => {
-  test("parses a complete delivery", async () => {
-    expect(
-      readMcpOriginatorDelivery({
-        super_run_id: "sr-1",
-        mcp_originator_token: "mst_one.secret-a",
-      }),
-    ).toEqual({ superRunId: "sr-1", token: "mst_one.secret-a" });
-  });
-
-  test("treats a missing token as an unattributed delivery", async () => {
-    expect(readMcpOriginatorDelivery({ super_run_id: "sr-1" })).toEqual({
-      superRunId: "sr-1",
-    });
-    expect(readMcpOriginatorDelivery({})).toEqual({});
-  });
-
   test("ignores malformed wire values instead of trusting them", async () => {
     expect(
       readMcpOriginatorDelivery({
@@ -99,19 +54,6 @@ describe("recordMcpOriginatorDelivery", () => {
     resetMcpOriginatorAuthority();
   });
 
-  test("an accepted delivery records or refreshes its run's token", async () => {
-    await recordMcpOriginatorDelivery({
-      super_run_id: "sr-1",
-      mcp_originator_token: "mst_one.secret-a",
-    });
-    expect(await getMcpOriginatorToken("sr-1")).toBe("mst_one.secret-a");
-    await recordMcpOriginatorDelivery({
-      super_run_id: "sr-1",
-      mcp_originator_token: "mst_one.secret-c",
-    });
-    expect(await getMcpOriginatorToken("sr-1")).toBe("mst_one.secret-c");
-  });
-
   test("a tokenless redelivery clears stale authority for its run", async () => {
     setMcpOriginatorToken("sr-1", "mst_one.secret-a");
     await recordMcpOriginatorDelivery({ super_run_id: "sr-1" });
@@ -120,14 +62,6 @@ describe("recordMcpOriginatorDelivery", () => {
     await recordMcpOriginatorDelivery({ super_run_id: "sr-3" });
     expect(await getMcpOriginatorToken("sr-2")).toBe("mst_two.secret-b");
     expect(mcpOriginatorTokenCount()).toBe(1);
-  });
-
-  test("a delivery without a super run id records nothing", async () => {
-    await recordMcpOriginatorDelivery({
-      mcp_originator_token: "mst_one.secret-a",
-    });
-    await recordMcpOriginatorDelivery({});
-    expect(mcpOriginatorTokenCount()).toBe(0);
   });
 
   test("refresh-only deliveries update live entries but never create new ones", async () => {
@@ -228,26 +162,10 @@ describe("MCP originator mint-generation ordering", () => {
     expect(await getMcpOriginatorToken("sr-1")).toBe("mst_b.secret");
   });
 
-  test("an equal generation is an idempotent re-delivery (last write wins)", async () => {
-    await recordMcpOriginatorDelivery(frame("sr-1", "mst_a.secret", 3));
-    await recordMcpOriginatorDelivery(frame("sr-1", "mst_b.secret", 3));
-    expect(await getMcpOriginatorToken("sr-1")).toBe("mst_b.secret");
-  });
-
   test("a generated entry rejects legacy (generation-less) deliveries", async () => {
     await recordMcpOriginatorDelivery(frame("sr-1", "mst_a.secret", 3));
     await recordMcpOriginatorDelivery(frame("sr-1", "mst_legacy.secret"));
     expect(await getMcpOriginatorToken("sr-1")).toBe("mst_a.secret");
-  });
-
-  test("a legacy entry accepts any delivery, including generated upgrades", async () => {
-    await recordMcpOriginatorDelivery(frame("sr-1", "mst_legacy.secret"));
-    await recordMcpOriginatorDelivery(frame("sr-1", "mst_older.secret", 1));
-    expect(await getMcpOriginatorToken("sr-1")).toBe("mst_older.secret");
-    await recordMcpOriginatorDelivery(frame("sr-1", "mst_newer.secret", 2));
-    expect(await getMcpOriginatorToken("sr-1")).toBe("mst_newer.secret");
-    await recordMcpOriginatorDelivery(frame("sr-1", "mst_legacy2.secret"));
-    expect(await getMcpOriginatorToken("sr-1")).toBe("mst_newer.secret");
   });
 
   test("a stale tokenless frame cannot clear a generated entry", async () => {

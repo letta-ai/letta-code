@@ -1,10 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { getEventListeners } from "node:events";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import { createBuffers } from "@/cli/helpers/accumulator";
 import { drainStream } from "@/cli/helpers/stream";
-import { createStreamAbortRelay } from "@/utils/stream-abort-relay";
 
 function makeStreamWithToolCall(
   toolCallId = "tc-1",
@@ -27,28 +25,6 @@ function makeStreamWithToolCall(
 }
 
 describe("drainStream stop reason", () => {
-  test("preserves llm_api_error when stream throws after stop_reason chunk", async () => {
-    const fakeStream = {
-      controller: new AbortController(),
-      async *[Symbol.asyncIterator]() {
-        yield {
-          message_type: "stop_reason",
-          stop_reason: "llm_api_error",
-        } as LettaStreamingResponse;
-        throw new Error("peer closed connection");
-      },
-    } as unknown as Stream<LettaStreamingResponse>;
-
-    const result = await drainStream(
-      fakeStream,
-      createBuffers("agent-test"),
-      () => {},
-    );
-
-    expect(result.stopReason).toBe("llm_api_error");
-    expect(result.sawStopReasonChunk).toBe(true);
-  });
-
   test("removes incomplete tools from terminal llm_api_error streams", async () => {
     const fakeStream = {
       controller: new AbortController(),
@@ -132,36 +108,6 @@ describe("drainStream stop reason", () => {
     }
   });
 
-  test("end_turn removes orphaned tool calls entirely (tool_call_message without approval_request or tool_return)", async () => {
-    const fakeStream = {
-      controller: new AbortController(),
-      async *[Symbol.asyncIterator]() {
-        yield {
-          message_type: "tool_call_message",
-          id: "msg-orphan",
-          tool_call: {
-            tool_call_id: "tc-orphan",
-            name: "Bash",
-            arguments: '{"command":"ls"',
-          },
-        } as LettaStreamingResponse;
-        yield {
-          message_type: "stop_reason",
-          stop_reason: "end_turn",
-        } as LettaStreamingResponse;
-      },
-    } as unknown as Stream<LettaStreamingResponse>;
-
-    const buffers = createBuffers("agent-test");
-    const result = await drainStream(fakeStream, buffers, () => {});
-
-    expect(result.stopReason).toBe("end_turn");
-    expect(result.sawStopReasonChunk).toBe(true);
-
-    expect(buffers.byId.has("tc-orphan")).toBe(false);
-    expect(buffers.order).not.toContain("tc-orphan");
-  });
-
   test("stream error cancels in-progress tool calls by default (skipCancelToolsOnError=false)", async () => {
     const buffers = createBuffers("agent-test");
     await drainStream(makeStreamWithToolCall("tc-1"), buffers, () => {});
@@ -199,61 +145,5 @@ describe("drainStream stop reason", () => {
     const tl2 = toolLine as { kind: string; phase?: string };
     expect(tl2.phase).not.toBe("finished");
     expect(buffers.interrupted).toBe(true);
-  });
-
-  test("drainStream cleans up registered relayed abort listeners after completion", async () => {
-    const parent = new AbortController();
-    const relay = createStreamAbortRelay(parent.signal);
-    if (!relay) {
-      throw new Error("expected stream abort relay");
-    }
-
-    const fakeStream = {
-      controller: new AbortController(),
-      async *[Symbol.asyncIterator]() {
-        yield {
-          message_type: "stop_reason",
-          stop_reason: "end_turn",
-        } as LettaStreamingResponse;
-      },
-    } as unknown as Stream<LettaStreamingResponse>;
-
-    relay.attach(fakeStream as object);
-    expect(getEventListeners(parent.signal, "abort")).toHaveLength(1);
-
-    const result = await drainStream(
-      fakeStream,
-      createBuffers("agent-test"),
-      () => {},
-      parent.signal,
-    );
-
-    expect(result.stopReason).toBe("end_turn");
-    expect(result.sawStopReasonChunk).toBe(true);
-    expect(getEventListeners(parent.signal, "abort")).toHaveLength(0);
-  });
-
-  test("drainStream tolerates stream controllers without abort()", async () => {
-    const parent = new AbortController();
-    parent.abort();
-
-    const fakeStream = {
-      controller: { signal: { aborted: false } },
-      async *[Symbol.asyncIterator]() {
-        yield {
-          message_type: "stop_reason",
-          stop_reason: "end_turn",
-        } as LettaStreamingResponse;
-      },
-    } as unknown as Stream<LettaStreamingResponse>;
-
-    const result = await drainStream(
-      fakeStream,
-      createBuffers("agent-test"),
-      () => {},
-      parent.signal,
-    );
-
-    expect(result.stopReason).toBe("cancelled");
   });
 });

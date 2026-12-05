@@ -1,4 +1,3 @@
-/** Only connection credentials and the opaque parent capability enter a relay. */
 export const MCP_RELAY_ENV_NAMES = [
   "LETTA_API_KEY",
   "LETTA_BASE_URL",

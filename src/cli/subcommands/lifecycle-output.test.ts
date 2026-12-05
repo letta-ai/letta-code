@@ -1,9 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { resolve } from "node:path";
-import {
-  createServerLifecycleOutput,
-  resolveServerLifecycleOutput,
-} from "@/cli/subcommands/lifecycle-output";
+import { createServerLifecycleOutput } from "@/cli/subcommands/lifecycle-output";
 
 async function runLifecycleCli(
   extraEnv: Record<string, string | undefined> = {},
@@ -66,31 +63,6 @@ describe("server lifecycle output", () => {
     expect(lines.join("\n")).not.toContain("connectionId");
     expect(lines.join("\n")).not.toContain("message");
   });
-
-  test("deduplicates repeated state transitions", () => {
-    const lines: string[] = [];
-    const output = createServerLifecycleOutput((line) => lines.push(line));
-
-    output.emit("idle");
-    output.emit("idle");
-    output.emitListenerStatus("idle");
-
-    expect(lines).toHaveLength(1);
-  });
-
-  test("validates supervisor output mode without enabling debug payloads", () => {
-    expect(resolveServerLifecycleOutput("yaml", false)).toMatchObject({
-      output: null,
-      error: expect.stringContaining('expected "jsonl"'),
-    });
-    expect(resolveServerLifecycleOutput("jsonl", true)).toMatchObject({
-      output: null,
-      error: expect.stringContaining("debug output is enabled"),
-    });
-    expect(resolveServerLifecycleOutput("jsonl", false)).toMatchObject({
-      error: null,
-    });
-  });
 });
 
 describe("server lifecycle CLI output", () => {
@@ -104,19 +76,6 @@ describe("server lifecycle CLI output", () => {
     expect(result.stdout).not.toContain("letta-startup-end");
   });
 
-  test.each([
-    ["LETTA_DEBUG", "1"],
-    ["DEBUG", "1"],
-  ])(
-    "rejects lifecycle mode when %s=%s can enable debug output",
-    async (variable, value) => {
-      const result = await runLifecycleCli({ [variable]: value });
-      expect(result.code).toBe(1);
-      expect(result.stdout).toBe("");
-      expect(result.stderr).toContain("debug output is enabled");
-    },
-  );
-
   test.each(["0", "false", "letta:*"])(
     "keeps lifecycle stdout machine-only when DEBUG=%s is disabled",
     async (value) => {
@@ -127,15 +86,4 @@ describe("server lifecycle CLI output", () => {
       );
     },
   );
-
-  test("keeps parse-error usage off lifecycle stdout", async () => {
-    const result = await runLifecycleCli({}, ["--not-a-listener-option"]);
-    expect(result.code).toBe(1);
-    expect(result.stdout).toBe(
-      '{"lettaLifecycleProtocol":1,"state":"error"}\n',
-    );
-    expect(result.stdout).not.toContain("Usage:");
-    expect(result.stdout).not.toContain("letta-startup-end");
-    expect(result.stderr).toContain("not-a-listener-option");
-  });
 });

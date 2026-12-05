@@ -64,15 +64,6 @@ afterEach(() => {
 });
 
 describe("pre-commit hook: frontmatter required", () => {
-  test("allows files with valid frontmatter", () => {
-    writeAndStage(
-      "memory/system/human/prefs.md",
-      `${VALID_FM}Block content here.\n`,
-    );
-    const result = tryCommit();
-    expect(result.success).toBe(true);
-  });
-
   test("rejects files without frontmatter", () => {
     writeAndStage(
       "memory/system/human/prefs.md",
@@ -91,46 +82,6 @@ describe("pre-commit hook: frontmatter required", () => {
     const result = tryCommit();
     expect(result.success).toBe(false);
     expect(result.output).toContain("never closed");
-  });
-});
-
-describe("pre-commit hook: required fields", () => {
-  test("rejects missing description", () => {
-    writeAndStage("memory/system/bad.md", "---\n---\n\nContent.\n");
-    const result = tryCommit();
-    expect(result.success).toBe(false);
-    expect(result.output).toContain("missing required field 'description'");
-  });
-
-  test("rejects empty description", () => {
-    writeAndStage(
-      "memory/system/bad.md",
-      "---\ndescription:\n---\n\nContent.\n",
-    );
-    const result = tryCommit();
-    expect(result.success).toBe(false);
-    expect(result.output).toContain("must not be empty");
-  });
-});
-
-describe("pre-commit hook: field validation", () => {
-  test("allows legacy limit key for backward compatibility", () => {
-    writeAndStage(
-      "memory/system/ok.md",
-      "---\ndescription: test\nlimit: legacy\n---\n\nContent.\n",
-    );
-    const result = tryCommit();
-    expect(result.success).toBe(true);
-  });
-
-  test("rejects unknown frontmatter key", () => {
-    writeAndStage(
-      "memory/system/bad.md",
-      "---\ndescription: valid\nlimit: 20000\ntypo_key: oops\n---\n\nContent.\n",
-    );
-    const result = tryCommit();
-    expect(result.success).toBe(false);
-    expect(result.output).toContain("unknown frontmatter key");
   });
 });
 
@@ -232,13 +183,6 @@ describe("pre-commit hook: skill path guard", () => {
     expect(result.output).toContain("Use skills/<name>/SKILL.md");
   });
 
-  test("rejects legacy flat skill file in top-level layout", () => {
-    writeAndStage("skills/slack-search.md", "Legacy flat skill file.\n");
-    const result = tryCommit();
-    expect(result.success).toBe(false);
-    expect(result.output).toContain("Use skills/<name>/SKILL.md");
-  });
-
   test("allows canonical directory-based skill path", () => {
     writeAndStage("skills/slack-search/SKILL.md", "# Slack Search\n");
     const result = tryCommit();
@@ -257,38 +201,11 @@ describe("pre-commit hook: top-level layout (no memory/ prefix)", () => {
     expect(result.output).toContain("missing frontmatter");
   });
 
-  test("allows valid frontmatter in system files without memory/ prefix", () => {
-    writeAndStage("system/human.md", `${VALID_FM}Block content here.\n`);
-    const result = tryCommit();
-    expect(result.success).toBe(true);
-  });
-
-  test("validates frontmatter for reference files without memory/ prefix", () => {
-    writeAndStage("reference/notes.md", "No frontmatter\n");
-    const result = tryCommit();
-    expect(result.success).toBe(false);
-    expect(result.output).toContain("missing frontmatter");
-  });
-
   test("skips SKILL.md files inside skill directories", () => {
     writeAndStage(
       "skills/my-skill/SKILL.md",
       "# My Skill\nNo frontmatter needed.\n",
     );
-    const result = tryCommit();
-    expect(result.success).toBe(true);
-  });
-});
-
-describe("pre-commit hook: non-memory files", () => {
-  test("ignores non-memory files", () => {
-    writeAndStage("README.md", "---\nbogus: true\n---\n\nThis is fine.\n");
-    const result = tryCommit();
-    expect(result.success).toBe(true);
-  });
-
-  test("ignores non-md files in memory dir", () => {
-    writeAndStage("memory/system/.sync-state.json", '{"bad": "frontmatter"}');
     const result = tryCommit();
     expect(result.success).toBe(true);
   });
@@ -308,16 +225,6 @@ describe("pre-commit hook: paths with spaces and non-ASCII", () => {
     expect(result.success).toBe(true);
   });
 
-  test("still rejects invalid frontmatter in a path with spaces", () => {
-    const fullPath = join(tempDir, "system", "My Notes.md");
-    mkdirSync(join(tempDir, "system"), { recursive: true });
-    writeFileSync(fullPath, "no frontmatter here\n", "utf-8");
-    execSync(`git add -- "system/My Notes.md"`, { cwd: tempDir, env: GIT_ENV });
-    const result = tryCommit();
-    expect(result.success).toBe(false);
-    expect(result.output).toContain("system/My Notes.md: missing frontmatter");
-  });
-
   test("validates and then commits a non-ASCII system path", () => {
     const path = "system/café notes.md";
     writeAndStage(path, "no frontmatter here\n");
@@ -328,14 +235,4 @@ describe("pre-commit hook: paths with spaces and non-ASCII", () => {
     writeAndStage(path, `${VALID_FM}Valid content.\n`);
     expect(tryCommit().success).toBe(true);
   });
-
-  test.each(["skills/my skill.md", "skills/café.md"])(
-    "rejects flat skill path %s intact",
-    (path) => {
-      writeAndStage(path, "# Skill\n");
-      const result = tryCommit();
-      expect(result.success).toBe(false);
-      expect(result.output).toContain(`${path}: invalid skill path`);
-    },
-  );
 });

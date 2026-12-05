@@ -53,12 +53,12 @@ The analysis uses each npm artifact's `gitHead` as the published source revision
 Narrow based on the actual diff, but start with:
 
 - dependency/build: `package.json`, `bun.lock`, `bun.nix`, `build.js`, `src/standalone-entry.ts`
-- provider catalogs/defaults: `src/backend/dev/pi-provider-registry.ts`, `src/providers/byok-providers.ts`, `src/providers/local-pi-provider-catalog.test.ts`
+- provider catalogs/defaults: `src/backend/dev/pi-provider-registry.ts`, `src/providers/byok-providers.ts`
 - runtime/model collection: `src/backend/dev/pi-models-runtime.ts`, `src/backend/dev/pi-model-factory.ts`, `src/backend/dev/pi-api-streams.ts`
 - dynamic providers: `src/backend/dev/pi-local-endpoint-provider.ts`, `src/backend/dev/pi-mod-provider.ts`, adjacent `pi-*-provider.ts` implementations
 - auth/OAuth/credentials: `src/backend/dev/pi-oauth.ts`, `src/backend/local/local-pi-credential-store.ts`, `src/backend/local/local-provider-auth-store.ts`, connect command paths
 - streaming/messages/compaction: `src/backend/dev/pi-stream-adapter.ts`, `src/backend/local/local-message.ts`, `src/backend/local/local-message-projection.ts`, `src/backend/local/local-stream-chunks.ts`, `src/backend/local/compaction.ts`
-- test utilities and contract fixtures: `src/test-utils/pi-refresh-context.ts` and adjacent pi-ai tests
+- provider catalog and credential isolation checks: `src/backend/dev/pi-models-runtime.test.ts`
 
 When the upstream provider inventory changes, the local catalog coverage tests should prove that each provider/default is either supported or intentionally excluded. When a public contract changes, test both successful behavior and cancellation/failure semantics, not only TypeScript compilation.
 

@@ -814,8 +814,6 @@ export async function handleApprovalStop(params: {
       consumedQueuedTurn &&
       runtime.listener.acceptedInputDispositionLedger?.journal
     ) {
-      // Repair completed its own approval request. Dispatch the steering
-      // messages under their own OTID before completing those inputs.
       const steering = ensureTurnInputMessageOtids(
         nextInputWithSkillContent.filter((message) => "content" in message),
       );
