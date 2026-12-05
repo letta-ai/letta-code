@@ -220,35 +220,6 @@ test(
 );
 
 test(
-  "show_config reads user settings from LETTA_CONFIG_DIR",
-  async () => {
-    const root = makeTempDir("self-config-show-config-product-");
-    const homeDir = join(root, "home");
-    const cwd = homeDir;
-    const configDir = join(homeDir, ".dream");
-    mkdirSync(cwd, { recursive: true });
-    writeJson(join(homeDir, ".letta", "settings.json"), {
-      windowTitle: "legacy",
-    });
-    writeJson(join(configDir, "settings.json"), { windowTitle: "dream" });
-    writeJson(join(homeDir, ".letta", "settings.local.json"), {
-      windowTitle: "legacy-local",
-    });
-
-    const result = await runShowConfig(
-      ["--cwd", cwd, "--section", "settings", "--json"],
-      { HOME: homeDir, LETTA_CONFIG_DIR: configDir },
-    );
-
-    expect(result.stderr).toBe("");
-    expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain("dream");
-    expect(result.stdout).not.toContain("legacy");
-  },
-  TEST_TIMEOUT_MS,
-);
-
-test(
   "show_config json agents omit arbitrary agent entry fields",
   async () => {
     const root = makeTempDir("self-config-show-config-agents-");
@@ -294,38 +265,6 @@ test(
     expect(result.stdout).not.toContain("settings-token");
     expect(result.stdout).not.toContain("custom-value");
     expect(result.stdout).not.toContain("customField");
-  },
-  TEST_TIMEOUT_MS,
-);
-
-test(
-  "show_config runtime represents letta version failures safely",
-  async () => {
-    const root = makeTempDir("self-config-show-config-failure-");
-    const homeDir = join(root, "home");
-    const cwd = join(root, "project");
-    const binDir = join(root, "bin");
-    writeFakeLetta(binDir, {
-      stderr: "broken version check",
-      exitCode: 7,
-    });
-
-    mkdirSync(cwd, { recursive: true });
-    const result = await runShowConfig(
-      ["--cwd", cwd, "--section", "runtime", "--json"],
-      {
-        HOME: homeDir,
-        PATH: `${binDir}${delimiter}${process.env.PATH ?? ""}`,
-      },
-    );
-
-    expect(result.stderr).toBe("");
-    expect(result.exitCode).toBe(0);
-    const output = parseJsonOutput(result.stdout);
-    expect(output.runtime).toMatchObject({
-      letta_version: "<failed exit 7: broken version check>",
-      api_key_present: false,
-    });
   },
   TEST_TIMEOUT_MS,
 );

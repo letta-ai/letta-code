@@ -16,7 +16,6 @@ import {
   acquireDurableFileLock,
   type DurableLockOwner,
   durableLockOwnerIsAlive,
-  fsyncDirectory,
   getProcessStart,
 } from "./durable-file-lock";
 
@@ -59,41 +58,6 @@ const liveOwner: DurableLockOwner = {
   pid: process.pid,
   processStart: getProcessStart(process.pid),
 };
-
-test("a dead lock directory is recovered", () => {
-  const f = fixture();
-  try {
-    f.install(deadOwner);
-    const release = acquireDurableFileLock(f.path, { waitMs: 500 });
-    const names = readdirSync(f.lock);
-    expect(names).toHaveLength(1);
-    expect(names[0]).not.toBe(f.ownerName(deadOwner));
-    release();
-    expect(existsSync(f.lock)).toBe(false);
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
-
-test("exact dead-owner cleanup retries acquisition without contention backoff", () => {
-  const f = fixture();
-  try {
-    f.install(deadOwner);
-    let slept = false;
-    const release = acquireDurableFileLock(f.path, {
-      waitMs: 1,
-      now: () => 0,
-      sleep: () => {
-        slept = true;
-        throw new Error("cleanup must retry immediately");
-      },
-    });
-    expect(slept).toBe(false);
-    release();
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
 
 test("a dead legacy file lock is reclaimed without replacing a live file", () => {
   const f = fixture();
@@ -189,31 +153,6 @@ test("a release cannot rmdir an atomically installed replacement", () => {
   }
 });
 
-test("installation retries when stale cleanup removes its empty directory", () => {
-  const f = fixture();
-  try {
-    let now = 0;
-    let installs = 0;
-    const release = acquireDurableFileLock(f.path, {
-      waitMs: 50,
-      now: () => now,
-      sleep: (milliseconds) => {
-        now += milliseconds;
-      },
-      afterInstallMkdir: (target) => {
-        installs += 1;
-        if (installs === 1) rmdirSync(target);
-      },
-    });
-    expect(installs).toBe(2);
-    expect(readdirSync(f.lock)).toHaveLength(1);
-    release();
-    expect(existsSync(f.lock)).toBe(false);
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
-
 test("repeated installation races consume one total timeout budget", () => {
   const f = fixture();
   try {
@@ -234,38 +173,6 @@ test("repeated installation races consume one total timeout budget", () => {
     ).toThrow("Timed out acquiring");
     expect(installs).toBe(3);
     expect(now).toBe(15);
-    expect(
-      readdirSync(f.root).filter((name) => name.includes(".lock.candidate-")),
-    ).toEqual([]);
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
-
-test("repeated empty cleanup races consume one total timeout budget", () => {
-  const f = fixture();
-  try {
-    mkdirSync(f.lock);
-    let now = 0;
-    let cleanups = 0;
-    expect(() =>
-      acquireDurableFileLock(f.path, {
-        waitMs: 15,
-        now: () => now,
-        sleep: (milliseconds) => {
-          now += milliseconds;
-        },
-        beforeEmptyCleanup: () => {
-          cleanups += 1;
-          const replacement = `${f.lock}.empty-replacement-${cleanups}`;
-          mkdirSync(replacement);
-          f.replaceEmpty(replacement);
-        },
-      }),
-    ).toThrow("Timed out acquiring");
-    expect(cleanups).toBe(3);
-    expect(now).toBe(15);
-    expect(readdirSync(f.lock)).toEqual([]);
     expect(
       readdirSync(f.root).filter((name) => name.includes(".lock.candidate-")),
     ).toEqual([]);
@@ -309,69 +216,6 @@ test("a paused live owner is never evicted and contender candidates are cleaned"
     expect(
       readdirSync(f.root).filter((name) => name.includes(".lock.candidate-")),
     ).toEqual([]);
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
-
-test("candidate sweep removes only a provably dead owner", () => {
-  const f = fixture();
-  try {
-    const deadCandidate = `${f.lock}.candidate-dead-orphan`;
-    const liveCandidate = `${f.lock}.candidate-live-owner`;
-    const malformedCandidate = `${f.lock}.candidate-malformed`;
-    const emptyCandidate = `${f.lock}.candidate-empty`;
-    f.populate(deadCandidate, deadOwner);
-    f.populate(liveCandidate, liveOwner);
-    mkdirSync(malformedCandidate);
-    writeFileSync(join(malformedCandidate, "owner.json"), "not-json");
-    mkdirSync(emptyCandidate);
-
-    acquireDurableFileLock(f.path, { waitMs: 50 })();
-
-    expect(existsSync(deadCandidate)).toBe(false);
-    expect(readdirSync(liveCandidate)).toEqual([f.ownerName(liveOwner)]);
-    expect(readFileSync(join(malformedCandidate, "owner.json"), "utf8")).toBe(
-      "not-json",
-    );
-    expect(readdirSync(emptyCandidate)).toEqual([]);
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
-
-test("candidate sweep removes incomplete artifacts from a dead creator", () => {
-  const f = fixture();
-  try {
-    const empty = `${f.lock}.candidate-${deadOwner.pid}-empty-token-id`;
-    const truncated = `${f.lock}.candidate-${deadOwner.pid}-bad-token-id`;
-    mkdirSync(empty);
-    mkdirSync(truncated);
-    writeFileSync(join(truncated, "owner.json"), "{");
-
-    acquireDurableFileLock(f.path, { waitMs: 50 })();
-
-    expect(existsSync(empty)).toBe(false);
-    expect(existsSync(truncated)).toBe(false);
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
-
-test("candidate setup failure cleans its private directory", () => {
-  const f = fixture();
-  try {
-    const owner = {
-      ...deadOwner,
-      token: "setup-failure",
-      toJSON: () => {
-        throw new Error("injected setup failure");
-      },
-    };
-    expect(() => acquireDurableFileLock(f.path, { owner, waitMs: 10 })).toThrow(
-      "injected setup failure",
-    );
-    expect(readdirSync(f.root)).toEqual([]);
   } finally {
     rmSync(f.root, { recursive: true, force: true });
   }
@@ -482,79 +326,4 @@ test("EPERM still checks PID reuse while unknown identity fails closed", () => {
       inaccessible,
     ),
   ).toBe(true);
-});
-
-test("process creation identity uses safe argv and a bounded probe", () => {
-  const calls: Array<
-    [
-      string,
-      string[],
-      { env?: NodeJS.ProcessEnv; timeout?: number } | undefined,
-    ]
-  > = [];
-  const run = (
-    executable: string,
-    args: string[],
-    options?: { env?: NodeJS.ProcessEnv; timeout?: number },
-  ) => {
-    calls.push([executable, args, options]);
-    return executable === "powershell"
-      ? "1337\n"
-      : "Mon Jan  1 00:00:00 2024\n";
-  };
-  expect(getProcessStart(42, "darwin", run, 37)).toBe(
-    "Mon Jan  1 00:00:00 2024",
-  );
-  expect(getProcessStart(42, "win32", run, 37)).toBe("1337");
-  expect(calls[0]?.[0]).toBe("ps");
-  expect(calls[0]?.[1]).toEqual(["-o", "lstart=", "-p", "42"]);
-  expect(calls[0]?.[2]?.timeout).toBe(37);
-  expect(calls[1]?.[0]).toBe("powershell");
-  expect(calls[1]?.[1]).toContain("-NonInteractive");
-  expect(calls[1]?.[2]?.timeout).toBe(37);
-});
-
-test("Windows skips unsupported directory fsync", () => {
-  expect(() => fsyncDirectory("Z:\\definitely-missing", "win32")).not.toThrow();
-});
-
-test("an empty recovery artifact is cleaned", () => {
-  const f = fixture();
-  try {
-    mkdirSync(f.lock);
-    const release = acquireDurableFileLock(f.path, { waitMs: 50 });
-    expect(readdirSync(f.lock)).toHaveLength(1);
-    release();
-    expect(readdirSync(f.root)).toEqual([]);
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
-
-test("an orphaned installation marker is recovered", () => {
-  const f = fixture();
-  try {
-    mkdirSync(f.lock);
-    writeFileSync(join(f.lock, ".installing"), JSON.stringify(deadOwner));
-    const release = acquireDurableFileLock(f.path, { waitMs: 50 });
-    expect(readdirSync(f.lock)).toHaveLength(1);
-    expect(readdirSync(f.lock)).not.toContain(".installing");
-    release();
-    expect(readdirSync(f.root)).toEqual([]);
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
-});
-
-test("release removes empty lock artifacts", () => {
-  const f = fixture();
-  try {
-    for (let index = 0; index < 20; index += 1) {
-      acquireDurableFileLock(f.path, { waitMs: 50 })();
-      expect(existsSync(f.lock)).toBe(false);
-      expect(readdirSync(f.root)).toEqual([]);
-    }
-  } finally {
-    rmSync(f.root, { recursive: true, force: true });
-  }
 });

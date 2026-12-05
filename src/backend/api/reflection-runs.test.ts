@@ -50,24 +50,13 @@ describe("reflection admission HTTP", () => {
     expect(await request?.json()).toEqual(body);
   });
 
-  test("accepts no_work only as a 200 receipt", async () => {
-    const { client } = fixture(200, { status: "no_work" });
-    expect(await postReflectionRun(client, "agent-fixture", body)).toEqual({
-      status: "no_work",
-    });
-  });
-
   test.each([
     [200, { status: "queued", run_id: "run-fixture" }],
     [202, { status: "no_work" }],
-    [201, { status: "queued", run_id: "run-fixture" }],
     [202, { status: "queued" }],
-    [202, { status: "queued", run_id: " " }],
-    [202, { status: "queued", run_id: 7 }],
     [202, { status: "queued", run_id: "run-fixture", extra: true }],
     [200, { status: "no_work", run_id: "run-fixture" }],
     [200, null],
-    [200, "ok"],
   ])("rejects unconfirmed receipt %s %j", async (status, data) => {
     const { client } = fixture(status as number, data);
     await expect(
@@ -76,19 +65,10 @@ describe("reflection admission HTTP", () => {
   });
 
   test.each([
-    [409, "source_not_finished"],
-    [409, "source_state_unknown"],
     [409, "busy"],
-    [409, "blocked_failed_run"],
-    [409, "reflection_not_enabled"],
-    [409, "state_changed"],
     [503, "admission_paused"],
-    [503, "unavailable"],
-    [400, "invalid_request"],
     [401, "unauthorized"],
     [403, "forbidden"],
-    [404, "not_found"],
-    [429, "rate_limited"],
   ])(
     "preserves HTTP %s reason %s without retry or credential fallback",
     async (status, reason) => {

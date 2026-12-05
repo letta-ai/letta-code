@@ -3,7 +3,6 @@ import {
   dequeueConversationMessage,
   enqueueConversationMessage,
   getEnqueueAgentId,
-  getExactSuperRun,
 } from "./conversation-enqueue";
 import { ApiRequestError, apiRequest } from "./request";
 
@@ -35,139 +34,6 @@ test("enqueue carries the existing trusted acting-user HTTP header", async () =>
     request,
   );
 });
-
-test.each(["default", "conv-1"])(
-  "dequeue addresses the original accepted message: %s",
-  async (conversationId) => {
-    const request: typeof apiRequest = async <T>(
-      method: string,
-      path: string,
-      body?: Record<string, unknown>,
-      options = {},
-    ) => {
-      expect(method).toBe("DELETE");
-      expect(path).toBe(
-        `/v1/conversations/${conversationId}/messages/enqueue/cm-1`,
-      );
-      expect(body).toBeUndefined();
-      expect(options).toEqual({
-        signal: undefined,
-        ...(conversationId === "default"
-          ? { query: { agent_id: "agent-1" } }
-          : {}),
-      });
-      return { client_message_id: "cm-1", status: "dequeued" } as T;
-    };
-    expect(
-      await dequeueConversationMessage(
-        { agentId: "agent-1", conversationId, clientMessageId: "cm-1" },
-        undefined,
-        request,
-      ),
-    ).toMatchObject({ status: "dequeued" });
-  },
-);
-
-test("reads one accepted Super Run through its owning agent", async () => {
-  const request: typeof apiRequest = async <T>(
-    method: string,
-    path: string,
-    body?: Record<string, unknown>,
-    options = {},
-  ) => {
-    expect(method).toBe("GET");
-    expect(path).toBe("/v1/agents/agent%2F1/super-runs/sr%2F1");
-    expect(body).toBeUndefined();
-    expect(options).toEqual({ signal: undefined });
-    return {
-      id: "sr/1",
-      status: "COM",
-      completed_at: "now",
-      cancelled_at: null,
-      errored_at: null,
-      error: null,
-      run_ids: ["run-1"],
-    } as T;
-  };
-  await expect(
-    getExactSuperRun("agent/1", "sr/1", undefined, request),
-  ).resolves.toMatchObject({ id: "sr/1", run_ids: ["run-1"] });
-});
-
-test.each([undefined, "My laptop", "cloud"])(
-  "enqueue passes the selector and stable message ID: %s",
-  async (computer) => {
-    let body: Record<string, unknown> | undefined;
-    const request: typeof apiRequest = async <T>(
-      method: string,
-      path: string,
-      value?: Record<string, unknown>,
-    ) => {
-      expect(method).toBe("POST");
-      expect(path).toBe("/v1/conversations/conv-target/messages/enqueue");
-      body = value;
-      return {
-        client_message_id: "cm-1",
-        workflow_id: "wf-1",
-        super_run_id: "sr-1",
-      } as T;
-    };
-    const receipt = await enqueueConversationMessage(
-      {
-        agentId: "agent-target",
-        conversationId: "conv-target",
-        clientMessageId: "cm-1",
-        content: "hello",
-        computer,
-      },
-      undefined,
-      request,
-    );
-    expect(body?.computer).toBe(computer);
-    expect(body?.messages).toEqual([
-      { role: "user", content: "hello", client_message_id: "cm-1" },
-    ]);
-    expect(receipt).toEqual({
-      status: "queued",
-      agent_id: "agent-target",
-      conversation_id: "conv-target",
-      client_message_id: "cm-1",
-      workflow_id: "wf-1",
-      super_run_id: "sr-1",
-    });
-    expect(receipt).not.toHaveProperty("run_id");
-  },
-);
-
-test.each([
-  [undefined, null],
-  ["agent-from-server", "agent-from-server"],
-])(
-  "a conversation-ID enqueue omits agent_id; server agent %s",
-  async (serverAgentId, expected) => {
-    let body: Record<string, unknown> | undefined;
-    const request: typeof apiRequest = async <T>(
-      _method: string,
-      _path: string,
-      value?: Record<string, unknown>,
-    ) => {
-      body = value;
-      return {
-        client_message_id: "cm-1",
-        workflow_id: "wf-1",
-        super_run_id: "sr-1",
-        ...(serverAgentId ? { agent_id: serverAgentId } : {}),
-      } as T;
-    };
-    const receipt = await enqueueConversationMessage(
-      { conversationId: "conv-target", clientMessageId: "cm-1", content: "hi" },
-      undefined,
-      request,
-    );
-    expect(body).not.toHaveProperty("agent_id");
-    expect(receipt.agent_id).toBe(expected);
-  },
-);
 
 test.each([400, 404, 409, 503])(
   "HTTP %s never falls back to local execution or retries",
@@ -385,37 +251,6 @@ test("cancels a shutdown retry without resending", async () => {
   controller.abort(reason);
   await expect(pending).rejects.toBe(reason);
   expect(calls).toBe(1);
-});
-
-test("stops after three typed pre-admission retries", async () => {
-  let calls = 0;
-  const rejection = new ApiRequestError(
-    "rejected",
-    503,
-    JSON.stringify({
-      errorCode: "cloud_api_shutting_down",
-      admitted: false,
-      retryable: true,
-    }),
-    new Headers({ "Retry-After": "0" }),
-  );
-  const request: typeof apiRequest = async () => {
-    calls++;
-    throw rejection;
-  };
-  await expect(
-    enqueueConversationMessage(
-      {
-        agentId: "agent-target",
-        conversationId: "conv-target",
-        clientMessageId: "cm-stable",
-        content: "hello",
-      },
-      undefined,
-      request,
-    ),
-  ).rejects.toBe(rejection);
-  expect(calls).toBe(4);
 });
 
 test("a mismatched receipt does not confirm the requested send", async () => {

@@ -10,3 +10,6 @@ exact string match.
 - Verify the exact matched strings still exist and the throw-on-missing guard is
   preserved.
 - After editing vendor files, must run build for changes to take effect.
+
+Preserve upstream attribution and machine directives. Verify changes to input
+handling in the built terminal application.

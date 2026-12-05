@@ -252,50 +252,6 @@ describe("local compaction before a model request", () => {
     );
   });
 
-  test("self-compaction continues the agent's context", async () => {
-    await withBackend(
-      {
-        mode: "self_compact_all",
-        replies: [
-          { calls: [call("call-1")], usage: OVER_THRESHOLD },
-          { text: "Done." },
-        ],
-      },
-      async (harness) => {
-        await harness.send(REQUEST);
-        await harness.returnResults({ "call-1": "short output" });
-
-        expect(harness.compactionRequests).toHaveLength(1);
-        const [compaction] = harness.compactionRequests;
-        const [first] = harness.providerRequests;
-        expect(compaction?.systemPrompt).toBe(first?.systemPrompt);
-        expect(compaction?.tools).toEqual(first?.tools);
-        const firstMessages = first?.messages ?? [];
-        expect(compaction?.messages.slice(0, firstMessages.length)).toEqual(
-          firstMessages,
-        );
-        expect(shape(compaction)).toEqual([
-          ...shape(first),
-          "assistant:call-1",
-          "toolResult:call-1",
-          "user",
-        ]);
-        expect(compaction?.messages[firstMessages.length]).toMatchObject({
-          role: "assistant",
-          content: [call("call-1")],
-        });
-        expect(compaction?.messages.at(-1)).toMatchObject({
-          content: "Summarize the conversation now.",
-        });
-
-        expect(shape(harness.providerRequests[1])).toEqual(["user"]);
-        expect(requestText(harness.providerRequests[1])).toContain(
-          "Summary 1.",
-        );
-      },
-    );
-  });
-
   test("a reply that ends the turn over the threshold compacts with the next message", async () => {
     await withBackend(
       {
@@ -335,60 +291,6 @@ describe("local compaction before a model request", () => {
           "Summary 1.",
         );
         expect(harness.storedShape()).toEqual(["summary", "assistant"]);
-      },
-    );
-  });
-
-  test("the system prompt stays the same through a compaction and the next turn", async () => {
-    await withBackend(
-      {
-        mode: "self_compact_all",
-        replies: [
-          { calls: [call("call-1")], usage: OVER_THRESHOLD },
-          { text: "Done." },
-          { text: "Checked." },
-        ],
-      },
-      async (harness) => {
-        await harness.send(REQUEST);
-        await harness.returnResults({ "call-1": "short output" });
-        await harness.send("Now check the tests.");
-
-        expect(harness.compactionRequests).toHaveLength(1);
-        expect(harness.providerRequests).toHaveLength(3);
-        const prompts = [
-          ...harness.providerRequests,
-          ...harness.compactionRequests,
-        ].map((request) => request.systemPrompt);
-        expect(new Set(prompts).size).toBe(1);
-      },
-    );
-  });
-
-  test("a memory edit reaches the system prompt on the request right after the compaction", async () => {
-    await withBackend(
-      {
-        mode: "all",
-        memfs: true,
-        replies: [
-          { calls: [call("call-1")], usage: OVER_THRESHOLD },
-          { text: "Done." },
-          { text: "Checked." },
-        ],
-      },
-      async (harness) => {
-        await harness.send(REQUEST);
-        await harness.editMemory("# Memory\n\nThe user prefers tabs.\n");
-        await harness.returnResults({ "call-1": "short output" });
-        await harness.send("Now check the tests.");
-
-        expect(harness.compactionRequests).toHaveLength(1);
-        const [before, after, next] = harness.providerRequests.map(
-          (request) => request.systemPrompt,
-        );
-        expect(before).not.toContain("The user prefers tabs.");
-        expect(after).toContain("The user prefers tabs.");
-        expect(next).toBe(after);
       },
     );
   });

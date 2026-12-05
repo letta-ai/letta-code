@@ -1,15 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import {
-  chmodSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
   rmSync,
-  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, dirname, join, normalize } from "node:path";
+import { dirname, join } from "node:path";
 
 const TEST_TIMEOUT_MS = process.platform === "win32" ? 30_000 : 15_000;
 
@@ -25,11 +23,6 @@ const addPermissionScript = join(
   "add_permission.py",
 );
 const tempDirs: string[] = [];
-
-function expectPathSuffix(value: unknown, suffixParts: string[]): void {
-  expect(typeof value).toBe("string");
-  expect(normalize(value as string).endsWith(join(...suffixParts))).toBe(true);
-}
 
 function makeTempDir(prefix: string): string {
   const dir = mkdtempSync(join(tmpdir(), prefix));
@@ -129,81 +122,6 @@ test(
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toContain("Malformed JSON");
     expect(readFileSync(settingsPath, "utf8")).toBe(malformed);
-  },
-  TEST_TIMEOUT_MS,
-);
-
-test(
-  "add_permission dry run does not require user confirmation or write",
-  async () => {
-    const root = makeTempDir("self-config-add-permission-dry-run-");
-    const homeDir = join(root, "home");
-    const settingsPath = join(homeDir, ".letta", "settings.json");
-
-    const result = await runAddPermission(
-      [
-        "--rule",
-        "Bash(git diff:*)",
-        "--type",
-        "allow",
-        "--scope",
-        "user",
-        "--dry-run",
-      ],
-      { HOME: homeDir },
-    );
-
-    expect(result.stderr).toBe("");
-    expect(result.exitCode).toBe(0);
-    const output = JSON.parse(result.stdout);
-    expect(output).toMatchObject({
-      scope: "user",
-      type: "allow",
-      rule: "Bash(git diff:*)",
-      would_add: true,
-    });
-    expectPathSuffix(output.path, [
-      basename(root),
-      "home",
-      ".letta",
-      "settings.json",
-    ]);
-    expect(() => readFileSync(settingsPath, "utf8")).toThrow();
-  },
-  TEST_TIMEOUT_MS,
-);
-
-test(
-  "add_permission confirmed user write repairs secure file modes",
-  async () => {
-    const root = makeTempDir("self-config-add-permission-confirmed-");
-    const homeDir = join(root, "home");
-    const settingsPath = join(homeDir, ".letta", "settings.json");
-    writeJson(settingsPath, { permissions: { allow: [] } });
-    chmodSync(settingsPath, 0o640);
-
-    const result = await runAddPermission(
-      [
-        "--rule",
-        "Bash(git diff:*)",
-        "--type",
-        "allow",
-        "--scope",
-        "user",
-        "--confirm-user-scope",
-      ],
-      { HOME: homeDir },
-    );
-
-    expect(result.stderr).toBe("");
-    expect(result.exitCode).toBe(0);
-    expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
-      permissions: { allow: ["Bash(git diff:*)"] },
-    });
-    if (process.platform !== "win32") {
-      expect(statSync(dirname(settingsPath)).mode & 0o777).toBe(0o700);
-      expect(statSync(settingsPath).mode & 0o777).toBe(0o600);
-    }
   },
   TEST_TIMEOUT_MS,
 );

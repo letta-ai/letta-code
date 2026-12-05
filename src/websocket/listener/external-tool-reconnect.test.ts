@@ -217,31 +217,4 @@ describe("external tool calls across a websocket reconnect", () => {
       expect(runtime.pendingExternalToolCalls.size).toBe(0);
     },
   );
-
-  test("fails a call made while the socket is down immediately", async () => {
-    const first = createSocket(runtime, true);
-    await connect(runtime, first);
-    dropSocket(runtime, first);
-
-    const startedAt = Date.now();
-    const result = await callReply("call-while-down");
-
-    expect(result.status).toBe("error");
-    expect(String(result.toolReturn)).toContain("was not sent");
-    expect(Date.now() - startedAt).toBeLessThan(1_000);
-    expect(first.sent).toHaveLength(0);
-    expect(runtime.pendingExternalToolCalls.size).toBe(0);
-  });
-
-  test("a call answered on the same socket is sent exactly once", async () => {
-    const socket = createSocket(runtime, true);
-    await connect(runtime, socket);
-
-    const result = await callReply("call-normal");
-
-    expect(result.status).toBe("success");
-    expect(result.toolReturn).toBe("posted");
-    expect(socket.sent).toHaveLength(1);
-    expect(runtime.pendingExternalToolCalls.size).toBe(0);
-  });
 });

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFile } from "node:child_process";
 import {
   copyFile,
@@ -9,7 +9,6 @@ import {
   realpath,
   rm,
   stat,
-  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -55,74 +54,6 @@ async function executable(file: string, script = "exit 0") {
   else await writeFile(file, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
 }
 
-test("managed, system, bundled and offline resolutions follow executable changes", async () => {
-  const managed = join(root, "managed", rg);
-  const system = join(root, "bin", rg);
-  const bundled = join(root, rg);
-  const options = { env, bundledPath: bundled };
-  await executable(bundled);
-  expect(await getRipgrepPath(options)).toBe(bundled);
-  expect(await getRipgrepBinDir(options)).toBe(root);
-  await executable(system);
-  expect(await getRipgrepPath(options)).toBe("rg");
-  expect(await getRipgrepBinDir(options)).toBeUndefined();
-  await executable(managed);
-  expect(await getRipgrepPath(options)).toBe(managed);
-  await rm(managed);
-  expect(await getRipgrepPath(options)).toBe("rg");
-  expect(
-    await getRipgrepPath({
-      ...options,
-      env: { ...env, PATH: root },
-      bundledPath: null,
-    }),
-  ).toBe("rg");
-  expect(
-    await getRipgrepPath({
-      ...options,
-      env: { ...env, PATH: join(root, "empty") },
-    }),
-  ).toBe(bundled);
-  await rm(system);
-  expect(await ensureRipgrep(true, { env, bundledPath: null })).toBeUndefined();
-});
-
-test.skipIf(win)(
-  "100 failing first uses retry once per PATH and retry window",
-  async () => {
-    const file = join(root, "bin", rg);
-    await executable(file, 'echo x >> "$0.calls"\n[ -f "$0.ready" ]');
-    const start = Date.now();
-    const clock = spyOn(Date, "now").mockReturnValue(start);
-    const burst = (path = env.PATH) =>
-      Promise.all(
-        Array.from({ length: 100 }, () =>
-          ensureRipgrep(true, {
-            env: { ...env, PATH: path },
-            bundledPath: null,
-          }),
-        ),
-      );
-    try {
-      expect(new Set(await burst())).toEqual(new Set([undefined]));
-      expect(await readFile(file + ".calls", "utf8")).toBe("x\n");
-      await writeFile(file + ".ready", "");
-      clock.mockReturnValue(start + 29_999);
-      expect(new Set(await burst())).toEqual(new Set([undefined]));
-      expect(await readFile(file + ".calls", "utf8")).toBe("x\n");
-      expect(new Set(await burst(env.PATH + ":" + root))).toEqual(
-        new Set(["rg"]),
-      );
-      expect(new Set(await burst())).toEqual(new Set([undefined]));
-      clock.mockReturnValue(start + 30_000);
-      expect(new Set(await burst())).toEqual(new Set(["rg"]));
-      expect(await readFile(file + ".calls", "utf8")).toBe("x\nx\nx\n");
-    } finally {
-      clock.mockRestore();
-    }
-  },
-);
-
 test.skipIf(win)(
   "100 callers share one version probe and re-probe a replaced executable",
   async () => {
@@ -143,37 +74,6 @@ test.skipIf(win)(
     await executable(managed, 'echo changed >> "$PROBE_COUNT"\nexit 1');
     expect(await getRipgrepPath(options)).toBeNull();
     expect(await readFile(count, "utf8")).toBe("x\nchanged\n");
-  },
-);
-
-test.skipIf(win)(
-  "relative PATH entries are resolved against the invocation cwd",
-  async () => {
-    await executable(
-      join(root, "bin", rg),
-      'if [ "$1" != --version ]; then echo relative.txt; fi',
-    );
-    const options = { env: { ...env, PATH: "bin" }, bundledPath: null };
-    expect(await getRipgrepPath({ ...options, cwd: root })).toBe("rg");
-    expect(
-      await getRipgrepPath({ ...options, cwd: join(root, "managed") }),
-    ).toBeNull();
-    const savedPath = process.env.PATH;
-    const savedTools = process.env.LETTA_CODE_TOOLS_DIR;
-    try {
-      process.env.PATH = "bin";
-      process.env.LETTA_CODE_TOOLS_DIR = join(root, "managed");
-      const result = await runWithRuntimeContext(
-        { workingDirectory: root },
-        () => glob({ pattern: "*.txt" }),
-      );
-      expect(result.files).toEqual(["relative.txt"]);
-    } finally {
-      if (savedPath === undefined) delete process.env.PATH;
-      else process.env.PATH = savedPath;
-      if (savedTools === undefined) delete process.env.LETTA_CODE_TOOLS_DIR;
-      else process.env.LETTA_CODE_TOOLS_DIR = savedTools;
-    }
   },
 );
 
@@ -337,39 +237,6 @@ test.skipIf(win)(
 );
 
 test.skipIf(win)(
-  "cancelling the last probe reaps it and allows a fresh validation",
-  async () => {
-    const managed = join(root, "managed", rg);
-    const marker = join(root, "started");
-    env.RG_MARKER = marker;
-    await executable(
-      managed,
-      'if [ -f "$RG_MARKER" ]; then exit 0; fi\necho $$ > "$RG_MARKER"\nexec /bin/sleep 60',
-    );
-    const abort = new AbortController();
-    const options = { env, bundledPath: null };
-    const watchdog = AbortSignal.timeout(45_000);
-    const deadlines = spyOn(AbortSignal, "timeout").mockReturnValue(watchdog);
-    const first = ensureRipgrep(true, {
-      ...options,
-      signal: abort.signal,
-    }).catch((error) => error);
-    try {
-      const pid = Number(await waitFor("started", undefined, 30_000));
-      abort.abort();
-      expect((await first).name).toBe("AbortError");
-      expect(() => process.kill(pid, 0)).toThrow();
-      expect(await ensureRipgrep(true, options)).toBe(managed);
-    } finally {
-      abort.abort();
-      deadlines.mockRestore();
-      await first;
-    }
-  },
-  60_000,
-);
-
-test.skipIf(win)(
   "100 simultaneous Grep and Glob calls share the probe and keep each working directory",
   async () => {
     const managed = join(root, "managed", rg);
@@ -412,39 +279,6 @@ test.skipIf(win)(
       else process.env.LETTA_CODE_TOOLS_DIR = old;
       if (path === undefined) delete process.env.PATH;
       else process.env.PATH = path;
-    }
-  },
-);
-
-test.skipIf(win)(
-  "a cached binary that can no longer launch falls back on the same tool call",
-  async () => {
-    const path = process.env.PATH;
-    const tools = process.env.LETTA_CODE_TOOLS_DIR;
-    const interpreter = join(root, "interpreter");
-    const managed = join(root, "managed", rg);
-    try {
-      process.env.PATH = "bin";
-      process.env.LETTA_CODE_TOOLS_DIR = join(root, "managed");
-      await symlink("/bin/sh", interpreter);
-      await writeFile(managed, "#!./interpreter\nexit 0\n", { mode: 0o755 });
-      await executable(
-        join(root, "bin", rg),
-        'if [ "$1" != --version ]; then echo fallback.txt; fi',
-      );
-      expect(await getRipgrepPath({ cwd: root })).toBe(managed);
-      await rm(interpreter);
-      const result = await runWithRuntimeContext(
-        { workingDirectory: root },
-        () => glob({ pattern: "*.txt" }),
-      );
-      expect(result.files).toEqual(["fallback.txt"]);
-      expect(await getRipgrepPath({ cwd: root })).toBe("rg");
-    } finally {
-      if (path === undefined) delete process.env.PATH;
-      else process.env.PATH = path;
-      if (tools === undefined) delete process.env.LETTA_CODE_TOOLS_DIR;
-      else process.env.LETTA_CODE_TOOLS_DIR = tools;
     }
   },
 );

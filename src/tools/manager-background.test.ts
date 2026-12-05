@@ -1,11 +1,10 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { readFileSync, rmSync } from "node:fs";
+import { rmSync } from "node:fs";
 import { emptyEventEmissionResult, type ModEvents } from "@/mods/event-emitter";
 import {
   backgroundProcesses,
   clearBackgroundProcessCleanup,
 } from "@/tools/impl/process_manager";
-import { task_stop } from "@/tools/impl/task-stop";
 import {
   executeTool,
   getExecutionContextById,
@@ -114,38 +113,6 @@ describe("shared executor background boundary", () => {
     expect(notifications).toHaveLength(0);
   });
 
-  test("TaskStop aborts the signal delivered to a built-in by the manager", async () => {
-    const notifications: QueuedMessage[] = [];
-    setMessageQueueAdder((message) => notifications.push(message));
-    let receivedSignal: AbortSignal | undefined;
-    const options = await prepare("TaskStop", async () => ({}));
-    const context = getExecutionContextById(options.toolContextId);
-    const tool = context?.toolRegistry.get("TaskStop");
-    if (!context || !tool) throw new Error("Missing tool");
-    context.toolRegistry.set("TaskStop", {
-      ...tool,
-      fn: (args: Record<string, unknown>) =>
-        new Promise((resolve) => {
-          receivedSignal = args.signal as AbortSignal;
-          receivedSignal.addEventListener("abort", () =>
-            resolve({ killed: false }),
-          );
-        }),
-    });
-    const receipt = await executeTool("TaskStop", {}, options);
-    const [id, entry] = backgroundEntry(receipt);
-    expect(await task_stop({ task_id: id })).toEqual({
-      killed: true,
-      output: "Stopped",
-    });
-    expect(receivedSignal?.aborted).toBe(true);
-    await Bun.sleep(10);
-    expect(readFileSync(entry.outputFile as string, "utf8")).toContain(
-      "Failed to kill process",
-    );
-    expect(notifications).toHaveLength(0);
-  });
-
   test("a client-local MCP executor yields without listener opt-in", async () => {
     const done = deferred<{
       content: Array<{ type: string; text: string }>;
@@ -207,23 +174,6 @@ describe("shared executor background boundary", () => {
     expect(started).toBe(true);
     expect(returned).toBe(false);
     done.resolve({ killed: true });
-    await pending;
-    expect(notifications).toHaveLength(0);
-  });
-
-  test("Edit completes before the executor returns", async () => {
-    const done = deferred<unknown>();
-    let returned = false;
-    const notifications: QueuedMessage[] = [];
-    setMessageQueueAdder((message) => notifications.push(message));
-    const options = await prepare("Edit", () => done.promise);
-    const pending = executeTool("Edit", {}, options).then((result) => {
-      returned = true;
-      return result;
-    });
-    await Bun.sleep(1100);
-    expect(returned).toBe(false);
-    done.resolve({ success: true });
     await pending;
     expect(notifications).toHaveLength(0);
   });

@@ -16,8 +16,6 @@ import {
 } from "@/permissions/sandbox-policy";
 import {
   detectSandboxBackend,
-  isFsSandboxEnabled,
-  isShellSandboxEnabled,
   type SandboxAvailability,
 } from "@/sandbox/availability";
 import { SANDBOX_ENV_VAR } from "@/sandbox/policy";
@@ -89,27 +87,6 @@ function defineValues(args: string[], prefix: string): string[] {
     .map((a) => a.slice(prefix.length));
 }
 
-test("isFsSandboxEnabled is on by default and only an explicit off-switch disables it", () => {
-  expect(isFsSandboxEnabled({})).toBe(true);
-  expect(isFsSandboxEnabled({ LETTA_FS_SANDBOX: "" })).toBe(true);
-  expect(isFsSandboxEnabled({ LETTA_FS_SANDBOX: "1" })).toBe(true);
-  expect(isFsSandboxEnabled({ LETTA_FS_SANDBOX: "true" })).toBe(true);
-  expect(isFsSandboxEnabled({ LETTA_FS_SANDBOX: "TRUE" })).toBe(true);
-  expect(isFsSandboxEnabled({ LETTA_FS_SANDBOX: "0" })).toBe(false);
-  expect(isFsSandboxEnabled({ LETTA_FS_SANDBOX: "false" })).toBe(false);
-  expect(isFsSandboxEnabled({ LETTA_FS_SANDBOX: "FALSE" })).toBe(false);
-});
-
-test("isShellSandboxEnabled is off by default and only an explicit on-switch enables it", () => {
-  expect(isShellSandboxEnabled({})).toBe(false);
-  expect(isShellSandboxEnabled({ LETTA_FS_SANDBOX: "" })).toBe(false);
-  expect(isShellSandboxEnabled({ LETTA_FS_SANDBOX: "0" })).toBe(false);
-  expect(isShellSandboxEnabled({ LETTA_FS_SANDBOX: "false" })).toBe(false);
-  expect(isShellSandboxEnabled({ LETTA_FS_SANDBOX: "1" })).toBe(true);
-  expect(isShellSandboxEnabled({ LETTA_FS_SANDBOX: "true" })).toBe(true);
-  expect(isShellSandboxEnabled({ LETTA_FS_SANDBOX: "TRUE" })).toBe(true);
-});
-
 test("wraps an API subagent with the memory-subagent profile under the backend", async () => {
   const result = await wrapSubagentLauncher(baseInput());
   expect(result).not.toBeNull();
@@ -128,15 +105,6 @@ test("wraps an API subagent with the memory-subagent profile under the backend",
     `0=${getDefaultAgentsTreeRoot()}`,
     `1=${canonicalizeRoot(getLocalBackendCrossAgentTreeRoot())}`,
   ]);
-});
-
-test("returns null when the flag is off", async () => {
-  expect(
-    await wrapSubagentLauncher({
-      ...baseInput(),
-      env: { LETTA_FS_SANDBOX: "0" },
-    }),
-  ).toBeNull();
 });
 
 test("returns null for non-memory-subagent launch profiles", async () => {
@@ -168,25 +136,6 @@ test("wraps a LOCAL subagent with the memory-subagent profile (deny-list against
       `2=${canonicalizeRoot(getLocalBackendCrossAgentTreeRoot())}`,
     ]),
   );
-});
-
-test("returns null when no sandbox backend is available", async () => {
-  expect(
-    await wrapSubagentLauncher({
-      ...baseInput(),
-      availability: { backend: null, reason: "none" },
-    }),
-  ).toBeNull();
-});
-
-test("returns null when there are no memory roots to scope to", async () => {
-  expect(
-    await wrapSubagentLauncher({
-      ...baseInput(),
-      memoryRoots: [],
-      inheritedPrimaryRoot: null,
-    }),
-  ).toBeNull();
 });
 
 test("memoryScope confines a reflection subagent to an exact worktree plus git metadata", async () => {

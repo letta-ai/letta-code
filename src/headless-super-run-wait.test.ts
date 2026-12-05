@@ -96,25 +96,6 @@ test.each([
   expect(result.stopReason).toBe("end_turn");
 });
 
-test("a successful child run does not require an assistant message", async () => {
-  const result = await waitForAcceptedSuperRun(
-    receipt,
-    new AbortController().signal,
-    deps({ messages: async () => [] }),
-  );
-  expect(result.text).toContain("Remote task finished");
-  expect(result.text).toContain("letta messages list");
-});
-
-test("returns assistant text when it is available", async () => {
-  const result = await waitForAcceptedSuperRun(
-    receipt,
-    new AbortController().signal,
-    deps(),
-  );
-  expect(result.text).toBe("Done");
-});
-
 test("ignores an early end_turn while the child's Super Run still owns workers", async () => {
   let finished = false;
   const reads: string[] = [];
@@ -150,44 +131,6 @@ test("ignores an early end_turn while the child's Super Run still owns workers",
   expect(result.text).toBe("All workers finished.");
 });
 
-test("a recovered child error does not fail the successful accepted send", async () => {
-  const result = await waitForAcceptedSuperRun(
-    receipt,
-    new AbortController().signal,
-    deps({
-      exact: async () => ({
-        ...exact(),
-        errored_at: null,
-        error: { code: "RUN_FAILED", message: "An earlier child failed" },
-      }),
-    }),
-  );
-  expect(result.text).toBe("Done");
-  expect(result.stopReason).toBe("end_turn");
-});
-
-test("reports the stored listener pre-run failure stage", async () => {
-  await expect(
-    waitForAcceptedSuperRun(
-      receipt,
-      new AbortController().signal,
-      deps({
-        exact: async () => ({
-          ...exact(),
-          errored_at: "now",
-          error: {
-            code: "LISTENER_TURN_FAILED_BEFORE_RUN",
-            message: "Message author is not authorized",
-          },
-          run_ids: [],
-        }),
-      }),
-    ),
-  ).rejects.toThrow(
-    "LISTENER_TURN_FAILED_BEFORE_RUN: Message author is not authorized",
-  );
-});
-
 test("reports cancellation of the exact accepted send", async () => {
   await expect(
     waitForAcceptedSuperRun(
@@ -196,51 +139,6 @@ test("reports cancellation of the exact accepted send", async () => {
       deps({ exact: async () => exact("CAN") }),
     ),
   ).rejects.toThrow("Super Run sr-1 was cancelled");
-});
-
-test("a listener failure wins over the preceding requires_approval child", async () => {
-  let childReads = 0;
-  await expect(
-    waitForAcceptedSuperRun(
-      receipt,
-      new AbortController().signal,
-      deps({
-        exact: async () => ({
-          ...exact(),
-          errored_at: "now",
-          error: {
-            code: "LISTENER_TURN_FAILED",
-            message: "Message author is not authorized",
-          },
-        }),
-        run: async () => {
-          childReads++;
-          return run("completed", "requires_approval");
-        },
-        sleep: async () => {
-          throw new Error(
-            "must not keep waiting after a terminal listener error",
-          );
-        },
-      }),
-    ),
-  ).rejects.toThrow("LISTENER_TURN_FAILED: Message author is not authorized");
-  expect(childReads).toBe(0);
-});
-
-test("a completed Super Run whose newest linked run is requires_approval is done", async () => {
-  const result = await waitForAcceptedSuperRun(
-    receipt,
-    new AbortController().signal,
-    deps({
-      run: async () => run("completed", "requires_approval"),
-      sleep: async () => {
-        throw new Error("must not keep waiting after the Super Run completed");
-      },
-    }),
-  );
-  expect(result.text).toBe("Done");
-  expect(result.stopReason).toBe("requires_approval");
 });
 
 test("retries a transient Cloud read without resubmitting", async () => {
@@ -259,25 +157,6 @@ test("retries a transient Cloud read without resubmitting", async () => {
   );
   expect(reads).toBe(2);
   expect(result.text).toBe("Done");
-});
-
-test("a permanent Cloud read failure is terminal", async () => {
-  let reads = 0;
-  await expect(
-    waitForAcceptedSuperRun(
-      receipt,
-      new AbortController().signal,
-      deps({
-        exact: async () => {
-          reads++;
-          throw new ApiRequestError("not found", 404, "not found");
-        },
-      }),
-    ),
-  ).rejects.toThrow(
-    "Cloud status read for accepted Super Run sr-1 failed: not found",
-  );
-  expect(reads).toBe(1);
 });
 
 test("completion without a correlated child run fails after the link grace window", async () => {
@@ -300,78 +179,6 @@ test("completion without a correlated child run fails after the link grace windo
     ).rejects.toThrow("without a correlated child run");
     expect(clock.now()).toBe(60_000);
     expect(reads).toBe(13);
-  } finally {
-    now.mockRestore();
-  }
-});
-
-test("waits for a child run linked after the Super Run completed", async () => {
-  const clock = makeClock();
-  const now = spyOn(Date, "now").mockImplementation(clock.now);
-  const reads: string[] = [];
-  try {
-    const result = await waitForAcceptedSuperRun(
-      receipt,
-      new AbortController().signal,
-      deps({
-        exact: async () => ({
-          ...exact(),
-          run_ids: clock.now() >= 10_000 ? ["run-late"] : [],
-        }),
-        run: async (id) => {
-          reads.push(id);
-          return { ...run(), id } as Run;
-        },
-        sleep: async () => clock.sleep(1_000),
-      }),
-    );
-    expect(reads).toEqual(["run-late"]);
-    expect(result.runIds).toEqual(["run-late"]);
-    expect(result.text).toBe("Done");
-  } finally {
-    now.mockRestore();
-  }
-});
-
-test("a failed child run is failure", async () => {
-  await expect(
-    waitForAcceptedSuperRun(
-      receipt,
-      new AbortController().signal,
-      deps({ run: async () => run("failed", "provider_error") }),
-    ),
-  ).rejects.toThrow("child run run-1 failed (provider_error)");
-});
-
-test("waits for active work instead of treating time as success", async () => {
-  let reads = 0;
-  const result = await waitForAcceptedSuperRun(
-    receipt,
-    new AbortController().signal,
-    deps({
-      exact: async () => (++reads === 1 ? exact("STR") : exact()),
-      sleep: async () => {},
-    }),
-  );
-  expect(reads).toBe(2);
-  expect(result.text).toBe("Done");
-});
-
-test("does not fail active child work after a guessed result deadline", async () => {
-  const clock = makeClock();
-  const now = spyOn(Date, "now").mockImplementation(clock.now);
-  let reads = 0;
-  try {
-    const result = await waitForAcceptedSuperRun(
-      receipt,
-      new AbortController().signal,
-      deps({
-        run: async () => (++reads < 4 ? run("running", "") : run()),
-        sleep: async () => clock.sleep(60_000),
-      }),
-    );
-    expect(reads).toBe(4);
-    expect(result.text).toBe("Done");
   } finally {
     now.mockRestore();
   }

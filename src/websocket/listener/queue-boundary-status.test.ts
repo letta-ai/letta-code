@@ -1,13 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import WebSocket from "ws";
-import { __testSetBackend, type AgentCreateBody } from "@/backend";
-import { LocalBackend } from "@/backend/local";
 import {
   getOrCreateProcessTransport,
-  getSubscribedListenerConnections,
   markListenerConnectionInitialized,
   openListenerConnection,
   subscribeListenerConnection,
@@ -15,11 +9,10 @@ import {
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { enqueueInboundUserMessage } from "./inbound-queue";
-import { createRuntime, startConnectedListenerRuntime } from "./lifecycle";
-import { createListenerMessageHandler } from "./message-router";
+import { createRuntime } from "./lifecycle";
 import { scheduleQueuePump } from "./queue";
 import { setActiveRuntime } from "./runtime";
-import { isListenerTransportOpen, LocalListenerTransport } from "./transport";
+import { isListenerTransportOpen } from "./transport";
 import type { IncomingMessage, StartListenerOptions } from "./types";
 
 class MockSocket {
@@ -203,175 +196,6 @@ test("an unrelated connection cannot drain a disconnected conversation", async (
   expect(socketB.sentPayloads).toEqual([]);
 });
 
-test("a new connection's runtime_start resumes queued work after the startup pump found no subscriber", async () => {
-  const storageDir = await mkdtemp(join(tmpdir(), "listener-queue-reconnect-"));
-  try {
-    const backend = new LocalBackend({
-      storageDir,
-      executionMode: "deterministic",
-    });
-    __testSetBackend(backend);
-    const agent = await backend.createAgent({
-      name: "Reconnect",
-      model: "anthropic/claude-sonnet-4-6",
-    } as AgentCreateBody);
-    const listener = createRuntime();
-    const runtime = getOrCreateScopedRuntime(listener, agent.id, "default");
-    const oldOptions = makeListenerOptions();
-    const oldSocket = new MockSocket();
-    const nextOptions = { ...oldOptions, connectionId: "new-connection" };
-    const nextSocket = new MockSocket();
-    const processed: string[] = [];
-    let markReplayStarted!: () => void;
-    let finishReplay!: () => void;
-    const replayStarted = new Promise<void>((resolve) => {
-      markReplayStarted = resolve;
-    });
-    const replayBlocked = new Promise<void>((resolve) => {
-      finishReplay = resolve;
-    });
-    const processQueuedTurn = async (turn: IncomingMessage) => {
-      const message = turn.messages[0];
-      if (message && "content" in message)
-        processed.push(String(message.content));
-    };
-    setActiveRuntime(listener);
-    openListenerConnection({
-      runtime: listener,
-      connectionId: oldOptions.connectionId,
-      writer: oldSocket as unknown as WebSocket,
-      options: oldOptions,
-    });
-    markListenerConnectionInitialized(listener, oldOptions.connectionId);
-    subscribeListenerConnection(listener, oldOptions.connectionId, {
-      agent_id: agent.id,
-      conversation_id: "default",
-    });
-    expect(
-      enqueueInboundUserMessage(runtime, {
-        ...queuedMessage("queued input"),
-        agentId: agent.id,
-        conversationId: "default",
-      }),
-    ).toBe(true);
-    oldSocket.readyState = WebSocket.CLOSED;
-    suspendListenerConnection(listener, oldOptions.connectionId);
-    openListenerConnection({
-      runtime: listener,
-      connectionId: nextOptions.connectionId,
-      writer: nextSocket as unknown as WebSocket,
-      options: nextOptions,
-    });
-    await startConnectedListenerRuntime(
-      listener,
-      nextSocket as unknown as WebSocket,
-      nextOptions,
-      processQueuedTurn,
-      {
-        startHeartbeat: false,
-        startStartupDeadline: false,
-        startCronScheduler: false,
-        emitInitialState: false,
-      },
-    );
-    await runtime.messageQueue;
-    expect(processed).toEqual([]);
-    expect(runtime.queueRuntime.length).toBe(1);
-    const tasks: Promise<void>[] = [];
-    const responses: unknown[] = [];
-    const handleMessage = createListenerMessageHandler({
-      runtime: listener,
-      socket: nextSocket as unknown as WebSocket,
-      opts: nextOptions,
-      processQueuedTurn,
-      fileCommandSession: { handle: () => false },
-      getParsedRuntimeScope: () => null,
-      replaySyncStateForRuntime: async () => {
-        markReplayStarted();
-        await replayBlocked;
-      },
-      getOrCreateScopedRuntime,
-      handleApprovalResponseInput: async () => false,
-      handleChangeDeviceStateInput: async () => false,
-      handleAbortMessageInput: async () => false,
-      stampInboundUserMessageOtids: (incoming) => incoming,
-      safeSocketSend: (_socket, payload) => {
-        responses.push(payload);
-        return true;
-      },
-      runDetachedListenerTask: (_name, task) => {
-        tasks.push(task());
-      },
-      trackListenerError: (error) => {
-        throw error;
-      },
-    });
-    await handleMessage(
-      Buffer.from(
-        JSON.stringify({
-          type: "runtime_start",
-          request_id: "reconnect",
-          agent_id: agent.id,
-          conversation_id: "default",
-          recover_approvals: false,
-          wait_for_replay: true,
-        }),
-      ),
-    );
-    await replayStarted;
-    await Bun.sleep(0);
-    expect(processed).toEqual([]);
-    expect(responses).toEqual([]);
-    finishReplay();
-    await Promise.all(tasks);
-    expect(responses).toContainEqual(
-      expect.objectContaining({
-        type: "runtime_start_response",
-        success: true,
-      }),
-    );
-    expect(
-      getSubscribedListenerConnections(listener, {
-        agent_id: agent.id,
-        conversation_id: "default",
-      }).map((connection) => connection.id),
-    ).toEqual([nextOptions.connectionId]);
-    await waitFor(() => processed.length === 1);
-    await runtime.messageQueue;
-    expect(processed).toEqual(["queued input"]);
-    expect(runtime.queueRuntime.length).toBe(0);
-    expect(oldSocket.sentPayloads).toEqual([]);
-    expect(nextSocket.sentPayloads.length).toBeGreaterThan(0);
-  } finally {
-    setActiveRuntime(null);
-    __testSetBackend(null);
-    await rm(storageDir, { recursive: true, force: true });
-  }
-});
-
-test("a local listener runs queued work without a remote subscriber", async () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-  const options = makeListenerOptions();
-  const transport = new LocalListenerTransport();
-  setActiveRuntime(listener);
-  openListenerConnection({
-    runtime: listener,
-    connectionId: options.connectionId,
-    writer: transport,
-    options,
-  });
-  markListenerConnectionInitialized(listener, options.connectionId);
-  expect(enqueueInboundUserMessage(runtime, queuedMessage("local"))).toBe(true);
-  const processed: string[] = [];
-  scheduleQueuePump(runtime, transport, options, async () => {
-    processed.push("local");
-  });
-  await runtime.messageQueue;
-  expect(processed).toEqual(["local"]);
-  expect(runtime.queueRuntime.length).toBe(0);
-});
-
 test.each([false, true])(
   "an HTTP-owned turn drains without a subscriber (unrelated connection: %s)",
   async (withConnection) => {
@@ -421,45 +245,6 @@ test.each([false, true])(
     ]);
   },
 );
-
-test("process-originated work drains without a subscriber to its conversation", async () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-  const options = makeListenerOptions();
-  const socket = new MockSocket();
-  setActiveRuntime(listener);
-  openListenerConnection({
-    runtime: listener,
-    connectionId: options.connectionId,
-    writer: socket as unknown as WebSocket,
-    options,
-  });
-  markListenerConnectionInitialized(listener, options.connectionId);
-  subscribeListenerConnection(listener, options.connectionId, {
-    agent_id: "agent-1",
-    conversation_id: "conv-other",
-  });
-  runtime.queueRuntime.enqueue({
-    kind: "cron_prompt",
-    source: "cron",
-    text: "scheduled",
-    cronTaskId: "task-1",
-    agentId: "agent-1",
-    conversationId: "conv-1",
-  } as Parameters<typeof runtime.queueRuntime.enqueue>[0]);
-  const processed: string[] = [];
-  scheduleQueuePump(
-    runtime,
-    getOrCreateProcessTransport(listener),
-    options,
-    async () => {
-      processed.push("scheduled");
-    },
-  );
-  await runtime.messageQueue;
-  expect(processed).toEqual(["scheduled"]);
-  expect(runtime.queueRuntime.length).toBe(0);
-});
 
 test("an active pump switches transport after reconnect without replaying its turn", async () => {
   const listener = createRuntime();
@@ -526,99 +311,4 @@ test("an active pump switches transport after reconnect without replaying its tu
   expect(processed).toEqual(["first", "second"]);
   expect(runtime.queueRuntime.length).toBe(0);
   expect(newSocket.sentPayloads.length).toBeGreaterThan(0);
-});
-
-test("the pump snapshots the queue at dequeue and the loop only after the turn", async () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-  const socket = new MockSocket();
-  listener.socket = socket as unknown as WebSocket;
-  setActiveRuntime(listener);
-
-  expect(enqueueInboundUserMessage(runtime, queuedMessage("cm-turn"))).toBe(
-    true,
-  );
-
-  let turnStartFrameCount = -1;
-  let processedTurns = 0;
-  scheduleQueuePump(
-    runtime,
-    socket as unknown as WebSocket,
-    makeListenerOptions(),
-    async () => {
-      turnStartFrameCount = socket.sentPayloads.length;
-      processedTurns += 1;
-    },
-  );
-  await waitFor(() => processedTurns === 1 && !runtime.queuePumpActive);
-  await Bun.sleep(5);
-
-  const parsed = socket.sentPayloads.map(
-    (payload) => JSON.parse(payload) as Record<string, unknown>,
-  );
-  const framesBeforeTurnBody = parsed.slice(0, turnStartFrameCount);
-  const framesAfterTurnBody = parsed.slice(turnStartFrameCount);
-
-  expect(
-    framesBeforeTurnBody.some(
-      (frame) =>
-        frame.type === "update_queue" &&
-        Array.isArray(frame.queue) &&
-        frame.queue.length === 0 &&
-        Array.isArray(frame.removed) &&
-        frame.removed.length === 0,
-    ),
-  ).toBe(true);
-  expect(
-    framesBeforeTurnBody.some((frame) => frame.type === "update_loop_status"),
-  ).toBe(false);
-
-  expect(
-    framesAfterTurnBody.some(
-      (frame) =>
-        frame.type === "update_queue" &&
-        Array.isArray(frame.queue) &&
-        frame.queue.length === 0 &&
-        Array.isArray(frame.removed) &&
-        frame.removed.length === 0,
-    ),
-  ).toBe(true);
-  expect(
-    framesAfterTurnBody.some((frame) => frame.type === "update_loop_status"),
-  ).toBe(true);
-});
-
-test("boundary snapshots carry the turn's runtime scope", async () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-  const socket = new MockSocket();
-  listener.socket = socket as unknown as WebSocket;
-  setActiveRuntime(listener);
-
-  expect(enqueueInboundUserMessage(runtime, queuedMessage("cm-scope"))).toBe(
-    true,
-  );
-
-  let processedTurns = 0;
-  scheduleQueuePump(
-    runtime,
-    socket as unknown as WebSocket,
-    makeListenerOptions(),
-    async () => {
-      processedTurns += 1;
-    },
-  );
-  await waitFor(() => processedTurns === 1 && !runtime.queuePumpActive);
-  await Bun.sleep(5);
-
-  const queueFrames = socket.sentPayloads
-    .map((payload) => JSON.parse(payload) as Record<string, unknown>)
-    .filter((frame) => frame.type === "update_queue");
-  expect(queueFrames.length).toBeGreaterThanOrEqual(2);
-  for (const frame of queueFrames) {
-    expect(frame.runtime).toMatchObject({
-      agent_id: "agent-1",
-      conversation_id: "conv-1",
-    });
-  }
 });

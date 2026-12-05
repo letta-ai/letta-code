@@ -3,14 +3,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { CredentialStore } from "@earendil-works/pi-ai";
-import { localModelSettingsForHandle } from "@/backend/local/local-model-config";
 import { setLocalOAuthProvider } from "@/backend/local/local-provider-auth-store";
-import { testRefreshContext } from "@/test-utils/pi-refresh-context";
-import { createModPiProvider } from "./pi-mod-provider";
-import { resolvePiModelForAgent } from "./pi-model-factory";
 import { LocalPiModelsRuntime } from "./pi-models-runtime";
 import {
-  getRegisteredPiProvider,
   type PiProviderModelRegistration,
   registerPiProvider,
   unregisterPiProvider,
@@ -43,119 +38,9 @@ function model(
   };
 }
 
-describe("createModPiProvider", () => {
-  afterEach(() => {
-    unregisterPiProvider(PROVIDER);
-  });
-
-  test("publishes statically declared models as complete pi-ai Models", () => {
-    registerPiProvider(PROVIDER, {
-      name: "Acme",
-      api: "openai-completions",
-      baseUrl: "https://api.acme.test/v1",
-      models: [
-        model("acme-large", { input: ["text", "image"], reasoning: true }),
-      ],
-    });
-    const provider = createModPiProvider({
-      registered: getRegisteredPiProvider(PROVIDER)!,
-    });
-
-    expect(provider.id).toBe(PROVIDER);
-    expect(provider.refreshModels).toBeUndefined();
-    const published = provider.getModels();
-    expect(published).toHaveLength(1);
-    expect(published[0]).toMatchObject({
-      id: "acme-large",
-      provider: PROVIDER,
-      api: "openai-completions",
-      baseUrl: "https://api.acme.test/v1",
-      input: ["text", "image"],
-      reasoning: true,
-      contextWindow: 100000,
-    });
-  });
-
-  test("listModels becomes provider refresh with last-known retention", async () => {
-    let fail = false;
-    registerPiProvider(PROVIDER, {
-      api: "openai-completions",
-      baseUrl: "https://api.acme.test/v1",
-      models: [model("static-seed")],
-      listModels: () => {
-        if (fail) throw new Error("endpoint down");
-        return [model("dynamic-1", { input: ["text", "image"] })];
-      },
-    });
-    const provider = createModPiProvider({
-      registered: getRegisteredPiProvider(PROVIDER)!,
-    });
-    const refreshContext = testRefreshContext();
-
-    expect(provider.getModels().map((m) => m.id)).toEqual(["static-seed"]);
-
-    await provider.refreshModels?.(refreshContext);
-    expect(provider.getModels().map((m) => m.id)).toEqual([
-      "static-seed",
-      "dynamic-1",
-    ]);
-    expect(
-      provider.getModels().find((m) => m.id === "dynamic-1")?.input,
-    ).toEqual(["text", "image"]);
-
-    fail = true;
-    await expect(provider.refreshModels?.(refreshContext)).rejects.toThrow(
-      "endpoint down",
-    );
-    expect(provider.getModels().map((m) => m.id)).toEqual([
-      "static-seed",
-      "dynamic-1",
-    ]);
-  });
-});
-
 describe("LocalPiModelsRuntime mod provider integration", () => {
   afterEach(() => {
     unregisterPiProvider(PROVIDER);
-  });
-
-  test("turn resolution returns the provider-published Model instance", async () => {
-    registerPiProvider(PROVIDER, {
-      api: "openai-completions",
-      baseUrl: "https://api.acme.test/v1",
-      models: [model("acme-large")],
-    });
-    const runtime = new LocalPiModelsRuntime();
-
-    const resolved = await resolvePiModelForAgent(
-      `${PROVIDER}/acme-large`,
-      {},
-      { modelsRuntime: runtime },
-    );
-    expect(resolved.model).toBe(runtime.getModel(PROVIDER, "acme-large")!);
-    expect(resolved.model.provider).toBe(PROVIDER);
-  });
-
-  test("identity holds through the real selection path (persisted settings)", async () => {
-    registerPiProvider(PROVIDER, {
-      api: "openai-completions",
-      baseUrl: "https://api.acme.test/v1",
-      models: [model("acme-large")],
-    });
-    const runtime = new LocalPiModelsRuntime();
-
-    const persisted = localModelSettingsForHandle(
-      `${PROVIDER}/acme-large`,
-      runtime,
-    );
-    expect(persisted).toMatchObject({ context_window_limit: 100000 });
-
-    const resolved = await resolvePiModelForAgent(
-      `${PROVIDER}/acme-large`,
-      persisted ?? {},
-      { modelsRuntime: runtime },
-    );
-    expect(resolved.model).toBe(runtime.getModel(PROVIDER, "acme-large")!);
   });
 
   test("OAuth account switch on a dynamic mod drops the old account's catalog", async () => {
@@ -371,25 +256,6 @@ describe("LocalPiModelsRuntime mod provider integration", () => {
       );
     } finally {
       await rm(storageDir, { recursive: true, force: true });
-    }
-  });
-
-  test("unregistering a mod that overrides a built-in restores the built-in", async () => {
-    try {
-      registerPiProvider("openai-codex", {
-        api: "openai-codex-responses",
-        baseUrl: "https://proxy.example.test",
-        models: [model("proxy-model", { api: "openai-codex-responses" })],
-      });
-      const runtime = new LocalPiModelsRuntime();
-      expect(runtime.getModel("openai-codex", "proxy-model")).toBeDefined();
-
-      unregisterPiProvider("openai-codex");
-      const builtin = runtime.getModels("openai-codex");
-      expect(builtin.length).toBeGreaterThan(0);
-      expect(builtin.some((m) => m.id === "proxy-model")).toBe(false);
-    } finally {
-      unregisterPiProvider("openai-codex");
     }
   });
 

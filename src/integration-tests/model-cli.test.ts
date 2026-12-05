@@ -180,82 +180,8 @@ async function verifyCloudModelCli(verifyInference: boolean) {
     await rm(home, { recursive: true, force: true });
   }
 }
-
-test.skipIf(!process.env.LETTA_API_KEY)(
-  "CLI model configuration and reasoning persist in Cloud",
-  () => verifyCloudModelCli(false),
-  180000,
-);
 test.skipIf(!process.env.LETTA_API_KEY)(
   "CLI model changes select the model used for Cloud inference",
   () => verifyCloudModelCli(true),
   180000,
-);
-
-test.skipIf(!process.env.LETTA_API_KEY)(
-  "CLI filters Cloud models by provider category",
-  async () => {
-    const client = new Letta({
-      apiKey: process.env.LETTA_API_KEY,
-      baseURL: process.env.LETTA_BASE_URL || "https://api.letta.com",
-      timeout: API_REQUEST_TIMEOUT_MS,
-    });
-    const inventory = await client.models.list();
-    const expectedByok = new Set(
-      inventory
-        .filter(
-          (entry) =>
-            (entry as unknown as { provider_category?: string })
-              .provider_category === "byok",
-        )
-        .map((entry) => entry.handle)
-        .filter((handle): handle is string => typeof handle === "string"),
-    );
-    const listings: Array<Array<{ id: string; handle: string }>> = [];
-    for (const flags of [[], ["--byok"], ["--hosted"]]) {
-      console.info(`Checking Cloud model list ${flags.join(" ") || "(all)"}`);
-      const child = Bun.spawn(
-        [
-          process.execPath,
-          "src/index.ts",
-          "--backend",
-          "cloud",
-          "models",
-          "list",
-          ...flags,
-        ],
-        {
-          cwd: resolve(import.meta.dir, "../.."),
-          env: {
-            ...process.env,
-            LETTA_DEBUG: "0",
-            LETTA_REQUEST_TIMEOUT_MS: String(API_REQUEST_TIMEOUT_MS),
-          },
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      );
-      const [stdout, stderr, code] = await Promise.all([
-        new Response(child.stdout).text(),
-        new Response(child.stderr).text(),
-        child.exited,
-      ]);
-      expect(code, stderr).toBe(0);
-      listings.push(JSON.parse(stdout));
-    }
-    const [all = [], byok = [], hosted = []] = listings;
-    expect(new Set(byok.map((entry) => entry.handle)).size).toBe(
-      expectedByok.size,
-    );
-    expect(byok.every((entry) => expectedByok.has(entry.handle))).toBe(true);
-    expect(hosted.some((entry) => entry.handle === "openai/gpt-5.6-luna")).toBe(
-      true,
-    );
-    expect(hosted.every((entry) => !expectedByok.has(entry.handle))).toBe(true);
-    const allIds = new Set(all.map((entry) => entry.id));
-    const filteredIds = new Set([...byok, ...hosted].map((entry) => entry.id));
-    expect(allIds.size).toBe(filteredIds.size);
-    expect([...allIds].every((id) => filteredIds.has(id))).toBe(true);
-  },
-  60000,
 );

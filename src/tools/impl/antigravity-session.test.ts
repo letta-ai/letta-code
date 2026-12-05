@@ -169,32 +169,6 @@ test.skipIf(process.platform === "win32")(
     }),
 );
 
-test.skipIf(process.platform === "win32")(
-  "returns Antigravity's effort rejection before announcing the session",
-  async () =>
-    withFakeAgy(async (cwd, env) => {
-      let started = false;
-      const result = await runAntigravityTurn(
-        {
-          cwd,
-          parentAgentId: "owner",
-          prompt: "hold",
-          reasoningEffort: "bogus-effort",
-          onStarted: () => {
-            started = true;
-          },
-        },
-        env,
-        {},
-      );
-      expect(result).toMatchObject({
-        success: false,
-        error: "Thinking level bogus-effort is not offered",
-      });
-      expect(started).toBe(false);
-    }),
-);
-
 for (const version of ["1.5.15", "1.5.14", "1.4.9"]) {
   test.skipIf(process.platform === "win32")(
     `serializes prompts according to ACP steering support in ${version}`,

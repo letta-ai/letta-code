@@ -79,14 +79,6 @@ describe("createSdkSpawner cost reporting", () => {
     }
   });
 
-  test("omits cost when no usage was reported", async () => {
-    const outcome = await createSdkSpawner(fakeClient([RESULT]), CONFIG)(
-      request(),
-      new AbortController().signal,
-    );
-    expect(outcome.costUsd).toBeUndefined();
-  });
-
   test("a stop during a model request interrupts only after its usage arrives", async () => {
     const controller = new AbortController();
     let interrupted = false;

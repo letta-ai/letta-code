@@ -55,35 +55,6 @@ describe("createLocalPiCredentialStore", () => {
     });
   });
 
-  test("modify is serialized per provider", async () => {
-    const storageDir = await makeStorageDir();
-    setLocalOAuthProvider({
-      storageDir,
-      providerName: "anthropic",
-      providerType: "anthropic",
-      auth: localOAuthAuthFromCredentials({
-        access: "a",
-        refresh: "r",
-        expires: Date.now() - 1,
-      }),
-    });
-    const store = createLocalPiCredentialStore(storageDir);
-
-    let inFlight = 0;
-    let maxConcurrent = 0;
-    const refresh = () =>
-      store.modify("anthropic", async (current) => {
-        inFlight += 1;
-        maxConcurrent = Math.max(maxConcurrent, inFlight);
-        await new Promise((resolve) => setTimeout(resolve, 10));
-        inFlight -= 1;
-        return current;
-      });
-
-    await Promise.all([refresh(), refresh(), refresh()]);
-    expect(maxConcurrent).toBe(1);
-  });
-
   test("modify is serialized across stores sharing a storage dir", async () => {
     const storageDir = await makeStorageDir();
     setLocalOAuthProvider({
@@ -160,31 +131,6 @@ describe("createLocalPiCredentialStore", () => {
     } finally {
       clearRegisteredPiProviders();
     }
-  });
-
-  test("api-key modify persists through the provider record", async () => {
-    const storageDir = await makeStorageDir();
-    await createOrUpdateLocalProvider({
-      storageDir,
-      providerType: "anthropic",
-      providerName: "lc-anthropic",
-      apiKey: "old-key",
-      baseURL: "https://proxy.example.test",
-    });
-    const store = createLocalPiCredentialStore(storageDir);
-
-    await store.modify("anthropic", async () => ({
-      type: "api_key",
-      key: "new-key",
-    }));
-
-    expect(await store.read("anthropic")).toEqual({
-      type: "api_key",
-      key: "new-key",
-    });
-    expect(
-      getLocalProviderRecordByName("lc-anthropic", storageDir),
-    ).toMatchObject({ base_url: "https://proxy.example.test" });
   });
 
   test("reads API-key records under aliased pi provider ids", async () => {

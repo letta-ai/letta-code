@@ -1,25 +1,22 @@
 // Copied from https://github.com/enquirer/enquirer/blob/36785f3399a41cd61e9d28d1eb9c2fcd73d69b4c/lib/keypress.js
 import { Buffer } from 'node:buffer';
+
 const metaKeyCodeRe = /^(?:\x1b)([a-zA-Z0-9])$/;
 const fnKeyRe = /^(?:\x1b+)(O|N|\[|\[\[)(?:(\d+)(?:;(\d+))?([~^$])|(?:1;)?(\d+)?([a-zA-Z]))/;
 const keyName = {
-    /* xterm/gnome ESC O letter */
     OP: 'f1',
     OQ: 'f2',
     OR: 'f3',
     OS: 'f4',
-    /* xterm/rxvt ESC [ number ~ */
     '[11~': 'f1',
     '[12~': 'f2',
     '[13~': 'f3',
     '[14~': 'f4',
-    /* from Cygwin and used in libuv */
     '[[A': 'f1',
     '[[B': 'f2',
     '[[C': 'f3',
     '[[D': 'f4',
     '[[E': 'f5',
-    /* common */
     '[15~': 'f5',
     '[17~': 'f6',
     '[18~': 'f7',
@@ -28,7 +25,6 @@ const keyName = {
     '[21~': 'f10',
     '[23~': 'f11',
     '[24~': 'f12',
-    /* xterm ESC [ letter */
     '[A': 'up',
     '[B': 'down',
     '[C': 'right',
@@ -36,7 +32,6 @@ const keyName = {
     '[E': 'clear',
     '[F': 'end',
     '[H': 'home',
-    /* xterm/gnome ESC O letter */
     OA: 'up',
     OB: 'down',
     OC: 'right',
@@ -44,20 +39,16 @@ const keyName = {
     OE: 'clear',
     OF: 'end',
     OH: 'home',
-    /* xterm/rxvt ESC [ number ~ */
     '[1~': 'home',
     '[2~': 'insert',
     '[3~': 'delete',
     '[4~': 'end',
     '[5~': 'pageup',
     '[6~': 'pagedown',
-    /* putty */
     '[[5~': 'pageup',
     '[[6~': 'pagedown',
-    /* rxvt */
     '[7~': 'home',
     '[8~': 'end',
-    /* rxvt keys with modifiers */
     '[a': 'up',
     '[b': 'down',
     '[c': 'right',
@@ -80,7 +71,6 @@ const keyName = {
     '[6^': 'pagedown',
     '[7^': 'home',
     '[8^': 'end',
-    /* misc. */
     '[Z': 'tab',
 };
 export const nonAlphanumericKeys = [...Object.values(keyName), 'backspace'];
@@ -143,31 +133,24 @@ const parseKeypress = (s = '') => {
     };
     key.sequence = key.sequence || s || key.name;
     if (s === '\r') {
-        // carriage return
         key.raw = undefined;
         key.name = 'return';
     }
     else if (s === '\n') {
-        // enter, should have been called linefeed
         key.name = 'enter';
     }
     else if (s === '\t') {
-        // tab
         key.name = 'tab';
     }
     else if (s === '\b' || s === '\x1b\b') {
-        // backspace or ctrl+h
         key.name = 'backspace';
         key.meta = s.charAt(0) === '\x1b';
     }
     else if (s === '\x7f' || s === '\x1b\x7f') {
-        // TODO(vadimdemedes): `enquirer` detects delete key as backspace, but I had to split them up to avoid breaking changes in Ink. Merge them back together in the next major version.
-        // delete
         key.name = 'delete';
         key.meta = s.charAt(0) === '\x1b';
     }
     else if (s === '\x1b' || s === '\x1b\x1b') {
-        // escape key
         key.name = 'escape';
         key.meta = s.length === 2;
     }
@@ -176,25 +159,20 @@ const parseKeypress = (s = '') => {
         key.meta = s.length === 2;
     }
     else if (s <= '\x1a') {
-        // ctrl+letter
         key.name = String.fromCharCode(s.charCodeAt(0) + 'a'.charCodeAt(0) - 1);
         key.ctrl = true;
     }
     else if (s.length === 1 && s >= '0' && s <= '9') {
-        // number
         key.name = 'number';
     }
     else if (s.length === 1 && s >= 'a' && s <= 'z') {
-        // lowercase letter
         key.name = s;
     }
     else if (s.length === 1 && s >= 'A' && s <= 'Z') {
-        // shift+letter
         key.name = s.toLowerCase();
         key.shift = true;
     }
     else if ((parts = metaKeyCodeRe.exec(s))) {
-        // meta+character key
         key.meta = true;
         key.shift = /^[A-Z]$/.test(parts[1]);
     }
@@ -203,14 +181,10 @@ const parseKeypress = (s = '') => {
         if (segs[0] === '\u001b' && segs[1] === '\u001b') {
             key.option = true;
         }
-        // ansi escape sequence
-        // reassemble the key code leaving out leading \x1b's,
-        // the modifier key bitflag and any meaningless "1;" sequence
         const code = [parts[1], parts[2], parts[4], parts[6]]
             .filter(Boolean)
             .join('');
         const modifier = (parts[3] || parts[5] || 1) - 1;
-        // Parse the key modifier
         key.ctrl = !!(modifier & 4);
         key.meta = !!(modifier & 10);
         key.shift = !!(modifier & 1);

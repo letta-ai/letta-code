@@ -12,7 +12,6 @@ import { shardTestFiles } from "./test-sharding.cjs";
 
 const args = process.argv.slice(2);
 const suite = "src/integration-tests";
-// Balance the whole-suite invocation used by CI. Other Bun selections pass through.
 const [target, ...options] = args;
 const shardArg = options.find((arg) => arg.startsWith("--shard="));
 const otherOptions = options.filter((arg) => arg !== shardArg);

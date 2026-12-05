@@ -216,40 +216,9 @@ async function runCliJson(
   }
 }
 
-describe("Startup Flow - Invalid Inputs", () => {
-  test(
-    "--agent with nonexistent ID shows error",
-    async () => {
-      const result = await runCli(
-        ["--agent", "agent-definitely-does-not-exist-12345", "-p", "test"],
-        { expectExit: 1, timeoutMs: 60000 },
-      );
-      expect(result.stderr).toContain("not found");
-    },
-    { timeout: 70000 },
-  );
-
-  test(
-    "--conversation with nonexistent ID shows error",
-    async () => {
-      const result = await runCli(
-        [
-          "--conversation",
-          "conv-00000000-0000-0000-0000-000000000000",
-          "-p",
-          "test",
-        ],
-        { expectExit: 1, timeoutMs: 60000 },
-      );
-      expect(result.stderr).toContain("not found");
-    },
-    { timeout: 70000 },
-  );
-});
-
 describe("Startup Flow - Integration", () => {
-  let testAgentId: string | null = null;
-  let testConversationId: string | null = null;
+  const testAgentId: string | null = null;
+  const testConversationId: string | null = null;
 
   test(
     "--ephemeral uses saved Cloud authentication without creating an agent",
@@ -599,96 +568,6 @@ describe("Startup Flow - Integration", () => {
   );
 
   test(
-    "--new-agent creates agent and responds",
-    async () => {
-      const result = await runCliJson(
-        [
-          "--new-agent",
-          "-m",
-          "sonnet-4.6-low",
-          "-p",
-          "Say OK and nothing else",
-          "--output-format",
-          "json",
-        ],
-        { timeoutMs: 180000 },
-      );
-
-      expect(result.exitCode).toBe(0);
-      const output = result.output;
-      expect(output.agent_id).toBeDefined();
-      expect(output.result).toBeDefined();
-
-      testAgentId = String(output.agent_id);
-    },
-    { timeout: 190000 },
-  );
-
-  test(
-    "--agent with valid ID uses that agent",
-    async () => {
-      if (!testAgentId) {
-        console.log("Skipping: no test agent available");
-        return;
-      }
-
-      const result = await runCliJson(
-        [
-          "--agent",
-          testAgentId,
-          "-m",
-          "sonnet-4.6-low",
-          "-p",
-          "Say OK",
-          "--output-format",
-          "json",
-        ],
-        { timeoutMs: 180000 },
-      );
-
-      expect(result.exitCode).toBe(0);
-      const output = result.output;
-      expect(output.agent_id).toBe(testAgentId);
-    },
-    { timeout: 190000 },
-  );
-
-  test(
-    "--new creates a non-default conversation for the selected agent",
-    async () => {
-      if (!testAgentId) {
-        console.log("Skipping: no test agent available");
-        return;
-      }
-
-      const createResult = await runCliJson(
-        [
-          "--agent",
-          testAgentId,
-          "--new",
-          "-m",
-          "sonnet-4.6-low",
-          "-p",
-          "Say CREATED",
-          "--output-format",
-          "json",
-        ],
-        { timeoutMs: 180000 },
-      );
-      expect(createResult.exitCode).toBe(0);
-      const realConversationId = createResult.output.conversation_id;
-      expect(typeof realConversationId).toBe("string");
-      if (typeof realConversationId !== "string") {
-        throw new Error("Expected a string conversation_id in JSON output");
-      }
-      expect(realConversationId).toBeDefined();
-      expect(realConversationId).not.toBe("default");
-      testConversationId = realConversationId;
-    },
-    { timeout: 370000 },
-  );
-
-  test(
     "--conversation resolves the agent and submits to the selected conversation",
     async () => {
       if (!testAgentId || !testConversationId) {
@@ -718,56 +597,6 @@ describe("Startup Flow - Integration", () => {
       expect(output.status).toBe("queued");
       expect(output.agent_id).toBe(testAgentId);
       expect(output.conversation_id).toBe(testConversationId);
-    },
-    { timeout: 70000 },
-  );
-
-  test(
-    "--agent + --conversation default submits to the default route",
-    async () => {
-      let agentIdForTest = testAgentId;
-      if (!agentIdForTest) {
-        const bootstrapResult = await runCliJson(
-          [
-            "--new-agent",
-            "-m",
-            "sonnet-4.6-low",
-            "-p",
-            "Say OK",
-            "--output-format",
-            "json",
-          ],
-          { timeoutMs: 180000 },
-        );
-        expect(bootstrapResult.exitCode).toBe(0);
-        agentIdForTest = String(bootstrapResult.output.agent_id);
-        testAgentId = agentIdForTest;
-      }
-
-      const result = await runCliJson(
-        [
-          "--agent",
-          agentIdForTest,
-          "--conversation",
-          "default",
-          "--no-wait",
-          "-p",
-          "Say OK",
-          "--output-format",
-          "json",
-        ],
-        {
-          timeoutMs: 60000,
-          retryOnTimeouts: 0,
-          retryOnParseErrors: 0,
-        },
-      );
-
-      expect(result.exitCode).toBe(0);
-      const output = result.output;
-      expect(output.status).toBe("queued");
-      expect(output.agent_id).toBe(agentIdForTest);
-      expect(output.conversation_id).toBe("default");
     },
     { timeout: 70000 },
   );

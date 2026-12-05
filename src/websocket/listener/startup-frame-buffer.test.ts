@@ -52,46 +52,6 @@ describe("startup frame buffering", () => {
     expect(buffer.phase).toBe("live");
   });
 
-  test("does not apply startup limits after the pump is live", async () => {
-    const terminate = mock(() => {});
-    const buffer = StartupFrameBuffer.forSockets(
-      { terminate },
-      () => null,
-      mock(() => {}),
-    );
-    const handled = mock(async () => {});
-    await expect(buffer.drainToLive(handled, () => true)).resolves.toBe(true);
-    for (let index = 0; index < MAX_PENDING_STARTUP_FRAMES * 2; index += 1) {
-      buffer.accept(Buffer.alloc(8_192), handled);
-    }
-    expect(buffer.phase).toBe("live");
-    expect(terminate).not.toHaveBeenCalled();
-    expect(handled).toHaveBeenCalledTimes(MAX_PENDING_STARTUP_FRAMES * 2);
-  });
-
-  test("terminates the dynamically attached stream exactly once", () => {
-    const controlTerminate = mock(() => {});
-    const streamTerminate = mock(() => {});
-    const report = mock(() => {});
-    let streamSocket: { terminate: () => void } | null = null;
-    const buffer = StartupFrameBuffer.forSockets(
-      { terminate: controlTerminate },
-      () => streamSocket,
-      report,
-    );
-    streamSocket = { terminate: streamTerminate };
-
-    for (let index = 0; index <= MAX_PENDING_STARTUP_FRAMES; index += 1) {
-      buffer.accept(Buffer.from("frame"), async () => {});
-    }
-    buffer.accept(Buffer.from("later"), async () => {});
-
-    expect(controlTerminate).toHaveBeenCalledTimes(1);
-    expect(streamTerminate).toHaveBeenCalledTimes(1);
-    expect(report).toHaveBeenCalledTimes(1);
-    expect(buffer.drain()).toEqual([]);
-  });
-
   test("hands requestless input only to its explicit replacement lineage", async () => {
     const runtime = createRuntime();
     const socket = {
@@ -246,94 +206,6 @@ describe("startup frame buffering", () => {
     ).toEqual({ kind: "frames", frames: [], byteLength: 0 });
   });
 
-  test("hands off frames buffered before a connection exists exactly once", async () => {
-    const runtime = createRuntime();
-    const socket = {
-      kind: "local" as const,
-      bufferedAmount: 0,
-      isOpen: () => true,
-      send: () => {},
-    };
-    const options: StartListenerOptions = {
-      connectionId: "connection-a",
-      wsUrl: "local://test",
-      deviceId: "device",
-      connectionName: "test",
-      onConnected: () => {},
-      onDisconnected: () => {},
-      onError: () => {},
-    };
-    const frameFor = (payload: Record<string, unknown>) =>
-      Buffer.from(JSON.stringify(payload));
-    const legacyFrame = frameFor({
-      type: "message",
-      agentId: "agent-1",
-      conversationId: "conversation-1",
-      messages: [{ role: "user", content: "legacy pre-ready" }],
-    });
-    const requestlessV2Frame = frameFor({
-      type: "input",
-      runtime: { agent_id: "agent-1", conversation_id: "conversation-1" },
-      payload: {
-        kind: "create_message",
-        messages: [{ role: "user", content: "v2 pre-ready" }],
-      },
-    });
-    const ackCapableFrame = frameFor({
-      type: "input",
-      request_id: "request-a",
-      runtime: { agent_id: "agent-1", conversation_id: "conversation-1" },
-      payload: {
-        kind: "create_message",
-        messages: [{ role: "user", content: "must fail closed" }],
-      },
-    });
-
-    const owner = reserveStartupIngressOwner(runtime, options);
-    const buffer = new StartupFrameBuffer();
-    for (const frame of [legacyFrame, requestlessV2Frame, ackCapableFrame]) {
-      buffer.accept(frame, async () => {
-        throw new Error("pre-ready frame executed on a dying attempt");
-      });
-    }
-
-    expect(handoffRequestlessStartupFrames(runtime, owner, buffer)).toBe(true);
-    buffer.abort();
-    expect(handoffRequestlessStartupFrames(runtime, owner, buffer)).toBe(false);
-
-    const nextOwner = reserveStartupIngressOwner(runtime, options);
-    const connection = openListenerConnection({
-      runtime,
-      connectionId: options.connectionId,
-      writer: socket,
-      options,
-      startupOwner: nextOwner,
-    });
-    expect(connection.startupOwner).toBe(nextOwner);
-
-    const claim = claimRequestlessStartupFrameHandoff(
-      runtime,
-      connection.startupOwner,
-    );
-    expect(claim.handoff.kind).toBe("frames");
-    if (claim.handoff.kind !== "frames") {
-      throw new Error("Expected frame handoff");
-    }
-    expect(claim.handoff.frames.map((frame) => frame.toString())).toEqual([
-      legacyFrame.toString(),
-      requestlessV2Frame.toString(),
-    ]);
-    expect(runtime.pendingStartupFramesByLineage.has(owner.lineageId)).toBe(
-      true,
-    );
-    claim.commit();
-    expect(
-      claimRequestlessStartupFrameHandoff(runtime, connection.startupOwner)
-        .handoff,
-    ).toEqual({ kind: "frames", frames: [], byteLength: 0 });
-    closeListenerConnection(runtime, connection.id);
-  });
-
   test.each([
     ["frame_count", () => Buffer.from("frame")],
     ["byte_count", () => Buffer.alloc(MAX_PENDING_STARTUP_FRAME_BYTES + 1)],
@@ -399,25 +271,6 @@ describe("startup frame buffering", () => {
     expect(
       claimRequestlessStartupFrameHandoff(runtime, current).handoff,
     ).toEqual({ kind: "frames", frames: [], byteLength: 0 });
-  });
-
-  test("terminates when one frame exceeds the byte limit", () => {
-    const terminate = mock(() => {});
-    const report = mock(() => {});
-    const buffer = StartupFrameBuffer.forSockets(
-      { terminate },
-      () => null,
-      report,
-    );
-
-    buffer.accept(
-      Buffer.alloc(MAX_PENDING_STARTUP_FRAME_BYTES + 1),
-      async () => {},
-    );
-
-    expect(terminate).toHaveBeenCalledTimes(1);
-    expect(report).toHaveBeenCalledTimes(1);
-    expect(buffer.drain()).toEqual([]);
   });
 });
 

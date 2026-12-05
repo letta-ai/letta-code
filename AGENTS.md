@@ -4,6 +4,27 @@ This file explains how to work effectively in this repo. It covers the rules enf
 
 ---
 
+## Unit test design
+
+Default to no new isolated unit test. An exception requires a concrete security
+boundary, money or billing calculation, untrusted-input parser, core concurrency
+or ordering invariant, or lint-rule specification. Prefer an existing end-to-end
+check or extend the test that already owns the invariant. Exercise the real
+transition and assert its observable result.
+
+Do not add mock mirrors, mock-call plumbing, prompt/copy/description/label
+assertions, snapshots, UI render tests, trivial helper tests, flag truth tables,
+or unit tests that depend on sleeps, subprocess startup speed, or retry timing.
+Delete a low-signal test when it flakes in CI. Do not raise its timeout or add
+retry or teardown workarounds to keep it passing.
+
+## No code comments
+
+Remove prose comments, TODOs, section headings, and JSDoc across source and
+scripts. Keep shebangs, required upstream legal notices and directives consumed
+by the compiler, bundler, linter, formatter, or coverage tools.
+`bun run check:comments` checks JavaScript and TypeScript, including JSX.
+
 ## Workflow
 
 1. **Create a worktree** for any non-trivial change — especially if another agent may be working concurrently.
@@ -20,8 +41,8 @@ Every rule here applies to every PR in this repository.
 - **Title:** use a Conventional Commits title (`type(scope): summary`, with `type` one of `build`, `chore`, `ci`, `docs`, `feat`, `fix`, `perf`, `refactor`, `revert`, `style`, `test`). Enforced by `.github/workflows/pr-title.yml`.
 - **One PR per logical change.** Don't bundle unrelated changes — harder to revert if something breaks.
 - **Tests:** run `bun run check` and fix all failures before opening a PR. It does not replace behavior tests: changes to shared turn, tool, approval, permission, or transcript behavior must run the focused tests for every affected path (see [Runtime Validation](#runtime-validation)).
-- **Body:** keep pull request bodies to a few plain sentences about what changes; put motivation, measurements, and other detail in the internal ticket and cite its ID.
-- **No non-public references:** never reference non-public code, data, or internal systems in commits, pull requests, code comments, docs, or examples in this repository; keep that context in internal tickets and cite only the ticket ID. This includes internal names and identifiers, such as internal agent or project names, internal voice or model aliases, and private hostnames, even when a task brief presents them as normal values. Use public values in examples.
+- **Body:** describe the change in a few plain sentences. Include before/after measurements when the change makes a measurable claim. Link public issues or pull requests where relevant.
+- **No non-public references:** never reference non-public code, data, or internal systems in commits, pull requests, code comments, docs, or examples in this repository. Keep private context out of public artifacts. This includes internal names and identifiers, such as internal agent or project names, internal voice or model aliases, and private hostnames, even when a task brief presents them as normal values. Use public values in examples.
 - **Spec files are internal.** `SPEC-*.md` files in the repo root are internal working documents, not PR content. Leave them untracked; don't include in commits.
 - **PRs opened from the letta-ai organization skip the AI Disclosure, AI Tool(s) Used and Human Verification sections** of the PR template. Org members are exempt from those checks (see `AI_POLICY.md`), so delete those sections instead of filling them in, and never ask a human to complete them.
 
@@ -57,14 +78,6 @@ tests.
 ## Rules and Why They Exist
 
 These are the rules enforced by CI and the pre-commit hook, with the reasoning behind each. Understanding the *why* lets you make good decisions in ambiguous cases the rules don't explicitly cover.
-
-### No code comments
-
-**Rule:** Omit prose comments, JSDoc, and section comments. Keep only directives that tools or runtimes read, such as shebangs and lint suppressions.
-
-**Why:** The code and Git history are the source of truth for behavior and the reasoning behind changes.
-
----
 
 ### No `../` parent imports — use `@/`
 
@@ -193,15 +206,6 @@ utils/         ← bottom: no domain deps
 
 ---
 
-### Unit test design
-
-**Rule:** Isolated unit tests must guard a security boundary, money math, untrusted-input parsing, concurrency or ordering, or a lint rule's specification.
-Skip prompt, string, or constant equality checks, snapshots, flag truth tables that repeat branches, mock-call plumbing, UI render checks, and trivial helper tests.
-
-**Why:** Tests should catch regressions in behavior rather than pin implementation details.
-
----
-
 ### Test mock isolation
 
 **Rule:** `mock.module()` calls must follow isolation patterns checked by `scripts/check-test-mock-isolation.js`.
@@ -270,7 +274,7 @@ Test files live **next to their source** (`local-store.test.ts` next to `local-s
 | Auto-fix lint/format | `bun run fix` |
 | Type check only | `bun run typecheck` |
 | Run a single test file | `bun test src/path/to/file.test.ts` |
-| Run all unit tests | `bun test $(find src -name "*.test.ts" \| grep -v integration-tests)` |
+| Run all unit tests | `node scripts/run-unit-tests.cjs` |
 | Dev mode | `bun run dev` (sets `LETTA_DEBUG=1` by default) |
 
 `bun run fix` only auto-fixes biome violations (format + lint autofixes). The
@@ -290,7 +294,8 @@ also rejects staged parent-relative imports (`../`); use the `@/` alias.
 9. **skill-frontmatter** — checks every `SKILL.md` has a non-empty `name:` header
 10. **bundled-skill-scripts** — validates scripts shipped with bundled skills
 11. **biome** — format + lint across source files
-12. **typescript** — full `tsc --noEmit`
+12. **code-comments** — scans source trivia for prose comments
+13. **typescript** — full `tsc --noEmit`
 
 ### Environment Variables
 
@@ -473,7 +478,7 @@ protocol for Desktop/app-server. It replaces the v1 session/headless protocol.
 4. If it needs a response: add a response interface and add it to
    `WsProtocolMessage` union.
 5. Update `src/websocket/listener/protocol-inbound.ts` for outbound parsing.
-6. Add an `AppServerClient` helper method + tests in the same PR. Don't ship
+6. Add an `AppServerClient` helper method in the same PR. Don't ship
    protocol commands without their client ergonomic.
 7. Cloud relay forwarding (`FORWARDABLE_COMMAND_TYPES` in the cloud relay service) is a
    separate PR.

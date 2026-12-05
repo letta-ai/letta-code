@@ -31,7 +31,6 @@ export interface CursorWorkerStart {
   reminder?: string;
   mcpServers?: AgentOptions["mcpServers"];
   prompt: string;
-  /** Display name for a new agent (the Agent task description). */
   name?: string;
 }
 

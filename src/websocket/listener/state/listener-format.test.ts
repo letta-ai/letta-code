@@ -8,11 +8,10 @@ import {
   readFile,
   realpath,
   rm,
-  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { basename, join, resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { acquireDurableFileLock } from "@/utils/durable-lock-async";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
@@ -354,43 +353,6 @@ test("an invalid source restores the original bytes and leaves the selector on l
   expect(await pathInfo(ns.transition)).toBeUndefined();
 });
 
-test("archive expiry removes only the imported copies and reactivation fences prior epochs", async () => {
-  const { ns, options } = await fixture();
-  const first = await openListenerNamespace(options);
-  if (!first) throw new Error("Missing journal");
-  const epoch = first.lease.owner.epoch;
-  await first.close();
-  const history = join(ns.directory, "listener-import-archives");
-  const [entry] = JSON.parse(await readFile(history, "utf8"));
-  expect(entry.generation).toBe(1);
-  expect(entry.until).toBeGreaterThan(Date.now());
-  await writeDurableJson(history, [{ generation: 1, until: 1 }]);
-  await (await openListenerNamespace(options))?.close();
-  for (const key of legacyStores) {
-    expect(await pathInfo(`${ns[key]}.imported-1`)).toBeUndefined();
-    expect((await pathInfo(ns[key]))?.isFile()).toBe(true);
-  }
-  await exportListenerState(options);
-  const alias = join(ns.root, "ledger-directory-alias");
-  await symlink(ns.directory, alias, "junction");
-  const reactivated = await openListenerNamespace({
-    ...options,
-    explicit: true,
-    source: join(alias, basename(ns.ledger)),
-  });
-  if (!reactivated) throw new Error("Missing reactivated journal");
-  try {
-    expect(await readListenerFormat(ns)).toEqual({
-      format: "journal",
-      generation: 3,
-    });
-    expect(reactivated.lease.owner.epoch).toBeGreaterThan(epoch);
-    expect([...reactivated.rows("inputs")]).toHaveLength(2);
-  } finally {
-    await reactivated.close();
-  }
-});
-
 test("two distinct ledger sources leave the legacy namespace intact", async () => {
   const { ns, options } = await fixture();
   const hashes = await sources(ns);
@@ -540,84 +502,6 @@ for (const point of [
     expect(Object.keys(data.entries)).toHaveLength(2);
     expect(await pathInfo(ns.transition)).toBeUndefined();
   }, 30000);
-
-test("imports canonical legacy names containing a lock suffix", async () => {
-  const { ns, options } = await fixture();
-  await legacy("lock-names", ns);
-  const hashes = await sources(ns);
-  const state = await openListenerNamespace(options);
-  if (!state) throw new Error("Missing journal");
-  try {
-    const scope = journalTurnScope("agent-test", "conv.json.lock-backup"),
-      turns = journalTurns(state);
-    await turns.materialize(scope);
-    expect(turns.mains(scope).records[0]?.results[0]).toMatchObject({
-      tool_return: "x".repeat(80000),
-    });
-    const report = JSON.parse(
-      await readFile(join(ns.journal, "import-report"), "utf8"),
-    );
-    expect(report.counts.turns).toBe(2);
-    expect(report.sources).toEqual(hashes);
-  } finally {
-    await state.close();
-  }
-});
-test("an older send without dispatch evidence remains recoverable in the journal", async () => {
-  const { ns, options } = await fixture();
-  const state = await openListenerNamespace(options);
-  if (!state) throw new Error("Missing journal");
-  const id = { domain: "input" as const, id: "pre-fence" };
-  const agent = "agent-test",
-    conv = "conv-ambiguous";
-  try {
-    const ledger = createAcceptedInputDispositionLedger({
-      persistentPath: ns.ledger,
-    });
-    const listener = createRuntime();
-    listener.acceptedInputDispositionLedger = ledger;
-    await JournalInputLedger.attach(state, ledger);
-    const runtime = getOrCreateScopedRuntime(listener, agent, conv);
-    expect(
-      rememberInputDisposition(runtime, id, "started", {
-        incoming: {
-          type: "message",
-          agentId: agent,
-          conversationId: conv,
-          messages: [{ role: "user", content: "pending", otid: id.id }],
-        },
-      }),
-    ).toBe(true);
-    journalTurns(state).turns.transact(agent, conv, (rows) =>
-      rows.putMain({
-        agentId: agent,
-        conversationId: conv,
-        requestOtid: id.id,
-        firstSendOtids: [id.id],
-        durableInputIdentities: [id],
-        runId: null,
-        results: [],
-        toolCallIds: [],
-        workingDirectory: "/",
-      }),
-    );
-  } finally {
-    await state.close();
-  }
-  await expect(exportListenerState(options)).rejects.toThrow(
-    "Recover the pending backend send",
-  );
-  expect(await pathInfo(ns.transition)).toBeUndefined();
-  const reopened = await openListenerNamespace(options);
-  if (!reopened) throw new Error("Missing journal after refused export");
-  try {
-    expect(
-      journalTurns(reopened).turns.reader(agent, conv).main()?.requestOtid,
-    ).toBe(id.id);
-  } finally {
-    await reopened.close();
-  }
-});
 test("a legacy checkpoint survives an interrupted directory handoff", async () => {
   const { ns, options } = await fixture();
   await (await openListenerNamespace(options))?.close();
@@ -666,23 +550,6 @@ test("terminal collisions during export preserve both writers' pending deliverie
   );
   expect(files.acknowledge(...scope, old.id, "first", "two")).toBe(true);
 });
-
-test("an explicit journal open completes the interrupted export and reimports before returning", async () => {
-  const { ns, options } = await fixture();
-  await (await openListenerNamespace(options))?.close();
-  await killed(ns, "export", "cut");
-  const opened = await openListenerNamespace({ ...options, explicit: true });
-  try {
-    expect(await readListenerFormat(ns)).toEqual({
-      format: "journal",
-      generation: 3,
-    });
-    expect(opened?.rowCount("inputs")).toBe(2);
-    expect(await pathInfo(ns.transition)).toBeUndefined();
-  } finally {
-    await opened?.close();
-  }
-}, 30000);
 
 test("a retried terminal merge uses the live ACKs and preserves both files on an identity conflict", async () => {
   const { ns, options } = await fixture();

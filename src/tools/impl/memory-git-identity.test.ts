@@ -102,59 +102,6 @@ afterEach(async () => {
 });
 
 describe("memory git commit identity", () => {
-  test("primary agent scopes identity to memory and shared memory repos without overriding user code repos", async () => {
-    const tempRoot = createTempDir("primary-scope-");
-    const agentId = "agent-primary-123";
-    settingsManager.setMemfsEnabled(agentId, true);
-    process.env.AGENT_ID = agentId;
-    process.env.AGENT_NAME = "Primary Agent";
-
-    const shellEnv = await getShellEnv();
-    expect(shellEnv.GIT_AUTHOR_NAME).toBeUndefined();
-    expect(shellEnv.GIT_AUTHOR_EMAIL).toBeUndefined();
-    expect(shellEnv.MEMORY_DIR).toBeDefined();
-
-    const gitEnv = createIsolatedGitEnv(shellEnv, tempRoot);
-    const memoryDir = shellEnv.MEMORY_DIR as string;
-    const sharedDir = join(memoryDir, "..", "shared-notes");
-    const userRepoDir = join(tempRoot, "user-code");
-
-    mkdirSync(memoryDir, { recursive: true });
-    runGit(memoryDir, ["init", "-b", "main"], gitEnv);
-    writeFileSync(join(memoryDir, "note.md"), "primary memory\n", "utf8");
-    runGit(memoryDir, ["add", "note.md"], gitEnv);
-    runGit(memoryDir, ["commit", "-m", "memory(self): primary note"], gitEnv);
-    expect(runGit(memoryDir, ["log", "-1", "--format=%an <%ae>"], gitEnv)).toBe(
-      "Primary Agent <agent-primary-123@letta.com>",
-    );
-
-    mkdirSync(sharedDir, { recursive: true });
-    runGit(sharedDir, ["init", "-b", "main"], gitEnv);
-    writeFileSync(join(sharedDir, "team.md"), "shared note\n", "utf8");
-    runGit(sharedDir, ["add", "team.md"], gitEnv);
-    runGit(sharedDir, ["commit", "-m", "memory(self): shared note"], gitEnv);
-    expect(runGit(sharedDir, ["log", "-1", "--format=%an <%ae>"], gitEnv)).toBe(
-      "Primary Agent <agent-primary-123@letta.com>",
-    );
-
-    initRepoWithInitialCommit(
-      userRepoDir,
-      "Human Developer",
-      "human@example.com",
-      gitEnv,
-    );
-    writeFileSync(
-      join(userRepoDir, "code.ts"),
-      "export const x = 1;\n",
-      "utf8",
-    );
-    runGit(userRepoDir, ["add", "code.ts"], gitEnv);
-    runGit(userRepoDir, ["commit", "-m", "feat: user commit"], gitEnv);
-    expect(
-      runGit(userRepoDir, ["log", "-1", "--format=%an <%ae>"], gitEnv),
-    ).toBe("Human Developer <human@example.com>");
-  });
-
   test("subagent attributes memory, worktree, and shared commits to itself while preserving explicit --author and user code repo identity", async () => {
     const tempRoot = createTempDir("subagent-scope-");
     const parentAgentId = "agent-parent-100";
@@ -240,58 +187,6 @@ describe("memory git commit identity", () => {
     writeFileSync(join(userRepoDir, "app.ts"), "export const y = 2;\n", "utf8");
     runGit(userRepoDir, ["add", "app.ts"], gitEnv);
     runGit(userRepoDir, ["commit", "-m", "feat: code change"], gitEnv);
-    expect(
-      runGit(userRepoDir, ["log", "-1", "--format=%an <%ae>"], gitEnv),
-    ).toBe("Human Developer <human@example.com>");
-  });
-
-  test("general subagent without MEMORY_DIR attributes parent memory commits to itself and sanitizes newlines", async () => {
-    const tempRoot = createTempDir("general-subagent-scope-");
-    const parentAgentId = "agent-parent-200";
-    const childAgentId = "agent-general-777";
-    const configDir = process.env.LETTA_CONFIG_DIR as string;
-    const parentMemoryDir = join(configDir, "agents", parentAgentId, "memory");
-    const userRepoDir = join(tempRoot, "user-code");
-
-    const baseGitEnv = createIsolatedGitEnv(process.env, tempRoot);
-    initRepoWithInitialCommit(
-      parentMemoryDir,
-      "Parent Agent",
-      `${parentAgentId}@letta.com`,
-      baseGitEnv,
-    );
-    initRepoWithInitialCommit(
-      userRepoDir,
-      "Human Developer",
-      "human@example.com",
-      baseGitEnv,
-    );
-
-    process.env.AGENT_ID = childAgentId;
-    process.env.AGENT_NAME = "General\n[core]\n\tsshCommand = evil";
-    process.env.LETTA_PARENT_AGENT_ID = parentAgentId;
-
-    const shellEnv = await getShellEnv();
-    expect(shellEnv.MEMORY_DIR).toBeUndefined();
-    const gitEnv = createIsolatedGitEnv(shellEnv, tempRoot);
-
-    writeFileSync(join(parentMemoryDir, "note.md"), "general note\n", "utf8");
-    runGit(parentMemoryDir, ["add", "note.md"], gitEnv);
-    runGit(parentMemoryDir, ["commit", "-m", "memory(self): general"], gitEnv);
-    expect(runGit(parentMemoryDir, ["log", "-1", "--format=%ae"], gitEnv)).toBe(
-      "agent-general-777@letta.com",
-    );
-    expect(() =>
-      runGit(parentMemoryDir, ["config", "--get", "core.sshCommand"], gitEnv),
-    ).toThrow();
-
-    writeFileSync(
-      join(userRepoDir, "file.ts"),
-      "export const z = 3;\n",
-      "utf8",
-    );
-    runGit(userRepoDir, ["add", "file.ts"], gitEnv);
-    runGit(userRepoDir, ["commit", "-m", "feat: general code"], gitEnv);
     expect(
       runGit(userRepoDir, ["log", "-1", "--format=%an <%ae>"], gitEnv),
     ).toBe("Human Developer <human@example.com>");

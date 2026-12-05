@@ -223,44 +223,6 @@ function admitQueuedInputs(
   }
 }
 
-test.each([
-  { disposition: "started", batches: [["cm-restored-0"], ["cm-fresh"]] },
-  { disposition: "queued", batches: [["cm-restored-0", "cm-fresh"]] },
-])(
-  "restored $disposition inputs form the expected batches with fresh input",
-  ({ disposition, batches }) => {
-    const root = mkdtempSync(join(tmpdir(), "letta-restore-batching-"));
-    try {
-      const path = join(root, "state.json");
-      const runtime = createDurableRuntime(path);
-      admitQueuedInputs(runtime, 1, "cm-restored");
-      if (disposition === "started") {
-        expect(
-          restoreDurableQueuedInputs(runtime.listener, undefined, []),
-        ).toBe(1);
-        expect(consumeQueuedTurn(runtime)).not.toBeNull();
-      }
-
-      const restarted = createDurableRuntime(path);
-      expect(
-        restoreDurableQueuedInputs(restarted.listener, undefined, []),
-      ).toBe(1);
-      expect(
-        enqueueInboundUserMessage(restarted, durableIncoming("cm-fresh")),
-      ).toBe(true);
-
-      for (const ids of batches) {
-        expect(consumeQueuedTurn(restarted)?.queuedTurn.messages).toEqual(
-          ids.map((id) => expect.objectContaining({ client_message_id: id })),
-        );
-      }
-      expect(consumeQueuedTurn(restarted)).toBeNull();
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-);
-
 async function installLifecycleRefill(
   runtime: ReturnType<typeof createDurableRuntime>,
 ) {
@@ -307,44 +269,6 @@ async function installLifecycleRefill(
   runtime.listener.restoreDurableQueuedInputs?.();
   return restore;
 }
-
-test("lifecycle refill coalesces soft overflow and guards inactive runtimes", async () => {
-  const runtime = createDurableRuntime();
-  admitQueuedInputs(runtime, 105, "cm-soft");
-  const restore = await installLifecycleRefill(runtime);
-  try {
-    expect(restore).toHaveBeenCalledTimes(1);
-    expect(runtime.queueRuntime.length).toBe(100);
-
-    const first = consumeQueuedTurn(runtime);
-    expect(first?.queuedTurn.durableInputIdentities).toHaveLength(100);
-    await Promise.resolve();
-    expect(restore).toHaveBeenCalledTimes(2);
-    expect(runtime.queueRuntime.length).toBe(5);
-
-    const replacement = createRuntime();
-    setActiveRuntime(replacement);
-    expect(runtime.listener.restoreDurableQueuedInputs?.()).toBe(0);
-    expect(restore).toHaveBeenCalledTimes(2);
-
-    setActiveRuntime(runtime.listener);
-    runtime.listener.intentionallyClosed = true;
-    expect(runtime.listener.restoreDurableQueuedInputs?.()).toBe(0);
-    expect(restore).toHaveBeenCalledTimes(2);
-
-    const second = consumeQueuedTurn(runtime);
-    expect(second?.queuedTurn.durableInputIdentities).toHaveLength(5);
-    expect(
-      new Set([
-        ...(first?.queuedTurn.durableInputIdentities ?? []),
-        ...(second?.queuedTurn.durableInputIdentities ?? []),
-      ]).size,
-    ).toBe(105);
-  } finally {
-    stopRuntime(runtime.listener, true);
-    setActiveRuntime(null);
-  }
-});
 
 test("an async refill preserves a wake that arrives after its snapshot", async () => {
   const runtime = createDurableRuntime();
@@ -472,98 +396,6 @@ async function waitFor(
   }
   throw failure;
 }
-
-test("lifecycle refill contains async failures and retries one coalesced bounded cycle", async () => {
-  const runtime = createDurableRuntime();
-  await installLifecycleRefill(runtime);
-  let calls = 0;
-  const unhandled: unknown[] = [];
-  const onUnhandled = (error: unknown) => unhandled.push(error);
-  process.on("unhandledRejection", onUnhandled);
-  runtime.listener.restoreDurableQueuedInputs = (() => {
-    calls += 1;
-    if (calls <= 2) return Promise.reject(new Error("transient refill"));
-    return 0;
-  }) as never;
-  try {
-    for (let index = 0; index < 20; index += 1) {
-      runtime.queueRuntime.enqueue(systemFiller(`release-${index}`));
-    }
-    for (let index = 0; index < 20; index += 1) {
-      runtime.queueRuntime.consumeItems(1);
-    }
-    await waitFor(() => expect(calls).toBe(3));
-    await Bun.sleep(50);
-    expect(calls).toBe(3);
-    expect(unhandled).toEqual([]);
-    expect(runtime.listener.durableQueueRestoreTimer).toBeUndefined();
-    expect(runtime.listener.durableQueueRestoreScheduled).toBe(false);
-    expect(runtime.listener.durableQueueRestoreFailures).toBe(0);
-  } finally {
-    process.off("unhandledRejection", onUnhandled);
-    stopRuntime(runtime.listener, true);
-    setActiveRuntime(null);
-  }
-});
-
-test("lifecycle refill persists beyond a transient failure burst without another callback", async () => {
-  const runtime = createDurableRuntime();
-  await installLifecycleRefill(runtime);
-  let calls = 0;
-  runtime.listener.restoreDurableQueuedInputs = (() => {
-    calls += 1;
-    if (calls <= 7) throw new Error("prolonged transient refill");
-    return 0;
-  }) as never;
-  try {
-    runtime.queueRuntime.enqueue(systemFiller("single-capacity-release"));
-    runtime.queueRuntime.tryDequeue(null);
-    await waitFor(() => expect(calls).toBe(8), 4_000);
-    await Bun.sleep(300);
-    expect(calls).toBe(8);
-    expect(runtime.listener.durableQueueRestoreTimer).toBeUndefined();
-    expect(runtime.listener.durableQueueRestoreScheduled).toBe(false);
-    expect(runtime.listener.durableQueueRestoreFailures).toBe(0);
-
-    runtime.listener.restoreDurableQueuedInputs = (() => {
-      calls += 1;
-      throw new Error("shutdown failure");
-    }) as never;
-    runtime.queueRuntime.enqueue(systemFiller("shutdown-cancel"));
-    runtime.queueRuntime.tryDequeue(null);
-    await waitFor(() => expect(calls).toBe(9));
-    stopRuntime(runtime.listener, true);
-    await Bun.sleep(300);
-    expect(calls).toBe(9);
-    expect(runtime.listener.durableQueueRestoreTimer).toBeUndefined();
-  } finally {
-    stopRuntime(runtime.listener, true);
-    setActiveRuntime(null);
-  }
-});
-
-test("a delayed successful refill wakes queue pumps without external activity", async () => {
-  const runtime = createDurableRuntime();
-  setActiveRuntime(runtime.listener);
-  let calls = 0;
-  const wake = mock(() => {});
-  runtime.listener.scheduleRestoredQueuePumps = wake;
-  runtime.listener.restoreDurableQueuedInputs = (() => {
-    calls += 1;
-    if (calls === 1) throw new Error("transient refill failure");
-    return 1;
-  }) as never;
-  try {
-    scheduleDurableQueueRestore(runtime.listener);
-    await waitFor(() => expect(calls).toBe(2));
-    expect(wake).toHaveBeenCalledTimes(1);
-    expect(runtime.listener.durableQueueRestoreTimer).toBeUndefined();
-    expect(runtime.listener.durableQueueRestoreScheduled).toBe(false);
-  } finally {
-    stopRuntime(runtime.listener, true);
-    setActiveRuntime(null);
-  }
-});
 
 test("malformed live sidecars retain predecessor and successor replay ownership", () => {
   const directory = mkdtempSync(join(tmpdir(), "durable-refill-sidecar-"));

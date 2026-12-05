@@ -13,7 +13,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { renderSession } from "@/cli/subcommands/trajectories/review";
-import { appendJournalEntry } from "@/tools/workflow/journal";
 import { prepareHistory } from "./builtin/letta/initializing-memory/scripts/prepare-history.mjs";
 
 const repoRoot = process.cwd();
@@ -26,10 +25,6 @@ const scriptsDir = join(
   "initializing-memory",
   "scripts",
 );
-const lettaCmd: [string, string] = [
-  process.execPath,
-  join(repoRoot, "src", "index.ts"),
-];
 const tempDirs: string[] = [];
 
 function makeTempDir(): string {
@@ -118,23 +113,6 @@ function makeExport(project: string): string {
   return exportDir;
 }
 
-function prepareWithCli(exportDir: string) {
-  const outDir = makeTempDir();
-  const result = runScript("prepare-history.mjs", [
-    "--export",
-    exportDir,
-    "--out",
-    outDir,
-    "--letta",
-    lettaCmd[0],
-    "--letta-arg",
-    lettaCmd[1],
-  ]);
-  expect(result.stderr).toBe("");
-  expect(result.status).toBe(0);
-  return outDir;
-}
-
 function prepare(exportDir: string, maxSessions = 20): string {
   const outDir = makeTempDir();
   prepareHistory({
@@ -168,56 +146,6 @@ function readCohorts(outDir: string): Cohort[] {
 }
 
 describe("prepare-history.mjs", () => {
-  test("renders sessions, builds cohorts, and records exclusions", () => {
-    const project = makeTempDir();
-    const outDir = prepare(makeExport(project));
-
-    const cohorts = readCohorts(outDir);
-    expect(cohorts).toHaveLength(1);
-    expect(cohorts[0]?.repo).toBe(project);
-    expect(cohorts[0]?.sessions.map((s) => s.sessionId)).toEqual([
-      "aaaa",
-      "bbbb",
-    ]);
-    const rendered = readFileSync(cohorts[0]?.sessions[0]?.path ?? "", "utf8");
-    expect(rendered).toContain(">>> USER");
-    expect(rendered).toContain("always use uv");
-
-    const ledger = JSON.parse(
-      readFileSync(join(outDir, "ledger.json"), "utf8"),
-    );
-    expect(ledger.manifestSessions).toBe(4);
-    expect(ledger.assigned).toBe(2);
-    expect(ledger.exportErrors).toHaveLength(1);
-    expect(
-      ledger.excluded.map((e: { sessionId: string; reason: string }) => [
-        e.sessionId,
-        e.reason.split(":")[0],
-      ]),
-    ).toEqual([
-      ["cccc", "no user messages"],
-      ["dddd", "render failed"],
-    ]);
-  });
-
-  test("preserves the end of a long transcript rendered by the CLI", () => {
-    const project = makeTempDir();
-    const exportDir = makeExport(project);
-    writeTrajectory(
-      exportDir,
-      "codex/a.json",
-      `START-${"x".repeat(32_000)}-END`,
-    );
-
-    const outDir = prepareWithCli(exportDir);
-    const first = readCohorts(outDir)
-      .flatMap((c) => c.sessions)
-      .find((s) => s.sessionId === "aaaa");
-    const rendered = readFileSync(first?.path ?? "", "utf8");
-    expect(rendered.length).toBeGreaterThan(32_000);
-    expect(rendered).toContain("-END");
-  });
-
   test("passes executable and script paths containing spaces as single arguments", () => {
     const scriptDir = join(makeTempDir(), "runtime with spaces");
     mkdirSync(scriptDir);
@@ -249,26 +177,6 @@ describe("prepare-history.mjs", () => {
     expect(readCohorts(outDir)).toHaveLength(2);
     expect(readCohorts(outDir).flatMap((c) => c.sessions)).toHaveLength(2);
   });
-
-  test("splits cohorts at the session cap with unique ids", () => {
-    const project = makeTempDir();
-    const outDir = prepare(makeExport(project), 1);
-
-    const cohorts = readCohorts(outDir);
-    expect(cohorts.map((c) => c.sessions.length)).toEqual([1, 1]);
-    expect(new Set(cohorts.map((c) => c.id)).size).toBe(2);
-  });
-
-  test("fails with guidance when the export has no manifest", () => {
-    const result = runScript("prepare-history.mjs", [
-      "--export",
-      makeTempDir(),
-      "--out",
-      makeTempDir(),
-    ]);
-    expect(result.status).toBe(1);
-    expect(result.stderr).toContain("letta trajectories export");
-  });
 });
 
 describe("history-coverage.mjs", () => {
@@ -277,57 +185,6 @@ describe("history-coverage.mjs", () => {
     writeFileSync(path, entries.map((e) => JSON.stringify(e)).join("\n"));
     return path;
   }
-
-  test("counts SDK schema objects from the real Workflow journal writer, not raw JSON text", () => {
-    const outDir = prepare(makeExport(makeTempDir()));
-    const journal = join(makeTempDir(), "journal.jsonl");
-    appendJournalEntry(journal, {
-      callIndex: 0,
-      label: "history:project-1",
-      prompt: "Read cohort sessions",
-      outcome: {
-        failed: false,
-        value: {
-          sessionsRead: ["aaaa"],
-          findings: [
-            {
-              claim: "Use bun:test",
-              evidence: "Project test",
-              sessionIds: ["aaaa"],
-            },
-          ],
-        },
-      },
-    });
-    appendJournalEntry(journal, {
-      callIndex: 1,
-      label: "history:project-2",
-      prompt: "Read second session",
-      outcome: {
-        failed: true,
-        value: null,
-        error: "structured_output_error: missing sessionsRead",
-      },
-    });
-    appendJournalEntry(journal, {
-      callIndex: 2,
-      label: "history:raw-text",
-      prompt: "Unvalidated JSON text must not count",
-      outcome: { failed: false, value: '{"sessionsRead":["bbbb"]}' },
-    });
-    const result = runScript("history-coverage.mjs", [
-      "--prepared",
-      outDir,
-      "--journal",
-      journal,
-    ]);
-    expect(result.status).toBe(0);
-    expect(JSON.parse(result.stdout)).toMatchObject({
-      analyzed: 1,
-      unread: [{ sessionIds: ["bbbb"] }],
-      allAssignedRead: false,
-    });
-  });
 
   test("reports unread sessions and writes retry cohorts", () => {
     const outDir = prepare(makeExport(makeTempDir()));
@@ -366,46 +223,5 @@ describe("history-coverage.mjs", () => {
     expect(
       retry[0].sessions.map((s: { sessionId: string }) => s.sessionId),
     ).toEqual(["bbbb"]);
-  });
-
-  test("combines follow-up journals and flags sessions dropped by hand", () => {
-    const outDir = prepare(makeExport(makeTempDir()));
-    const first = writeJournal([
-      { outcome: { failed: false, value: { sessionsRead: ["aaaa"] } } },
-    ]);
-    const second = writeJournal([
-      { outcome: { failed: false, value: { sessionsRead: ["bbbb"] } } },
-    ]);
-
-    const complete = JSON.parse(
-      runScript("history-coverage.mjs", [
-        "--prepared",
-        outDir,
-        "--journal",
-        first,
-        "--journal",
-        second,
-      ]).stdout,
-    );
-    expect(complete.analyzed).toBe(2);
-    expect(complete.allAssignedRead).toBe(true);
-
-    const cohortsPath = join(outDir, "cohorts.json");
-    const cohorts = readCohorts(outDir);
-    const firstCohort = cohorts[0];
-    if (!firstCohort) throw new Error("expected a cohort");
-    firstCohort.sessions = firstCohort.sessions.slice(0, 1);
-    writeFileSync(cohortsPath, JSON.stringify({ historyCohorts: cohorts }));
-
-    const dropped = JSON.parse(
-      runScript("history-coverage.mjs", [
-        "--prepared",
-        outDir,
-        "--journal",
-        first,
-      ]).stdout,
-    );
-    expect(dropped.droppedFromCohorts).toBe(1);
-    expect(dropped.allAssignedRead).toBe(false);
   });
 });

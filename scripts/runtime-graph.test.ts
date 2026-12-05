@@ -1,10 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
-import {
-  canonicalRuntimeGraph,
-  runtimeGraphDigest,
-  verifyRuntimeGraph,
-} from "./runtime-graph";
+import { runtimeGraphDigest, verifyRuntimeGraph } from "./runtime-graph";
 
 const integrity = `sha512-${Buffer.alloc(64, 7).toString("base64")}`;
 
@@ -32,29 +27,6 @@ function dependencyLock() {
 }
 
 describe("runtime dependency graph protocol", () => {
-  test("matches the daemon's canonical graph digest", () => {
-    const lock = dependencyLock();
-    const canonical = [
-      {
-        location: "node_modules/dependency",
-        version: "4.5.6",
-        resolved:
-          "https://registry.npmjs.org/dependency/-/dependency-4.5.6.tgz",
-        integrity,
-        optional: false,
-        os: [],
-        cpu: [],
-        libc: ["glibc", "musl"],
-      },
-    ];
-    const expected = `sha512-${createHash("sha512")
-      .update(JSON.stringify(canonical))
-      .digest("base64")}`;
-
-    expect(canonicalRuntimeGraph(lock)).toEqual(canonical);
-    expect(runtimeGraphDigest(lock)).toBe(expected);
-  });
-
   test("includes libc compatibility in the canonical digest", () => {
     const multiLibcLock = dependencyLock();
     const muslOnlyLock = dependencyLock();

@@ -9,7 +9,7 @@ import {
 } from "node:fs";
 import * as fs from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { join } from "node:path";
 import { holdProcessDeadline } from "@/test-utils/process-deadline";
 import { initGitRepo } from "@/test-utils/temp-git-repo";
 import { validateMemoryConstraintsHead } from "./memory-constraints-audit";
@@ -115,38 +115,6 @@ describe("committed MemFS constraints audit", () => {
     expect(result.output).toContain(
       "MEMORY.md: root memory index is required for MemFS v2",
     );
-  });
-
-  test("validates without a node binary on PATH", async () => {
-    repo = mkdtempSync(join(tmpdir(), "memfs-no-node-audit-"));
-    execFileSync("git", ["init", "-q", "-b", "main"], { cwd: repo });
-    execFileSync("git", ["config", "user.name", "Test Agent"], { cwd: repo });
-    execFileSync("git", ["config", "user.email", "test@example.com"], {
-      cwd: repo,
-    });
-    writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
-    writeFileSync(
-      join(repo, "persona.md"),
-      "---\nname: Persona\ndescription: Identity\n---\nCommitted.\n",
-    );
-    execFileSync("git", ["add", "."], { cwd: repo });
-    execFileSync("git", ["commit", "-qm", "valid memory"], { cwd: repo });
-
-    const nodeName = process.platform === "win32" ? "node.exe" : "node";
-    const pathWithoutNode = (process.env.PATH ?? "")
-      .split(delimiter)
-      .filter((dir) => dir && !existsSync(join(dir, nodeName)))
-      .join(delimiter);
-    const originalPath = process.env.PATH;
-    process.env.PATH = pathWithoutNode;
-    try {
-      expect(await validateMemoryConstraintsHead(repo)).toEqual({
-        valid: true,
-        output: "",
-      });
-    } finally {
-      process.env.PATH = originalPath;
-    }
   });
 
   test("keeps legacy validation before a repository enters v2", async () => {

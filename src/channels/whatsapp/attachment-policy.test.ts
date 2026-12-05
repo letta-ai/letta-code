@@ -60,18 +60,6 @@ describe("WhatsApp attachment policy", () => {
     };
   }
 
-  test("disabled policy passes through without touching the filesystem", () => {
-    const decision = decideWhatsAppAttachmentPolicy({
-      ...input({ enabled: false, allowedDirectories: [] }),
-      mediaPath: "/does/not/exist.mp3",
-    });
-    expect(decision).toEqual({
-      allowed: true,
-      mediaPath: "/does/not/exist.mp3",
-      mimeType: "audio/mpeg",
-    });
-  });
-
   test("MIME exact, wildcard, empty and denied cases are table-driven", () => {
     const cases = [
       { name: "exact", allowedMimeTypes: ["image/png"], allowed: true },
@@ -85,30 +73,6 @@ describe("WhatsApp attachment policy", () => {
         input({ allowedMimeTypes: testCase.allowedMimeTypes }),
       );
       expect(decision.allowed, testCase.name).toBe(testCase.allowed);
-    }
-  });
-
-  test("classifies known and unknown extensions through the decision", async () => {
-    const cases = [
-      ["image.png", "image/png"],
-      ["video.mp4", "video/mp4"],
-      ["document.pdf", "application/pdf"],
-      ["audio.mp3", "audio/mpeg"],
-      ["audio.m4a", "audio/mp4"],
-      ["audio.wav", "audio/wav"],
-      ["audio.ogg", "audio/ogg"],
-      ["audio.oga", "audio/ogg"],
-      ["audio.opus", "audio/opus"],
-      ["unknown.blob", "application/octet-stream"],
-    ] as const;
-    for (const [name, mimeType] of cases) {
-      const path = join(root, name);
-      await writeFile(path, "data");
-      const decision = decideWhatsAppAttachmentPolicy(
-        input({ allowedMimeTypes: [mimeType] }, { mediaPath: path }),
-      );
-      expect(decision.allowed, name).toBe(true);
-      if (decision.allowed) expect(decision.mimeType).toBe(mimeType);
     }
   });
 

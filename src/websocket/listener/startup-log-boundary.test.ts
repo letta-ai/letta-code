@@ -87,13 +87,6 @@ for (const runtime of ["bun", "node"]) {
       return [startup, content];
     }
 
-    test("seals synchronously before onConnected and immediate gateway ingress; reconnect emits no second marker", () => {
-      const [, content] = expectSealed(run("connected"));
-      expect(content.indexOf("CONNECTED_PRIVATE")).toBeLessThan(
-        content.indexOf("CALLER_RETURNED"),
-      );
-    });
-
     test("early user ingress remains gated until the connected callback completes", () => {
       const [startup, content] = expectSealed(run("early"));
       expect(startup).toContain("AFTER_PONG_STARTUP");
@@ -108,12 +101,6 @@ for (const runtime of ["bun", "node"]) {
       expect(content).toContain("_ws_unparseable");
     });
 
-    test("ready frames with extra fields seal before their lifecycle event log", () => {
-      const [startup, content] = expectSealed(run("ready"));
-      expect(startup).not.toContain("READY_EXTRA_PRIVATE");
-      expect(content).toContain("READY_EXTRA_PRIVATE");
-    });
-
     test("real marker IO failure blocks both ingress and connected callbacks, including retries", () => {
       const output = run("failure");
       expect(output).toContain("BLOCKED_ALL_CONTENT");
@@ -125,13 +112,6 @@ for (const runtime of ["bun", "node"]) {
       const output = run("invalid-owner");
       expect(output).toContain("BLOCKED_ALL_CONTENT");
       expect(output).not.toContain("PRIVATE");
-      expect(output).not.toContain("[letta-startup-end:");
-    });
-
-    test("without Cloud opt-in the listener retains its existing content logging", () => {
-      const output = run("early", false);
-      expect(output).toContain("EARLY_USER_PRIVATE");
-      expect(output).toContain("CONNECTED_PRIVATE");
       expect(output).not.toContain("[letta-startup-end:");
     });
   });

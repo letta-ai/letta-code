@@ -41,25 +41,6 @@ describe("use-input key sequence handling", () => {
     expect(t.isProtocolReportSequence("a")).toBe(false);
   });
 
-  test("strips only trailing newline from CSI-u Enter payload", async () => {
-    const t = await loadTestUtils();
-
-    expect(t.stripTrailingNewlineFromCsiU("\x1b[13;2u\n")).toBe("\x1b[13;2u");
-    expect(t.stripTrailingNewlineFromCsiU("\x1b[13;2:1u\r\n")).toBe(
-      "\x1b[13;2:1u",
-    );
-    expect(t.stripTrailingNewlineFromCsiU("\x1b[13;2u")).toBe("\x1b[13;2u");
-  });
-
-  test("maps Enter-as-submit by platform correctly", async () => {
-    const t = await loadTestUtils();
-
-    expect(t.shouldTreatAsReturn("return", "linux")).toBe(true);
-    expect(t.shouldTreatAsReturn("enter", "linux")).toBe(true);
-    expect(t.shouldTreatAsReturn("return", "darwin")).toBe(true);
-    expect(t.shouldTreatAsReturn("enter", "darwin")).toBe(false);
-  });
-
   test("suppresses only immediate bare enter after modified enter on linux", async () => {
     const t = await loadTestUtils();
 

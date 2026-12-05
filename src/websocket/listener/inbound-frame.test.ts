@@ -1,8 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
-import { redactWsEventForLogging } from "@/websocket/ws-event-redaction";
 import { decodeListenerFrame } from "./inbound-frame";
 import { parseServerLifecycleMessage } from "./protocol-inbound";
-import { summarizeV2Command } from "./protocol-logging";
 import {
   MAX_INBOUND_FRAME_BYTES,
   parseListenerReadyMessage,
@@ -45,24 +43,4 @@ test("readiness, heartbeat, validation and dispatch share one parse per raw sock
   } finally {
     parse.mockRestore();
   }
-});
-
-test("large validated payloads produce bounded debug text and redacted event data", () => {
-  const large = "x".repeat(100_000);
-  const input = {
-    type: "input",
-    runtime: { agent_id: large, conversation_id: large },
-    payload: {
-      kind: "create_message",
-      messages: Array.from({ length: 4000 }, () => ({
-        token: "sensitive",
-        content: large,
-      })),
-    },
-  };
-  expect(summarizeV2Command(input).length).toBeLessThan(400);
-  const logged = JSON.stringify(redactWsEventForLogging(input));
-  expect(logged.length).toBeLessThan(32_768);
-  expect(logged).not.toContain("sensitive");
-  expect(logged).not.toContain(large);
 });

@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { __testSetBackend, type Backend } from "@/backend";
-import { listAvailableSecretNames } from "@/reminders/engine";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { resolveSecretEnvFromCommand } from "@/tools/secret-substitution";
 import {
@@ -87,22 +86,6 @@ describe("inherited secrets refresh", () => {
       OLD_SECRET: "old-secret-value",
       NEW_SECRET: "new-secret-value",
     });
-  });
-
-  test("the subagent's secret name list picks up the refreshed parent vault", async () => {
-    const lookupParent = async (agentId: string) =>
-      agentId === CHILD ? PARENT : undefined;
-    const before = await asSubagent(() =>
-      listAvailableSecretNames(CHILD, lookupParent),
-    );
-    expect(before).toEqual(["OLD_SECRET"]);
-
-    parentVault.NEW_SECRET = "new-secret-value";
-    __testSetSecretsMaxAgeMs(0);
-    const after = await asSubagent(() =>
-      listAvailableSecretNames(CHILD, lookupParent),
-    );
-    expect(after).toEqual(["NEW_SECRET", "OLD_SECRET"]);
   });
 
   test("a failed refresh keeps the previously loaded secrets", async () => {

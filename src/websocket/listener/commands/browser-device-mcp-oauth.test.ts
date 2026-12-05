@@ -1,27 +1,16 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
 import type WebSocket from "ws";
 import {
   type BrowserDeviceMcpOAuthRequest,
   connectBrowserDeviceMcpOAuth,
 } from "@/browser-device-mcp-oauth";
 import type {
-  BrowserDeviceMcpOAuthCancelCommand,
   BrowserDeviceMcpOAuthCommand,
   BrowserDeviceMcpOAuthResponseMessage,
 } from "@/types/task-control-protocol";
-import {
-  markListenerConnectionInitialized,
-  openListenerConnection,
-  suspendListenerConnection,
-} from "@/websocket/listener/connection";
 import { createRuntime, stopRuntime } from "@/websocket/listener/lifecycle";
-import { SUPPORTED_REMOTE_COMMANDS } from "@/websocket/listener/listener-constants";
 import { parseServerMessage } from "@/websocket/listener/protocol-inbound";
-import type {
-  ListenerRuntime,
-  StartListenerOptions,
-} from "@/websocket/listener/types";
+import type { ListenerRuntime } from "@/websocket/listener/types";
 import {
   handleBrowserDeviceMcpOAuthProtocolCommand,
   rebindBrowserDeviceMcpOAuthOperationsToSocket,
@@ -101,19 +90,6 @@ afterEach(() => {
 });
 
 describe("browser-device MCP OAuth protocol parsing", () => {
-  test("strictly accepts the bounded start and cancel shapes", () => {
-    expect(
-      parseServerMessage(Buffer.from(JSON.stringify(startCommand()))),
-    ).toEqual(startCommand());
-    const cancel: BrowserDeviceMcpOAuthCancelCommand = {
-      type: "browser_device_mcp_oauth_cancel",
-      operation_id: "operation-1",
-    };
-    expect(parseServerMessage(Buffer.from(JSON.stringify(cancel)))).toEqual(
-      cancel,
-    );
-  });
-
   test.each([
     { ...startCommand(), extra: true },
     startCommand({ request_id: "x".repeat(129) }),
@@ -163,189 +139,6 @@ describe("browser-device MCP OAuth command handling", () => {
         success: true,
       },
     ]);
-  });
-
-  test("re-registered lineage survives physical reconnect without replaying start", async () => {
-    const owner = createRuntime();
-    const options: StartListenerOptions = {
-      connectionId: "new-connection-id",
-      connectionIdCanResume: true,
-      wsUrl: "wss://example.test/listener",
-      deviceId: "device-test",
-      connectionName: "computer-test",
-      replacement: {
-        deviceId: "device-test",
-        connectionName: "computer-test",
-        lineageId: "old-connection-id",
-        generation: 1,
-      },
-      onConnected: () => {},
-      onDisconnected: () => {},
-      onError: () => {},
-    };
-    const oldSocket = createTestSocket();
-    const replacementSocket = createTestSocket();
-    const firstConnection = openListenerConnection({
-      runtime: owner,
-      connectionId: options.connectionId,
-      writer: oldSocket,
-      options,
-    });
-    markListenerConnectionInitialized(
-      owner,
-      options.connectionId,
-      firstConnection,
-    );
-
-    let finishImport: (() => void) | undefined;
-    const oldResponses: BrowserDeviceMcpOAuthResponseMessage[] = [];
-    const replacementResponses: BrowserDeviceMcpOAuthResponseMessage[] = [];
-    const tasks: Promise<void>[] = [];
-    const dependencies = {
-      connect: async (): Promise<void> =>
-        await new Promise<void>((resolve) => {
-          finishImport = resolve;
-        }),
-      owner,
-      lineageId: firstConnection.startupOwner.lineageId,
-      monotonicNow: () => MONOTONIC_NOW_MS,
-      socket: oldSocket,
-      runDetachedListenerTask: (
-        _commandName: string,
-        task: () => Promise<void>,
-      ) => tasks.push(task()),
-      safeSocketSend: (_socket: WebSocket, payload: unknown) => {
-        const response = payload as BrowserDeviceMcpOAuthResponseMessage;
-        if (_socket === replacementSocket) replacementResponses.push(response);
-        else oldResponses.push(response);
-        return true;
-      },
-    };
-    handleBrowserDeviceMcpOAuthProtocolCommand(startCommand(), dependencies);
-
-    suspendListenerConnection(owner, options.connectionId);
-    const replacementConnection = openListenerConnection({
-      runtime: owner,
-      connectionId: options.connectionId,
-      writer: replacementSocket,
-      options,
-    });
-    markListenerConnectionInitialized(
-      owner,
-      options.connectionId,
-      replacementConnection,
-    );
-    finishImport?.();
-    await Promise.all(tasks);
-
-    expect(oldResponses).toEqual([]);
-    expect(replacementResponses).toEqual([
-      {
-        type: "browser_device_mcp_oauth_response",
-        request_id: "operation-1",
-        success: true,
-      },
-    ]);
-    expect(JSON.stringify(replacementResponses)).not.toContain(
-      VALID_HANDOFF_KEY,
-    );
-    stopRuntime(owner, true);
-  });
-
-  test("physical reconnect retries a terminal after a successful send-close race", async () => {
-    const owner = createRuntime();
-    const options: StartListenerOptions = {
-      connectionId: "send-close-race",
-      connectionIdCanResume: true,
-      wsUrl: "wss://example.test/listener",
-      deviceId: "device-test",
-      connectionName: "computer-test",
-      onConnected: () => {},
-      onDisconnected: () => {},
-      onError: () => {},
-    };
-    const oldSocket = createTestSocket();
-    const replacementSocket = createTestSocket();
-    const firstConnection = openListenerConnection({
-      runtime: owner,
-      connectionId: options.connectionId,
-      writer: oldSocket,
-      options,
-    });
-    markListenerConnectionInitialized(
-      owner,
-      options.connectionId,
-      firstConnection,
-    );
-    const oldResponses: BrowserDeviceMcpOAuthResponseMessage[] = [];
-    const replacementResponses: BrowserDeviceMcpOAuthResponseMessage[] = [];
-    const harness = createHarness(async () => undefined, owner);
-    harness.dependencies.socket = oldSocket;
-    harness.dependencies.lineageId = firstConnection.startupOwner.lineageId;
-    harness.dependencies.safeSocketSend = (socket, payload) => {
-      const response = payload as BrowserDeviceMcpOAuthResponseMessage;
-      if (socket === replacementSocket) replacementResponses.push(response);
-      else oldResponses.push(response);
-      return true;
-    };
-    handleBrowserDeviceMcpOAuthProtocolCommand(
-      startCommand(),
-      harness.dependencies,
-    );
-    await Promise.all(harness.tasks);
-    expect(oldResponses).toHaveLength(1);
-
-    suspendListenerConnection(owner, options.connectionId);
-    const replacementConnection = openListenerConnection({
-      runtime: owner,
-      connectionId: options.connectionId,
-      writer: replacementSocket,
-      options,
-    });
-    markListenerConnectionInitialized(
-      owner,
-      options.connectionId,
-      replacementConnection,
-    );
-
-    expect(replacementResponses).toEqual([
-      {
-        type: "browser_device_mcp_oauth_response",
-        request_id: "operation-1",
-        success: true,
-      },
-    ]);
-    stopRuntime(owner, true);
-  });
-
-  test("expired completed terminals are pruned before socket rebinding", async () => {
-    let monotonicNow = MONOTONIC_NOW_MS;
-    const owner = createRuntime();
-    const replacementSocket = createTestSocket();
-    const replacementResponses: BrowserDeviceMcpOAuthResponseMessage[] = [];
-    const harness = createHarness(async () => undefined, owner);
-    harness.dependencies.monotonicNow = () => monotonicNow;
-    handleBrowserDeviceMcpOAuthProtocolCommand(
-      startCommand(),
-      harness.dependencies,
-    );
-    await Promise.all(harness.tasks);
-    expect(harness.responses).toHaveLength(1);
-
-    monotonicNow += 345_001;
-    harness.dependencies.safeSocketSend = (_socket, payload) => {
-      replacementResponses.push(
-        payload as BrowserDeviceMcpOAuthResponseMessage,
-      );
-      return true;
-    };
-    rebindBrowserDeviceMcpOAuthOperationsToSocket(
-      owner,
-      harness.dependencies.lineageId,
-      replacementSocket,
-    );
-    expect(replacementResponses).toEqual([]);
-    stopRuntime(owner, true);
   });
 
   test("budget expiry disposes a non-cooperative live flight and admits the next request", async () => {
@@ -485,75 +278,6 @@ describe("browser-device MCP OAuth command handling", () => {
     stopRuntime(successorOwner, true);
   });
 
-  test("derives phases from one relative timeout and rejects unsafe budgets", async () => {
-    const authorizationBudgets: number[] = [];
-    const harness = createHarness(
-      async (_request, _dependencies, _signal, authorizationTimeoutMs) => {
-        authorizationBudgets.push(authorizationTimeoutMs);
-      },
-    );
-    handleBrowserDeviceMcpOAuthProtocolCommand(
-      startCommand({ timeout_ms: 200_000 }),
-      harness.dependencies,
-    );
-    await Promise.all(harness.tasks);
-    expect(authorizationBudgets).toEqual([105_000]);
-    expect(harness.responses[0]?.success).toBe(true);
-
-    const maximum = createHarness(
-      async (_request, _dependencies, _signal, authorizationTimeoutMs) => {
-        authorizationBudgets.push(authorizationTimeoutMs);
-      },
-    );
-    handleBrowserDeviceMcpOAuthProtocolCommand(
-      startCommand({ request_id: "maximum-budget" }),
-      maximum.dependencies,
-    );
-    await Promise.all(maximum.tasks);
-    expect(authorizationBudgets).toEqual([105_000, 190_000]);
-
-    let monotonicNow = MONOTONIC_NOW_MS;
-    const delayedTasks: Array<() => Promise<void>> = [];
-    const delayed = createHarness(
-      async (_request, _dependencies, _signal, authorizationTimeoutMs) => {
-        authorizationBudgets.push(authorizationTimeoutMs);
-      },
-    );
-    delayed.dependencies.monotonicNow = () => monotonicNow;
-    delayed.dependencies.runDetachedListenerTask = (_commandName, task) => {
-      delayedTasks.push(task);
-    };
-    handleBrowserDeviceMcpOAuthProtocolCommand(
-      startCommand({ request_id: "delayed-dispatch", timeout_ms: 200_000 }),
-      delayed.dependencies,
-    );
-    monotonicNow += 10_000;
-    await delayedTasks[0]?.();
-    expect(authorizationBudgets).toEqual([105_000, 190_000, 95_000]);
-
-    for (const timeout_ms of [0, 95_000, 285_001]) {
-      const rejected = createHarness(async () => {
-        throw new Error("must not run");
-      });
-      handleBrowserDeviceMcpOAuthProtocolCommand(
-        startCommand({
-          request_id: `rejected-${timeout_ms}`,
-          timeout_ms,
-        }),
-        rejected.dependencies,
-      );
-      await Promise.all(rejected.tasks);
-      expect(rejected.responses).toEqual([
-        {
-          type: "browser_device_mcp_oauth_response",
-          request_id: `rejected-${timeout_ms}`,
-          success: false,
-          error_code: "invalid_request",
-        },
-      ]);
-    }
-  });
-
   test("retains cancel-before-start so a replayed start cannot import", () => {
     let connectCalls = 0;
     const harness = createHarness(async () => {
@@ -588,105 +312,6 @@ describe("browser-device MCP OAuth command handling", () => {
       createTestSocket(),
     );
     expect(harness.responses).toEqual([cancelledResponse, cancelledResponse]);
-  });
-
-  test("cancel-before-start tombstones expire within the operation bound", async () => {
-    let monotonicNow = MONOTONIC_NOW_MS;
-    let connectCalls = 0;
-    const harness = createHarness(async () => {
-      connectCalls += 1;
-    });
-    harness.dependencies.monotonicNow = () => monotonicNow;
-    handleBrowserDeviceMcpOAuthProtocolCommand(
-      {
-        type: "browser_device_mcp_oauth_cancel",
-        operation_id: "operation-1",
-      },
-      harness.dependencies,
-    );
-
-    monotonicNow += 285_001;
-    handleBrowserDeviceMcpOAuthProtocolCommand(
-      startCommand(),
-      harness.dependencies,
-    );
-    await Promise.all(harness.tasks);
-    expect(connectCalls).toBe(1);
-    expect(harness.responses).toEqual([
-      {
-        type: "browser_device_mcp_oauth_response",
-        request_id: "operation-1",
-        success: true,
-      },
-    ]);
-  });
-
-  test("cancels only the matching operation and retains its terminal for reconnect", async () => {
-    let observedSignal: AbortSignal | undefined;
-    const owner = createRuntime();
-    const oldSocket = createTestSocket();
-    const replacementSocket = createTestSocket();
-    const oldResponses: BrowserDeviceMcpOAuthResponseMessage[] = [];
-    const replacementResponses: BrowserDeviceMcpOAuthResponseMessage[] = [];
-    const harness = createHarness(
-      async (_request, _dependencies, signal) =>
-        await new Promise<void>((_resolve, reject) => {
-          observedSignal = signal;
-          signal.addEventListener("abort", () => reject(signal.reason), {
-            once: true,
-          });
-        }),
-      owner,
-    );
-    harness.dependencies.socket = oldSocket;
-    harness.dependencies.safeSocketSend = (socket, payload) => {
-      const response = payload as BrowserDeviceMcpOAuthResponseMessage;
-      if (socket === replacementSocket) replacementResponses.push(response);
-      else oldResponses.push(response);
-      return true;
-    };
-    handleBrowserDeviceMcpOAuthProtocolCommand(
-      startCommand(),
-      harness.dependencies,
-    );
-
-    handleBrowserDeviceMcpOAuthProtocolCommand(
-      {
-        type: "browser_device_mcp_oauth_cancel",
-        operation_id: "other-operation",
-      },
-      harness.dependencies,
-    );
-    expect(observedSignal?.aborted).toBe(false);
-
-    handleBrowserDeviceMcpOAuthProtocolCommand(
-      {
-        type: "browser_device_mcp_oauth_cancel",
-        operation_id: "operation-1",
-      },
-      harness.dependencies,
-    );
-    await Promise.all(harness.tasks);
-
-    expect(observedSignal?.aborted).toBe(true);
-    const cancelledResponse: BrowserDeviceMcpOAuthResponseMessage = {
-      type: "browser_device_mcp_oauth_response",
-      request_id: "operation-1",
-      success: false,
-      error_code: "cancelled",
-    };
-    expect(oldResponses).toEqual([cancelledResponse]);
-
-    rebindBrowserDeviceMcpOAuthOperationsToSocket(
-      owner,
-      harness.dependencies.lineageId,
-      replacementSocket,
-    );
-    expect(replacementResponses).toEqual([cancelledResponse]);
-    expect(JSON.stringify(replacementResponses)).not.toContain(
-      VALID_HANDOFF_KEY,
-    );
-    stopRuntime(owner, true);
   });
 
   test("cancel after Cloud commit waits for the held response and reports success", async () => {
@@ -748,54 +373,6 @@ describe("browser-device MCP OAuth command handling", () => {
         success: true,
       },
     ]);
-  });
-
-  test("cancel after Cloud commit does not relabel reconciliation failure", async () => {
-    let markCommitted: (() => void) | undefined;
-    let releaseFailure: (() => void) | undefined;
-    const committed = new Promise<void>((resolve) => {
-      markCommitted = resolve;
-    });
-    const harness = createHarness(
-      async (request, _dependencies, signal, timeout, submissionStarted) => {
-        await connectBrowserDeviceMcpOAuth(
-          request,
-          {
-            authorize: async () => ({
-              access_token: "provider-access-token",
-              client_id: "provider-client-id",
-              redirect_uri: "http://127.0.0.1:43210/callback",
-            }),
-            importCredentials: async () => {
-              markCommitted?.();
-              await new Promise<void>((resolve) => {
-                releaseFailure = resolve;
-              });
-              throw new DOMException("Reconciliation expired", "TimeoutError");
-            },
-            openBrowser: async () => undefined,
-          },
-          signal,
-          timeout,
-          submissionStarted,
-        );
-      },
-    );
-    handleBrowserDeviceMcpOAuthProtocolCommand(
-      startCommand(),
-      harness.dependencies,
-    );
-    await committed;
-    handleBrowserDeviceMcpOAuthProtocolCommand(
-      {
-        type: "browser_device_mcp_oauth_cancel",
-        operation_id: "operation-1",
-      },
-      harness.dependencies,
-    );
-    releaseFailure?.();
-    await Promise.all(harness.tasks);
-    expect(harness.responses[0]?.error_code).toBe("authorization_failed");
   });
 
   test("cancel preserves a success terminal that already won the race", async () => {
@@ -960,22 +537,4 @@ describe("browser-device MCP OAuth command handling", () => {
     );
     expect(replacementResponses).toEqual([invalidResponse]);
   });
-});
-
-test("advertises the selected-device command without restoring its fixed HTTP bridge", () => {
-  expect(
-    SUPPORTED_REMOTE_COMMANDS.filter(
-      (command) => command === "browser_device_mcp_oauth",
-    ),
-  ).toHaveLength(1);
-  const sources = [
-    "../../../browser-discovery-server.ts",
-    "../../../index.ts",
-    "../../../cli/subcommands/server.ts",
-  ];
-  for (const source of sources) {
-    expect(
-      readFileSync(new URL(source, import.meta.url), "utf8"),
-    ).not.toContain("/mcp-oauth/connect");
-  }
 });

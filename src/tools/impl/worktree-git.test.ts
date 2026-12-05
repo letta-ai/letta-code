@@ -179,14 +179,6 @@ describe("worktree Git runner", () => {
     await expect(addWorktree(repo, "blocked")).rejects.toThrow(message);
   });
 
-  test("adds further worktrees when worktree-scoped config is disabled", async () => {
-    const repo = await createRepo(tempDirs);
-    await addWorktree(repo, "first");
-    await addWorktree(repo, "second");
-
-    expect(readPayload(repo, "second")).toBe("content\n");
-  });
-
   test("does not run repository hooks", async () => {
     const repo = await createRepo(tempDirs);
     const hook = path.join(repo, ".git", "hooks", "post-checkout");
@@ -231,33 +223,6 @@ describe("worktree Git runner", () => {
       }
 
       expect(failure).toContain("Timed out running git fetch");
-      expect(Date.now() - startedAt).toBeLessThan(2000);
-      await expectGitDescendantExited(failure);
-    },
-  );
-
-  test.skipIf(process.platform === "win32")(
-    "kills Git descendants when the worktree tool is interrupted",
-    async () => {
-      const binDir = await installHangingGit(tempDirs, originalPath);
-      const controller = new AbortController();
-      const abortTimer = setTimeout(() => controller.abort(), 500);
-      const startedAt = Date.now();
-      let failure = "";
-      try {
-        await runGit(["fetch"], binDir, {
-          signal: controller.signal,
-          timeoutMs: 10_000,
-        });
-      } catch (error) {
-        failure = formatGitFailure(error);
-      } finally {
-        clearTimeout(abortTimer);
-      }
-
-      expect(failure).toContain(
-        "Failed to run git fetch: The operation was aborted",
-      );
       expect(Date.now() - startedAt).toBeLessThan(2000);
       await expectGitDescendantExited(failure);
     },

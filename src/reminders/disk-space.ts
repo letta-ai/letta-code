@@ -177,7 +177,6 @@ export async function checkDiskSpaceNow(
         });
         sample = await readSample();
       } catch {
-        // Cleanup is best effort. Report the last available disk sample.
       } finally {
         cleanupInFlight = false;
       }

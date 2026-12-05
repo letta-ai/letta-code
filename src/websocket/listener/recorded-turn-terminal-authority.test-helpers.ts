@@ -1,11 +1,4 @@
 import { readFileSync, writeFileSync } from "node:fs";
-import {
-  markListenerConnectionInitialized,
-  openListenerConnection,
-  subscribeListenerConnection,
-} from "@/websocket/listener/connection";
-import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
-import type { ListenerTransport } from "@/websocket/listener/transport";
 import { createAcceptedInputDispositionLedger } from "./input-disposition";
 import type { AcceptedInputDispositionEntry, ListenerRuntime } from "./types";
 
@@ -78,37 +71,4 @@ export function snapshotDispositionStore(listener: ListenerRuntime): {
     ),
     reservations: {},
   };
-}
-
-export function installTerminalOwner(
-  listener: ListenerRuntime,
-  connectionId: string,
-): void {
-  const transport: ListenerTransport = {
-    kind: "local",
-    bufferedAmount: 0,
-    isOpen: () => true,
-    send: () => {},
-  };
-  const connection = openListenerConnection({
-    runtime: listener,
-    connectionId,
-    writer: transport,
-    options: {
-      connectionId,
-      wsUrl: "local://test",
-      deviceId: connectionId,
-      connectionName: connectionId,
-      onConnected: () => {},
-      onDisconnected: () => {},
-      onError: () => {},
-    },
-  });
-  subscribeListenerConnection(listener, connection.id, {
-    agent_id: "agent-1",
-    conversation_id: "conv-1",
-  });
-  markListenerConnectionInitialized(listener, connection.id, connection);
-  getOrCreateScopedRuntime(listener, "agent-1", "conv-1").activeConnectionId =
-    connection.id;
 }

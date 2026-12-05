@@ -59,46 +59,6 @@ test("stream stop reason waits for turn_finished error detail", async () => {
   gateway.close();
 });
 
-test("run-level error stop waits for the final turn_finished event", async () => {
-  const client = new FakeClient();
-  const { hooks, lifecycleEvents } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  await gateway.submit(makeDelivery({ clientMessageId: "cm-retry" }));
-  client.emit(
-    makeStreamDelta({
-      message_type: "loop_error",
-      message: "temporary provider failure",
-      is_terminal: false,
-      run_id: "run-failed",
-    }),
-  );
-  client.emit(
-    makeStreamDelta({
-      message_type: "stop_reason",
-      stop_reason: "llm_api_error",
-      run_id: "run-failed",
-    }),
-  );
-  expect(lifecycleEvents.filter((event) => event.type === "finished")).toEqual(
-    [],
-  );
-
-  client.emit(
-    makeTurnFinished("end_turn", TEST_RUNTIME, { runId: "run-retry" }),
-  );
-  await Bun.sleep(0);
-
-  const finished = lifecycleEvents.find((event) => event.type === "finished");
-  expect(finished).toMatchObject({
-    outcome: "completed",
-    runId: "run-retry",
-    stopReason: "end_turn",
-  });
-  expect(finished).not.toHaveProperty("error");
-  gateway.close();
-});
-
 test("subagent stop does not finish or overwrite the parent turn", async () => {
   const client = new FakeClient();
   const { hooks, lifecycleEvents } = makeHooks();

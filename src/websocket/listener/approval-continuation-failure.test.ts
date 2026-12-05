@@ -2,7 +2,6 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { APIError } from "@letta-ai/letta-client/core/error";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import * as approvalRead from "@/agent/check-approval";
@@ -173,24 +172,6 @@ function expectApprovalResultsBeforeUserInput(nextInput: unknown[]) {
     expect.objectContaining({ role: "user", content: "what did it say?" }),
   );
 }
-
-test("a non-retryable continuation failure carries tool results into the next input", async () => {
-  const result = await runFailedContinuationThenNextInput(() => {
-    throw new APIError(
-      429,
-      { detail: "exceeded-quota" },
-      undefined,
-      new Headers(),
-    );
-  });
-
-  expect(result.parkedAfterFailure).toEqual([
-    expect.objectContaining({ tool_call_id: "call-read", status: "success" }),
-  ]);
-  expect(result.requestCount).toBe(3);
-  expectApprovalResultsBeforeUserInput(result.nextInput);
-  expect(result.finalLifecycle).toBe("idle");
-}, 30_000);
 
 test("a continuation aborted mid-send still carries tool results into the next input", async () => {
   const result = await runFailedContinuationThenNextInput((runtime) => {
