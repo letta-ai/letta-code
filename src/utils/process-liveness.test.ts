@@ -132,9 +132,7 @@ test.skipIf(process.platform !== "darwin")(
         '#!/bin/sh\nprintf "call\\n" >> "$0.calls"\nexec /bin/ps "$@"\n',
         { mode: 0o755 },
       );
-      process.env.PATH = originalPath
-        ? bin + delimiter + originalPath
-        : bin;
+      process.env.PATH = originalPath ? bin + delimiter + originalPath : bin;
       resetOwnProcessStartTimeForTests();
 
       const started = await getDurableProcessStart(process.pid);
