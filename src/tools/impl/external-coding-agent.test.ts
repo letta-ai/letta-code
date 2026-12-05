@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { buildParentMemoryNote } from "@/agent/parent-memory-note";
+import { getSharedBuiltinSkillsDir } from "@/agent/skills";
+import { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
@@ -21,12 +23,98 @@ import {
   selectExternalCodingAgentMcpEntries,
   validateExternalCodingAgentMcpOptions,
 } from "./external-coding-agent";
+import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
 import { clearNativeSessionCaptureForTests } from "./native-session-capture";
 
 const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
 beforeAll(() => settingsManager.initialize());
 afterEach(() => clearNativeSessionCaptureForTests());
+
+test("scopes skill roots to the selected repository and explicit parent", () => {
+  const configDir = mkdtempSync(join(tmpdir(), "agent-skill-roots-"));
+  try {
+    const cwd = join("/root/workspace", "api", "src");
+    const env = {
+      LETTA_CONFIG_DIR: configDir,
+      LETTA_MEMORY_DIR: join(configDir, "other", "memory"),
+    };
+    const memory = getScopedMemoryFilesystemRoot("parent", { env });
+    const shared = getSharedBuiltinSkillsDir();
+    mkdirSync(join(env.LETTA_MEMORY_DIR, "skills"), { recursive: true });
+    expect(
+      resolveExternalCodingAgentSkillRoots(cwd, "parent", [], env),
+    ).toEqual([shared]);
+    mkdirSync(join(memory, "skills"), { recursive: true });
+    expect(
+      resolveExternalCodingAgentSkillRoots(
+        "/root/workspace",
+        "parent",
+        ["api"],
+        env,
+      ),
+    ).toEqual([
+      shared,
+      join("/root/workspace", "api", ".agents", "skills"),
+      join("/root/workspace", "api", ".skills"),
+      join(memory, "skills"),
+    ]);
+    expect(
+      resolveExternalCodingAgentSkillRoots(cwd, "parent", ["web", "api"], env),
+    ).toEqual([
+      shared,
+      join("/root/workspace", "api", ".agents", "skills"),
+      join("/root/workspace", "api", ".skills"),
+      join(memory, "skills"),
+    ]);
+    expect(
+      resolveExternalCodingAgentSkillRoots(
+        "/root/workspace",
+        "parent",
+        ["web", "api"],
+        env,
+      ),
+    ).toEqual([
+      shared,
+      join("/root/workspace", "web", ".agents", "skills"),
+      join("/root/workspace", "web", ".skills"),
+      join("/root/workspace", "api", ".agents", "skills"),
+      join("/root/workspace", "api", ".skills"),
+      join(memory, "skills"),
+    ]);
+  } finally {
+    rmSync(configDir, { recursive: true, force: true });
+  }
+});
+
+test("only forwards an explicitly configured external skill directory", () => {
+  const directory = mkdtempSync(join(tmpdir(), "external-skills-"));
+  try {
+    const managed = join(directory, "managed");
+    const shared = join(directory, "shared");
+    mkdirSync(managed);
+    mkdirSync(shared);
+    const env = {
+      LETTA_CONFIG_DIR: directory,
+      LETTA_SKILLS_DIRECTORY: managed,
+    };
+    const existing = resolveExternalCodingAgentSkillRoots(
+      directory,
+      "parent",
+      [],
+      env,
+    );
+    expect(existing).not.toContain(managed);
+    expect(
+      resolveExternalCodingAgentSkillRoots(directory, "parent", [], {
+        ...env,
+        LETTA_EXTERNAL_SKILLS_DIRECTORY: shared,
+      }),
+    ).toEqual([...existing, shared]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 describe("external coding agent commands", () => {
   test("builds Claude Code JSON invocation with safe root-compatible permissions", () => {
@@ -342,9 +430,22 @@ describe("external coding agent output and preflight", () => {
     expect(result.report).toContain("configured provider");
   });
 
-  test("reports the real Codex turn's provider failure instead of declaring login success", async () => {
+  test("acknowledges a Codex turn with explicit effort before model output", async () => {
+    const events: string[] = [];
+    const lifecycle = new SubagentLifecycle({
+      taskId: "task-1",
+      description: "Work",
+      onActive: () => events.push("model_output"),
+    });
     const result = await runExternalCodingAgent(
-      { type: "codex", prompt: "test", parentAgentId: "parent" },
+      {
+        type: "codex",
+        prompt: "test",
+        parentAgentId: "parent",
+        onStarted: (agentId) => events.push(agentId),
+        reasoningEffort: "high",
+        lifecycle,
+      },
       {
         resolveSecretEnv: async () => ({}),
         runPreflight: async () => ({
@@ -352,16 +453,20 @@ describe("external coding agent output and preflight", () => {
           stdout: "codex-cli 0.151.0",
           stderr: "",
         }),
-        runCodexTurn: async () => ({
-          agentId: "parent",
-          report: "",
-          success: false,
-          error: "No ChatGPT connection is available",
-        }),
+        runCodexTurn: async (options) => {
+          options.onStarted?.("thread-1", "turn-1");
+          events.push("turn acknowledged");
+          options.onText?.("Hello");
+          return { agentId: "codex_thread-1", report: "Hello", success: true };
+        },
       },
     );
-    expect(result.success).toBe(false);
-    expect(result.error).toContain("No ChatGPT connection");
+    expect(result.success).toBe(true);
+    expect(events).toEqual([
+      "codex_thread-1",
+      "turn acknowledged",
+      "model_output",
+    ]);
   });
 
   test("a failed new Codex start settles its thread capture admission", async () => {
@@ -425,10 +530,16 @@ describe("external coding agent output and preflight", () => {
           parentConversationId: "conversation-parent",
         },
         {
-          env: { ...process.env, LETTA_ACTING_USER_ID: "ambient-user" },
+          env: {
+            ...process.env,
+            LETTA_ACTING_USER_ID: "ambient-user",
+            CLAUDE_CODE_EFFORT_LEVEL: "low",
+          },
           resolveSecretEnv: async () => ({}),
           runPreflight: async () => ({ exitCode: 0, stdout: auth, stderr: "" }),
-          runProcess: async (_command, options) => {
+          runProcess: async (command, options) => {
+            expect(command.args).not.toContain("--effort");
+            expect(options.env.CLAUDE_CODE_EFFORT_LEVEL).toBe("low");
             receivedEnv = options.env;
             return { exitCode: 0, stdout: output, stderr: "" };
           },

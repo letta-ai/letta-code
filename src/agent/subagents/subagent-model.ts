@@ -5,6 +5,27 @@ import { resolveCatalogModel } from "@/agent/model-catalog";
 import { type BackendMode, getBackend } from "@/backend";
 import { getBillingTier } from "@/backend/api/metadata";
 
+import { isRecord } from "@/utils/type-guards";
+
+export function readSubagentReasoningEffort(
+  entity: unknown,
+): string | undefined {
+  if (!isRecord(entity)) return undefined;
+  const settings = isRecord(entity.model_settings) ? entity.model_settings : {};
+  const llmConfig = isRecord(entity.llm_config) ? entity.llm_config : {};
+  const reasoning = isRecord(settings.reasoning) ? settings.reasoning : {};
+  const thinking = isRecord(settings.thinking_config)
+    ? settings.thinking_config
+    : {};
+  const effort =
+    reasoning.reasoning_effort ??
+    settings.reasoning_effort ??
+    settings.effort ??
+    thinking.thinking_level ??
+    llmConfig.reasoning_effort;
+  return typeof effort === "string" ? effort.toLowerCase() : undefined;
+}
+
 export function getModelHandleFromAgent(agent: {
   model?: string | null;
   model_settings?: { provider_type?: unknown } | null;
@@ -30,6 +51,7 @@ export async function getPrimaryAgentModelHandle(
   scope: { agentId?: string | null; conversationId?: string | null } = {},
 ): Promise<{
   handle: string | null;
+  reasoningEffort?: string;
   agent: {
     model?: string | null;
     name?: string | null;
@@ -51,11 +73,21 @@ export async function getPrimaryAgentModelHandle(
         );
         const conversationHandle = getModelHandleFromAgent(conversation);
         if (conversationHandle) {
-          return { handle: conversationHandle, agent };
+          return {
+            handle: conversationHandle,
+            agent,
+            reasoningEffort:
+              readSubagentReasoningEffort(conversation) ??
+              readSubagentReasoningEffort(agent),
+          };
         }
       } catch {}
     }
-    return { handle: getModelHandleFromAgent(agent), agent };
+    return {
+      handle: getModelHandleFromAgent(agent),
+      agent,
+      reasoningEffort: readSubagentReasoningEffort(agent),
+    };
   } catch {
     return { handle: null, agent: null };
   }

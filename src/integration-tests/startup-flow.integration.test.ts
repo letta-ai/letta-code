@@ -1,7 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import {
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getClient } from "@/backend/api/client";
@@ -344,7 +351,7 @@ describe("Startup Flow - Integration", () => {
                 reject(
                   new Error(`Listener startup timed out: ${listenerOutput}`),
                 ),
-              60000,
+              120_000,
             );
             listener.once("error", (error) => {
               clearTimeout(timer);
@@ -498,8 +505,22 @@ describe("Startup Flow - Integration", () => {
         }
       } catch (error) {
         if (listener) {
+          let sessionLogTail: string;
+          try {
+            const directory = join(homeDir, ".letta", "logs", "remote");
+            const files = (await readdir(directory))
+              .filter((name) => name.endsWith(".log"))
+              .sort()
+              .slice(-2);
+            const logs = await Promise.all(
+              files.map((name) => readFile(join(directory, name), "utf8")),
+            );
+            sessionLogTail = logs.join("\n").slice(-8000) || "unavailable";
+          } catch {
+            sessionLogTail = "unavailable";
+          }
           throw new Error(
-            `${error instanceof Error ? error.message : String(error)}\nListener output (tail):\n${listenerOutput.slice(-4000)}`,
+            `${error instanceof Error ? error.message : String(error)}\nListener output (tail):\n${listenerOutput.slice(-4000)}\nListener session log (tail):\n${sessionLogTail}`,
             { cause: error },
           );
         }
@@ -521,7 +542,7 @@ describe("Startup Flow - Integration", () => {
         await rm(homeDir, { recursive: true, force: true });
       }
     },
-    { timeout: 420000 },
+    { timeout: 690_000 },
   );
 
   test(

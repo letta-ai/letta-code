@@ -3,7 +3,7 @@ import {
   type AttributedMessageCreate,
   withMessageAttribution,
 } from "@/agent/message-attribution";
-import { getTask } from "@/cron/cron-file";
+import { listTasks } from "@/cron/cron-store";
 import { safeAppendCronRunLogForTask } from "@/cron/run-log";
 import type {
   DequeuedBatch,
@@ -16,19 +16,38 @@ import {
   getStoredClientPreferences,
   normalizeClientPreferences,
 } from "@/tools/client-preferences";
+import type { QueueRemovalTransition } from "@/types/queue-update-protocol";
 import { debugWarn } from "@/utils/debug";
 import { getListenerBlockedReason } from "@/websocket/helpers/listener-queue-adapter";
+import {
+  markQueuedInputDispositionsStarted,
+  ordinaryInputIdentity,
+} from "@/websocket/listener/input-disposition";
+import { dispositionKey } from "@/websocket/listener/input-disposition-schema";
+import {
+  cronTurnPayload,
+  prepareCronTurn,
+} from "@/websocket/listener/state/cron-turn-input";
+import type { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
+import { planRetirements } from "@/websocket/listener/state/journal-retirement";
+import { journalTurns } from "@/websocket/listener/state/journal-turn-store";
+import {
+  inputOtids,
+  planTurnInput,
+} from "@/websocket/listener/state/turn-input-header";
+import { turnCommitTicket } from "@/websocket/listener/state/turn-scope";
 import {
   getOrCreateProcessTransport,
   getSubscribedListenerConnections,
 } from "./connection";
 import { getInboundImageFailureMode, hasImageContent } from "./image-policy";
 import { getInboundClientMessageIds } from "./inbound-queue";
+import { runDetachedListenerTask } from "./listener-task";
 import {
   emitDequeuedUserMessage,
   emitLoopStatusUpdate,
-  emitQueueUpdate,
 } from "./protocol-outbound";
+import { emitQueueUpdate } from "./queue-update-outbound";
 import {
   emitListenerStatus,
   evictConversationRuntimeIfIdle,
@@ -45,6 +64,31 @@ import type {
   StartListenerOptions,
 } from "./types";
 
+export function itemIdentities(
+  runtime: ConversationRuntime,
+  items: readonly QueueItem[],
+) {
+  return items.flatMap((item) => {
+    const cron = cronTurnPayload(runtime, item);
+    if (cron) return [cron.identity];
+    const identities = runtime.queuedMessagesByItemId.get(
+      item.id,
+    )?.durableInputIdentities;
+    if (identities?.length) return [...identities];
+    const fallback = ordinaryInputIdentity(item.clientMessageId);
+    return fallback ? [fallback] : [];
+  });
+}
+export function queueRemovalTransition(
+  item: QueueItem,
+  disposition: QueueRemovalTransition["disposition"],
+): QueueRemovalTransition {
+  return {
+    client_message_id: item.clientMessageId ?? `cm-${item.id}`,
+    disposition,
+    source: item.source,
+  };
+}
 export function getQueueItemScope(item?: QueueItem | null): {
   agent_id?: string;
   conversation_id?: string;
@@ -96,6 +140,40 @@ function getBatchActingUserId(items: QueueItem[]): string | null | undefined {
   return actingUserId;
 }
 
+function batchOrigin(
+  runtime: ConversationRuntime,
+  items: readonly QueueItem[],
+) {
+  const ids = new Set<string>();
+  let first: string | undefined;
+  let firstHasToken = false;
+  let mixed = false;
+  for (const [index, item] of items.entries()) {
+    const input =
+      item.kind === "message"
+        ? runtime.queuedMessagesByItemId.get(item.id)
+        : undefined;
+    const id = input?.mcpOriginatorSuperRunId;
+    const hasToken = !!id && !!input?.mcpOriginatorTokenPresent;
+    if (id) ids.add(id);
+    if (!index) {
+      first = id;
+      firstHasToken = hasToken;
+    } else if (first !== id || firstHasToken !== hasToken) mixed = true;
+  }
+  return { id: mixed ? undefined : first, retire: mixed ? [...ids] : [] };
+}
+
+const requestOtids = new WeakMap<QueueItem, string>();
+function queueRequestOtid(item: QueueItem): string {
+  if (item.kind === "cron_prompt" && item.cronOccurrenceId)
+    return item.cronOccurrenceId;
+  if (item.clientMessageId) return item.clientMessageId;
+  const otid = requestOtids.get(item) ?? crypto.randomUUID();
+  requestOtids.set(item, otid);
+  return otid;
+}
+
 function buildQueuedTurnMessage(
   runtime: ConversationRuntime,
   batch: DequeuedBatch,
@@ -105,19 +183,11 @@ function buildQueuedTurnMessage(
   const messages: IncomingMessage["messages"] = [];
   const durableInputIdentities: InputIdentity[] = [];
   const terminalConsumerIds = new Set<string>();
-  const messageOriginatorIds: Array<string | undefined> = [];
-  const originatorVotes: Array<string | null> = [];
+  const origin = batchOrigin(runtime, batch.items);
+  const journal = runtime.listener.acceptedInputDispositionLedger?.journal;
   for (const item of batch.items) {
     const incoming = runtime.queuedMessagesByItemId.get(item.id);
     if (item.kind === "message" && incoming) {
-      messageOriginatorIds.push(incoming.mcpOriginatorSuperRunId);
-      originatorVotes.push(
-        incoming.mcpOriginatorSuperRunId
-          ? `${incoming.mcpOriginatorSuperRunId}${
-              incoming.mcpOriginatorTokenPresent ? "|token" : "|tokenless"
-            }`
-          : null,
-      );
       template ??= {
         ...incoming,
         actingUserId: incoming.actingUserId ?? item.actingUserId ?? undefined,
@@ -137,27 +207,29 @@ function buildQueuedTurnMessage(
         ),
       );
     } else if (item.kind === "message") {
-      messageOriginatorIds.push(undefined);
-      originatorVotes.push(null);
       messages.push(
         withMessageAttribution(
-          { role: "user", content: item.content },
+          {
+            role: "user",
+            content: item.content,
+            ...(journal && { otid: queueRequestOtid(item) }),
+          },
           item.actingUserId ?? undefined,
         ),
       );
     } else {
-      messageOriginatorIds.push(undefined);
-      originatorVotes.push(null);
       messages.push({
         role: "user",
         content:
           item.kind === "task_notification"
             ? buildTaskNotificationContent(item)
             : item.text,
-        otid: crypto.randomUUID(),
+        otid: journal ? queueRequestOtid(item) : crypto.randomUUID(),
         attribution: {},
       } satisfies AttributedMessageCreate);
     }
+    const cron = cronTurnPayload(runtime, item);
+    if (cron) durableInputIdentities.push(cron.identity);
     runtime.queuedMessagesByItemId.delete(item.id);
   }
   if (messages.length === 0) return null;
@@ -165,24 +237,25 @@ function buildQueuedTurnMessage(
   const batchActingUserId = batch.items.some((item) => item.kind === "message")
     ? getBatchActingUserId(batch.items)
     : (template?.actingUserId ?? getBatchActingUserId(batch.items));
-  const distinctOriginatorVotes = new Set(originatorVotes);
-  const mcpOriginatorSuperRunId =
-    distinctOriginatorVotes.size === 1
-      ? ([...distinctOriginatorVotes][0]?.split("|")[0] ?? undefined)
-      : undefined;
-  if (distinctOriginatorVotes.size > 1) {
-    for (const id of messageOriginatorIds) {
-      retireMcpOriginatorTokenOnMixedMerge(id);
-    }
+  for (const id of origin.retire) {
+    runDetachedListenerTask("retire_mcp_originator_on_mixed_merge", () =>
+      retireMcpOriginatorTokenOnMixedMerge(id),
+    );
   }
+  const cronOccurrenceIds = batch.items.flatMap((item) =>
+    item.kind === "cron_prompt" && item.cronOccurrenceId
+      ? [item.cronOccurrenceId]
+      : [],
+  );
   const processOwnedTurn = !batch.items.some((item) => item.kind === "message");
   return {
     type: "message",
     agentId: scopeItem?.agentId ?? runtime.agentId ?? undefined,
     conversationId: scopeItem?.conversationId ?? runtime.conversationId,
     ...template,
+    ...(cronOccurrenceIds.length ? { cronOccurrenceIds } : {}),
     imageFailureMode,
-    mcpOriginatorSuperRunId,
+    mcpOriginatorSuperRunId: origin.id,
     ...(processOwnedTurn ? { processOwnedTurn: true } : {}),
     actingUserId: batchActingUserId ?? undefined,
     suppressActingUserFallback:
@@ -229,13 +302,10 @@ export function shouldQueueInboundMessage(parsed: IncomingMessage): boolean {
   return parsed.messages.some((payload) => "content" in payload);
 }
 
-export function consumeQueuedTurn(
+function selectQueuedItems(
   runtime: ConversationRuntime,
   options?: { continuation?: boolean },
-): {
-  dequeuedBatch: DequeuedBatch;
-  queuedTurn: IncomingMessage;
-} | null {
+) {
   const queuedItems = runtime.queueRuntime.peekReady();
   const firstQueuedItem = queuedItems[0];
   if (!firstQueuedItem) {
@@ -332,35 +402,54 @@ export function consumeQueuedTurn(
     return null;
   }
 
-  const dequeuedBatch = runtime.queueRuntime.consumeItems(queueLen);
+  return {
+    items: queuedItems.slice(0, queueLen),
+    imageFailureMode: batchImageFailureMode ?? undefined,
+  };
+}
+
+type Selection = NonNullable<ReturnType<typeof selectQueuedItems>>;
+
+function consumeSelection(runtime: ConversationRuntime, selection: Selection) {
+  const dequeuedBatch = runtime.queueRuntime.consumeItems(
+    selection.items.length,
+  );
   if (!dequeuedBatch) {
     return null;
   }
 
-  for (const item of dequeuedBatch.items) {
-    if (item.kind !== "cron_prompt") continue;
-    try {
-      const task = getTask(item.cronTaskId);
-      if (task && task.agent_id === item.agentId) {
-        safeAppendCronRunLogForTask(task, {
-          status: "ok",
-          outcome: "delivered",
-          reason: "dequeued",
-          queueItemId: item.id,
-          conversationId: item.conversationId,
-          runAtMs: Date.now(),
-        });
-      }
-    } catch (error) {
-      debugWarn("Cron", "Error reading task for dequeued cron prompt:", error);
-    }
+  const cronItems = dequeuedBatch.items.filter(
+    (item) => item.kind === "cron_prompt",
+  );
+  if (cronItems.length) {
+    const runAtMs = Date.now();
+    void listTasks()
+      .then((tasks) => {
+        const byId = new Map(tasks.map((task) => [task.id, task]));
+        for (const item of cronItems) {
+          const task = byId.get(item.cronTaskId);
+          if (task && task.agent_id === item.agentId) {
+            void safeAppendCronRunLogForTask(task, {
+              status: "ok",
+              outcome: "delivered",
+              reason: "dequeued",
+              queueItemId: item.id,
+              conversationId: item.conversationId,
+              runAtMs,
+            });
+          }
+        }
+      })
+      .catch((error) =>
+        debugWarn("Cron", "Error reading dequeued cron tasks:", error),
+      );
   }
 
   const clientMessageIds = getDequeuedClientMessageIds(runtime, dequeuedBatch);
   const queuedTurn = buildQueuedTurnMessage(
     runtime,
     dequeuedBatch,
-    batchImageFailureMode ?? undefined,
+    selection.imageFailureMode,
   );
   if (!queuedTurn) {
     return null;
@@ -381,6 +470,165 @@ export function consumeQueuedTurn(
     dequeuedBatch,
     queuedTurn,
   };
+}
+
+export function consumeQueuedTurn(
+  runtime: ConversationRuntime,
+  options?: { continuation?: boolean },
+) {
+  const selection = selectQueuedItems(runtime, options);
+  return selection ? consumeSelection(runtime, selection) : null;
+}
+
+const pendingDequeues = new WeakMap<JournalInputLedger, Set<string>>();
+
+export async function prepareCommittedQueuedTurn(
+  runtime: ConversationRuntime,
+  options?: {
+    continuation?: boolean;
+    recoveryLineageId?: string;
+    parkedOriginator?: string | null;
+  },
+) {
+  const journal = runtime.listener.acceptedInputDispositionLedger.journal;
+  if (!journal) throw new Error("Missing listener journal");
+  const selection = selectQueuedItems(runtime, options);
+  const pending = pendingDequeues.get(journal) ?? new Set<string>();
+  if (!selection || pending.has(runtime.key)) return () => null;
+  const lease = runtime.turnLifecycle.currentLease;
+  pendingDequeues.set(journal, pending);
+  pending.add(runtime.key);
+  try {
+    const cron =
+      runtime.listener.journalCronOccurrences &&
+      selection.items.some((i) => i.kind === "cron_prompt")
+        ? await prepareCronTurn(runtime, selection.items)
+        : undefined;
+    using _stage = cron && (await journal.stageInputs(cron.payloads));
+    const ready = cron && runtime.queueRuntime.peekReady();
+    if (
+      cron &&
+      (runtime.turnLifecycle.currentLease !== lease ||
+        lease?.signal.aborted ||
+        !cron.undo.every(
+          (row) => journal.store.read(row.table, row.key) === row,
+        ) ||
+        !selection.items.every((item, i) => ready?.[i] === item))
+    ) {
+      pending.delete(runtime.key);
+      return () => null;
+    }
+    if (!lease && runtime.agentId) {
+      const prior = journalTurns(journal.store)
+        .turns.reader(runtime.agentId, runtime.conversationId)
+        .main();
+      if (prior && !prior.recoveryClaimCompletion) {
+        runtime.listener.scheduleRecordedRecovery?.(runtime);
+        pending.delete(runtime.key);
+        return () => null;
+      }
+    }
+    const identities = itemIdentities(runtime, selection.items);
+    const inputs = selection.items.flatMap(
+      (item) => runtime.queuedMessagesByItemId.get(item.id) ?? [],
+    );
+    const otids = selection.items.flatMap((item) => {
+      const input = runtime.queuedMessagesByItemId.get(item.id);
+      return input ? inputOtids(input.messages) : [queueRequestOtid(item)];
+    });
+    const header = planTurnInput(
+      runtime,
+      inputs,
+      identities,
+      otids,
+      getBatchActingUserId(selection.items),
+      options?.recoveryLineageId,
+    );
+    if (cron && !header)
+      throw new Error("Cron turn requires a durable turn header");
+    const origin = batchOrigin(runtime, selection.items);
+    if (
+      options?.parkedOriginator !== undefined &&
+      (options.parkedOriginator ?? undefined) !== origin.id
+    ) {
+      if (options.parkedOriginator)
+        origin.retire.push(options.parkedOriginator);
+      if (origin.id) origin.retire.push(origin.id);
+    }
+    const companion = header && {
+      ops: [...header.ops, ...(cron?.ops ?? [])],
+      installed: header.installed,
+    };
+    if (
+      !markQueuedInputDispositionsStarted(
+        runtime,
+        identities,
+        companion,
+        cron?.payloads,
+      )
+    ) {
+      pending.delete(runtime.key);
+      return () => null;
+    }
+    const claimed = new Map<string, number | undefined>();
+    for (const identity of identities) {
+      const key = dispositionKey(runtime.key, identity);
+      const entry =
+        runtime.listener.acceptedInputDispositionLedger.entries.get(key);
+      claimed.set(key, entry?.generation);
+    }
+    const store = journal.store;
+    await store.durable(turnCommitTicket(store, runtime));
+    let settled = false;
+    return (current = true) => {
+      if (settled) return null;
+      settled = true;
+      pending.delete(runtime.key);
+      if (
+        current &&
+        !runtime.listener.intentionallyClosed &&
+        !lease?.signal.aborted &&
+        runtime.listener.conversationRuntimes.get(runtime.key) === runtime &&
+        runtime.turnLifecycle.currentLease === lease &&
+        journal.ownsQueuedInputs(claimed)
+      ) {
+        const ready = runtime.queueRuntime.peekReady();
+        if (selection.items.every((item, i) => item === ready[i])) {
+          const batch = consumeSelection(runtime, selection);
+          if (batch) {
+            const retirement = planRetirements(
+              store,
+              runtime.key,
+              origin.retire,
+              "headerless",
+            );
+            if (retirement) {
+              const accepted =
+                header?.ops.filter(
+                  (row) =>
+                    (row.table === "turns" || row.table === "lineages") &&
+                    store.read(row.table, row.key)?.value === row.value,
+                ) ?? [];
+              store.apply(store.revision, [...accepted, ...retirement.ops]);
+            }
+            return batch;
+          }
+        }
+      }
+      const undo = header?.undo();
+      if (undo && cron) undo.ops.push(...cron.undo);
+      journal.returnQueuedInputs(
+        runtime.key,
+        claimed,
+        undo,
+        undo && cron?.keys,
+      );
+      return null;
+    };
+  } catch (error) {
+    pending.delete(runtime.key);
+    throw error;
+  }
 }
 
 function computeListenerQueueBlockedReason(
@@ -532,7 +780,10 @@ async function drainQueuedMessages(
         return;
       }
 
-      const consumedQueuedTurn = consumeQueuedTurn(runtime);
+      const consumedQueuedTurn = runtime.listener.acceptedInputDispositionLedger
+        ?.journal
+        ? (await prepareCommittedQueuedTurn(runtime))()
+        : consumeQueuedTurn(runtime);
       if (!consumedQueuedTurn) {
         return;
       }
@@ -568,7 +819,16 @@ async function drainQueuedMessages(
           reportQueueStatusCallbackError(error);
         }
       }
-      await processQueuedTurn(queuedTurn, dequeuedBatch);
+      const release =
+        queuedTurn.cronOccurrenceIds &&
+        runtime.listener.cronOccurrences?.afterDispatch(
+          queuedTurn.cronOccurrenceIds,
+        );
+      try {
+        await processQueuedTurn(queuedTurn, dequeuedBatch);
+      } finally {
+        release?.();
+      }
       emitQueueListenerStatus(runtime, opts);
       const endTransport = resolveQueuePumpTransport(runtime, socket);
       if (endTransport) {

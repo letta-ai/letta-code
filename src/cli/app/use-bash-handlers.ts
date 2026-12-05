@@ -39,7 +39,8 @@ export function useBashHandlers(ctx: BashHandlersContext) {
       const startTime = Date.now();
 
       setBashRunning(true);
-      bashAbortControllerRef.current = new AbortController();
+      const controller = new AbortController();
+      bashAbortControllerRef.current = controller;
 
       buffersRef.current.byId.set(cmdId, {
         kind: "bash_command",
@@ -71,9 +72,9 @@ export function useBashHandlers(ctx: BashHandlersContext) {
 
         const result = await spawnCommand(finalCommand, {
           cwd: process.cwd(),
-          env: getShellEnv(),
+          env: await getShellEnv(controller.signal),
           timeout: 0,
-          signal: bashAbortControllerRef.current.signal,
+          signal: controller.signal,
           onOutput: (chunk, stream) => {
             const entry = buffersRef.current.byId.get(cmdId);
             if (entry && entry.kind === "bash_command") {
@@ -117,7 +118,7 @@ export function useBashHandlers(ctx: BashHandlersContext) {
       } catch (error: unknown) {
         const err = error as { name?: string; code?: string; message?: string };
         const isAbort =
-          bashAbortControllerRef.current?.signal.aborted ||
+          controller.signal.aborted ||
           err.code === "ABORT_ERR" ||
           err.name === "AbortError" ||
           err.message === "The operation was aborted";

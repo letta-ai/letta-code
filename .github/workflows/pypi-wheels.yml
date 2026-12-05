@@ -7,11 +7,12 @@ on:
     paths:
       - python/**
       - scripts/*pypi*
-      - src/**
       - build.js
       - package.json
       - bun.lock
       - .github/workflows/pypi-wheels.yml
+  schedule:
+    - cron: '17 4 * * *'
   workflow_dispatch:
 
 permissions:
@@ -44,7 +45,10 @@ jobs:
           - runner: windows-2022
             python: python
             platform: win_amd64
-    runs-on: ${{ matrix.runner }}
+    runs-on: >-
+      ${{ github.event_name != 'schedule' &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) &&
+          matrix.runner != 'macos-15-intel' && format('depot-{0}', matrix.runner) || matrix.runner }}
     container: ${{ matrix.container || '' }}
     env:
       MACOSX_DEPLOYMENT_TARGET: '14.0'

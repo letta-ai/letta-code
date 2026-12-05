@@ -28,8 +28,8 @@ import { runPostTurnMemorySyncBounded } from "@/agent/memory-post-turn-sync";
 import {
   getActiveMemoryDirectory,
   isActiveMemfsEnabled,
-  isLocalMemfsActive,
 } from "@/agent/memory-runtime";
+import { reportMemorySyncFailure } from "@/agent/memory-sync-summary";
 import { buildReflectionMemoryScope } from "@/agent/memory-worktree";
 import { sendMessageStreamWithBackend } from "@/agent/message";
 import { detectPersonalityFromPersonaFile } from "@/agent/personality";
@@ -160,6 +160,7 @@ import { bindTuiClientPreferences, buildTuiTurnInput } from "./turn-input";
 import type {
   ActiveOverlay,
   AppCommandRunner,
+  AppendError,
   ProcessConversation,
   StaticItem,
 } from "./types";
@@ -167,12 +168,6 @@ import type {
 type BashCommandCacheEntry = {
   input: string;
   output: string;
-};
-
-type PendingGitReminder = {
-  dirty: boolean;
-  aheadOfRemote: boolean;
-  summary: string;
 };
 
 type ProfileConfirmPending = {
@@ -206,6 +201,7 @@ type SubmitHandlerContext = {
   agentName: string | null;
   agentState: AgentState | null | undefined;
   agentStateRef: MutableRefObject<AgentState | null | undefined>;
+  appendError: AppendError;
   appendTaskNotificationEvents: (summaries: string[]) => boolean;
   bashCommandCacheRef: MutableRefObject<BashCommandCacheEntry[]>;
   buffersRef: MutableRefObject<Buffers>;
@@ -256,7 +252,6 @@ type SubmitHandlerContext = {
   overrideContentPartsRef: MutableRefObject<MessageCreate["content"] | null>;
   pendingApprovals: ApprovalRequest[];
   pendingConversationSwitchRef: MutableRefObject<ConversationSwitchContext | null>;
-  pendingGitReminderRef: MutableRefObject<PendingGitReminder | null>;
   processConversation: ProcessConversation;
   processConversationWithQueuedApprovals: ProcessConversation;
   profileConfirmPending: ProfileConfirmPending | null;
@@ -480,6 +475,7 @@ export function useSubmitHandler(ctx: SubmitHandlerContext) {
     agentName,
     agentState,
     agentStateRef,
+    appendError,
     appendTaskNotificationEvents,
     bashCommandCacheRef,
     buffersRef,
@@ -515,7 +511,6 @@ export function useSubmitHandler(ctx: SubmitHandlerContext) {
     overrideContentPartsRef,
     pendingApprovals,
     pendingConversationSwitchRef,
-    pendingGitReminderRef,
     processConversation,
     profileConfirmPending,
     projectDirectory,
@@ -2439,11 +2434,9 @@ export function useSubmitHandler(ctx: SubmitHandlerContext) {
                 msg,
               );
             } catch (error) {
-              const errorText =
-                error instanceof Error ? error.message : String(error);
               updateMemorySyncCommand(
                 cmdId,
-                `Failed to enable memfs: ${errorText}`,
+                reportMemorySyncFailure("Failed to enable memfs", error),
                 false,
                 msg,
               );
@@ -2479,9 +2472,7 @@ export function useSubmitHandler(ctx: SubmitHandlerContext) {
                   true,
                 );
               } catch (error) {
-                const errorText =
-                  error instanceof Error ? error.message : String(error);
-                cmd.fail(`Failed: ${errorText}`);
+                cmd.fail(reportMemorySyncFailure("Sync failed", error));
               }
               return { submitted: true };
             }
@@ -2501,9 +2492,8 @@ export function useSubmitHandler(ctx: SubmitHandlerContext) {
               const result = await pullMemory(agentId);
               updateMemorySyncCommand(cmdId, result.summary, true, msg);
             } catch (error) {
-              const errorText =
-                error instanceof Error ? error.message : String(error);
-              updateMemorySyncCommand(cmdId, `Failed: ${errorText}`, false);
+              const summary = reportMemorySyncFailure("Sync failed", error);
+              updateMemorySyncCommand(cmdId, summary, false);
             } finally {
               setCommandRunning(false);
             }
@@ -2562,11 +2552,9 @@ export function useSubmitHandler(ctx: SubmitHandlerContext) {
                 msg,
               );
             } catch (error) {
-              const errorText =
-                error instanceof Error ? error.message : String(error);
               updateMemorySyncCommand(
                 cmdId,
-                `Failed to reset memfs: ${errorText}`,
+                reportMemorySyncFailure("Failed to reset memfs", error),
                 false,
                 msg,
               );
@@ -3176,7 +3164,7 @@ export function useSubmitHandler(ctx: SubmitHandlerContext) {
               true,
             );
 
-            const { context: gitContext } = gatherInitGitContext();
+            const { context: gitContext } = await gatherInitGitContext();
             const memoryDir = getActiveMemoryDirectory(agentId);
 
             const initMessage = buildInitMessage({
@@ -3463,27 +3451,6 @@ ${SYSTEM_REMINDER_CLOSE}
         bashCommandCacheRef.current = [];
       }
 
-      let memoryGitReminder = "";
-      const gitStatus = pendingGitReminderRef.current;
-      if (gitStatus) {
-        const memoryDir = getScopedMemoryFilesystemRoot(agentId);
-        const localMemfs = isLocalMemfsActive();
-        const syncInstructions = localMemfs
-          ? `Commit memory changes locally when appropriate. Inspect with:\n\`\`\`bash\ngit -C ${JSON.stringify(memoryDir)} status\n\`\`\``
-          : `Inspect and fix the memory repository when appropriate. Commit any intended memory changes locally; the harness pushes clean committed memory changes automatically after turns.\n\`\`\`bash\ngit -C ${JSON.stringify(memoryDir)} status\n\`\`\``;
-        memoryGitReminder = `${SYSTEM_REMINDER_OPEN}
-${localMemfs ? "MEMORY COMMIT" : "MEMORY SYNC"}: Your memory directory has uncommitted changes${localMemfs ? "." : " or is ahead of the remote."}
-
-${gitStatus.summary}
-
-${syncInstructions}
-
-You should do this soon to avoid losing memory updates. It only takes a few seconds.
-${SYSTEM_REMINDER_CLOSE}
-`;
-        pendingGitReminderRef.current = null;
-      }
-
       const reminderParts: Array<{ type: "text"; text: string }> = [];
       const pushReminder = (text: string) => {
         if (!text) return;
@@ -3527,7 +3494,6 @@ ${SYSTEM_REMINDER_CLOSE}
       pushReminder(conversationSwitchAlert);
       pushReminder(bashCommandPrefix);
       pushReminder(userPromptSubmitHookFeedback);
-      pushReminder(memoryGitReminder);
       const messageContent = prependReminderPartsToContent(
         contentParts as MessageCreate["content"],
         reminderParts,
@@ -3590,6 +3556,7 @@ ${SYSTEM_REMINDER_CLOSE}
         conversationId,
         agentId,
         isEnabled: isActiveMemfsEnabled,
+        emitWarning: appendError,
       });
 
       clearPlaceholdersInText(msg);
@@ -3626,6 +3593,7 @@ ${SYSTEM_REMINDER_CLOSE}
       openTrajectorySegment,
       resetTrajectoryBases,
       systemInfoReminderEnabled,
+      appendError,
       appendTaskNotificationEvents,
       setReflectionArenaChoicePending,
       maybeCarryOverActiveConversationModel,

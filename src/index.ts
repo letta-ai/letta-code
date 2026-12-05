@@ -100,7 +100,6 @@ const EMPTY_APPROVAL_ARRAY: ApprovalRequest[] = [];
 const EMPTY_MESSAGE_ARRAY: Message[] = [];
 function normalizeUpdateCommandAliases(args: string[]): string[] {
   const [command, ...rest] = args;
-
   if (
     command === "upgrade" ||
     command === "--update" ||
@@ -541,8 +540,11 @@ async function main(): Promise<void> {
   markMilestone("CLI_START");
   await initializeDesktopCredentials();
   startOrphanDetection();
-
-  const rawCliArgs = process.argv.slice(2);
+  let rawCliArgs = process.argv.slice(2);
+  if (rawCliArgs[0] === "dream") {
+    const { expandDreamCommand } = await import("./cli/subcommands/dream");
+    rawCliArgs = expandDreamCommand(rawCliArgs);
+  }
   let subcommandArgs = rawCliArgs;
   let explicitBackendMode: BackendMode | undefined;
   try {
@@ -563,7 +565,6 @@ async function main(): Promise<void> {
     );
     process.exit(1);
   }
-
   const localBackendEnvValue = process.env[LOCAL_BACKEND_EXPERIMENTAL_ENV];
   const envBackendMode =
     localBackendEnvValue === undefined
@@ -589,7 +590,6 @@ async function main(): Promise<void> {
       configureBackendMode(backendMode);
     }
   }
-
   const subcommandResult = await runSubcommand(subcommandArgs);
   if (subcommandResult !== null) {
     process.channel?.unref();

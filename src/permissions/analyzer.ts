@@ -151,10 +151,10 @@ export function analyzeApprovalContext(
         workingDirectory,
       );
 
-    case "Task":
-    case "task":
+    case "Agent":
+    case "Handoff":
       return {
-        recommendedRule: "Task",
+        recommendedRule: canonicalTool,
         ruleDescription: "subagent operations",
         approveAlwaysText: "Yes, allow subagent operations during this session",
         defaultScope: "session",

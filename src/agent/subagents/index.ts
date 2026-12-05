@@ -58,6 +58,7 @@ export interface SubagentResult {
   report: string;
   success: boolean;
   error?: string;
+  errorCode?: string;
   totalTokens?: number;
   stepCount?: number;
   durationMs?: number;
@@ -73,6 +74,7 @@ export interface SubagentConfig {
   skills: string[];
   fork: boolean;
   launchProfile: SubagentLaunchProfile;
+  dispatchWorker?: boolean;
 }
 
 export interface SubagentDiscoveryResult {

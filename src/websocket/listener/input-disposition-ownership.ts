@@ -38,13 +38,17 @@ function readInputDispositionEntry(
   const key = dispositionKey(runtime.key, identity);
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(ledger.persistentPath, (store) => {
-        syncMemoryFromDurable(ledger, store);
-        return {
-          result: store.entries[key] ?? undefined,
-          changed: false,
-        };
-      });
+      return durableTransaction(
+        ledger,
+        (store) => {
+          syncMemoryFromDurable(ledger, store);
+          return {
+            result: store.entries[key] ?? undefined,
+            changed: false,
+          };
+        },
+        runtime.key,
+      );
     } catch {
       return undefined;
     }
@@ -86,8 +90,9 @@ export function attachTerminalConsumerToLiveAcceptedInput(
     }
     incoming.terminalConsumerIds = nextConsumers;
     if (
+      !ledger.journal &&
       Buffer.byteLength(JSON.stringify(entry.queuedInput)) >
-      MAX_DURABLE_QUEUED_INPUT_BYTES
+        MAX_DURABLE_QUEUED_INPUT_BYTES
     ) {
       incoming.terminalConsumerIds = previousConsumers;
       return false;
@@ -96,11 +101,15 @@ export function attachTerminalConsumerToLiveAcceptedInput(
   };
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(ledger.persistentPath, (store) => {
-        const attached = attach(store.entries[key]);
-        syncMemoryFromDurable(ledger, store);
-        return { result: attached, changed: attached };
-      });
+      return durableTransaction(
+        ledger,
+        (store) => {
+          const attached = attach(store.entries[key]);
+          syncMemoryFromDurable(ledger, store);
+          return { result: attached, changed: attached };
+        },
+        runtime.key,
+      );
     } catch {
       return false;
     }

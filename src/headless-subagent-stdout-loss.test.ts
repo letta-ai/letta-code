@@ -93,6 +93,8 @@ async function runStdoutLossScenario(
       cliEntry,
       "--backend",
       "local",
+      "--model",
+      "lmstudio/gpt-4",
       "--yolo",
       "--memfs-startup",
       "skip",
@@ -107,6 +109,8 @@ async function runStdoutLossScenario(
         HOME: homeDir,
         USERPROFILE: homeDir,
         LETTA_LOCAL_BACKEND_DIR: localBackendDir,
+        LETTA_DEFAULT_SUBAGENT_COMPUTER: "cloud",
+        LETTA_EXTERNAL_AGENT_HARNESS_ONLY: "1",
         LMSTUDIO_BASE_URL: `http://127.0.0.1:${provider.port}/v1`,
         LETTA_CODE_BIN: process.execPath,
         LETTA_CODE_BIN_ARGS_JSON: JSON.stringify(["run", childScript]),
@@ -250,7 +254,7 @@ function startMockProvider(): {
       };
       const agentToolName = (body.tools ?? [])
         .map((t) => t.function?.name)
-        .find((name) => name === "Agent" || name === "Task");
+        .find((name) => name === "Agent");
       for (const message of body.messages ?? []) {
         if (message.role === "tool") {
           toolResults.push(JSON.stringify(message.content));

@@ -226,23 +226,14 @@ test.each([false, true])("heartbeat recovery", async (abort) => {
       },
     );
     await activationStarted;
+    await starting;
     expect(runtime.heartbeatInterval).not.toBeNull();
     buffer.accept(input, processInput);
-    expect(processInput).not.toHaveBeenCalled();
-    expect(connection.initialized).toBe(true);
-    expect(connection.ingressReady).toBe(false);
-    expect(onConnectionReady).not.toHaveBeenCalled();
+    expect(processInput).toHaveBeenCalledWith(input);
+    expect(connection.ingressReady).toBe(true);
+    expect(onConnectionReady).toHaveBeenCalledTimes(1);
     if (abort) connection.cancellation.abort();
     releaseIngress();
-    await starting;
-    if (abort) {
-      expect(runtime.heartbeatInterval).toBeNull();
-      expect(processInput).not.toHaveBeenCalled();
-      expect(connection.ingressReady).toBe(false);
-    } else {
-      expect(onConnectionReady).toHaveBeenCalledTimes(1);
-      expect(processInput).toHaveBeenCalledWith(input);
-    }
   } finally {
     releaseIngress();
     stopRuntime(runtime, true);

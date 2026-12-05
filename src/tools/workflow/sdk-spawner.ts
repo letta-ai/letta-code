@@ -1,4 +1,4 @@
-import { getCachedModelProviderTypes } from "@/agent/available-models";
+import { getModelProviderType } from "@/agent/available-models";
 import { buildModelSettings } from "@/agent/modify";
 import { loadPreloadedSkills } from "@/agent/preloaded-skills";
 import { getBackend } from "@/backend";
@@ -16,6 +16,7 @@ import type {
   SubagentRequest,
   SubagentSpawner,
   SubagentSpawnHooks,
+  SubagentUsage,
 } from "./types.ts";
 
 export interface SdkSpawnerConfig {
@@ -189,15 +190,23 @@ interface DrainedTurn {
   success: boolean;
   error?: string;
   structuredOutput?: unknown;
-  totalTokens?: number;
-  costUsd?: number | null;
+  usage: SubagentUsage;
 }
 
 interface RunningUsage {
-  totalTokens?: number;
+  tokens: Omit<SubagentUsage, "costUsd">;
   costUsd?: number;
   unpriced?: boolean;
 }
+
+const USAGE_TOKEN_FIELDS = [
+  ["totalTokens", "total_tokens"],
+  ["promptTokens", "prompt_tokens"],
+  ["completionTokens", "completion_tokens"],
+  ["cachedInputTokens", "cached_input_tokens"],
+  ["cacheWriteTokens", "cache_write_tokens"],
+  ["cacheWrite1hTokens", "cache_write_1h_tokens"],
+] as const;
 
 const PROVIDER_STEP_STATUSES = new Set([
   "SENDING_API_REQUEST",
@@ -216,21 +225,25 @@ function runningCost(usage: RunningUsage): number | null | undefined {
   return usage.unpriced ? null : usage.costUsd;
 }
 
-function usageTokensFromEvent(
-  event: Record<string, unknown> | undefined,
-): number | undefined {
-  if (!event || event.message_type !== "usage_statistics") return undefined;
-  const total = event.total_tokens;
-  return typeof total === "number" && Number.isFinite(total)
-    ? total
-    : undefined;
+function snapshotUsage(usage: RunningUsage): SubagentUsage {
+  const costUsd = runningCost(usage);
+  return {
+    ...usage.tokens,
+    ...(costUsd !== undefined ? { costUsd } : {}),
+  };
 }
 
-function recordUsageCost(
+function recordUsage(
   event: Record<string, unknown> | undefined,
   usage: RunningUsage,
 ): boolean {
   if (!event || event.message_type !== "usage_statistics") return false;
+  for (const [key, field] of USAGE_TOKEN_FIELDS) {
+    const count = event[field];
+    if (typeof count === "number" && Number.isFinite(count)) {
+      usage.tokens[key] = (usage.tokens[key] ?? 0) + count;
+    }
+  }
   const cost = event.api_cost_usd;
   if (typeof cost === "number" && Number.isFinite(cost) && cost >= 0) {
     usage.costUsd = (usage.costUsd ?? 0) + cost;
@@ -277,12 +290,8 @@ async function drainTurn(
     if (message.type === "assistant") assistantText += message.content ?? "";
     if (message.type === "stream_event") {
       if (message.event) message.event = priceUsageEvent(message.event, model);
-      const tokens = usageTokensFromEvent(message.event);
-      if (tokens !== undefined) {
-        usage.totalTokens = (usage.totalTokens ?? 0) + tokens;
-      }
-      if (recordUsageCost(message.event, usage)) {
-        onUsage?.(usage.totalTokens ?? 0, runningCost(usage));
+      if (recordUsage(message.event, usage)) {
+        onUsage?.(usage.tokens.totalTokens ?? 0, runningCost(usage));
         step.hasUsage = true;
         step.inFlight = false;
         step.onStepEnd?.();
@@ -317,16 +326,15 @@ async function drainTurn(
     success,
     error,
     structuredOutput,
-    totalTokens: usage.totalTokens,
-    costUsd: runningCost(usage),
+    usage: snapshotUsage(usage),
   };
 }
 
-function buildWorkerModelSettings(
+async function buildWorkerModelSettings(
   options: AgentCallOptions,
   model: string,
   config: SdkSpawnerConfig,
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   const inherited =
     !options.model && model === config.model
       ? config.parentModelSettings
@@ -352,12 +360,18 @@ function buildWorkerModelSettings(
   }
 
   const providerType =
-    inherited?.provider_type ?? getCachedModelProviderTypes()?.get(model);
+    inherited?.provider_type ??
+    (await getModelProviderType(model).catch(() => undefined));
   return {
     ...inherited,
     ...buildModelSettings(model, {
       provider_type: providerType,
       reasoning_effort: options.effort,
+      enable_reasoner: options.effort === "none" ? undefined : true,
+      max_reasoning_tokens:
+        options.effort !== "none" && isRecord(inherited?.thinking)
+          ? inherited.thinking.budget_tokens
+          : undefined,
     }),
   };
 }
@@ -367,6 +381,7 @@ function buildQueryOptions(
   model: string,
   config: SdkSpawnerConfig,
   callIndex: number,
+  modelSettings: Record<string, unknown>,
 ): Record<string, unknown> {
   const system = [
     SUBAGENT_PREAMBLE,
@@ -375,7 +390,6 @@ function buildQueryOptions(
   ]
     .filter(Boolean)
     .join("\n\n");
-  const modelSettings = buildWorkerModelSettings(options, model, config);
   const explicitAllowedTools = options.allowedTools ?? config.allowedTools;
   const bundledTools = new Set<string>(Object.keys(TOOL_DEFINITIONS));
   const globalModTools = new Set(
@@ -560,6 +574,11 @@ export function createSdkSpawner(
         error: `Unknown skill(s): ${missingSkills.join(", ")}.`,
       };
     }
+    const modelSettings = await buildWorkerModelSettings(
+      options,
+      model,
+      config,
+    );
     const budgetSignal = hooks?.budgetSignal;
     if (signal.aborted || budgetSignal?.aborted) {
       return {
@@ -579,13 +598,19 @@ export function createSdkSpawner(
     if (resumeId) activeResumeIds.add(resumeId);
     let activeId = resumeId;
     const startedAt = Date.now();
-    const usage: RunningUsage = {};
+    const usage: RunningUsage = { tokens: {} };
     let query: SdkQuery;
     try {
       query = client.query({
         prompt: loadedSkills ? `${loadedSkills}\n\n${prompt}` : prompt,
         options: {
-          ...buildQueryOptions(options, model, config, request.callIndex),
+          ...buildQueryOptions(
+            options,
+            model,
+            config,
+            request.callIndex,
+            modelSettings,
+          ),
           ...(resumeId ? { conversationId: resumeId } : {}),
         },
       });
@@ -638,8 +663,7 @@ export function createSdkSpawner(
           finalText: "",
           success: false,
           error: reason,
-          totalTokens: usage.totalTokens,
-          costUsd: runningCost(usage),
+          usage: snapshotUsage(usage),
         });
       }, config.stopDrainMs ?? STOP_DRAIN_MS);
     };
@@ -701,8 +725,7 @@ export function createSdkSpawner(
           finalText: "",
           success: false,
           error: stopReason ?? String(budgetSignal?.reason),
-          totalTokens: usage.totalTokens,
-          costUsd: runningCost(usage),
+          usage: drained.usage,
         };
       });
       if (
@@ -720,10 +743,7 @@ export function createSdkSpawner(
       }
       const stats = {
         durationMs: Date.now() - startedAt,
-        ...(turn.totalTokens !== undefined
-          ? { totalTokens: turn.totalTokens }
-          : {}),
-        ...(turn.costUsd !== undefined ? { costUsd: turn.costUsd } : {}),
+        ...turn.usage,
         ...(query.conversationId
           ? { conversationId: query.conversationId }
           : {}),
@@ -770,12 +790,7 @@ export function createSdkSpawner(
         value: null,
         failed: true,
         error: stopReason ?? String(error),
-        ...(usage.totalTokens !== undefined
-          ? { totalTokens: usage.totalTokens }
-          : {}),
-        ...(runningCost(usage) !== undefined
-          ? { costUsd: runningCost(usage) }
-          : {}),
+        ...snapshotUsage(usage),
         ...(query.conversationId || resumeId
           ? { conversationId: query.conversationId ?? resumeId }
           : {}),

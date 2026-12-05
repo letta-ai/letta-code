@@ -34,22 +34,22 @@ export function resolveSubagentComputer(input: {
   config: Pick<SubagentConfig, "fork" | "launchProfile">;
   env?: NodeJS.ProcessEnv;
   externalHarness?: boolean;
+  handoff?: boolean;
 }): ResolvedSubagentComputer {
-  const requested =
-    typeof input.requested === "string" ? input.requested.trim() : "";
   const env = input.env ?? process.env;
+  const forbidLocal = forbidsLocalSubagents(
+    env,
+    input.handoff || input.externalHarness,
+  );
+  const requested =
+    (typeof input.requested === "string" ? input.requested.trim() : "") ||
+    (input.handoff && forbidLocal ? "local" : "");
   const fallback = (env[DEFAULT_SUBAGENT_COMPUTER_ENV_VAR] ?? "").trim();
   const acceptsDefault = acceptsDefaultComputer(input);
   if (requested) {
     if (!isLocalComputerSelector(requested)) {
       return { computer: requested, source: "explicit" };
     }
-    const mode = env.LETTA_FORBID_LOCAL_SUBAGENTS?.trim().toLowerCase();
-    const forbidLocal =
-      mode === "1" ||
-      mode === "true" ||
-      mode === "all" ||
-      (mode === "external" && input.externalHarness);
     if (acceptsDefault && forbidLocal) {
       return {
         computer:
@@ -64,6 +64,17 @@ export function resolveSubagentComputer(input: {
     return { computer: undefined, source: "none" };
   }
   return { computer: fallback, source: "default" };
+}
+
+function forbidsLocalSubagents(
+  env: NodeJS.ProcessEnv,
+  handoffOrExternal?: boolean,
+) {
+  const mode = env.LETTA_FORBID_LOCAL_SUBAGENTS?.trim().toLowerCase() ?? "";
+  return (
+    ["1", "true", "all"].includes(mode) ||
+    (mode === "external" && handoffOrExternal === true)
+  );
 }
 
 const MEMORY_IS_LOCAL_ERROR =
@@ -84,6 +95,7 @@ export function resolveLaunchComputer(input: {
   subagentType: string;
   config: Pick<SubagentConfig, "fork" | "launchProfile">;
   externalHarness?: boolean;
+  handoff?: boolean;
   hasEnvironmentRouting?: () => boolean;
   env?: NodeJS.ProcessEnv;
 }): { computer?: string; error?: string } {
@@ -94,6 +106,12 @@ export function resolveLaunchComputer(input: {
   const hasRouting =
     input.hasEnvironmentRouting ?? backendSupportsEnvironmentRouting;
   if (hasRouting()) return { computer: resolved.computer };
+  if (input.handoff && forbidsLocalSubagents(input.env ?? process.env, true)) {
+    return {
+      error:
+        "Local Handoff launches are disabled and this backend cannot route work to another computer.",
+    };
+  }
   const explicit =
     typeof input.requested === "string" && input.requested.trim();
   return explicit ? { error: NO_ROUTING_ERROR } : {};

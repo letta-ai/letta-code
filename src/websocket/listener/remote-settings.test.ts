@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
@@ -27,6 +27,8 @@ describe("remote settings cwd repair", () => {
   const originalHome = process.env.HOME;
   const originalConfigDir = process.env.LETTA_CONFIG_DIR;
   let tempRoot: string | null = null;
+
+  beforeEach(resetRemoteSettingsCache);
 
   afterEach(async () => {
     resetRemoteSettingsCache();

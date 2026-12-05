@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
+import { existsSync } from "node:fs";
+import { mkdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { listAttachedAgentRepositories } from "@/agent/attached-repositories";
 import { getAuthToken } from "@/agent/memory-auth";
@@ -22,6 +23,7 @@ import {
 } from "@/agent/memory-git";
 import {
   abortUnfinishedLiveOperationPreservingEdits,
+  getPrimaryMemoryBranchBlocker,
   tryRevParse,
 } from "@/agent/memory-live-abort";
 import { claimMemoryOperation } from "@/agent/memory-operation";
@@ -31,6 +33,10 @@ import {
   launchMemoryRepair,
   type MemoryRepairKind,
 } from "@/agent/memory-repair";
+import {
+  reportMemorySyncFailure,
+  summarizeMemorySyncFailure,
+} from "@/agent/memory-sync-summary";
 import {
   cleanupMemoryWorktree,
   createReflectionMemoryWorktreeUnlocked,
@@ -69,6 +75,7 @@ export interface MemorySyncResult {
   repositoryName?: string;
   localOnly: boolean;
   remoteChangesLanded?: boolean;
+  repairSignature?: string;
 }
 
 export interface MemorySyncRepositoryTarget {
@@ -87,6 +94,7 @@ export interface SyncMemoryRepoParams {
   waitForLock?: boolean;
   actingUserId?: string | null;
   onMemoryPushed?: () => void;
+  onBackgroundResult?: (result: MemorySyncResult) => void | Promise<void>;
   backend?: {
     capabilities: Pick<BackendCapabilities, "remoteMemfs" | "localMemfs">;
   };
@@ -309,7 +317,10 @@ export async function syncMemoryRepo(
     }
 
     await abortUnfinishedLiveOperationPreservingEdits(repoDir);
-
+    if (!repository) {
+      const summary = await getPrimaryMemoryBranchBlocker(repoDir);
+      if (summary) return { ...base, status: "blocked", summary };
+    }
     if (fetchFirst) {
       await sweepAbandonedMemoryWorktrees(repoDir).catch(() => 0);
       const fetched = await fetchOriginMain(
@@ -378,6 +389,7 @@ export async function syncMemoryRepo(
           ...base,
           status: "repair_running",
           summary,
+          repairSignature: signature,
         };
       }
       if (claim === "gave_up") {
@@ -388,6 +400,7 @@ export async function syncMemoryRepo(
           ...base,
           status: "repair_gave_up",
           summary,
+          repairSignature: signature,
         };
       }
 
@@ -408,6 +421,7 @@ export async function syncMemoryRepo(
         ...base,
         status: "repair_started",
         summary,
+        repairSignature: signature,
       };
     };
 
@@ -447,7 +461,9 @@ export async function syncMemoryRepo(
         return prepareRepair("conflict", remoteSha, conflictSummary, worktree);
       }
 
-      const validation = validateMemoryConstraintsHead(worktree.worktreeDir);
+      const validation = await validateMemoryConstraintsHead(
+        worktree.worktreeDir,
+      );
       if (!validation.valid) {
         return prepareRepair(
           "invalid",
@@ -581,7 +597,7 @@ export async function syncMemoryRepo(
           summary: `Shared repository "${repository?.name}" is read-only with ${comparison.ahead} local commit(s).`,
         };
       } else {
-        const validation = validateMemoryConstraintsHead(repoDir);
+        const validation = await validateMemoryConstraintsHead(repoDir);
         if (!validation.valid) {
           result = await prepareRepair(
             "invalid",
@@ -660,6 +676,7 @@ export async function syncMemoryRepo(
   }
 
   if (deferredRepair) {
+    const repairSignature = deferredRepair.signature;
     const launched = await launchMemoryRepair({
       agentId: params.agentId,
       conversationId: params.conversationId,
@@ -667,19 +684,31 @@ export async function syncMemoryRepo(
       worktree: deferredRepair.worktree,
       kind: deferredRepair.kind,
       remoteHead: deferredRepair.remoteHead,
-      signature: deferredRepair.signature,
+      signature: repairSignature,
       summary: deferredRepair.summary,
       repositoryName: repository?.name,
       actingUserId: params.actingUserId,
       onMemoryPushed: params.onMemoryPushed,
       recompile: params.recompile,
       spawn: params.spawnRepair,
+      onGaveUp: params.onBackgroundResult
+        ? (reason) =>
+            params.onBackgroundResult?.({
+              ...base,
+              status: "repair_gave_up",
+              summary: reason,
+              repairSignature,
+            })
+        : undefined,
       onLanded: async () => {
         const pushed = await syncMemoryRepo({
           ...params,
           fetchFirst: false,
           waitForLock: true,
         });
+        await Promise.resolve(params.onBackgroundResult?.(pushed)).catch(
+          () => {},
+        );
         return { pushed: pushed.status === "pushed" };
       },
     });
@@ -832,7 +861,9 @@ export async function syncAttachedAgentRepositories(
       mounted: 0,
       skipped: 0,
       failed: 1,
-      summaries: [`Failed to list attached repositories: ${message}`],
+      summaries: [
+        `Failed to list attached repositories: ${summarizeMemorySyncFailure(message)}`,
+      ],
     };
   }
 
@@ -860,10 +891,8 @@ export async function syncAttachedAgentRepositories(
         result.reason instanceof Error
           ? result.reason.message
           : String(result.reason);
-      summaries.push(`${repository.name}: failed: ${message}`);
-      debugWarn(
-        "memfs-git",
-        `Failed to sync attached repository ${repository.name}: ${message}`,
+      summaries.push(
+        reportMemorySyncFailure(`${repository.name}: failed`, message),
       );
     }
   }
@@ -894,16 +923,14 @@ export async function cloneMemoryRepo(agentId: string): Promise<void> {
     } else if (!existsSync(join(dir, ".git"))) {
       const tmpDir = `${dir}-git-clone-tmp`;
       try {
-        if (existsSync(tmpDir)) {
-          rmSync(tmpDir, { recursive: true, force: true });
-        }
-        mkdirSync(tmpDir, { recursive: true });
+        await rm(tmpDir, { recursive: true, force: true });
+        await mkdir(tmpDir, { recursive: true });
         await runGitWithRetry(tmpDir, ["clone", url, "."], token, {
           operation: "clone memory repo (tmp migration)",
           timeoutMs: GIT_CLONE_TIMEOUT_MS,
         });
 
-        renameSync(join(tmpDir, ".git"), join(dir, ".git"));
+        await rename(join(tmpDir, ".git"), join(dir, ".git"));
 
         try {
           await runGit(dir, ["rev-parse", "--verify", "HEAD"], token);
@@ -921,9 +948,7 @@ export async function cloneMemoryRepo(agentId: string): Promise<void> {
 
         debugLog("memfs-git", "Migrated existing memory directory to git repo");
       } finally {
-        if (existsSync(tmpDir)) {
-          rmSync(tmpDir, { recursive: true, force: true });
-        }
+        await rm(tmpDir, { recursive: true, force: true });
       }
     }
 
@@ -940,10 +965,9 @@ export async function pullMemory(
   options: PullMemoryOptions = {},
 ): Promise<{ updated: boolean; summary: string }> {
   startAttachedAgentRepositories(agentId);
-  const dir = getMemoryRepoDir(agentId);
   const result = await syncMemoryRepo({
     agentId,
-    repoDir: dir,
+    repoDir: getMemoryRepoDir(agentId),
     fetchFirst: true,
     allowRepair: false,
     waitForLock: true,
@@ -965,8 +989,7 @@ export async function pullMemory(
     return { updated: false, summary: result.summary };
   }
 
-  const failureSummary = `Pull failed: ${result.summary}\nHint: verify remote and auth:\n- git -C ${dir} remote -v\n- git -C ${dir} config --get-regexp '^credential\\..*\\.helper$'`;
-  debugWarn("memfs-git", `Pull failed: ${result.summary}`);
+  const failureSummary = reportMemorySyncFailure("Pull failed", result.summary);
   if (options.throwOnFailure) {
     throw new Error(failureSummary);
   }

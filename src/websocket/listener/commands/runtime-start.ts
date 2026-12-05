@@ -18,6 +18,7 @@ import {
 import { migratePermissionMode } from "@/permissions/mode";
 import { canonicalizeRoot } from "@/permissions/sandbox-policy";
 import { resolveWorkspaceSandbox } from "@/permissions/workspace-sandbox";
+import { detectSandboxBackend } from "@/sandbox/availability";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import type { RuntimeScope, RuntimeStartCommand } from "@/types/protocol_v2";
@@ -28,6 +29,7 @@ import {
 import { getBootWorkingDirectory } from "@/websocket/listener/cwd";
 import { switchConversationWorkingDirectory } from "@/websocket/listener/cwd-change";
 import { registerRuntimeExternalTools } from "@/websocket/listener/external-tools";
+import { isOutboundOwnerClosed } from "@/websocket/listener/outbound-order";
 import {
   getOrCreateConversationPermissionModeStateRef,
   getPermissionModeScopeKey,
@@ -37,7 +39,9 @@ import { scheduleQueuePump } from "@/websocket/listener/queue";
 import { markLocalTurnScope } from "@/websocket/listener/runtime";
 import { isRuntimeStartCommand } from "@/websocket/listener/runtime-start-validation";
 import { assertRuntimeWorkspaceSandboxChangeAllowed } from "@/websocket/listener/runtime-workspace-sandbox";
+import { SingleFlight } from "@/websocket/listener/single-flight";
 import { expectInboundTeleport } from "@/websocket/listener/teleport";
+import { isListenerTransportOpen } from "@/websocket/listener/transport";
 import type {
   ConversationRuntime,
   ListenerConnectionId,
@@ -193,6 +197,9 @@ export function applyCreatedAgentServerToolDefaults(
   };
 }
 
+const agentReads = new SingleFlight<AgentState>();
+const conversationReads = new SingleFlight<Conversation>();
+
 async function resolveRuntimeStartAgent(
   parsed: RuntimeStartCommand,
   created: CreatedResources,
@@ -242,7 +249,8 @@ async function resolveRuntimeStartAgent(
     return agent;
   }
 
-  return backend.retrieveAgent(parsed.agent_id as string);
+  const id = parsed.agent_id as string;
+  return agentReads.run(backend, id, () => backend.retrieveAgent(id));
 }
 
 async function resolveRuntimeStartConversation(
@@ -353,6 +361,7 @@ async function applyRuntimeStartState(
   context: RuntimeStartCommandContext,
   scope: RuntimeStartScope,
   scopedRuntime: ConversationRuntime,
+  workspaceSandbox: ConversationRuntime["workspaceSandbox"],
 ): Promise<void> {
   if (parsed.execution_settings !== undefined) {
     if (
@@ -369,12 +378,6 @@ async function applyRuntimeStartState(
       parsed.execution_settings,
     );
   }
-  const workspaceSandbox = parsed.workspace_sandbox
-    ? resolveWorkspaceSandbox({
-        root: parsed.workspace_sandbox.root,
-        isolationRoot: parsed.workspace_sandbox.isolation_root,
-      })
-    : undefined;
   const requestedWorkingDirectory =
     parsed.cwd ??
     workspaceSandbox?.root ??
@@ -431,9 +434,15 @@ async function applyRuntimeStartState(
     );
     if (!(parsed.mode_is_default && state.explicit)) {
       const previousMode = state.mode;
+      const explicit = state.explicit;
       state.mode = mode;
       if (!parsed.mode_is_default) state.explicit = true;
-      persistPermissionModeMapForRuntime(context.runtime);
+      if (
+        !hadPermissionMode ||
+        previousMode !== mode ||
+        explicit !== state.explicit
+      )
+        persistPermissionModeMapForRuntime(context.runtime);
       if (hadPermissionMode && previousMode !== mode) {
         telemetry.trackPermissionModeChanged({
           agent_id: scope.agent_id,
@@ -464,6 +473,20 @@ export async function handleRuntimeStartCommand(
   parsed: RuntimeStartCommand,
   context: RuntimeStartCommandContext,
 ): Promise<boolean> {
+  const { runtime, connectionId, socket } = context;
+  let connection = runtime.connections.get(connectionId);
+  const assertConnectionOpen = () => {
+    const current = runtime.connections.get(connectionId);
+    connection ??= current;
+    const ownsSocket = connection
+      ? connection === current &&
+        connection.writer === socket &&
+        !connection.cancellation.signal.aborted
+      : runtime.connections.size === 0 && !isOutboundOwnerClosed(socket);
+    if (!ownsSocket || !isListenerTransportOpen(socket)) {
+      throw new Error("App-server connection closed during runtime start");
+    }
+  };
   const created = { agent: false, conversation: false };
   let agent: AgentState | null = null;
   let conversation: Conversation | null = null;
@@ -482,55 +505,66 @@ export async function handleRuntimeStartCommand(
     const retrieveConversation =
       context.retrieveConversation ??
       ((id: string) => backend.retrieveConversation(id));
-    let retrievedConversation: Conversation | undefined;
-    if (
-      hasString(parsed.conversation_id) &&
-      parsed.conversation_id !== "default"
-    ) {
-      [agent, retrievedConversation] = await Promise.all([
+    const conversationId = parsed.conversation_id;
+    const readConversation = (id: string) =>
+      conversationReads.run(context.retrieveConversation ?? backend, id, () =>
+        retrieveConversation(id),
+      );
+    if (hasString(conversationId) && conversationId !== "default") {
+      const [resolvedAgent, retrieved] = await Promise.all([
         resolveRuntimeStartAgent(parsed, created),
-        retrieveConversation(parsed.conversation_id),
+        readConversation(conversationId),
       ]);
+      agent = resolvedAgent;
+      conversation = await resolveRuntimeStartConversation(
+        parsed,
+        agent,
+        created,
+        createEphemeral,
+        async () => retrieved,
+      );
     } else {
       agent = await resolveRuntimeStartAgent(parsed, created);
+      conversation = await resolveRuntimeStartConversation(
+        parsed,
+        agent,
+        created,
+        createEphemeral,
+        readConversation,
+      );
     }
-    const cachedConversation = retrievedConversation;
-    conversation = await resolveRuntimeStartConversation(
-      parsed,
-      agent,
-      created,
-      createEphemeral,
-      cachedConversation
-        ? async () => cachedConversation
-        : retrieveConversation,
-    );
+    assertConnectionOpen();
     conversation = await applyRuntimeStartConversationSourceTags(
       parsed,
       conversation,
     );
     runtimeScope = buildRuntimeScope(agent, conversation);
-    const { connectionId } = context;
-    const assertConnectionOpen = () => {
-      if (
-        context.runtime.connections.size > 0 &&
-        (!context.runtime.connections.has(connectionId) ||
-          context.runtime.connections.get(connectionId)?.cancellation.signal
-            .aborted)
-      ) {
-        throw new Error("App-server connection closed during runtime start");
-      }
-    };
+    const workspaceSandbox = parsed.workspace_sandbox
+      ? resolveWorkspaceSandbox(
+          {
+            root: parsed.workspace_sandbox.root,
+            isolationRoot: parsed.workspace_sandbox.isolation_root,
+          },
+          { availability: await detectSandboxBackend() },
+        )
+      : undefined;
     assertConnectionOpen();
     scopedRuntime = context.getOrCreateScopedRuntime(
       context.runtime,
       runtimeScope.agent_id,
       runtimeScope.conversation_id,
     );
-    await applyRuntimeStartState(parsed, context, runtimeScope, scopedRuntime);
+    await applyRuntimeStartState(
+      parsed,
+      context,
+      runtimeScope,
+      scopedRuntime,
+      workspaceSandbox,
+    );
+    assertConnectionOpen();
     if (parsed.teleport_id) {
       expectInboundTeleport(scopedRuntime, parsed.teleport_id);
     }
-    assertConnectionOpen();
     markLocalTurnScope(scopedRuntime);
     subscribeListenerConnection(context.runtime, connectionId, runtimeScope);
     registerRuntimeExternalTools(
@@ -553,6 +587,7 @@ export async function handleRuntimeStartCommand(
         },
       );
     }
+    assertConnectionOpen();
     startResponseSent = sendRuntimeStartResponse(context, parsed, {
       success: true,
       runtime: runtimeScope,

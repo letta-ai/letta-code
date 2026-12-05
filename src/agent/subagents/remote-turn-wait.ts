@@ -1,5 +1,5 @@
 import type { Message } from "@letta-ai/letta-client/resources/agents/messages";
-import { getSubagents, updateSubagent } from "@/agent/subagent-state.js";
+import { updateSubagent } from "@/agent/subagent-state.js";
 import type { SubagentResult } from "@/agent/subagents";
 import { getBackend } from "@/backend";
 import {
@@ -15,19 +15,14 @@ import {
   stopAcceptedListenerConversation,
 } from "@/headless-listener-launch";
 import {
+  RemoteExecutionStopped,
   readConversationRuntimeStatus,
   type SuperRunWaitDeps,
-  waitForAcceptedSuperRun,
 } from "@/headless-super-run-wait";
 import { backgroundTasks } from "@/tools/impl/process_manager";
 import { recordTaskEvent } from "@/tools/impl/task-transcript";
 import { getErrorMessage } from "@/utils/error";
-import { addToMessageQueue } from "@/utils/message-queue-bridge";
-import {
-  formatTaskNotification,
-  resolveNotificationScope,
-  taskNotificationMessage,
-} from "@/utils/task-notifications";
+import { waitForRemoteTurn } from "./remote-turn-lifecycle";
 import {
   type ExecutionState,
   processStreamEvent,
@@ -42,36 +37,6 @@ export interface RemoteTurnWaitDeps
     >
   > {
   listMessages?: (runId: string, signal: AbortSignal) => Promise<Message[]>;
-}
-
-export function createRemoteIdleNotifier(
-  subagentId: string,
-  parentScope?: { agentId: string; conversationId: string },
-): (text: string, count: number) => void {
-  const entry = getSubagents().find((agent) => agent.id === subagentId);
-  const scope = resolveNotificationScope(
-    parentScope ??
-      (entry?.parentAgentId
-        ? {
-            agentId: entry.parentAgentId,
-            conversationId: entry.parentConversationId ?? "default",
-          }
-        : undefined),
-  );
-  return (text, count) => {
-    addToMessageQueue({
-      kind: "task_notification",
-      ...scope,
-      ...taskNotificationMessage(
-        formatTaskNotification({
-          taskId: subagentId,
-          status: "running",
-          summary: `Agent loop stopped with ${count} background process${count === 1 ? "" : "es"} still running`,
-          result: `${text}\n\nThe child agent's loop has stopped with ${count} background process${count === 1 ? "" : "es"} still running. It will resume when they finish, and a final notification will follow.`,
-        }),
-      ),
-    });
-  };
 }
 
 function messageText(content: unknown): string {
@@ -148,7 +113,7 @@ export async function collectRemoteTurnResult(
   }
   const startedAt = Date.now();
   updateSubagent(subagentId, {
-    agentId: receipt.agent_id ?? undefined,
+    agentId: receipt.agent_id,
     conversationId: receipt.conversation_id,
     agentURL: buildAgentReference(getEnqueueAgentId(receipt), {
       conversationId: receipt.conversation_id,
@@ -157,38 +122,27 @@ export async function collectRemoteTurnResult(
   try {
     const backend = getBackend();
     const listMessages = deps.listMessages ?? listEnqueuedRunMessages;
-    const finishedRuns = new Set<string>();
-    const reply = await waitForAcceptedSuperRun(receipt, signal, {
-      exact: deps.exact ?? getExactSuperRun,
-      runtimeStatus: deps.runtimeStatus ?? readConversationRuntimeStatus,
-      ...(getSubagents().find((agent) => agent.id === subagentId)?.isBackground
-        ? { onIdle: createRemoteIdleNotifier(subagentId) }
-        : {}),
-      run:
-        deps.run ??
-        ((runId, readSignal) =>
-          backend.retrieveRun(runId, { signal: readSignal })),
-      messages: async (runId, readSignal) => {
-        const messages = await listMessages(runId, readSignal);
-        recordRemoteRunProgress(messages, state, subagentId);
-        return messages;
+    const reply = await waitForRemoteTurn(
+      receipt,
+      signal,
+      {
+        exact: deps.exact ?? getExactSuperRun,
+        runtimeStatus: deps.runtimeStatus ?? readConversationRuntimeStatus,
+        run:
+          deps.run ??
+          ((runId, readSignal) =>
+            backend.retrieveRun(runId, { signal: readSignal })),
+        messages: listMessages,
+        onMessages: (messages) =>
+          recordRemoteRunProgress(messages, state, subagentId),
+        ...(deps.pollMs !== undefined ? { pollMs: deps.pollMs } : {}),
+        ...(deps.progressMs !== undefined
+          ? { progressMs: deps.progressMs }
+          : {}),
+        ...(deps.sleep ? { sleep: deps.sleep } : {}),
       },
-      onProgress: async (runIds, readSignal) => {
-        const [newest] = runIds;
-        for (const runId of [...runIds].reverse()) {
-          if (finishedRuns.has(runId)) continue;
-          recordRemoteRunProgress(
-            await listMessages(runId, readSignal),
-            state,
-            subagentId,
-          );
-          if (runId !== newest) finishedRuns.add(runId);
-        }
-      },
-      ...(deps.pollMs !== undefined ? { pollMs: deps.pollMs } : {}),
-      ...(deps.progressMs !== undefined ? { progressMs: deps.progressMs } : {}),
-      ...(deps.sleep ? { sleep: deps.sleep } : {}),
-    });
+      task?.lifecycle,
+    );
     return {
       agentId: receipt.agent_id ?? "",
       conversationId: receipt.conversation_id,
@@ -206,12 +160,19 @@ export async function collectRemoteTurnResult(
         ? INTERRUPTED_BY_USER
         : `${INTERRUPTED_BY_USER} (could not confirm cancellation of remote Super Run ${receipt.super_run_id})`;
     }
+    task?.lifecycle?.settle({
+      success: false,
+      report: "",
+      error: detail,
+      stopped: signal.aborted || error instanceof RemoteExecutionStopped,
+    });
     return {
       agentId: receipt.agent_id ?? "",
       conversationId: receipt.conversation_id,
-      report: "",
+      report: task?.lifecycle?.assembledReport() ?? "",
       success: false,
-      error: detail,
+      error:
+        task?.lifecycle?.outcome?.status === "timed_out" ? undefined : detail,
       durationMs: Date.now() - startedAt,
     };
   }

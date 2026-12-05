@@ -1,5 +1,5 @@
 import { PassThrough } from "node:stream";
-import type { CodexAppServerTransport } from "./codex-app-server";
+import type { CodexAppServerTransport } from "./codex-app-server-client";
 
 export const CAPACITY_MESSAGE =
   'unexpected status 409 Conflict: {"error":{"message":"No account capacity is available."}}';
@@ -11,6 +11,7 @@ export class FakeCodexTransport {
   readonly stdin = new PassThrough();
   private threadId = "thread-1";
   private turnId = "turn-1";
+  private turnCount = 0;
   steerRace = false;
   onSteer?: (requestId: number) => boolean;
   completeBeforeTurnStartSettles = false;
@@ -22,7 +23,10 @@ export class FakeCodexTransport {
   };
   completeAfterFailures?: string;
   onTurnStarted?: () => void;
+  startedModel?: string;
   resumedModel?: string;
+  models: Array<Record<string, unknown>> = [];
+  modelPageSize = 100;
   private failedTurns = 0;
   account: Record<string, unknown> | null = {
     account: { type: "chatgpt" },
@@ -55,13 +59,13 @@ export class FakeCodexTransport {
     };
   }
 
-  complete(text = "done", items = true): void {
+  complete(text = "done", items = true, turnId = this.turnId): void {
     if (!items) {
       this.send({
         method: "item/completed",
         params: {
           threadId: this.threadId,
-          turnId: this.turnId,
+          turnId,
           item: { type: "agentMessage", text },
         },
       });
@@ -71,7 +75,7 @@ export class FakeCodexTransport {
       params: {
         threadId: this.threadId,
         turn: {
-          id: this.turnId,
+          id: turnId,
           status: "completed",
           items: items ? [{ type: "agentMessage", text }] : [],
         },
@@ -95,12 +99,24 @@ export class FakeCodexTransport {
       else this.send({ id: request.id, error: { message: "unknown method" } });
     }
     if (method === "skills/extraRoots/set") this.reply(request.id, {});
+    if (method === "model/list") {
+      const params = request.params as Record<string, unknown>;
+      const start = Number(params.cursor ?? 0);
+      const end = start + this.modelPageSize;
+      this.reply(request.id, {
+        data: this.models.slice(start, end),
+        nextCursor: end < this.models.length ? String(end) : null,
+      });
+    }
     if (method === "thread/start" || method === "thread/resume") {
       const params = request.params as Record<string, unknown>;
       if (typeof params.threadId === "string") this.threadId = params.threadId;
       this.reply(request.id, {
         thread: { id: this.threadId },
-        model: method === "thread/resume" ? this.resumedModel : params.model,
+        model:
+          method === "thread/resume"
+            ? this.resumedModel
+            : (this.startedModel ?? params.model),
       });
     }
     if (method === "turn/start" && this.failNextTurns > 0) {
@@ -113,6 +129,7 @@ export class FakeCodexTransport {
       return;
     }
     if (method === "turn/start") {
+      this.turnId = `turn-${++this.turnCount}`;
       this.reply(request.id, {
         turn: { id: this.turnId, status: "inProgress", items: [] },
       });

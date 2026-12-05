@@ -12,11 +12,6 @@ export const TASK_HARNESSES = [
   ...EXTERNAL_CODING_AGENT_TYPES,
 ] as const;
 
-export function isExternalAgentHarnessOnly(env = process.env): boolean {
-  const value = env.LETTA_EXTERNAL_AGENT_HARNESS_ONLY?.toLowerCase();
-  return value === "1" || value === "true";
-}
-
 export function applySubagentPreset<T extends Partial<SubagentLaunchArgs>>(
   args: T,
 ): T {
@@ -60,15 +55,8 @@ export function resolveTaskAgentSelection(args: {
 }): { selection: TaskAgentSelection } | { error: string } {
   const harness = args.harness === undefined ? "letta" : args.harness;
   const name = typeof harness === "string" ? harness.trim() : "";
-  if (
-    isExternalAgentHarnessOnly() &&
-    (args.subagent_type !== undefined || !isExternalCodingAgentType(name))
-  ) {
-    return {
-      error: `Agent requires an external harness and does not accept subagent_type. Use one of: ${EXTERNAL_CODING_AGENT_TYPES.join(", ")}`,
-    };
-  }
-
+  if (args.fork_context !== undefined && typeof args.fork_context !== "boolean")
+    return { error: "fork_context must be a boolean" };
   if (args.subagent_type !== undefined) {
     if (typeof args.subagent_type !== "string" || !args.subagent_type.trim())
       return { error: "subagent_type must be a non-empty string" };
@@ -78,13 +66,11 @@ export function resolveTaskAgentSelection(args: {
       TASK_HARNESSES.some((h) => h === name)
     ) {
       return {
-        error: `"${name}" is not a selectable subagent_type. Omit subagent_type to use harness and fork_context, or choose a preset from Available Agents.`,
+        error: `"${name}" is not a selectable subagent_type. Choose a preset from Available Agents in the Agent tool, or omit subagent_type.`,
       };
     }
     return { selection: { kind: "letta", subagentType: name } };
   }
-  if (args.fork_context !== undefined && typeof args.fork_context !== "boolean")
-    return { error: "fork_context must be a boolean" };
   if (!name) return { error: "harness must be a non-empty string" };
   if (isExternalCodingAgentType(name))
     return { selection: { kind: "external", type: name } };

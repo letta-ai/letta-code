@@ -30,6 +30,16 @@ const wakeResponses = [
     expires: true,
   },
   {
+    status: 403,
+    body: {
+      errorCode: "CLOUD_SANDBOX_DISABLED",
+      message: "Cloud computers are disabled.",
+    },
+    lookupStatus: 200,
+    expires: false,
+    denied: true,
+  },
+  {
     status: 200,
     body: { ...sandbox, resumed: false },
     lookupStatus: 200,
@@ -113,7 +123,12 @@ test.each(wakeResponses)("cloud worker follow-up wake (%j)", async (wake) => {
     { connect },
   );
 
-  if (wake.expires) {
+  if (wake.denied) {
+    await expect(result).rejects.toThrow("Cloud computers are disabled.");
+    expect(lookups).toBe(1);
+    expect(connect).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+  } else if (wake.expires) {
     const error = await result.catch((error: unknown) => error);
     expect(error).toMatchObject({
       message:

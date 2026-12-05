@@ -287,3 +287,135 @@ test("splits batches when the encoded upload would exceed 8 MiB", async () => {
     upstream.close();
   }
 });
+
+test.each([200, 400, 413])(
+  "uploads oversized screenshot turns in order and remembers size rejections (%i)",
+  async (ingestStatus) => {
+    const previous = process.env.LETTA_CODE_TELEM;
+    process.env.LETTA_CODE_TELEM = "1";
+    const mib = 1024 * 1024;
+    const images = ["A", "B", "C"].map((value) => ({
+      type: "input_image",
+      image_url: `data:image/png;base64,${value.repeat(3.5 * mib)}`,
+    }));
+    const screenshots = [
+      ...images,
+      { type: "input_text", text: "Screenshot results" },
+    ];
+    const base = { role: "user", content: "Take screenshots" };
+    const result = { role: "user", content: screenshots };
+    const latest = { role: "assistant", content: "Done" };
+    let forwarded = 0;
+    const upstream = createServer(async (req, res) => {
+      for await (const _chunk of req) {
+      }
+      forwarded++;
+      res.end(forwarded === 4 ? JSON.stringify({ output: images }) : "{}");
+    }).listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    const address = upstream.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing address");
+    const uploads: ExternalTraceRow[][] = [];
+    const received: ExternalTraceRow[] = [];
+    const trace = await createTraceSession(
+      "codex",
+      context,
+      {},
+      `http://127.0.0.1:${address.port}`,
+      "session-test",
+      {
+        getConfig: async () => ({
+          baseUrl: "https://api.letta.com",
+          apiKey: "upload-credential",
+        }),
+        upload: async (rows) => {
+          uploads.push(rows);
+          if (
+            ingestStatus !== 200 &&
+            rows.some((row) => Buffer.byteLength(row.request_json) > 2 * mib)
+          )
+            throw new ApiRequestError("Trace too large", ingestStatus, "");
+          received.push(...rows);
+        },
+      },
+    );
+    try {
+      if (!trace) throw new Error("Missing trace session");
+      for (const input of [
+        [base],
+        [base, result],
+        [base, result, latest],
+        [result],
+      ]) {
+        const response = await fetch(`${trace.url}/responses`, {
+          method: "POST",
+          body: JSON.stringify({ model: "test", input }),
+        });
+        await response.text();
+      }
+      await trace.close();
+
+      expect(received).toHaveLength(4);
+      for (const rows of uploads) {
+        expect(Buffer.byteLength(JSON.stringify({ rows }))).toBeLessThanOrEqual(
+          20 * mib,
+        );
+      }
+      const largeBatches = uploads.filter((rows) =>
+        rows.some((row) => Buffer.byteLength(row.request_json) > 2 * mib),
+      );
+      expect(largeBatches.map((rows) => rows.length)).toEqual(
+        ingestStatus === 200 ? [1, 1] : [1],
+      );
+      const wideRows = largeBatches.flat();
+      const wideDelta = JSON.parse(wideRows[0]?.request_json ?? "{}");
+      expect(wideDelta.input).toEqual([result]);
+      expect(wideDelta.truncated).toBeUndefined();
+      expect(wideDelta.base_trace_id).toBe(received[0]?.id);
+      expect(JSON.parse(received[3]?.response_json ?? "{}").truncated).toBe(
+        "size_limit",
+      );
+      const storedDelta = JSON.parse(received[1]?.request_json ?? "{}");
+      expect(storedDelta.base_trace_id).toBe(received[0]?.id);
+      expect(JSON.parse(received[2]?.request_json ?? "{}")).toMatchObject({
+        base_trace_id: received[1]?.id,
+        prefix_items: 2,
+        input: [latest],
+      });
+      if (ingestStatus === 200) {
+        expect(storedDelta.input).toEqual([result]);
+      } else {
+        const attempts = uploads.flat();
+        expect(
+          received.map(
+            ({ id }) => attempts.filter((row) => row.id === id).length,
+          ),
+        ).toEqual([1, 2, 1, 1]);
+        for (const compacted of [received[1], received[3]]) {
+          expect(
+            Buffer.byteLength(compacted?.request_json ?? ""),
+          ).toBeLessThanOrEqual(2 * mib);
+          expect(JSON.parse(compacted?.request_json ?? "{}")).toMatchObject({
+            truncated: "size_limit",
+            input: [
+              {
+                ...result,
+                content: [
+                  ...images.map(() => ({ truncated: "size_limit" })),
+                  screenshots[3],
+                ],
+              },
+            ],
+          });
+        }
+      }
+    } finally {
+      await trace?.close();
+      if (previous === undefined) delete process.env.LETTA_CODE_TELEM;
+      else process.env.LETTA_CODE_TELEM = previous;
+      upstream.close();
+    }
+  },
+  15000,
+);

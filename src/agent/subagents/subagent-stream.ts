@@ -7,6 +7,7 @@ import type { EnqueueReceipt } from "@/backend/api/conversation-enqueue";
 import { buildAgentReference } from "@/cli/helpers/app-urls";
 import { toolOutputText } from "@/tools/impl/external-tool-call";
 import {
+  markTaskModelOutput,
   recordTaskEvent,
   recordTaskProgressToolCall,
 } from "@/tools/impl/task-transcript";
@@ -15,6 +16,7 @@ import { getErrorMessage } from "@/utils/error";
 import type { SubagentResult } from ".";
 
 export interface ExecutionState {
+  parentAgentId?: string | null;
   agentId: string | null;
   conversationId: string | null;
   finalResult: string | null;
@@ -88,6 +90,7 @@ function handleTextChunk(
     kind === "reasoning"
       ? toolOutputText(event.reasoning)
       : assistantChunkText(event.content);
+  if (text.length) markTaskModelOutput(subagentId);
   const pending = state.pendingText;
   if (pending && (pending.id !== id || pending.kind !== kind)) {
     flushPendingProgressText(state, subagentId);
@@ -100,7 +103,7 @@ function handleTextChunk(
 }
 
 function handleInitEvent(
-  event: { agent_id?: string; conversation_id?: string },
+  event: { agent_id?: string | null; conversation_id?: string },
   state: ExecutionState,
   subagentId: string,
 ): void {
@@ -118,7 +121,15 @@ function handleInitEvent(
   if (event.conversation_id) {
     state.conversationId = event.conversation_id;
     if (!event.agent_id) {
-      updateSubagent(subagentId, { conversationId: event.conversation_id });
+      const agentURL = state.parentAgentId
+        ? buildAgentReference(state.parentAgentId, {
+            conversationId: event.conversation_id,
+          })
+        : undefined;
+      updateSubagent(subagentId, {
+        conversationId: event.conversation_id,
+        ...(agentURL ? { agentURL } : {}),
+      });
     }
   }
 }
@@ -321,6 +332,7 @@ export function processStreamEvent(
   line: string,
   state: ExecutionState,
   subagentId: string,
+  publishInit = true,
 ): void {
   try {
     const event = JSON.parse(line);
@@ -328,7 +340,10 @@ export function processStreamEvent(
     switch (event.type) {
       case "init":
       case "system":
-        if (event.type === "init" || event.subtype === "init") {
+        if (
+          publishInit &&
+          (event.type === "init" || event.subtype === "init")
+        ) {
           handleInitEvent(event, state, subagentId);
         }
         break;

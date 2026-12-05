@@ -9,6 +9,7 @@ import {
   STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
 } from "@/agent/turn-recovery-policy";
 import { getBackend } from "@/backend";
+import { prepareScopeRead } from "@/websocket/listener/state/scoped-journal-read";
 import { readInterruptedTurn } from "./interrupted-turn-read";
 import {
   allRecordedResults,
@@ -124,6 +125,8 @@ export async function recoverApprovalStateForSync(
     return;
   }
 
+  const readable = prepareScopeRead(runtime.listener, runtime, true);
+  if (readable) await readable;
   if ((await getRecoveryEligibility(runtime)) !== "owned") return "deferred";
   if (
     (hasInterruptedCacheForScope(runtime.listener, scope) &&

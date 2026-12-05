@@ -10,6 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
   createInterruptedTurnStore,
@@ -22,7 +23,7 @@ import { __recoveryLineageSidecarTestUtils } from "./recovery-lineage-sidecar";
 test("a pre-effect rollback retries into a racing successor sidecar", async () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-effect-rollback-"));
   try {
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const listener = createRuntime();
     listener.connectionId = "conn-test";
     const runtime = getOrCreateScopedRuntime(
@@ -134,7 +135,7 @@ test("a pre-effect rollback retries into a racing successor sidecar", async () =
 
 test("sidecar rollback replaces unknown snapshots without erasing exact settlements", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-sidecar-results-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   const lineageId = "lineage-results";
   try {
     const unknown = {
@@ -225,7 +226,7 @@ test.each(["rewrite", "remove"] as const)(
   "first run checkpoint reconciles a predecessor %s race",
   async (race) => {
     const directory = mkdtempSync(join(tmpdir(), `listener-first-${race}-`));
-    const store = createInterruptedTurnStore(directory);
+    const store = createInterruptedTurnStore(turnRuleDirectory(directory));
     const listener = createRuntime();
     listener.connectionId = "conn-successor";
     const runtime = getOrCreateScopedRuntime(
@@ -739,7 +740,7 @@ test("dual main and sidecar corruption still quarantines the canonical scope", (
 
 test("readable successor ownership includes post-fork sidecar inputs", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-sidecar-ownership-"));
-  const store = createInterruptedTurnStore(directory);
+  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
   try {
     const predecessor = store.write({
       agentId: "agent-sidecar-ownership",

@@ -1,5 +1,6 @@
 import { applyCommitTrailer } from "./commit-trailer";
 import { defineTool, type ToolAssets } from "./define-tool";
+import AgentDescription from "./descriptions/Agent.md";
 import ApplyPatchDescription from "./descriptions/ApplyPatch.md";
 import AskUserQuestionDescription from "./descriptions/AskUserQuestion.md";
 import BashDescription from "./descriptions/Bash.md";
@@ -10,6 +11,7 @@ import ExecCommandDescription from "./descriptions/ExecCommand.md";
 import ExitWorktreeDescription from "./descriptions/ExitWorktree.md";
 import GlobDescription from "./descriptions/Glob.md";
 import GrepDescription from "./descriptions/Grep.md";
+import HandoffDescription from "./descriptions/Handoff.md";
 import ListAgentsDescription from "./descriptions/ListAgents.md";
 import LSDescription from "./descriptions/LS.md";
 import MemoryDescription from "./descriptions/Memory.md";
@@ -21,7 +23,6 @@ import ReplDescription from "./descriptions/Repl.md";
 import SendAgentMessageDescription from "./descriptions/SendAgentMessage.md";
 import SetWorkingDirectoryDescription from "./descriptions/SetWorkingDirectory.md";
 import SkillDescription from "./descriptions/Skill.md";
-import TaskDescription from "./descriptions/Task.md";
 import TaskCreateDescription from "./descriptions/TaskCreate.md";
 import TaskGetDescription from "./descriptions/TaskGet.md";
 import TaskListDescription from "./descriptions/TaskList.md";
@@ -44,7 +45,6 @@ import { edit } from "./impl/edit";
 import { enter_worktree } from "./impl/enter-worktree";
 import { exec_command, write_stdin } from "./impl/exec-command";
 import { exit_worktree } from "./impl/exit-worktree";
-import { EXTERNAL_CODING_AGENT_TYPES } from "./impl/external-coding-agent";
 import { glob } from "./impl/glob";
 import { grep } from "./impl/grep";
 import { list_agents } from "./impl/list-agents";
@@ -58,9 +58,7 @@ import { repl } from "./impl/repl";
 import { send_agent_message } from "./impl/send-agent-message";
 import { set_working_directory } from "./impl/set-working-directory";
 import { skill } from "./impl/skill";
-import { resolveSubagentComputer } from "./impl/subagent-computer";
-import { task } from "./impl/task";
-import { isExternalAgentHarnessOnly } from "./impl/task-agent-selection";
+import { agent, handoff } from "./impl/subagent-tools";
 import { task_create } from "./impl/task-create";
 import { task_get } from "./impl/task-get";
 import { task_list } from "./impl/task-list";
@@ -72,6 +70,7 @@ import { wake } from "./impl/wake";
 import { watch_pr } from "./impl/watch-pr";
 import { workflow } from "./impl/workflow";
 import { write } from "./impl/write";
+import AgentSchema from "./schemas/Agent.json";
 import ApplyPatchSchema from "./schemas/ApplyPatch.json";
 import AskUserQuestionSchema from "./schemas/AskUserQuestion.json";
 import BashSchema from "./schemas/Bash.json";
@@ -82,6 +81,7 @@ import ExecCommandSchema from "./schemas/ExecCommand.json";
 import ExitWorktreeSchema from "./schemas/ExitWorktree.json";
 import GlobSchema from "./schemas/Glob.json";
 import GrepSchema from "./schemas/Grep.json";
+import HandoffSchema from "./schemas/Handoff.json";
 import ListAgentsSchema from "./schemas/ListAgents.json";
 import LSSchema from "./schemas/LS.json";
 import MemorySchema from "./schemas/Memory.json";
@@ -93,7 +93,6 @@ import ReplSchema from "./schemas/Repl.json";
 import SendAgentMessageSchema from "./schemas/SendAgentMessage.json";
 import SetWorkingDirectorySchema from "./schemas/SetWorkingDirectory.json";
 import SkillSchema from "./schemas/Skill.json";
-import TaskSchema from "./schemas/Task.json";
 import TaskCreateSchema from "./schemas/TaskCreate.json";
 import TaskGetSchema from "./schemas/TaskGet.json";
 import TaskListSchema from "./schemas/TaskList.json";
@@ -126,50 +125,6 @@ export function buildBashDescriptionForPlatform(
   return platform === "win32"
     ? `${baseDescription}\n\n${WINDOWS_BASH_EXECUTION_GUIDANCE}`
     : baseDescription;
-}
-
-export function buildTaskSchema(env: NodeJS.ProcessEnv = process.env) {
-  const { computer } = resolveSubagentComputer({
-    requested: undefined,
-    subagentType: "general-purpose",
-    config: { fork: false, launchProfile: "default" },
-    env,
-  });
-  const externalOnly = isExternalAgentHarnessOnly(env);
-  const { subagent_type: _preset, ...externalProperties } =
-    TaskSchema.properties;
-  const schema = externalOnly
-    ? {
-        ...TaskSchema,
-        required: [...TaskSchema.required, "harness"],
-        properties: {
-          ...externalProperties,
-          harness: {
-            ...externalProperties.harness,
-            enum: [...EXTERNAL_CODING_AGENT_TYPES],
-            description:
-              "The external harness that executes the task. It must be installed on the computer.",
-          },
-        },
-      }
-    : TaskSchema;
-  if (!computer) return schema;
-
-  const destination =
-    computer.toLowerCase() === "cloud"
-      ? "a fresh Cloud sandbox, where this machine's files are unavailable"
-      : `the connected computer ${JSON.stringify(computer)}; unless that is this machine, this machine's files are unavailable there`;
-
-  return {
-    ...schema,
-    properties: {
-      ...schema.properties,
-      computer: {
-        ...TaskSchema.properties.computer,
-        description: `Omitting computer sends subagents to ${destination}.${externalOnly ? "" : " memory and recall subagents always stay on this machine."} Pass "local" to stay on this machine, "cloud" for a fresh Cloud sandbox, or a connected computer ID or name. Prefer a stable device ID or computer name; ephemeral connection IDs are also supported to pin a specific listener. Fails fast if the device is offline or does not support routing.`,
-      },
-    },
-  };
 }
 
 function execCommandDescription(): string {
@@ -287,10 +242,15 @@ const toolDefinitions = {
     description: SkillDescription.trim(),
     impl: skill,
   }),
-  Task: defineTool({
-    schema: buildTaskSchema(),
-    description: TaskDescription.trim(),
-    impl: task,
+  Agent: defineTool({
+    schema: AgentSchema,
+    description: AgentDescription.trim(),
+    impl: agent,
+  }),
+  Handoff: defineTool({
+    schema: HandoffSchema,
+    description: HandoffDescription.trim(),
+    impl: handoff,
   }),
   TaskCreate: defineTool({
     schema: TaskCreateSchema,

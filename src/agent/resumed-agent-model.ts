@@ -6,7 +6,10 @@ import {
   getResumeRefreshArgs,
   preservableContextWindow,
 } from "@/agent/model";
-import { buildModelSettings, updateAgentLLMConfig } from "@/agent/modify";
+import {
+  buildModelSettingsForUpdate,
+  updateAgentLLMConfig,
+} from "@/agent/modify";
 import type { ConversationCreateBody } from "@/backend";
 
 export async function prepareResumedAgentModel(options: {
@@ -46,7 +49,7 @@ export async function prepareResumedAgentModel(options: {
         agent,
         conversationModel: {
           model: modelHandle,
-          model_settings: buildModelSettings(
+          model_settings: await buildModelSettingsForUpdate(
             modelHandle,
             updateArgs,
             localModelCatalog,

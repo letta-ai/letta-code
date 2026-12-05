@@ -1,13 +1,10 @@
 import { afterEach, beforeAll, describe, expect, jest, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { settingsManager } from "@/settings-manager";
 import {
   __resetCodexSessionsForTests,
   CODEX_NOT_SIGNED_IN_ERROR,
-  listCodexModels,
   sendCodexMessage,
   startCodexTurn,
   stopCodexSession,
@@ -24,7 +21,7 @@ test("registers Codex repository skills before thread startup", async () => {
     prompt: "Work",
     parentAgentId: "p",
     cwd: "/",
-    cloudSkillRepositories: ["api"],
+    skillRoots: [join("/root/workspace", "api", ".agents", "skills")],
   };
   await startCodexTurn(options, { createTransport: () => fake.transport() });
   const [roots, thread] = fake.requests.slice(-3, -1);
@@ -35,6 +32,51 @@ test("registers Codex repository skills before thread startup", async () => {
   expect(thread?.method).toBe("thread/start");
 });
 describe("Codex app-server lifecycle", () => {
+  test.each([
+    ["thread/start", undefined],
+    ["thread/start", "xhigh"],
+    ["thread/resume", undefined],
+    ["thread/resume", "xhigh"],
+  ])(
+    "sends %s with selected effort %s",
+    async (threadMethod, reasoningEffort) => {
+      const fake = new FakeCodexTransport();
+      await startCodexTurn(
+        {
+          prompt: "Work",
+          parentAgentId: "parent",
+          cwd: "/repo",
+          reasoningEffort,
+          resumeThreadId:
+            threadMethod === "thread/resume" ? "thread-1" : undefined,
+        },
+        { createTransport: () => fake.transport() },
+      );
+      const requests = fake.requests.filter(
+        ({ method }) =>
+          method === threadMethod ||
+          method === "model/list" ||
+          method === "turn/start",
+      );
+      expect(requests.map(({ method }) => method)).toEqual(
+        reasoningEffort === undefined
+          ? [threadMethod, "turn/start"]
+          : [threadMethod, "model/list", "turn/start"],
+      );
+      const thread = requests[0];
+      const turn = requests.at(-1);
+      if (reasoningEffort === undefined) {
+        expect(thread?.params).not.toHaveProperty("config");
+        expect(turn?.params).not.toHaveProperty("effort");
+      } else {
+        expect(thread?.params).toHaveProperty("config", {
+          model_reasoning_effort: reasoningEffort,
+        });
+        expect(turn?.params).toHaveProperty("effort", reasoningEffort);
+      }
+    },
+  );
+
   test("starts a native thread and turn, then resolves completion", async () => {
     const fake = new FakeCodexTransport();
     let started: string | undefined;
@@ -481,7 +523,12 @@ describe("Codex app-server lifecycle", () => {
   test("falls back exactly once when completion races steering rejection", async () => {
     const fake = new FakeCodexTransport();
     await startCodexTurn(
-      { prompt: "Initial", parentAgentId: "parent", cwd: "/repo" },
+      {
+        prompt: "Initial",
+        parentAgentId: "parent",
+        cwd: "/repo",
+        reasoningEffort: "xhigh",
+      },
       { createTransport: () => fake.transport() },
     );
     fake.steerRace = true;
@@ -492,6 +539,10 @@ describe("Codex app-server lifecycle", () => {
       cwd: "/repo",
     });
     expect(receipt.mode).toBe("new_turn");
+    const turns = fake.requests.filter(({ method }) => method === "turn/start");
+    expect(turns[0]?.params).toMatchObject({ effort: "xhigh" });
+    expect(turns[1]?.params).not.toHaveProperty("effort");
+
     expect(
       fake.requests.filter((request) => request.method === "turn/steer"),
     ).toHaveLength(1);
@@ -717,6 +768,56 @@ describe("Codex capacity failures", () => {
     expect(turnStarts(fake)).toHaveLength(3);
   });
 
+  test.each([
+    "No ChatGPT connection is available.",
+    "ChatGPT rejected the sign-in. Reconnect ChatGPT.",
+    "This session has no verified provider binding.",
+    "This session no longer has its original connection.",
+    "This session is already bound to another ChatGPT connection.",
+  ])(
+    "preserves a permanent conflict after one turn start (%s)",
+    async (detail) => {
+      const fake = new FakeCodexTransport();
+      fake.failNextTurns = 3;
+      const message = `unexpected status 409 Conflict: ${detail}`;
+      fake.failure = { message };
+      const handle = await startCodexTurn(
+        { prompt: "Implement it", parentAgentId: "parent", cwd: "/repo" },
+        { createTransport: () => fake.transport(), sleep: async () => {} },
+      );
+      const result = await handle.completion;
+      expect(turnStarts(fake)).toHaveLength(1);
+      expect(result).toMatchObject({ success: false, error: message });
+    },
+  );
+
+  test.each([
+    "chatgpt_not_connected",
+    "chatgpt_reconnect_required",
+    "chatgpt_unsafe_continuation",
+    "unsafe_continuation",
+  ])("preserves a structured permanent conflict (%s)", async (code) => {
+    const fake = new FakeCodexTransport();
+    fake.failNextTurns = 3;
+    const message = "The provider returned a conflict.";
+    fake.failure = {
+      message,
+      codexErrorInfo: {
+        responseStreamConnectionFailed: {
+          httpStatusCode: 409,
+          error: { code },
+        },
+      },
+    };
+    const handle = await startCodexTurn(
+      { prompt: "Implement it", parentAgentId: "parent", cwd: "/repo" },
+      { createTransport: () => fake.transport(), sleep: async () => {} },
+    );
+    const result = await handle.completion;
+    expect(turnStarts(fake)).toHaveLength(1);
+    expect(result).toMatchObject({ success: false, error: message });
+  });
+
   test("does not retry once a tool item has run in the turn", async () => {
     const fake = new FakeCodexTransport();
     let slept = false;
@@ -850,19 +951,6 @@ describe("Codex capacity failures", () => {
     const result = await handle.completion;
     expect(result.error).toStartWith(CODEX_CAPACITY_ERROR);
     expect(result.error).toContain("409 Conflict");
-  });
-});
-
-describe("Codex model discovery", () => {
-  test("reports a missing codex executable instead of a stdin EPIPE", async () => {
-    const emptyPath = mkdtempSync(join(tmpdir(), "letta-codex-missing-"));
-    try {
-      await expect(
-        listCodexModels(process.cwd(), { PATH: emptyPath, Path: emptyPath }),
-      ).rejects.toThrow("Required executable 'codex' was not found on PATH");
-    } finally {
-      rmSync(emptyPath, { force: true, recursive: true });
-    }
   });
 });
 

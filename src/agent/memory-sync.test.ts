@@ -1,7 +1,15 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  test as bunTest,
+  describe,
+  expect,
+} from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
   chmodSync,
+  cpSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -17,6 +25,7 @@ import { pathToFileURL } from "node:url";
 import { claimMemoryOperation } from "@/agent/memory-operation";
 import {
   awaitMemorySyncBounded,
+  resetPostTurnMemorySyncNotices,
   runPostTurnMemorySync,
 } from "@/agent/memory-post-turn-sync";
 import { readRepairMarkerUnlocked } from "@/agent/memory-repair";
@@ -31,7 +40,19 @@ import {
 } from "@/agent/memory-worktree";
 import { __testOverrideGetClient } from "@/backend/api/client";
 import { settingsManager } from "@/settings-manager";
+import { removeTestDirWithLockRetry } from "@/test-utils/test-fs";
 import type { SpawnBackgroundSubagentTaskArgs } from "@/tools/impl/task";
+
+const MEMORY_SYNC_TEST_TIMEOUT_MS =
+  process.platform === "win32" ? 45_000 : 15_000;
+
+function test(
+  name: string,
+  callback: () => Promise<void>,
+  timeout = MEMORY_SYNC_TEST_TIMEOUT_MS,
+) {
+  bunTest(name, callback, timeout);
+}
 
 const tempDirs: string[] = [];
 
@@ -68,9 +89,26 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
+let template: string;
+beforeAll(() => {
+  template = mkdtempSync(join(tmpdir(), "ms-"));
+  const seed = join(template, "seed");
+  const remote = join(template, "remote.git");
+  git(template, ["init", "--bare", remote]);
+  git(template, ["init", "-b", "main", seed]);
+  writeFileSync(join(seed, "note.md"), "base\n", "utf-8");
+  git(seed, ["add", "note.md"]);
+  git(seed, ["commit", "-m", "initial"]);
+  git(seed, ["remote", "add", "origin", remote]);
+  git(seed, ["push", "-u", "origin", "main"]);
+  git(remote, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+});
+afterAll(() => removeTestDirWithLockRetry(template));
+
 function makeSyncedFixture(options?: {
   shallow?: boolean;
   repoName?: string;
+  agentId?: string;
 }): {
   root: string;
   remote: string;
@@ -79,17 +117,14 @@ function makeSyncedFixture(options?: {
 } {
   const root = makeTempDir("memory-sync-redesign-");
   const remote = join(root, "remote.git");
-  const seed = join(root, "seed");
-  const live = join(root, "agent", options?.repoName ?? "memory");
+  const live = join(
+    root,
+    "agents",
+    options?.agentId ?? "agent",
+    options?.repoName ?? "memory",
+  );
   mkdirSync(dirname(live), { recursive: true });
-  git(root, ["init", "--bare", remote]);
-  git(root, ["init", "-b", "main", seed]);
-  writeFileSync(join(seed, "note.md"), "base\n", "utf-8");
-  git(seed, ["add", "note.md"]);
-  git(seed, ["commit", "-m", "initial"]);
-  git(seed, ["remote", "add", "origin", remote]);
-  git(seed, ["push", "-u", "origin", "main"]);
-  git(remote, ["symbolic-ref", "HEAD", "refs/heads/main"]);
+  cpSync(join(template, "remote.git"), remote, { recursive: true });
 
   const cloneArgs = options?.shallow
     ? ["clone", "--depth", "1", pathToFileURL(remote).href, live]
@@ -119,7 +154,28 @@ function commitFile(
   return git(repo, ["rev-parse", "HEAD"]);
 }
 
+async function withPullConfig(
+  configDir: string,
+  run: () => Promise<void>,
+): Promise<void> {
+  const originalConfigDir = process.env.LETTA_CONFIG_DIR;
+  const originalFetch = globalThis.fetch;
+  process.env.LETTA_CONFIG_DIR = configDir;
+  __testOverrideGetClient(async () => ({ apiKey: "test-token" }));
+  globalThis.fetch = (async () =>
+    Response.json({ repositories: [] })) as unknown as typeof fetch;
+  try {
+    await run();
+  } finally {
+    globalThis.fetch = originalFetch;
+    __testOverrideGetClient(null);
+    if (originalConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = originalConfigDir;
+  }
+}
+
 afterEach(() => {
+  resetPostTurnMemorySyncNotices();
   for (const dir of tempDirs.splice(0)) {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -536,80 +592,89 @@ describe("syncMemoryRepo", () => {
     expect(existsSync(sharedWorktree.worktreeDir)).toBe(true);
   });
 
-  test("bounded wait caps slow syncs and post-turn emits plain text warnings without system-reminder tags", async () => {
-    const timedOut = await awaitMemorySyncBounded(
-      new Promise<string>(() => {}),
-      "slow sync test",
-      25,
-    );
-    expect(timedOut).toBe("timed_out");
+  bunTest(
+    "bounded wait caps slow syncs and post-turn emits plain text warnings without system-reminder tags",
+    async () => {
+      const timedOut = await awaitMemorySyncBounded(
+        new Promise<string>(() => {}),
+        "slow sync test",
+        25,
+      );
+      expect(timedOut).toBe("timed_out");
 
-    const warnings: string[] = [];
-    await runPostTurnMemorySync(
-      {
-        agentId: "agent-sync-test",
-        emitWarning: (text) => {
-          warnings.push(text);
+      const warnings: string[] = [];
+      await runPostTurnMemorySync(
+        {
+          agentId: "agent-sync-test",
+          emitWarning: (text) => {
+            warnings.push(text);
+          },
         },
-      },
-      {
-        syncRepo: async () => ({
-          status: "push_failed",
-          summary: "remote rejected",
-          repoDir: "/tmp/memory",
-          localOnly: false,
-        }),
-        listRepositories: async () => [],
-      },
-    );
+        {
+          syncRepo: async () => ({
+            status: "push_failed",
+            summary: "remote rejected",
+            repoDir: "/tmp/memory",
+            localOnly: false,
+          }),
+          listRepositories: async () => [],
+        },
+      );
 
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]).toContain("push_failed");
-    expect(warnings[0]).not.toContain("<system-reminder>");
-  });
+      expect(warnings).toHaveLength(1);
+      expect(warnings[0]).toContain("push_failed");
+      expect(warnings[0]).not.toContain("<system-reminder>");
+    },
+  );
 
   test("pullMemory integrates startup updates through unified sync without leaving live mid-rebase", async () => {
-    const { remote, cloneOther } = makeSyncedFixture();
+    const agentId = `agent-pull-${Date.now()}`;
+    const { root, live, cloneOther } = makeSyncedFixture({ agentId });
     const other = cloneOther();
     const remoteSha = commitFile(other, "remote.md", "startup remote\n");
     git(other, ["push", "origin", "main"]);
 
-    const agentId = `agent-pull-${Date.now()}`;
-    const originalHome = process.env.HOME;
-    const originalUserProfile = process.env.USERPROFILE;
-    const originalConfigDir = process.env.LETTA_CONFIG_DIR;
-    const originalApiKey = process.env.LETTA_API_KEY;
-    const originalFetch = globalThis.fetch;
-    const fakeHome = makeTempDir("pull-home-");
-    const repoPath = join(fakeHome, ".letta", "agents", agentId, "memory");
-    mkdirSync(dirname(repoPath), { recursive: true });
-    git(fakeHome, ["clone", remote, repoPath]);
-    git(repoPath, ["reset", "--hard", "HEAD~1"]);
-    process.env.HOME = fakeHome;
-    process.env.USERPROFILE = fakeHome;
-    process.env.LETTA_CONFIG_DIR = join(fakeHome, ".letta");
-    process.env.LETTA_API_KEY = "test-token";
-    __testOverrideGetClient(async () => ({ apiKey: "test-token" }));
-    globalThis.fetch = (async () =>
-      Response.json({ repositories: [] })) as unknown as typeof fetch;
-    try {
+    await withPullConfig(root, async () => {
       const result = await pullMemory(agentId);
       expect(result.updated).toBe(true);
-      expect(git(repoPath, ["rev-parse", "HEAD"])).toBe(remoteSha);
-      expect(git(repoPath, ["status", "--porcelain"])).toBe("");
-    } finally {
-      globalThis.fetch = originalFetch;
-      __testOverrideGetClient(null);
-      if (originalHome === undefined) delete process.env.HOME;
-      else process.env.HOME = originalHome;
-      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
-      else process.env.USERPROFILE = originalUserProfile;
-      if (originalConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
-      else process.env.LETTA_CONFIG_DIR = originalConfigDir;
-      if (originalApiKey === undefined) delete process.env.LETTA_API_KEY;
-      else process.env.LETTA_API_KEY = originalApiKey;
-    }
+      expect(git(live, ["rev-parse", "HEAD"])).toBe(remoteSha);
+      expect(git(live, ["status", "--porcelain"])).toBe("");
+    });
   });
+
+  for (const [checkoutArgs, description] of [
+    [["-b", "local-edits"], 'branch "local-edits"'],
+    [["--detach"], "detached HEAD state"],
+  ] as const) {
+    test(`blocks sync and pull on ${description} before changing refs`, async () => {
+      const agentId = "agent-pull-blocked";
+      const { root, live, remote, cloneOther } = makeSyncedFixture({ agentId });
+      git(live, ["checkout", ...checkoutArgs]);
+      const mainSha = git(live, ["rev-parse", "main"]);
+      const localSha = commitFile(live, "local.md", "local edits\n");
+      const other = cloneOther();
+      const remoteSha = commitFile(other, "remote.md", "remote edits\n");
+      git(other, ["push", "origin", "main"]);
+
+      await withPullConfig(root, async () => {
+        const result = await syncMemoryRepo({
+          agentId,
+          backend: REMOTE_BACKEND,
+        });
+        expect(result.status).toBe("blocked");
+        expect(result.summary).toContain(`${description}. Switch to main`);
+        expect(await pullMemory(agentId)).toEqual({
+          updated: false,
+          summary: `Pull failed: ${result.summary}`,
+        });
+        const throwingPull = pullMemory(agentId, { throwOnFailure: true });
+        await expect(throwingPull).rejects.toThrow(result.summary);
+      });
+      const refs = git(live, ["rev-parse", "HEAD", "main", "origin/main"]);
+      expect(refs.split(/\r?\n/)).toEqual([localSha, mainSha, mainSha]);
+      expect(git(remote, ["rev-parse", "main"])).toBe(remoteSha);
+    });
+  }
 
   test("marks repair_gave_up instead of looping when conflict worker aborts merge without merging remote", async () => {
     const { live, cloneOther } = makeSyncedFixture();
@@ -878,54 +943,58 @@ describe("syncMemoryRepo", () => {
     }
   });
 
-  test("timed-out push returns push_failed and skips the follow-up fetch", async () => {
-    const { live } = makeSyncedFixture();
-    commitFile(live, "pending.md", "hangs on push\n");
+  test(
+    "timed-out push returns push_failed and skips the follow-up fetch",
+    async () => {
+      const { live } = makeSyncedFixture();
+      commitFile(live, "pending.md", "hangs on push\n");
 
-    const requests: string[] = [];
-    const sockets = new Set<import("node:net").Socket>();
-    const server = createServer((req, _res) => {
-      requests.push(req.url ?? "");
-    });
-    server.on("connection", (socket) => {
-      sockets.add(socket);
-      socket.once("close", () => sockets.delete(socket));
-    });
-
-    await new Promise<void>((resolve, reject) => {
-      server.once("error", reject);
-      server.listen(0, "127.0.0.1", resolve);
-    });
-    try {
-      const address = server.address();
-      if (!address || typeof address === "string") {
-        throw new Error("Expected TCP address");
-      }
-      git(live, [
-        "remote",
-        "set-url",
-        "origin",
-        `http://127.0.0.1:${address.port}/repo.git`,
-      ]);
-
-      const result = await syncMemoryRepo({
-        agentId: "agent-sync-timeout",
-        repoDir: live,
-        backend: REMOTE_BACKEND,
-        token: "test-token",
-        gitTimeoutMs: 5000,
+      const requests: string[] = [];
+      const sockets = new Set<import("node:net").Socket>();
+      const server = createServer((req, _res) => {
+        requests.push(req.url ?? "");
+      });
+      server.on("connection", (socket) => {
+        sockets.add(socket);
+        socket.once("close", () => sockets.delete(socket));
       });
 
-      expect(result.status).toBe("push_failed");
-      expect(
-        requests.some((url) => url.includes("service=git-receive-pack")),
-      ).toBe(true);
-      expect(
-        requests.some((url) => url.includes("service=git-upload-pack")),
-      ).toBe(false);
-    } finally {
-      for (const socket of sockets) socket.destroy();
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-  }, 20_000);
+      await new Promise<void>((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      try {
+        const address = server.address();
+        if (!address || typeof address === "string") {
+          throw new Error("Expected TCP address");
+        }
+        git(live, [
+          "remote",
+          "set-url",
+          "origin",
+          `http://127.0.0.1:${address.port}/repo.git`,
+        ]);
+
+        const result = await syncMemoryRepo({
+          agentId: "agent-sync-timeout",
+          repoDir: live,
+          backend: REMOTE_BACKEND,
+          token: "test-token",
+          gitTimeoutMs: 5000,
+        });
+
+        expect(result.status).toBe("push_failed");
+        expect(
+          requests.some((url) => url.includes("service=git-receive-pack")),
+        ).toBe(true);
+        expect(
+          requests.some((url) => url.includes("service=git-upload-pack")),
+        ).toBe(false);
+      } finally {
+        for (const socket of sockets) socket.destroy();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+      }
+    },
+    process.platform === "win32" ? 45_000 : 20_000,
+  );
 });

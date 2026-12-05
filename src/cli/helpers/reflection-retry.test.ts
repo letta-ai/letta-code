@@ -3,6 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ReflectionMemoryWorktreeFinalizeResult } from "@/agent/memory-worktree";
+import { configureBackendMode } from "@/backend";
+import { resolveBackendMode } from "@/backend/backend-mode";
 import { createContextTracker } from "@/cli/helpers/context-tracker";
 import { maybeLaunchPostTurnReflection } from "@/cli/helpers/post-turn-reflection";
 import {
@@ -35,8 +37,15 @@ function git(cwd: string, args: string[]) {
 async function fixture() {
   const root = mkdtempSync(join(tmpdir(), "reflection-retry-"));
   cleanup.push(() => rmSync(root, { recursive: true, force: true }));
+  const previousMode = resolveBackendMode();
+  const previousLocalFlag = process.env.LETTA_LOCAL_BACKEND_EXPERIMENTAL;
+  cleanup.push(() => {
+    configureBackendMode(previousMode);
+    if (previousLocalFlag === undefined)
+      delete process.env.LETTA_LOCAL_BACKEND_EXPERIMENTAL;
+    else process.env.LETTA_LOCAL_BACKEND_EXPERIMENTAL = previousLocalFlag;
+  });
   for (const [key, value] of Object.entries({
-    LETTA_LOCAL_BACKEND_EXPERIMENTAL: "1",
     LETTA_ENABLE_WINDOWS_AUTO_REFLECTION: "1",
     LETTA_LOCAL_BACKEND_DIR: root,
     LETTA_TRANSCRIPT_ROOT: join(root, "transcripts"),
@@ -48,6 +57,7 @@ async function fixture() {
       else process.env[key] = previous;
     });
   }
+  configureBackendMode("local");
   const agentId = `agent-local-${crypto.randomUUID()}`;
   const conversationId = "conv-retry";
   const memory = join(root, "memfs", agentId, "memory");
@@ -162,44 +172,63 @@ test("failed integration defers repeated turns and queued launches without consu
   expect(state.steps_since_last_successful_reflection).toBe(1);
 });
 
-test("automatic retries back off, suppress duplicate warnings, and manual success clears the delay", async () => {
-  let now = Date.now();
-  const isDeferred = reflectionRetry.isReflectionRetryDeferred;
-  const recordRetry = reflectionRetry.recordReflectionIntegrationRetry;
-  const deferralClock = spyOn(
-    reflectionRetry,
-    "isReflectionRetryDeferred",
-  ).mockImplementation((agentId, trigger) => isDeferred(agentId, trigger, now));
-  const retryClock = spyOn(
-    reflectionRetry,
-    "recordReflectionIntegrationRetry",
-  ).mockImplementation((agentId, integration, success, trigger) =>
-    recordRetry(agentId, integration, success, trigger, now),
-  );
-  cleanup.push(
-    () => deferralClock.mockRestore(),
-    () => retryClock.mockRestore(),
-  );
-  const f = await fixture();
-  expect((await f.launch()).launched).toBe(true);
-  await f.complete();
-  now += 60_000;
-  expect((await f.launch()).launched).toBe(true);
-  await f.complete();
-  expect(f.notifications).toHaveLength(1);
-  now += 60_000;
-  expect((await f.launch()).launched).toBe(false);
-  expect((await f.launch("manual")).launched).toBe(true);
-  await f.complete();
-  expect(f.notifications).toHaveLength(2);
-  expect((await f.launch("manual")).launched).toBe(true);
-  await f.complete(false);
-  expect(f.notifications).toHaveLength(3);
-  const state = await getReflectionTranscriptState(f.agentId, f.conversationId);
-  expect(state.reflected_through_message_id).toBe("msg-a1");
-  expect(state.steps_since_last_successful_reflection).toBe(0);
-  expect(await f.launch()).toEqual({ launched: false, reason: "no_payload" });
-});
+test(
+  "automatic retries back off, suppress duplicate warnings, and manual success clears the delay",
+  async () => {
+    const fetchSpy = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async () => {
+          throw new Error("Unexpected fetch during local reflection");
+        },
+        { preconnect: globalThis.fetch.preconnect },
+      ),
+    );
+    cleanup.push(() => fetchSpy.mockRestore());
+    let now = Date.now();
+    const isDeferred = reflectionRetry.isReflectionRetryDeferred;
+    const recordRetry = reflectionRetry.recordReflectionIntegrationRetry;
+    const deferralClock = spyOn(
+      reflectionRetry,
+      "isReflectionRetryDeferred",
+    ).mockImplementation((agentId, trigger) =>
+      isDeferred(agentId, trigger, now),
+    );
+    const retryClock = spyOn(
+      reflectionRetry,
+      "recordReflectionIntegrationRetry",
+    ).mockImplementation((agentId, integration, success, trigger) =>
+      recordRetry(agentId, integration, success, trigger, now),
+    );
+    cleanup.push(
+      () => deferralClock.mockRestore(),
+      () => retryClock.mockRestore(),
+    );
+    const f = await fixture();
+    expect((await f.launch()).launched).toBe(true);
+    await f.complete();
+    now += 60_000;
+    expect((await f.launch()).launched).toBe(true);
+    await f.complete();
+    expect(f.notifications).toHaveLength(1);
+    now += 60_000;
+    expect((await f.launch()).launched).toBe(false);
+    expect((await f.launch("manual")).launched).toBe(true);
+    await f.complete();
+    expect(f.notifications).toHaveLength(2);
+    expect((await f.launch("manual")).launched).toBe(true);
+    await f.complete(false);
+    expect(f.notifications).toHaveLength(3);
+    const state = await getReflectionTranscriptState(
+      f.agentId,
+      f.conversationId,
+    );
+    expect(state.reflected_through_message_id).toBe("msg-a1");
+    expect(state.steps_since_last_successful_reflection).toBe(0);
+    expect(await f.launch()).toEqual({ launched: false, reason: "no_payload" });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  },
+  process.platform === "win32" ? 45_000 : 15_000,
+);
 
 test("retry delay caps at 30 minutes, reports a different failure, and resets after a merge", () => {
   const agentId = `retry-policy-${crypto.randomUUID()}`;

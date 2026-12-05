@@ -1,8 +1,11 @@
+import { subagentToolName } from "@/utils/subagent-tool-names";
+
 const SHELL_TOOL_NAMES = new Set([
   "Bash",
   "shell",
   "Shell",
   "shell_command",
+  "run_shell_command",
   "ShellCommand",
   "exec_command",
   "write_stdin",
@@ -19,8 +22,6 @@ const GLOB_TOOL_NAMES = new Set(["Glob"]);
 const GREP_TOOL_NAMES = new Set(["Grep", "grep_files", "GrepFiles"]);
 
 const LIST_TOOL_NAMES = new Set(["list_dir", "ListDir", "LS"]);
-
-const TASK_TOOL_NAMES = new Set(["Task", "task", "Agent", "agent"]);
 
 const FILE_TOOL_FAMILIES = new Set([
   "Read",
@@ -39,8 +40,7 @@ export function canonicalToolName(toolName: string): string {
   if (GLOB_TOOL_NAMES.has(toolName)) return "Glob";
   if (GREP_TOOL_NAMES.has(toolName)) return "Grep";
   if (LIST_TOOL_NAMES.has(toolName)) return "ListDir";
-  if (TASK_TOOL_NAMES.has(toolName)) return "Task";
-  return toolName;
+  return subagentToolName(toolName) ?? toolName;
 }
 
 export function toolNameForPermissionCheck(

@@ -78,7 +78,8 @@ const HOOK_EVENTS: { event: HookEvent; description: string }[] = [
 ];
 
 const FALLBACK_TOOL_NAMES = [
-  "Task",
+  "Agent",
+  "Handoff",
   "Bash",
   "Glob",
   "Grep",

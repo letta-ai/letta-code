@@ -3,6 +3,7 @@ import { prepareResumedAgentModel } from "@/agent/resumed-agent-model";
 import { resolveSkillSourcesSelection } from "@/agent/skill-sources";
 import type { Backend } from "@/backend";
 import type { EnqueueReceipt } from "@/backend/api/conversation-enqueue";
+import type { createHeadlessEphemeralConversation } from "@/headless-ephemeral-startup";
 import { launchListenerConversation } from "@/headless-listener-launch";
 import { buildHeadlessSenderReminder } from "@/headless-message-sender";
 import { parseCliToolList } from "@/permissions/cli";
@@ -12,12 +13,16 @@ import { getRuntimeContext, runWithRuntimeContext } from "@/runtime-context";
 import { subagentExecutionSettings } from "@/runtime-execution-settings";
 import { SUBAGENT_NAME_ENV } from "@/utils/subagent-launch-marker";
 import {
+  applySubagentReasoningEffort,
+  SUBAGENT_REASONING_EFFORT_ENV,
+} from "./reasoning-effort";
+import {
   createSubagentConversation,
   NO_BASE_TOOL_SUBAGENT_TYPES,
 } from "./subagent-conversation";
 import { shouldLaunchThroughListener } from "./subagent-launcher";
 
-export async function launchAgentBackedListenerSubagent(
+export async function launchSameComputerListenerSubagent(
   options: {
     backend: Pick<
       Backend,
@@ -26,11 +31,14 @@ export async function launchAgentBackedListenerSubagent(
       | "retrieveConversation"
       | "createConversation"
       | "retrieveRun"
+      | "updateAgent"
+      | "updateConversation"
     >;
     connectionId?: string;
     environment?: string;
     launchProfile?: string;
     ephemeral: boolean;
+    fork: boolean;
     existingAgentId?: string;
     existingConversationId?: string;
     type: string;
@@ -50,6 +58,7 @@ export async function launchAgentBackedListenerSubagent(
   },
   launch = launchListenerConversation,
   create = createAgent,
+  createEphemeral?: typeof createHeadlessEphemeralConversation,
 ): Promise<EnqueueReceipt | null> {
   const { backend, connectionId } = options;
   if (
@@ -73,14 +82,36 @@ export async function launchAgentBackedListenerSubagent(
     },
     async () => {
       options.signal?.throwIfAborted();
-      const { clearHeadlessClientToolRules, retrieveHeadlessConversation } =
-        await import("@/headless-ephemeral-startup");
+      const {
+        clearHeadlessClientToolRules,
+        createHeadlessEphemeralConversation,
+        retrieveHeadlessConversation,
+      } = await import("@/headless-ephemeral-startup");
       const { existingAgentId, existingConversationId, model, env, type } =
         options;
       const fresh = !existingAgentId && !existingConversationId;
-      let agentId: string;
+      let agentId: string | null;
+      let parentAgentId: string | undefined;
       let conversationId: string;
-      if (existingConversationId && existingConversationId !== "default") {
+      if (options.ephemeral) {
+        if (!fresh || !env.LETTA_PARENT_AGENT_ID?.trim()) return null;
+        const child = await (
+          createEphemeral ?? createHeadlessEphemeralConversation
+        )({
+          backendMode: "api",
+          model: model ?? undefined,
+          personality: undefined,
+          systemPromptPreset: type,
+          systemPromptCustom: options.systemPromptOverride,
+          env,
+        });
+        agentId = null;
+        conversationId = child.conversationId;
+        parentAgentId = child.parentAgentId ?? undefined;
+      } else if (
+        existingConversationId &&
+        existingConversationId !== "default"
+      ) {
         const target = await retrieveHeadlessConversation(
           backend,
           existingConversationId,
@@ -142,6 +173,12 @@ export async function launchAgentBackedListenerSubagent(
       }
 
       options.signal?.throwIfAborted();
+      await applySubagentReasoningEffort(
+        backend,
+        agentId,
+        conversationId,
+        env[SUBAGENT_REASONING_EFFORT_ENV],
+      );
       const narrowedTools =
         options.allowedTools === "all" ? [] : options.allowedTools;
       const allowedTools = new Set([
@@ -152,6 +189,7 @@ export async function launchAgentBackedListenerSubagent(
       const result = await launch({
         backend,
         connectionId,
+        parentAgentId,
         scope: {
           agent_id: agentId,
           conversation_id: conversationId,
@@ -160,9 +198,10 @@ export async function launchAgentBackedListenerSubagent(
         cwd: options.cwd,
         mode: "unrestricted",
         settings: {
-          ...(narrowedTools.length && {
-            tools: [...new Set([...narrowedTools, ...options.extraTools])],
-          }),
+          ...(narrowedTools.length > 0 &&
+            !options.fork && {
+              tools: [...new Set([...narrowedTools, ...options.extraTools])],
+            }),
           allowed_tools: parseCliToolList([...allowedTools].join(",")),
           disallowed_tools: cliPermissions.getDisallowedTools(),
           disable_memory_guard: false,
@@ -172,6 +211,10 @@ export async function launchAgentBackedListenerSubagent(
               : undefined,
           preload_skills: options.skills,
           ...subagentExecutionSettings(env),
+          ...(options.fork &&
+            narrowedTools.length > 0 && {
+              runtime_allowed_tools: narrowedTools,
+            }),
           transcript_path: env.TRANSCRIPT_PATH,
           memory_directory: env.MEMORY_DIR ?? env.LETTA_MEMORY_DIR,
         },

@@ -1,4 +1,6 @@
 import type WebSocket from "ws";
+import { decodeListenerFrame } from "./inbound-frame";
+import { safeSocketSend } from "./socket-send";
 import {
   MAX_PENDING_STARTUP_FRAME_BYTES,
   MAX_PENDING_STARTUP_FRAMES,
@@ -7,7 +9,6 @@ import {
 } from "./startup-frame-buffer";
 import type {
   ListenerRuntime,
-  StartListenerOptions,
   StartupFrameCapacity,
   StartupFrameHandoff,
   StartupIngressOwner,
@@ -47,37 +48,6 @@ export async function waitForStartupOrAbort(
   } finally {
     signal.removeEventListener("abort", onAbort);
   }
-}
-
-export function resolveStartupLineageId(
-  runtime: ListenerRuntime,
-  opts: Pick<StartListenerOptions, "connectionId" | "replacement">,
-): string {
-  return (
-    runtime.connections.get(opts.connectionId)?.startupOwner.lineageId ??
-    opts.replacement?.lineageId ??
-    opts.connectionId
-  );
-}
-
-export function reserveStartupIngressOwner(
-  runtime: ListenerRuntime,
-  opts: Pick<
-    StartListenerOptions,
-    "connectionId" | "replacement" | "connectionIdCanResume"
-  >,
-): StartupIngressOwner {
-  const lineageId = resolveStartupLineageId(runtime, opts);
-  const generation =
-    (runtime.startupGenerationByLineage.get(lineageId) ??
-      opts.replacement?.generation ??
-      0) + 1;
-  runtime.startupGenerationByLineage.set(lineageId, generation);
-  return {
-    lineageId,
-    generation,
-    handoffEnabled: opts.connectionIdCanResume !== false,
-  };
 }
 
 function emptyStartupFrameHandoff(): StartupFrameHandoff {
@@ -205,6 +175,8 @@ export function activateStartupIngress(
   handleMessage: (data: WebSocket.RawData) => Promise<void>,
   isCurrentAndOpen: () => boolean,
   claimHandoff?: () => StartupFrameHandoffClaim,
+  prepare?: Parameters<StartupFrameBuffer["drainToLive"]>[2],
+  socket?: WebSocket,
 ): () => Promise<boolean> {
   return () => {
     const claim = claimHandoff?.() ?? {
@@ -227,6 +199,29 @@ export function activateStartupIngress(
     }
     if (!buffer.prepend(claim.handoff.frames)) return Promise.resolve(false);
     claim.commit();
-    return buffer.drainToLive(handleMessage, isCurrentAndOpen);
+    return buffer.drainToLive(
+      handleMessage,
+      isCurrentAndOpen,
+      prepare,
+      (frame, error) => {
+        if (!socket || !isCurrentAndOpen()) return;
+        const { command, scope } = decodeListenerFrame(frame);
+        if (!command) return;
+        const input = command.type === "input";
+        safeSocketSend(
+          socket,
+          {
+            type: input ? "input_accepted" : `${command.type}_response`,
+            request_id:
+              "request_id" in command ? command.request_id : undefined,
+            runtime: scope,
+            ...(input ? { accepted: false } : { success: false }),
+            error,
+          },
+          "listener_startup_admission_failed",
+          "listener_startup",
+        );
+      },
+    );
   };
 }

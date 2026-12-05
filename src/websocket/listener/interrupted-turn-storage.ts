@@ -1,9 +1,5 @@
-import { createHash } from "node:crypto";
-import { closeSync, fsyncSync, openSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { getServerUrl } from "@/backend/api/server-url";
+import { writeFileSync } from "node:fs";
 import { renameSyncWithRetry } from "@/utils/rename-sync-with-retry";
-import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import type { InterruptedTurnRecord } from "./interrupted-turn-types";
 
 export function writeInterruptedTurnRecordFile(
@@ -21,29 +17,4 @@ export function writeInterruptedTurnRecordFile(
   syncDirectory(directory);
 }
 
-export function fsyncInterruptedTurnDirectory(
-  directory: string,
-  platform: NodeJS.Platform = process.platform,
-): void {
-  if (platform === "win32") return;
-  const fd = openSync(directory, "r");
-  try {
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-}
-
-export function defaultInterruptedTurnDirectory(): string {
-  let serverUrl: string;
-  try {
-    serverUrl = getServerUrl();
-  } catch {
-    serverUrl = process.env.LETTA_BASE_URL ?? "uninitialized";
-  }
-  return join(
-    resolveGlobalConfigDir(),
-    "listener-state",
-    createHash("sha256").update(serverUrl).digest("hex").slice(0, 24),
-  );
-}
+export { defaultInterruptedTurnDirectory } from "@/websocket/listener/state/turn-directories";

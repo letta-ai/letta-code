@@ -111,6 +111,7 @@ interface TaskProgressLog {
   now: () => Date;
   redactions: Record<string, string>;
   serve: boolean;
+  onModelOutput?: () => void;
 }
 
 const progressLogs = new Map<string, TaskProgressLog>();
@@ -180,9 +181,14 @@ export function openTaskProgressLog(
   outputFile: string,
   parentAgentId?: string,
   {
+    onModelOutput,
     now = () => new Date(),
     redactions = captureSecretRedactions(parentAgentId),
-  }: { now?: () => Date; redactions?: Record<string, string> } = {},
+  }: {
+    onModelOutput?: () => void;
+    now?: () => Date;
+    redactions?: Record<string, string>;
+  } = {},
 ): void {
   const eventsFile = taskEventsFileFor(outputFile);
   try {
@@ -199,7 +205,12 @@ export function openTaskProgressLog(
     now,
     redactions,
     serve: false,
+    onModelOutput,
   });
+}
+
+export function markTaskModelOutput(subagentId: string): void {
+  progressLogs.get(subagentId)?.onModelOutput?.();
 }
 
 export function serveTaskEvents(subagentId: string): void {
@@ -250,6 +261,12 @@ export function recordTaskEvent(
       log.lastText = event.text;
     }
   }
+  if (
+    event.type === "tool_call" ||
+    event.type === "text" ||
+    event.type === "reasoning"
+  )
+    markTaskModelOutput(subagentId);
   for (const value of keys) log.seen.add(value);
   const at = isoOrUndefined(options.at) ?? log.now().toISOString();
   const record = { seq: ++log.seq, at, ...event };

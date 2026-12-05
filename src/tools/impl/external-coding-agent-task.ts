@@ -1,5 +1,5 @@
 import type { SubagentResult } from "@/agent/subagents";
-import { resumeSubagentWriter } from "@/backend/api/subagents";
+import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import {
   getCurrentWorkingDirectory,
   getRuntimeActingUserAttribution,
@@ -16,12 +16,15 @@ import {
   reportNativeSessionCaptureFailure,
 } from "./native-session-capture";
 import { getNextTaskId } from "./process_manager";
-import { persistedSubagentStatus } from "./subagent-persistence";
+import { openExternalResumePersistence } from "./subagent-persistence";
 import {
   type SpawnBackgroundSubagentTaskResult,
   spawnBackgroundSubagentTask,
 } from "./task";
-import { externalWorkerProgressListeners } from "./task-transcript";
+import {
+  externalWorkerProgressListeners,
+  markTaskModelOutput,
+} from "./task-transcript";
 
 export function trackExternalFollowupCompletion(args: {
   taskId?: string;
@@ -34,31 +37,30 @@ export function trackExternalFollowupCompletion(args: {
     actingUserId?: string | null;
   };
   completion: Promise<SubagentResult>;
+  firstModelOutput?: Promise<void>;
+  sessionPersistsStatus?: boolean;
+  lifecycle?: SubagentLifecycle;
   interrupt: () => Promise<void>;
   captureReservation?: NativeSessionCaptureReservation;
   toolCallId?: string;
+  persistedWorkerSessionId?: string;
   publishResult?: boolean;
   emitCompletionNotification?: boolean;
   claimsParentRuntime?: boolean;
 }): SpawnBackgroundSubagentTaskResult {
   return spawnBackgroundSubagentTask({
-    observePersistedState: args.publishResult
-      ? undefined
-      : () => {
-          const writer = resumeSubagentWriter(
-            args.parentScope.conversationId,
-            { worker_session_id: args.agentId },
-            args.parentScope.actingUserId === undefined
-              ? getRuntimeActingUserAttribution()
-              : args.parentScope.actingUserId,
-          );
-          let stopped = false;
-          return (state) => {
-            const status = stopped ? "stopped" : persistedSubagentStatus(state);
-            stopped = status === "stopped";
-            writer?.update({ status, worker_session_id: args.agentId });
-          };
-        },
+    lifecycle: args.lifecycle,
+    openPersistence:
+      args.publishResult || args.sessionPersistsStatus || args.lifecycle
+        ? undefined
+        : () =>
+            openExternalResumePersistence(
+              args.parentScope.conversationId,
+              args.persistedWorkerSessionId ?? args.agentId,
+              args.parentScope.actingUserId === undefined
+                ? getRuntimeActingUserAttribution()
+                : args.parentScope.actingUserId,
+            ),
     taskId: args.taskId,
     subagentType: args.type,
     config: createExternalCodingAgentConfig(args.type),
@@ -72,13 +74,8 @@ export function trackExternalFollowupCompletion(args: {
     parentScope: args.parentScope,
     actingUserId: args.parentScope.actingUserId,
     deps: {
-      spawnSubagentImpl: async (
-        _type,
-        _prompt,
-        _model,
-        _subagentId,
-        signal,
-      ) => {
+      spawnSubagentImpl: async (_type, _prompt, _model, subagentId, signal) => {
+        void args.firstModelOutput?.then(() => markTaskModelOutput(subagentId));
         const interrupt = () => void args.interrupt().catch(() => undefined);
         signal?.addEventListener("abort", interrupt, { once: true });
         if (signal?.aborted) interrupt();

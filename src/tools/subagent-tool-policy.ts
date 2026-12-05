@@ -10,6 +10,11 @@ interface PolicyToolDefinition {
   modelForm: ModelFacingToolForm;
 }
 
+export function isExternalAgentHarnessOnly(env = process.env): boolean {
+  const value = env.LETTA_EXTERNAL_AGENT_HARNESS_ONLY?.toLowerCase();
+  return value === "1" || value === "true";
+}
+
 export function resolvedModelForm(
   base: ModelFacingToolForm,
   description: string,
@@ -38,6 +43,9 @@ export function applySubagentToolPolicy<T extends PolicyToolDefinition>(
 ): Map<string, T> {
   if (depth === 0) return registry;
   const scoped = new Map(registry);
-  if (!canLaunchSubagentsAtDepth(depth)) scoped.delete("Task");
+  if (!canLaunchSubagentsAtDepth(depth)) {
+    scoped.delete("Handoff");
+    scoped.delete("Agent");
+  }
   return scoped;
 }

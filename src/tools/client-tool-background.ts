@@ -4,6 +4,11 @@ import { runWithRuntimeContext } from "@/runtime-context";
 import { autoBackgroundExternalTool } from "@/tools/external-tool-background";
 import { appendToOutputFile } from "@/tools/impl/process_manager";
 import { scrubAmbientSecrets } from "@/tools/secret-substitution";
+import { retainToolContext } from "@/tools/tool-context-retention";
+import {
+  getInternalToolName,
+  getServerToolName,
+} from "@/tools/tool-name-mapping";
 
 const FOREGROUND_TOOLS = new Set([
   "Edit",
@@ -90,24 +95,33 @@ export function autoBackgroundClientTool<
     options.onOutput?.(chunk, stream);
     if (outputFile) appendToOutputFile(outputFile, scrubAmbientSecrets(chunk));
   };
-  const pending = (
+  const operationResult =
     typeof operation === "function"
       ? operation(controller.signal, onOutput)
-      : operation
-  ).finally(() => options.signal?.removeEventListener("abort", abort));
+      : operation;
+  const releaseContext = retainToolContext(options.runtimeScope?.toolContextId);
+  const pending = operationResult.finally(() => {
+    releaseContext?.();
+    options.signal?.removeEventListener("abort", abort);
+  });
   if (FOREGROUND_TOOLS.has(name))
     return withForegroundTimeout(name, pending, controller);
   if (SELF_BACKGROUNDING_TOOLS.has(name)) return pending;
   return runWithRuntimeContext(options.runtimeScope ?? {}, () =>
-    autoBackgroundExternalTool(name, { autoBackground: true }, pending, {
-      ...options,
-      signal: controller.signal,
-      abortController: controller,
-      onBackground: (file) => {
-        outputFile = file;
+    autoBackgroundExternalTool(
+      getServerToolName(getInternalToolName(name)),
+      { autoBackground: true },
+      pending,
+      {
+        ...options,
+        signal: controller.signal,
+        abortController: controller,
+        onBackground: (file) => {
+          outputFile = file;
+        },
+        canBackground: () =>
+          !events || events.hasHandlers?.("tool_end") === false,
       },
-      canBackground: () =>
-        !events || events.hasHandlers?.("tool_end") === false,
-    }),
+    ),
   );
 }

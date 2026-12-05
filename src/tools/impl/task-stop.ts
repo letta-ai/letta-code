@@ -1,4 +1,4 @@
-import { captureSubagentStop, getSubagents } from "@/agent/subagent-state.js";
+import { getSubagents } from "@/agent/subagent-state.js";
 import { getBackend } from "@/backend";
 import { ApiRequestError } from "@/backend/api/request";
 import { runWithRuntimeContext } from "@/runtime-context";
@@ -12,6 +12,7 @@ import {
   type BackgroundTask,
   backgroundProcesses,
   backgroundTasks,
+  notifyBackgroundProcessStateChanged,
   scheduleBackgroundTaskCleanup,
 } from "./process_manager.js";
 import {
@@ -119,7 +120,8 @@ export async function task_stop(
     if (task.cancelPendingWakes) return finishPendingWakeCancellation(task);
     if (task.status === "running" && task.abortController) {
       const initialStop = task.stop;
-      const markStopped = captureSubagentStop(task.subagentId);
+      const markStopped = () =>
+        task.lifecycle?.handle({ type: "stopped", reason: "Aborted by user" });
       const child = getSubagents().find(
         (agent) => agent.id === task.subagentId,
       );
@@ -195,6 +197,7 @@ export async function task_stop(
         remoteExternalStopped ? REMOTE_EXTERNAL_WORKER_STOPPED : undefined,
       );
       task.error = "Aborted by user";
+      notifyBackgroundProcessStateChanged(task.runtimeScope);
       try {
         if (!task.completion && (task.remote || external || initialStop))
           throw new Error("Subagent process exit cannot be confirmed");
@@ -217,6 +220,9 @@ export async function task_stop(
         }
       } catch (error) {
         return { killed: false, output: getErrorMessage(error) };
+      }
+      if (backgroundTasks.get(task_id)?.status === "timed_out") {
+        return { killed: true };
       }
       if (task.stop && task.stop !== initialStop) {
         try {

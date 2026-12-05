@@ -14,18 +14,30 @@ import {
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
+import {
+  discoverCloudToolsConfig,
+  nativeCloudToolsConfig,
+} from "./cloud-tools-config";
 import type { CursorWorkerEvent, CursorWorkerStart } from "./cursor-worker";
 import {
   type ExternalToolCallListener,
   parseToolInput,
 } from "./external-tool-call";
 
+import {
+  persistNativeSessionOwner,
+  readNativeSessionOwner,
+} from "./native-session-owner";
+
 interface CursorTurnOptions {
   prompt: string;
   parentAgentId: string;
+  parentConversationId?: string;
   actingUserId?: string | null;
   cwd: string;
+  cloudSkillRepositories?: string[];
   model?: string;
+  reasoningEffort?: string;
   mcpReminder?: string;
   signal?: AbortSignal;
   resumeSessionId?: string;
@@ -49,13 +61,31 @@ const followupControllers = new Set<AbortController>();
 const locks = new Map<string, Promise<unknown>>();
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
+const PARENT_AGENT_ID = /^[\w-]+$/;
+
 function key(
   options: Pick<CursorTurnOptions, "parentAgentId">,
   id: string,
 ): string {
-  if (!UUID.test(id) || !/^[\w-]+$/.test(options.parentAgentId))
+  if (!UUID.test(id) || !PARENT_AGENT_ID.test(options.parentAgentId))
     throw new Error("Invalid Cursor session or parent ID");
   return `${options.parentAgentId}/${id}`;
+}
+
+export function ownsCursorSession(parentAgentId: string, id: string): boolean {
+  if (!UUID.test(id) || !PARENT_AGENT_ID.test(parentAgentId)) return false;
+  const sessionKey = key({ parentAgentId }, id);
+  const owner = readNativeSessionOwner("cursor", id);
+  return owner
+    ? owner.agentId === parentAgentId
+    : existsSync(
+        join(
+          resolveGlobalConfigDir(),
+          "cursor-sessions",
+          sessionKey,
+          "config.json",
+        ),
+      );
 }
 
 export function resolveCursorWorkerPath(): string {
@@ -99,6 +129,17 @@ export async function runCursorTurn(
       throw new Error(
         "Cursor requires an explicit model on the first Agent call; pick an ID from `letta model list --worker cursor`.",
       );
+    if (
+      options.resumeSessionId &&
+      !ownsCursorSession(options.parentAgentId, id)
+    )
+      throw new Error("Cursor session does not belong to this agent");
+    persistNativeSessionOwner("cursor", id, {
+      agentId: options.parentAgentId,
+      conversationId: options.parentConversationId ?? "default",
+    });
+    if (readNativeSessionOwner("cursor", id)?.agentId !== options.parentAgentId)
+      throw new Error("Cursor session does not belong to this agent");
     const lifetime = new AbortController();
     const actor =
       options.actingUserId !== undefined
@@ -236,7 +277,11 @@ export async function runCursorTurn(
       resume: !!options.resumeSessionId,
       stateDir: join(resolveGlobalConfigDir(), "cursor-sessions", sessionKey),
       cwd: options.cwd,
+      parentAgentId: options.parentAgentId,
+      cloudSkillRepositories: options.cloudSkillRepositories,
       model: options.model,
+      reasoningEffort: options.reasoningEffort,
+      mcpServers: nativeCloudToolsConfig(await discoverCloudToolsConfig(env)),
       reminder: options.mcpReminder,
       prompt: options.prompt,
       name: options.sessionName,
@@ -280,6 +325,8 @@ export async function sendCursorMessage(
     .catch(() => undefined)
     .then(async () => {
       options.signal?.throwIfAborted();
+      if (!ownsCursorSession(options.parentAgentId, options.sessionId))
+        throw new Error("Cursor session does not belong to this agent");
       const active = sessions.get(sessionKey);
       const tail = queued.get(sessionKey);
       if (

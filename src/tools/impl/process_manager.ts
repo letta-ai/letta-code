@@ -8,7 +8,9 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
+import { GroupedMap } from "@/utils/grouped-map";
 
 type TimerHandle = ReturnType<typeof setTimeout>;
 
@@ -55,7 +57,7 @@ export interface BackgroundTask {
   subagentType: string;
   displayType?: string;
   subagentId: string;
-  status: "running" | "completed" | "failed";
+  status: "running" | "completed" | "failed" | "timed_out";
   error?: string;
   startTime: Date;
   outputFile: string;
@@ -68,10 +70,34 @@ export interface BackgroundTask {
   cleanupTimer?: TimerHandle;
   runtimeScope?: BackgroundRuntimeScope;
   actingUserId?: string | null;
+  lifecycle?: SubagentLifecycle;
 }
 
-export const backgroundProcesses = new Map<string, BackgroundProcess>();
-export const backgroundTasks = new Map<string, BackgroundTask>();
+export function backgroundScopeKey(
+  agentId: string | null,
+  conversationId: string,
+): string {
+  return JSON.stringify([agentId, conversationId]);
+}
+
+function processGroups(entry: {
+  runtimeScope?: BackgroundRuntimeScope;
+}): string[] {
+  const scope = entry.runtimeScope;
+  return scope
+    ? [
+        backgroundScopeKey(scope.agentId, scope.conversationId),
+        backgroundScopeKey(null, scope.conversationId),
+      ]
+    : [];
+}
+
+export const backgroundProcesses = new GroupedMap<string, BackgroundProcess>(
+  processGroups,
+);
+export const backgroundTasks = new GroupedMap<string, BackgroundTask>(
+  processGroups,
+);
 
 type BackgroundProcessStateListener = (scope?: BackgroundRuntimeScope) => void;
 
@@ -88,6 +114,12 @@ export function subscribeToBackgroundProcessState(
 export function notifyBackgroundProcessStateChanged(
   scope?: BackgroundRuntimeScope,
 ): void {
+  for (const key of scope
+    ? processGroups({ runtimeScope: scope })
+    : [undefined]) {
+    backgroundProcesses.touch(key);
+    backgroundTasks.touch(key);
+  }
   for (const listener of backgroundProcessStateListeners) {
     listener(scope);
   }
@@ -173,7 +205,7 @@ export function unrefTimer(timer: TimerHandle): void {
 
 function scheduleCompletedEntryCleanup<
   T extends {
-    status: "running" | "completed" | "failed";
+    status: string;
     cleanupTimer?: TimerHandle;
   },
 >(entries: Map<string, T>, id: string): void {
@@ -247,9 +279,9 @@ export function clearBackgroundTaskCleanup(id: string): void {
   }
 }
 
-function countRunningEntries<
-  T extends { status: "running" | "completed" | "failed" },
->(entries: Map<string, T>): number {
+function countRunningEntries<T extends { status: string }>(
+  entries: Map<string, T>,
+): number {
   let count = 0;
   for (const entry of entries.values()) {
     if (entry.status === "running") {
@@ -305,6 +337,8 @@ export function scheduleBackgroundProcessCleanup(id: string): void {
 }
 
 export function scheduleBackgroundTaskCleanup(id: string): void {
+  const task = backgroundTasks.get(id);
+  if (task) notifyBackgroundProcessStateChanged(task.runtimeScope);
   scheduleCompletedEntryCleanup(backgroundTasks, id);
 }
 

@@ -11,7 +11,6 @@ import type {
 import type { StopReasonType } from "@letta-ai/letta-client/resources/runs/runs";
 import { resolveActingUserId } from "@/agent/acting-user";
 import { loadPreloadedSkills } from "@/agent/preloaded-skills";
-import { createSubagentConversation } from "@/agent/subagents/subagent-conversation";
 import { shouldLaunchThroughListener } from "@/agent/subagents/subagent-launcher";
 import { disableLocalBackendMemfsForProcess } from "@/backend/local/paths";
 import { INTERRUPTED_BY_USER } from "@/constants";
@@ -21,7 +20,11 @@ import {
 } from "@/headless-interrupt";
 import { buildHeadlessSenderReminder } from "@/headless-message-sender";
 import { createHeadlessResponseState } from "@/headless-response-state";
-import { createStartupBackend } from "@/headless-startup-backend";
+import { createHeadlessRunLimits } from "@/headless-run-limits";
+import {
+  createStartupBackend,
+  openHeadlessConversation,
+} from "@/headless-startup-backend";
 import { serializeQueuedMessageAsUserLine } from "@/queue/queued-message-line";
 import { getTerminalTelemetrySurface, telemetry } from "@/telemetry";
 import {
@@ -74,7 +77,7 @@ import { createAgent } from "./agent/create";
 import { handleListMessages } from "./agent/list-messages-handler";
 import * as postTurnMemorySync from "./agent/memory-post-turn-sync";
 import { getStreamToolContextId, sendMessageStream } from "./agent/message";
-import { getModelUpdateArgs, resolveModel } from "./agent/model";
+import { getNewAgentUpdateArgs, resolveModel } from "./agent/model";
 import { updateAgentSystemPrompt } from "./agent/modify";
 import { buildCreateAgentOptionsForPersonality } from "./agent/personality";
 import { resolvePersonalityId } from "./agent/personality-presets";
@@ -167,7 +170,7 @@ import { closeClientMcpServers } from "./mcp-runtime";
 import { disableModsForProcess, shouldDisableMods } from "./mods/disable";
 import type { ModAdapter } from "./mods/mod-adapter";
 import { getTurnStartCancel } from "./mods/turn-start-cancel";
-import type { ModContext, ModConversationOpenReason } from "./mods/types";
+import type { ModContext } from "./mods/types";
 import { formatPermissionDenial } from "./permissions/format-denial";
 import { applyStartupPermissionMode } from "./permissions/startup";
 import { QueueRuntime } from "./queue/queue-runtime";
@@ -729,7 +732,7 @@ export async function handleHeadlessCommand(
   const usesRemoteEnvironment = shouldLaunchThroughListener({
     launchProfile,
     cloudBackend: backend.capabilities.environmentRouting,
-    connectionId: inheritedListenerConnectionId,
+    connectionId: values.ephemeral ? undefined : inheritedListenerConnectionId,
     computer: explicitEnvironmentSelector,
     ephemeral: values.ephemeral,
   });
@@ -1084,7 +1087,7 @@ export async function handleHeadlessCommand(
         })
       : undefined;
     const modelForUpdateArgs = personalityOptions?.model ?? model;
-    const updateArgs = getModelUpdateArgs(modelForUpdateArgs);
+    const updateArgs = getNewAgentUpdateArgs(modelForUpdateArgs);
     const createOptions = {
       ...(personalityOptions ?? {}),
       model: modelForUpdateArgs,
@@ -1199,7 +1202,6 @@ export async function handleHeadlessCommand(
   }
 
   let conversationId: string;
-  let conversationOpenReason: ModConversationOpenReason = "startup";
   let effectiveReflectionSettings: ReflectionSettings;
 
   isStatelessSession ||= memfsPolicyFor(agent.tags).isStatelessSession;
@@ -1376,56 +1378,22 @@ export async function handleHeadlessCommand(
     process.exit(1);
   }
 
-  if (ephemeralConversationId) {
-    conversationId = ephemeralConversationId;
-    conversationOpenReason = "new";
-  } else if (specifiedConversationId) {
-    if (specifiedConversationId === "default") {
-      conversationId = "default";
-      conversationOpenReason = "resume";
-    } else {
-      try {
-        debugLog(
-          "conversations",
-          `retrieve(${specifiedConversationId}) [headless --conv validate]`,
-        );
-        await startupBackend.retrieveConversation(specifiedConversationId);
-        conversationId = specifiedConversationId;
-        conversationOpenReason = "resume";
-      } catch {
-        console.error(
-          `Error: Conversation ${specifiedConversationId} not found`,
-        );
-        process.exit(1);
-      }
-    }
-  } else if (forceNewConversation) {
-    const createParams: ConversationCreateBody = {
-      agent_id: agent.id,
-      ...conversationModel,
-    };
-    if (fromAgentId) {
-      (createParams as { hidden?: boolean }).hidden = true;
-    }
-    const conversation = await startupBackend.createConversation(createParams);
-    conversationId = conversation.id;
-    conversationOpenReason = "new";
-  } else if (isSubagent) {
-    conversationId = await createSubagentConversation(
-      backend.capabilities.environmentRouting,
-      process.env.LETTA_PARENT_CONVERSATION_ID,
-      agent.id,
-      startupBackend.createConversation,
-    );
-    conversationOpenReason = "startup";
-  } else {
-    const conversation = await startupBackend.createConversation({
-      agent_id: agent.id,
-      ...conversationModel,
-    });
-    conversationId = conversation.id;
-    conversationOpenReason = "new";
-  }
+  const openedConversation = await openHeadlessConversation({
+    backend,
+    startupBackend,
+    agentId: agent.id,
+    ephemeralConversationId,
+    specifiedConversationId,
+    forceNewConversation,
+    hideNewConversation: Boolean(fromAgentId),
+    conversationModel,
+    isSubagent,
+  }).catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
+  conversationId = openedConversation.id;
+  const conversationOpenReason = openedConversation.reason;
   markMilestone("HEADLESS_CONVERSATION_READY");
 
   setConversationId(conversationId);
@@ -1968,25 +1936,14 @@ export async function handleHeadlessCommand(
   const chatgptExhaustedProviders = new Set<string>();
   markMilestone("HEADLESS_FIRST_STREAM_START");
   measureSinceMilestone("headless-setup-total", "HEADLESS_CLIENT_READY");
-  const checkMaxTurns = async (): Promise<void> => {
-    if (maxTurns !== undefined && buffers.usage.stepCount >= maxTurns) {
-      if (outputFormat === "stream-json") {
-        const errorMsg: ErrorMessage = {
-          type: "error",
-          message: `Maximum turns limit reached (${buffers.usage.stepCount}/${maxTurns} steps)`,
-          stop_reason: "max_steps",
-          session_id: sessionId,
-          uuid: `error-max-turns-${randomUUID()}`,
-        };
-        await writeWireMessageAsync(errorMsg);
-      } else {
-        console.error(
-          `Maximum turns limit reached (${buffers.usage.stepCount}/${maxTurns} steps)`,
-        );
-      }
-      await exitHeadless(1, "headless_max_steps_reached");
-    }
-  };
+  const runLimits = createHeadlessRunLimits({
+    maxTurns,
+    buffers,
+    outputFormat,
+    sessionId,
+    model: agent.llm_config?.handle ?? agent.model ?? undefined,
+    exit: exitHeadless,
+  });
 
   const {
     signal: interruptSignal,
@@ -2005,7 +1962,7 @@ export async function handleHeadlessCommand(
       );
 
       if (!hasApprovalContinuation) {
-        await checkMaxTurns();
+        await runLimits.checkMaxTurns();
       }
 
       {
@@ -2286,7 +2243,7 @@ export async function handleHeadlessCommand(
         () => {},
         interruptSignal,
         undefined,
-        streamJsonHook,
+        runLimits.withUsageMeter(streamJsonHook),
         reminderContextTracker,
         undefined,
         HEADLESS_STREAM_RESUME_POLICY,
@@ -2303,12 +2260,13 @@ export async function handleHeadlessCommand(
         await exitInterrupted();
       }
 
+      await runLimits.checkRunBudget();
       if (
         stopReason !== "requires_approval" &&
         !approvalPendingRecovery &&
         !(stopReason === "error" && fallbackError)
       ) {
-        await checkMaxTurns();
+        await runLimits.checkMaxTurns();
       }
 
       if (approvalPendingRecovery) {
@@ -2853,11 +2811,9 @@ export async function handleHeadlessCommand(
     agentId: agent.id,
     isEnabled: (id) => settingsManager.isMemfsEnabled(id),
     debugLabel: "Post-turn headless memory sync",
-    emitWarning: (text) => {
-      if (outputFormat !== "stream-json") {
-        console.error(text);
-      }
-    },
+    includeBlockedWarnings: true,
+    emitWarning:
+      outputFormat === "stream-json" ? undefined : (t) => console.error(t),
   });
 
   sessionStats.updateUsageFromBuffers(buffers);
@@ -4412,6 +4368,7 @@ async function runBidirectionalMode(
           agentId: agent.id,
           isEnabled: (id) => settingsManager.isMemfsEnabled(id),
           debugLabel: "Post-turn headless memory sync",
+          emitWarning: (text) => console.error(text),
         });
         turnInProgress = false;
         blockedEmittedThisTurn = false;

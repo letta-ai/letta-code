@@ -141,6 +141,7 @@ export async function resolveScriptParentAgentId(
 export async function createScriptToolScope(
   parentAgentId: string | null,
   signal?: AbortSignal,
+  options?: { disableAutoBackground?: boolean },
 ): Promise<ScriptToolScope> {
   const toolContextId = getRuntimeContext()?.toolContextId ?? null;
   const manager = await import("@/tools/manager");
@@ -182,7 +183,7 @@ export async function createScriptToolScope(
   if (parentAgentId)
     await secrets.ensureSecretsLoaded(parentAgentId).catch(() => undefined);
   const env: Record<string, string> = {};
-  for (const [key, value] of Object.entries(getShellEnv())) {
+  for (const [key, value] of Object.entries(await getShellEnv(signal))) {
     if (typeof value === "string") env[key] = value;
   }
   if (parentAgentId) Object.assign(env, secrets.loadSecrets(parentAgentId));
@@ -234,6 +235,7 @@ export async function createScriptToolScope(
       if (builtins.has(toolName)) {
         const result = await manager.executeTool(toolName, toolArgs, {
           toolCallId,
+          disableAutoBackground: options?.disableAutoBackground,
           ...(toolContextId ? { toolContextId } : {}),
           ...(signal ? { signal } : {}),
         });

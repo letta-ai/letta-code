@@ -1,3 +1,4 @@
+import { GroupedMap } from "@/utils/grouped-map";
 import { subagentScopeMatches } from "@/utils/subagent-scope.js";
 import { clearSubagentEvents } from "./subagent-events";
 
@@ -27,6 +28,7 @@ export interface SubagentState {
   description: string;
   prompt?: string;
   status: "pending" | "running" | "completed" | "error";
+  hasModelOutput?: boolean;
   agentId?: string | null;
   agentURL: string | null;
   conversationId?: string | null;
@@ -46,6 +48,7 @@ export interface SubagentState {
   updatedAt?: number;
   toolCallId?: string;
   isBackground?: boolean;
+  launchTool?: "dispatch";
   claimsParentRuntime?: boolean;
   silent?: boolean;
   parentAgentId?: string;
@@ -79,49 +82,78 @@ export interface SubagentLifecycleContext {
 }
 
 interface SubagentStore {
-  agents: Map<string, SubagentState>;
+  agents: GroupedMap<string, SubagentState>;
   expanded: boolean;
   listeners: Set<() => void>;
 }
 
 type TimerHandle = ReturnType<typeof setTimeout>;
 
+export type SubagentOwner = {
+  agent_id: string | null;
+  conversation_id: string;
+};
+const changedOwners = new Set<string>();
+const ownerListeners = new Set<(scope: SubagentOwner) => void>();
+function ownerKey(scope: SubagentOwner): string {
+  return JSON.stringify([scope.agent_id, scope.conversation_id]);
+}
+
+export function subscribeToSubagentOwners(
+  listener: (scope: SubagentOwner) => void,
+): () => void {
+  ownerListeners.add(listener);
+  return () => ownerListeners.delete(listener);
+}
+
+export function getSubagentProjectionSource(scope: SubagentOwner | null) {
+  if (!scope) return { agents: store.agents, revision: store.agents.revision };
+  const key = ownerKey(scope);
+  return {
+    agents: store.agents.group(key),
+    revision: store.agents.groupRevision(key),
+  };
+}
+
+export function getSubagentById(id: string): SubagentState | undefined {
+  return store.agents.get(id);
+}
+
 const store: SubagentStore = {
-  agents: new Map(),
+  agents: new GroupedMap(
+    (agent) =>
+      agent.parentAgentId
+        ? [
+            ownerKey({
+              agent_id: agent.parentAgentId,
+              conversation_id: agent.parentConversationId ?? "default",
+            }),
+          ]
+        : [],
+    (key) => changedOwners.add(key),
+  ),
   expanded: false,
   listeners: new Set(),
 };
 
 const stateObservers = new WeakMap<
   SubagentState,
-  (state: SubagentState) => void
+  (state: SubagentState, report?: string) => void
 >();
 
 export function observeSubagentState(
   id: string,
-  observer: (state: SubagentState) => void,
+  observer: (state: SubagentState, report?: string) => void,
 ): void {
   const state = store.agents.get(id);
   if (state) stateObservers.set(state, observer);
-}
-
-export function captureSubagentStop(id: string): () => void {
-  const state = store.agents.get(id);
-  const observer = state && stateObservers.get(state);
-  return () => {
-    if (!state || !observer) return;
-    const current = store.agents.get(id) ?? state;
-    observer({
-      ...current,
-      stopOutcome: { attempt: current.stopAttempts ?? 0, kind: "stopped" },
-    });
-  };
 }
 
 function observeStateChange(
   previous: SubagentState,
   next: SubagentState,
   resultIdentity?: Pick<SubagentState, "agentId" | "conversationId">,
+  report?: string,
 ): void {
   const observer = stateObservers.get(previous);
   if (!observer) return;
@@ -129,6 +161,7 @@ function observeStateChange(
   if (
     resultIdentity ||
     previous.status !== next.status ||
+    previous.hasModelOutput !== next.hasModelOutput ||
     previous.agentId !== next.agentId ||
     previous.conversationId !== next.conversationId ||
     previous.cancelPending !== next.cancelPending ||
@@ -143,6 +176,7 @@ function observeStateChange(
               resultIdentity.conversationId || next.conversationId,
           }
         : next,
+      report,
     );
   }
 }
@@ -159,7 +193,10 @@ export const DEFAULT_PUBLISHED_RESULT_RETENTION_MS = 30 * 60_000;
 let publishedResultRetentionMs = DEFAULT_PUBLISHED_RESULT_RETENTION_MS;
 const completedSubagentCleanupTimers = new Map<string, TimerHandle>();
 
+let snapshotDirty = true;
 function updateSnapshot(): void {
+  if (!snapshotDirty) return;
+  snapshotDirty = false;
   const agents = Array.from(store.agents.values());
   const now = Date.now();
   cachedSnapshot = {
@@ -172,7 +209,14 @@ function updateSnapshot(): void {
 }
 
 function notifyListeners(): void {
-  updateSnapshot();
+  snapshotDirty = true;
+  const owners = [...changedOwners];
+  changedOwners.clear();
+  for (const key of owners) {
+    const [agent_id, conversation_id] = JSON.parse(key) as [string, string];
+    for (const listener of ownerListeners)
+      listener({ agent_id, conversation_id });
+  }
   for (const listener of store.listeners) {
     listener();
   }
@@ -274,6 +318,7 @@ export function registerSubagent(
   },
   prompt?: string,
   claimsParentRuntime?: boolean,
+  launchTool?: "dispatch",
 ): void {
   const displayType = type.charAt(0).toUpperCase() + type.slice(1);
 
@@ -292,6 +337,7 @@ export function registerSubagent(
     startTime: Date.now(),
     toolCallId,
     isBackground,
+    launchTool,
     claimsParentRuntime,
     silent,
     parentAgentId: parentScope?.agentId ?? undefined,
@@ -407,6 +453,7 @@ export function completeSubagent(
     published?: boolean;
   },
   resultIdentity?: Pick<SubagentState, "agentId" | "conversationId">,
+  report?: string,
 ): void {
   const agent = store.agents.get(id);
   if (!agent) return;
@@ -424,7 +471,12 @@ export function completeSubagent(
     maxToolCallsSeen: Math.max(agent.maxToolCallsSeen, agent.toolCalls.length),
   } as SubagentState;
   store.agents.set(id, updatedAgent);
-  observeStateChange(agent, updatedAgent, resultIdentity);
+  observeStateChange(
+    agent,
+    updatedAgent,
+    resultIdentity,
+    report ?? result.error,
+  );
   scheduleCompletedSubagentCleanup(id);
   notifyListeners();
 }
@@ -497,6 +549,7 @@ export function getSubagentLifecycleItems(): SubagentLifecycleItem[] {
 }
 
 export function getSubagentLifecycleSnapshot(): SubagentLifecycleItem[] {
+  updateSnapshot();
   return cachedLifecycleItems;
 }
 
@@ -584,12 +637,21 @@ export function clearSubagentAbortHook(id: string): void {
 
 export function interruptActiveSubagents(
   errorMessage: string,
-  scope?: { agentId?: string; conversationId?: string },
+  scope?: {
+    agentId?: string;
+    conversationId?: string;
+    exactConversation?: boolean;
+  },
 ): void {
   let anyInterrupted = false;
   for (const [id, agent] of store.agents.entries()) {
     if (agent.status === "pending" || agent.status === "running") {
       if (scope && !subagentMatchesScope(agent, scope)) continue;
+      if (
+        scope?.exactConversation &&
+        agent.parentConversationId !== scope.conversationId
+      )
+        continue;
       const hook = subagentAbortHooks.get(id);
       hook?.();
       subagentAbortHooks.delete(id);
@@ -683,6 +745,7 @@ export function getSnapshot(): {
   agents: SubagentState[];
   expanded: boolean;
 } {
+  updateSnapshot();
   return cachedSnapshot;
 }
 

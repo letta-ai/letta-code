@@ -24,6 +24,7 @@ export async function createHeadlessEphemeralConversation(params: {
   model: string | undefined;
   systemPromptPreset: string | undefined;
   systemPromptCustom: string | undefined;
+  env?: NodeJS.ProcessEnv;
 }): Promise<{
   agent: AgentState;
   conversationId: string;
@@ -45,7 +46,7 @@ export async function createHeadlessEphemeralConversation(params: {
         ...(await createLocalEphemeralConversation(options)),
         parentAgentId: null,
       }
-    : createEphemeralConversation(options);
+    : createEphemeralConversation(options, params.env);
 }
 
 export function initHeadlessSecrets(

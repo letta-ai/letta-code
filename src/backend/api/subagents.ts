@@ -1,14 +1,11 @@
+import { randomUUID } from "node:crypto";
+import type { SubagentRowStatus } from "@/agent/subagents/lifecycle";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { debugLog } from "@/utils/debug";
 import { apiRequest } from "./request";
 import { isCloudServerUrl } from "./server-url";
 
-export type PersistedSubagentStatus =
-  | "running"
-  | "idle"
-  | "completed"
-  | "failed"
-  | "stopped";
+export type PersistedSubagentStatus = SubagentRowStatus;
 
 export interface SubagentLinks {
   agent_id?: string | null;
@@ -17,14 +14,19 @@ export interface SubagentLinks {
 }
 
 interface SubagentUpdate extends SubagentLinks {
-  status: PersistedSubagentStatus;
+  status?: PersistedSubagentStatus;
   archived?: boolean;
+  report?: string;
+  run_start?: true;
 }
+
+const MAX_RUN_REPORT_CHARS = 4_000;
 
 export interface SubagentSpawn extends SubagentLinks {
   description: string;
   prompt: string;
   harness: string;
+  launch_tool?: "dispatch";
   subagent_type: string | null;
   fork_context: boolean;
   model_config: Record<string, unknown> | null;
@@ -34,10 +36,12 @@ export interface SubagentSpawn extends SubagentLinks {
   mcp_config: Record<string, unknown> | null;
   parent_agent_id: string;
   parent_conversation_id: string;
-  status: "running";
+  status: "starting";
 }
 
 interface SubagentRecord extends SubagentUpdate {
+  status: PersistedSubagentStatus;
+  run_id?: string | null;
   subagent_id: string;
   description: string;
   harness: string;
@@ -126,25 +130,49 @@ export function createSubagentWriter(
       actingUserId,
       signal: AbortSignal.timeout(15_000),
     },
-  ).then((row) => row.subagent_id);
-  return subagentWriter(record, actingUserId);
+  );
+  const write = subagentRunWriter(record, actingUserId, false);
+  write({ status: input.status });
+  return write;
 }
 
-function subagentWriter(
-  record: Promise<string | undefined>,
-  actingUserId?: string | null,
+function subagentRunWriter(
+  record: Promise<SubagentRecord | undefined>,
+  actingUserId: string | null | undefined,
+  reopen: boolean,
 ): (change: SubagentUpdate) => void {
-  return queueSubagentUpdates(record, (id, change) =>
-    apiRequest(
-      "PATCH",
-      `/v1/subagents/${encodeURIComponent(id)}`,
-      { ...change },
-      {
-        actingUserId,
-        signal: AbortSignal.timeout(15_000),
-      },
-    ),
+  const runId = randomUUID();
+  const update = queueSubagentUpdates(
+    record.then((row) => row?.subagent_id),
+    async (id, { report, ...change }) => {
+      const previousRunId = change.run_start
+        ? (await record)?.run_id
+        : undefined;
+      return apiRequest(
+        "PATCH",
+        `/v1/subagents/${encodeURIComponent(id)}`,
+        {
+          ...change,
+          run_id: runId,
+          ...(change.run_start && { expected_run_id: previousRunId ?? null }),
+          ...(report ? { report: report.slice(0, MAX_RUN_REPORT_CHARS) } : {}),
+        },
+        {
+          actingUserId,
+          signal: AbortSignal.timeout(15_000),
+        },
+      );
+    },
   );
+  let first = true;
+  return (change) => {
+    update(
+      first
+        ? { ...change, run_start: true, ...(reopen && { archived: false }) }
+        : change,
+    );
+    first = false;
+  };
 }
 
 export function resumeSubagentWriter(
@@ -172,11 +200,10 @@ export function resumeSubagentWriter(
       const match = records
         .filter(matches)
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at))[0];
-      if (match) return match.subagent_id;
+      if (match) return match;
     }
     return undefined;
   })();
-  const update = subagentWriter(record, actingUserId);
-  update({ status: "running", archived: false });
+  const update = subagentRunWriter(record, actingUserId, true);
   return { update, found: record.then(Boolean, () => false) };
 }

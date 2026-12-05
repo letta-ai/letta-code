@@ -137,6 +137,13 @@ export async function drainStream(
 
   let abortedViaListener = false;
 
+  let abandonTimer: ReturnType<typeof setTimeout> | undefined;
+  const abandoned = Promise.withResolvers<{ done: true; value?: undefined }>();
+  const abortHttpRead = (reason: string) => {
+    abortStreamController(stream, reason);
+    abandonTimer ??= setTimeout(() => abandoned.resolve({ done: true }), 5_000);
+  };
+
   const terminalEofGuard = createTerminalEofGuard({
     getStopReason: () => streamProcessor.stopReason,
     getRunId: () => streamProcessor.lastRunId,
@@ -145,6 +152,8 @@ export async function drainStream(
 
   const requestContext = getStreamRequestContext(stream);
   const recoveryActingUserId = actingUserId ?? requestContext?.actingUserId;
+  const supportsStreamResume =
+    getBackend().capabilities?.streamResume !== false;
   const stallReconciler = createStreamStallReconciler({
     getRunId: () => streamProcessor.lastRunId,
     getStopReason: () => streamProcessor.stopReason,
@@ -156,23 +165,24 @@ export async function drainStream(
           signal,
         } as RunRetrieveOptions)
       ).status,
-    abortHttpRead: () => abortStreamController(stream, "stall_reconciler"),
+    abortHttpRead: () => abortHttpRead("stall_reconciler"),
   });
 
   const startAbortGen = buffers.abortGeneration || 0;
 
   const abortHandler = () => {
     abortedViaListener = true;
-    abortStreamController(stream, "abort_signal");
+    abortHttpRead("abort_signal");
   };
 
   if (abortSignal && !abortSignal.aborted) {
     abortSignal.addEventListener("abort", abortHandler, { once: true });
   } else if (abortSignal?.aborted) {
     abortedViaListener = true;
-    abortStreamController(stream, "pre_aborted_signal");
+    abortHttpRead("pre_aborted_signal");
   }
 
+  let iterator: AsyncIterator<LettaStreamingResponse> | undefined;
   try {
     const asyncIterator = (stream as unknown as Record<PropertyKey, unknown>)[
       Symbol.asyncIterator
@@ -183,9 +193,13 @@ export async function drainStream(
       );
     }
 
-    stallReconciler.arm();
-    for await (const chunk of terminalEofGuard.untilEof(stream)) {
-      stallReconciler.arm();
+    if (supportsStreamResume) stallReconciler.arm();
+    iterator = terminalEofGuard.untilEof(stream)[Symbol.asyncIterator]();
+    while (true) {
+      const next = await Promise.race([iterator.next(), abandoned.promise]);
+      if (next.done) break;
+      const chunk = next.value;
+      if (supportsStreamResume) stallReconciler.arm();
       lastChunkDebugSummary = summarizeChunkForDebug(chunk);
       recordTuiJsonPayload(
         `stream_chunk:${chunk.message_type ?? "unknown"}`,
@@ -342,6 +356,10 @@ export async function drainStream(
   } finally {
     terminalEofGuard.clear();
     stallReconciler.clear();
+    clearTimeout(abandonTimer);
+    if (!terminalEofGuard.fired()) {
+      void iterator?.return?.()?.catch(() => {});
+    }
 
     try {
       chunkLog.flush();
@@ -496,11 +514,14 @@ export async function drainStreamWithResume(
     true,
   );
 
+  const supportsStreamResume =
+    getBackend().capabilities?.streamResume !== false;
   let runIdToResume = result.lastRunId ?? null;
   let runIdSource: "stream_chunk" | "discovery" | "otid" | null =
     result.lastRunId ? "stream_chunk" : null;
 
   if (
+    supportsStreamResume &&
     result.stopReason === "error" &&
     !runIdToResume &&
     streamRequestContext &&
@@ -557,6 +578,7 @@ export async function drainStreamWithResume(
     false;
   let replayGenericError = false;
   if (
+    supportsStreamResume &&
     resumePolicy &&
     result.stopReason === "error" &&
     result.sawStopReasonChunk &&
@@ -571,6 +593,7 @@ export async function drainStreamWithResume(
     } catch {}
   }
   const canResume =
+    supportsStreamResume &&
     result.stopReason === "error" &&
     (!result.sawStopReasonChunk || replayGenericError) &&
     !isApprovalPendingConflict &&
@@ -807,6 +830,8 @@ export async function drainStreamWithResume(
 
   if (result.stopReason === "error") {
     const skipReasons: string[] = [];
+    if (!supportsStreamResume)
+      skipReasons.push("backend_does_not_support_resume");
     if (result.sawStopReasonChunk && !replayGenericError)
       skipReasons.push("terminal_stop_reason");
     if (!result.lastRunId && runIdSource !== "otid")

@@ -64,24 +64,50 @@ export function resolveRuntimeScope(
 ): RuntimeScope<string | null> | null {
   const resolvedAgentId = resolveScopedAgentId(runtime, params);
   const resolvedConversationId = resolveScopedConversationId(runtime, params);
-  const explicitAgentFree =
-    params?.agent_id === null &&
-    [...(runtime?.conversationRuntimes.values() ?? [])].some(
-      (conversationRuntime) =>
-        conversationRuntime.agentId === null &&
-        conversationRuntime.conversationId === resolvedConversationId &&
-        (runtime?.connectionIdsByRuntimeKey.get(conversationRuntime.key)
-          ?.size ?? 0) > 0,
-    );
-  if (
-    !resolvedAgentId &&
-    resolvedConversationId === "default" &&
-    !explicitAgentFree
-  ) {
-    return null;
+  if (!resolvedAgentId && resolvedConversationId === "default") {
+    const key = getConversationRuntimeKey(null, resolvedConversationId);
+    if (
+      params?.agent_id !== null ||
+      !runtime?.connectionIdsByRuntimeKey.has(key)
+    )
+      return null;
   }
   return {
     agent_id: resolvedAgentId,
     conversation_id: resolvedConversationId,
   };
+}
+export function getConversationRuntimeKey(
+  agentId?: string | null,
+  conversationId?: string | null,
+): string {
+  const normalizedConversationId = normalizeConversationId(conversationId);
+  const normalizedAgentId = normalizeCwdAgentId(agentId);
+  return `agent:${normalizedAgentId ?? "__unknown__"}::conversation:${normalizedConversationId}`;
+}
+
+export type RuntimeCarrier = ListenerRuntime | ConversationRuntime | null;
+export type PartialRuntimeScope = {
+  agent_id?: string | null;
+  conversation_id?: string | null;
+};
+
+export function getListenerRuntime(
+  runtime: RuntimeCarrier,
+): ListenerRuntime | null {
+  if (!runtime) return null;
+  return "listener" in runtime ? runtime.listener : runtime;
+}
+
+export function getScopeForRuntime(
+  runtime: RuntimeCarrier,
+  scope?: PartialRuntimeScope,
+): PartialRuntimeScope {
+  if (runtime && "listener" in runtime) {
+    return {
+      agent_id: scope && "agent_id" in scope ? scope.agent_id : runtime.agentId,
+      conversation_id: scope?.conversation_id ?? runtime.conversationId,
+    };
+  }
+  return scope ?? {};
 }

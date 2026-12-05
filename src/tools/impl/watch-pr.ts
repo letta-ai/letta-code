@@ -18,6 +18,7 @@ import {
 } from "@/runtime-context";
 import WatchPRSchema from "@/tools/schemas/WatchPR.json";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
+import { reminderAgeLines } from "@/utils/reminder-age";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { resolveNotificationScope } from "@/utils/task-notifications";
 import {
@@ -30,6 +31,7 @@ import {
 } from "./github-pull-request-diff";
 import {
   describeGitHubPullRequestSnapshot,
+  githubPullRequestAgeSummary,
   hasGitHubPullRequestReadyConditions,
 } from "./github-pull-request-state";
 import type {
@@ -232,6 +234,9 @@ export async function watch_pr(
       signal: args.signal,
     };
   }
+  const noteWrittenAt = resumeRecord?.started_at
+    ? Date.parse(resumeRecord.started_at)
+    : Date.now();
   const note = typeof args.note === "string" ? args.note.trim() : "";
   args.signal?.throwIfAborted();
   if (typeof args.url !== "string") {
@@ -366,7 +371,7 @@ export async function watch_pr(
         queueMonitorEvent({
           taskId,
           event: note
-            ? `${event}\n\nNote from when this watch was created (re-check current state before acting, as plans may have changed): ${note}`
+            ? `${event}\n\n${[...reminderAgeLines("Note", noteWrittenAt, Date.now()), `Note: ${note}`].join("\n")}`
             : event,
           scope,
           actingUserId,
@@ -420,12 +425,17 @@ export async function watch_pr(
       backgroundProcesses.set(taskId, processState);
       notifyBackgroundProcessStateChanged(scope);
 
+      let previous = initial;
       if (!persistent) {
         timeout = setTimeout(() => {
           if (processState.status !== "running") return;
           events.finish();
           if (processState.status !== "running") return;
-          const event = getMonitorTimeoutEvent(maxTimeoutMs, "WatchPR");
+          const timeoutEvent = getMonitorTimeoutEvent(maxTimeoutMs, "WatchPR");
+          const age = isRun ? undefined : githubPullRequestAgeSummary(previous);
+          const event = age
+            ? `${timeoutEvent} Last known PR state: ${ref.owner}/${ref.repo}#${ref.number} is ${age}.`
+            : timeoutEvent;
           output.append(`\n${event}\n`);
           notify(event);
           processState.completionNotificationSuppressed = true;
@@ -438,7 +448,6 @@ export async function watch_pr(
       const wait = deps.wait ?? defaultWait;
       const now = deps.now ?? Date.now;
       void (async () => {
-        let previous = initial;
         let lastFreshSnapshotAt = now();
         let freshnessNoticeSent = false;
         let nextPollMs = WATCH_POLL_MS;

@@ -1,7 +1,11 @@
-import { spawn } from "node:child_process";
-import { existsSync } from "node:fs";
+import { access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
-import { isHeicMediaType, type ResizeResult } from "./image-resize.shared";
+import { runBoundedChild } from "./bounded-child";
+import {
+  isHeicMediaType,
+  MAX_IMAGE_BYTES,
+  type ResizeResult,
+} from "./image-resize.shared";
 
 export type { ResizeResult } from "./image-resize.shared";
 export {
@@ -31,111 +35,82 @@ export class ImageWorkerMissingError extends Error {
   }
 }
 
-function resolveImageWorkerPath(): string {
+async function resolveImageWorkerPath(): Promise<string> {
   const sourceWorkerPath = fileURLToPath(
     new URL("./image-resize-worker.ts", import.meta.url),
   );
-  if (existsSync(sourceWorkerPath)) {
+  try {
+    await access(sourceWorkerPath);
     return sourceWorkerPath;
-  }
+  } catch {}
   const bundledWorkerPath = fileURLToPath(
     new URL("./image-resize-worker.js", import.meta.url),
   );
-  if (!existsSync(bundledWorkerPath)) {
+  try {
+    await access(bundledWorkerPath);
+    return bundledWorkerPath;
+  } catch {
     throw new ImageWorkerMissingError(bundledWorkerPath);
   }
-  return bundledWorkerPath;
 }
 
-function resizeWithSharpWorker(
+async function resizeWithSharpWorker(
   buffer: Buffer,
   inputMediaType: string,
+  signal?: AbortSignal,
 ): Promise<ResizeResult> {
-  return new Promise((resolve, reject) => {
-    const workerPath = resolveImageWorkerPath();
-    const child = spawn(process.execPath, [workerPath, inputMediaType], {
+  const stdout = await runBoundedChild(
+    process.execPath,
+    [await resolveImageWorkerPath(), inputMediaType],
+    {
       env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
-      shell: false,
-      stdio: ["pipe", "pipe", "pipe"],
-      windowsHide: true,
-    });
-    const stdoutChunks: Buffer[] = [];
-    const stderrChunks: Buffer[] = [];
-    let processError: Error | null = null;
-    let stdinError: Error | null = null;
-
-    child.stdout.on("data", (chunk: Buffer) => {
-      stdoutChunks.push(chunk);
-    });
-    child.stderr.on("data", (chunk: Buffer) => {
-      stderrChunks.push(chunk);
-    });
-    child.stdin.on("error", (error) => {
-      stdinError = error;
-    });
-    child.on("error", (error) => {
-      processError = error;
-    });
-    child.on("close", (exitCode, signal) => {
-      const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
-      if (processError) {
-        reject(
-          new Error(`Failed to launch image worker: ${processError.message}`),
-        );
-        return;
-      }
-      if (exitCode !== 0) {
-        const reason = stderr
-          ? stderr
-          : `Image worker exited ${signal ? `from signal ${signal}` : `with code ${String(exitCode)}`}`;
-        reject(new Error(reason));
-        return;
-      }
-      if (stdinError) {
-        reject(
-          new Error(`Failed to send image to worker: ${stdinError.message}`),
-        );
-        return;
-      }
-
-      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
-      try {
-        resolve(JSON.parse(stdout) as ResizeResult);
-      } catch {
-        reject(new Error("Image worker returned an invalid response"));
-      }
-    });
-
-    child.stdin.end(buffer);
-  });
+      timeoutMs: 30_000,
+      maxBuffer: MAX_IMAGE_BYTES + 64 * 1024,
+      input: buffer,
+      signal,
+    },
+  );
+  try {
+    return JSON.parse(stdout.toString()) as ResizeResult;
+  } catch {
+    throw new Error("Image worker returned an invalid response");
+  }
 }
 
 async function resizeWithConfiguredBackend(
   buffer: Buffer,
   inputMediaType: string,
+  signal?: AbortSignal,
 ): Promise<ResizeResult> {
   if (useMagick) {
     const { resizeImageIfNeeded: magickResizeImageIfNeeded } = await import(
       "@/utils/image-resize.magick.js"
     );
-    return await magickResizeImageIfNeeded(buffer, inputMediaType);
+    return await magickResizeImageIfNeeded(buffer, inputMediaType, signal);
   }
-  return await resizeWithSharpWorker(buffer, inputMediaType);
+  return await resizeWithSharpWorker(buffer, inputMediaType, signal);
 }
 
 export async function resizeImageIfNeeded(
   buffer: Buffer,
   inputMediaType: string,
+  signal?: AbortSignal,
 ): Promise<ResizeResult> {
   if (process.platform === "darwin" && isHeicMediaType(inputMediaType)) {
     try {
       const { convertHeicToJpegWithSips } = await import(
         "@/utils/image-resize.sips.js"
       );
-      const convertedBuffer = await convertHeicToJpegWithSips(buffer);
-      return await resizeWithConfiguredBackend(convertedBuffer, "image/jpeg");
-    } catch {}
+      const convertedBuffer = await convertHeicToJpegWithSips(buffer, signal);
+      return await resizeWithConfiguredBackend(
+        convertedBuffer,
+        "image/jpeg",
+        signal,
+      );
+    } catch {
+      signal?.throwIfAborted();
+    }
   }
 
-  return await resizeWithConfiguredBackend(buffer, inputMediaType);
+  return await resizeWithConfiguredBackend(buffer, inputMediaType, signal);
 }

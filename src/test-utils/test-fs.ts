@@ -55,3 +55,22 @@ export async function removeTestDir(path: string): Promise<void> {
     });
   } catch {}
 }
+
+export async function removeTestDirWithLockRetry(path: string): Promise<void> {
+  const deadline = Date.now() + 5_000;
+  for (;;) {
+    try {
+      await rm(path, { recursive: true, force: true });
+      return;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if (
+        Date.now() >= deadline ||
+        (code !== "EBUSY" && code !== "EPERM" && code !== "ENOTEMPTY")
+      ) {
+        throw error;
+      }
+      await Bun.sleep(100);
+    }
+  }
+}

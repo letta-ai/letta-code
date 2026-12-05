@@ -1,5 +1,6 @@
 import { resolve, win32 } from "node:path";
 import { minimatch } from "minimatch";
+import { subagentToolName } from "@/utils/subagent-tool-names";
 import { canonicalToolName } from "./canonical";
 import {
   extractPrimaryShellCommand,
@@ -16,7 +17,7 @@ export interface MatcherOptions {
 
 function toolForMatch(toolName: string, options?: MatcherOptions): string {
   return options?.canonicalizeToolNames === false
-    ? toolName
+    ? (subagentToolName(toolName) ?? toolName)
     : canonicalToolName(toolName);
 }
 

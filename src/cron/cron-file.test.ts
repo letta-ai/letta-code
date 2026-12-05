@@ -29,7 +29,7 @@ import {
   updateTask,
   verifySchedulerLease,
   withLock,
-} from "@/cron/cron-file";
+} from "@/cron/cron-file.test-helpers";
 import { __testOverridePidReuseProbe } from "@/cron/process-identity";
 
 const TEST_DIR = path.join(import.meta.dir, "__cron_test_tmp__");

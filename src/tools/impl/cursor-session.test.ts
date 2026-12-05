@@ -11,6 +11,8 @@ import {
   parseExternalCodingAgentId,
 } from "./external-coding-agent";
 
+import { persistNativeSessionOwner } from "./native-session-owner";
+
 const options = {
   parentAgentId: "agent-cursor-test",
   cwd: tmpdir(),
@@ -128,3 +130,19 @@ test("Cursor model discovery fails closed on missing keys, API errors, and bad c
     },
   );
 }, 60_000);
+
+test("Cursor rejects direct resume and messaging by another agent", async () => {
+  const sessionId = randomUUID();
+  persistNativeSessionOwner("cursor", sessionId, {
+    agentId: "agent-owner",
+    conversationId: "conv-owner",
+  });
+  const env = { CURSOR_API_KEY: "test-not-a-key" };
+  const error = "Cursor session does not belong to this agent";
+  expect(
+    await runCursorTurn({ ...options, resumeSessionId: sessionId }, env),
+  ).toMatchObject({ success: false, error });
+  await expect(
+    sendCursorMessage({ ...options, sessionId }, env),
+  ).rejects.toThrow(error);
+});

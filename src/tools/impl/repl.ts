@@ -1,4 +1,4 @@
-import { rmSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { getConversationId, getCurrentAgentId } from "@/agent/context";
 import { INTERRUPTED_BY_USER } from "@/constants";
 import { createSdkSpawnerHandle } from "@/tools/impl/workflow";
@@ -183,6 +183,7 @@ export async function repl(args: ReplArgs) {
     scope = await createScriptToolScope(
       await resolveScriptParentAgentId(args),
       controller.signal,
+      { disableAutoBackground: true },
     );
   } catch (error) {
     signal?.removeEventListener("abort", forwardAbort);
@@ -303,7 +304,7 @@ export async function repl(args: ReplArgs) {
     signal?.removeEventListener("abort", forwardAbort);
     if (first !== "yield") {
       backgroundProcesses.delete(taskId);
-      rmSync(outputFile, { force: true });
+      await rm(outputFile, { force: true });
       if (first.ok) return { content: first.text, status: "success" };
       return {
         content: signal?.aborted ? INTERRUPTED_BY_USER : first.error,
