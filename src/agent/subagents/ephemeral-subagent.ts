@@ -107,7 +107,6 @@ export async function lookupDetachedConversationParent(
   )?.agentId;
 }
 
-/** Recover the parent address, including the conversation on newer servers. */
 export async function lookupDetachedConversationParentAddress(
   conversationId: string,
   backend: DetachedConversationLookup,
