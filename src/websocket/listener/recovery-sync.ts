@@ -240,6 +240,7 @@ export async function recoverApprovalStateForSync(
     allApprovals: pendingApprovals,
     durableInputIdentities: recorded?.durableInputIdentities,
     terminalConsumerIds: recorded?.terminalConsumerIds,
+    routingContexts: recorded?.routingContexts,
     interruptedRevision: recorded?.revision,
     recoveryLineageId: recorded?.recoveryClaimCompletion?.lineageId,
     recoveryRevisionToken: recoverySnapshot?.revisionToken,

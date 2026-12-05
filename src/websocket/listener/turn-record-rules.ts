@@ -34,6 +34,7 @@ export type RecoveryLineageSnapshotWrite = {
       | "actingUserId"
       | "durableInputIdentities"
       | "terminalConsumerIds"
+      | "routingContexts"
       | "teleport"
     >
   >;
@@ -102,6 +103,7 @@ function initialSidecar(
     actingUserId: marker.effectActingUserId ?? undefined,
     durableInputIdentities: [...(marker.effectInputIdentities ?? [])],
     terminalConsumerIds: [...(marker.effectTerminalConsumerIds ?? [])],
+    routingContexts: marker.effectRoutingContexts,
     teleport: marker.effectTeleport,
   };
 }
@@ -136,6 +138,7 @@ function retireSidecar(
           actingUserId: current.actingUserId,
           durableInputIdentities: current.durableInputIdentities,
           terminalConsumerIds: current.terminalConsumerIds,
+          routingContexts: current.routingContexts,
           teleport: current.teleport,
         });
   const retired: RecoveryLineageSidecar = {
@@ -290,6 +293,7 @@ export function recoveryView(
       ? [...effect.terminalConsumerIds]
       : undefined,
     teleport: effect.teleport,
+    routingContexts: effect.routingContexts,
     recoveryClaimCompletion: {
       ...marker,
       state: effect.state === "pending" ? "pending" : "running",
@@ -593,6 +597,9 @@ export function writeRecoveryLineageSnapshot(
       ? {
           terminalConsumerIds: [...params.update.terminalConsumerIds],
         }
+      : {}),
+    ...(Object.hasOwn(params.update, "routingContexts")
+      ? { routingContexts: params.update.routingContexts }
       : {}),
     ...(Object.hasOwn(params.update, "teleport")
       ? { teleport: params.update.teleport }

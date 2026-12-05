@@ -96,6 +96,8 @@ export type SyncReplayOptions = {
 };
 
 export interface IncomingMessage {
+  routingContext?: Record<string, unknown>;
+  routingContexts?: import("@/types/external-tool-protocol").InputRoutingContext[];
   cronOccurrenceIds?: string[];
   receivedAt?: number;
   type: "message";
@@ -195,6 +197,7 @@ export type PendingApprovalResolver = {
 };
 
 export type RecoveredApprovalState = {
+  routingContexts?: import("@/types/external-tool-protocol").InputRoutingContext[];
   agentId: string;
   conversationId: string;
   actingUserId?: string;
@@ -237,6 +240,7 @@ export type DurablePreparedInputTerminal = {
   scope: { agentId: string | null; conversationId: string };
   message: {
     type: "turn_finished";
+    routing_contexts?: import("@/types/external-tool-protocol").InputRoutingContext[];
     turn_id: string;
     stop_reason: StopReasonType;
     terminal_consumer_ids?: string[];
@@ -346,6 +350,8 @@ export type ListenerClientReplacement = Readonly<{
 }>;
 
 export type ConversationRuntime = {
+  applyingInputSettings?: Promise<void>;
+  inputRuntimeSettings?: import("@/types/input-create-message").InputRuntimeSettings;
   listener: ListenerRuntime;
   key: string;
   agentId: string | null;
@@ -415,6 +421,7 @@ export type ListenerMessageRouting =
     };
 
 export type ListenerConnectionState = {
+  cloudRelay?: boolean;
   id: ListenerConnectionId;
   ordinal: number;
   startupOwner: StartupIngressOwner;

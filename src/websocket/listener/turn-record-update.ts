@@ -46,6 +46,9 @@ export function inheritRecoveryCompletion(
           effectActingUserId: Object.hasOwn(update, "actingUserId")
             ? (update.actingUserId ?? null)
             : previous.recoveryClaimCompletion.effectActingUserId,
+          effectRoutingContexts: Object.hasOwn(update, "routingContexts")
+            ? update.routingContexts
+            : previous.recoveryClaimCompletion.effectRoutingContexts,
           effectTerminalConsumerIds:
             update.terminalConsumerIds ??
             previous.recoveryClaimCompletion.effectTerminalConsumerIds,
@@ -93,6 +96,9 @@ export function inheritRecoveryCompletion(
             previous.recoveryClaimCompletion.effectUnstartedToolCallIds ??
             previous.unstartedToolCallIds ??
             [],
+          effectRoutingContexts:
+            previous.recoveryClaimCompletion.effectRoutingContexts ??
+            previous.routingContexts,
           effectTerminalConsumerIds:
             previous.recoveryClaimCompletion.effectTerminalConsumerIds ??
             previous.terminalConsumerIds ??

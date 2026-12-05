@@ -23,6 +23,7 @@ export interface AppServerInfoResponseMessage {
     subagent_message?: boolean;
     subagent_message_persist_status?: boolean;
     runtime_workspace_sandbox?: boolean;
+    input_external_tools?: boolean;
     runtime_external_tools_update?: boolean;
     runtime_tool_policy?: boolean;
     runtime_tool_policy_foreground_yield?: boolean;
@@ -76,6 +77,8 @@ export function isAppServerInfoResponseMessage(
       typeof capabilityRecord.subagent_message_persist_status === "boolean") &&
     (capabilityRecord.runtime_workspace_sandbox === undefined ||
       typeof capabilityRecord.runtime_workspace_sandbox === "boolean") &&
+    (capabilityRecord.input_external_tools === undefined ||
+      typeof capabilityRecord.input_external_tools === "boolean") &&
     (capabilityRecord.runtime_external_tools_update === undefined ||
       typeof capabilityRecord.runtime_external_tools_update === "boolean") &&
     (capabilityRecord.structured_outputs === undefined ||

@@ -59,6 +59,7 @@ export async function switchConversationWorkingDirectory(params: {
   statusRuntime?: ConversationRuntime | ListenerRuntime;
   statusSocket?: ListenerTransport;
   updateCurrentRuntimeContext?: boolean;
+  assertTurnOwner?: () => void;
 }): Promise<void> {
   const { runtime, workingDirectory } = params;
   const agentId = normalizeCwdAgentId(params.agentId);
@@ -74,6 +75,7 @@ export async function switchConversationWorkingDirectory(params: {
 
   await loadSettingsForWorkingDirectory(workingDirectory);
 
+  params.assertTurnOwner?.();
   if (workingDirectoryChanged) {
     setConversationWorkingDirectory(
       runtime,

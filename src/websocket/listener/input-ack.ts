@@ -33,6 +33,7 @@ type InputAckFrame = Pick<
   | "terminal_consumer_id"
 > & {
   runtime: unknown;
+  payload?: InputCommand["payload"];
 };
 
 export const MCP_ORIGINATOR_DENIED_PERMANENT_ABORT_REASON =
@@ -72,11 +73,20 @@ export function acknowledgeInputFrame(
     });
   }
   if (!frame.request_id) return;
+  const payload = frame.payload;
+  const context = payload?.kind === "create_message" && payload.routing_context;
   const write = () => {
     send(
       socket,
       {
         type: "input_accepted",
+        routing_contexts: context
+          ? payload.messages.flatMap(({ client_message_id }) =>
+              client_message_id
+                ? [{ client_message_id, routing_context: context }]
+                : [],
+            )
+          : [],
         request_id: frame.request_id,
         runtime: frame.runtime,
         accepted,
