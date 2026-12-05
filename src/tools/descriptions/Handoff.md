@@ -1,6 +1,6 @@
 # Handoff
 
-Give a self-contained task to an external coding harness. State the goal, the context and paths the worker needs, and how to verify completion. Use Agent for parallel Letta Code work on this computer.
+Hand off a task to a subagent running on this or a remote machine. The subagent inherits your secrets and MCP tools. Use Agent for parallel Letta Code work on this computer.
 
 Use SendAgentMessage with the Agent ID from the launch receipt to steer or continue the worker. Continue your own work until notified, then relay the result. Report pending work as still running.
 
