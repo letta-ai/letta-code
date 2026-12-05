@@ -74,7 +74,11 @@ export async function startCloudPullRequestWatch(args: Args, deps: Deps = {}) {
   if (typeof args.url !== "string") throw new Error("WatchPR url is required");
   const ref = parseGitHubPullRequestUrl(args.url);
   const note = args.note?.trim();
-  let created: { id: string; initial_snapshot?: CloudPullRequestSnapshot };
+  let created: {
+    id: string;
+    initial_snapshot?: CloudPullRequestSnapshot;
+    evicted?: { monitor_id: string; target: string }[];
+  };
   try {
     created = await request<typeof created>(
       "POST",
@@ -114,11 +118,18 @@ export async function startCloudPullRequestWatch(args: Args, deps: Deps = {}) {
   const currentState = initial
     ? `Current state:\n${describeGitHubPullRequestSnapshot(initial)}`
     : "The current PR state will arrive with the first event.";
+  const evictionNotice =
+    created.evicted
+      ?.map(
+        ({ monitor_id, target }) =>
+          `\nEvicted quiet monitor ${monitor_id} (${target}) to make room for this watch. At the watch limit, re-arming it may evict another monitor.`,
+      )
+      .join("") ?? "";
   return {
     content: [
       {
         type: "text" as const,
-        text: `WatchPR started (task ${created.id}). You will be notified on PR events. It stops when the PR merges/closes, on TaskStop, or at its timeout. Keep working — do not poll or sleep.\n\n${currentState}`,
+        text: `WatchPR started (task ${created.id}). You will be notified on PR events. It stops when the PR merges/closes, on TaskStop, or at its timeout. Keep working — do not poll or sleep.\n\n${currentState}${evictionNotice}`,
       },
     ],
     taskId: created.id,
