@@ -22,6 +22,7 @@ import type {
 export interface SdkSpawnerConfig {
   parentAgentId: string;
   model: string;
+  parentModelHandle?: string | null;
   resolveModel?: (identifier: string) => string | null;
   allowedTools?: string[];
   parentToolNames?: string[];
@@ -333,11 +334,13 @@ async function buildWorkerModelSettings(
   options: AgentCallOptions,
   model: string,
   config: SdkSpawnerConfig,
+  parentSettings: SdkSpawnerConfig["parentModelSettings"],
 ): Promise<Record<string, unknown>> {
-  const inherited =
-    !options.model && model === config.model
-      ? config.parentModelSettings
-      : undefined;
+  const inherited: Record<string, unknown> | undefined = options.model
+    ? parentSettings?.max_output_tokens !== undefined
+      ? { max_output_tokens: parentSettings.max_output_tokens }
+      : undefined
+    : parentSettings;
   if (!options.effort) return inherited ?? {};
 
   if (config.localModelCatalog) {
@@ -381,6 +384,7 @@ function buildQueryOptions(
   config: SdkSpawnerConfig,
   callIndex: number,
   modelSettings: Record<string, unknown>,
+  inheritParent: boolean,
 ): Record<string, unknown> {
   const system = [
     SUBAGENT_PREAMBLE,
@@ -446,7 +450,7 @@ function buildQueryOptions(
     ...(config.cwd ? { cwd: config.cwd } : {}),
     disableMemoryGuard: true,
     ...(Object.keys(modelSettings).length > 0 ? { modelSettings } : {}),
-    ...(!options.model && config.parentContextWindowLimit !== undefined
+    ...(inheritParent && config.parentContextWindowLimit !== undefined
       ? { contextWindowLimit: config.parentContextWindowLimit }
       : {}),
   };
@@ -556,10 +560,16 @@ export function createSdkSpawner(
         error: `Unknown skill(s): ${missingSkills.join(", ")}.`,
       };
     }
+    const parentModel =
+      config.parentModelHandle === undefined
+        ? config.model
+        : config.parentModelHandle;
+    const inheritParent = !resumeId && model === parentModel;
     const modelSettings = await buildWorkerModelSettings(
       options,
       model,
       config,
+      inheritParent ? config.parentModelSettings : undefined,
     );
     const budgetSignal = hooks?.budgetSignal;
     if (signal.aborted || budgetSignal?.aborted) {
@@ -592,6 +602,7 @@ export function createSdkSpawner(
             config,
             request.callIndex,
             modelSettings,
+            inheritParent,
           ),
           ...(resumeId ? { conversationId: resumeId } : {}),
         },
