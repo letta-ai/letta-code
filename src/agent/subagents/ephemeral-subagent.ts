@@ -102,7 +102,23 @@ export async function lookupDetachedConversationParent(
   conversationId: string,
   backend: DetachedConversationLookup,
 ): Promise<string | undefined> {
-  const conversation = await backend.retrieveConversation(conversationId);
+  return (
+    await lookupDetachedConversationParentAddress(conversationId, backend)
+  )?.agentId;
+}
+
+export async function lookupDetachedConversationParentAddress(
+  conversationId: string,
+  backend: DetachedConversationLookup,
+): Promise<{ agentId: string; conversationId?: string } | undefined> {
+  return readDetachedConversationParentAddress(
+    await backend.retrieveConversation(conversationId),
+  );
+}
+
+export function readDetachedConversationParentAddress(
+  conversation: object,
+): { agentId: string; conversationId?: string } | undefined {
   if (
     Reflect.get(conversation, "agent_id") !== null ||
     Reflect.get(conversation, "is_subagent") !== true
@@ -110,5 +126,15 @@ export async function lookupDetachedConversationParent(
     return undefined;
   }
   const parentId = Reflect.get(conversation, "parent_agent_id");
-  return typeof parentId === "string" && parentId ? parentId : undefined;
+  if (typeof parentId !== "string" || !parentId) return undefined;
+  const parentConversationId = Reflect.get(
+    conversation,
+    "parent_conversation_id",
+  );
+  return {
+    agentId: parentId,
+    ...(typeof parentConversationId === "string" && parentConversationId
+      ? { conversationId: parentConversationId }
+      : {}),
+  };
 }

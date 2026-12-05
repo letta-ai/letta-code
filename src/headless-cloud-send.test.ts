@@ -6,6 +6,8 @@ import type {
 } from "@/backend/api/conversation-enqueue";
 import { ApiRequestError } from "@/backend/api/request";
 import { parseCliArgs } from "@/cli/args";
+import { runWithRuntimeContext } from "@/runtime-context";
+import { send_agent_message } from "@/tools/impl/send-agent-message";
 import {
   shouldEnqueueCloudSend,
   tryCloudHeadlessSend,
@@ -418,5 +420,53 @@ test.each(["text", "json", "stream-json"])(
       },
       { type: "text", text: "hi" },
     ]);
+  },
+);
+
+test.each(["conv-parent", undefined])(
+  "an ephemeral child replies to its persisted parent conversation: %s",
+  async (parentConversationId) => {
+    const f = fixture();
+    const conversationId = "conv-child";
+    f.backend.retrieveConversation = async () =>
+      ({
+        id: conversationId,
+        agent_id: null,
+        is_subagent: true,
+        parent_agent_id: "agent-parent",
+        ...(parentConversationId && {
+          parent_conversation_id: parentConversationId,
+        }),
+      }) as unknown as Awaited<ReturnType<Backend["retrieveConversation"]>>;
+    const result = await runWithRuntimeContext(
+      {
+        agentId: conversationId,
+        conversationId,
+        executionSettings: {
+          allowed_tools: [],
+          disallowed_tools: [],
+          disable_memory_guard: false,
+        },
+      },
+      () =>
+        send_agent_message(
+          { message: "reply" },
+          { backend: f.backend, enqueue: f.deps.enqueue },
+        ),
+    );
+    if (parentConversationId) {
+      expect(result.status).toBe("success");
+      expect(f.submissions).toHaveLength(1);
+      expect(f.submissions[0]).toMatchObject({
+        agentId: "agent-parent",
+        conversationId: parentConversationId,
+      });
+    } else {
+      expect(result.status).toBe("error");
+      expect(result.content).toContain(
+        "Cannot recover the parent conversation",
+      );
+      expect(f.submissions).toHaveLength(0);
+    }
   },
 );
