@@ -123,6 +123,7 @@ export async function startChannelGatewaySupervisor(
   let restartAttempts = 0;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
   let stableTimer: ReturnType<typeof setTimeout> | null = null;
+  let clearActiveReadyTimeouts: (() => void) | null = null;
   let resolveInitialReady: (() => void) | null = null;
   let rejectInitialReady: ((error: Error) => void) | null = null;
   const pendingCommands = new Map<
@@ -183,11 +184,11 @@ export async function startChannelGatewaySupervisor(
       maxRestartAttempts: restartPolicy.maxAttempts,
       delayMs,
     });
+    if (stopping) return;
     restartTimer = setTimeout(() => {
       restartTimer = null;
       launch();
     }, delayMs);
-    restartTimer.unref?.();
   }
 
   function launch(): void {
@@ -212,22 +213,25 @@ export async function startChannelGatewaySupervisor(
       readyTimeout = null;
       if (readyForceKillTimeout) clearTimeout(readyForceKillTimeout);
       readyForceKillTimeout = null;
+      if (clearActiveReadyTimeouts === clearReadyTimeouts) {
+        clearActiveReadyTimeouts = null;
+      }
     }
 
     if (initialReadyCompleted) {
+      clearActiveReadyTimeouts = clearReadyTimeouts;
       readyTimeout = setTimeout(() => {
         if (generationReady || terminationHandled) return;
         forcedTerminationError = new Error(
           `ChannelGateway restart attempt ${launchedRestartAttempt} timed out waiting for ready`,
         );
         terminateChild(launchedChild, "SIGTERM");
+        if (stopping || generationReady || terminationHandled) return;
         readyForceKillTimeout = setTimeout(() => {
           if (generationReady || terminationHandled) return;
           terminateChild(launchedChild, "SIGKILL");
         }, restartPolicy.shutdownTimeoutMs);
-        readyForceKillTimeout.unref?.();
       }, restartPolicy.readyTimeoutMs);
-      readyTimeout.unref?.();
     }
 
     const handleTermination = (
@@ -414,6 +418,7 @@ export async function startChannelGatewaySupervisor(
       stopping = true;
       if (restartTimer) clearTimeout(restartTimer);
       restartTimer = null;
+      clearActiveReadyTimeouts?.();
       clearStableTimer();
       const activeChild = child;
       child = null;
