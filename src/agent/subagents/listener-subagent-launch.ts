@@ -11,6 +11,7 @@ import { cliPermissions } from "@/permissions/cli-permissions-instance";
 import { sessionPermissions } from "@/permissions/session";
 import { getRuntimeContext, runWithRuntimeContext } from "@/runtime-context";
 import { subagentExecutionSettings } from "@/runtime-execution-settings";
+import { agentFileContent, validateAgentFiles } from "@/tools/impl/agent-files";
 import { SUBAGENT_NAME_ENV } from "@/utils/subagent-launch-marker";
 import type { SubagentSandboxProfile } from ".";
 import {
@@ -55,6 +56,7 @@ export async function launchSameComputerListenerSubagent(
     cwd: string;
     env: NodeJS.ProcessEnv;
     prompt: string;
+    filePaths?: string[];
     clientMessageId?: string;
     signal?: AbortSignal;
   },
@@ -226,12 +228,12 @@ export async function launchSameComputerListenerSubagent(
         skillSources: resolveSkillSourcesSelection({
           noSkills: fresh && (type === "reflection" || type === "memory"),
         }),
-        content: [
-          buildHeadlessSenderReminder(true, undefined, env),
-          options.prompt,
-        ]
-          .filter(Boolean)
-          .map((text) => ({ type: "text" as const, text })),
+        content: await agentFileContent(
+          [buildHeadlessSenderReminder(true, undefined, env), options.prompt]
+            .filter(Boolean)
+            .map((text) => ({ type: "text" as const, text })),
+          await validateAgentFiles(options.filePaths),
+        ),
         signal: options.signal,
         clientMessageId: options.clientMessageId,
         noWait: true,

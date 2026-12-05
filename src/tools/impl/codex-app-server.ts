@@ -106,6 +106,7 @@ interface CodexSession {
 export interface CodexTurnOptions
   extends CodexTurnLifecycleOptions,
     Pick<ExternalWorkerListeners, "onToolResult" | "onReasoning"> {
+  imagePaths?: string[];
   prompt: string;
   cwd: string;
   skillRoots?: string[];
@@ -606,7 +607,12 @@ interface TurnAttempt {
 
 type TurnListenerOptions = Pick<
   CodexTurnOptions,
-  "onToolCall" | "onText" | "onToolResult" | "onReasoning" | "reasoningEffort"
+  | "onToolCall"
+  | "onText"
+  | "onToolResult"
+  | "onReasoning"
+  | "reasoningEffort"
+  | "imagePaths"
 >;
 
 type TurnListeners = TurnListenerOptions & {
@@ -626,7 +632,7 @@ async function startTurnAttempt(
   clearIdleSessionCleanup(session);
   const response = await session.client.request("turn/start", {
     threadId: session.threadId,
-    input: textInput(prompt),
+    input: textInput(prompt, listeners.imagePaths),
     effort: listeners.reasoningEffort,
     cwd: session.cwd,
     approvalPolicy: "never",
@@ -886,7 +892,7 @@ export async function sendCodexMessage(
             await session.client.request("turn/steer", {
               threadId: session.threadId,
               expectedTurnId: activeTurnId,
-              input: textInput(options.prompt),
+              input: textInput(options.prompt, options.imagePaths),
             });
             if (session.activeWaiter?.turnId === activeTurnId) {
               session.activeWaiter.steered = true;
