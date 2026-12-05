@@ -9,7 +9,7 @@ Generate images via Letta's hosted endpoint `POST /v1/images/generations`. The A
 usually returns base64 image bytes, but some providers return signed image URLs;
 save either form to a local image file before replying.
 
-If the ask names a real thing (a product, place, meme, emoji or person), look up what it actually looks like before drawing it. If the real image is all they asked for, post it (slackmojis.com for Slack emoji); otherwise pass it to the generator as a reference so the thing looks right in the new image. A name you don't recognize may be newer than you know, so search it rather than guessing from the words.
+If the ask names a real thing (a product, place, meme, emoji or person), look up what it actually looks like before drawing it; for a brand's logo, use its official file, checking brand files in memory and repos before the web. If the real image is all they asked for, post it (slackmojis.com for Slack emoji); otherwise pass it to the generator as a reference so the thing looks right in the new image. A name you don't recognize may be newer than you know, so search it rather than guessing from the words.
 
 ## Example
 
@@ -194,7 +194,10 @@ and refine one thing at a time.
 10. **Give each reference image a role by number**: "image 1 is the scene,
     image 2 is the dog; put the dog on the sofa in image 1, keep everything else
     unchanged". For style references, say which part to borrow (palette,
-    texture, medium) and describe the new subject separately.
+    texture, medium) and describe the new subject separately. If a reference
+    (logo, mark, icon, product) should keep its original features, say so
+    explicitly (for example: exact shapes, proportions, colors, and sharp
+    edges).
 11. **Iterate deliberately.** Feed the previous output back as the next
     `input_images[0]`, ask for one change, and restate the critical constraints.
     For a recurring character, generate a character reference first, then reuse
