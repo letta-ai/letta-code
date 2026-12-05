@@ -782,7 +782,7 @@ async function connectWithRetry(
     abortStartupIngress();
     if (
       !shouldHandleControlSocketClose(runtime, socket, opts.connectionId) &&
-      !shouldRecoverOrphanedControlClose(runtime)
+      !shouldRecoverOrphanedControlClose(runtime, opts.connectionId)
     ) {
       return;
     }

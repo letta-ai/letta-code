@@ -5,6 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import { getCurrentAgentId } from "@/agent/context";
 import { detectMemoryFormat } from "@/agent/memory-format";
 import { getActiveMemoryDirectory } from "@/agent/memory-runtime";
+import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { parseFrontmatter } from "@/utils/frontmatter";
 import { isMemoryUnavailable } from "@/utils/memory-access";
 import { latestMemoryMtime, memoryEditTimes } from "./memory-last-edited";
@@ -33,6 +34,7 @@ export function resolveMemoryToolDirectory(
 
 const MAX_FILE_BYTES = 10 * 1024 ** 2;
 const PREVIEW_BYTES = LIMITS.READ_OUTPUT_CHARS * 4;
+export const MEMORY_STALENESS_REMINDER = `\n\n${SYSTEM_REMINDER_OPEN}\nMemory notes can go stale. Before acting on or repeating a claim from memory (for example, a claim about how code behaves, or a linked GitHub issue, PR, or Linear ticket), verify it against the current code, ticket, or live state.\n${SYSTEM_REMINDER_CLOSE}`;
 
 async function readPreview(root: string, path: string, relPath?: string) {
   const target = await realpath(path);
@@ -290,7 +292,7 @@ async function renderFile(
 ): Promise<string> {
   const { content, clipped } = await readPreview(root, fullPath, relPath);
   const open = `<memory_content path="${escapeXmlText(relPath).replace(/"/g, "&quot;")}"${descriptionAttr(description(content))}>`;
-  const close = "</memory_content>";
+  const close = `</memory_content>${MEMORY_STALENESS_REMINDER}`;
   return `${open}\n${clampContent(content, fullPath, LIMITS.READ_OUTPUT_CHARS - open.length - close.length - 2, clipped)}\n${close}`;
 }
 
