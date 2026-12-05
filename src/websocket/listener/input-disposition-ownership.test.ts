@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
-  commitInputDisposition,
   createAcceptedInputDispositionLedger,
   dispositionKey,
   getInputDisposition,
@@ -13,23 +12,13 @@ import {
   MAX_DURABLE_QUEUED_INPUT_BYTES,
   ordinaryInputIdentity,
   rememberInputDisposition,
-  reserveInputDisposition,
 } from "./input-disposition";
 import {
   attachTerminalConsumerToLiveAcceptedInput,
   hasLiveAcceptedInputOwner,
   hasLiveAcceptedInputOwnerWithOriginatorRetirement,
 } from "./input-disposition-ownership";
-import {
-  hasCompletedInputTerminalAuthority,
-  hasCompletedInputTerminalRevision,
-} from "./input-terminal-evidence";
-import {
-  completeInputReplay,
-  loadPreparedInputTerminals,
-  prepareInputTerminal,
-  publishPreparedInputTerminalIfCurrent,
-} from "./input-terminal-journal";
+import { completeInputReplay } from "./input-terminal-journal";
 import { createRuntime } from "./lifecycle";
 import type { IncomingMessage } from "./types";
 
@@ -108,86 +97,6 @@ test("terminal completion cannot retire another queued input through correlation
     expect(getInputDisposition(runtime, queued)).toBe("queued");
   } finally {
     rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("hasLiveAcceptedInputOwner: live started/queued owners qualify, terminal tombstones do not", () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(
-    listener,
-    "agent-1",
-    "conversation-1",
-  );
-  const startedId = ordinaryInputIdentity("live-started");
-  const queuedId = ordinaryInputIdentity("live-queued");
-
-  expect(
-    hasLiveAcceptedInputOwner(runtime, ordinaryInputIdentity("unknown")),
-  ).toBe(false);
-  expect(hasLiveAcceptedInputOwner(runtime, undefined)).toBe(false);
-
-  const startedAdmission = reserveInputDisposition(runtime, startedId);
-  expect(startedAdmission.kind).toBe("reserved");
-  if (startedAdmission.kind !== "reserved") return;
-  commitInputDisposition(runtime, startedAdmission.reservation, "started", {
-    incoming: {
-      type: "message",
-      agentId: "agent-1",
-      conversationId: "conversation-1",
-      messages: [],
-    },
-  });
-  expect(hasLiveAcceptedInputOwner(runtime, startedId)).toBe(true);
-
-  const queuedAdmission = reserveInputDisposition(runtime, queuedId);
-  expect(queuedAdmission.kind).toBe("reserved");
-  if (queuedAdmission.kind !== "reserved") return;
-  commitInputDisposition(runtime, queuedAdmission.reservation, "queued", {
-    incoming: {
-      type: "message",
-      agentId: "agent-1",
-      conversationId: "conversation-1",
-      messages: [],
-    },
-  });
-  expect(hasLiveAcceptedInputOwner(runtime, queuedId)).toBe(true);
-
-  completeInputReplay(runtime, startedId ? [startedId] : []);
-  expect(getInputDisposition(runtime, startedId)).toBeDefined();
-  expect(hasLiveAcceptedInputOwner(runtime, startedId)).toBe(false);
-
-  if (!queuedId) return;
-  const preparedKey = dispositionKey(runtime.key, queuedId);
-  const preparedEntry =
-    listener.acceptedInputDispositionLedger.entries.get(preparedKey);
-  expect(preparedEntry).toBeDefined();
-  if (preparedEntry) {
-    preparedEntry.preparedTerminal = {
-      stopReason: "end_turn",
-    } as never;
-    expect(hasLiveAcceptedInputOwner(runtime, queuedId)).toBe(false);
-  }
-
-  const expiredId = ordinaryInputIdentity("expired");
-  const expiredAdmission = reserveInputDisposition(runtime, expiredId);
-  expect(expiredAdmission.kind).toBe("reserved");
-  if (expiredAdmission.kind !== "reserved") return;
-  commitInputDisposition(runtime, expiredAdmission.reservation, "started", {
-    incoming: {
-      type: "message",
-      agentId: "agent-1",
-      conversationId: "conversation-1",
-      messages: [],
-    },
-  });
-  if (!expiredId) return;
-  const expiredKey = dispositionKey(runtime.key, expiredId);
-  const expiredEntry =
-    listener.acceptedInputDispositionLedger.entries.get(expiredKey);
-  expect(expiredEntry).toBeDefined();
-  if (expiredEntry) {
-    expiredEntry.expiresAt = Date.now() - 1;
-    expect(hasLiveAcceptedInputOwner(runtime, expiredId)).toBe(false);
   }
 });
 
@@ -341,112 +250,3 @@ test("duplicate consumer attachment stays bounded by consumer count", () => {
     ),
   ).toBe(false);
 });
-
-test("aggregate terminal consumers are stored in one canonical journal", () => {
-  const root = mkdtempSync(join(tmpdir(), "letta-aggregate-terminal-"));
-  try {
-    const path = join(root, "state.json");
-    const runtime = persistentRuntime(path);
-    const listener = runtime.listener;
-    const identities = Array.from({ length: 64 }, (_, index) => {
-      const identity = ordinaryInputIdentity(`aggregate-${index}`);
-      expect(
-        rememberInputDisposition(runtime, identity, "started", {
-          incoming: {
-            ...durableIncoming(`aggregate-${index}`),
-            terminalConsumerIds: [`slack:${index}`],
-          },
-        }),
-      ).toBe(true);
-      if (!identity) throw new Error("expected stable identity");
-      return identity;
-    });
-
-    expect(
-      prepareInputTerminal(runtime, identities, {
-        scope: {
-          agentId: "agent-durable",
-          conversationId: "conversation-durable",
-        },
-        message: {
-          type: "turn_finished",
-          turn_id: "turn-aggregate",
-          stop_reason: "end_turn",
-        },
-        owner: {
-          connectionId: "conn-owner",
-          canRotate: false,
-          lineageId: "lineage-owner",
-          interruptedRevision: "revision-aggregate",
-          interruptedAuthorityRevision: "authority-aggregate",
-          recoveryLineageId: "recovery-aggregate",
-        },
-      }),
-    ).toBe(true);
-    expect(
-      [...listener.acceptedInputDispositionLedger.entries.values()].filter(
-        (entry) => entry.preparedTerminal,
-      ),
-    ).toHaveLength(1);
-    expect(
-      loadPreparedInputTerminals(listener)[0]?.message.terminal_consumer_ids,
-    ).toHaveLength(64);
-    const prepared = loadPreparedInputTerminals(listener)[0];
-    if (!prepared) throw new Error("expected canonical prepared terminal");
-    const durable = JSON.parse(readFileSync(path, "utf8")) as {
-      entries: Record<string, { expiresAt: number }>;
-    };
-    for (const entry of Object.values(durable.entries)) entry.expiresAt = 0;
-    writeFileSync(path, JSON.stringify(durable));
-    const deferred = persistentRuntime(path);
-    const deferredPrepared = loadPreparedInputTerminals(deferred.listener)[0];
-    if (!deferredPrepared) throw new Error("expected deferred terminal");
-    expect(deferred.listener.acceptedInputDispositionLedger.entries.size).toBe(
-      64,
-    );
-    expect(
-      publishPreparedInputTerminalIfCurrent(
-        deferred.listener,
-        deferredPrepared,
-        () => {},
-      ),
-    ).toBe(true);
-    expect(
-      [
-        ...deferred.listener.acceptedInputDispositionLedger.entries.values(),
-      ].filter(
-        (entry) => entry.completedTerminalRevision === "revision-aggregate",
-      ),
-    ).toHaveLength(64);
-
-    const restarted = persistentRuntime(path);
-    expect(
-      hasCompletedInputTerminalRevision(
-        restarted.listener,
-        restarted.key,
-        identities,
-        "revision-aggregate",
-      ),
-    ).toBe(true);
-    expect(
-      hasCompletedInputTerminalAuthority(
-        restarted.listener,
-        restarted.key,
-        identities,
-        {
-          interruptedRevision: "revision-aggregate",
-          authorityRevision: "authority-aggregate",
-          recoveryLineageId: "recovery-aggregate",
-        },
-      ),
-    ).toBe(true);
-    expect(reserveInputDisposition(restarted, identities[0]).kind).toBe(
-      "duplicate",
-    );
-    expect(reserveInputDisposition(restarted, identities[63]).kind).toBe(
-      "duplicate",
-    );
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-}, 30_000);

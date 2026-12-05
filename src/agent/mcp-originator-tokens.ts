@@ -18,6 +18,10 @@ type McpOriginatorTokenEntry = {
 
 const entriesBySuperRunId = new Map<string, McpOriginatorTokenEntry>();
 
+export function mcpOriginatorGeneration(id: string): number | undefined {
+  return entriesBySuperRunId.get(id)?.generation;
+}
+
 export async function getMcpOriginatorToken(
   superRunId: string | null | undefined,
 ): Promise<string | undefined> {

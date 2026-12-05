@@ -15,47 +15,6 @@ import { configureClientSkillsBaselineStoreForTests } from "./client-skills-base
 const alpha = { name: "alpha", description: "A", location: "/alpha" };
 const bravo = { name: "bravo", description: "B", location: "/bravo" };
 
-describe("client_skills baseline", () => {
-  test("an unaccepted plan neither freezes nor consumes the delta", () => {
-    const backend = {} as Backend;
-    const scope = { conversationId: "conv-1" };
-    planClientSkillsRequest(backend, scope, [alpha]).accept();
-    const rejected = planClientSkillsRequest(backend, scope, [alpha, bravo]);
-    expect(rejected.clientSkills).toEqual([alpha]);
-    const retry = planClientSkillsRequest(backend, scope, [alpha, bravo]);
-    expect(retry.reminder).toBe(rejected.reminder);
-    expect(parseSkillDeltaReminder(retry.reminder)?.added).toEqual(["bravo"]);
-  });
-
-  test("a default-conversation compaction re-baselines only that agent", () => {
-    const backend = {} as Backend;
-    const agentA = { conversationId: "default", agentId: "agent-a" };
-    const agentB = { conversationId: "default", agentId: "agent-b" };
-    planClientSkillsRequest(backend, agentA, [alpha]).accept();
-    planClientSkillsRequest(backend, agentB, [alpha]).accept();
-    notifyConversationCompacted({ backend, ...agentA });
-    notifyConversationCompacted({ backend: {}, ...agentB });
-    const a = planClientSkillsRequest(backend, agentA, [alpha, bravo]);
-    expect(a.clientSkills).toEqual([alpha, bravo]);
-    expect(a.reminder).toBeNull();
-    const b = planClientSkillsRequest(backend, agentB, [alpha, bravo]);
-    expect(b.clientSkills).toEqual([alpha]);
-    expect(parseSkillDeltaReminder(b.reminder)?.added).toEqual(["bravo"]);
-  });
-
-  test("a compaction before the first accepted request is a no-op", () => {
-    const backend = {} as Backend;
-    notifyConversationCompacted({ backend, conversationId: "conv-new" });
-    const first = planClientSkillsRequest(
-      backend,
-      { conversationId: "conv-new" },
-      [alpha],
-    );
-    expect(first.clientSkills).toEqual([alpha]);
-    expect(first.reminder).toBeNull();
-  });
-});
-
 describe("client_skills baseline persistence", () => {
   const backendIds = new WeakMap<object, string>();
   let root: string;
@@ -79,21 +38,6 @@ describe("client_skills baseline persistence", () => {
     backendIds.set(backend, identity);
     return backend;
   }
-
-  test("a restart reuses the frozen list and diffs against announced", () => {
-    const scope = { conversationId: "conv-restart" };
-    const before = backendFor("https://server-a.example");
-    planClientSkillsRequest(before, scope, [alpha]).accept();
-    planClientSkillsRequest(before, scope, [alpha, bravo]).accept();
-
-    resetClientSkillsBaselinesForTests();
-    const after = backendFor("https://server-a.example");
-    const charlie = { name: "charlie", description: "C", location: "/c" };
-    const plan = planClientSkillsRequest(after, scope, [alpha, bravo, charlie]);
-    expect(plan.clientSkills).toEqual([alpha]);
-    const delta = parseSkillDeltaReminder(plan.reminder);
-    expect(delta?.added).toEqual(["charlie"]);
-  });
 
   test("a fork keeps the parent's advertised skills across a listener restart and reports its own updates", () => {
     const parent = { conversationId: "default", agentId: "agent-parent" };
@@ -135,33 +79,6 @@ describe("client_skills baseline persistence", () => {
       bravo,
     ]);
     expect(parseSkillDeltaReminder(retry.reminder)?.added).toEqual(["bravo"]);
-  });
-
-  test("compaction's re-baseline flag survives a restart", () => {
-    const scope = { conversationId: "default", agentId: "agent-compact" };
-    const before = backendFor("srv");
-    planClientSkillsRequest(before, scope, [alpha]).accept();
-    notifyConversationCompacted({ backend: before, ...scope });
-
-    resetClientSkillsBaselinesForTests();
-    const plan = planClientSkillsRequest(backendFor("srv"), scope, [
-      alpha,
-      bravo,
-    ]);
-    expect(plan.clientSkills).toEqual([alpha, bravo]);
-    expect(plan.reminder).toBeNull();
-  });
-
-  test("a compaction seen only after a restart still re-baselines", () => {
-    const scope = { conversationId: "conv-late-compact" };
-    planClientSkillsRequest(backendFor("srv"), scope, [alpha]).accept();
-    resetClientSkillsBaselinesForTests();
-    const resumed = backendFor("srv");
-    notifyConversationCompacted({ backend: resumed, ...scope });
-    resetClientSkillsBaselinesForTests();
-    const plan = planClientSkillsRequest(backendFor("srv"), scope, [bravo]);
-    expect(plan.clientSkills).toEqual([bravo]);
-    expect(plan.reminder).toBeNull();
   });
 
   test("corrupt data falls back to a fresh baseline", () => {

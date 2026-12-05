@@ -48,6 +48,7 @@ export interface SubagentState {
   updatedAt?: number;
   toolCallId?: string;
   isBackground?: boolean;
+  launchTool?: "dispatch";
   claimsParentRuntime?: boolean;
   silent?: boolean;
   parentAgentId?: string;
@@ -317,6 +318,7 @@ export function registerSubagent(
   },
   prompt?: string,
   claimsParentRuntime?: boolean,
+  launchTool?: "dispatch",
 ): void {
   const displayType = type.charAt(0).toUpperCase() + type.slice(1);
 
@@ -335,6 +337,7 @@ export function registerSubagent(
     startTime: Date.now(),
     toolCallId,
     isBackground,
+    launchTool,
     claimsParentRuntime,
     silent,
     parentAgentId: parentScope?.agentId ?? undefined,

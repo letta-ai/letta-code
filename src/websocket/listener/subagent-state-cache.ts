@@ -57,6 +57,7 @@ export function projectSubagents(
       .map((a) => ({
         subagent_id: a.id,
         subagent_type: a.type,
+        ...(a.launchTool ? { launch_tool: a.launchTool } : {}),
         description: a.description,
         prompt: a.prompt,
         status: a.status,

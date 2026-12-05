@@ -13,7 +13,6 @@ import {
 import type { UnifiedMcpClient } from "@/backend/api/unified-mcp";
 import { settingsManager } from "@/settings-manager";
 
-/** A protocol relay: names, instructions, schemas and execution are owned by the API. */
 export async function serveCloudTools(
   client: UnifiedMcpClient,
   transport: Transport,

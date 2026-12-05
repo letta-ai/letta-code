@@ -4,6 +4,7 @@ import type {
   ApprovalResponseBody,
   ChangeDeviceStateCommand,
 } from "@/types/protocol_v2";
+import type { safeSocketSend } from "./socket-send";
 import type { ListenerTransport } from "./transport";
 import type { handleIncomingMessage } from "./turn";
 import type {
@@ -16,12 +17,7 @@ import type {
   SyncReplayOptions,
 } from "./types";
 
-export type SafeSocketSend = (
-  socket: WebSocket,
-  payload: unknown,
-  errorType: string,
-  context: string,
-) => boolean;
+export type SafeSocketSend = typeof safeSocketSend;
 
 export type RunDetachedListenerTask = (
   commandName: string,

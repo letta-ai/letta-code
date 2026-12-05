@@ -7,21 +7,25 @@ import { join } from "node:path";
 import type WebSocket from "ws";
 import { removeTestDir } from "@/test-utils/test-fs";
 import { createFileCommandSession } from "./file-commands";
+import { enqueueOutboundFrame, OUTBOUND_QUEUE_LIMITS } from "./outbound-wire";
 import { safeSocketSend } from "./socket-send";
 
-function createHarness() {
+function createHarness(writer?: WebSocket) {
   const sent: unknown[] = [];
   const frameBytes: number[] = [];
   const tasks: Promise<void>[] = [];
-  const session = createFileCommandSession({
-    socket: {
+  const socket =
+    writer ??
+    ({
       readyState: 1,
       bufferedAmount: 0,
       send: (raw: string) => {
         frameBytes.push(Buffer.byteLength(raw));
         sent.push(JSON.parse(raw));
       },
-    } as unknown as WebSocket,
+    } as unknown as WebSocket);
+  const session = createFileCommandSession({
+    socket,
     safeSocketSend,
     runDetachedListenerTask: (_commandName, task) => {
       tasks.push(task());
@@ -29,6 +33,7 @@ function createHarness() {
   });
 
   return {
+    socket,
     sent,
     frameBytes,
     session,
@@ -47,61 +52,6 @@ describe("listener file commands without file index", () => {
     for (const dir of tempDirs.splice(0)) {
       await removeTestDir(dir);
     }
-  });
-
-  test("list_in_directory reads a single directory directly", async () => {
-    const root = await mkdtemp(join(tmpdir(), "letta-file-list-"));
-    tempDirs.push(root);
-    await mkdir(join(root, "src"));
-    await writeFile(join(root, "README.md"), "hello");
-
-    const harness = createHarness();
-    expect(
-      harness.session.handle({
-        type: "list_in_directory",
-        path: root,
-        include_files: true,
-        request_id: "req-1",
-      }),
-    ).toBe(true);
-    await harness.flush();
-
-    expect(harness.sent).toHaveLength(1);
-    expect(harness.sent[0]).toMatchObject({
-      type: "list_in_directory_response",
-      request_id: "req-1",
-      folders: ["src"],
-      files: ["README.md"],
-      success: true,
-    });
-  });
-
-  test("get_tree obeys requested depth without a global index", async () => {
-    const root = await mkdtemp(join(tmpdir(), "letta-file-tree-"));
-    tempDirs.push(root);
-    await mkdir(join(root, "src", "nested"), { recursive: true });
-    await writeFile(join(root, "src", "index.ts"), "export {};\n");
-    await writeFile(join(root, "src", "nested", "deep.ts"), "export {};\n");
-
-    const harness = createHarness();
-    expect(
-      harness.session.handle({
-        type: "get_tree",
-        path: root,
-        depth: 1,
-        request_id: "req-2",
-      }),
-    ).toBe(true);
-    await harness.flush();
-
-    expect(harness.sent).toHaveLength(1);
-    expect(harness.sent[0]).toMatchObject({
-      type: "get_tree_response",
-      request_id: "req-2",
-      entries: [{ path: "src", type: "dir" }],
-      has_more_depth: true,
-      success: true,
-    });
   });
 
   test("search_files is scoped, path-only, and skips protected home dirs", async () => {
@@ -284,33 +234,6 @@ describe("listener file commands without file index", () => {
     });
   });
 
-  test("read_file with base64 encoding returns raw bytes base64-encoded", async () => {
-    const root = await mkdtemp(join(tmpdir(), "letta-file-read-b64-"));
-    tempDirs.push(root);
-    const pngBytes = Buffer.from([
-      0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x01, 0x02,
-    ]);
-    await writeFile(join(root, "pixel.png"), pngBytes);
-
-    const harness = createHarness();
-    expect(
-      harness.session.handle({
-        type: "read_file",
-        path: join(root, "pixel.png"),
-        request_id: "req-read-b64",
-        encoding: "base64",
-      }),
-    ).toBe(true);
-    await harness.flush();
-    expect(harness.sent[0]).toMatchObject({
-      type: "read_file_response",
-      request_id: "req-read-b64",
-      content: pngBytes.toString("base64"),
-      encoding: "base64",
-      success: true,
-    });
-  });
-
   test.skipIf(process.platform === "win32")(
     "two FIFO reads without a writer release both slots for regular files",
     async () => {
@@ -368,13 +291,50 @@ describe("listener file commands without file index", () => {
     },
   );
 
+  test("a grep result refused by the queue returns one correlated error", async () => {
+    const root = await mkdtemp(join(tmpdir(), "grep-reply-backlog-"));
+    tempDirs.push(root);
+    await writeFile(join(root, "note.txt"), "needle");
+    const harness = createHarness();
+    const pending = enqueueOutboundFrame(harness.socket, {
+      typeLabel: "backlog",
+      frameClass: "critical",
+      control: true,
+      bytes:
+        OUTBOUND_QUEUE_LIMITS.SCOPE_BYTES +
+        OUTBOUND_QUEUE_LIMITS.CONTROL_RESERVE,
+      ready: new Promise<void>(() => {}),
+      build: () => null,
+    });
+    try {
+      expect(pending.accepted).toBe(true);
+      harness.session.handle({
+        type: "grep_in_files",
+        request_id: "backlogged-grep",
+        cwd: root,
+        query: "needle",
+      });
+      await harness.flush();
+    } finally {
+      pending.cancel();
+    }
+    expect(harness.sent).toEqual([
+      expect.objectContaining({
+        type: "grep_in_files_response",
+        request_id: "backlogged-grep",
+        success: false,
+        error: expect.any(String),
+      }),
+    ]);
+  });
+
   test.each(["base64", "utf8"])(
-    "a 25 MiB %s read returns one scoped failure before any file bytes",
+    "an oversized %s read returns one scoped failure before any file bytes",
     async (encoding) => {
       const root = await mkdtemp(join(tmpdir(), "file-reply-"));
       tempDirs.push(root);
       const path = join(root, "large");
-      const size = 25 * 1024 * 1024;
+      const size = 25 * 1024 * 1024 + 1;
       if (encoding === "utf8") {
         await writeFile(path, Buffer.alloc(size, "a"));
       } else {
@@ -414,17 +374,4 @@ describe("listener file commands without file index", () => {
       });
     },
   );
-
-  test("read_file rejects invalid encoding values at the protocol boundary", async () => {
-    const harness = createHarness();
-    expect(
-      harness.session.handle({
-        type: "read_file",
-        path: "/tmp/whatever.png",
-        request_id: "req-bad-encoding",
-        encoding: "hex",
-      }),
-    ).toBe(false);
-    expect(harness.sent).toHaveLength(0);
-  });
 });

@@ -1,10 +1,17 @@
+import { defaultTurnFinishedDirectory } from "@/websocket/listener/state/turn-directories";
+import type { JournalCompanion } from "@/websocket/listener/state/turn-input-header";
+import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
+
+export { defaultTurnFinishedDirectory } from "@/websocket/listener/state/turn-directories";
+
 import { randomUUID } from "node:crypto";
 import type { Dir } from "node:fs";
 import { opendir } from "node:fs/promises";
-import { join } from "node:path";
-import { getServerUrl } from "@/backend/api/server-url";
 import { debugWarn } from "@/utils/debug";
-import { resolveGlobalConfigDir } from "@/utils/settings-path";
+import {
+  type JournalTurnStore,
+  turnJournalAt,
+} from "@/websocket/listener/state/journal-turn-store";
 import { toListenerConnection } from "./connection";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import { emitProtocolV2Message } from "./protocol-outbound";
@@ -158,26 +165,31 @@ export function isInterruptedTerminalAuthorityCurrent(
   }
 }
 
-export function defaultTurnFinishedDirectory(): string {
-  let serverUrl: string;
-  try {
-    serverUrl = getServerUrl();
-  } catch {
-    serverUrl = process.env.LETTA_BASE_URL ?? "uninitialized";
-  }
-  return join(
-    resolveGlobalConfigDir(),
-    "listener-terminal-state",
-    Buffer.from(serverUrl).toString("base64url"),
-  );
-}
-
+const journalTerminals = new WeakMap<
+  JournalTurnStore,
+  ReturnType<typeof buildTurnFinishedStore>
+>();
 export function createTurnFinishedStore(
   directory = defaultTurnFinishedDirectory(),
   options: { lockAttempts?: number } = {},
 ) {
+  const journal = turnJournalAt(directory);
+  if (!journal) return buildTurnFinishedStore(directory, options);
+  let store = journalTerminals.get(journal);
+  if (!store) {
+    store = buildTurnFinishedStore(directory, options, journal);
+    journalTerminals.set(journal, store);
+  }
+  return store;
+}
+function buildTurnFinishedStore(
+  directory = defaultTurnFinishedDirectory(),
+  options: { lockAttempts?: number } = {},
+  journal?: JournalTurnStore,
+) {
   const claimantToken = randomUUID();
-  const files = createLegacyTerminalFiles(directory, options);
+  const files =
+    journal?.terminals ?? createLegacyTerminalFiles(directory, options);
   const readOrThrow = (
     agentId: string | null,
     conversationId: string,
@@ -210,9 +222,13 @@ export function createTurnFinishedStore(
         canRotate: false,
         lineageId: null,
       },
+      companion?: JournalCompanion,
     ): PersistedTurnFinished {
-      return files.transact(agentId, conversationId, (rows) =>
-        putTerminal(rows, agentId, conversationId, message, owner),
+      return files.transact(
+        agentId,
+        conversationId,
+        (rows) => putTerminal(rows, agentId, conversationId, message, owner),
+        companion,
       );
     },
     claim(
@@ -220,9 +236,10 @@ export function createTurnFinishedStore(
       conversationId: string,
       id: string,
       connectionId: string,
+      token = claimantToken,
     ): PersistedTurnFinished | null {
       return files.transact(agentId, conversationId, (rows) =>
-        claimTerminal(rows, id, connectionId, claimantToken),
+        claimTerminal(rows, id, connectionId, token),
       );
     },
     releaseClaim(
@@ -230,9 +247,10 @@ export function createTurnFinishedStore(
       conversationId: string,
       id: string,
       connectionId: string,
+      token = claimantToken,
     ): void {
       files.transact(agentId, conversationId, (rows) =>
-        releaseTerminalClaim(rows, id, connectionId, claimantToken),
+        releaseTerminalClaim(rows, id, connectionId, token),
       );
     },
     acknowledge(
@@ -268,6 +286,8 @@ export async function sweepExpiredTurnFinished(
   directory = defaultTurnFinishedDirectory(),
   isCurrent = () => true,
 ): Promise<void> {
+  const journal = turnJournalAt(directory);
+  if (journal) return journal.state.pruneTerminals();
   let entries: Dir;
   try {
     entries = await opendir(directory);
@@ -311,6 +331,7 @@ export function prepareTurnFinished(
   providedStore?: ReturnType<typeof createTurnFinishedStore>,
   providedOwner?: TurnFinishedOwner,
   persistWithoutConsumers = false,
+  companion?: JournalCompanion,
 ): PreparedTurnFinished {
   const owner = providedOwner ?? getTurnFinishedOwner(runtime);
   if (
@@ -330,6 +351,7 @@ export function prepareTurnFinished(
       runtime.conversationId,
       message,
       owner,
+      companion,
     ),
   };
 }
@@ -378,7 +400,22 @@ function enqueueTerminal(
   if (pending.has(terminal.id)) return;
   pending.add(terminal.id);
   let claimed = false;
+  const state = runtime.listener.acceptedInputDispositionLedger?.journal?.store;
+  const token = state ? randomUUID() : undefined;
   try {
+    if (state) {
+      claimed = !!store.claim(
+        runtime.agentId,
+        runtime.conversationId,
+        terminal.id,
+        connectionId,
+        token,
+      );
+      if (!claimed) {
+        pending.delete(terminal.id);
+        return;
+      }
+    }
     const delivery = emitProtocolV2Message(
       socket,
       runtime,
@@ -388,6 +425,7 @@ function enqueueTerminal(
       true,
       {
         idempotencyKey: terminal.id,
+        ready: pendingTurnCommit(state, runtime),
         claim: () => {
           if (!isEligibleOwner(runtime, terminal, connectionId)) return false;
           if (
@@ -400,6 +438,16 @@ function enqueueTerminal(
             ) !== "current"
           )
             return false;
+          if (state) {
+            state.assertReadable();
+            return (
+              runtime.listener.connections.get(connectionId) === connection &&
+              store
+                .read(runtime.agentId, runtime.conversationId)
+                ?.terminals.find((t) => t.id === terminal.id)?.claim?.token ===
+                token
+            );
+          }
           claimed = !!store.claim(
             runtime.agentId,
             runtime.conversationId,
@@ -418,6 +466,7 @@ function enqueueTerminal(
             runtime.conversationId,
             terminal.id,
             connectionId,
+            token,
           );
       })
       .catch((error) =>
@@ -430,6 +479,14 @@ function enqueueTerminal(
       .finally(() => pending.delete(terminal.id));
   } catch (error) {
     pending.delete(terminal.id);
+    if (claimed)
+      store.releaseClaim(
+        runtime.agentId,
+        runtime.conversationId,
+        terminal.id,
+        connectionId,
+        token,
+      );
     throw error;
   }
 }
@@ -452,6 +509,13 @@ export function emitDurableTurnFinished(
         conversation_id: runtime.conversationId,
       },
       routing,
+      true,
+      {
+        ready: pendingTurnCommit(
+          runtime.listener.acceptedInputDispositionLedger?.journal?.store,
+          runtime,
+        ),
+      },
     );
     return;
   }

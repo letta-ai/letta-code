@@ -1,7 +1,7 @@
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { decodeUtf8TextStrict } from "@/utils/text-files";
-import { WIRE_LIMITS } from "./outbound-scheduler";
+import { MAX_BASE64_READ_BYTES, WIRE_LIMITS } from "./outbound-scheduler";
 
 export async function readFileReply(
   path: string,
@@ -14,8 +14,7 @@ export async function readFileReply(
   const handle = await open(path, flags);
   try {
     const budget = WIRE_LIMITS.SCOPE_BYTES - 8192;
-    const maxBytes =
-      encoding === "base64" ? Math.floor(budget / 4) * 3 : budget;
+    const maxBytes = encoding === "base64" ? MAX_BASE64_READ_BYTES : budget;
     const tooLarge = () =>
       new Error("File too large for a single read_file response");
     const stat = await handle.stat();

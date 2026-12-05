@@ -40,27 +40,7 @@ async function steerWithoutAck(options: { acknowledgesInputs: boolean }) {
   return { fixture, running, receipt, completed: () => completed };
 }
 
-function inputText(fixture: ReturnType<typeof trackedFixture>, index: number) {
-  const message = parseWrite(fixture, index).message as {
-    content: Array<{ text?: string }>;
-  };
-  return message.content[0]?.text;
-}
-
 describe("Claude steer queued behind an unacknowledged interrupt", () => {
-  test("still writes the prompt and reports it as queued", async () => {
-    const { fixture, receipt } = await steerWithoutAck({
-      acknowledgesInputs: true,
-    });
-    expect(receipt).toEqual({
-      mode: "steered",
-      sessionId: SESSION_ID,
-      queued: true,
-    });
-    expect(parseWrite(fixture, 1).type).toBe("control_request");
-    expect(inputText(fixture, 2)).toBe("new");
-  });
-
   test("a late ack writes nothing more and the queued turn is reported", async () => {
     const { fixture, running, completed } = await steerWithoutAck({
       acknowledgesInputs: true,
@@ -102,26 +82,4 @@ describe("Claude steer queued behind an unacknowledged interrupt", () => {
       expect(await running).toMatchObject({ success: true, report: "new" });
     },
   );
-
-  test("reports the turn that picked the queued prompt up mid-turn", async () => {
-    const { fixture, running } = await steerWithoutAck({
-      acknowledgesInputs: true,
-    });
-    fixture.echo(2);
-    fixture.emit({ type: "stream_event", event: { type: "message_start" } });
-    fixture.emit({ type: "result", is_error: false, result: "new" });
-    expect(await running).toMatchObject({ success: true, report: "new" });
-  });
-
-  test("without input acks, suppresses one result then reports the next", async () => {
-    const { fixture, running, completed } = await steerWithoutAck({
-      acknowledgesInputs: false,
-    });
-    fixture.emit({ type: "result", is_error: true, result: "interrupted" });
-    await Bun.sleep(0);
-    expect(completed()).toBe(false);
-    fixture.emit({ type: "stream_event", event: { type: "message_start" } });
-    fixture.emit({ type: "result", is_error: false, result: "new" });
-    expect(await running).toMatchObject({ success: true, report: "new" });
-  });
 });

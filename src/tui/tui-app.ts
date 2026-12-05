@@ -448,7 +448,6 @@ export class TuiApp {
         this.dialogs.delete(name);
       }
       if (key === undefined) continue;
-      // A new target picker needs a connected session to load its first page.
       if (name === "picker" && !cached && state.status !== "online") continue;
       if (!this.dialogs.has(name))
         this.dialogs.set(name, [key, make(this.host, state)]);

@@ -1,4 +1,3 @@
-import { trackBoundaryError } from "@/telemetry/error-reporting";
 import {
   MAX_ACCEPTED_INPUT_DISPOSITIONS,
   MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE,
@@ -6,10 +5,7 @@ import {
   MAX_INPUT_DISPOSITION_STORE_BYTES,
 } from "@/websocket/listener/input-disposition-schema";
 import type { CommitTicket } from "@/websocket/listener/state/journal-values";
-import type {
-  ListenerMessageRouting,
-  ListenerRuntime,
-} from "@/websocket/listener/types";
+import type { ListenerRuntime } from "@/websocket/listener/types";
 
 type Output = () => unknown;
 export function waitForOutput(value: unknown): void | Promise<void> {
@@ -44,30 +40,12 @@ export function inputConnectionGuard(
   id: string,
 ): () => boolean {
   const owner = listener.connections.get(id);
+  const lease = listener.acceptedInputDispositionLedger?.journal?.store.lease;
   return () =>
+    !listener.intentionallyClosed &&
+    lease?.isHeld !== false &&
     listener.connections.get(id) === owner &&
     !owner?.cancellation.signal.aborted;
-}
-
-export function publishCommittedQueue(
-  listener: ListenerRuntime,
-  scope: string,
-  routing: ListenerMessageRouting,
-  emit: () => void,
-): void {
-  const current =
-    routing.type === "ToConnection"
-      ? inputConnectionGuard(listener, routing.connectionId)
-      : undefined;
-  const done = afterInputCommit(listener, scope, emit, current);
-  if (done)
-    void done.catch((error) =>
-      trackBoundaryError({
-        errorType: "listener_queue_commit_failed",
-        error,
-        context: "listener_queue_update",
-      }),
-    );
 }
 
 export function serializeInputAdmission(

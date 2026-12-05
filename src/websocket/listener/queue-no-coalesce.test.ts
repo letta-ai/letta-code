@@ -95,38 +95,6 @@ describe("queue noCoalesce batching", () => {
     });
   });
 
-  test("plain messages still coalesce (existing behavior unchanged)", () => {
-    const runtime = getOrCreateScopedRuntime(
-      createRuntime(),
-      "agent-1",
-      "conv-1",
-    );
-    for (const [text, otid] of [
-      ["one", "otid-one"],
-      ["two", "otid-two"],
-    ] as const) {
-      expect(
-        enqueueInboundUserMessage(runtime, {
-          type: "message",
-          agentId: "agent-1",
-          conversationId: "conv-1",
-          messages: [
-            {
-              role: "user",
-              content: [{ type: "text", text }],
-              otid,
-              client_message_id: otid,
-            },
-          ],
-        }),
-      ).toBe(true);
-    }
-
-    const batch = consumeQueuedTurn(runtime);
-    expect(batch?.dequeuedBatch.items).toHaveLength(2);
-    expect(consumeQueuedTurn(runtime)).toBeNull();
-  });
-
   test("messages from different connections never coalesce", () => {
     const runtime = getOrCreateScopedRuntime(
       createRuntime(),

@@ -12,10 +12,7 @@ import type {
 } from "@/mods/learning-harness";
 import { readModLearningEnv, runModLearning } from "@/mods/learning-harness";
 import { settingsManager } from "@/settings-manager";
-import {
-  resolveEntryScriptPath,
-  resolveLettaInvocation,
-} from "@/tools/impl/shell-env";
+import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
 
 const DEFAULT_TARGET = "memory-citations";
 const DEFAULT_OPTIMIZATION_ITERATIONS = 5;
@@ -702,31 +699,7 @@ export async function defaultHeadlessEnv(): Promise<NodeJS.ProcessEnv> {
 }
 
 export function resolveCurrentLettaLauncher(): LettaLauncher {
-  const invocation = resolveLettaInvocation(
-    process.env,
-    process.argv,
-    process.execPath,
-    process.cwd(),
-  );
-  if (invocation) return invocation;
-
-  const currentScript = process.argv[1] || "";
-  const resolvedCurrentScript = resolveEntryScriptPath(
-    currentScript,
-    process.cwd(),
-  );
-
-  if (currentScript.endsWith(".ts")) {
-    return { command: process.execPath, args: [resolvedCurrentScript] };
-  }
-  if (currentScript.endsWith(".js") && process.platform === "win32") {
-    return { command: process.execPath, args: [resolvedCurrentScript] };
-  }
-  if (currentScript.endsWith(".js")) {
-    return { command: resolvedCurrentScript, args: [] };
-  }
-
-  return { command: "letta", args: [] };
+  return resolveLettaCliLauncher([]);
 }
 
 async function resolveEnv(

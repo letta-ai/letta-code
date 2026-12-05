@@ -75,6 +75,7 @@ async function runToolReturnContinuation(
   const ownership = createTurnDurabilityOwnership();
   ownership.recordInput(original);
   const modelRequests: unknown[] = [];
+  const frames: string[] = [];
   const approval = { toolCallId: "call-1", toolName: "Bash", toolArgs: "{}" };
 
   const result = await handleApprovalStop({
@@ -84,7 +85,9 @@ async function runToolReturnContinuation(
       kind: "local",
       bufferedAmount: 0,
       isOpen: () => true,
-      send: () => {},
+      send: (payload: string) => {
+        frames.push(payload);
+      },
     },
     agentId: "agent-1",
     conversationId: "conv-1",
@@ -136,7 +139,7 @@ async function runToolReturnContinuation(
     } as never,
   });
   expect(result.kind).toBe("terminal");
-  return { runtime, contextId, modelRequests };
+  return { runtime, contextId, modelRequests, frames, lease };
 }
 
 async function nextMcpCallHeaders(contextId: string) {
@@ -213,6 +216,31 @@ describe("steering drains queued inputs into the next model request", () => {
       });
     }
   }
+
+  test("a 5 MiB steering input joins the tool return without cancelling the active turn", async () => {
+    const content = "s".repeat(5 * 1024 * 1024);
+    const queued = input(content);
+    queued.messages = [
+      { role: "user", content, client_message_id: "large-steer" },
+    ];
+    const { frames, lease, modelRequests } = await runToolReturnContinuation(
+      input("original"),
+      [queued],
+    );
+    expect(lease.signal.aborted).toBe(false);
+    expect(
+      frames.some((frame) => frame.includes("Outbound capacity exceeded")),
+    ).toBe(false);
+    const echo = frames.find(
+      (frame) => JSON.parse(frame).delta?.message_type === "user_message",
+    );
+    expect(JSON.parse(echo ?? "null")).toMatchObject({
+      delta: { otid: "large-steer" },
+    });
+    expect(Buffer.byteLength(echo ?? "")).toBeLessThan(4 * 1024 * 1024);
+    expect(modelRequests).toHaveLength(1);
+    expect(JSON.stringify(modelRequests[0]).includes(content)).toBe(true);
+  });
 
   test("inputs from several Super Runs all drain and the turn sends no token", async () => {
     const { runtime, contextId, modelRequests } =

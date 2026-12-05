@@ -167,7 +167,6 @@ jobs:
             echo 'set -euo pipefail'
             echo "rm -rf \"$WATCH_ROOT\""
             echo "mkdir -p \"$WATCH_ROOT\""
-            # The token expands later in Amelia's sandbox.
             # shellcheck disable=SC2016
             echo "test -n \"\$AMELIA_GITHUB_TOKEN\" && GITHUB_TOKEN= GH_TOKEN=\"\$AMELIA_GITHUB_TOKEN\" gh repo clone letta-ai/letta-code \"$WATCH_REPO\" -- --no-checkout"
             echo "cd \"$WATCH_REPO\""

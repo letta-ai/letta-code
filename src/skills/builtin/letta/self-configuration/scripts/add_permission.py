@@ -1,13 +1,4 @@
 #!/usr/bin/env python3
-"""
-Add a permission rule to Letta Code settings.
-
-Usage:
-    python3 add_permission.py --rule "Bash(npm run:*)" --type allow --scope user --confirm-user-scope
-    python3 add_permission.py --rule "Read(src/**)" --type allow --scope project
-    python3 add_permission.py --rule "Bash(git push:*)" --type alwaysAsk --scope user --confirm-user-scope
-    python3 add_permission.py --rule "Read(src/**)" --type allow --scope project --dry-run
-"""
 
 import argparse
 import json
@@ -20,7 +11,6 @@ from typing import Any
 
 
 def get_user_config_dir() -> Path:
-    """Resolve the product-selected global config directory."""
     override = os.environ.get("LETTA_CONFIG_DIR", "").strip()
     if override:
         path = Path(override)
@@ -31,7 +21,6 @@ def get_user_config_dir() -> Path:
 
 
 def get_settings_path(scope: str, working_directory: str) -> Path:
-    """Get the settings file path for a given scope."""
     if scope == "user":
         return get_user_config_dir() / "settings.json"
     if os.environ.get("LETTA_CONFIG_DIR", "").strip() and (
@@ -48,7 +37,6 @@ def get_settings_path(scope: str, working_directory: str) -> Path:
 
 
 def load_settings(path: Path) -> dict[str, Any]:
-    """Load settings from a JSON object file, or return empty dict if not found."""
     if not path.exists():
         return {}
 
@@ -66,7 +54,6 @@ def load_settings(path: Path) -> dict[str, Any]:
 
 
 def save_settings(path: Path, settings: dict[str, Any], secure: bool = False) -> None:
-    """Atomically save settings, securing the global config when requested."""
     path.parent.mkdir(parents=True, exist_ok=True)
     if secure:
         os.chmod(path.parent, 0o700)
@@ -104,11 +91,6 @@ def save_settings(path: Path, settings: dict[str, Any], secure: bool = False) ->
 
 
 def add_rule(settings: dict[str, Any], rule: str, rule_type: str) -> bool:
-    """
-    Add a permission rule to settings.
-
-    Returns True if the rule was added, False if it already exists.
-    """
     permissions = settings.setdefault("permissions", {})
     if not isinstance(permissions, dict):
         raise ValueError("settings.permissions must be an object")
@@ -125,7 +107,6 @@ def add_rule(settings: dict[str, Any], rule: str, rule_type: str) -> bool:
 
 
 def ensure_local_gitignored(working_directory: str) -> None:
-    """Ensure .letta/settings.local.json is in .gitignore."""
     gitignore_path = Path(working_directory) / ".gitignore"
     pattern = ".letta/settings.local.json"
 

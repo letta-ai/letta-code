@@ -140,6 +140,7 @@ export async function resolveScriptParentAgentId(
 export async function createScriptToolScope(
   parentAgentId: string | null,
   signal?: AbortSignal,
+  options?: { disableAutoBackground?: boolean },
 ): Promise<ScriptToolScope> {
   const toolContextId = getRuntimeContext()?.toolContextId ?? null;
   const manager = await import("@/tools/manager");
@@ -233,6 +234,7 @@ export async function createScriptToolScope(
       if (builtins.has(toolName)) {
         const result = await manager.executeTool(toolName, toolArgs, {
           toolCallId,
+          disableAutoBackground: options?.disableAutoBackground,
           ...(toolContextId ? { toolContextId } : {}),
           ...(signal ? { signal } : {}),
         });

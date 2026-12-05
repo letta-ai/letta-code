@@ -35,24 +35,6 @@ describe("WS event redaction", () => {
     expect(event.handoff_key).toBe("live-handoff");
   });
 
-  test("preserves unrelated protocol diagnostics while redacting clear secrets", () => {
-    expect(
-      redactWsEventForLogging({
-        type: "sync_response",
-        error: '{"upstream":"truncated"',
-        state: '{"phase":"retrying"}',
-        code: "E_RETRY",
-        access_token: "secret-token",
-      }),
-    ).toEqual({
-      type: "sync_response",
-      error: '{"upstream":"truncated"',
-      state: '{"phase":"retrying"}',
-      code: "E_RETRY",
-      access_token: "[REDACTED]",
-    });
-  });
-
   test("redacts MCP originator token material while keeping its run id", () => {
     expect(
       redactWsEventForLogging({

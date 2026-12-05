@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { loadPreparedInputTerminals } from "./input-terminal-journal";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
@@ -38,8 +39,12 @@ test.each([
   "a %s/%s recorded run continues its pending approval %d time(s)",
   async (status, stopReason, continuations) => {
     const directory = mkdtempSync(join(tmpdir(), "recorded-run-approval-"));
-    const store = createInterruptedTurnStore(join(directory, "interrupted"));
-    const terminalStore = createTurnFinishedStore(join(directory, "terminals"));
+    const store = createInterruptedTurnStore(
+      turnRuleDirectory(join(directory, "interrupted")),
+    );
+    const terminalStore = createTurnFinishedStore(
+      turnRuleDirectory(join(directory, "terminals")),
+    );
     const listener = createRuntime();
     listener.connectionId = "conn-replacement";
     const sent: IncomingMessage[] = [];

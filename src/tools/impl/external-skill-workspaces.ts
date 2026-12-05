@@ -9,30 +9,32 @@ import {
   stat,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { dirname, isAbsolute, join, relative, sep } from "node:path";
+import { isAbsolute, join } from "node:path";
 import { resolveScopedMemoryDir } from "@/agent/memory-filesystem";
 import { getSharedBuiltinSkillsDir } from "@/agent/skills";
-import { cloudRepositoryRoots } from "@/utils/cloud-repository-roots";
+import {
+  cloudRepositoryRoots,
+  scopeCloudRepositoryRoots,
+} from "@/utils/cloud-repository-roots";
 
 export function resolveExternalCodingAgentSkillRoots(
   cwd: string,
   parentAgentId: string,
   repositories: readonly string[] | undefined,
   env: NodeJS.ProcessEnv,
+  type?: string,
 ): string[] {
-  const roots = cloudRepositoryRoots(repositories);
-  const repo =
-    roots.find((root) => {
-      const path = relative(root, cwd);
-      return path !== ".." && !path.startsWith(`..${sep}`) && !isAbsolute(path);
-    }) ??
-    (roots.length === 1 && roots[0] && relative(dirname(roots[0]), cwd) === ""
-      ? roots[0]
-      : undefined);
+  const repos = scopeCloudRepositoryRoots(
+    cwd,
+    cloudRepositoryRoots(repositories),
+  );
   const memory = resolveScopedMemoryDir({ agentId: parentAgentId, env });
   const skillRoots = [getSharedBuiltinSkillsDir()];
-  if (repo)
+  for (const repo of repos) {
+    if (type === "claude-code")
+      skillRoots.push(join(repo, ".claude", "skills"));
     skillRoots.push(join(repo, ".agents", "skills"), join(repo, ".skills"));
+  }
   if (memory) {
     const skills = join(memory, "skills");
     if (statSync(skills, { throwIfNoEntry: false })?.isDirectory())

@@ -9,6 +9,7 @@ export type SafeSocketSend = (
   payload: unknown,
   errorType: string,
   context: string,
+  canSend?: () => boolean,
 ) => boolean;
 
 export type RunDetachedListenerTask = (

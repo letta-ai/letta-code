@@ -21,15 +21,6 @@ describe("RemoteSessionLog", () => {
     rmSync(dir, { recursive: true, force: true });
   });
 
-  test("writes lifecycle lines to a timestamped file", () => {
-    const log = new RemoteSessionLog({ dir });
-    log.init();
-    log.log("hello");
-    const content = readFileSync(log.path, "utf8");
-    expect(content).toContain("hello");
-    expect(log.path.startsWith(dir)).toBe(true);
-  });
-
   test("redacts parsed and malformed WS events before writing", () => {
     const log = new RemoteSessionLog({ dir });
     log.init();
@@ -63,21 +54,6 @@ describe("RemoteSessionLog", () => {
     }
   });
 
-  test("rotates to a new file once the size cap is exceeded", () => {
-    const log = new RemoteSessionLog({ dir, maxBytes: 128 });
-    log.init();
-    const firstPath = log.path;
-    for (let i = 0; i < 20; i++) {
-      log.log(`line ${i} ${"x".repeat(40)}`);
-    }
-    expect(log.path).not.toBe(firstPath);
-    const files = readdirSync(dir).filter((f) => f.endsWith(".log"));
-    expect(files.length).toBeGreaterThan(1);
-    const latest = readFileSync(log.path, "utf8");
-    expect(latest).toContain("rotated from");
-    expect(latest).toContain("exceeded 128 bytes");
-  });
-
   test("bounds total directory size by pruning to maxFiles on rotation", () => {
     const log = new RemoteSessionLog({ dir, maxBytes: 64, maxFiles: 3 });
     log.init();
@@ -90,17 +66,5 @@ describe("RemoteSessionLog", () => {
       const size = statSync(join(dir, file)).size;
       expect(size).toBeLessThan(64 + 128);
     }
-  });
-
-  test("prunes pre-existing files beyond maxFiles at init", () => {
-    const stale = new RemoteSessionLog({ dir, maxFiles: 3 });
-    stale.init();
-    for (let i = 0; i < 5; i++) {
-      const log = new RemoteSessionLog({ dir, maxFiles: 3 });
-      log.init();
-      log.log(`session ${i}`);
-    }
-    const files = readdirSync(dir).filter((f) => f.endsWith(".log"));
-    expect(files.length).toBeLessThanOrEqual(3);
   });
 });

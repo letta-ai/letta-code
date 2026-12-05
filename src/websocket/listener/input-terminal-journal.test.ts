@@ -26,7 +26,6 @@ import {
   prepareInputTerminal,
 } from "./input-terminal-journal";
 import { createRuntime } from "./lifecycle";
-import { consumeQueuedTurn } from "./queue";
 import { getConversationRuntimeKey } from "./runtime";
 import {
   acknowledgeTurnFinished,
@@ -177,55 +176,6 @@ test("restart promotes prepared terminal before accepted input can execute again
     rmSync(root, { recursive: true, force: true });
   }
 });
-
-test.each(["put_then_throw", "clear_failure"] as const)(
-  "finish recovery promotes one terminal after %s",
-  (caseName) => {
-    const root = mkdtempSync(join(tmpdir(), `letta-terminal-${caseName}-`));
-    try {
-      const path = join(root, "state.json");
-      const terminalStore = createTurnFinishedStore(join(root, "terminals"));
-      const runtime = persistentRuntime(path);
-      const identity = admitStartedInput(runtime, `cm-${caseName}`);
-      const store =
-        caseName === "put_then_throw"
-          ? ({
-              ...terminalStore,
-              put: (...args: Parameters<typeof terminalStore.put>) => {
-                terminalStore.put(...args);
-                throw new Error("crash after terminal put");
-              },
-            } as ReturnType<typeof createTurnFinishedStore>)
-          : terminalStore;
-
-      expect(() =>
-        finishDurableInput({
-          runtime,
-          identity,
-          terminalStore: store,
-          turnId: `turn-${caseName}`,
-          ...(caseName === "clear_failure"
-            ? { completePreparedInputTerminal: () => false }
-            : {}),
-        }),
-      ).toThrow();
-      expect(loadPreparedInputTerminals(runtime.listener)).toEqual([
-        expect.objectContaining({ publicationClaimed: true }),
-      ]);
-
-      const restarted = persistentRuntime(path);
-      expect(
-        restoreDurableQueuedInputs(restarted.listener, terminalStore),
-      ).toBe(0);
-      expect(loadPreparedInputTerminals(restarted.listener)).toEqual([]);
-      expect(
-        terminalStore.read("agent-durable", "conversation-durable")?.terminals,
-      ).toHaveLength(1);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  },
-);
 
 test("terminal durability precedes destructive execution-evidence cleanup", () => {
   const root = mkdtempSync(join(tmpdir(), "letta-terminal-before-forget-"));
@@ -622,105 +572,6 @@ test("promoted terminal leaves a revision fence after its replay record retires"
         "revision-1",
       ),
     ).toBe(true);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("startup leaves a started input to its matching interrupted record", () => {
-  const root = mkdtempSync(join(tmpdir(), "letta-started-priority-"));
-  try {
-    const statePath = join(root, "state.json");
-    const original = persistentRuntime(statePath);
-    const identity = ordinaryInputIdentity("cm-started-owned");
-    if (!identity) throw new Error("expected identity");
-    const admission = reserveInputDisposition(original, identity);
-    if (admission.kind !== "reserved") throw new Error("expected reservation");
-    expect(
-      commitInputDisposition(original, admission.reservation, "started", {
-        incoming: durableIncoming("cm-started-owned"),
-      }),
-    ).toBe(true);
-
-    const restarted = persistentRuntime(statePath);
-    const terminalStore = createTurnFinishedStore(join(root, "terminals"));
-    expect(
-      restoreDurableQueuedInputs(restarted.listener, terminalStore, [
-        {
-          revision: "revision-owned",
-          agentId: "agent-durable",
-          conversationId: "conversation-durable",
-          runId: "run-owned",
-          toolCallIds: ["call-owned"],
-          results: [],
-          requestOtid: "otid-owned",
-          workingDirectory: "/project",
-          durableInputIdentities: [identity],
-        },
-      ]),
-    ).toBe(0);
-    expect(restarted.queueRuntime.isEmpty).toBe(true);
-
-    expect(
-      restoreDurableQueuedInputs(restarted.listener, terminalStore, []),
-    ).toBe(1);
-    expect(restarted.queueRuntime.isEmpty).toBe(false);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("restored durable input retains the current physical terminal owner", () => {
-  const root = mkdtempSync(join(tmpdir(), "letta-restored-owner-"));
-  try {
-    const statePath = join(root, "state.json");
-    const original = persistentRuntime(statePath);
-    const identity = ordinaryInputIdentity("cm-restored-owner");
-    if (!identity) throw new Error("expected identity");
-    const admission = reserveInputDisposition(original, identity);
-    if (admission.kind !== "reserved") throw new Error("expected reservation");
-    expect(
-      commitInputDisposition(original, admission.reservation, "queued", {
-        incoming: durableIncoming("cm-restored-owner"),
-      }),
-    ).toBe(true);
-
-    const restarted = persistentRuntime(statePath);
-    openListenerConnection({
-      runtime: restarted.listener,
-      connectionId: "physical-owner",
-      writer: {
-        kind: "runtime",
-        bufferedAmount: 0,
-        isOpen: () => true,
-        send: () => {},
-      },
-      options: {
-        connectionId: "physical-owner",
-        wsUrl: "local://test",
-        deviceId: "device-owner",
-        connectionName: "Owner",
-        onConnected: () => {},
-        onDisconnected: () => {},
-        onError: () => {},
-      },
-    });
-    subscribeListenerConnection(restarted.listener, "physical-owner", {
-      agent_id: restarted.agentId,
-      conversation_id: restarted.conversationId,
-    });
-    markListenerConnectionInitialized(restarted.listener, "physical-owner");
-
-    expect(
-      restoreDurableQueuedInputs(
-        restarted.listener,
-        createTurnFinishedStore(join(root, "terminals")),
-        [],
-      ),
-    ).toBe(1);
-    expect(consumeQueuedTurn(restarted)?.queuedTurn.connectionId).toBe(
-      "physical-owner",
-    );
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

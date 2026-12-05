@@ -30,18 +30,42 @@ function scheduleDefaultFlush(callback: () => void): () => void {
   return () => clearTimeout(timer);
 }
 
-function truncateLine(line: string): string {
+export function slicePrefixSurrogateSafe(
+  text: string,
+  maxUnits: number,
+): string {
+  let end = Math.min(text.length, maxUnits);
+  const lastUnit = text.charCodeAt(end - 1);
+  if (end < text.length && lastUnit >= 0xd800 && lastUnit <= 0xdbff) {
+    end--;
+  }
+  return text.slice(0, end);
+}
+
+function sliceSuffixSurrogateSafe(text: string, maxUnits: number): string {
+  let start = Math.max(0, text.length - maxUnits);
+  const firstUnit = text.charCodeAt(start);
+  if (start > 0 && firstUnit >= 0xdc00 && firstUnit <= 0xdfff) {
+    start++;
+  }
+  return text.slice(start);
+}
+
+export function truncateMonitorLine(line: string): string {
   if (line.length <= MONITOR_EVENT_LINE_CHARS) {
     return line;
   }
-  return `${line.slice(0, MONITOR_EVENT_LINE_CHARS)}...(truncated)`;
+  return `${slicePrefixSurrogateSafe(line, MONITOR_EVENT_LINE_CHARS)}...(truncated)`;
 }
 
-function truncateBatch(batch: string): string {
-  if (batch.length <= MONITOR_EVENT_BATCH_CHARS) {
+export function truncateMonitorBatch(
+  batch: string,
+  hasDroppedLines = false,
+): string {
+  if (!hasDroppedLines && batch.length <= MONITOR_EVENT_BATCH_CHARS) {
     return batch;
   }
-  return `${batch.slice(0, MONITOR_EVENT_BATCH_CHARS)}\n...(truncated)`;
+  return `${slicePrefixSurrogateSafe(batch, MONITOR_EVENT_BATCH_CHARS)}\n...(truncated)`;
 }
 
 function createTokenBucket(now: () => number): { tryConsume(): boolean } {
@@ -133,17 +157,17 @@ export function createMonitorEventStream(
     cancelScheduledFlush = undefined;
 
     if (includePartialLine && partialLine.trim()) {
-      appendPendingLine(truncateLine(partialLine.trim()));
+      appendPendingLine(truncateMonitorLine(partialLine.trim()));
       partialLine = "";
     }
     if (pendingLines.length === 0) {
       return;
     }
 
-    const joined = pendingLines.join("\n");
-    const batch = pendingBatchDropped
-      ? `${joined.slice(0, MONITOR_EVENT_BATCH_CHARS)}\n...(truncated)`
-      : truncateBatch(joined);
+    const batch = truncateMonitorBatch(
+      pendingLines.join("\n"),
+      pendingBatchDropped,
+    );
     pendingLines = [];
     pendingChars = 0;
     pendingBatchFull = false;
@@ -155,7 +179,10 @@ export function createMonitorEventStream(
     if (stopped) return;
     partialLine += text;
     if (partialLine.length > MONITOR_EVENT_BUFFER_CHARS) {
-      partialLine = partialLine.slice(-MONITOR_EVENT_BUFFER_CHARS);
+      partialLine = sliceSuffixSurrogateSafe(
+        partialLine,
+        MONITOR_EVENT_BUFFER_CHARS,
+      );
     }
 
     let newlineIndex = partialLine.indexOf("\n");
@@ -163,7 +190,7 @@ export function createMonitorEventStream(
       const line = partialLine.slice(0, newlineIndex).trim();
       partialLine = partialLine.slice(newlineIndex + 1);
       if (line) {
-        appendPendingLine(truncateLine(line));
+        appendPendingLine(truncateMonitorLine(line));
       }
       newlineIndex = partialLine.indexOf("\n");
     }

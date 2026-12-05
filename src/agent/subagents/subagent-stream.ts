@@ -332,6 +332,7 @@ export function processStreamEvent(
   line: string,
   state: ExecutionState,
   subagentId: string,
+  publishInit = true,
 ): void {
   try {
     const event = JSON.parse(line);
@@ -339,7 +340,10 @@ export function processStreamEvent(
     switch (event.type) {
       case "init":
       case "system":
-        if (event.type === "init" || event.subtype === "init") {
+        if (
+          publishInit &&
+          (event.type === "init" || event.subtype === "init")
+        ) {
           handleInitEvent(event, state, subagentId);
         }
         break;

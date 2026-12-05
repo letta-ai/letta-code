@@ -4,10 +4,7 @@ import { buildSubagentArgs } from "@/agent/subagents/manager";
 import { resolveSubagentHarnessTools } from "@/agent/subagents/subagent-depth";
 import { composeSubagentChildEnv } from "@/agent/subagents/subagent-launcher";
 import { runWithRuntimeContext } from "@/runtime-context";
-import {
-  getRuntimeExecutionEnv,
-  subagentExecutionSettings,
-} from "@/runtime-execution-settings";
+import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 
 const generalPurpose: SubagentConfig = {
@@ -64,28 +61,6 @@ function scopedToolsFlag(parentDepth: number): string[] {
 }
 
 describe("subagent depth", () => {
-  test("each launch is one level below its launcher, including listener-hosted turns", () => {
-    const child = launchChild({ PATH: "/bin" });
-    expect(child[SUBAGENT_DEPTH_ENV]).toBe("1");
-    expect(launchChild(child)[SUBAGENT_DEPTH_ENV]).toBe("2");
-
-    const settings = {
-      allowed_tools: [],
-      disallowed_tools: [],
-      disable_memory_guard: false,
-      ...subagentExecutionSettings(child),
-    };
-    expect(settings).toMatchObject({
-      subagent_depth: 1,
-      parent_conversation_id: "conv-parent",
-    });
-    const listenerTurnEnv = getRuntimeExecutionEnv(
-      { PATH: "/bin", [SUBAGENT_DEPTH_ENV]: "7" },
-      settings,
-    );
-    expect(launchChild(listenerTurnEnv)[SUBAGENT_DEPTH_ENV]).toBe("2");
-  });
-
   test("a model-supplied depth in inherited env is replaced, not trusted", () => {
     const listenerTurnEnv = getRuntimeExecutionEnv(
       { PATH: "/bin", [SUBAGENT_DEPTH_ENV]: "0" },

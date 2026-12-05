@@ -1,4 +1,3 @@
-"""Linux one-shot CLI regression. Run after bun run build with python3 <this file>."""
 
 import json
 import os

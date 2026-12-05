@@ -10,6 +10,11 @@ interface PolicyToolDefinition {
   modelForm: ModelFacingToolForm;
 }
 
+export function isExternalAgentHarnessOnly(env = process.env): boolean {
+  const value = env.LETTA_EXTERNAL_AGENT_HARNESS_ONLY?.toLowerCase();
+  return value === "1" || value === "true";
+}
+
 export function resolvedModelForm(
   base: ModelFacingToolForm,
   description: string,

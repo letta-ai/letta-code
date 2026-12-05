@@ -246,7 +246,6 @@ export class TerminalSession {
       if (this.initialPermissionMode) {
         const permissionMode = this.initialPermissionMode();
         await session.changeDeviceState({ permissionMode });
-        // changeDeviceState sends the update. Read back the runtime scope before enabling input.
         const device = await session.getDeviceStatus();
         if (this.session !== session) return;
         if (device.permissionMode !== permissionMode)

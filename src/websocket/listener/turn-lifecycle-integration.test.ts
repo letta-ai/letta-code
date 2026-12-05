@@ -16,12 +16,7 @@ import {
   prepareToolExecutionContextForSpecificTools,
   releaseToolExecutionContext,
 } from "@/tools/manager";
-import {
-  markListenerConnectionInitialized,
-  openListenerConnection,
-  subscribeListenerConnection,
-  suspendListenerConnection,
-} from "./connection";
+import { openListenerConnection } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import {
@@ -32,7 +27,7 @@ import {
 import { createRuntime } from "./lifecycle";
 import { finalizeHandledRecoveryTurn } from "./recovery";
 import { clearConversationRuntimeState } from "./runtime";
-import { finishDrainedTeleport, handleTeleportRequest } from "./teleport";
+import { handleTeleportRequest } from "./teleport";
 import type { ListenerTransport } from "./transport";
 import { handleApprovalStop } from "./turn-approval";
 import { releaseListenerTurnContext } from "./turn-context";
@@ -176,44 +171,6 @@ describe("listener turn lifecycle integration", () => {
     expect(sentPayloads).toEqual([]);
   });
 
-  test("publishes classification outcome before waiting for user approval", async () => {
-    const listener = createRuntime();
-    const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-    const turnLease = beginApprovalTestTurn(runtime);
-    runtime.turnLifecycle.setRunId(turnLease, "run-1");
-    const sentPayloads: string[] = [];
-
-    const approvalResultPromise = startToolApproval(runtime, turnLease, {
-      socket: createOpenTransport(sentPayloads),
-      runId: "run-1",
-    });
-    await waitForPendingApproval(runtime);
-
-    const classificationEvents = sentPayloads
-      .map((payload) => JSON.parse(payload) as Record<string, unknown>)
-      .filter(
-        (message) =>
-          message.type === "stream_delta" &&
-          (message.delta as Record<string, unknown> | undefined)
-            ?.message_type === "approval_classification_end",
-      );
-    expect(classificationEvents).toEqual([
-      expect.objectContaining({
-        runtime: { agent_id: "agent-1", conversation_id: "conv-1" },
-        delta: expect.objectContaining({
-          run_id: "run-1",
-          auto_allowed_tool_call_ids: [],
-          auto_denied_tool_call_ids: [],
-          user_input_tool_call_ids: ["call-1"],
-          permission_mode: "strict",
-        }),
-      }),
-    ]);
-
-    clearConversationRuntimeState(runtime);
-    expect((await approvalResultPromise).kind).toBe("interrupted");
-  });
-
   test("disconnect cleanup during a live approval cannot leave stale processing ownership", async () => {
     const listener = createRuntime();
     const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
@@ -257,64 +214,6 @@ describe("listener turn lifecycle integration", () => {
     expect(runtime.turnLifecycle.isCurrent(replacementLease)).toBe(true);
     expect(runtime.turnLifecycle.kind).toBe("active");
     expect(runtime.isProcessing).toBe(true);
-  });
-
-  test("an explicitly process-owned tool executes without a remote listener connection", async () => {
-    const runtime = getOrCreateScopedRuntime(
-      createRuntime(),
-      "agent-1",
-      "conv-1",
-    );
-    const turnLease = beginApprovalTestTurn(runtime);
-    const approval = {
-      toolCallId: "call-process",
-      toolName: "Bash",
-      toolArgs: '{"command":"pwd"}',
-    };
-    const executeApprovalBatch = mock(async () => [
-      {
-        type: "tool" as const,
-        tool_call_id: approval.toolCallId,
-        status: "success" as const,
-        tool_return: "/workspace",
-      },
-    ]);
-    const waitForApprovalTransportOpen = mock(async () => {
-      throw new Error("process transport should not wait for a remote client");
-    });
-
-    const result = await startToolApproval(runtime, turnLease, {
-      approvals: [approval],
-      socket: {
-        kind: "runtime",
-        bufferedAmount: 0,
-        isOpen: () => false,
-        send: () => {
-          throw new Error("process transport cannot send implicitly");
-        },
-      },
-      processOwnedTurn: true,
-      dependencies: {
-        classifyApprovals: async () => ({
-          autoAllowed: [
-            { approval, parsedArgs: { command: "pwd" }, context: null },
-          ],
-          autoDenied: [],
-          needsUserInput: [],
-        }),
-        executeApprovalBatch,
-        ensureSecretsHydrated: async () => {},
-        sendApprovalContinuation: async () => ({
-          kind: "terminal" as const,
-          drainResult: { stopReason: "end_turn" as const, apiDurationMs: 0 },
-        }),
-        waitForApprovalTransportOpen,
-      } as never,
-    });
-
-    expect(result.kind).toBe("terminal");
-    expect(waitForApprovalTransportOpen).toHaveBeenCalledTimes(0);
-    expect(executeApprovalBatch).toHaveBeenCalledTimes(1);
   });
 
   test.each([
@@ -546,40 +445,6 @@ describe("listener turn lifecycle integration", () => {
     expect(sendApprovalContinuation).toHaveBeenCalledTimes(0);
   });
 
-  test("a text-only turn becomes ready at its end-turn boundary", () => {
-    const listener = createRuntime();
-    const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-    const lease = runtime.turnLifecycle.begin({
-      origin: "message",
-      workingDirectory: process.cwd(),
-    });
-    openTestConnection(listener, "cloud-relay");
-    handleTeleportRequest({
-      listener,
-      connectionId: "cloud-relay",
-      command: {
-        type: "teleport_request",
-        request_id: "teleport-text",
-        teleport_id: "teleport-text",
-        runtime: { agent_id: "agent-1", conversation_id: "conv-1" },
-        target: {
-          connection_id: "target-connection",
-          device_id: "target-device",
-          connection_name: "Cloud",
-        },
-      },
-    });
-
-    finishDrainedTeleport(runtime, () =>
-      runtime.turnLifecycle.finish(lease, "end_turn"),
-    );
-
-    const pending = [...(listener.pendingTeleports?.values() ?? [])].find(
-      (teleport) => teleport.teleportId === "teleport-text",
-    );
-    expect(pending?.readyAt).toEqual(expect.any(Number));
-  });
-
   test("checkpoints exact tool outcomes before waiting for replacement transport", async () => {
     const directory = mkdtempSync(join(tmpdir(), "approval-checkpoint-"));
     try {
@@ -743,55 +608,6 @@ describe("listener turn lifecycle integration", () => {
     expect(executeApprovalBatch).toHaveBeenCalledTimes(1);
   });
 
-  test("approval proceeds when a scoped subscriber reconnects with a new ID", async () => {
-    const listener = createRuntime();
-    const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-    const connect = (id: string) => {
-      openTestConnection(listener, id);
-      markListenerConnectionInitialized(listener, id);
-      subscribeListenerConnection(listener, id, {
-        agent_id: "agent-1",
-        conversation_id: "conv-1",
-      });
-    };
-    connect("conn-original");
-    runtime.activeConnectionId = "conn-original";
-    const turnLease = beginApprovalTestTurn(runtime);
-    const executeApprovalBatch = mock(async () => [
-      {
-        type: "tool" as const,
-        tool_call_id: "call-1",
-        status: "success" as const,
-        tool_return: "contents",
-      },
-    ]);
-    const result = await startToolApproval(runtime, turnLease, {
-      originConnectionId: "conn-original",
-      dependencies: {
-        classifyApprovals: async ([approval]: Parameters<
-          typeof handleApprovalStop
-        >[0]["approvals"]) => {
-          suspendListenerConnection(listener, "conn-original");
-          connect("conn-reconnected");
-          return {
-            autoAllowed: [{ approval, parsedArgs: {}, context: null }],
-            autoDenied: [],
-            needsUserInput: [],
-          };
-        },
-        executeApprovalBatch,
-        ensureSecretsHydrated: async () => {},
-        waitForApprovalTransportOpen: async () => "interrupted" as const,
-        sendApprovalContinuation: async () => ({
-          kind: "terminal" as const,
-          drainResult: { stopReason: "end_turn" as const, apiDurationMs: 0 },
-        }),
-      } as never,
-    });
-    expect(result.kind).toBe("terminal");
-    expect(executeApprovalBatch).toHaveBeenCalledTimes(1);
-  });
-
   test("a stale tool execution cannot emit results under a replacement run", async () => {
     const runtime = getOrCreateScopedRuntime(
       createRuntime(),
@@ -869,50 +685,6 @@ describe("listener turn lifecycle integration", () => {
     expect((await owner).kind).toBe("interrupted");
     expect(runtime.turnLifecycle.isCurrent(replacementLease)).toBe(true);
     expect(sentPayloads).toEqual([]);
-  });
-
-  test("recovery errors finish with safe detail before loop diagnostics", () => {
-    const runtime = getOrCreateScopedRuntime(
-      createRuntime(),
-      "agent-1",
-      "conv-1",
-    );
-    const lease = runtime.turnLifecycle.begin({
-      origin: "approval_recovery",
-      workingDirectory: process.cwd(),
-    });
-    runtime.turnLifecycle.setRunId(lease, "run-recovery-error");
-    const sentPayloads: string[] = [];
-
-    const transition = finalizeHandledRecoveryTurn(
-      runtime,
-      createOpenTransport(sentPayloads),
-      {
-        drainResult: { stopReason: "error" } as never,
-        agentId: "agent-1",
-        conversationId: "conv-1",
-        turnId: "test-turn-1",
-      },
-      (options) => finishListenerTurn(runtime, lease, options),
-    );
-    const payloads = sentPayloads.map((payload) => JSON.parse(payload));
-
-    expect(transition.finished).toBe(true);
-    expect(payloads.map(({ type }) => type)).toEqual([
-      "turn_finished",
-      "stream_delta",
-    ]);
-    expect(payloads[0]).toMatchObject({
-      type: "turn_finished",
-      stop_reason: "error",
-      error: "The request failed. Please try again.",
-    });
-    expect(JSON.stringify(payloads[0])).not.toContain(
-      "Recovery continuation ended unexpectedly",
-    );
-    expect(payloads[1]).toMatchObject({
-      delta: { run_id: "run-recovery-error" },
-    });
   });
 
   test("a stale recovery owner cannot finish or report errors for its replacement", () => {

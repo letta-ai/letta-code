@@ -118,8 +118,6 @@ export async function connectMcpEvents(
       config.transport === "http"
         ? new EventsHttpTransport(new URL(config.url), {
             ...createMcpHttpTransportOptions(config, { oauth }),
-            // The SDK reserves Mcp-Name for its built-in method table, which
-            // does not yet know the Events extension.
             fetch: async (url, init) => {
               const headers = new Headers(init?.headers);
               const method = headers.get("mcp-method");
@@ -136,8 +134,6 @@ export async function connectMcpEvents(
                 ...init,
                 headers,
               });
-              // The SDK drops unknown capability keys. Inspect a clone of
-              // Vercel's JSON discovery response before handing it to the SDK.
               if (
                 method === "server/discover" &&
                 new URL(url).origin === "https://mcp.vercel.com" &&
@@ -255,7 +251,6 @@ export async function connectMcpEvents(
         }
       },
     );
-    // The extension adds this field to the SDK's core filter.
     const filter = { eventsListChanged: true } as Parameters<
       Client["listen"]
     >[0];
@@ -406,7 +401,6 @@ export async function connectMcpEvents(
             await notice({ type: "event", server: config.name, event });
           }
           progress.advance(page.cursor);
-          // A backlog must advance its cursor to qualify for immediate draining.
           if (!page.hasMore || page.cursor === cursor || page.cursor === null) {
             await delay(
               Math.min(
@@ -438,7 +432,6 @@ export async function connectMcpEvents(
             termination === -32023 ||
             termination === -32026)
         ) {
-          // Fetch and validate the current descriptor before retrying once.
           await list(watchSignal);
           await run();
         }

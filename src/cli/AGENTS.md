@@ -30,7 +30,8 @@ file to change.
 
 ## Verification
 
-Run focused tests for the component or hook you changed. For render-sensitive
+Use existing tests for input loss, approval ownership, and queue ordering.
+Do not add render or copy assertions. For render-sensitive
 work, also exercise narrow and wide terminals, tall output, and parallel
 approvals or paste input when those paths are affected.
 

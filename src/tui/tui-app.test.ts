@@ -674,7 +674,6 @@ test("the editor embeds the shared context-tier spinner and removes it when idle
   const intervals = spyOn(globalThis, "setInterval");
   try {
     ui.session.update({ turnActive: true });
-    // First turn, fourth context tier selects waverows.
     const border = Bun.stripANSI(ui.app.editor.render(86)[0] ?? "");
     expect(border).toContain("── ⠖⠉⠉⠑ Test Agent is ");
     expect(intervals).toHaveBeenCalledWith(expect.any(Function), 90);
@@ -708,7 +707,6 @@ test("the visible startup header owns its trailing spacer for every first entry"
     const firstText = screen.findIndex((line) =>
       line.includes(entry.kind === "tool_call" ? "$ pwd" : entry.text),
     );
-    // User and tool panels also have one colored padding row inside their box.
     expect(firstText - headerEnd).toBe(entry.kind === "tool_call" ? 4 : 3);
   }
 });

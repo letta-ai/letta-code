@@ -5,7 +5,6 @@ import {
   trackChildSend,
   trackPersistedChildSend,
 } from "@/agent/subagents/child-send-tracking";
-import { resolveSubagentLauncher } from "@/agent/subagents/subagent-launcher";
 import { type Backend, getBackend } from "@/backend";
 import {
   buildAgentMessageRecoveryCommands,
@@ -32,6 +31,7 @@ import {
 } from "@/runtime-execution-settings";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import { debugLog } from "@/utils/debug";
+import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
 import { readSubagentDepth } from "@/utils/subagent-depth-env";
 import { sendAntigravityMessage } from "./antigravity-session";
 import { sendClaudeMessage } from "./claude-stream-session";
@@ -386,6 +386,7 @@ export async function send_agent_message(
           ? owner.cloudSkillRepositories
           : undefined,
         deps.workerEnv?.env ?? process.env,
+        externalTarget.type,
       );
       const worker = await buildExternalWorkerResumeEnv(
         {
@@ -652,7 +653,7 @@ export async function send_agent_message(
     signal.throwIfAborted();
     submissionAttempted = true;
     if (!backend.capabilities.environmentRouting) {
-      const launcher = resolveSubagentLauncher(
+      const launcher = resolveLettaCliLauncher(
         buildLocalSendArgs(
           destination,
           buildAgentSendReminder(sender, true) + args.message,

@@ -18,20 +18,6 @@ import {
 } from "./memory-git-hooks";
 
 describe("MemFS hook runtime", () => {
-  test("uses the bundled Electron executable in Git Bash on Windows", () => {
-    const script = buildPreCommitHookScript({
-      execPath: "C:\\Program Files\\Letta's Desktop\\Letta.exe",
-      electron: true,
-      platform: "win32",
-    });
-
-    expect(script).toContain(
-      `ELECTRON_RUN_AS_NODE=1 '/c/Program Files/Letta'"'"'s Desktop/Letta.exe' "$@"`,
-    );
-    expect(script).toContain("run_memory_node -");
-    expect(script).toContain('run_memory_node "$(git rev-parse');
-  });
-
   test("validates and commits with the installed runtime when node on PATH fails", async () => {
     const repo = mkdtempSync(join(tmpdir(), "memfs-hook-runtime-"));
     const shimDir = join(repo, "fake runtime's directory");

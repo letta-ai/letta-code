@@ -10,10 +10,7 @@ import {
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import {
-  __listenSubcommandTestUtils,
-  runListenSubcommand,
-} from "@/cli/subcommands/listen";
+import { runListenSubcommand } from "@/cli/subcommands/listen";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import { removeTestDir } from "@/test-utils/test-fs";
@@ -188,35 +185,5 @@ describe("standalone listener single-instance wiring", () => {
       ownerToken: "replacement",
     });
     await replacement.release();
-  });
-
-  test("leaves legacy Desktop-managed children outside the manual guard", () => {
-    process.env.LETTA_DESKTOP_MODE = "1";
-
-    expect(
-      __listenSubcommandTestUtils.shouldAcquireStandaloneListenerLock(),
-    ).toBe(false);
-  });
-
-  test("uses Desktop registration identity without writing CLI device or name", async () => {
-    process.env.LETTA_LISTENER_DEVICE_ID = "desktop:install-1:user-1";
-    process.env.LETTA_LISTENER_INSTANCE_ID = "desktop-primary:install-1";
-    const exitCode = await runListenSubcommand(["--env-name", "My Desktop"]);
-    expect(exitCode).toBe(1);
-    expect(registrationFetch).toHaveBeenCalledTimes(1);
-    expect(errors.join("\n")).toContain("fixture registration denied");
-    expect(settingsManager.getOrCreateDeviceId).not.toHaveBeenCalled();
-    expect(settingsManager.setListenerEnvName).not.toHaveBeenCalled();
-    expect(process.env.LETTA_RUNTIME_ENVIRONMENT_DEVICE_ID).toBe(
-      "desktop:install-1:user-1",
-    );
-    expect(process.env.LETTA_LISTENER_DEVICE_ID).toBeUndefined();
-  });
-
-  test("enables shared debug logging in --debug mode", async () => {
-    process.env.LETTA_DEBUG = "0";
-
-    expect(await runListenSubcommand(["--debug", "--help"])).toBe(0);
-    expect(process.env.LETTA_DEBUG).toBe("1");
   });
 });

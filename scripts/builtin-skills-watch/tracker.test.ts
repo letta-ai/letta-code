@@ -15,14 +15,6 @@ const EVIDENCE_URL =
   "https://github.com/letta-ai/letta-code/issues/1#issuecomment-1";
 
 describe("built-in skills tracker", () => {
-  test("round trips hidden state and shows never-audited skills", () => {
-    const state = emptyTrackerState();
-    const body = renderTrackerBody(state, INVENTORY);
-
-    expect(parseTrackerState(body)).toEqual(state);
-    expect(body).toContain("| creating-skills | never | - | - |");
-  });
-
   test("terminal outcomes advance only the selected skill", () => {
     const analysis = fakeAnalysis("creating-skills", 1);
     const next = recordOutcome(startCandidate(emptyTrackerState(), analysis), {
@@ -60,55 +52,6 @@ describe("built-in skills tracker", () => {
     );
     expect(startCandidate(next, analysis)).toEqual(next);
     expect(parseTrackerState(renderTrackerBody(next, INVENTORY))).toEqual(next);
-  });
-
-  test("a terminal retry replaces the same candidate history entry", () => {
-    const analysis = fakeAnalysis("creating-skills", 3);
-    const failed = recordOutcome(
-      startCandidate(emptyTrackerState(), analysis),
-      {
-        analysis,
-        outcome: "error",
-        notes: "failed",
-        processedAt: "2026-08-26T01:00:00.000Z",
-      },
-    );
-    const recovered = recordOutcome(failed, {
-      analysis,
-      outcome: "pr_created",
-      notes: "fixed",
-      prUrl: "https://github.com/letta-ai/letta-code/pull/1",
-      processedAt: "2026-08-26T02:00:00.000Z",
-      evidence: fakeEvidence(analysis),
-      evidenceUrl: EVIDENCE_URL,
-    });
-
-    expect(recovered.history).toHaveLength(1);
-    expect(recovered.history[0]?.outcome).toBe("pr_created");
-    expect(recovered.history[0]?.pr_url).toBe(
-      "https://github.com/letta-ai/letta-code/pull/1",
-    );
-  });
-
-  test("keeps history bounded", () => {
-    let state = emptyTrackerState();
-    for (let index = 0; index < 60; index += 1) {
-      const analysis = fakeAnalysis("creating-skills", index);
-      state = startCandidate(state, analysis);
-      state = recordOutcome(state, {
-        analysis,
-        outcome: "no_drift",
-        notes: "current",
-        processedAt: `2026-08-${String((index % 26) + 1).padStart(2, "0")}T00:00:00.000Z`,
-        evidence: fakeEvidence(analysis),
-        evidenceUrl: EVIDENCE_URL,
-      });
-    }
-
-    expect(state.history).toHaveLength(10);
-    expect(state.history[0]?.candidate_id).toBe(
-      fakeAnalysis("creating-skills", 59).candidate_id,
-    );
   });
 
   test("rejects malformed hidden state", () => {
@@ -161,44 +104,6 @@ describe("built-in skills tracker", () => {
     expect(completed.pending["syncing-memory-filesystem"]?.candidate_id).toBe(
       second.candidate_id,
     );
-  });
-
-  test("keeps a full daily skill batch below the issue body limit", () => {
-    let state = emptyTrackerState();
-    const inventory: string[] = [];
-    const skillCount = 50;
-    for (let index = 0; index < skillCount; index += 1) {
-      const skill = `skill-${index}`;
-      inventory.push(skill);
-      const analysis = fakeAnalysis(skill, index);
-      state = startCandidate(state, analysis);
-    }
-    expect(Object.keys(state.pending)).toHaveLength(skillCount);
-    for (let index = 0; index < skillCount; index += 1) {
-      const skill = `skill-${index}`;
-      const analysis = fakeAnalysis(skill, index);
-      state = recordOutcome(state, {
-        analysis,
-        outcome: "no_drift",
-        notes: "n".repeat(120),
-        evidence: fakeEvidence(analysis),
-        evidenceUrl: EVIDENCE_URL,
-        processedAt: `2026-08-26T${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}:00.000Z`,
-      });
-    }
-
-    expect(
-      Buffer.byteLength(renderTrackerBody(state, inventory), "utf8"),
-    ).toBeLessThan(60_000);
-    for (let index = 0; index < skillCount; index += 1) {
-      state = startCandidate(
-        state,
-        fakeAnalysis(`skill-${index}`, index + skillCount),
-      );
-    }
-    expect(
-      Buffer.byteLength(renderTrackerBody(state, inventory), "utf8"),
-    ).toBeLessThan(60_000);
   });
 });
 

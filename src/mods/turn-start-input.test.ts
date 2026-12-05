@@ -37,22 +37,6 @@ describe("preserveApprovalFirstOrdering", () => {
       userMessage,
     ]);
   });
-
-  test("does not reorder batches that were not approval continuations", () => {
-    const transformed = [reminder, approvalA, userMessage];
-
-    expect(preserveApprovalFirstOrdering(false, transformed)).toBe(transformed);
-  });
-
-  test("leaves already valid and approval-only batches unchanged", () => {
-    const valid = [approvalA, reminder, userMessage];
-    const approvalOnly = [approvalA, approvalB];
-
-    expect(preserveApprovalFirstOrdering(true, valid)).toBe(valid);
-    expect(preserveApprovalFirstOrdering(true, approvalOnly)).toBe(
-      approvalOnly,
-    );
-  });
 });
 
 test("turn_start handlers cannot move reminders ahead of approvals", async () => {

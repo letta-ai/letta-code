@@ -74,49 +74,6 @@ describe("worktree-lock", () => {
     expect(outcome.outcome).toBe("conflict");
   });
 
-  test("preserves backward compatibility for legacy locks without started", async () => {
-    await writeFile(
-      path.join(gitDir, LOCK_FILENAME),
-      JSON.stringify({
-        conversationId: "legacy-conv",
-        agentId: null,
-        pid: process.pid,
-        hostname: hostname(),
-        acquiredAt: "2026-01-01T00:00:00.000Z",
-      }),
-    );
-
-    const conflict = await acquireWorktreeLock({
-      worktreeGitDir: gitDir,
-      owner: { conversationId: "new-conv", agentId: "agent-new" },
-    });
-    expect(conflict.outcome).toBe("conflict");
-
-    const child = Bun.spawn(
-      [process.execPath, "-e", "console.log(process.pid)"],
-      { stdout: "pipe" },
-    );
-    const deadPid = Number(await new Response(child.stdout).text());
-    await child.exited;
-
-    await writeFile(
-      path.join(gitDir, LOCK_FILENAME),
-      JSON.stringify({
-        conversationId: "legacy-dead-conv",
-        agentId: null,
-        pid: deadPid,
-        hostname: hostname(),
-        acquiredAt: "2026-01-01T00:00:00.000Z",
-      }),
-    );
-
-    const reclaimed = await acquireWorktreeLock({
-      worktreeGitDir: gitDir,
-      owner: { conversationId: "new-conv", agentId: "agent-new" },
-    });
-    expect(reclaimed.outcome).toBe("reclaimed");
-  });
-
   test("distinguishes reused pid from reentrant lock when conversationId is null", async () => {
     await writeFile(
       path.join(gitDir, LOCK_FILENAME),

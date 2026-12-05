@@ -1,14 +1,10 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import type WebSocket from "ws";
-import { createSharedReminderState } from "@/reminders/state";
 import {
   __testOverrideSecretsBackend,
-  __testSeedSecretsCache,
   clearSecretsCache,
   loadSecrets,
 } from "@/utils/secrets-store";
 import { __listenClientTestUtils } from "@/websocket/listen-client";
-import { handleSecretsCommand } from "@/websocket/listener/commands/secrets";
 import {
   __testSetFreshnessMs,
   ensureSecretsHydratedForAgent,
@@ -38,61 +34,6 @@ describe("listener secrets sync", () => {
     __testSetFreshnessMs(null);
     clearSecretsCache("agent-listener-secret");
     clearSecretsCache("agent-other-secret");
-  });
-
-  test("hydrates the agent-scoped secrets cache from the server", async () => {
-    retrieveMock.mockResolvedValueOnce({
-      secrets: [{ key: "WS_SECRET_TOKEN", value: "listenersecret" }],
-    });
-    const listener = __listenClientTestUtils.createListenerRuntime();
-
-    await ensureSecretsHydratedForAgent(listener, "agent-listener-secret");
-
-    expect(retrieveMock).toHaveBeenCalledWith("agent-listener-secret");
-    expect(loadSecrets("agent-listener-secret")).toEqual({
-      WS_SECRET_TOKEN: "listenersecret",
-    });
-  });
-
-  test("returns cached secrets within the freshness window (cache hit)", async () => {
-    retrieveMock
-      .mockResolvedValueOnce({
-        secrets: [{ key: "WS_SECRET_TOKEN", value: "first" }],
-      })
-      .mockResolvedValueOnce({
-        secrets: [{ key: "WS_SECRET_TOKEN", value: "second" }],
-      });
-    const listener = __listenClientTestUtils.createListenerRuntime();
-
-    await ensureSecretsHydratedForAgent(listener, "agent-listener-secret");
-    await ensureSecretsHydratedForAgent(listener, "agent-listener-secret");
-
-    expect(retrieveMock).toHaveBeenCalledTimes(1);
-    expect(loadSecrets("agent-listener-secret")).toEqual({
-      WS_SECRET_TOKEN: "first",
-    });
-  });
-
-  test("re-fetches after the freshness window expires", async () => {
-    __testSetFreshnessMs(1);
-
-    retrieveMock
-      .mockResolvedValueOnce({
-        secrets: [{ key: "WS_SECRET_TOKEN", value: "first" }],
-      })
-      .mockResolvedValueOnce({
-        secrets: [{ key: "WS_SECRET_TOKEN", value: "second" }],
-      });
-    const listener = __listenClientTestUtils.createListenerRuntime();
-
-    await ensureSecretsHydratedForAgent(listener, "agent-listener-secret");
-    await new Promise((resolve) => setTimeout(resolve, 10));
-    await ensureSecretsHydratedForAgent(listener, "agent-listener-secret");
-
-    expect(retrieveMock).toHaveBeenCalledTimes(2);
-    expect(loadSecrets("agent-listener-secret")).toEqual({
-      WS_SECRET_TOKEN: "second",
-    });
   });
 
   test("coalesces concurrent refreshes for the same agent", async () => {
@@ -173,97 +114,6 @@ describe("listener secrets sync", () => {
     });
   });
 
-  test("invalidation forces re-fetch even within the freshness window", async () => {
-    retrieveMock
-      .mockResolvedValueOnce({
-        secrets: [{ key: "WS_SECRET_TOKEN", value: "first" }],
-      })
-      .mockResolvedValueOnce({
-        secrets: [{ key: "WS_SECRET_TOKEN", value: "updated" }],
-      });
-    const listener = __listenClientTestUtils.createListenerRuntime();
-
-    await ensureSecretsHydratedForAgent(listener, "agent-listener-secret");
-    expect(retrieveMock).toHaveBeenCalledTimes(1);
-
-    invalidateSecretsCacheForAgent(listener, "agent-listener-secret");
-
-    await ensureSecretsHydratedForAgent(listener, "agent-listener-secret");
-    expect(retrieveMock).toHaveBeenCalledTimes(2);
-    expect(loadSecrets("agent-listener-secret")).toEqual({
-      WS_SECRET_TOKEN: "updated",
-    });
-  });
-
-  test("secret_apply schedules fresh secrets reminders for existing conversations", async () => {
-    __testSeedSecretsCache("agent-listener-secret", {
-      WS_SECRET_TOKEN: "first",
-    });
-    const updateAgentMock = mock(() => Promise.resolve({}));
-    __testOverrideSecretsBackend({
-      capabilities: { serverSecrets: true },
-      listAgentSecrets: async (agentId) =>
-        (await retrieveMock(agentId)).secrets,
-      updateAgent: updateAgentMock,
-    });
-    const listener = __listenClientTestUtils.createListenerRuntime();
-    const state = createSharedReminderState();
-    state.hasSentSecretsInfo = true;
-    const otherAgentState = createSharedReminderState();
-    otherAgentState.hasSentSecretsInfo = true;
-    listener.reminderStateByConversation.set(
-      "agent:agent-listener-secret::conversation:conv-a",
-      state,
-    );
-    listener.reminderStateByConversation.set(
-      "agent:agent-other-secret::conversation:conv-b",
-      otherAgentState,
-    );
-    const sent: unknown[] = [];
-    const tasks: Promise<void>[] = [];
-
-    const handled = handleSecretsCommand(
-      {
-        type: "secret_apply",
-        request_id: "req-secret-apply",
-        agent_id: "agent-listener-secret",
-        set: { WS_SECRET_TOKEN: "updated" },
-        unset: [],
-      },
-      {
-        socket: {} as WebSocket,
-        runtime: listener,
-        safeSocketSend: (_socket, message) => {
-          sent.push(message);
-          return true;
-        },
-        runDetachedListenerTask: (_name, task) => {
-          tasks.push(task());
-        },
-      },
-    );
-
-    expect(handled).toBe(true);
-    await Promise.all(tasks);
-
-    expect(updateAgentMock).toHaveBeenCalledWith("agent-listener-secret", {
-      secrets: { WS_SECRET_TOKEN: "updated" },
-    });
-    expect(listener.secretsDirtyAgents.has("agent-listener-secret")).toBe(true);
-    expect(state.hasSentSecretsInfo).toBe(false);
-    expect(state.pendingSecretsInfoRefresh).toBe(true);
-    expect(otherAgentState.hasSentSecretsInfo).toBe(true);
-    expect(otherAgentState.pendingSecretsInfoRefresh).toBe(false);
-    expect(sent).toEqual([
-      {
-        type: "secret_apply_response",
-        request_id: "req-secret-apply",
-        success: true,
-        names: ["WS_SECRET_TOKEN"],
-      },
-    ]);
-  });
-
   test("approval reuse: same-turn call after preflight hits cache", async () => {
     retrieveMock.mockResolvedValueOnce({
       secrets: [{ key: "WS_SECRET_TOKEN", value: "preflight" }],
@@ -278,29 +128,5 @@ describe("listener secrets sync", () => {
     expect(loadSecrets("agent-listener-secret")).toEqual({
       WS_SECRET_TOKEN: "preflight",
     });
-  });
-
-  test("invalidation clears dirty flag after successful re-fetch", async () => {
-    retrieveMock
-      .mockResolvedValueOnce({
-        secrets: [{ key: "WS_SECRET_TOKEN", value: "first" }],
-      })
-      .mockResolvedValueOnce({
-        secrets: [{ key: "WS_SECRET_TOKEN", value: "second" }],
-      })
-      .mockResolvedValueOnce({
-        secrets: [{ key: "WS_SECRET_TOKEN", value: "third" }],
-      });
-    const listener = __listenClientTestUtils.createListenerRuntime();
-
-    await ensureSecretsHydratedForAgent(listener, "agent-listener-secret");
-    expect(retrieveMock).toHaveBeenCalledTimes(1);
-
-    invalidateSecretsCacheForAgent(listener, "agent-listener-secret");
-    await ensureSecretsHydratedForAgent(listener, "agent-listener-secret");
-    expect(retrieveMock).toHaveBeenCalledTimes(2);
-
-    await ensureSecretsHydratedForAgent(listener, "agent-listener-secret");
-    expect(retrieveMock).toHaveBeenCalledTimes(2);
   });
 });

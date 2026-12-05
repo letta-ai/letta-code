@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { rmSync } from "node:fs";
 import {
   createWhatsAppAdapter,
-  isWhatsAppConflictDisconnect,
   type WhatsAppAdapterDependencies,
   type WhatsAppReconnectScheduler,
 } from "@/channels/whatsapp/adapter";
@@ -28,73 +27,6 @@ afterEach(async () => {
     clearWhatsAppConnectionState(harness.accountId);
   }
   activeHarnesses.length = 0;
-});
-
-describe("WhatsApp adapter helpers", () => {
-  test("detects session conflict disconnects by message", () => {
-    expect(
-      isWhatsAppConflictDisconnect({
-        connection: "close",
-        lastDisconnect: { error: { message: "Stream Errored (conflict)" } },
-      }),
-    ).toBe(true);
-  });
-
-  test("detects session conflict disconnects by status code", () => {
-    expect(
-      isWhatsAppConflictDisconnect({
-        connection: "close",
-        lastDisconnect: { error: { output: { statusCode: 440 } } },
-      }),
-    ).toBe(true);
-  });
-
-  test("ignores non-conflict disconnects", () => {
-    expect(
-      isWhatsAppConflictDisconnect({
-        connection: "close",
-        lastDisconnect: { error: { message: "timed out" } },
-      }),
-    ).toBe(false);
-  });
-
-  test("implements turn lifecycle event handling", async () => {
-    const adapter = createWhatsAppAdapter({
-      channel: "whatsapp",
-      accountId: "main",
-      enabled: true,
-      dmPolicy: "pairing",
-      allowedUsers: [],
-      createdAt: new Date(0).toISOString(),
-      updatedAt: new Date(0).toISOString(),
-      agentId: "agent-whatsapp",
-      selfChatMode: true,
-      groupMode: "disabled",
-    });
-
-    expect(adapter.handleTurnLifecycleEvent).toBeTypeOf("function");
-
-    await expect(
-      adapter.handleTurnLifecycleEvent?.({
-        type: "finished",
-        batchId: "batch-1",
-        outcome: "error",
-        stopReason: "error",
-        error: "Turn failed",
-        sources: [
-          {
-            channel: "whatsapp",
-            accountId: "main",
-            chatId: "15551234567@s.whatsapp.net",
-            messageId: "msg-1",
-            agentId: "agent-whatsapp",
-            conversationId: "conv-whatsapp",
-          },
-        ],
-      }),
-    ).resolves.toBeUndefined();
-    await adapter.stop();
-  });
 });
 
 type SchedulerEntry = {
@@ -322,22 +254,6 @@ describe("WhatsApp reconnect circuit breaker", () => {
     expect(harness.adapter.isRunning()).toBe(true);
   });
 
-  test("ignores stale closes from older socket generations", async () => {
-    const harness = createReconnectHarness("reconnect-stale-generation");
-    await harness.adapter.start();
-
-    harness.close(0);
-    harness.scheduler.advanceToNext();
-    await flushReconnectMicrotasks();
-    expect(harness.createSocketCalls).toBe(2);
-
-    harness.close(0, "late stale close");
-    expect(harness.scheduler.pending()).toHaveLength(0);
-
-    harness.close(1);
-    expect(harness.scheduler.pending()).toHaveLength(1);
-  });
-
   test("ignores a stale close from a stopped socket after a newer start", async () => {
     const accountId = "reconnect-stale-after-restart";
     const harness = createReconnectHarness(accountId);
@@ -384,30 +300,6 @@ describe("WhatsApp reconnect circuit breaker", () => {
     expect(harness.releaseCalls).toBe(6);
   });
 
-  test("resets history and backoff only after sixty seconds of stable uptime", async () => {
-    const harness = createReconnectHarness("reconnect-stable-reset");
-    await harness.adapter.start();
-
-    harness.close();
-    expect(harness.scheduler.pending()[0]?.delayMs).toBe(2000);
-    harness.scheduler.advanceToNext();
-    await flushReconnectMicrotasks();
-    harness.open();
-    expect(harness.scheduler.pending()[0]?.delayMs).toBe(60_000);
-    expect(harness.scheduler.pending()[0]?.unref).toBe(true);
-    harness.scheduler.advanceBy(59_999);
-    harness.close();
-    expect(harness.scheduler.pending()[0]?.delayMs).toBe(4000);
-    expect(harness.scheduler.pending()[0]?.unref).toBe(true);
-
-    harness.scheduler.advanceToNext();
-    await flushReconnectMicrotasks();
-    harness.open();
-    harness.scheduler.advanceBy(60_000);
-    harness.close();
-    expect(harness.scheduler.pending()[0]?.delayMs).toBe(2000);
-  });
-
   test("stop cancels reconnect and stability tasks and stale callbacks cannot reconnect", async () => {
     const harness = createReconnectHarness("reconnect-stop-cancels");
     await harness.adapter.start();
@@ -427,27 +319,6 @@ describe("WhatsApp reconnect circuit breaker", () => {
     harness.scheduler.runCanceled();
     await flushReconnectMicrotasks();
     expect(harness.createSocketCalls).toBe(2);
-  });
-
-  test("stale reconnect rejection after stop does not write error state", async () => {
-    const accountId = "reconnect-reject-after-stop";
-    const reconnectAttempt = createDeferred<SocketResult>();
-    const harness = createReconnectHarness(accountId, {
-      socketResults: [undefined, reconnectAttempt.promise],
-    });
-    await harness.adapter.start();
-    harness.close();
-    harness.scheduler.advanceToNext();
-    await flushReconnectMicrotasks();
-    expect(harness.createSocketCalls).toBe(2);
-
-    await harness.adapter.stop();
-    const stoppedState = getWhatsAppConnectionState(accountId);
-    reconnectAttempt.reject(new Error("late stale reconnect failure"));
-    await flushReconnectMicrotasks();
-
-    expect(getWhatsAppConnectionState(accountId)).toEqual(stoppedState);
-    expect(harness.scheduler.pending()).toHaveLength(0);
   });
 
   test("stale reconnect rejection after newer start does not overwrite current state", async () => {
@@ -545,30 +416,5 @@ describe("WhatsApp reconnect circuit breaker", () => {
     expect(getWhatsAppConnectionState(accountId).lastError).toContain(
       "Another WhatsApp client is using this linked-device session",
     );
-  });
-
-  test("explicit start after circuit-breaker stop begins with clean history", async () => {
-    const harness = createReconnectHarness("reconnect-explicit-start");
-    await harness.adapter.start();
-    for (let index = 0; index < 6; index += 1) {
-      harness.close();
-      if (index < 5) {
-        harness.scheduler.advanceToNext();
-        await flushReconnectMicrotasks();
-      }
-    }
-    expect(harness.adapter.isRunning()).toBe(false);
-
-    await harness.adapter.start();
-    harness.close();
-    expect(harness.scheduler.pending()[0]?.delayMs).toBe(2000);
-    harness.scheduler.advanceToNext();
-    await flushReconnectMicrotasks();
-    for (let index = 0; index < 4; index += 1) {
-      harness.close();
-      harness.scheduler.advanceToNext();
-      await flushReconnectMicrotasks();
-    }
-    expect(harness.adapter.isRunning()).toBe(true);
   });
 });

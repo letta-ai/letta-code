@@ -157,9 +157,6 @@ const tuiFiles = (
   })
 ).sort();
 
-// Direct imports: stricter than the transitive walk below, since even
-// type-only `from` imports of forbidden modules are rejected here. The Set
-// keeps each specifier to a single report per file.
 for (const file of tuiFiles) {
   const specifiers = new Set([
     ...runtimeImports(file),
@@ -186,7 +183,6 @@ const tuiQueue = [...tuiFiles];
 while (tuiQueue.length > 0) {
   const file = tuiQueue.shift();
   const trail = tuiTrail.get(file);
-  // A tui/ file's own imports were already reported by the direct pass.
   const direct = trail.length === 1;
   for (const specifier of runtimeImports(file)) {
     if (TUI_FORBIDDEN_PACKAGES.includes(packageName(specifier))) {

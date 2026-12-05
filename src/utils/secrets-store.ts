@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { isLocalAgentId } from "@/agent/agent-id";
 import { getCurrentAgentId } from "@/agent/context";
-import { getBackend } from "@/backend";
+import { type AgentRetrieveOptions, type Backend, getBackend } from "@/backend";
+import { isCloudServerUrl } from "@/backend/api/server-url";
 import { getLocalBackendStorageDir } from "@/backend/local/paths";
 import {
   deleteSecretValue,
@@ -11,14 +12,17 @@ import {
   setSecretValue,
 } from "@/utils/secrets";
 
+type VaultMutation = NonNullable<Backend["mutateAgentVaultSecret"]>;
+
 type SecretsBackend = {
   capabilities: { serverSecrets: boolean };
+  mutateAgentVaultSecret?: VaultMutation;
   listAgentSecrets: (
     agentId: string,
   ) => Promise<Array<{ key?: string; value?: string }>>;
   retrieveAgent?: (
     agentId: string,
-    options?: { include?: string[] },
+    options?: AgentRetrieveOptions,
   ) => Promise<{ secrets?: Array<{ key?: string; value?: string }> | null }>;
   updateAgent: (
     agentId: string,
@@ -56,6 +60,14 @@ export function __testSeedSecretsCache(
 
 function getSecretsBackend(): SecretsBackend {
   return testBackendOverride ?? (getBackend() as SecretsBackend);
+}
+
+function getCloudVaultMutation(
+  backend: SecretsBackend,
+): VaultMutation | undefined {
+  return isCloudServerUrl()
+    ? backend.mutateAgentVaultSecret?.bind(backend)
+    : undefined;
 }
 
 const FILE_BACKED_LOCAL_SECRETS_PATH = join(
@@ -191,6 +203,21 @@ function getLoadedAt(): Map<string, number> {
 function setCache(agentId: string, secrets: Record<string, string>): void {
   getCache().set(agentId, { ...secrets });
   getLoadedAt().set(agentId, Date.now());
+}
+
+async function mutateCloudSecret(
+  mutate: VaultMutation,
+  agentId: string,
+  key: string,
+  value?: string,
+): Promise<boolean> {
+  const changed = await mutate(agentId, key, value);
+  const secrets = getCache().get(agentId);
+  if (secrets) {
+    if (value === undefined) delete secrets[key];
+    else secrets[key] = value;
+  }
+  return changed;
 }
 
 const DEFAULT_SECRETS_MAX_AGE_MS = 60_000;
@@ -480,6 +507,18 @@ export async function applySecretBatch(
     throw new Error("Agent secrets are not supported by this backend yet");
   }
 
+  const vaultMutation = getCloudVaultMutation(backend);
+  if (vaultMutation) {
+    for (const [key, value] of Object.entries(normalized.set)) {
+      await mutateCloudSecret(vaultMutation, agentId, key, value);
+    }
+    for (const key of normalized.unset) {
+      await mutateCloudSecret(vaultMutation, agentId, key);
+    }
+    if (!getCache().has(agentId)) await initSecretsFromServer(agentId);
+    return Object.keys(getCache().get(agentId) ?? {}).sort();
+  }
+
   const next: Record<string, string> = { ...loadSecrets(agentId) };
   for (const [key, value] of Object.entries(normalized.set)) {
     next[key] = value;
@@ -516,6 +555,12 @@ export async function setSecretOnServer(
     throw new Error("Agent secrets are not supported by this backend yet");
   }
 
+  const vaultMutation = getCloudVaultMutation(backend);
+  if (vaultMutation) {
+    await mutateCloudSecret(vaultMutation, agentId, normalizedKey, value);
+    return;
+  }
+
   await initSecretsFromServer(agentId);
 
   const secrets = { ...loadSecrets(agentId) };
@@ -544,6 +589,11 @@ export async function deleteSecretOnServer(
   const backend = getSecretsBackend();
   if (!backend.capabilities.serverSecrets) {
     throw new Error("Agent secrets are not supported by this backend yet");
+  }
+
+  const vaultMutation = getCloudVaultMutation(backend);
+  if (vaultMutation) {
+    return mutateCloudSecret(vaultMutation, agentId, normalizedKey);
   }
 
   await initSecretsFromServer(agentId);

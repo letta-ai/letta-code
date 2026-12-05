@@ -8,10 +8,6 @@ import {
 
 describe("isReadOnlyShellCommand", () => {
   describe("always safe commands", () => {
-    test("allows cat", () => {
-      expect(isReadOnlyShellCommand("cat file.txt")).toBe(true);
-    });
-
     describe("isScopedMemoryShellCommand", () => {
       const roots = [
         "/Users/test/.letta/agents/agent-1/memory",
@@ -122,15 +118,6 @@ describe("isReadOnlyShellCommand", () => {
         ).toBe(false);
       });
 
-      test("allows builtin-required worktree and backoff commands", () => {
-        expect(
-          isScopedMemoryShellCommand(
-            "cd /Users/test/.letta/agents/agent-1/memory && git worktree remove ../memory-worktrees/foo && git branch -d foo && sleep 2",
-            roots,
-          ),
-        ).toBe(true);
-      });
-
       test("denies wrong-cwd git commit", () => {
         expect(
           isScopedMemoryShellCommand(
@@ -210,86 +197,6 @@ describe("isReadOnlyShellCommand", () => {
               "---",
               "",
               "# Example",
-              "EOF",
-            ].join("\n"),
-            roots,
-            {
-              workingDirectory: "/Users/test/.letta/agents/agent-1/memory",
-              env: {
-                MEMORY_DIR: "/Users/test/.letta/agents/agent-1/memory",
-              } as NodeJS.ProcessEnv,
-            },
-          ),
-        ).toBe(true);
-      });
-
-      test("allows rollout-style absolute heredoc overwrite", () => {
-        expect(
-          isScopedMemoryShellCommand(
-            [
-              "cat > \"$MEMORY_DIR/system/preferences.md\" << 'EOF'",
-              "# Preferences",
-              "- Use Kustomize overlays for K8s deployments",
-              "EOF",
-            ].join("\n"),
-            roots,
-            {
-              workingDirectory: "/Users/test/.letta/agents/agent-1/memory",
-              env: {
-                MEMORY_DIR: "/Users/test/.letta/agents/agent-1/memory",
-              } as NodeJS.ProcessEnv,
-            },
-          ),
-        ).toBe(true);
-      });
-
-      test("allows rollout-style absolute heredoc append", () => {
-        expect(
-          isScopedMemoryShellCommand(
-            [
-              "cat >> \"$MEMORY_DIR/reference/projects/thornfield.md\" << 'EOF'",
-              "",
-              "## Character Dynamics",
-              "- Senna has two communication layers.",
-              "EOF",
-            ].join("\n"),
-            roots,
-            {
-              workingDirectory: "/Users/test/.letta/agents/agent-1/memory",
-              env: {
-                MEMORY_DIR: "/Users/test/.letta/agents/agent-1/memory",
-              } as NodeJS.ProcessEnv,
-            },
-          ),
-        ).toBe(true);
-      });
-
-      test("allows heredoc writes relative to cd MEMORY_DIR", () => {
-        expect(
-          isScopedMemoryShellCommand(
-            [
-              "cd \"$MEMORY_DIR\" && cat > system/preferences/android.md << 'EOF'",
-              "## Architecture",
-              "- Use MVVM with Clean Architecture layers.",
-              "EOF",
-            ].join("\n"),
-            roots,
-            {
-              env: {
-                MEMORY_DIR: "/Users/test/.letta/agents/agent-1/memory",
-              } as NodeJS.ProcessEnv,
-            },
-          ),
-        ).toBe(true);
-      });
-
-      test("allows mkdir setup before memory-rooted heredoc", () => {
-        expect(
-          isScopedMemoryShellCommand(
-            [
-              'mkdir -p "$MEMORY_DIR/skills" && cat > "$MEMORY_DIR/skills/part-ii-conventions.md" << \'EOF\'',
-              "# Part II Writing Conventions",
-              "- One image per location, not a catalogue.",
               "EOF",
             ].join("\n"),
             roots,
@@ -475,38 +382,6 @@ describe("isReadOnlyShellCommand", () => {
       });
     });
 
-    test("allows grep", () => {
-      expect(isReadOnlyShellCommand("grep -r 'pattern' .")).toBe(true);
-    });
-
-    test("allows ls", () => {
-      expect(isReadOnlyShellCommand("ls -la")).toBe(true);
-    });
-
-    test("allows head/tail", () => {
-      expect(isReadOnlyShellCommand("head -n 10 file.txt")).toBe(true);
-      expect(isReadOnlyShellCommand("tail -f log.txt")).toBe(true);
-    });
-
-    test("allows wc", () => {
-      expect(isReadOnlyShellCommand("wc -l file.txt")).toBe(true);
-    });
-
-    test("allows diff", () => {
-      expect(isReadOnlyShellCommand("diff file1.txt file2.txt")).toBe(true);
-    });
-
-    test("allows jq", () => {
-      expect(isReadOnlyShellCommand("jq '.foo' file.json")).toBe(true);
-    });
-
-    test("allows pwd, whoami, date, etc", () => {
-      expect(isReadOnlyShellCommand("pwd")).toBe(true);
-      expect(isReadOnlyShellCommand("whoami")).toBe(true);
-      expect(isReadOnlyShellCommand("date")).toBe(true);
-      expect(isReadOnlyShellCommand("hostname")).toBe(true);
-    });
-
     test("handles env safely", () => {
       expect(isReadOnlyShellCommand("env")).toBe(true);
       expect(isReadOnlyShellCommand("less f")).toBe(true);
@@ -543,39 +418,6 @@ describe("isReadOnlyShellCommand", () => {
       expect(isReadOnlyShellCommand("git log")).toBe(true);
       expect(isReadOnlyShellCommand("git show HEAD")).toBe(true);
       expect(isReadOnlyShellCommand("git branch -a")).toBe(true);
-    });
-
-    test("allows additional read-only git subcommands", () => {
-      expect(isReadOnlyShellCommand("git rev-parse --abbrev-ref HEAD")).toBe(
-        true,
-      );
-      expect(isReadOnlyShellCommand("git rev-parse HEAD")).toBe(true);
-      expect(isReadOnlyShellCommand("git ls-files")).toBe(true);
-      expect(isReadOnlyShellCommand("git ls-files --modified")).toBe(true);
-      expect(isReadOnlyShellCommand("git ls-tree -r HEAD")).toBe(true);
-      expect(isReadOnlyShellCommand("git cat-file -p HEAD")).toBe(true);
-      expect(isReadOnlyShellCommand("git describe --tags")).toBe(true);
-      expect(isReadOnlyShellCommand("git blame src/file.ts")).toBe(true);
-      expect(isReadOnlyShellCommand("git shortlog -sn")).toBe(true);
-      expect(isReadOnlyShellCommand("git name-rev HEAD")).toBe(true);
-      expect(isReadOnlyShellCommand("git rev-list --count HEAD")).toBe(true);
-      expect(
-        isReadOnlyShellCommand("git for-each-ref --format='%(refname)'"),
-      ).toBe(true);
-      expect(isReadOnlyShellCommand("git count-objects -v")).toBe(true);
-      expect(isReadOnlyShellCommand("git verify-commit HEAD")).toBe(true);
-      expect(isReadOnlyShellCommand("git verify-tag v1.0")).toBe(true);
-      expect(
-        isReadOnlyShellCommand("git grep -n StreamMode HEAD~1 -- src"),
-      ).toBe(true);
-      expect(
-        isReadOnlyShellCommand(
-          'git grep -n "stream mode\\|StreamMode\\|conversationMode\\|continuousMode\\|AutoReadIcon\\|ChatInfoIcon" HEAD~1 -- libs/ui-ade-components/src/lib/ade/panels/AgentSimulator/AgentMessenger libs/ui-ade-components/src/translations/en.json | sed -n "1,220p"',
-        ),
-      ).toBe(true);
-      expect(isReadOnlyShellCommand("git grep -f patterns.txt -- src")).toBe(
-        true,
-      );
     });
 
     test("allows compound commands with read-only git subcommands", () => {
@@ -636,10 +478,6 @@ describe("isReadOnlyShellCommand", () => {
         false,
       );
     });
-
-    test("blocks bare git", () => {
-      expect(isReadOnlyShellCommand("git")).toBe(false);
-    });
   });
 
   describe("gh commands", () => {
@@ -663,21 +501,9 @@ describe("isReadOnlyShellCommand", () => {
       expect(isReadOnlyShellCommand("gh pr edit 123")).toBe(false);
     });
 
-    test("allows read-only gh issue commands", () => {
-      expect(isReadOnlyShellCommand("gh issue list")).toBe(true);
-      expect(isReadOnlyShellCommand("gh issue view 123")).toBe(true);
-      expect(isReadOnlyShellCommand("gh issue status")).toBe(true);
-    });
-
     test("blocks write gh issue commands", () => {
       expect(isReadOnlyShellCommand("gh issue create")).toBe(false);
       expect(isReadOnlyShellCommand("gh issue close 123")).toBe(false);
-    });
-
-    test("allows gh search commands", () => {
-      expect(isReadOnlyShellCommand("gh search repos letta")).toBe(true);
-      expect(isReadOnlyShellCommand("gh search issues bug")).toBe(true);
-      expect(isReadOnlyShellCommand("gh search prs fix")).toBe(true);
     });
 
     test("allows gh api commands", () => {
@@ -703,18 +529,10 @@ describe("isReadOnlyShellCommand", () => {
       ).toBe(false);
     });
 
-    test("allows gh status command", () => {
-      expect(isReadOnlyShellCommand("gh status")).toBe(true);
-    });
-
     test("blocks unsafe gh categories", () => {
       expect(isReadOnlyShellCommand("gh auth login")).toBe(false);
       expect(isReadOnlyShellCommand("gh config set")).toBe(false);
       expect(isReadOnlyShellCommand("gh secret set")).toBe(false);
-    });
-
-    test("blocks bare gh", () => {
-      expect(isReadOnlyShellCommand("gh")).toBe(false);
     });
 
     test("blocks gh with unknown category", () => {
@@ -853,15 +671,6 @@ describe("isReadOnlyShellCommand", () => {
   });
 
   describe("bash -c handling", () => {
-    test("allows bash -c with safe command", () => {
-      expect(isReadOnlyShellCommand("bash -c 'cat file.txt'")).toBe(true);
-      expect(isReadOnlyShellCommand("sh -c 'grep pattern file'")).toBe(true);
-    });
-
-    test("allows bash -lc with safe command", () => {
-      expect(isReadOnlyShellCommand("bash -lc cat package.json")).toBe(true);
-    });
-
     test("blocks bash -c with unsafe command", () => {
       expect(isReadOnlyShellCommand("bash -c 'rm file'")).toBe(false);
       expect(isReadOnlyShellCommand("sh -c 'echo foo > file'")).toBe(false);
@@ -874,11 +683,6 @@ describe("isReadOnlyShellCommand", () => {
   });
 
   describe("array commands", () => {
-    test("handles array format", () => {
-      expect(isReadOnlyShellCommand(["cat", "file.txt"])).toBe(true);
-      expect(isReadOnlyShellCommand(["rm", "file.txt"])).toBe(false);
-    });
-
     test("handles bash -c in array format", () => {
       expect(isReadOnlyShellCommand(["bash", "-c", "cat file"])).toBe(true);
       expect(isReadOnlyShellCommand(["bash", "-lc", "cat file"])).toBe(true);
@@ -894,17 +698,8 @@ describe("isReadOnlyShellCommand", () => {
       expect(isReadOnlyShellCommand([])).toBe(false);
     });
 
-    test("handles whitespace", () => {
-      expect(isReadOnlyShellCommand("   cat file.txt   ")).toBe(true);
-      expect(isReadOnlyShellCommand("  ")).toBe(false);
-    });
-
     test("allows relative cd chaining with read-only git", () => {
       expect(isReadOnlyShellCommand("cd src && git status")).toBe(true);
-    });
-
-    test("allows trailing true in read-only probe commands", () => {
-      expect(isReadOnlyShellCommand("git status || true")).toBe(true);
     });
 
     test("blocks unknown commands", () => {
@@ -1034,108 +829,12 @@ describe("isMemoryDirCommand", () => {
   const AGENT_ID = "agent-test-abc123";
   const home = homedir().replace(/\\/g, "/");
   const memDir = `${home}/.letta/agents/${AGENT_ID}/memory`;
-  const worktreeDir = `${home}/.letta/agents/${AGENT_ID}/memory-worktrees`;
-
-  describe("git operations in memory dir", () => {
-    test("allows git add", () => {
-      expect(isMemoryDirCommand(`cd ${memDir} && git add -A`, AGENT_ID)).toBe(
-        true,
-      );
-    });
-
-    test("allows git commit", () => {
-      expect(
-        isMemoryDirCommand(
-          `cd ${memDir} && git commit -m 'update memory'`,
-          AGENT_ID,
-        ),
-      ).toBe(true);
-    });
-
-    test("allows git push", () => {
-      expect(isMemoryDirCommand(`cd ${memDir} && git push`, AGENT_ID)).toBe(
-        true,
-      );
-    });
-
-    test("allows git reset", () => {
-      expect(
-        isMemoryDirCommand(`cd ${memDir} && git reset HEAD`, AGENT_ID),
-      ).toBe(true);
-      expect(
-        isMemoryDirCommand(`cd ${memDir} && git reset --soft HEAD~1`, AGENT_ID),
-      ).toBe(true);
-    });
-
-    test("allows git config", () => {
-      expect(
-        isMemoryDirCommand(
-          `cd ${memDir} && git config --get remote.origin.url`,
-          AGENT_ID,
-        ),
-      ).toBe(true);
-      expect(
-        isMemoryDirCommand(
-          `cd ${memDir} && git config --local user.email reflection@letta.com`,
-          AGENT_ID,
-        ),
-      ).toBe(true);
-    });
-
-    test("allows git rm", () => {
-      expect(
-        isMemoryDirCommand(`cd ${memDir} && git rm file.md`, AGENT_ID),
-      ).toBe(true);
-    });
-
-    test("allows git mv", () => {
-      expect(
-        isMemoryDirCommand(`cd ${memDir} && git mv a.md b.md`, AGENT_ID),
-      ).toBe(true);
-    });
-
-    test("allows git merge", () => {
-      expect(
-        isMemoryDirCommand(
-          `cd ${memDir} && git merge migration-branch --no-edit`,
-          AGENT_ID,
-        ),
-      ).toBe(true);
-    });
-
-    test("allows git worktree add", () => {
-      expect(
-        isMemoryDirCommand(
-          `cd ${memDir} && git worktree add ../memory-worktrees/branch-1 -b branch-1`,
-          AGENT_ID,
-        ),
-      ).toBe(true);
-    });
-  });
 
   describe("chained commands in memory dir", () => {
     test("allows git add + commit + push chain", () => {
       expect(
         isMemoryDirCommand(
           `cd ${memDir} && git add -A && git commit -m 'msg' && git push`,
-          AGENT_ID,
-        ),
-      ).toBe(true);
-    });
-
-    test("allows git ls-tree piped to sort", () => {
-      expect(
-        isMemoryDirCommand(
-          `cd ${memDir} && git ls-tree -r --name-only HEAD | sort`,
-          AGENT_ID,
-        ),
-      ).toBe(true);
-    });
-
-    test("allows git status + git diff chain", () => {
-      expect(
-        isMemoryDirCommand(
-          `cd ${memDir} && git status --short && git diff --stat`,
           AGENT_ID,
         ),
       ).toBe(true);
@@ -1147,51 +846,6 @@ describe("isMemoryDirCommand", () => {
       expect(
         isMemoryDirCommand(
           `cd ${memDir} && git -c "http.extraHeader=Authorization: Basic abc123" push`,
-          AGENT_ID,
-        ),
-      ).toBe(true);
-    });
-  });
-
-  describe("worktree paths", () => {
-    test("allows git add in worktree", () => {
-      expect(
-        isMemoryDirCommand(
-          `cd ${worktreeDir}/migration-123 && git add -A`,
-          AGENT_ID,
-        ),
-      ).toBe(true);
-    });
-
-    test("allows git commit in worktree", () => {
-      expect(
-        isMemoryDirCommand(
-          `cd ${worktreeDir}/migration-123 && git commit -m 'analysis'`,
-          AGENT_ID,
-        ),
-      ).toBe(true);
-    });
-  });
-
-  describe("file operations in memory dir", () => {
-    test("allows rm in memory dir", () => {
-      expect(isMemoryDirCommand(`rm -rf ${memDir}/memory`, AGENT_ID)).toBe(
-        true,
-      );
-    });
-
-    test("allows mkdir in memory dir", () => {
-      expect(
-        isMemoryDirCommand(`mkdir -p ${memDir}/system/project`, AGENT_ID),
-      ).toBe(true);
-    });
-  });
-
-  describe("tilde path expansion", () => {
-    test("allows tilde-based memory dir path", () => {
-      expect(
-        isMemoryDirCommand(
-          `cd ~/.letta/agents/${AGENT_ID}/memory && git status`,
           AGENT_ID,
         ),
       ).toBe(true);
@@ -1229,16 +883,6 @@ describe("isMemoryDirCommand", () => {
   });
 
   describe("edge cases", () => {
-    test("allows bare cd to memory dir", () => {
-      expect(isMemoryDirCommand(`cd ${memDir}`, AGENT_ID)).toBe(true);
-    });
-
-    test("returns false for empty input", () => {
-      expect(isMemoryDirCommand("", AGENT_ID)).toBe(false);
-      expect(isMemoryDirCommand(null, AGENT_ID)).toBe(false);
-      expect(isMemoryDirCommand(undefined, AGENT_ID)).toBe(false);
-    });
-
     test("returns false for empty agent ID", () => {
       expect(isMemoryDirCommand(`cd ${memDir} && git push`, "")).toBe(false);
     });

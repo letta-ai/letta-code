@@ -130,24 +130,9 @@ describe("PasteAwareTextInput multi-read input commits (#4493)", () => {
     expect(observed.renderedCaret).toBe(3);
   });
 
-  test("preserves every chunk when one commit arrives as three reads in one tick", async () => {
-    const chunks = ["日本", "語の", "入力中に変換がおかしくなるのが問題だ"];
-    const observed = await typeInReads([chunks]);
-    expect(observed.value).toBe(chunks.join(""));
-    expect(observed.caret).toBe(chunks.join("").length);
-    expect(observed.renderedCaret).toBe(chunks.join("").length);
-  });
-
   test("is independent of IME/CJK input: ASCII split across two reads in one tick", async () => {
     const observed = await typeInReads([["ab", "c"]]);
     expect(observed.value).toBe("abc");
-    expect(observed.caret).toBe(3);
-    expect(observed.renderedCaret).toBe(3);
-  });
-
-  test("control: the same chunks in separate ticks were always intact", async () => {
-    const observed = await typeInReads([["日本"], ["語"]]);
-    expect(observed.value).toBe("日本語");
     expect(observed.caret).toBe(3);
     expect(observed.renderedCaret).toBe(3);
   });

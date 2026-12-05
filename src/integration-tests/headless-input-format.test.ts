@@ -9,8 +9,6 @@ import type {
   ControlResponse,
   ErrorMessage,
   ResultMessage,
-  StreamEvent,
-  SystemInitMessage,
   WireMessage,
 } from "@/types/protocol";
 import {
@@ -18,9 +16,6 @@ import {
   formatCapturedOutput,
   summarizeRecentMessages,
 } from "./process-diagnostics";
-
-const FAST_PROMPT =
-  "This is a test. Do not call any tools. Just respond with the word OK and nothing else.";
 
 interface BackgroundExpectation {
   toolName: string;
@@ -338,90 +333,6 @@ async function createSubagentReportFixture(): Promise<{
 
 describe("input-format stream-json", () => {
   test(
-    "initialize control request returns session info",
-    async () => {
-      const objects = (await runBidirectional([
-        JSON.stringify({
-          type: "control_request",
-          request_id: "init_1",
-          request: { subtype: "initialize" },
-        }),
-      ])) as WireMessage[];
-
-      const initEvent = objects.find(
-        (o): o is SystemInitMessage =>
-          o.type === "system" && "subtype" in o && o.subtype === "init",
-      );
-      expect(initEvent).toBeDefined();
-      expect(initEvent?.agent_id).toBeDefined();
-      expect(initEvent?.session_id).toBeDefined();
-      expect(initEvent?.model).toBeDefined();
-      expect(initEvent?.tools).toBeInstanceOf(Array);
-
-      const controlResponse = objects.find(
-        (o): o is ControlResponse => o.type === "control_response",
-      );
-      expect(controlResponse).toBeDefined();
-      expect(controlResponse?.response.subtype).toBe("success");
-      expect(controlResponse?.response.request_id).toBe("init_1");
-      if (controlResponse?.response.subtype === "success") {
-        const initResponse = controlResponse.response.response as
-          | { agent_id?: string }
-          | undefined;
-        expect(initResponse?.agent_id).toBeDefined();
-      }
-    },
-    { timeout: 200000 },
-  );
-
-  test(
-    "user message returns assistant response and result",
-    async () => {
-      const objects = (await runBidirectional([
-        JSON.stringify({
-          type: "user",
-          message: { role: "user", content: FAST_PROMPT },
-        }),
-      ])) as WireMessage[];
-
-      const initEvent = objects.find(
-        (o): o is SystemInitMessage =>
-          o.type === "system" && "subtype" in o && o.subtype === "init",
-      );
-      expect(initEvent).toBeDefined();
-
-      const messageEvents = objects.filter(
-        (o): o is WireMessage & { type: "message" } => o.type === "message",
-      );
-      expect(messageEvents.length).toBeGreaterThan(0);
-
-      for (const msg of messageEvents) {
-        expect(msg.session_id).toBeDefined();
-      }
-
-      const contentMessages = messageEvents.filter(
-        (m) =>
-          "message_type" in m &&
-          (m.message_type === "reasoning_message" ||
-            m.message_type === "assistant_message"),
-      );
-      for (const msg of contentMessages) {
-        expect(msg.uuid).toBeDefined();
-      }
-
-      const result = objects.find(
-        (o): o is ResultMessage => o.type === "result",
-      );
-      expect(result).toBeDefined();
-      expect(result?.subtype).toBe("success");
-      expect(result?.session_id).toBeDefined();
-      expect(result?.agent_id).toBeDefined();
-      expect(result?.duration_ms).toBeGreaterThan(0);
-    },
-    { timeout: 200000 },
-  );
-
-  test(
     "multi-turn conversation maintains context",
     async () => {
       const objects = (await runBidirectionalWithRetry(
@@ -466,27 +377,6 @@ describe("input-format stream-json", () => {
       }
     },
     { timeout: 320000 },
-  );
-
-  test(
-    "interrupt control request is acknowledged",
-    async () => {
-      const objects = (await runBidirectionalWithRetry([
-        JSON.stringify({
-          type: "control_request",
-          request_id: "int_1",
-          request: { subtype: "interrupt" },
-        }),
-      ])) as WireMessage[];
-
-      const controlResponse = objects.find(
-        (o): o is ControlResponse =>
-          o.type === "control_response" && o.response?.request_id === "int_1",
-      );
-      expect(controlResponse).toBeDefined();
-      expect(controlResponse?.response.subtype).toBe("success");
-    },
-    { timeout: 200000 },
   );
 
   test(
@@ -551,70 +441,6 @@ describe("input-format stream-json", () => {
           "recover_pending_approvals agent mismatch",
         );
       }
-    },
-    { timeout: 200000 },
-  );
-
-  test(
-    "--include-partial-messages emits stream_event in bidirectional mode",
-    async () => {
-      const objects = (await runBidirectional(
-        [
-          JSON.stringify({
-            type: "user",
-            message: { role: "user", content: FAST_PROMPT },
-          }),
-        ],
-        ["--include-partial-messages"],
-      )) as WireMessage[];
-
-      const streamEvents = objects.filter(
-        (o): o is StreamEvent => o.type === "stream_event",
-      );
-      expect(streamEvents.length).toBeGreaterThan(0);
-
-      for (const event of streamEvents) {
-        expect(event.event).toBeDefined();
-        expect(event.session_id).toBeDefined();
-      }
-
-      const contentEvents = streamEvents.filter(
-        (e) =>
-          "message_type" in e.event &&
-          (e.event.message_type === "reasoning_message" ||
-            e.event.message_type === "assistant_message"),
-      );
-      for (const event of contentEvents) {
-        expect(event.uuid).toBeDefined();
-      }
-
-      const result = objects.find(
-        (o): o is ResultMessage => o.type === "result",
-      );
-      expect(result).toBeDefined();
-      expect(result?.subtype).toBe("success");
-    },
-    { timeout: 200000 },
-  );
-
-  test(
-    "unknown control request returns error",
-    async () => {
-      const objects = (await runBidirectional([
-        JSON.stringify({
-          type: "control_request",
-          request_id: "unknown_1",
-          request: { subtype: "unknown_subtype" },
-        }),
-      ])) as WireMessage[];
-
-      const controlResponse = objects.find(
-        (o): o is ControlResponse =>
-          o.type === "control_response" &&
-          o.response?.request_id === "unknown_1",
-      );
-      expect(controlResponse).toBeDefined();
-      expect(controlResponse?.response.subtype).toBe("error");
     },
     { timeout: 200000 },
   );

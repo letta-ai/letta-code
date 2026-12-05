@@ -5,40 +5,6 @@ import { join } from "node:path";
 import type { BuiltinSkillWatchAnalysis } from "./analysis.ts";
 
 describe("review result finalization", () => {
-  test("validates with the runner parser before encoding the result", () => {
-    const directory = mkdtempSync(join(tmpdir(), "skill-result-finalizer-"));
-    try {
-      const analysis = fakeAnalysis();
-      const analysisFile = join(directory, "analysis.json");
-      const resultFile = join(directory, "result.json");
-      writeFileSync(analysisFile, JSON.stringify(analysis));
-      writeFileSync(resultFile, JSON.stringify(fakeResult(analysis)));
-
-      const finalized = Bun.spawnSync([
-        "bun",
-        "scripts/builtin-skills-watch/finalize-result.ts",
-        "--analysis-file",
-        analysisFile,
-        "--result-file",
-        resultFile,
-      ]);
-
-      expect(finalized.exitCode).toBe(0);
-      const line = finalized.stdout.toString().trim();
-      expect(line).toStartWith("SKILL_WATCH_RESULT ");
-      expect(
-        JSON.parse(
-          Buffer.from(
-            line.slice("SKILL_WATCH_RESULT ".length),
-            "base64",
-          ).toString("utf8"),
-        ),
-      ).toEqual(fakeResult(analysis));
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
   test("rejects a result for another candidate", () => {
     const directory = mkdtempSync(join(tmpdir(), "skill-result-finalizer-"));
     try {

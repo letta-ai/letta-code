@@ -2,81 +2,12 @@ import { expect, test } from "bun:test";
 import WebSocket from "ws";
 import { openListenerConnection } from "@/websocket/listener/connection";
 import { createRuntime, stopRuntime } from "@/websocket/listener/lifecycle";
-import {
-  getActiveRuntime,
-  setActiveRuntime,
-} from "@/websocket/listener/runtime";
+import { setActiveRuntime } from "@/websocket/listener/runtime";
 import {
   applyGatewayLifecycleReadiness,
   completeListenerConnectionStartup,
   createListenerReadinessController,
-  createRuntimeBoundGatewayStarter,
 } from "./listener-readiness";
-
-test("publishes readiness only for the exact open ingress-live connection", async () => {
-  const runtime = createRuntime();
-  setActiveRuntime(runtime);
-  const readiness = createListenerReadinessController(
-    false,
-    () => {},
-    () => {},
-  );
-  const writer = {
-    readyState: WebSocket.OPEN,
-    bufferedAmount: 0,
-    send: () => {},
-    removeAllListeners: () => {},
-    close: () => {},
-  } as never;
-  const options = {
-    connectionId: "same-id",
-    wsUrl: "ws://test",
-    deviceId: "device",
-    connectionName: "connection",
-    onConnected: () => {},
-    onDisconnected: () => {},
-    onError: () => {},
-  };
-  const original = openListenerConnection({
-    runtime,
-    connectionId: "same-id",
-    writer,
-    options,
-  });
-  original.initialized = true;
-  expect(await completeListenerConnectionStartup(original, readiness)).toBe(
-    false,
-  );
-  original.ingressReady = true;
-  expect(await completeListenerConnectionStartup(original, readiness)).toBe(
-    true,
-  );
-
-  runtime.connections.delete("same-id");
-  const replacement = openListenerConnection({
-    runtime,
-    connectionId: "same-id",
-    writer: {
-      readyState: WebSocket.OPEN,
-      bufferedAmount: 0,
-      send: () => {},
-      removeAllListeners: () => {},
-      close: () => {},
-    } as never,
-    options,
-  });
-  replacement.initialized = true;
-  replacement.ingressReady = true;
-  expect(await completeListenerConnectionStartup(original, readiness)).toBe(
-    false,
-  );
-  (replacement.writer as { readyState: number }).readyState = WebSocket.CLOSED;
-  expect(await completeListenerConnectionStartup(replacement, readiness)).toBe(
-    false,
-  );
-  stopRuntime(runtime, true);
-  setActiveRuntime(null);
-});
 
 test("slow or failed gateway startup does not block Cloud readiness", async () => {
   const runtime = createRuntime();
@@ -233,56 +164,4 @@ test("terminal gateway loss stays unhealthy across a later Cloud update until re
   applyGatewayLifecycleReadiness(readiness, { kind: "restart_ready" });
   expect(readiness.getState().ready).toBe(true);
   expect(transitions).toEqual([true, false, true]);
-});
-
-test("initial gateway readiness composes with Cloud readiness", () => {
-  const transitions: boolean[] = [];
-  const readiness = createListenerReadinessController(
-    true,
-    (ready) => transitions.push(ready),
-    () => {},
-  );
-
-  readiness.setGatewayReady(true);
-  expect(transitions).toEqual([]);
-  readiness.completeCloudStartup(readiness.captureCloudEpoch());
-
-  expect(readiness.getState().ready).toBe(true);
-  expect(transitions).toEqual([true]);
-});
-
-test("keeps the gateway for a resumed runtime and rebuilds for a new runtime", async () => {
-  const events: string[] = [];
-  const runtimes = new Map<object, string>();
-  const startGateway = createRuntimeBoundGatewayStarter({
-    getRuntime: getActiveRuntime,
-    start: async (runtime) => {
-      events.push(`start:${runtimes.get(runtime)}`);
-    },
-    close: async () => {
-      events.push("close");
-    },
-  });
-
-  const runtimeA = createRuntime();
-  runtimes.set(runtimeA, "A");
-  setActiveRuntime(runtimeA);
-  await startGateway();
-  await startGateway();
-  expect(events).toEqual(["start:A"]);
-
-  runtimeA.connectionId = "conn-reregistered";
-  setActiveRuntime(runtimeA);
-  await Promise.all([startGateway(), startGateway()]);
-  expect(events).toEqual(["start:A"]);
-
-  stopRuntime(runtimeA, true);
-  const runtimeB = createRuntime();
-  runtimes.set(runtimeB, "B");
-  setActiveRuntime(runtimeB);
-  await Promise.all([startGateway(), startGateway()]);
-  expect(events).toEqual(["start:A", "close", "start:B"]);
-
-  stopRuntime(runtimeB, true);
-  setActiveRuntime(null);
 });

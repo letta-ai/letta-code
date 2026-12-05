@@ -100,6 +100,7 @@ export const SUBAGENT_CLOUD_OPTIONS_ENV = "LETTA_SUBAGENT_CLOUD_OPTIONS";
 export interface AgentSandboxOptions {
   githubRepositories?: Array<{ owner: string; repo: string; commit?: string }>;
   sandboxSize?: "regular" | "large" | "xlarge";
+  waitForClones?: boolean;
 }
 
 export class WorkerSandboxExpiredError extends Error {
@@ -177,6 +178,10 @@ export async function createAgentSandbox(
   const body = {
     ...(conversationId && { conversationId }),
     ...(options.resumeOnly && { resumeOnly: true }),
+    ...(options.waitForClones &&
+      !options.resumeOnly && {
+        wait_for_clones: true,
+      }),
     ...(options.githubRepositories !== undefined && {
       githubRepositories: options.githubRepositories,
     }),

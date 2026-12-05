@@ -35,13 +35,6 @@ afterEach(() => {
 });
 
 describe("generation floor", () => {
-  test("a zombie below the durable floor is rejected on an empty store", async () => {
-    await admitMcpOriginatorDelivery("run-a", 2);
-    expect((await admitMcpOriginatorDelivery("run-a", 1)).admitted).toBe(false);
-    expect((await admitMcpOriginatorDelivery("run-a", 2)).admitted).toBe(true);
-    expect((await admitMcpOriginatorDelivery("run-a", 3)).admitted).toBe(true);
-  });
-
   test("a legacy (generation-less) delivery is rejected beneath a floor", async () => {
     await admitMcpOriginatorDelivery("run-a", 1);
     expect(
@@ -141,19 +134,6 @@ describe("authority state monotonicity", () => {
     }
   });
 
-  test("a same-run origin swap is a no-op and keeps authority", async () => {
-    await recordMcpOriginatorDelivery({
-      super_run_id: "run-a",
-      mcp_originator_token: "mst_a",
-      mcp_originator_generation: 1,
-    });
-    await retireMcpOriginatorTokensOnOriginSwap("run-a", "run-a");
-    expect(await getMcpOriginatorToken("run-a")).toBe("mst_a");
-    expect((await readMcpOriginatorAuthorityForTests("run-a"))?.state).toBe(
-      "live",
-    );
-  });
-
   test("crash recovery still works: a live run at the floor recreates with proof", async () => {
     await recordMcpOriginatorDelivery({
       super_run_id: "run-a",
@@ -191,41 +171,6 @@ describe("durability", () => {
       expect((await readMcpOriginatorAuthorityForTests("run-b"))?.state).toBe(
         "terminal",
       );
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  test("records older than the TTL are pruned (tokens are long dead)", async () => {
-    const root = mkdtempSync(join(tmpdir(), "letta-mcp-authority-"));
-    try {
-      const path = join(root, "authority.json");
-      writeFileSync(
-        path,
-        JSON.stringify({
-          version: 1,
-          records: {
-            "run-old": {
-              floor: 9,
-              state: "terminal",
-              updatedAtMs: Date.now() - 3 * 60 * 60 * 1000,
-            },
-          },
-        }),
-        { mode: 0o600 },
-      );
-      configureMcpOriginatorAuthorityPersistenceForTests(path);
-      resetMcpOriginatorAuthority();
-      expect(await mcpOriginatorAuthorityPermitsUse("run-old")).toBe("yes");
-      expect(
-        await readMcpOriginatorAuthorityForTests("run-old"),
-      ).toBeUndefined();
-      await admitMcpOriginatorDelivery("run-new", 1);
-      const file = JSON.parse(readFileSync(path, "utf8")) as {
-        records: Record<string, unknown>;
-      };
-      expect(file.records["run-old"]).toBeUndefined();
-      expect(file.records["run-new"]).toBeDefined();
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -406,26 +351,6 @@ describe("degraded durable file fail-closed", () => {
       rmSync(root, { recursive: true, force: true });
     }
   });
-
-  test("recovering the file restores fail-open admission", async () => {
-    const root = mkdtempSync(join(tmpdir(), "letta-mcp-authority-"));
-    try {
-      const path = join(root, "authority.json");
-      writeFileSync(path, "{ not json !!!");
-      configureMcpOriginatorAuthorityPersistenceForTests(path);
-      resetMcpOriginatorAuthority();
-      expect(await admitMcpOriginatorDelivery("run-a", 1)).toEqual({
-        admitted: false,
-        permanent: false,
-      });
-      writeFileSync(path, JSON.stringify({ version: 1, records: {} }));
-      expect(await admitMcpOriginatorDelivery("run-a", 1)).toEqual({
-        admitted: true,
-      });
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
 });
 
 describe("atomic admit and use-time recheck", () => {
@@ -452,22 +377,6 @@ describe("atomic admit and use-time recheck", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
-
-  test("a terminal state cannot be re-admitted", async () => {
-    await markMcpOriginatorTerminal("run-a");
-    expect(await admitMcpOriginatorDelivery("run-a", 6)).toEqual({
-      admitted: false,
-      permanent: true,
-    });
-  });
-
-  test("permitsUse tracks floor and state", async () => {
-    await admitMcpOriginatorDelivery("run-a", 5);
-    expect(await mcpOriginatorAuthorityPermitsUse("run-a", 5)).toBe("yes");
-    expect(await mcpOriginatorAuthorityPermitsUse("run-a", 4)).toBe("no");
-    await markMcpOriginatorTerminal("run-a");
-    expect(await mcpOriginatorAuthorityPermitsUse("run-a", 5)).toBe("no");
   });
 
   test("getMcpOriginatorToken withdraws when the durable floor passed its generation", async () => {

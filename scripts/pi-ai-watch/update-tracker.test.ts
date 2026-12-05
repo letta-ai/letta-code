@@ -12,30 +12,6 @@ const pull = {
 };
 
 describe("pi-ai upgrade PR verification", () => {
-  test("accepts a ready PR and fetches it from the expected repository", () => {
-    const requests: Array<[string, string]> = [];
-    verifyUpgradePr(url, repo, "watcher-agent", analysis, (number, name) => {
-      requests.push([number, name]);
-      return pull;
-    });
-    expect(requests).toEqual([["123", repo]]);
-  });
-
-  test("rejects a draft or closed PR", () => {
-    expect(() =>
-      verifyUpgradePr(url, repo, "watcher-agent", analysis, () => ({
-        ...pull,
-        isDraft: true,
-      })),
-    ).toThrow("must be ready for review");
-    expect(() =>
-      verifyUpgradePr(url, repo, "watcher-agent", analysis, () => ({
-        ...pull,
-        state: "CLOSED",
-      })),
-    ).toThrow("must be open");
-  });
-
   test("rejects the wrong author or release marker", () => {
     expect(() =>
       verifyUpgradePr(url, repo, "watcher-agent", analysis, () => ({

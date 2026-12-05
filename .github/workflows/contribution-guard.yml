@@ -17,8 +17,6 @@ jobs:
     if: github.event_name == 'issues' || github.event.pull_request.draft == false
     runs-on: ubuntu-latest
     steps:
-      # pull_request_target deliberately checks out the trusted base branch, not
-      # the contributor's branch. No pull request code is executed.
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |

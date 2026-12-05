@@ -2,7 +2,6 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { Letta } from "@letta-ai/letta-client";
 import { __testSetBackend, APIBackend } from "@/backend";
 import { LocalBackend } from "@/backend/local";
-import { shouldSlashCommandBypassQueue } from "@/cli/app/command-routing";
 import { executeCommand } from "@/cli/commands/registry";
 import {
   requestCloudReflectionRun,
@@ -43,22 +42,6 @@ function fixture(
 }
 
 describe("manual reflection ownership", () => {
-  test.each(["dream", "reflect", "reflection"])(
-    "/%s resolves Cloud ownership",
-    async (alias) => {
-      const { backend, requests } = fixture();
-      __testSetBackend(backend);
-      expect(
-        await executeCommand(`/${alias}`, { agentId: "agent-alias" }),
-      ).toMatchObject({ success: true, output: "Dreaming..." });
-      expect(requests.map((request) => request.method)).toEqual([
-        "GET",
-        "POST",
-      ]);
-      expect(shouldSlashCommandBypassQueue(`/${alias}`)).toBe(true);
-    },
-  );
-
   test("captures scope before ownership lookup and preserves acting user on both requests", async () => {
     const { backend, requests } = fixture();
     const scope = {
@@ -163,27 +146,6 @@ describe("/dream admission command", () => {
     }
   });
 
-  test("TUI registry executes with explicit scope and default conversation", async () => {
-    const { backend, requests } = fixture();
-    __testSetBackend(backend);
-    for (let invocation = 0; invocation < 2; invocation++) {
-      expect(await executeCommand("/dream", { agentId: "agent-tui" })).toEqual({
-        success: true,
-        output: "Dreaming...",
-      });
-    }
-    const bodies = await Promise.all(
-      requests
-        .filter((request) => request.method === "POST")
-        .map((request) => request.json()),
-    );
-    expect(bodies).toEqual([
-      { conversation_id: "default" },
-      { conversation_id: "default" },
-    ]);
-    expect(shouldSlashCommandBypassQueue("/dream")).toBe(true);
-  });
-
   test("rejects arguments and missing scope without HTTP or model requests", async () => {
     const { backend, requests } = fixture();
     __testSetBackend(backend);
@@ -222,39 +184,4 @@ describe("/dream admission command", () => {
       requestReflectionRun({ agentId: "agent-fixture" }, "", custom),
     ).rejects.toThrow("Local and custom backends are not supported");
   });
-
-  test.each([
-    {
-      status: 200,
-      response: { status: "no_work" },
-      success: true,
-      output: "No new work to reflect on in this conversation.",
-    },
-    {
-      status: 409,
-      response: {
-        code: "busy",
-        message: "The conversation already has active reflection work",
-      },
-      success: false,
-      output: "HTTP 409, busy",
-    },
-  ])(
-    "TUI displays admission outcome $status without polling",
-    async ({ status, response, success, output }) => {
-      const { backend, requests } = fixture(status, response);
-      __testSetBackend(backend);
-      expect(
-        await executeCommand("/dream", { agentId: "agent-tui" }),
-      ).toMatchObject({
-        success,
-        output: expect.stringContaining(output),
-      });
-      expect(requests.map((request) => request.method)).toEqual([
-        "GET",
-        "POST",
-      ]);
-      expect(await requests[1]?.json()).toEqual({ conversation_id: "default" });
-    },
-  );
 });

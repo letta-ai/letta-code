@@ -239,11 +239,13 @@ export class JournalLayout {
   static async open(
     root: string,
     initial: () => Promise<StateOp[]>,
+    published = false,
   ): Promise<JournalLayout> {
     const ready = await optionalBytes(join(root, "ready"));
     if (ready && !ready.equals(READY))
       throw new Error("Invalid journal format marker");
-    if (!ready) {
+    const authoritative = published || !!ready;
+    if (!authoritative) {
       for (const name of [
         "snapshot-0",
         "snapshot-1",
@@ -262,8 +264,8 @@ export class JournalLayout {
     }
     const selector = await open(join(root, "manifest"), "r+");
     try {
-      if (!ready) await selector.truncate(0);
-      const manifest = ready
+      if (!authoritative) await selector.truncate(0);
+      const manifest = authoritative
         ? await readManifest(selector)
         : { current: undefined, offset: 0, committed: true };
       const { current } = manifest;
@@ -277,7 +279,7 @@ export class JournalLayout {
             encodeCommit(0, current.sequence),
           );
       }
-      if (!current && ready)
+      if (!current && authoritative)
         throw new Error("Missing published journal manifest");
       let layout: JournalLayout;
       if (current)

@@ -50,6 +50,16 @@ type Entry = ScheduledFrame & {
   frame: OutboundFrame;
   sent(onSent?: () => void): void;
 };
+const MIN_DRAIN_BYTES_PER_SECOND = 512 * 1024;
+function stallPollLimit(buffered: number): number {
+  const { STALL_POLLS, DRAIN_POLL_MS, BASE64_REPLY_BYTES } = WIRE_LIMITS;
+  const bytesPerPoll = (MIN_DRAIN_BYTES_PER_SECOND * DRAIN_POLL_MS) / 1000;
+  return Math.max(
+    STALL_POLLS,
+    Math.ceil(Math.min(buffered, BASE64_REPLY_BYTES) / bytesPerPoll),
+  );
+}
+
 class WireWriter {
   queue: OutboundScheduler<Entry> = new OutboundScheduler<Entry>(() => {
     const owner = getOutboundOwner(this.transport);
@@ -106,7 +116,7 @@ class WireWriter {
         buffered >= this.previousBuffered
           ? this.stalledPolls + 1
           : 0;
-      if (this.stalledPolls >= WIRE_LIMITS.STALL_POLLS)
+      if (this.stalledPolls >= stallPollLimit(buffered))
         this.terminate("no socket write progress");
       else this.drain();
     }, WIRE_LIMITS.DRAIN_POLL_MS);
@@ -222,6 +232,10 @@ export function enqueueOutboundFrame(
     frame,
     scope,
     control: frame.control === true,
+    largeFileReply:
+      frame.control &&
+      frame.typeLabel === "read_file_response" &&
+      (frame.bytes ?? 0) > WIRE_LIMITS.SCOPE_BYTES,
     failure: frame.failure,
     bytes: Math.max(1, frame.bytes ?? 1),
     coalesceKey: frame.frameClass === "status" ? frame.coalesceKey : undefined,

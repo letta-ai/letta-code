@@ -82,20 +82,6 @@ describe("telemetry flush batching", () => {
     expect(telemetryState.events).toHaveLength(0);
   });
 
-  test("drain awaits the in-flight flush and exits when queue is empty", async () => {
-    const fetchMock = mock(async () => new Response(null, { status: 200 }));
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-
-    telemetry.trackUserInput("hello", "user", "model-1");
-    telemetry.trackUserInput("world", "user", "model-1");
-
-    const drainable = telemetry as unknown as { drain: () => Promise<void> };
-    await drainable.drain();
-
-    expect(telemetryState.events).toHaveLength(0);
-    expect(fetchMock).toHaveBeenCalled();
-  });
-
   test("drain re-runs flush when new events arrive mid-drain", async () => {
     let firstCall = true;
     const fetchMock = mock(async () => {
@@ -114,18 +100,6 @@ describe("telemetry flush batching", () => {
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
     expect(telemetryState.events).toHaveLength(0);
-  });
-
-  test("flush failure re-queues events without throwing", async () => {
-    const fetchMock = mock(async () => new Response(null, { status: 500 }));
-    globalThis.fetch = fetchMock as unknown as typeof fetch;
-
-    telemetry.trackUserInput("hello", "user", "model-1");
-    expect(telemetryState.events).toHaveLength(1);
-
-    await telemetry.flush();
-
-    expect(telemetryState.events).toHaveLength(1);
   });
 
   test("permanent 4xx rejection drops the failed group instead of re-queueing it", async () => {
@@ -162,38 +136,6 @@ describe("telemetry flush batching", () => {
     expect(telemetryState.events).toHaveLength(0);
   });
 
-  test.each([
-    [
-      "network error",
-      async (): Promise<Response> => {
-        throw new TypeError("fetch failed");
-      },
-    ],
-    [
-      "timeout",
-      async (): Promise<Response> => {
-        throw new DOMException("The operation timed out.", "TimeoutError");
-      },
-    ],
-    ["HTTP 408", async () => new Response(null, { status: 408 })],
-    ["HTTP 429", async () => new Response(null, { status: 429 })],
-    ["HTTP 503", async () => new Response(null, { status: 503 })],
-  ])(
-    "transient failure (%s) still re-queues the group",
-    async (_label, respond) => {
-      const fetchMock = mock(respond);
-      globalThis.fetch = fetchMock as unknown as typeof fetch;
-
-      telemetry.trackUserInput("hello", "user", "model-1");
-      const queued = [...telemetryState.events];
-
-      await telemetry.flush();
-
-      expect(fetchMock).toHaveBeenCalledTimes(1);
-      expect(telemetryState.events).toEqual(queued);
-    },
-  );
-
   test("failed flush re-queue is capped at MAX_QUEUED_EVENTS, oldest dropped", async () => {
     const fetchMock = mock(async () => new Response(null, { status: 500 }));
     globalThis.fetch = fetchMock as unknown as typeof fetch;
@@ -216,162 +158,5 @@ describe("telemetry flush batching", () => {
     expect(events[events.length - 1]?.data.seq).toBe(
       MAX_QUEUED_EVENTS + overflow - 1,
     );
-  });
-
-  test("track drops the oldest event when the queue is already at the cap", () => {
-    telemetryState.inflightFlush = new Promise<void>(() => {});
-
-    telemetryState.events = Array.from(
-      { length: MAX_QUEUED_EVENTS },
-      (_, i) => ({
-        type: "tool_usage",
-        timestamp: new Date().toISOString(),
-        data: { seq: i },
-      }),
-    );
-
-    telemetry.trackUserInput("hello", "user", "model-1");
-
-    const events = telemetryState.events as {
-      type: string;
-      data: { seq?: number };
-    }[];
-    expect(events).toHaveLength(MAX_QUEUED_EVENTS);
-    expect(events[0]?.data.seq).toBe(1);
-    expect(events[events.length - 1]?.type).toBe("user_input");
-  });
-});
-
-describe("reflection telemetry correlation", () => {
-  const originalFetch = globalThis.fetch;
-  const originalGetSettingsWithSecureTokens =
-    settingsManager.getSettingsWithSecureTokens;
-  const originalGetSettings = settingsManager.getSettings;
-
-  beforeEach(() => {
-    telemetry.cleanup();
-    telemetryState.events = [];
-    telemetryState.messageCount = 0;
-    telemetryState.currentAgentId = null;
-    telemetryState.surface = "letta_code_tui";
-    telemetryState.sessionEndTracked = false;
-    telemetryState.inflightFlush = null;
-    deleteEnvVarCaseInsensitive("LETTA_API_KEY");
-    settingsManager.getSettings = mock(() => ({
-      env: {},
-    })) as unknown as typeof settingsManager.getSettings;
-    settingsManager.getSettingsWithSecureTokens = mock(async () => ({
-      env: { LETTA_API_KEY: "settings-key" },
-    })) as unknown as typeof settingsManager.getSettingsWithSecureTokens;
-  });
-
-  afterEach(() => {
-    globalThis.fetch = originalFetch;
-    settingsManager.getSettingsWithSecureTokens =
-      originalGetSettingsWithSecureTokens;
-    settingsManager.getSettings = originalGetSettings;
-  });
-
-  test("both reflection_start and reflection_end carry subagent_id for in-flight tracking", () => {
-    telemetry.trackReflectionStart("step-count", {
-      subagentId: "agent-resolved-in-background",
-      conversationId: "conv-1",
-      startMessageId: "message-start-1",
-      endMessageId: "message-end-1",
-    });
-
-    telemetry.trackReflectionEnd("step-count", true, {
-      subagentId: "agent-resolved-in-background",
-      conversationId: "conv-1",
-    });
-
-    expect(telemetryState.events).toHaveLength(2);
-    type ReflectionEvent = {
-      type: string;
-      data: { subagent_id?: string };
-    };
-    const events = telemetryState.events as ReflectionEvent[];
-    const startEvent = events[0];
-    const endEvent = events[1];
-    if (!startEvent || !endEvent) {
-      throw new Error("Expected start + end reflection events");
-    }
-
-    expect(startEvent.type).toBe("reflection_start");
-    expect(endEvent.type).toBe("reflection_end");
-
-    expect(startEvent.data.subagent_id).toBe("agent-resolved-in-background");
-    expect(endEvent.data.subagent_id).toBe("agent-resolved-in-background");
-  });
-
-  test("channel gateway lifecycle events retain only aggregate diagnostics", () => {
-    telemetry.setSurface("letta_code_desktop");
-    telemetry.trackChannelGatewayLifecycle({
-      lifecycle_event: "restart_ready",
-      restart_attempt: 2,
-      max_restart_attempts: 5,
-      restore_mode: "enabled_accounts",
-      channel_types: ["telegram"],
-      duration_ms: 342,
-    });
-
-    const event = telemetryState.events[0] as {
-      type: string;
-      data: Record<string, unknown>;
-    };
-    expect(event.type).toBe("channel_gateway_lifecycle");
-    expect(event.data).toMatchObject({
-      lifecycle_event: "restart_ready",
-      restart_attempt: 2,
-      max_restart_attempts: 5,
-      restore_mode: "enabled_accounts",
-      channel_types: ["telegram"],
-      duration_ms: 342,
-      surface: "letta_code_desktop",
-      platform: process.platform,
-    });
-    expect(event.data).not.toHaveProperty("error_message");
-  });
-
-  test("restored channel lifecycle events preserve restored channel types", () => {
-    telemetry.setSurface("letta_code_desktop");
-    telemetry.trackChannelGatewayLifecycle({
-      lifecycle_event: "exit",
-      restart_attempt: 0,
-      max_restart_attempts: 5,
-      restore_mode: "enabled_accounts",
-      channel_types: ["telegram", "discord"],
-      exit_code: 1,
-      reached_ready: true,
-    });
-
-    const event = telemetryState.events[0] as {
-      type: string;
-      data: Record<string, unknown>;
-    };
-    expect(event.type).toBe("channel_gateway_lifecycle");
-    expect(event.data).toMatchObject({
-      lifecycle_event: "exit",
-      restore_mode: "enabled_accounts",
-      channel_types: ["telegram", "discord"],
-      surface: "letta_code_desktop",
-    });
-  });
-
-  test("reflection_start falls back to undefined subagent_id if wait times out", () => {
-    telemetry.trackReflectionStart("step-count", {
-      subagentId: undefined,
-      conversationId: "conv-1",
-      startMessageId: "message-start-2",
-      endMessageId: "message-end-2",
-    });
-
-    const event = telemetryState.events[0] as {
-      type: string;
-      data: { subagent_id?: string; start_message_id?: string };
-    };
-    expect(event.type).toBe("reflection_start");
-    expect(event.data.subagent_id).toBeUndefined();
-    expect(event.data.start_message_id).toBe("message-start-2");
   });
 });

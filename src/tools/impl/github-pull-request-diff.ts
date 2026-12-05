@@ -11,6 +11,7 @@ import type {
   PullRequestComment,
   PullRequestInlineComment,
 } from "./github-pull-request-types";
+import { slicePrefixSurrogateSafe } from "./monitor-event-stream";
 
 const MAX_SUMMARY_BODY_CHARS = 240;
 
@@ -33,7 +34,7 @@ export interface GitHubPullRequestWatchDiff {
 function normalizedBody(body: string): string {
   const compact = body.replace(/\s+/g, " ").trim();
   if (compact.length <= MAX_SUMMARY_BODY_CHARS) return compact;
-  return `${compact.slice(0, MAX_SUMMARY_BODY_CHARS)}…`;
+  return `${slicePrefixSurrogateSafe(compact, MAX_SUMMARY_BODY_CHARS)}…`;
 }
 
 function commentEvent(label: string, comment: PullRequestComment): string {

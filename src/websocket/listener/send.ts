@@ -417,6 +417,10 @@ export async function resolveStaleApprovals(
     shouldEnqueueBackground: captureNotificationWait(runtime.listener, scope),
     modEvents: createListenerModEvents(modAdapters),
   });
+  runtime.turnLifecycle.ownToolExecutionContext(
+    turnLease,
+    preparedToolContext.preparedToolContext.contextId,
+  );
   assertCurrentTurnLease();
   runtime.currentToolset = preparedToolContext.toolset;
   runtime.currentToolsetPreference = preparedToolContext.toolsetPreference;
