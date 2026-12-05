@@ -279,8 +279,6 @@ jobs:
           GH_TOKEN: ${{ secrets.AMELIA_GITHUB_TOKEN }}
           TARGET_VERSION: ${{ steps.version.outputs.version }}
         run: |
-          # Brief wait so the npm registry has propagated the new version
-          # before the bump workflow tries to resolve it into lockfiles.
           sleep 60
           gh workflow run bump-code-desktop-letta-code.yml \
             --repo letta-ai/letta-cloud \

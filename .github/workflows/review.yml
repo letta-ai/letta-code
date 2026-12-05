@@ -32,14 +32,12 @@ jobs:
       - name: React with eyes (review starting)
         id: eyes_reaction
         run: |
-          # Clear any existing rocket from a previous LGTM run on this PR
           EXISTING_ROCKET=$(gh api repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions \
             --jq '.[] | select(.content == "rocket" and .user.login == "amelia-letta") | .id' | head -1)
           if [ -n "$EXISTING_ROCKET" ]; then
             echo "Clearing previous rocket reaction: $EXISTING_ROCKET"
             gh api repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions/$EXISTING_ROCKET -X DELETE || true
           fi
-          # Add eyes to signal review in progress
           REACTION_ID=$(gh api repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions \
             -X POST -f content="eyes" --jq '.id')
           echo "Eyes reaction ID: $REACTION_ID"
@@ -222,14 +220,11 @@ jobs:
       - name: React based on review outcome
         if: steps.letta_review.outputs.execution_file != ''
         run: |
-          # Parse the agent's final response from the execution file before the
-          # expert review action reuses the action's shared output path.
           RESULT=$(cat "${{ steps.letta_review.outputs.execution_file }}" \
             | jq -r '[.[] | select(.type == "result") | .result] | last // ""')
           echo "Review result: $RESULT"
 
           if echo "$RESULT" | grep -qi "LGTM"; then
-            # LGTM — delete eyes, add rocket
             if [ -n "${{ steps.eyes_reaction.outputs.reaction_id }}" ]; then
               gh api repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions/${{ steps.eyes_reaction.outputs.reaction_id }} \
                 -X DELETE || true
@@ -237,7 +232,6 @@ jobs:
             gh api repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/reactions \
               -X POST -f content="rocket"
           else
-            # Comments left — keep eyes, no rocket
             echo "Comments left — keeping eyes reaction"
           fi
         env:

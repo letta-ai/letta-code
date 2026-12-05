@@ -111,7 +111,6 @@ jobs:
           fi
           SIZE_MB=$((SIZE / 1024 / 1024))
           echo "Bundle size: $SIZE bytes (~${SIZE_MB}MB)"
-          # Warn if bundle is larger than 50MB
           if [ "$SIZE" -gt 52428800 ]; then
             echo "⚠️  Warning: Bundle size is larger than 50MB"
           else
