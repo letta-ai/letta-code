@@ -6,6 +6,10 @@ import {
   runWithRuntimeContext,
 } from "@/runtime-context";
 import {
+  externalFileInput,
+  validateAgentFiles,
+} from "@/tools/impl/agent-files";
+import {
   hasActiveAntigravityTurn,
   sendAntigravityMessage,
 } from "@/tools/impl/antigravity-session";
@@ -248,8 +252,9 @@ export async function handleSubagentMessageCommand(
         runOutsideRuntimeContext(() =>
           runWithRuntimeContext(context, async () => {
             signal?.throwIfAborted();
+            const files = await validateAgentFiles(command.file_paths);
             const options = {
-              prompt: command.message,
+              ...(await externalFileInput(command.message, files, target.type)),
               signal,
               parentAgentId: command.runtime.agent_id,
               cwd: getCurrentWorkingDirectory(),

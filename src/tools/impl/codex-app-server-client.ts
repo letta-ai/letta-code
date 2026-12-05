@@ -1,5 +1,6 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
+import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
 import { confirmProcessExit } from "@/utils/confirm-process-exit";
 
 declare const LETTA_VERSION: string | undefined;
@@ -145,4 +146,30 @@ export class CodexAppServerClient {
     this.pending.clear();
     this.onClose(error);
   }
+}
+
+export function spawnCodexTransport(options: {
+  configArgs?: string[];
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+}): CodexAppServerTransport {
+  const controller = new AbortController();
+  const { process: child, completion } = spawnManagedWorkloadProcess(
+    "codex",
+    [...(options.configArgs ?? []), "app-server", "--stdio"],
+    {
+      ...options,
+      signal: controller.signal,
+    },
+  );
+  return {
+    stdin: child.stdin,
+    stdout: child.stdout,
+    stderr: child.stderr,
+    kill: () => controller.abort(),
+    exited: completion.then((exit) => ({
+      code: exit.exitCode,
+      signal: exit.exitSignal,
+    })),
+  };
 }

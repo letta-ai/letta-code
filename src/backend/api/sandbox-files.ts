@@ -1,3 +1,4 @@
+import { z } from "zod";
 import { getLettaCodeHeaders } from "@/backend/api/http-headers";
 import {
   type ApiRequestConfig,
@@ -97,6 +98,53 @@ export async function uploadFileToSandbox(
     deps,
   );
   return (await response.json()) as { files: SandboxFileMetadata[] };
+}
+
+export async function uploadAgentFiles(
+  destination: {
+    agentId?: string;
+    conversationId: string;
+    computer?: string;
+    sandboxId?: string;
+  },
+  form: FormData,
+  signal?: AbortSignal,
+  deps: SandboxFilesApiDeps = defaultDeps,
+): Promise<{
+  files: Array<{ path: string; name: string }>;
+  device_id?: string;
+}> {
+  const query = new URLSearchParams();
+  if (destination.agentId) query.set("agent_id", destination.agentId);
+  if (destination.computer) query.set("computer", destination.computer);
+  const path = destination.sandboxId
+    ? `/v1/sandboxes/${encodeURIComponent(destination.sandboxId)}/files`
+    : `/v1/conversations/${encodeURIComponent(destination.conversationId)}/files?${query}`;
+  const { getRuntimeActingUserAttribution } = await import("@/runtime-context");
+  const actor = getRuntimeActingUserAttribution();
+  const response = await request(
+    path,
+    {
+      method: "POST",
+      body: form,
+      signal,
+      headers: actor ? { "X-Letta-Acting-User-Id": actor } : {},
+    },
+    deps,
+  );
+  const receipt = z
+    .object({
+      files: z.array(
+        z.object({ path: z.string().min(1), name: z.string().min(1) }),
+      ),
+      device_id: z.string().min(1).optional(),
+    })
+    .safeParse(await response.json());
+  if (!receipt.success || (!destination.sandboxId && !receipt.data.device_id))
+    throw new Error(
+      "Server does not support preparing files on the recipient computer",
+    );
+  return receipt.data;
 }
 
 export interface SandboxDesktopSession {
