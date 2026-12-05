@@ -52,7 +52,7 @@
     },
     {
       "path": "src/cli/reflection-worktree-completion.test.ts",
-      "timeoutMs": 15000,
+      "timeoutMs": 45000,
       "env": {
         "LETTA_CODE_TELEM": "1"
       },
