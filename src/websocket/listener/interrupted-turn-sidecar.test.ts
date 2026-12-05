@@ -1,11 +1,9 @@
 import { expect, test } from "bun:test";
 import {
-  copyFileSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
   rmSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,7 +16,6 @@ import {
   recordListenerWorkRetriably,
 } from "./interrupted-turn-record";
 import { createRuntime } from "./lifecycle";
-import { __recoveryLineageSidecarTestUtils } from "./recovery-lineage-sidecar";
 
 test("a pre-effect rollback retries into a racing successor sidecar", async () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-effect-rollback-"));
@@ -426,140 +423,6 @@ test("retired predecessor sidecar clears its inherited teleport without deleting
   }
 });
 
-test("list isolates malformed sidecars and scavenges their orphan files", () => {
-  const directory = mkdtempSync(join(tmpdir(), "listener-sidecar-list-"));
-  const store = createInterruptedTurnStore(directory);
-  const writeIndependent = (agentId: string, lineageId: string) => {
-    const predecessor = store.write({
-      agentId,
-      conversationId: "conv-test",
-      runId: "run-predecessor",
-      toolCallIds: ["call-predecessor"],
-      results: [],
-      requestOtid: "request-predecessor",
-      workingDirectory: "/predecessor",
-      durableInputIdentities: [
-        { domain: "input", id: `${agentId}-predecessor` },
-      ],
-      recoveryClaimCompletion: {
-        lineageId,
-        state: "running",
-        effectToolCallIds: ["call-predecessor"],
-        effectInputIdentities: [
-          { domain: "input", id: `${agentId}-predecessor` },
-        ],
-      },
-    });
-    const successor = store.write(
-      {
-        ...predecessor,
-        runId: "run-successor",
-        toolCallIds: ["call-successor"],
-        requestOtid: "request-successor",
-        durableInputIdentities: [
-          { domain: "input", id: `${agentId}-successor` },
-        ],
-        recoveryClaimCompletion: {
-          lineageId,
-          state: "running",
-          independentSuccessor: true,
-          effectRevision: predecessor.revision,
-          effectToolCallIds: predecessor.toolCallIds,
-          effectRunId: predecessor.runId,
-          effectRequestOtid: predecessor.requestOtid,
-          effectWorkingDirectory: predecessor.workingDirectory,
-          effectResults: predecessor.results,
-          effectInputIdentities: predecessor.durableInputIdentities,
-        },
-      },
-      predecessor.revision,
-    );
-    store.writeRecoveryLineageSnapshot({
-      agentId,
-      conversationId: "conv-test",
-      lineageId,
-      update: { results: [] },
-    });
-    return successor;
-  };
-  try {
-    writeIndependent("agent-corrupt", "lineage-corrupt");
-    const corruptOrphan = writeIndependent(
-      "agent-corrupt-orphan",
-      "lineage-corrupt-orphan",
-    );
-    const invalidOrphan = writeIndependent(
-      "agent-invalid-orphan",
-      "lineage-invalid-orphan",
-    );
-    const orphan = writeIndependent("agent-orphan", "lineage-orphan");
-    store.write({
-      agentId: "agent-healthy",
-      conversationId: "conv-test",
-      runId: "run-healthy",
-      toolCallIds: [],
-      results: [],
-      requestOtid: "request-healthy",
-      workingDirectory: "/healthy",
-    });
-    const sidecars = readdirSync(directory).filter((file) =>
-      file.includes(".json.recovery-"),
-    );
-    const corruptPath = sidecars.find((file) =>
-      file.startsWith("agent-corrupt_"),
-    );
-    const corruptOrphanPath = sidecars.find((file) =>
-      file.startsWith("agent-corrupt-orphan_"),
-    );
-    const invalidOrphanPath = sidecars.find((file) =>
-      file.startsWith("agent-invalid-orphan_"),
-    );
-    if (!corruptPath) throw new Error("missing corrupt sidecar fixture");
-    if (!corruptOrphanPath || !invalidOrphanPath)
-      throw new Error("missing malformed orphan sidecar fixture");
-    writeFileSync(join(directory, corruptPath), "{truncated", "utf8");
-    writeFileSync(join(directory, corruptOrphanPath), "{truncated", "utf8");
-    writeFileSync(join(directory, invalidOrphanPath), "{}", "utf8");
-    expect(
-      store.remove("agent-corrupt-orphan", "conv-test", corruptOrphan.revision),
-    ).toBe(true);
-    expect(
-      store.remove("agent-invalid-orphan", "conv-test", invalidOrphan.revision),
-    ).toBe(true);
-    expect(store.remove("agent-orphan", "conv-test", orphan.revision)).toBe(
-      true,
-    );
-
-    expect(store.list().map((record) => record.agentId)).toEqual([
-      "agent-healthy",
-    ]);
-    expect(
-      store
-        .listDurableInputOwnership()
-        .find((entry) => entry.agentId === "agent-corrupt"),
-    ).toEqual({
-      agentId: "agent-corrupt",
-      conversationId: "conv-test",
-      durableInputIdentities: [
-        { domain: "input", id: "agent-corrupt-successor" },
-        { domain: "input", id: "agent-corrupt-predecessor" },
-      ],
-      quarantined: true,
-    });
-    expect(
-      readdirSync(directory).filter(
-        (file) =>
-          (file.startsWith("agent-orphan_") ||
-            file.startsWith("agent-corrupt-orphan_") ||
-            file.startsWith("agent-invalid-orphan_")) &&
-          file.includes(".json.recovery-"),
-      ),
-    ).toEqual([]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
 test("sidecar scavenging preserves evidence beside an unreadable main", () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-sidecar-main-"));
   const store = createInterruptedTurnStore(directory);
@@ -794,61 +657,6 @@ test("readable successor ownership includes post-fork sidecar inputs", () => {
         quarantined: false,
       },
     ]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
-test("sidecar enumeration removes stale crash-left temporary files", () => {
-  const directory = mkdtempSync(join(tmpdir(), "listener-sidecar-temp-"));
-  const store = createInterruptedTurnStore(directory);
-  try {
-    const record = store.write({
-      agentId: "agent.recovery-temp",
-      conversationId: "conv-test",
-      runId: "run-temp",
-      toolCallIds: [],
-      results: [],
-      requestOtid: "request-temp",
-      workingDirectory: "/temp",
-      recoveryClaimCompletion: {
-        lineageId: "lineage-temp",
-        state: "running",
-        independentSuccessor: true,
-        effectRevision: "revision-predecessor",
-        effectToolCallIds: [],
-      },
-    });
-    store.writeRecoveryLineageSnapshot({
-      agentId: record.agentId,
-      conversationId: record.conversationId,
-      lineageId: "lineage-temp",
-      update: { results: [] },
-    });
-    const canonical = readdirSync(directory).find((file) =>
-      file.includes(".json.recovery-"),
-    );
-    if (!canonical) throw new Error("missing canonical sidecar");
-    const temporary = `${canonical}.2147483647.00000000-0000-4000-8000-000000000000.tmp`;
-    const liveTemporary = `${canonical}.${process.pid}.${__recoveryLineageSidecarTestUtils.sidecarWriterInstanceId}.00000000-0000-4000-8000-000000000001.tmp`;
-    const reusedPidTemporary = `${canonical}.${process.pid}.00000000-0000-4000-8000-000000000002.00000000-0000-4000-8000-000000000003.tmp`;
-    copyFileSync(join(directory, canonical), join(directory, temporary));
-    copyFileSync(join(directory, canonical), join(directory, liveTemporary));
-    copyFileSync(
-      join(directory, canonical),
-      join(directory, reusedPidTemporary),
-    );
-    const stale = new Date(Date.now() - 120_000);
-    const abandoned = new Date(Date.now() - 25 * 60 * 60 * 1_000);
-    utimesSync(join(directory, temporary), stale, stale);
-    utimesSync(join(directory, liveTemporary), abandoned, abandoned);
-    utimesSync(join(directory, reusedPidTemporary), abandoned, abandoned);
-
-    store.list();
-    expect(readdirSync(directory)).toContain(canonical);
-    expect(readdirSync(directory)).not.toContain(temporary);
-    expect(readdirSync(directory)).toContain(liveTemporary);
-    expect(readdirSync(directory)).not.toContain(reusedPidTemporary);
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

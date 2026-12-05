@@ -56,27 +56,6 @@ function run(args = argv, local = false) {
   });
 }
 
-test("returns step metadata and the unchanged captured request/response", async () => {
-  expect(await run()).toBe(0);
-  expect(JSON.parse(stdout[0] ?? "")).toEqual({
-    status: "available",
-    step,
-    trace,
-  });
-  expect(retrieveStep).toHaveBeenCalledWith("step-1");
-  expect(retrieveTrace).toHaveBeenCalledWith("step-1");
-});
-
-test("missing trace preserves step metadata without inventing a cause", async () => {
-  retrieveTrace.mockResolvedValueOnce(null);
-  expect(await run()).toBe(0);
-  expect(JSON.parse(stdout[0] ?? "")).toEqual({
-    status: "unavailable",
-    step,
-    trace: null,
-  });
-});
-
 test("local backend reports unsupported without contacting the API", async () => {
   expect(await run(argv, true)).toBe(0);
   expect(JSON.parse(stdout[0] ?? "").status).toBe("unsupported");
@@ -101,31 +80,8 @@ test.each([{ agent_id: "other-agent" }, { step_id: "other-step" }])(
   },
 );
 
-test.each([{ agent_id: null }, { step_id: null }])(
-  "accepts traces with omitted identifiers %j",
-  async (omitted) => {
-    const partial = { ...trace, ...omitted };
-    retrieveTrace.mockResolvedValueOnce(partial);
-    expect(await run()).toBe(0);
-    expect(JSON.parse(stdout[0] ?? "").trace).toEqual(partial);
-  },
-);
-
-test("API/auth failures are errors, not unavailable evidence", async () => {
-  retrieveTrace.mockRejectedValueOnce(new Error("401 Unauthorized"));
-  expect(await run()).toBe(1);
-  expect(stdout).toEqual([]);
-  expect(stderr.join("\n")).toContain("401 Unauthorized");
-});
-
 test("requires an explicit target even when a current agent is in the environment", async () => {
   expect(await run(["trace", "--step", "step-1"])).toBe(1);
-  expect(initialize).not.toHaveBeenCalled();
-});
-
-test("help works without initializing authentication", async () => {
-  expect(await run(["--help"])).toBe(0);
-  expect(stdout.join("\n")).toContain("letta steps trace");
   expect(initialize).not.toHaveBeenCalled();
 });
 

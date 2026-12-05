@@ -74,7 +74,6 @@ export interface ExternalCodingAgentMcpEntry {
 export interface ExternalCodingAgentRunOptions extends ExternalWorkerListeners {
   type: ExternalCodingAgentType;
   prompt: string;
-  /** Agent task description: the native session name and owner record. */
   description?: string;
   model?: string;
   reasoningEffort?: string;

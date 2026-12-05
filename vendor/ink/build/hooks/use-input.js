@@ -26,7 +26,6 @@ const shouldStartModifiedEnterSuppression = (keypress, platform = process.platfo
 const shouldTreatAsReturn = (keypressName, platform = process.platform) =>
     keypressName === 'return' || (isLinuxPlatform(platform) && keypressName === 'enter');
 
-// Exported for targeted key-sequence regression tests.
 export const __lettaUseInputTestUtils = {
     isLinuxPlatform,
     isProtocolReportSequence,
@@ -36,12 +35,9 @@ export const __lettaUseInputTestUtils = {
     shouldTreatAsReturn,
 };
 
-// Patched for bracketed paste: propagate "isPasted" and avoid leaking ESC sequences
-// Also patched to use ref for inputHandler to avoid effect churn with inline handlers
 const useInput = (inputHandler, options = {}) => {
     const { stdin, setRawMode, internal_exitOnCtrlC, internal_eventEmitter } = useStdin();
 
-    // Store handler in ref to avoid re-subscribing when handler identity changes
     const handlerRef = useRef(inputHandler);
     handlerRef.current = inputHandler;
 
@@ -64,7 +60,6 @@ const useInput = (inputHandler, options = {}) => {
         let suppressBareEnterUntil = 0;
 
         const handleData = (data) => {
-            // Handle bracketed paste events emitted by Ink stdin manager
             if (data && typeof data === 'object' && data.isPasted) {
                 const key = {
                     upArrow: false,
@@ -90,14 +85,10 @@ const useInput = (inputHandler, options = {}) => {
             }
 
             if (typeof data === 'string') {
-                // Drop kitty/xterm keyboard-protocol negotiation/status reports
-                // (e.g. ESC[?1u, ESC[?....c). These are not user keypresses.
                 if (isProtocolReportSequence(data)) {
                     return;
                 }
 
-                // Some terminals deliver modified Enter as CSI u plus a trailing
-                // newline byte in the same chunk. Parse only the CSI u sequence.
                 data = stripTrailingNewlineFromCsiU(data);
 
                 if (IS_LINUX && suppressBareEnter && Date.now() > suppressBareEnterUntil) {
@@ -105,8 +96,6 @@ const useInput = (inputHandler, options = {}) => {
                     suppressBareEnterUntil = 0;
                 }
 
-                // Linux-only: when modified Enter is followed by a plain newline
-                // event, drop that immediate newline so Shift+Enter doesn't submit.
                 if (shouldSuppressBareEnterAfterModifiedEnter(data, suppressBareEnter)) {
                     suppressBareEnter = false;
                     suppressBareEnterUntil = 0;
@@ -116,24 +105,17 @@ const useInput = (inputHandler, options = {}) => {
 
             let keypress = parseKeypress(data);
             
-            // CSI u fallback: iTerm2 3.5+, Kitty, and other modern terminals send
-            // keys in CSI u format: ESC [ keycode ; modifier u
-            // or with event type: ESC [ keycode ; modifier : event u
-            // parseKeypress doesn't handle this, so we parse it ourselves as a fallback
             if (!keypress.name && typeof data === 'string') {
                 let keycode = null;
                 let modifier = 0;
                 let event = 1;
 
-                // Match CSI u: ESC [ keycode ; modifier u  OR  ESC [ keycode ; modifier : event u
                 const csiUMatch = data.match(/^\x1b\[(\d+)(?:;(\d+))?(?::(\d+))?u$/);
                 if (csiUMatch) {
                     keycode = parseInt(csiUMatch[1], 10);
                     modifier = parseInt(csiUMatch[2] || '1', 10) - 1;
                     event = csiUMatch[3] ? parseInt(csiUMatch[3], 10) : 1;
                 } else {
-                    // modifyOtherKeys format: CSI 27 ; modifier ; key ~
-                    // Treat it like CSI u (key + 'u')
                     const modifyOtherKeysMatch = data.match(/^\x1b\[27;(\d+);(\d+)~$/);
                     if (modifyOtherKeysMatch) {
                         modifier = parseInt(modifyOtherKeysMatch[1], 10) - 1;
@@ -142,12 +124,10 @@ const useInput = (inputHandler, options = {}) => {
                 }
 
                 if (keycode !== null) {
-                    // Ignore key release events (event=3)
                     if (event === 3) {
                         return;
                     }
                     
-                    // Map keycodes to names and actual character sequences
                     const csiUKeyMap = {
                         9: 'tab',
                         13: 'return',
@@ -166,12 +146,11 @@ const useInput = (inputHandler, options = {}) => {
                     let name = csiUKeyMap[keycode] || '';
                     let seq = csiUSeqMap[keycode] || data;
                     
-                    // Handle letter keycodes (a-z: 97-122, A-Z: 65-90)
                     if (!name && keycode >= 97 && keycode <= 122) {
-                        name = String.fromCharCode(keycode); // lowercase letter
+                        name = String.fromCharCode(keycode);
                         seq = String.fromCharCode(keycode);
                     } else if (!name && keycode >= 65 && keycode <= 90) {
-                        name = String.fromCharCode(keycode + 32); // convert to lowercase
+                        name = String.fromCharCode(keycode + 32);
                         seq = String.fromCharCode(keycode + 32);
                     }
                     
@@ -189,8 +168,6 @@ const useInput = (inputHandler, options = {}) => {
                 }
             }
 
-            // Modified Enter can be followed by an extra bare newline event
-            // on some terminals. Suppress only that immediate follow-up.
             if (shouldStartModifiedEnterSuppression(keypress)) {
                 suppressBareEnter = true;
                 suppressBareEnterUntil = Date.now() + BARE_ENTER_SUPPRESSION_WINDOW_MS;
@@ -207,8 +184,6 @@ const useInput = (inputHandler, options = {}) => {
                 rightArrow: keypress.name === 'right',
                 pageDown: keypress.name === 'pagedown',
                 pageUp: keypress.name === 'pageup',
-                // Linux terminals may emit Enter as name:"enter" (\n), while
-                // macOS terminals keep Enter as name:"return" (\r).
                 return: shouldTreatAsReturn(keypress.name),
                 escape: keypress.name === 'escape',
                 ctrl: keypress.ctrl,
@@ -220,7 +195,6 @@ const useInput = (inputHandler, options = {}) => {
                 isPasted: false
             };
 
-            // Debug logging for key parsing (LETTA_DEBUG_KEYS=1)
             if (process.env.LETTA_DEBUG_KEYS === '1') {
                 const rawHex = typeof data === 'string'
                     ? [...data].map(c => '0x' + c.charCodeAt(0).toString(16).padStart(2, '0')).join(' ')
@@ -231,7 +205,6 @@ const useInput = (inputHandler, options = {}) => {
 
             let input = (keypress.ctrl ? keypress.name : keypress.sequence) ?? '';
             const seq = typeof keypress.sequence === 'string' ? keypress.sequence : '';
-            // Filter xterm focus in/out sequences (ESC[I / ESC[O)
             if (seq === '\u001B[I' || seq === '\u001B[O' || input === '[I' || input === '[O' || /^(?:\[I|\[O)+$/.test(input || '')) {
                 return;
             }

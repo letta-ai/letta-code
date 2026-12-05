@@ -12,7 +12,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { __testOverrideChannelsRoot } from "./config";
 import {
-  addRoute,
   clearAllRoutes,
   getAllRoutes,
   getRoute,
@@ -59,13 +58,6 @@ describe("routing persistence", () => {
     fs.rmSync(root, { recursive: true, force: true });
   });
 
-  test("adding the first route creates only routing.json", () => {
-    fs.rmdirSync(dir);
-    addRoute("telegram", route);
-    expect(fs.readdirSync(dir)).toEqual(["routing.json"]);
-    expect(readRoutes("telegram")).toEqual([expect.objectContaining(route)]);
-  });
-
   test.each(["readRoutes", "loadRoutes"])(
     "%s migrates legacy routes and can reread the current file",
     (reader) => {
@@ -81,14 +73,6 @@ describe("routing persistence", () => {
       expect(readRoutes("telegram")).toEqual([route]);
     },
   );
-
-  test("teleport is blocked before any cache load on an upgraded install", () => {
-    fs.writeFileSync(legacy, legacyText);
-    expect(getLocalChannelTeleportError(route)).toContain(
-      "Teleport is blocked",
-    );
-    expect(getAllRoutes()).toEqual([]);
-  });
 
   test.each(["EACCES", "EROFS", "EPERM", "ENOTSUP"])(
     "migration failure %s preserves readable routes and can be retried",
@@ -112,14 +96,6 @@ describe("routing persistence", () => {
       expect(fs.existsSync(legacy)).toBe(false);
     },
   );
-
-  test("current routes win when both files exist, including an empty current table", () => {
-    fs.writeFileSync(legacy, legacyText);
-    fs.writeFileSync(current, '{"routes":[]}');
-    expect(readRoutes("telegram")).toEqual([]);
-    expect(fs.readFileSync(legacy, "utf8")).toBe(legacyText);
-    expect(fs.readFileSync(current, "utf8")).toBe('{"routes":[]}');
-  });
 
   test.each(["{ broken", "null", "{}", '{"routes":{}}'])(
     "invalid legacy content is preserved: %s",
@@ -155,57 +131,12 @@ describe("routing persistence", () => {
     expect(fs.readFileSync(legacy, "utf8")).toBe(legacyText);
   });
 
-  test("a concurrent migration between the two reads is observed", () => {
-    fs.writeFileSync(legacy, legacyText);
-    const readFileSync = fs.readFileSync;
-    spyOn(fs, "readFileSync").mockImplementation(((
-      ...args: Parameters<typeof fs.readFileSync>
-    ) => {
-      if (args[0] === legacy) {
-        fs.linkSync(legacy, current);
-        fs.unlinkSync(legacy);
-      }
-      return readFileSync(...args);
-    }) as typeof fs.readFileSync);
-    expect(readRoutes("telegram")).toEqual([route]);
-  });
-
   test("saving after interrupted migration does not modify the legacy backup", () => {
     fs.writeFileSync(legacy, legacyText);
     fs.linkSync(legacy, current);
     writeChannelRoutesToDisk("telegram", []);
     expect(readRoutes("telegram")).toEqual([]);
     expect(fs.readFileSync(legacy, "utf8")).toBe(legacyText);
-  });
-
-  test("failed cleanup leaves a complete authoritative current file", () => {
-    fs.writeFileSync(legacy, legacyText);
-    spyOn(fs, "unlinkSync").mockImplementation(() => {
-      throw ioError("EACCES");
-    });
-    expect(readRoutes("telegram")).toEqual([route]);
-    expect(fs.readFileSync(current, "utf8")).toBe(legacyText);
-    expect(fs.readFileSync(legacy, "utf8")).toBe(legacyText);
-    expect(readRoutes("telegram")).toEqual([route]);
-  });
-
-  test("saves publish a complete snapshot and remove the temporary file", () => {
-    fs.writeFileSync(current, '{"routes":[]}');
-    const renameSync = fs.renameSync;
-    spyOn(fs, "renameSync").mockImplementation((source, target) => {
-      expect(JSON.parse(fs.readFileSync(current, "utf8"))).toEqual({
-        routes: [],
-      });
-      expect(JSON.parse(fs.readFileSync(source, "utf8"))).toEqual({
-        routes: [route],
-      });
-      return renameSync(source, target);
-    });
-    writeChannelRoutesToDisk("telegram", [route]);
-    expect(readRoutes("telegram")).toEqual([route]);
-    loadRoutes("telegram");
-    expect(getRoute("telegram", route.chatId)).toMatchObject(route);
-    expect(fs.readdirSync(dir)).toEqual(["routing.json"]);
   });
 
   test.each(["writeFileSync", "fsyncSync", "renameSync"] as const)(

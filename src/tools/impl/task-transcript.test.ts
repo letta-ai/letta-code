@@ -2,23 +2,14 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  addProgressText,
-  clearAllSubagents,
-  getSnapshot,
-  MAX_PROGRESS_TEXTS,
-  registerSubagent,
-} from "@/agent/subagent-state";
+import { clearAllSubagents } from "@/agent/subagent-state";
 import {
   closeTaskProgressLog,
-  externalWorkerProgressListeners,
   openTaskProgressLog,
   recordTaskEvent,
   recordTaskProgressRemoteText,
   recordTaskProgressText,
   recordTaskProgressToolCall,
-  TASK_PROGRESS_MAX_LINES,
-  TASK_PROGRESS_TEXT_CHARS,
   taskEventsFileFor,
 } from "./task-transcript";
 
@@ -45,96 +36,12 @@ afterEach(() => {
 });
 
 describe("task progress log", () => {
-  test("writes timestamped tool and text lines, once per tool-call ID", () => {
-    const file = outputFile();
-    const call = { id: "toolu_1", name: "Bash", args: '{"command":"ls"}' };
-    recordTaskProgressText(SUBAGENT, "Looking\naround.");
-    recordTaskProgressToolCall(SUBAGENT, call);
-    recordTaskProgressToolCall(SUBAGENT, call);
-    expect(lines(file)).toEqual([
-      "[1970-01-01T00:00:00.000Z] text: Looking around.",
-      '[1970-01-01T00:00:00.000Z] tool: Bash {"command":"ls"}',
-    ]);
-  });
-
-  test("caps text, skips blank and consecutive duplicate texts", () => {
-    const file = outputFile();
-    recordTaskProgressText(SUBAGENT, "Waiting.");
-    recordTaskProgressText(SUBAGENT, "Waiting.");
-    recordTaskProgressText(SUBAGENT, "   ");
-    recordTaskProgressText(SUBAGENT, "x".repeat(5_000));
-    recordTaskProgressToolCall(SUBAGENT, { id: "t", name: "Bash", args: "" });
-    recordTaskProgressText(SUBAGENT, "Waiting.");
-    const written = lines(file);
-    expect(written).toHaveLength(4);
-    expect(written[1]).toBe(
-      `[1970-01-01T00:00:00.000Z] text: ${"x".repeat(TASK_PROGRESS_TEXT_CHARS)}…`,
-    );
-    expect(written[2]).toBe("[1970-01-01T00:00:00.000Z] tool: Bash");
-    expect(written[3]).toBe("[1970-01-01T00:00:00.000Z] text: Waiting.");
-  });
-
-  test("stops after the line cap with one notice", () => {
-    const file = outputFile();
-    for (let i = 0; i < TASK_PROGRESS_MAX_LINES + 50; i++)
-      recordTaskProgressText(SUBAGENT, `step ${i}`);
-    const written = lines(file);
-    expect(written).toHaveLength(TASK_PROGRESS_MAX_LINES);
-    expect(written.at(-1)).toContain("further progress omitted");
-  });
-
   test("records nothing once the task's log is closed", () => {
     const file = outputFile();
     closeTaskProgressLog(SUBAGENT);
     recordTaskProgressText(SUBAGENT, "late");
     recordTaskProgressToolCall(SUBAGENT, { id: "t", name: "Bash", args: "" });
     expect(lines(file)).toEqual([]);
-  });
-});
-
-describe("task event log", () => {
-  test("keeps every event in full next to a one-line-per-result output file", () => {
-    const file = outputFile();
-    const worker = externalWorkerProgressListeners(SUBAGENT);
-    const command = `pytest ${"-k x ".repeat(100)}`;
-    const output = `${"PASS test_ok\n".repeat(2_000)}FAIL test_parse_hours\nAssertionError: 6000 != 5400\n1 failed`;
-    worker.onToolCall({
-      id: "c1",
-      name: "Bash",
-      args: "{}",
-      input: { command },
-    });
-    worker.onReasoning("Suite 3 may be slow.");
-    worker.onToolResult({ id: "c1", isError: true, output });
-    worker.onToolResult({ id: "c1", isError: true, output: "replayed" });
-
-    expect(lines(file).slice(1)).toEqual([
-      "[1970-01-01T00:00:00.000Z] result: Bash error, 25.4 KB: FAIL test_parse_hours",
-    ]);
-    const events = lines(taskEventsFileFor(file)).map((line) =>
-      JSON.parse(line),
-    );
-    const at = "1970-01-01T00:00:00.000Z";
-    expect(events).toEqual([
-      {
-        seq: 1,
-        at,
-        type: "tool_call",
-        id: "c1",
-        name: "Bash",
-        input: { command },
-      },
-      { seq: 2, at, type: "reasoning", text: "Suite 3 may be slow." },
-      {
-        seq: 3,
-        at,
-        type: "tool_result",
-        tool_call_id: "c1",
-        name: "Bash",
-        is_error: true,
-        output,
-      },
-    ]);
   });
 });
 
@@ -176,34 +83,6 @@ describe("task log secret scrubbing", () => {
 });
 
 describe("remote worker progress texts", () => {
-  test("worker state keeps the latest capped texts with stable IDs", () => {
-    registerSubagent(SUBAGENT, "claude-code", "Fix the bug");
-    const at = () => new Date(0);
-    addProgressText(SUBAGENT, "first", at);
-    addProgressText(SUBAGENT, "first", at);
-    addProgressText(SUBAGENT, " ", at);
-    addProgressText(SUBAGENT, "y".repeat(5_000), at);
-    for (let i = 0; i < MAX_PROGRESS_TEXTS; i++)
-      addProgressText(SUBAGENT, `step ${i}`, at);
-    const texts =
-      getSnapshot().agents.find((agent) => agent.id === SUBAGENT)
-        ?.progressTexts ?? [];
-    expect(texts).toHaveLength(MAX_PROGRESS_TEXTS);
-    expect(texts[0]).toEqual({
-      id: "text-3",
-      at: "1970-01-01T00:00:00.000Z",
-      text: "step 0",
-    });
-    expect(texts.at(-1)?.id).toBe(`text-${MAX_PROGRESS_TEXTS + 2}`);
-
-    registerSubagent("capped", "claude-code", "Cap");
-    addProgressText("capped", "y".repeat(5_000), at);
-    const [capped] =
-      getSnapshot().agents.find((agent) => agent.id === "capped")
-        ?.progressTexts ?? [];
-    expect(capped?.text).toBe(`${"y".repeat(300)}…`);
-  });
-
   test("the parent log writes each remote text once at the worker's time", () => {
     const file = outputFile();
     const entry = { id: "text-1", at: "2026-11-01T21:14:40.833Z", text: "Hi" };

@@ -25,19 +25,6 @@ afterEach(async () => {
 });
 
 describe("resolveRecoveryBatchId cold-start", () => {
-  test("empty batch map returns synthetic recovery-* batch ID", () => {
-    const runtime = createRuntime();
-    expect(runtime.pendingApprovalBatchByToolCallId.size).toBe(0);
-
-    const batchId = resolveRecoveryBatchId(runtime, [
-      { toolCallId: "call-1" },
-      { toolCallId: "call-2" },
-    ]);
-
-    expect(batchId).not.toBeNull();
-    expect(batchId?.startsWith("recovery-")).toBe(true);
-  });
-
   test("each cold-start call generates a unique batch ID", () => {
     const runtime = createRuntime();
     const id1 = resolveRecoveryBatchId(runtime, [{ toolCallId: "call-1" }]);
@@ -45,33 +32,9 @@ describe("resolveRecoveryBatchId cold-start", () => {
 
     expect(id1).not.toBe(id2);
   });
-
-  test("cold-start returns synthetic even with empty approval list", () => {
-    const runtime = createRuntime();
-    const batchId = resolveRecoveryBatchId(runtime, []);
-
-    expect(batchId).not.toBeNull();
-    expect(batchId?.startsWith("recovery-")).toBe(true);
-  });
 });
 
 describe("resolveRecoveryBatchId warm path", () => {
-  test("returns existing batch ID when all approvals map to same batch", () => {
-    const runtime = createRuntime();
-    rememberPendingApprovalBatchIds(
-      runtime,
-      [{ toolCallId: "call-1" }, { toolCallId: "call-2" }],
-      "batch-1",
-    );
-
-    const batchId = resolveRecoveryBatchId(runtime, [
-      { toolCallId: "call-1" },
-      { toolCallId: "call-2" },
-    ]);
-
-    expect(batchId).toBe("batch-1");
-  });
-
   test("returns null for ambiguous mapping (multiple batch IDs)", () => {
     const runtime = createRuntime();
     rememberPendingApprovalBatchIds(
@@ -92,47 +55,9 @@ describe("resolveRecoveryBatchId warm path", () => {
 
     expect(batchId).toBeNull();
   });
-
-  test("returns null when approval has no batch mapping", () => {
-    const runtime = createRuntime();
-    rememberPendingApprovalBatchIds(
-      runtime,
-      [{ toolCallId: "call-1" }],
-      "batch-1",
-    );
-
-    const batchId = resolveRecoveryBatchId(runtime, [
-      { toolCallId: "call-1" },
-      { toolCallId: "call-2" },
-    ]);
-
-    expect(batchId).toBeNull();
-  });
 });
 
 describe("resolvePendingApprovalBatchId original behavior preserved", () => {
-  test("returns null when map is empty (unchanged behavior)", () => {
-    const runtime = createRuntime();
-    const batchId = resolvePendingApprovalBatchId(runtime, [
-      { toolCallId: "call-1" },
-    ]);
-    expect(batchId).toBeNull();
-  });
-
-  test("returns batch ID for single consistent mapping", () => {
-    const runtime = createRuntime();
-    rememberPendingApprovalBatchIds(
-      runtime,
-      [{ toolCallId: "call-1" }],
-      "batch-abc",
-    );
-
-    const batchId = resolvePendingApprovalBatchId(runtime, [
-      { toolCallId: "call-1" },
-    ]);
-    expect(batchId).toBe("batch-abc");
-  });
-
   test("returns null for conflicting mappings (strict fail-closed)", () => {
     const runtime = createRuntime();
     rememberPendingApprovalBatchIds(

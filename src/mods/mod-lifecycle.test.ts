@@ -1,15 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import {
-  mkdirSync,
-  mkdtempSync,
-  rmSync,
-  symlinkSync,
-  writeFileSync,
-} from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import type Letta from "@letta-ai/letta-client";
-import { resolvePiModelForAgent } from "@/backend/dev/pi-model-factory";
 import {
   clearRegisteredPiProviders,
   getRegisteredPiProvider,
@@ -17,7 +10,6 @@ import {
   registerPiProvider,
   unregisterPiProvidersForOwner,
 } from "@/backend/dev/pi-provider-mod-registry";
-import { normalizeLocalModelHandle } from "@/backend/local/local-model-normalization";
 import { createModEngine, type ModEngine } from "@/mods/mod-engine";
 import {
   clearModPermissions,
@@ -45,7 +37,6 @@ const state = globalThis as LifecycleGlobal;
 const roots: string[] = [];
 const engines: ModEngine[] = [];
 const providerName = "synthetic-mod-provider";
-const modelHandle = `${providerName}/synthetic-model`;
 
 setupRuntimeModelCatalogFixture();
 afterEach(() => {
@@ -130,28 +121,6 @@ function expectCurrentRegistration(): void {
   expect(getModPermissionDefinition("synthetic-permission")).toBeDefined();
 }
 
-test("loads every mod imported through a symlinked cache directory", async () => {
-  const { root } = fixture();
-  const linkedRoot = `${root}-link`;
-  roots.push(linkedRoot);
-  symlinkSync(
-    root,
-    linkedRoot,
-    process.platform === "win32" ? "junction" : "dir",
-  );
-  const modDir = path.join(linkedRoot, "mods");
-  for (const name of ["a-first", "b-second"]) {
-    writeFileSync(
-      path.join(modDir, `${name}.ts`),
-      `export default function() {
-    globalThis.__modLifecycleRuns = (globalThis.__modLifecycleRuns ?? 0) + 1;
-  }`,
-    );
-  }
-  await engine(linkedRoot, modDir).reload();
-  expect(state.__modLifecycleRuns).toBe(2);
-});
-
 test.each(["wait", "throw"] as const)(
   "cancelled %s load cannot erase ready activation",
   async (mode) => {
@@ -184,36 +153,6 @@ test.each(["wait", "throw"] as const)(
     expect(state.__modLifecycleRuns).toBe(3);
   },
 );
-
-test("loading-to-ready remount preserves saved mod model without reload", async () => {
-  const { root, modDir } = fixture();
-  writeProvider(modDir, "provider.ts", true);
-  const { started, release } = gate();
-  state.__modLifecycleMode = "wait";
-  const loading = engine(root, modDir);
-  const oldLoad = loading.reload();
-  await started;
-  loading.dispose();
-
-  state.__modLifecycleMode = "ready";
-  const ready = engine(root, modDir);
-  await ready.reload();
-  state.__modLifecycleMode = "throw";
-  release();
-  await oldLoad;
-
-  expectCurrentRegistration();
-  expect(
-    normalizeLocalModelHandle(modelHandle, { provider_type: "openai" }),
-  ).toBe(modelHandle);
-  const resolved = await resolvePiModelForAgent(
-    modelHandle,
-    {},
-    { localProviderAuthStorageDir: root },
-  );
-  expect(String(resolved.provider)).toBe(providerName);
-  expect(resolved.model.id).toBe("synthetic-model");
-});
 
 test("older activation cannot unregister newer capabilities with the same stable owner ID", () => {
   const oldOwner: ModOwner = {

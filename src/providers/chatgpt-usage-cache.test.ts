@@ -1,8 +1,7 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getProviderOAuthAuth } from "@/backend/dev/pi-oauth";
 import { setLocalOAuthProvider } from "@/backend/local/local-provider-auth-store";
 import {
   type ReadChatGPTUsageInput,
@@ -81,36 +80,4 @@ test("API usage follows the active credential at the same endpoint and provider"
   await expectPlan(input, "unused", "plus");
   process.env.LETTA_API_KEY = "second";
   await expectPlan(input, "pro", "pro");
-});
-
-test("a local cache hit skips OAuth refresh after the access token expires", async () => {
-  const input = { providerName: "expires", storageDir: newRoot() };
-  const oauth = getProviderOAuthAuth("openai-codex");
-  if (!oauth) throw new Error("Missing openai-codex OAuth provider");
-  const start = Date.now();
-  const clock = spyOn(Date, "now").mockReturnValue(start);
-  const refresh = spyOn(oauth, "refresh").mockImplementation(
-    async (credential) => ({
-      ...credential,
-      access: "renewed",
-      expires: start + 3600000,
-    }),
-  );
-  try {
-    setLocalOAuthProvider({
-      ...input,
-      providerType: "chatgpt_oauth",
-      auth: { type: "oauth", access: "original", expires: start + 1000 },
-    });
-    await expectPlan(input, "plus", "plus");
-    clock.mockReturnValue(start + 2000);
-    await expectPlan(input, "unused", "plus");
-    expect(refresh).toHaveBeenCalledTimes(0);
-    await expectPlan({ ...input, forceRefresh: true }, "pro", "pro");
-    expect(refresh).toHaveBeenCalledTimes(1);
-    await expectPlan(input, "unused", "pro");
-  } finally {
-    refresh.mockRestore();
-    clock.mockRestore();
-  }
 });

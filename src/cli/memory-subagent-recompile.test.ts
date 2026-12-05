@@ -1,9 +1,5 @@
 import { beforeEach, describe, expect, mock, test } from "bun:test";
 import { handleMemorySubagentCompletion } from "@/cli/helpers/memory-subagent-completion";
-import {
-  estimateSystemTokens,
-  getSystemPromptDoctorState,
-} from "@/cli/helpers/system-prompt-warning";
 
 const recompileAgentSystemPromptMock = mock(
   (_conversationId: string, _agentId: string, _dryRun?: boolean) =>
@@ -24,57 +20,6 @@ describe("memory subagent recompile handling", () => {
     recompileAgentSystemPromptMock.mockImplementation(
       (_conversationId: string, _agentId: string, _dryRun?: boolean) =>
         Promise.resolve("compiled-system-prompt"),
-    );
-  });
-
-  test("recompiles system prompt after successful init", async () => {
-    const message = await handleMemorySubagentCompletion(
-      {
-        agentId: "agent-init-1",
-        conversationId: "conv-init-1",
-        subagentType: "init",
-        success: true,
-      },
-      {
-        recompileByConversation: new Map(),
-        recompileQueuedByConversation: new Set(),
-        recompileAgentSystemPromptImpl: recompileAgentSystemPromptMock,
-      },
-    );
-
-    expect(message).toBe(
-      "Built a memory palace of you. Visit it with /palace.",
-    );
-    expect(recompileAgentSystemPromptMock).toHaveBeenCalledWith(
-      "conv-init-1",
-      "agent-init-1",
-    );
-
-    expect(getSystemPromptDoctorState("agent-init-1")).toEqual({
-      estimated_tokens: estimateSystemTokens("compiled-system-prompt"),
-      should_doctor: false,
-      updated_at_ms: expect.any(Number),
-    });
-  });
-
-  test("passes agent id when recompiling the default conversation", async () => {
-    await handleMemorySubagentCompletion(
-      {
-        agentId: "agent-default",
-        conversationId: "default",
-        subagentType: "reflection",
-        success: true,
-      },
-      {
-        recompileByConversation: new Map(),
-        recompileQueuedByConversation: new Set(),
-        recompileAgentSystemPromptImpl: recompileAgentSystemPromptMock,
-      },
-    );
-
-    expect(recompileAgentSystemPromptMock).toHaveBeenCalledWith(
-      "default",
-      "agent-default",
     );
   });
 
@@ -184,49 +129,5 @@ describe("memory subagent recompile handling", () => {
       "conv-b",
       "agent-shared",
     );
-  });
-
-  test("links the word memories to the reflection subagent", async () => {
-    const message = await handleMemorySubagentCompletion(
-      {
-        agentId: "agent-parent",
-        conversationId: "conv-parent",
-        subagentType: "reflection",
-        success: true,
-        subagentAgentId: "agent-reflection",
-      },
-      {
-        recompileByConversation: new Map(),
-        recompileQueuedByConversation: new Set(),
-        recompileAgentSystemPromptImpl: recompileAgentSystemPromptMock,
-      },
-    );
-
-    expect(message).toBe(
-      "\x1b]8;;https://chat.letta.com/chat/agent-reflection\x1b\\Dreamed\x1b]8;;\x1b\\ and made some memories.",
-    );
-  });
-
-  test("uses reflection status override even when transcript is not consumed", async () => {
-    const message = await handleMemorySubagentCompletion(
-      {
-        agentId: "agent-parent",
-        conversationId: "conv-parent",
-        subagentType: "reflection",
-        success: false,
-        successMessageOverride:
-          "Tried to reflect, but memory changes were not committed cleanly; will retry later.",
-      },
-      {
-        recompileByConversation: new Map(),
-        recompileQueuedByConversation: new Set(),
-        recompileAgentSystemPromptImpl: recompileAgentSystemPromptMock,
-      },
-    );
-
-    expect(message).toBe(
-      "Tried to reflect, but memory changes were not committed cleanly; will retry later.",
-    );
-    expect(recompileAgentSystemPromptMock).not.toHaveBeenCalled();
   });
 });

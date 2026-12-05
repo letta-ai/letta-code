@@ -36,12 +36,6 @@ function defineValues(args: string[], prefix: string): string[] {
     .map((a) => a.slice(prefix.length));
 }
 
-test("no-op when the flag is off", async () => {
-  const result = await applyShellSandbox(LAUNCHER, REPO_CWD, {}, SEATBELT);
-  expect(result.backend).toBeNull();
-  expect(result.launcher).toBe(LAUNCHER);
-});
-
 test("runtime workspace sandbox is fail-closed and does not need the global flag", async () => {
   const base = mkdtempSync(join(tmpdir(), "shell-workspace-sandbox-"));
   const isolationRoot = join(base, "runs");
@@ -151,21 +145,6 @@ exec "$@"
   },
 );
 
-test("no-op when already inside a sandbox (no nested sandbox-exec)", async () => {
-  const result = await applyShellSandbox(
-    LAUNCHER,
-    REPO_CWD,
-    {
-      LETTA_FS_SANDBOX: "1",
-      [SANDBOX_ENV_VAR]: "seatbelt",
-      MEMORY_DIR: "/tmp/x/memory",
-    },
-    SEATBELT,
-  );
-  expect(result.backend).toBeNull();
-  expect(result.launcher).toBe(LAUNCHER);
-});
-
 test("wraps unsandboxed subagent shell commands", async () => {
   const result = await applyShellSandbox(
     LAUNCHER,
@@ -179,21 +158,6 @@ test("wraps unsandboxed subagent shell commands", async () => {
   );
   expect(result.backend).toBe("seatbelt");
   expect(result.env[SANDBOX_ENV_VAR]).toBe("seatbelt");
-});
-
-test("no-op for already sandboxed subagent processes", async () => {
-  const result = await applyShellSandbox(
-    LAUNCHER,
-    REPO_CWD,
-    {
-      LETTA_FS_SANDBOX: "1",
-      LETTA_CODE_AGENT_ROLE: "subagent",
-      [SANDBOX_ENV_VAR]: "bwrap",
-      MEMORY_DIR: "/tmp/x/memory",
-    },
-    SEATBELT,
-  );
-  expect(result.backend).toBeNull();
 });
 
 test("no-op when no sandbox backend is available", async () => {

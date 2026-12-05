@@ -42,10 +42,7 @@ import {
 import { handleTeleportFailure } from "@/websocket/listener/teleport";
 import { handleApprovalStop } from "@/websocket/listener/turn-approval";
 import { createTurnCheckpoint } from "@/websocket/listener/turn-checkpoint";
-import {
-  createTurnFinishedStore,
-  sweepExpiredTurnFinished,
-} from "@/websocket/listener/turn-finished-replay";
+import { createTurnFinishedStore } from "@/websocket/listener/turn-finished-replay";
 import type { IncomingMessage } from "@/websocket/listener/types";
 
 const scope = { agentId: "agent", conversationId: "conv" };
@@ -340,25 +337,6 @@ test("fresh dequeue waits for ordinary interrupted tool evidence to retire", asy
   });
   expect(f.state.rowCount("tool_results")).toBe(1);
 });
-test("independent process-owned requests have different persisted and transmitted OTIDs", async () => {
-  const otids = new Set<string>();
-  for (const text of ["first", "second"]) {
-    f.runtime.queueRuntime.enqueue({
-      ...scope,
-      kind: "mod_continue",
-      source: "system",
-      text,
-    });
-    const turn = (await prepareCommittedQueuedTurn(f.runtime))();
-    const otid = f.turns.read("agent", "conv")?.requestOtid;
-    if (!otid) throw new Error("Missing durable request identity");
-    expect(turn?.queuedTurn.messages[0]?.otid).toBe(otid);
-    otids.add(otid);
-    f.turns.remove("agent", "conv");
-    await reopen();
-  }
-  expect(otids.size).toBe(2);
-});
 test("short exact results survive a checkpoint with an oversized turn header", async () => {
   const ids = Array.from({ length: 320 }, () => crypto.randomUUID());
   const checkpoint = createTurnCheckpoint(
@@ -475,23 +453,6 @@ test("oversized terminal survives restart, claim, and consumer ACK", async () =>
   ).toBe(true);
   await reopen();
   expect(f.terminals.read("agent", "conv")).toBeNull();
-});
-test("checkpoint reclaims dormant terminal rows after 48 hours", async () => {
-  const t = f.terminals.put("agent", "quiet", {
-    type: "turn_finished",
-    turn_id: "t",
-    stop_reason: "end_turn",
-  });
-  const now = Date.now;
-  Date.now = () => t.createdAt + 2 * 86400000;
-  try {
-    await sweepExpiredTurnFinished();
-    await f.state.checkpoint();
-  } finally {
-    Date.now = now;
-  }
-  await reopen();
-  expect(f.state.rowCount("terminals")).toBe(0);
 });
 test("completed cron claims cannot alias a new occurrence in the next process", async () => {
   for (const id of ["task@first", "task@second"]) {

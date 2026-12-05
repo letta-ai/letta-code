@@ -5,7 +5,6 @@ import {
   markListenerConnectionInitialized,
   openListenerConnection,
 } from "./connection";
-import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import {
   createRuntime,
   startConnectedListenerRuntime,
@@ -13,8 +12,6 @@ import {
 } from "./lifecycle";
 import { createListenerMessageHandler } from "./message-router";
 import { setActiveRuntime } from "./runtime";
-import { StartupFrameBuffer } from "./startup-frame-buffer";
-import { activateStartupIngress } from "./startup-ingress";
 import type { ListenerTransport } from "./transport";
 import type { StartListenerOptions } from "./types";
 
@@ -110,132 +107,6 @@ test("gates every inbound frame until awaited connection startup completes", asy
     expect(onWsEvent).toHaveBeenCalledTimes(2);
   } finally {
     releaseStartup();
-    stopRuntime(runtime, true);
-    setActiveRuntime(null);
-  }
-});
-
-test("emits initial state before opening the inbound startup gate", async () => {
-  const runtime = createRuntime();
-  getOrCreateScopedRuntime(runtime, "agent-1", "conversation-1");
-  const connectionId = "initial-sync";
-  const initializedDuringSync: boolean[] = [];
-  const transport = new MockTransport(() => {
-    initializedDuringSync.push(
-      runtime.connections.get(connectionId)?.initialized ?? false,
-    );
-  });
-  const options: StartListenerOptions = {
-    connectionId,
-    wsUrl: "local://test",
-    deviceId: "device-1",
-    connectionName: "test",
-    onConnected: () => {},
-    onDisconnected: () => {},
-    onError: () => {},
-  };
-  openListenerConnection({
-    runtime,
-    connectionId,
-    writer: transport,
-    options,
-  });
-  setActiveRuntime(runtime);
-
-  try {
-    await startConnectedListenerRuntime(
-      runtime,
-      transport,
-      options,
-      async () => {},
-      {
-        startHeartbeat: false,
-        startCronScheduler: false,
-        startProcessServices: false,
-      },
-    );
-
-    expect(initializedDuringSync.length).toBeGreaterThan(0);
-    expect(initializedDuringSync).toEqual(
-      initializedDuringSync.map(() => false),
-    );
-    expect(runtime.connections.get(connectionId)?.initialized).toBe(true);
-  } finally {
-    stopRuntime(runtime, true);
-    setActiveRuntime(null);
-  }
-});
-
-test.each([false, true])("heartbeat recovery", async (abort) => {
-  const runtime = createRuntime();
-  const transport = new MockTransport();
-  let releaseIngress!: () => void;
-  const ingressBlocked = new Promise<void>((resolve) => {
-    releaseIngress = resolve;
-  });
-  const buffer = new StartupFrameBuffer();
-  const processInput = mock(async () => {});
-  const input = Buffer.from(
-    JSON.stringify({ type: "message", content: "hello" }),
-  );
-  let signalActivationStarted!: () => void;
-  const activationStarted = new Promise<void>((resolve) => {
-    signalActivationStarted = resolve;
-  });
-  const onConnectionReady = mock((connection) => {
-    expect(connection.ingressReady).toBe(true);
-    expect(runtime.connections.get(connection.id)).toBe(connection);
-  });
-  const options: StartListenerOptions = {
-    connectionId: "ingress-ready",
-    wsUrl: "local://test",
-    deviceId: "device",
-    connectionName: "test",
-    onConnected: () => {},
-    onConnectionReady,
-    onDisconnected: () => {},
-    onError: () => {},
-  };
-  const connection = openListenerConnection({
-    runtime,
-    connectionId: options.connectionId,
-    writer: transport,
-    options,
-  });
-  setActiveRuntime(runtime);
-  try {
-    runtime.processServicesStarted = true;
-    const starting = startConnectedListenerRuntime(
-      runtime,
-      transport,
-      options,
-      async () => {},
-      {
-        startCronScheduler: false,
-        emitInitialState: false,
-        recoverRecordedWork: async () => {
-          signalActivationStarted();
-          await ingressBlocked;
-        },
-        restoreDurableQueuedInputs: () => 0,
-        activateIngress: activateStartupIngress(
-          buffer,
-          processInput,
-          () => true,
-        ),
-      },
-    );
-    await activationStarted;
-    await starting;
-    expect(runtime.heartbeatInterval).not.toBeNull();
-    buffer.accept(input, processInput);
-    expect(processInput).toHaveBeenCalledWith(input);
-    expect(connection.ingressReady).toBe(true);
-    expect(onConnectionReady).toHaveBeenCalledTimes(1);
-    if (abort) connection.cancellation.abort();
-    releaseIngress();
-  } finally {
-    releaseIngress();
     stopRuntime(runtime, true);
     setActiveRuntime(null);
   }

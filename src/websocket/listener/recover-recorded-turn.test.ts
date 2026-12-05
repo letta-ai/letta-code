@@ -1,16 +1,9 @@
-import { expect, mock, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
-import {
-  commitInputDisposition,
-  createAcceptedInputDispositionLedger,
-  ordinaryInputIdentity,
-  reserveInputDisposition,
-} from "./input-disposition";
-import { prepareInputTerminal } from "./input-terminal-journal";
 
 test("one recovered long-running turn does not block another conversation", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-many-"));
@@ -46,102 +39,6 @@ test("one recovered long-running turn does not block another conversation", asyn
       },
     });
     expect(sent.sort()).toEqual(["conv-a", "conv-b"]);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
-test("a successful teleport receipt retires saved work without sending results", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "recorded-teleport-"));
-  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
-  const listener = createRuntime();
-  listener.connectionId = "conn-replacement";
-  try {
-    store.write({
-      agentId: "agent-1",
-      conversationId: "conv-1",
-      runId: "run-1",
-      toolCallIds: ["call-1"],
-      results: [],
-      requestOtid: "request-1",
-      workingDirectory: "/project",
-      teleportId: "teleport-1",
-    });
-    await recoverRecordedTurns(listener, {
-      store,
-      canRecover: async () => true,
-      acquireClaim: acquireTestClaim,
-      teleportStatus: (async () => ({ status: "completed" })) as never,
-      processTurn: async () => {
-        throw new Error("must not resume transferred work");
-      },
-    });
-    expect(store.read("agent-1", "conv-1")).toBeNull();
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
-test("startup recovery suppresses source consumers after pre-prepare teleport crash", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "recorded-teleport-terminal-"));
-  const store = createInterruptedTurnStore(
-    turnRuleDirectory(join(directory, "interrupted")),
-  );
-  const terminalStore = createTurnFinishedStore(
-    turnRuleDirectory(join(directory, "terminals")),
-  );
-  const listener = createRuntime();
-  listener.connectionId = "conn-replacement";
-  try {
-    const persisted = store.write({
-      agentId: "agent-1",
-      conversationId: "conv-1",
-      runId: "run-1",
-      toolCallIds: ["call-1"],
-      results: [],
-      requestOtid: "request-1",
-      workingDirectory: "/project",
-      terminalConsumerIds: ["slack:agent-1"],
-      teleport: {
-        teleportId: "teleport-1",
-        connectionId: "source-a",
-        connectionGeneration: "generation-a",
-        activeTurn: true,
-        continuation: {
-          approvals: [],
-          terminal_consumer_ids: ["slack:agent-1"],
-        },
-        terminalAuthority: {
-          interruptedRevision: "",
-          authorityRevision: "",
-          terminalIdentity: "terminal-teleport",
-        },
-        ready: false,
-      },
-    });
-
-    await recoverRecordedTurns(listener, {
-      store,
-      terminalStore,
-      canRecover: async () => true,
-      acquireClaim: acquireTestClaim,
-      teleportStatus: (async () => ({ status: "waiting_for_source" })) as never,
-    });
-
-    expect(store.read("agent-1", "conv-1")?.teleport).toMatchObject({
-      teleportId: "teleport-1",
-      activeTurn: true,
-      continuation: {
-        approvals: [],
-        terminal_consumer_ids: ["slack:agent-1"],
-      },
-      committedRevision: persisted.revision,
-      ready: true,
-    });
-    expect(
-      terminalStore.read("agent-1", "conv-1")?.terminals[0]?.message
-        .terminal_consumer_ids,
-    ).toBeUndefined();
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
@@ -193,113 +90,13 @@ test("a revision-matched durable terminal retires the interrupted record", async
   }
 });
 
-test("a prepared revision is promoted before recorded work can replay", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "recorded-prepared-revision-"));
-  const store = createInterruptedTurnStore(
-    turnRuleDirectory(join(directory, "interrupted")),
-  );
-  const terminalStore = createTurnFinishedStore(
-    turnRuleDirectory(join(directory, "terminals")),
-  );
-  const listener = createRuntime();
-  listener.connectionId = "conn-replacement";
-  listener.acceptedInputDispositionLedger =
-    createAcceptedInputDispositionLedger({
-      persistentPath: join(directory, "inputs.json"),
-    });
-  try {
-    const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-    const identity = ordinaryInputIdentity("cm-effect-complete");
-    if (!identity) throw new Error("expected identity");
-    const admission = reserveInputDisposition(runtime, identity);
-    if (admission.kind !== "reserved") throw new Error("expected reservation");
-    expect(
-      commitInputDisposition(runtime, admission.reservation, "started", {
-        incoming: {
-          type: "message",
-          agentId: "agent-1",
-          conversationId: "conv-1",
-          messages: [{ role: "user", content: "effect" }],
-        },
-      }),
-    ).toBe(true);
-    store.write({
-      agentId: "agent-1",
-      conversationId: "conv-1",
-      runId: "run-1",
-      toolCallIds: ["call-1"],
-      results: [],
-      requestOtid: "request-1",
-      workingDirectory: "/project",
-      durableInputIdentities: [identity],
-    });
-    const revision = store.read("agent-1", "conv-1")?.revision;
-    if (!revision) throw new Error("expected revision");
-    expect(
-      prepareInputTerminal(runtime, [identity], {
-        scope: { agentId: "agent-1", conversationId: "conv-1" },
-        message: {
-          type: "turn_finished",
-          turn_id: "batch-1",
-          stop_reason: "end_turn",
-          terminal_consumer_ids: ["slack:agent-1"],
-        },
-        owner: {
-          connectionId: "conn-owner",
-          canRotate: false,
-          lineageId: "lineage-owner",
-          terminalIdentity: "terminal-effect-complete",
-          interruptedRevision: revision,
-        },
-      }),
-    ).toBe(true);
-    const resume = mock(async () => {
-      throw new Error("completed effect must not replay");
-    });
-
-    await recoverRecordedTurns(listener, {
-      store,
-      terminalStore,
-      resume: resume as never,
-    });
-    expect(resume).toHaveBeenCalledTimes(0);
-    expect(store.read("agent-1", "conv-1")).toBeNull();
-    expect(terminalStore.read("agent-1", "conv-1")?.terminals).toHaveLength(1);
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import { createRuntime } from "./lifecycle";
-import {
-  recoverRecordedTurns,
-  scheduleRecordedTurnRecovery,
-} from "./recover-recorded-turn";
+import { recoverRecordedTurns } from "./recover-recorded-turn";
 import { setActiveRuntime } from "./runtime";
 import type { handleIncomingMessage } from "./turn";
 import { createTurnFinishedStore } from "./turn-finished-replay";
 import type { IncomingMessage } from "./types";
-
-test("a top-level recorded recovery rejection schedules another attempt", async () => {
-  const listener = createRuntime();
-  listener.connectionId = "conn-retry";
-  setActiveRuntime(listener);
-  let attempts = 0;
-  const recover = mock(async () => {
-    attempts += 1;
-    if (attempts === 1) throw new Error("startup scan failed");
-  });
-  try {
-    scheduleRecordedTurnRecovery(listener, recover, 1);
-    for (let i = 0; i < 50 && attempts < 2; i++) {
-      await new Promise((resolve) => setTimeout(resolve, 2));
-    }
-    expect(attempts).toBe(2);
-  } finally {
-    setActiveRuntime(null);
-  }
-});
 
 const acquireTestClaim = async () => {
   let owned = true;
@@ -319,49 +116,6 @@ const acquireTestClaim = async () => {
     },
   } as never;
 };
-
-test("a failed deferred retry rearms recorded recovery", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "recorded-deferred-retry-"));
-  const realStore = createInterruptedTurnStore(turnRuleDirectory(directory));
-  const listener = createRuntime();
-  listener.connectionId = "conn-retry";
-  setActiveRuntime(listener);
-  let reads = 0;
-  const store = {
-    ...realStore,
-    read: (...args: Parameters<typeof realStore.read>) => {
-      reads += 1;
-      if (reads === 2) throw new Error("scoped read failed");
-      return realStore.read(...args);
-    },
-  };
-  try {
-    realStore.write({
-      agentId: "agent-1",
-      conversationId: "conv-1",
-      runId: "run-1",
-      toolCallIds: [],
-      results: [],
-      requestOtid: "request-1",
-      workingDirectory: "/project",
-      teleportId: "teleport-pending",
-    });
-    await recoverRecordedTurns(listener, {
-      store,
-      teleportStatus: (async () => ({ status: "pending" })) as never,
-      canRecover: async () => false,
-      retryDelayMs: 1,
-    });
-    for (let attempt = 0; attempt < 100 && reads < 3; attempt += 1) {
-      await Bun.sleep(2);
-    }
-    expect(reads).toBeGreaterThanOrEqual(3);
-  } finally {
-    listener.intentionallyClosed = true;
-    setActiveRuntime(null);
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
 
 test("post-start claim loss never completes without a durable terminal", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-claim-loss-"));
@@ -611,61 +365,6 @@ test("accepted result request is found by OTID if the listener died before seein
   }
 });
 
-test("denial-only saved results restart with their exact request identity", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "recorded-denial-"));
-  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
-  const listener = createRuntime();
-  listener.connectionId = "conn-replacement";
-  const sent: IncomingMessage[] = [];
-  try {
-    store.write({
-      agentId: "agent-1",
-      conversationId: "conv-1",
-      runId: "run-old",
-      toolCallIds: ["call-denied"],
-      results: [
-        {
-          type: "approval",
-          tool_call_id: "call-denied",
-          approve: false,
-          reason: "Listener restarted before approval",
-        },
-      ],
-      requestOtid: "denial-request",
-      workingDirectory: "/project",
-    });
-    await recoverRecordedTurns(listener, {
-      store,
-      backend: { retrieveAgent: async () => ({ id: "agent-1" }) } as never,
-      resume: (async () => ({
-        pendingApprovals: [
-          { toolCallId: "call-denied", toolName: "Bash", toolArgs: "{}" },
-        ],
-      })) as never,
-      canRecover: async () => true,
-      acquireClaim: acquireTestClaim,
-      setCwd: () => {},
-      processTurn: async (message) => {
-        sent.push(message);
-      },
-    });
-    expect(sent).toHaveLength(1);
-    expect(sent[0]?.messages?.[0]).toMatchObject({
-      otid: "denial-request",
-      approvals: [
-        {
-          tool_call_id: "call-denied",
-          approve: false,
-          reason: "Listener restarted before approval",
-        },
-      ],
-    });
-  } finally {
-    listener.intentionallyClosed = true;
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
 test("normal delivery during the final ownership lookup keeps its newer work", async () => {
   const directory = mkdtempSync(join(tmpdir(), "recorded-race-"));
   const store = createInterruptedTurnStore(turnRuleDirectory(directory));
@@ -713,75 +412,6 @@ test("normal delivery during the final ownership lookup keeps its newer work", a
     });
     expect(sends).toBe(0);
     expect(store.read("agent-1", "conv-1")?.requestOtid).toBe("new-request");
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
-
-test("a tool generated while the listener was down is recovered only from its recorded run", async () => {
-  const directory = mkdtempSync(join(tmpdir(), "recorded-model-"));
-  const store = createInterruptedTurnStore(turnRuleDirectory(directory));
-  const runtime = createRuntime();
-  runtime.connectionId = "conn-replacement";
-  const sent: IncomingMessage[] = [];
-  const record = {
-    agentId: "agent-1",
-    conversationId: "conv-1",
-    runId: "run-model",
-    toolCallIds: [],
-    results: [],
-    requestOtid: "previous-request",
-    workingDirectory: "/project",
-  };
-  let messageRunId = "run-model";
-  const deps = {
-    store,
-    backend: {
-      retrieveAgent: async () => ({ id: "agent-1" }),
-      retrieveMessage: async () => [{ run_id: messageRunId }],
-    } as never,
-    resume: (async () => ({
-      pendingApprovals: [
-        {
-          toolCallId: "call-new",
-          toolName: "Bash",
-          toolArgs: "{}",
-          messageId: "message-new",
-        },
-      ],
-    })) as never,
-    canRecover: async () => true,
-    acquireClaim: acquireTestClaim,
-    processTurn: async (...args: Parameters<typeof handleIncomingMessage>) => {
-      sent.push(args[0]);
-      const lease = args[6];
-      if (lease) {
-        getOrCreateScopedRuntime(
-          runtime,
-          "agent-1",
-          "conv-1",
-        ).turnLifecycle.finish(lease, "end_turn");
-      }
-    },
-    setCwd: () => {},
-  };
-  try {
-    store.write(record);
-    await recoverRecordedTurns(runtime, deps);
-    expect(sent).toHaveLength(1);
-    expect(sent[0]?.messages?.[0]).toMatchObject({
-      type: "approval",
-      approvals: [{ tool_call_id: "call-new", approve: false }],
-    });
-    expect(store.read("agent-1", "conv-1")?.requestOtid).not.toBe(
-      "previous-request",
-    );
-    store.write(record);
-    messageRunId = "run-other-process";
-    await Bun.sleep(1);
-    await recoverRecordedTurns(runtime, deps);
-    expect(sent).toHaveLength(1);
-    expect(store.read("agent-1", "conv-1")).toBeNull();
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }

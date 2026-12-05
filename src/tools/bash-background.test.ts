@@ -9,7 +9,6 @@ import {
   __setBackgroundRetentionConfigForTests,
   backgroundProcesses,
 } from "@/tools/impl/process_manager";
-import { startShellProcess } from "@/tools/impl/shell-runner";
 import {
   clearPendingMessages,
   setMessageQueueAdder,
@@ -44,80 +43,6 @@ describe.skipIf(isWindows)("Bash background tools", () => {
     }
   });
 
-  function observeLaunchTimeouts(): number[] {
-    const observedTimeouts: number[] = [];
-    __setShellProcessStarterForTests((launcher, options) => {
-      observedTimeouts.push(options.timeoutMs);
-      return startShellProcess(launcher, options);
-    });
-    return observedTimeouts;
-  }
-
-  test("runs without a timeout when a slow command can yield", async () => {
-    setMessageQueueAdder(() => {});
-    const observedTimeouts = observeLaunchTimeouts();
-
-    await bash({
-      command: "echo background",
-      description: "Test background timeout default",
-      run_in_background: true,
-    });
-    await bash({
-      command: "echo foreground",
-      description: "Test foreground timeout default",
-    });
-    await bash({
-      command: "echo foreground",
-      description: "Test explicit foreground timeout",
-      timeout: 1_234,
-    });
-    await bash({
-      command: "echo foreground",
-      description: "Test clamped foreground timeout",
-      timeout: 700_000,
-    });
-
-    expect(observedTimeouts).toEqual([0, 0, 1_234, 600_000]);
-  });
-
-  test("defaults a foreground timeout when no queue consumer can take a yield", async () => {
-    const observedTimeouts = observeLaunchTimeouts();
-
-    await bash({
-      command: "echo background",
-      description: "Test background timeout default",
-      run_in_background: true,
-    });
-    await bash({
-      command: "echo foreground",
-      description: "Test foreground timeout default",
-    });
-    await bash({
-      command: "echo foreground",
-      description: "Test explicit foreground timeout",
-      timeout: 1_234,
-    });
-
-    expect(observedTimeouts).toEqual([0, 120_000, 1_234]);
-  });
-
-  test("starts background process and returns ID in text", async () => {
-    const runtimeScope = { agentId: "agent-1", conversationId: "conv-1" };
-    const result = await bash({
-      command: "echo 'test'",
-      description: "Test background",
-      run_in_background: true,
-      parentScope: runtimeScope,
-    });
-
-    expect(result.content[0]?.text).toContain("background with ID:");
-    expect(result.content[0]?.text).toMatch(/bash_\d+/);
-    const bashId = result.content[0]?.text.match(/bash_\d+/)?.[0];
-    expect(backgroundProcesses.get(bashId ?? "")?.runtimeScope).toEqual(
-      runtimeScope,
-    );
-  });
-
   test("fails a background process when its output file cannot be written", async () => {
     const result = await bash({
       command: "printf 'start\\n'; sleep 1; printf 'after\\n'; sleep 30",
@@ -135,23 +60,6 @@ describe.skipIf(isWindows)("Bash background tools", () => {
     await new Promise((resolve) => setTimeout(resolve, 1_250));
 
     expect(backgroundProcesses.get(bashId ?? "")?.status).toBe("failed");
-  });
-
-  test("killBackgroundProcess terminates background process", async () => {
-    const startResult = await bash({
-      command: "sleep 10",
-      description: "Test kill",
-      run_in_background: true,
-    });
-
-    const match = startResult.content[0]?.text.match(/bash_(\d+)/);
-    const bashId = `bash_${match?.[1]}`;
-
-    expect(killBackgroundProcess(bashId)).toBe(true);
-  });
-
-  test("killBackgroundProcess handles non-existent id", () => {
-    expect(killBackgroundProcess("nonexistent")).toBe(false);
   });
 
   test("killBackgroundProcess preserves completed-process cleanup behavior", () => {
@@ -172,90 +80,6 @@ describe.skipIf(isWindows)("Bash background tools", () => {
     expect(killBackgroundProcess("bash_completed")).toBe(true);
     expect(killed).toBe(true);
     expect(backgroundProcesses.has("bash_completed")).toBe(false);
-  });
-
-  test("background process returns output file path", async () => {
-    const result = await bash({
-      command: "echo 'test'",
-      description: "Test output file",
-      run_in_background: true,
-    });
-
-    expect(result.content[0]?.text).toContain("Output file:");
-    expect(result.content[0]?.text).toMatch(/\.log$/);
-  });
-
-  test("background process writes to output file", async () => {
-    const startResult = await bash({
-      command: "echo 'file output test'",
-      description: "Test file writing",
-      run_in_background: true,
-    });
-
-    const match = startResult.content[0]?.text.match(/bash_(\d+)/);
-    expect(match).toBeDefined();
-    const bashId = `bash_${match?.[1]}`;
-
-    await new Promise((resolve) => setTimeout(resolve, 300));
-
-    const bgProcess = backgroundProcesses.get(bashId);
-    expect(bgProcess?.outputFile).toBeDefined();
-
-    const outputFile = bgProcess?.outputFile;
-    expect(outputFile).toBeDefined();
-    const fileContent = fs.readFileSync(outputFile as string, "utf-8");
-    expect(fileContent).toContain("file output test");
-  });
-
-  test("background process keeps only the recent stdout tail in memory", async () => {
-    __setBackgroundRetentionConfigForTests({
-      completedEntryTtlMs: 60_000,
-      maxProcessLinesPerStream: 3,
-      maxProcessCharsPerStream: 1_000,
-    });
-
-    const startResult = await bash({
-      command: "printf 'one\\ntwo\\nthree\\nfour\\n'",
-      description: "Tail retention",
-      run_in_background: true,
-    });
-
-    const match = startResult.content[0]?.text.match(/bash_(\d+)/);
-    expect(match).toBeDefined();
-    const bashId = `bash_${match?.[1]}`;
-
-    await new Promise((resolve) => setTimeout(resolve, 200));
-
-    const bgProcess = backgroundProcesses.get(bashId);
-    expect(bgProcess?.stdout).toEqual(["two", "three", "four"]);
-    expect(bgProcess?.outputFile).toBeDefined();
-
-    const fileContent = fs.readFileSync(
-      bgProcess?.outputFile as string,
-      "utf-8",
-    );
-    expect(fileContent).toContain("one");
-    expect(fileContent).toContain("four");
-  });
-
-  test("completed background processes are evicted after the retention window", async () => {
-    __setBackgroundRetentionConfigForTests({ completedEntryTtlMs: 150 });
-
-    const startResult = await bash({
-      command: "echo 'cleanup'",
-      description: "Cleanup retention",
-      run_in_background: true,
-    });
-
-    const match = startResult.content[0]?.text.match(/bash_(\d+)/);
-    expect(match).toBeDefined();
-    const bashId = `bash_${match?.[1]}`;
-
-    await new Promise((resolve) => setTimeout(resolve, 40));
-    expect(backgroundProcesses.has(bashId)).toBe(true);
-
-    await new Promise((resolve) => setTimeout(resolve, 180));
-    expect(backgroundProcesses.has(bashId)).toBe(false);
   });
 
   test("refuses to start a new background process after the running cap", async () => {

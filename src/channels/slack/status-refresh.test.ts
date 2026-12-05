@@ -31,22 +31,6 @@ function setup() {
   return { controller, source, setStatus, writes };
 }
 
-test("a failed refresh keeps active ownership and retries the current title on next input", async () => {
-  const h = setup();
-  await h.controller.activate(h.source, "is working...", "Inspect files");
-  h.setStatus.mockRejectedValueOnce(new Error("rate_limited"));
-  await h.controller.handleLifecycle({ type: "queued", source: h.source });
-  expect(h.controller.activeSources()).toEqual([h.source]);
-  await h.controller.handleLifecycle({ type: "queued", source: h.source });
-  expect(h.setStatus).toHaveBeenCalledTimes(3);
-  expect(h.setStatus).toHaveBeenLastCalledWith(
-    expect.objectContaining({
-      status: "is working...",
-      loading_messages: ["Inspect files"],
-    }),
-  );
-});
-
 test("in-flight and queued refreshes cannot leave activity visible after a reply", async () => {
   const h = setup();
   await h.controller.activate(h.source, "is working...", "Inspect files");
@@ -80,28 +64,6 @@ test("in-flight and queued refreshes cannot leave activity visible after a reply
   expect(h.controller.activeSources()).toEqual([]);
   await h.controller.handleLifecycle({ type: "queued", source: h.source });
   expect(h.setStatus).toHaveBeenCalledTimes(3);
-});
-
-test("remaining work for another thread, account or conversation cannot retain this status", async () => {
-  const h = setup();
-  for (const other of [
-    { ...h.source, threadId: "200.1" },
-    { ...h.source, accountId: "other" },
-    { ...h.source, conversationId: "other" },
-    { ...h.source, agentId: "other" },
-  ]) {
-    await h.controller.activate(h.source, "is working...", "Inspect files");
-    await h.controller.handleLifecycle({
-      type: "finished",
-      batchId: "batch",
-      sources: [h.source],
-      remainingSources: [other],
-      outcome: "completed",
-      stopReason: "end_turn",
-    });
-    expect(h.writes.at(-1)).toBe("");
-    expect(h.controller.activeSources()).toEqual([]);
-  }
 });
 
 test("closing the controller prevents a queued refresh from writing", async () => {

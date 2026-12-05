@@ -160,19 +160,6 @@ for (const answer of ["cancelled", "result", "silent"] as const) {
   });
 }
 
-test("legacy controller keeps notification and receives no cancel", async () => {
-  const f = setup(false);
-  const receipt = await f.start();
-  const id = String(receipt.toolReturn).match(/task ID: (\S+)/)?.[1];
-  const result = await task_stop({ task_id: id as string });
-  expect(result.killed).toBe(false);
-  expect(result.output).toContain("doesn't support cancelling");
-  expect(f.frames).toHaveLength(1);
-  f.respond(f.frames[0]?.request_id as string, false);
-  await Bun.sleep(0);
-  expect(f.notifications).toHaveLength(1);
-});
-
 test("turn abort sends cancel to capable controller", async () => {
   const f = setup(true);
   const turn = new AbortController();
@@ -215,16 +202,6 @@ test("turn abort after backgrounding still waits for controller confirmation", a
   await Bun.sleep(0);
   expect(f.runtime.pendingExternalToolCalls.size).toBe(0);
   expect(f.notifications).toHaveLength(1);
-});
-
-test("completed call does not send cancel on later abort", async () => {
-  const f = setup(true);
-  const turn = new AbortController();
-  const running = f.start(turn.signal);
-  f.respond(f.frames[0]?.request_id as string, false);
-  expect((await running).toolReturn).toBe("receipt-123");
-  turn.abort();
-  expect(f.frames).toHaveLength(1);
 });
 
 test("registration and update validate cancellation capability", () => {

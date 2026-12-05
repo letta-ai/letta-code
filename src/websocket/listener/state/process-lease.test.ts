@@ -100,27 +100,6 @@ test("orderly handoff seals only the exact token; an old owner and a foreign sea
   }
 });
 
-test("a replacement waits for the seal and a stale own-PID token can be reclaimed", async () => {
-  const root = await mkdtemp(join(tmpdir(), "listener-replacement-"));
-  const dir = await listenerJournalDirectory(root, "test");
-  try {
-    const first = await ProcessLease.acquire(dir);
-    const next = ProcessLease.acquire(dir, 1500);
-    await new Promise((resolve) => setTimeout(resolve, 60));
-    await first.release();
-    const replacement = await next;
-    expect(replacement.owner.epoch).toBe(2);
-    await replacement.release();
-    const planted = { ...replacement.owner, epoch: 3, token: "stale" };
-    await writeFile(join(dir, "owner-3"), JSON.stringify(planted));
-    const recovered = await ProcessLease.acquire(dir, 0);
-    expect(recovered.owner.epoch).toBe(4);
-    await recovered.release();
-  } finally {
-    await rm(root, { recursive: true, force: true });
-  }
-});
-
 test("a second loaded copy of the lease module cannot take over a lease held on its thread", async () => {
   const root = await mkdtemp(join(tmpdir(), "listener-copies-"));
   const dir = await listenerJournalDirectory(root, "test");

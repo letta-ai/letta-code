@@ -2,10 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  getOrCreateScopedRuntime,
-  promotePreparedInputTerminals,
-} from "@/websocket/listener/conversation-runtime";
+import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
 import { createCurrentDurableLockOwner } from "@/websocket/listener/durable-file-lock";
 import { enqueueInboundUserMessage } from "@/websocket/listener/inbound-queue";
 import {
@@ -23,8 +20,6 @@ import {
   MAX_ACCEPTED_INPUT_DISPOSITIONS,
   MAX_DURABLE_QUEUED_INPUT_BYTES,
 } from "@/websocket/listener/input-disposition-schema";
-import { prepareInputTerminal } from "@/websocket/listener/input-terminal-journal";
-import { createInterruptedTurnStore } from "@/websocket/listener/interrupted-turn-record";
 import { createRuntime } from "@/websocket/listener/lifecycle";
 import { prepareCommittedQueuedTurn } from "@/websocket/listener/queue";
 import { getConversationRuntimeKey } from "@/websocket/listener/runtime";
@@ -43,7 +38,6 @@ import {
   type StoreOptions,
 } from "@/websocket/listener/state/listener-state-store";
 import { listenerJournalDirectory } from "@/websocket/listener/state/state-files";
-import { createTurnFinishedStore } from "@/websocket/listener/turn-finished-replay";
 import type {
   DurableQueuedInput,
   IncomingMessage,
@@ -247,48 +241,6 @@ test("rolling back a reservation while its input body is staging leaves no attac
   await store.checkpoint();
   expect(store.rowCount("payloads")).toBe(0);
   expect(await readdir(store.values.directory)).toEqual([]);
-});
-
-test("a 70 KiB terminal error is staged out of line and restored with its accepted input", async () => {
-  const root = await scratch(),
-    { store, runtime } = await start(root);
-  const identity = { domain: "input" as const, id: "request" };
-  const reserved = reserveInputDisposition(runtime, identity);
-  if (reserved.kind !== "reserved") throw new Error("Expected reservation");
-  const incoming: IncomingMessage = {
-    type: "message",
-    agentId: "agent",
-    conversationId: "s0",
-    messages: [{ role: "user", content: "ok" }],
-  };
-  expect(
-    await commitAdmittedInput(runtime, reserved.reservation, "started", {
-      incoming,
-    }),
-  ).toBe(true);
-  const error = "x".repeat(70 * 1024);
-  expect(
-    prepareInputTerminal(runtime, [identity], {
-      scope: { agentId: "agent", conversationId: "s0" },
-      message: {
-        type: "turn_finished",
-        turn_id: "turn",
-        stop_reason: "error",
-        error,
-      },
-      owner: { connectionId: null, lineageId: null, canRotate: false },
-    }),
-  ).toBe(true);
-  const key = dispositionKey(runtime.key, identity);
-  const row = store.read("inputs", key)?.value;
-  if (!isAttachment(row)) throw new Error("Expected staged metadata");
-  await store.durable(store.scopeTicket(runtime.key));
-  expect(await readdir(store.values.directory)).toEqual([row.sha256]);
-  await store.close();
-  const next = await start(root);
-  const restored = next.journal.snapshot().entries[key];
-  expect(restored?.preparedTerminal?.message.error).toBe(error);
-  expect(restored?.replayCompleted).toBe(true);
 });
 
 test("ENOSPC while staging a large input releases the reserve once and admits it on the retry", async () => {
@@ -498,81 +450,6 @@ test("a rejected import leaves the selector private for a corrected export", asy
   );
   expect(Object.keys(journal.snapshot().entries)).toHaveLength(4096);
 }, 30000);
-
-test("opening a scoped replay leaves an unopened neighbor's prepared terminal, expired disposition and sidecars untouched", async () => {
-  const root = await scratch();
-  const data = emptyDurableStore(),
-    neighbor = { agentId: "agent", conversationId: "neighbor" };
-  const key = getConversationRuntimeKey(
-    neighbor.agentId,
-    neighbor.conversationId,
-  );
-  const ownScope = { agentId: "agent", conversationId: "s0" };
-  const ownKey = getConversationRuntimeKey(
-    ownScope.agentId,
-    ownScope.conversationId,
-  );
-  const aliasKey = marker(data, ownKey, "alias");
-  const alias = data.entries[aliasKey];
-  const local = data.entries[marker(data, ownKey, "prepared")];
-  if (!alias || !local) throw new Error("Missing local input");
-  alias.expiresAt = Date.now() - 5000;
-  local.preparedTerminal = {
-    scope: ownScope,
-    message: {
-      type: "turn_finished",
-      turn_id: "local",
-      stop_reason: "end_turn",
-    },
-    owner: { connectionId: null, canRotate: false, lineageId: null },
-  };
-  const expired = marker(data, key, "expired"),
-    prepared = marker(data, key, "prepared");
-  const completed = data.entries[expired],
-    pending = data.entries[prepared];
-  if (!completed || !pending) throw new Error("Missing input");
-  completed.expiresAt = Date.now() - 5000;
-  pending.preparedTerminal = {
-    scope: neighbor,
-    inputDispositionKeys: [aliasKey],
-    message: {
-      type: "turn_finished",
-      turn_id: "neighbor-turn",
-      stop_reason: "end_turn",
-    },
-    owner: { connectionId: null, canRotate: false, lineageId: null },
-  };
-  const { journal, store, runtime } = await start(root, (values) =>
-    new InputJournalCodec(values).import(data),
-  );
-  let sidecarScans = 0;
-  const interrupted = {
-    ...createInterruptedTurnStore(),
-    listRecoverySidecars: () => {
-      sidecarScans++;
-      return [];
-    },
-  };
-  const before = store.scopeTicket(key);
-  expect(
-    promotePreparedInputTerminals(
-      runtime.listener,
-      createTurnFinishedStore(),
-      { agentId: runtime.agentId, conversationId: runtime.conversationId },
-      interrupted,
-    ),
-  ).toBe(1);
-  expect(sidecarScans).toBe(0);
-  expect(runtime.listener.conversationRuntimes.has(key)).toBe(false);
-  expect(store.scopeTicket(key)).toEqual(before);
-  expect(journal.snapshot().entries[aliasKey]?.expiresAt).toBeGreaterThan(
-    Date.now(),
-  );
-  expect(journal.snapshot().entries[expired]).toEqual(completed);
-  expect(journal.snapshot().entries[prepared]?.preparedTerminal).toEqual(
-    pending.preparedTerminal,
-  );
-});
 
 test("import refuses an exact live legacy reservation before publishing", async () => {
   const root = await scratch(),

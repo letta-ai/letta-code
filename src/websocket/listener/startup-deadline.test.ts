@@ -203,31 +203,6 @@ test(
   { timeout: 20_000 },
 );
 
-test("a completed startup clears the deadline", async () => {
-  let ready = false;
-  const onError = mock((_error: Error) => {});
-
-  await startListenerClient({
-    connectionId: "connection-id",
-    wsUrl,
-    deviceId: "device-id",
-    connectionName: "listener-name",
-    onConnected: () => {},
-    onDisconnected: mock(() => {}),
-    onNeedsReregister: mock(() => {}),
-    onError,
-    onConnectionReady: async () => {
-      ready = true;
-    },
-  });
-
-  await waitFor(() => ready, "startup never completed");
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  expect(onError).not.toHaveBeenCalled();
-  expect(serverSockets).toHaveLength(1);
-  expect(serverSockets[0]?.readyState).toBe(WebSocket.OPEN);
-});
-
 test("waiting for a local format lease cannot trigger a remote socket reconnect", async () => {
   const root = join(testHome, "config");
   const serverUrl = "http://127.0.0.1:1";

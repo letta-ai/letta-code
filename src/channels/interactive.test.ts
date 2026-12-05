@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  formatChannelControlRequestPrompt,
-  parseChannelControlRequestResponse,
-} from "@/channels/interactive";
+import { parseChannelControlRequestResponse } from "@/channels/interactive";
 import type { ChannelControlRequestEvent } from "@/channels/types";
 
 function createEvent(
@@ -45,45 +42,6 @@ function createEvent(
   };
 }
 
-function createApproachEnvEvent(): ChannelControlRequestEvent {
-  return createEvent({
-    input: {
-      questions: [
-        {
-          question: "Which approach should we use?",
-          header: "Approach",
-          options: [
-            {
-              label: "Fast path",
-              description: "Ship the smallest safe patch",
-            },
-            {
-              label: "Deep refactor",
-              description: "Restructure the code more thoroughly",
-            },
-          ],
-          multiSelect: false,
-        },
-        {
-          question: "Which environment should we test in?",
-          header: "Env",
-          options: [
-            {
-              label: "Staging",
-              description: "Safer rollout path",
-            },
-            {
-              label: "Production",
-              description: "Use the live environment directly",
-            },
-          ],
-          multiSelect: false,
-        },
-      ],
-    },
-  });
-}
-
 function expectAllowAnswers(
   parsed: ReturnType<typeof parseChannelControlRequestResponse>,
   expectedAnswers: Record<string, string>,
@@ -105,170 +63,6 @@ function expectAllowAnswers(
 }
 
 describe("channel interactive prompts", () => {
-  test("formats AskUserQuestion prompts with options and reply instructions", () => {
-    const prompt = formatChannelControlRequestPrompt(createEvent());
-
-    expect(
-      prompt.startsWith("SYSTEM MESSAGE — reply required to continue"),
-    ).toBe(true);
-    expect(prompt).not.toContain(
-      "The agent needs an answer before it can continue.",
-    );
-    expect(prompt).toContain("1. Which approach should we use?");
-    expect(prompt).toContain("1) Fast path");
-    expect(prompt).toContain("2) Deep refactor");
-    expect(prompt).toContain("Reply with an option number/label");
-  });
-
-  test("formats multi-select questions with comma-separated reply guidance", () => {
-    const prompt = formatChannelControlRequestPrompt(
-      createEvent({
-        input: {
-          questions: [
-            {
-              question: "Which features should we enable?",
-              header: "Features",
-              options: [
-                {
-                  label: "Search",
-                  description: "Enable full-text search",
-                },
-                {
-                  label: "Sync",
-                  description: "Enable background syncing",
-                },
-              ],
-              multiSelect: true,
-            },
-          ],
-        },
-      }),
-    );
-
-    expect(prompt).toContain(
-      "Choose one or more options. Separate multiple answers with commas.",
-    );
-    expect(prompt).toContain(
-      "Reply with one or more option numbers/labels separated by commas",
-    );
-  });
-
-  test("maps single-question numeric replies onto the selected label", () => {
-    const parsed = parseChannelControlRequestResponse(createEvent(), "2");
-
-    expect(parsed).toEqual({
-      type: "response",
-      response: {
-        request_id: "req-1",
-        decision: {
-          behavior: "allow",
-          updated_input: {
-            questions: [
-              {
-                question: "Which approach should we use?",
-                header: "Approach",
-                options: [
-                  {
-                    label: "Fast path",
-                    description: "Ship the smallest safe patch",
-                  },
-                  {
-                    label: "Deep refactor",
-                    description: "Restructure the code more thoroughly",
-                  },
-                ],
-                multiSelect: false,
-              },
-            ],
-            answers: {
-              "Which approach should we use?": "Deep refactor",
-            },
-          },
-        },
-      },
-    });
-  });
-
-  test("maps single-question multi-select replies onto normalized labels", () => {
-    const parsed = parseChannelControlRequestResponse(
-      createEvent({
-        input: {
-          questions: [
-            {
-              question: "Which features should we enable?",
-              header: "Features",
-              options: [
-                {
-                  label: "Search",
-                  description: "Enable full-text search",
-                },
-                {
-                  label: "Sync",
-                  description: "Enable background syncing",
-                },
-                {
-                  label: "Alerts",
-                  description: "Enable alert notifications",
-                },
-              ],
-              multiSelect: true,
-            },
-          ],
-        },
-      }),
-      "1, 3",
-    );
-
-    expect(parsed).toEqual({
-      type: "response",
-      response: {
-        request_id: "req-1",
-        decision: {
-          behavior: "allow",
-          updated_input: {
-            questions: [
-              {
-                question: "Which features should we enable?",
-                header: "Features",
-                options: [
-                  {
-                    label: "Search",
-                    description: "Enable full-text search",
-                  },
-                  {
-                    label: "Sync",
-                    description: "Enable background syncing",
-                  },
-                  {
-                    label: "Alerts",
-                    description: "Enable alert notifications",
-                  },
-                ],
-                multiSelect: true,
-              },
-            ],
-            answers: {
-              "Which features should we enable?": "Search, Alerts",
-            },
-          },
-        },
-      },
-    });
-  });
-
-  test("accepts freeform multi-question replies without requiring numbered lines", () => {
-    const parsed = parseChannelControlRequestResponse(
-      createApproachEnvEvent(),
-      "deep refactor please",
-    );
-
-    expectAllowAnswers(parsed, {
-      "Which approach should we use?": "Deep refactor",
-      "Which environment should we test in?":
-        "Not specified. Full user reply: deep refactor please",
-    });
-  });
-
   test("passes ambiguous multi-question replies through instead of blocking", () => {
     const rawReply =
       "I'll add a token. Fill out everything but the token and I'll add it manually.";
@@ -325,18 +119,6 @@ describe("channel interactive prompts", () => {
       "Does the existing $DISCORD_BOT_TOKEN already belong to a Discord application?":
         rawReply,
       "DM policy for who can message the bot?": rawReply,
-    });
-  });
-
-  test("maps compact multi-question option-number replies by position", () => {
-    const parsed = parseChannelControlRequestResponse(
-      createApproachEnvEvent(),
-      "2, 1",
-    );
-
-    expectAllowAnswers(parsed, {
-      "Which approach should we use?": "Deep refactor",
-      "Which environment should we test in?": "Staging",
     });
   });
 

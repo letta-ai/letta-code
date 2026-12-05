@@ -41,3 +41,6 @@ context transition, first map which backends are affected: cloud-backed,
 containerized, or local. A local-backend prompt tweak is not a production fix
 for cloud agents. Prefer backend-agnostic channel-origin metadata or shared
 compaction contracts over per-backend patches.
+
+Exercise ingress through delivery for identity, routing, and deduplication changes.
+Apply the root unit test and no code comments rules to channel adapters.

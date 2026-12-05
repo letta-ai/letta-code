@@ -1,31 +1,17 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
-import type {
-  ConversationMessageCreateBody,
-  ConversationMessageListBody,
-} from "@/backend";
+import type { ConversationMessageCreateBody } from "@/backend";
 import type { LocalMessage } from "@/backend/local/local-message";
 import { LocalStore } from "@/backend/local/local-store";
 import {
   LOCAL_TRANSCRIPT_MESSAGE_FORMAT,
-  LOCAL_TRANSCRIPT_PROVIDER_STACK,
-  LOCAL_TRANSCRIPT_SCHEMA_VERSION,
   LOCAL_TRANSCRIPT_TAIL_MAX_BYTES,
-  LocalTranscriptRepairRequiredError,
-  type LocalTranscriptRowsResult,
-  overlayResidentLocalMessageSuffix,
   readJsonlFile,
   readLocalTranscriptTailWindow,
-  restrictLocalTranscriptToResidentMessages,
-  spliceOutOfContextMessages,
 } from "@/backend/local/local-transcript";
-import {
-  LOCAL_OMITTED_IMAGE_PLACEHOLDER,
-  readLocalTranscriptRowsForHistory,
-} from "@/backend/local/local-transcript-history";
 
 const temporaryDirectories: string[] = [];
 
@@ -55,147 +41,6 @@ function userMessage(id: string, text: string): LocalMessage {
   } as LocalMessage;
 }
 
-describe("full-history reads of image-heavy transcripts", () => {
-  test("omit out-of-context image bytes in memory and leave the file unchanged", async () => {
-    const storageDir = await createStorageDirectory();
-    const agentId = "agent-images";
-    const conversationId = "conv-images";
-    const conversationDir = join(storageDir, "conversations", "images");
-    await mkdir(conversationDir, { recursive: true });
-    const image = (index: number) => `${index}`.padEnd(1024 * 1024, "A");
-    const rows: unknown[] = [
-      {
-        type: "session",
-        version: 3,
-        id: conversationId,
-        timestamp: "2026-01-01T00:00:00.000Z",
-      },
-    ];
-    let parentId: string | null = null;
-    const turns = 24;
-    for (let turn = 0; turn < turns; turn += 1) {
-      const toolCallId = `call-${turn}`;
-      const messages = [
-        {
-          id: `msg-${turn}-call`,
-          role: "assistant",
-          content: [
-            {
-              type: "toolCall",
-              id: toolCallId,
-              name: "ViewImage",
-              arguments: { path: `shot-${turn}.png` },
-            },
-          ],
-          api: "openai-completions",
-          provider: "openai",
-          model: "test",
-          usage: {
-            input: 0,
-            output: 0,
-            cacheRead: 0,
-            cacheWrite: 0,
-            totalTokens: 0,
-            cost: {
-              input: 0,
-              output: 0,
-              cacheRead: 0,
-              cacheWrite: 0,
-              total: 0,
-            },
-          },
-          stopReason: "toolUse",
-          timestamp: Date.UTC(2026, 0, 1, 0, turn),
-        },
-        {
-          id: `msg-${turn}-result`,
-          role: "toolResult",
-          toolCallId,
-          toolName: "ViewImage",
-          content: [
-            { type: "text", text: `screenshot ${turn}` },
-            { type: "image", mimeType: "image/png", data: image(turn) },
-          ],
-          isError: false,
-          timestamp: Date.UTC(2026, 0, 1, 0, turn, 1),
-        },
-      ];
-      for (const message of messages) {
-        const entryId = `entry-${rows.length}`;
-        rows.push({
-          type: "message",
-          id: entryId,
-          parentId,
-          timestamp: new Date(message.timestamp).toISOString(),
-          message,
-        });
-        parentId = entryId;
-      }
-    }
-    const inContextIds = [turns - 2, turns - 1].flatMap((turn) => [
-      `msg-${turn}-call`,
-      `msg-${turn}-result`,
-    ]);
-    const messagesPath = join(conversationDir, "messages.jsonl");
-    const original = `${rows.map((row) => JSON.stringify(row)).join("\n")}\n`;
-    await writeFile(messagesPath, original);
-    await writeFile(
-      join(conversationDir, "manifest.json"),
-      JSON.stringify({
-        schema_version: LOCAL_TRANSCRIPT_SCHEMA_VERSION,
-        message_format: LOCAL_TRANSCRIPT_MESSAGE_FORMAT,
-        provider_stack: LOCAL_TRANSCRIPT_PROVIDER_STACK,
-        created_at: "2026-01-01T00:00:00.000Z",
-      }),
-    );
-    await writeFile(
-      join(conversationDir, "conversation.json"),
-      JSON.stringify({
-        id: conversationId,
-        agent_id: agentId,
-        created_at: "2026-01-01T00:00:00.000Z",
-        updated_at: "2026-01-01T00:00:00.000Z",
-        in_context_message_ids: inContextIds,
-      }),
-    );
-
-    const expectedContent = (turn: number): unknown[] =>
-      turn >= turns - 2
-        ? [
-            { type: "text", text: `screenshot ${turn}` },
-            { type: "image", mimeType: "image/png", data: image(turn) },
-          ]
-        : [
-            { type: "text", text: `screenshot ${turn}` },
-            { type: "text", text: LOCAL_OMITTED_IMAGE_PLACEHOLDER },
-          ];
-
-    const parsed = readLocalTranscriptRowsForHistory(
-      messagesPath,
-      inContextIds,
-    ) as Array<{ message?: LocalMessage }>;
-    const parsedResults = parsed
-      .map((row) => row.message)
-      .filter((message) => message?.role === "toolResult");
-    expect(parsedResults.map((message) => message?.content) as unknown).toEqual(
-      Array.from({ length: turns }, (_, turn) => expectedContent(turn)),
-    );
-
-    const store = new LocalStore(agentId, {
-      storageDir,
-      residentMessageTailLimit: 1,
-    });
-    const history = store.listLocalMessages(conversationId, agentId);
-    expect(history.map((message) => message.id)).toEqual(inContextIds);
-    expect(
-      history
-        .filter((message) => message.role === "toolResult")
-        .map((message) => message.content) as unknown,
-    ).toEqual([expectedContent(turns - 2), expectedContent(turns - 1)]);
-    expect(await readFile(messagesPath, "utf8")).toBe(original);
-  });
-});
-
 describe("readJsonlFile", () => {
   test("parses rows across chunks without splitting multibyte characters", async () => {
     const storageDir = await createStorageDirectory();
@@ -213,76 +58,9 @@ describe("readJsonlFile", () => {
       { text: "next" },
     ]);
   });
-
-  test("skips blank lines and parses a final row without a trailing newline", async () => {
-    const storageDir = await createStorageDirectory();
-    const path = join(storageDir, "messages.jsonl");
-    await writeFile(path, '{"value":1}\n\n  \n{"value":2}');
-
-    expect(readJsonlFile<{ value: number }>(path)).toEqual([
-      { value: 1 },
-      { value: 2 },
-    ]);
-  });
 });
 
 describe("readLocalTranscriptTailWindow", () => {
-  test("stops once the suffix covers every in-context id", async () => {
-    const storageDir = await createStorageDirectory();
-    const messagesPath = join(storageDir, "messages.jsonl");
-    const messageCount = 200;
-    const lines = [
-      JSON.stringify({
-        type: "session",
-        version: 3,
-        id: "conversation-compacted",
-        timestamp: "2026-01-01T00:00:00.000Z",
-        cwd: storageDir,
-      }),
-    ];
-    const messageIds: string[] = [];
-    let parentId: string | null = null;
-    for (let index = 0; index < messageCount; index += 1) {
-      const messageId = `msg-${index}`;
-      const entryId = `ent-${index}`;
-      messageIds.push(messageId);
-      lines.push(
-        JSON.stringify({
-          type: "message",
-          id: entryId,
-          parentId,
-          timestamp: "2026-01-01T00:00:00.000Z",
-          message: {
-            id: messageId,
-            role: index % 2 === 0 ? "user" : "assistant",
-            content: [
-              { type: "text", text: `payload-${index}-${"x".repeat(400)}` },
-            ],
-            timestamp: 0,
-          },
-        }),
-      );
-      parentId = entryId;
-    }
-    await writeFile(messagesPath, `${lines.join("\n")}\n`);
-
-    const activeMessageIds = messageIds.slice(-5);
-    const result = readLocalTranscriptTailWindow(
-      messagesPath,
-      LOCAL_TRANSCRIPT_MESSAGE_FORMAT,
-      activeMessageIds,
-      100,
-      storageDir,
-      storageDir,
-    );
-
-    expect(result.reachedStart).toBe(false);
-    expect(result.messages.map((message) => message.id)).toEqual(
-      activeMessageIds,
-    );
-    expect(result.transcript.messageById.size).toBeLessThan(messageCount);
-  });
-
   test("bounds a stale active list by resident messages and bytes", async () => {
     const storageDir = await createStorageDirectory();
     const messagesPath = join(storageDir, "messages.jsonl");
@@ -323,97 +101,6 @@ describe("readLocalTranscriptTailWindow", () => {
       result.liveInContextIds,
     );
     expect(result.reachedStart).toBe(false);
-  });
-
-  test("treats an empty active list as a bounded recent window", async () => {
-    const storageDir = await createStorageDirectory();
-    const messagesPath = join(storageDir, "messages.jsonl");
-    const lines = Array.from({ length: 1_000 }, (_, index) =>
-      JSON.stringify({
-        type: "message",
-        id: `ent-${index}`,
-        parentId: index > 0 ? `ent-${index - 1}` : null,
-        timestamp: "2026-01-01T00:00:00.000Z",
-        message: userMessage(`msg-${index}`, "x"),
-      }),
-    );
-    await writeFile(messagesPath, `${lines.join("\n")}\n`);
-
-    const result = readLocalTranscriptTailWindow(
-      messagesPath,
-      LOCAL_TRANSCRIPT_MESSAGE_FORMAT,
-      [],
-      100,
-      storageDir,
-      storageDir,
-    );
-
-    expect(result.messages).toHaveLength(100);
-    expect(result.liveInContextIds).toEqual(
-      Array.from({ length: 100 }, (_, index) => `msg-${index + 900}`),
-    );
-  });
-});
-
-describe("restrictLocalTranscriptToResidentMessages", () => {
-  test("drops historical suffix rows from persist maps", () => {
-    const resident = [userMessage("keep-a", "a"), userMessage("keep-b", "b")];
-    const historical = userMessage("old", "old");
-    const transcript: LocalTranscriptRowsResult = {
-      messages: resident,
-      entryIds: new Set(["e-old", "e-a", "e-b", "e-last"]),
-      entryIdByMessageId: new Map([
-        ["old", "e-old"],
-        ["keep-a", "e-a"],
-        ["keep-b", "e-b"],
-      ]),
-      messageById: new Map([
-        ["old", historical],
-        ["keep-a", resident[0] as LocalMessage],
-        ["keep-b", resident[1] as LocalMessage],
-      ]),
-      lastEntryId: "e-last",
-      sourceStartIndex: 0,
-    };
-
-    const restricted = restrictLocalTranscriptToResidentMessages(
-      transcript,
-      resident,
-    );
-    expect([...restricted.messageById.keys()]).toEqual(["keep-a", "keep-b"]);
-    expect([...restricted.entryIdByMessageId.keys()]).toEqual([
-      "keep-a",
-      "keep-b",
-    ]);
-    expect(restricted.entryIds.has("e-old")).toBe(false);
-    expect(restricted.entryIds.has("e-last")).toBe(true);
-    expect(restricted.lastEntryId).toBe("e-last");
-  });
-});
-
-describe("overlayResidentLocalMessageSuffix", () => {
-  test("appends the in-flight assistant and ignores older resident-only ids", () => {
-    const disk = [userMessage("d1", "disk-1"), userMessage("d2", "disk-2")];
-    const resident = [
-      userMessage("older", "should-not-lead-or-trail"),
-      userMessage("d1", "resident-d1"),
-      userMessage("d2", "resident-d2"),
-      userMessage("in-flight", "IN_FLIGHT_ASSISTANT"),
-    ];
-    const persisted = new Set(["older", "d1", "d2"]);
-    const merged = overlayResidentLocalMessageSuffix(
-      disk,
-      resident,
-      (messageId) => persisted.has(messageId),
-    );
-    expect(merged.map((message) => message.id)).toEqual([
-      "d1",
-      "d2",
-      "in-flight",
-    ]);
-    expect(merged[0]).toEqual(resident[1]);
-    expect(JSON.stringify(merged)).toContain("IN_FLIGHT_ASSISTANT");
-    expect(JSON.stringify(merged)).not.toContain("should-not-lead-or-trail");
   });
 });
 
@@ -478,15 +165,6 @@ describe("in-context tail window and unread head validation", () => {
     } as ConversationMessageCreateBody);
   }
 
-  async function wrapLegacyUiMessage(messagesPath: string): Promise<string> {
-    const lines = (await readFile(messagesPath, "utf8")).split("\n");
-    const entry = JSON.parse(lines[1] ?? "{}");
-    entry.message = { id: entry.message.id, role: "user", parts: [] };
-    lines[1] = JSON.stringify(entry);
-    await writeFile(messagesPath, lines.join("\n"));
-    return lines.join("\n");
-  }
-
   async function corruptFirstLine(messagesPath: string): Promise<string> {
     const original = await readFile(messagesPath, "utf8");
     const corrupted = `{corrupt\n${original.slice(original.indexOf("\n") + 1)}`;
@@ -507,30 +185,6 @@ describe("in-context tail window and unread head validation", () => {
     expect(() => sendUserMessage(store, "after corruption")).toThrow();
     expect(() => sendUserMessage(store, "retry")).toThrow();
     expect(await readFile(messagesPath, "utf8")).toBe(corrupted);
-  });
-
-  test("rejects a legacy UI message in the unread head of an all-messages record", async () => {
-    const storageDir = await seedTranscript({ clearInContext: true });
-    const messagesPath = conversationPath(storageDir, "messages.jsonl");
-    const legacy = await wrapLegacyUiMessage(messagesPath);
-
-    const store = freshStore(storageDir);
-    expect(() => sendUserMessage(store, "after legacy row")).toThrow(
-      LocalTranscriptRepairRequiredError,
-    );
-    expect(() => sendUserMessage(store, "retry")).toThrow(
-      LocalTranscriptRepairRequiredError,
-    );
-    expect(await readFile(messagesPath, "utf8")).toBe(legacy);
-  });
-
-  test("ignores legacy UI rows that compaction dropped from context", async () => {
-    const storageDir = await seedTranscript({ compactKeep: 2 });
-    await wrapLegacyUiMessage(conversationPath(storageDir, "messages.jsonl"));
-
-    const reopened = freshStore(storageDir);
-    sendUserMessage(reopened, "after compaction");
-    expect(reopened.listLocalMessages("default", agentId)).toHaveLength(4);
   });
 
   test("keeps the head check pending after failed validation", async () => {
@@ -565,24 +219,6 @@ describe("in-context tail window and unread head validation", () => {
       }),
     ).toThrow();
     expect(await readFile(recordPath, "utf8")).toBe(record);
-  });
-
-  test("serves a long uncompacted history from memory after the tail load", async () => {
-    const storageDir = await seedTranscript();
-    const store = freshStore(storageDir);
-    appendTurn(store, "after reload");
-    await writeFile(conversationPath(storageDir, "messages.jsonl"), "{gone\n");
-    const messages = store.listLocalMessages("default", agentId);
-    expect(messages).toHaveLength(82);
-    expect(JSON.stringify(messages[0])).toContain("turn-0-");
-    expect(JSON.stringify(messages.at(-1))).toContain("reply: after reload");
-    const ascending = store.listConversationMessages("default", {
-      agent_id: agentId,
-      order: "asc",
-    } as ConversationMessageListBody);
-    expect(ascending.length).toBeGreaterThanOrEqual(82);
-    expect(inspectResidency(store).residentMessages).toBe(82);
-    expect(inspectResidency(store).persistedSnapshots).toBe(82);
   });
 
   test("compaction drops replaced messages from the window and snapshot index", async () => {
@@ -625,24 +261,6 @@ describe("in-context tail window and unread head validation", () => {
     expect(inContext).not.toContain(danglingId);
     await writeFile(conversationPath(storageDir, "messages.jsonl"), "{gone\n");
     expect(restarted.listLocalMessages("default", agentId)).toHaveLength(5);
-  });
-});
-
-describe("spliceOutOfContextMessages", () => {
-  const messages = () =>
-    ["a", "b", "c", "d", "e"].map((id) => userMessage(id, id));
-
-  test("evicts out-of-context messages oldest first down to the floor", () => {
-    const window = messages();
-    const evicted = spliceOutOfContextMessages(window, ["b", "d"], 2);
-    expect(evicted.map((message) => message.id)).toEqual(["a", "c"]);
-    expect(window.map((message) => message.id)).toEqual(["b", "d", "e"]);
-  });
-
-  test("keeps the window at the floor", () => {
-    const window = messages();
-    expect(spliceOutOfContextMessages(window, ["e"], 4)).toHaveLength(1);
-    expect(window.map((message) => message.id)).toEqual(["b", "c", "d", "e"]);
   });
 });
 

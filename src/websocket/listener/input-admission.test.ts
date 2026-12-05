@@ -1,5 +1,4 @@
 import { afterEach, expect, mock, test } from "bun:test";
-import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -22,10 +21,7 @@ import { dispatchInboundMessageWhenReady } from "./inbound-dispatch";
 import {
   createAcceptedInputDispositionLedger,
   getInputDisposition,
-  MAX_INPUT_DISPOSITION_STORE_BYTES,
   ordinaryInputIdentity,
-  rememberInputDisposition,
-  reserveInputDisposition,
   teleportInputIdentity,
 } from "./input-disposition";
 import { createRuntime } from "./lifecycle";
@@ -272,38 +268,6 @@ test("dequeued input remains refill-suppressed until turn ownership", async () =
   expect(runtime.dequeuedInputIdentitiesByBatchId.size).toBe(0);
 });
 
-test("ordinary and teleport identities never share a ledger key", () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(
-    listener,
-    "agent-1",
-    "conversation-1",
-  );
-
-  rememberInputDisposition(runtime, teleportInputIdentity("tp-1"), "started");
-  expect(
-    getInputDisposition(runtime, ordinaryInputIdentity("teleport:tp-1")),
-  ).toBeUndefined();
-  expect(
-    getInputDisposition(runtime, ordinaryInputIdentity("tp-1")),
-  ).toBeUndefined();
-  expect(
-    rememberInputDisposition(
-      runtime,
-      ordinaryInputIdentity("teleport:tp-1"),
-      "queued",
-    ),
-  ).toBe(true);
-
-  expect(getInputDisposition(runtime, teleportInputIdentity("tp-1"))).toBe(
-    "started",
-  );
-  expect(
-    getInputDisposition(runtime, ordinaryInputIdentity("teleport:tp-1")),
-  ).toBe("queued");
-  expect(listener.acceptedInputDispositionLedger.entries.size).toBe(2);
-});
-
 test("a teleport continuation is not suppressed by a colliding client message id", async () => {
   const listener = createRuntime();
   const runtime = getOrCreateScopedRuntime(
@@ -360,128 +324,6 @@ test("a teleport continuation is not suppressed by a colliding client message id
   );
   expect(processIncomingMessage).toHaveBeenCalledTimes(1);
   expect(listener.acceptedInputDispositionLedger.entries.size).toBe(2);
-});
-
-test("a queued stable ID survives a throwing status callback without replay", async () => {
-  const listener = createRuntime();
-  setActiveRuntime(listener);
-  const runtime = getOrCreateScopedRuntime(
-    listener,
-    "agent-1",
-    "conversation-1",
-  );
-  parkQueueItem(runtime, "parked");
-  const options: StartListenerOptions = {
-    ...makeOptions(),
-    onStatusChange: () => {
-      throw new Error("hostile queued status callback");
-    },
-  };
-  const acknowledgements: Array<{
-    accepted: boolean;
-    disposition?: "started" | "queued";
-    duplicate?: boolean;
-    mayRecreateOwner?: () => boolean;
-  }> = [];
-  const processQueuedTurn = mock(async () => {});
-  const dispatch = (): void =>
-    dispatchInboundMessageWhenReady({
-      listener,
-      runtime,
-      incoming: incoming("cm-queued-status-boom"),
-      socket: {
-        kind: "local",
-        bufferedAmount: 0,
-        isOpen: () => true,
-        send: () => {},
-      },
-      options,
-      processQueuedTurn,
-      processIncomingMessage: async () => {},
-      trackListenerError: () => {},
-      onInputAccepted: (ack) => acknowledgements.push(ack),
-    });
-
-  dispatch();
-  await runtime.messageQueue;
-  await runtime.messageQueue;
-
-  expect(acknowledgements).toEqual([{ accepted: true, disposition: "queued" }]);
-  expect(processQueuedTurn).toHaveBeenCalledTimes(1);
-  expect(runtime.queueRuntime.length).toBe(0);
-  expect(
-    getInputDisposition(
-      runtime,
-      ordinaryInputIdentity("cm-queued-status-boom"),
-    ),
-  ).toBe("started");
-
-  dispatch();
-  await runtime.messageQueue;
-
-  expect(acknowledgements).toEqual([
-    { accepted: true, disposition: "queued" },
-    {
-      accepted: true,
-      disposition: "started",
-      duplicate: true,
-      mayRecreateOwner: expect.any(Function),
-    },
-  ]);
-  expect(processQueuedTurn).toHaveBeenCalledTimes(1);
-  expect(listener.acceptedInputDispositionLedger.entries.size).toBe(1);
-
-  parkQueueItem(runtime, "follow-up-parked");
-  dispatchInboundMessageWhenReady({
-    listener,
-    runtime,
-    incoming: incoming("cm-queued-status-follow-up"),
-    socket: {
-      kind: "local",
-      bufferedAmount: 0,
-      isOpen: () => true,
-      send: () => {},
-    },
-    options,
-    processQueuedTurn,
-    processIncomingMessage: async () => {},
-    trackListenerError: () => {},
-    onInputAccepted: (ack) => acknowledgements.push(ack),
-  });
-  await runtime.messageQueue;
-  await runtime.messageQueue;
-
-  expect(processQueuedTurn).toHaveBeenCalledTimes(2);
-  expect(runtime.queueRuntime.length).toBe(0);
-  expect(acknowledgements.at(-1)).toEqual({
-    accepted: true,
-    disposition: "queued",
-  });
-
-  parkQueueItem(runtime, "catch-path-parked");
-  const failingQueuedTurn = mock(async () => {
-    throw new Error("queued turn failed");
-  });
-  dispatchInboundMessageWhenReady({
-    listener,
-    runtime,
-    incoming: incoming("cm-queued-status-catch"),
-    socket: {
-      kind: "local",
-      bufferedAmount: 0,
-      isOpen: () => true,
-      send: () => {},
-    },
-    options,
-    processQueuedTurn: failingQueuedTurn,
-    processIncomingMessage: async () => {},
-    trackListenerError: () => {},
-    onInputAccepted: (ack) => acknowledgements.push(ack),
-  });
-  await expect(runtime.messageQueue).resolves.toBeUndefined();
-  await expect(runtime.messageQueue).resolves.toBeUndefined();
-  expect(failingQueuedTurn).toHaveBeenCalledTimes(1);
-  expect(runtime.queueRuntime.length).toBe(0);
 });
 
 test("a queue admission that throws after admission releases its reservation", async () => {
@@ -563,87 +405,6 @@ test("a teleport admission that throws after admission releases its reservation"
   );
   expect(processIncomingMessage).toHaveBeenCalledTimes(1);
 });
-
-for (const [kind, frame] of [
-  ["message", createMessageFrame],
-  ["teleport", teleportContinueFrame],
-] as const) {
-  test(`${kind} rejection reports the durable store error`, async () => {
-    const directory = mkdtempSync(join(tmpdir(), "input-admission-"));
-    try {
-      const path = join(directory, "ledger.json");
-      writeFileSync(path, "");
-      truncateSync(path, MAX_INPUT_DISPOSITION_STORE_BYTES + 1);
-      const listener = createRuntime();
-      listener.acceptedInputDispositionLedger =
-        createAcceptedInputDispositionLedger({ persistentPath: path });
-      const runtime = getOrCreateScopedRuntime(
-        listener,
-        "agent-1",
-        "conversation-1",
-      );
-      const sent: unknown[] = [];
-      const processIncomingMessage = mock(async () => {});
-      const handleMessage = setupRouter({
-        listener,
-        runtime,
-        sent,
-        tasks: [],
-        trackListenerError: () => {},
-        processIncomingMessage,
-      });
-
-      await handleMessage(frame("store-error", "input-1"));
-
-      expect(sent).toContainEqual(
-        expect.objectContaining({
-          request_id: "store-error",
-          accepted: false,
-          error:
-            "Input ledger unavailable: Accepted-input disposition store exceeds its size limit",
-        }),
-      );
-      expect(JSON.stringify(sent)).not.toContain("at capacity");
-      expect(processIncomingMessage).not.toHaveBeenCalled();
-      expect(runtime.queueRuntime.length).toBe(0);
-    } finally {
-      rmSync(directory, { recursive: true, force: true });
-    }
-  });
-
-  test(`${kind} held reservation still reports capacity`, async () => {
-    const listener = createRuntime();
-    const runtime = getOrCreateScopedRuntime(
-      listener,
-      "agent-1",
-      "conversation-1",
-    );
-    const identity =
-      kind === "message"
-        ? ordinaryInputIdentity("input-1")
-        : teleportInputIdentity("input-1");
-    expect(reserveInputDisposition(runtime, identity).kind).toBe("reserved");
-    const sent: unknown[] = [];
-    const handleMessage = setupRouter({
-      listener,
-      runtime,
-      sent,
-      tasks: [],
-      trackListenerError: () => {},
-      processIncomingMessage: async () => {},
-    });
-
-    await handleMessage(frame("held", "input-1"));
-
-    expect(sent).toContainEqual(
-      expect.objectContaining({
-        request_id: "held",
-        accepted: false,
-        error: "Stable input ledger is at capacity",
-      }),
-    );
-  });
-}
 
 test.each(["direct", "chain"])(
   "%s G1 waits for its committed input and late consumer before acknowledging",

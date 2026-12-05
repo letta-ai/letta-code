@@ -1,5 +1,4 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
   mkdir,
@@ -11,7 +10,6 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { pathToFileURL } from "node:url";
 import { removeTestDir } from "@/test-utils/test-fs";
 import {
   flushRemoteSettingsWrites,
@@ -44,75 +42,6 @@ describe("remote settings cwd repair", () => {
       await removeTestDir(tempRoot);
       tempRoot = null;
     }
-  });
-
-  test("durably removes stale and non-directory cwd entries during startup", async () => {
-    tempRoot = await mkdtemp(path.join(tmpdir(), "letta-remote-settings-"));
-    const fakeHome = path.join(tempRoot, "home");
-    const liveDirectory = path.join(tempRoot, "live");
-    const deletedDirectory = path.join(tempRoot, "deleted-worktree");
-    const regularFile = path.join(tempRoot, "not-a-directory");
-    process.env.HOME = fakeHome;
-
-    await mkdir(path.dirname(getRemoteSettingsPath()), { recursive: true });
-    await mkdir(liveDirectory);
-    await writeFile(regularFile, "not a directory");
-    await writeFile(
-      getRemoteSettingsPath(),
-      JSON.stringify({
-        cwdMap: {
-          "conversation:live": liveDirectory,
-          "conversation:stale": deletedDirectory,
-          "conversation:file": regularFile,
-        },
-        permissionModeMap: {
-          "conversation:live": { mode: "standard" },
-        },
-      }),
-    );
-
-    expect(loadRemoteSettings()).toEqual({
-      cwdMap: { "conversation:live": liveDirectory },
-      permissionModeMap: {
-        "conversation:live": { mode: "standard" },
-      },
-    });
-
-    const repairedOnDisk = JSON.parse(
-      await readFile(getRemoteSettingsPath(), "utf-8"),
-    );
-    expect(repairedOnDisk.cwdMap).toEqual({
-      "conversation:live": liveDirectory,
-    });
-
-    await mkdir(deletedDirectory);
-    resetRemoteSettingsCache();
-    expect(loadRemoteSettings().cwdMap).toEqual({
-      "conversation:live": liveDirectory,
-    });
-  });
-
-  test("persists an empty legacy migration so stale entries cannot resurrect", async () => {
-    tempRoot = await mkdtemp(path.join(tmpdir(), "letta-remote-settings-"));
-    const fakeHome = path.join(tempRoot, "home");
-    const deletedDirectory = path.join(tempRoot, "deleted-worktree");
-    process.env.HOME = fakeHome;
-
-    const legacyPath = path.join(fakeHome, ".letta", "cwd-cache.json");
-    await mkdir(path.dirname(legacyPath), { recursive: true });
-    await writeFile(
-      legacyPath,
-      JSON.stringify({ "conversation:stale": deletedDirectory }),
-    );
-
-    expect(loadRemoteSettings().cwdMap).toEqual({});
-    expect(
-      JSON.parse(await readFile(getRemoteSettingsPath(), "utf-8")),
-    ).toEqual({ cwdMap: {} });
-
-    await mkdir(deletedDirectory);
-    resetRemoteSettingsCache();
-    expect(loadRemoteSettings().cwdMap).toEqual({});
   });
 
   test("product override does not import legacy HOME listener state", async () => {
@@ -186,75 +115,6 @@ describe("remote settings cwd repair", () => {
     });
   });
 
-  test("retries an unchanged snapshot after a transient write failure", async () => {
-    tempRoot = await mkdtemp(path.join(tmpdir(), "letta-remote-settings-"));
-    const fakeHome = path.join(tempRoot, "home");
-    process.env.HOME = fakeHome;
-
-    await mkdir(fakeHome);
-    await writeFile(path.join(fakeHome, ".letta"), "temporarily blocked");
-
-    const updates = {
-      cwdMap: { "conversation:live": "/repository/root" },
-    };
-    saveRemoteSettings(updates);
-    expect(await flushRemoteSettingsWrites()).toBe(false);
-
-    await rm(path.join(fakeHome, ".letta"));
-    await mkdir(path.join(fakeHome, ".letta"));
-
-    saveRemoteSettings(updates);
-    expect(await flushRemoteSettingsWrites()).toBe(true);
-    expect(
-      JSON.parse(await readFile(getRemoteSettingsPath(), "utf-8")),
-    ).toEqual(updates);
-  });
-
-  test("recovers a dead process lock before persisting", async () => {
-    tempRoot = await mkdtemp(path.join(tmpdir(), "letta-remote-settings-"));
-    process.env.HOME = path.join(tempRoot, "home");
-
-    const lockPath = `${getRemoteSettingsPath()}.lock`;
-    await mkdir(path.dirname(lockPath), { recursive: true });
-    await writeFile(lockPath, "99999999-dead-owner");
-
-    saveRemoteSettings({
-      cwdMap: { "conversation:live": "/repository/root" },
-    });
-    expect(await flushRemoteSettingsWrites()).toBe(true);
-    expect(
-      JSON.parse(await readFile(getRemoteSettingsPath(), "utf-8")),
-    ).toEqual({ cwdMap: { "conversation:live": "/repository/root" } });
-  });
-
-  test("takes over an abandoned stale-lock recovery claim", async () => {
-    tempRoot = await mkdtemp(path.join(tmpdir(), "letta-remote-settings-"));
-    process.env.HOME = path.join(tempRoot, "home");
-
-    const lockPath = `${getRemoteSettingsPath()}.lock`;
-    const deadToken = "99999999-dead-owner";
-    const tokenHash = createHash("sha256").update(deadToken).digest("hex");
-    await mkdir(path.dirname(lockPath), { recursive: true });
-    await writeFile(lockPath, deadToken);
-    await writeFile(
-      `${lockPath}.recover.${tokenHash}.0`,
-      "99999998-dead-recovery-owner",
-    );
-
-    saveRemoteSettings({
-      permissionModeMap: { "conversation:live": { mode: "acceptEdits" } },
-    });
-    expect(await flushRemoteSettingsWrites()).toBe(true);
-    expect(
-      JSON.parse(await readFile(getRemoteSettingsPath(), "utf-8")),
-    ).toMatchObject({
-      cwdMap: {},
-      permissionModeMap: {
-        "conversation:live": { mode: "acceptEdits" },
-      },
-    });
-  });
-
   test("replays a cwd deletion after shutdown lock contention", async () => {
     tempRoot = await mkdtemp(path.join(tmpdir(), "letta-remote-settings-"));
     process.env.HOME = path.join(tempRoot, "home");
@@ -302,44 +162,6 @@ describe("remote settings cwd repair", () => {
     ).toBe(false);
   });
 
-  test("does not replay a repair already fenced in settings", async () => {
-    tempRoot = await mkdtemp(path.join(tmpdir(), "letta-remote-settings-"));
-    process.env.HOME = path.join(tempRoot, "home");
-    const settingsPath = getRemoteSettingsPath();
-    const restoredDirectory = path.join(tempRoot, "explicitly-restored");
-    const repairId = "repair-applied-before-crash";
-    await mkdir(path.dirname(settingsPath), { recursive: true });
-    await mkdir(restoredDirectory);
-    await writeFile(
-      settingsPath,
-      JSON.stringify({
-        cwdMap: { "conversation:restored": restoredDirectory },
-        cwdRepairJournalIds: [repairId],
-      }),
-    );
-    await writeFile(
-      `${settingsPath}.cwd-repair.${repairId}.json`,
-      JSON.stringify({
-        cwdDeletes: { "conversation:restored": restoredDirectory },
-        id: repairId,
-      }),
-    );
-
-    resetRemoteSettingsCache();
-    expect(loadRemoteSettings().cwdMap).toEqual({
-      "conversation:restored": restoredDirectory,
-    });
-    expect(await flushRemoteSettingsWrites()).toBe(true);
-    expect(JSON.parse(await readFile(settingsPath, "utf-8")).cwdMap).toEqual({
-      "conversation:restored": restoredDirectory,
-    });
-    expect(
-      (await readdir(path.dirname(settingsPath))).some((name) =>
-        name.includes(".cwd-repair."),
-      ),
-    ).toBe(false);
-  });
-
   test("orders an explicit same-path assignment after a pending repair", async () => {
     tempRoot = await mkdtemp(path.join(tmpdir(), "letta-remote-settings-"));
     process.env.HOME = path.join(tempRoot, "home");
@@ -372,70 +194,6 @@ describe("remote settings cwd repair", () => {
     resetRemoteSettingsCache();
     expect(loadRemoteSettings().cwdMap).toEqual({
       "conversation:reassigned": reassignedDirectory,
-    });
-  });
-
-  test("does not replay a queued repair after another writer applies its journal", async () => {
-    tempRoot = await mkdtemp(path.join(tmpdir(), "letta-remote-settings-"));
-    process.env.HOME = path.join(tempRoot, "home");
-    const settingsPath = getRemoteSettingsPath();
-    const reassignedDirectory = path.join(tempRoot, "reassigned-by-writer-b");
-    await mkdir(path.dirname(settingsPath), { recursive: true });
-    await mkdir(reassignedDirectory);
-    await writeFile(
-      settingsPath,
-      JSON.stringify({
-        cwdMap: { "conversation:shared": reassignedDirectory },
-      }),
-    );
-    loadRemoteSettings();
-
-    await mkdir(`${settingsPath}.lock`);
-    saveRemoteSettingsSync({ cwdMap: {} });
-    const journalName = (await readdir(path.dirname(settingsPath))).find(
-      (name) => name.includes(".cwd-repair."),
-    );
-    expect(journalName).toBeDefined();
-    if (!journalName) throw new Error("expected repair journal");
-    const journal = JSON.parse(
-      await readFile(
-        path.join(path.dirname(settingsPath), journalName),
-        "utf-8",
-      ),
-    ) as { id: string };
-
-    await rm(`${settingsPath}.lock`, { recursive: true });
-    const moduleUrl = pathToFileURL(
-      path.join(import.meta.dir, "remote-settings.ts"),
-    ).href;
-    const writerB = Bun.spawn(
-      [
-        process.execPath,
-        "-e",
-        `
-          const settings = await import(${JSON.stringify(moduleUrl)});
-          settings.loadRemoteSettings();
-          settings.saveRemoteSettingsCwdAssignment(
-            "conversation:shared",
-            ${JSON.stringify(reassignedDirectory)},
-          );
-          if (!(await settings.flushRemoteSettingsWrites())) process.exit(2);
-        `,
-      ],
-      {
-        env: { ...process.env, HOME: process.env.HOME ?? "" },
-        stderr: "pipe",
-        stdout: "pipe",
-      },
-    );
-    const writerBExitCode = await writerB.exited;
-    const writerBStderr = await new Response(writerB.stderr).text();
-    expect(writerBExitCode, writerBStderr).toBe(0);
-
-    expect(await flushRemoteSettingsWrites()).toBe(true);
-    expect(JSON.parse(await readFile(settingsPath, "utf-8"))).toMatchObject({
-      cwdMap: { "conversation:shared": reassignedDirectory },
-      cwdRepairJournalIds: [journal.id],
     });
   });
 

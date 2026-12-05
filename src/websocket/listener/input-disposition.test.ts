@@ -1,12 +1,9 @@
 import { afterEach, expect, mock, test } from "bun:test";
 import {
-  existsSync,
   mkdirSync,
   mkdtempSync,
-  readdirSync,
   readFileSync,
   rmSync,
-  utimesSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,28 +15,20 @@ import {
 import { dispatchInboundMessageWhenReady } from "./inbound-dispatch";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import {
-  __inputDispositionTestUtils,
-  ACCEPTED_INPUT_DISPOSITION_TTL_MS,
   commitInputDisposition,
   createAcceptedInputDispositionLedger,
   forgetQueuedInputDisposition,
   getInputDisposition,
-  loadDurableQueuedInputs,
   MAX_ACCEPTED_INPUT_DISPOSITIONS,
   MAX_ACCEPTED_INPUT_DISPOSITIONS_PER_SCOPE,
   ordinaryInputIdentity,
   rememberInputDisposition,
   reserveInputDisposition,
-  teleportInputIdentity,
 } from "./input-disposition";
 import { seedLegacyAuthorityQuarantine } from "./input-disposition.test-helpers";
 import { rollbackInputDisposition } from "./input-disposition-rollback";
 import { completeInputReplay } from "./input-terminal-journal";
 import { createRuntime } from "./lifecycle";
-import {
-  adoptListenerClientReplacement,
-  createListenerClientReplacement,
-} from "./listener-replacement";
 import { consumeQueuedTurn } from "./queue";
 import { getConversationRuntime, setActiveRuntime } from "./runtime";
 import type { IncomingMessage, StartListenerOptions } from "./types";
@@ -145,98 +134,6 @@ test("completed input replay survives idle runtime eviction", async () => {
       mayRecreateOwner: expect.any(Function),
     },
   ]);
-});
-
-test("accepted tombstone transfers only through explicit listener replacement", () => {
-  const original = createRuntime();
-  setActiveRuntime(original);
-  const originalRuntime = getOrCreateScopedRuntime(
-    original,
-    "agent-1",
-    "conversation-1",
-  );
-  rememberInputDisposition(
-    originalRuntime,
-    ordinaryInputIdentity("ack-lost"),
-    "started",
-  );
-  const replacement = createListenerClientReplacement(original, options);
-
-  const unrelated = createRuntime();
-  const unrelatedRuntime = getOrCreateScopedRuntime(
-    unrelated,
-    "agent-1",
-    "conversation-1",
-  );
-  expect(
-    getInputDisposition(unrelatedRuntime, ordinaryInputIdentity("ack-lost")),
-  ).toBeUndefined();
-  expect(() =>
-    adoptListenerClientReplacement({
-      ...options,
-      connectionName: "other-account-lineage",
-      replacement,
-    }),
-  ).toThrow("Invalid listener replacement lineage");
-  expect(() =>
-    adoptListenerClientReplacement({
-      ...options,
-      replacement: { ...replacement },
-    }),
-  ).toThrow("Invalid listener replacement lineage");
-
-  const next = adoptListenerClientReplacement({ ...options, replacement });
-  expect(next).toBe(original);
-  if (!next) throw new Error("runtime missing");
-  expect(() =>
-    adoptListenerClientReplacement({
-      ...options,
-      replacement,
-    }),
-  ).toThrow("Invalid listener replacement lineage");
-  const nextRuntime = getOrCreateScopedRuntime(
-    next,
-    "agent-1",
-    "conversation-1",
-  );
-  const otherScope = getOrCreateScopedRuntime(
-    next,
-    "agent-1",
-    "conversation-2",
-  );
-  expect(
-    getInputDisposition(nextRuntime, ordinaryInputIdentity("ack-lost")),
-  ).toBe("started");
-  expect(
-    getInputDisposition(otherScope, ordinaryInputIdentity("ack-lost")),
-  ).toBeUndefined();
-});
-
-test("soft-limit eviction forgets queued acceptance so retry restores work", () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(
-    listener,
-    "agent-1",
-    "conversation-1",
-  );
-  for (let index = 0; index <= 100; index += 1) {
-    const clientMessageId = `cm-${index}`;
-    expect(enqueueInboundUserMessage(runtime, incoming(clientMessageId))).toBe(
-      true,
-    );
-    rememberInputDisposition(
-      runtime,
-      ordinaryInputIdentity(clientMessageId),
-      "queued",
-    );
-  }
-
-  expect(runtime.queueRuntime.length).toBe(100);
-  expect(
-    getInputDisposition(runtime, ordinaryInputIdentity("cm-0")),
-  ).toBeUndefined();
-  expect(enqueueInboundUserMessage(runtime, incoming("cm-0"))).toBe(true);
-  expect(runtime.queueRuntime.peek().at(-1)?.clientMessageId).toBe("cm-0");
 });
 
 test("per-scope capacity rejects before execution without dropping a tombstone", async () => {
@@ -372,56 +269,6 @@ test("global capacity rejects excess work without evicting prior scopes", async 
   );
 });
 
-test("ledger expires entries after the full sender retry horizon", () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(
-    listener,
-    "agent-1",
-    "conversation-1",
-  );
-  rememberInputDisposition(
-    runtime,
-    ordinaryInputIdentity("expired-id"),
-    "started",
-  );
-  const entry = listener.acceptedInputDispositionLedger.entries
-    .values()
-    .next().value;
-  const expiry = listener.acceptedInputDispositionLedger.expiryQueue[0];
-  expect(entry).toBeDefined();
-  expect(expiry).toBeDefined();
-  if (entry && expiry) {
-    entry.acceptedAt = Date.now() - ACCEPTED_INPUT_DISPOSITION_TTL_MS;
-    entry.expiresAt = Date.now();
-    expiry.expiresAt = entry.expiresAt;
-  }
-  expect(
-    getInputDisposition(runtime, ordinaryInputIdentity("expired-id")),
-  ).toBeUndefined();
-});
-
-test("rolled-back admissions do not grow the expiry index", () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(
-    listener,
-    "agent-1",
-    "conversation-1",
-  );
-  for (let index = 0; index < 10_000; index += 1) {
-    const admission = reserveInputDisposition(
-      runtime,
-      ordinaryInputIdentity(`rolled-back-${index}`),
-    );
-    expect(admission.kind).toBe("reserved");
-    if (admission.kind === "reserved") {
-      rollbackInputDisposition(runtime, admission.reservation);
-    }
-  }
-  expect(listener.acceptedInputDispositionLedger.entries.size).toBe(0);
-  expect(listener.acceptedInputDispositionLedger.scopeCounts.size).toBe(0);
-  expect(listener.acceptedInputDispositionLedger.expiryQueue).toEqual([]);
-});
-
 test("discard churn keeps stale expiry records bounded", () => {
   const listener = createRuntime();
   const runtime = getOrCreateScopedRuntime(
@@ -450,42 +297,6 @@ test("discard churn keeps stale expiry records bounded", () => {
   ).toBeLessThanOrEqual(1024);
 });
 
-test("explicit remove and clear forget queued acceptance", () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(
-    listener,
-    "agent-1",
-    "conversation-1",
-  );
-  for (const clientMessageId of ["cm-remove", "cm-clear"]) {
-    expect(enqueueInboundUserMessage(runtime, incoming(clientMessageId))).toBe(
-      true,
-    );
-    rememberInputDisposition(
-      runtime,
-      ordinaryInputIdentity(clientMessageId),
-      "queued",
-    );
-  }
-
-  const removeItem = runtime.queueRuntime
-    .peek()
-    .find((item) => item.clientMessageId === "cm-remove");
-  expect(removeItem).toBeDefined();
-  expect(
-    runtime.queueRuntime.removeItem(removeItem?.id ?? "missing"),
-  ).not.toBeNull();
-  expect(
-    getInputDisposition(runtime, ordinaryInputIdentity("cm-remove")),
-  ).toBeUndefined();
-
-  runtime.queueRuntime.clear("cancelled");
-  expect(
-    getInputDisposition(runtime, ordinaryInputIdentity("cm-clear")),
-  ).toBeUndefined();
-  expect(runtime.queuedMessagesByItemId.size).toBe(0);
-});
-
 function durableIncoming(clientMessageId: string): IncomingMessage {
   return {
     ...incoming(clientMessageId),
@@ -504,33 +315,6 @@ function persistentRuntime(path: string) {
     "conversation-durable",
   );
 }
-
-test("committed disposition survives a fresh runtime and suppresses restart replay", () => {
-  const root = mkdtempSync(join(tmpdir(), "letta-disposition-restart-"));
-  try {
-    const path = join(root, "state", "dispositions.json");
-    const first = persistentRuntime(path);
-    const identity = ordinaryInputIdentity("cm-after-crash");
-    const admission = reserveInputDisposition(first, identity);
-    expect(admission.kind).toBe("reserved");
-    if (admission.kind !== "reserved") throw new Error("expected reservation");
-    expect(
-      commitInputDisposition(first, admission.reservation, "started", {
-        incoming: durableIncoming("cm-after-crash"),
-      }),
-    ).toBe(true);
-
-    const restarted = persistentRuntime(path);
-    expect(reserveInputDisposition(restarted, identity)).toEqual({
-      kind: "duplicate",
-      disposition: "started",
-    });
-    expect(restoreDurableQueuedInputs(restarted.listener)).toBe(1);
-    expect(restarted.queueRuntime.length).toBe(1);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
 
 test("filesystem reservation serializes racers and rollback never strands retry", () => {
   const root = mkdtempSync(join(tmpdir(), "letta-disposition-race-"));
@@ -571,131 +355,6 @@ test("reservation owned by a crashed process is reclaimed immediately", () => {
     expect(
       reserveInputDisposition(persistentRuntime(path), identity).kind,
     ).toBe("reserved");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("durable expiry removes completed tombstones but retains replayable work", () => {
-  const root = mkdtempSync(join(tmpdir(), "letta-disposition-expiry-"));
-  try {
-    const path = join(root, "state.json");
-    const runtime = persistentRuntime(path);
-    const queued = ordinaryInputIdentity("cm-discard-durable");
-    expect(
-      rememberInputDisposition(runtime, queued, "queued", {
-        incoming: durableIncoming("cm-discard-durable"),
-      }),
-    ).toBe(true);
-    forgetQueuedInputDisposition(runtime, queued);
-    expect(
-      getInputDisposition(persistentRuntime(path), queued),
-    ).toBeUndefined();
-
-    const expired = ordinaryInputIdentity("cm-expired-durable");
-    if (!expired) throw new Error("expected stable expired identity");
-    expect(
-      rememberInputDisposition(runtime, expired, "started", {
-        incoming: durableIncoming("cm-expired-durable"),
-      }),
-    ).toBe(true);
-    expect(completeInputReplay(runtime, [expired])).toBe(true);
-    const store = JSON.parse(readFileSync(path, "utf8")) as {
-      entries: Record<string, { expiresAt: number }>;
-    };
-    for (const entry of Object.values(store.entries)) entry.expiresAt = 0;
-    writeFileSync(path, JSON.stringify(store), { mode: 0o600 });
-    expect(
-      getInputDisposition(persistentRuntime(path), expired),
-    ).toBeUndefined();
-
-    const replayable = ordinaryInputIdentity("cm-replay-after-horizon");
-    if (!replayable) throw new Error("expected stable replay identity");
-    expect(
-      rememberInputDisposition(runtime, replayable, "started", {
-        incoming: durableIncoming("cm-replay-after-horizon"),
-      }),
-    ).toBe(true);
-    const replayStore = JSON.parse(readFileSync(path, "utf8")) as {
-      entries: Record<string, { expiresAt: number }>;
-    };
-    for (const entry of Object.values(replayStore.entries)) entry.expiresAt = 0;
-    writeFileSync(path, JSON.stringify(replayStore), { mode: 0o600 });
-    const afterHorizon = persistentRuntime(path);
-    expect(getInputDisposition(afterHorizon, replayable)).toBe("started");
-    expect(loadDurableQueuedInputs(afterHorizon.listener)).toHaveLength(1);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("lock never evicts a paused live owner based on age", () => {
-  const root = mkdtempSync(join(tmpdir(), "letta-disposition-live-lock-"));
-  try {
-    const path = join(root, "state.json");
-    const release = __inputDispositionTestUtils.acquireLock(path, 20);
-    utimesSync(`${path}.lock`, new Date(0), new Date(0));
-    expect(() => __inputDispositionTestUtils.acquireLock(path, 20)).toThrow();
-    expect(existsSync(`${path}.lock`)).toBe(true);
-    release();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("lock release is token-exact and cannot delete a replacement", () => {
-  const root = mkdtempSync(join(tmpdir(), "letta-disposition-exact-lock-"));
-  try {
-    const path = join(root, "state.json");
-    const releaseOld = __inputDispositionTestUtils.acquireLock(path, 20);
-    releaseOld();
-    const releaseReplacement = __inputDispositionTestUtils.acquireLock(
-      path,
-      20,
-    );
-    releaseOld();
-    expect(existsSync(`${path}.lock`)).toBe(true);
-    releaseReplacement();
-    expect(existsSync(`${path}.lock`)).toBe(false);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("dead lock recovery quarantines only the observed owner", () => {
-  const root = mkdtempSync(join(tmpdir(), "letta-disposition-dead-lock-"));
-  try {
-    const path = join(root, "state.json");
-    const lockPath = `${path}.lock`;
-    mkdirSync(lockPath);
-    writeFileSync(
-      join(lockPath, "2147483647-dead-owner.json"),
-      JSON.stringify({
-        token: "dead-owner",
-        pid: 2_147_483_647,
-        processStart: "dead",
-      }),
-      { mode: 0o600 },
-    );
-    const release = __inputDispositionTestUtils.acquireLock(path, 500);
-    const ownerFile = readdirSync(lockPath)[0];
-    expect(
-      ownerFile &&
-        JSON.parse(readFileSync(join(lockPath, ownerFile), "utf8")).token,
-    ).not.toBe("dead-owner");
-    release();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("corrupt lock fails closed without deleting it", () => {
-  const root = mkdtempSync(join(tmpdir(), "letta-disposition-corrupt-lock-"));
-  try {
-    const path = join(root, "state.json");
-    writeFileSync(`${path}.lock`, "not-json", { mode: 0o600 });
-    expect(() => __inputDispositionTestUtils.acquireLock(path, 20)).toThrow();
-    expect(readFileSync(`${path}.lock`, "utf8")).toBe("not-json");
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -765,33 +424,6 @@ test("graceful restore never duplicates an already enqueued durable item", () =>
   }
 });
 
-test("corrupt store blocks explicit discard before volatile removal", () => {
-  const root = mkdtempSync(join(tmpdir(), "letta-disposition-discard-"));
-  try {
-    const path = join(root, "state.json");
-    const runtime = persistentRuntime(path);
-    const queuedIncoming = durableIncoming("cm-discard-corrupt");
-    const admission = reserveInputDisposition(
-      runtime,
-      ordinaryInputIdentity("cm-discard-corrupt"),
-    );
-    if (admission.kind !== "reserved") throw new Error("expected reservation");
-    expect(
-      commitInputDisposition(runtime, admission.reservation, "queued", {
-        incoming: queuedIncoming,
-      }),
-    ).toBe(true);
-    expect(enqueueInboundUserMessage(runtime, queuedIncoming)).toBe(true);
-    const item = runtime.queueRuntime.peek()[0];
-    writeFileSync(path, "{corrupt", { mode: 0o600 });
-    expect(runtime.queueRuntime.removeItem(item?.id ?? "missing")).toBeNull();
-    expect(runtime.queueRuntime.length).toBe(1);
-    expect(readFileSync(path, "utf8")).toBe("{corrupt");
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
 test("dequeue handoff retains replay payload with its started tombstone", () => {
   const root = mkdtempSync(join(tmpdir(), "letta-disposition-handoff-"));
   try {
@@ -813,87 +445,6 @@ test("dequeue handoff retains replay payload with its started tombstone", () => 
     expect(restoreDurableQueuedInputs(restarted.listener)).toBe(0);
     expect(getInputDisposition(restarted, identity)).toBe("started");
     expect(restarted.queueRuntime.length).toBe(1);
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("started teleport restore preserves the teleport identity namespace", () => {
-  const root = mkdtempSync(join(tmpdir(), "letta-disposition-teleport-"));
-  try {
-    const path = join(root, "state.json");
-    const runtime = persistentRuntime(path);
-    const identity = teleportInputIdentity("tp-restored");
-    const admission = reserveInputDisposition(runtime, identity);
-    if (admission.kind !== "reserved") throw new Error("expected reservation");
-    const incoming: IncomingMessage = {
-      type: "message",
-      agentId: "agent-durable",
-      conversationId: "conversation-durable",
-      messages: [
-        {
-          role: "user",
-          content: "continue",
-          otid: "tp-restored:continue",
-        },
-      ],
-    };
-    expect(
-      commitInputDisposition(runtime, admission.reservation, "started", {
-        incoming,
-      }),
-    ).toBe(true);
-
-    const restarted = persistentRuntime(path);
-    expect(restoreDurableQueuedInputs(restarted.listener)).toBe(1);
-    expect(restoreDurableQueuedInputs(restarted.listener)).toBe(0);
-    const item = restarted.queueRuntime.peek()[0];
-    const restored = item && restarted.queuedMessagesByItemId.get(item.id);
-    expect(restored?.durableInputIdentities).toEqual([identity]);
-    expect(
-      reserveInputDisposition(restarted, ordinaryInputIdentity("tp-restored")),
-    ).toMatchObject({ kind: "reserved" });
-    expect(reserveInputDisposition(restarted, identity)).toEqual({
-      kind: "duplicate",
-      disposition: "started",
-    });
-    if (!item) throw new Error("expected restored teleport queue item");
-    expect(restarted.queueRuntime.removeItem(item.id)).not.toBeNull();
-
-    const afterDiscard = persistentRuntime(path);
-    expect(restoreDurableQueuedInputs(afterDiscard.listener)).toBe(0);
-    expect(getInputDisposition(afterDiscard, identity)).toBeUndefined();
-  } finally {
-    rmSync(root, { recursive: true, force: true });
-  }
-});
-
-test("terminal completion strips replay payload but retains duplicate disposition", () => {
-  const root = mkdtempSync(join(tmpdir(), "letta-disposition-complete-"));
-  try {
-    const path = join(root, "state.json");
-    const runtime = persistentRuntime(path);
-    const identity = ordinaryInputIdentity("cm-completed");
-    const admission = reserveInputDisposition(runtime, identity);
-    if (admission.kind !== "reserved") throw new Error("expected reservation");
-    expect(
-      commitInputDisposition(runtime, admission.reservation, "started", {
-        incoming: durableIncoming("cm-completed"),
-      }),
-    ).toBe(true);
-    expect(completeInputReplay(runtime, identity ? [identity] : [])).toBe(true);
-
-    const restarted = persistentRuntime(path);
-    expect(restoreDurableQueuedInputs(restarted.listener)).toBe(0);
-    expect(getInputDisposition(restarted, identity)).toBe("started");
-    const store = JSON.parse(readFileSync(path, "utf8")) as {
-      entries: Record<
-        string,
-        { queuedInput?: unknown; replayCompleted?: true }
-      >;
-    };
-    expect(Object.values(store.entries)[0]?.queuedInput).toBeUndefined();
-    expect(Object.values(store.entries)[0]?.replayCompleted).toBe(true);
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

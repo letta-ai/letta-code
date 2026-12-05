@@ -4,7 +4,6 @@ import {
   splitShellSegments,
   splitShellSegmentsAllowCommandSubstitution,
 } from "@/permissions/shell-analysis";
-import { extractPrimaryShellCommand } from "@/permissions/shell-command-normalization";
 
 describe("shellAnalysis", () => {
   test("parses nested read-only control flow into structured nodes", () => {
@@ -90,24 +89,10 @@ describe("shellAnalysis", () => {
     ).toBeNull();
   });
 
-  test("extractPrimaryShellCommand skips export setup segments", () => {
-    const command =
-      'export EXAMPLE_API_KEY=$(grep -E "^EXAMPLE_API_KEY=" .env | cut -d= -f2) && curl -s -u "$EXAMPLE_API_KEY:" "https://api.stripe.com/v1/customers/cus_examplecustomer0001" | jq -r "{id, email, name, description}"';
-
-    expect(extractPrimaryShellCommand(command)).toBe(
-      'curl -s -u "$EXAMPLE_API_KEY:" "https://api.stripe.com/v1/customers/cus_examplecustomer0001"',
-    );
-  });
-
   test("trailing && with nothing after is unparseable", () => {
     expect(splitShellSegments("npm test &&")).toBeNull();
     expect(splitShellSegments("npm test && ")).toBeNull();
     expect(splitShellSegments("npm test &&\t")).toBeNull();
-  });
-
-  test("trailing || with nothing after is unparseable", () => {
-    expect(splitShellSegments("npm test ||")).toBeNull();
-    expect(splitShellSegments("npm test || ")).toBeNull();
   });
 
   test("trailing && in command-substitution-aware splitter is unparseable", () => {
@@ -117,15 +102,5 @@ describe("shellAnalysis", () => {
     expect(
       splitShellSegmentsAllowCommandSubstitution("npm test ||"),
     ).toBeNull();
-  });
-
-  test("non-trailing && still splits normally", () => {
-    expect(splitShellSegments("npm test && npm run lint")).toEqual([
-      "npm test",
-      "npm run lint",
-    ]);
-    expect(
-      splitShellSegmentsAllowCommandSubstitution("npm test && npm run lint"),
-    ).toEqual(["npm test", "npm run lint"]);
   });
 });

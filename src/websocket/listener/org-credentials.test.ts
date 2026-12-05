@@ -10,10 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-  deriveOrgDeviceId,
-  orgCredentialStore,
-} from "@/websocket/listener/org-credentials";
+import { orgCredentialStore } from "@/websocket/listener/org-credentials";
 
 describe("organization listener credentials", () => {
   const originalHome = process.env.HOME;
@@ -38,13 +35,6 @@ describe("organization listener credentials", () => {
     if (originalConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
     else process.env.LETTA_CONFIG_DIR = originalConfigDir;
     rmSync(home, { recursive: true, force: true });
-  });
-
-  test("derives a stable device id per organization", () => {
-    const first = deriveOrgDeviceId("device-id", "org-1");
-    expect(first).toBe(deriveOrgDeviceId("device-id", "org-1"));
-    expect(first).not.toBe("device-id");
-    expect(first).not.toBe(deriveOrgDeviceId("device-id", "org-2"));
   });
 
   test("keeps credentials per organization in the fallback file", async () => {

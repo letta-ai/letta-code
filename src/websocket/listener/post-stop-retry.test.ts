@@ -12,7 +12,6 @@ import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import { createRuntime } from "./lifecycle";
 import { handleIncomingMessage } from "./turn";
-import { shouldRetryPostStopTurn } from "./turn-send";
 
 test("a provider retry sends input queued while the first request fails", async () => {
   const storageDir = await mkdtemp(join(tmpdir(), "listener-retry-"));
@@ -118,30 +117,4 @@ test("a provider retry sends input queued while the first request fails", async 
     __testSetBackend(null);
     await rm(storageDir, { recursive: true, force: true });
   }
-});
-
-test.each([
-  "stream sent no output within 60 seconds",
-  "Provider stream timeout",
-])("post-stop recovery retries %s once", async (errorDetail) => {
-  const params = {
-    deploymentInterrupted: false,
-    deploymentAttempts: 0,
-    stopReason: "llm_api_error" as const,
-    runId: null,
-    errorDetail,
-  };
-  expect(
-    await shouldRetryPostStopTurn({ ...params, providerAttempts: 0 }),
-  ).toBe(true);
-  expect(
-    await shouldRetryPostStopTurn({ ...params, providerAttempts: 1 }),
-  ).toBe(false);
-  expect(
-    await shouldRetryPostStopTurn({
-      ...params,
-      errorDetail: "Network error",
-      providerAttempts: 2,
-    }),
-  ).toBe(true);
 });

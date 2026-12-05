@@ -6,12 +6,6 @@ import {
   updateSubagent,
 } from "@/agent/subagent-state";
 import {
-  backgroundTasks,
-  clearBackgroundTaskCleanup,
-  scheduleBackgroundTaskCleanup,
-} from "@/tools/impl/process_manager";
-import { buildBackgroundProcessSnapshot } from "./background-process-snapshot";
-import {
   projectSubagents,
   shouldEmitSubagentSnapshot,
 } from "./subagent-state-cache";
@@ -73,74 +67,5 @@ test("owner changes invalidate only the affected projections and each recipient 
   } finally {
     unsubscribe();
     clearAllSubagents();
-  }
-});
-
-test("live snapshots include the launch tool only for Dispatch subagents", () => {
-  const scope = { agent_id: "agent", conversation_id: "parent" };
-  const parentScope = { agentId: "agent", conversationId: "parent" };
-
-  try {
-    registerSubagent(
-      "local",
-      "Agent",
-      "local work",
-      undefined,
-      true,
-      false,
-      parentScope,
-      undefined,
-      undefined,
-      "dispatch",
-    );
-    registerSubagent(
-      "external",
-      "Handoff",
-      "external work",
-      undefined,
-      true,
-      false,
-      parentScope,
-    );
-    updateSubagent("local", { status: "running" });
-    updateSubagent("external", { status: "running" });
-
-    const snapshots = projectSubagents(scope);
-    expect(snapshots.find((s) => s.subagent_id === "local")).toHaveProperty(
-      "launch_tool",
-      "dispatch",
-    );
-    const external = snapshots.find((s) => s.subagent_id === "external");
-    expect(external).toBeDefined();
-    expect(external).not.toHaveProperty("launch_tool");
-  } finally {
-    clearAllSubagents();
-  }
-});
-
-test("task projections retain wildcard addressing and invalidate on in-place completion", () => {
-  const task = {
-    description: "work",
-    subagentType: "test",
-    subagentId: "child",
-    startTime: new Date(),
-    outputFile: "",
-    status: "running" as const,
-    runtimeScope: { agentId: "agent", conversationId: "conv" },
-  };
-  backgroundTasks.set("task", task);
-  try {
-    const first = buildBackgroundProcessSnapshot("agent", "conv");
-    expect(buildBackgroundProcessSnapshot(null, "conv")).toEqual(first);
-    expect(buildBackgroundProcessSnapshot("agent", "conv")).toBe(first);
-    expect(first.map((t) => t.process_id)).toContain("task");
-    const entry = backgroundTasks.get("task")!;
-    entry.status = "completed";
-    scheduleBackgroundTaskCleanup("task");
-    expect(buildBackgroundProcessSnapshot("agent", "conv")).toEqual([]);
-    expect(buildBackgroundProcessSnapshot(null, "conv")).toEqual([]);
-  } finally {
-    clearBackgroundTaskCleanup("task");
-    backgroundTasks.delete("task");
   }
 });

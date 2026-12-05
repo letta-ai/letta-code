@@ -12,7 +12,6 @@ import { debugLog } from "@/utils/debug";
 import { resolveLettaInvocation } from "@/utils/letta-cli-launcher";
 import { getMcpRelayEnv, MCP_RELAY_ENV_NAMES } from "@/utils/mcp-relay-env";
 
-/** Ephemeral configuration; credentials are inherited, never written to settings. */
 export async function discoverCloudToolsConfig(
   env: NodeJS.ProcessEnv = process.env,
   client?: UnifiedMcpClient,

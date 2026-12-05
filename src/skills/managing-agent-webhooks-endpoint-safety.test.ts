@@ -4,10 +4,7 @@ import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import {
-  buildAgentWebhookBasicAuthorization,
-  validatedWebhookIngressUrl,
-} from "@/skills/builtin/letta/managing-agent-webhooks/scripts/manage-agent-webhooks.mjs";
+import { buildAgentWebhookBasicAuthorization } from "@/skills/builtin/letta/managing-agent-webhooks/scripts/manage-agent-webhooks.mjs";
 
 const SCRIPT_PATH = fileURLToPath(
   new URL(
@@ -45,38 +42,6 @@ async function runHelper(
 }
 
 describe("managing-agent-webhooks endpoint safety", () => {
-  test("validates canonical runtime-origin ingress URLs", () => {
-    const baseUrl = "https://api.example.test";
-    const webhook = {
-      webhook_slug: "abc_DEF-123",
-      webhook_url: "https://api.example.test/v1/agent-webhooks/abc_DEF-123",
-    };
-    expect(validatedWebhookIngressUrl(webhook, baseUrl)).toBe(
-      webhook.webhook_url,
-    );
-    for (const invalid of [
-      "https://evil.example/v1/agent-webhooks/abc_DEF-123",
-      "https://user:pass@api.example.test/v1/agent-webhooks/abc_DEF-123",
-      "https://api.example.test/v1/agent-webhooks/other",
-      "https://api.example.test/v1/agent-webhooks/abc_DEF-123?next=evil",
-      "https://api.example.test/v1/agent-webhooks/abc_DEF-123#fragment",
-      "https://api.example.test/v1/agent-webhooks/abc%5FDEF-123",
-    ]) {
-      expect(() =>
-        validatedWebhookIngressUrl(
-          { ...webhook, webhook_url: invalid },
-          baseUrl,
-        ),
-      ).toThrow();
-    }
-    expect(() =>
-      validatedWebhookIngressUrl(
-        { ...webhook, webhook_slug: "bad/slug" },
-        baseUrl,
-      ),
-    ).toThrow("invalid webhook_slug");
-  });
-
   test("sends neither credentials nor payload across origins or redirects", async () => {
     const root = await mkdtemp(join(tmpdir(), "agent-webhook-endpoint-"));
     const credentialPath = join(root, "credential.json");

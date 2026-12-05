@@ -22,7 +22,7 @@ test("the run budget counts the agent's own cost and its Workflow subagents", ()
   addWorkflowRunCost(5);
   expect(runSpend()).toBe(9);
   expect(runBudgetExceeded()).toBe(false);
-  setAgentRunCost(5); // cumulative, so it replaces the earlier 4
+  setAgentRunCost(5);
   expect(runBudgetExceeded()).toBe(true);
   expect(JSON.parse(readFileSync(file, "utf8"))).toEqual({
     spent_usd: 10,

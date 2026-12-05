@@ -35,3 +35,6 @@ Sandbox policy must deny BOTH memory trees:
 
 - `LETTA_FS_SANDBOX=0` , opt-out everywhere
 - `LETTA_SANDBOX=<backend>` , sentinel inside sandboxed children
+
+Use existing isolation checks to exercise the effective filesystem decision on
+the affected backend. Avoid tests that only inspect launcher arguments.

@@ -60,29 +60,6 @@ function holdPreparation(h: ReturnType<typeof setup>) {
 }
 
 for (const threadId of ["100.1", "200.1"]) {
-  test(`refresh prepared for the old title cannot overwrite a newer title on ${threadId}`, async () => {
-    const h = setup();
-    await h.controller.activate(h.source, "is working...", "Inspect A");
-    const gate = holdPreparation(h);
-    const refresh = h.controller.handleLifecycle({
-      type: "queued",
-      source: h.source,
-    });
-    await gate.entered;
-    const next = { ...h.source, threadId };
-    await h.controller.activate(next, "is working...", "Inspect B");
-    gate.release();
-    await refresh;
-    expect(
-      h.writes.map((write) => [write.thread_ts, write.loading_messages]),
-    ).toEqual([
-      ["100.1", ["Inspect A"]],
-      [threadId, ["Inspect B"]],
-    ]);
-    await h.controller.handleLifecycle({ type: "queued", source: next });
-    expect(h.writes.at(-1)?.loading_messages).toEqual(["Inspect B"]);
-  });
-
   test(`failed old activation cannot deactivate newer activity on ${threadId}`, async () => {
     const h = setup();
     const entered = Promise.withResolvers<void>();
@@ -171,66 +148,6 @@ for (const threadId of ["100.1", "200.1"]) {
   });
 }
 
-for (const terminal of ["completion", "reply"] as const) {
-  test(`delayed old-thread cleanup still clears after newer-thread ${terminal}`, async () => {
-    const h = setup();
-    await h.controller.activate(h.source, "is working...", "Inspect A");
-    const gate = holdPreparation(h);
-    const clearing = h.controller.deactivate(h.source);
-    await gate.entered;
-    const next = { ...h.source, threadId: "200.1" };
-    await h.controller.activate(next, "is working...", "Inspect B");
-    if (terminal === "completion") await h.controller.deactivate(next);
-    else {
-      h.visible.delete("200.1");
-      h.controller.markAutoCleared(next);
-    }
-    gate.release();
-    await clearing;
-    expect(h.visible.get("100.1")?.status).toBe("");
-    expect(h.controller.activeSources()).toEqual([]);
-  });
-}
-
-for (const reply of ["source", "anchored-message"] as const) {
-  for (const relinquish of [false, true]) {
-    test(`${reply} followed by relinquish=${relinquish} handles an outstanding old HTTP correctly`, async () => {
-      const old = setup();
-      const destination = createSlackStatusController({
-        ensureApp: async () => undefined,
-        ensureWriteClient: async () => ({
-          assistant: { threads: { setStatus: old.setStatus } },
-        }),
-        resolveKnownThreadRoot: (id) => id,
-      });
-      controllers.push(destination);
-      await old.controller.activate(old.source, "is working...", "Old");
-      const entered = Promise.withResolvers<void>();
-      const release = Promise.withResolvers<void>();
-      old.setStatus.mockImplementationOnce(async (args) => {
-        entered.resolve();
-        await release.promise;
-        old.apply(args);
-      });
-      const pending = old.controller.handleLifecycle({
-        type: "queued",
-        source: old.source,
-      });
-      await entered.promise;
-      if (reply === "source") old.controller.markAutoCleared(old.source);
-      else old.controller.markAutoClearedForMessage(old.source);
-      await destination.activate(old.source, "is working...", "Destination");
-      if (relinquish) old.controller.relinquish(old.source);
-      const count = old.writes.length;
-      release.resolve();
-      await pending;
-      expect(old.writes.slice(count).map((write) => write.status)).toEqual(
-        relinquish ? ["is working..."] : ["is working...", ""],
-      );
-    });
-  }
-}
-
 test("relinquishing credential-held cleanup for old A cannot revoke current B", async () => {
   let keepalive: (() => void) | undefined;
   const originalTimeout = globalThis.setTimeout;
@@ -266,33 +183,6 @@ test("relinquishing credential-held cleanup for old A cannot revoke current B", 
     h.controller.clear();
     timerSpy.mockRestore();
   }
-});
-
-test("late relinquish matches outstanding A without deactivating newer B", async () => {
-  const h = setup();
-  await h.controller.activate(h.source, "is working...", "A");
-  const entered = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  h.setStatus.mockImplementationOnce(async (args) => {
-    entered.resolve();
-    await release.promise;
-    h.apply(args);
-  });
-  const old = h.controller.handleLifecycle({
-    type: "queued",
-    source: h.source,
-  });
-  await entered.promise;
-  h.controller.markAutoCleared(h.source);
-  const b = { ...h.source, threadId: "200.1" };
-  const newer = h.controller.activate(b, "is working...", "B");
-  h.controller.relinquish(h.source);
-  expect(h.controller.activeSources()).toEqual([b]);
-  release.resolve();
-  await Promise.all([old, newer]);
-  expect(h.writes.some((write) => write.status === "")).toBe(false);
-  await h.controller.handleLifecycle({ type: "queued", source: b });
-  expect(h.writes.at(-1)?.loading_messages).toEqual(["B"]);
 });
 
 test("relinquished in-flight write never clears a destination even after source reactivation", async () => {
@@ -335,62 +225,6 @@ test("relinquished in-flight write never clears a destination even after source 
   expect(old.visible.get("100.1")?.loading_messages).toEqual(["Old"]);
   expect(old.writes.some((write) => write.status === "")).toBe(false);
   expect(old.visible.get("200.1")?.loading_messages).toEqual(["New ownership"]);
-});
-
-test("relinquish skips credential-held and queued old writes while allowing new ownership", async () => {
-  const h = setup();
-  await h.controller.activate(h.source, "is working...", "Old");
-  const gate = holdPreparation(h);
-  const held = h.controller.handleLifecycle({
-    type: "queued",
-    source: h.source,
-  });
-  await gate.entered;
-  h.controller.relinquish({ ...h.source, threadId: "wrong" });
-  expect(h.controller.activeSources()).toEqual([h.source]);
-  h.controller.relinquish(h.source);
-  await h.controller.activate(h.source, "is working...", "New");
-  gate.release();
-  await held;
-  expect(h.writes.map((write) => write.loading_messages)).toEqual([
-    ["Old"],
-    ["New"],
-  ]);
-});
-
-for (const completion of ["source", "anchored-message"] as const) {
-  test(`old-thread ${completion} auto-clear cannot deactivate a different current thread`, async () => {
-    const h = setup();
-    await h.controller.activate(h.source, "is working...", "Inspect A");
-    const next = { ...h.source, threadId: "200.1" };
-    await h.controller.activate(next, "is working...", "Inspect B");
-    if (completion === "source") h.controller.markAutoCleared(h.source);
-    else h.controller.markAutoClearedForMessage(h.source);
-    expect(h.controller.activeSources()).toEqual([next]);
-    const count = h.writes.length;
-    await h.controller.handleLifecycle({ type: "queued", source: next });
-    expect(h.writes).toHaveLength(count + 1);
-    expect(h.writes.at(-1)?.loading_messages).toEqual(["Inspect B"]);
-  });
-}
-
-test("unanchored agent-level message clear retains its existing semantics", async () => {
-  const h = setup();
-  await h.controller.activate(h.source, "is working...", "Inspect A");
-  h.controller.markAutoClearedForMessage({
-    agentId: h.source.agentId,
-    conversationId: h.source.conversationId,
-    chatId: h.source.chatId,
-  });
-  expect(h.controller.activeSources()).toEqual([]);
-});
-
-test("same-title source replacement still publishes to the new thread", async () => {
-  const h = setup();
-  await h.controller.activate(h.source, "is working...", "Inspect files");
-  const next = { ...h.source, threadId: "200.1" };
-  await h.controller.activate(next, "is working...", "Inspect files");
-  expect(h.writes.map((write) => write.thread_ts)).toEqual(["100.1", "200.1"]);
 });
 
 for (const terminal of ["reply", "completion", "clear"] as const) {

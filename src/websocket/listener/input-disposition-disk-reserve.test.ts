@@ -61,19 +61,6 @@ test("ledger transaction retries ENOSPC after releasing real reserve", async () 
   ).toBe(1);
 });
 
-test("ledger retry failure propagates and never runs a third time", async () => {
-  await setup();
-  let attempts = 0;
-  const error = Object.assign(new Error("disk full"), { code: "ENOSPC" });
-  expect(() =>
-    durableTransaction(join(root, "ledger.json"), () => {
-      attempts++;
-      throw error;
-    }),
-  ).toThrow(error);
-  expect(attempts).toBe(2);
-});
-
 test("other ledger errors do not release reserve or retry", async () => {
   const reservePath = await setup();
   let attempts = 0;

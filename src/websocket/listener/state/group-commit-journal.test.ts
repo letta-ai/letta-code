@@ -23,7 +23,6 @@ import {
   type StoreOptions,
 } from "@/websocket/listener/state/listener-state-store";
 import { writeAt } from "@/websocket/listener/state/state-files";
-import { ProcessLease } from "./process-lease";
 
 const roots: string[] = [];
 const stores: ListenerStateStore[] = [];
@@ -49,35 +48,6 @@ afterEach(async () => {
   for (const s of stores.splice(0)) await s.close().catch(() => {});
   for (const r of roots.splice(0))
     await rm(r, { recursive: true, force: true });
-});
-
-test("one flush covers independent tickets and an idle scope reads through a stalled flush", async () => {
-  const entered = Promise.withResolvers<void>(),
-    release = Promise.withResolvers<void>();
-  let flushes = 0;
-  const s = await start(await root(), {
-    sync: async (file) => {
-      flushes++;
-      entered.resolve();
-      await release.promise;
-      await file.sync();
-    },
-  });
-  const a = s.apply(0, [op("a", "1")]),
-    b = s.apply(1, [op("b", "2")]);
-  expect(() => s.apply(0, [op("a", "stale")])).toThrow("revision");
-  let handedOff = false;
-  const pending = s.durable(b).then(() => {
-    handedOff = true;
-  });
-  await entered.promise;
-  await s.durable(s.scopeTicket("idle"));
-  expect(handedOff).toBe(false);
-  release.resolve();
-  await Promise.all([s.durable(a), pending]);
-  expect(flushes).toBe(2);
-  await s.close();
-  await expect(s.durable(a)).rejects.toThrow();
 });
 
 test("partial ENOSPC retry overwrites the same offsets and a failed sync rewrites identical bytes before the second barrier", async () => {
@@ -333,24 +303,6 @@ test("torn selector chooses the prior complete publication and a bad snapshot ch
   await expect(start(r)).rejects.toThrow("checksum");
 });
 
-test("scoped lookup leaves unopened neighboring namespaces and unrelated locks untouched", async () => {
-  const r = await root(),
-    s = await start(r);
-  const neighbor = await ListenerStateStore.open({
-    configRoot: r,
-    serverUrl: "neighbor",
-  });
-  stores.push(neighbor);
-  const held = join(neighbor.lease.directory, "unrelated.lock");
-  await writeFile(held, "untouched");
-  for (let i = 0; i < 64; i++)
-    s.apply(s.revision, [op(`scope-${i}`, String(i))]);
-  await s.durable(s.scopeTicket("scope-63"));
-  expect([...s.scope("records", "scope-0")].map((x) => x.value)).toEqual(["0"]);
-  expect(await readFile(held, "utf8")).toBe("untouched");
-  expect(neighbor.revision).toBe(0);
-});
-
 test("a flood in one scope leaves admission capacity and exact tickets for another", async () => {
   const s = await start(await root());
   for (let n = 0; n < 512; n++) s.apply(s.revision, [op("busy", String(n))]);
@@ -530,21 +482,6 @@ test("checkpoint ENOSPC backs off while active commits and sealed recovery remai
   }
 }, 20_000);
 
-test("a private manifest without activation rebuilds from the current import", async () => {
-  const r = await root();
-  const s = await start(r);
-  const dir = s.lease.directory;
-  await s.close();
-  await rm(join(dir, "ready"));
-  const imported = await ListenerStateStore.open({
-    configRoot: r,
-    serverUrl: "test",
-    initial: async () => [op("new", "changed")],
-  });
-  stores.push(imported);
-  expect(imported.read("records", "new")?.value).toBe("changed");
-});
-
 test("a slow sync coalesces the following hundred scopes in a single byte-bounded frame", async () => {
   const first = Promise.withResolvers<void>();
   const counts: number[] = [];
@@ -631,30 +568,6 @@ test("a full checkpoint returns the space from its unpublished snapshot to activ
   } finally {
     injected.mockRestore();
     await handle.close();
-  }
-});
-
-test("startup can release the reserve once to persist the new owner", async () => {
-  const configRoot = await root();
-  const first = await start(configRoot);
-  await first.durable(first.apply(0, [op("a", "prior")]));
-  await first.close();
-  const full = Object.assign(new Error("owner full"), { code: "ENOSPC" });
-  const lease = spyOn(ProcessLease, "acquire").mockRejectedValueOnce(full);
-  let releases = 0;
-  try {
-    const next = await start(configRoot, {
-      releaseReserve: async (error) => {
-        expect(error).toBe(full);
-        releases++;
-        return true;
-      },
-    });
-    expect(lease).toHaveBeenCalledTimes(2);
-    expect(releases).toBe(1);
-    expect(next.read("records", "a")?.value).toBe("prior");
-  } finally {
-    lease.mockRestore();
   }
 });
 

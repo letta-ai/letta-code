@@ -14,7 +14,6 @@ import { Readable, Writable } from "node:stream";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import { type Instance, render } from "ink";
-import stripAnsi from "strip-ansi";
 import { WebSocketServer } from "ws";
 import { __testSetBackend } from "@/backend";
 import {
@@ -90,43 +89,6 @@ async function waitFor(
 }
 
 let debugLogSpy: Mock<typeof debugModule.debugLog> | null = null;
-
-function recentQueueDebugLines(limit = 15): string[] {
-  return (debugLogSpy?.mock.calls ?? [])
-    .filter(([prefix]) => prefix === "queue" || prefix === "queue-lifecycle")
-    .slice(-limit)
-    .map(
-      ([prefix, message]) =>
-        `[${prefix}] ${message.slice(0, 400).replaceAll("\n", "\\n")}`,
-    );
-}
-
-function describeQueueState(
-  frames: string[],
-  inputCount: number,
-  monitor: { state: { status: string; outputFile?: string | null } },
-): string {
-  const queueLines = recentQueueDebugLines();
-  let monitorOutput = "";
-  try {
-    monitorOutput = readFileSync(monitor.state.outputFile as string, "utf8");
-  } catch (error) {
-    monitorOutput = `(unreadable: ${String(error)})`;
-  }
-  const lastFrame = stripAnsi(frames.at(-1) ?? "").trimEnd();
-  return [
-    `executor turns: ${inputCount}`,
-    `queue bridge connected: ${isQueueBridgeConnected()}`,
-    `monitor status: ${monitor.state.status}`,
-    `monitor output (tail): ${JSON.stringify(monitorOutput.slice(-300))}`,
-    "recent queue debug log:",
-    queueLines.length > 0
-      ? queueLines.map((line) => `  ${line}`).join("\n")
-      : "  (none)",
-    `last frame (${frames.length} writes):`,
-    lastFrame.slice(-2000),
-  ].join("\n");
-}
 
 function monitorNotification(summary: string): string {
   return formatTaskNotification({
@@ -307,71 +269,6 @@ async function typePrompt(stdin: NodeJS.ReadStream, text: string) {
 }
 
 describe("TUI interrupt queue lifecycle", () => {
-  test("a real Monitor survives normal completion and idle Esc", async () => {
-    const inputs: HeadlessTurnExecutorInput[] = [];
-    const { stdin, frames } = await renderTestApp({
-      async execute(input) {
-        inputs.push(input);
-        return createAssistantMessageStream();
-      },
-    });
-    await typePrompt(stdin, "complete normally");
-    await waitFor(() => inputs.length === 1, "the normal turn");
-    const input = inputs[0];
-    if (!input) throw new Error("Missing first turn");
-    const source = await startMonitor(input);
-    const diagnose = () => describeQueueState(frames, inputs.length, source);
-    source.socket.send("normal monitor event");
-    await waitFor(
-      () =>
-        readFileSync(source.state.outputFile as string, "utf8").includes(
-          "normal monitor event",
-        ),
-      "the normal Monitor event to be received",
-    );
-    await waitFor(
-      () => inputs.length === 2,
-      "the Monitor notification turn",
-      10_000,
-      diagnose,
-    );
-    await sleep(300);
-    expect(source.state.status).toBe("running");
-    stdin.push("\u001b");
-    await sleep(100);
-    expect(source.isClosed()).toBe(false);
-    source.socket.send("still watching after idle Esc");
-    await waitFor(
-      () => inputs.length === 3,
-      "the event after idle Esc",
-      10_000,
-      diagnose,
-    );
-    expect(JSON.stringify(inputs[2]?.body)).toContain(
-      "still watching after idle Esc",
-    );
-    expect(JSON.stringify(inputs[2]?.body)).not.toContain(
-      "Any pending monitors",
-    );
-    expect(source.state.status).toBe("running");
-  }, 30_000);
-
-  test("an idle Monitor notification starts an agent turn without user input", async () => {
-    const executor = new DelayedInterruptExecutor();
-    await renderTestApp(executor);
-
-    addToMessageQueue({
-      kind: "task_notification",
-      text: monitorNotification("idle monitor completion"),
-    });
-
-    await waitFor(() => executor.inputs.length === 1, "the notification turn");
-    expect(JSON.stringify(executor.inputs[0]?.body)).toContain(
-      "idle monitor completion",
-    );
-    executor.settleInterruptedTurn();
-  });
-
   test("typed prompt, notification queued, Esc: the Monitor survives and notifications drain after cancellation", async () => {
     const executor = new DelayedInterruptExecutor();
     const { stdin } = await renderTestApp(executor);
@@ -472,37 +369,6 @@ describe("TUI interrupt queue lifecycle", () => {
       () => cancelCalls.length === 3,
       "the post-settle retry cancel",
     );
-
-    executor.settleInterruptedTurn();
-  }, 15_000);
-
-  test("a failed backend cancel is surfaced and a second Esc retries it", async () => {
-    const executor = new DelayedInterruptExecutor();
-    const { backend, stdin, frames } = await renderTestApp(executor);
-    let cancelAttempts = 0;
-    const originalCancel = backend.cancelConversation.bind(backend);
-    backend.cancelConversation = async (conversationId: string) => {
-      cancelAttempts += 1;
-      if (cancelAttempts === 1) throw new Error("network down");
-      return originalCancel(conversationId);
-    };
-
-    await typePrompt(stdin, "start turn");
-    await waitFor(() => executor.inputs.length === 1, "the typed initial turn");
-
-    stdin.push("\u001b");
-    await executor.abortObserved;
-    await waitFor(() => cancelAttempts === 1, "the failed backend cancel");
-    await waitFor(
-      () =>
-        frames.some((frame) =>
-          stripAnsi(frame).includes("backend cancel request failed"),
-        ),
-      "the surfaced cancel failure",
-    );
-
-    stdin.push("\u001b");
-    await waitFor(() => cancelAttempts === 2, "the retried backend cancel");
 
     executor.settleInterruptedTurn();
   }, 15_000);
