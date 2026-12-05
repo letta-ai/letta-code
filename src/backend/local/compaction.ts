@@ -419,9 +419,7 @@ async function runGenerateText(
     resolved.model,
   );
   const headers = resolvePiRequestHeaders({
-    provider: resolved.model.provider,
     configuredHeaders: resolved.headers,
-    conversationId: input.conversationId,
     requestKind: "compaction",
   });
   const options: SimpleStreamOptions & Record<string, unknown> = {

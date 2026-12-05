@@ -18,7 +18,6 @@ export interface LocalEndpointModelMetadata {
   thinking?: boolean;
   contextLength?: number;
   maxTokens?: number;
-  compat?: Model<"openai-completions">["compat"];
 }
 
 export interface LocalEndpointDiscoveryContext {
@@ -129,11 +128,6 @@ export function createLocalEndpointPiProvider(
       cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       contextWindow,
       maxTokens,
-      compat: {
-        supportsDeveloperRole: false,
-        supportsReasoningEffort: false,
-        ...metadata.compat,
-      },
     };
   }
 

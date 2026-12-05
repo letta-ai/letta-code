@@ -135,14 +135,6 @@ function llamaCppModelMetadata(
     ...(input.vision !== undefined ? { vision: input.vision } : {}),
     contextLength,
     maxTokens: contextLength,
-    compat: {
-      supportsDeveloperRole: false,
-      supportsReasoningEffort: false,
-      maxTokensField: "max_tokens",
-      supportsStore: false,
-      supportsUsageInStreaming: false,
-      supportsStrictMode: false,
-    },
   };
 }
 
