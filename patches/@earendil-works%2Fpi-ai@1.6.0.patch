@@ -28,3 +28,44 @@ index 7ba85d53d8dffaef8bc761eca0ad3000037704fa..e99105102627c6cddd434401721fb1bb
              return id.length > 40 ? id.slice(0, 40) : id;
          return id;
      };
+diff --git a/dist/api/openai-responses-shared.js b/dist/api/openai-responses-shared.js
+index b7016e398acac3560ce58cc6cbb46e2cdfcae2a6..1690683a3e5e37bc19d66341e30aa9e3c8b15c43 100644
+--- a/dist/api/openai-responses-shared.js
++++ b/dist/api/openai-responses-shared.js
+@@ -89,6 +89,9 @@
+ function renderToolRemovalNotice(names) {
+     return `The following tools are no longer available. Do not call them:\n${names.map((name) => `- ${name}`).join("\n")}`;
+ }
++function rejectsPendingCommentary(model) {
++    return model.provider === "meta" || /(?:^|\/)muse-/i.test(model.id);
++}
+ export function convertResponsesMessages(model, context, allowedToolCallProviders, options) {
+     const normalizedContext = resolveTranscript(context, options?.supportsMidConvoSystemMessages);
+     const messages = [];
+@@ -228,6 +231,7 @@
+             const isSameProviderAndApi = assistantMsg.provider === model.provider && assistantMsg.api === model.api;
+             const isSameModel = isSameProviderAndApi && assistantMsg.model === model.id;
+             const isDifferentModel = isSameProviderAndApi && assistantMsg.model !== model.id;
++            let calledTool = false;
+             let textBlockIndex = 0;
+             for (const block of msg.content) {
+                 if (block.type === "thinking") {
+@@ -255,7 +259,9 @@
+                         content: [{ type: "output_text", text: sanitizeSurrogates(textBlock.text), annotations: [] }],
+                         status: "completed",
+                         id: msgId,
+-                        phase: parsedSignature?.phase,
++                        phase: calledTool && parsedSignature?.phase === "commentary" && rejectsPendingCommentary(model)
++                            ? undefined
++                            : parsedSignature?.phase,
+                     });
+                 }
+                 else if (block.type === "toolCall") {
+@@ -284,6 +290,7 @@
+                         });
+                     }
+                     else {
++                        calledTool = true;
+                         output.push({
+                             type: "function_call",
+                             id: itemId,
