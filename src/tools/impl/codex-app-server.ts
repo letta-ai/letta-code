@@ -28,6 +28,7 @@ import {
   turnFailureMessage,
   turnReport,
 } from "./codex-app-server-payloads";
+import { spawnCodexTransport } from "./codex-app-server-transport";
 import {
   assertCodexReasoningEffort,
   isKnownCodexReasoningEffort,
@@ -201,34 +202,6 @@ export async function listCodexModels(
   }
 }
 
-function spawnTransport(options: {
-  configArgs?: string[];
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-}): CodexAppServerTransport {
-  const controller = new AbortController();
-  const { process: child, completion } = spawnManagedWorkloadProcess(
-    "codex",
-    [...(options.configArgs ?? []), "app-server", "--stdio"],
-    {
-      ...options,
-      signal: controller.signal,
-    },
-  );
-  return {
-    stdin: child.stdin,
-    stdout: child.stdout,
-    stderr: child.stderr,
-    kill: () => controller.abort(),
-    childExit: new Promise((resolve) => {
-      child.once("exit", (code, signal) => resolve({ code, signal }));
-    }),
-    exited: completion.then(({ exitCode, exitSignal }) => ({
-      code: exitCode,
-      signal: exitSignal,
-    })),
-  };
-}
 function failSession(session: CodexSession, error: Error): void {
   clearIdleSessionCleanup(session);
   if (sessions.get(session.threadId) === session)
@@ -491,7 +464,7 @@ async function createSession(
         env,
         options.cwd,
       );
-  let transport = (deps.createTransport ?? spawnTransport)({
+  let transport = (deps.createTransport ?? spawnCodexTransport)({
     configArgs: cloudConfigArgs,
     cwd: options.cwd,
     env,
@@ -533,7 +506,7 @@ async function createSession(
         );
     if (trace) {
       client.dispose();
-      transport = spawnTransport({
+      transport = spawnCodexTransport({
         cwd: options.cwd,
         env,
         configArgs: [...cloudConfigArgs, ...trace.args],

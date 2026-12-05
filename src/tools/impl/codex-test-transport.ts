@@ -108,7 +108,7 @@ export class FakeCodexTransport {
             code: this.skillRootsErrorCode,
             message: "Skill roots rejected",
           },
-      });
+        });
     }
     if (method === "model/list") {
       const params = request.params as Record<string, unknown>;
