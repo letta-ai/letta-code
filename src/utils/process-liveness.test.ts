@@ -1,9 +1,16 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import {
+  getDurableProcessStart,
   getOwnProcessStartTime,
   getOwnProcessStartTimeSync,
   getProcessStartTime,
@@ -104,6 +111,43 @@ test("a process start time is readable and stable", async () => {
   expect(await getProcessStartTime(0)).toBeNull();
   expect(getProcessStartTimeSync(0)).toBeNull();
 }, 50_000);
+
+test("the durable start time for this process is readable and stable", async () => {
+  const started = await getDurableProcessStart(process.pid);
+  expect(started).not.toBeNull();
+  expect(await getDurableProcessStart(process.pid)).toBe(started);
+  if (process.platform !== "linux") {
+    expect(await getOwnProcessStartTime()).toBe(started);
+  }
+}, 15_000);
+
+test.skipIf(process.platform !== "darwin")(
+  "durable start-time lookups for this process launch ps only once",
+  async () => {
+    const bin = mkdtempSync(join(tmpdir(), "counting-ps-"));
+    const originalPath = process.env.PATH;
+    try {
+      writeFileSync(
+        join(bin, "ps"),
+        '#!/bin/sh\nprintf "call\\n" >> "$0.calls"\nexec /bin/ps "$@"\n',
+        { mode: 0o755 },
+      );
+      process.env.PATH = originalPath ? bin + delimiter + originalPath : bin;
+      resetOwnProcessStartTimeForTests();
+
+      const started = await getDurableProcessStart(process.pid);
+      expect(started).not.toBeNull();
+      expect(await getDurableProcessStart(process.pid)).toBe(started);
+      expect(readFileSync(join(bin, "ps.calls"), "utf8")).toBe("call\n");
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+      resetOwnProcessStartTimeForTests();
+      rmSync(bin, { recursive: true, force: true });
+    }
+  },
+  15_000,
+);
 
 test.skipIf(process.platform === "win32")(
   "a hung start-time lookup reports unknown instead of stalling",
