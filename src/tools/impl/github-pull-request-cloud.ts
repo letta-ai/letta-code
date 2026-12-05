@@ -101,7 +101,7 @@ interface CloudSnapshotDeps {
 }
 
 export function cloudInaccessibleMessage(url: string): string {
-  return `Cloud could not access ${url}, so WatchPR cannot monitor it without GitHub access. Tell the user you can't monitor PRs directly until GitHub is connected and offer to connect it, instead of polling manually.`;
+  return `Cloud could not access ${url}. Let the user know you can't monitor PRs directly until GitHub is connected.`;
 }
 
 const DEFAULT_COOLDOWN_MS = 30_000;

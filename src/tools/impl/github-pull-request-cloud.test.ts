@@ -431,7 +431,7 @@ describe("Cloud snapshot fetcher", () => {
     expect(request).toHaveBeenCalledTimes(1);
   });
 
-  test("inaccessible PR tells the agent to offer connecting GitHub", async () => {
+  test("inaccessible PR tells the agent to surface missing GitHub access", async () => {
     const inaccessible = success();
     Object.assign(inaccessible.body.snapshots[0] ?? {}, {
       inaccessible: true,
@@ -443,7 +443,7 @@ describe("Cloud snapshot fetcher", () => {
         request: async () => inaccessible,
       })(ref, options),
     ).rejects.toThrow(
-      `Cloud could not access ${ref.url}, so WatchPR cannot monitor it without GitHub access. Tell the user you can't monitor PRs directly until GitHub is connected and offer to connect it, instead of polling manually.`,
+      `Cloud could not access ${ref.url}. Let the user know you can't monitor PRs directly until GitHub is connected.`,
     );
   });
 
