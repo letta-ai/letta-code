@@ -100,6 +100,7 @@ test("brokered entry reads stdin and files and preserves CLI result and fallback
   let catalogChanged = false;
   const broker = createMcpSubprocessBroker({
     agentId: "agent-test",
+    catalogs: new Map(),
     getInheritedAgentId: async () => "agent-test",
     getScope: () => ({ agentId: "agent-test" }),
     getClient: async () => ({

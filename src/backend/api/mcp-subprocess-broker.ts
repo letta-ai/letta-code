@@ -29,6 +29,7 @@ import type { UnifiedMcpClient } from "./unified-mcp";
 const MCP_ORIGINATOR_TOKEN_HEADER = "x-letta-mcp-originator-token";
 const MCP_ORIGINATOR_ISOLATION_HEADER = "x-letta-mcp-originator-isolation";
 const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
+const sharedCatalogs: McpSubprocessCatalogs = new Map();
 
 type McpBrokerScope = {
   agentId: string;
@@ -179,6 +180,7 @@ function sendJson(
 
 export function createMcpSubprocessBroker(options: {
   agentId: string;
+  catalogs?: McpSubprocessCatalogs;
   getAllowedAgentIds?: () => Promise<ReadonlySet<string>>;
   getInheritedAgentId?: (agentId: string) => Promise<string | undefined>;
   getScope: () => McpBrokerScope | null | Promise<McpBrokerScope | null>;
@@ -199,7 +201,7 @@ export function createMcpSubprocessBroker(options: {
     return allowedAgentIds;
   };
   let closed = false;
-  const catalogs: McpSubprocessCatalogs = new Map();
+  const catalogs = options.catalogs ?? sharedCatalogs;
   const server = createServer(
     (request: IncomingMessage, response: ServerResponse) => {
       void (async () => {
@@ -433,7 +435,6 @@ export function createMcpSubprocessBroker(options: {
       closed = true;
       for (const connection of connections) connection.destroy();
       connections.clear();
-      catalogs.clear();
       try {
         server.close();
       } catch {}

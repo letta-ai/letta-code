@@ -11,6 +11,7 @@ import {
 } from "./unified-mcp";
 
 const CATALOG_TTL_MS = 5 * 60_000;
+const MAX_CATALOGS = 64;
 
 interface Catalog {
   expiresAt: number;
@@ -93,18 +94,26 @@ export async function callMcpSubprocessTool({
   }
   const load = (stale?: Catalog) => {
     const current = catalogs.get(key);
-    if (current && current !== stale) return current;
-    const catalog: Catalog = {
-      expiresAt: Date.now() + CATALOG_TTL_MS,
-      servers: listUnifiedMcpServers(client, call.agentId).catch(
-        (error: unknown) => {
-          if (catalogs.get(key) === catalog) catalogs.delete(key);
-          throw error;
-        },
-      ),
-      tools: new Map(),
-    };
+    const catalog: Catalog =
+      current && current !== stale
+        ? current
+        : {
+            expiresAt: Date.now() + CATALOG_TTL_MS,
+            servers: listUnifiedMcpServers(client, call.agentId).catch(
+              (error: unknown) => {
+                if (catalogs.get(key) === catalog) catalogs.delete(key);
+                throw error;
+              },
+            ),
+            tools: new Map(),
+          };
+    catalogs.delete(key);
     catalogs.set(key, catalog);
+    while (catalogs.size > MAX_CATALOGS) {
+      const oldest = catalogs.keys().next().value;
+      if (oldest === undefined) break;
+      catalogs.delete(oldest);
+    }
     return catalog;
   };
   const cached = catalogs.get(key);

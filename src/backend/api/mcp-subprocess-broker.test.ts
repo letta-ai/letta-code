@@ -12,6 +12,7 @@ test("coalesces catalog loads per agent and originator and refreshes stale targe
   let rejectAllRuns = false;
   const broker = createMcpSubprocessBroker({
     agentId: "agent-child",
+    catalogs: new Map(),
     getAllowedAgentIds: async () => new Set(["agent-child", "agent-parent"]),
     getInheritedAgentId: async () => "agent-parent",
     getScope: () => ({ agentId: "agent-child", originatorToken }),
@@ -90,4 +91,54 @@ test("coalesces catalog loads per agent and originator and refreshes stale targe
   } finally {
     broker.close();
   }
+});
+
+test("reuses a catalog across closed brokers within the same agent and originator scope", async () => {
+  const agentId = `agent-${crypto.randomUUID()}`;
+  let serverLists = 0;
+  let toolLists = 0;
+
+  async function callInNewBroker(agentId: string, originatorToken: string) {
+    const broker = createMcpSubprocessBroker({
+      agentId,
+      getScope: () => ({ agentId, originatorToken }),
+      getClient: async () => ({
+        get: async (path) => {
+          if (path.endsWith("/tools")) {
+            toolLists++;
+            return [{ id: "query-id", name: "query" }];
+          }
+          serverLists++;
+          return [{ id: "db-id", server_name: "db" }];
+        },
+        post: async (path) => ({ status: "success", func_return: path }),
+      }),
+    });
+    try {
+      const call = createMcpSubprocessToolCaller(broker.env);
+      if (!call) throw new Error("Missing broker credentials");
+      expect(
+        await call({
+          agentId,
+          toolName: "mcp__db__query",
+          args: {},
+          hosted: true,
+          inherit: false,
+        }),
+      ).toEqual({
+        status: "success",
+        funcReturn: `/v1/agents/${agentId}/mcp-servers/db-id/tools/query-id/run`,
+      });
+      return [serverLists, toolLists];
+    } finally {
+      broker.close();
+    }
+  }
+
+  expect(await callInNewBroker(agentId, "originator-1")).toEqual([1, 1]);
+  expect(await callInNewBroker(agentId, "originator-1")).toEqual([1, 1]);
+  expect(await callInNewBroker(agentId, "originator-2")).toEqual([2, 2]);
+  expect(await callInNewBroker(`${agentId}-other`, "originator-1")).toEqual([
+    3, 3,
+  ]);
 });
