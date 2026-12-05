@@ -78,9 +78,9 @@ test.each([
       roots.filter((root) => root !== getSharedBuiltinSkillsDir()),
     ).toEqual(
       visible.flatMap((repo) => [
-        `/root/workspace/${repo}/.claude/skills`,
-        `/root/workspace/${repo}/.agents/skills`,
-        `/root/workspace/${repo}/.skills`,
+        join("/root/workspace", repo, ".claude", "skills"),
+        join("/root/workspace", repo, ".agents", "skills"),
+        join("/root/workspace", repo, ".skills"),
       ]),
     );
   },
