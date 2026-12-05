@@ -34,3 +34,26 @@ export function resolveTaskInput(
       "prompt is required unless the agent forks this conversation (fork_context)",
   };
 }
+
+export type TaskCompletionSummary =
+  | string
+  | ((result: {
+      success: boolean;
+      error?: string;
+    }) => string | Promise<string>);
+
+export async function resolveCompletionSummary(
+  defaultSummary: string,
+  completionSummary: TaskCompletionSummary | undefined,
+  result: { success: boolean; error?: string },
+): Promise<string> {
+  if (!completionSummary) return defaultSummary;
+
+  const resolved =
+    typeof completionSummary === "function"
+      ? await completionSummary(result)
+      : completionSummary;
+
+  const trimmed = resolved.trim();
+  return trimmed.length > 0 ? trimmed : defaultSummary;
+}

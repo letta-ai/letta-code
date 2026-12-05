@@ -7,7 +7,7 @@ import { buildFsSandboxPolicy, type FsSandboxPolicy } from "@/sandbox/policy";
 import { canonicalToolName, isShellToolName } from "./canonical";
 import { extractApplyPatchPaths, extractFilePath } from "./cross-agent-guard";
 import { expandPathArgs } from "./file-path-args";
-import { canonicalizeRoot } from "./sandbox-policy";
+import { canonicalizeRoot, canonicalizeWorkspaceRoot } from "./sandbox-policy";
 
 type ToolArgs = Record<string, unknown>;
 
@@ -33,7 +33,9 @@ export function resolveWorkspaceSandbox(
       "workspace sandbox isolation root must be an existing directory",
     );
   }
-  if (root === isolationRoot || !root.startsWith(`${isolationRoot}/`)) {
+  const comparisonRoot = canonicalizeWorkspaceRoot(root);
+  const comparisonIsolationRoot = canonicalizeWorkspaceRoot(isolationRoot);
+  if (!comparisonRoot.startsWith(`${comparisonIsolationRoot}/`)) {
     throw new Error("workspace sandbox root must be inside its isolation root");
   }
   const availability = options.availability;
@@ -78,7 +80,9 @@ function targetPaths(
     }
   }
   return rawPaths.map((path) =>
-    canonicalizeRoot(isAbsolute(path) ? path : resolve(workingDirectory, path)),
+    canonicalizeWorkspaceRoot(
+      isAbsolute(path) ? path : resolve(workingDirectory, path),
+    ),
   );
 }
 
@@ -111,11 +115,13 @@ export function evaluateWorkspaceSandboxGuard(
   if (!sandbox || isShellToolName(toolName)) return null;
   toolArgs = expandPathArgs(toolName, toolArgs, workingDirectory);
   const paths = targetPaths(toolName, toolArgs, workingDirectory);
+  const root = canonicalizeWorkspaceRoot(sandbox.root);
+  const isolationRoot = canonicalizeWorkspaceRoot(sandbox.isolationRoot);
   for (const path of paths) {
-    const insideWorkspace = isWithin(path, sandbox.root);
+    const insideWorkspace = isWithin(path, root);
     const entersIsolationTree =
-      isWithin(path, sandbox.isolationRoot) ||
-      (isRecursiveTool(toolName) && isWithin(sandbox.isolationRoot, path));
+      isWithin(path, isolationRoot) ||
+      (isRecursiveTool(toolName) && isWithin(isolationRoot, path));
     if (
       (isWriteTool(toolName) && !insideWorkspace) ||
       (entersIsolationTree && !insideWorkspace)

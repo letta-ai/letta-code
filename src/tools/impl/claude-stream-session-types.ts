@@ -4,6 +4,7 @@ import type {
   OpenSubagentStatusWriter,
   SubagentLifecycle,
 } from "@/agent/subagents/lifecycle";
+import type { Base64ImageContentPart } from "@/utils/message-image-normalization";
 import type { ExternalTraceContext } from "./external-llm-trace-session";
 import type {
   ExternalTextListener,
@@ -82,6 +83,7 @@ export interface ClaudeTurnOptions
   extends Pick<ExternalWorkerListeners, "onToolResult" | "onReasoning"> {
   traceContext?: ExternalTraceContext;
   prompt: string;
+  images?: Base64ImageContentPart[];
   parentAgentId: string;
   cwd: string;
   skillRoots?: string[];
