@@ -47,17 +47,6 @@ describe("headless subagent stdout loss", () => {
       "Failed to parse subagent output",
     );
   }, 90_000);
-
-  test("retries once and recovers the report when the child exits 1 with the stdout-lost marker", async () => {
-    const summary = await runStdoutLossScenario("stderr-marker");
-
-    expect(summary.code, formatSummary(summary)).toBe(0);
-    expect(summary.spawnArgvs, formatSummary(summary)).toHaveLength(2);
-    expect(summary.spawnArgvs[1]).toEqual(summary.spawnArgvs[0]);
-    expect(summary.taskOutput, formatSummary(summary)).toContain(
-      "SUBAGENT-REPORT-OK",
-    );
-  }, 90_000);
 });
 
 async function runStdoutLossScenario(

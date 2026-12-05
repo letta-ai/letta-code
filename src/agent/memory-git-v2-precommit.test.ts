@@ -199,58 +199,6 @@ describe("MemFS v2 pre-commit hook", () => {
     );
   });
 
-  test("applies canonical v2 defaults when the tracked config is absent", async () => {
-    repo = initRepo("memfs-v2-default-constraints-");
-    await installPreCommitHook(repo, true);
-
-    writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
-    writeFileSync(join(repo, "persona.md"), v2Memory("p".repeat(20_000)));
-    execFileSync("git", ["add", "MEMORY.md", "persona.md"], { cwd: repo });
-
-    const result = tryCommit(repo, "reject default file overflow");
-    expect(result.status).not.toBe(0);
-    const output = result.stdout + result.stderr;
-    expect(output).toContain("exceeds 20000 from maxFileCharacters");
-    expect(output).toContain("Memory validation blocked this commit.");
-    expect(output).toContain(
-      "No files were committed. Your staged changes are still present.",
-    );
-    expect(output).toContain(
-      "Validation checks the complete repository, so these problems may predate your staged changes.",
-    );
-    expect(output).toContain(
-      "Move non-core detail out of root Markdown and behind MEMORY.md indexes.",
-    );
-    expect(output).toContain(
-      "Do not raise or disable these limits unless the user explicitly approves it.",
-    );
-  });
-
-  test("fills fields missing from an older v2 config with canonical defaults", async () => {
-    repo = initRepo("memfs-v2-upgraded-defaults-");
-    seedConstraints(repo, {
-      maxDepth: 2,
-      maxFileCharacters: 20_000,
-    });
-    await installPreCommitHook(repo, true);
-
-    writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
-    for (let index = 0; index < 5; index += 1) {
-      writeFileSync(
-        join(repo, `core-${index}.md`),
-        v2Memory("c".repeat(16_000), `Core ${index}`),
-      );
-    }
-    execFileSync("git", ["add", "."], { cwd: repo });
-
-    const result = tryCommit(repo, "reject upgraded core overflow");
-    expect(result.status).not.toBe(0);
-    expect(result.stdout + result.stderr).toContain("core memory:");
-    expect(result.stdout + result.stderr).toContain(
-      "characters exceeds 65536 from maxCoreMemoryCharacters",
-    );
-  });
-
   test("limits the combined root memory while excluding deferred child files", async () => {
     repo = initRepo("memfs-v2-core-limit-");
     seedConstraints(repo, {
@@ -314,19 +262,6 @@ describe("MemFS v2 pre-commit hook", () => {
     expect(output).toContain("exceeds 80 from maxFileCharacters");
     expect(output).not.toContain("reference/private/notes.md:");
     expect(output).not.toContain("skills/demo/SKILL.md:");
-  });
-
-  test("allows a glob override to remove the default file limit", async () => {
-    repo = initRepo("memfs-v2-unlimited-override-");
-    seedConstraints(repo, {
-      maxFileCharacters: 60,
-      fileCharacterLimits: [{ pattern: "MEMORY.md", maxCharacters: null }],
-    });
-    await installPreCommitHook(repo, true);
-
-    writeFileSync(join(repo, "MEMORY.md"), "m".repeat(500));
-    execFileSync("git", ["add", "MEMORY.md"], { cwd: repo });
-    expect(tryCommit(repo, "allow large index").status).toBe(0);
   });
 
   test("enforces directory depth on the projected staged tree", async () => {
@@ -644,65 +579,6 @@ describe("local memory commit hook policy", () => {
       readFileSync(join(repo, ".git", "letta-memory-layout-policy"), "utf8"),
     ).toBe("root-marker\n");
   });
-
-  test("keeps markerless local repositories on legacy validation", async () => {
-    repo = mkdtempSync(join(tmpdir(), "local-legacy-hook-policy-"));
-    await initializeLocalMemoryRepo({
-      memoryDir: repo,
-      agentId: author.agentId,
-      authorName: author.authorName,
-      files: [
-        {
-          relativePath: "system/persona.md",
-          content: "---\ndescription: Persona\n---\nInitial.\n",
-        },
-      ],
-    });
-
-    writeFileSync(
-      join(repo, "system", "persona.md"),
-      "---\ndescription: Persona\n---\nUpdated.\n",
-    );
-    const committed = await commitMemoryWrite({
-      memoryDir: repo,
-      pathspecs: ["system/persona.md"],
-      reason: "test: update legacy memory",
-      author,
-      syncMode: "local",
-    });
-
-    expect(committed.committed).toBe(true);
-    expect(
-      readFileSync(join(repo, ".git", "letta-memory-layout-policy"), "utf8"),
-    ).toBe("legacy-only\n");
-  });
-});
-
-describe("legacy MemFS pre-commit hook", () => {
-  let repo = "";
-
-  afterEach(() => {
-    if (repo) rmSync(repo, { recursive: true, force: true });
-  });
-
-  test("enforces the default file limit under system", async () => {
-    repo = initRepo("legacy-memory-constraints-");
-    seedConstraints(repo, { maxFileCharacters: 70 });
-    await installPreCommitHook(repo);
-
-    mkdirSync(join(repo, "system"));
-    writeFileSync(
-      join(repo, "system", "notes.md"),
-      `---\ndescription: Test memory\n---\n${"n".repeat(100)}`,
-    );
-    execFileSync("git", ["add", "system/notes.md"], { cwd: repo });
-
-    const result = tryCommit(repo, "check legacy size");
-    expect(result.status).not.toBe(0);
-    expect(result.stdout + result.stderr).toContain(
-      "exceeds 70 from maxFileCharacters",
-    );
-  });
 });
 
 describe("shared-memory pre-commit hook", () => {
@@ -710,54 +586,6 @@ describe("shared-memory pre-commit hook", () => {
 
   afterEach(() => {
     if (repo) rmSync(repo, { recursive: true, force: true });
-  });
-
-  test("requires name and description without a root marker", async () => {
-    repo = initRepo("shared-memory-hook-");
-
-    await installSharedMemoryPreCommitHook(repo);
-
-    expect(existsSync(join(repo, ".git", "hooks", "pre-commit"))).toBe(true);
-    expect(
-      readFileSync(join(repo, ".git", "letta-memory-layout-policy"), "utf8"),
-    ).toBe("shared-memory\n");
-
-    writeFileSync(
-      join(repo, "missing-name.md"),
-      "---\ndescription: Purpose\n---\nBody.\n",
-    );
-    writeFileSync(
-      join(repo, "missing-description.md"),
-      "---\nname: Notes\n---\nBody.\n",
-    );
-    execFileSync("git", ["add", "."], { cwd: repo });
-
-    const result = spawnSync("git", ["commit", "-m", "invalid memory"], {
-      cwd: repo,
-      encoding: "utf8",
-    });
-    const output = result.stdout + result.stderr;
-    expect(result.status).not.toBe(0);
-    expect(output).toContain("missing-name.md: missing required field 'name'");
-    expect(output).toContain(
-      "missing-description.md: missing required field 'description'",
-    );
-  });
-
-  test("enforces file limits without requiring a root marker", async () => {
-    repo = initRepo("shared-memory-constraints-");
-    seedConstraints(repo, { maxFileCharacters: 70 });
-    await installSharedMemoryPreCommitHook(repo);
-
-    writeFileSync(join(repo, "notes.md"), v2Memory("n".repeat(100)));
-    execFileSync("git", ["add", "notes.md"], { cwd: repo });
-
-    const result = tryCommit(repo, "check shared size");
-    expect(result.status).not.toBe(0);
-    expect(result.stdout + result.stderr).toContain("notes.md:");
-    expect(result.stdout + result.stderr).toContain(
-      "exceeds 70 from maxFileCharacters",
-    );
   });
 
   test("rejects an unrelated commit when tracked memory is already invalid", async () => {

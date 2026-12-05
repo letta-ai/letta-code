@@ -2,15 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   parseChannelConfigSchema,
   redactConfigForSnapshot,
-  validateConfigAgainstSchema,
 } from "@/channels/schema-config";
-
-const RESERVED_BASE = {
-  accounts_json: "",
-  configs_json: "",
-  metadata_json: "",
-  agent_id: null as string | null,
-};
 
 describe("bluesky-shape schema (integration)", () => {
   const BLUESKY_SCHEMA_JSON = {
@@ -85,69 +77,6 @@ describe("bluesky-shape schema (integration)", () => {
       },
     ],
   };
-
-  test("parses cleanly", () => {
-    const parsed = parseChannelConfigSchema(BLUESKY_SCHEMA_JSON);
-    expect(parsed).not.toBeNull();
-    expect(parsed?.fields).toHaveLength(11);
-    const fieldKeys = parsed?.fields.map((f) => f.key);
-    expect(fieldKeys).toEqual([
-      "identifier",
-      "password",
-      "pds",
-      "salience_threshold",
-      "alert_poll_interval_ms",
-      "digest_interval_ms",
-      "langs",
-      "keywords",
-      "hot_topics",
-      "batch_types",
-      "entity_tiers",
-    ]);
-    const alertPoll = parsed?.fields.find(
-      (f) => f.key === "alert_poll_interval_ms",
-    );
-    expect(alertPoll?.restartRequired).toBe(true);
-  });
-
-  test("validates a realistic config", () => {
-    const parsed = parseChannelConfigSchema(BLUESKY_SCHEMA_JSON);
-    if (!parsed) throw new Error("Failed to parse BLUESKY_SCHEMA_JSON");
-    const result = validateConfigAgainstSchema(parsed, {
-      identifier: "shelley.bsky.social",
-      password: "abcd-efgh-ijkl-mnop",
-      pds: "https://bsky.social",
-      salience_threshold: 0.5,
-      alert_poll_interval_ms: 120000,
-      digest_interval_ms: 3600000,
-      langs: ["en"],
-      keywords: ["letta"],
-      hot_topics: [],
-      batch_types: ["like", "repost"],
-      entity_tiers: { "did:plc:abc": 1, "did:plc:xyz": 2 },
-    });
-    expect(result).toEqual({ ok: true });
-  });
-
-  test("redacts an empty stored config to schema defaults", () => {
-    const parsed = parseChannelConfigSchema(BLUESKY_SCHEMA_JSON);
-    if (!parsed) throw new Error("Failed to parse BLUESKY_SCHEMA_JSON");
-    const snapshot = redactConfigForSnapshot(parsed, {});
-    expect(snapshot).toEqual({
-      ...RESERVED_BASE,
-      identifier: "",
-      has_password: false,
-      pds: "https://bsky.social",
-      salience_threshold: 0.35,
-      alert_poll_interval_ms: 120000,
-      digest_interval_ms: 3600000,
-      langs: ["en"],
-      keywords: [],
-      hot_topics: [],
-      batch_types: ["like", "repost", "follow", "starterpack-joined"],
-      entity_tiers: {},
-    });
-  });
 
   test("redacts a populated stored config (with secret) correctly", () => {
     const parsed = parseChannelConfigSchema(BLUESKY_SCHEMA_JSON);

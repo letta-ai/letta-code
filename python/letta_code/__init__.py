@@ -1,4 +1,3 @@
-"""Launcher for the bundled Letta Code CLI (not a Python API client)."""
 
 import os
 import subprocess

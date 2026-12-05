@@ -82,7 +82,6 @@ function verify(
 async function readBody(request: IncomingMessage): Promise<Buffer | undefined> {
   const chunks: Buffer[] = [];
   let size = 0;
-  // Keep the socket writable long enough to return 413 if iteration ends early.
   for await (const chunk of request.iterator({ destroyOnReturn: false })) {
     const bytes = Buffer.from(chunk);
     size += bytes.length;
@@ -210,8 +209,6 @@ export async function watchEventWebhook(input: {
     { requestTimeout: 15_000, headersTimeout: 10_000 },
     (request, response) => {
       request.on("error", () => response.destroy());
-      // Verification can arrive before events/subscribe returns. Serialize only
-      // signed deliveries so an incomplete request can't block a challenge.
       void handle(request, response).catch(() => {
         if (!response.headersSent) response.writeHead(503).end();
         else response.destroy();
@@ -228,7 +225,7 @@ export async function watchEventWebhook(input: {
   });
   try {
     while (!deliverySignal.aborted) {
-      subscribed = true; // The server may accept before a response is lost.
+      subscribed = true;
       const grant: ReturnType<typeof subscribeResult.parse> =
         await client.request(
           {
@@ -291,7 +288,6 @@ export async function watchEventWebhook(input: {
           { headers, timeout: 5_000 },
         )
         .catch((error: unknown) => {
-          // NotFound includes a previously terminated or never-created hook.
           if (
             ![-32023, -32011].includes(
               Number((error as { code?: unknown }).code),

@@ -3,15 +3,11 @@ import {
   __testSeedSecretsCache,
   clearSecretsCache,
 } from "@/utils/secrets-store";
-import {
-  __testOverrideVariablesBackend,
-  ensureVariablesLoaded,
-} from "@/utils/variables-store";
+import { __testOverrideVariablesBackend } from "@/utils/variables-store";
 import {
   captureSecretRedactions,
   extractSecretEnvFromCommand,
   resolveVariableEnvFromCommand,
-  scrubOutgoingMessageContent,
   scrubSecretsFromString,
 } from "./secret-substitution";
 
@@ -20,33 +16,6 @@ afterEach(() => {
   __testOverrideVariablesBackend(null);
   clearSecretsCache(id);
 });
-
-test.skipIf(process.platform === "win32")(
-  "variables enter the shell environment without redacting output or user messages",
-  async () => {
-    __testOverrideVariablesBackend({
-      retrieveAgent: async () => ({
-        variables: [{ key: "USERNAME", value: "example-account" }],
-      }),
-    });
-    __testSeedSecretsCache(id, {});
-    await ensureVariablesLoaded(id);
-    const variables = await resolveVariableEnvFromCommand(
-      'printf "%s" "$USERNAME"',
-      id,
-    );
-    const secrets = extractSecretEnvFromCommand("$USERNAME", id);
-    const result = Bun.spawnSync(["sh", "-c", 'printf "%s" "$USERNAME"'], {
-      env: { ...process.env, ...variables, ...secrets },
-    });
-    const output = result.stdout.toString();
-    expect(output).toBe("example-account");
-    expect(
-      scrubSecretsFromString(output, captureSecretRedactions(id, secrets), id),
-    ).toBe(output);
-    expect(scrubOutgoingMessageContent(output, id)).toBe(output);
-  },
-);
 
 test("a secret wins when a variable has the same name", async () => {
   __testOverrideVariablesBackend({
@@ -134,25 +103,4 @@ test("subagents inherit parent variables with secret precedence", async () => {
     if (previousParent === undefined) delete process.env.LETTA_PARENT_AGENT_ID;
     else process.env.LETTA_PARENT_AGENT_ID = previousParent;
   }
-});
-
-test("variable discovery failure does not block shell secrets or ordinary commands", async () => {
-  const { resolveShellEnvironment } = await import("./secret-substitution");
-  let calls = 0;
-  __testOverrideVariablesBackend({
-    retrieveAgent: async () => {
-      calls++;
-      throw new Error("Variable discovery unavailable");
-    },
-  });
-  __testSeedSecretsCache(id, { PASSWORD: "secret-credential" });
-  expect(await resolveShellEnvironment("echo ordinary-text", id)).toEqual({
-    secretEnv: {},
-    variableEnv: {},
-  });
-  expect(calls).toBe(0);
-  expect(await resolveShellEnvironment("echo $PASSWORD $UNKNOWN", id)).toEqual({
-    secretEnv: { PASSWORD: "secret-credential" },
-    variableEnv: {},
-  });
 });

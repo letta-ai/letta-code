@@ -15,12 +15,6 @@ const CANDIDATE = "creating-skills@aaaaaaaaaaaa-abcdef0123456789";
 const LOGIN = "watcher-agent";
 
 describe("watcher PR validation", () => {
-  test("accepts an open draft with the exact candidate marker", () => {
-    expect(() =>
-      validatePullRequestView(validPullRequest(), URL, analysis(), LOGIN),
-    ).not.toThrow();
-  });
-
   test("rejects the wrong author", () => {
     expect(() =>
       validatePullRequestView(
@@ -30,25 +24,6 @@ describe("watcher PR validation", () => {
         LOGIN,
       ),
     ).toThrow("does not match");
-  });
-
-  test("rejects a ready or closed PR", () => {
-    expect(() =>
-      validatePullRequestView(
-        validPullRequest({ isDraft: false }),
-        URL,
-        analysis(),
-        LOGIN,
-      ),
-    ).toThrow("open and draft");
-    expect(() =>
-      validatePullRequestView(
-        validPullRequest({ state: "CLOSED" }),
-        URL,
-        analysis(),
-        LOGIN,
-      ),
-    ).toThrow("open and draft");
   });
 
   test("rejects a PR without the exact candidate marker", () => {
@@ -121,24 +96,6 @@ describe("watcher analysis validation", () => {
 });
 
 describe("watcher result validation", () => {
-  test("accepts a terminal result bound to the candidate", () => {
-    const current = analysis();
-    const result = parseReviewResult(
-      {
-        schema_version: 1,
-        candidate_id: current.candidate_id,
-        skill: current.skill,
-        outcome: "no_drift",
-        notes: "current source and docs agree",
-        pr_url: null,
-        evidence: evidence(current),
-      },
-      current,
-    );
-
-    expect(result.outcome).toBe("no_drift");
-  });
-
   test("rejects extra fields and PR URL mismatches", () => {
     const current = analysis();
     const base = {

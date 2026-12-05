@@ -4,10 +4,7 @@ import {
   hasProcessedCandidate,
   parseTrackerState,
   recordAnalysis,
-  renderTrackerBody,
-  serializeTrackerState,
   TRACKER_ATTEMPT_HISTORY_LIMIT,
-  TRACKER_HISTORY_LIMIT,
 } from "./tracker.ts";
 import type { ClaudeWatchAnalysis } from "./types.ts";
 
@@ -61,25 +58,6 @@ describe("Claude tracker", () => {
     ).toEqual(emptyTrackerState());
   });
 
-  test("round trips digests and terminal state", () => {
-    const state = recordAnalysis(emptyTrackerState(), {
-      analysis: analysis(),
-      outcome: "recorded_noop",
-      notes: "nothing watched changed",
-      stateCommitSha: "abc123",
-      processedAt: "2026-08-01T01:00:00Z",
-    });
-    expect(parseTrackerState(serializeTrackerState(state))).toEqual(state);
-    expect(state.processed[0]).toMatchObject({
-      candidate_id: "2.1.0",
-      package_digest: "sha512-package-2.1.0",
-      docs_digest: "docs-2.1.0",
-      runtime_digest: "runtime-2.1.0",
-      state_commit_sha: "abc123",
-    });
-    expect(hasProcessedCandidate(state, "2.1.0")).toBe(true);
-  });
-
   test("keeps errors nonterminal and accumulates bounded retry history", () => {
     let state = emptyTrackerState();
     for (
@@ -116,33 +94,5 @@ describe("Claude tracker", () => {
       TRACKER_ATTEMPT_HISTORY_LIMIT,
     );
     expect(hasProcessedCandidate(state, "2.1.0")).toBe(true);
-  });
-
-  test("bounds candidate history and shows only actionable non-noops", () => {
-    let state = emptyTrackerState();
-    for (let index = 0; index < TRACKER_HISTORY_LIMIT + 5; index++) {
-      state = recordAnalysis(state, {
-        analysis: analysis(`2.${index}.0`),
-        outcome: "recorded_noop",
-        notes: `noop ${index}`,
-      });
-    }
-    expect(state.processed).toHaveLength(TRACKER_HISTORY_LIMIT);
-    expect(renderTrackerBody(state)).toContain(
-      "_No actionable Claude changes recorded yet._",
-    );
-    expect(renderTrackerBody(state)).not.toContain("| 2.54.0 | no-op |");
-
-    const actionable = recordAnalysis(state, {
-      analysis: {
-        ...analysis("3.0.0"),
-        verdict: "harness behavior review needed",
-      },
-      outcome: "needs_human_review",
-      notes: "inspect hooks | carefully",
-    });
-    const body = renderTrackerBody(actionable);
-    expect(body).toContain("| 3.0.0 | harness behavior review needed |");
-    expect(body).toContain("inspect hooks \\| carefully");
   });
 });

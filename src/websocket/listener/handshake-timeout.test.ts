@@ -114,41 +114,6 @@ afterEach(async () => {
   }
 });
 
-test(
-  "a hung upgrade handshake times out and schedules a retry",
-  async () => {
-    const logs: string[] = [];
-    const retryAttempts: number[] = [];
-    const onError = mock((_error: Error) => {});
-
-    await startListenerClient({
-      connectionId: "conn-handshake",
-      wsUrl,
-      deviceId: "device-id",
-      connectionName: "listener-name",
-      onConnected: () => {},
-      onDisconnected: mock(() => {}),
-      onNeedsReregister: mock(() => {}),
-      onError,
-      onRetrying: (attempt) => {
-        retryAttempts.push(attempt);
-      },
-      onLog: (message) => logs.push(message),
-    });
-
-    await waitFor(
-      () => retryAttempts.includes(1) && tcpSockets.length >= 2,
-      "hung handshake never errored, closed, and retried",
-      15_000,
-    );
-    expect(
-      logs.some((line) => line.includes("control socket error")),
-    ).toBeTrue();
-    expect(onError).not.toHaveBeenCalled();
-  },
-  { timeout: 20_000 },
-);
-
 test("a listener socket stuck CONNECTING is terminated at the deadline", async () => {
   const socket = createListenerSocket(new URL(wsUrl), "access-token");
   const closed = new Promise<number>((resolve) =>

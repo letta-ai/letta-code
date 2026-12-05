@@ -22,10 +22,6 @@ function usageError(message: string): never {
   process.exit(1);
 }
 
-/**
- * Rewrites `letta dream <dir> [options]` into a headless run that creates a
- * new MemFS agent and sends it the dream prompt. Other argv is returned as is.
- */
 export function expandDreamCommand(args: string[]): string[] {
   if (args[0] !== "dream") return args;
   const [dir, ...options] = args.slice(1);
@@ -39,7 +35,6 @@ export function expandDreamCommand(args: string[]): string[] {
     const arg = options[i] as string;
     if (arg === "--budget-usd") budget = options[++i] ?? "";
     else if (arg.startsWith("--budget-usd=")) budget = arg.slice(13);
-    // Headless applies this to the agent it creates (getNewAgentUpdateArgs).
     else if (arg === "--reasoning-effort")
       process.env.LETTA_DREAM_REASONING_EFFORT = options[++i] ?? "";
     else if (arg.startsWith("--reasoning-effort="))
@@ -52,7 +47,6 @@ export function expandDreamCommand(args: string[]): string[] {
     if (!Number.isFinite(usd) || usd <= 0) {
       usageError("--budget-usd needs a positive number.");
     }
-    // The headless run stops at the budget and keeps the spend in this file.
     const spendFile = join(tmpdir(), `letta-dream-spend-${process.pid}.json`);
     process.env.LETTA_RUN_MAX_COST_USD = String(usd);
     process.env.LETTA_RUN_SPEND_FILE = spendFile;

@@ -16,6 +16,7 @@ const checks = [
   { name: "circular dependencies", script: ["check:cycles", "--no-spinner"] },
   { name: "layer boundaries", script: ["check:boundaries"] },
   { name: "exported function style", script: ["check:exported-functions"] },
+  { name: "code comments", script: ["check:comments"] },
   { name: "filename casing", script: ["check:filename-casing"] },
   { name: "source file size", script: ["check:file-size"] },
   { name: "synchronous runtime I/O", script: ["check:sync-io"] },

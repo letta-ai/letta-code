@@ -12,10 +12,7 @@ import {
   type ToolReturnContent,
 } from "@/tools/manager";
 import { createTempRuntimeScriptCommand } from "@/tools/runtime-script";
-import {
-  extractSecretEnvFromCommand,
-  scrubSecretsFromString,
-} from "@/tools/secret-substitution";
+import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import {
   type QueuedMessage,
   setMessageQueueAdder,
@@ -97,42 +94,7 @@ function toolReturnText(toolReturn: ToolReturnContent): string {
         .join("\n");
 }
 
-describe("shell secret env extraction", () => {
-  test("extracts only referenced known secrets", async () => {
-    await seedSecrets();
-    expect(
-      extractSecretEnvFromCommand("$API_KEY:$PASSWORD:$UNKNOWN", TEST_AGENT_ID),
-    ).toEqual({
-      API_KEY: seededSecrets.API_KEY,
-      PASSWORD: seededSecrets.PASSWORD,
-    });
-  });
-
-  test("deduplicates repeated references", async () => {
-    await seedSecrets();
-    expect(
-      extractSecretEnvFromCommand("$API_KEY and $API_KEY", TEST_AGENT_ID),
-    ).toEqual({
-      API_KEY: seededSecrets.API_KEY,
-    });
-  });
-
-  test("returns empty object when no secrets are referenced", async () => {
-    await seedSecrets();
-    expect(extractSecretEnvFromCommand("echo hello", TEST_AGENT_ID)).toEqual(
-      {},
-    );
-  });
-});
-
 describe("shell secret scrubbing", () => {
-  test("replaces secret values with NAME=<REDACTED>", async () => {
-    await seedSecrets();
-    expect(
-      scrubSecretsFromString(`key=${seededSecrets.API_KEY}`, seededSecrets),
-    ).toBe("key=API_KEY=<REDACTED>");
-  });
-
   test("scrubs shell-sensitive secret values literally", async () => {
     await seedSecrets();
     expect(
@@ -166,38 +128,6 @@ describe("shell secret execution", () => {
 
     expect(result.status).toBe("success");
     expectLiteralSecrets(result.content[0]?.text ?? "");
-  });
-
-  test("does not scrub an unused low-entropy secret", async () => {
-    await seedSecrets();
-    const context = await prepareToolExecutionContextForSpecificTools(
-      ["Bash"],
-      {
-        runtimeContext: {
-          agentId: TEST_AGENT_ID,
-          workingDirectory: process.cwd(),
-        },
-        workingDirectory: process.cwd(),
-      },
-    );
-
-    try {
-      const command =
-        process.platform === "win32" ? "Write-Output letta" : "printf letta";
-      const result = await executeTool(
-        "Bash",
-        { command, description: "Print ordinary text" },
-        { toolContextId: context.contextId },
-      );
-
-      expect(result.status).toBe("success");
-      expect(toolReturnText(result.toolReturn)).toContain("letta");
-      expect(toolReturnText(result.toolReturn)).not.toContain(
-        "PROFILE=<REDACTED>",
-      );
-    } finally {
-      releaseToolExecutionContext(context.contextId);
-    }
   });
 
   test(

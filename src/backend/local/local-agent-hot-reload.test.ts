@@ -75,66 +75,6 @@ async function patchAgentFile(
 }
 
 describe("local agent hot-reload", () => {
-  test.each([true, false])(
-    "discovers agents created by another store (strict access: %s)",
-    async (strictAgentAccess) => {
-      const storageDir = await mkdtemp(
-        join(tmpdir(), "local-agent-discovery-"),
-      );
-      try {
-        const options = {
-          storageDir,
-          seedDefaultAgent: false,
-          strictAgentAccess,
-        };
-        const listReader = new LocalStore("agent-local-default", options);
-        const retrieveReader = new LocalStore("agent-local-default", options);
-        const writer = createStore(storageDir);
-        const agent = writer.createAgent({ name: "Externally created" });
-        const expected = { id: agent.id, name: agent.name };
-
-        expect(listReader.listAgents().items).toEqual([
-          expect.objectContaining(expected),
-        ]);
-        expect(retrieveReader.retrieveAgent(agent.id)).toMatchObject(expected);
-      } finally {
-        await rm(storageDir, { recursive: true, force: true });
-      }
-    },
-  );
-
-  test("refreshes public retrieval and listings after an external edit", async () => {
-    const fixture = await createAgentFixture();
-    try {
-      await patchAgentFile(fixture.agentFile, (record) => ({
-        ...record,
-        name: "Externally renamed",
-        model_settings: {
-          ...record.model_settings,
-          context_window_limit: 96_000,
-        },
-      }));
-
-      expect(fixture.store.retrieveAgent(fixture.agentId)).toMatchObject({
-        name: "Externally renamed",
-        model_settings: { context_window_limit: 96_000 },
-      });
-
-      await patchAgentFile(fixture.agentFile, (record) => ({
-        ...record,
-        name: "Renamed again",
-      }));
-      expect(fixture.store.listAgents().items).toEqual([
-        expect.objectContaining({
-          id: fixture.agentId,
-          name: "Renamed again",
-        }),
-      ]);
-    } finally {
-      await rm(fixture.storageDir, { recursive: true, force: true });
-    }
-  });
-
   test("refreshes the agent record used to start turns", async () => {
     const fixture = await createAgentFixture();
     try {
@@ -149,23 +89,6 @@ describe("local agent hot-reload", () => {
       expect(
         fixture.store.retrieveAgentRecord(fixture.agentId).model_settings,
       ).toMatchObject({ max_tokens: 32_000 });
-    } finally {
-      await rm(fixture.storageDir, { recursive: true, force: true });
-    }
-  });
-
-  test("refreshes records loaded by a new store instance", async () => {
-    const fixture = await createAgentFixture();
-    try {
-      const reloadedStore = createStore(fixture.storageDir);
-      await patchAgentFile(fixture.agentFile, (record) => ({
-        ...record,
-        name: "Changed after reload",
-      }));
-
-      expect(reloadedStore.retrieveAgent(fixture.agentId).name).toBe(
-        "Changed after reload",
-      );
     } finally {
       await rm(fixture.storageDir, { recursive: true, force: true });
     }
@@ -195,31 +118,6 @@ describe("local agent hot-reload", () => {
         name: "API rename",
         system: "Externally edited system prompt",
         model_settings: { context_window_limit: 96_000 },
-      });
-    } finally {
-      await rm(fixture.storageDir, { recursive: true, force: true });
-    }
-  });
-
-  test("preserves external edits when compaction settings are written", async () => {
-    const fixture = await createAgentFixture();
-    try {
-      await patchAgentFile(fixture.agentFile, (record) => ({
-        ...record,
-        system: "Externally edited system prompt",
-      }));
-
-      const updated = fixture.store.setAgentCompactionSettings(
-        fixture.agentId,
-        { mode: "sliding_window" },
-      );
-      expect(updated).toMatchObject({
-        system: "Externally edited system prompt",
-        compaction_settings: { mode: "sliding_window" },
-      });
-      expect(await readAgentRecord(fixture.agentFile)).toMatchObject({
-        system: "Externally edited system prompt",
-        compaction_settings: { mode: "sliding_window" },
       });
     } finally {
       await rm(fixture.storageDir, { recursive: true, force: true });

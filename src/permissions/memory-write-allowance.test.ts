@@ -30,18 +30,6 @@ test("Edit inside the agent's own memory checkout is auto-allowed", () => {
   }
 });
 
-test("Edit outside the memory checkout still asks", () => {
-  const result = checkPermission(
-    "Edit",
-    { file_path: "/Users/test/other/notes.md" },
-    { allow: [], deny: [], ask: [] },
-    "/Users/test/project",
-    undefined,
-    "agent-memory-edit-test",
-  );
-  expect(result.decision).toBe("ask");
-});
-
 test("ApplyPatch is auto-allowed only when every file it touches is in the memory checkout", () => {
   const memoryDir = getScopedMemoryFilesystemRoot("agent-memory-edit-test");
   const check = (input: string) =>

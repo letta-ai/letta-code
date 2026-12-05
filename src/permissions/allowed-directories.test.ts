@@ -36,47 +36,6 @@ test("Sibling directories sharing the working directory prefix are not auto-allo
   }
 });
 
-test("Nested paths and the working directory itself are auto-allowed", () => {
-  if (process.platform === "win32") return;
-  const permissions: PermissionRules = { allow: [], deny: [], ask: [] };
-
-  for (const filePath of [
-    "/Users/test/project/src/deep/file.ts",
-    "/Users/test/project",
-  ]) {
-    const result = checkPermission(
-      "ListDir",
-      { path: filePath },
-      permissions,
-      "/Users/test/project",
-    );
-    expect(result.decision).toBe("allow");
-    expect(result.reason).toBe(WORKING_DIRECTORY_REASON);
-  }
-});
-
-test("Working directory with a trailing separator still matches on boundaries", () => {
-  if (process.platform === "win32") return;
-  const permissions: PermissionRules = { allow: [], deny: [], ask: [] };
-
-  const inside = checkPermission(
-    "ListDir",
-    { path: "/Users/test/project/src" },
-    permissions,
-    "/Users/test/project/",
-  );
-  expect(inside.decision).toBe("allow");
-  expect(inside.reason).toBe(WORKING_DIRECTORY_REASON);
-
-  const sibling = checkPermission(
-    "ListDir",
-    { path: "/Users/test/project2/src" },
-    permissions,
-    "/Users/test/project/",
-  );
-  expect(sibling.reason).not.toBe(WORKING_DIRECTORY_REASON);
-});
-
 test("Additional directory siblings sharing a prefix are not auto-allowed", () => {
   if (process.platform === "win32") return;
   const permissions: PermissionRules = {

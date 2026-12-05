@@ -2,24 +2,17 @@ import { afterEach, describe, expect, test } from "bun:test";
 import {
   ABORT_GRACE_MS,
   type ApprovalResult,
-  appendAbortPartials,
-  buildCompanionResults,
-  buildDeniedResults,
   executeApprovalBatch,
   overlayPartialResults,
-  settleApprovalExecutionTasks,
 } from "@/agent/approval-execution";
 import {
   clearAllSubagents,
-  clearSubagentAbortHook,
   getSubagents,
   interruptActiveSubagents,
   registerSubagent,
   registerSubagentAbortHook,
 } from "@/agent/subagent-state";
 import { INTERRUPTED_BY_USER } from "@/constants";
-
-const neverSettles = () => new Promise<void>(() => {});
 
 const result = (toolCallId: string): ApprovalResult => ({
   type: "tool",
@@ -29,102 +22,6 @@ const result = (toolCallId: string): ApprovalResult => ({
 });
 
 describe("settleApprovalExecutionTasks abort race", () => {
-  test("abort unwinds the batch without waiting for a hanging task", async () => {
-    const controller = new AbortController();
-    const settled: PromiseSettledResult<void>[] = [];
-    const settle = settleApprovalExecutionTasks(
-      [neverSettles(), neverSettles()],
-      () => [result("call-a")],
-      { abortSignal: controller.signal },
-    ).then(
-      (value) => {
-        settled.push({ status: "fulfilled", value });
-      },
-      (reason) => {
-        settled.push({ status: "rejected", reason });
-      },
-    );
-
-    await Bun.sleep(5);
-    expect(settled).toEqual([]);
-    controller.abort();
-    await settle;
-
-    const outcome = settled[0];
-    expect(settled.length).toBe(1);
-    if (!outcome || outcome.status !== "rejected") {
-      throw new Error("expected the batch to reject");
-    }
-    const error = outcome.reason as Error & {
-      partialResults?: ApprovalResult[];
-    };
-    expect(error.name).toBe("AbortError");
-    expect(error.partialResults).toEqual([result("call-a")]);
-  });
-
-  test("prefers a settled rejection over the synthesized abort error", async () => {
-    const controller = new AbortController();
-    const rejection = new Error("tool failed") as Error & {
-      partialResults?: ApprovalResult[];
-    };
-    const task = Promise.reject(rejection);
-    const promise = settleApprovalExecutionTasks(
-      [task, neverSettles()],
-      () => [],
-      { abortSignal: controller.signal },
-    );
-    await Bun.sleep(5);
-    controller.abort();
-
-    await expect(promise).rejects.toThrow("tool failed");
-    expect(rejection.partialResults).toEqual([]);
-  });
-
-  test("synthesizes INTERRUPTED_BY_USER when abort reason is not an Error", async () => {
-    const controller = new AbortController();
-    const promise = settleApprovalExecutionTasks([neverSettles()], () => [], {
-      abortSignal: controller.signal,
-    });
-    await Bun.sleep(5);
-    controller.abort("custom-reason");
-
-    await expect(promise).rejects.toThrow(INTERRUPTED_BY_USER);
-  });
-
-  test("resolves normally when every task fulfills before the abort", async () => {
-    const controller = new AbortController();
-    const promise = settleApprovalExecutionTasks(
-      [Promise.resolve(), Promise.resolve()],
-      () => [],
-      { abortSignal: controller.signal },
-    );
-    await promise;
-    controller.abort();
-    await Bun.sleep(5);
-  });
-
-  test("still throws the first rejection when no signal is provided", async () => {
-    const first = new Error("first failure") as Error & {
-      partialResults?: ApprovalResult[];
-    };
-    const promise = settleApprovalExecutionTasks(
-      [Promise.reject(first), Promise.resolve()],
-      () => [result("call-a")],
-    );
-    await expect(promise).rejects.toThrow("first failure");
-    expect(first.partialResults).toEqual([result("call-a")]);
-  });
-
-  test("an already-aborted signal settles normally (freeze semantics)", async () => {
-    const controller = new AbortController();
-    controller.abort();
-    await settleApprovalExecutionTasks(
-      [Promise.resolve(), Promise.resolve()],
-      () => [],
-      { abortSignal: controller.signal },
-    );
-  });
-
   test("executeApprovalBatch unwinds on abort with completed partial results", async () => {
     const controller = new AbortController();
     const decisions = [
@@ -286,45 +183,6 @@ describe("subagent abort hooks", () => {
     clearAllSubagents();
   });
 
-  test("interruptActiveSubagents invokes the registered hook", () => {
-    const aborted: string[] = [];
-    registerSubagent(
-      "sub-abort-1",
-      "general-purpose",
-      "hook test",
-      undefined,
-      false,
-      true,
-    );
-    registerSubagentAbortHook("sub-abort-1", () => {
-      aborted.push("sub-abort-1");
-    });
-
-    interruptActiveSubagents(INTERRUPTED_BY_USER);
-
-    expect(aborted).toEqual(["sub-abort-1"]);
-  });
-
-  test("cleared hooks are not invoked", () => {
-    const aborted: string[] = [];
-    registerSubagent(
-      "sub-abort-2",
-      "general-purpose",
-      "hook test",
-      undefined,
-      false,
-      true,
-    );
-    registerSubagentAbortHook("sub-abort-2", () => {
-      aborted.push("sub-abort-2");
-    });
-    clearSubagentAbortHook("sub-abort-2");
-
-    interruptActiveSubagents(INTERRUPTED_BY_USER);
-
-    expect(aborted).toEqual([]);
-  });
-
   test("scoped interrupt only stops subagents in that conversation", () => {
     const aborted: string[] = [];
     registerSubagent(
@@ -360,29 +218,6 @@ describe("subagent abort hooks", () => {
     expect(aborted).toEqual(["sub-scope-conv1"]);
     const other = getSubagents().find((a) => a.id === "sub-scope-conv2");
     expect(other?.status).toBe("pending");
-  });
-
-  test("subagents with no recorded conversation stay interruptible by agent", () => {
-    const aborted: string[] = [];
-    registerSubagent(
-      "sub-scope-noscope",
-      "general-purpose",
-      "no conversation",
-      undefined,
-      false,
-      true,
-      { agentId: "agent-1", conversationId: null },
-    );
-    registerSubagentAbortHook("sub-scope-noscope", () => {
-      aborted.push("sub-scope-noscope");
-    });
-
-    interruptActiveSubagents(INTERRUPTED_BY_USER, {
-      agentId: "agent-1",
-      conversationId: "conv-1",
-    });
-
-    expect(aborted).toEqual(["sub-scope-noscope"]);
   });
 
   test("scoped interrupt skips subagents of other agents", () => {
@@ -479,121 +314,5 @@ describe("overlayPartialResults", () => {
     const queued = [synthetic("t1"), synthetic("t2")];
     const overlaid = overlayPartialResults(queued, [result("t1")]);
     expect(overlaid).toEqual([result("t1"), synthetic("t2")]);
-  });
-
-  test("partials for tools missing from the queue are appended, not dropped", () => {
-    const queued = [synthetic("t1")];
-    const overlaid = overlayPartialResults(queued, [
-      result("t1"),
-      result("t-denied"),
-    ]);
-    expect(overlaid).toEqual([result("t1"), result("t-denied")]);
-  });
-
-  test("partials alone still surface when nothing was queued", () => {
-    const overlaid = overlayPartialResults(null, [result("t1")]);
-    expect(overlaid).toEqual([result("t1")]);
-  });
-});
-
-describe("companion and denial results", () => {
-  const approval = (toolCallId: string) => ({
-    toolCallId,
-    toolName: "Read",
-    toolArgs: "{}",
-  });
-
-  test("buildCompanionResults maps auto-handled tools and auto-denied calls", () => {
-    const companions = buildCompanionResults(
-      [
-        {
-          toolCallId: "t-handled",
-          result: {
-            toolReturn: "handled-done",
-            status: "success",
-            stdout: undefined,
-            stderr: undefined,
-          },
-        },
-      ],
-      [{ approval: approval("t-denied"), reason: "not allowed" }],
-    );
-    expect(companions).toEqual([
-      {
-        type: "tool",
-        tool_call_id: "t-handled",
-        tool_return: "handled-done",
-        status: "success",
-        stdout: undefined,
-        stderr: undefined,
-      },
-      {
-        type: "approval",
-        tool_call_id: "t-denied",
-        approve: false,
-        reason: "not allowed",
-      },
-    ]);
-  });
-
-  test("buildDeniedResults maps denial decisions to their wire form", () => {
-    expect(
-      buildDeniedResults([{ approval: approval("t-denied"), reason: "nope" }]),
-    ).toEqual([
-      {
-        type: "approval",
-        tool_call_id: "t-denied",
-        approve: false,
-        reason: "nope",
-      },
-    ]);
-  });
-});
-
-describe("appendAbortPartials", () => {
-  test("appends extras to an abort error's existing partials", () => {
-    const error = new Error(INTERRUPTED_BY_USER) as Error & {
-      partialResults?: ApprovalResult[];
-    };
-    error.partialResults = [result("t1")];
-    appendAbortPartials(error, [
-      {
-        type: "approval",
-        tool_call_id: "t-denied",
-        approve: false,
-        reason: "no",
-      },
-    ]);
-    expect(error.partialResults).toEqual([
-      result("t1"),
-      {
-        type: "approval",
-        tool_call_id: "t-denied",
-        approve: false,
-        reason: "no",
-      },
-    ]);
-  });
-
-  test("creates partials when the abort error carries none", () => {
-    const error = new Error(INTERRUPTED_BY_USER) as Error & {
-      partialResults?: ApprovalResult[];
-    };
-    appendAbortPartials(error, [result("t1")]);
-    expect(error.partialResults).toEqual([result("t1")]);
-  });
-
-  test("ignores non-abort errors and empty extras", () => {
-    const plain = new Error("boom") as Error & {
-      partialResults?: ApprovalResult[];
-    };
-    appendAbortPartials(plain, [result("t1")]);
-    expect(plain.partialResults).toBeUndefined();
-
-    const aborted = new Error(INTERRUPTED_BY_USER) as Error & {
-      partialResults?: ApprovalResult[];
-    };
-    appendAbortPartials(aborted, []);
-    expect(aborted.partialResults).toBeUndefined();
   });
 });

@@ -22,6 +22,7 @@ export async function createHeadlessEphemeralConversation(params: {
   backendMode: string;
   personality: string | null | undefined;
   model: string | undefined;
+  reasoningEffort?: string;
   systemPromptPreset: string | undefined;
   systemPromptCustom: string | undefined;
   env?: NodeJS.ProcessEnv;
@@ -37,13 +38,14 @@ export async function createHeadlessEphemeralConversation(params: {
   }
   const options = {
     model: params.model,
+    reasoningEffort: params.reasoningEffort,
     systemPromptPreset: params.systemPromptPreset,
     systemPromptCustom: params.systemPromptCustom,
     memoryPromptMode: "standard" as const,
   };
   return params.backendMode === "local"
     ? {
-        ...(await createLocalEphemeralConversation(options)),
+        ...(await createLocalEphemeralConversation(options, params.env)),
         parentAgentId: null,
       }
     : createEphemeralConversation(options, params.env);

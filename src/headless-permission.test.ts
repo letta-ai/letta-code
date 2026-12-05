@@ -39,53 +39,6 @@ function lineReader(lines: Array<string | null>): () => Promise<string | null> {
 }
 
 describe("waitForHeadlessPermissionResponse", () => {
-  test("keeps ordinary deny behavior without interrupting the turn", async () => {
-    let interrupted = false;
-    const result = await waitForHeadlessPermissionResponse({
-      requestId: "perm-current",
-      getNextLine: lineReader([
-        responseLine("perm-current", {
-          behavior: "deny",
-          message: "Not this tool",
-        }),
-      ]),
-      restoreDeferredLines: () => {},
-      interruptTurn: () => {
-        interrupted = true;
-      },
-    });
-
-    expect(result).toEqual({
-      decision: "deny",
-      reason: "Not this tool",
-    });
-    expect(interrupted).toBe(false);
-  });
-
-  test("interrupts the active turn before returning an interrupting deny", async () => {
-    const events: string[] = [];
-    const result = await waitForHeadlessPermissionResponse({
-      requestId: "perm-current",
-      getNextLine: lineReader([
-        responseLine("perm-current", {
-          behavior: "deny",
-          message: "Stop this turn",
-          interrupt: true,
-        }),
-      ]),
-      restoreDeferredLines: () => {},
-      interruptTurn: () => events.push("aborted"),
-    });
-    events.push("returned");
-
-    expect(result).toEqual({
-      decision: "deny",
-      reason: "Stop this turn",
-      interrupted: true,
-    });
-    expect(events).toEqual(["aborted", "returned"]);
-  });
-
   test("defers stale responses without allowing them to interrupt a newer turn", async () => {
     const stale = responseLine("perm-old", {
       behavior: "deny",

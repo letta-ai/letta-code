@@ -22,7 +22,6 @@ function fixture() {
     conversation_id: "conv-a",
     acting_user_id: "user-a",
   };
-  // Write only the durable record, as seen by a freshly started listener.
   persistNativeSessionOwner("claude_code", sessionId, {
     agentId: runtime.agent_id,
     conversationId: runtime.conversation_id,

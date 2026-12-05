@@ -1,21 +1,4 @@
 #!/usr/bin/env python3
-"""
-Memory Logger Hook - Tracks memory block changes with git-style diffs.
-
-Structure:
-  .letta/memory_logs/
-    human.json       # Current state from server
-    human.jsonl      # Log of diffs (git-style patches)
-    persona.json
-    persona.jsonl
-    ...
-
-Hook: Fetches all memory blocks, compares to local state, logs diffs.
-CLI:
-  list              - Show all memory blocks
-  show <name>       - Show current contents of a block
-  history <name>    - Interactive diff navigation
-"""
 
 import json
 import os
@@ -31,7 +14,6 @@ import urllib.error
 
 
 def get_logs_dir(working_dir: Optional[str] = None) -> Path:
-    """Get the memory logs directory."""
     if working_dir:
         return Path(working_dir) / ".letta" / "memory_logs"
     script_dir = Path(__file__).parent
@@ -40,7 +22,6 @@ def get_logs_dir(working_dir: Optional[str] = None) -> Path:
 
 
 def get_letta_settings() -> dict:
-    """Read Letta settings from ~/.letta/settings.json."""
     settings_path = Path.home() / ".letta" / "settings.json"
     if settings_path.exists():
         try:
@@ -51,7 +32,6 @@ def get_letta_settings() -> dict:
 
 
 def get_api_key_from_keychain() -> Optional[str]:
-    """Get the Letta API key from macOS keychain via Bun helper."""
     import subprocess
 
     hooks_dir = Path(__file__).parent
@@ -74,7 +54,6 @@ def get_api_key_from_keychain() -> Optional[str]:
 
 
 def get_api_key() -> Optional[str]:
-    """Get the Letta API key from keychain, environment, or settings."""
     api_key = get_api_key_from_keychain()
     if api_key:
         return api_key
@@ -89,7 +68,6 @@ def get_api_key() -> Optional[str]:
 
 
 def get_base_url() -> str:
-    """Get the Letta API base URL."""
     base_url = os.environ.get("LETTA_BASE_URL")
     if base_url:
         return base_url.rstrip("/")
@@ -100,7 +78,6 @@ def get_base_url() -> str:
 
 
 def fetch_all_memory_blocks(agent_id: str, verbose: bool = False) -> list[dict]:
-    """Fetch all memory blocks for an agent from the Letta API."""
     api_key = get_api_key()
     base_url = get_base_url()
 
@@ -147,7 +124,6 @@ def fetch_all_memory_blocks(agent_id: str, verbose: bool = False) -> list[dict]:
 
 
 def create_unified_diff(old_content: str, new_content: str, block_name: str) -> str:
-    """Create a unified diff between old and new content."""
     old_lines = old_content.splitlines(keepends=True)
     new_lines = new_content.splitlines(keepends=True)
 
@@ -166,7 +142,6 @@ def create_unified_diff(old_content: str, new_content: str, block_name: str) -> 
 
 
 def apply_diff(content: str, diff_text: str, reverse: bool = False) -> str:
-    """Apply or reverse a unified diff (pure Python implementation)."""
     lines = content.splitlines()
     diff_lines = diff_text.splitlines()
 
@@ -226,7 +201,6 @@ def apply_diff(content: str, diff_text: str, reverse: bool = False) -> str:
 
 
 def load_current_state(logs_dir: Path, block_name: str) -> Optional[str]:
-    """Load the current state of a memory block from local storage."""
     state_file = logs_dir / f"{block_name}.json"
     if state_file.exists():
         try:
@@ -238,7 +212,6 @@ def load_current_state(logs_dir: Path, block_name: str) -> Optional[str]:
 
 
 def save_current_state(logs_dir: Path, block_name: str, content: str, metadata: dict = None):
-    """Save the current state of a memory block."""
     logs_dir.mkdir(parents=True, exist_ok=True)
     state_file = logs_dir / f"{block_name}.json"
 
@@ -254,7 +227,6 @@ def save_current_state(logs_dir: Path, block_name: str, content: str, metadata: 
 
 
 def append_diff_log(logs_dir: Path, block_name: str, diff_text: str, metadata: dict = None):
-    """Append a diff entry to the log file."""
     logs_dir.mkdir(parents=True, exist_ok=True)
     log_file = logs_dir / f"{block_name}.jsonl"
 
@@ -270,7 +242,6 @@ def append_diff_log(logs_dir: Path, block_name: str, diff_text: str, metadata: d
 
 
 def load_diff_history(logs_dir: Path, block_name: str) -> list[dict]:
-    """Load all diff entries for a memory block."""
     log_file = logs_dir / f"{block_name}.jsonl"
     history = []
 
@@ -287,7 +258,6 @@ def load_diff_history(logs_dir: Path, block_name: str) -> list[dict]:
 
 
 def handle_hook(data: dict) -> None:
-    """Handle a PostToolUse hook event for memory operations."""
     agent_id = data.get("agent_id", "")
     working_dir = data.get("working_directory")
     tool_result = data.get("tool_result", {})
@@ -335,7 +305,6 @@ def handle_hook(data: dict) -> None:
 
 
 def cmd_list(logs_dir: Path):
-    """List all tracked memory blocks."""
     if not logs_dir.exists():
         print("No memory blocks tracked yet.")
         return
@@ -373,7 +342,6 @@ def cmd_list(logs_dir: Path):
 
 
 def cmd_show(logs_dir: Path, block_name: str):
-    """Show the current contents of a memory block."""
     state_file = logs_dir / f"{block_name}.json"
 
     if not state_file.exists():
@@ -390,7 +358,6 @@ def cmd_show(logs_dir: Path, block_name: str):
 
 
 def cmd_debug(agent_id: str):
-    """Debug command to test API connectivity."""
     print("=== Memory Logger Debug ===\n")
 
     keychain_key = get_api_key_from_keychain()
@@ -432,7 +399,6 @@ def cmd_debug(agent_id: str):
 
 
 def cmd_history(logs_dir: Path, block_name: str):
-    """Interactive history navigation for a memory block."""
     state_file = logs_dir / f"{block_name}.json"
 
     if not state_file.exists():
@@ -471,7 +437,6 @@ def cmd_history(logs_dir: Path, block_name: str):
     import termios
 
     def getch():
-        """Read a single character without waiting for Enter."""
         fd = sys.stdin.fileno()
         old_settings = termios.tcgetattr(fd)
         try:
@@ -534,7 +499,6 @@ def cmd_history(logs_dir: Path, block_name: str):
 
 
 def main():
-    """Main entry point."""
     args = sys.argv[1:]
 
     if not args:

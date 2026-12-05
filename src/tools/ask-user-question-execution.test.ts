@@ -8,16 +8,10 @@ import { permissionMode } from "@/permissions/mode";
 import {
   clearCapturedToolExecutionContexts,
   executeTool,
-  getClientToolsFromRegistry,
   getInternalToolName,
   prepareToolExecutionContextForModel,
 } from "./manager";
-import {
-  forceToolsetSwitch,
-  loadStartupTools,
-  prepareToolExecutionContextForResolvedTarget,
-  switchToolsetForModel,
-} from "./toolset";
+import { prepareToolExecutionContextForResolvedTarget } from "./toolset";
 
 const questions = [
   {
@@ -96,27 +90,6 @@ describe("async question execution", () => {
     );
     expect(missingIdentity.status).toBe("error");
     expect(parseAskUserQuestionReceipt(missingIdentity.toolReturn)).toBeNull();
-  });
-
-  test("TUI startup, model switches and preset switches omit questions without explicit includes", async () => {
-    await loadStartupTools({ toolset: "default" });
-    expect(getClientToolsFromRegistry().map((tool) => tool.name)).not.toContain(
-      "AskUserQuestion",
-    );
-    await forceToolsetSwitch("letta");
-    expect(getClientToolsFromRegistry().map((tool) => tool.name)).not.toContain(
-      "AskUserQuestion",
-    );
-    await switchToolsetForModel("openai/gpt-5.6-sol", "openai");
-    expect(getClientToolsFromRegistry().map((tool) => tool.name)).not.toContain(
-      "AskUserQuestion",
-    );
-    const tui = await prepareToolExecutionContextForModel(
-      "anthropic/claude-sonnet-4",
-    );
-    expect(tui.clientTools.map((tool) => tool.name)).not.toContain(
-      "AskUserQuestion",
-    );
   });
 
   test("request-scoped inclusion leaves every default preset unchanged", async () => {

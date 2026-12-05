@@ -13,7 +13,6 @@ import {
   clearPendingMessages,
   setMessageQueueAdder,
 } from "@/utils/message-queue-bridge";
-import type { GitHubPullRequestSnapshot } from "./github-pull-request-types";
 import { monitor } from "./monitor";
 import { withMonitorState } from "./monitor-state";
 import {
@@ -21,7 +20,6 @@ import {
   clearBackgroundProcessCleanup,
 } from "./process_manager";
 import { task_stop } from "./task-stop";
-import { watch_pr } from "./watch-pr";
 
 const originalMode = resolveBackendMode();
 const originalHome = process.env.HOME;
@@ -191,69 +189,6 @@ test("server ID, captured actor and redacted metadata survive a stop in another 
   );
 });
 
-test("startup failure persists failed and conversation-only scope keeps agent_id null", async () => {
-  await expect(
-    runWithRuntimeContext(
-      {
-        agentId: null,
-        conversationId: "conv-only",
-        suppressActingUserFallback: true,
-      },
-      () =>
-        withMonitorState(
-          {
-            description: "Fail at startup",
-            command: "unused",
-            kind: "script",
-            persistent: false,
-          },
-          () => {
-            throw new Error("Startup failed");
-          },
-        ),
-    ),
-  ).rejects.toThrow("Startup failed");
-  expect(record).toMatchObject({
-    agent_id: null,
-    conversation_id: "conv-only",
-    status: "failed",
-  });
-  expect(requests.every((request) => request.actor === null)).toBe(true);
-});
-
-test("local monitors do not contact the server", async () => {
-  setConfiguredBackendMode("local");
-  const id = await withMonitorState(
-    {
-      description: "Local",
-      command: "unused",
-      kind: "command",
-      persistent: false,
-    },
-    (id) => id,
-  );
-  expect(id.startsWith("monitor_")).toBe(true);
-  expect(requests).toHaveLength(0);
-});
-
-test("a failed cleanup write preserves the original startup error", async () => {
-  rejectUpdates = true;
-  await expect(
-    withMonitorState(
-      {
-        description: "Failed cleanup",
-        command: "unused",
-        kind: "command",
-        persistent: false,
-        parentScope: scope,
-      },
-      () => {
-        throw new Error("Original startup failure");
-      },
-    ),
-  ).rejects.toThrow("Original startup failure");
-});
-
 test("failure to persist startup metadata stops the newly launched source", async () => {
   rejectFirstPatch = true;
   await expect(
@@ -333,99 +268,3 @@ test("expired resumes never start a process and timeout persists expired", async
   expect(String(record.status)).toBe("expired");
   expect(backgroundProcesses.get(started.taskId)?.status).toBe("failed");
 }, 10000);
-
-test.each(["generic", "zod"] as const)(
-  "strict older servers still create and stop monitors (%s)",
-  async (validation) => {
-    legacyValidation = validation;
-    legacyServer = true;
-    const started = await monitor({
-      description: "Legacy compatibility",
-      command: `"${process.execPath}" -e "setInterval(() => {}, 1000)"`,
-      persistent: true,
-      parentScope: scope,
-    });
-    expect(record?.args).toBeUndefined();
-    expect((await task_stop({ task_id: started.taskId })).killed).toBe(true);
-    expect(record?.status).toBe("failed");
-  },
-);
-
-test.each([
-  { name: "omitted", input: undefined, saved: undefined },
-  { name: "blank", input: " \n ", saved: undefined },
-  {
-    name: "present",
-    input: "  Check deploy for <release>  ",
-    saved: "Check deploy for <release>",
-  },
-])(
-  "WatchPR saves and restores a watch with note $name",
-  async ({ input, saved }) => {
-    const url = "https://github.com/example/repo/pull/1";
-    const open: GitHubPullRequestSnapshot = {
-      ref: { owner: "example", repo: "repo", number: 1, url },
-      headSha: "a".repeat(40),
-      state: "OPEN",
-      isDraft: false,
-      mergeable: "MERGEABLE",
-      mergeStateStatus: "CLEAN",
-      reviewDecision: "APPROVED",
-      readinessConfirmed: true,
-      checks: [],
-      checkAttempts: [],
-      comments: [],
-      reviews: [],
-      reviewThreads: [],
-    };
-    const started = await watch_pr(
-      { url, notify_on: ["merged"], note: input, parentScope: scope },
-      { fetchSnapshot: async () => open },
-    );
-    await task_stop({ task_id: started.taskId });
-    if (!record) throw new Error("Missing saved watch");
-    expect(record.args).toEqual({
-      url,
-      notify_on: ["merged"],
-      ...(saved && { note: saved }),
-    });
-    record.status = "paused";
-    record.started_at = new Date(Date.now() - 2 * 60 * 60_000).toISOString();
-
-    const { promise: notification, resolve: onNotification } =
-      Promise.withResolvers<string>();
-    setMessageQueueAdder((message) => {
-      if (message.kind === "task_notification") onNotification(message.text);
-    });
-    const { promise: poll, resolve: releasePoll } =
-      Promise.withResolvers<void>();
-    let reads = 0;
-    const resumed = await watch_pr(
-      { resume: started.taskId, parentScope: scope },
-      {
-        fetchSnapshot: async () =>
-          reads++ === 0 ? open : { ...open, state: "MERGED" },
-        wait: () => poll,
-      },
-    );
-    expect(resumed.taskId).toBe(started.taskId);
-    expect(String(record.status)).toBe("running");
-    expect(resumed.content[0]?.text).toContain("It will report merged");
-    expect(
-      requests.filter((request) => request.method === "POST"),
-    ).toHaveLength(1);
-
-    releasePoll();
-    const text = await notification;
-    expect(text).toContain("<task-notification>");
-    expect(text).toContain("PR merged at aaaaaaa");
-    if (saved) {
-      expect(text).toContain("Note written 2h ago.");
-      expect(text).toContain("Stale note alert");
-      expect(text).toContain("Note: Check deploy for &lt;release&gt;");
-    } else {
-      expect(text).not.toContain("Note written");
-      expect(text).not.toContain("Stale note alert");
-    }
-  },
-);

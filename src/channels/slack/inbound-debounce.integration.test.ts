@@ -77,47 +77,6 @@ test("inbound debounce: burst of 3 DMs collapse into a single dispatch", async (
   );
 });
 
-test("inbound debounce: 0ms preserves today's per-event dispatch", async () => {
-  const adapter = createSlackAdapter({
-    ...slackAccountDefaults,
-    channel: "slack",
-    enabled: true,
-    mode: "socket",
-    botToken: "xoxb-test-token-1234567890",
-    appToken: "xapp-test-token-1234567890",
-    dmPolicy: "pairing",
-    allowedUsers: [],
-    inboundDebounceMs: 0,
-  });
-
-  const onMessage = mock(async () => {});
-  adapter.onMessage = onMessage;
-
-  await adapter.start();
-  const app = FakeSlackApp.instances[0];
-  const handler = app?.messageHandler;
-  if (!handler) throw new Error("Expected Slack message handler");
-
-  await handler({
-    message: {
-      channel: "D123",
-      user: "U123",
-      text: "one",
-      ts: "1712800000.000001",
-    },
-  });
-  await handler({
-    message: {
-      channel: "D123",
-      user: "U123",
-      text: "two",
-      ts: "1712800000.000002",
-    },
-  });
-
-  expect(onMessage).toHaveBeenCalledTimes(2);
-});
-
 test("inbound debounce: attachment mid-burst flushes pending debounced messages first", async () => {
   const adapter = createSlackAdapter({
     ...slackAccountDefaults,

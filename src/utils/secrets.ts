@@ -22,7 +22,7 @@ function getErrorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-function getServiceName(): string {
+export function getServiceName(): string {
   const configured =
     serviceNameOverride ??
     process.env.LETTA_SECRETS_SERVICE_NAME?.trim() ??
@@ -36,6 +36,16 @@ function isDuplicateKeychainItemError(error: unknown): boolean {
     message.includes("already exists in the keychain") ||
     message.includes("code: -25299")
   );
+}
+
+export function getKeychainSecret(name: string): Promise<string | null> {
+  if (!secrets) throw new Error("Secrets API unavailable");
+  return secrets.get({ service: getServiceName(), name });
+}
+
+export function deleteKeychainSecret(name: string): Promise<boolean> {
+  if (!secrets) throw new Error("Secrets API unavailable");
+  return secrets.delete({ service: getServiceName(), name });
 }
 
 export async function getSecretValue(
@@ -53,7 +63,7 @@ export async function getSecretValue(
     };
     const value = secretGetOverrideForTests
       ? await secretGetOverrideForTests(options)
-      : await secrets.get(options);
+      : await getKeychainSecret(name);
     warnedSecretReadFailures.delete(name);
     return value;
   } catch (error) {
@@ -109,10 +119,7 @@ export async function deleteSecretValue(name: string): Promise<boolean> {
   }
 
   try {
-    return await secrets.delete({
-      service: getServiceName(),
-      name,
-    });
+    return await deleteKeychainSecret(name);
   } catch (error) {
     console.warn(`Failed to delete secret ${name}: ${error}`);
     return false;

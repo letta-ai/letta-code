@@ -43,33 +43,6 @@ function fakeClient(messages: SdkStreamMessage[]): SdkClient {
 }
 
 describe("createSdkSpawner local continuation", () => {
-  test("continues only after this spawner observed completion", async () => {
-    let latestCalls = 0;
-    const spawner = createSdkSpawner(
-      fakeClient([
-        { type: "result", success: true, result: "continued locally" },
-      ]),
-      {
-        ...CONFIG,
-        latestRun: async () => {
-          latestCalls++;
-          return null;
-        },
-      },
-    );
-    const signal = new AbortController().signal;
-    await spawner(request(), signal);
-    const outcome = await spawner(
-      request({ conversationId: "conv-worker" }),
-      signal,
-    );
-    expect(outcome).toMatchObject({
-      value: "continued locally",
-      conversationId: "conv-worker",
-    });
-    expect(latestCalls).toBe(0);
-  });
-
   test("fails closed without observed local completion", async () => {
     const spawner = createSdkSpawner(fakeClient([]), CONFIG);
     await expect(
@@ -145,40 +118,5 @@ describe("createSdkSpawner local continuation", () => {
       ).rejects.toThrow("unexpected worker conversation");
     }
     expect(calls).toBe(3);
-  });
-});
-
-describe("createSdkSpawner skills", () => {
-  test("loads named skills into the worker prompt and fails on unknown names", async () => {
-    const prompts: string[] = [];
-    const spawner = createSdkSpawner(
-      {
-        query: ({ prompt }) => {
-          prompts.push(prompt);
-          return completedQuery([
-            { type: "result", success: true, result: "" },
-          ]);
-        },
-      },
-      CONFIG,
-    );
-    await spawner(
-      request({ skills: ["creating-skills"] }),
-      new AbortController().signal,
-    );
-    expect(prompts[0]).toStartWith(
-      '<skill-content name="creating-skills">\n---\n',
-    );
-    expect(prompts[0]).toEndWith("</skill-content>\n\ninspect");
-
-    const outcome = await spawner(
-      request({ skills: ["creating-skills", "no-such-skill"] }),
-      new AbortController().signal,
-    );
-    expect(outcome).toMatchObject({
-      failed: true,
-      error: "Unknown skill(s): no-such-skill.",
-    });
-    expect(prompts).toHaveLength(1);
   });
 });

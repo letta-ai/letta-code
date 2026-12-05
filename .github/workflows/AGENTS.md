@@ -44,3 +44,6 @@ Automated cross-repository release orchestration publishes Agent SDK and ACP to
 follow every stable Letta Code release. Not Dependabot, it needs multi-step
 package releases in lockstep. Currently blocked by token permissions
 (the release bot account has read-only access to downstream repos).
+
+Delete low-signal flaky tests. For a critical boundary, reproduce the failure
+and fix its cause before changing the workflow or its timeout.

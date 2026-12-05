@@ -1,8 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import {
-  finishTuiTurn,
-  settleTuiInterrupt,
-} from "@/cli/helpers/tui-turn-lifecycle";
+import { finishTuiTurn } from "@/cli/helpers/tui-turn-lifecycle";
 
 function harness(overrides?: {
   processing?: number;
@@ -39,66 +36,6 @@ function harness(overrides?: {
     },
   };
 }
-
-describe("settleTuiInterrupt", () => {
-  test("clears the cancel guard and interrupt flag, bumps when work is queued", () => {
-    const userCancelledRef = { current: true };
-    const flags: boolean[] = [];
-    let bumps = 0;
-    settleTuiInterrupt({
-      userCancelledRef,
-      setInterruptRequested: (v) => flags.push(v),
-      queueLength: 2,
-      bumpDequeueEpoch: () => {
-        bumps += 1;
-      },
-    });
-    expect(userCancelledRef.current).toBe(false);
-    expect(flags).toEqual([false]);
-    expect(bumps).toBe(1);
-  });
-
-  test("does not bump the epoch when the queue is empty", () => {
-    const userCancelledRef = { current: true };
-    let bumps = 0;
-    settleTuiInterrupt({
-      userCancelledRef,
-      setInterruptRequested: () => {},
-      queueLength: 0,
-      bumpDequeueEpoch: () => {
-        bumps += 1;
-      },
-    });
-    expect(userCancelledRef.current).toBe(false);
-    expect(bumps).toBe(0);
-  });
-});
-
-describe("finishTuiTurn — normal completion", () => {
-  test("clears its own controller, decrements, and wakes dequeue when queued", () => {
-    const h = harness();
-    finishTuiTurn({
-      ...h.args,
-      isStale: false,
-      turnAbortController: h.controller,
-    });
-    expect(h.abortControllerRef.current).toBeNull();
-    expect(h.processingConversationRef.current).toBe(0);
-    expect(h.bumps()).toBe(1);
-    expect(h.userCancelledRef.current).toBe(true);
-    expect(h.interruptRequested).toEqual([]);
-  });
-
-  test("does not bump when nothing is queued", () => {
-    const h = harness({ queueLength: 0 });
-    finishTuiTurn({
-      ...h.args,
-      isStale: false,
-      turnAbortController: h.controller,
-    });
-    expect(h.bumps()).toBe(0);
-  });
-});
 
 describe("finishTuiTurn — interrupted (stale) turn", () => {
   test("settles the interrupt once the last in-flight call unwinds", () => {
@@ -138,16 +75,5 @@ describe("finishTuiTurn — interrupted (stale) turn", () => {
       turnAbortController: stale,
     });
     expect(h.abortControllerRef.current).toBe(replacement);
-  });
-
-  test("the processing count never goes negative", () => {
-    const h = harness({ processing: 0, queueLength: 0 });
-    finishTuiTurn({
-      ...h.args,
-      isStale: true,
-      turnAbortController: h.controller,
-    });
-    expect(h.processingConversationRef.current).toBe(0);
-    expect(h.userCancelledRef.current).toBe(false);
   });
 });

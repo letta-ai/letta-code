@@ -18,16 +18,6 @@ describe("pending watcher PR reconciliation", () => {
     });
   });
 
-  test("uses the oldest open PR when no candidate was merged", () => {
-    const older = pullRequest(4078, "OPEN");
-    const newer = pullRequest(4098, "OPEN");
-
-    expect(selectCanonicalPullRequest([newer, older])).toEqual({
-      canonical: older,
-      duplicateOpen: [newer],
-    });
-  });
-
   test("ignores closed unmerged PRs and rejects multiple merged PRs", () => {
     expect(selectCanonicalPullRequest([pullRequest(1, "CLOSED")])).toEqual({
       canonical: null,

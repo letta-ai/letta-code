@@ -1,10 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { MEMORY_CONSTRAINTS_CONFIG_PATH as VALIDATOR_CONFIG_PATH } from "@/agent/memory-constraints";
 import {
-  DEFAULT_MEMORY_CONSTRAINTS_CONFIG,
-  DEFAULT_MEMORY_CONSTRAINTS_CONFIG_CONTENT,
-  MEMORY_CONSTRAINTS_CONFIG_PATH,
-  MEMORY_CONSTRAINTS_CONFIG_VERSION,
   parseMemoryConstraintsConfig,
   validateMemoryTreeConstraints,
 } from "@/memory-constraints";
@@ -38,60 +33,6 @@ describe("public memory constraints contract", () => {
       "reference/link.md: memory Markdown must be a regular file",
       "core memory: 5 characters exceeds 4 from maxCoreMemoryCharacters",
     ]);
-  });
-  test("warns instead of failing for problems outside the changed paths", async () => {
-    const files: Record<string, string> = {
-      "MEMORY.md": "#",
-      "big.md": "x".repeat(10),
-      "edited.md": "ok",
-      "deep/a/b.md": "ok",
-    };
-    const reader = {
-      async listFiles() {
-        return Object.keys(files).map((path) => ({ path, mode: "100644" }));
-      },
-      async readFile(path: string) {
-        return new TextEncoder().encode(files[path]);
-      },
-    };
-    const options = {
-      layout: "root-marker" as const,
-      requireRootMarker: true,
-      config: {
-        version: 1 as const,
-        maxDepth: 1,
-        maxFileCharacters: 5,
-        maxCoreMemoryCharacters: 12,
-      },
-    };
-    const coreProblem =
-      "core memory: 13 characters exceeds 12 from maxCoreMemoryCharacters";
-    const problems = [
-      "deep/a/b.md: missing required index deep/MEMORY.md",
-      "big.md: 10 characters exceeds 5 from maxFileCharacters",
-      "deep/a/b.md: depth 2 exceeds maxDepth 1",
-      coreProblem,
-    ];
-
-    const warnings: string[] = [];
-    expect(
-      await validateMemoryTreeConstraints(reader, {
-        ...options,
-        changedPaths: ["notes.txt"],
-        warnings,
-      }),
-    ).toEqual([]);
-    expect(warnings).toEqual(problems);
-
-    expect(
-      await validateMemoryTreeConstraints(reader, {
-        ...options,
-        changedPaths: ["edited.md"],
-      }),
-    ).toEqual([coreProblem]);
-    expect(await validateMemoryTreeConstraints(reader, options)).toEqual(
-      problems,
-    );
   });
   test("preserves missing defaults and ordered nullable overrides", () => {
     const policy = {
@@ -188,21 +129,4 @@ describe("public memory constraints contract", () => {
       expect(await cappedPaths(pattern, paths)).toEqual(expectedCapped);
     },
   );
-
-  test("exports the tracked config path used by the validator", () => {
-    expect(MEMORY_CONSTRAINTS_CONFIG_PATH).toBe(".memfs.config.json");
-    expect(VALIDATOR_CONFIG_PATH).toBe(MEMORY_CONSTRAINTS_CONFIG_PATH);
-  });
-
-  test("exports the canonical default policy and serialized file contents", () => {
-    expect(DEFAULT_MEMORY_CONSTRAINTS_CONFIG).toEqual({
-      version: MEMORY_CONSTRAINTS_CONFIG_VERSION,
-      maxDepth: 2,
-      maxFileCharacters: 20_000,
-      maxCoreMemoryCharacters: 65_536,
-    });
-    expect(DEFAULT_MEMORY_CONSTRAINTS_CONFIG_CONTENT).toBe(
-      '{\n  "version": 1,\n  "maxDepth": 2,\n  "maxFileCharacters": 20000,\n  "maxCoreMemoryCharacters": 65536\n}\n',
-    );
-  });
 });

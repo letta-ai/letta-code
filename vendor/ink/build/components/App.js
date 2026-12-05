@@ -12,7 +12,6 @@ import StdoutContext from './StdoutContext.js';
 const tab = '\t';
 const shiftTab = '\u001B[Z';
 const escape = '\u001B';
-// Maximum number of event listeners to allow on stdin and internal_eventEmitter.
 const MAX_INPUT_LISTENERS = 20;
 
 export default class App extends PureComponent {
@@ -27,7 +26,6 @@ export default class App extends PureComponent {
         error: undefined,
     };
     rawModeEnabledCount = 0;
-    // Increase max listeners to accommodate multiple useInput hooks across components
     internal_eventEmitter = (() => {
         const emitter = new EventEmitter();
         emitter.setMaxListeners(MAX_INPUT_LISTENERS);
@@ -45,7 +43,6 @@ export default class App extends PureComponent {
     }
     componentDidMount() {
         cliCursor.hide(this.props.stdout);
-        // Increase max listeners on stdin to accommodate multiple useInput hooks
         if (this.props.stdin?.setMaxListeners) {
             this.props.stdin.setMaxListeners(MAX_INPUT_LISTENERS);
         }
@@ -69,7 +66,6 @@ export default class App extends PureComponent {
                 throw new Error('Raw mode is not supported on the stdin provided to Ink.\nRead about how to prevent this error on https://github.com/vadimdemedes/ink/#israwmodesupported');
             }
         }
-        // Increase max listeners on stdin to accommodate multiple useInput hooks
         stdin.setMaxListeners(MAX_INPUT_LISTENERS);
         stdin.setEncoding('utf8');
         if (isEnabled) {
@@ -77,7 +73,6 @@ export default class App extends PureComponent {
                 stdin.ref();
                 stdin.setRawMode(true);
                 stdin.addListener('readable', this.handleReadable);
-                // Enable bracketed paste on this TTY
                 this.props.stdout?.write('\x1B[?2004h');
             }
             this.rawModeEnabledCount++;
@@ -117,7 +112,6 @@ export default class App extends PureComponent {
                     const remainder = buf.slice(offset);
                     let keep = 0;
                     const max = Math.min(remainder.length, START.length - 1);
-                    // Only keep potential START prefixes of length >= 2 (e.g., "\x1B[") to avoid swallowing a bare ESC
                     for (let i = max; i > 1; i--) {
                         if (START.startsWith(remainder.slice(-i))) {
                             keep = i;
@@ -266,10 +260,6 @@ export default class App extends PureComponent {
         if (input === '\x03' && this.props.exitOnCtrlC) {
             this.handleExit();
         }
-        // Disable ESC-based focus clearing to avoid consuming the first Escape
-        // if (input === escape && this.state.activeFocusId) {
-        //     this.setState({ activeFocusId: undefined });
-        // }
         if (this.state.isFocusEnabled && this.state.focusables.length > 0) {
             if (input === tab) {
                 this.focusNext();

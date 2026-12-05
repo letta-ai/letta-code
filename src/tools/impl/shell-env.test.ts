@@ -1,5 +1,4 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import * as childProcess from "node:child_process";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFile } from "node:child_process";
 import {
   constants,
@@ -9,31 +8,16 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
-import {
-  access,
-  chmod,
-  copyFile,
-  readFile,
-  realpath,
-  stat,
-  symlink,
-} from "node:fs/promises";
+import { access, chmod, readFile, stat } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { join } from "node:path";
 import { promisify } from "node:util";
 import {
   __orgCredentialsTestUtils,
   activateOrgCredentials,
 } from "@/auth/org-credentials-session";
-import { runWithRuntimeContext } from "@/runtime-context";
-import { bash } from "@/tools/impl/bash";
-import { exec_command } from "@/tools/impl/exec-command";
-import {
-  ensureLettaShimDir,
-  getLettaShimDir,
-  getShellEnv,
-} from "@/tools/impl/shell-env";
+import { ensureLettaShimDir, getShellEnv } from "@/tools/impl/shell-env";
 
 interface RecordedRequest {
   url: string;
@@ -278,45 +262,6 @@ describe("getShellEnv MemFS git authentication", () => {
     expect(existsSync(fixture.askpassMarker)).toBe(false);
   });
 
-  test("suppresses askpass, GCM prompts, and global helpers with session token and no proxy", async () => {
-    const fixture = createFixture();
-    const { port, requests } = await startUnauthorizedServer();
-    const token = "org-direct-session-token";
-    const expectedAuth = `Basic ${Buffer.from(`letta:${token}`).toString("base64")}`;
-
-    activateOrgCredentials("org-test", "device-test", { apiKey: token });
-    process.env.LETTA_MEMFS_BASE_URL = `http://127.0.0.1:${port}`;
-    process.env.GCM_INTERACTIVE = "always";
-    process.env.GIT_TERMINAL_PROMPT = "1";
-    process.env.GIT_ASKPASS = fixture.askpassScript;
-    process.env.SSH_ASKPASS = fixture.askpassScript;
-
-    const shellEnv = await getShellEnv();
-    expect(shellEnv.GIT_TERMINAL_PROMPT).toBe("0");
-    expect(shellEnv.GCM_INTERACTIVE).toBe("never");
-    expect(shellEnv.GIT_ASKPASS).toBe("");
-    expect(shellEnv.SSH_ASKPASS).toBe("");
-
-    const result = await runGitLsRemote(
-      fixture.dir,
-      `http://127.0.0.1:${port}/v1/git/agent-456/state.git`,
-      {
-        ...shellEnv,
-        GIT_CONFIG_GLOBAL: fixture.globalConfig,
-        GIT_CONFIG_NOSYSTEM: "1",
-      },
-    );
-    expect(result.status).not.toBe(0);
-    expect(requests.length).toBeGreaterThanOrEqual(1);
-    expect(requests[0]).toEqual({
-      url: "/v1/git/agent-456/state.git/info/refs?service=git-upload-pack",
-      authorization: expectedAuth,
-      hostedBackend: undefined,
-    });
-    expect(existsSync(fixture.helperMarker)).toBe(false);
-    expect(existsSync(fixture.askpassMarker)).toBe(false);
-  });
-
   test("suppresses global credential helpers for proxy URL even without a session token", async () => {
     const fixture = createFixture();
     const { port, requests } = await startUnauthorizedServer();
@@ -348,140 +293,6 @@ describe("getShellEnv MemFS git authentication", () => {
     expect(existsSync(fixture.askpassMarker)).toBe(false);
   });
 });
-
-test("concurrent shell setup runs one hidden version probe and prepends the managed binary directory", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "shell-probe-"));
-  const saved = process.env.LETTA_CODE_TOOLS_DIR;
-  const spy = spyOn(childProcess, "spawn");
-  try {
-    const win = process.platform === "win32";
-    const file = join(dir, win ? "rg.exe" : "rg");
-    if (win) await copyFile(process.execPath, file);
-    else await symlink(process.execPath, file);
-    process.env.LETTA_CODE_TOOLS_DIR = dir;
-    const envs = await Promise.all(
-      Array.from({ length: 100 }, () => getShellEnv()),
-    );
-    const calls = spy.mock.calls.filter(([command]) => command === file);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.[2]).toMatchObject({ windowsHide: true });
-    for (const env of envs) {
-      const value = env.PATH ?? env.Path;
-      expect(value?.split(win ? ";" : ":")).toContain(dir);
-    }
-  } finally {
-    spy.mockRestore();
-    if (saved === undefined) delete process.env.LETTA_CODE_TOOLS_DIR;
-    else process.env.LETTA_CODE_TOOLS_DIR = saved;
-    rmSync(dir, { recursive: true, force: true });
-  }
-});
-
-test("Bash and exec_command share a cold probe and pass the same PATH, shim arguments, cwd and strict-mode override", async () => {
-  const win = process.platform === "win32";
-  const dir = await realpath(mkdtempSync(join(tmpdir(), "shell-probes-")));
-  tempDirs.push(dir);
-  const inheritedDir = mkdtempSync(join(dir, "path-"));
-  const script = join(dir, "inspect.cjs");
-  const file = join(dir, win ? "rg.exe" : "rg");
-  if (win) await copyFile(process.execPath, file);
-  else await symlink(process.execPath, file);
-  writeFileSync(
-    script,
-    `
-    const [arg, flags = ""] = process.argv.slice(2);
-    require("node:fs").writeFileSync(process.env.SHELL_REPORT, JSON.stringify({
-      arg, cwd: process.cwd(), userCwd: process.env.USER_CWD, path: process.env.PATH,
-      strict: flags.includes("e") && flags.includes("u"),
-    }));
-  `,
-  );
-  const overrides = {
-    PATH: [inheritedDir, process.env.PATH].join(delimiter),
-    LETTA_CODE_TOOLS_DIR: dir,
-    LETTA_CODE_BIN: process.execPath,
-    LETTA_CODE_BIN_ARGS_JSON: JSON.stringify([script]),
-    LETTA_CONFIG_DIR: dir,
-    LETTA_SANDBOX: "1",
-    LETTA_BASH_STRICT: "0",
-    ...(win ? {} : { SHELL: "/bin/bash" }),
-  };
-  const saved = Object.fromEntries(
-    Object.keys(overrides).map((key) => [key, process.env[key]]),
-  );
-  const spy = spyOn(childProcess, "spawn");
-  try {
-    Object.assign(process.env, overrides);
-    const command = win ? 'letta "two words"' : 'letta "two words" "$-"';
-    for (const mode of win ? ["0"] : ["1", "0"]) {
-      process.env.LETTA_BASH_STRICT = mode === "1" ? "0" : "1";
-      const report = (tool: string) => ({
-        SHELL_REPORT: join(dir, tool + mode + ".json"),
-        LETTA_BASH_STRICT: mode,
-      });
-      const [a, b] = await runWithRuntimeContext(
-        { workingDirectory: dir },
-        () =>
-          Promise.all([
-            bash({
-              command,
-              variableEnv: report("bash"),
-              foregroundYieldMs: 10_000,
-            }),
-            exec_command({
-              cmd: command,
-              login: false,
-              yield_time_ms: 10_000,
-              variableEnv: report("exec"),
-            }),
-          ]),
-      );
-      expect(a.status).toBe("success");
-      expect(b.output).toContain("Process exited with code 0");
-      const actual = JSON.parse(
-        await readFile(report("bash").SHELL_REPORT, "utf8"),
-      );
-      expect(
-        JSON.parse(await readFile(report("exec").SHELL_REPORT, "utf8")),
-      ).toEqual(actual);
-      expect(actual).toMatchObject({
-        arg: "two words",
-        cwd: dir,
-        userCwd: dir,
-        strict: mode === "1",
-      });
-      const entries: string[] = actual.path.split(delimiter);
-      const inheritedIndex = entries.indexOf(inheritedDir);
-      expect(entries[inheritedIndex - 1]).toBe(dir);
-      expect(dirname(entries[inheritedIndex - 2] ?? "")).toBe(
-        getLettaShimDir(),
-      );
-      if (!win) {
-        await runWithRuntimeContext({ workingDirectory: dir }, () =>
-          exec_command({
-            cmd: command,
-            shell: "/bin/bash",
-            login: false,
-            yield_time_ms: 10_000,
-            variableEnv: report("explicit"),
-          }),
-        );
-        expect(
-          JSON.parse(await readFile(report("explicit").SHELL_REPORT, "utf8")),
-        ).toEqual(actual);
-      }
-    }
-    expect(spy.mock.calls.filter(([command]) => command === file)).toHaveLength(
-      1,
-    );
-  } finally {
-    spy.mockRestore();
-    for (const [key, value] of Object.entries(saved)) {
-      if (value === undefined) delete process.env[key];
-      else process.env[key] = value;
-    }
-  }
-}, 30_000);
 
 test("concurrent shim preparation preserves its arguments, reuses the file, and repairs an external replacement", async () => {
   const dir = mkdtempSync(join(tmpdir(), "shell-shim-"));

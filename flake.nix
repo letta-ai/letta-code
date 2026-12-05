@@ -82,7 +82,7 @@
               --prefix PATH : ${lib.makeBinPath [ pkgs.git pkgs.ripgrep ]}
             )
             ${lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
-              makeWrapperArgs+=(--prefix LD_LIBRARY_PATH : ${pkgs.stdenv.cc.cc.lib}/lib) # libstdc++.so.6 for sharp
+              makeWrapperArgs+=(--prefix LD_LIBRARY_PATH : ${pkgs.stdenv.cc.cc.lib}/lib)
             ''}
             makeWrapper ${pkgs.bun}/bin/bun "$out/bin/letta" "''${makeWrapperArgs[@]}"
 

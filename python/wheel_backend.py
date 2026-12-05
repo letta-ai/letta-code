@@ -1,8 +1,3 @@
-"""Wheel-only backend. Run scripts/build-pypi.py to stage the native payload first.
-
-There is deliberately no sdist: installing must never compile or fetch Node/npm.
-The launcher is Python ABI independent, but its payload is platform specific.
-"""
 
 import base64
 import csv

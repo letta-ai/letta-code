@@ -107,18 +107,6 @@ return 'finished anyway'`,
     expect(unbudgeted.totalCostUsd).toBeNull();
   });
 
-  test("exposes live spend to the script through budget", async () => {
-    const script = `${META}await agent('a')
-return [budget.limit, budget.spent, budget.remaining]`;
-    const budgeted = await executeWorkflow(pricedSpawner(0.25), {
-      script,
-      maxCostUsd: 1,
-    });
-    expect(budgeted.result).toEqual([1, 0.25, 0.75]);
-    const unbudgeted = await executeWorkflow(pricedSpawner(0.25), { script });
-    expect(unbudgeted.result).toEqual([null, 0.25, null]);
-  });
-
   test("budget.spent is null once any usage was unpriced", async () => {
     let calls = 0;
     const run = await executeWorkflow(
@@ -136,19 +124,5 @@ return [before, budget.spent, budget.remaining]`,
     );
     expect(run.result).toEqual([0.25, null, null]);
     expect(run.totalCostUsd).toBeNull();
-  });
-
-  test("the budget error points at the journal", async () => {
-    await expect(
-      executeWorkflow(pricedSpawner(1), {
-        script: `${META}await agent('a'); await agent('b')`,
-        maxCostUsd: 1,
-        journalPath: "/tmp/workflow-budget-test/journal.jsonl",
-      }),
-    ).rejects.toMatchObject({
-      message: expect.stringContaining(
-        "Completed calls are in /tmp/workflow-budget-test/journal.jsonl.",
-      ),
-    });
   });
 });

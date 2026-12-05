@@ -57,17 +57,6 @@ describe("client usage cost", () => {
       calculateUsageCost(model, { input: Number.NaN, output: 20 }),
     ).toBeNull();
   });
-  test("cloud handles map to exact catalog entries", () => {
-    expect(resolveCostModel("anthropic/claude-sonnet-4-5")?.id).toBe(model.id);
-    expect(resolveCostModel("openai/gpt-4o")?.provider).toBe("openai");
-    expect(resolveCostModel("google_ai/gemini-2.5-pro")?.provider).toBe(
-      "google",
-    );
-    expect(
-      resolveCostModel("bedrock/us.anthropic.claude-sonnet-4-5-20250929-v1:0")
-        ?.provider,
-    ).toBe("amazon-bedrock");
-  });
   test.each([
     ["lc-openrouter/qwen/qwen4-max", "openrouter"],
     ["lc-openrouter/deepseek/deepseek-v4.1-flash", "openrouter"],

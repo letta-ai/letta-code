@@ -12,7 +12,6 @@ export interface NativeSessionOwner {
   cloudSkillRepositories?: string[];
   cwd?: string;
   model?: string;
-  /** The Agent task description the session was launched for. */
   description?: string;
 }
 

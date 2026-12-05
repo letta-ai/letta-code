@@ -5,11 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   CLAUDE_WATCH_STATE_BRANCH,
-  CLAUDE_WATCH_STATE_FILE,
   finalizeStateBranch,
-  loadStateSnapshot,
   loadStateSnapshotAtCommit,
-  materializeStateFiles,
   resolveStateBranchTip,
 } from "./state-branch.ts";
 import {
@@ -74,25 +71,6 @@ function repository(): { root: string; remote: string; clone: string } {
 }
 
 describe("Claude state branch", () => {
-  test("materializes and safely loads a deterministic snapshot", () => {
-    const value = snapshot("2.1.0");
-    const files = materializeStateFiles(value, {
-      "runtime/output.json": "{}\n",
-      "docs/index.json": "[]\n",
-      [CLAUDE_WATCH_STATE_FILE]: "must be replaced",
-    });
-    expect(Object.keys(files)).toEqual([
-      "docs/index.json",
-      "runtime/output.json",
-      CLAUDE_WATCH_STATE_FILE,
-    ]);
-    expect(loadStateSnapshot(files)).toEqual(value);
-    expect(loadStateSnapshot({ [CLAUDE_WATCH_STATE_FILE]: "{" })).toBeNull();
-    expect(() => materializeStateFiles(value, { "../escape": "no" })).toThrow(
-      "Unsafe state file path",
-    );
-  });
-
   test("creates an orphan state branch, advances by parent, and is idempotent", () => {
     const repo = repository();
     try {

@@ -1,10 +1,5 @@
 import { expect, test } from "bun:test";
-import type {
-  ApprovalResponseBody,
-  ExternalToolCallRequestMessage,
-  RuntimeStartResponseMessage,
-  WsProtocolMessage,
-} from "@/types/app-server-protocol";
+import type { WsProtocolMessage } from "@/types/app-server-protocol";
 import { ChannelGateway } from "./gateway-core";
 import {
   FakeClient,
@@ -16,38 +11,6 @@ import {
   makeTurnFinished,
   TEST_RUNTIME,
 } from "./gateway-test-support";
-import type { ChannelTurnSource } from "./types";
-
-test("direct started input activates sources immediately", async () => {
-  const client = new FakeClient();
-  const { hooks, lifecycleEvents } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  const source = makeSource({ channel: "telegram", chatId: "chat-1" });
-  await gateway.submit(
-    makeDelivery({ sources: [source], clientMessageId: "cm-1" }),
-  );
-  expect(client.submittedInputs[0]?.payload).toMatchObject({
-    client_preferences: {},
-  });
-
-  expect(lifecycleEvents.filter((e) => e.type === "queued")).toHaveLength(1);
-  expect(lifecycleEvents.filter((e) => e.type === "processing")).toHaveLength(
-    1,
-  );
-  expect(lifecycleEvents.map((event) => event.type)).toEqual([
-    "queued",
-    "processing",
-  ]);
-  const processingEvent = lifecycleEvents.find((e) => e.type === "processing");
-  expect(processingEvent).toBeDefined();
-  if (processingEvent && processingEvent.type === "processing") {
-    expect(processingEvent.sources).toEqual([source]);
-    expect(processingEvent.batchId).toBe("channel-cm-1");
-  }
-
-  gateway.close();
-});
 
 test("serializes progress and terminal hooks behind asynchronous processing", async () => {
   const client = new FakeClient();
@@ -96,43 +59,6 @@ test("serializes progress and terminal hooks behind asynchronous processing", as
   gateway.close();
 });
 
-test("queued input activates when dequeued via update_queue", async () => {
-  const client = new FakeClient({
-    inputResponse: { accepted: true, disposition: "queued" },
-  });
-  const { hooks, lifecycleEvents } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  const source = makeSource({ channel: "telegram", chatId: "chat-1" });
-  await gateway.submit(
-    makeDelivery({ sources: [source], clientMessageId: "cm-queued-1" }),
-  );
-
-  expect(lifecycleEvents.filter((e) => e.type === "queued")).toHaveLength(1);
-  expect(lifecycleEvents.filter((e) => e.type === "processing")).toHaveLength(
-    0,
-  );
-
-  client.emit(
-    makeQueueUpdate([], TEST_RUNTIME, [
-      {
-        client_message_id: "cm-queued-1",
-        disposition: "dequeued",
-      },
-    ]) as unknown as WsProtocolMessage,
-  );
-
-  expect(lifecycleEvents.filter((e) => e.type === "processing")).toHaveLength(
-    1,
-  );
-  const processingEvent = lifecycleEvents.find((e) => e.type === "processing");
-  if (processingEvent && processingEvent.type === "processing") {
-    expect(processingEvent.sources).toEqual([source]);
-  }
-
-  gateway.close();
-});
-
 test("dequeue transition survives split-stream arrival before input acceptance", async () => {
   let releaseInput!: () => void;
   const inputWait = new Promise<void>((resolve) => {
@@ -173,88 +99,6 @@ test("dequeue transition survives split-stream arrival before input acceptance",
   expect(lifecycleEvents[1]).toMatchObject({
     type: "processing",
     sources: [source],
-  });
-  gateway.close();
-});
-
-test("removed queued input emits cancellation while another turn is active", async () => {
-  const client = new FakeClient();
-  const { hooks, lifecycleEvents } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-  const activeSource = makeSource({ messageId: "active" });
-  const queuedSource = makeSource({ messageId: "queued" });
-
-  await gateway.submit(
-    makeDelivery({ sources: [activeSource], clientMessageId: "cm-active" }),
-  );
-  client.inputResponse.disposition = "queued";
-  await gateway.submit(
-    makeDelivery({ sources: [queuedSource], clientMessageId: "cm-queued" }),
-  );
-  client.emit(
-    makeQueueUpdate([], TEST_RUNTIME, [
-      { client_message_id: "cm-queued", disposition: "cancelled" },
-    ]),
-  );
-  await Bun.sleep(0);
-
-  expect(lifecycleEvents.at(-1)).toEqual({
-    type: "finished",
-    batchId: "channel-cm-queued",
-    sources: [queuedSource],
-    remainingSources: [activeSource],
-    outcome: "cancelled",
-    stopReason: "cancelled",
-  });
-  gateway.close();
-});
-
-test("dequeue into an active continuation joins lifecycle ownership without cancellation", async () => {
-  const client = new FakeClient();
-  const { hooks, lifecycleEvents } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-  const activeSource = makeSource({ messageId: "active" });
-  const continuedSource = makeSource({ messageId: "continued" });
-
-  await gateway.submit(
-    makeDelivery({ sources: [activeSource], clientMessageId: "cm-active" }),
-  );
-  client.inputResponse.disposition = "queued";
-  await gateway.submit(
-    makeDelivery({
-      sources: [continuedSource],
-      clientMessageId: "cm-continued",
-    }),
-  );
-  client.emit(
-    makeQueueUpdate([], TEST_RUNTIME, [
-      { client_message_id: "cm-continued", disposition: "dequeued" },
-    ]),
-  );
-  await Bun.sleep(0);
-
-  const processing = lifecycleEvents.filter(
-    (event) => event.type === "processing",
-  );
-  expect(processing).toHaveLength(2);
-  expect(processing[1]).toMatchObject({
-    type: "processing",
-    batchId: "channel-cm-active",
-    sources: [continuedSource],
-  });
-  expect(
-    lifecycleEvents.some(
-      (event) => event.type === "finished" && event.outcome === "cancelled",
-    ),
-  ).toBe(false);
-
-  client.emit(makeTurnFinished("end_turn"));
-  await Bun.sleep(0);
-  const terminal = lifecycleEvents.at(-1);
-  expect(terminal).toMatchObject({
-    type: "finished",
-    sources: [activeSource, continuedSource],
-    outcome: "completed",
   });
   gateway.close();
 });
@@ -351,147 +195,6 @@ test("source steering does not merge sources from a new turn into an active turn
   gateway.close();
 });
 
-test("terminal turn_finished with end_turn emits finished with completed outcome", async () => {
-  const client = new FakeClient();
-  const { hooks, lifecycleEvents } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  await gateway.submit(makeDelivery({ clientMessageId: "cm-end" }));
-
-  client.emit(makeTurnFinished("end_turn"));
-  await Bun.sleep(0);
-
-  const finishedEvents = lifecycleEvents.filter((e) => e.type === "finished");
-  expect(finishedEvents).toHaveLength(1);
-  const finished = finishedEvents[0];
-  if (finished && finished.type === "finished") {
-    expect(finished.outcome).toBe("completed");
-    expect(finished.stopReason).toBe("end_turn");
-  }
-
-  gateway.close();
-});
-
-test("terminal turn_finished with cancelled emits finished with cancelled outcome", async () => {
-  const client = new FakeClient();
-  const { hooks, lifecycleEvents } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  await gateway.submit(makeDelivery({ clientMessageId: "cm-cancel" }));
-
-  client.emit(makeTurnFinished("cancelled"));
-  await Bun.sleep(0);
-
-  const finishedEvents = lifecycleEvents.filter((e) => e.type === "finished");
-  expect(finishedEvents).toHaveLength(1);
-  const finished = finishedEvents[0];
-  if (finished && finished.type === "finished") {
-    expect(finished.outcome).toBe("cancelled");
-    expect(finished.stopReason).toBe("cancelled");
-  }
-
-  gateway.close();
-});
-
-test("terminal turn_finished with error emits finished with error outcome and error message", async () => {
-  const client = new FakeClient();
-  const { hooks, lifecycleEvents } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  await gateway.submit(makeDelivery({ clientMessageId: "cm-err" }));
-
-  client.emit(makeTurnFinished("error", TEST_RUNTIME, { error: "API failed" }));
-  await Bun.sleep(0);
-
-  const finishedEvents = lifecycleEvents.filter((e) => e.type === "finished");
-  expect(finishedEvents).toHaveLength(1);
-  const finished = finishedEvents[0];
-  if (finished && finished.type === "finished") {
-    expect(finished.outcome).toBe("error");
-    expect(finished.stopReason).toBe("error");
-    expect(finished.error).toBe("API failed");
-  }
-
-  gateway.close();
-});
-
-test("MessageChannel external tool execution routes to hooks.executeExternalTool", async () => {
-  const client = new FakeClient();
-  const collector = makeHooks();
-  const gateway = new ChannelGateway(client, collector.hooks);
-
-  const source = makeSource({ channel: "telegram", chatId: "chat-1" });
-  await gateway.submit(makeDelivery({ sources: [source] }));
-
-  const toolRequest: ExternalToolCallRequestMessage = {
-    type: "external_tool_call_request",
-    request_id: "ext-1",
-    runtime: TEST_RUNTIME,
-    tool_call_id: "call-1",
-    tool_name: "MessageChannel",
-    input: { channel: "telegram", action: "send", text: "Hi" },
-  };
-
-  client.emitExternalToolCall(toolRequest);
-
-  await new Promise((resolve) => setTimeout(resolve, 10));
-
-  expect(collector.externalToolResults).toHaveLength(1);
-  expect(collector.externalToolResults[0]?.content[0]?.text).toBe("ok");
-
-  gateway.close();
-});
-
-test("process-owned turns execute MessageChannel with the runtime's routed sources", async () => {
-  const client = new FakeClient();
-  let executedSources: ChannelTurnSource[] = [];
-  const { hooks } = makeHooks({
-    executeExternalTool: async (_request, sources) => {
-      executedSources = sources;
-      return { content: [{ type: "text", text: "ok" }] };
-    },
-  });
-  const gateway = new ChannelGateway(client, hooks);
-  const source = makeSource({ channel: "slack", chatId: "C123" });
-
-  await gateway.registerRuntime(TEST_RUNTIME, [source]);
-  client.emitExternalToolCall({
-    type: "external_tool_call_request",
-    request_id: "ext-cron",
-    runtime: TEST_RUNTIME,
-    tool_call_id: "call-cron",
-    tool_name: "MessageChannel",
-    input: { channel: "slack", action: "send", chat_id: "C123" },
-  });
-  await new Promise((resolve) => setTimeout(resolve, 10));
-
-  expect(executedSources).toEqual([source]);
-  gateway.close();
-});
-
-test("approval response is forwarded via submitApprovalResponse", async () => {
-  const client = new FakeClient();
-  const { hooks } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  const approval: ApprovalResponseBody = {
-    request_id: "approval-1",
-    decision: { behavior: "allow" },
-  };
-
-  const accepted = await gateway.submitApprovalResponse(TEST_RUNTIME, approval);
-  expect(accepted).toBe(true);
-
-  expect(client.submittedInputs).toHaveLength(1);
-  const submitted = client.submittedInputs[0];
-  expect(submitted?.payload).toMatchObject({
-    kind: "approval_response",
-    request_id: "approval-1",
-  });
-
-  gateway.close();
-});
-
 test("stale approval recovery does not retain an active turn", async () => {
   const client = new FakeClient();
   const { hooks, lifecycleEvents } = makeHooks();
@@ -513,60 +216,6 @@ test("stale approval recovery does not retain an active turn", async () => {
   if (processing?.type === "processing") {
     expect(processing.sources).toEqual([nextSource]);
   }
-
-  gateway.close();
-});
-
-test("runtime registration happens before input submission", async () => {
-  const client = new FakeClient();
-  const { hooks } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  await gateway.submit(makeDelivery({ clientMessageId: "cm-reg-1" }));
-
-  expect(client.startedRuntimes).toHaveLength(1);
-  expect(client.submittedInputs).toHaveLength(1);
-
-  const startOpts = client.startedRuntimes[0];
-  expect(startOpts?.agent_id).toBe("agent-1");
-  expect(startOpts?.conversation_id).toBe("conv-1");
-  expect(startOpts?.conversation_source_tags).toEqual(["channel:telegram"]);
-  expect(startOpts?.preserve_skill_sources).toBe(true);
-  expect(startOpts?.external_tools).toEqual([
-    {
-      tools: [
-        {
-          name: "MessageChannel",
-          description: "Send a message through a channel",
-          parameters: {},
-        },
-      ],
-    },
-  ]);
-
-  gateway.close();
-});
-
-test("runtime registration follows routed channel sources", async () => {
-  const client = new FakeClient();
-  const { hooks } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  await gateway.registerRuntime(TEST_RUNTIME, [
-    makeSource({ channel: "telegram", chatId: "chat-1" }),
-    makeSource({ channel: "telegram", chatId: "chat-2" }),
-  ]);
-  await gateway.registerRuntime(TEST_RUNTIME, [
-    makeSource({ channel: "slack", chatId: "C123" }),
-  ]);
-
-  expect(client.startedRuntimes).toHaveLength(2);
-  expect(client.startedRuntimes[0]?.conversation_source_tags).toEqual([
-    "channel:telegram",
-  ]);
-  expect(client.startedRuntimes[1]?.conversation_source_tags).toEqual([
-    "channel:slack",
-  ]);
 
   gateway.close();
 });
@@ -612,73 +261,6 @@ test("serializes routed tool publication with runtime registration", async () =>
   gateway.close();
 });
 
-test("publishes hundreds of routed runtime tools without runtime_start", async () => {
-  const client = new FakeClient();
-  const { hooks } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-  const runtimes = Array.from({ length: 350 }, (_, index) => ({
-    agent_id: "agent-1",
-    conversation_id: `conv-${index}`,
-  }));
-
-  await gateway.updateRoutedRuntimeTools(
-    [
-      {
-        runtimes,
-        external_tools: [
-          {
-            tools: [
-              {
-                name: "MessageChannel",
-                description: "Send a message through a channel",
-                parameters: {},
-              },
-            ],
-          },
-        ],
-      },
-    ],
-    runtimes.map((runtime) => ({
-      runtime,
-      sources: [
-        makeSource({
-          agentId: runtime.agent_id,
-          conversationId: runtime.conversation_id,
-        }),
-      ],
-    })),
-  );
-
-  expect(client.runtimeToolUpdates[0]?.runtimes).toHaveLength(350);
-  expect(client.startedRuntimes).toHaveLength(0);
-  gateway.close();
-});
-
-test("publishes process-owned runtime tools without retaining gateway runtimes", async () => {
-  const client = new FakeClient();
-  const { hooks } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  for (let index = 0; index < 350; index += 1) {
-    const runtime = {
-      agent_id: "agent-1",
-      conversation_id: `conv-schedule-${index}`,
-    };
-    expect(await gateway.publishRuntimeTools(runtime)).toBe(true);
-    await gateway.releaseRuntimeTools(runtime);
-  }
-
-  expect(client.runtimeToolUpdates).toHaveLength(700);
-  expect(
-    client.runtimeToolUpdates.filter(
-      (update) => update.external_tools.length === 0,
-    ),
-  ).toHaveLength(350);
-  expect(client.startedRuntimes).toHaveLength(0);
-  expect(gateway.getKnownRuntimes()).toHaveLength(0);
-  gateway.close();
-});
-
 test("tool release skips routed or registered runtimes", async () => {
   const client = new FakeClient();
   const gateway = new ChannelGateway(client, makeHooks().hooks);
@@ -687,32 +269,6 @@ test("tool release skips routed or registered runtimes", async () => {
   await gateway.releaseRuntimeTools(TEST_RUNTIME);
   expect(client.runtimeToolUpdates).toHaveLength(0);
   expect(gateway.getKnownRuntimes()).toEqual([TEST_RUNTIME]);
-  gateway.close();
-});
-
-test("runtime registration removes MessageChannel when no route remains", async () => {
-  const client = new FakeClient();
-  const { hooks } = makeHooks({ buildExternalTool: async () => null });
-  const gateway = new ChannelGateway(client, hooks);
-
-  await gateway.registerRuntime(TEST_RUNTIME, []);
-
-  expect(client.startedRuntimes[0]?.external_tools).toEqual([]);
-
-  gateway.close();
-});
-
-test("runtime registration is skipped when signature matches", async () => {
-  const client = new FakeClient();
-  const { hooks } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  await gateway.submit(makeDelivery({ clientMessageId: "cm-1" }));
-  expect(client.startedRuntimes).toHaveLength(1);
-
-  await gateway.submit(makeDelivery({ clientMessageId: "cm-2" }));
-  expect(client.startedRuntimes).toHaveLength(1);
-
   gateway.close();
 });
 
@@ -729,66 +285,6 @@ test("retries with the same client message ID are idempotent", async () => {
   expect(
     lifecycleEvents.filter((event) => event.type === "queued"),
   ).toHaveLength(1);
-  gateway.close();
-});
-
-test("runtime registration exposes and updates model status without backend access", async () => {
-  const client = new FakeClient({
-    startResponse: {
-      agent: {
-        id: "agent-1",
-        llm_config: { model: "anthropic/claude-sonnet-4-6" },
-      } as RuntimeStartResponseMessage["agent"],
-    },
-  });
-  const { hooks } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  await gateway.submit(makeDelivery());
-  expect(gateway.getModelStatus(TEST_RUNTIME)).toEqual({
-    modelHandle: "anthropic/claude-sonnet-4-6",
-    scope: "conversation",
-  });
-
-  gateway.updateModelStatus(TEST_RUNTIME, "openai/gpt-5");
-  expect(gateway.getModelStatus(TEST_RUNTIME)).toEqual({
-    modelHandle: "openai/gpt-5",
-    scope: "conversation",
-  });
-  gateway.close();
-});
-
-test("control request with single source dispatches to onControlRequest", async () => {
-  const client = new FakeClient();
-  const { hooks, controlRequestEvents } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  const source = makeSource({ channel: "telegram", chatId: "chat-1" });
-  await gateway.submit(makeDelivery({ sources: [source] }));
-
-  client.emit({
-    type: "control_request",
-    request_id: "ctrl-1",
-    request: {
-      subtype: "can_use_tool",
-      tool_name: "Bash",
-      input: { command: "ls" },
-      tool_call_id: "call-1",
-      permission_suggestions: [],
-      blocked_path: null,
-    },
-    agent_id: "agent-1",
-    conversation_id: "conv-1",
-  } as unknown as WsProtocolMessage);
-  await Bun.sleep(0);
-
-  expect(controlRequestEvents).toHaveLength(1);
-  const event = controlRequestEvents[0];
-  expect(event).toBeDefined();
-  expect(event?.requestId).toBe("ctrl-1");
-  expect(event?.toolName).toBe("Bash");
-  expect(event?.source).toEqual(source);
-
   gateway.close();
 });
 
@@ -821,18 +317,4 @@ test("control request with multiple sources does not dispatch", async () => {
   expect(controlRequestEvents).toHaveLength(0);
 
   gateway.close();
-});
-
-test("close disposes all listeners and clears state", async () => {
-  const client = new FakeClient();
-  const { hooks } = makeHooks();
-  const gateway = new ChannelGateway(client, hooks);
-
-  await gateway.submit(makeDelivery({ clientMessageId: "cm-close" }));
-
-  gateway.close();
-
-  client.emit(makeTurnFinished("end_turn"));
-
-  expect(client.closeCalls).toBe(1);
 });

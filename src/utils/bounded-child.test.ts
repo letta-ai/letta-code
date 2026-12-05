@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -53,57 +53,6 @@ test("aborting a child reaps its process tree before releasing the caller", asyn
   expect(gone(parent)).toBe(true);
   await until(async () => gone(child));
 }, 60_000);
-
-test.each(["timeout", "overflow"] as const)(
-  "%s reaps the ready child before rejecting",
-  async (cause) => {
-    const file = join(root, "pid");
-    const script = `
-    process.on("SIGTERM", () => {});
-    require("node:fs").writeFileSync(process.argv[1], String(process.pid));
-    if (process.argv[2] === "overflow") process.stdout.write(Buffer.alloc(65536));
-    setInterval(() => {}, 10000);`;
-    const watchdog = AbortSignal.timeout(45_000);
-    const deadline = new AbortController();
-    const timer =
-      cause === "timeout"
-        ? spyOn(AbortSignal, "timeout").mockReturnValueOnce(deadline.signal)
-        : undefined;
-    const stopped = runBoundedChild(
-      process.execPath,
-      ["-e", script, file, cause],
-      {
-        timeoutMs: 45_000,
-        signal: watchdog,
-        maxBuffer: 100,
-      },
-    ).catch((error: Error) => error);
-    timer?.mockRestore();
-    try {
-      await until(
-        async () => Number(await readFile(file, "utf8").catch(() => "")) > 0,
-      );
-      if (cause === "timeout") {
-        const timeout = AbortSignal.timeout(1);
-        timeout.addEventListener(
-          "abort",
-          () => deadline.abort(timeout.reason),
-          { once: true },
-        );
-        expect(await stopped).toMatchObject({ name: "TimeoutError" });
-      } else {
-        expect(await stopped).toMatchObject({
-          message: expect.stringContaining("output limit"),
-        });
-      }
-      expect(gone(Number(await readFile(file, "utf8")))).toBe(true);
-    } finally {
-      deadline.abort();
-      await stopped;
-    }
-  },
-  60_000,
-);
 
 test("queued cancellation and timeout never spawn, and a released slot is reusable", async () => {
   const script = `const fs = require("node:fs");

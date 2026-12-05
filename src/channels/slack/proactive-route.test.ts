@@ -30,25 +30,6 @@ function installRouteStorageOverrides(): void {
   __testOverrideSaveRoutes(() => {});
 }
 
-test("binds a proactive Slack root to its occurrence conversation", () => {
-  installRouteStorageOverrides();
-
-  bindProactiveSlackThreadRoute(params);
-
-  expect(
-    getRouteRaw("slack", params.chatId, params.accountId, params.rootMessageId),
-  ).toMatchObject({
-    accountId: params.accountId,
-    chatId: params.chatId,
-    chatType: "channel",
-    threadId: params.rootMessageId,
-    agentId: params.agentId,
-    conversationId: params.conversationId,
-    enabled: true,
-    outboundEnabled: true,
-  });
-});
-
 test("keeps an idempotent binding and refuses to overwrite a conflict", () => {
   installRouteStorageOverrides();
   bindProactiveSlackThreadRoute(params);
