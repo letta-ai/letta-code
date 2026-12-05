@@ -195,7 +195,7 @@ For long-running processes such as dev servers or watch builds, Claude can set `
 
 A command that a [foreground subagent](https://code.claude.com/docs/en/sub-agents.md#run-subagents-in-foreground-or-background) started stops when that subagent's run ends, whether it finished, failed, or was interrupted. A command that the main conversation or a background subagent started keeps running after a final response, until it exits, is stopped, or reaches its [time limit](#time-limit-for-background-commands).
 
-While a command that the main conversation started is still running, a run in non-interactive mode with the `-p` flag [stays open after its result](https://code.claude.com/docs/en/headless.md#background-tasks-at-exit) until that command exits or reaches its time limit. A command that a background subagent started is stopped when the run exits.
+When you run Claude Code in non-interactive mode with the `-p` flag, it [can wait after the result](https://code.claude.com/docs/en/headless.md#background-tasks-at-exit) for a command that the main conversation started. When that `-p` run exits, Claude Code stops the commands that a background subagent started.
 
 #### Time limit for background commands
 

@@ -160,7 +160,7 @@ async def main():
     async for message in query(
         prompt="Review utils.py for bugs that would cause crashes. Fix any issues you find.",
         options=ClaudeAgentOptions(
-            allowed_tools=["Read", "Edit", "Glob"],  # Auto-approve these tools
+            allowed_tools=["Read", "Glob"],  # Auto-approve these tools
             permission_mode="acceptEdits",  # Auto-approve file edits
         ),
     ):
@@ -185,7 +185,7 @@ import { query } from "@anthropic-ai/claude-agent-sdk";
 for await (const message of query({
   prompt: "Review utils.py for bugs that would cause crashes. Fix any issues you find.",
   options: {
-    allowedTools: ["Read", "Edit", "Glob"], // Auto-approve these tools
+    allowedTools: ["Read", "Glob"], // Auto-approve these tools
     permissionMode: "acceptEdits" // Auto-approve file edits
   }
 })) {
@@ -210,7 +210,7 @@ This code has three main parts:
 
 2. **`prompt`**: what you want Claude to do. Claude figures out which tools to use based on the task.
 
-3. **`options`**: configuration for the agent. This example uses `allowedTools` to pre-approve `Read`, `Edit`, and `Glob`, and `permissionMode: "acceptEdits"` to auto-approve file changes. Other options include `systemPrompt`, `mcpServers`, and more. See all options for [Python](https://code.claude.com/docs/en/agent-sdk/python.md#claudeagentoptions) or [TypeScript](https://code.claude.com/docs/en/agent-sdk/typescript.md#options).
+3. **`options`**: configuration for the agent. This example uses `allowedTools` to pre-approve `Read` and `Glob`, and `permissionMode: "acceptEdits"` to auto-approve file changes. Other options include `systemPrompt`, `mcpServers`, and more. See all options for [Python](https://code.claude.com/docs/en/agent-sdk/python.md#claudeagentoptions) or [TypeScript](https://code.claude.com/docs/en/agent-sdk/typescript.md#options).
 
 The `async for` loop keeps running as Claude thinks, calls tools, observes results, and decides what to do next. Each iteration yields a message: Claude's reasoning, a tool call, a tool result, or the final outcome. The SDK handles the orchestration, tool execution, context management, and retries, so you consume the stream. The loop ends when Claude finishes the task or hits an error.
 
@@ -276,14 +276,14 @@ You can modify your agent's behavior by changing the options. Here are a few exa
 
 ```python Python theme={null}
 options = ClaudeAgentOptions(
-    allowed_tools=["Read", "Edit", "Glob", "WebSearch"], permission_mode="acceptEdits"
+    allowed_tools=["Read", "Glob", "WebSearch"], permission_mode="acceptEdits"
 )
 ```
 
 ```typescript TypeScript hidelines={1,-1} theme={null}
 const _ = {
   options: {
-    allowedTools: ["Read", "Edit", "Glob", "WebSearch"],
+    allowedTools: ["Read", "Glob", "WebSearch"],
     permissionMode: "acceptEdits"
   }
 };
@@ -293,7 +293,7 @@ const _ = {
 
 ```python Python theme={null}
 options = ClaudeAgentOptions(
-    allowed_tools=["Read", "Edit", "Glob"],
+    allowed_tools=["Read", "Glob"],
     permission_mode="acceptEdits",
     system_prompt="You are a senior Python developer. Always follow PEP 8 style guidelines.",
 )
@@ -302,7 +302,7 @@ options = ClaudeAgentOptions(
 ```typescript TypeScript hidelines={1,-1} theme={null}
 const _ = {
   options: {
-    allowedTools: ["Read", "Edit", "Glob"],
+    allowedTools: ["Read", "Glob"],
     permissionMode: "acceptEdits",
     systemPrompt: "You are a senior Python developer. Always follow PEP 8 style guidelines."
   }
@@ -313,14 +313,14 @@ const _ = {
 
 ```python Python theme={null}
 options = ClaudeAgentOptions(
-    allowed_tools=["Read", "Edit", "Glob", "Bash"], permission_mode="acceptEdits"
+    allowed_tools=["Read", "Glob", "Bash"], permission_mode="acceptEdits"
 )
 ```
 
 ```typescript TypeScript hidelines={1,-1} theme={null}
 const _ = {
   options: {
-    allowedTools: ["Read", "Edit", "Glob", "Bash"],
+    allowedTools: ["Read", "Glob", "Bash"],
     permissionMode: "acceptEdits"
   }
 };
