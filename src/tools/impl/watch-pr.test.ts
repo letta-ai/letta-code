@@ -18,6 +18,7 @@ import {
 } from "@/utils/message-queue-bridge";
 import { GitHubPullRequestSnapshotPending } from "./github-pull-request-cloud";
 import type { GitHubPullRequestSnapshot } from "./github-pull-request-types";
+import { MONITOR_EVENT_LINE_CHARS } from "./monitor-event-stream";
 import { backgroundProcesses } from "./process_manager";
 import { task_stop } from "./task-stop";
 import { watch_pr } from "./watch-pr";
@@ -80,7 +81,7 @@ afterEach(() => {
 });
 
 describe("WatchPR background lifecycle", () => {
-  test("reports a comment posted between watches in the second initial result", async () => {
+  test("reports comments posted between watches with well-formed truncation", async () => {
     const configDir = mkdtempSync(join(tmpdir(), "watch-pr-resume-"));
     const previousConfigDir = process.env.LETTA_CONFIG_DIR;
     process.env.LETTA_CONFIG_DIR = configDir;
@@ -88,6 +89,12 @@ describe("WatchPR background lifecycle", () => {
       url,
       parentScope: { agentId: "agent-resume", conversationId: "conv-resume" },
     };
+    const body = "Please address this before merging 🧡".padEnd(239, "a");
+    const inlinePrefix = "New inline review comment from @alice on ";
+    const pathPrefix = "src/🧡/".padEnd(
+      MONITOR_EVENT_LINE_CHARS - 1 - inlinePrefix.length,
+      "b",
+    );
     const wait = async (signal: AbortSignal) => {
       await new Promise<void>((_resolve, reject) => {
         signal.addEventListener("abort", () => reject(signal.reason), {
@@ -108,9 +115,26 @@ describe("WatchPR background lifecycle", () => {
               {
                 id: "between-watches",
                 author: "alice",
-                body: "Please address this before merging",
+                body: `${body}🧡tail`,
                 url: "https://github.com/letta-ai/letta-code/pull/42#issuecomment-1",
                 updatedAt: "2",
+              },
+            ],
+            reviewThreads: [
+              {
+                id: "thread",
+                isResolved: false,
+                comments: [
+                  {
+                    id: "inline",
+                    author: "alice",
+                    body: "Please update this file",
+                    path: `${pathPrefix}🧡.ts`,
+                    url: `${url}#discussion_r1`,
+                    updatedAt: "2",
+                    outdated: false,
+                  },
+                ],
               },
             ],
           }),
@@ -120,8 +144,12 @@ describe("WatchPR background lifecycle", () => {
       expect(second.content[0]?.text).toContain(
         "Changes since the previous watch ended",
       );
+      expect(second.content[0]?.text.isWellFormed()).toBe(true);
       expect(second.content[0]?.text).toContain(
-        "New PR comment from @alice: Please address this before merging",
+        `New PR comment from @alice: ${body}…`,
+      );
+      expect(second.content[0]?.text).toContain(
+        `${inlinePrefix}${pathPrefix}...(truncated)`,
       );
     } finally {
       if (previousConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;

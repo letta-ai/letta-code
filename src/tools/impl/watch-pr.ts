@@ -52,8 +52,8 @@ import {
 } from "./monitor";
 import {
   createMonitorEventStream,
-  MONITOR_EVENT_BATCH_CHARS,
-  MONITOR_EVENT_LINE_CHARS,
+  truncateMonitorBatch,
+  truncateMonitorLine,
 } from "./monitor-event-stream";
 import { readResumableMonitor } from "./monitor-resume";
 import { withMonitorState } from "./monitor-state";
@@ -191,15 +191,9 @@ function resumedChanges(
       notifyOn,
     ).events;
     if (!changes.length) return "";
-    let text = changes
-      .map((line) =>
-        line.length > MONITOR_EVENT_LINE_CHARS
-          ? `${line.slice(0, MONITOR_EVENT_LINE_CHARS)}...(truncated)`
-          : line,
-      )
-      .join("\n");
-    if (text.length > MONITOR_EVENT_BATCH_CHARS)
-      text = `${text.slice(0, MONITOR_EVENT_BATCH_CHARS)}\n...(truncated)`;
+    const text = truncateMonitorBatch(
+      changes.map(truncateMonitorLine).join("\n"),
+    );
     return `\n\nChanges since the previous watch ended:\n${text}`;
   } catch {
     return "";

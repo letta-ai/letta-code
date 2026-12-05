@@ -1,7 +1,10 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { APIConnectionError } from "@letta-ai/letta-client/core/error";
+import {
+  APIConnectionError,
+  NotFoundError,
+} from "@letta-ai/letta-client/core/error";
 import type {
   Message,
   Run,
@@ -226,6 +229,11 @@ export interface Backend {
   ): Promise<ReflectionRunReceipt>;
 
   listAgentSecrets?(agentId: string): Promise<AgentSecret[]>;
+  mutateAgentVaultSecret?(
+    agentId: string,
+    key: string,
+    value?: string,
+  ): Promise<boolean>;
 
   createAgent(
     body: AgentCreateBody,
@@ -475,6 +483,27 @@ export class APIBackend implements Backend {
     return client.get<AgentSecret[]>(
       `/v1/agents/${encodeURIComponent(agentId)}/secrets`,
     );
+  }
+
+  async mutateAgentVaultSecret(
+    agentId: string,
+    key: string,
+    value?: string,
+  ): Promise<boolean> {
+    const client = await this.getClient();
+    const path = `/v1/agents/${encodeURIComponent(agentId)}/vault/${encodeURIComponent(key)}`;
+    if (value !== undefined) {
+      await client.put(path, { body: { value } });
+      return true;
+    }
+
+    try {
+      await client.delete(path);
+      return true;
+    } catch (error) {
+      if (error instanceof NotFoundError) return false;
+      throw error;
+    }
   }
 
   async listAgents(body?: AgentListBody) {
