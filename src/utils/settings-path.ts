@@ -39,21 +39,22 @@ export function resolveGlobalStateDir(
   return resolveGlobalConfigDir(env, fallbackHome);
 }
 
+export function canonicalize(absolutePath: string): string {
+  try {
+    return realpathSync.native(absolutePath);
+  } catch {
+    return absolutePath;
+  }
+}
+
 export function isHomeWorkingDirectory(
   workingDirectory: string,
   env: NodeJS.ProcessEnv = process.env,
   fallbackHome: string = homedir(),
 ): boolean {
-  const canonicalize = (path: string): string => {
-    const absolutePath = resolve(path);
-    try {
-      return realpathSync.native(absolutePath);
-    } catch {
-      return absolutePath;
-    }
-  };
   return (
-    canonicalize(workingDirectory) === canonicalize(env.HOME || fallbackHome)
+    canonicalize(resolve(workingDirectory)) ===
+    canonicalize(resolve(env.HOME || fallbackHome))
   );
 }
 

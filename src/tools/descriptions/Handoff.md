@@ -9,3 +9,5 @@ Set `reasoning_effort` to choose the harness’s reasoning level.
 Progress and history:
 - `Output file`: readable progress log.
 - `Event log`: complete JSONL record of tool calls, tool results, messages, and reasoning.
+
+Use `file_paths` to send local images or files with the turn. The recipient gets a path on its own computer.

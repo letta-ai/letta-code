@@ -11,6 +11,7 @@ import {
   CodexAppServerClient,
   type CodexAppServerTransport,
   type JsonRpcMessage,
+  spawnCodexTransport,
 } from "./codex-app-server-client";
 import {
   asRecord,
@@ -105,6 +106,7 @@ interface CodexSession {
 export interface CodexTurnOptions
   extends CodexTurnLifecycleOptions,
     Pick<ExternalWorkerListeners, "onToolResult" | "onReasoning"> {
+  imagePaths?: string[];
   prompt: string;
   cwd: string;
   skillRoots?: string[];
@@ -201,31 +203,6 @@ export async function listCodexModels(
   }
 }
 
-function spawnTransport(options: {
-  configArgs?: string[];
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-}): CodexAppServerTransport {
-  const controller = new AbortController();
-  const { process: child, completion } = spawnManagedWorkloadProcess(
-    "codex",
-    [...(options.configArgs ?? []), "app-server", "--stdio"],
-    {
-      ...options,
-      signal: controller.signal,
-    },
-  );
-  return {
-    stdin: child.stdin,
-    stdout: child.stdout,
-    stderr: child.stderr,
-    kill: () => controller.abort(),
-    exited: completion.then((exit) => ({
-      code: exit.exitCode,
-      signal: exit.exitSignal,
-    })),
-  };
-}
 function failSession(session: CodexSession, error: Error): void {
   clearIdleSessionCleanup(session);
   if (sessions.get(session.threadId) === session)
@@ -484,7 +461,7 @@ async function createSession(
         env,
         options.cwd,
       );
-  let transport = (deps.createTransport ?? spawnTransport)({
+  let transport = (deps.createTransport ?? spawnCodexTransport)({
     configArgs: cloudConfigArgs,
     cwd: options.cwd,
     env,
@@ -526,7 +503,7 @@ async function createSession(
         );
     if (trace) {
       client.dispose();
-      transport = spawnTransport({
+      transport = spawnCodexTransport({
         cwd: options.cwd,
         env,
         configArgs: [...cloudConfigArgs, ...trace.args],
@@ -624,7 +601,12 @@ interface TurnAttempt {
 
 type TurnListenerOptions = Pick<
   CodexTurnOptions,
-  "onToolCall" | "onText" | "onToolResult" | "onReasoning" | "reasoningEffort"
+  | "onToolCall"
+  | "onText"
+  | "onToolResult"
+  | "onReasoning"
+  | "reasoningEffort"
+  | "imagePaths"
 >;
 
 type TurnListeners = TurnListenerOptions & {
@@ -644,7 +626,7 @@ async function startTurnAttempt(
   clearIdleSessionCleanup(session);
   const response = await session.client.request("turn/start", {
     threadId: session.threadId,
-    input: textInput(prompt),
+    input: textInput(prompt, listeners.imagePaths),
     effort: listeners.reasoningEffort,
     cwd: session.cwd,
     approvalPolicy: "never",
@@ -904,7 +886,7 @@ export async function sendCodexMessage(
             await session.client.request("turn/steer", {
               threadId: session.threadId,
               expectedTurnId: activeTurnId,
-              input: textInput(options.prompt),
+              input: textInput(options.prompt, options.imagePaths),
             });
             if (session.activeWaiter?.turnId === activeTurnId) {
               session.activeWaiter.steered = true;

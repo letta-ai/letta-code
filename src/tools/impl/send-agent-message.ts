@@ -33,6 +33,13 @@ import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import { debugLog } from "@/utils/debug";
 import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
 import { readSubagentDepth } from "@/utils/subagent-depth-env";
+import {
+  agentFileContent,
+  externalFileInput,
+  SUBAGENT_FILE_PATHS_ENV,
+  stageAgentFiles,
+  validateAgentFiles,
+} from "./agent-files";
 import { sendAntigravityMessage } from "./antigravity-session";
 import { sendClaudeMessage } from "./claude-stream-session";
 import { sendCodexMessage } from "./codex-app-server";
@@ -62,6 +69,7 @@ const QUEUED_NOTE =
   "The worker is in a long tool call and hasn't stopped yet. Your message is queued and will be handled when it does; don't resend it.";
 
 interface SendAgentMessageArgs {
+  file_paths?: string[];
   message: string;
   agent_id?: string;
   conversation_id?: string;
@@ -84,7 +92,7 @@ interface SendAgentMessageDeps {
   trackExternalFollowup?: typeof trackExternalFollowupCompletion;
   sendRemoteExternalMessage?: typeof sendRemoteExternalCodingAgentMessage;
   workerEnv?: ExternalWorkerResumeEnvDependencies;
-  spawnLocal?: (command: string, args: string[]) => void;
+  spawnLocal?: (command: string, args: string[], filePaths?: string[]) => void;
 }
 
 export function buildLocalSendArgs(
@@ -104,13 +112,22 @@ export function buildLocalSendArgs(
   ];
 }
 
-function spawnDetached(command: string, args: string[]): void {
+function spawnDetached(
+  command: string,
+  args: string[],
+  filePaths?: string[],
+): void {
   const child = spawn(command, args, {
     cwd: getCurrentWorkingDirectory(),
-    env: getRuntimeExecutionEnv(
-      process.env,
-      getRuntimeContext()?.executionSettings,
-    ),
+    env: {
+      ...getRuntimeExecutionEnv(
+        process.env,
+        getRuntimeContext()?.executionSettings,
+      ),
+      [SUBAGENT_FILE_PATHS_ENV]: filePaths
+        ? JSON.stringify(filePaths)
+        : undefined,
+    },
     detached: true,
     stdio: "ignore",
     windowsHide: true,
@@ -188,6 +205,7 @@ export async function send_agent_message(
   let destination: { agentId?: string; conversationId: string } | undefined;
   try {
     if (!args.message?.trim()) throw new Error("Message must not be empty.");
+    const files = await validateAgentFiles(args.file_paths);
     const context = getRuntimeContext();
     const senderAgentId = validateAddress(
       context?.agentId ?? undefined,
@@ -227,6 +245,7 @@ export async function send_agent_message(
           {
             agentId: args.agent_id as string,
             message: args.message,
+            ...(files.length && { files }),
             parentScope: {
               ...parentScope,
               actingUserId: getRuntimeActingUserAttribution(),
@@ -254,6 +273,11 @@ export async function send_agent_message(
           status: "success",
         };
       }
+      const fileInput = await externalFileInput(
+        args.message,
+        files,
+        externalTarget.type,
+      );
       const firstModelOutput = Promise.withResolvers<void>();
       const outputListeners = modelOutputListeners(
         {},
@@ -267,7 +291,7 @@ export async function send_agent_message(
         const messageOptions = {
           ...outputListeners,
           sessionId: externalTarget.sessionId,
-          prompt: args.message,
+          ...fileInput,
           parentAgentId: parentScope.agentId,
           cwd: getCurrentWorkingDirectory(),
           signal: args.signal,
@@ -417,7 +441,7 @@ export async function send_agent_message(
               scrubText: (text) =>
                 scrubSecretsFromString(text, worker.secretEnv),
               threadId: externalTarget.sessionId,
-              prompt: args.message,
+              ...fileInput,
               parentAgentId: parentScope.agentId,
               cwd,
               skillRoots,
@@ -531,7 +555,7 @@ export async function send_agent_message(
             ),
             scrubText: (text) => scrubSecretsFromString(text, worker.secretEnv),
             sessionId: externalTarget.sessionId,
-            prompt: args.message,
+            ...fileInput,
             parentAgentId: parentScope.agentId,
             cwd,
             skillRoots,
@@ -651,7 +675,6 @@ export async function send_agent_message(
       signal,
     );
     signal.throwIfAborted();
-    submissionAttempted = true;
     if (!backend.capabilities.environmentRouting) {
       const launcher = resolveLettaCliLauncher(
         buildLocalSendArgs(
@@ -659,7 +682,12 @@ export async function send_agent_message(
           buildAgentSendReminder(sender, true) + args.message,
         ),
       );
-      (deps.spawnLocal ?? spawnDetached)(launcher.command, launcher.args);
+      submissionAttempted = true;
+      (deps.spawnLocal ?? spawnDetached)(
+        launcher.command,
+        launcher.args,
+        ...(files.length ? [files.map((file) => file.source)] : []),
+      );
       return {
         content: JSON.stringify({
           status: "spawned",
@@ -668,11 +696,56 @@ export async function send_agent_message(
         status: "success",
       };
     }
+    let sharedDevice =
+      files.length &&
+      context?.environmentDeviceId &&
+      (computer === context.environmentDeviceId ||
+        computer === context.connectionId)
+        ? context.environmentDeviceId
+        : undefined;
+    if (
+      files.length &&
+      !computer &&
+      context?.environmentDeviceId &&
+      context.connectionId &&
+      destination.agentId
+    ) {
+      const { getAgentRuntimeStatus } = await import("@/backend/api/agents");
+      const snapshot = await getAgentRuntimeStatus(
+        destination.agentId,
+        [destination.conversationId],
+        args.signal,
+      );
+      if (
+        snapshot.statuses.some(
+          (entry) =>
+            entry.conversation_id === destination?.conversationId &&
+            !entry.has_conflicting_listeners &&
+            entry.active_harness?.connection_id === context.connectionId,
+        )
+      )
+        sharedDevice = context.environmentDeviceId;
+    }
+    const staged =
+      files.length && !sharedDevice
+        ? await stageAgentFiles(
+            files,
+            { ...destination, computer },
+            args.signal,
+          )
+        : undefined;
+    const deviceId = staged?.deviceId ?? sharedDevice;
+    const content = await agentFileContent(
+      buildAgentSendContent(sender, true, args.message),
+      staged?.files ?? files,
+    );
+    submissionAttempted = true;
     const receipt = await (deps.enqueue ?? enqueueConversationMessage)(
       {
         ...destination,
         clientMessageId,
-        content: buildAgentSendContent(sender, true, args.message),
+        content,
+        ...(deviceId && { deviceId }),
         computer,
         actingUserId,
       },

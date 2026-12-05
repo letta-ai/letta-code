@@ -79,6 +79,7 @@ export interface EnqueueConversationInput {
   clientMessageId: string;
   content: MessageCreate["content"];
   computer?: string;
+  deviceId?: string;
   actingUserId?: string | null;
 }
 
@@ -91,6 +92,7 @@ export async function enqueueConversationMessage(
     ...(input.agentId !== undefined ? { agent_id: input.agentId } : {}),
     client_message_id: input.clientMessageId,
     ...(input.computer !== undefined ? { computer: input.computer } : {}),
+    ...(input.deviceId && { device_id: input.deviceId }),
     messages: [
       {
         role: "user",

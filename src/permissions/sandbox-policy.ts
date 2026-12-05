@@ -13,6 +13,7 @@ import {
 } from "@/utils/local-backend-paths";
 import {
   hasGlobalConfigDirOverride,
+  canonicalize as nativeRealpathOrOriginal,
   resolveGlobalConfigDir,
 } from "@/utils/settings-path";
 
@@ -75,7 +76,19 @@ export function getLettaHomeRoot(
   return canonicalizeRoot(configDir);
 }
 
-export function canonicalizeRoot(input: string): string {
+export function canonicalizeWorkspaceRoot(input: string): string {
+  return canonicalizeRoot(input, { native: process.platform === "win32" });
+}
+
+export function canonicalizeRoot(input: string): string;
+export function canonicalizeRoot(
+  input: string,
+  options: { native: boolean },
+): string;
+export function canonicalizeRoot(
+  input: string,
+  options?: { native: boolean },
+): string {
   const abs = isAbsolute(input) ? input : resolve(input);
 
   let dir = abs;
@@ -90,7 +103,9 @@ export function canonicalizeRoot(input: string): string {
   }
 
   try {
-    const real = realpathSync(dir);
+    const real = options?.native
+      ? nativeRealpathOrOriginal(dir)
+      : realpathSync(dir);
     return normalizeSandboxPath(tail.length ? join(real, ...tail) : real);
   } catch {
     return normalizeSandboxPath(abs);

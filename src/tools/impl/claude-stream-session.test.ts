@@ -133,12 +133,20 @@ describe("Claude stream sessions", () => {
         return fixture.transport;
       },
     };
+    const image = {
+      type: "image" as const,
+      source: {
+        type: "base64" as const,
+        media_type: "image/png",
+        data: "AA==",
+      },
+    };
     const first = sendClaudeMessage(
-      { ...base, prompt: "one", sessionId: SESSION_ID },
+      { ...base, prompt: "one", images: [image], sessionId: SESSION_ID },
       deps,
     );
     const second = sendClaudeMessage(
-      { ...base, prompt: "two", sessionId: SESSION_ID },
+      { ...base, prompt: "two", images: [image], sessionId: SESSION_ID },
       deps,
     );
     expect((await first).mode).toBe("resumed");
@@ -154,6 +162,11 @@ describe("Claude stream sessions", () => {
       },
     });
     expect((await second).mode).toBe("steered");
+    for (const index of [0, 2]) {
+      expect(parseWrite(fixture, index).message).toMatchObject({
+        content: expect.arrayContaining([image]),
+      });
+    }
     expect(creates).toBe(1);
     fixture.emit({
       type: "result",
