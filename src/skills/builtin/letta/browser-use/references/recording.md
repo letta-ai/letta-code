@@ -1,7 +1,8 @@
 # Recording video with Page.startScreencast
 
 Screencast frames arrive when Chrome paints, not at a constant frame rate.
-Acknowledge every frame immediately or Chrome stops sending them:
+Acknowledge every frame immediately or Chrome stops sending them. Replace
+the minimal client's empty `handleEvent` with the handler below:
 
 ```ts
 let latestFrame: Buffer | undefined;
