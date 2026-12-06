@@ -8,7 +8,7 @@
   "src/cli/helpers/reflection-transcript.ts": 1527,
   "src/cli/subcommands/skills.ts": 1238,
   "src/headless.ts": 4393,
-  "src/index.ts": 2206,
+  "src/index.ts": 2205,
   "src/mods/learning-harness.ts": 2432,
   "src/mods/mod-engine.ts": 1831,
   "src/mods/package-installer.ts": 1201,
