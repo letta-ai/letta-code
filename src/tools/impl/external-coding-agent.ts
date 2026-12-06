@@ -49,6 +49,7 @@ import {
   reportNativeSessionCaptureFailure,
   reserveNativeSessionCapture,
 } from "./native-session-capture";
+import { persistNativeSessionOwner } from "./native-session-owner";
 import { runOpenCodeTurn } from "./opencode-session";
 
 export const EXTERNAL_CODING_AGENT_TYPES = [
@@ -624,6 +625,9 @@ export async function runExternalCodingAgent(
         conversationId: options.parentConversationId,
         actingUserId: captureActingUserId,
         cloudSkillRepositories: options.cloudSkillRepositories,
+        cwd,
+        model: options.model,
+        reasoningEffort: options.reasoningEffort,
         ...(options.description ? { description: options.description } : {}),
       }
     : undefined;
@@ -713,10 +717,12 @@ export async function runExternalCodingAgent(
         cwd,
         sessionName: options.description,
         skillRoots,
-        onStarted: (sessionId) =>
+        onStarted: (sessionId) => {
+          if (scope) persistNativeSessionOwner("opencode", sessionId, scope);
           options.onStarted?.(
             formatExternalCodingAgentId("opencode", sessionId),
-          ),
+          );
+        },
       },
       env,
     );

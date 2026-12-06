@@ -1,32 +1,40 @@
 import { createInterface } from "node:readline";
 import type { Readable, Writable } from "node:stream";
-import { confirmProcessExit } from "@/utils/confirm-process-exit";
+import {
+  confirmProcessExit,
+  STDOUT_EXIT_GRACE_MS,
+} from "@/utils/confirm-process-exit";
+import {
+  codexServerRequestReply,
+  type JsonRpcMessage,
+  parseCodexMessage,
+} from "./codex-app-server-requests";
 
 declare const LETTA_VERSION: string | undefined;
 
-export interface JsonRpcMessage {
-  id?: number;
-  method?: string;
-  params?: Record<string, unknown>;
-  result?: Record<string, unknown>;
-  error?: { code?: number; message?: string; data?: unknown };
-}
+const APP_SERVER_RPC_TIMEOUT_MS = 30_000;
+
+type CodexExit = { code: number | null; signal: NodeJS.Signals | null };
+
 export interface CodexAppServerTransport {
   stdout: Readable;
   stderr?: Readable;
   stdin: Writable;
   kill?: () => void;
-  exited?: Promise<{ code: number | null; signal: NodeJS.Signals | null }>;
+  childExit?: Promise<CodexExit>;
+  exited?: Promise<CodexExit>;
 }
 interface PendingRequest {
   resolve: (value: Record<string, unknown>) => void;
   reject: (error: Error) => void;
 }
+
 export class CodexAppServerClient {
   private readonly pending = new Map<number, PendingRequest>();
   private nextRequestId = 1;
   private stderr = "";
-  private closed = false;
+  private stdoutCloseTimer?: ReturnType<typeof setTimeout>;
+  closeError?: Error;
 
   constructor(
     private readonly transport: CodexAppServerTransport,
@@ -34,40 +42,47 @@ export class CodexAppServerClient {
     private readonly onClose: (error: Error) => void,
   ) {
     const stdout = createInterface({ input: transport.stdout });
-    stdout.once("error", () => void this.close());
+    const stdoutClosed = () => this.onStdoutClosed();
+    stdout.once("close", stdoutClosed);
+    stdout.once("error", stdoutClosed);
     stdout.on("line", (line) => {
-      if (!line.trim()) return;
-      let message: JsonRpcMessage;
-      try {
-        message = JSON.parse(line) as JsonRpcMessage;
-      } catch {
-        return;
-      }
-      if (typeof message.id === "number") {
-        const pending = this.pending.get(message.id);
-        if (!pending) return;
-        this.pending.delete(message.id);
-        if (message.error) {
-          pending.reject(
-            Object.assign(
-              new Error(message.error.message ?? "Codex request failed"),
-              { code: message.error.code },
-            ),
+      if (this.closeError) return;
+      const message = parseCodexMessage(line);
+      if (!message) return;
+      if (typeof message.method === "string") {
+        const { id, method } = message;
+        if (typeof id === "number" || typeof id === "string") {
+          this.transport.stdin.write(
+            `${JSON.stringify(codexServerRequestReply(id, method))}\n`,
+            (error) => error && this.close(),
           );
-        } else {
-          pending.resolve(message.result ?? {});
+        } else if (id === undefined) {
+          this.onNotification(message);
         }
         return;
       }
-      if (message.method) this.onNotification(message);
+      if (typeof message.id !== "number") return;
+      const pending = this.pending.get(message.id);
+      if (!pending) return;
+      this.pending.delete(message.id);
+      if (message.error) {
+        pending.reject(
+          Object.assign(
+            new Error(message.error.message ?? "Codex request failed"),
+            { code: message.error.code },
+          ),
+        );
+      } else {
+        pending.resolve(message.result ?? {});
+      }
     });
     transport.stderr?.setEncoding("utf8");
     transport.stderr?.on("data", (chunk: string) => {
       this.stderr += chunk;
     });
-    const close = () => void this.close();
-    transport.stdout.once("close", close);
-    transport.stdout.once("error", close);
+    transport.stdout.once("close", stdoutClosed);
+    void transport.childExit?.then((exit) => this.close(exit));
+    void transport.exited?.then((exit) => this.close(exit));
   }
 
   async initialize(): Promise<void> {
@@ -85,11 +100,16 @@ export class CodexAppServerClient {
     method: string,
     params: Record<string, unknown>,
   ): Promise<Record<string, unknown>> {
-    if (this.closed)
-      return Promise.reject(new Error("Codex app-server closed"));
+    if (this.closeError) return Promise.reject(this.closeError);
     const id = this.nextRequestId++;
-    return new Promise((resolve, reject) => {
+    let timeout: ReturnType<typeof setTimeout>;
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
+      timeout = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Codex app-server request ${method} timed out`));
+        this.dispose();
+      }, APP_SERVER_RPC_TIMEOUT_MS);
       this.transport.stdin.write(
         `${JSON.stringify({ id, method, params })}\n`,
         (error) => {
@@ -98,11 +118,14 @@ export class CodexAppServerClient {
           reject(error);
         },
       );
+    }).finally(() => {
+      clearTimeout(timeout);
+      this.pending.delete(id);
     });
   }
 
   notify(method: string, params: Record<string, unknown>): void {
-    if (!this.closed) {
+    if (!this.closeError) {
       this.transport.stdin.write(`${JSON.stringify({ method, params })}\n`);
     }
   }
@@ -112,26 +135,29 @@ export class CodexAppServerClient {
       throw new Error("Codex process exit cannot be confirmed");
     this.transport.kill?.();
     await confirmProcessExit(this.transport.exited, "Codex");
-    await this.close();
+    this.close();
   }
 
   dispose(): void {
-    this.transport.kill?.();
-    void this.close();
+    this.close();
   }
 
-  private async close(): Promise<void> {
-    if (this.closed) return;
-    this.closed = true;
-    let exitTimeout: ReturnType<typeof setTimeout> | undefined;
-    const exit = this.transport.exited
-      ? await Promise.race([
-          this.transport.exited,
-          new Promise<undefined>((resolve) => {
-            exitTimeout = setTimeout(() => resolve(undefined), 2_000);
-          }),
-        ]).finally(() => clearTimeout(exitTimeout))
-      : undefined;
+  private onStdoutClosed(): void {
+    if (this.closeError || this.stdoutCloseTimer !== undefined) return;
+    if (!this.transport.childExit && !this.transport.exited) {
+      this.close();
+      return;
+    }
+    this.stdoutCloseTimer = setTimeout(
+      () => this.close(),
+      STDOUT_EXIT_GRACE_MS,
+    );
+  }
+
+  private close(exit?: CodexExit): void {
+    if (this.closeError) return;
+    clearTimeout(this.stdoutCloseTimer);
+    this.stdoutCloseTimer = undefined;
     const detail = this.stderr.trim().slice(-300);
     const exitDetail = exit?.signal
       ? ` (signal ${exit.signal}${exit.signal === "SIGKILL" || exit.signal === "SIGTERM" ? "; possibly out of memory" : ""})`
@@ -141,6 +167,8 @@ export class CodexAppServerClient {
     const error = new Error(
       `Codex app-server closed${exitDetail}${detail ? `: ${detail}` : ""}`,
     );
+    this.closeError = error;
+    this.transport.kill?.();
     for (const pending of this.pending.values()) pending.reject(error);
     this.pending.clear();
     this.onClose(error);

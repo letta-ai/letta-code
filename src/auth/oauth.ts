@@ -1,8 +1,9 @@
 import Letta from "@letta-ai/letta-client";
 import { APIError } from "@letta-ai/letta-client/core/error";
+import { LETTA_CLOUD_API_URL } from "@/backend/api/cloud-url";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 
-export const LETTA_CLOUD_API_URL = "https://api.letta.com";
+export { LETTA_CLOUD_API_URL } from "@/backend/api/cloud-url";
 
 const DEFAULT_AUTH_BASE_URL = "https://app.letta.com";
 

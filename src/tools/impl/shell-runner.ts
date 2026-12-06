@@ -404,17 +404,27 @@ export function startShellProcess(
         runtimeContext.resolveMcpOriginatorSuperRunId))
   ) {
     try {
+      let inheritedAgentId: Promise<string> | undefined;
+      const getInheritedAgentId = () => {
+        inheritedAgentId ??= getMcpScopeAgentId(
+          brokerAgentId,
+          getRuntimeExecutionEnv(process.env, runtimeContext.executionSettings),
+        );
+        return inheritedAgentId;
+      };
+      const exportedAgentId =
+        options.env?.LETTA_AGENT_ID || options.env?.AGENT_ID;
       broker = createMcpSubprocessBroker({
         agentId: brokerAgentId,
-        getAllowedAgentIds: async () => {
-          const inheritedAgentId = await getMcpScopeAgentId(
-            brokerAgentId,
-            getRuntimeExecutionEnv(
-              process.env,
-              runtimeContext.executionSettings,
-            ),
-          );
-          return new Set([brokerAgentId, inheritedAgentId]);
+        getAllowedAgentIds: async () =>
+          new Set([brokerAgentId, await getInheritedAgentId()]),
+        getInheritedAgentId: async (agentId) => {
+          const inherited = await getInheritedAgentId();
+          return agentId === brokerAgentId ||
+            agentId === inherited ||
+            agentId === exportedAgentId
+            ? inherited
+            : undefined;
         },
         getScope: async () => {
           const runId = currentRunId();
