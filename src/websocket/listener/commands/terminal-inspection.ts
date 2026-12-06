@@ -88,7 +88,10 @@ export async function cloudContext(
   try {
     overview = await overviewFor(agentId);
   } catch (error) {
-    if (!(error instanceof ApiRequestError) || error.status !== 404)
+    if (
+      !(error instanceof ApiRequestError) ||
+      (error.status !== 404 && error.status !== 410)
+    )
       throw error;
     const [agent, prompt] = await Promise.all([
       backend.retrieveAgent(agentId),
