@@ -430,6 +430,7 @@ export class TuiApp {
     this.draft("");
     await this.session.send(intent.text, intent.content);
     const after = this.session.snapshot();
+    if (after.exitMessage) return this.exit();
     const failed = after.error !== undefined && after.error !== state.error;
     if (
       ((after.status !== "online" && !intent.text.startsWith("/")) || failed) &&

@@ -1,4 +1,7 @@
-import type { ListMessagesResult } from "@letta-ai/letta-agent-sdk";
+import type {
+  LettaCodeSession,
+  ListMessagesResult,
+} from "@letta-ai/letta-agent-sdk";
 import type { ToolReturn } from "@letta-ai/letta-client/resources/agents/messages";
 
 type HistoryMessage = ListMessagesResult["messages"][number];
@@ -62,4 +65,37 @@ export function historyMessageKey(message: HistoryMessage) {
     message.otid,
     callId,
   ]);
+}
+
+export async function loadTerminalHistory(
+  session: LettaCodeSession,
+  before?: string,
+) {
+  if (session.conversationId !== "default")
+    return session.listMessages({
+      ...(before && { before }),
+      limit: 50,
+      order: "desc",
+    });
+  const page = await session.sendCommand<{
+    type: "conversation_messages_list_response";
+    success: boolean;
+    error?: string;
+    messages: ListMessagesResult["messages"];
+  }>(
+    {
+      type: "conversation_messages_list",
+      conversation_id: "default",
+      query: {
+        agent_id: session.agentId,
+        ...(before && { before }),
+        limit: 50,
+        order: "desc",
+      },
+    },
+    { responseType: "conversation_messages_list_response" },
+  );
+  if (!page.success)
+    throw new Error(page.error ?? "Could not read conversation history");
+  return page;
 }

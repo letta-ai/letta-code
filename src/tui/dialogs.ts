@@ -240,8 +240,10 @@ function modelDialog(
       const select = (choice: typeof entry) =>
         void session.selectModel({ entry: choice, handle: choice.handle });
       if (levels.size < 2) return select(entry);
-      const current = sessionModelEffort(entry.updateArgs);
-      if (current) levels.set(current, entry);
+      const activeId = session.snapshot().modelEntry?.id;
+      const activeEntry = variants.find((variant) => variant.id === activeId);
+      const current = sessionModelEffort(activeEntry?.updateArgs);
+      if (current && activeEntry) levels.set(current, activeEntry);
       const distinctMax = levels.has("max");
       const picker = new Picker({
         title: () => "Thinking Level",
@@ -261,7 +263,7 @@ function modelDialog(
             label === level ? variant.description : "Maximum reasoning effort",
           );
         }),
-        current ?? undefined,
+        current ?? sessionModelEffort(entry.updateArgs) ?? undefined,
       );
       active = picker;
       active.focused = true;
@@ -269,6 +271,14 @@ function modelDialog(
     },
     close,
   );
+  if (state.agentId && isLocalAgentId(state.agentId)) {
+    const hint = selector.children.find((child) => child instanceof Text);
+    hint?.setText(
+      theme.warning(
+        "Use letta connect on the app-server host to add providers.",
+      ),
+    );
+  }
   active = selector;
   let maxRows = Infinity;
   const view: HostedDialog & Focusable = {
@@ -608,8 +618,10 @@ export const DIALOGS: [name: string, key: (s: Snapshot) => unknown, Make][] = [
   [
     "picker",
     (state) =>
-      state.picker?.kind === "model" && state.picker.loading
-        ? "model-loading"
+      state.picker?.kind === "model"
+        ? state.picker.loading
+          ? "model-loading"
+          : `model:${state.modelEntry?.id ?? ""}`
         : state.picker?.kind,
     (host, state) => {
       const kind = state.picker?.kind;
