@@ -68,7 +68,7 @@ export interface SubagentMessageCommand {
   agent_id: string;
   message: string;
   persist_status?: boolean;
-  worker_persists_status?: true;
+  publish_result?: true;
   worker_session_id?: string;
   notify_parent_on_completion?: boolean;
   tool_call_id?: string;

@@ -148,8 +148,7 @@ export function isSubagentMessageCommand(
   if (!hasValidControlBase(value) || value.type !== "subagent_message")
     return false;
   return (
-    (value.worker_persists_status === undefined ||
-      value.worker_persists_status === true) &&
+    (value.publish_result === undefined || value.publish_result === true) &&
     (value.persist_status === undefined ||
       typeof value.persist_status === "boolean") &&
     (value.worker_session_id === undefined ||

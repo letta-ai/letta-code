@@ -58,7 +58,7 @@ test.each([false, true])(
   "the executing worker writes terminal status while publishing the result (%s)",
   async (publishResult) => {
     const { command, parent, sessionId, workerSessionId } = fixture();
-    const update = mock(() => {});
+    const update = mock((_change: { status?: string }) => {});
     const writer = spyOn(api, "resumeSubagentWriter").mockReturnValue({
       found: Promise.resolve(true),
       update,
@@ -68,9 +68,8 @@ test.each([false, true])(
     const response = await handleSubagentMessageCommand(
       {
         ...command,
-        ...(publishResult
-          ? { worker_persists_status: true as const }
-          : { persist_status: true }),
+        persist_status: true,
+        ...(publishResult && { publish_result: true as const }),
         worker_session_id: workerSessionId,
       },
       parent,
@@ -109,19 +108,23 @@ test.each([false, true])(
     expect(response).toMatchObject({
       success: true,
       delivery: "resumed",
-      ...(publishResult && { worker_persists_status: true }),
+      worker_persists_status: true,
     });
     expect(completion).toBeDefined();
     await completion;
     expect(await readFile(outputFile, "utf8")).toContain(
       "Progress before terminal result",
     );
+    expect(writer).toHaveBeenCalledTimes(1);
     expect(writer).toHaveBeenCalledWith(
       "conv-a",
       { worker_session_id: workerSessionId },
       "user-a",
       true,
     );
+    expect(
+      update.mock.calls.filter(([change]) => change.status === "completed"),
+    ).toHaveLength(1);
     expect(update).toHaveBeenCalledWith(
       expect.objectContaining({
         status: "completed",

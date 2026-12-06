@@ -19,14 +19,12 @@ interface SubagentUpdate extends SubagentLinks {
   report?: string;
   error_code?: string;
   error_message?: string;
-  lease_ttl_seconds?: number;
   run_start?: true;
 }
 
 const MAX_RUN_REPORT_CHARS = 4_000;
 const TERMINAL_PATCH_BACKOFF_MS = [250, 1_000];
-const WORKER_LEASE_TTL_SECONDS = 300;
-const WORKER_LEASE_RENEWAL_MS = 60_000;
+const WORKER_HEARTBEAT_MS = 60_000;
 
 export interface SubagentSpawn extends SubagentLinks {
   description: string;
@@ -48,7 +46,6 @@ export interface SubagentSpawn extends SubagentLinks {
 interface SubagentRecord extends SubagentUpdate {
   status: PersistedSubagentStatus;
   run_id?: string | null;
-  lease_expires_at?: string | null;
   subagent_id: string;
   description: string;
   harness: string;
@@ -163,7 +160,7 @@ export function queueSubagentUpdates(
 export function createSubagentWriter(
   input: SubagentSpawn,
   actingUserId?: string | null,
-  renewLease = false,
+  heartbeat = false,
 ): (change: SubagentUpdate) => unknown {
   const record = apiRequest<SubagentRecord>(
     "POST",
@@ -174,7 +171,7 @@ export function createSubagentWriter(
       signal: AbortSignal.timeout(15_000),
     },
   );
-  const write = subagentRunWriter(record, actingUserId, false, renewLease);
+  const write = subagentRunWriter(record, actingUserId, false, heartbeat);
   write({ status: input.status });
   return write;
 }
@@ -183,20 +180,19 @@ function subagentRunWriter(
   record: Promise<SubagentRecord | undefined>,
   actingUserId: string | null | undefined,
   reopen: boolean,
-  renewLease: boolean,
+  heartbeat: boolean,
 ): (change: SubagentUpdate) => unknown {
   const runId = randomUUID();
   let timer: ReturnType<typeof setInterval> | undefined;
-  let leaseEnabled = renewLease;
-  let terminal = false;
+  let status: PersistedSubagentStatus = "starting";
   const update = queueSubagentUpdates(
     record.then((row) => row?.subagent_id),
-    async (id, { report, error_message, lease_ttl_seconds, ...change }) => {
+    async (id, { report, error_message, ...change }) => {
       const previousRunId = change.run_start
         ? (await record)?.run_id
         : undefined;
-      const write = (ttl?: number) =>
-        apiRequest<SubagentRecord>(
+      try {
+        await apiRequest(
           "PATCH",
           `/v1/subagents/${encodeURIComponent(id)}`,
           {
@@ -209,39 +205,20 @@ function subagentRunWriter(
             ...(error_message !== undefined && {
               error_message: error_message.slice(0, MAX_RUN_REPORT_CHARS),
             }),
-            ...(ttl !== undefined && { lease_ttl_seconds: ttl }),
           },
           { actingUserId, signal: AbortSignal.timeout(15_000) },
         );
-      if (lease_ttl_seconds !== undefined && !leaseEnabled && !change.run_start)
-        return;
-      const ttl = leaseEnabled ? lease_ttl_seconds : undefined;
-      try {
-        const row = await write(ttl);
-        if (ttl !== undefined && !terminal && !timer && row?.lease_expires_at) {
-          timer = setInterval(
-            () => update({ lease_ttl_seconds: WORKER_LEASE_TTL_SECONDS }),
-            WORKER_LEASE_RENEWAL_MS,
-          );
+        if (heartbeat && change.run_start && !isTerminalStatus(status)) {
+          timer = setInterval(() => update({ status }), WORKER_HEARTBEAT_MS);
           timer.unref();
         }
       } catch (error) {
         if (error instanceof ApiRequestError) {
           if (
-            ttl !== undefined &&
-            (error.status === 400 || error.status === 422)
-          ) {
-            leaseEnabled = false;
-            clearInterval(timer);
-            if (change.run_start) await write();
-            return;
-          }
-          if (
             error.status === 404 ||
             error.status === 409 ||
             error.status === 412
           ) {
-            leaseEnabled = false;
             clearInterval(timer);
           }
         }
@@ -251,18 +228,14 @@ function subagentRunWriter(
   );
   let first = true;
   return (change) => {
-    if (isTerminalStatus(change.status)) {
-      terminal = true;
-      clearInterval(timer);
-    }
+    status = change.status ?? status;
+    if (isTerminalStatus(status)) clearInterval(timer);
     const writing = update(
       first
         ? {
             ...change,
             run_start: true,
             ...(reopen && { archived: false }),
-            ...(leaseEnabled &&
-              !terminal && { lease_ttl_seconds: WORKER_LEASE_TTL_SECONDS }),
           }
         : change,
     );
@@ -275,7 +248,7 @@ export function resumeSubagentWriter(
   conversationId: string,
   target: Pick<SubagentLinks, "conversation_id" | "worker_session_id">,
   actingUserId?: string | null,
-  renewLease = false,
+  heartbeat = false,
 ) {
   if (
     !usesCloudSubagents() ||
@@ -301,6 +274,6 @@ export function resumeSubagentWriter(
     }
     return undefined;
   })();
-  const update = subagentRunWriter(record, actingUserId, true, renewLease);
+  const update = subagentRunWriter(record, actingUserId, true, heartbeat);
   return { update, found: record.then(Boolean, () => false) };
 }

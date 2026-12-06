@@ -21,7 +21,7 @@ export function createLaunchSubagentPersistence(
   computer?: string,
   cloud?: AgentSandboxOptions,
   launchTool?: "dispatch",
-  lease?: { workerDevice?: string },
+  worker?: { workerDevice?: string },
 ): ((subagentId: string) => OpenSubagentStatusWriter) | undefined {
   if (!scope || scope.conversationId === "default" || !usesCloudSubagents())
     return;
@@ -55,7 +55,7 @@ export function createLaunchSubagentPersistence(
     const write = createSubagentWriter(
       { ...input, status },
       actingUserId,
-      lease !== undefined,
+      worker !== undefined,
     );
     let resolvedLinks: SubagentLinks = {};
     observeSubagentState(subagentId, (state) => {
@@ -69,8 +69,8 @@ export function createLaunchSubagentPersistence(
             }
           : state.agentId
             ? {
-                worker_session_id: lease?.workerDevice
-                  ? `${state.agentId}@${lease.workerDevice}`
+                worker_session_id: worker?.workerDevice
+                  ? `${state.agentId}@${worker.workerDevice}`
                   : state.agentId,
               }
             : {};
@@ -86,7 +86,7 @@ export function createLaunchSubagentPersistence(
         error_code: outcome?.errorCode,
         error_message: outcome?.error,
       });
-      return lease && writing;
+      return worker && writing;
     };
   };
 }
@@ -95,14 +95,14 @@ export function openExternalResumePersistence(
   conversationId: string,
   agentId: string,
   actingUserId: string | null | undefined,
-  renewLease = true,
+  heartbeat = true,
 ): OpenSubagentStatusWriter {
   return (initial) => {
     const writer = resumeSubagentWriter(
       conversationId,
       { worker_session_id: agentId },
       actingUserId,
-      renewLease,
+      heartbeat,
     );
     writer?.update({ status: initial });
     return (status, report, outcome) => {
@@ -113,7 +113,7 @@ export function openExternalResumePersistence(
         error_message: outcome?.error,
         worker_session_id: agentId,
       });
-      return renewLease && writing;
+      return heartbeat && writing;
     };
   };
 }

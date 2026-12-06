@@ -878,7 +878,8 @@ async function deliverRemoteExternalCodingAgentMessage(
         },
         agent_id: bareAgentId,
         ...(workerPersistsStatus && {
-          worker_persists_status: true as const,
+          persist_status: true,
+          publish_result: true as const,
           worker_session_id: params.agentId,
         }),
         message: params.message,
