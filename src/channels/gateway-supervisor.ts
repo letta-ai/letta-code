@@ -122,6 +122,8 @@ export async function startChannelGatewaySupervisor(
   let initialReadyCompleted = false;
   let restartAttempts = 0;
   let restartTimer: ReturnType<typeof setTimeout> | null = null;
+  let readyTimeout: ReturnType<typeof setTimeout> | null = null;
+  let readyForceKillTimeout: ReturnType<typeof setTimeout> | null = null;
   let stableTimer: ReturnType<typeof setTimeout> | null = null;
   let resolveInitialReady: (() => void) | null = null;
   let rejectInitialReady: ((error: Error) => void) | null = null;
@@ -137,6 +139,13 @@ export async function startChannelGatewaySupervisor(
     resolveInitialReady = resolve;
     rejectInitialReady = reject;
   });
+
+  function clearReadyTimeouts(): void {
+    if (readyTimeout) clearTimeout(readyTimeout);
+    readyTimeout = null;
+    if (readyForceKillTimeout) clearTimeout(readyForceKillTimeout);
+    readyForceKillTimeout = null;
+  }
 
   function clearStableTimer(): void {
     if (!stableTimer) return;
@@ -183,11 +192,11 @@ export async function startChannelGatewaySupervisor(
       maxRestartAttempts: restartPolicy.maxAttempts,
       delayMs,
     });
+    if (stopping) return;
     restartTimer = setTimeout(() => {
       restartTimer = null;
       launch();
     }, delayMs);
-    restartTimer.unref?.();
   }
 
   function launch(): void {
@@ -204,30 +213,19 @@ export async function startChannelGatewaySupervisor(
     let generationReady = false;
     let terminationHandled = false;
     let forcedTerminationError: Error | null = null;
-    let readyTimeout: ReturnType<typeof setTimeout> | null = null;
-    let readyForceKillTimeout: ReturnType<typeof setTimeout> | null = null;
-
-    function clearReadyTimeouts(): void {
-      if (readyTimeout) clearTimeout(readyTimeout);
-      readyTimeout = null;
-      if (readyForceKillTimeout) clearTimeout(readyForceKillTimeout);
-      readyForceKillTimeout = null;
-    }
 
     if (initialReadyCompleted) {
       readyTimeout = setTimeout(() => {
-        if (generationReady || terminationHandled) return;
+        if (stopping || generationReady || terminationHandled) return;
         forcedTerminationError = new Error(
           `ChannelGateway restart attempt ${launchedRestartAttempt} timed out waiting for ready`,
         );
-        terminateChild(launchedChild, "SIGTERM");
         readyForceKillTimeout = setTimeout(() => {
-          if (generationReady || terminationHandled) return;
+          if (stopping || generationReady || terminationHandled) return;
           terminateChild(launchedChild, "SIGKILL");
         }, restartPolicy.shutdownTimeoutMs);
-        readyForceKillTimeout.unref?.();
+        terminateChild(launchedChild, "SIGTERM");
       }, restartPolicy.readyTimeoutMs);
-      readyTimeout.unref?.();
     }
 
     const handleTermination = (
@@ -414,6 +412,7 @@ export async function startChannelGatewaySupervisor(
       stopping = true;
       if (restartTimer) clearTimeout(restartTimer);
       restartTimer = null;
+      clearReadyTimeouts();
       clearStableTimer();
       const activeChild = child;
       child = null;

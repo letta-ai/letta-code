@@ -5,10 +5,8 @@ import {
   clearMcpOriginatorTokens,
   setMcpOriginatorToken,
 } from "@/agent/mcp-originator-tokens";
-import {
-  createMcpSubprocessBroker,
-  createMcpSubprocessBrokerClient,
-} from "@/backend/api/mcp-subprocess-broker";
+import { createMcpSubprocessBroker } from "@/backend/api/mcp-subprocess-broker";
+import { createMcpSubprocessBrokerClient } from "@/backend/api/mcp-subprocess-client";
 import type { UnifiedMcpClient } from "@/backend/api/unified-mcp";
 import { getMcpScopeAgentId } from "@/mcp-scope";
 import { runWithRuntimeContext } from "@/runtime-context";
