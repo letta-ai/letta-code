@@ -26,6 +26,7 @@ export type SubagentLaunchResult =
   | {
       success: true;
       task_id: string;
+      worker_persists_status?: true;
       output_file: string;
       agent_id: string | null;
       conversation_id: string | null;
@@ -51,6 +52,7 @@ export interface LaunchSubagentCommand {
   args: LaunchSubagentWireArgs;
   tool_call_id?: string;
   notify?: SubagentLaunchNotify;
+  worker_persists_status?: true;
 }
 
 export type LaunchSubagentResponse = SubagentLaunchResult & {
@@ -66,6 +68,7 @@ export interface SubagentMessageCommand {
   agent_id: string;
   message: string;
   persist_status?: boolean;
+  publish_result?: true;
   worker_session_id?: string;
   notify_parent_on_completion?: boolean;
   tool_call_id?: string;
@@ -76,7 +79,11 @@ export type SubagentMessageResponse = {
   request_id: string;
   runtime?: AgentRuntimeScope;
 } & (
-  | { success: true; delivery: "steered" | "queued" | "resumed" }
+  | {
+      success: true;
+      delivery: "steered" | "queued" | "resumed";
+      worker_persists_status?: true;
+    }
   | { success: false; error: string }
 );
 

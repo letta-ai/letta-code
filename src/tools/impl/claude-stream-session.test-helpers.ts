@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { PassThrough } from "node:stream";
 import type { ClaudeSessionTransport } from "./claude-stream-session";
 
@@ -28,7 +29,11 @@ export function transportFixture(options: { exitOnStdinEnd?: boolean } = {}) {
   if (options.exitOnStdinEnd !== false)
     stdin.on("finish", () => finish({ exitCode: 0, exitSignal: null }));
   const transport: ClaudeSessionTransport = {
-    process: { stdin, stdout, stderr } as ClaudeSessionTransport["process"],
+    process: Object.assign(new EventEmitter(), {
+      stdin,
+      stdout,
+      stderr,
+    }),
     completion,
     wasAborted: () => false,
   };

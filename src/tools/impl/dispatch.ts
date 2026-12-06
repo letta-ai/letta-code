@@ -1,4 +1,5 @@
-import { formatTaskLaunch, launchSubagent } from "./task";
+import { formatTaskLaunch } from "./format-task-launch";
+import { launchSubagent } from "./task";
 
 export async function dispatch(
   args: Parameters<typeof launchSubagent>[0] & { timeout_seconds?: unknown },

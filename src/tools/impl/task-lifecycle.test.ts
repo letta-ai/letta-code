@@ -132,3 +132,35 @@ test(
   },
   BACKGROUND_TEST_TIMEOUT_MS,
 );
+
+test("a rejected terminal write still delivers the completed task", async () => {
+  const queued: QueuedMessage[] = [];
+  const reports: (string | undefined)[] = [];
+  const { taskId } = spawnBackgroundSubagentTask({
+    subagentType: "claude-code",
+    prompt: "research",
+    description: "research",
+    parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+    openPersistence: () => () => (status) =>
+      status === "completed"
+        ? Promise.reject(new Error("terminal write exhausted"))
+        : undefined,
+    onComplete: ({ report }) => {
+      reports.push(report);
+    },
+    deps: {
+      addToMessageQueueImpl: (message) => queued.push(message),
+      copyGitHubPullRequestTagsImpl: async () => undefined,
+      spawnSubagentImpl: async () => ({
+        agentId: "worker",
+        success: true,
+        report: "Research complete",
+      }),
+    },
+  });
+  await backgroundTasks.get(taskId)?.completion;
+  expect(reports).toEqual(["Research complete"]);
+  expect(queued.map(({ text }) => text)).toEqual([
+    expect.stringContaining("<status>completed</status>"),
+  ]);
+});
