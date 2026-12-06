@@ -1,8 +1,22 @@
+import { codeModeSignatures } from "@/tools/code-mode-signatures";
 import { debugLog } from "@/utils/debug";
 import {
   type ModelFacingToolForm,
   serializeFunctionOnlyToolPayload,
 } from "./model-facing-tool";
+
+const CODE_MODE_TOP_LEVEL = new Set([
+  "CodeMode",
+  "TaskStop",
+  "AskUserQuestion",
+]);
+
+export const SCRIPT_EXCLUDED_TOOLS = new Set([
+  "AskUserQuestion",
+  "Workflow",
+  "CodeMode",
+  "Monitor",
+]);
 
 interface ClientToolShape {
   name: string;
@@ -46,6 +60,7 @@ export function serializeClientTools(
   externalTools: ReadonlyMap<string, NamedToolShape>,
   modTools: ReadonlyMap<string, NamedToolShape>,
   getServerToolName: (name: string) => string,
+  codeModeOnly = false,
 ): ClientToolShape[] {
   const builtInTools = Array.from(registry.entries())
     .filter(([name]) => !externalTools.has(name) && !modTools.has(name))
@@ -64,11 +79,19 @@ export function serializeClientTools(
   const externalClientTools = Array.from(externalTools.values()).filter(
     (tool) => !modTools.has(tool.name),
   );
-  return [...builtInTools, ...externalClientTools, ...modTools.values()].map(
-    (tool) => ({
-      name: tool.name,
-      description: tool.description,
-      parameters: tool.parameters,
-    }),
-  );
+  const clientTools = [
+    ...builtInTools,
+    ...externalClientTools,
+    ...modTools.values(),
+  ];
+  return clientTools
+    .filter(({ name }) => !codeModeOnly || CODE_MODE_TOP_LEVEL.has(name))
+    .map(({ name, description, parameters }) => ({
+      name,
+      description:
+        codeModeOnly && name === "CodeMode"
+          ? `${description}\n\n${codeModeSignatures(clientTools.filter((tool) => !CODE_MODE_TOP_LEVEL.has(tool.name) && !SCRIPT_EXCLUDED_TOOLS.has(tool.name)))}`
+          : description,
+      parameters,
+    }));
 }
