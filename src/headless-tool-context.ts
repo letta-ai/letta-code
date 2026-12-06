@@ -6,6 +6,7 @@ import { prepareToolExecutionContextForScope } from "@/tools/toolset";
 import type { ToolsetPreference } from "@/tools/toolset-types";
 
 export async function prepareHeadlessToolExecutionContext(params: {
+  requestScriptApproval?: import("@/tools/script-approval").RequestScriptApproval;
   agentId: string;
   conversationId: string;
   overrideModel?: string | null;
@@ -20,6 +21,7 @@ export async function prepareHeadlessToolExecutionContext(params: {
   availableTools: string[];
 }> {
   const preparedToolContext = await prepareToolExecutionContextForScope({
+    requestScriptApproval: params.requestScriptApproval,
     agentId: params.agentId,
     conversationId: params.conversationId,
     overrideModel: params.overrideModel,
