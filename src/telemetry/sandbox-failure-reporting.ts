@@ -1,5 +1,6 @@
 import { statfsSync } from "node:fs";
 import { totalmem } from "node:os";
+import { isManagedCloudRuntime } from "@/managed-cloud-runtime";
 import { telemetry } from "./index";
 
 export const EXTERNAL_WORKER_TURN_FAILED = "external_worker_turn_failed";
@@ -150,6 +151,7 @@ export function reportDiskCleanupIneffective(options: {
   cwd?: string;
   readSize?: (path?: string) => MachineSize;
 }): void {
+  if (!isManagedCloudRuntime()) return;
   try {
     if (!shouldReportFailure(`${SANDBOX_DISK_FULL}:disk_cleanup`)) return;
     const size = (options.readSize ?? readMachineSize)(options.cwd);
@@ -201,6 +203,7 @@ export function reportDiskFullIfDetected(options: {
   cwd?: string;
   readSize?: (path?: string) => MachineSize;
 }): void {
+  if (!isManagedCloudRuntime()) return;
   try {
     const coded = options.errorCode === "ENOSPC";
     if (!coded && !DISK_FULL_PATTERN.test(options.output ?? "")) return;
