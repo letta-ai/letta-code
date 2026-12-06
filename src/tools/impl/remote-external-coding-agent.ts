@@ -28,6 +28,7 @@ import type {
   SubagentLaunchResult,
   SubagentStartupErrorCode,
 } from "@/types/subagent-protocol";
+import { getErrorMessage as errorMessage } from "@/utils/error";
 import { compareSemver } from "@/utils/version";
 import {
   CLAUDE_INTERRUPT_ACK_TIMEOUT_ERROR,
@@ -148,10 +149,6 @@ export function formatOutdatedComputerError(
 
 function formatOutdatedSteeringError(computer: string): string {
   return `${computer} is running an older Letta Code that can't steer Claude Code subagents remotely. Update Letta Code on ${computer}.`;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 class RemoteWorkerLostError extends Error {}
@@ -387,7 +384,17 @@ class RemoteSubagentFollower {
               throw new Error("Stopped following the subagent");
             }
             this.attach(client);
-            await this.untilStopped(this.sync(client), signal);
+            try {
+              const synced = await this.untilStopped(this.sync(client), signal);
+              if (!synced.success)
+                throw new Error(
+                  synced.error ?? "Could not sync remote worker state",
+                );
+            } catch (error) {
+              this.disconnect();
+              this.disconnected = true;
+              throw error;
+            }
             failedReconnects = 0;
             disconnectedSince = undefined;
           } catch (error) {
