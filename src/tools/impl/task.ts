@@ -623,15 +623,11 @@ export async function launchSubagent(
       error: `Invalid subagent_type "${configName}". Available subagent types: ${listSubagentTypes(Object.keys(allConfigs))}. Omit subagent_type for the default agent.`,
     };
   }
-  const config = localAgent
-    ? { ...resolvedConfig, dispatchWorker: true }
-    : {
-        ...resolvedConfig,
-        detachedWorker:
-          selection.kind === "letta" &&
-          !isDeployingExisting &&
-          !resolvedConfig.fork,
-      };
+  const config = { ...resolvedConfig };
+  if (localAgent) config.dispatchWorker = true;
+  else
+    config.detachedWorker =
+      selection.kind === "letta" && !isDeployingExisting && !config.fork;
   const input = resolveTaskInput(
     args,
     localAgent ? Boolean(config.fork) : shouldForkTaskContext(args),
