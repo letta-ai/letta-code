@@ -12,6 +12,8 @@ import {
 
 declare const LETTA_VERSION: string | undefined;
 
+const APP_SERVER_RPC_TIMEOUT_MS = 30_000;
+
 type CodexExit = { code: number | null; signal: NodeJS.Signals | null };
 
 export interface CodexAppServerTransport {
@@ -100,8 +102,14 @@ export class CodexAppServerClient {
   ): Promise<Record<string, unknown>> {
     if (this.closeError) return Promise.reject(this.closeError);
     const id = this.nextRequestId++;
-    return new Promise((resolve, reject) => {
+    let timeout: ReturnType<typeof setTimeout>;
+    return new Promise<Record<string, unknown>>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
+      timeout = setTimeout(() => {
+        this.pending.delete(id);
+        reject(new Error(`Codex app-server request ${method} timed out`));
+        this.dispose();
+      }, APP_SERVER_RPC_TIMEOUT_MS);
       this.transport.stdin.write(
         `${JSON.stringify({ id, method, params })}\n`,
         (error) => {
@@ -110,6 +118,9 @@ export class CodexAppServerClient {
           reject(error);
         },
       );
+    }).finally(() => {
+      clearTimeout(timeout);
+      this.pending.delete(id);
     });
   }
 

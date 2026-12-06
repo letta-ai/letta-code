@@ -70,7 +70,13 @@ export function createLaunchSubagentPersistence(
       resolvedLinks = next;
       write(next);
     });
-    return (status, report) => write({ status, report });
+    return (status, report, outcome) =>
+      write({
+        status,
+        report,
+        error_code: outcome?.errorCode,
+        error_message: outcome?.error,
+      });
   };
 }
 
@@ -86,7 +92,13 @@ export function openExternalResumePersistence(
       actingUserId,
     );
     writer?.update({ status: initial });
-    return (status, report) =>
-      writer?.update({ status, report, worker_session_id: agentId });
+    return (status, report, outcome) =>
+      writer?.update({
+        status,
+        report,
+        error_code: outcome?.errorCode,
+        error_message: outcome?.error,
+        worker_session_id: agentId,
+      });
   };
 }
