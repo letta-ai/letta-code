@@ -54,68 +54,82 @@ afterEach(async () => {
   await clearNativeSessionCaptureForTests();
 });
 
-test("resumes from the disk owner and writes status to the registered worker session", async () => {
-  const { command, parent, sessionId, workerSessionId } = fixture();
-  const update = mock(() => {});
-  const writer = spyOn(api, "resumeSubagentWriter").mockReturnValue({
-    found: Promise.resolve(true),
-    update,
-  });
-  let completion: Promise<unknown> | undefined;
-  let outputFile = "";
-  const response = await handleSubagentMessageCommand(
-    { ...command, persist_status: true, worker_session_id: workerSessionId },
-    parent,
-    {
-      workerEnv,
-      deviceId: "laptop",
-      hasActiveTurn: () => false,
-      reserveCapture: async () => ({ capture: async () => {} }),
-      sendClaude: async (options) => {
-        expect(options.prompt).toBe(command.message);
-        await options.beforeStart?.();
-        options.onText?.("Progress before terminal result");
-        return {
-          mode: "resumed",
-          sessionId,
-          interrupt: async () => {},
-          completion: Promise.resolve({
-            agentId: command.agent_id,
-            success: true,
-            report: "Done",
-          }),
-        };
+test.each([false, true])(
+  "the executing worker writes terminal status while publishing the result (%s)",
+  async (publishResult) => {
+    const { command, parent, sessionId, workerSessionId } = fixture();
+    const update = mock(() => {});
+    const writer = spyOn(api, "resumeSubagentWriter").mockReturnValue({
+      found: Promise.resolve(true),
+      update,
+    });
+    let completion: Promise<unknown> | undefined;
+    let outputFile = "";
+    const response = await handleSubagentMessageCommand(
+      {
+        ...command,
+        ...(publishResult
+          ? { worker_persists_status: true as const }
+          : { persist_status: true }),
+        worker_session_id: workerSessionId,
       },
-      track: (args) => {
-        expect(args).toMatchObject({
-          publishResult: false,
-          emitCompletionNotification: false,
-        });
-        const task = trackExternalFollowupCompletion(args);
-        completion = backgroundTasks.get(task.taskId)?.completion;
-        outputFile = task.outputFile;
-        return task;
+      parent,
+      {
+        workerEnv,
+        deviceId: "laptop",
+        hasActiveTurn: () => false,
+        reserveCapture: async () => ({ capture: async () => {} }),
+        sendClaude: async (options) => {
+          expect(options.prompt).toBe(command.message);
+          await options.beforeStart?.();
+          options.onText?.("Progress before terminal result");
+          return {
+            mode: "resumed",
+            sessionId,
+            interrupt: async () => {},
+            completion: Promise.resolve({
+              agentId: command.agent_id,
+              success: true,
+              report: "Done",
+            }),
+          };
+        },
+        track: (args) => {
+          expect(args).toMatchObject({
+            publishResult,
+            emitCompletionNotification: false,
+          });
+          const task = trackExternalFollowupCompletion(args);
+          completion = backgroundTasks.get(task.taskId)?.completion;
+          outputFile = task.outputFile;
+          return task;
+        },
       },
-    },
-  );
-  expect(response).toMatchObject({ success: true, delivery: "resumed" });
-  expect(completion).toBeDefined();
-  await completion;
-  expect(await readFile(outputFile, "utf8")).toContain(
-    "Progress before terminal result",
-  );
-  expect(writer).toHaveBeenCalledWith(
-    "conv-a",
-    { worker_session_id: workerSessionId },
-    "user-a",
-  );
-  expect(update).toHaveBeenCalledWith(
-    expect.objectContaining({
-      status: "completed",
-      worker_session_id: workerSessionId,
-    }),
-  );
-});
+    );
+    expect(response).toMatchObject({
+      success: true,
+      delivery: "resumed",
+      ...(publishResult && { worker_persists_status: true }),
+    });
+    expect(completion).toBeDefined();
+    await completion;
+    expect(await readFile(outputFile, "utf8")).toContain(
+      "Progress before terminal result",
+    );
+    expect(writer).toHaveBeenCalledWith(
+      "conv-a",
+      { worker_session_id: workerSessionId },
+      "user-a",
+      true,
+    );
+    expect(update).toHaveBeenCalledWith(
+      expect.objectContaining({
+        status: "completed",
+        worker_session_id: workerSessionId,
+      }),
+    );
+  },
+);
 
 test.each([{}, { notify_parent_on_completion: true }])(
   "publishes resumed results with notification options %j",

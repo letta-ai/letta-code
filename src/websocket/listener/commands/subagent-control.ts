@@ -1,5 +1,6 @@
 import { getSubagents, updateSubagent } from "@/agent/subagent-state";
 import type { SubagentResult } from "@/agent/subagents";
+import { usesCloudSubagents } from "@/backend/api/subagents";
 import {
   runOutsideRuntimeContext,
   runWithRuntimeContext,
@@ -203,8 +204,14 @@ export async function handleSubagentMessageCommand(
       const sessionId = target.sessionId;
       const owner = nativeSessionOwner(command.agent_id);
       const workerSessionId = command.worker_session_id;
+      const workerOwnsStatus =
+        command.worker_persists_status === true &&
+        workerSessionId !== undefined &&
+        usesCloudSubagents();
       if (
-        (command.persist_status || workerSessionId !== undefined) &&
+        (command.persist_status ||
+          command.worker_persists_status ||
+          workerSessionId !== undefined) &&
         !ownsRegisteredWorker(command, parent, deps.deviceId, owner)
       )
         throw new Error(subagentAccessError(command.agent_id));
@@ -275,6 +282,7 @@ export async function handleSubagentMessageCommand(
           toolCallId: command.tool_call_id,
           persistedWorkerSessionId: workerSessionId,
           publishResult: !command.persist_status,
+          workerOwnsStatus,
           emitCompletionNotification: Boolean(
             command.notify_parent_on_completion,
           ),
@@ -347,7 +355,12 @@ export async function handleSubagentMessageCommand(
           if (resumeStarts.get(resumeKey) === started.promise)
             resumeStarts.delete(resumeKey);
         });
-        return { ...base, success: true, delivery: "resumed" };
+        return {
+          ...base,
+          success: true,
+          delivery: "resumed",
+          ...(workerOwnsStatus && { worker_persists_status: true as const }),
+        };
       }
 
       const receipt = await send();
@@ -373,7 +386,12 @@ export async function handleSubagentMessageCommand(
         );
         throw error;
       }
-      return { ...base, success: true, delivery: "resumed" };
+      return {
+        ...base,
+        success: true,
+        delivery: "resumed",
+        ...(workerOwnsStatus && { worker_persists_status: true as const }),
+      };
     } catch (error) {
       return {
         ...base,

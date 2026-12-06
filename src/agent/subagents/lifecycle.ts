@@ -25,7 +25,7 @@ export type OpenSubagentStatusWriter = (
       status: SubagentRowStatus,
       report?: string,
       outcome?: SubagentOutcome,
-    ) => void)
+    ) => unknown)
   | undefined;
 
 export interface SubagentBackgroundJob {
@@ -112,6 +112,7 @@ export class SubagentLifecycle {
   private timer?: ReturnType<typeof setTimeout>;
   private note?: string;
   private terminalDelivered = false;
+  private terminalPersistence?: Promise<unknown>;
   private delivery: LifecycleDelivery;
   private pendingNotifications?: LifecycleNotification[];
 
@@ -236,6 +237,10 @@ export class SubagentLifecycle {
     });
   }
 
+  async waitForTerminalPersistence(): Promise<void> {
+    await this.terminalPersistence;
+  }
+
   terminalResult(delivery: Pick<SubagentTerminalDelivery, "header" | "error">) {
     return [
       delivery.header ?? "",
@@ -331,10 +336,12 @@ export class SubagentLifecycle {
   private finish(outcome: SubagentOutcome): SubagentOutcome {
     this.stopWaiting();
     this.outcome = outcome;
-    this.writeStatus?.(
-      outcome.status,
-      this.assembledReport() || outcome.error,
-      outcome,
+    this.terminalPersistence = Promise.resolve(
+      this.writeStatus?.(
+        outcome.status,
+        this.assembledReport() || outcome.error,
+        outcome,
+      ),
     );
     for (const listener of this.listeners) listener(outcome);
     return outcome;
