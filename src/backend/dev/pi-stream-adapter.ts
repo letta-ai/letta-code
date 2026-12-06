@@ -6,6 +6,7 @@ import type {
   SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
 import { isContextOverflow } from "@earendil-works/pi-ai";
+import { resolveSamplingParams } from "@earendil-works/pi-ai/api/simple-options";
 
 import {
   emptyLocalUsage,
@@ -147,75 +148,6 @@ async function sleepWithAbort(
   });
 }
 
-function stripOpenAIResponsesReplayItemIds(
-  payload: unknown,
-): unknown | undefined {
-  if (!isRecord(payload) || !Array.isArray(payload.input)) return undefined;
-
-  let changed = false;
-  const input = payload.input.map((item) => {
-    if (!isRecord(item) || !("id" in item)) return item;
-    const type = item.type;
-    if (
-      type !== "reasoning" &&
-      type !== "message" &&
-      type !== "function_call"
-    ) {
-      return item;
-    }
-
-    changed = true;
-    const next = { ...item };
-    delete next.id;
-    return next;
-  });
-
-  return changed ? { ...payload, input } : undefined;
-}
-
-function withOpenAIResponsesReplayIdSanitizer(
-  existing: SimpleStreamOptions["onPayload"] | undefined,
-): SimpleStreamOptions["onPayload"] {
-  return async (payload, model) => {
-    let next = payload;
-    let upstreamChanged = false;
-    const upstream = await existing?.(payload, model);
-    if (upstream !== undefined) {
-      next = upstream;
-      upstreamChanged = true;
-    }
-
-    const sanitized = stripOpenAIResponsesReplayItemIds(next);
-    if (sanitized !== undefined) return sanitized;
-    return upstreamChanged ? next : undefined;
-  };
-}
-
-function withAnthropicOutputEffort(
-  existing: SimpleStreamOptions["onPayload"] | undefined,
-  effort: string | undefined,
-): SimpleStreamOptions["onPayload"] | undefined {
-  if (!effort) return existing;
-  return async (payload, model) => {
-    let next = payload;
-    let upstreamChanged = false;
-    const upstream = await existing?.(payload, model);
-    if (upstream !== undefined) {
-      next = upstream;
-      upstreamChanged = true;
-    }
-    if (!isRecord(next)) return upstreamChanged ? next : undefined;
-    const outputConfig = isRecord(next.output_config) ? next.output_config : {};
-    return {
-      ...next,
-      output_config: {
-        ...outputConfig,
-        effort,
-      },
-    };
-  };
-}
-
 function assertPromptFloorFitsContextWindow(
   input: ProviderTurnInput,
   model: { id: string; provider?: string; contextWindow?: number },
@@ -249,25 +181,8 @@ function nextPowerOfTwoAtLeast(value: number): number {
   return size;
 }
 
-function stringValue(value: unknown): string | undefined {
-  return typeof value === "string" && value.length > 0 ? value : undefined;
-}
-
 function boolValue(value: unknown): boolean | undefined {
   return typeof value === "boolean" ? value : undefined;
-}
-
-function anthropicEffortForSettings(
-  modelSettings: Record<string, unknown>,
-): string | undefined {
-  const nestedReasoning = isRecord(modelSettings.reasoning)
-    ? modelSettings.reasoning
-    : undefined;
-  return (
-    stringValue(modelSettings.effort) ??
-    stringValue(nestedReasoning?.reasoning_effort) ??
-    stringValue(modelSettings.reasoning_effort)
-  );
 }
 
 function serviceTierForSettings(
@@ -452,9 +367,7 @@ export class PiStreamAdapter implements ProviderStreamAdapter {
       resolved.model,
     );
     const headers = resolvePiRequestHeaders({
-      provider: resolved.model.provider,
       configuredHeaders: resolved.headers,
-      conversationId: input.conversationId,
       requestKind: "turn",
     });
     const options: SimpleStreamOptions & Record<string, unknown> = {
@@ -485,39 +398,31 @@ export class PiStreamAdapter implements ProviderStreamAdapter {
         : {}),
     };
     const verbosity = input.agent.model_settings.verbosity;
-    if (
-      (resolved.model.api === "openai-responses" ||
-        resolved.model.api === "openai-codex-responses") &&
-      (verbosity === "low" || verbosity === "medium" || verbosity === "high")
-    ) {
-      const existing = options.onPayload;
-      options.onPayload = async (payload, model) => {
-        const next = (await existing?.(payload, model)) ?? payload;
-        if (!isRecord(next)) return next;
-        return {
-          ...next,
-          text: { ...(isRecord(next.text) ? next.text : {}), verbosity },
+    if (verbosity === "low" || verbosity === "medium" || verbosity === "high") {
+      if (resolved.model.api === "openai-responses") {
+        const sampling = resolveSamplingParams(
+          resolved.model,
+          reasoning ?? "off",
+          options.samplingParams,
+        );
+        options.samplingParams = {
+          ...sampling,
+          text: {
+            ...(isRecord(sampling?.text) ? sampling.text : {}),
+            verbosity,
+          },
         };
-      };
-    }
-    if (resolved.model.api === "openai-responses") {
-      options.onPayload = withOpenAIResponsesReplayIdSanitizer(
-        options.onPayload,
-      );
-    }
-    if (
-      resolved.model.api === "anthropic-messages" &&
-      (
-        resolved.model.compat as
-          | { supportsMidConvoEffort?: boolean }
-          | undefined
-      )?.supportsMidConvoEffort !== true
-    ) {
-      if (
-        resolved.model.id.includes("claude-fable-5") &&
-        anthropicEffortForSettings(input.agent.model_settings) === "max"
-      ) {
-        options.onPayload = withAnthropicOutputEffort(options.onPayload, "max");
+      } else if (resolved.model.api === "openai-codex-responses") {
+        options.onPayload = (payload) => {
+          if (!isRecord(payload)) return;
+          return {
+            ...payload,
+            text: {
+              ...(isRecord(payload.text) ? payload.text : {}),
+              verbosity,
+            },
+          };
+        };
       }
     }
 
