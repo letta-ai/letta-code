@@ -19,6 +19,29 @@ test("only the owning agent can message or stop an idle Cursor session after tas
   persistNativeSessionOwner("cursor", sessionId, owner);
   try {
     expect(backgroundTasks.size).toBe(0);
+    const wrongConversation = createConversationRuntime(
+      createRuntime(),
+      owner.agentId,
+      "conv-other",
+    );
+    expect(
+      await handleSubagentMessageCommand(
+        {
+          request_id: "different-runtime",
+          type: "subagent_message",
+          agent_id,
+          runtime: {
+            agent_id: owner.agentId,
+            conversation_id: owner.conversationId,
+          },
+          message: "Continue",
+        },
+        wrongConversation,
+      ),
+    ).toMatchObject({
+      success: false,
+      error: "Parent runtime does not match the message request",
+    });
     for (const caller of [owner.agentId, "agent-other"]) {
       const runtime = {
         agent_id: caller,
