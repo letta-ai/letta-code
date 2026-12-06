@@ -1,6 +1,6 @@
 {
   "schema_version": 2,
-  "candidate_id": "claude@2.1.337:docs:439e5ae82ed929caead2e3d383e60f6693672aaad23b99fb21e4cbb01dda9fec:runtime:7dcfbee3c24a4f4488125fb017d9510f79ac30c50413156b72dff09b55c44edb",
+  "candidate_id": "claude@2.1.337:docs:439e5ae82ed929caead2e3d383e60f6693672aaad23b99fb21e4cbb01dda9fec:runtime:76737190a64d302b6f44e86168f881a6a4a2f66e2aff8b1500ec22d25b2992cd",
   "package_version": "2.1.337",
   "npm_integrity": "sha512-JuH7xI6IzMtpOGblBFQMN9kAWw9WHT5HV8qkg2ITNAjV/57NdLyGASQAfm01lNDl5tnRcP1DHnB+m+sVmQ4GCw==",
   "npm_published_at": "2026-12-04T17:10:04.750Z",
@@ -1355,7 +1355,7 @@
     "help_hash": "a3606b1c0019a144dd1af469a2275f433e8a15eb927a7ab23d1f7ef98330eba7",
     "doctor": {
       "exit_code": 0,
-      "summary": "Claude Code doctor\nRunning: npm-global (<version>)\nCommit: <commit>\nPlatform: linux-x64\nPath: /watch/install/node_modules/@anthropic-ai/claude-code/bin/claude.exe\nConfig install method: not set\nSearch: OK (bundled)\nAuto-updates: disabled (set by env: DISABLE_UPDATES)\nAuto-update channel: latest\nLast update attempt: none recorded\nManaged settings (remote): not fetched — no usable credentials for the settings fetch\nOrganization policy: not fetched: no API key or claude.ai sign-in for the policy lookup (apiKeyHelper keys are not used for it)\nAPI connectivity\n- API (api.anthropic.com): answered HTTP 200 in 36 ms\n- Sign-in (platform.claude.com): answered HTTP 200 in 55 ms\n- ANTHROPIC_BASE_URL: not set · NODE_EXTRA_CA_CERTS: not set · CLAUDE_CODE_CLIENT_CERT: not set\nRemote Control\nRemote Control requires a claude.ai subscription. Run claude auth login to sign in with your claude.ai account.\n- Not signed in to claude.ai\n- claude.ai subscription auth not active\n- Sign-in is missing the user:profile scope\n- Organization not found\n- Remote Control availability could not be verified (no server response this session)\nNo installation issues found.\nFor a full setup checkup that can also fix issues, run /doctor in a Claude Code session on this machine."
+      "summary": "Claude Code doctor\nRunning: npm-global (<version>)\nCommit: <commit>\nPlatform: linux-x64\nPath: /watch/install/node_modules/@anthropic-ai/claude-code/bin/claude.exe\nConfig install method: not set\nSearch: OK (bundled)\nAuto-updates: disabled (set by env: DISABLE_UPDATES)\nAuto-update channel: latest\nLast update attempt: none recorded\nManaged settings (remote): not fetched — no usable credentials for the settings fetch\nOrganization policy: not fetched: no API key or claude.ai sign-in for the policy lookup (apiKeyHelper keys are not used for it)\nAPI connectivity\n- API (api.anthropic.com): answered HTTP 200 in 86 ms\n- Sign-in (platform.claude.com): answered HTTP 200 in 137 ms\n- ANTHROPIC_BASE_URL: not set · NODE_EXTRA_CA_CERTS: not set · CLAUDE_CODE_CLIENT_CERT: not set\nRemote Control\nRemote Control requires a claude.ai subscription. Run claude auth login to sign in with your claude.ai account.\n- Not signed in to claude.ai\n- claude.ai subscription auth not active\n- Sign-in is missing the user:profile scope\n- Organization not found\n- Remote Control availability could not be verified (no server response this session)\nNo installation issues found.\nFor a full setup checkup that can also fix issues, run /doctor in a Claude Code session on this machine."
     },
     "auto_mode_defaults": {
       "allow": [
@@ -1646,10 +1646,10 @@
         ]
       }
     ],
-    "digest": "7dcfbee3c24a4f4488125fb017d9510f79ac30c50413156b72dff09b55c44edb"
+    "digest": "76737190a64d302b6f44e86168f881a6a4a2f66e2aff8b1500ec22d25b2992cd"
   },
-  "fetched_at": "2026-12-06T10:18:50.873Z",
-  "workflow_run_url": "https://github.com/letta-ai/letta-code/actions/runs/47637687878",
-  "state_commit_parent": "9532ad921c167b40c5d632aec3c681e5341de81a",
-  "analysis_parent_sha": "9532ad921c167b40c5d632aec3c681e5341de81a"
+  "fetched_at": "2026-12-06T12:23:14.193Z",
+  "workflow_run_url": "https://github.com/letta-ai/letta-code/actions/runs/47648856138",
+  "state_commit_parent": "06d6744d891d7f38437670beb8fab995bd41fc8f",
+  "analysis_parent_sha": "06d6744d891d7f38437670beb8fab995bd41fc8f"
 }
