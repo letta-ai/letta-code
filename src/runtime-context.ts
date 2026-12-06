@@ -25,6 +25,7 @@ export interface RuntimeContextSnapshot {
   environmentDeviceId?: string | null;
   agentId?: string | null;
   agentName?: string | null;
+  detachedParentAddress?: { agentId: string; conversationId?: string };
   conversationId?: string | null;
   actingUserId?: string;
   mcpOriginatorSuperRunId?: string | null;
