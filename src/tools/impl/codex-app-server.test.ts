@@ -113,6 +113,44 @@ describe("Codex app-server lifecycle", () => {
     });
   });
 
+  test("settles a non-retrying error before a later completion frame", async () => {
+    const fake = new FakeCodexTransport();
+    const handle = await startCodexTurn(
+      { prompt: "work", parentAgentId: "parent", cwd: "/repo" },
+      { createTransport: () => fake.transport() },
+    );
+    fake.errorNotification({ message: "turn failed" });
+    fake.complete("late completion");
+    expect(await handle.completion).toMatchObject({
+      success: false,
+      error: "turn failed",
+    });
+  });
+
+  test.each([true, false])(
+    "settles at the first terminal event when completion precedes process exit: %s",
+    async (completed) => {
+      const fake = new FakeCodexTransport();
+      const exit = Promise.withResolvers<{ code: number; signal: null }>();
+      const handle = await startCodexTurn(
+        { prompt: "work", parentAgentId: "parent", cwd: "/repo" },
+        {
+          createTransport: () => ({
+            ...fake.transport(),
+            childExit: exit.promise,
+          }),
+        },
+      );
+      if (completed) fake.complete("done");
+      exit.resolve({ code: 1, signal: null });
+      expect(await handle.completion).toMatchObject(
+        completed
+          ? { success: true, report: "done" }
+          : { success: false, error: expect.stringContaining("exit code 1") },
+      );
+    },
+  );
+
   test("rejects pending requests when stdout errors and the child does not exit", async () => {
     const stdout = new PassThrough();
     const startedAt = Date.now();

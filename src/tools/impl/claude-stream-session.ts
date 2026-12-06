@@ -12,7 +12,10 @@ import {
   type RunningSubagentProcess,
   spawnManagedWorkloadProcess,
 } from "@/agent/subagents/subagent-process";
-import { confirmProcessExit } from "@/utils/confirm-process-exit";
+import {
+  confirmProcessExit,
+  STDOUT_EXIT_GRACE_MS,
+} from "@/utils/confirm-process-exit";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { stageClaudeRepositorySkills } from "./claude-repository-skills";
 import {
@@ -616,33 +619,56 @@ async function launchSession(
   void transport.completion
     .finally(() => Promise.allSettled([trace?.close(), skills?.cleanup()]))
     .catch(() => undefined);
-  transport.completion
-    .then(({ exitCode, exitSignal }) => {
-      if (session.settled) return;
-      const clean = exitCode === 0 && !transport.wasAborted();
-      if (clean && lifecycle.waiting) {
-        lifecycle.handle({ type: "exited", clean });
-        return;
-      }
-      const detail = session.stderr.trim();
-      const protocolDetail = session.protocolError
-        ? `; protocol error: ${session.protocolError}`
+  let stdoutCloseTimer: ReturnType<typeof setTimeout> | undefined;
+  const finishTransport = (
+    exitCode: number | null,
+    exitSignal: NodeJS.Signals | null,
+    lostStdout = false,
+  ) => {
+    clearTimeout(stdoutCloseTimer);
+    if (session.settled) return;
+    const aborted = transport.wasAborted();
+    if (exitCode === 0 && !aborted && lifecycle.waiting) {
+      lifecycle.handle({ type: "exited", clean: true });
+      return;
+    }
+    const detail = session.stderr.trim();
+    const protocolDetail = session.protocolError
+      ? `; protocol error: ${session.protocolError}`
+      : "";
+    const oomDetail =
+      exitCode === 143 || exitSignal === "SIGTERM" || exitSignal === "SIGKILL"
+        ? "; possibly out of memory"
         : "";
-      const oomDetail =
-        exitCode === 143 || exitSignal === "SIGTERM" || exitSignal === "SIGKILL"
-          ? "; possibly out of memory"
-          : "";
-      const error = transport.wasAborted()
+    const status = lostStdout
+      ? "stdout closed before a final result"
+      : `exited before a final result with ${exitCode ?? exitSignal ?? "unknown status"}`;
+    const error = errorMessage(
+      aborted
         ? (abortController.signal.reason ?? "Claude Code turn cancelled")
-        : `Claude Code exited before a final result with ${exitCode ?? exitSignal ?? "unknown status"}${oomDetail}${detail ? `: ${detail}` : ""}${protocolDetail}`;
-      rejectControls(session, new Error(errorMessage(error)));
-      lifecycle.handle(
-        transport.wasAborted() &&
-          (options.signal?.aborted || session.stopRequested)
-          ? { type: "stopped", reason: errorMessage(error) }
-          : { type: "exited", clean: false, error: errorMessage(error) },
+        : `Claude Code ${status}${oomDetail}${detail ? `: ${detail}` : ""}${protocolDetail}`,
+    );
+    rejectControls(session, new Error(error));
+    lifecycle.handle(
+      aborted && (options.signal?.aborted || session.stopRequested)
+        ? { type: "stopped", reason: error }
+        : { type: "exited", clean: false, error },
+    );
+    if (lostStdout) abortController.abort();
+  };
+  const onStdoutClose = () => {
+    if (!session.settled && stdoutCloseTimer === undefined)
+      stdoutCloseTimer = setTimeout(
+        () => finishTransport(null, null, true),
+        STDOUT_EXIT_GRACE_MS,
       );
-    })
+  };
+  stdout.once("close", onStdoutClose);
+  stdout.once("error", onStdoutClose);
+  transport.process.stdout.once("close", onStdoutClose);
+  transport.process.once("exit", finishTransport);
+  transport.completion
+    .then(({ exitCode, exitSignal }) => finishTransport(exitCode, exitSignal))
     .catch((error) => {
       rejectControls(session, new Error(errorMessage(error)));
       lifecycle.handle({
