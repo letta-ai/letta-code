@@ -653,8 +653,8 @@ async function main(): Promise<void> {
   }
   if (values.cloud || values.connect) {
     await initTerminalTheme().catch(() => undefined);
-    const { runAttachedTerminal } = await import("@/cli/app/AttachedTerminal");
-    return runAttachedTerminal(values).catch((error: Error) => {
+    const { runAttachedTui } = await import("@/cli/app/run-tui");
+    return runAttachedTui(values).catch((error: Error) => {
       console.error(error.message);
       process.exitCode = 1;
     });
@@ -755,17 +755,7 @@ async function main(): Promise<void> {
   const terminalThemePromise = !isHeadless
     ? initTerminalTheme().catch(() => undefined)
     : Promise.resolve(undefined);
-  const terminalPreflightPromise = !isHeadless
-    ? (async () => {
-        await terminalThemePromise;
-        try {
-          const { detectAndEnableKittyProtocol } = await import(
-            "@/cli/utils/kitty-protocol-detector"
-          );
-          await detectAndEnableKittyProtocol();
-        } catch {}
-      })()
-    : Promise.resolve(undefined);
+  const terminalPreflightPromise = terminalThemePromise;
   const ensureTerminalPreflightComplete = async () => {
     await terminalPreflightPromise;
   };

@@ -4,35 +4,8 @@ import type {
   LettaCodeSession,
   SDKMessage,
 } from "@letta-ai/letta-agent-sdk";
+import { connection } from "@/test-utils/terminal-session-connection";
 import { TerminalSession } from "./terminal-session";
-
-function connection() {
-  let controller!: ReadableStreamDefaultController<SDKMessage>;
-  const messages = new ReadableStream<SDKMessage>({
-    start(stream) {
-      controller = stream;
-    },
-  });
-  const send = mock(async (_text: string, _options: { otid: string }) => {});
-  const abort = mock(async () => {});
-  const session = {
-    onDeviceStatus: () => () => {},
-    getDeviceStatus: async () => ({}),
-    ready: async () => ({}),
-    recoverPendingApprovals: async () => ({}),
-    listMessages: async () => ({ messages: [] }),
-    stream: () => messages.values(),
-    send,
-    abort,
-    close: () => controller.close(),
-  };
-  return {
-    session: session as unknown as LettaCodeSession,
-    send,
-    abort,
-    push: (message: SDKMessage) => controller.enqueue(message),
-  };
-}
 
 test("reconciles input by otid, ignores replay, and delegates queue, approval and interrupt", async () => {
   const transport = connection();
@@ -337,8 +310,8 @@ test("turn and subagent frames from another runtime or an older snapshot cannot 
   });
   store.receiveRuntimeEvent(warning);
   store.receiveRuntimeEvent(warning);
-  expect(store.snapshot().notices.map((notice) => notice.text)).toEqual([
-    warning.message,
+  expect(store.snapshot().notices).toMatchObject([
+    { text: warning.message, level: "warning" },
   ]);
 
   const complete = {
@@ -721,139 +694,6 @@ test("routes direct model commands through the catalog even for IDs containing s
   }
 });
 
-test("parallel tool calls keep their streamed order after history confirms the turn", async () => {
-  const transport = connection();
-  const store = new TerminalSession(() => transport.session);
-  const epochs = new Set<number>();
-  const unsubscribe = store.subscribe(() => epochs.add(store.snapshot().epoch));
-  const reading = store.connect();
-  await Bun.sleep(0);
-  const calls = [
-    { tool_call_id: "memory", name: "Memory", arguments: '{"path":"ref"}' },
-    { tool_call_id: "shell", name: "Bash", arguments: '{"command":"ls"}' },
-  ];
-  for (const call of calls)
-    transport.push({
-      type: "tool_call",
-      uuid: "c",
-      toolCallId: call.tool_call_id,
-      toolName: call.name,
-      toolInput: JSON.parse(call.arguments),
-    });
-  for (const call of calls)
-    transport.push({
-      type: "tool_result",
-      uuid: "tr",
-      toolCallId: call.tool_call_id,
-      content: `${call.name} done`,
-      isError: false,
-    });
-  transport.push({ type: "assistant", uuid: "a", content: "Summary." });
-  await Bun.sleep(0);
-  const returns = calls.map((call) => ({
-    type: "tool",
-    status: "success",
-    tool_call_id: call.tool_call_id,
-    tool_return: `${call.name} done`,
-  }));
-  transport.session.listMessages = async () => ({
-    messages: [
-      { id: "a", message_type: "assistant_message", content: "Summary." },
-      {
-        id: "tr",
-        message_type: "tool_return_message",
-        status: "success",
-        tool_call_id: "memory",
-        tool_return: "Memory done",
-        tool_returns: returns,
-      },
-      {
-        id: "ar",
-        message_type: "approval_response_message",
-        approvals: returns,
-      },
-      {
-        id: "c",
-        message_type: "approval_request_message",
-        tool_call: calls[0],
-        tool_calls: calls,
-      },
-    ] as never,
-  });
-  transport.push({
-    type: "result",
-    success: true,
-    durationMs: 1,
-    conversationId: "conv",
-  });
-  await Bun.sleep(0);
-  expect(
-    store
-      .snapshot()
-      .rows.map((row) => (row.kind === "tool_call" ? row.toolName : row.kind)),
-  ).toEqual(["Memory", "Bash", "assistant"]);
-  expect(store.snapshot().committed).toBe(3);
-  expect([...epochs]).toEqual([0]);
-  unsubscribe();
-  store.close();
-  await reading;
-});
-
-test("resumed history restores every parallel tool call with its own result", async () => {
-  const transport = connection();
-  transport.session.listMessages = async () => ({
-    messages: [
-      { id: "a", message_type: "assistant_message", content: "Summary." },
-      {
-        id: "tr",
-        message_type: "tool_return_message",
-        status: "success",
-        tool_call_id: "memory",
-        tool_return: "Memory done",
-        tool_returns: [
-          {
-            tool_call_id: "memory",
-            status: "success",
-            tool_return: "Memory done",
-          },
-          {
-            tool_call_id: "shell",
-            status: "error",
-            tool_return: "Bash failed",
-          },
-        ],
-      },
-      {
-        id: "c",
-        message_type: "approval_request_message",
-        tool_calls: [
-          { tool_call_id: "memory", name: "Memory", arguments: "{}" },
-          { tool_call_id: "shell", name: "Bash", arguments: "{}" },
-        ],
-      },
-    ] as never,
-  });
-  const store = new TerminalSession(() => transport.session);
-  const reading = store.connect();
-  await Bun.sleep(0);
-  await Bun.sleep(0);
-  expect(
-    store
-      .snapshot()
-      .rows.map((row) =>
-        row.kind === "tool_call"
-          ? [row.toolName, row.result?.content, row.result?.isError]
-          : [row.kind],
-      ),
-  ).toEqual([
-    ["Memory", "Memory done", false],
-    ["Bash", "Bash failed", true],
-    ["assistant"],
-  ]);
-  store.close();
-  await reading;
-});
-
 test("mounts the cold picker immediately, reuses prefetched entries, and forces refresh", async () => {
   const transport = connection();
   const entry = { id: "initial", handle: "provider/model", label: "Initial" };
@@ -934,4 +774,78 @@ test("dismisses the model picker and shows pending feedback before the update co
     store.close();
     await reading;
   }
+});
+
+test("embedded first turn waits for permission mode acknowledgement", async () => {
+  const transport = connection();
+  let acknowledge!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    acknowledge = resolve;
+  });
+  const change = mock(async () => {});
+  transport.session.getDeviceStatus = async () => {
+    await gate;
+    return { permissionMode: "strict" } as never;
+  };
+  transport.session.changeDeviceState = change;
+  const store = new TerminalSession(
+    () => transport.session,
+    undefined,
+    undefined,
+    undefined,
+    () => "strict",
+  );
+  const connectionTask = store.connect();
+  await Bun.sleep(0);
+  expect(change).toHaveBeenCalledWith({ permissionMode: "strict" });
+  await store.send("early");
+  expect(transport.send).not.toHaveBeenCalled();
+  acknowledge();
+  await Bun.sleep(0);
+  await store.send("ready");
+  expect(transport.send).toHaveBeenCalledTimes(1);
+  store.close();
+  await connectionTask;
+});
+
+test("a later resume picker survives conversation creation and reconnect", async () => {
+  const first = connection().session;
+  Object.defineProperty(first, "agentId", { value: "agent-test" });
+  const second = connection().session;
+  let create!: (value: { id: string }) => void;
+  const created = new Promise<{ id: string }>((resolve) => {
+    create = resolve;
+  });
+  let ready!: () => void;
+  const connected = new Promise<void>((resolve) => {
+    ready = resolve;
+  });
+  second.ready = async () => {
+    await connected;
+    return { agentId: "agent-test", conversationId: "next", model: undefined };
+  };
+  const store = new TerminalSession(
+    (_approve, target) => (target ? second : first),
+    { conversations: { create: () => created } } as never,
+  );
+  void store.connect();
+  await Bun.sleep(0);
+  await store.send("/agents");
+  const switching = store.send("/new");
+  await store.send("/resume");
+  const picker = store.snapshot().picker;
+  expect(picker?.kind).toBe("resume");
+  create({ id: "next" });
+  await switching;
+  expect(store.snapshot().status).toBe("connecting");
+  expect(store.snapshot().picker).toBe(picker);
+  store.closePicker();
+  await store.send("/resume");
+  const reopened = store.snapshot().picker;
+  expect(reopened?.kind).toBe("resume");
+  ready();
+  await Bun.sleep(0);
+  expect(store.snapshot().status).toBe("online");
+  expect(store.snapshot().picker).toBe(reopened);
+  store.close();
 });
