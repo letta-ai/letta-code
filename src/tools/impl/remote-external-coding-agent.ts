@@ -718,7 +718,6 @@ export interface RemoteExternalCodingAgentControlDeps {
     agentId: string;
     message: string;
     parentScope: ParentScope;
-    sessionPersistsStatus?: boolean;
     completion: Promise<SubagentResult>;
     interrupt: (reason?: unknown) => Promise<void>;
   }) => { taskId: string; outputFile: string; subagentId: string };
@@ -733,7 +732,6 @@ async function connectQualifiedTarget(
   target: NonNullable<ReturnType<typeof parseExternalCodingAgentId>>;
   client: AppServerClient;
   lettaCodeVersion?: string;
-  workerPersistsStatus: boolean;
 }> {
   const target = parseExternalCodingAgentId(agentId);
   if (!target?.computer || target.type === "opencode")
@@ -748,8 +746,6 @@ async function connectQualifiedTarget(
   return {
     target,
     lettaCodeVersion: resolved.environment.metadata?.lettaCodeVersion,
-    workerPersistsStatus:
-      resolved.environment.metadata?.worker_persists_status === true,
     client: await connectRemoteWorkerWithRetry(() =>
       (deps.connect ?? connectRemoteWorker)(resolved.connectionId, parentScope),
     ),
@@ -833,13 +829,12 @@ async function deliverRemoteExternalCodingAgentMessage(
 }> {
   params.signal?.throwIfAborted();
   const requestId = `subagent-message-${randomUUID()}`;
-  const { target, client, lettaCodeVersion, workerPersistsStatus } =
-    await connectQualifiedTarget(
-      params.agentId,
-      params.parentScope,
-      deps,
-      true,
-    );
+  const { target, client, lettaCodeVersion } = await connectQualifiedTarget(
+    params.agentId,
+    params.parentScope,
+    deps,
+    true,
+  );
   const toolCallId = params.toolCallId ?? `remote-followup-${randomUUID()}`;
   const connect = async () => {
     const resolved = await (deps.resolveComputer ?? resolveQualifiedComputer)(
@@ -877,11 +872,6 @@ async function deliverRemoteExternalCodingAgentMessage(
             : {}),
         },
         agent_id: bareAgentId,
-        ...(workerPersistsStatus && {
-          persist_status: true,
-          publish_result: true as const,
-          worker_session_id: params.agentId,
-        }),
         message: params.message,
         tool_call_id: toolCallId,
       },
@@ -962,7 +952,6 @@ async function deliverRemoteExternalCodingAgentMessage(
       agentId: params.agentId,
       message: params.message,
       parentScope: params.parentScope,
-      ...(response.worker_persists_status && { sessionPersistsStatus: true }),
       completion,
       interrupt,
     });

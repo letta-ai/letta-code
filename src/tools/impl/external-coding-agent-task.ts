@@ -63,7 +63,6 @@ export function trackExternalFollowupCompletion(args: {
               args.parentScope.actingUserId === undefined
                 ? getRuntimeActingUserAttribution()
                 : args.parentScope.actingUserId,
-              !parseExternalCodingAgentId(args.agentId)?.computer,
             ),
     taskId: args.taskId,
     subagentType: args.type,
