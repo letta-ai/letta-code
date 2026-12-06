@@ -709,7 +709,7 @@ export interface RemoteExternalCodingAgentControlDeps {
     message: string;
     parentScope: ParentScope;
     completion: Promise<SubagentResult>;
-    interrupt: () => Promise<void>;
+    interrupt: (reason?: unknown) => Promise<void>;
   }) => { taskId: string; outputFile: string; subagentId: string };
 }
 
@@ -911,8 +911,9 @@ async function deliverRemoteExternalCodingAgentMessage(
       };
     })
     .finally(() => follower.close());
-  const interrupt = async () => {
+  const interrupt = async (reason?: unknown) => {
     stopFollowing.abort(new Error("Stopped following the remote worker"));
+    if (reason === REMOTE_EXTERNAL_WORKER_STOPPED) return;
     const resolved = await (deps.resolveComputer ?? resolveQualifiedComputer)(
       target.computer as string,
       params.parentScope,
