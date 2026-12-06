@@ -1,8 +1,10 @@
 #!/bin/bash
 
+set -e
+
 input=$(cat)
-message=$(echo "$input" | jq -r '.message')
-level=$(echo "$input" | jq -r '.level')
+message=$(jq -er '.message | strings' <<< "$input")
+level=$(jq -r '.level' <<< "$input")
 
 if [ "$level" = "error" ]; then
   osascript -e "display notification \"$message\" with title \"Letta Code\" subtitle \"Error\""
@@ -11,5 +13,3 @@ elif [ "$level" = "warning" ]; then
 else
   osascript -e "display notification \"$message\" with title \"Letta Code\""
 fi
-
-exit 0
