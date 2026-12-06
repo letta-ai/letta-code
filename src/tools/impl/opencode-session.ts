@@ -11,7 +11,8 @@ import {
 } from "./external-tool-call";
 import { type OpenCodeEvent, OpenCodeServer } from "./opencode-server";
 
-interface OpenCodeTurnOptions {
+interface OpenCodeTurnOptions
+  extends Pick<ExternalWorkerListeners, "onText" | "onReasoning"> {
   prompt: string;
   parentAgentId: string;
   cwd: string;
@@ -37,7 +38,7 @@ interface OpenCodeMessage {
   parts: Array<{ type: string; text?: string }>;
 }
 
-interface Turn {
+interface Turn extends Pick<ExternalWorkerListeners, "onText" | "onReasoning"> {
   completion: Promise<SubagentResult>;
   resolve: (result: SubagentResult) => void;
   startedAt: number;
@@ -137,8 +138,16 @@ function onEvent(session: Session, event: OpenCodeEvent): void {
     part?.messageID &&
     part.messageID === turn.assistantMessageId &&
     (part.type === "text" || part.type === "reasoning")
-  )
+  ) {
     turn.onStarted?.();
+    if (part.id && part.text && part.time?.end && !turn.seen.has(part.id)) {
+      turn.seen.add(part.id);
+      emitProgress(
+        part.type === "text" ? turn.onText : turn.onReasoning,
+        part.text,
+      );
+    }
+  }
   if (event.type === "permission.asked" || event.type === "question.asked") {
     dispose(
       session,
@@ -347,6 +356,8 @@ function start(session: Session, options: OpenCodeTurnOptions): Turn {
     },
     onToolCall: options.onToolCall,
     onToolResult: options.onToolResult,
+    onText: options.onText,
+    onReasoning: options.onReasoning,
   };
   session.active = turn;
   submit(session, turn, options.prompt);
@@ -412,10 +423,18 @@ export async function sendOpenCodeMessage(
       }
       return { mode: "steered" };
     }
-    const turn = start(session, { ...options, signal: undefined });
+    const turn = start(session, options);
+    const abort = () => {
+      if (session.active === turn)
+        void dispose(session, "OpenCode turn cancelled");
+    };
+    options.signal?.addEventListener("abort", abort, { once: true });
+    if (options.signal?.aborted) abort();
     return {
       mode: "new_turn",
-      completion: turn.completion,
+      completion: turn.completion.finally(() =>
+        options.signal?.removeEventListener("abort", abort),
+      ),
       interrupt: async () => {
         if (session.active === turn)
           await dispose(session, "OpenCode turn cancelled");

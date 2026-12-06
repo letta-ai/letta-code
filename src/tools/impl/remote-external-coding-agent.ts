@@ -39,6 +39,7 @@ import {
   parseExternalCodingAgentId,
 } from "./external-coding-agent";
 import { prependParentContext } from "./external-fork-context";
+import { runExternalTurn } from "./external-turn";
 import {
   connectRemoteWorker,
   connectRemoteWorkerWithRetry,
@@ -58,7 +59,6 @@ import {
   RemoteFollowUpTimeoutError,
   sendRemoteFollowUpWithReconnect,
 } from "./remote-follow-up-retry";
-import { followRemoteTask } from "./remote-subagent-events";
 export const REMOTE_EXTERNAL_WORKER_STOPPED = Symbol(
   "remote external worker stopped",
 );
@@ -641,18 +641,16 @@ export async function launchRemoteExternalCodingAgent(
         const startedAt = Date.now();
         updateSubagent(subagentId, { status: "running" });
         try {
-          const final = await followRemoteTask(follower, subagentId, signal);
-          return {
-            agentId: workerAgentId(),
-            model: final.model ?? model,
-            report: final.result ?? "",
-            success: final.status === "completed",
-            ...(final.status === "error"
-              ? { error: final.error ?? `${type} failed on ${computer}` }
-              : {}),
-            totalTokens: final.total_tokens,
-            durationMs: final.duration_ms || Date.now() - startedAt,
-          } satisfies SubagentResult;
+          return await runExternalTurn({
+            mode: "follow",
+            follower,
+            subagentId,
+            signal,
+            agentId: workerAgentId,
+            model,
+            fallbackError: `${type} failed on ${computer}`,
+            startedAt,
+          });
         } catch (error) {
           const remoteWorkerStopped =
             signal?.reason === REMOTE_EXTERNAL_WORKER_STOPPED;
@@ -896,20 +894,16 @@ async function deliverRemoteExternalCodingAgentMessage(
     : stopFollowing.signal;
   const localTask = Promise.withResolvers<string>();
   const completion = localTask.promise
-    .then(async (subagentId): Promise<SubagentResult> => {
-      const final = await followRemoteTask(follower, subagentId, signal);
-      return {
-        agentId: bareAgentId,
-        model: final.model,
-        report: final.result ?? "",
-        success: final.status === "completed",
-        ...(final.status === "error"
-          ? { error: final.error ?? "Remote follow-up failed" }
-          : {}),
-        totalTokens: final.total_tokens,
-        durationMs: final.duration_ms,
-      };
-    })
+    .then((subagentId) =>
+      runExternalTurn({
+        mode: "follow",
+        follower,
+        subagentId,
+        signal,
+        agentId: () => bareAgentId,
+        fallbackError: "Remote follow-up failed",
+      }),
+    )
     .finally(() => follower.close());
   const interrupt = async (reason?: unknown) => {
     stopFollowing.abort(new Error("Stopped following the remote worker"));
