@@ -183,3 +183,32 @@ test(
   },
   TEST_TIMEOUT_MS,
 );
+
+test(
+  "add_permission reports .gitignore I/O errors and retains the local rule",
+  async () => {
+    const cwd = makeTempDir("self-config-add-permission-gitignore-");
+    const rule = "Read(src/**)";
+    const gitignorePath = join(cwd, ".gitignore");
+    const settingsPath = join(cwd, ".letta", "settings.local.json");
+    mkdirSync(gitignorePath);
+
+    const result = await runAddPermission([
+      "--rule",
+      rule,
+      "--type",
+      "allow",
+      "--scope",
+      "local",
+      "--cwd",
+      cwd,
+    ]);
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stderr).toContain("Could not update .gitignore");
+    expect(JSON.parse(readFileSync(settingsPath, "utf8"))).toEqual({
+      permissions: { allow: [rule] },
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
