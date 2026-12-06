@@ -120,8 +120,8 @@ export async function followRemoteTask(
       },
       progress.reconnect,
     );
-    await progress.finish(final);
     signal?.throwIfAborted();
+    await progress.finish(final);
     return final;
   } finally {
     signal?.removeEventListener("abort", abort);
