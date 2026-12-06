@@ -33,6 +33,7 @@ import {
   parseExternalCodingAgentId,
   resolveExternalCodingAgentSecretEnv,
   scrubExternalWorkerResult,
+  scrubWorkerListeners,
 } from "@/tools/impl/external-coding-agent";
 import { trackExternalFollowupCompletion } from "@/tools/impl/external-coding-agent-task";
 import { resolveExternalCodingAgentSkillRoots } from "@/tools/impl/external-skill-workspaces";
@@ -45,6 +46,7 @@ import {
 import { readNativeSessionOwner } from "@/tools/impl/native-session-owner";
 import { backgroundTasks, getNextTaskId } from "@/tools/impl/process_manager";
 import { task_stop } from "@/tools/impl/task-stop";
+import { bufferExternalWorkerProgress } from "@/tools/impl/task-transcript";
 import type {
   SubagentMessageCommand,
   SubagentMessageResponse,
@@ -244,6 +246,7 @@ export async function handleSubagentMessageCommand(
       let secrets: Record<string, string> = {};
       let worker: ExternalWorkerLaunchEnv | undefined;
       const context = runtimeContext(parent, command);
+      const progress = bufferExternalWorkerProgress();
       const send = (signal?: AbortSignal) =>
         runOutsideRuntimeContext(() =>
           runWithRuntimeContext(context, async () => {
@@ -294,6 +297,7 @@ export async function handleSubagentMessageCommand(
               );
             const nativeOptions = {
               ...tracedOptions,
+              ...scrubWorkerListeners(progress.listeners, worker.secretEnv),
               skillRoots: resolveExternalCodingAgentSkillRoots(
                 options.cwd,
                 options.parentAgentId,
@@ -352,6 +356,7 @@ export async function handleSubagentMessageCommand(
           claimsParentRuntime: false,
         });
         updateSubagent(tracked.subagentId, { agentId: command.agent_id });
+        progress.attach(tracked.subagentId);
       };
 
       const active =
