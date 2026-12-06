@@ -422,19 +422,19 @@ corrupted state is a workaround, not a fix.
 Letta Code deliberately leans on domain-owning dependencies so it inherits their
 fixes and improvements cleanly instead of maintaining its own versions:
 `@earendil-works/pi-ai` owns provider payload conversion, model capability
-enforcement, the model catalog, and env key resolution; `pi-tui` owns terminal
-components and rendering; `letta-client` owns API types. Accepting an upstream
-bug until it is fixed upstream is part of taking a dependency. Report or fix it
-there and pick it up on the next bump, rather than patching around it here;
-every downstream workaround is drift that the next upgrade has to unwind.
+enforcement, the model catalog, and env key resolution; `letta-client` owns API
+types. Accepting an upstream bug until it is fixed upstream is part of taking a
+dependency. Pick up upstream fixes on the next version bump rather than
+patching around them here; every downstream workaround is drift that the next
+upgrade has to unwind.
 
 LC's responsibility ends at a narrow seam: guarantee that only canonical,
 type-valid `LocalMessage` content enters the pi Context (ingestion sanitizers in
 `local-store.ts`, `toPiMessage`/`toPiMessages` in `pi-messages.ts`).
 
 When a change touches a dependency's domain:
-1. Check the installed source (`node_modules/@earendil-works/*/dist`) and use
-   what the dependency already provides.
+1. Check the installed source (`node_modules/@earendil-works/pi-ai/dist`) and
+   use what the dependency already provides.
 2. Demand the failing transcript/payload that shows the root cause.
 3. If LC genuinely needs an invariant of its own, it belongs at the
    `toPiMessage` boundary and must be capability-independent.
