@@ -1,4 +1,5 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { createAppServerClient } from "@/app-server-client";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
@@ -153,38 +154,55 @@ test.each(wakeResponses)("cloud worker follow-up wake (%j)", async (wake) => {
   expect(trackError).not.toHaveBeenCalled();
 });
 
-test.each(["caller abort", "confirmed TaskStop"])(
-  "%s releases the resumed Status WebSocket",
-  async (source) => {
+test.each([
+  ["claude-code", "caller abort"],
+  ["codex", "confirmed TaskStop"],
+] as const)(
+  "resumes %s through the public Status WebSocket and releases it on %s",
+  async (harness, source) => {
     const controller = new AbortController();
     const closed = Promise.withResolvers<void>();
     const completion = Promise.withResolvers<unknown>();
     let interrupt: ((reason?: unknown) => Promise<void>) | undefined;
-    const client = createAppServerClient({
-      url: "ws://worker.example.test",
-      WebSocket: class {
-        readyState = 1;
-        on() {}
-        send() {}
-        close() {
-          closed.resolve();
-        }
-      },
-    });
-    const send = spyOn(client, "sendSubagentMessage").mockResolvedValue({
-      type: "subagent_message_response",
-      request_id: "resume",
-      success: true,
-      delivery: "resumed",
-      worker_persists_status: true,
-    });
+    const connect = async () =>
+      createAppServerClient({
+        url: "ws://worker.example.test",
+        WebSocket: class extends EventEmitter {
+          readyState = 1;
+          constructor(_url: string) {
+            super();
+          }
+          send(data: string) {
+            const command = JSON.parse(data);
+            if (command.type !== "subagent_message") return;
+            if (
+              command.persist_status !== undefined ||
+              command.worker_session_id !== undefined ||
+              command.notify_parent_on_completion !== undefined
+            ) {
+              this.close(1008);
+              return;
+            }
+            this.emit(
+              "message",
+              JSON.stringify({
+                type: "subagent_message_response",
+                request_id: command.request_id,
+                success: true,
+                delivery: "resumed",
+              }),
+            );
+          }
+          close(code = 1000) {
+            this.readyState = 3;
+            this.emit("close", { code });
+            closed.resolve();
+          }
+        },
+      });
     const result = await sendRemoteExternalCodingAgentMessage(
       {
-        agentId: formatExternalCodingAgentId(
-          "claude-code",
-          sessionId,
-          deviceId,
-        ),
+        agentId: formatExternalCodingAgentId(harness, sessionId, deviceId),
         parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
         message: "Continue the task",
         signal: controller.signal,
@@ -205,9 +223,8 @@ test.each(["caller abort", "confirmed TaskStop"])(
             metadata: { subagent_message: true, worker_persists_status: true },
           },
         }),
-        connect: async () => client,
+        connect,
         track: (args) => {
-          expect(args.sessionPersistsStatus).toBe(true);
           interrupt = args.interrupt;
           void args.completion.then(completion.resolve, completion.resolve);
           return { taskId: "task", outputFile: "/output", subagentId: "local" };
@@ -215,10 +232,6 @@ test.each(["caller abort", "confirmed TaskStop"])(
       },
     );
     expect(result.delivery).toBe("resumed");
-    expect(send.mock.calls[0]?.[0]).toMatchObject({
-      persist_status: true,
-      publish_result: true,
-    });
     if (source === "caller abort") {
       const reason = new Error("Follow cancelled");
       controller.abort(reason);
