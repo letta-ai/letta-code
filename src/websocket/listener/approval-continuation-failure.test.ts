@@ -34,10 +34,11 @@ function chunkStream(
   } as unknown as Stream<LettaStreamingResponse>;
 }
 
-async function runFailedContinuationThenNextInput(
-  failContinuation: (
+async function runApprovalContinuation(
+  continueTurn: (
     runtime: ConversationRuntime,
   ) => Stream<LettaStreamingResponse>,
+  retriesPerStep = 0,
 ) {
   const storageDir = await mkdtemp(join(tmpdir(), "listener-cont-fail-"));
   const sync = spyOn(
@@ -58,7 +59,16 @@ async function runFailedContinuationThenNextInput(
     "createConversationMessageStream",
   ).mockImplementation(async (_conversationId, body) => {
     bodies.push(body as { messages?: unknown[] });
-    if (bodies.length === 1) {
+    const stepRequest = bodies.length - retriesPerStep;
+    if (
+      stepRequest <= 0 ||
+      (stepRequest > 2 && stepRequest <= 1 + retriesPerStep)
+    ) {
+      return chunkStream(`run-retry-${bodies.length}`, [
+        { message_type: "stop_reason", stop_reason: "llm_api_error" },
+      ]);
+    }
+    if (stepRequest === 1) {
       return chunkStream("run-tool", [
         {
           message_type: "approval_request_message",
@@ -73,8 +83,8 @@ async function runFailedContinuationThenNextInput(
         { message_type: "stop_reason", stop_reason: "requires_approval" },
       ]);
     }
-    if (bodies.length === 2 && runtime) {
-      return failContinuation(runtime);
+    if (stepRequest === 2 && runtime) {
+      return continueTurn(runtime);
     }
     return chunkStream("run-next", [
       { message_type: "stop_reason", stop_reason: "end_turn" },
@@ -138,10 +148,13 @@ async function runFailedContinuationThenNextInput(
 
     await send("read the file");
     const parkedAfterFailure = scoped.pendingInterruptedResults;
+    const firstTurnRequestCount = bodies.length;
     await send("what did it say?");
 
     return {
       parkedAfterFailure,
+      firstTurnRequestCount,
+      continuationInput: bodies[retriesPerStep + 1]?.messages,
       requestCount: request.mock.calls.length,
       nextInput: bodies[2]?.messages ?? [],
       finalLifecycle: scoped.turnLifecycle.kind,
@@ -174,7 +187,7 @@ function expectApprovalResultsBeforeUserInput(nextInput: unknown[]) {
 }
 
 test("a continuation aborted mid-send still carries tool results into the next input", async () => {
-  const result = await runFailedContinuationThenNextInput((runtime) => {
+  const result = await runApprovalContinuation((runtime) => {
     runtime.turnLifecycle.requestCancellation({ cause: "explicit_user" });
     throw new Error("aborted");
   });
@@ -221,7 +234,7 @@ test("a rejected approval continuation cannot deny another listener's active bat
   }));
 
   try {
-    const result = await runFailedContinuationThenNextInput((runtime) => {
+    const result = await runApprovalContinuation((runtime) => {
       runtime.listener.connectionId = "conn-contender";
       return chunkStream("run-conflict", [
         {
@@ -244,4 +257,20 @@ test("a rejected approval continuation cannot deny another listener's active bat
     resume.mockRestore();
     readStatus.mockRestore();
   }
+}, 30_000);
+
+test("a successful approval continuation resets the provider retry budget", async () => {
+  const result = await runApprovalContinuation(
+    () =>
+      chunkStream("run-continuation", [
+        { message_type: "stop_reason", stop_reason: "llm_api_error" },
+      ]),
+    3,
+  );
+
+  expect(result.continuationInput?.[0]).toMatchObject({
+    type: "approval",
+    approvals: [{ type: "tool", tool_call_id: "call-read", status: "success" }],
+  });
+  expect(result.firstTurnRequestCount).toBe(8);
 }, 30_000);
