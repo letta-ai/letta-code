@@ -36,6 +36,7 @@ export interface CursorWorkerStart {
 
 export type CursorWorkerEvent =
   | { type: "started"; sessionId: string }
+  | { type: "text" | "reasoning"; text: string }
   | { type: "tool"; id: string; name: string; args: unknown }
   | { type: "steer"; id: number; delivered: boolean; error?: string }
   | { type: "result"; result: RunResult }
@@ -89,6 +90,7 @@ async function start(command: CursorWorkerStart): Promise<void> {
       command.parentAgentId,
       config.cloudSkillRepositories ?? command.cloudSkillRepositories,
       process.env,
+      "cursor",
     ),
     ".cursor",
   );
@@ -147,7 +149,9 @@ async function start(command: CursorWorkerStart): Promise<void> {
   const result = await retryCursorStart(
     async () => {
       run = await agent.send(
-        [config.reminder, command.prompt].filter(Boolean).join("\n\n"),
+        [command.reminder ?? config.reminder, command.prompt]
+          .filter(Boolean)
+          .join("\n\n"),
       );
       if (cancelled) await run.cancel();
       if (effort === undefined) notifyStarted();
@@ -158,6 +162,12 @@ async function start(command: CursorWorkerStart): Promise<void> {
           event.type === "tool_call"
         )
           notifyStarted();
+        if (event.type === "assistant") {
+          for (const part of event.message.content)
+            if (part.type === "text") emit({ type: "text", text: part.text });
+        } else if (event.type === "thinking") {
+          emit({ type: "reasoning", text: event.text });
+        }
         if (event.type === "tool_call" && !seen.has(event.call_id)) {
           seen.add(event.call_id);
           emit({

@@ -21,6 +21,7 @@ import {
 import type { CursorWorkerEvent, CursorWorkerStart } from "./cursor-worker";
 import {
   type ExternalToolCallListener,
+  type ExternalWorkerListeners,
   parseToolInput,
 } from "./external-tool-call";
 
@@ -29,7 +30,8 @@ import {
   readNativeSessionOwner,
 } from "./native-session-owner";
 
-interface CursorTurnOptions {
+interface CursorTurnOptions
+  extends Pick<ExternalWorkerListeners, "onText" | "onReasoning"> {
   prompt: string;
   parentAgentId: string;
   parentConversationId?: string;
@@ -137,6 +139,10 @@ export async function runCursorTurn(
     persistNativeSessionOwner("cursor", id, {
       agentId: options.parentAgentId,
       conversationId: options.parentConversationId ?? "default",
+      cwd: options.cwd,
+      model: options.model,
+      reasoningEffort: options.reasoningEffort,
+      cloudSkillRepositories: options.cloudSkillRepositories,
     });
     if (readNativeSessionOwner("cursor", id)?.agentId !== options.parentAgentId)
       throw new Error("Cursor session does not belong to this agent");
@@ -193,6 +199,9 @@ export async function runCursorTurn(
           line.slice("letta-cursor:".length),
         ) as CursorWorkerEvent;
         if (event.type === "started") options.onStarted?.(id);
+        else if (event.type === "text") options.onText?.(redact(event.text));
+        else if (event.type === "reasoning")
+          options.onReasoning?.(redact(event.text));
         else if (event.type === "tool") {
           const args = redact(JSON.stringify(event.args ?? {}));
           options.onToolCall?.({
@@ -336,6 +345,9 @@ export async function sendCursorMessage(
       )
         return { mode: "steered" as const };
       const controller = new AbortController();
+      const signal = options.signal
+        ? AbortSignal.any([controller.signal, options.signal])
+        : controller.signal;
       followupControllers.add(controller);
       const waitingFor =
         tail?.completion ?? active?.completion ?? Promise.resolve();
@@ -345,7 +357,7 @@ export async function sendCursorMessage(
           {
             ...options,
             resumeSessionId: options.sessionId,
-            signal: controller.signal,
+            signal,
           },
           env,
           secrets,
@@ -358,7 +370,7 @@ export async function sendCursorMessage(
         if (queued.get(sessionKey) === next) queued.delete(sessionKey);
       });
       const cancelled = new Promise<SubagentResult>((resolve) => {
-        controller.signal.addEventListener(
+        signal.addEventListener(
           "abort",
           () => {
             if (!next.started)

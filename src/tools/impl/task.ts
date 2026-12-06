@@ -53,10 +53,10 @@ import {
   createExternalCodingAgentConfig,
   isExternalCodingAgentType,
   resolveExternalCodingAgentMcpReminder,
-  runExternalCodingAgent,
   validateExternalCodingAgentMcpOptions,
 } from "./external-coding-agent";
 import { prepareExternalWorkerPrompt } from "./external-fork-context";
+import { runExternalTurn } from "./external-turn";
 import { validateForkPrompt } from "./fork-prompt";
 import { copyGitHubPullRequestTags } from "./github-pull-request-tracker.js";
 import {
@@ -88,7 +88,6 @@ import { recordTaskSummary, resolveTaskInput } from "./task-summary";
 import {
   buildTaskResultHeader,
   closeTaskProgressLog,
-  externalWorkerProgressListeners,
   openTaskProgressLog,
   serveTaskEvents,
   taskEventsFileFor,
@@ -794,28 +793,31 @@ export async function launchSubagent(
           workerSubagentId,
           childSignal,
         ) =>
-          runExternalCodingAgent({
-            type: externalCodingAgentType,
-            taskId: [...backgroundTasks].find(
-              ([, task]) => task.subagentId === workerSubagentId,
-            )?.[0],
-            prompt,
-            description,
-            model,
-            reasoningEffort: reasoning_effort,
-            parentAgentId,
-            parentConversationId: resolvedParentScope?.conversationId,
-            actingUserId: resolvedParentScope?.actingUserId,
-            cwd: getCurrentWorkingDirectory(),
-            cloudSkillRepositories,
-            mcpReminder,
-            signal: childSignal,
-            lifecycle: [...backgroundTasks.values()].find(
-              (task) => task.subagentId === workerSubagentId,
-            )?.lifecycle,
-            onStarted: (agentId) =>
-              updateSubagent(subagentId, { agentId, status: "running" }),
-            ...externalWorkerProgressListeners(workerSubagentId),
+          runExternalTurn({
+            mode: "launch",
+            subagentId: workerSubagentId,
+            options: {
+              type: externalCodingAgentType,
+              taskId: [...backgroundTasks].find(
+                ([, task]) => task.subagentId === workerSubagentId,
+              )?.[0],
+              prompt,
+              description,
+              model,
+              reasoningEffort: reasoning_effort,
+              parentAgentId,
+              parentConversationId: resolvedParentScope?.conversationId,
+              actingUserId: resolvedParentScope?.actingUserId,
+              cwd: getCurrentWorkingDirectory(),
+              cloudSkillRepositories,
+              mcpReminder,
+              signal: childSignal,
+              lifecycle: [...backgroundTasks.values()].find(
+                (task) => task.subagentId === workerSubagentId,
+              )?.lifecycle,
+              onStarted: (agentId) =>
+                updateSubagent(subagentId, { agentId, status: "running" }),
+            },
           }),
       },
     });
