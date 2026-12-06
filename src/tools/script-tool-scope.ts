@@ -6,7 +6,10 @@ import {
   getCurrentWorkingDirectory,
   getRuntimeContext,
 } from "@/runtime-context";
-import { serializeClientTools } from "@/tools/client-tool-serialization";
+import {
+  SCRIPT_EXCLUDED_TOOLS,
+  serializeClientTools,
+} from "@/tools/client-tool-serialization";
 import type {
   WorkflowToolCaller,
   WorkflowToolInfo,
@@ -25,13 +28,6 @@ export interface ScriptToolScope {
   env: Readonly<Record<string, string>>;
   cleanup(): Promise<void>;
 }
-
-const SCRIPT_EXCLUDED_TOOLS = new Set([
-  "AskUserQuestion",
-  "Workflow",
-  "CodeMode",
-  "Monitor",
-]);
 
 interface ServerTool extends WorkflowToolInfo {
   requiresApproval: boolean;
@@ -80,11 +76,6 @@ async function callServerTool(
   signal?: AbortSignal,
 ): Promise<WorkflowToolResult> {
   if (!agentId) throw new Error(`${tool.name} requires an invoking agent.`);
-  if (tool.requiresApproval) {
-    throw new Error(
-      `${tool.name} needs approval, which a script cannot request; call it directly.`,
-    );
-  }
   const result = await (await getClient()).agents.tools.run(
     tool.name,
     { agent_id: agentId, args },
@@ -140,7 +131,10 @@ export async function resolveScriptParentAgentId(
 export async function createScriptToolScope(
   parentAgentId: string | null,
   signal?: AbortSignal,
-  options?: { disableAutoBackground?: boolean },
+  options?: {
+    disableAutoBackground?: boolean;
+    requestApproval?: import("./script-approval").RequestScriptApproval;
+  },
 ): Promise<ScriptToolScope> {
   const toolContextId = getRuntimeContext()?.toolContextId ?? null;
   const manager = await import("@/tools/manager");
@@ -210,48 +204,80 @@ export async function createScriptToolScope(
     callTool: async (toolName, toolArgs) => {
       signal?.throwIfAborted();
       const serverTool = serverTools.get(toolName);
-      if (serverTool) {
-        return callServerTool(parentAgentId, serverTool, toolArgs, signal);
-      }
       const toolCallId = `script-${randomUUID()}`;
-      const { decision, settingsError } = await manager.checkToolPermission(
-        toolName,
-        toolArgs,
-        permissionCwd,
-        permissionModeState && { ...permissionModeState },
-        parentAgentId ?? undefined,
-        toolContextId,
-        toolCallId,
-      );
-      if (settingsError) throw new Error(settingsError);
-      if (decision !== "allow") {
-        throw new Error(
-          decision === "deny"
-            ? `${toolName} is denied by permission rules.`
-            : `${toolName} needs approval, which a script cannot request; call it directly or add an allow rule.`,
+      const check = (input: Record<string, unknown>) =>
+        manager.checkToolPermission(
+          toolName,
+          input,
+          permissionCwd,
+          permissionModeState && { ...permissionModeState },
+          parentAgentId ?? undefined,
+          toolContextId,
+          toolCallId,
         );
+      let input = JSON.parse(JSON.stringify(toolArgs)) as Record<
+        string,
+        unknown
+      >;
+      if (!input || typeof input !== "object" || Array.isArray(input))
+        throw new Error("Tool arguments must be a JSON object.");
+      const permission =
+        serverTool && !serverTool.requiresApproval
+          ? { decision: "allow" as const, settingsError: undefined }
+          : await check(input);
+      if (permission.settingsError) throw new Error(permission.settingsError);
+      if (permission.decision === "deny")
+        throw new Error(`${toolName} is denied by permission rules.`);
+      if (serverTool?.requiresApproval || permission.decision !== "allow") {
+        const request = options?.requestApproval;
+        if (!request)
+          throw new Error(
+            `${toolName} needs approval; call it directly in an interactive session.`,
+          );
+        const approval = await request({ toolCallId, toolName, input, signal });
+        if (approval.decision !== "allow")
+          throw new Error(approval.reason || `${toolName} was denied.`);
+        if (approval.updatedInput) {
+          input = approval.updatedInput;
+          const updated = await check(input);
+          if (updated.settingsError || updated.decision === "deny")
+            throw new Error(
+              updated.settingsError ||
+                `${toolName} is denied by permission rules.`,
+            );
+        }
       }
+      signal?.throwIfAborted();
+      if (serverTool)
+        return callServerTool(parentAgentId, serverTool, input, signal);
       if (builtins.has(toolName)) {
-        const result = await manager.executeTool(toolName, toolArgs, {
+        const result = await manager.executeTool(toolName, input, {
           toolCallId,
           disableAutoBackground: options?.disableAutoBackground,
           ...(toolContextId ? { toolContextId } : {}),
           ...(signal ? { signal } : {}),
         });
-        const text =
-          typeof result.toolReturn === "string"
-            ? result.toolReturn
-            : JSON.stringify(result.toolReturn);
+        const { toolReturn } = result;
+        let text = toolReturn;
+        if (Array.isArray(toolReturn)) {
+          const textParts = toolReturn.flatMap((part) =>
+            part.type === "text" &&
+            "text" in part &&
+            typeof part.text === "string"
+              ? [part.text]
+              : [],
+          );
+          text =
+            textParts.length === toolReturn.length
+              ? textParts.join("\n")
+              : JSON.stringify(toolReturn);
+        }
         return {
           content: [{ type: "text", text }],
           isError: result.status === "error",
         };
       }
-      return (await mcp()).callTool(
-        toolName,
-        toolArgs,
-        signal ? { signal } : {},
-      );
+      return (await mcp()).callTool(toolName, input, signal ? { signal } : {});
     },
     cleanup: async () => {
       await mcpSession

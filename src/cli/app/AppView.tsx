@@ -146,6 +146,9 @@ type AppViewProps = {
   conversationId: string;
   conversationSummary: string | null;
   projectDirectory: string;
+  scriptApproval?: ReturnType<
+    typeof import("./use-script-approval").useScriptApproval
+  >["pending"];
   currentApproval: ApprovalRequest | undefined;
   currentApprovalContext: ApprovalContext | undefined;
   currentModelDisplay: string | null;
@@ -488,6 +491,44 @@ export function AppView(props: AppViewProps) {
     updateAgentName,
   } = props;
 
+  const scriptApproval = props.scriptApproval;
+  const activeApproval = scriptApproval?.approval ?? currentApproval;
+  const approvalView = activeApproval && (
+    <ApprovalSwitch
+      approval={activeApproval}
+      onApprove={
+        scriptApproval
+          ? () => scriptApproval.answer({ decision: "allow" })
+          : handleApproveCurrent
+      }
+      onApproveAlways={scriptApproval ? () => {} : handleApproveAlways}
+      onDeny={
+        scriptApproval
+          ? (reason) => scriptApproval.answer({ decision: "deny", reason })
+          : handleDenyCurrent
+      }
+      onCancel={
+        scriptApproval
+          ? () => scriptApproval.answer({ decision: "deny" })
+          : handleCancelApprovals
+      }
+      precomputedDiff={precomputedDiffsRef.current.get(
+        activeApproval.toolCallId,
+      )}
+      allDiffs={precomputedDiffsRef.current}
+      isFocused={true}
+      approveAlwaysText={currentApprovalContext?.approveAlwaysText}
+      allowPersistence={
+        !scriptApproval && (currentApprovalContext?.allowPersistence ?? true)
+      }
+      defaultScope={
+        currentApprovalContext?.defaultScope === "user"
+          ? "session"
+          : (currentApprovalContext?.defaultScope ?? "project")
+      }
+      showPreview={!!scriptApproval || showApprovalPreview}
+    />
+  );
   return (
     <Box key={resumeKey} flexDirection="column">
       <StaticTranscript
@@ -553,39 +594,14 @@ export function AppView(props: AppViewProps) {
 
                     const matchesCurrentApproval =
                       ln.kind === "tool_call" &&
+                      !scriptApproval &&
                       currentApproval &&
                       ln.toolCallId === currentApproval.toolCallId;
 
                     return (
                       <Box key={ln.id} flexDirection="column" marginTop={1}>
                         {matchesCurrentApproval ? (
-                          <ApprovalSwitch
-                            approval={currentApproval}
-                            onApprove={handleApproveCurrent}
-                            onApproveAlways={handleApproveAlways}
-                            onDeny={handleDenyCurrent}
-                            onCancel={handleCancelApprovals}
-                            precomputedDiff={
-                              ln.toolCallId
-                                ? precomputedDiffsRef.current.get(ln.toolCallId)
-                                : undefined
-                            }
-                            allDiffs={precomputedDiffsRef.current}
-                            isFocused={true}
-                            approveAlwaysText={
-                              currentApprovalContext?.approveAlwaysText
-                            }
-                            allowPersistence={
-                              currentApprovalContext?.allowPersistence ?? true
-                            }
-                            defaultScope={
-                              currentApprovalContext?.defaultScope === "user"
-                                ? "session"
-                                : (currentApprovalContext?.defaultScope ??
-                                  "project")
-                            }
-                            showPreview={showApprovalPreview}
-                          />
+                          approvalView
                         ) : ln.kind === "user" ? (
                           <UserMessage line={ln} prompt={statusLinePrompt} />
                         ) : ln.kind === "reasoning" ? (
@@ -640,31 +656,7 @@ export function AppView(props: AppViewProps) {
                 </Box>
               )}
 
-              {liveItems.length === 0 && currentApproval && (
-                <Box flexDirection="column">
-                  <ApprovalSwitch
-                    approval={currentApproval}
-                    onApprove={handleApproveCurrent}
-                    onApproveAlways={handleApproveAlways}
-                    onDeny={handleDenyCurrent}
-                    onCancel={handleCancelApprovals}
-                    allDiffs={precomputedDiffsRef.current}
-                    isFocused={true}
-                    approveAlwaysText={
-                      currentApprovalContext?.approveAlwaysText
-                    }
-                    allowPersistence={
-                      currentApprovalContext?.allowPersistence ?? true
-                    }
-                    defaultScope={
-                      currentApprovalContext?.defaultScope === "user"
-                        ? "session"
-                        : (currentApprovalContext?.defaultScope ?? "project")
-                    }
-                    showPreview={showApprovalPreview}
-                  />
-                </Box>
-              )}
+              {(scriptApproval || liveItems.length === 0) && approvalView}
 
               <SubagentGroupDisplay />
             </AnimationProvider>
