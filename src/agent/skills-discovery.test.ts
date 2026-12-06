@@ -24,6 +24,31 @@ test("scopes the memory filesystem skill to repository operations", async () => 
   );
 });
 
+test("keeps context doctor repairs aligned with MemFS layout and sync", async () => {
+  const skills = await getBundledSkills();
+  const skill = skills.find((candidate) => candidate.id === "context-doctor");
+  if (!skill) throw new Error("context-doctor bundled skill was not found");
+
+  const rootContent = readFileSync(
+    join(skill.path, "..", "ROOT_MEMORY.md"),
+    "utf8",
+  );
+  for (const content of [readFileSync(skill.path, "utf8"), rootContent]) {
+    expect(content).toContain("Do not run `git push` for normal MemFS sync");
+    expect(content).toContain("The harness pushes clean committed changes");
+    expect(content).toContain("local-only agents keep commits");
+    expect(content).toContain("git commit --author=");
+    expect(content).not.toMatch(/^git push$/m);
+    expect(content).not.toContain("Pushed your changes successfully");
+    expect(content).not.toContain(
+      "Must NOT have overlapping file and folder names",
+    );
+  }
+  expect(rootContent).toContain("Skills use their own frontmatter");
+  expect(rootContent).toContain("Every child memory directory");
+  expect(rootContent).toContain("keep `skills/` separate");
+});
+
 test("keeps the bundled browser-use skill environment-neutral", async () => {
   const skills = await getBundledSkills();
   const skill = skills.find((candidate) => candidate.id === "browser-use");

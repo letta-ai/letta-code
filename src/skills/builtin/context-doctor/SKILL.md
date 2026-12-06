@@ -66,7 +66,6 @@ The context in the memory filesystem should have a clear structure, with a well-
 #### Invalid context format
 Files in the memory filesystem must follow certain structural requirements: 
 - Must have a `system/persona.md`
-- Must NOT have overlapping file and folder names (e.g. `system/human.md` and `system/human/identity.md`) 
 - Must follow specification for skills (e.g. `skills/{skill_name}/`) with the format:
 ```
 skill-name/
@@ -109,27 +108,27 @@ Before moving on, verify:
 - [ ] Moved-out knowledge has `[[path]]` references from in-context memory so it can be discovered
 - [ ] No semantic changes to persona, user identity, or behavioral instructions
 
-### Step 3: Commit and push
+### Step 3: Commit
 Review changes, then commit with a descriptive message:
 
 ```bash
-cd $MEMORY_DIR
+cd "$MEMORY_DIR"
 git status                # Review what changed before staging
 git add <specific files>  # Stage targeted paths — avoid blind `git add -A`
 author_name="${AGENT_NAME:-$AGENT_ID}"
 git commit --author="$author_name <$AGENT_ID@letta.com>" -m "fix(doctor): <summary> 🏥
 
 <identified issues and implemented solutions>"
-
-git push
 ```
+
+Do not run `git push` for normal MemFS sync. The harness pushes clean committed changes after the turn for remote MemFS agents; local-only agents keep commits on the current machine. Report any later sync failure rather than claiming the changes have already been pushed.
 
 ### Step 4: Final checklist and message
 Tell the user what issues you identified, the fixes you made, the commit you made, and also recommend that they run `/recompile` to apply these changes to the current system prompt. 
 
 Before finishing make sure you: 
 - [ ] Resolved all the identified context issues
-- [ ] Pushed your changes successfully 
+- [ ] Committed the intended changes and left the memory checkout clean
 - [ ] Told the user to run `/recompile` to refresh the system prompt and apply changes
 
 ## Critical information 

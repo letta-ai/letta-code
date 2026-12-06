@@ -66,8 +66,7 @@ The context in the memory filesystem should have a clear structure, with a well-
 #### Invalid context format
 Files in the memory filesystem must follow certain structural requirements: 
 - Must have root `MEMORY.md` and root `persona.md`
-- Root and child `MEMORY.md` files have no frontmatter; every other memory Markdown file has exactly `name` and `description` frontmatter
-- Must NOT have overlapping file and folder names (e.g. `human.md` and `human/identity.md`)
+- Root and child `MEMORY.md` files have no frontmatter; every other memory Markdown file has exactly `name` and `description` frontmatter. Skills use their own frontmatter and are excluded from memory indexes.
 - Must follow specification for skills (e.g. `skills/{skill_name}/`) with the format:
 ```
 skill-name/
@@ -83,7 +82,7 @@ skill-name/
 ### Poor use of progressive disclosure
 Only critical information should be in the system prompt, since it's passed on every turn. Use progressive disclosure so that context only *sometimes* needed can be dynamically retrieved.
 
-Files in indexed child directories are not part of the system prompt, and must be dynamically loaded. Every child directory must contain a frontmatter-free `MEMORY.md`, and you must index your files to ensure your future self can discover them: for example, make sure that files have informative names and descriptions, or are referenced from `MEMORY.md` with ordinary relative Markdown links to create discovery paths. Otherwise, you will never discover the external context or make use of it.
+Files in indexed child directories are not part of the system prompt, and must be dynamically loaded. Every child memory directory must contain a frontmatter-free `MEMORY.md`; keep `skills/` separate. You must index your memory files to ensure your future self can discover them: for example, make sure that files have informative names and descriptions, or are referenced from `MEMORY.md` with ordinary relative Markdown links to create discovery paths. Otherwise, you will never discover the external context or make use of it.
 
 **Solution**: 
 - Reference external skills from the relevant parts of in-context memory:
@@ -110,27 +109,27 @@ Before moving on, verify:
 - [ ] Moved-out knowledge has ordinary relative Markdown links from `MEMORY.md` so it can be discovered
 - [ ] No semantic changes to persona, user identity, or behavioral instructions
 
-### Step 3: Commit and push
+### Step 3: Commit
 Review changes, then commit with a descriptive message:
 
 ```bash
-cd $MEMORY_DIR
+cd "$MEMORY_DIR"
 git status                # Review what changed before staging
 git add <specific files>  # Stage targeted paths — avoid blind `git add -A`
 author_name="${AGENT_NAME:-$AGENT_ID}"
 git commit --author="$author_name <$AGENT_ID@letta.com>" -m "fix(doctor): <summary> 🏥
 
 <identified issues and implemented solutions>"
-
-git push
 ```
+
+Do not run `git push` for normal MemFS sync. The harness pushes clean committed changes after the turn for remote MemFS agents; local-only agents keep commits on the current machine. Report any later sync failure rather than claiming the changes have already been pushed.
 
 ### Step 4: Final checklist and message
 Tell the user what issues you identified, the fixes you made, the commit you made, and also recommend that they run `/recompile` to apply these changes to the current system prompt. 
 
 Before finishing make sure you: 
 - [ ] Resolved all the identified context issues
-- [ ] Pushed your changes successfully 
+- [ ] Committed the intended changes and left the memory checkout clean
 - [ ] Told the user to run `/recompile` to refresh the system prompt and apply changes
 
 ## Critical information 
