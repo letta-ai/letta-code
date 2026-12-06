@@ -291,6 +291,7 @@ export async function prepareToolExecutionContextForResolvedTarget(params: {
 }
 
 export async function prepareToolExecutionContextForScope(params: {
+  requestScriptApproval?: RuntimeContextSnapshot["requestScriptApproval"];
   connectionId?: string;
   environmentDeviceId?: string;
   agentId: string | null;
@@ -446,6 +447,9 @@ export async function prepareToolExecutionContextForScope(params: {
     modAdapters,
     agent: agent as AgentState | null,
     runtimeContext: {
+      ...(params.requestScriptApproval && {
+        requestScriptApproval: params.requestScriptApproval,
+      }),
       sessionSource: getRuntimeSessionSource(),
       connectionId,
       environmentDeviceId,

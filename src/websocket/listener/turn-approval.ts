@@ -7,7 +7,9 @@ import {
 } from "@/agent/approval-execution";
 import { computeDiffPreviews } from "@/helpers/diff-preview";
 import { formatPermissionDenial } from "@/permissions/format-denial";
+import { runWithRuntimeContext } from "@/runtime-context";
 import type { PermissionModeState } from "@/tools/permission-mode-state";
+import type { RequestScriptApproval } from "@/tools/script-approval";
 import type { ApprovalClassificationEndMessage } from "@/types/approval-classification-protocol";
 import type {
   ApprovalResponseBody,
@@ -565,17 +567,69 @@ export async function handleApprovalStop(params: {
       agentId,
       conversationId,
     });
-    executionResults = await executeApprovals(decisions, params.onChunk, {
-      toolContextId: turnToolContextId ?? undefined,
-      abortSignal,
-      onStreamingOutput: emitToolExecutionOutput,
-      workingDirectory: turnWorkingDirectory,
-      parentScope:
-        agentId && conversationId ? { agentId, conversationId } : undefined,
-      onFileWrite,
-      beforeToolExecution: effectBoundary.beforeToolExecution,
-      afterToolExecution: effectBoundary.afterToolExecution,
-    });
+    const batch = new AbortController();
+    const requestScriptApproval: RequestScriptApproval = async ({
+      toolName,
+      toolCallId,
+      input,
+      signal,
+    }) => {
+      const nestedSignal = signal
+        ? AbortSignal.any([signal, batch.signal])
+        : batch.signal;
+      nestedSignal.throwIfAborted();
+      const requestId = `perm-${toolCallId}`;
+      const diffs = await computeDiffPreviews(
+        toolName,
+        input,
+        turnWorkingDirectory,
+      );
+      const response = await requestApprovalOverWS(
+        runtime,
+        socket,
+        turnLease,
+        requestId,
+        {
+          type: "control_request",
+          request_id: requestId,
+          agent_id: agentId ?? undefined,
+          conversation_id: conversationId,
+          request: {
+            subtype: "can_use_tool",
+            tool_name: toolName,
+            tool_call_id: toolCallId,
+            input,
+            permission_suggestions: [],
+            blocked_path: null,
+            ...(diffs.length ? { diffs } : {}),
+          },
+        },
+        nestedSignal,
+      );
+      if (shouldInterrupt() || nestedSignal.aborted)
+        throw new Error("Approval cancelled.");
+      if ("error" in response)
+        return { decision: "deny", reason: response.error };
+      const decision = response.decision;
+      return decision.behavior === "allow"
+        ? { decision: "allow", updatedInput: decision.updated_input }
+        : { decision: "deny", reason: decision.message };
+    };
+    executionResults = await runWithRuntimeContext(
+      { requestScriptApproval },
+      () =>
+        executeApprovals(decisions, params.onChunk, {
+          toolContextId: turnToolContextId ?? undefined,
+          abortSignal,
+          onStreamingOutput: emitToolExecutionOutput,
+          workingDirectory: turnWorkingDirectory,
+          parentScope:
+            agentId && conversationId ? { agentId, conversationId } : undefined,
+          onFileWrite,
+          beforeToolExecution: effectBoundary.beforeToolExecution,
+          afterToolExecution: effectBoundary.afterToolExecution,
+        }),
+    ).finally(() => batch.abort());
   } catch (error) {
     const boundaryResults = effectBoundary.results;
     const failureResults = [
