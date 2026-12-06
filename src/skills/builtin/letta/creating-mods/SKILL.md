@@ -29,9 +29,9 @@ Packaging is an upgrade path, not the default authoring path. If the user asks t
 | Agent/model should autonomously call a local capability | Mod tool |
 | User wants `/foo` to send a prompt or run local UI logic | Mod command |
 | Slash command represents a reusable agent workflow | Skill + thin mod command |
-| Command should work while the main agent is busy | Command with `runWhenBusy: true`, `handled`, panel/status, and usually `ctx.conversation.fork()` |
+| Command should work while the main agent is busy | Command with `runWhenBusy: true`, `handled`, a panel, and usually `ctx.conversation.fork()` |
 | Show transient output above input | Panel, usually from a command |
-| Show small persistent state | Status value |
+| Show small persistent state | Long-lived panel |
 | React to app/session lifecycle or transform outbound turns | Event |
 | Enforce dynamic allow/ask/deny policy for tool calls | Permission overlay |
 | Add a custom model/API provider for local agents | Provider mod (local agents only) |

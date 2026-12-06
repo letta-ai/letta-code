@@ -59,7 +59,7 @@ letta.events.on("tool_start", (event, ctx) => {
 
 Lifecycle, turn, tool, compaction, and llm events are wired today.
 
-Lifecycle handlers are notification-only and should not return values. `turn_start` handlers can transform or cancel outbound user-message turns. `tool_start` handlers can transform the tool arguments before execution. Compaction and llm handlers are notification-only.
+Lifecycle handlers are notification-only and should not return values. `turn_start` handlers can transform or cancel outbound user-message turns. `turn_end` handlers can request a follow-up turn. `tool_start` handlers can transform arguments or supply a result without executing the tool. Compaction and llm handlers are notification-only.
 
 `compact_start`/`compact_end` and `llm_start`/`llm_end` only fire on the **local backend**, where compaction and provider requests run client-side. On the Letta Cloud backend that work happens server-side and these events do not fire, so guard with `letta.capabilities.events.compact` / `letta.capabilities.events.llm` for portable mods.
 
@@ -71,6 +71,7 @@ Lifecycle handlers are notification-only and should not return values. `turn_sta
 "tool_start"
 "tool_end"
 "turn_start"
+"turn_end"
 "compact_start"
 "compact_end"
 "llm_start"
@@ -85,7 +86,7 @@ Lifecycle handlers are notification-only and should not return values. `turn_sta
   agentName: string | null;
   conversationId: string | null;
   previousConversationId?: string | null;
-  reason: "startup" | "new" | "resume" | "fork";
+  reason: "startup" | "new" | "resume" | "fork" | "reload";
 }
 ```
 
@@ -97,7 +98,7 @@ Lifecycle handlers are notification-only and should not return values. `turn_sta
   conversationId: string | null;
   durationMs: number | null;
   messageCount: number | null;
-  reason: "quit" | "new" | "resume" | "fork";
+  reason: "quit" | "new" | "resume" | "fork" | "reload";
   toolCallCount: number | null;
 }
 ```
@@ -147,6 +148,8 @@ Handlers run in registration order. Later handlers see the current args after ea
 
 `tool_start` is intentionally a trusted local mod point: it can rewrite commands, file paths, and other tool inputs before execution. Keep transforms focused and unsurprising.
 
+A handler can return `{ result: { status: "success", output: "..." } }` (or `status: "error"`) to short-circuit execution with a synthetic result. The first returned result wins. Use permission overlays, not synthetic results, for approval policy.
+
 `tool_end` event:
 
 ```ts
@@ -171,9 +174,9 @@ letta.events.on("tool_end", (event) => {
 });
 ```
 
-The first handler that returns a `result` wins; later handlers are shadowed. Only string results are surfaced — multimodal/image results pass through unchanged. Use `tool_end` when trusted local code should observe or rewrite tool results before the agent sees them.
+The first handler that returns a `result` wins; later handlers still run, but their result replacements are ignored. Only string results are surfaced, multimodal/image results pass through unchanged. Use `tool_end` when trusted local code should observe or rewrite tool results before the agent sees them.
 
-A handler can also react to a specific tool completing by adjusting conversation state. For example, switch model and reasoning effort when entering and exiting plan mode (`tool_end` fires only after the tool succeeds, so a denied approval won't switch):
+A handler can also react to a specific tool completing by adjusting conversation state. For example, switch model and reasoning effort when entering and exiting plan mode. Check `event.status` because `tool_end` includes error results:
 
 ```ts
 letta.events.on("tool_end", async (event, ctx) => {
@@ -226,11 +229,24 @@ letta.events.on("turn_start", (event) => {
 
 If multiple handlers cancel, the first valid cancel reason wins. A valid reason is a non-empty string after trimming. Cancellation does not synthesize an assistant response or tool result; it only tells the host not to submit this turn.
 
-Don't cancel every turn because the guard's own dependency failed (for example, a missing bootstrap file); that locks the user out until they edit or remove the mod and run `/reload`. Guard the risky tool with `tool_start` instead.
+Don't cancel every turn because the guard's own dependency failed (for example, a missing bootstrap file); that locks the user out until they edit or remove the mod and run `/reload`. Guard the risky tool with a permission overlay instead.
 
 Handlers run in registration order. Later handlers see the current input after earlier mutations/returns. If a handler throws, its partial `event.input` mutation is rolled back and the error is recorded as a mod diagnostic.
 
 `turn_start` is intentionally a trusted local mod point: it can rewrite user messages, approval results, and ordering. Keep transforms focused and unsurprising.
+
+`turn_end` event:
+
+```ts
+{
+  agentId: string | null;
+  conversationId: string | null;
+  stopReason: string;
+  assistantMessage?: string;
+}
+```
+
+Return `{ continue: "<follow-up message>" }` to request another user-message turn after the current turn ends. The first non-empty returned continuation wins. Keep continuation conditions bounded so the mod cannot create an endless loop; do not treat this as a provider-error retry hook.
 
 `compact_start` event:
 
@@ -363,4 +379,4 @@ export default function activate(letta) {
 - Do not block user flow unless the event's typed contract explicitly supports blocking.
 - Do not use lifecycle events for safety decisions. Use permission registration or an event contract that explicitly supports blocking.
 - Catch expected local errors if the user-facing outcome matters. Uncaught errors are isolated and recorded as mod diagnostics.
-- Return disposers from activation for event registrations, timers, subscriptions, and status values.
+- Return disposers from activation for event registrations, timers, subscriptions, and panels.
