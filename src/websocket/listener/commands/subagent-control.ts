@@ -232,7 +232,7 @@ export async function handleSubagentMessageCommand(
               prompt: command.message,
               signal,
               parentAgentId: command.runtime.agent_id,
-              parentConversationId: command.runtime.conversation_id,
+              parentConversationId: parent.conversationId,
               actingUserId: command.runtime.acting_user_id,
               owner: owner?.agentId === parent.agentId ? owner : undefined,
               listeners: progress.listeners,
