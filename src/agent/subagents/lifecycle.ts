@@ -20,7 +20,13 @@ export type SubagentRowStatus =
 
 export type OpenSubagentStatusWriter = (
   initial: "starting",
-) => ((status: SubagentRowStatus, report?: string) => void) | undefined;
+) =>
+  | ((
+      status: SubagentRowStatus,
+      report?: string,
+      outcome?: SubagentOutcome,
+    ) => void)
+  | undefined;
 
 export interface SubagentBackgroundJob {
   id: string;
@@ -43,6 +49,7 @@ export type SubagentLifecycleEvent =
 export interface SubagentOutcome {
   status: SubagentTerminalStatus;
   error?: string;
+  errorCode?: string;
   exited: boolean;
 }
 
@@ -108,10 +115,7 @@ export class SubagentLifecycle {
   private delivery: LifecycleDelivery;
   private pendingNotifications?: LifecycleNotification[];
 
-  private readonly writeStatus?: (
-    status: SubagentRowStatus,
-    report?: string,
-  ) => void;
+  private readonly writeStatus: ReturnType<OpenSubagentStatusWriter>;
 
   constructor(private readonly options: SubagentLifecycleOptions) {
     this.writeStatus = options.openStatusWriter?.("starting");
@@ -211,6 +215,7 @@ export class SubagentLifecycle {
     success: boolean;
     report: string;
     error?: string;
+    errorCode?: string;
     stopped?: boolean;
     timedOut?: boolean;
   }): SubagentOutcome {
@@ -224,7 +229,9 @@ export class SubagentLifecycle {
           : result.stopped
             ? "stopped"
             : "failed",
-      ...(result.success ? {} : { error: result.error }),
+      ...(result.success
+        ? {}
+        : { error: result.error, errorCode: result.errorCode }),
       exited: true,
     });
   }
@@ -324,7 +331,11 @@ export class SubagentLifecycle {
   private finish(outcome: SubagentOutcome): SubagentOutcome {
     this.stopWaiting();
     this.outcome = outcome;
-    this.writeStatus?.(outcome.status, this.assembledReport() || outcome.error);
+    this.writeStatus?.(
+      outcome.status,
+      this.assembledReport() || outcome.error,
+      outcome,
+    );
     for (const listener of this.listeners) listener(outcome);
     return outcome;
   }

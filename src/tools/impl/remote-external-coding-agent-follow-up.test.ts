@@ -151,3 +151,61 @@ test.each(wakeResponses)("cloud worker follow-up wake (%j)", async (wake) => {
   expect(wakeRequests).toEqual([{ conversationId, resumeOnly: true }]);
   expect(trackError).not.toHaveBeenCalled();
 });
+
+test("aborting a resumed follow releases its Status WebSocket", async () => {
+  const controller = new AbortController();
+  const closed = Promise.withResolvers<void>();
+  const completion = Promise.withResolvers<unknown>();
+  const client = createAppServerClient({
+    url: "ws://worker.example.test",
+    WebSocket: class {
+      readyState = 1;
+      on() {}
+      send() {}
+      close() {
+        closed.resolve();
+      }
+    },
+  });
+  spyOn(client, "sendSubagentMessage").mockResolvedValue({
+    type: "subagent_message_response",
+    request_id: "resume",
+    success: true,
+    delivery: "resumed",
+  });
+  const result = await sendRemoteExternalCodingAgentMessage(
+    {
+      agentId: formatExternalCodingAgentId("claude-code", sessionId, deviceId),
+      parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+      message: "Continue the task",
+      signal: controller.signal,
+    },
+    {
+      resolveComputer: async () => ({
+        connectionId: "connection",
+        environment: {
+          ...sandbox,
+          id: "environment",
+          connectionId: "connection",
+          organizationId: "org",
+          podId: "pod",
+          connectedAt: 1,
+          lastHeartbeat: 1,
+          lastSeenAt: 1,
+          firstSeenAt: 1,
+          metadata: { subagent_message: true },
+        },
+      }),
+      connect: async () => client,
+      track: (args) => {
+        void args.completion.then(completion.resolve, completion.resolve);
+        return { taskId: "task", outputFile: "/output", subagentId: "local" };
+      },
+    },
+  );
+  expect(result.delivery).toBe("resumed");
+  const reason = new Error("Follow cancelled");
+  controller.abort(reason);
+  expect(await completion.promise).toBe(reason);
+  await closed.promise;
+});

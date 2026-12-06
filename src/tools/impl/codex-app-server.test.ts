@@ -6,6 +6,7 @@ import {
   sendCodexMessage,
   startCodexTurn,
 } from "./codex-app-server";
+import { CodexAppServerClient } from "./codex-app-server-client";
 import { CODEX_CAPACITY_ERROR } from "./codex-app-server-payloads";
 import { FakeCodexTransport } from "./codex-test-transport";
 
@@ -150,6 +151,32 @@ describe("Codex app-server lifecycle", () => {
       );
     },
   );
+
+  test("retires the app-server when a control request gets no reply", async () => {
+    const fake = new FakeCodexTransport();
+    const client = new CodexAppServerClient(
+      fake.transport(),
+      () => {},
+      () => {},
+    );
+    fake.onSteer = () => true;
+    jest.useFakeTimers();
+    try {
+      const result = client
+        .request("turn/steer", {})
+        .catch((error: unknown) => error);
+      jest.advanceTimersByTime(30_000);
+      expect(await result).toEqual(
+        new Error("Codex app-server request turn/steer timed out"),
+      );
+      expect(fake.killed).toBe(true);
+      await expect(client.request("turn/start", {})).rejects.toThrow(
+        "app-server closed",
+      );
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   test("rejects pending requests when stdout errors and the child does not exit", async () => {
     const stdout = new PassThrough();

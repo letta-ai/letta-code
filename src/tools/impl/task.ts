@@ -365,6 +365,7 @@ export function spawnBackgroundSubagentTask(
     partialOutput?: string;
     success: boolean;
     error?: string;
+    errorCode?: string;
     agentId?: string;
     conversationId?: string;
     model?: string;
@@ -380,6 +381,7 @@ export function spawnBackgroundSubagentTask(
       success: outcome.success,
       report: outcome.report ?? "",
       error: outcome.error,
+      errorCode: outcome.errorCode,
       timedOut: outcome.timedOut,
       stopped: abortController.signal.aborted,
     });
@@ -498,6 +500,7 @@ export function spawnBackgroundSubagentTask(
       await settleBackgroundTask({
         success: result.success,
         error: result.error,
+        errorCode: result.errorCode,
         agentId: result.agentId,
         conversationId: result.conversationId,
         model: result.model,

@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { SubagentRowStatus } from "@/agent/subagents/lifecycle";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { debugLog } from "@/utils/debug";
-import { apiRequest } from "./request";
+import { ApiRequestError, apiRequest } from "./request";
 import { isCloudServerUrl } from "./server-url";
 
 export type PersistedSubagentStatus = SubagentRowStatus;
@@ -17,10 +17,13 @@ interface SubagentUpdate extends SubagentLinks {
   status?: PersistedSubagentStatus;
   archived?: boolean;
   report?: string;
+  error_code?: string;
+  error_message?: string;
   run_start?: true;
 }
 
 const MAX_RUN_REPORT_CHARS = 4_000;
+const TERMINAL_PATCH_BACKOFF_MS = [250, 1_000];
 
 export interface SubagentSpawn extends SubagentLinks {
   description: string;
@@ -96,6 +99,15 @@ async function listCloudSubagents(
   }
 }
 
+function isTransientUpdateError(error: unknown): boolean {
+  if (error instanceof ApiRequestError)
+    return error.status === 408 || error.status === 429 || error.status >= 500;
+  return (
+    error instanceof TypeError ||
+    (error instanceof Error && error.name === "TimeoutError")
+  );
+}
+
 export function queueSubagentUpdates(
   record: Promise<string | undefined>,
   update: (id: string, change: SubagentUpdate) => Promise<unknown>,
@@ -107,10 +119,30 @@ export function queueSubagentUpdates(
   return (change) => {
     pending = pending.then(async (id) => {
       if (id) {
-        try {
-          await update(id, change);
-        } catch {
-          debugLog("subagents", "Could not update the persisted subagent");
+        const terminal =
+          change.status === "completed" ||
+          change.status === "failed" ||
+          change.status === "stopped" ||
+          change.status === "timed_out";
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await update(id, change);
+            break;
+          } catch (error) {
+            const backoff = TERMINAL_PATCH_BACKOFF_MS[attempt];
+            if (
+              !terminal ||
+              backoff === undefined ||
+              !isTransientUpdateError(error)
+            ) {
+              debugLog(
+                "subagents",
+                `Could not update the persisted subagent (${change.status ?? "links"})`,
+              );
+              break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, backoff));
+          }
         }
       }
       return id;
@@ -144,7 +176,7 @@ function subagentRunWriter(
   const runId = randomUUID();
   const update = queueSubagentUpdates(
     record.then((row) => row?.subagent_id),
-    async (id, { report, ...change }) => {
+    async (id, { report, error_message, ...change }) => {
       const previousRunId = change.run_start
         ? (await record)?.run_id
         : undefined;
@@ -156,6 +188,9 @@ function subagentRunWriter(
           run_id: runId,
           ...(change.run_start && { expected_run_id: previousRunId ?? null }),
           ...(report ? { report: report.slice(0, MAX_RUN_REPORT_CHARS) } : {}),
+          ...(error_message !== undefined && {
+            error_message: error_message.slice(0, MAX_RUN_REPORT_CHARS),
+          }),
         },
         {
           actingUserId,
