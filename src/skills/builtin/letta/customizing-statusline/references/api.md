@@ -57,7 +57,7 @@ letta.ui.closePanel(id: string): void
 - `order === 0` — the primary line just below the input. Overrides the built-in `agent · model`. Use this for the statusline.
 - `order < 0` — stacks below the primary line. `-1` sits closest to it, more-negative lower.
 
-A panel whose `render` returns empty (`""` or `[]`, or only blank lines) is hidden entirely — no blank row.
+A panel whose `render` returns empty (`""` or `[]`, or only blank lines) contributes no custom content. At `order: 0`, the host falls back to the built-in statusline; empty output does not hide the primary row.
 
 ## Render context
 
@@ -75,14 +75,14 @@ render(ctx: {
 ```
 
 - `row`/`columns` measure visible width with ANSI stripped, so chalk-colored segments and links align correctly.
-- The host clips each line to `width` and caps total height; the mod owns layout within that.
+- The host clips each line to `width`. Above/below panel stacks are capped at eight lines each; the `order: 0` statusline has no height cap, so keep its output to one line.
 
 ## Render rules
 
 - `render` must be synchronous and side-effect-free.
 - Do not run shell commands, network requests, file reads, or awaits inside `render`.
 - Do async work in setup code or intervals, store the result in a closure variable, then call `panel.update()`.
-- Return `""` (or `[]`) to render nothing.
+- Return `""` (or `[]`) to omit custom content, falling back to the built-in statusline at `order: 0`.
 
 ## Async state pattern
 
