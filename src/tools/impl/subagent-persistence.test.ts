@@ -189,7 +189,8 @@ test("caller-owned remote Codex resume heartbeats until terminal settlement", as
   const result = { agentId, success: true, report: "done" };
   const turn = Promise.withResolvers<typeof result>();
   const firstOutput = Promise.withResolvers<void>();
-  jest.useFakeTimers();
+  const intervals = spyOn(globalThis, "setInterval");
+  const clearedIntervals = spyOn(globalThis, "clearInterval");
   const { taskId, subagentId } = trackExternalFollowupCompletion({
     type: "codex",
     agentId,
@@ -217,20 +218,25 @@ test("caller-owned remote Codex resume heartbeats until terminal settlement", as
     ]);
     const runId = writes[0]?.run_id;
     expect(runId).toEqual(expect.any(String));
-    jest.advanceTimersByTime(60_000);
+    const heartbeatIndex = intervals.mock.calls.findIndex(
+      ([, delay]) => delay === 60_000,
+    );
+    const heartbeat = intervals.mock.calls[heartbeatIndex]?.[0];
+    if (!heartbeat) throw new Error("Expected a 60-second heartbeat interval");
+    const interval = intervals.mock.results[heartbeatIndex]?.value;
+    heartbeat();
     await new Promise<void>((resolve) => setImmediate(resolve));
     expect(writes.slice(2)).toEqual([{ status: "running", run_id: runId }]);
 
     turn.resolve(result);
     await task?.completion;
     expect(writes.at(-1)).toMatchObject({ status: "completed", run_id: runId });
-    jest.advanceTimersByTime(60_000);
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    expect(writes).toHaveLength(4);
+    expect(clearedIntervals).toHaveBeenCalledWith(interval);
   } finally {
     turn.resolve(result);
     await task?.completion;
-    jest.useRealTimers();
+    clearedIntervals.mockRestore();
+    intervals.mockRestore();
     backgroundTasks.delete(taskId);
     clearSubagentsByIds([subagentId]);
     fetch.mockRestore();
