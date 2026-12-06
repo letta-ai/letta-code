@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { actingUserRequestOptions } from "@/agent/acting-user";
 import { getLettaCodeHeaders } from "@/backend/api/http-headers";
 import {
   type ApiRequestConfig,
@@ -44,11 +46,11 @@ async function throwResponseError(response: Response): Promise<never> {
 
 async function request(
   path: string,
-  init: RequestInit,
+  { actingUserId, ...init }: RequestInit & { actingUserId?: string | null },
   deps: SandboxFilesApiDeps,
 ): Promise<Response> {
   const config = await deps.getConfig();
-  const headers = new Headers(getLettaCodeHeaders(config.apiKey));
+  const headers = new Headers(getLettaCodeHeaders(config.apiKey, actingUserId));
   new Headers(init.headers).forEach((value, key) => {
     headers.set(key, value);
   });
@@ -97,6 +99,56 @@ export async function uploadFileToSandbox(
     deps,
   );
   return (await response.json()) as { files: SandboxFileMetadata[] };
+}
+
+export interface AgentFileDestination {
+  agentId?: string;
+  conversationId: string;
+  computer?: string;
+  sandboxId?: string;
+  actingUserId?: string | null;
+}
+
+export async function uploadAgentFiles(
+  destination: AgentFileDestination,
+  form: FormData,
+  signal?: AbortSignal,
+  deps: SandboxFilesApiDeps = defaultDeps,
+): Promise<{
+  files: Array<{ path: string; name: string }>;
+  device_id?: string;
+}> {
+  const query = new URLSearchParams();
+  if (destination.agentId) query.set("agent_id", destination.agentId);
+  if (destination.computer) query.set("computer", destination.computer);
+  const path = destination.sandboxId
+    ? `/v1/sandboxes/${encodeURIComponent(destination.sandboxId)}/files`
+    : `/v1/conversations/${encodeURIComponent(destination.conversationId)}/files?${query}`;
+  const { getRuntimeActingUserAttribution } = await import("@/runtime-context");
+  const { actingUserId = getRuntimeActingUserAttribution() } = destination;
+  const response = await request(
+    path,
+    {
+      method: "POST",
+      body: form,
+      signal,
+      ...actingUserRequestOptions(actingUserId),
+    },
+    deps,
+  );
+  const receipt = z
+    .object({
+      files: z.array(
+        z.object({ path: z.string().min(1), name: z.string().min(1) }),
+      ),
+      device_id: z.string().min(1).optional(),
+    })
+    .safeParse(await response.json());
+  if (!receipt.success || (!destination.sandboxId && !receipt.data.device_id))
+    throw new Error(
+      "Server does not support preparing files on the recipient computer",
+    );
+  return receipt.data;
 }
 
 export interface SandboxDesktopSession {
