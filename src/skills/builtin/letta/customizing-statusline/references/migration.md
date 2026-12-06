@@ -100,7 +100,7 @@ If the user provides a `.sh` path:
 3. Port shell commands to async setup/update code.
 4. Store results in closure variables.
 5. Render cached state synchronously and call `panel.update()` after each refresh.
-6. Preserve graceful fallbacks for missing tools, not-a-git-repo, no PR, etc. (return `""` to hide the line).
+6. Preserve graceful fallbacks for missing tools, not-a-git-repo, no PR, etc. (return `""` to fall back to the built-in statusline).
 
 Map the script's stdin JSON to the render context's semantic fields (`agent`, `model`, `width`); compute anything else in setup/update code.
 
