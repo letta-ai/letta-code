@@ -5,7 +5,6 @@ import { APIError } from "@letta-ai/letta-client/core/error";
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
 import { isStatelessSubagentTags } from "@/agent/agent-tags";
 import { StartupAgentSelector } from "@/cli/components/StartupAgentSelector";
-import { getTerminalTelemetrySurface, telemetry } from "@/telemetry";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import {
   setAgentContext,
@@ -65,6 +64,7 @@ import {
 } from "./cli/startup-flag-validation";
 import { hideHeadlessPrompt, isHeadlessStartup } from "./cli/startup-mode";
 import * as startupReflection from "./cli/startup-reflection-settings";
+import { initTerminalTelemetry } from "./cli/startup-telemetry";
 import {
   runSubcommand,
   subcommandNeedsEarlyBackendMode,
@@ -817,8 +817,7 @@ async function main(): Promise<void> {
   process.env.LETTA_RUNTIME_SESSION_SOURCE = isHeadless
     ? "headless"
     : "interactive-cli";
-  telemetry.setSurface(getTerminalTelemetrySurface(isHeadless));
-  telemetry.init({ handleSigint: !isHeadless });
+  initTerminalTelemetry(isHeadless);
 
   if (!isHeadless) {
     const { startDockerVersionCheck } = await import("@/startup-docker-check");
