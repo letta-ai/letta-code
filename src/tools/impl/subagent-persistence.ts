@@ -21,6 +21,7 @@ export function createLaunchSubagentPersistence(
   computer?: string,
   cloud?: AgentSandboxOptions,
   launchTool?: "dispatch",
+  worker?: { workerDevice?: string },
 ): ((subagentId: string) => OpenSubagentStatusWriter) | undefined {
   if (!scope || scope.conversationId === "default" || !usesCloudSubagents())
     return;
@@ -51,7 +52,11 @@ export function createLaunchSubagentPersistence(
     worker_session_id: null,
   };
   return (subagentId) => (status) => {
-    const write = createSubagentWriter({ ...input, status }, actingUserId);
+    const write = createSubagentWriter(
+      { ...input, status },
+      actingUserId,
+      worker !== undefined,
+    );
     let resolvedLinks: SubagentLinks = {};
     observeSubagentState(subagentId, (state) => {
       const links: SubagentLinks =
@@ -63,20 +68,26 @@ export function createLaunchSubagentPersistence(
                 : {}),
             }
           : state.agentId
-            ? { worker_session_id: state.agentId }
+            ? {
+                worker_session_id: worker?.workerDevice
+                  ? `${state.agentId}@${worker.workerDevice}`
+                  : state.agentId,
+              }
             : {};
       const next = { ...resolvedLinks, ...links };
       if (JSON.stringify(next) === JSON.stringify(resolvedLinks)) return;
       resolvedLinks = next;
       write(next);
     });
-    return (status, report, outcome) =>
-      write({
+    return (status, report, outcome) => {
+      const writing = write({
         status,
         report,
         error_code: outcome?.errorCode,
         error_message: outcome?.error,
       });
+      return worker && writing;
+    };
   };
 }
 
@@ -84,21 +95,25 @@ export function openExternalResumePersistence(
   conversationId: string,
   agentId: string,
   actingUserId: string | null | undefined,
+  heartbeat = true,
 ): OpenSubagentStatusWriter {
   return (initial) => {
     const writer = resumeSubagentWriter(
       conversationId,
       { worker_session_id: agentId },
       actingUserId,
+      heartbeat,
     );
     writer?.update({ status: initial });
-    return (status, report, outcome) =>
-      writer?.update({
+    return (status, report, outcome) => {
+      const writing = writer?.update({
         status,
         report,
         error_code: outcome?.errorCode,
         error_message: outcome?.error,
         worker_session_id: agentId,
       });
+      return heartbeat && writing;
+    };
   };
 }

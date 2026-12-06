@@ -77,6 +77,7 @@ export type SpawnRemoteFollowTask = (args: {
   model?: string;
   toolCallId?: string;
   parentScope: ParentScope;
+  workerPersistsStatus?: boolean;
   deps: { spawnSubagentImpl: typeof spawnSubagent };
 }) => { taskId: string; outputFile: string; subagentId: string };
 
@@ -97,6 +98,7 @@ export interface RemoteExternalCodingAgentLaunch {
 
 export interface RemoteExternalCodingAgentDeps {
   spawn: SpawnRemoteFollowTask;
+  requestWorkerPersistence?: boolean;
   resolveComputer?: (
     computer: string,
     parentScope: ParentScope,
@@ -403,6 +405,7 @@ export async function launchRemoteExternalCodingAgent(
   let deviceId = "";
   let environmentId = "";
   let supportsSteering = false;
+  let requestWorkerPersistence = false;
   let usesHarnessField = false;
   let supportsReasoningEffort = false;
   const resolveComputer = deps.resolveComputer ?? resolveExternalWorkerComputer;
@@ -412,6 +415,9 @@ export async function launchRemoteExternalCodingAgent(
   }): string | undefined {
     if (resolved.environment.metadata?.launch_subagent_notify_caller !== true)
       return formatOutdatedComputerError(type, computer);
+    requestWorkerPersistence =
+      deps.requestWorkerPersistence === true &&
+      resolved.environment.metadata?.worker_persists_status === true;
     usesHarnessField =
       resolved.environment.metadata?.external_fork_context === true ||
       (compareSemver(
@@ -512,6 +518,9 @@ export async function launchRemoteExternalCodingAgent(
       },
       tool_call_id: toolCallId,
       notify: "caller",
+      ...(requestWorkerPersistence && {
+        worker_persists_status: true as const,
+      }),
     });
   const requestId = `launch-subagent-${randomUUID()}`;
   let launched:
@@ -636,6 +645,9 @@ export async function launchRemoteExternalCodingAgent(
     model: params.model,
     toolCallId: params.toolCallId,
     parentScope,
+    workerPersistsStatus: launched
+      ? launched.worker_persists_status
+      : requestWorkerPersistence,
     deps: {
       spawnSubagentImpl: async (_type, _prompt, model, subagentId, signal) => {
         const startedAt = Date.now();
@@ -706,6 +718,7 @@ export interface RemoteExternalCodingAgentControlDeps {
     agentId: string;
     message: string;
     parentScope: ParentScope;
+    sessionPersistsStatus?: boolean;
     completion: Promise<SubagentResult>;
     interrupt: (reason?: unknown) => Promise<void>;
   }) => { taskId: string; outputFile: string; subagentId: string };
@@ -720,6 +733,7 @@ async function connectQualifiedTarget(
   target: NonNullable<ReturnType<typeof parseExternalCodingAgentId>>;
   client: AppServerClient;
   lettaCodeVersion?: string;
+  workerPersistsStatus: boolean;
 }> {
   const target = parseExternalCodingAgentId(agentId);
   if (!target?.computer || target.type === "opencode")
@@ -734,6 +748,8 @@ async function connectQualifiedTarget(
   return {
     target,
     lettaCodeVersion: resolved.environment.metadata?.lettaCodeVersion,
+    workerPersistsStatus:
+      resolved.environment.metadata?.worker_persists_status === true,
     client: await connectRemoteWorkerWithRetry(() =>
       (deps.connect ?? connectRemoteWorker)(resolved.connectionId, parentScope),
     ),
@@ -817,12 +833,13 @@ async function deliverRemoteExternalCodingAgentMessage(
 }> {
   params.signal?.throwIfAborted();
   const requestId = `subagent-message-${randomUUID()}`;
-  const { target, client, lettaCodeVersion } = await connectQualifiedTarget(
-    params.agentId,
-    params.parentScope,
-    deps,
-    true,
-  );
+  const { target, client, lettaCodeVersion, workerPersistsStatus } =
+    await connectQualifiedTarget(
+      params.agentId,
+      params.parentScope,
+      deps,
+      true,
+    );
   const toolCallId = params.toolCallId ?? `remote-followup-${randomUUID()}`;
   const connect = async () => {
     const resolved = await (deps.resolveComputer ?? resolveQualifiedComputer)(
@@ -860,6 +877,11 @@ async function deliverRemoteExternalCodingAgentMessage(
             : {}),
         },
         agent_id: bareAgentId,
+        ...(workerPersistsStatus && {
+          persist_status: true,
+          publish_result: true as const,
+          worker_session_id: params.agentId,
+        }),
         message: params.message,
         tool_call_id: toolCallId,
       },
@@ -940,6 +962,7 @@ async function deliverRemoteExternalCodingAgentMessage(
       agentId: params.agentId,
       message: params.message,
       parentScope: params.parentScope,
+      ...(response.worker_persists_status && { sessionPersistsStatus: true }),
       completion,
       interrupt,
     });

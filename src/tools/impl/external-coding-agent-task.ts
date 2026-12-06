@@ -39,6 +39,7 @@ export function trackExternalFollowupCompletion(args: {
   completion: Promise<SubagentResult>;
   firstModelOutput?: Promise<void>;
   sessionPersistsStatus?: boolean;
+  persistStatus?: boolean;
   lifecycle?: SubagentLifecycle;
   interrupt: (reason?: unknown) => Promise<void>;
   captureReservation?: NativeSessionCaptureReservation;
@@ -51,7 +52,9 @@ export function trackExternalFollowupCompletion(args: {
   return spawnBackgroundSubagentTask({
     lifecycle: args.lifecycle,
     openPersistence:
-      args.publishResult || args.sessionPersistsStatus || args.lifecycle
+      args.persistStatus === false ||
+      args.sessionPersistsStatus ||
+      args.lifecycle
         ? undefined
         : () =>
             openExternalResumePersistence(
@@ -60,6 +63,7 @@ export function trackExternalFollowupCompletion(args: {
               args.parentScope.actingUserId === undefined
                 ? getRuntimeActingUserAttribution()
                 : args.parentScope.actingUserId,
+              !parseExternalCodingAgentId(args.agentId)?.computer,
             ),
     taskId: args.taskId,
     subagentType: args.type,

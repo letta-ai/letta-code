@@ -13,6 +13,7 @@ export interface EnvironmentMetadata {
   launch_subagent_notify_caller?: boolean;
   launch_subagent_reasoning_effort?: boolean;
   external_fork_context?: boolean;
+  worker_persists_status?: boolean;
   subagent_message?: boolean;
   [key: string]: unknown;
 }

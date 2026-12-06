@@ -1,4 +1,6 @@
 import { clampToolReturnText } from "@/tools/impl/tool-return-clamp";
+import { debugLog } from "@/utils/debug";
+import { getErrorMessage } from "@/utils/error";
 import {
   formatTaskNotification,
   type TaskNotification,
@@ -25,7 +27,7 @@ export type OpenSubagentStatusWriter = (
       status: SubagentRowStatus,
       report?: string,
       outcome?: SubagentOutcome,
-    ) => void)
+    ) => unknown)
   | undefined;
 
 export interface SubagentBackgroundJob {
@@ -112,6 +114,7 @@ export class SubagentLifecycle {
   private timer?: ReturnType<typeof setTimeout>;
   private note?: string;
   private terminalDelivered = false;
+  private terminalPersistence?: Promise<void>;
   private delivery: LifecycleDelivery;
   private pendingNotifications?: LifecycleNotification[];
 
@@ -236,6 +239,10 @@ export class SubagentLifecycle {
     });
   }
 
+  async waitForTerminalPersistence(): Promise<void> {
+    await this.terminalPersistence;
+  }
+
   terminalResult(delivery: Pick<SubagentTerminalDelivery, "header" | "error">) {
     return [
       delivery.header ?? "",
@@ -328,14 +335,25 @@ export class SubagentLifecycle {
     this.isWaiting = false;
   }
 
+  private async persistTerminal(outcome: SubagentOutcome): Promise<void> {
+    try {
+      await this.writeStatus?.(
+        outcome.status,
+        this.assembledReport() || outcome.error,
+        outcome,
+      );
+    } catch (error) {
+      debugLog(
+        "subagents",
+        `Could not persist terminal status for task ${this.options.taskId}: ${getErrorMessage(error)}`,
+      );
+    }
+  }
+
   private finish(outcome: SubagentOutcome): SubagentOutcome {
     this.stopWaiting();
     this.outcome = outcome;
-    this.writeStatus?.(
-      outcome.status,
-      this.assembledReport() || outcome.error,
-      outcome,
-    );
+    this.terminalPersistence = this.persistTerminal(outcome);
     for (const listener of this.listeners) listener(outcome);
     return outcome;
   }

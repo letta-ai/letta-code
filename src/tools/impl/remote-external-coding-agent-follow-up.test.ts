@@ -171,11 +171,12 @@ test.each(["caller abort", "confirmed TaskStop"])(
         }
       },
     });
-    spyOn(client, "sendSubagentMessage").mockResolvedValue({
+    const send = spyOn(client, "sendSubagentMessage").mockResolvedValue({
       type: "subagent_message_response",
       request_id: "resume",
       success: true,
       delivery: "resumed",
+      worker_persists_status: true,
     });
     const result = await sendRemoteExternalCodingAgentMessage(
       {
@@ -201,11 +202,12 @@ test.each(["caller abort", "confirmed TaskStop"])(
             lastHeartbeat: 1,
             lastSeenAt: 1,
             firstSeenAt: 1,
-            metadata: { subagent_message: true },
+            metadata: { subagent_message: true, worker_persists_status: true },
           },
         }),
         connect: async () => client,
         track: (args) => {
+          expect(args.sessionPersistsStatus).toBe(true);
           interrupt = args.interrupt;
           void args.completion.then(completion.resolve, completion.resolve);
           return { taskId: "task", outputFile: "/output", subagentId: "local" };
@@ -213,6 +215,10 @@ test.each(["caller abort", "confirmed TaskStop"])(
       },
     );
     expect(result.delivery).toBe("resumed");
+    expect(send.mock.calls[0]?.[0]).toMatchObject({
+      persist_status: true,
+      publish_result: true,
+    });
     if (source === "caller abort") {
       const reason = new Error("Follow cancelled");
       controller.abort(reason);
