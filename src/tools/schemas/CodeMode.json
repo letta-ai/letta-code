@@ -11,6 +11,18 @@
     "run_in_background": {
       "type": "boolean",
       "description": "Set to true only when the script should return a task ID immediately. Ordinary scripts already yield automatically if they are still running after a brief wait, and completion is delivered without polling."
+    },
+    "yield_time_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 60000,
+      "description": "Milliseconds to wait before returning a task ID."
+    },
+    "max_output_chars": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 30000,
+      "description": "Maximum characters of script output to return in this observation."
     }
   },
   "required": ["code"],

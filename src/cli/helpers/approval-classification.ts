@@ -1,4 +1,5 @@
 import type { ApprovalContext } from "@/permissions/analyzer";
+import { normalizeCodeModeInput } from "@/tools/code-mode-input";
 import { checkToolPermission, getToolSchema } from "@/tools/manager";
 import type { PermissionModeState } from "@/tools/permission-mode-state";
 import { debugWarn } from "@/utils/debug";
@@ -147,7 +148,14 @@ export async function classifyApprovals<TContext = ApprovalContext | null>(
   const missingNameReason =
     opts.missingNameReason ?? "Tool call incomplete - missing name";
 
-  for (const approval of approvals) {
+  for (const original of approvals) {
+    const approval = {
+      ...original,
+      toolArgs: normalizeCodeModeInput(
+        original.toolName,
+        original.toolArgs ?? "",
+      ),
+    };
     const toolName = approval.toolName;
     if (!toolName) {
       autoDenied.push({

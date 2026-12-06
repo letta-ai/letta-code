@@ -28,6 +28,7 @@ import { resolvePersonalityId } from "./agent/personality-presets";
 import type { MemoryPromptMode } from "./agent/prompt-assets";
 import { prepareResumedAgentModel } from "./agent/resumed-agent-model";
 import { resolveSkillSourcesSelection } from "./agent/skill-sources";
+import { setStartupToolset } from "./agent-settings";
 import { initializeDesktopCredentials } from "./auth/desktop-credentials";
 import { LETTA_CLOUD_API_URL, refreshAccessToken } from "./auth/oauth";
 import {
@@ -2092,15 +2093,14 @@ async function main(): Promise<void> {
           }
         }
 
-        const fdPath = await ensureFdPath();
-        setFileAutocompleteFdPath(fdPath);
-
+        setFileAutocompleteFdPath(await ensureFdPath());
         await secretsInitPromise;
 
         if (shouldPersistSessionState()) {
           settingsManager.persistSession(agent.id, conversationIdToUse);
         }
 
+        setStartupToolset(agent.id, conversationIdToUse, toolset);
         setAgentId(agent.id);
         setAgentState(agent);
         setConversationId(conversationIdToUse);
