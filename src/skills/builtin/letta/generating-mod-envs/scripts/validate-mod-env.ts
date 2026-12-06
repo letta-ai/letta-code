@@ -136,7 +136,9 @@ function validateScenario(params: {
 
   if (
     requiredMarkerCount(scenario) === 0 &&
-    requiredMarkerCount(params.evaluation) === 0
+    requiredMarkerCount(params.evaluation) === 0 &&
+    assertionCount(scenario) === 0 &&
+    assertionCount(params.evaluation) === 0
   ) {
     params.warnings.push(
       `${path} has no required result/trace markers and no parent required markers`,
@@ -144,7 +146,7 @@ function validateScenario(params: {
   }
 }
 
-function validateEnv(env: unknown): string[] {
+export function validateEnv(env: unknown): string[] {
   assertValid(isRecord(env), "env must be a JSON object");
   assertValid(
     typeof env.name === "string" && env.name.trim(),
@@ -212,10 +214,14 @@ function validateEnv(env: unknown): string[] {
     }
   } else {
     assertValid(
-      typeof evaluation.prompt === "string" && evaluation.prompt.trim(),
-      "evaluation.prompt is required when no scenarios are configured",
+      (typeof evaluation.prompt === "string" && evaluation.prompt.trim()) ||
+        assertionCount(evaluation) > 0,
+      "evaluation.prompt or evaluation.assertions is required when no scenarios are configured",
     );
-    if (requiredMarkerCount(evaluation) === 0) {
+    if (
+      requiredMarkerCount(evaluation) === 0 &&
+      assertionCount(evaluation) === 0
+    ) {
       warnings.push(
         "add at least one requiredResultMarkers or requiredTraceMarkers entry so the eval can fail a placebo mod",
       );
@@ -255,7 +261,9 @@ async function main(): Promise<void> {
   for (const warning of warnings) console.warn(`warning: ${warning}`);
 }
 
-main().catch((error) => {
-  console.error(error instanceof Error ? error.message : String(error));
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((error) => {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(1);
+  });
+}
