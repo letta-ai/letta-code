@@ -87,6 +87,8 @@ export function queueRemovalTransition(
     client_message_id: item.clientMessageId ?? `cm-${item.id}`,
     disposition,
     source: item.source,
+    ...(item.kind === "message" &&
+      item.routingContext && { routing_context: item.routingContext }),
   };
 }
 export function getQueueItemScope(item?: QueueItem | null): {
@@ -174,6 +176,20 @@ function queueRequestOtid(item: QueueItem): string {
   return otid;
 }
 
+function getQueuedInputRoutingContexts(
+  incoming: IncomingMessage,
+  fallbackId?: string,
+): NonNullable<IncomingMessage["routingContexts"]> {
+  if (incoming.routingContexts) return incoming.routingContexts;
+  const context = incoming.routingContext;
+  if (!context) return [];
+  const ids = getInboundClientMessageIds(incoming);
+  return (ids.length ? ids : fallbackId ? [fallbackId] : []).map((id) => ({
+    client_message_id: id,
+    routing_context: context,
+  }));
+}
+
 function buildQueuedTurnMessage(
   runtime: ConversationRuntime,
   batch: DequeuedBatch,
@@ -182,12 +198,16 @@ function buildQueuedTurnMessage(
   let template: IncomingMessage | undefined;
   const messages: IncomingMessage["messages"] = [];
   const durableInputIdentities: InputIdentity[] = [];
+  const routingContexts: NonNullable<IncomingMessage["routingContexts"]> = [];
   const terminalConsumerIds = new Set<string>();
   const origin = batchOrigin(runtime, batch.items);
   const journal = runtime.listener.acceptedInputDispositionLedger?.journal;
   for (const item of batch.items) {
     const incoming = runtime.queuedMessagesByItemId.get(item.id);
     if (item.kind === "message" && incoming) {
+      routingContexts.push(
+        ...getQueuedInputRoutingContexts(incoming, item.clientMessageId),
+      );
       template ??= {
         ...incoming,
         actingUserId: incoming.actingUserId ?? item.actingUserId ?? undefined,
@@ -253,6 +273,7 @@ function buildQueuedTurnMessage(
     agentId: scopeItem?.agentId ?? runtime.agentId ?? undefined,
     conversationId: scopeItem?.conversationId ?? runtime.conversationId,
     ...template,
+    ...(routingContexts.length && { routingContexts }),
     ...(cronOccurrenceIds.length ? { cronOccurrenceIds } : {}),
     imageFailureMode,
     mcpOriginatorSuperRunId: origin.id,
@@ -454,6 +475,10 @@ function consumeSelection(runtime: ConversationRuntime, selection: Selection) {
   if (!queuedTurn) {
     return null;
   }
+  if (queuedTurn.routingContexts)
+    runtime.turnLifecycle.currentLease?.routingContexts.push(
+      ...queuedTurn.routingContexts,
+    );
   if (clientMessageIds.length > 0) {
     runtime.dequeuedClientMessageIdsByBatchId.set(
       dequeuedBatch.batchId,
@@ -529,9 +554,20 @@ export async function prepareCommittedQueuedTurn(
       }
     }
     const identities = itemIdentities(runtime, selection.items);
-    const inputs = selection.items.flatMap(
-      (item) => runtime.queuedMessagesByItemId.get(item.id) ?? [],
-    );
+    const inputs = selection.items.flatMap((item) => {
+      const input = runtime.queuedMessagesByItemId.get(item.id);
+      return input
+        ? [
+            {
+              ...input,
+              routingContexts: getQueuedInputRoutingContexts(
+                input,
+                item.clientMessageId,
+              ),
+            },
+          ]
+        : [];
+    });
     const otids = selection.items.flatMap((item) => {
       const input = runtime.queuedMessagesByItemId.get(item.id);
       return input ? inputOtids(input.messages) : [queueRequestOtid(item)];

@@ -181,6 +181,7 @@ export function evictConversationRuntimeIfIdle(
     (runtime.expectedTeleportId !== null &&
       (runtime.expectedTeleportExpiresAt === null ||
         runtime.expectedTeleportExpiresAt > Date.now())) ||
+    runtime.applyingInputSettings ||
     runtime.queuePumpActive ||
     runtime.queuePumpScheduled ||
     runtime.pendingInboundDispatches > 0 ||
@@ -193,7 +194,8 @@ export function evictConversationRuntimeIfIdle(
     (runtime.pendingInterruptedToolCallIds?.length ?? 0) > 0 ||
     runtime.queuedMessagesByItemId.size > 0 ||
     runtime.queueRuntime?.length > 0 ||
-    ((runtime.workspaceSandbox !== undefined ||
+    ((runtime.inputRuntimeSettings !== undefined ||
+      runtime.workspaceSandbox !== undefined ||
       runtime.executionSettings !== undefined) &&
       runtime.listener.connectionIdsByRuntimeKey.has(runtime.key)) ||
     hasRunningBackgroundWork(runtime.agentId, runtime.conversationId)

@@ -40,6 +40,7 @@ import {
   reserveAdmittedInput,
 } from "./input-disposition";
 import { rollbackInputDisposition } from "./input-disposition-rollback";
+import { restoreInputRuntimeState } from "./input-runtime-state";
 import type { MessageRouterParams } from "./message-router-types";
 import { logV2Command } from "./protocol-logging";
 import { scheduleQueuePump, shouldQueueInboundMessage } from "./queue";
@@ -63,6 +64,7 @@ export interface InputFrameRouterDeps
     | "runDetachedListenerTask"
     | "trackListenerError"
   > {
+  subscribeToScope?: () => void;
   connectionId: ListenerConnectionId;
   parsed: InputCommand;
   frameBytes: number;
@@ -113,7 +115,10 @@ export async function routeInputFrame(
   if (!deps.runtime.acceptedInputDispositionLedger?.journal)
     return routeLegacyInputFrame(deps);
   const current = inputConnectionGuard(deps.runtime, deps.connectionId);
-  if (deps.parsed.payload.kind !== "create_message") {
+  if (
+    deps.parsed.payload.kind !== "create_message" &&
+    deps.parsed.payload.kind !== "teleport_continue"
+  ) {
     if (current()) await routeScopedInputFrame(deps, key, current);
     return;
   }
@@ -185,6 +190,8 @@ async function routeScopedInputFrame(
     return;
   }
   const gateInputOriginatorAdmission = async (): Promise<boolean> => {
+    if (ackExtras?.preGated !== undefined || ackExtras?.abortReason)
+      return true;
     const verdict = await gateMcpOriginatorDeliveryAdmission(parsed);
     if (
       runtime !== getActiveRuntime() ||
@@ -228,12 +235,17 @@ async function routeScopedInputFrame(
     )
       return;
     await admitTeleportContinueInput({
+      socket,
+      subscribeToScope: deps.subscribeToScope,
+      connectionIsCurrent: current,
       listener: runtime,
-      scopedRuntime: getOrCreateScopedRuntime(
-        runtime,
-        parsed.runtime.agent_id,
-        parsed.runtime.conversation_id,
-      ),
+      scopedRuntime:
+        pinnedRuntime ??
+        getOrCreateScopedRuntime(
+          runtime,
+          parsed.runtime.agent_id,
+          parsed.runtime.conversation_id,
+        ),
       connectionId,
       agentId: teleportAgentId,
       conversationId: parsed.runtime.conversation_id,
@@ -313,6 +325,39 @@ async function routeScopedInputFrame(
       incoming.conversationId,
     );
 
+  while (scopedRuntime.applyingInputSettings)
+    await scopedRuntime.applyingInputSettings.catch(() => {});
+  if (!current() || runtime !== getActiveRuntime()) return;
+  if (inputPayload.runtime_settings || inputPayload.external_tools) {
+    if (
+      parsed.super_run_id &&
+      (!(await gateInputOriginatorAdmission()) ||
+        rejectPermanentlyDeniedInput())
+    )
+      return;
+    try {
+      const applying = restoreInputRuntimeState(
+        scopedRuntime,
+        connectionId,
+        socket,
+        inputPayload,
+        () => {
+          if (!current() || runtime !== getActiveRuntime())
+            throw new Error("Input connection is no longer current");
+        },
+      );
+      if (applying) await applying;
+    } catch (error) {
+      acknowledgeInput(
+        false,
+        error instanceof Error ? error.message : String(error),
+      );
+      return;
+    }
+  }
+
+  if (!current() || runtime !== getActiveRuntime()) return;
+  deps.subscribeToScope?.();
   const dispatchNonContentMessage = (
     nonContentIncoming: IncomingMessage,
   ): void => {

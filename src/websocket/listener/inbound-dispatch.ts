@@ -57,6 +57,7 @@ export function createIncomingMessage(
   }
   return {
     type: "message",
+    ...(payload.routing_context && { routingContext: payload.routing_context }),
     receivedAt: Date.now(),
     connectionId,
     agentId: scope.agent_id,

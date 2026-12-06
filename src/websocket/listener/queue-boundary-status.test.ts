@@ -312,3 +312,40 @@ test("an active pump switches transport after reconnect without replaying its tu
   expect(runtime.queueRuntime.length).toBe(0);
   expect(newSocket.sentPayloads.length).toBeGreaterThan(0);
 });
+
+test("cancelled and dequeued items report their own routing contexts", async () => {
+  const listener = createRuntime();
+  const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
+  const socket = new MockSocket();
+  listener.socket = socket as unknown as WebSocket;
+  setActiveRuntime(listener);
+  runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: process.cwd(),
+    routingContexts: [
+      { client_message_id: "active", routing_context: { sender: "active" } },
+    ],
+  });
+  for (const id of ["cancelled", "dequeued"]) {
+    enqueueInboundUserMessage(runtime, {
+      ...queuedMessage(id),
+      routingContext: { sender: id },
+    });
+  }
+  const [cancelled] = runtime.queueRuntime.items;
+  if (!cancelled) throw new Error("Missing queued input");
+  runtime.queueRuntime.removeItem(cancelled.id);
+  runtime.queueRuntime.consumeItems(1);
+  await Bun.sleep(0);
+  expect(socket.sentPayloads.map((frame) => JSON.parse(frame))).toContainEqual(
+    expect.objectContaining({
+      type: "update_queue",
+      removed: ["cancelled", "dequeued"].map((id) => ({
+        client_message_id: id,
+        disposition: id,
+        source: "user",
+        routing_context: { sender: id },
+      })),
+    }),
+  );
+});

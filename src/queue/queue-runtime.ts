@@ -25,6 +25,7 @@ export type MessageQueueItem = QueueItemBase & {
   kind: "message";
   content: MessageCreate["content"];
   noCoalesce?: boolean;
+  routingContext?: Record<string, unknown>;
 };
 
 export type TaskNotificationQueueItem = QueueItemBase & {

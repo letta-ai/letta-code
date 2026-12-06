@@ -48,6 +48,7 @@ export function prepareRecordedContinuation(
             effectResults: allRecordedResults(continuation),
             effectUnstartedToolCallIds: continuation.unstartedToolCallIds ?? [],
             effectInputIdentities: continuation.durableInputIdentities ?? [],
+            effectRoutingContexts: continuation.routingContexts,
             effectTerminalConsumerIds: continuation.terminalConsumerIds ?? [],
             effectTeleport: continuation.teleport,
           },

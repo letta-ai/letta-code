@@ -35,7 +35,16 @@ export interface RuntimeExternalToolsUpdateResponseMessage {
   error?: string;
 }
 
-export interface ExternalToolCallRequestMessage {
+export interface InputRoutingContext {
+  client_message_id: string;
+  routing_context: Record<string, unknown>;
+}
+
+export interface RoutedInputFrame {
+  routing_contexts?: InputRoutingContext[];
+}
+
+export interface ExternalToolCallRequestMessage extends RoutedInputFrame {
   type: "external_tool_call_request";
   request_id: string;
   runtime?: RuntimeScope<string | null>;

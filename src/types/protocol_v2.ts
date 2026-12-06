@@ -47,6 +47,7 @@ import type * as CwdProtocol from "./cwd-protocol";
 import type {
   ExternalToolCallMessage,
   ExternalToolCallResponseCommand,
+  RoutedInputFrame,
   RuntimeExternalToolsUpdateCommand,
   RuntimeExternalToolsUpdateResponseMessage,
 } from "./external-tool-protocol";
@@ -164,7 +165,7 @@ export interface CanUseToolControlRequestBody {
 
 export type ControlRequestBody = CanUseToolControlRequestBody;
 
-export interface ControlRequest {
+export interface ControlRequest extends RoutedInputFrame {
   type: "control_request";
   request_id: string;
   request: ControlRequestBody;
@@ -401,17 +402,21 @@ export interface QueueMessage {
   paused?: boolean;
 }
 
-export interface DeviceStatusUpdateMessage extends RuntimeEnvelope {
+export interface DeviceStatusUpdateMessage
+  extends RuntimeEnvelope,
+    RoutedInputFrame {
   type: "update_device_status";
   device_status: DeviceStatus;
 }
 
-export interface LoopStatusUpdateMessage extends RuntimeEnvelope {
+export interface LoopStatusUpdateMessage
+  extends RuntimeEnvelope,
+    RoutedInputFrame {
   type: "update_loop_status";
   loop_status: LoopState;
 }
 
-export interface QueueUpdateMessage extends RuntimeEnvelope {
+export interface QueueUpdateMessage extends RuntimeEnvelope, RoutedInputFrame {
   type: "update_queue";
   queue: QueueMessage[];
   removed?: import("./queue-update-protocol").QueueRemovalTransition[];
@@ -481,7 +486,7 @@ export interface StreamDeltaMessage extends RuntimeEnvelope {
   subagent_id?: string;
 }
 
-export interface TurnFinishedMessage extends RuntimeEnvelope {
+export interface TurnFinishedMessage extends RuntimeEnvelope, RoutedInputFrame {
   type: "turn_finished";
   turn_id: string;
   stop_reason: StopReasonType;
@@ -529,20 +534,9 @@ export interface SubagentStateUpdateMessage extends RuntimeEnvelope {
 }
 
 export type { ClientPreferences } from "./client-preferences";
-export type {
-  ApprovalResponseAllowDecision,
-  ApprovalResponseBody,
-  ApprovalResponseDecision,
-  ApprovalResponseDenyDecision,
-  InputApprovalResponsePayload,
-  InputCommand,
-  InputPayload,
-} from "./input-command";
-export type {
-  ClientToolsetConfig,
-  InputCreateMessagePayload,
-} from "./input-create-message";
-export interface InputAcceptedResponseMessage {
+export type * from "./input-command";
+export type * from "./input-create-message";
+export interface InputAcceptedResponseMessage extends RoutedInputFrame {
   type: "input_accepted";
   request_id: string;
   runtime: ConversationRuntimeScope;

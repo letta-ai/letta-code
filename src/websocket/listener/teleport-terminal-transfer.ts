@@ -2,6 +2,7 @@ import { debugWarn } from "@/utils/debug";
 import { turnJournalAt } from "@/websocket/listener/state/journal-turn-store";
 import { defaultInterruptedTurnDirectory } from "@/websocket/listener/state/turn-directories";
 import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
+import { getInputExternalTools } from "./external-tools";
 import {
   hasCompletedInputTerminalAuthority,
   hasCompletedInputTerminalRevision,
@@ -381,7 +382,17 @@ export function journalTeleportIntentWithTerminalConsumers(
   expectedRevision?: string,
 ): string | undefined {
   const consumers = terminal.message.terminal_consumer_ids;
+  const contexts = terminal.message.routing_contexts;
+  const tools = getInputExternalTools(runtime.listener, {
+    agent_id: pending.agentId,
+    conversation_id: pending.conversationId,
+  });
   pending.continuation = {
+    ...(contexts?.length ? { routing_contexts: contexts } : {}),
+    ...(tools && { external_tools: tools }),
+    ...(runtime.inputRuntimeSettings && {
+      runtime_settings: runtime.inputRuntimeSettings,
+    }),
     approvals: pending.continuation?.approvals ?? [],
     ...(consumers?.length
       ? { terminal_consumer_ids: [...new Set(consumers)] }

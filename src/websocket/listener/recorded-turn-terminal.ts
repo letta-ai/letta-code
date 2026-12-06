@@ -221,6 +221,7 @@ export function prepareRecordedInputTerminal(
   }
   const message = persistedEvidence?.message ?? {
     type: "turn_finished" as const,
+    routing_contexts: record.routingContexts ?? [],
     turn_id: `turn-recovered-complete-${owner.terminalIdentity?.replace(
       /^recorded:/,
       "",

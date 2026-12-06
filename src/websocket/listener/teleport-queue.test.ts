@@ -6,8 +6,14 @@ import { finishListenerTurn } from "@/websocket/listener/turn-terminal";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
+  suspendListenerConnection,
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import {
+  getInputExternalTools,
+  registerRuntimeExternalTools,
+  rejectPendingExternalToolCalls,
+} from "./external-tools";
 import { dispatchInboundMessageWhenReady } from "./inbound-dispatch";
 import {
   ordinaryInputIdentity,
@@ -463,6 +469,158 @@ test("expected teleport id survives mismatches and failed durable admission", as
     disposition: "started",
   });
   expect(tasks).toHaveLength(1);
+});
+
+test("only the durably admitted teleport can install state before its turn is dispatched", async () => {
+  const listener = createRuntime();
+  const scope = { agent_id: "agent-1", conversation_id: "handoff-owner" };
+  const runtime = getOrCreateScopedRuntime(
+    listener,
+    scope.agent_id,
+    scope.conversation_id,
+  );
+  const tools = (name: string) => ({
+    hash: name,
+    tools: [{ name, description: name, parameters: {} }],
+  });
+  registerRuntimeExternalTools(
+    listener,
+    "previous",
+    scope,
+    [{ tools: tools("previous").tools }],
+    undefined,
+    "previous",
+  );
+  const previous = { skill_sources: ["global"] as const };
+  runtime.inputRuntimeSettings = previous;
+  const submit = (
+    id: string,
+    connectionId: string,
+    commitDisposition?: Parameters<
+      typeof admitTeleportContinueInput
+    >[0]["commitDisposition"],
+  ) => {
+    const ack = mock((_accepted: boolean) => {});
+    const dispatch = mock((_name: string, _task: () => Promise<void>) => {});
+    const completed = admitTeleportContinueInput({
+      listener,
+      scopedRuntime: runtime,
+      connectionId,
+      agentId: scope.agent_id,
+      conversationId: scope.conversation_id,
+      payload: {
+        kind: "teleport_continue",
+        teleport_id: id,
+        source: { device_id: "source", connection_name: "source" },
+        continuation: {
+          approvals: [],
+          external_tools: tools(connectionId),
+          runtime_settings: {
+            skill_sources: ["bundled"],
+            bundled_skills: [connectionId],
+          },
+        },
+      },
+      onStatusChange: undefined,
+      acknowledgeInput: ack,
+      runDetachedListenerTask: dispatch,
+      processIncomingMessage: async () => {},
+      commitDisposition,
+    });
+    return { ack, dispatch, completed };
+  };
+  try {
+    const failed = submit("first", "rejected", () => false);
+    await failed.completed;
+    expect(failed.ack.mock.calls[0]?.[0]).toBe(false);
+    expect(getInputExternalTools(listener, scope)).toEqual(tools("previous"));
+    expect(runtime.inputRuntimeSettings).toBe(previous);
+    expect(runtime.bundledSkills).toBeUndefined();
+    expect(runtime.turnLifecycle.kind).toBe("idle");
+    const winner = submit("first", "winner");
+    const competitor = submit("second", "competitor");
+    const redelivery = submit("first", "redelivery");
+    await Promise.all([
+      winner.completed,
+      competitor.completed,
+      redelivery.completed,
+    ]);
+    expect(winner.ack.mock.calls[0]?.[0]).toBe(true);
+    expect(winner.dispatch).toHaveBeenCalledTimes(1);
+    expect(competitor.ack.mock.calls[0]?.[0]).toBe(false);
+    expect(competitor.dispatch).not.toHaveBeenCalled();
+    expect(redelivery.ack.mock.calls[0]?.[0]).toBe(true);
+    expect(redelivery.dispatch).not.toHaveBeenCalled();
+    expect(getInputExternalTools(listener, scope)).toEqual(tools("winner"));
+    expect(runtime.bundledSkills).toEqual(["winner"]);
+    expect(runtime.activeConnectionId).toBe("winner");
+    const lease = runtime.turnLifecycle.currentLease;
+    if (!lease) throw new Error("Missing winning handoff lease");
+    runtime.turnLifecycle.finish(lease, "end_turn");
+
+    const cancelled = submit("third", "cancelled");
+    runtime.turnLifecycle.requestCancellation({ cause: "explicit_user" });
+    await cancelled.completed;
+    expect(cancelled.ack.mock.calls[0]?.[0]).toBe(true);
+    expect(cancelled.dispatch).not.toHaveBeenCalled();
+    expect(getInputExternalTools(listener, scope)).toEqual(tools("winner"));
+    expect(runtime.turnLifecycle.kind).toBe("idle");
+  } finally {
+    rejectPendingExternalToolCalls(listener, "test cleanup");
+  }
+});
+
+test("a replaced connection cannot install a teleport after waiting for input settings", async () => {
+  const listener = createRuntime();
+  const runtime = getOrCreateScopedRuntime(
+    listener,
+    "agent-1",
+    "conv-replaced",
+  );
+  const oldSocket = new MockSocket();
+  openSource(listener, oldSocket);
+  let release!: () => void;
+  runtime.applyingInputSettings = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const ack = mock((_accepted: boolean) => {});
+  const dispatch = mock(() => {});
+  const pending = admitTeleportContinueInput({
+    listener,
+    scopedRuntime: runtime,
+    socket: oldSocket as unknown as WebSocket,
+    connectionId: "source",
+    agentId: "agent-1",
+    conversationId: "conv-replaced",
+    payload: {
+      kind: "teleport_continue",
+      teleport_id: "stale",
+      source: { device_id: "remote", connection_name: "remote" },
+      continuation: {
+        approvals: [],
+        external_tools: { hash: "stale", tools: [] },
+        runtime_settings: { skill_sources: ["bundled"] },
+      },
+    },
+    acknowledgeInput: ack,
+    onStatusChange: undefined,
+    runDetachedListenerTask: dispatch,
+    processIncomingMessage: async () => {},
+  });
+  suspendListenerConnection(listener, "source");
+  openSource(listener, new MockSocket());
+  runtime.applyingInputSettings = undefined;
+  release();
+  await pending;
+  expect(ack.mock.calls[0]?.[0]).toBe(false);
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(runtime.inputRuntimeSettings).toBeUndefined();
+  expect(
+    getInputExternalTools(listener, {
+      agent_id: "agent-1",
+      conversation_id: "conv-replaced",
+    }),
+  ).toBeUndefined();
 });
 
 test("teleport accepts re-assert but never create originator token entries (refresh-only)", async () => {

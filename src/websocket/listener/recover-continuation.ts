@@ -126,6 +126,7 @@ export async function recoverContinuation(
   );
   continuationLease = runtime.turnLifecycle.begin({
     origin: "approval_recovery",
+    routingContexts: recoveryRecord.routingContexts,
     workingDirectory: recoveryRecord.workingDirectory,
   });
   const activeContinuationLease = continuationLease;
