@@ -62,6 +62,11 @@ import type {
   ExternalToolExecutor,
 } from "@/tools/external-tool-types";
 import { autoBackgroundRemoteExternalTool } from "@/tools/remote-external-tool-background";
+import type {
+  ToolExecutionContextSnapshot,
+  ToolRegistry,
+  ToolSchema,
+} from "@/tools/tool-context-retention";
 import * as contextRetention from "@/tools/tool-context-retention";
 import { getToolExecutionError } from "@/tools/tool-execution-policy";
 import { trackToolOutcome } from "@/tools/tool-outcome-telemetry";
@@ -90,7 +95,7 @@ import {
   collectPostToolHookFeedback,
 } from "./hook-feedback";
 import { clampToolReturnContent } from "./impl/tool-return-clamp";
-import type { JsonSchema, ModelFacingToolForm } from "./model-facing-tool";
+import type { JsonSchema } from "./model-facing-tool";
 import {
   getEffectivePermissionModeState,
   type PermissionModeState,
@@ -303,18 +308,6 @@ import type { ToolsetName } from "./toolset-types";
 
 type ToolArgs = Record<string, unknown>;
 
-interface ToolSchema {
-  name: string;
-  description: string;
-  input_schema: JsonSchema;
-}
-
-interface ToolDefinition {
-  schema: ToolSchema;
-  modelForm: ModelFacingToolForm;
-  fn: (args: ToolArgs) => Promise<unknown>;
-}
-
 import type {
   ImageContent,
   TextContent,
@@ -329,11 +322,8 @@ export type ToolExecutionResult = {
   stderr?: string[];
 };
 
-type ToolRegistry = Map<string, ToolDefinition>;
-
 const REGISTRY_KEY = Symbol.for("@letta/toolRegistry");
 const SWITCH_LOCK_KEY = Symbol.for("@letta/toolSwitchLock");
-const EXECUTION_CONTEXTS_KEY = Symbol.for("@letta/toolExecutionContexts");
 
 interface SwitchLockState {
   promise: Promise<void> | null;
@@ -344,7 +334,6 @@ interface SwitchLockState {
 type GlobalWithToolState = typeof globalThis & {
   [REGISTRY_KEY]?: ToolRegistry;
   [SWITCH_LOCK_KEY]?: SwitchLockState;
-  [EXECUTION_CONTEXTS_KEY]?: Map<string, ToolExecutionContextSnapshot>;
 };
 
 function getRegistry(): ToolRegistry {
@@ -366,20 +355,6 @@ function getSwitchLock(): SwitchLockState {
 const toolRegistry = getRegistry();
 let toolExecutionContextCounter = 0;
 
-type ToolExecutionContextSnapshot = {
-  shouldEnqueueBackground?: () => Promise<boolean>;
-  toolRegistry: ToolRegistry;
-  externalTools: Map<string, ExternalToolDefinition>;
-  externalExecutor?: ExternalToolExecutor;
-  modContext?: ModContext;
-  modEvents?: ModEvents;
-  modPermissions: Map<string, ModPermissionDefinition>;
-  modTools: Map<string, ModToolDefinition>;
-  workingDirectory: string;
-  runtimeContext: RuntimeContextSnapshot;
-  permissionModeState: PermissionModeState;
-};
-
 export type CapturedToolExecutionContext = {
   contextId: string;
   clientTools: ClientTool[];
@@ -389,16 +364,8 @@ export type PreparedToolExecutionContext = CapturedToolExecutionContext & {
   loadedToolNames: string[];
 };
 
-function getExecutionContexts(): Map<string, ToolExecutionContextSnapshot> {
-  const global = globalThis as GlobalWithToolState;
-  if (!global[EXECUTION_CONTEXTS_KEY]) {
-    global[EXECUTION_CONTEXTS_KEY] = new Map();
-  }
-  return global[EXECUTION_CONTEXTS_KEY];
-}
-
 function saveExecutionContext(snapshot: ToolExecutionContextSnapshot): string {
-  const contexts = getExecutionContexts();
+  const contexts = contextRetention.getExecutionContexts();
   const contextId = `ctx-${Date.now()}-${toolExecutionContextCounter++}`;
   contexts.set(contextId, snapshot);
 
@@ -451,7 +418,7 @@ function buildExecutionRuntimeContextSnapshot(options?: {
 export function getExecutionContextById(
   contextId: string,
 ): ToolExecutionContextSnapshot | undefined {
-  return getExecutionContexts().get(contextId);
+  return contextRetention.getExecutionContexts().get(contextId);
 }
 
 export function updateToolExecutionContextWorkingDirectory(
@@ -475,13 +442,10 @@ export function getExecutionContextPermissionModeState(
 }
 
 export function clearCapturedToolExecutionContexts(): void {
-  getExecutionContexts().clear();
+  contextRetention.getExecutionContexts().clear();
 }
 
-export function releaseToolExecutionContext(contextId: string): void {
-  if (!contextRetention.deferToolContextRelease(contextId))
-    getExecutionContexts().delete(contextId);
-}
+export { releaseToolExecutionContext } from "./tool-context-retention";
 
 function acquireSwitchLock(): void {
   const lock = getSwitchLock();
@@ -1744,6 +1708,7 @@ async function executeToolInner(
   args: ToolArgs,
   options?: {
     signal?: AbortSignal;
+    disableAutoBackground?: boolean;
     toolCallId?: string;
     onOutput?: (chunk: string, stream: "stdout" | "stderr") => void;
     toolContextId?: string;
@@ -1778,6 +1743,7 @@ async function executeToolInner(
     runtimeScope: executionScope,
     signal: options?.signal,
     onOutput: options?.onOutput,
+    disableAutoBackground: options?.disableAutoBackground,
   };
   const workingDirectory =
     executionScope.workingDirectory ?? getCurrentWorkingDirectory();
@@ -1802,7 +1768,6 @@ async function executeToolInner(
       toolReturn: `Memory checkout is unavailable: ${String(error)}`,
     };
   }
-
   if (activeModTools.has(name)) {
     const modTool = activeModTools.get(name);
     if (!modTool) {
@@ -1914,12 +1879,15 @@ async function executeToolInner(
           externalTool?.executor ?? activeExternalExecutor,
           externalTool,
         ),
-        listenerExternalToolBackgroundOptions(
-          externalTool,
-          modEvents,
-          executionScope,
-          options?.signal,
-        ),
+        {
+          ...listenerExternalToolBackgroundOptions(
+            externalTool,
+            modEvents,
+            executionScope,
+            options?.signal,
+          ),
+          disableAutoBackground: options?.disableAutoBackground,
+        },
       ),
     );
   }
@@ -1936,7 +1904,6 @@ async function executeToolInner(
       status: "error",
     };
   }
-
   const { args: eventArgs, result } = await emitToolStartEvent({
     args,
     events: modEvents,
@@ -1968,7 +1935,6 @@ async function executeToolInner(
     }
   }
   const startTime = Date.now();
-
   const run = async (
     signal: AbortSignal,
     onOutput: NonNullable<typeof options>["onOutput"],
@@ -2199,7 +2165,6 @@ async function executeToolInner(
       };
     }
   };
-
   return runWithRuntimeContext(executionScope, () =>
     autoBackgroundClientTool(internalName, run, backgroundOptions, modEvents),
   );
@@ -2226,7 +2191,6 @@ export async function executeTool(
   if (!modEvents || typeof res.toolReturn !== "string") {
     return res;
   }
-
   const executionScope = context?.runtimeContext
     ? buildExecutionRuntimeContextSnapshot({
         workingDirectory: context.runtimeContext.workingDirectory ?? undefined,

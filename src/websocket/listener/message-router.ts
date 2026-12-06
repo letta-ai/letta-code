@@ -15,6 +15,8 @@ import {
   bindJournalExecutor,
   runJournalExecutor,
 } from "@/websocket/listener/state/journal-executors";
+import { journalTurns } from "@/websocket/listener/state/journal-turn-store";
+import { journalTurnScope } from "@/websocket/listener/state/turn-scope";
 import {
   handleTerminalInput,
   handleTerminalKill,
@@ -212,7 +214,7 @@ export function createListenerMessageHandler(
       }
 
       if (parsed.type === "turn_finished_ack") {
-        handleTurnFinishedAck(runtime, socket, connectionId, parsed);
+        await handleTurnFinishedAck(runtime, socket, connectionId, parsed);
         return;
       }
 
@@ -266,6 +268,23 @@ export function createListenerMessageHandler(
       }
 
       if (parsed.type === "teleport_request") {
+        const journal = runtime.acceptedInputDispositionLedger?.journal;
+        if (journal) {
+          const owner = runtime.connections.get(connectionId);
+          const loading = journalTurns(journal.store).materialize(
+            journalTurnScope(
+              parsed.runtime.agent_id,
+              parsed.runtime.conversation_id,
+            ),
+          );
+          if (loading) await loading;
+          if (
+            runtime.intentionallyClosed ||
+            owner !== runtime.connections.get(connectionId) ||
+            owner?.cancellation.signal.aborted
+          )
+            return;
+        }
         handleTeleportRequest({
           listener: runtime,
           command: parsed,

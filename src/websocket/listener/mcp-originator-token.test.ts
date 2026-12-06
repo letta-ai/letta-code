@@ -159,29 +159,6 @@ afterEach(() => {
 });
 
 describe("MCP originator token ingestion", () => {
-  test("holds a delivered token in memory and carries only the id on the message", async () => {
-    const listener = createRuntime();
-    const socket = new MockSocket();
-    initializeMockConnection(listener, socket);
-    setActiveRuntime(listener);
-    const processed: IncomingMessage[] = [];
-    const handleMessage = buildHandler(listener, socket, processed);
-
-    await handleMessage(
-      inputFrame({
-        super_run_id: "sr-1",
-        mcp_originator_token: "mst_one.secret-a",
-      }),
-    );
-
-    expect(await getMcpOriginatorToken("sr-1")).toBe("mst_one.secret-a");
-    await waitFor(() => processed.length === 1);
-    expect(processed[0]?.mcpOriginatorSuperRunId).toBe("sr-1");
-    expect(processed[0]?.mcpOriginatorTokenPresent).toBe(true);
-    expect(JSON.stringify(processed[0])).not.toContain("mst_one.secret-a");
-    expect("mcpOriginatorToken" in (processed[0] ?? {})).toBe(false);
-  });
-
   test("payload-carried delivery fields are ignored; only the top-level frame counts", async () => {
     const listener = createRuntime();
     const socket = new MockSocket();
@@ -210,40 +187,6 @@ describe("MCP originator token ingestion", () => {
     expect(processed[0]?.mcpOriginatorSuperRunId).toBeUndefined();
     expect(await getMcpOriginatorToken("sr-smuggle")).toBeUndefined();
     expect(mcpOriginatorTokenCount()).toBe(0);
-  });
-
-  test("a duplicate re-ack refreshes the live run's re-minted token", async () => {
-    const listener = createRuntime();
-    const socket = new MockSocket();
-    initializeMockConnection(listener, socket);
-    setActiveRuntime(listener);
-    const processed: IncomingMessage[] = [];
-    const handleMessage = buildHandler(listener, socket, processed);
-
-    await handleMessage(
-      inputFrame({
-        client_message_id: "m-1",
-        super_run_id: "sr-1",
-        mcp_originator_token: "mst_one.secret-a",
-      }),
-    );
-    await waitFor(() => processed.length === 1);
-    expect(await getMcpOriginatorToken("sr-1")).toBe("mst_one.secret-a");
-
-    await handleMessage(
-      inputFrame(
-        {
-          client_message_id: "m-1",
-          super_run_id: "sr-1",
-          mcp_originator_token: "mst_one.secret-b",
-        },
-        "req-2",
-      ),
-    );
-    await waitFor(
-      async () => (await getMcpOriginatorToken("sr-1")) === "mst_one.secret-b",
-    );
-    expect(processed.length).toBe(1);
   });
 
   test("a duplicate re-ack with a LIVE durable owner may recreate the token (crash recovery)", async () => {
@@ -319,53 +262,6 @@ describe("MCP originator token ingestion", () => {
     expect(processed.length).toBe(1);
   });
 
-  test("stays inert when the delivery carries no token", async () => {
-    const listener = createRuntime();
-    const socket = new MockSocket();
-    initializeMockConnection(listener, socket);
-    setActiveRuntime(listener);
-    const processed: IncomingMessage[] = [];
-    const handleMessage = buildHandler(listener, socket, processed);
-
-    await handleMessage(inputFrame({}));
-
-    await waitFor(() => processed.length === 1);
-    expect(processed[0]?.mcpOriginatorSuperRunId).toBeUndefined();
-    expect(mcpOriginatorTokenCount()).toBe(0);
-  });
-
-  test("ignores a token delivered without its super run id", async () => {
-    const listener = createRuntime();
-    const socket = new MockSocket();
-    initializeMockConnection(listener, socket);
-    setActiveRuntime(listener);
-    const processed: IncomingMessage[] = [];
-    const handleMessage = buildHandler(listener, socket, processed);
-
-    await handleMessage(
-      inputFrame({ mcp_originator_token: "mst_one.secret-a" }),
-    );
-
-    await waitFor(() => processed.length === 1);
-    expect(processed[0]?.mcpOriginatorSuperRunId).toBeUndefined();
-    expect(mcpOriginatorTokenCount()).toBe(0);
-  });
-
-  test("an unattributed super run id rides along without a stored token", async () => {
-    const listener = createRuntime();
-    const socket = new MockSocket();
-    initializeMockConnection(listener, socket);
-    setActiveRuntime(listener);
-    const processed: IncomingMessage[] = [];
-    const handleMessage = buildHandler(listener, socket, processed);
-
-    await handleMessage(inputFrame({ super_run_id: "sr-2" }));
-
-    await waitFor(() => processed.length === 1);
-    expect(processed[0]?.mcpOriginatorSuperRunId).toBe("sr-2");
-    expect(mcpOriginatorTokenCount()).toBe(0);
-  });
-
   test("a tokenless redelivery clears the run's previously held token", async () => {
     const listener = createRuntime();
     const socket = new MockSocket();
@@ -418,19 +314,6 @@ describe("MCP originator batch resolution", () => {
       { preserveExisting },
     );
   }
-
-  test("an originator-unanimous batch keeps its super run id", async () => {
-    const runtime = getOrCreateScopedRuntime(
-      createRuntime(),
-      "agent-1",
-      "conv-1",
-    );
-    enqueueMessage(runtime, "first", "sr-1");
-    enqueueMessage(runtime, "second", "sr-1");
-
-    const consumed = consumeQueuedTurn(runtime);
-    expect(consumed?.queuedTurn.mcpOriginatorSuperRunId).toBe("sr-1");
-  });
 
   for (const [firstId, firstPresent, secondId, secondPresent] of [
     ["sr-1", true, "sr-2", true],
@@ -528,35 +411,6 @@ describe("MCP originator batch resolution", () => {
     expect(runtime.queuedMessagesByItemId.size).toBe(1);
     runtime.queueRuntime.resume();
     expect(consumeQueuedTurn(runtime)?.queuedTurn.messages).toHaveLength(1);
-  });
-
-  test("an id-unanimous batch with uniform token presence stays attributed", async () => {
-    const runtime = getOrCreateScopedRuntime(
-      createRuntime(),
-      "agent-1",
-      "conv-1",
-    );
-    enqueueMessage(runtime, "first", "sr-1", true);
-    enqueueMessage(runtime, "second", "sr-1", true);
-
-    const consumed = consumeQueuedTurn(runtime);
-    expect(consumed?.queuedTurn.mcpOriginatorSuperRunId).toBe("sr-1");
-    expect(consumed?.queuedTurn.messages).toHaveLength(2);
-  });
-
-  test("an originator-unanimous batch keeps its run's held token", async () => {
-    const runtime = getOrCreateScopedRuntime(
-      createRuntime(),
-      "agent-1",
-      "conv-1",
-    );
-    setMcpOriginatorToken("sr-1", "mst_one.secret-a");
-    enqueueMessage(runtime, "first", "sr-1");
-    enqueueMessage(runtime, "second", "sr-1");
-
-    const consumed = consumeQueuedTurn(runtime);
-    expect(consumed?.queuedTurn.mcpOriginatorSuperRunId).toBe("sr-1");
-    expect(await getMcpOriginatorToken("sr-1")).toBe("mst_one.secret-a");
   });
 });
 

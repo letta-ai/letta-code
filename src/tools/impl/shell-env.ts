@@ -39,6 +39,11 @@ import {
 } from "@/runtime-context";
 import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
+import {
+  LETTA_BIN_ARGS_ENV,
+  type LettaInvocation,
+  resolveLettaInvocation,
+} from "@/utils/letta-cli-launcher";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { singleFlight, waitWithSignal } from "@/utils/single-flight";
 import { LISTENER_CONNECTION_ENV } from "@/utils/subagent-launch-marker";
@@ -61,111 +66,6 @@ const packageNodeModulesDir = getPackageNodeModulesDir();
 
 function shellPathDelimiter(): string {
   return process.platform === "win32" ? ";" : path.delimiter;
-}
-
-interface LettaInvocation {
-  command: string;
-  args: string[];
-}
-
-const LETTA_BIN_ARGS_ENV = "LETTA_CODE_BIN_ARGS_JSON";
-
-function normalizeInvocationCommand(raw: string | undefined): string | null {
-  if (!raw) return null;
-  const trimmed = raw.trim();
-  if (!trimmed) return null;
-
-  const wrappedInDoubleQuotes =
-    trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"');
-  const wrappedInSingleQuotes =
-    trimmed.length >= 2 && trimmed.startsWith("'") && trimmed.endsWith("'");
-
-  const normalized =
-    wrappedInDoubleQuotes || wrappedInSingleQuotes
-      ? trimmed.slice(1, -1).trim()
-      : trimmed;
-
-  return normalized || null;
-}
-
-function parseInvocationArgs(raw: string | undefined): string[] {
-  if (!raw) return [];
-  try {
-    const parsed = JSON.parse(raw);
-    if (
-      Array.isArray(parsed) &&
-      parsed.every((item) => typeof item === "string")
-    ) {
-      return parsed;
-    }
-  } catch {}
-  return [];
-}
-
-export function resolveEntryScriptPath(
-  scriptPath: string,
-  cwd: string = process.cwd(),
-): string {
-  if (!scriptPath) return scriptPath;
-  if (path.posix.isAbsolute(scriptPath) || path.win32.isAbsolute(scriptPath)) {
-    return scriptPath;
-  }
-  return path.resolve(cwd, scriptPath);
-}
-
-function isDevLettaEntryScript(
-  scriptPath: string,
-  cwd: string = process.cwd(),
-): boolean {
-  const normalized = resolveEntryScriptPath(scriptPath, cwd).replaceAll(
-    "\\",
-    "/",
-  );
-  return normalized.endsWith("/src/index.ts");
-}
-
-export function resolveLettaInvocation(
-  env: NodeJS.ProcessEnv = process.env,
-  argv: string[] = process.argv,
-  execPath: string = process.execPath,
-  cwd: string = process.cwd(),
-): LettaInvocation | null {
-  const explicitBin = normalizeInvocationCommand(env.LETTA_CODE_BIN);
-  if (explicitBin) {
-    return {
-      command: explicitBin,
-      args: parseInvocationArgs(env[LETTA_BIN_ARGS_ENV]),
-    };
-  }
-
-  const scriptPath = argv[1] || "";
-  if (argv[0] === execPath && /(?:^|[/\\])letta\.js$/.test(scriptPath)) {
-    return {
-      command: execPath,
-      args: [resolveEntryScriptPath(scriptPath, cwd)],
-    };
-  }
-
-  if (scriptPath && isDevLettaEntryScript(scriptPath, cwd)) {
-    const resolvedScriptPath = resolveEntryScriptPath(scriptPath, cwd);
-    const runtimeName = path.basename(execPath).toLowerCase();
-    if (runtimeName.includes("bun")) {
-      return {
-        command: execPath,
-        args: [
-          "--loader=.md:text",
-          "--loader=.mdx:text",
-          "--loader=.txt:text",
-          "run",
-          resolvedScriptPath,
-        ],
-      };
-    }
-
-    return { command: execPath, args: [resolvedScriptPath] };
-  }
-
-  return null;
 }
 
 function shellEscape(arg: string): string {

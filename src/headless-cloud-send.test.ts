@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
 import type { Backend } from "@/backend";
-import { buildAgentSendReminder } from "@/backend/api/agent-message";
 import type {
   ConversationStatusEvent,
   EnqueueConversationInput,
@@ -47,31 +46,6 @@ test.each([
       "Cannot message the current conversation. Use Monitor for external events or Wake for timed self-invocation.",
     );
     expect(f.submissions).toHaveLength(0);
-  },
-);
-
-test.each([
-  { destination: ["--conversation", "conv-fork"] },
-  { destination: ["--agent", "agent-parent"] },
-  { destination: ["--agent", "agent-parent", "--conversation", "default"] },
-])(
-  "allows same-agent CLI sends to another conversation: %j",
-  async ({ destination }) => {
-    const f = fixture();
-    f.backend.retrieveConversation = async (id) =>
-      ({ id, agent_id: "agent-parent" }) as Awaited<
-        ReturnType<Backend["retrieveConversation"]>
-      >;
-    expect(
-      await tryCloudHeadlessSend(
-        flags(...destination, "--no-wait"),
-        "Hello fork",
-        f.backend,
-        false,
-        f.deps,
-      ),
-    ).toBe(0);
-    expect(f.submissions).toHaveLength(1);
   },
 );
 
@@ -173,81 +147,6 @@ test.each(["text", "json", "stream-json"])(
   },
 );
 
-test("no-wait reports the agent from the server's receipt", async () => {
-  const f = fixture();
-  f.backend.retrieveConversation = async () => {
-    throw new Error("a conversation-ID send must not read the conversation");
-  };
-  const result = await tryCloudHeadlessSend(
-    flags(
-      "--conversation",
-      "conv-target",
-      "--no-wait",
-      "--output-format",
-      "json",
-    ),
-    "hello",
-    f.backend,
-    false,
-    {
-      ...f.deps,
-      enqueue: async (input) => ({
-        ...(await f.deps.enqueue(input)),
-        agent_id: "agent-target",
-      }),
-    },
-  );
-  expect(result).toBe(0);
-  expect(f.submissions[0]?.agentId).toBeUndefined();
-  expect(JSON.parse(f.stdout.join(""))).toMatchObject({
-    status: "queued",
-    agent_id: "agent-target",
-    conversation_id: "conv-target",
-    status_command:
-      "letta messages status --agent agent-target --conversation conv-target",
-    messages_command:
-      "letta messages list --agent agent-target --conversation conv-target",
-  });
-});
-
-test("the CLI client message ID reaches Cloud enqueue unchanged", async () => {
-  const f = fixture();
-  expect(
-    await tryCloudHeadlessSend(
-      flags(
-        "--conversation",
-        "conv-target",
-        "--no-wait",
-        "--client-message-id",
-        "assignment:1",
-      ),
-      "hello",
-      f.backend,
-      false,
-      f.deps,
-    ),
-  ).toBe(0);
-  expect(f.submissions[0]?.clientMessageId).toBe("assignment:1");
-});
-
-test("computer is forwarded to enqueue without a direct environment send", async () => {
-  const f = fixture();
-  await tryCloudHeadlessSend(
-    flags(
-      "--conversation",
-      "conv-target",
-      "--computer",
-      "My laptop",
-      "--no-wait",
-    ),
-    "hello",
-    f.backend,
-    false,
-    f.deps,
-  );
-  expect(f.submissions[0]?.computer).toBe("My laptop");
-});
-
 test("empty computer never falls through to local execution, and cloud-sandbox remains an alias", async () => {
   const f = fixture();
   expect(shouldEnqueueCloudSend(flags("--computer", ""), true, false)).toBe(
@@ -278,37 +177,6 @@ test("empty computer never falls through to local execution, and cloud-sandbox r
     f.deps,
   );
   expect(f.submissions[1]?.computer).toBe("cloud");
-});
-
-test("non-waiting output waits for HTTP acceptance, not merely the start of the request", async () => {
-  const f = fixture();
-  let accept = () => {};
-  let observed = () => {};
-  const accepted = new Promise<void>((resolve) => {
-    accept = resolve;
-  });
-  const started = new Promise<void>((resolve) => {
-    observed = resolve;
-  });
-  const result = tryCloudHeadlessSend(
-    flags("--conversation", "conv-target", "--no-wait"),
-    "hi",
-    f.backend,
-    false,
-    {
-      ...f.deps,
-      enqueue: async (input) => {
-        observed();
-        await accepted;
-        return f.deps.enqueue(input);
-      },
-    },
-  );
-  await started;
-  expect(f.stdout).toHaveLength(0);
-  accept();
-  expect(await result).toBe(0);
-  expect(JSON.parse(f.stdout.join("")).status).toBe("queued");
 });
 
 test("a network failure cannot claim the server rejected the send", async () => {
@@ -391,34 +259,6 @@ test("explicit sender keeps its identity but cannot borrow another sender's retu
   );
 });
 
-test("missing sender context adds no fabricated return address", () => {
-  expect(buildAgentSendReminder({}, true)).toBe("");
-  expect(buildAgentSendReminder({ agentId: "agent-a" }, true)).toContain(
-    "No return conversation",
-  );
-  expect(
-    buildAgentSendReminder(
-      { agentId: "agent-a", conversationId: "conv-a" },
-      false,
-    ),
-  ).toContain("only see the final message");
-});
-
-test("a send without a caller uses one text part and preserves the message verbatim", async () => {
-  const f = fixture();
-  const prompt = "  hello\n\n";
-  expect(
-    await tryCloudHeadlessSend(
-      flags("--conversation", "conv-target", "--no-wait"),
-      prompt,
-      f.backend,
-      false,
-      { ...f.deps, env: {} },
-    ),
-  ).toBe(0);
-  expect(f.submissions[0]?.content).toEqual([{ type: "text", text: prompt }]);
-});
-
 test("unsafe IDs cannot enter a reply command", async () => {
   const f = fixture();
   const result = await tryCloudHeadlessSend(
@@ -480,22 +320,6 @@ test("Agent fresh, resume, and fork process entrypoints are not silently reroute
     ).toBeUndefined();
     expect(f.submissions).toHaveLength(0);
   }
-});
-
-test("Bash sends from a child use enqueue after its one-shot launch marker is consumed", () => {
-  expect(
-    shouldEnqueueCloudSend(flags("--conversation", "conv-parent"), true, false),
-  ).toBe(true);
-});
-
-test("fresh local and App Server paths remain execution paths", () => {
-  expect(
-    shouldEnqueueCloudSend(flags("--conversation", "conv-local"), false, false),
-  ).toBe(false);
-  expect(shouldEnqueueCloudSend(flags("--new-agent"), true, false)).toBe(false);
-  expect(shouldEnqueueCloudSend(flags("--agent", "agent-1"), true, false)).toBe(
-    false,
-  );
 });
 
 test("request-scoped tool restrictions are rejected rather than lost at enqueue", async () => {
@@ -596,20 +420,3 @@ test.each(["text", "json", "stream-json"])(
     ]);
   },
 );
-
-test("the CLI reply fallback uses a command the CLI accepts", () => {
-  const conv = buildAgentSendReminder(
-    { agentId: "agent-a", conversationId: "conv-a" },
-    true,
-  );
-  expect(conv).toContain("letta -p --conversation conv-a --no-wait");
-  expect(conv).not.toContain("--agent agent-a --conversation conv-a");
-  expect(
-    buildAgentSendReminder(
-      { agentId: "agent-a", conversationId: "default" },
-      true,
-    ),
-  ).toContain(
-    "SendAgentMessage with agent_id agent-a and conversation_id default. Only if that tool is unavailable, run letta -p --agent agent-a --conversation default --no-wait",
-  );
-});

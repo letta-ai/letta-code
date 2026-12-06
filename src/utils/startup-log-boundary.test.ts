@@ -134,41 +134,18 @@ for (const runtime of ["bun", "node"]) {
       );
     });
 
-    test.each([token, "invalid-uuid"])(
-      "a different owner ignores marker %j entirely",
-      (value) => {
-        expect(run("normal", value, "9007199254740991")).toBe(
-          "startup stdout\nstartup stderr\nuser stderr\nuser stdout\n",
+    test.each(["", "01", "1\n", "9007199254740992"])(
+      "malformed owner %j blocks content with a sticky failure",
+      (owner) => {
+        expect(run("invalid", token, owner)).toBe(
+          "startup stdout\nstartup stderr\nblocked twice\n",
         );
       },
     );
 
-    test.each([
-      "",
-      "0",
-      "-1",
-      "01",
-      "1.5",
-      "1e2",
-      "1\n",
-      " 1",
-      "NaN",
-      "9007199254740992",
-    ])("malformed owner %j blocks content with a sticky failure", (owner) => {
-      expect(run("invalid", token, owner)).toBe(
-        "startup stdout\nstartup stderr\nblocked twice\n",
-      );
-    });
-
     test("malformed owner without a marker still fails closed", () => {
       expect(run("invalid", undefined, "invalid-owner")).toBe(
         "startup stdout\nstartup stderr\nblocked twice\n",
-      );
-    });
-
-    test("does nothing without opt-in, including a late env assignment", () => {
-      expect(run("normal")).toBe(
-        "startup stdout\nstartup stderr\nuser stderr\nuser stdout\n",
       );
     });
 

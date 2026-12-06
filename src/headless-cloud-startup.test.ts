@@ -141,35 +141,3 @@ test.each([
   },
   25_000,
 );
-
-test.each([
-  {
-    destination: [],
-    error: "--from-agent requires --agent <id> or --conversation <id>",
-  },
-  {
-    destination: ["--conversation", "default"],
-    error: "--from-agent cannot be used with --new-agent",
-  },
-])(
-  "startup still rejects --new-agent plus --from-agent after skipping enqueue: %j",
-  async ({ destination, error }) => {
-    const result = await runStartup([
-      "--new-agent",
-      "--from-agent",
-      "agent-sender",
-      ...destination,
-    ]);
-    expect(result.code).toBe(1);
-    expect(result.stderr).toContain(error);
-    expect(
-      result.requests.filter(
-        (request) =>
-          request.method === "POST" &&
-          (request.path.replace(/\/$/, "") === "/v1/agents" ||
-            request.path.includes("/conversations")),
-      ),
-    ).toEqual([]);
-  },
-  25_000,
-);

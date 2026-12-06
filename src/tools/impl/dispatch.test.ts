@@ -7,12 +7,8 @@ import {
   registerSubagentAbortHook,
   updateSubagent,
 } from "@/agent/subagent-state";
-import {
-  executeTool,
-  prepareToolExecutionContextForSpecificTools,
-} from "@/tools/manager";
 import AgentSchema from "@/tools/schemas/Agent.json";
-import { buildHandoffSchema } from "@/tools/tool-definitions";
+import { buildHandoffSchema } from "@/tools/task-tool-assets";
 import {
   appendToOutputFile,
   backgroundTasks,
@@ -22,7 +18,7 @@ import { agent, handoff } from "./subagent-tools";
 import { spawnBackgroundSubagentTask } from "./task";
 import { recordTaskProgressText } from "./task-transcript";
 
-test("validates the local Agent and external Handoff schema boundaries", () => {
+test("validates the local Agent and Handoff schema boundaries", () => {
   const ajv = new Ajv();
   const validateAgent = ajv.compile(AgentSchema);
   expect(validateAgent({ description: "Find a number" })).toBe(true);
@@ -47,62 +43,10 @@ test("validates the local Agent and external Handoff schema boundaries", () => {
   expect(
     validateHandoff({ description: assignment.description, harness: "codex" }),
   ).toBe(false);
-  expect(validateHandoff({ ...assignment, harness: "letta" })).toBe(false);
+  expect(
+    validateHandoff({ ...assignment, harness: "letta", computer: "local" }),
+  ).toBe(true);
   expect(validateHandoff({ ...assignment, harness: "codex" })).toBe(true);
-});
-
-test("keeps legacy aliases callable without advertising them or widening an allowlist", async () => {
-  const { clientTools, contextId } =
-    await prepareToolExecutionContextForSpecificTools(["Task", "Dispatch"]);
-  expect(clientTools.map((tool) => tool.name)).toEqual(["Handoff", "Agent"]);
-  expect(
-    clientTools.find((tool) => tool.name === "Agent")?.description,
-  ).toContain("## Available Agents");
-  expect(
-    clientTools.find((tool) => tool.name === "Handoff")?.description,
-  ).not.toContain("## Available Agents");
-
-  const scoped = await prepareToolExecutionContextForSpecificTools(
-    ["Handoff", "Agent"],
-    { clientToolAllowlist: ["Dispatch"] },
-  );
-  expect(scoped.clientTools.map((tool) => tool.name)).toEqual(["Agent"]);
-  expect(
-    await executeTool(
-      "Dispatch",
-      { description: "Search", timeout_seconds: 60 },
-      {
-        toolContextId: contextId,
-      },
-    ),
-  ).toMatchObject({
-    status: "error",
-    toolReturn: expect.stringContaining("timeout_seconds"),
-  });
-  expect(
-    await executeTool(
-      "Task",
-      { description: "Search", prompt: "Search", harness: "letta" },
-      {
-        toolContextId: contextId,
-      },
-    ),
-  ).toMatchObject({
-    status: "error",
-    toolReturn: expect.stringContaining("Handoff requires an external harness"),
-  });
-  expect(
-    await executeTool(
-      "Task",
-      { description: "Search", prompt: "Search", harness: "codex" },
-      {
-        toolContextId: scoped.contextId,
-      },
-    ),
-  ).toMatchObject({
-    status: "error",
-    toolReturn: expect.stringContaining("not found"),
-  });
 });
 
 test("rejects cross-tool arguments at execution even with the legacy flag set", async () => {
@@ -130,6 +74,12 @@ test("rejects cross-tool arguments at execution even with the legacy flag set", 
       content: expect.stringContaining("prompt is required"),
     });
     expect(
+      await handoff({ ...assignment, prompt: "Search", harness: "letta" }),
+    ).toMatchObject({
+      status: "error",
+      content: expect.stringContaining("Handoff requires an external harness"),
+    });
+    expect(
       await handoff({
         ...assignment,
         harness: "codex",
@@ -142,23 +92,6 @@ test("rejects cross-tool arguments at execution even with the legacy flag set", 
   } finally {
     if (before === undefined) delete process.env[flag];
     else process.env[flag] = before;
-  }
-});
-
-test("Agent respects the all-workers local placement guardrail", async () => {
-  const key = "LETTA_FORBID_LOCAL_SUBAGENTS";
-  const previous = process.env[key];
-  try {
-    process.env[key] = "all";
-    expect(
-      await agent({ description: "Search", prompt: "Search" }),
-    ).toMatchObject({
-      status: "error",
-      content: expect.stringContaining("requires local subagent launches"),
-    });
-  } finally {
-    if (previous === undefined) delete process.env[key];
-    else process.env[key] = previous;
   }
 });
 

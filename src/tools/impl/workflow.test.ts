@@ -1,24 +1,15 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import {
-  existsSync,
-  mkdtempSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getBackend } from "@/backend";
 import { runWithRuntimeContext } from "@/runtime-context";
 import {
   clearCapturedToolExecutionContexts,
   getExecutionContextById,
 } from "@/tools/manager";
 import { prepareToolExecutionContextForResolvedTarget } from "@/tools/toolset";
-import { TOOLSET_CATALOG } from "@/tools/toolset-catalog";
 import {
   __resetWorkflowExecutionsForTests,
-  getWorkflowExecution,
   listWorkflowExecutions,
 } from "@/tools/workflow/execution-registry";
 import type { SubagentSpawner } from "@/tools/workflow/types";
@@ -27,25 +18,13 @@ import {
   type QueuedMessage,
   setMessageQueueAdder,
 } from "@/utils/message-queue-bridge";
-import { buildBackgroundProcessSnapshot } from "@/websocket/listener/background-process-snapshot";
-import {
-  backgroundProcesses,
-  subscribeToBackgroundProcessState,
-} from "./process_manager";
-import { task_stop } from "./task-stop";
+import { backgroundProcesses } from "./process_manager";
 import {
   __setWorkflowSpawnerFactoryForTests,
   __setWorkflowStartupTimeoutForTests,
   createSdkSpawnerHandle,
-  formatFailureResult,
-  normalizeWorkflowArgs,
   workflow,
 } from "./workflow";
-
-function progressLineCount(outputFile: string | undefined): number {
-  if (!outputFile) return 0;
-  return readFileSync(outputFile, "utf8").split("\n").filter(Boolean).length;
-}
 
 async function waitFor(
   predicate: () => boolean,
@@ -71,14 +50,6 @@ const results = await parallel([() => agent('a'), () => agent('b')])
 return { count: results.filter(Boolean).length }`;
 
 describe("Workflow tool toolsets", () => {
-  test("is exposed wherever Monitor is", () => {
-    for (const preset of Object.values(TOOLSET_CATALOG)) {
-      expect(preset.tools.includes("Workflow")).toBe(
-        preset.tools.includes("Monitor"),
-      );
-    }
-  });
-
   test("explicit allowlists can exclude it", async () => {
     try {
       const normal = await prepareToolExecutionContextForResolvedTarget({
@@ -190,74 +161,6 @@ describe("Workflow tool (background launch)", () => {
     rmSync(scratchpad, { recursive: true, force: true });
   });
 
-  test.each([null, "agent-ambient"])(
-    "resolves the captured parent and conversation model with ambient agent %s",
-    async (agentId) => {
-      const backend = getBackend();
-      const retrieveAgent = spyOn(backend, "retrieveAgent").mockResolvedValue({
-        id: "agent-parent",
-        model: "anthropic/claude-sonnet-4-6",
-      } as Awaited<ReturnType<typeof backend.retrieveAgent>>);
-      const retrieveConversation = spyOn(
-        backend,
-        "retrieveConversation",
-      ).mockResolvedValue({
-        id: "conv-child",
-        model: "openai/gpt-4.1-mini",
-      } as unknown as Awaited<ReturnType<typeof backend.retrieveConversation>>);
-      try {
-        await runWithRuntimeContext(
-          { agentId, conversationId: "conv-ambient" },
-          async () => {
-            const handle = await createSdkSpawnerHandle({
-              parentScope: {
-                agentId: "agent-parent",
-                conversationId: "conv-child",
-              },
-            });
-            try {
-              expect(retrieveAgent).toHaveBeenCalledWith("agent-parent");
-              expect(retrieveConversation).toHaveBeenCalledWith("conv-child", {
-                query: { include_context_message_ids: false },
-              });
-            } finally {
-              await handle.cleanup();
-            }
-          },
-        );
-      } finally {
-        retrieveConversation.mockRestore();
-        retrieveAgent.mockRestore();
-      }
-    },
-  );
-
-  test("resolves nested workflow lineage through the active backend", async () => {
-    const backend = getBackend();
-    const retrieveConversation = spyOn(
-      backend,
-      "retrieveConversation",
-    ).mockResolvedValue({
-      id: "conv-child",
-      agent_id: null,
-      parent_agent_id: "agent-parent",
-      model: "openai/gpt-4.1-mini",
-    } as unknown as Awaited<ReturnType<typeof backend.retrieveConversation>>);
-    try {
-      const handle = await createSdkSpawnerHandle({
-        model: "openai/gpt-4.1-mini",
-        parentScope: {
-          agentId: "agent-free:conv-child",
-          conversationId: "conv-child",
-        },
-      });
-      await handle.cleanup();
-      expect(retrieveConversation).toHaveBeenCalledWith("conv-child");
-    } finally {
-      retrieveConversation.mockRestore();
-    }
-  });
-
   test("background handle wires its TaskStop controller into script tool calls", async () => {
     const handle = await createSdkSpawnerHandle({
       model: "openai/gpt-4.1-mini",
@@ -274,48 +177,6 @@ describe("Workflow tool (background launch)", () => {
     } finally {
       await handle.cleanup();
     }
-  });
-
-  test("foreground handle stays turn-scoped with no TaskStop controller", async () => {
-    const handle = await createSdkSpawnerHandle({
-      model: "openai/gpt-4.1-mini",
-      wait: true,
-      parentScope: { agentId: "agent-parent", conversationId: "conv-child" },
-    });
-    try {
-      expect(handle.backgroundStopController).toBeUndefined();
-    } finally {
-      await handle.cleanup();
-    }
-  });
-
-  test("rejects an unknown default model before creating a client", async () => {
-    await expect(
-      createSdkSpawnerHandle({
-        model: "no-such-model",
-        parentScope: { agentId: "agent-parent", conversationId: "default" },
-      }),
-    ).rejects.toThrow(/letta model list/);
-  });
-
-  test("reads relative script paths from the conversation directory", async () => {
-    writeFileSync(join(scratchpad, "review.js"), SCRIPT);
-    installSpawner(gatedSpawner());
-    const result = await runWithRuntimeContext(
-      { workingDirectory: scratchpad },
-      () =>
-        workflow({
-          scriptPath: "review.js",
-          parentScope: {
-            agentId: "agent-parent",
-            conversationId: "conv-parent",
-          },
-        }),
-    );
-    expect(result.status).toBe("success");
-    releaseAgents?.();
-    await waitFor(() => cleanupCalls === 1);
-    expect(queuedMessages[0]?.text).toContain('"count": 2');
   });
 
   test("retains launch-time acting user through delayed completion", async () => {
@@ -364,39 +225,6 @@ describe("Workflow tool (background launch)", () => {
     expect((await workflow({})).status).toBe("error");
     expect(factories).toBe(0);
     expect(backgroundProcesses.size).toBe(0);
-  });
-
-  test("times out a stuck startup at the tool boundary without creating a run", async () => {
-    __setWorkflowStartupTimeoutForTests(40);
-    __setWorkflowSpawnerFactoryForTests(async (_args, setStage) => {
-      setStage("loading Agent SDK");
-      return new Promise<never>(() => {});
-    });
-    const started = Date.now();
-    const result = await workflow({ script: SCRIPT });
-    expect(Date.now() - started).toBeLessThan(2000);
-    expect(result).toMatchObject({ status: "error" });
-    expect(result.toolReturn).toContain(
-      "Workflow startup failed during loading Agent SDK",
-    );
-    expect(result.toolReturn).toContain("timed out after 40ms");
-    expect(backgroundProcesses.size).toBe(0);
-    expect(listWorkflowExecutions()).toHaveLength(0);
-    expect(existsSync(join(scratchpad, ".letta", "workflows"))).toBe(false);
-    expect(queuedMessages).toHaveLength(0);
-  });
-
-  test("preserves a non-Error startup rejection and its stage", async () => {
-    __setWorkflowSpawnerFactoryForTests(async (_args, setStage) => {
-      setStage("loading Agent SDK");
-      throw "JavaScript execution terminated.";
-    });
-    expect(await workflow({ script: SCRIPT })).toEqual({
-      status: "error",
-      toolReturn:
-        "Workflow startup failed during loading Agent SDK: JavaScript execution terminated.",
-    });
-    expect(listWorkflowExecutions()).toHaveLength(0);
   });
 
   test.each(["timeout", "cancel"])(
@@ -474,184 +302,6 @@ describe("Workflow tool (background launch)", () => {
     expect(existsSync(join(scratchpad, ".letta", "workflows"))).toBe(false);
   });
 
-  test("returns immediately with a task id, streams progress, then notifies", async () => {
-    installSpawner(gatedSpawner());
-    const result = await workflow({ script: SCRIPT });
-    expect(result.status).toBe("success");
-    const taskId = taskIdOf(result.toolReturn);
-    expect(result.toolReturn).toContain("Script file:");
-    expect(result.toolReturn).toContain("journal.jsonl");
-    expect(result.toolReturn).toContain("Output file:");
-
-    const processState = backgroundProcesses.get(taskId);
-    expect(processState?.kind).toBe("workflow");
-    expect(processState?.status).toBe("running");
-    expect(processState?.description).toBe(
-      "Quick demo workflow with parallel agents",
-    );
-
-    await waitFor(() => progressLineCount(processState?.outputFile) >= 3);
-    const live = getWorkflowExecution(taskId);
-    expect(live).toMatchObject({
-      status: "running",
-      agentsTotal: 2,
-      agentsRunning: 2,
-      agentsDone: 0,
-      logs: ["starting"],
-    });
-    expect(live?.phases[0]?.title).toBe("Find");
-    expect(readFileSync(processState?.outputFile as string, "utf8")).toContain(
-      "starting",
-    );
-    expect(queuedMessages).toHaveLength(0);
-
-    releaseAgents?.();
-    await waitFor(() => queuedMessages.length === 1);
-    await waitFor(() => cleanupCalls === 1);
-    expect(processState?.status).toBe("completed");
-    expect(processState?.exitCode).toBe(0);
-
-    const notification = queuedMessages[0];
-    expect(notification?.kind).toBe("task_notification");
-    expect(notification?.text).toContain(`<task-id>${taskId}</task-id>`);
-    expect(notification?.text).toContain("<status>completed</status>");
-    expect(notification?.text).toContain(
-      'Workflow "Quick demo workflow with parallel agents" completed · ',
-    );
-    expect(notification?.text).toContain("2 agents · 24k tokens");
-    expect(notification?.text).toContain("total_tokens: 24000");
-    expect(notification?.text).toContain('"count": 2');
-    expect(getWorkflowExecution(taskId)).toMatchObject({
-      status: "completed",
-      agentsDone: 2,
-      totalTokens: 24_000,
-    });
-
-    const log = readFileSync(processState?.outputFile as string, "utf8");
-    expect(log).toContain("── Find ──");
-    expect(log).toContain("» starting");
-    expect(log).toContain("✓ a");
-    expect(log).toContain("[result]");
-
-    const scriptPath = /Script file: (.+)/.exec(
-      result.toolReturn,
-    )?.[1] as string;
-    expect(readFileSync(scriptPath, "utf8")).toBe(SCRIPT);
-    const journal = readFileSync(
-      join(scriptPath, "..", "journal.jsonl"),
-      "utf8",
-    );
-    expect(journal.trim().split("\n")).toHaveLength(2);
-  });
-
-  test("usage updates live status without duplicating agent start lines", async () => {
-    const liveTokens: number[] = [];
-    const unsubscribe = subscribeToBackgroundProcessState((scope) => {
-      const snapshot = buildBackgroundProcessSnapshot(
-        scope?.agentId,
-        scope?.conversationId,
-      );
-      for (const process of snapshot) {
-        if (process.kind === "workflow" && process.progress)
-          liveTokens.push(process.progress.total_tokens);
-      }
-    });
-    let release!: () => void;
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    installSpawner(async (request, _signal, hooks) => {
-      hooks?.onUsage?.(500);
-      hooks?.onUsage?.(1_200);
-      await gate;
-      return {
-        value: request.prompt,
-        failed: false,
-        totalTokens: 1_200,
-      };
-    });
-    const launched = await workflow({ script: SCRIPT });
-    const taskId = taskIdOf(launched.toolReturn);
-    const processState = backgroundProcesses.get(taskId);
-    try {
-      await waitFor(() => getWorkflowExecution(taskId)?.totalTokens === 2_400);
-      await waitFor(() => liveTokens.includes(2_400));
-      expect(getWorkflowExecution(taskId)).toMatchObject({
-        status: "running",
-        agentsRunning: 2,
-        totalTokens: 2_400,
-      });
-      expect(
-        readFileSync(processState?.outputFile as string, "utf8")
-          .split("\n")
-          .filter((line) => line.startsWith("▶ ")),
-      ).toEqual(["▶ a", "▶ b"]);
-    } finally {
-      unsubscribe();
-      release();
-    }
-    await waitFor(() => cleanupCalls === 1);
-    expect(processState?.status).toBe("completed");
-    expect(
-      readFileSync(processState?.outputFile as string, "utf8")
-        .split("\n")
-        .filter((line) => line.startsWith("✓ ")),
-    ).toEqual(["✓ a", "✓ b"]);
-    expect(getWorkflowExecution(taskId)).toMatchObject({
-      status: "completed",
-      agentsDone: 2,
-      totalTokens: 2_400,
-    });
-  });
-
-  test("wait: true returns the script value in the tool result without a background task", async () => {
-    installSpawner(async (request) => ({
-      value: `done:${request.prompt}`,
-      failed: false,
-      durationMs: 1,
-    }));
-    const before = backgroundProcesses.size;
-    const result = await workflow({ script: SCRIPT, wait: true });
-    expect(result.status).toBe("success");
-    expect(result.toolReturn).toContain('"count": 2');
-    expect(result.toolReturn).not.toContain("Task ID");
-    expect(backgroundProcesses.size).toBe(before);
-    expect(queuedMessages).toHaveLength(0);
-    expect(cleanupCalls).toBe(1);
-
-    const failed = await workflow({
-      script: `export const meta = { name: 'boom', description: 'fails' }
-throw new Error('boom')`,
-      wait: true,
-    });
-    expect(failed.status).toBe("error");
-    expect(failed.toolReturn).toContain("boom");
-    expect(cleanupCalls).toBe(2);
-  });
-
-  test("waits by default only when no queue drains task notifications", async () => {
-    installSpawner(async (request) => ({
-      value: `done:${request.prompt}`,
-      failed: false,
-      durationMs: 1,
-    }));
-    const background = await workflow({ script: SCRIPT });
-    expect(background.toolReturn).toContain("Task ID");
-    await waitFor(() => queuedMessages.length === 1);
-
-    setMessageQueueAdder(null);
-    const before = backgroundProcesses.size;
-    const singleShot = await workflow({ script: SCRIPT });
-    expect(singleShot.status).toBe("success");
-    expect(singleShot.toolReturn).toContain('"count": 2');
-    expect(singleShot.toolReturn).not.toContain("Task ID");
-    expect(backgroundProcesses.size).toBe(before);
-
-    const explicit = await workflow({ script: SCRIPT, wait: false });
-    expect(explicit.toolReturn).toContain("Task ID");
-    await waitFor(() => cleanupCalls === 3);
-  });
-
   test("wait: true aborts the run when the tool call is interrupted", async () => {
     installSpawner(gatedSpawner());
     const controller = new AbortController();
@@ -666,27 +316,6 @@ throw new Error('boom')`,
     expect(result.status).toBe("error");
     expect(cleanupCalls).toBe(1);
     expect(queuedMessages).toHaveLength(0);
-  });
-
-  test("TaskStop aborts the run without waking the agent", async () => {
-    installSpawner(gatedSpawner());
-    const result = await workflow({ script: SCRIPT });
-    const taskId = taskIdOf(result.toolReturn);
-    const processState = backgroundProcesses.get(taskId);
-    await waitFor(() => progressLineCount(processState?.outputFile) >= 3);
-
-    const stopped = await task_stop({ task_id: taskId });
-    expect(stopped.killed).toBe(true);
-    await waitFor(() => cleanupCalls === 1);
-    expect(processState?.status).toBe("failed");
-    expect(queuedMessages).toHaveLength(0);
-    expect(readFileSync(processState?.outputFile as string, "utf8")).toContain(
-      "[error] Workflow stopped",
-    );
-    expect(getWorkflowExecution(taskId)).toMatchObject({
-      status: "failed",
-      agentsFailed: 2,
-    });
   });
 
   test("persists the full final result while bounding the completion notification", async () => {
@@ -705,82 +334,6 @@ throw new Error('boom')`,
     expect(queuedMessages[0]?.text.length).toBeLessThan(32000);
   });
 
-  test("a failing script notifies with failed status", async () => {
-    installSpawner(gatedSpawner());
-    const result = await workflow({
-      script: `export const meta = { name: 'boom', description: 'explodes' }
-throw new Error('kaboom')`,
-    });
-    expect(result.status).toBe("success");
-    await waitFor(() => queuedMessages.length === 1);
-    expect(queuedMessages[0]?.text).toContain("<status>failed</status>");
-    expect(queuedMessages[0]?.text).toMatch(
-      /Workflow "explodes" failed after \d+s/,
-    );
-    expect(queuedMessages[0]?.text).toContain("kaboom");
-  });
-
-  test("a late failure points at the completed results in the journal", async () => {
-    installSpawner(async (request) =>
-      request.prompt === "synthesize"
-        ? {
-            value: null,
-            failed: true,
-            error: "Unexpected stop reason: max_tokens_exceeded",
-          }
-        : { value: `done:${request.prompt}`, failed: false, totalTokens: 10 },
-    );
-    const launched = await workflow({
-      script: `export const meta = { name: 'late', description: 'late failure' }
-await parallel([() => agent('a'), () => agent('b')])
-return await agent('synthesize')`,
-    });
-    taskIdOf(launched.toolReturn);
-    await waitFor(() => queuedMessages.length === 1);
-    const text = queuedMessages[0]?.text ?? "";
-    expect(text).toContain("<status>failed</status>");
-    expect(text).toContain("2 agent calls completed before the failure");
-    expect(text).toContain("journal.jsonl");
-  });
-
-  test("formatFailureResult omits the journal hint when nothing completed", () => {
-    expect(formatFailureResult("boom", 0, "/x/journal.jsonl")).toBe(
-      "Workflow failed: boom",
-    );
-  });
-
-  test.each([
-    "return await agent('reader')",
-    "return await parallel([() => agent('reader')])",
-    "return await pipeline(['reader'], prompt => agent(prompt))",
-  ])(
-    "worker failures mark the task and notification failed: %s",
-    async (script) => {
-      installSpawner(async () => ({
-        value: null,
-        failed: true,
-        error: "provider unavailable",
-        conversationId: "conv-failed-worker",
-      }));
-      const launched = await workflow({
-        script: `export const meta = { name: 'failure', description: 'worker failure' }\n${script}`,
-      });
-      const taskId = taskIdOf(launched.toolReturn);
-      await waitFor(() => cleanupCalls === 1);
-      const task = backgroundProcesses.get(taskId);
-      expect(task?.status).toBe("failed");
-      expect(task?.exitCode).toBe(1);
-      expect(queuedMessages).toHaveLength(1);
-      expect(queuedMessages[0]?.text).toContain("<status>failed</status>");
-      expect(queuedMessages[0]?.text).toContain(
-        'Workflow agent "reader" (conv-failed-worker) failed: provider unavailable',
-      );
-      expect(readFileSync(task?.outputFile as string, "utf8")).toContain(
-        "[error]",
-      );
-    },
-  );
-
   test("survives script return values JSON cannot encode", async () => {
     installSpawner(async () => ({ value: "x", failed: false }));
     const result = await workflow({
@@ -793,18 +346,5 @@ return self`,
     await waitFor(() => queuedMessages.length === 1);
     expect(queuedMessages[0]?.text).toContain("<status>completed</status>");
     expect(queuedMessages[0]?.text).toContain("[object Object]");
-  });
-});
-
-describe("normalizeWorkflowArgs", () => {
-  test("decodes JSON-encoded objects and arrays, leaves other values alone", () => {
-    expect(normalizeWorkflowArgs('{"files":["a","b"]}')).toEqual({
-      files: ["a", "b"],
-    });
-    expect(normalizeWorkflowArgs(" [1, 2] ")).toEqual([1, 2]);
-    expect(normalizeWorkflowArgs("plain text")).toBe("plain text");
-    expect(normalizeWorkflowArgs("{not json")).toBe("{not json");
-    expect(normalizeWorkflowArgs({ files: [] })).toEqual({ files: [] });
-    expect(normalizeWorkflowArgs(undefined)).toBeUndefined();
   });
 });

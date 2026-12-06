@@ -29,6 +29,12 @@ import {
   turnReport,
 } from "./codex-app-server-payloads";
 import {
+  assertCodexReasoningEffort,
+  isKnownCodexReasoningEffort,
+  readCodexModelCatalog,
+  readCodexReasoningEfforts,
+} from "./codex-model-catalog";
+import {
   waitForRejectedCodexSteer,
   withCodexSteerReceipt,
   withSessionLock,
@@ -82,6 +88,8 @@ interface CodexSession {
   cwd: string;
   parentAgentId: string;
   model?: string;
+  modelProvider?: string;
+  reasoningEfforts?: Awaited<ReturnType<typeof readCodexReasoningEfforts>>;
   execution?: CodexTurnLifecycle;
   stopRequested?: boolean;
   finishedTurns: Set<string>;
@@ -181,21 +189,7 @@ export async function listCodexModels(
   const timer = setTimeout(() => client.dispose(), 30_000);
   try {
     await client.initialize();
-    const models: unknown[] = [];
-    const cursors = new Set<string>();
-    let cursor: string | undefined;
-    do {
-      const page = await client.request("model/list", { cursor, limit: 100 });
-      if (!Array.isArray(page.data))
-        throw new Error("Codex did not return a model catalog");
-      models.push(...page.data);
-      cursor =
-        typeof page.nextCursor === "string" ? page.nextCursor : undefined;
-      if (cursor && cursors.has(cursor))
-        throw new Error("Codex repeated a model catalog cursor");
-      if (cursor) cursors.add(cursor);
-    } while (cursor);
-    return models;
+    return await readCodexModelCatalog(client);
   } catch (error) {
     client.dispose();
     await running.completion;
@@ -485,7 +479,11 @@ async function createSession(
   });
   const cloudConfigArgs = deps.createTransport
     ? []
-    : cloudToolsConfigArgs(await discoverCloudToolsConfig(env));
+    : await cloudToolsConfigArgs(
+        await discoverCloudToolsConfig(env),
+        env,
+        options.cwd,
+      );
   let transport = (deps.createTransport ?? spawnTransport)({
     configArgs: cloudConfigArgs,
     cwd: options.cwd,
@@ -511,6 +509,10 @@ async function createSession(
   let client = makeClient();
   let trace: Awaited<ReturnType<typeof traceCodexLaunch>>;
   let response: Record<string, unknown>;
+  let model: string | undefined;
+  let modelProvider: string | undefined;
+  let reasoningEfforts: CodexSession["reasoningEfforts"];
+  const { reasoningEffort } = options;
   try {
     await client.initialize();
     await assertCodexSignedIn(client);
@@ -546,22 +548,41 @@ async function createSession(
         });
     }
     const method = options.resumeThreadId ? "thread/resume" : "thread/start";
-    const params = options.resumeThreadId
-      ? {
-          threadId: options.resumeThreadId,
-          model: options.model,
-          ...(options.mcpReminder
-            ? { developerInstructions: options.mcpReminder }
-            : {}),
-        }
-      : {
-          cwd: options.cwd,
-          model: options.model,
-          approvalPolicy: "never",
-          sandbox: "danger-full-access",
-          developerInstructions: options.mcpReminder,
-        };
-    response = await client.request(method, params);
+    if (
+      reasoningEffort !== undefined &&
+      !isKnownCodexReasoningEffort(reasoningEffort)
+    )
+      assertCodexReasoningEffort(
+        reasoningEffort,
+        await readCodexReasoningEfforts(client, options.model),
+      );
+    response = await client.request(method, {
+      model: options.model,
+      config:
+        reasoningEffort === undefined
+          ? undefined
+          : { model_reasoning_effort: reasoningEffort },
+      developerInstructions: options.resumeThreadId
+        ? options.mcpReminder || undefined
+        : options.mcpReminder,
+      ...(options.resumeThreadId
+        ? { threadId: options.resumeThreadId }
+        : {
+            cwd: options.cwd,
+            approvalPolicy: "never",
+            sandbox: "danger-full-access",
+          }),
+    });
+    model = readString(response, "model") ?? options.model;
+    modelProvider = readString(response, "modelProvider");
+    if (reasoningEffort !== undefined) {
+      reasoningEfforts = await readCodexReasoningEfforts(
+        client,
+        model,
+        modelProvider,
+      );
+      assertCodexReasoningEffort(reasoningEffort, reasoningEfforts);
+    }
   } catch (error) {
     void trace?.close();
     client.dispose();
@@ -583,7 +604,9 @@ async function createSession(
     client,
     cwd: readString(thread, "cwd") ?? options.cwd,
     parentAgentId: options.parentAgentId,
-    model: readString(response, "model") ?? options.model,
+    model,
+    modelProvider,
+    reasoningEfforts,
     startLock: Promise.resolve(),
     pendingNotifications,
     finishedTurns: new Set(),
@@ -770,6 +793,17 @@ async function startExecutionTurn(
     ? previous
     : createExecution(session, options);
   try {
+    if (options.reasoningEffort !== undefined) {
+      session.reasoningEfforts ??= await readCodexReasoningEfforts(
+        session.client,
+        session.model,
+        session.modelProvider,
+      );
+      assertCodexReasoningEffort(
+        options.reasoningEffort,
+        session.reasoningEfforts,
+      );
+    }
     if (execution !== previous) await options.beforeStart?.(session.threadId);
     options.signal?.throwIfAborted();
     if (execution.lifecycle.outcome)

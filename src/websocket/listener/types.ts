@@ -296,6 +296,7 @@ export type ActiveRecoveryClaim = {
 };
 
 export type AcceptedInputDispositionLedger = {
+  explicitStorage?: boolean;
   journal?: import("./state/journal-input-ledger").JournalInputLedger;
   entries: Map<string, AcceptedInputDispositionEntry>;
   scopeCounts: Map<string, number>;
@@ -434,6 +435,8 @@ export type ListenerConnectionState = {
 };
 
 export type ListenerRuntime = {
+  journalCronOccurrences?: CronOccurrenceLog<CronTurnStart>;
+  waitForCronProjection?: (ids: readonly string[]) => Promise<void>;
   cronOccurrences?: {
     started: CronOccurrenceLog<CronTurnStart>["started"];
     interruptStarted(ids: readonly string[]): Promise<void>;
@@ -466,13 +469,19 @@ export type ListenerRuntime = {
   externalToolNotificationBarrierByConversation: Map<string, Promise<void>>;
   processServicesReady: Promise<void> | null;
   processServicesReadyGeneration: number | null;
-  scheduleRecordedRecovery?: () => void;
+  scheduleRecordedRecovery?: (scope?: {
+    agentId: string | null;
+    conversationId: string;
+  }) => void;
   promotePreparedInputTerminals?: (scope?: {
     agentId: string | null;
     conversationId: string;
   }) => number;
-  restoreDurableQueuedInputs?: () => number | Promise<number>;
-  scheduleRestoredQueuePumps?: () => void;
+  restoreDurableQueuedInputs?: (scope?: {
+    agentId: string | null;
+    conversationId: string;
+  }) => number | Promise<number>;
+  scheduleRestoredQueuePumps?: (scopeKey?: string) => void;
   durableQueueRestoreScheduled?: boolean;
   durableQueueRestoreRerunRequested?: boolean;
   durableQueueRestoreTimer?: ReturnType<typeof setTimeout>;

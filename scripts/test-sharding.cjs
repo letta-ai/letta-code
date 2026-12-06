@@ -1,5 +1,3 @@
-// Elapsed milliseconds between Bun's file group markers on ubuntu-24.04.
-// Source: https://github.com/letta-ai/letta-code/actions/runs/47016938662
 const durations = require("./test-durations-ms.json");
 
 function shardTestFiles(files, shard, weights = durations) {
@@ -13,7 +11,6 @@ function shardTestFiles(files, shard, weights = durations) {
   }
   const loads = Array(Math.min(count, files.length)).fill(0);
   const selected = new Set();
-  // Give unmeasured files the median duration of the seed sample.
   const ranked = files.map((file) => ({ file, ms: weights[file] ?? 25 }));
   ranked.sort((a, b) => {
     if (a.ms !== b.ms) return b.ms - a.ms;

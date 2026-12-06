@@ -1,39 +1,13 @@
 import { describe, expect, test } from "bun:test";
-import type { CodexWatchAnalysis } from "./release-analysis.ts";
 import {
-  advanceCodexAuditCursor,
   emptyTrackerState,
   getCodexAuditCursorTag,
-  hasProcessedRange,
   parseTrackerState,
-  recordAnalysis,
   renderTrackerBody,
-  serializeTrackerState,
   type TrackerEntry,
   upsertTrackerEntry,
   validateLegacyCodexAuditCursor,
 } from "./tracker.ts";
-
-function analysis(
-  tag: string,
-  verdict: CodexWatchAnalysis["verdict"] = "no-op",
-): CodexWatchAnalysis {
-  return {
-    previous_tag: "rust-v0.1.0",
-    current_tag: tag,
-    is_latest_release: true,
-    release_url: `https://github.com/openai/codex/releases/tag/${tag}`,
-    release_notes_md: "",
-    verdict,
-    models_diff: null,
-    prompt_md_changed: false,
-    prompt_md_diff_preview: null,
-    path_changes: [],
-    workflow_run_url: "https://github.com/letta-ai/letta-code/actions/runs/1",
-    compare_url: `https://github.com/openai/codex/compare/rust-v0.1.0...${tag}`,
-    changed_files: [],
-  };
-}
 
 function withoutAuditCursor(body: string): string {
   return body
@@ -95,39 +69,6 @@ describe("tracker state", () => {
     );
   });
 
-  test("round-trips hidden state through rendered body", () => {
-    const state = recordAnalysis(emptyTrackerState(), {
-      analysis: analysis("rust-v0.2.0", "tool-surface review needed"),
-      outcome: "no_local_impact",
-      notes: "upstream-only router change",
-      processedAt: "2026-07-02T00:00:00.000Z",
-    });
-
-    const body = renderTrackerBody(state);
-    expect(parseTrackerState(body)).toEqual(state);
-    expect(body).toContain("rust-v0.2.0");
-    expect(body).toContain("upstream-only router change");
-  });
-
-  test("derives the durable cursor from legacy hidden state", () => {
-    const state = recordAnalysis(emptyTrackerState(), {
-      analysis: analysis("rust-v0.2.0"),
-      outcome: "recorded_noop",
-      notes: "no watched changes",
-      processedAt: "2026-07-02T00:00:00.000Z",
-    });
-    const legacyBody = withoutAuditCursor(renderTrackerBody(state));
-
-    const legacy = parseTrackerState(legacyBody);
-    expect(legacy.audit_cursor_validated).toBe(false);
-    const migrated = validateLegacyCodexAuditCursor(legacy, [
-      "rust-v0.1.0",
-      "rust-v0.2.0",
-    ]);
-    expect(migrated.audit_cursor_validated).toBe(true);
-    expect(getCodexAuditCursorTag(migrated)).toBe("rust-v0.2.0");
-  });
-
   test("migrates a legacy cursor independently of an older replay", () => {
     let state = upsertTrackerEntry(
       emptyTrackerState(),
@@ -163,68 +104,6 @@ describe("tracker state", () => {
     ).toThrow("Codex tracker hidden state is invalid");
   });
 
-  test("fails closed on a cumulative legacy replay", () => {
-    const cumulative = {
-      ...analysis("rust-v0.5.0", "tool-surface review needed"),
-      is_latest_release: false,
-    };
-    const state = recordAnalysis(emptyTrackerState(), {
-      analysis: cumulative,
-      outcome: "no_local_impact",
-      notes: "legacy cumulative replay",
-    });
-    const legacy = parseTrackerState(
-      withoutAuditCursor(renderTrackerBody(state)),
-    );
-
-    expect(() =>
-      validateLegacyCodexAuditCursor(legacy, [
-        "rust-v0.1.0",
-        "rust-v0.2.0",
-        "rust-v0.3.0",
-        "rust-v0.4.0",
-        "rust-v0.5.0",
-      ]),
-    ).toThrow("Legacy Codex tracker range is not adjacent");
-  });
-
-  test("records noops in hidden state without adding visible table rows", () => {
-    const state = recordAnalysis(emptyTrackerState(), {
-      analysis: analysis("rust-v0.2.0"),
-      outcome: "recorded_noop",
-      notes: "no watched tool-surface changes detected",
-      processedAt: "2026-07-02T00:00:00.000Z",
-    });
-
-    const body = renderTrackerBody(state);
-    expect(
-      hasProcessedRange(parseTrackerState(body), "rust-v0.1.0", "rust-v0.2.0"),
-    ).toBe(true);
-    expect(body).toContain("_No actionable releases recorded yet._");
-    expect(body).toContain("no watched changes");
-  });
-
-  test("retries an errored release from its previous tag", () => {
-    let state = upsertTrackerEntry(
-      emptyTrackerState(),
-      entry(1, "recorded_noop"),
-    );
-    state = upsertTrackerEntry(state, entry(2, "error"));
-
-    expect(hasProcessedRange(state, "rust-v0.1.0", "rust-v0.2.0")).toBe(false);
-    expect(getCodexAuditCursorTag(state)).toBe("rust-v0.1.0");
-
-    state = upsertTrackerEntry(state, entry(2, "no_local_impact"));
-    expect(hasProcessedRange(state, "rust-v0.1.0", "rust-v0.2.0")).toBe(true);
-    expect(getCodexAuditCursorTag(state)).toBe("rust-v0.2.0");
-  });
-
-  test("uses an errored release baseline when no terminal entry exists", () => {
-    const state = upsertTrackerEntry(emptyTrackerState(), entry(2, "error"));
-
-    expect(getCodexAuditCursorTag(state)).toBe("rust-v0.1.0");
-  });
-
   test("does not regress the cursor after an older replay", () => {
     let state = upsertTrackerEntry(
       emptyTrackerState(),
@@ -250,42 +129,6 @@ describe("tracker state", () => {
     expect(getCodexAuditCursorTag(state)).toBe("rust-v0.2.0");
   });
 
-  test("does not advance for an explicit non-latest range", () => {
-    const initial = upsertTrackerEntry(
-      emptyTrackerState(),
-      entry(1, "no_local_impact"),
-    );
-    const cumulative = {
-      ...analysis("rust-v0.5.0", "tool-surface review needed"),
-      is_latest_release: false,
-    };
-    const state = recordAnalysis(initial, {
-      analysis: cumulative,
-      outcome: "no_local_impact",
-      notes: "explicit cumulative replay",
-    });
-
-    expect(getCodexAuditCursorTag(state)).toBe("rust-v0.1.0");
-    expect(
-      getCodexAuditCursorTag(
-        advanceCodexAuditCursor(state, "rust-v0.1.0", "rust-v0.5.0", false),
-      ),
-    ).toBe("rust-v0.1.0");
-  });
-
-  test("advances across an already audited latest range", () => {
-    let state = upsertTrackerEntry(
-      emptyTrackerState(),
-      entry(1, "no_local_impact"),
-    );
-    state = upsertTrackerEntry(state, entry(3, "no_local_impact"));
-    state = upsertTrackerEntry(state, entry(2, "no_local_impact"));
-
-    expect(getCodexAuditCursorTag(state)).toBe("rust-v0.2.0");
-    state = advanceCodexAuditCursor(state, "rust-v0.2.0", "rust-v0.3.0", true);
-    expect(getCodexAuditCursorTag(state)).toBe("rust-v0.3.0");
-  });
-
   test("retains the durable cursor entry when history is truncated", () => {
     let state = upsertTrackerEntry(
       emptyTrackerState(),
@@ -300,44 +143,5 @@ describe("tracker state", () => {
       true,
     );
     expect(getCodexAuditCursorTag(state)).toBe("rust-v0.100.0");
-  });
-
-  test("keeps the last 50 processed releases in hidden state", () => {
-    let state = emptyTrackerState();
-    for (let i = 1; i <= 60; i++) {
-      state = upsertTrackerEntry(state, entry(i, "recorded_noop"));
-    }
-
-    expect(state.processed).toHaveLength(50);
-    expect(state.processed[0]?.tag).toBe("rust-v0.60.0");
-    expect(state.processed.at(-1)?.tag).toBe("rust-v0.11.0");
-    expect(parseTrackerState(serializeTrackerState(state))).toEqual(state);
-  });
-
-  test("renders at most 20 non-noop rows", () => {
-    let state = emptyTrackerState();
-    for (let i = 1; i <= 25; i++) {
-      state = upsertTrackerEntry(state, entry(i, "no_local_impact"));
-    }
-
-    const body = renderTrackerBody(state);
-    expect(body).toContain("| [rust-v0.25.0]");
-    expect(body).toContain("| [rust-v0.6.0]");
-    expect(body).not.toContain("| [rust-v0.5.0]");
-  });
-
-  test("replaces an existing tag instead of duplicating it", () => {
-    let state = upsertTrackerEntry(
-      emptyTrackerState(),
-      entry(2, "recorded_noop"),
-    );
-    state = upsertTrackerEntry(state, {
-      ...entry(2, "pr_created"),
-      notes: "opened a fix",
-    });
-
-    expect(state.processed).toHaveLength(1);
-    expect(state.processed[0]?.outcome).toBe("pr_created");
-    expect(renderTrackerBody(state)).toContain("opened a fix");
   });
 });

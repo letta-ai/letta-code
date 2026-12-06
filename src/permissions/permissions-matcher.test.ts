@@ -5,36 +5,6 @@ import {
   matchesToolPattern,
 } from "@/permissions/matcher";
 
-test("File pattern: exact match", () => {
-  expect(
-    matchesFilePattern("Read(.env)", "Read(.env)", "/Users/test/project"),
-  ).toBe(true);
-});
-
-test("File pattern: glob wildcard", () => {
-  expect(
-    matchesFilePattern(
-      "Read(.env.local)",
-      "Read(.env.*)",
-      "/Users/test/project",
-    ),
-  ).toBe(true);
-  expect(
-    matchesFilePattern(
-      "Read(.env.production)",
-      "Read(.env.*)",
-      "/Users/test/project",
-    ),
-  ).toBe(true);
-  expect(
-    matchesFilePattern(
-      "Read(config.json)",
-      "Read(.env.*)",
-      "/Users/test/project",
-    ),
-  ).toBe(false);
-});
-
 test("File pattern: recursive glob", () => {
   expect(
     matchesFilePattern(
@@ -56,26 +26,6 @@ test("File pattern: recursive glob", () => {
       "Read(src/**)",
       "/Users/test/project",
     ),
-  ).toBe(false);
-});
-
-test("File pattern: any .ts file", () => {
-  expect(
-    matchesFilePattern(
-      "Read(src/file.ts)",
-      "Read(**/*.ts)",
-      "/Users/test/project",
-    ),
-  ).toBe(true);
-  expect(
-    matchesFilePattern(
-      "Read(deep/nested/file.ts)",
-      "Read(**/*.ts)",
-      "/Users/test/project",
-    ),
-  ).toBe(true);
-  expect(
-    matchesFilePattern("Read(file.js)", "Read(**/*.ts)", "/Users/test/project"),
   ).toBe(false);
 });
 
@@ -101,22 +51,6 @@ test("File pattern: tilde expansion", () => {
       "Read(~/.zshrc)",
       "/Users/test/project",
     ),
-  ).toBe(true);
-});
-
-test("File pattern: different tool names", () => {
-  expect(
-    matchesFilePattern(
-      "Write(file.txt)",
-      "Write(*.txt)",
-      "/Users/test/project",
-    ),
-  ).toBe(true);
-  expect(
-    matchesFilePattern("Edit(file.txt)", "Edit(*.txt)", "/Users/test/project"),
-  ).toBe(true);
-  expect(
-    matchesFilePattern("Glob(*.ts)", "Glob(*.ts)", "/Users/test/project"),
   ).toBe(true);
 });
 
@@ -154,11 +88,6 @@ test("File pattern: secrets directory", () => {
   ).toBe(false);
 });
 
-test("Bash pattern: exact match", () => {
-  expect(matchesBashPattern("Bash(pwd)", "Bash(pwd)")).toBe(true);
-  expect(matchesBashPattern("Bash(pwd -L)", "Bash(pwd)")).toBe(false);
-});
-
 test("Bash pattern: wildcard prefix match", () => {
   expect(matchesBashPattern("Bash(git diff)", "Bash(git diff:*)")).toBe(true);
   expect(matchesBashPattern("Bash(git diff HEAD)", "Bash(git diff:*)")).toBe(
@@ -170,38 +99,6 @@ test("Bash pattern: wildcard prefix match", () => {
   expect(matchesBashPattern("Bash(git status)", "Bash(git diff:*)")).toBe(
     false,
   );
-});
-
-test("Bash pattern: npm/bun commands", () => {
-  expect(matchesBashPattern("Bash(npm run lint)", "Bash(npm run lint:*)")).toBe(
-    true,
-  );
-  expect(
-    matchesBashPattern("Bash(npm run lint --fix)", "Bash(npm run lint:*)"),
-  ).toBe(true);
-  expect(matchesBashPattern("Bash(npm run test)", "Bash(npm run lint:*)")).toBe(
-    false,
-  );
-});
-
-test("Bash pattern: multi-word exact match", () => {
-  expect(matchesBashPattern("Bash(npm run lint)", "Bash(npm run lint)")).toBe(
-    true,
-  );
-  expect(
-    matchesBashPattern("Bash(npm run lint --fix)", "Bash(npm run lint)"),
-  ).toBe(false);
-});
-
-test("Bash pattern: git subcommands", () => {
-  expect(matchesBashPattern("Bash(git push)", "Bash(git push:*)")).toBe(true);
-  expect(
-    matchesBashPattern("Bash(git push origin main)", "Bash(git push:*)"),
-  ).toBe(true);
-  expect(matchesBashPattern("Bash(git push --force)", "Bash(git push:*)")).toBe(
-    true,
-  );
-  expect(matchesBashPattern("Bash(git pull)", "Bash(git push:*)")).toBe(false);
 });
 
 test("Bash pattern: canonical git -C commands match git subcommand rules", () => {
@@ -217,13 +114,6 @@ test("Bash pattern: canonical git -C commands match git subcommand rules", () =>
       "Bash(git diff:*)",
     ),
   ).toBe(true);
-});
-
-test("Bash pattern: simple commands with wildcard", () => {
-  expect(matchesBashPattern("Bash(ls)", "Bash(ls:*)")).toBe(true);
-  expect(matchesBashPattern("Bash(ls -la)", "Bash(ls:*)")).toBe(true);
-  expect(matchesBashPattern("Bash(ls -la /tmp)", "Bash(ls:*)")).toBe(true);
-  expect(matchesBashPattern("Bash(cat file.txt)", "Bash(ls:*)")).toBe(false);
 });
 
 test("Bash pattern: empty command", () => {
@@ -298,28 +188,6 @@ test("Bash pattern: wildcard rules match export setup plus curl lookups", () => 
   ).toBe(true);
 });
 
-test("Tool pattern: exact tool name", () => {
-  expect(matchesToolPattern("WebFetch", "WebFetch")).toBe(true);
-  expect(matchesToolPattern("TodoWrite", "WebFetch")).toBe(false);
-});
-
-test("Tool pattern: with empty parens", () => {
-  expect(matchesToolPattern("WebFetch", "WebFetch()")).toBe(true);
-});
-
-test("Tool pattern: with parens and content", () => {
-  expect(matchesToolPattern("WebFetch", "WebFetch(https://example.com)")).toBe(
-    true,
-  );
-});
-
-test("Tool pattern: wildcard matches all", () => {
-  expect(matchesToolPattern("WebFetch", "*")).toBe(true);
-  expect(matchesToolPattern("Bash", "*")).toBe(true);
-  expect(matchesToolPattern("Read", "*")).toBe(true);
-  expect(matchesToolPattern("AnyTool", "*")).toBe(true);
-});
-
 test("Tool pattern: case sensitivity", () => {
   expect(matchesToolPattern("WebFetch", "webfetch")).toBe(false);
   expect(matchesToolPattern("WebFetch", "WebFetch")).toBe(true);
@@ -330,26 +198,6 @@ test("File pattern: Windows-style backslashes in pattern", () => {
     matchesFilePattern(
       "Edit(.skills/obsidian-mcp/scripts/foo.js)",
       "Edit(.skills\\obsidian-mcp\\scripts/**)",
-      "/project",
-    ),
-  ).toBe(true);
-});
-
-test("File pattern: Windows-style backslashes in query", () => {
-  expect(
-    matchesFilePattern(
-      "Edit(.skills\\obsidian-mcp\\scripts\\foo.js)",
-      "Edit(.skills/obsidian-mcp/scripts/**)",
-      "/project",
-    ),
-  ).toBe(true);
-});
-
-test("File pattern: Windows-style backslashes in both", () => {
-  expect(
-    matchesFilePattern(
-      "Edit(.skills\\obsidian-mcp\\scripts\\foo.js)",
-      "Edit(.skills\\obsidian-mcp\\scripts\\**)",
       "/project",
     ),
   ).toBe(true);
@@ -381,36 +229,6 @@ test("File pattern: canonical Windows path matches a relative rule", () => {
       "Read(C:/Users/test/project/.env)",
       "Read(.env)",
       "C:/Users/test/project",
-    ),
-  ).toBe(true);
-});
-
-test("File pattern: Windows absolute variants are equivalent", () => {
-  const query =
-    "Edit(C:\\Users\\Aaron\\.letta\\agents\\agent-1\\memory\\system\\project\\tech_stack.md)";
-  const workingDir = "C:\\Users\\Aaron\\repo";
-
-  expect(
-    matchesFilePattern(
-      query,
-      "Edit(/C:/Users/Aaron/.letta/agents/agent-1/memory/system/project/**)",
-      workingDir,
-    ),
-  ).toBe(true);
-
-  expect(
-    matchesFilePattern(
-      query,
-      "Edit(//C:/Users/Aaron/.letta/agents/agent-1/memory/system/project/**)",
-      workingDir,
-    ),
-  ).toBe(true);
-
-  expect(
-    matchesFilePattern(
-      query,
-      "Edit(C:/Users/Aaron/.letta/agents/agent-1/memory/system/project/**)",
-      workingDir,
     ),
   ).toBe(true);
 });

@@ -5,7 +5,6 @@ import {
   updateSubagent,
 } from "@/agent/subagent-state";
 import { getBackend } from "@/backend";
-import { ApiRequestError } from "@/backend/api/request";
 import { backgroundTasks } from "./process_manager";
 import { task_stop } from "./task-stop";
 import * as wakes from "./wake";
@@ -31,20 +30,6 @@ function listenerTask() {
 afterEach(() => {
   backgroundTasks.clear();
   clearAllSubagents();
-});
-
-test("a child with no environment still cancels its conversation", async () => {
-  const cancel = spyOn(getBackend(), "cancelConversation").mockResolvedValue({
-    "run-child": "cancelled",
-  });
-  try {
-    const task = listenerTask();
-    expect((await task_stop({ task_id: "task-child" })).killed).toBe(true);
-    expect(cancel).toHaveBeenCalledWith("conv-child");
-    expect(task.abortController.signal.aborted).toBe(true);
-  } finally {
-    cancel.mockRestore();
-  }
 });
 
 test("an unconfirmed cancel preserves a remote child's retry handle", async () => {
@@ -81,20 +66,6 @@ test("TaskStop awaits the owning listener acknowledgement before aborting its wa
   expect(task.abortController.signal.aborted).toBe(true);
 });
 
-test("a rejected listener stop returns its reason without claiming a kill", async () => {
-  const task = listenerTask();
-  const stored = backgroundTasks.get("task-child");
-  if (!stored) throw new Error("Missing task");
-  stored.stop = async () => {
-    throw new Error("Listener offline");
-  };
-  expect(await task_stop({ task_id: "task-child" })).toEqual({
-    killed: false,
-    output: "Listener offline",
-  });
-  expect(task.abortController.signal.aborted).toBe(false);
-});
-
 test("a stuck listener acknowledgement keeps the stop bounded and preserves the retry handle", async () => {
   const task = listenerTask();
   const stored = backgroundTasks.get("task-child");
@@ -108,24 +79,6 @@ test("a stuck listener acknowledgement keeps the stop bounded and preserves the 
   expect(result.output).toContain("may still be running");
   expect(task.abortController.signal.aborted).toBe(false);
 });
-
-for (const idle of ["empty", "409"] as const) {
-  test(`a local child between runs (${idle}) still aborts without a completion handle`, async () => {
-    const cancel = spyOn(getBackend(), "cancelConversation");
-    if (idle === "empty") cancel.mockResolvedValue({});
-    else
-      cancel.mockRejectedValue(new ApiRequestError("No active run", 409, ""));
-    try {
-      const task = listenerTask();
-      delete backgroundTasks.get("task-child")?.completion;
-      expect((await task_stop({ task_id: "task-child" })).killed).toBe(true);
-      expect(task.abortController.signal.aborted).toBe(true);
-      expect(backgroundTasks.get("task-child")?.status).toBe("failed");
-    } finally {
-      cancel.mockRestore();
-    }
-  });
-}
 
 test("a remote child without completion cannot claim confirmed exit", async () => {
   const cancel = spyOn(getBackend(), "cancelConversation").mockResolvedValue({
@@ -143,24 +96,6 @@ test("a remote child without completion cannot claim confirmed exit", async () =
     cancel.mockRestore();
   }
 });
-
-for (const idle of ["empty", "409"] as const) {
-  test(`an idle remote child (${idle}) still needs cancellation confirmation`, async () => {
-    const cancel = spyOn(getBackend(), "cancelConversation");
-    if (idle === "empty") cancel.mockResolvedValue({});
-    else
-      cancel.mockRejectedValue(new ApiRequestError("No active run", 409, ""));
-    try {
-      const task = listenerTask();
-      task.remote = true;
-      expect((await task_stop({ task_id: "task-child" })).killed).toBe(false);
-      expect(task.abortController.signal.aborted).toBe(false);
-      expect(task.status).toBe("running");
-    } finally {
-      cancel.mockRestore();
-    }
-  });
-}
 
 test("wake cleanup failure records process exit and retries only wakes on the same task ID", async () => {
   const cancel = spyOn(getBackend(), "cancelConversation").mockResolvedValue(

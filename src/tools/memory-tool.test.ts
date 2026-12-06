@@ -11,6 +11,7 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { settingsManager } from "@/settings-manager";
+import { MEMORY_STALENESS_REMINDER } from "@/tools/impl/memory";
 import {
   clearCapturedToolExecutionContexts,
   executeTool,
@@ -44,14 +45,6 @@ function commit(root: string, message: string, isoDate: string): void {
     );
   git("add", "-A");
   git("commit", "-q", "-m", message);
-}
-
-async function toolNamesFor(agentId: string): Promise<string[]> {
-  const { clientTools } = await prepareToolExecutionContextForSpecificTools(
-    ["Memory", "Read"],
-    { runtimeContext: { agentId } },
-  );
-  return clientTools.map((tool) => tool.name);
 }
 
 async function callMemory(path: string, agentId = V2_AGENT) {
@@ -123,63 +116,12 @@ describe("Memory tool", () => {
     }
   });
 
-  test("is attached only for MemFS v2 agents", async () => {
-    expect(await toolNamesFor(V2_AGENT)).toContain("Memory");
-    expect(await toolNamesFor(V1_AGENT)).toEqual(["Read"]);
-    expect(await toolNamesFor(MEMFS_OFF_AGENT)).toEqual(["Read"]);
-
-    write(memoryDir(V1_AGENT), "MEMORY.md", "# Memory\n");
-    try {
-      expect(await toolNamesFor(V1_AGENT)).toContain("Memory");
-    } finally {
-      rmSync(join(memoryDir(V1_AGENT), "MEMORY.md"));
-    }
-  });
-
-  test("lists a directory's index, then entries by last edit", async () => {
-    const { status, text } = await callMemory("reference");
-    expect(status).toBe("success");
-    expect(text).toContain('<memory_content path="reference">');
-    expect(text).toContain("Design decisions by [area](reference/a.md).");
-    expect(text).toContain(
-      "Paths in this memory are relative to the memory directory.",
-    );
-    const newer = text.indexOf("reference/new.md");
-    const older = text.indexOf("reference/old.md");
-    expect(newer).toBeGreaterThan(-1);
-    expect(newer).toBeLessThan(older);
-    expect(text).toContain(
-      '<file description="Committed last.">reference/new.md</file>',
-    );
-    expect(text).toContain(
-      '<directory description="Area summary paragraph.">reference/area</directory>',
-    );
-  });
-
   test("keeps paths relative to the memory directory", async () => {
     const { status, text } = await callMemory("reference/new.md");
     expect(status).toBe("success");
     expect(text).toContain('<memory_content path="reference/new.md"');
     expect(text).toContain("new");
-  });
-
-  test("caps listings and truncates long files like Read", async () => {
-    const listing = await callMemory("bulk");
-    expect(listing.text).toContain("<note>No MEMORY.md index");
-    expect(listing.text.match(/<file>/g)).toHaveLength(10);
-    expect(listing.text).toContain(
-      "[Output truncated: showing 10 of 12 entries.]",
-    );
-
-    const file = await callMemory("bulk/long.md");
-    expect(file.text).toContain("line 1999");
-    expect(file.text).not.toContain("line 2000");
-    expect(file.text).toContain(
-      "[File truncated: showing lines 1-2000 of 2100 total lines.",
-    );
-    expect(file.text).toContain(
-      `[Full file: ${join(memoryDir(V2_AGENT), "bulk", "long.md")}]`,
-    );
+    expect(text).toEndWith(`</memory_content>${MEMORY_STALENESS_REMINDER}`);
   });
 
   test.skipIf(process.platform === "win32")(

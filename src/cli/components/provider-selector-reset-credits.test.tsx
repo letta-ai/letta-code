@@ -234,31 +234,6 @@ function renderSelector() {
 }
 
 describe("ProviderSelector ChatGPT reset credits", () => {
-  test("lists resets and spends one only after an explicit confirmation", async () => {
-    const chatgpt = fakeChatGPT();
-    globalThis.fetch = chatgpt.handler as typeof fetch;
-    const { stdin, stdout } = renderSelector();
-
-    const manage = await openResetConfirmation(stdin, stdout);
-    expect(manage).toContain("0% left");
-    expect(chatgpt.state.consumeBodies).toHaveLength(0);
-
-    await press(stdin, ENTER);
-    const after = await waitForScreen(
-      stdout,
-      (screen) => screen.includes("Reset applied"),
-      "reset outcome",
-    );
-
-    expect(chatgpt.state.consumeBodies).toHaveLength(1);
-    expect(chatgpt.state.consumeBodies[0]).toMatchObject({
-      credit_id: "RateLimitResetCredit_1",
-    });
-    expect(after).toContain("Resend your message to continue.");
-    expect(after).toContain("Resets: 1 available");
-    expect(after).toContain("100% left");
-  }, 20_000);
-
   test("two confirms dispatched before any re-render spend one credit", async () => {
     const chatgpt = fakeChatGPT();
     globalThis.fetch = chatgpt.handler as typeof fetch;

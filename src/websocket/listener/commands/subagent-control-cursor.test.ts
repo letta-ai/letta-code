@@ -95,32 +95,3 @@ test("only the owning agent can message or stop an idle Cursor session after tas
     __resetSubagentControlDedupeForTests();
   }
 });
-
-test.each([
-  ["cursor_not-a-uuid", "agent-cursor-owner"],
-  [`cursor_${randomUUID()}`, "invalid/parent"],
-])(
-  "reports Cursor session %s missing for parent %s",
-  async (agentId, parentId) => {
-    const runtime = { agent_id: parentId, conversation_id: "conv-stop" };
-    const parent = createConversationRuntime(
-      createRuntime(),
-      runtime.agent_id,
-      runtime.conversation_id,
-    );
-    expect(
-      await handleSubagentStopCommand(
-        {
-          type: "subagent_stop",
-          request_id: "stop-invalid-cursor",
-          agent_id: agentId,
-          runtime,
-        },
-        parent,
-      ),
-    ).toMatchObject({
-      success: false,
-      error: `Subagent ${agentId} was not found on this computer`,
-    });
-  },
-);

@@ -8,6 +8,43 @@ import {
 
 export const SUBAGENT_REASONING_EFFORT_ENV = "LETTA_SUBAGENT_REASONING_EFFORT";
 
+export function mergeSubagentReasoningEffort(
+  model: string,
+  modelSettings: Record<string, unknown>,
+  effort: string,
+  localModelCatalog: boolean,
+): Record<string, unknown> {
+  const settings = { ...modelSettings };
+  const reasoningSettings = buildModelSettings(
+    model,
+    {
+      reasoning_effort: effort,
+      provider_type: settings.provider_type,
+    },
+    localModelCatalog,
+  );
+  for (const key of [
+    "reasoning",
+    "reasoning_effort",
+    "effort",
+    "thinking",
+    "thinking_config",
+  ] as const) {
+    if (!isRecord(reasoningSettings) || !(key in reasoningSettings)) continue;
+    const old = settings[key];
+    const value = reasoningSettings[key];
+    settings[key] =
+      isRecord(old) && isRecord(value) ? { ...old, ...value } : value;
+  }
+  if (
+    reasoningSettings.provider_type === "anthropic" &&
+    !("effort" in reasoningSettings)
+  )
+    settings.effort = effort;
+  settings.provider_type ??= reasoningSettings.provider_type;
+  return settings;
+}
+
 export async function applySubagentReasoningEffort(
   backend: Pick<
     Backend,
@@ -40,33 +77,12 @@ export async function applySubagentReasoningEffort(
       "Cannot set reasoning_effort because the Letta model could not be resolved",
     );
   const raw = conversation?.model_settings ?? agent?.model_settings;
-  const settings = isRecord(raw) ? { ...raw } : {};
-  const reasoningSettings = buildModelSettings(
+  const settings = mergeSubagentReasoningEffort(
     handle,
-    {
-      reasoning_effort: effort,
-      provider_type: settings.provider_type,
-    },
+    isRecord(raw) ? raw : {},
+    effort,
     backend.capabilities.localModelCatalog,
   );
-  for (const key of [
-    "reasoning",
-    "reasoning_effort",
-    "effort",
-    "thinking",
-    "thinking_config",
-  ] as const) {
-    if (!isRecord(reasoningSettings) || !(key in reasoningSettings)) continue;
-    const old = settings[key];
-    const value = reasoningSettings[key];
-    settings[key] =
-      isRecord(old) && isRecord(value) ? { ...old, ...value } : value;
-  }
-  if (
-    reasoningSettings.provider_type === "anthropic" &&
-    !("effort" in reasoningSettings)
-  )
-    settings.effort = effort;
   if (conversation) {
     await backend.updateConversation(conversation.id, {
       model_settings: settings,

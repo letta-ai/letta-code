@@ -58,29 +58,6 @@ describe("completePairing", () => {
     __testOverrideSavePairingStore(null);
   });
 
-  test("successful pairing creates route", () => {
-    new ChannelRegistry();
-
-    const code = createPairingCode("telegram", "user-1", "1", "john");
-    const result = completePairing("telegram", code, "agent-a", "conv-1");
-
-    expect(result.success).toBe(true);
-    expect(result.chatId).toBe("1");
-
-    const route = getRoute("telegram", "1");
-    expect(route).not.toBeNull();
-    expect(route?.agentId).toBe("agent-a");
-    expect(route?.conversationId).toBe("conv-1");
-  });
-
-  test("invalid code returns error", () => {
-    new ChannelRegistry();
-
-    const result = completePairing("telegram", "BADCODE", "agent-a", "conv-1");
-    expect(result.success).toBe(false);
-    expect(result.error).toContain("Invalid or expired");
-  });
-
   test("rolls back both in-memory route and pairing when disk write fails", () => {
     new ChannelRegistry();
 

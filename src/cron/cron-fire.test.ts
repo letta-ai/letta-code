@@ -1,4 +1,5 @@
-import { afterEach, beforeEach, expect, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,7 +15,7 @@ import {
   createCronFire,
   cronOccurrenceId,
 } from "./cron-fire";
-import { editCronStore, resumeTask, updateTask } from "./cron-store";
+import { editCronStore, resumeTask } from "./cron-store";
 import { handleMissedOneShot } from "./scheduler";
 
 let dir: string;
@@ -181,38 +182,6 @@ test("27 simultaneous fires share one lock acquisition and durable claim", async
   );
 });
 
-test("a fire submitted during publication uses the same lock cycle", async () => {
-  const first = oneOff(),
-    second = oneOff();
-  const publishing = Promise.withResolvers<void>(),
-    resume = Promise.withResolvers<void>();
-  let locks = 0;
-  const fire = createCronFire<Turn>({
-    transaction: (fn) => {
-      locks++;
-      return editCronStore((draft, publish) =>
-        fn(draft, async () => {
-          publishing.resolve();
-          await resume.promise;
-          await publish();
-        }),
-      );
-    },
-    accepts: () => true,
-    enqueue: () => true,
-    projected: () => {},
-    skipped: async () => {},
-  });
-  const a = fire.submit([first]);
-  await publishing.promise;
-  const b = fire.submit([second]);
-  resume.resolve();
-  await Promise.all([a, b]);
-  expect(locks).toBe(1);
-  expect(getTask(first.taskId)?.fire_count).toBe(1);
-  expect(getTask(second.taskId)?.fire_count).toBe(1);
-});
-
 test("retrying a failed projection reuses the queued one-off after a peer manually fires it", async () => {
   const row = oneOff();
   const { log, turns } = journal();
@@ -316,35 +285,6 @@ test("recovery drops pending occurrences of deleted and paused tasks", async () 
   expect(rows.size).toBe(0);
 });
 
-test("manual occurrences have distinct IDs and preserve paused one-offs", async () => {
-  const first = oneOff();
-  pauseTask(first.taskId);
-  const { log } = journal();
-  const fire = createCronFire<Turn>({
-    log,
-    accepts: () => true,
-    enqueue: () => true,
-    projected: () => {},
-    skipped: async () => {},
-  });
-  const manual = () => ({
-    ...first,
-    trigger: "manual" as const,
-    id: cronOccurrenceId(first.taskId, new Date(first.at), "manual"),
-  });
-  const a = manual(),
-    b = manual();
-  await fire.submit([a, b]);
-  await fire.started([b.id], { prompts: [b.text] });
-  expect(getTask(first.taskId)).toMatchObject({
-    status: "paused",
-    fire_count: 2,
-    last_manual_occurrence_id: b.id,
-  });
-  expect(a.id).toStartWith(`${first.taskId}@manual:`);
-  expect(a.id).not.toBe(b.id);
-});
-
 test("an admitted manual fire of a paused task survives replay", async () => {
   const base = oneOff();
   pauseTask(base.taskId);
@@ -377,39 +317,6 @@ test("an admitted manual fire of a paused task survives replay", async () => {
   expect(getTask(row.taskId)).toMatchObject({
     status: "paused",
     fire_count: 1,
-  });
-});
-
-test("a manual fire preserves the automatic minute across a restart without a journal", async () => {
-  const row = oneOff();
-  await updateTask(row.taskId, (t) => {
-    t.recurring = true;
-  });
-  const manual = {
-    ...row,
-    id: cronOccurrenceId(row.taskId, new Date(), "manual"),
-    trigger: "manual" as const,
-  };
-  const ids: string[] = [];
-  const machine = () =>
-    createCronFire({
-      accepts: () => true,
-      enqueue: (r) => {
-        ids.push(r.id);
-        return true;
-      },
-      skipped: async () => {},
-      projected: () => {},
-    });
-  const before = machine();
-  await before.submit([row]);
-  await before.submit([manual]);
-  await machine().submit([row]);
-  expect(ids).toEqual([row.id, manual.id]);
-  expect(getTask(row.taskId)).toMatchObject({
-    fire_count: 2,
-    last_occurrence_id: row.id,
-    last_manual_occurrence_id: manual.id,
   });
 });
 
@@ -451,5 +358,91 @@ test.each(["snapshot", "claimed"] as const)(
       fire_count: 0,
       missed_count: 0,
     });
+  },
+);
+
+test("failed legacy publication withdraws every enqueue and permits a fresh retry", async () => {
+  const rows = [oneOff(), oneOff()];
+  const enqueued: string[] = [];
+  let fail = true;
+  const fire = createCronFire({
+    transaction: (operation) =>
+      editCronStore((draft, publish) =>
+        operation(draft, async () => {
+          if (fail) throw new Error("publication failed");
+          await publish();
+        }),
+      ),
+    accepts: () => true,
+    enqueue(row) {
+      enqueued.push(row.id);
+      return true;
+    },
+    withdraw(row) {
+      expect(enqueued).toContain(row.id);
+      enqueued.splice(enqueued.indexOf(row.id), 1);
+    },
+    projected: () => {},
+    skipped: async () => {},
+  });
+  await expect(fire.submit(rows)).rejects.toThrow("publication failed");
+  expect(enqueued).toEqual([]);
+  expect(rows.map((row) => getTask(row.taskId)?.fire_count)).toEqual([0, 0]);
+  fail = false;
+  await fire.submit(rows);
+  expect(enqueued).toEqual(rows.map((row) => row.id));
+  expect(rows.map((row) => getTask(row.taskId)?.fire_count)).toEqual([1, 1]);
+});
+
+test.skipIf(process.platform === "win32")(
+  "directory fsync failure after rename preserves and dispatches a legacy one-off exactly once",
+  async () => {
+    const row = oneOff();
+    const queued = new Set<string>();
+    const dispatched: string[] = [];
+    const fire = createCronFire({
+      accepts: () => true,
+      enqueue(row) {
+        queued.add(row.id);
+        return true;
+      },
+      withdraw: (row) => {
+        queued.delete(row.id);
+      },
+      projected(row) {
+        expect(queued.delete(row.id)).toBe(true);
+        dispatched.push(row.id);
+      },
+      skipped: async () => {},
+    });
+    const original = fs.open;
+    const failure = Object.assign(new Error("directory fsync failed"), {
+      code: "EIO",
+    });
+    let injected = false;
+    const open = spyOn(fs, "open").mockImplementation(async (...args) => {
+      const handle = await original(...args);
+      if (
+        !injected &&
+        args[0] === dir &&
+        getTask(row.taskId)?.status === "fired"
+      ) {
+        injected = true;
+        spyOn(handle, "sync").mockRejectedValueOnce(failure);
+      }
+      return handle;
+    });
+    try {
+      await expect(fire.submit([row])).rejects.toThrow(failure.message);
+      expect(injected).toBe(true);
+      await fire.submit([row]);
+      expect(getTask(row.taskId)).toMatchObject({
+        status: "fired",
+        fire_count: 1,
+      });
+      expect(dispatched).toEqual([row.id]);
+    } finally {
+      open.mockRestore();
+    }
   },
 );

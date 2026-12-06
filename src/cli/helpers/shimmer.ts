@@ -20,7 +20,7 @@ export function startShimmer(
     last = now;
     const raw =
       position.current + (visual.direction === "ltr" ? delta : -delta);
-    const cycle = length + 20; // Ten cells of travel beyond either end.
+    const cycle = length + 20;
     position.current = ((((raw + 10) % cycle) + cycle) % cycle) - 10;
     paint({
       offset:

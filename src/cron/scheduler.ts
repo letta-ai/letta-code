@@ -400,6 +400,7 @@ function createContext(
     });
   if (listener && opts.cronOccurrenceLog) {
     listener.cronOccurrences = fire;
+    listener.waitForCronProjection = fire.projected;
   }
   return { state, scope, fire, socket, opts };
 }

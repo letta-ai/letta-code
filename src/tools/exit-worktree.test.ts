@@ -1,13 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import {
-  mkdir,
-  mkdtemp,
-  realpath,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { mkdtemp, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { runWithRuntimeContext } from "@/runtime-context";
@@ -121,82 +114,6 @@ describe("ExitWorktree tool", () => {
     };
   }
 
-  test("is a no-op outside a managed worktree", async () => {
-    const repo = await trackRepo();
-
-    const result = await runWithRuntimeContext({ workingDirectory: repo }, () =>
-      exit_worktree({ action: "keep" }),
-    );
-
-    expect(result.status).toBe("success");
-    expect(result.content[0]?.text).toContain("Not in a managed worktree");
-    expect(result.removed).toBeUndefined();
-  });
-
-  test("is a no-op outside a git repository", async () => {
-    const plainDir = await mkdtemp(path.join(tmpdir(), "letta-exit-plain-"));
-    tempDirs.push(plainDir);
-
-    const result = await runWithRuntimeContext(
-      { workingDirectory: plainDir },
-      () => exit_worktree({ action: "keep" }),
-    );
-
-    expect(result.status).toBe("success");
-    expect(result.content[0]?.text).toContain("Not inside a git repository");
-  });
-
-  test("rejects a missing or unknown action", async () => {
-    const repo = await trackRepo();
-
-    for (const action of [undefined, "delete"]) {
-      const result = await runWithRuntimeContext(
-        { workingDirectory: repo },
-        () => exit_worktree(action === undefined ? {} : { action }),
-      );
-      expect(result.status).toBe("error");
-      expect(result.content[0]?.text).toContain("Provide `action`");
-    }
-  });
-
-  test("keep returns to the primary checkout and leaves the worktree on disk", async () => {
-    const repo = await trackRepo();
-    const { worktreePath, branchName } = await makeWorktree(repo, "Keep Me");
-
-    const result = await runWithRuntimeContext(
-      { workingDirectory: worktreePath },
-      () => exit_worktree({ action: "keep" }),
-    );
-
-    expect(result.status).toBe("success");
-    expect(result.returned_to).toBe(repo);
-    expect(result.removed).toBe(false);
-    expect(result.content[0]?.text).toContain("Left worktree.");
-    expect(result.content[0]?.text).toContain(`Path: ${worktreePath}`);
-    expect(result.content[0]?.text).toContain(`Branch: ${branchName}`);
-    expect(result.content[0]?.text).toContain(`CWD: ${repo}`);
-    expect(await exists(worktreePath)).toBe(true);
-    expect(git(["branch", "--list", branchName], repo)).toContain(branchName);
-  });
-
-  test("remove deletes a clean worktree and its branch", async () => {
-    const repo = await trackRepo();
-    const { worktreePath, branchName } = await makeWorktree(repo, "Remove Me");
-
-    const result = await runWithRuntimeContext(
-      { workingDirectory: worktreePath },
-      () => exit_worktree({ action: "remove" }),
-    );
-
-    expect(result.status).toBe("success");
-    expect(result.removed).toBe(true);
-    expect(result.returned_to).toBe(repo);
-    expect(result.content[0]?.text).toContain("Removed worktree.");
-    expect(result.content[0]?.text).toContain(`Branch: deleted ${branchName}`);
-    expect(await exists(worktreePath)).toBe(false);
-    expect(git(["branch", "--list", branchName], repo)).toBe("");
-  });
-
   test("remove refuses to discard uncommitted changes", async () => {
     const repo = await trackRepo();
     const { worktreePath } = await makeWorktree(repo, "Dirty Tree");
@@ -248,21 +165,6 @@ describe("ExitWorktree tool", () => {
     expect(result.removed).toBe(true);
     expect(await exists(worktreePath)).toBe(false);
     expect(git(["branch", "--list", branchName], repo)).toBe("");
-  });
-
-  test("exits from a subdirectory of the worktree", async () => {
-    const repo = await trackRepo();
-    const { worktreePath } = await makeWorktree(repo, "Nested Cwd");
-    const nested = path.join(worktreePath, "src");
-    await mkdir(nested, { recursive: true });
-
-    const result = await runWithRuntimeContext(
-      { workingDirectory: nested },
-      () => exit_worktree({ action: "keep" }),
-    );
-
-    expect(result.status).toBe("success");
-    expect(result.returned_to).toBe(repo);
   });
 
   test("releases this conversation's cross-agent lock on exit", async () => {

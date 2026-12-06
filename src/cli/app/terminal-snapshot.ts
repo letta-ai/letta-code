@@ -50,6 +50,7 @@ export type Snapshot = {
   status: "connecting" | "online" | "offline";
   error?: string;
   commandOutput?: string;
+  exitMessage?: string;
   device?: SessionDeviceStatus;
   question?: AskUserQuestionReceipt;
   login?: boolean;
@@ -63,6 +64,7 @@ export type Snapshot = {
   agentName?: string;
   subagents?: ReturnType<typeof sessionSubagents>;
   tokens?: number;
+  lastTurnTokens?: number;
   picker?: {
     kind: "agents" | "resume" | "model";
     loading?: boolean;

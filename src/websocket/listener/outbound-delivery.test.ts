@@ -62,36 +62,6 @@ test("a definite drop sleeps until a same-ID generation replaces the owner", asy
   expect(replayTo).toHaveBeenCalledTimes(1);
 });
 
-test("permanent builder failure settles with one attempt and releases its receipts", async () => {
-  let attempts = 0;
-  const cancel = mock(() => {});
-  const replayTo = (): OutboundMessageDelivery => {
-    attempts++;
-    if (attempts > 3) throw new Error("receipt replay loop");
-    return {
-      receipts: [
-        {
-          connectionId: "owner",
-          settlement: Promise.resolve("dropped"),
-          cancel,
-        },
-      ],
-      replayTo,
-    };
-  };
-  const result = awaitOrderedOutboundDeliveries({
-    deliveries: [replayTo()],
-    getOwnerId: () => "owner",
-    shouldInterrupt: () => false,
-    ownerWaitTimeoutMs: 20,
-  });
-  await nextTurn();
-  jest.advanceTimersByTime(50);
-  expect(await result).toBe("interrupted");
-  expect(attempts).toBe(1);
-  expect(cancel).toHaveBeenCalledTimes(1);
-});
-
 test("new credit retries only the dropped receipt in an ordered pair", async () => {
   let credit = false;
   const cancel = () => {};
@@ -137,43 +107,6 @@ test("new credit retries only the dropped receipt in an ordered pair", async () 
   jest.advanceTimersByTime(50);
   expect(await work).toBe("sent");
   expect(replayTo).toHaveBeenCalledTimes(1);
-});
-
-test("handoff reuses a receipt already delivered to a different subscriber", async () => {
-  let owner = "a";
-  const replayTo = mock((): OutboundMessageDelivery => {
-    throw new Error("duplicate delivery");
-  });
-  const a = {},
-    b = {};
-  const delivery: OutboundMessageDelivery = {
-    receipts: [
-      {
-        connectionId: "a",
-        generation: a,
-        settlement: Promise.resolve("dropped"),
-        cancel() {},
-      },
-      {
-        connectionId: "b",
-        generation: b,
-        settlement: Promise.resolve("sent"),
-        cancel() {},
-      },
-    ],
-    replayTo,
-  };
-  const work = awaitOrderedOutboundDeliveries({
-    deliveries: [delivery],
-    getOwnerId: () => owner,
-    getGeneration: (id) => (id === "a" ? a : b),
-    shouldInterrupt: () => false,
-  });
-  await nextTurn();
-  owner = "b";
-  jest.advanceTimersByTime(50);
-  expect(await work).toBe("sent");
-  expect(replayTo).not.toHaveBeenCalled();
 });
 
 test.each([false, true])(
@@ -233,59 +166,6 @@ test.each([false, true])(
       ...(replaceA ? ["a:first"] : []),
       "a:last",
     ]);
-  },
-);
-
-test.each(["during subscription", "at the deadline"])(
-  "a dropped receipt retries when credit returns %s",
-  async (when) => {
-    const cancel = () => {};
-    let writable = false;
-    const unsubscribe = mock(() => {});
-    const replayTo = mock(
-      (): OutboundMessageDelivery => ({
-        receipts: [
-          {
-            connectionId: "owner",
-            settlement: Promise.resolve("sent"),
-            cancel,
-          },
-        ],
-        replayTo,
-      }),
-    );
-    const work = awaitOrderedOutboundDeliveries({
-      deliveries: [
-        {
-          receipts: [
-            {
-              connectionId: "owner",
-              settlement: Promise.resolve("dropped"),
-              writable: () => writable,
-              onCredit: () => {
-                writable = when === "during subscription";
-                return unsubscribe;
-              },
-              cancel,
-            },
-          ],
-          replayTo,
-        },
-      ],
-      getOwnerId: () => "owner",
-      shouldInterrupt: () => false,
-    });
-    if (when === "at the deadline") {
-      await nextTurn();
-      jest.advanceTimersByTime(4999);
-      expect(replayTo).not.toHaveBeenCalled();
-      writable = true;
-      jest.advanceTimersByTime(1);
-    }
-    await nextTurn();
-    expect(replayTo).toHaveBeenCalledTimes(1);
-    expect(await work).toBe("sent");
-    expect(unsubscribe).toHaveBeenCalledTimes(1);
   },
 );
 

@@ -1,4 +1,4 @@
-import { join } from "node:path";
+import { isAbsolute, join, relative, sep } from "node:path";
 
 export function isCloudRepositoryNames(value: unknown): value is string[] {
   return (
@@ -17,4 +17,20 @@ export function isCloudRepositoryNames(value: unknown): value is string[] {
 
 export function cloudRepositoryRoots(names: readonly string[] = []): string[] {
   return [...new Set(names)].map((name) => join("/root/workspace", name));
+}
+
+export function scopeCloudRepositoryRoots(
+  cwd: string,
+  roots: readonly string[],
+): readonly string[] {
+  const contains = (directory: string, path: string) => {
+    const fromDirectory = relative(directory, path);
+    return (
+      fromDirectory !== ".." &&
+      !fromDirectory.startsWith(`..${sep}`) &&
+      !isAbsolute(fromDirectory)
+    );
+  };
+  const repo = roots.find((root) => contains(root, cwd));
+  return repo ? [repo] : roots.filter((root) => contains(cwd, root));
 }

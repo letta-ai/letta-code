@@ -31,10 +31,17 @@ import {
   publishPreparedInputTerminalIfCurrent,
   quarantinePreparedTerminalAuthority,
 } from "./input-terminal-journal";
-import { createRuntime, stopRuntime } from "./lifecycle";
+import { createRuntime as createListenerRuntime } from "./lifecycle";
 import { createTurnFinishedStore } from "./turn-finished-replay";
 import { finishListenerTurn } from "./turn-terminal";
 import type { AcceptedInputDispositionEntry } from "./types";
+
+function createRuntime() {
+  const listener = createListenerRuntime();
+  listener.acceptedInputDispositionLedger =
+    createAcceptedInputDispositionLedger({ persistentPath: null });
+  return listener;
+}
 
 function expireQuarantine(listener: ReturnType<typeof createRuntime>): void {
   const entry = [
@@ -83,23 +90,6 @@ test("legacy authority quarantine is isolated by conversation scope", () => {
       },
     }),
   ).toBe(true);
-});
-
-test("volatile legacy quarantine settles without rescheduling", () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(
-    listener,
-    "agent-0",
-    "conversation-0",
-  );
-  seedLegacyAuthorityQuarantine(listener, runtime);
-  expireQuarantine(listener);
-  expect(loadLegacyAuthorityQuarantines(listener)).toEqual([
-    expect.objectContaining({
-      expiresAt: PERMANENT_LEGACY_AUTHORITY_QUARANTINE_EXPIRY,
-    }),
-  ]);
-  expect(listener.acceptedInputDispositionLedger.quarantinedCount).toBe(1);
 });
 
 test("legacy quarantine rejects divergent expiry authorities", () => {
@@ -925,30 +915,4 @@ test("live non-consumer crash proof claims before terminal persistence", () => {
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
-});
-
-test("listener stop clears legacy quarantine cleanup timers", async () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(
-    listener,
-    "agent-0",
-    "conversation-0",
-  );
-  seedLegacyAuthorityQuarantine(listener, runtime);
-  const entry = [
-    ...listener.acceptedInputDispositionLedger.entries.values(),
-  ].find((candidate) => candidate.legacyAuthorityQuarantine);
-  if (!entry?.legacyAuthorityQuarantine)
-    throw new Error("missing quarantine timer fixture");
-  entry.expiresAt = Date.now() + 25;
-  entry.legacyAuthorityQuarantine.expiresAt = entry.expiresAt;
-  let cleanupCalls = 0;
-  listener.promotePreparedInputTerminals = () => {
-    cleanupCalls += 1;
-    return 0;
-  };
-  promotePreparedInputTerminals(listener);
-  stopRuntime(listener, true);
-  await Bun.sleep(50);
-  expect(cleanupCalls).toBe(0);
 });

@@ -2,6 +2,7 @@ import { expect, mock, test } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
 import {
   getOrCreateScopedRuntime,
   restoreDurableQueuedInputs,
@@ -35,52 +36,6 @@ function pendingTeleport(
     interruptedRevision,
   };
 }
-
-test("permanent failed teleport cleanup exhausts exactly and releases all retry state", async () => {
-  const listener = createRuntime();
-  const pending = pendingTeleport(
-    "teleport-permanent",
-    "conversation-cleanup",
-    "revision-permanent",
-  );
-  const record = {
-    revision: "revision-permanent",
-    agentId: pending.agentId,
-    conversationId: pending.conversationId,
-    runId: null,
-    toolCallIds: [],
-    results: [],
-    requestOtid: "request-permanent",
-    workingDirectory: "/project",
-    teleport: {
-      teleportId: pending.teleportId,
-      connectionId: pending.connectionId,
-      activeTurn: false,
-      ready: true,
-    },
-  };
-  let removals = 0;
-  const store = {
-    read: () => record,
-    remove: () => {
-      removals += 1;
-      throw new Error("lock unavailable");
-    },
-  } as never;
-
-  clearAcceptedFailedTeleport(listener, pending, {
-    store,
-    retryDelayMs: 1,
-    maxAttempts: 4,
-  });
-  const deadline = performance.now() + 2_000;
-  while (removals < 4 && performance.now() < deadline) await Bun.sleep(5);
-  expect(removals).toBe(4);
-  await Bun.sleep(50);
-  expect(removals).toBe(4);
-  expect(getFailedTeleportCleanupPendingCount(listener)).toBe(0);
-  expect(record.teleport.teleportId).toBe(pending.teleportId);
-});
 
 test("failed teleport cleanup caps unique pending keys and close cancels its worker", async () => {
   const listener = createRuntime();
@@ -135,7 +90,9 @@ test.each(["throw", "pending-cap"] as const)(
   "%s cleanup cannot leave a continuation successor stale across restart",
   async (failureMode) => {
     const directory = mkdtempSync(join(tmpdir(), "failed-teleport-restart-"));
-    const store = createInterruptedTurnStore(join(directory, "interrupted"));
+    const store = createInterruptedTurnStore(
+      turnRuleDirectory(join(directory, "interrupted")),
+    );
     const dispositionPath = join(directory, "dispositions.json");
     const listener = createRuntime();
     listener.connectionId = "conn-original";
@@ -319,7 +276,7 @@ test.each(["throw", "pending-cap"] as const)(
 
 test("failed teleport cleanup CAS loss never deletes an immediate successor", async () => {
   const directory = mkdtempSync(join(tmpdir(), "failed-teleport-successor-"));
-  const realStore = createInterruptedTurnStore(directory);
+  const realStore = createInterruptedTurnStore(turnRuleDirectory(directory));
   const listener = createRuntime();
   const pending = pendingTeleport("teleport-race", "conversation-race");
   try {

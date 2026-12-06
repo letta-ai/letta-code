@@ -1,32 +1,40 @@
-import { stat } from "node:fs/promises";
 import { dirname, isAbsolute, join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
+import {
+  attachOriginatorIntentLog,
+  detachOriginatorIntentLog,
+} from "@/agent/mcp-originator-authority";
 import { getServerUrl } from "@/backend/api/server-url";
+import { getCronFilePath } from "@/cron/cron-task-data";
+import { isManagedCloudRuntime } from "@/managed-cloud-runtime";
 import { getDiskReserve } from "@/utils/disk-reserve";
 import { releaseReserveOnFull } from "@/utils/disk-reserve-pressure";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { inputDispositionPersistentPath } from "@/websocket/listener/input-disposition-path";
-import { importInputLedger } from "@/websocket/listener/state/input-journal-import";
+import { listenerStartupDeadlineMs } from "@/websocket/listener/startup-deadline";
+import { journalCronLog } from "@/websocket/listener/state/journal-cron";
 import { drainJournalExecutors } from "@/websocket/listener/state/journal-executors";
 import { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
-import { ListenerStateStore } from "@/websocket/listener/state/listener-state-store";
-import { hasCode } from "@/websocket/listener/state/state-files";
+import { createOriginatorIntentLog } from "@/websocket/listener/state/journal-service-logs";
+import { bindTurnJournal } from "@/websocket/listener/state/journal-turn-store";
+import { openListenerNamespace } from "@/websocket/listener/state/legacy-import";
+import {
+  listenerNamespace,
+  pathInfo,
+} from "@/websocket/listener/state/listener-format";
+import {
+  defaultInterruptedTurnDirectory,
+  defaultTurnFinishedDirectory,
+} from "@/websocket/listener/state/turn-directories";
 import type {
   ListenerConnectionState,
   ListenerRuntime,
 } from "@/websocket/listener/types";
+import { journalRequested } from "./journal-requested";
 
+const unbind = new WeakMap<ListenerRuntime, () => void>();
 const opening = new WeakMap<ListenerRuntime, Promise<void>>();
 const closing = new Map<string, Promise<void>>();
-
-async function exists(path: string): Promise<boolean> {
-  try {
-    await stat(path);
-    return true;
-  } catch (error) {
-    if (hasCode(error, "ENOENT")) return false;
-    throw error;
-  }
-}
 
 export function exitOnJournalFailure(
   runtime: ListenerRuntime,
@@ -37,9 +45,39 @@ export function exitOnJournalFailure(
   return process.exit(1);
 }
 
+async function openSelectedLegacyNamespace(
+  runtime: ListenerRuntime,
+  ns: ReturnType<typeof listenerNamespace>,
+  open: () => ReturnType<typeof openListenerNamespace>,
+) {
+  const deadline = performance.now() + listenerStartupDeadlineMs();
+  for (;;) {
+    if (runtime.intentionallyClosed) return;
+    try {
+      if (
+        !(await pathInfo(ns.selector)) &&
+        !(await pathInfo(ns.transition)) &&
+        !(await pathInfo(join(ns.journal, "ready")))
+      )
+        return;
+      return await open();
+    } catch (error) {
+      const remaining = deadline - performance.now();
+      if (
+        remaining <= 0 ||
+        !["EACCES", "EPERM", "EBUSY"].includes(
+          (error as NodeJS.ErrnoException)?.code ?? "",
+        )
+      )
+        throw error;
+      await delay(Math.min(100, remaining));
+    }
+  }
+}
+
 async function initialize(runtime: ListenerRuntime): Promise<void> {
   const ledger = runtime.acceptedInputDispositionLedger;
-  const enabled = process.env.LETTA_LISTENER_STATE_JOURNAL === "1";
+  const requested = journalRequested();
   if (ledger.journal) return;
   let server: string;
   try {
@@ -47,44 +85,52 @@ async function initialize(runtime: ListenerRuntime): Promise<void> {
   } catch {
     server = process.env.LETTA_BASE_URL || "uninitialized";
   }
+  const canonical = inputDispositionPersistentPath(server);
+  const enabled =
+    requested &&
+    (!ledger.explicitStorage || ledger.persistentPath === canonical);
   if (enabled && (!server || server === "uninitialized"))
     throw new Error("Cannot resolve the listener journal server namespace");
-  const path = enabled
-    ? inputDispositionPersistentPath(server)
-    : (ledger.persistentPath ?? inputDispositionPersistentPath(server));
+  const path = ledger.explicitStorage
+    ? (ledger.persistentPath ?? canonical)
+    : canonical;
+  if (!enabled && ledger.explicitStorage && !ledger.persistentPath) return;
+  if (!ledger.explicitStorage && ledger.persistentPath)
+    ledger.persistentPath = canonical;
   const dir = join(dirname(path), "listener-journal");
-  if (!enabled) {
-    if (await exists(join(dir, "ready")))
-      throw new Error(
-        "This namespace requires the listener journal or a verified reverse export",
-      );
-    return;
-  }
+  const configRoot = resolveGlobalConfigDir();
+  if (!enabled && path !== canonical) return;
   const root = process.env.LETTA_CONFIG_DIR;
-  if (!root || !isAbsolute(root))
+  if (enabled && !isManagedCloudRuntime() && (!root || !isAbsolute(root)))
     throw new Error(
       "The opt-in listener journal requires an explicit managed configuration directory",
     );
   if (runtime.intentionallyClosed) return;
-  const predecessor = closing.get(path);
-  ledger.persistentPath = path;
-  if (await exists(path))
-    throw new Error(
-      "Use an offline input export and a separate managed journal root",
-    );
-  await predecessor;
+  await closing.get(path);
   if (runtime.intentionallyClosed) return;
-  const source = process.env.LETTA_LISTENER_STATE_IMPORT;
-  const store = await ListenerStateStore.open({
-    configRoot: resolveGlobalConfigDir(),
-    serverUrl: server,
-    initial: source ? (values) => importInputLedger(source, values) : undefined,
-    io: {
-      releaseReserve: (error) =>
-        releaseReserveOnFull(getDiskReserve(), dir, error),
-      onFatal: (error) => exitOnJournalFailure(runtime, error),
-    },
-  });
+  const open = () =>
+    openListenerNamespace({
+      configRoot,
+      serverUrl: server,
+      enabled,
+      cronPath: getCronFilePath(),
+      explicit: requested,
+      source: process.env.LETTA_LISTENER_STATE_IMPORT,
+      io: {
+        releaseReserve: (error) =>
+          releaseReserveOnFull(getDiskReserve(), dir, error),
+        onFatal: (error) => exitOnJournalFailure(runtime, error),
+      },
+    });
+  const store = enabled
+    ? await open()
+    : await openSelectedLegacyNamespace(
+        runtime,
+        listenerNamespace(configRoot, server),
+        open,
+      );
+  if (!store) return;
+  ledger.persistentPath = path;
   try {
     if (runtime.intentionallyClosed) {
       await store.close();
@@ -92,7 +138,21 @@ async function initialize(runtime: ListenerRuntime): Promise<void> {
     }
     const journal = await JournalInputLedger.attach(store, ledger);
     await journal.retirePriorReservations();
+    const log = createOriginatorIntentLog(store).authority;
+    await attachOriginatorIntentLog(log);
+    runtime.journalCronOccurrences = journalCronLog(store);
+    const release = bindTurnJournal(
+      store,
+      defaultInterruptedTurnDirectory(),
+      defaultTurnFinishedDirectory(),
+    );
+    unbind.set(runtime, () => {
+      release();
+      detachOriginatorIntentLog(log);
+      delete runtime.journalCronOccurrences;
+    });
   } catch (error) {
+    detachOriginatorIntentLog(createOriginatorIntentLog(store).authority);
     delete ledger.journal;
     await store.close();
     throw error;
@@ -104,7 +164,7 @@ export function initializeInputJournal(
 ): Promise<void> | undefined {
   if (
     !runtime.acceptedInputDispositionLedger?.persistentPath &&
-    process.env.LETTA_LISTENER_STATE_JOURNAL !== "1"
+    !journalRequested()
   )
     return;
   let task = opening.get(runtime);
@@ -123,13 +183,17 @@ export function closeInputJournal(runtime: ListenerRuntime): void {
     path = ledger.persistentPath;
   if (
     !path ||
-    (!ledger.journal && process.env.LETTA_LISTENER_STATE_JOURNAL !== "1")
+    (!ledger.journal && (!opening.has(runtime) || !journalRequested()))
   )
     return;
   const done = Promise.allSettled([
     opening.get(runtime),
     drainJournalExecutors(runtime),
-  ]).then(() => ledger.journal?.store.close());
+  ]).then(() => {
+    unbind.get(runtime)?.();
+    unbind.delete(runtime);
+    return ledger.journal?.store.close();
+  });
   closing.set(path, done);
   void done
     .catch((error) => console.error("Closing listener journal failed", error))

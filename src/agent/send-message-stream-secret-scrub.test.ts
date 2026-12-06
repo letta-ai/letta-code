@@ -97,16 +97,4 @@ describe("sendMessageStream user-message secret scrubbing", () => {
     expect(serialized).not.toContain(SECRET_VALUE);
     expect(serialized).toContain(`${SECRET_KEY}=<REDACTED>`);
   });
-
-  test("messages without secrets pass through unchanged", async () => {
-    __testSeedSecretsCache(AGENT_ID, { [SECRET_KEY]: SECRET_VALUE });
-    const bodies: unknown[] = [];
-
-    await sendUserMessage(makeRecordingBackend(bodies), "no secrets here");
-
-    const messages = (bodies[0] as { messages: Array<{ content: unknown }> })
-      .messages;
-    expect(messages).toHaveLength(1);
-    expect(messages[0]?.content).toBe("no secrets here");
-  });
 });

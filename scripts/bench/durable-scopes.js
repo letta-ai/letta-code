@@ -1,6 +1,6 @@
-import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
+import { journalEvidence, stateNamespace } from "./journal-evidence.js";
 
 export class DurableScopes {
   expected = new Map();
@@ -53,21 +53,27 @@ export class DurableScopes {
     );
   }
 
-  async readTurnRecords(root, baseUrl, firstKeys, generation) {
-    const namespace = createHash("sha256")
-      .update(baseUrl)
-      .digest("hex")
-      .slice(0, 24);
+  async readTurnRecords(root, baseUrl, firstKeys, generation, journal = false) {
+    const namespace = stateNamespace(baseUrl);
+    const turns = journal
+      ? await journalEvidence(root, baseUrl, "turns")
+      : null;
     const directory = join(root, "config", "listener-state", namespace);
     const found = [];
     for (const [conversationId, agentId] of this.expected) {
       const connection = this.connections.get(conversationId);
       const key = firstKeys.get(conversationId);
       if (!connection || connection.generation !== generation || !key) continue;
-      const file = `${agentId}_${conversationId}.json`;
+      const rowKey = `agent:${agentId}::conversation:${conversationId}`;
+      const file = turns
+        ? `listener-journal/turns/${rowKey}`
+        : `${agentId}_${conversationId}.json`;
       let record;
       try {
-        record = JSON.parse(await readFile(join(directory, file), "utf8"));
+        record = turns
+          ? turns.get(rowKey)
+          : JSON.parse(await readFile(join(directory, file), "utf8"));
+        if (!record) continue;
       } catch (error) {
         if (error.code === "ENOENT") continue;
         throw error;

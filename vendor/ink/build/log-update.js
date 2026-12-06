@@ -8,11 +8,6 @@ const create = (stream, { showCursor = false } = {}) => {
     let hasHiddenCursor = false;
 
     const renderWithClearedLineEnds = (output) => {
-        // On some terminals, writing to the last column leaves the cursor in a
-        // deferred-wrap state where CSI K (Erase in Line) erases the character
-        // at the final column instead of being a no-op.  Skip the erase for
-        // lines that already fill the terminal width — there is nothing beyond
-        // them to clean up.
         const cols = stream.columns || 80;
         const lines = output.split('\n');
         return lines.map((line) => {
@@ -32,12 +27,8 @@ const create = (stream, { showCursor = false } = {}) => {
             return;
         }
 
-        // Keep existing line-count semantics used by Ink's bundled log-update.
         const nextLineCount = output.split('\n').length;
 
-        // Avoid eraseLines() pre-clear flashes by repainting in place:
-        // move to start of previous frame, rewrite each line while erasing EOL,
-        // then clear any trailing old lines if the frame got shorter.
         if (previousLineCount > 1) {
             stream.write(ansiEscapes.cursorUp(previousLineCount - 1));
         }
@@ -56,8 +47,6 @@ const create = (stream, { showCursor = false } = {}) => {
         previousLineCount = 0;
     };
 
-    // Synchronize internal frame tracking after Ink performs an atomic full
-    // transcript repaint without emitting a second copy of the live output.
     render.sync = (str) => {
         const output = str + '\n';
         previousOutput = output;

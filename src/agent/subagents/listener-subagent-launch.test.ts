@@ -1,12 +1,15 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
 import type { createAgent } from "@/agent/create";
 import type { Backend } from "@/backend";
 import type { EnqueueReceipt } from "@/backend/api/conversation-enqueue";
-import type { createHeadlessEphemeralConversation } from "@/headless-ephemeral-startup";
 import type { launchListenerConversation } from "@/headless-listener-launch";
+import { type Settings, settingsManager } from "@/settings-manager";
+import { setupRuntimeModelCatalogFixture } from "@/test-utils/runtime-model-catalog";
 import { launchSameComputerListenerSubagent } from "./listener-subagent-launch";
 import { shouldLaunchThroughListener } from "./subagent-launcher";
+
+setupRuntimeModelCatalogFixture();
 
 const agentId = "agent-child";
 const conversationId = "conv-child";
@@ -79,92 +82,12 @@ function fixture() {
   return { backend, launch, options };
 }
 
-test("launches an existing conversation with scoped settings and returns the receipt", async () => {
-  const { backend, options, launch } = fixture();
-  expect(await launchSameComputerListenerSubagent(options, launch)).toEqual(
-    receipt,
-  );
-  expect(backend.retrieveConversation).toHaveBeenCalledWith(conversationId);
-  expect(backend.createConversation).not.toHaveBeenCalled();
-  expect(launch).toHaveBeenCalledWith(
-    expect.objectContaining({
-      connectionId: "conn-device",
-      scope: {
-        agent_id: agentId,
-        conversation_id: conversationId,
-        acting_user_id: "user-actor",
-      },
-      cwd: "/workspace/project",
-      mode: "unrestricted",
-      clientMessageId: "message-child",
-      noWait: true,
-      handleProcessSignals: false,
-      settings: expect.objectContaining({
-        tools: ["Read", "TaskStop"],
-        allowed_tools: expect.arrayContaining(["Read(**)"]),
-        max_turns: 4,
-        preload_skills: ["fixture-review"],
-        parent_agent_id: "agent-parent",
-        parent_conversation_id: "conv-parent",
-        agent_role: "subagent",
-        transcript_path: "/tmp/child.jsonl",
-      }),
-    }),
-  );
-});
-
 test("sends a forked preset's allowlist only as execution settings", async () => {
   const { options, launch } = fixture();
   await launchSameComputerListenerSubagent({ ...options, fork: true }, launch);
   const settings = launch.mock.calls[0]?.[0].settings;
   expect(settings?.runtime_allowed_tools).toEqual(["Read"]);
   expect(settings).not.toHaveProperty("tools");
-});
-
-test("creates a conversation when launching an existing agent without a conversation", async () => {
-  const { backend, options, launch } = fixture();
-  expect(
-    await launchSameComputerListenerSubagent(
-      {
-        ...options,
-        existingAgentId: agentId,
-        existingConversationId: undefined,
-      },
-      launch,
-    ),
-  ).toEqual(receipt);
-  expect(backend.createConversation).toHaveBeenCalledWith({
-    agent_id: agentId,
-  });
-});
-
-test.each([
-  { connectionId: undefined },
-  { connectionId: "listener" },
-  { launchProfile: "memory-subagent" },
-  { environment: "other-device" },
-])("leaves %o on the subprocess path", async (overrides) => {
-  const { backend, options, launch } = fixture();
-  expect(
-    await launchSameComputerListenerSubagent(
-      { ...options, ephemeral: true, ...overrides },
-      launch,
-    ),
-  ).toBeNull();
-  expect(backend.retrieveConversation).not.toHaveBeenCalled();
-  expect(launch).not.toHaveBeenCalled();
-});
-
-test("leaves local backend launches on the subprocess path", async () => {
-  const { backend, options, launch } = fixture();
-  backend.capabilities.environmentRouting = false;
-  expect(
-    await launchSameComputerListenerSubagent(
-      { ...options, ephemeral: true },
-      launch,
-    ),
-  ).toBeNull();
-  expect(launch).not.toHaveBeenCalled();
 });
 
 test("creates a fresh agent-backed child with skills disabled for reflection", async () => {
@@ -205,30 +128,19 @@ test("creates a fresh agent-backed child with skills disabled for reflection", a
   );
 });
 
-test("leaves existing detached conversations on the existing path", async () => {
-  const { backend, options, launch } = fixture();
-  backend.retrieveConversation.mockResolvedValue({
-    agent_id: null,
-    id: conversationId,
-    model: "provider/model",
-  } as unknown as Awaited<ReturnType<Backend["retrieveConversation"]>>);
-  expect(await launchSameComputerListenerSubagent(options, launch)).toBeNull();
-  expect(backend.retrieveAgent).not.toHaveBeenCalled();
-  expect(launch).not.toHaveBeenCalled();
-});
-
 test("launches a fresh ephemeral child directly with its detached scope", async () => {
   const { backend, options, launch } = fixture();
   options.env.LETTA_SUBAGENT_REASONING_EFFORT = "xhigh";
+  options.model = "sonnet-4.6";
+  options.systemPromptOverride = "Inspect the fixtures.";
   backend.retrieveConversation.mockResolvedValue({
     id: conversationId,
     agent_id: null,
-    model: "openai/gpt-5.4",
+    model: "anthropic/claude-sonnet-4-6",
   } as unknown as Awaited<ReturnType<Backend["retrieveConversation"]>>);
-  backend.updateConversation.mockImplementation(async () => {
-    expect(launch).not.toHaveBeenCalled();
-    return backend.retrieveConversation(conversationId);
-  });
+  backend.updateConversation.mockRejectedValue(
+    new Error("403: model configuration updates are forbidden"),
+  );
   const detachedReceipt = {
     ...receipt,
     agent_id: null,
@@ -236,41 +148,47 @@ test("launches a fresh ephemeral child directly with its detached scope", async 
   };
   launch.mockResolvedValue({ status: "queued", receipt: detachedReceipt });
   const create = mock<typeof createAgent>();
-  const createEphemeral = mock<typeof createHeadlessEphemeralConversation>(
-    async () => ({
-      agent: { id: conversationId } as AgentState,
-      conversationId,
-      parentAgentId: "agent-parent",
-    }),
+  const settingsMock = spyOn(
+    settingsManager,
+    "getSettingsWithSecureTokens",
+  ).mockResolvedValue({ env: {} } as Settings);
+  const fetchMock = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({ id: conversationId, agent_id: null }),
   );
-  expect(
-    await launchSameComputerListenerSubagent(
-      {
-        ...options,
-        ephemeral: true,
-        existingConversationId: undefined,
+  try {
+    expect(
+      await launchSameComputerListenerSubagent(
+        {
+          ...options,
+          ephemeral: true,
+          existingConversationId: undefined,
+        },
+        launch,
+        create,
+      ),
+    ).toEqual(detachedReceipt);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const [url, request] = fetchMock.mock.calls[0] ?? [];
+    expect(url).toBeInstanceOf(URL);
+    expect((url as URL).pathname).toBe("/v1/conversations/ephemeral");
+    expect(request?.method).toBe("POST");
+    expect(JSON.parse(String(request?.body))).toMatchObject({
+      model: "anthropic/claude-sonnet-4-6",
+      model_settings: {
+        provider_type: "anthropic",
+        effort: "max",
+        max_output_tokens: 128000,
       },
-      launch,
-      create,
-      createEphemeral,
-    ),
-  ).toEqual(detachedReceipt);
+    });
+  } finally {
+    fetchMock.mockRestore();
+    settingsMock.mockRestore();
+  }
   expect(backend.retrieveAgent).not.toHaveBeenCalled();
   expect(backend.updateAgent).not.toHaveBeenCalled();
-  expect(backend.updateConversation).toHaveBeenCalledWith(conversationId, {
-    model_settings: expect.objectContaining({
-      reasoning: expect.objectContaining({ reasoning_effort: "xhigh" }),
-    }),
-  });
+  expect(backend.updateConversation).not.toHaveBeenCalled();
   expect(create).not.toHaveBeenCalled();
   expect(backend.createConversation).not.toHaveBeenCalled();
-  expect(createEphemeral).toHaveBeenCalledWith(
-    expect.objectContaining({
-      backendMode: "api",
-      env: options.env,
-      systemPromptPreset: "explore",
-    }),
-  );
   expect(launch).toHaveBeenCalledWith(
     expect.objectContaining({
       connectionId: "conn-device",
@@ -293,29 +211,4 @@ test("rejects an explicit computer for an ephemeral launch", () => {
       computer: "other-device",
     }),
   ).toThrow("Ephemeral conversations cannot be routed to a Cloud computer");
-});
-
-test("applies reasoning to the child conversation before listener enqueue", async () => {
-  const { backend, options, launch } = fixture();
-  backend.retrieveConversation.mockResolvedValue({
-    id: conversationId,
-    agent_id: agentId,
-    model: "openai/gpt-5.4",
-    model_settings: { provider_type: "openai", reasoning: { summary: "auto" } },
-  } as Awaited<ReturnType<Backend["retrieveConversation"]>>);
-  options.env.LETTA_SUBAGENT_REASONING_EFFORT = "xhigh";
-  backend.updateConversation.mockImplementation(async () => {
-    expect(launch).not.toHaveBeenCalled();
-    return backend.retrieveConversation(conversationId);
-  });
-  expect(await launchSameComputerListenerSubagent(options, launch)).toEqual(
-    receipt,
-  );
-  expect(backend.updateConversation).toHaveBeenCalledWith(conversationId, {
-    model_settings: {
-      provider_type: "openai",
-      reasoning: { summary: "auto", reasoning_effort: "xhigh" },
-    },
-  });
-  expect(backend.updateAgent).not.toHaveBeenCalled();
 });

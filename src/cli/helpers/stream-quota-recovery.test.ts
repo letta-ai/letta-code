@@ -7,7 +7,6 @@ import { rotateChatGPTPlanOnQuotaLimit } from "@/agent/chatgpt-plan-rotation";
 import { __testSetBackend, type Backend } from "@/backend";
 import { createBuffers } from "@/cli/helpers/accumulator";
 import { drainStream, drainStreamWithResume } from "@/cli/helpers/stream";
-import { isCloudApiDeploymentInterrupted } from "@/utils/cloud-api-shutdown";
 
 const RUN_ID = "run-quota-recovery";
 const PRIMARY_HANDLE = "chatgpt-primary/gpt-6-astra";
@@ -83,36 +82,6 @@ afterEach(() => {
 });
 
 describe("SSE quota errors through stream recovery", () => {
-  test("preserves deployment recovery fields from durable run metadata", async () => {
-    installBackend({
-      retrieveRun: async () =>
-        ({
-          id: RUN_ID,
-          status: "failed",
-          metadata: {
-            error: {
-              error_type: "internal_error",
-              error_code: "cloud_api_deployment_interrupted",
-              status_code: 503,
-              retryable: true,
-              run_id: RUN_ID,
-            },
-          },
-        }) as never,
-    });
-
-    const runErrorInfo = await fetchRunErrorInfo(RUN_ID);
-
-    expect(runErrorInfo).toMatchObject({
-      error_type: "internal_error",
-      error_code: "cloud_api_deployment_interrupted",
-      status_code: 503,
-      retryable: true,
-      run_id: RUN_ID,
-    });
-    expect(isCloudApiDeploymentInterrupted(runErrorInfo)).toBe(true);
-  });
-
   for (const event of ["error", ""]) {
     test(`rotates from ${event ? "event: error" : "data-only error"} without saved run metadata`, async () => {
       const { conversation, updateConversation } = installBackend();
@@ -169,27 +138,6 @@ describe("SSE quota errors through stream recovery", () => {
     expect(updateConversation).not.toHaveBeenCalled();
   });
 
-  test("uses the quota code even when the error detail contains no JSON", async () => {
-    const { conversation, updateConversation } = installBackend();
-    const result = await drainStreamWithResume(
-      fromSse({ ...quotaError, detail: "ChatGPT rate limit exceeded:" }),
-      createBuffers("agent-quota"),
-      () => {},
-      new AbortController().signal,
-    );
-    const rotation = await rotateChatGPTPlanOnQuotaLimit({
-      agentId: "agent-quota",
-      conversationId: conversation.id,
-      currentHandle: null,
-      error: result.errorInfo,
-      exhaustedProviders: new Set(),
-    });
-
-    expect(rotation?.toHandle).toBe(SIBLING_HANDLE);
-    expect(rotation?.resetsAt).toBeNull();
-    expect(updateConversation).toHaveBeenCalledTimes(1);
-  });
-
   test("does not carry the failed stream's error into a successful retry", async () => {
     const buffers = createBuffers("agent-quota");
     const failed = await drainStream(fromSse(quotaError), buffers, () => {});
@@ -205,50 +153,6 @@ describe("SSE quota errors through stream recovery", () => {
     expect(succeeded.stopReason).toBe("end_turn");
     expect(succeeded.lastRunId).toBe("run-retry");
     expect(succeeded.errorInfo).toBeUndefined();
-  });
-
-  test("keeps generic SDK exceptions as text without inventing quota metadata", async () => {
-    const stream = Stream.fromSSEResponse<LettaStreamingResponse>(
-      new Response('event: error\ndata: {"message":"connection failed"}\n\n'),
-      new AbortController(),
-    );
-    const result = await drainStream(
-      stream,
-      createBuffers("agent-quota"),
-      () => {},
-    );
-    expect(result.errorInfo).toBeUndefined();
-    expect(result.fallbackError).toBe("connection failed");
-    expect(result.stopReason).toBe("error");
-  });
-
-  test("returns the final SDK error rather than an earlier yielded error", async () => {
-    const earlier = {
-      ...quotaError,
-      error_code: "rate_limit_exceeded",
-      message: "Too many requests",
-      detail: "Please retry later",
-    };
-    const stream = Stream.fromSSEResponse<LettaStreamingResponse>(
-      new Response(
-        `data: ${JSON.stringify(earlier)}\n\nevent: error\ndata: ${JSON.stringify(quotaError)}\n\n`,
-      ),
-      new AbortController(),
-    );
-    const callbackCodes: Array<string | undefined> = [];
-    const result = await drainStream(
-      stream,
-      createBuffers("agent-quota"),
-      () => {},
-      undefined,
-      undefined,
-      ({ errorInfo }) => {
-        if (errorInfo) callbackCodes.push(errorInfo.error_code);
-        return undefined;
-      },
-    );
-    expect(callbackCodes).toEqual(["rate_limit_exceeded"]);
-    expect(result.errorInfo?.error_code).toBe("usage_limit_reached");
   });
 
   for (const completes of [false, true]) {

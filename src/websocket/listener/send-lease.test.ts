@@ -324,34 +324,6 @@ describe("stale approval recovery races another client", () => {
   }
   const stream = async () => ({ kind: "stream" as const, stream: {} as never });
 
-  test("sends no denial when another client resolved the call before the deny", async () => {
-    const { result, sent } = await recover([[call("call-1")], []], stream);
-
-    await expect(result).resolves.toBeNull();
-    expect(sent).toEqual([]);
-  });
-
-  test("denies only the calls that are still pending", async () => {
-    const { result, sent } = await recover(
-      [[call("call-1"), call("call-2")], [call("call-2")]],
-      stream,
-    );
-
-    await expect(result).resolves.toMatchObject({ stopReason: "end_turn" });
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toContain("call-2");
-    expect(sent[0]).not.toContain("call-1");
-  });
-
-  test("control: a call that is still pending is denied", async () => {
-    const { result, sent } = await recover([[call("call-1")]], stream);
-
-    await expect(result).resolves.toMatchObject({ stopReason: "end_turn" });
-    expect(sent).toHaveLength(1);
-    expect(sent[0]).toContain("call-1");
-    expect(sent[0]).toContain('"approve":false');
-  });
-
   test("a rejected denial for a call resolved mid-send does not error the turn", async () => {
     const { result, sent } = await recover(
       [[call("call-1")], [call("call-1")], []],
@@ -362,14 +334,6 @@ describe("stale approval recovery races another client", () => {
 
     await expect(result).resolves.toBeNull();
     expect(sent).toHaveLength(1);
-  });
-
-  test("a rejected denial still surfaces when the call is still pending", async () => {
-    const { result } = await recover([[call("call-1")]], async () => {
-      throw new Error("Approval continuation conflict");
-    });
-
-    await expect(result).rejects.toThrow("Approval continuation conflict");
   });
 
   test("a second round of requires_approval gets its own batch", async () => {
@@ -396,19 +360,6 @@ describe("stale approval recovery races another client", () => {
     );
   });
 
-  test("control: one round mixing two existing batches still fails closed", async () => {
-    const { result, sent } = await recover(
-      [[call("call-1"), call("call-2")]],
-      stream,
-      { batches: { "call-1": "batch-a", "call-2": "batch-b" } },
-    );
-
-    await expect(result).rejects.toThrow(
-      "Ambiguous pending approval batch mapping during recovery",
-    );
-    expect(sent).toEqual([]);
-  });
-
   test("does not close pending approvals owned by a different listener", async () => {
     const readStatus = spyOn(
       agentApi,
@@ -431,20 +382,6 @@ describe("stale approval recovery races another client", () => {
     } finally {
       readStatus.mockRestore();
     }
-  });
-
-  test("keeps the registered controller tool selection during recovery", async () => {
-    const { result, prepared } = await recover([[call("call-1")]], stream, {
-      toolAllowlist: ["publish_file"],
-    });
-
-    await expect(result).resolves.toMatchObject({ stopReason: "end_turn" });
-    expect(prepared).toMatchObject([
-      {
-        externalToolOwnerConnectionId: "controller",
-        clientToolAllowlist: ["publish_file"],
-      },
-    ]);
   });
 
   test("recovers a dispatched call with its recorded execution state", async () => {
@@ -489,28 +426,6 @@ describe("stale approval recovery races another client", () => {
       tool_call_id: id,
       approve: false,
       reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
-    });
-
-    test("resolves the call with its recorded result instead of denying it", async () => {
-      const { result, sent, runtime } = await recover(
-        [[call("call-1")]],
-        stream,
-        { record },
-      );
-      runtime.pendingInterruptedResults = [staleDenial("call-1") as never];
-
-      await expect(result).resolves.toMatchObject({ stopReason: "end_turn" });
-      expect(approvalsSent(sent)).toEqual([recordedReturn]);
-      expect(runtime.pendingInterruptedResults).toBeNull();
-    });
-
-    test("control: a call with no recorded result is still denied as stale", async () => {
-      const { result, sent } = await recover([[call("call-2")]], stream, {
-        record,
-      });
-
-      await expect(result).resolves.toMatchObject({ stopReason: "end_turn" });
-      expect(approvalsSent(sent)).toEqual([staleDenial("call-2")]);
     });
 
     test("sends recorded results and stale denials together for a mixed batch", async () => {

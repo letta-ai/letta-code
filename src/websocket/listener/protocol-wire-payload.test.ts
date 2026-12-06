@@ -1,10 +1,15 @@
-import { expect, jest, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setImmediate as nextTurn } from "node:timers/promises";
 import type WebSocket from "ws";
+import {
+  settleTurnOutput,
+  turnRuleDirectory,
+} from "@/test-utils/listener-journal";
+import { handleQueueCommand } from "./commands/queue";
 import {
   closeListenerConnection,
   markListenerConnectionInitialized,
@@ -14,14 +19,14 @@ import {
   TO_SUBSCRIBERS,
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import { enqueueInboundUserMessage } from "./inbound-queue";
 import { getParsedRuntimeScope } from "./inbound-runtime-scope";
-import { createAcceptedInputDispositionLedger } from "./input-disposition";
+import {
+  createAcceptedInputDispositionLedger,
+  rememberInputDisposition,
+} from "./input-disposition";
 import { createRuntime } from "./lifecycle";
 import { createListenerMessageHandler } from "./message-router";
-import {
-  awaitOrderedOutboundDeliveries,
-  type OutboundMessageDelivery,
-} from "./outbound-delivery";
 import {
   enqueueOutboundFrame,
   getOutboundQueueStats,
@@ -33,6 +38,8 @@ import {
 } from "./protocol-outbound";
 import { getActiveRuntime, setActiveRuntime } from "./runtime";
 import { safeSocketSend } from "./socket-send";
+import { JournalInputLedger } from "./state/journal-input-ledger";
+import { ListenerStateStore } from "./state/listener-state-store";
 import {
   acknowledgeTurnFinished,
   createTurnFinishedStore,
@@ -114,12 +121,83 @@ function socketPair(split: boolean, listener = createRuntime()) {
   };
 }
 
+test("backpressure cannot deliver a committed queue removal after lease release", async () => {
+  const directory = mkdtempSync(join(tmpdir(), "listener-wire-lease-"));
+  const state = await ListenerStateStore.open({
+    configRoot: directory,
+    serverUrl: "fixture",
+  });
+  const { listener, control, controlWriter, owner, events } = socketPair(false);
+  listener.socket = control;
+  try {
+    const ledger = createAcceptedInputDispositionLedger({
+      persistentPath: join(directory, "inputs.json"),
+    });
+    listener.acceptedInputDispositionLedger = ledger;
+    await JournalInputLedger.attach(state, ledger);
+    const identity = { domain: "input" as const, id: "to-remove" };
+    const incoming = {
+      type: "message" as const,
+      agentId: scope.agent_id,
+      conversationId: scope.conversation_id,
+      messages: [
+        {
+          role: "user" as const,
+          content: "queued",
+          client_message_id: identity.id,
+        },
+      ],
+    };
+    expect(
+      rememberInputDisposition(owner, identity, "queued", { incoming }),
+    ).toBe(true);
+    expect(enqueueInboundUserMessage(owner, incoming)).toBe(true);
+    const [item] = owner.queueRuntime.peek();
+    if (!item) throw new Error("Missing queued input");
+    await state.durable(state.scopeTicket(owner.key));
+    await nextTurn();
+    events.length = 0;
+    controlWriter.bufferedAmount =
+      OUTBOUND_QUEUE_LIMITS.HIGH_WATERMARK_BUFFERED_BYTES;
+    await handleQueueCommand(
+      {
+        type: "remove_queue_item",
+        runtime: scope,
+        item_id: item.id,
+        request_id: "remove",
+      },
+      {
+        listener,
+        socket: control,
+        opts: options,
+        processQueuedTurn: async () => {},
+        getOrCreateScopedRuntime,
+        safeSocketSend,
+      },
+    );
+    expect([...state.scope("inputs", owner.key)]).toHaveLength(0);
+    expect(getOutboundQueueStats(control).queuedFrames).toBeGreaterThanOrEqual(
+      2,
+    );
+    expect(events).toBeEmpty();
+    await state.close();
+    controlWriter.bufferedAmount = 0;
+    safeSocketSend(control, { type: "ping" }, "ping", "ping");
+    expect(events.map((event) => event.type)).toEqual(["ping"]);
+    expect(getOutboundQueueStats(control).queuedFrames).toBe(0);
+  } finally {
+    closeListenerConnection(listener, id);
+    await state.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
 test.each([false, true])(
   "gated delivery preserves claims and sequence across physical writers (split=%s)",
   async (split) => {
     const directory = mkdtempSync(join(tmpdir(), "listener-wire-"));
     const { listener, control, owner, events } = socketPair(split);
-    const store = createTurnFinishedStore(directory);
+    const store = createTurnFinishedStore(turnRuleDirectory(directory));
     let release!: () => void;
     const ready = new Promise<void>((r) => {
       release = r;
@@ -168,12 +246,15 @@ test.each([false, true])(
       const before = store.read(scope.agent_id, scope.conversation_id)
         ?.terminals[0];
       expect(before).toBeDefined();
-      expect(before?.claim).toBeUndefined();
+      if (listener.acceptedInputDispositionLedger.journal)
+        expect(before?.claim?.connectionId).toBe(id);
+      else expect(before?.claim).toBeUndefined();
       expect(events.map(({ type, event_seq }) => [type, event_seq])).toEqual([
         ["stream_delta", 1],
       ]);
       release();
       expect(await head.receipts[0]?.settlement).toBe("sent");
+      await settleTurnOutput(owner);
       expect(events.map(({ type, event_seq }) => [type, event_seq])).toEqual([
         ["stream_delta", 1],
         ["stream_delta", 2],
@@ -308,7 +389,7 @@ test.each([false, true])(
 
 test("a definite socket drop releases the terminal claim and concurrent replays hand each key off once", async () => {
   const directory = mkdtempSync(join(tmpdir(), "listener-wire-"));
-  const store = createTurnFinishedStore(directory);
+  const store = createTurnFinishedStore(turnRuleDirectory(directory));
   const first = socketPair(true);
   const { listener, owner } = first;
   const terminal = (turnId: string) => ({
@@ -332,6 +413,7 @@ test("a definite socket drop releases the terminal claim and concurrent replays 
       TO_SUBSCRIBERS,
       store,
     );
+    await settleTurnOutput(owner);
     expect(claimAtWrite).toBe(id);
     expect(first.events).toHaveLength(0);
     await new Promise<void>((resolve) => setImmediate(resolve));
@@ -355,6 +437,7 @@ test("a definite socket drop releases the terminal claim and concurrent replays 
       Promise.resolve().then(replay),
     ]);
     expect(getOutboundQueueStats(replacement.control).queuedFrames).toBe(2);
+    await settleTurnOutput(owner);
     replacement.controlWriter.bufferedAmount = 0;
     safeSocketSend(replacement.control, { type: "ping" }, "ping", "ping");
     expect(
@@ -374,64 +457,6 @@ test("a definite socket drop releases the terminal claim and concurrent replays 
     rmSync(directory, { recursive: true, force: true });
   }
 });
-
-test.each([false, true])(
-  "freeing one of eight gated scopes immediately wakes the ninth scope (split=%s)",
-  async (split) => {
-    const { listener, control, stream, events } = socketPair(split);
-    const { SCOPE_BYTES, CONTROL_RESERVE, FAILURE_RESERVE } =
-      OUTBOUND_QUEUE_LIMITS;
-    const gate = Promise.withResolvers<void>();
-    const frame = {
-      typeLabel: "data",
-      frameClass: "critical" as const,
-      bytes: SCOPE_BYTES,
-      build: () => ({ payload: '{"type":"data"}', perfKey: "data" }),
-    };
-    jest.useFakeTimers();
-    try {
-      const held = Array.from({ length: 8 }, (_, i) =>
-        enqueueOutboundFrame(stream ?? control, {
-          ...frame,
-          scope: `held-${i}`,
-          bytes:
-            i === 7
-              ? SCOPE_BYTES - CONTROL_RESERVE - FAILURE_RESERVE
-              : SCOPE_BYTES,
-          ready: gate.promise,
-        }),
-      );
-      expect(held.every((receipt) => receipt.accepted)).toBe(true);
-      const ninth = { ...frame, scope: "waiting" };
-      function send(): OutboundMessageDelivery {
-        return {
-          receipts: [
-            { ...enqueueOutboundFrame(control, ninth), connectionId: id },
-          ],
-          replayTo: send,
-        };
-      }
-      const first = send();
-      expect(await first.receipts[0]?.settlement).toBe("dropped");
-      const work = awaitOrderedOutboundDeliveries({
-        deliveries: [first],
-        getOwnerId: () => id,
-        shouldInterrupt: () => false,
-      });
-      await nextTurn();
-      jest.advanceTimersByTime(4999);
-      expect(events).toBeEmpty();
-      held[0]?.cancel();
-      await nextTurn();
-      expect(events).toHaveLength(1);
-      expect(await work).toBe("sent");
-    } finally {
-      closeListenerConnection(listener, id);
-      gate.resolve();
-      jest.useRealTimers();
-    }
-  },
-);
 
 test.each([false, true])(
   "queued data, control and failure reserves share a 32 MiB connection budget (split=%s)",
@@ -506,7 +531,7 @@ test("withholding a terminal ACK leaves healthy input_accepted p99 unchanged on 
     const { listener, control, controlWriter, owner, events } =
       socketPair(false);
     const directory = mkdtempSync(join(tmpdir(), "listener-latency-"));
-    const store = createTurnFinishedStore(directory);
+    const store = createTurnFinishedStore(turnRuleDirectory(directory));
     const previous = getActiveRuntime();
     const requests = new Map<string, number>();
     const latencies: number[] = [];

@@ -430,6 +430,7 @@ export class TuiApp {
     this.draft("");
     await this.session.send(intent.text, intent.content);
     const after = this.session.snapshot();
+    if (after.exitMessage) return this.exit();
     const failed = after.error !== undefined && after.error !== state.error;
     if (
       ((after.status !== "online" && !intent.text.startsWith("/")) || failed) &&
@@ -448,7 +449,6 @@ export class TuiApp {
         this.dialogs.delete(name);
       }
       if (key === undefined) continue;
-      // A new target picker needs a connected session to load its first page.
       if (name === "picker" && !cached && state.status !== "online") continue;
       if (!this.dialogs.has(name))
         this.dialogs.set(name, [key, make(this.host, state)]);

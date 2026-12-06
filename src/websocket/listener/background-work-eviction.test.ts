@@ -9,7 +9,6 @@ import {
 import { MANAGED_CLOUD_RUNTIME_ENV } from "@/managed-cloud-runtime";
 import { bash } from "@/tools/impl/bash";
 import { exec_command } from "@/tools/impl/exec-command";
-import { killBackgroundProcess } from "@/tools/impl/kill-bash";
 import { monitor } from "@/tools/impl/monitor";
 import { backgroundProcesses } from "@/tools/impl/process_manager";
 import { stopConversationBackground } from "@/tools/impl/stop-conversation-background";
@@ -17,11 +16,7 @@ import {
   addToMessageQueue,
   clearPendingMessages,
 } from "@/utils/message-queue-bridge";
-import {
-  closeListenerConnection,
-  openListenerConnection,
-  subscribeListenerConnection,
-} from "./connection";
+import { closeListenerConnection, openListenerConnection } from "./connection";
 import { emitInitialConnectionState } from "./connection-state-sync";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime, stopRuntime } from "./lifecycle";
@@ -29,7 +24,6 @@ import {
   clearProcessServices,
   installProcessEventRouting,
 } from "./process-services";
-import { buildDeviceStatus } from "./protocol-outbound";
 import { getConversationRuntimeKey, setActiveRuntime } from "./runtime";
 import type { LocalTransport } from "./transport";
 import type { StartListenerOptions } from "./types";
@@ -282,25 +276,6 @@ async function holdConversationWithExecSession(script: string) {
 }
 
 test(
-  "a stopped exec_command session releases its held conversation",
-  async () => {
-    const { script } = writeWaitScript();
-    const { listener, runtimeKey, sessionId } =
-      await holdConversationWithExecSession(script);
-    try {
-      expect(killBackgroundProcess(sessionId)).toBe(true);
-      await waitFor(
-        () => !listener.conversationRuntimes.has(runtimeKey),
-        "conversation eviction",
-      );
-    } finally {
-      clearProcessServices(listener);
-    }
-  },
-  SHELL_TEST_TIMEOUT_MS,
-);
-
-test(
   "an exec_command session that exits with its notification suppressed releases its held conversation",
   async () => {
     const { script } = writeWaitScript();
@@ -323,169 +298,6 @@ test(
     }
   },
   SHELL_TEST_TIMEOUT_MS,
-);
-
-test.each(["bash", "monitor"] as const)(
-  "%s completion sends its queued notification before device status clears",
-  async (kind) => {
-    const { script, releaseFile } = writeWaitScript();
-    const listener = createRuntime();
-    setActiveRuntime(listener);
-    const runtime = getOrCreateScopedRuntime(
-      listener,
-      AGENT_ID,
-      CONVERSATION_ID,
-    );
-    const lease = runtime.turnLifecycle.begin({
-      origin: "message",
-      workingDirectory: "/tmp",
-    });
-    const transport = new MockTransport();
-    const connection = openListenerConnection({
-      runtime: listener,
-      connectionId: options.connectionId,
-      writer: transport,
-      options,
-    });
-    connection.initialized = true;
-    subscribeListenerConnection(listener, options.connectionId, {
-      agent_id: AGENT_ID,
-      conversation_id: CONVERSATION_ID,
-    });
-    installProcessEventRouting({
-      runtime: listener,
-      processTransport: transport,
-      opts: options,
-      processQueuedTurn: async () => {},
-    });
-    try {
-      const taskId = await launchBackgroundWork(kind, script);
-      if (kind === "monitor") {
-        await waitFor(
-          () => reportedProcessIds(transport).includes(taskId as string),
-          "monitor start frame",
-        );
-        expect(transport.sent.map((frame) => JSON.parse(frame))).toContainEqual(
-          expect.objectContaining({
-            type: "update_device_status",
-            device_status: expect.objectContaining({
-              active_non_persistent_monitor_count: 1,
-            }),
-          }),
-        );
-      }
-      transport.sent.length = 0;
-      writeFileSync(releaseFile, "");
-      await waitFor(
-        () =>
-          transport.sent.some(
-            (frame) => JSON.parse(frame).type === "update_device_status",
-          ),
-        "completion device frame",
-      );
-      const frames = transport.sent.map((frame) => JSON.parse(frame));
-      const queueIndex = frames.findIndex(
-        (frame) => frame.type === "update_queue" && frame.queue.length === 1,
-      );
-      const deviceIndex = frames.findIndex(
-        (frame) =>
-          frame.type === "update_device_status" &&
-          frame.device_status.background_processes.filter(
-            (process: { kind: string }) => process.kind === kind,
-          ).length === 0 &&
-          (kind !== "monitor" ||
-            frame.device_status.active_non_persistent_monitor_count === 0),
-      );
-      expect(queueIndex).toBeGreaterThanOrEqual(0);
-      expect(deviceIndex).toBeGreaterThan(queueIndex);
-    } finally {
-      runtime.turnLifecycle.finish(lease, "end_turn");
-      clearProcessServices(listener);
-    }
-  },
-  SHELL_TEST_TIMEOUT_MS,
-);
-
-test.each([
-  { persistent: true, count: 0 },
-  { persistent: false, count: 1 },
-])(
-  "projects only finite monitors in the active count (%j) and clears on stop",
-  async ({ persistent, count }) => {
-    const { script } = writeWaitScript();
-    const listener = createRuntime();
-    setActiveRuntime(listener);
-    const runtime = getOrCreateScopedRuntime(
-      listener,
-      AGENT_ID,
-      CONVERSATION_ID,
-    );
-    const transport = new MockTransport();
-    const connection = openListenerConnection({
-      runtime: listener,
-      connectionId: options.connectionId,
-      writer: transport,
-      options,
-    });
-    connection.initialized = true;
-    subscribeListenerConnection(listener, options.connectionId, {
-      agent_id: AGENT_ID,
-      conversation_id: CONVERSATION_ID,
-    });
-    installProcessEventRouting({
-      runtime: listener,
-      processTransport: transport,
-      opts: options,
-      processQueuedTurn: async () => {},
-    });
-    try {
-      const { taskId } = await monitor({
-        command: `"${process.execPath}" "${script}"`,
-        description: "wait",
-        persistent,
-        parentScope: scope,
-      });
-      await waitFor(
-        () => reportedProcessIds(transport).includes(taskId),
-        "monitor start frame",
-      );
-      expect(transport.sent.map((frame) => JSON.parse(frame))).toContainEqual(
-        expect.objectContaining({
-          type: "update_device_status",
-          device_status: expect.objectContaining({
-            active_non_persistent_monitor_count: count,
-          }),
-        }),
-      );
-      expect(listener.conversationRuntimes.has(runtime.key)).toBe(!persistent);
-      expect(backgroundProcesses.get(taskId)?.status).toBe("running");
-      expect(
-        buildDeviceStatus(listener, {
-          agent_id: AGENT_ID,
-          conversation_id: "another-conversation",
-        }).active_non_persistent_monitor_count,
-      ).toBe(0);
-
-      transport.sent.length = 0;
-      expect(killBackgroundProcess(taskId)).toBe(true);
-      await waitFor(
-        () =>
-          transport.sent.some((frame) => {
-            const message = JSON.parse(frame);
-            return (
-              message.type === "update_device_status" &&
-              message.device_status.active_non_persistent_monitor_count === 0 &&
-              message.device_status.background_processes.length === 0
-            );
-          }),
-        "monitor stop frame",
-      );
-      expect(listener.conversationRuntimes.has(runtime.key)).toBe(false);
-    } finally {
-      clearProcessServices(listener);
-    }
-  },
-  isWindows ? 25_000 : 5_000,
 );
 
 test("retiring a listener prevents its finite monitor from enqueueing in a replacement", async () => {

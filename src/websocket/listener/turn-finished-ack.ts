@@ -1,3 +1,4 @@
+import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import type { ListenerTransport } from "./transport";
 import {
@@ -19,7 +20,8 @@ export function handleTurnFinishedAck(
     acknowledge: typeof acknowledgeTurnFinished;
     replay: typeof replayPendingTurnFinishedToConnection;
   }> = {},
-): void {
+): void | Promise<void> {
+  const owner = runtime.connections?.get(connectionId);
   const acknowledged = (dependencies.acknowledge ?? acknowledgeTurnFinished)({
     agentId: parsed.runtime.agent_id,
     conversationId: parsed.runtime.conversation_id,
@@ -27,14 +29,32 @@ export function handleTurnFinishedAck(
     idempotencyKey: parsed.idempotency_key,
     consumerId: parsed.consumer_id,
   });
-  if (!acknowledged || !runtime.promotePreparedInputTerminals?.()) return;
-  (dependencies.replay ?? replayPendingTurnFinishedToConnection)(
-    socket,
-    getOrCreateScopedRuntime(
-      runtime,
-      parsed.runtime.agent_id,
-      parsed.runtime.conversation_id,
-    ),
-    connectionId,
-  );
+  if (!acknowledged) return;
+  const scope = {
+    agentId: parsed.runtime.agent_id,
+    conversationId: parsed.runtime.conversation_id,
+  };
+  const journal = runtime.acceptedInputDispositionLedger?.journal;
+  const gate = pendingTurnCommit(journal?.store, scope);
+  function replay() {
+    if (
+      runtime.intentionallyClosed ||
+      runtime.connections?.get(connectionId) !== owner ||
+      owner?.cancellation.signal.aborted
+    )
+      return;
+    const promoted = runtime.promotePreparedInputTerminals?.(scope);
+    if (!journal && !promoted) return;
+    (dependencies.replay ?? replayPendingTurnFinishedToConnection)(
+      socket,
+      getOrCreateScopedRuntime(
+        runtime,
+        parsed.runtime.agent_id,
+        parsed.runtime.conversation_id,
+      ),
+      connectionId,
+    );
+  }
+  if (gate) return gate.then(replay);
+  replay();
 }

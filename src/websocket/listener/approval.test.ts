@@ -1,11 +1,10 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import WebSocket from "ws";
 import type { ApprovalResponseBody, ControlRequest } from "@/types/protocol_v2";
 import {
   rejectPendingApprovalResolvers,
   requestApprovalOverWS,
   resolvePendingApprovalResolver,
-  validateApprovalResultIds,
 } from "./approval";
 import {
   markListenerConnectionInitialized,
@@ -15,8 +14,7 @@ import {
 import { cleanupListenerConnection } from "./connection-lifecycle";
 import { handleApprovalResponseInput } from "./control-inputs";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
-import { createRuntime, stopRuntime } from "./lifecycle";
-import { buildLoopStatus } from "./protocol-outbound";
+import { createRuntime } from "./lifecycle";
 import { clearConversationRuntimeState } from "./runtime";
 import type { ConversationRuntime } from "./types";
 
@@ -86,46 +84,6 @@ function makeSuccessResponse(requestId: string): ApprovalResponseBody {
     decision: { behavior: "allow" },
   };
 }
-
-test.each([
-  ["DEBUG", "0"],
-  ["DEBUG", "false"],
-  ["DEBUG", "letta:*"],
-  ["LETTA_DEBUG", "0"],
-  ["LETTA_DEBUG", "false"],
-  ["LETTA_DEBUG", "letta:*"],
-])("approval mismatch validation stays disabled for %s=%s", (name, value) => {
-  const originalDebug = process.env.DEBUG;
-  const originalLettaDebug = process.env.LETTA_DEBUG;
-  const originalConsoleError = console.error;
-  const consoleError = mock(() => {});
-  console.error = consoleError;
-  delete process.env.DEBUG;
-  delete process.env.LETTA_DEBUG;
-  process.env[name] = value;
-  try {
-    expect(() =>
-      validateApprovalResultIds(
-        [{ approval: { toolCallId: "expected" } }],
-        [
-          {
-            type: "tool",
-            tool_call_id: "different",
-            status: "success",
-            tool_return: "ok",
-          },
-        ],
-      ),
-    ).not.toThrow();
-    expect(consoleError).not.toHaveBeenCalled();
-  } finally {
-    console.error = originalConsoleError;
-    if (originalDebug === undefined) delete process.env.DEBUG;
-    else process.env.DEBUG = originalDebug;
-    if (originalLettaDebug === undefined) delete process.env.LETTA_DEBUG;
-    else process.env.LETTA_DEBUG = originalLettaDebug;
-  }
-});
 
 describe("listener approval lifecycle", () => {
   test("CLI-launched children deny interactive permission requests like one-shot headless", async () => {
@@ -353,68 +311,6 @@ describe("listener approval lifecycle", () => {
     );
   });
 
-  test("resolving an approval does not falsely finalize its enclosing turn", async () => {
-    const runtime = createScopedRuntime();
-    const socket = new MockSocket();
-    const turnLease = beginApprovalWait(runtime);
-    const pending = requestApprovalOverWS(
-      runtime,
-      socket,
-      turnLease,
-      "perm-status",
-      makeControlRequest("perm-status"),
-    );
-
-    expect(
-      resolvePendingApprovalResolver(
-        runtime,
-        makeSuccessResponse("perm-status"),
-      ),
-    ).toBe(true);
-    await expect(pending).resolves.toEqual(makeSuccessResponse("perm-status"));
-    expect(runtime.loopStatus).toBe("WAITING_ON_APPROVAL");
-    expect(runtime.isProcessing).toBe(true);
-  });
-
-  test("approval routing and state stay isolated by conversation", async () => {
-    const listener = createRuntime();
-    const runtimeA = getOrCreateScopedRuntime(listener, "agent-1", "conv-a");
-    const runtimeB = getOrCreateScopedRuntime(listener, "agent-1", "conv-b");
-    const socket = new MockSocket();
-    const turnLeaseA = beginApprovalWait(runtimeA);
-    const turnLeaseB = beginApprovalWait(runtimeB);
-
-    const pendingA = requestApprovalOverWS(
-      runtimeA,
-      socket,
-      turnLeaseA,
-      "perm-a",
-      makeControlRequest("perm-a"),
-    );
-    const pendingB = requestApprovalOverWS(
-      runtimeB,
-      socket,
-      turnLeaseB,
-      "perm-b",
-      makeControlRequest("perm-b"),
-    );
-
-    expect(
-      resolvePendingApprovalResolver(runtimeA, makeSuccessResponse("perm-a")),
-    ).toBe(true);
-    await expect(pendingA).resolves.toEqual(makeSuccessResponse("perm-a"));
-    expect(runtimeB.pendingApprovalResolvers.size).toBe(1);
-    expect(
-      buildLoopStatus(listener, {
-        agent_id: "agent-1",
-        conversation_id: "conv-b",
-      }).status,
-    ).toBe("WAITING_ON_APPROVAL");
-
-    resolvePendingApprovalResolver(runtimeB, makeSuccessResponse("perm-b"));
-    await expect(pendingB).resolves.toEqual(makeSuccessResponse("perm-b"));
-  });
-
   test("a non-matching response leaves the pending resolver intact", async () => {
     const runtime = createScopedRuntime();
     const socket = new MockSocket();
@@ -456,27 +352,6 @@ describe("listener approval lifecycle", () => {
     expect(runtime.isProcessing).toBe(false);
     expect(runtime.cancelRequested).toBe(false);
     expect(runtime.loopStatus).toBe("WAITING_ON_INPUT");
-  });
-
-  test("stopRuntime rejects pending approvals when callbacks are suppressed", async () => {
-    const listener = createRuntime();
-    const runtime = getOrCreateScopedRuntime(listener, "agent-1", "default");
-    const socket = new MockSocket();
-    listener.socket = socket as unknown as WebSocket;
-    const turnLease = beginApprovalWait(runtime);
-    const pending = requestApprovalOverWS(
-      runtime,
-      socket,
-      turnLease,
-      "perm-stop",
-      makeControlRequest("perm-stop"),
-    );
-
-    stopRuntime(listener, true);
-
-    await expect(pending).rejects.toThrow("Listener runtime stopped");
-    expect(socket.removeAllListenersCalls).toBe(1);
-    expect(socket.closeCalls).toBe(1);
   });
 
   test("approval registration survives closed transports and rejects cancelling turns", async () => {

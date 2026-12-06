@@ -7,11 +7,18 @@
     },
     "prompt": {
       "type": "string",
-      "description": "State the goal, how to verify completion, and the paths, links, or IDs to read."
+      "description": "Specify the task to complete. Provide context from your memory, and specify any required paths, links, and IDs to read."
     },
     "harness": {
       "type": "string",
-      "enum": ["claude-code", "codex", "cursor", "opencode", "antigravity"],
+      "enum": [
+        "letta",
+        "claude-code",
+        "codex",
+        "cursor",
+        "opencode",
+        "antigravity"
+      ],
       "description": "Choose a listed coding CLI installed on the selected computer."
     },
     "fork_context": {

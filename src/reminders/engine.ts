@@ -244,9 +244,7 @@ export async function listMcpServersForAgent(
           name: catalog.serverName,
           toolCount: catalog.tools.length,
         });
-    } catch {
-      /* Unsupported hosts and unproven callers have no catalog. */
-    }
+    } catch {}
   }
   const serverSideEntries = await (
     deps.listServerSideServers ?? defaultListServerSideServers

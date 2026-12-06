@@ -141,7 +141,14 @@ test("real recovered turns retire an ACKed predecessor before processing its ind
       if (admission.kind !== "reserved")
         throw new Error(`failed to reserve ${identity.id}`);
       expect(
-        commitInputDisposition(runtime, admission.reservation, "started"),
+        commitInputDisposition(runtime, admission.reservation, "started", {
+          incoming: {
+            type: "message",
+            messages: [
+              { role: "user", content: identity.id, otid: identity.id },
+            ],
+          },
+        }),
       ).toBe(true);
     }
 

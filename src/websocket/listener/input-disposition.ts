@@ -10,6 +10,13 @@ import {
   parseDispositionKey,
   validateDurableStore,
 } from "@/websocket/listener/input-disposition-schema";
+import { InputJournalByteCapacityError } from "@/websocket/listener/state/journal-input-ledger";
+import {
+  inputOtids,
+  type JournalCompanion,
+  planTurnInput,
+} from "@/websocket/listener/state/turn-input-header";
+import { turnCommitTicket } from "@/websocket/listener/state/turn-scope";
 
 export {
   ACCEPTED_INPUT_DISPOSITION_TTL_MS,
@@ -39,6 +46,7 @@ import { getServerUrl } from "@/backend/api/server-url";
 import { reportFilesystemDiskFull } from "@/telemetry/sandbox-failure-reporting";
 import { withDiskReserveRetry } from "@/utils/disk-reserve";
 import { renameSyncWithRetry } from "@/utils/rename-sync-with-retry";
+import { pruneExpiredEntries } from "@/websocket/listener/input-disposition-retention";
 import { getConversationRuntimeKey } from "@/websocket/listener/runtime";
 import { copyInputJson } from "@/websocket/listener/state/journal-json";
 import {
@@ -57,12 +65,6 @@ import {
 } from "./input-disposition-capacity";
 import { expireDispositionEntries } from "./input-disposition-expiry";
 import { inputDispositionPersistentPath } from "./input-disposition-path";
-import {
-  buildLegacyAuthorityReferenceIndex,
-  buildPreparedTerminalAliasIndex,
-  settleExpiredQuarantineJournals,
-  shouldRetainDisposition,
-} from "./input-disposition-retention";
 
 import type {
   AcceptedInputDisposition,
@@ -102,6 +104,9 @@ export function createAcceptedInputDispositionLedger(options?: {
   persistentPath?: string | null;
 }): AcceptedInputDispositionLedger {
   return {
+    ...(options && "persistentPath" in options
+      ? { explicitStorage: true }
+      : {}),
     entries: new Map(),
     scopeCounts: new Map(),
     quarantinedCount: 0,
@@ -205,41 +210,6 @@ function acquireLock(path: string, waitMs = LOCK_WAIT_MS): () => void {
   return acquireDurableFileLock(path, { waitMs });
 }
 
-function pruneExpiredEntries(
-  store: DurableStore,
-  now: number,
-  foreignAliases?: ReadonlyMap<string, number>,
-): boolean {
-  let changed = false;
-  changed =
-    settleExpiredQuarantineJournals(
-      Object.entries(store.entries),
-      now,
-      (key) => delete store.entries[key],
-    ) || changed;
-  const references = buildLegacyAuthorityReferenceIndex(
-    Object.values(store.entries),
-  );
-  const preparedAliasKeys = buildPreparedTerminalAliasIndex(
-    Object.values(store.entries),
-  );
-  for (const [key, entry] of Object.entries(store.entries)) {
-    if (entry.expiresAt <= now) {
-      if (
-        preparedAliasKeys.has(key) ||
-        foreignAliases?.has(key) ||
-        shouldRetainDisposition(entry, () => references)
-      ) {
-        entry.expiresAt = now + ACCEPTED_INPUT_DISPOSITION_TTL_MS;
-      } else {
-        delete store.entries[key];
-      }
-      changed = true;
-    }
-  }
-  return changed;
-}
-
 function pruneDurableStore(store: DurableStore, now: number): boolean {
   let changed = pruneExpiredEntries(store, now);
   for (const [key, reservation] of Object.entries(store.reservations)) {
@@ -255,13 +225,19 @@ export function durableTransaction<T>(
   source: AcceptedInputDispositionLedger | string,
   transaction: (store: DurableStore) => { result: T; changed: boolean },
   scope?: string | { agentId: string | null; conversationId: string },
+  companion?: JournalCompanion,
 ): T {
   if (typeof source !== "string" && source.journal) {
     const key =
       typeof scope === "object"
         ? getConversationRuntimeKey(scope.agentId, scope.conversationId)
         : scope;
-    return source.journal.transact(transaction, pruneExpiredEntries, key);
+    return source.journal.transact(
+      transaction,
+      pruneExpiredEntries,
+      key,
+      companion,
+    );
   }
   const path = typeof source === "string" ? source : source.persistentPath;
   if (!path) throw new Error("Missing persistent path");
@@ -334,6 +310,25 @@ function legacyCapacityAvailable(
   );
 }
 
+function durableAdmission<T>(
+  ledger: AcceptedInputDispositionLedger,
+  admit: (store: DurableStore) => { result: T; changed: boolean },
+  scope?: string,
+  companion?: JournalCompanion,
+): T {
+  try {
+    return durableTransaction(ledger, admit, scope, companion);
+  } catch (error) {
+    if (
+      !ledger.journal ||
+      scope === undefined ||
+      !(error instanceof InputJournalByteCapacityError)
+    )
+      throw error;
+    return durableTransaction(ledger, admit, undefined, companion);
+  }
+}
+
 function reserveDurably(
   ledger: AcceptedInputDispositionLedger,
   runtime: ConversationRuntime,
@@ -342,7 +337,7 @@ function reserveDurably(
   const runtimeKey = runtime.key;
   try {
     if (!ledger.persistentPath) throw new Error("Missing persistent path");
-    const result = durableTransaction<InputDispositionAdmission>(
+    const result = durableAdmission<InputDispositionAdmission>(
       ledger,
       (store) => {
         syncMemoryFromDurable(ledger, store);
@@ -521,6 +516,7 @@ export function commitInputDisposition(
   disposition: AcceptedInputDisposition,
   queuedInput?: Omit<DurableQueuedInput, "scope" | "identity">,
   prepared?: DurableQueuedInput,
+  companion?: JournalCompanion,
 ): boolean {
   if (!reservation) {
     return !(
@@ -541,7 +537,7 @@ export function commitInputDisposition(
   }
   if (ledger.persistentPath) {
     try {
-      return durableTransaction(
+      return durableAdmission(
         ledger,
         (store) => {
           const held = store.reservations[reservation.key];
@@ -568,6 +564,7 @@ export function commitInputDisposition(
           return { result: true, changed: true };
         },
         runtime.key,
+        companion,
       );
     } catch {
       return false;
@@ -611,14 +608,30 @@ export function commitAdmittedInput(
       makeQueuedInput(runtime, { domain, id }, input),
     );
     if (!payload) return false;
-    return journal.prepare(payload).then(
-      async () => {
+    return journal.stageInputs([payload]).then(
+      async (stage) => {
+        using _stage = stage;
         if (
           runtime.listener.intentionallyClosed ||
-          !commit(runtime, reservation, disposition, input, payload)
+          !commit(
+            runtime,
+            reservation,
+            disposition,
+            input,
+            payload,
+            disposition === "started"
+              ? planTurnInput(
+                  runtime,
+                  [input.incoming],
+                  [{ domain, id }],
+                  inputOtids(input.incoming.messages),
+                  input.actingUserId ?? input.incoming.actingUserId,
+                )
+              : undefined,
+          )
         )
           return false;
-        await journal.store.durable(journal.store.scopeTicket(runtime.key));
+        await journal.store.durable(turnCommitTicket(journal.store, runtime));
         return true;
       },
       () => false,
@@ -742,8 +755,10 @@ export function forgetQueuedInputDispositions(
 export function markQueuedInputDispositionsStarted(
   runtime: ConversationRuntime,
   identities: readonly InputIdentity[],
+  companion?: JournalCompanion,
+  newInputs: readonly DurableQueuedInput[] = [],
 ): boolean {
-  if (identities.length === 0) return true;
+  if (identities.length === 0 && !companion) return true;
   const ledger = getLedger(runtime.listener);
   const keys = [
     ...new Set(
@@ -755,6 +770,20 @@ export function markQueuedInputDispositionsStarted(
       return durableTransaction(
         ledger,
         (store) => {
+          for (const payload of newInputs) {
+            const key = dispositionKey(runtime.key, payload.identity);
+            if (store.entries[key] || store.reservations[key])
+              return { result: false, changed: false };
+            const acceptedAt = Date.now();
+            store.entries[key] = {
+              generation: ++store.nextGeneration,
+              runtimeKey: runtime.key,
+              acceptedAt,
+              expiresAt: acceptedAt + ACCEPTED_INPUT_DISPOSITION_TTL_MS,
+              disposition: "queued",
+              queuedInput: payload,
+            };
+          }
           const queuedKeys = keys.filter(
             (key) => store.entries[key]?.disposition === "queued",
           );
@@ -775,6 +804,7 @@ export function markQueuedInputDispositionsStarted(
           return { result: true, changed: queuedKeys.length > 0 };
         },
         runtime.key,
+        companion,
       );
     } catch {
       return false;
@@ -850,6 +880,7 @@ export function loadDurableQueuedInputs(
 
 export function loadDurableQueuedInputEntries(
   listener: ListenerRuntime,
+  scope?: string,
 ): Array<{
   disposition: AcceptedInputDisposition;
   payload: DurableQueuedInput;
@@ -867,13 +898,17 @@ export function loadDurableQueuedInputEntries(
         : [],
     );
   if (!ledger.persistentPath) return collect(ledger.entries.values());
-  return durableTransaction(ledger, (store) => {
-    syncMemoryFromDurable(ledger, store);
-    return {
-      result: collect(Object.values(store.entries)),
-      changed: false,
-    };
-  });
+  return durableTransaction(
+    ledger,
+    (store) => {
+      syncMemoryFromDurable(ledger, store);
+      return {
+        result: collect(Object.values(store.entries)),
+        changed: false,
+      };
+    },
+    scope,
+  );
 }
 
 export const __inputDispositionTestUtils = {

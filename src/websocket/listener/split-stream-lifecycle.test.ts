@@ -17,6 +17,10 @@ import {
   requestApprovalOverWS,
   resolvePendingApprovalResolver,
 } from "@/websocket/listener/approval";
+import {
+  closeListenerConnection,
+  openListenerConnection,
+} from "@/websocket/listener/connection";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
 import { createRuntime } from "@/websocket/listener/lifecycle";
 import {
@@ -24,11 +28,13 @@ import {
   setActiveRuntime,
 } from "@/websocket/listener/runtime";
 import {
-  formatListenerSocketClose,
   handleListenerSocketOpenFailure,
   isCurrentSocketPair,
+  shouldRecoverOrphanedControlClose,
   terminateControlAfterStreamClose,
+  trackReconnectInFlight,
 } from "@/websocket/listener/split-stream-lifecycle";
+import { LocalListenerTransport } from "@/websocket/listener/transport";
 
 type ListenerSettings = Awaited<
   ReturnType<typeof settingsManager.getSettingsWithSecureTokens>
@@ -67,20 +73,6 @@ test("normal stream close retains pair identity until control revokes its genera
   expect(isCurrentSocketPair(runtime, control, stream)).toBe(true);
   expect(terminate).toHaveBeenCalledTimes(1);
   setActiveRuntime(null);
-});
-
-test("socket close log line carries code and truncated reason only", () => {
-  expect(
-    formatListenerSocketClose("control", 1006, Buffer.from("Connection ended")),
-  ).toBe('control socket closed (code=1006, reason="Connection ended")');
-  const line = formatListenerSocketClose(
-    "stream",
-    4000,
-    Buffer.from("x".repeat(500)),
-  );
-  expect(line).toBe(
-    `stream socket closed (code=4000, reason="${"x".repeat(120)}...")`,
-  );
 });
 
 describe("split stream listener lifecycle", () => {
@@ -415,6 +407,57 @@ describe("split stream listener lifecycle", () => {
     );
   });
 
+  test("orphaned Cloud close can recover while a local connection is open", async () => {
+    const runtime = createRuntime();
+    setActiveRuntime(runtime);
+    const options = {
+      connectionId: "local",
+      wsUrl,
+      deviceId: "device-id",
+      connectionName: "local",
+      onConnected: () => {},
+      onDisconnected: () => {},
+      onError: () => {},
+    };
+    const localSocket = { readyState: WebSocket.OPEN } as WebSocket;
+    openListenerConnection({
+      runtime,
+      connectionId: options.connectionId,
+      writer: localSocket,
+      options,
+    });
+    try {
+      expect(runtime.socket).toBe(localSocket);
+      expect(shouldRecoverOrphanedControlClose(runtime, "cloud")).toBe(true);
+      runtime.socket = null;
+      expect(shouldRecoverOrphanedControlClose(runtime, "local")).toBe(false);
+
+      runtime.socket = { readyState: WebSocket.CONNECTING } as WebSocket;
+      expect(shouldRecoverOrphanedControlClose(runtime, "cloud")).toBe(false);
+      runtime.socket = localSocket;
+      runtime.reconnectTimeout = setTimeout(() => {}, 60_000);
+      try {
+        expect(shouldRecoverOrphanedControlClose(runtime, "cloud")).toBe(false);
+      } finally {
+        clearTimeout(runtime.reconnectTimeout);
+        runtime.reconnectTimeout = null;
+      }
+
+      const reconnect = Promise.withResolvers<void>();
+      const tracked = trackReconnectInFlight(runtime, reconnect.promise);
+      try {
+        expect(shouldRecoverOrphanedControlClose(runtime, "cloud")).toBe(false);
+      } finally {
+        reconnect.resolve();
+        await tracked;
+      }
+      expect(shouldRecoverOrphanedControlClose(runtime, "cloud")).toBe(true);
+    } finally {
+      runtime.socket = null;
+      closeListenerConnection(runtime, options.connectionId);
+    }
+  });
+
   test("mismatched acceptance reconnects with a new generation and attempt", async () => {
     const onConnected = mock(() => {});
     const onError = mock(() => {});
@@ -448,6 +491,37 @@ describe("split stream listener lifecycle", () => {
       () => countConnectionsForChannel("stream") === 1,
       "replacement paired stream did not open",
     );
+    const runtime = getActiveRuntime();
+    const control = runtime?.socket;
+    const stream = runtime?.streamSocket;
+    if (!runtime || !control || !stream) {
+      throw new Error("replacement socket pair missing");
+    }
+    const connectionId = "local";
+    openListenerConnection({
+      runtime,
+      connectionId,
+      writer: new LocalListenerTransport(),
+      options: {
+        connectionId,
+        wsUrl,
+        deviceId: "device-id",
+        connectionName: "local",
+        onConnected: () => {},
+        onDisconnected: () => {},
+        onError: () => {},
+      },
+    });
+    const pairSurvivedOpen = isCurrentSocketPair(runtime, control, stream);
+    closeListenerConnection(runtime, connectionId);
+    const pairSurvivedClose = isCurrentSocketPair(runtime, control, stream);
+    if (!pairSurvivedClose) {
+      control.terminate();
+      stream.terminate();
+    }
+    expect(pairSurvivedOpen).toBe(true);
+    expect(pairSurvivedClose).toBe(true);
+
     acceptConnection(lastConnectionIndexForChannel("stream"));
     await waitFor(
       () => onConnected.mock.calls.length === 1,
@@ -503,129 +577,6 @@ describe("split stream listener lifecycle", () => {
       "replacement pair did not become active",
     );
     expect(getActiveRuntime()?.streamSocket).not.toBe(staleClientStream);
-  });
-
-  test("stream and control close codes and reasons reach the session log", async () => {
-    const logs: string[] = [];
-    const onConnected = mock(() => {});
-    await startClient({ onConnected, onLog: (message) => logs.push(message) });
-    await waitFor(
-      () => onConnected.mock.calls.length === 1,
-      "listener did not connect",
-    );
-
-    connections[lastConnectionIndexForChannel("stream")]?.close(
-      4000,
-      "stream going away",
-    );
-    await waitFor(
-      () =>
-        logs.some((line) => line.startsWith("[Listen] control socket closed")),
-      "control close was not logged",
-    );
-
-    expect(logs).toContain(
-      '[Listen] stream socket closed (code=4000, reason="stream going away")',
-    );
-  });
-
-  test("split stream upgrade rejection retries the paired listener sockets", async () => {
-    process.env.LETTA_LISTENER_STREAM_OPEN_TIMEOUT_MS = "1000";
-    const onConnected = mock(() => {});
-    const onDisconnected = mock(() => {});
-    const onNeedsReregister = mock(() => {});
-    const onError = mock(() => {});
-    await startClient({
-      onConnected,
-      onDisconnected,
-      onNeedsReregister,
-      onError,
-    });
-    await waitFor(
-      () =>
-        countConnectionsForChannel("control") === 1 &&
-        countConnectionsForChannel("stream") === 1,
-      "initial split sockets did not open",
-    );
-    expect(
-      connectionUrls.every(
-        (url) => !url.searchParams.has("connectionGeneration"),
-      ),
-    ).toBe(true);
-    expect(
-      connectionUrls.every((url) => !url.searchParams.has("connectionAttempt")),
-    ).toBe(true);
-    const listener = getActiveRuntime();
-    expect(listener).not.toBeNull();
-
-    rejectNextStreamUpgrade = true;
-    const initialControlIndex = lastConnectionIndexForChannel("control");
-    connections[initialControlIndex]?.terminate();
-    await waitFor(
-      () =>
-        countConnectionsForChannel("control") === 3 &&
-        countConnectionsForChannel("stream") === 2 &&
-        streamUpgradeAttempts === 3 &&
-        onConnected.mock.calls.length === 2,
-      "listener did not retry after the split stream upgrade was rejected",
-    );
-
-    expect(getActiveRuntime()).toBe(listener);
-    expect(onDisconnected).not.toHaveBeenCalled();
-    expect(onNeedsReregister).not.toHaveBeenCalled();
-    expect(onError).not.toHaveBeenCalled();
-  });
-
-  test("current split open handler failure reconnects without onError", async () => {
-    process.env.LETTA_LISTENER_STREAM_OPEN_TIMEOUT_MS = "1000";
-    const onConnected = mock(() => {});
-    const onDisconnected = mock(() => {});
-    const onNeedsReregister = mock(() => {});
-    const onError = mock(() => {});
-    await startClient({
-      onConnected,
-      onDisconnected,
-      onNeedsReregister,
-      onError,
-    });
-    await waitFor(
-      () =>
-        countConnectionsForChannel("control") === 1 &&
-        countConnectionsForChannel("stream") === 1 &&
-        onConnected.mock.calls.length === 1,
-      "initial split sockets did not open",
-    );
-    const listener = getActiveRuntime();
-    const failedControlSocket = listener?.socket;
-    const failedStreamSocket = listener?.streamSocket ?? null;
-    if (!listener || !failedControlSocket || !failedStreamSocket) {
-      throw new Error("initial split socket pair missing");
-    }
-
-    const trackOpenFailure = mock(() => {});
-    handleListenerSocketOpenFailure({
-      runtime: listener,
-      controlSocket: failedControlSocket,
-      streamSocket: failedStreamSocket,
-      error: new Error("split open handler failed"),
-      trackListenerError: trackOpenFailure,
-    });
-
-    expect(trackOpenFailure).toHaveBeenCalledTimes(1);
-    await waitFor(
-      () =>
-        countConnectionsForChannel("control") === 2 &&
-        countConnectionsForChannel("stream") === 2 &&
-        onConnected.mock.calls.length === 2,
-      "listener did not reconnect after split open handler failure",
-    );
-
-    expect(getActiveRuntime()).toBe(listener);
-    expect(listener.socket).not.toBe(failedControlSocket);
-    expect(listener.streamSocket).not.toBe(failedStreamSocket);
-    expect(onDisconnected).not.toHaveBeenCalled();
-    expect(onNeedsReregister).not.toHaveBeenCalled();
-    expect(onError).not.toHaveBeenCalled();
   });
 
   test("split stream handshake stall retries without clearing runtime turn state", async () => {

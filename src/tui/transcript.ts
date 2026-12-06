@@ -34,7 +34,6 @@ function assistant(
       : [{ type: "text", text: sanitizeText(text) }],
     stopReason: "stop",
   };
-  // The renderer reads content and stopReason. Session-level metadata lives on the snapshot.
   return new AssistantMessageComponent(
     message as AssistantMessage,
     hidden,
@@ -166,9 +165,7 @@ function* entries(
             data?.detail ??
             data?.error;
           if (typeof detail === "string") message = detail;
-        } catch {
-          /* Plain-text errors are already displayable. */
-        }
+        } catch {}
         return chatNotice(() => theme.error(`Error: ${sanitizeText(message)}`));
       },
     ];

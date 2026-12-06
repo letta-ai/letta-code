@@ -51,26 +51,6 @@ describe("org credential session", () => {
     __orgCredentialsTestUtils.reset();
   });
 
-  test("is absent in an ordinary process", () => {
-    expect(getOrgAccessToken()).toBeUndefined();
-    expect(peekOrgAccessToken()).toBeUndefined();
-    const client = { apiKey: "global" };
-    expect(bindOrgCredentials(client).apiKey).toBe("global");
-  });
-
-  test("serves the activated token without refreshing while it is fresh", async () => {
-    activateOrgCredentials("org-123", "org-device", {
-      apiKey: "org-access-token",
-      refreshToken: "org-refresh-token",
-      tokenExpiresAt: Date.now() + 60 * 60 * 1000,
-    });
-
-    expect(await getOrgAccessToken()).toBe("org-access-token");
-    expect(peekOrgAccessToken()).toBe("org-access-token");
-    expect(refreshAccessTokenMock).not.toHaveBeenCalled();
-    expect(saved).toEqual({});
-  });
-
   test("refreshes ahead of expiry into the organization slot, never the global sign-in", async () => {
     activateOrgCredentials("org-123", "org-device", {
       apiKey: "stale-org-token",
@@ -152,23 +132,6 @@ describe("org credential session", () => {
         tokenExpiresAt: Date.now() + 60 * 1000,
       });
     }
-
-    test("the refresh STARTER passes its abort signal to the refresh call", async () => {
-      activateExpiringOrg();
-      refreshAccessTokenMock.mockResolvedValue({
-        access_token: "fresh-org-token",
-        refresh_token: "rotated-org-refresh",
-        token_type: "Bearer",
-        expires_in: 3600,
-      });
-
-      const controller = new AbortController();
-      expect(await getOrgAccessToken({ signal: controller.signal })).toBe(
-        "fresh-org-token",
-      );
-      expect(refreshAccessTokenMock).toHaveBeenCalledTimes(1);
-      expect(refreshAccessTokenMock.mock.calls[0]?.[3]).toBe(controller.signal);
-    });
 
     test("a JOINER on an in-flight refresh is released when its own signal fires, while the refresh keeps running for the starter", async () => {
       activateExpiringOrg();

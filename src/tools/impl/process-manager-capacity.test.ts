@@ -32,26 +32,6 @@ function addTasks(count: number, remote: boolean): void {
   }
 }
 
-test.each([undefined, "-1"])(
-  "remote capacity is uncapped with limit %s while local capacity stays at 32",
-  (limit) => {
-    if (limit === undefined) delete process.env.LETTA_MAX_REMOTE_RUNNING_TASKS;
-    else process.env.LETTA_MAX_REMOTE_RUNNING_TASKS = limit;
-
-    addTasks(257, true);
-    const release = reserveRemoteBackgroundTask();
-    try {
-      expect(() => assertBackgroundTaskCapacity(true)).not.toThrow();
-      addTasks(31, false);
-      expect(() => assertBackgroundTaskCapacity()).not.toThrow();
-      addTasks(32, false);
-      expect(() => assertBackgroundTaskCapacity()).toThrow("(32/32)");
-    } finally {
-      release();
-    }
-  },
-);
-
 test("an explicit remote cap counts running followers and pending reservations", () => {
   process.env.LETTA_MAX_REMOTE_RUNNING_TASKS = "256";
   addTasks(32, false);

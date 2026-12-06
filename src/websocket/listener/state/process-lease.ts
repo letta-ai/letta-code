@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { channel } from "node:diagnostics_channel";
 import { readdir, readFile, readlink, stat } from "node:fs/promises";
 import { hostname } from "node:os";
 import { join } from "node:path";
@@ -129,6 +130,7 @@ function decodeOwner(bytes: Buffer, epoch: number): Owner {
   return record;
 }
 
+const leaseContention = channel("letta.listener.lease.wait");
 export class ProcessLease {
   private held = true;
   private releasing?: Promise<void>;
@@ -150,6 +152,10 @@ export class ProcessLease {
       throw new RangeError("Invalid listener lease wait");
     const identity = await ownIdentity();
     const deadline = performance.now() + waitMs;
+    const bytes = await optionalBytes(join(directory, "epoch-floor"));
+    const floor = bytes ? Number(bytes.toString()) : 0;
+    if (!Number.isSafeInteger(floor) || floor < 0)
+      throw new Error("Invalid listener epoch floor");
     const files = await readdir(directory);
     const epochs = files.flatMap(
       (name) => /^owner-([1-9]\d*)$/.exec(name)?.slice(1).map(Number) ?? [],
@@ -172,12 +178,14 @@ export class ProcessLease {
             const remaining = deadline - performance.now();
             if (remaining <= 0)
               throw new Error("Listener journal owner is still running");
+            if (leaseContention.hasSubscribers)
+              leaseContention.publish(directory);
             await delay(Math.min(50, remaining));
             continue;
           }
         }
       }
-      epoch++;
+      epoch = Math.max(epoch, floor) + 1;
       if (!Number.isSafeInteger(epoch))
         throw new Error("Listener lease epoch exhausted");
       const owner = Object.freeze({
@@ -201,6 +209,10 @@ export class ProcessLease {
       }
       activeTokens.delete(owner.token);
     }
+  }
+
+  get isHeld(): boolean {
+    return this.held;
   }
 
   assertHeld(): void {

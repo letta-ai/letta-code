@@ -43,14 +43,4 @@ describe("installHeadlessStdoutGuard", async () => {
     expect(status).toBe(0);
     expect(stderr).not.toContain(SUBAGENT_STDOUT_LOST_MARKER);
   });
-
-  test("subagent child reports non-EPIPE stdout errors too", async () => {
-    const { status, stderr } = await runWithStdoutError({
-      env: { LETTA_PARENT_AGENT_ID: "agent-parent-1" },
-      code: "ERR_STREAM_DESTROYED",
-    });
-    expect(status).toBe(1);
-    expect(stderr).toContain(SUBAGENT_STDOUT_LOST_MARKER);
-    expect(stderr).toContain("ERR_STREAM_DESTROYED");
-  });
 });

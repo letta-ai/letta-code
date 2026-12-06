@@ -4,6 +4,7 @@ import { createAttachedClient } from "@/cli/app/attached-client";
 import { openEmbeddedTerminal } from "@/cli/app/embedded-terminal";
 import { terminalSocket } from "@/cli/app/terminal-runtime-events";
 import { TerminalSession } from "@/cli/app/terminal-session";
+import { normalizeConversationShorthandFlags } from "@/cli/flag-utils";
 import { permissionMode } from "@/permissions/mode";
 import type { TuiSession } from "@/tui/session-port";
 import { TuiApp, type TuiAppOptions } from "@/tui/tui-app";
@@ -14,7 +15,7 @@ export async function runTuiSession(
   session: TuiSession,
   options: TuiAppOptions,
   onStart?: (app: TuiApp) => void,
-): Promise<void> {
+): Promise<string | undefined> {
   const openUrl = (url: string) =>
     void open(url, { wait: false }).catch(() => {});
   const app = new TuiApp(session, { openUrl, ...options });
@@ -26,6 +27,7 @@ export async function runTuiSession(
     onStart?.(app);
     void session.connect();
     await app.waitUntilExit();
+    return session.snapshot().exitMessage;
   } finally {
     process.off("SIGTERM", stop);
     process.off("SIGHUP", stop);
@@ -39,20 +41,36 @@ export async function runAttachedTui(values: {
   connect?: string;
   conversation?: string;
   agent?: string;
+  new?: boolean;
 }): Promise<void> {
   if (values.cloud && values.connect && values.connect !== "cloud")
     throw new Error("Choose either --cloud or --connect <ws-url>");
   const address = values.connect ?? "cloud";
   const cloud = address === "cloud";
-  const { conversation, agent } = values;
+  const { specifiedConversationId: conversation, specifiedAgentId: agent } =
+    normalizeConversationShorthandFlags({
+      specifiedConversationId: values.conversation,
+      specifiedAgentId: values.agent,
+    });
   const target = conversation === "default" ? agent : (conversation ?? agent);
   let store: TerminalSession | undefined;
   const socket = terminalSocket((event) => store?.receiveRuntimeEvent(event));
   const client = await createAttachedClient(address, socket);
   const restoreConsole = installConsoleSink();
   try {
-    const id = target ?? (await client.agents.list({ limit: 1 }))[0]?.id;
-    if (!id) throw new Error("No agents available on this app server");
+    const newAgent = values.new
+      ? (agent ??
+        (conversation && conversation !== "default"
+          ? (await client.conversations.retrieve(conversation)).agent_id
+          : undefined))
+      : undefined;
+    const selected =
+      (values.new ? newAgent : target) ??
+      (await client.agents.list({ limit: 1 }))[0]?.id;
+    if (!selected) throw new Error("No agents available on this app server");
+    const id = values.new
+      ? (await client.conversations.create({ agentId: selected })).id
+      : selected;
     if (cloud) await refreshModelCatalog().catch(() => false);
     const catalog = cloud ? await client.models.list().catch(() => null) : null;
     store = new TerminalSession(
@@ -81,6 +99,7 @@ export async function runEmbeddedTui(options: {
   const notice =
     "Cloud registration unavailable. See the debug log for details.";
   let app: TuiApp | undefined;
+  let exitMessage: string | undefined;
   let registrationFailed = false;
   const report = (error?: string) => {
     if (error) {
@@ -101,7 +120,7 @@ export async function runEmbeddedTui(options: {
       onPermissionModeChange: (mode) => permissionMode.setMode(mode),
     };
     try {
-      await runTuiSession(embedded.store, host, (started) => {
+      exitMessage = await runTuiSession(embedded.store, host, (started) => {
         app = started;
         if (registrationFailed) started.addNotice(notice);
       });
@@ -112,4 +131,5 @@ export async function runEmbeddedTui(options: {
   } finally {
     restoreConsole();
   }
+  if (exitMessage) console.log(exitMessage);
 }

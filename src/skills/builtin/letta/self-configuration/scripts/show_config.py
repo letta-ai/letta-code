@@ -1,17 +1,3 @@
-"""
-Show relevant Letta Code self-configuration.
-
-Displays a secret-safe runtime report plus settings files, permissions, selected
-runtime preferences, environment keys, experiments, and per-agent settings across
-user/project/local scopes with source scope annotated. Secret values are not
-printed.
-
-Usage:
-    python3 show_config.py
-    python3 show_config.py --cwd /path/to/project
-    python3 show_config.py --json
-    python3 show_config.py --section runtime --json
-"""
 
 import argparse
 import json
@@ -55,7 +41,6 @@ MAX_VERSION_TEXT = 200
 
 
 def get_user_config_dir() -> Path:
-    """Resolve the product-selected global config directory."""
     override = os.environ.get("LETTA_CONFIG_DIR", "").strip()
     if override:
         path = Path(override)
@@ -66,7 +51,6 @@ def get_user_config_dir() -> Path:
 
 
 def get_settings_paths(working_directory: str) -> list[tuple[str, Path]]:
-    """Return (scope, path) in precedence order (lowest to highest)."""
     paths = [("user", get_user_config_dir() / "settings.json")]
     if os.environ.get("LETTA_CONFIG_DIR", "").strip() and (
         Path(working_directory).resolve() == Path.home().resolve()
@@ -152,7 +136,6 @@ def format_runtime(
     all_settings: list[tuple[str, dict[str, Any]]],
     as_json: bool,
 ) -> dict[str, Any] | None:
-    """Show process/runtime facts without printing secret values."""
     letta_binary = shutil.which("letta")
     runtime = {
         "cwd": str(Path(working_directory).resolve()),
@@ -185,7 +168,6 @@ def format_runtime(
 def format_permissions(
     all_settings: list[tuple[str, dict[str, Any]]], as_json: bool
 ) -> dict[str, list[dict[str, str]]] | None:
-    """Collect permissions from all scopes with sources."""
     rule_types = ["allow", "deny", "ask", "alwaysAsk"]
     rules: dict[str, list[tuple[str, str]]] = {rule_type: [] for rule_type in rule_types}
     for scope, settings in all_settings:
@@ -232,7 +214,6 @@ def render_safe_value(value: Any) -> str:
 def format_settings(
     all_settings: list[tuple[str, dict[str, Any]]], as_json: bool
 ) -> list[dict[str, Any]] | None:
-    """Collect selected non-secret settings from all scopes."""
     rows: list[dict[str, Any]] = []
     for scope, settings in all_settings:
         for key in TOP_LEVEL_KEYS:
@@ -274,7 +255,6 @@ def format_settings(
 def format_agents(
     all_settings: list[tuple[str, dict[str, Any]]], as_json: bool
 ) -> list[dict[str, Any]] | None:
-    """Collect per-agent settings from all scopes."""
     agents: list[dict[str, Any]] = []
     for scope, settings in all_settings:
         raw_agents = settings.get("agents", [])

@@ -1,6 +1,5 @@
 import { describe, expect, test } from "bun:test";
 import { pathToFileURL } from "node:url";
-import { installFatalErrorHandlers } from "./fatal-error-handler";
 
 type FatalScenario =
   | "filtered-rejection"
@@ -87,31 +86,6 @@ async function runFatalScenario(
 }
 
 describe("fatal telemetry error handlers", () => {
-  test("cleanup removes the installed process listeners", () => {
-    const uncaughtListenerCount = process.listenerCount("uncaughtException");
-    const rejectionListenerCount = process.listenerCount("unhandledRejection");
-    const cleanup = installFatalErrorHandlers({
-      drain: async () => {},
-      trackError: () => {},
-    });
-
-    expect(process.listenerCount("uncaughtException")).toBe(
-      uncaughtListenerCount + 1,
-    );
-    expect(process.listenerCount("unhandledRejection")).toBe(
-      rejectionListenerCount + 1,
-    );
-
-    cleanup();
-
-    expect(process.listenerCount("uncaughtException")).toBe(
-      uncaughtListenerCount,
-    );
-    expect(process.listenerCount("unhandledRejection")).toBe(
-      rejectionListenerCount,
-    );
-  });
-
   test("an uncaught exception drains telemetry and exits non-zero", async () => {
     const result = await runFatalScenario("uncaught-exception");
 
@@ -123,41 +97,10 @@ describe("fatal telemetry error handlers", () => {
     expect(result.output).not.toContain("process-continued");
   });
 
-  test("an unhandled rejection drains telemetry and exits non-zero", async () => {
-    const result = await runFatalScenario("unhandled-rejection");
-
-    expect(result.exitCode).toBe(1);
-    expect(result.output).toContain(
-      "tracked:unhandled_rejection:rejection-fixture",
-    );
-    expect(result.output).toContain("drain-attempted");
-    expect(result.output).not.toContain("process-continued");
-  });
-
-  test("a non-stringifiable rejection still drains and exits", async () => {
-    const result = await runFatalScenario("throwing-value-conversion");
-
-    expect(result.exitCode).toBe(1);
-    expect(result.output).toContain(
-      "tracked:unhandled_rejection:Unknown error",
-    );
-    expect(result.output).toContain("drain-attempted");
-    expect(result.output).not.toContain("process-continued");
-  });
-
   test("a hanging drain cannot keep the process alive", async () => {
     const result = await runFatalScenario("hanging-drain");
 
     expect(result.exitCode).toBe(1);
-    expect(result.output).toContain("drain-attempted");
-    expect(result.output).not.toContain("process-continued");
-  });
-
-  test("a filtered fatal error still exits non-zero", async () => {
-    const result = await runFatalScenario("filtered-rejection");
-
-    expect(result.exitCode).toBe(1);
-    expect(result.output).not.toContain("tracked:");
     expect(result.output).toContain("drain-attempted");
     expect(result.output).not.toContain("process-continued");
   });

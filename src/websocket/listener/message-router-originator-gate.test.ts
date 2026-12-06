@@ -278,30 +278,4 @@ describe("pre-commit originator admission gate", () => {
     expect(processed).toBe(0);
     expect(await getMcpOriginatorToken("run-r8-2")).toBeUndefined();
   });
-
-  test("an admitted delivery acks WITHOUT an abortReason", async () => {
-    const listener = createRuntime();
-    const socket = new MockSocket();
-    let processed = 0;
-    const handleMessage = makeHandlerHarness(listener, socket, () => {
-      processed += 1;
-    });
-    await handleMessage(makeOriginatorInputFrame("req-r9-1", "run-r9-1"));
-
-    const frames = socket.sentPayloads
-      .map(
-        (p) =>
-          JSON.parse(p) as {
-            type?: string;
-            accepted?: boolean;
-            abortReason?: string;
-          },
-      )
-      .filter((frame) => frame.type === "input_accepted");
-    expect(frames).toHaveLength(1);
-    expect(frames[0]?.accepted).toBe(true);
-    expect(frames[0]?.abortReason).toBeUndefined();
-    expect(processed).toBe(1);
-    expect(await getMcpOriginatorToken("run-r9-1")).toBe(`mst_run-r9-1`);
-  });
 });

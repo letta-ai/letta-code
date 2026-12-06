@@ -81,17 +81,20 @@ function legacyConnection(
 function refreshLegacySingleConnection(runtime: ListenerRuntime): void {
   const only = legacyConnection(runtime);
   runtime.transport = runtime.processTransport ?? only?.writer ?? null;
-  runtime.streamTransport = only?.streamWriter ?? null;
   const pending = (socket: WebSocket | null | undefined) =>
     socket != null &&
     socket.readyState <= WebSocket.OPEN &&
     !findListenerConnectionByTransport(runtime, socket);
-  if (only || !pending(runtime.socket))
+  const canReplacePending =
+    only && (runtime.connectionId == null || only.id === runtime.connectionId);
+  if (canReplacePending || !pending(runtime.socket))
     runtime.socket = only ? socketForTransport(only.writer) : null;
-  if (only || !pending(runtime.streamSocket))
+  if (canReplacePending || !pending(runtime.streamSocket)) {
+    runtime.streamTransport = only?.streamWriter ?? null;
     runtime.streamSocket = only?.streamWriter
       ? socketForTransport(only.streamWriter)
       : null;
+  }
 }
 
 export function createConnectionRequestKey(

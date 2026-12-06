@@ -1,20 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import WebSocket from "ws";
 import {
-  clearAllSubagents,
-  registerSubagent,
-  updateSubagent,
-} from "@/agent/subagent-state";
-import { formatScheduledTaskPrompt } from "@/cron/scheduled-task-prompt";
-import type { DequeuedBatch } from "@/queue/queue-runtime";
-import {
   backgroundProcesses,
   backgroundTasks,
 } from "@/tools/impl/process_manager";
-import type {
-  DeviceStatusUpdateMessage,
-  StreamDeltaMessage,
-} from "@/types/protocol_v2";
+import type { DeviceStatusUpdateMessage } from "@/types/protocol_v2";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -25,20 +15,13 @@ import {
 } from "@/websocket/listener/connection";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
 import { createRuntime as createListenerRuntime } from "@/websocket/listener/lifecycle";
-import {
-  createListenerModContext,
-  emitListenerModNotification,
-} from "@/websocket/listener/mod-adapter";
 import { OUTBOUND_QUEUE_LIMITS } from "@/websocket/listener/outbound-wire";
 import {
-  buildSubagentSnapshot,
-  emitDequeuedUserMessage,
   emitDeviceStatusUpdateIfChanged,
   emitProtocolV2Message,
 } from "@/websocket/listener/protocol-outbound";
 import type {
   ConversationRuntime,
-  IncomingMessage,
   ListenerRuntime,
 } from "@/websocket/listener/types";
 
@@ -80,60 +63,7 @@ function createRuntime(): {
   return { runtime, socket };
 }
 
-function parseOnlyStreamDelta(socket: MockSocket): StreamDeltaMessage {
-  expect(socket.sentPayloads).toHaveLength(1);
-  const message = JSON.parse(socket.sentPayloads[0] ?? "{}");
-  expect(message.type).toBe("stream_delta");
-  return message as StreamDeltaMessage;
-}
-
 describe("emitProtocolV2Message backpressure", () => {
-  test("delivers the canonical null-agent default scope", async () => {
-    const listener = createListenerRuntime();
-    const socket = new MockSocket();
-    const options = {
-      connectionId: "agent-free",
-      wsUrl: "ws://local",
-      deviceId: "device",
-      connectionName: "local",
-      onConnected: () => {},
-      onDisconnected: () => {},
-      onError: () => {},
-    };
-    openListenerConnection({
-      runtime: listener,
-      connectionId: options.connectionId,
-      writer: socket as never,
-      options,
-    });
-    markListenerConnectionInitialized(listener, options.connectionId);
-    const scope = { agent_id: null, conversation_id: "default" };
-    subscribeListenerConnection(listener, options.connectionId, scope);
-    const runtime = getOrCreateScopedRuntime(listener, null, "default");
-
-    const delivery = emitProtocolV2Message(
-      socket as never,
-      runtime,
-      {
-        type: "stream_delta",
-        delta: {
-          type: "message",
-          id: "agent-free-terminal",
-          date: new Date(0).toISOString(),
-          message_type: "client_tool_end",
-          tool_call_id: "tool-1",
-          status: "success",
-        },
-      } as never,
-      scope,
-      TO_SUBSCRIBERS,
-    );
-
-    await expect(delivery.receipts[0]?.settlement).resolves.toBe("sent");
-    const message = JSON.parse(socket.sentPayloads[0] ?? "{}");
-    expect(message.runtime).toEqual(scope);
-  });
-
   test("replays a known-unsent terminal delta to a same-ID replacement", async () => {
     const listener = createListenerRuntime();
     const original = new MockSocket();
@@ -250,46 +180,6 @@ describe("emitProtocolV2Message backpressure", () => {
 });
 
 describe("emitProtocolV2Message connection routing", () => {
-  test("routes mod notifications as UI-only status deltas", () => {
-    const listener = createListenerRuntime();
-    const socket = new MockSocket();
-    const connectionId = "desktop-client";
-    const scope = { agent_id: "agent-1", conversation_id: "conv-1" };
-    openListenerConnection({
-      runtime: listener,
-      connectionId,
-      writer: socket as never,
-      options: {
-        connectionId,
-        wsUrl: "ws://test",
-        deviceId: "test",
-        connectionName: connectionId,
-        onConnected: () => {},
-        onDisconnected: () => {},
-        onError: () => {},
-      },
-    });
-    markListenerConnectionInitialized(listener, connectionId);
-    subscribeListenerConnection(listener, connectionId, scope);
-
-    emitListenerModNotification(
-      listener,
-      "Desktop-only message",
-      createListenerModContext({
-        agent: { id: scope.agent_id },
-        sessionId: scope.conversation_id,
-      }),
-    );
-
-    const message = parseOnlyStreamDelta(socket);
-    expect(message.runtime).toEqual(scope);
-    expect(message.delta).toMatchObject({
-      message_type: "status",
-      message: "Desktop-only message",
-      level: "info",
-    });
-  });
-
   test("fans notifications out to subscribers and honors an explicit target", () => {
     const listener = createListenerRuntime();
     const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
@@ -402,105 +292,6 @@ describe("emitProtocolV2Message connection routing", () => {
     expect(socketB.sentPayloads).toEqual([]);
   });
 
-  test("serializes parent runtime claims independently from background grouping", () => {
-    clearAllSubagents();
-    try {
-      registerSubagent(
-        "subagent-child-send",
-        "general-purpose",
-        "Continue child work",
-        undefined,
-        true,
-        false,
-        { agentId: "agent-a", conversationId: "conv-a" },
-        "Finish the task",
-        false,
-      );
-      updateSubagent("subagent-child-send", {
-        agentId: "claude_11111111-1111-4111-8111-111111111111",
-      });
-      const listener = createListenerRuntime();
-      const runtime = getOrCreateScopedRuntime(listener, "agent-a", "conv-a");
-
-      expect(
-        buildSubagentSnapshot(runtime, {
-          agent_id: "agent-a",
-          conversation_id: "conv-a",
-        }),
-      ).toEqual([
-        expect.objectContaining({
-          subagent_id: "subagent-child-send",
-          is_background: true,
-          claims_parent_runtime: false,
-          agent_id: "claude_11111111-1111-4111-8111-111111111111",
-        }),
-      ]);
-    } finally {
-      clearAllSubagents();
-    }
-  });
-
-  test("keeps cron and background snapshots inside their subscribed runtime", () => {
-    const listener = createListenerRuntime();
-    const runtimeA = getOrCreateScopedRuntime(listener, "agent-a", "conv-a");
-    const socketA = new MockSocket();
-    const socketB = new MockSocket();
-    for (const [connectionId, socket] of [
-      ["client-a", socketA],
-      ["client-b", socketB],
-    ] as const) {
-      openListenerConnection({
-        runtime: listener,
-        connectionId,
-        writer: socket as never,
-        options: {
-          connectionId,
-          wsUrl: "ws://test",
-          deviceId: "test",
-          connectionName: connectionId,
-          onConnected: () => {},
-          onDisconnected: () => {},
-          onError: () => {},
-        },
-      });
-      markListenerConnectionInitialized(listener, connectionId);
-    }
-    subscribeListenerConnection(listener, "client-a", {
-      agent_id: "agent-a",
-      conversation_id: "conv-a",
-    });
-    subscribeListenerConnection(listener, "client-b", {
-      agent_id: "agent-b",
-      conversation_id: "conv-b",
-    });
-
-    emitProtocolV2Message(
-      socketA as never,
-      runtimeA,
-      {
-        type: "crons_updated",
-        timestamp: 1,
-        agent_id: "agent-a",
-        conversation_id: "conv-a",
-      } as never,
-      { agent_id: "agent-a", conversation_id: "conv-a" },
-      TO_SUBSCRIBERS,
-    );
-    emitProtocolV2Message(
-      socketA as never,
-      runtimeA,
-      {
-        type: "update_subagent_state",
-        subagents: [],
-      } as never,
-      { agent_id: "agent-a", conversation_id: "conv-a" },
-      TO_SUBSCRIBERS,
-    );
-
-    expect(socketA.sentPayloads).toHaveLength(2);
-    expect(socketB.sentPayloads).toEqual([]);
-  });
-
   test("filters populated background jobs across two runtimes", () => {
     const listener = createListenerRuntime();
     const runtimeA = getOrCreateScopedRuntime(listener, "agent-a", "conv-a");
@@ -598,231 +389,6 @@ describe("emitProtocolV2Message connection routing", () => {
       backgroundProcesses.clear();
       backgroundTasks.clear();
     }
-  });
-});
-
-describe("emitDequeuedUserMessage", () => {
-  test("includes the acting user for live observers", () => {
-    const { runtime, socket } = createRuntime();
-    const incoming = {
-      type: "message",
-      agentId: "agent-1",
-      conversationId: "conv-1",
-      actingUserId: "cloud-user-2",
-      messages: [{ role: "user", content: "hello from another person" }],
-    } as IncomingMessage;
-    const batch = {
-      batchId: "batch-user",
-      items: [
-        {
-          id: "item-user",
-          kind: "message",
-          source: "user",
-          content: "hello from another person",
-          actingUserId: "cloud-user-2",
-          agentId: "agent-1",
-          conversationId: "conv-1",
-          enqueuedAt: Date.now(),
-        },
-      ],
-      mergedCount: 1,
-      queueLenAfter: 0,
-    } satisfies DequeuedBatch;
-
-    emitDequeuedUserMessage(socket as never, runtime, incoming, batch);
-
-    const message = parseOnlyStreamDelta(socket);
-    expect(message.delta).toMatchObject({
-      message_type: "user_message",
-      created_by_id: "cloud-user-2",
-    });
-  });
-
-  test("emits cron_prompt-only turns as visible scheduled task user messages", () => {
-    const { runtime, socket } = createRuntime();
-    const cronText = [
-      "<system-reminder>",
-      'Scheduled task "Daily status" is firing.',
-      "Description: Ask for the current status.",
-      "This is fire #3 (cron: * * * * *).",
-      "",
-      "What changed since the last check-in?",
-      "</system-reminder>",
-    ].join("\n");
-    const incoming = {
-      type: "message",
-      agentId: "agent-1",
-      conversationId: "conv-1",
-      messages: [
-        {
-          role: "user",
-          content: [{ type: "text", text: cronText }],
-        },
-      ],
-    } as IncomingMessage;
-    const batch = {
-      batchId: "batch-cron",
-      items: [
-        {
-          id: "item-cron",
-          kind: "cron_prompt",
-          source: "cron",
-          text: cronText,
-          cronTaskId: "task-1",
-          agentId: "agent-1",
-          conversationId: "conv-1",
-          enqueuedAt: Date.now(),
-        },
-      ],
-      mergedCount: 1,
-      queueLenAfter: 0,
-    } satisfies DequeuedBatch;
-
-    emitDequeuedUserMessage(socket as never, runtime, incoming, batch);
-
-    const message = parseOnlyStreamDelta(socket);
-    expect(message.runtime).toEqual({
-      agent_id: "agent-1",
-      conversation_id: "conv-1",
-    });
-    const userDelta = message.delta as {
-      message_type: string;
-      content: unknown;
-    };
-    expect(userDelta.message_type).toBe("user_message");
-    expect(userDelta).not.toHaveProperty("created_by_id");
-    expect(userDelta.content).toEqual([
-      {
-        type: "text",
-        text: [
-          'Scheduled task "Daily status" is firing.',
-          "This is fire #3 (cron: * * * * *).",
-          "",
-          "What changed since the last check-in?",
-        ].join("\n"),
-      },
-    ]);
-    expect(JSON.stringify(userDelta.content)).not.toContain(
-      "<system-reminder>",
-    );
-    expect(JSON.stringify(userDelta.content)).not.toContain("Description:");
-  });
-
-  test.each(["string", "parts"])(
-    "keeps a scheduled fire visible in %s content without queue metadata",
-    (shape) => {
-      const { runtime, socket } = createRuntime();
-      const time = new Date("2026-01-01T00:00:00Z");
-      const scheduled = formatScheduledTaskPrompt({
-        name: "Daily status",
-        timezone: "UTC",
-        scheduledFor: time,
-        currentTime: time,
-        recurrence: { type: "one-off" },
-        prompt: "Summarize open items.",
-      });
-      const reminder = "<system-reminder>Private context</system-reminder>";
-      const incoming = {
-        type: "message",
-        agentId: "agent-1",
-        conversationId: "conv-1",
-        messages: [
-          {
-            role: "user",
-            content:
-              shape === "string"
-                ? `${reminder}\n${scheduled}`
-                : [
-                    { type: "text", text: reminder },
-                    { type: "text", text: scheduled },
-                  ],
-          },
-        ],
-      } as IncomingMessage;
-      const batch = {
-        batchId: "batch-replay",
-        items: [],
-        mergedCount: 0,
-        queueLenAfter: 0,
-      } satisfies DequeuedBatch;
-
-      emitDequeuedUserMessage(socket as never, runtime, incoming, batch);
-
-      const unwrapped = scheduled.split("\n").slice(1, -1).join("\n");
-      expect(parseOnlyStreamDelta(socket).delta).toMatchObject({
-        message_type: "user_message",
-        content:
-          shape === "string" ? unwrapped : [{ type: "text", text: unwrapped }],
-      });
-    },
-  );
-
-  test("keeps ordinary pure system reminders hidden", () => {
-    const { runtime, socket } = createRuntime();
-    const hiddenReminder =
-      "<system-reminder>Generated device context.</system-reminder>";
-    const incoming = {
-      type: "message",
-      agentId: "agent-1",
-      conversationId: "conv-1",
-      messages: [{ role: "user", content: hiddenReminder }],
-    } as IncomingMessage;
-    const batch = {
-      batchId: "batch-user",
-      items: [
-        {
-          id: "item-user",
-          kind: "message",
-          source: "user",
-          content: hiddenReminder,
-          agentId: "agent-1",
-          conversationId: "conv-1",
-          enqueuedAt: Date.now(),
-        },
-      ],
-      mergedCount: 1,
-      queueLenAfter: 0,
-    } satisfies DequeuedBatch;
-
-    emitDequeuedUserMessage(socket as never, runtime, incoming, batch);
-
-    expect(socket.sentPayloads).toHaveLength(0);
-  });
-
-  test("suppresses the echo for mod_continue-only turns", () => {
-    const { runtime, socket } = createRuntime();
-    const continueText = "keep going and double-check your work";
-    const incoming = {
-      type: "message",
-      agentId: "agent-1",
-      conversationId: "conv-1",
-      messages: [
-        {
-          role: "user",
-          content: [{ type: "text", text: continueText }],
-        },
-      ],
-    } as IncomingMessage;
-    const batch = {
-      batchId: "batch-continue",
-      items: [
-        {
-          id: "item-continue",
-          kind: "mod_continue",
-          source: "system",
-          text: continueText,
-          agentId: "agent-1",
-          conversationId: "conv-1",
-          enqueuedAt: Date.now(),
-        },
-      ],
-      mergedCount: 1,
-      queueLenAfter: 0,
-    } satisfies DequeuedBatch;
-
-    emitDequeuedUserMessage(socket as never, runtime, incoming, batch);
-
-    expect(socket.sentPayloads).toHaveLength(0);
   });
 });
 

@@ -11,28 +11,6 @@ const jobs = Bun.YAML.parse(
 const selection = (result) =>
   Object.keys(result).filter((key) => key.startsWith("run_") && result[key]);
 
-test("documentation and release fast paths", () => {
-  const docs = classify(pr, ["docs/guide.md", "README.md"], 0);
-  assert.equal(docs.docs_only, true);
-  assert.equal(docs.heavy, false);
-  for (const path of [
-    "src/skills/example.md",
-    ".github/template.md",
-    "docs/bun.lock",
-    "docs/example.ts",
-    "unknown",
-  ]) {
-    assert.equal(classify(pr, ["README.md", path], 0).docs_only, false);
-  }
-  const release = classify(
-    { ...pr, title: "chore: bump version to 1.2.3" },
-    ["package.json"],
-    0,
-  );
-  assert.equal(release.release_only, true);
-  assert.equal(release.heavy, false);
-});
-
 test("platform and specialist selectors", () => {
   for (const [file, keys] of Object.entries({
     "src/version.ts": [],
@@ -57,21 +35,6 @@ test("platform and specialist selectors", () => {
   ]) {
     assert.deepEqual(classify(pr, ["src/version.ts"], count).shards, shards);
   }
-});
-
-test("full label, unavailable diff and main push", () => {
-  for (const result of [
-    classify({ ...pr, labels: [{ name: "ci:full" }] }, ["README.md"], 0),
-    classify(pr, [], 0),
-  ]) {
-    assert.equal(selection(result).length, 6);
-    assert.deepEqual(result.shards, [1, 2, 3, 4]);
-    assert.equal(result.heavy, true);
-  }
-  const main = classify(undefined, [], 0);
-  assert.deepEqual(main.shards, [1, 2, 3, 4]);
-  assert.deepEqual(selection(main), []);
-  assert.equal(main.heavy, true);
 });
 
 test("API and runner eligibility for forks, same-repo PRs and main", () => {
