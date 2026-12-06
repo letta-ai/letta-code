@@ -116,10 +116,14 @@ Treat exposed apps as temporary demos. Anything meant to stay up goes on Vercel.
 To add time to the same URL and port, extend the active exposure before it expires:
 
 ```bash
+# Keep a private exposure private
 letta sandbox expose <port> --extend-by <duration>
+
+# Keep an explicitly requested public exposure public
+letta sandbox expose <port> --public --extend-by <duration>
 ```
 
-Extension adds to the current deadline, preserves the bearer URL, and fails if there is no active exposure or the port changed. The resulting remaining lifetime cannot exceed 24 hours. Use `--expires-in` instead when intentionally resetting the remaining lifetime from now; never pass both expiry flags.
+Extension adds to the current deadline and preserves the URL when visibility stays the same. Visibility is selected on every request: omitting `--public` makes the exposure private, even if it was public before. Extension fails if there is no active exposure or the port changed. The resulting remaining lifetime cannot exceed 24 hours. Use `--expires-in` instead when intentionally resetting the remaining lifetime from now; never pass both expiry flags.
 
 ## Share a live view of a Cloud sandbox desktop
 
@@ -130,4 +134,4 @@ letta sandbox desktop-link                          # this conversation's sandbo
 letta sandbox desktop-link --conversation <conv-id> # another Cloud conversation
 ```
 
-It prints `{ url, expiresAt }`. The URL opens the desktop in a browser tab with no sign-in. Anyone holding it can view and control the desktop until `expiresAt` (about one hour), so hand it to the person who asked, in a private message or thread, and say when it expires. Mint a new one if it lapses. The sandbox must be a ready Linux VM with desktop support; the command reports the server's error otherwise.
+It prints `{ url, expiresAt }`. The URL opens the desktop in a browser tab with no sign-in. Anyone holding it can view and control the desktop. The link accepts new connections until `expiresAt` (about one hour), but an already-open connection may remain active afterward. Hand it to the person who asked, in a private message or thread, and say when the link expires; do not promise that expiry disconnects an existing viewer. Mint a new one if it lapses. The sandbox must be a ready Linux VM with desktop support; the command reports the server's error otherwise.
