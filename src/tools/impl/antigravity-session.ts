@@ -201,6 +201,7 @@ export async function runAntigravityTurn(
             cwd: options.cwd,
             cloudSkillRepositories: options.cloudSkillRepositories,
             model: options.model,
+            reasoningEffort: options.reasoningEffort,
           });
           requireOwner(id, options.parentAgentId);
         }

@@ -1,37 +1,35 @@
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmod, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, rm, writeFile } from "node:fs/promises";
 import {
   createServer,
-  request as httpRequest,
   type IncomingMessage,
   type ServerResponse,
 } from "node:http";
 import type { Socket } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { isRecord } from "@/utils/type-guards";
 import { getClient } from "./client";
+import {
+  callMcpSubprocessTool,
+  type McpSubprocessCatalogs,
+} from "./mcp-subprocess-catalog";
+import {
+  BROKER_CALL_PATH,
+  BROKER_PATH,
+  type BrokerRequest,
+  type BrokerResponse,
+  createMcpSubprocessBrokerClient,
+  MCP_SUBPROCESS_BROKER_KEY_ENV,
+  MCP_SUBPROCESS_BROKER_SOCKET_ENV,
+  TCP_RENDEZVOUS_PREFIX,
+} from "./mcp-subprocess-client";
 import type { UnifiedMcpClient } from "./unified-mcp";
-
-export const MCP_SUBPROCESS_BROKER_SOCKET_ENV =
-  "LETTA_MCP_SUBPROCESS_BROKER_SOCKET";
-export const MCP_SUBPROCESS_BROKER_KEY_ENV = "LETTA_MCP_SUBPROCESS_BROKER_KEY";
 
 const MCP_ORIGINATOR_TOKEN_HEADER = "x-letta-mcp-originator-token";
 const MCP_ORIGINATOR_ISOLATION_HEADER = "x-letta-mcp-originator-isolation";
 const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
-const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
-const BROKER_PATH = "/mcp";
-const TCP_RENDEZVOUS_PREFIX = "tcp-file:";
-
-type BrokerRequest = {
-  method: "GET" | "POST";
-  path: string;
-  body?: unknown;
-};
-
-type BrokerResponse =
-  | { ok: true; value: unknown }
-  | { ok: false; error: string };
+const sharedCatalogs: McpSubprocessCatalogs = new Map();
 
 type McpBrokerScope = {
   agentId: string;
@@ -182,7 +180,9 @@ function sendJson(
 
 export function createMcpSubprocessBroker(options: {
   agentId: string;
+  catalogs?: McpSubprocessCatalogs;
   getAllowedAgentIds?: () => Promise<ReadonlySet<string>>;
+  getInheritedAgentId?: (agentId: string) => Promise<string | undefined>;
   getScope: () => McpBrokerScope | null | Promise<McpBrokerScope | null>;
   getClient: () => Promise<BrokerUpstreamClient>;
 }): McpSubprocessBroker {
@@ -201,10 +201,15 @@ export function createMcpSubprocessBroker(options: {
     return allowedAgentIds;
   };
   let closed = false;
+  const catalogs = options.catalogs ?? sharedCatalogs;
   const server = createServer(
     (request: IncomingMessage, response: ServerResponse) => {
       void (async () => {
-        if (request.method !== "POST" || request.url !== BROKER_PATH) {
+        const callByName = request.url === BROKER_CALL_PATH;
+        if (
+          request.method !== "POST" ||
+          (!callByName && request.url !== BROKER_PATH)
+        ) {
           sendJson(response, 404, { ok: false, error: "Not found" });
           return;
         }
@@ -234,7 +239,7 @@ export function createMcpSubprocessBroker(options: {
           chunks.push(buffer);
         }
 
-        let payload: BrokerRequest;
+        let payload: unknown;
         try {
           payload = JSON.parse(Buffer.concat(chunks).toString("utf8"));
         } catch {
@@ -244,9 +249,34 @@ export function createMcpSubprocessBroker(options: {
           });
           return;
         }
+        if (!isRecord(payload)) {
+          sendJson(response, 400, {
+            ok: false,
+            error: "Invalid MCP broker request",
+          });
+          return;
+        }
+        const call =
+          callByName &&
+          typeof payload.agentId === "string" &&
+          typeof payload.toolName === "string" &&
+          typeof payload.hosted === "boolean" &&
+          typeof payload.inherit === "boolean" &&
+          isRecord(payload.args)
+            ? {
+                agentId: payload.agentId,
+                toolName: payload.toolName,
+                hosted: payload.hosted,
+                inherit: payload.inherit,
+                args: payload.args,
+              }
+            : null;
+        const method = payload.method;
         if (
-          (payload.method !== "GET" && payload.method !== "POST") ||
-          typeof payload.path !== "string"
+          callByName
+            ? !call
+            : (method !== "GET" && method !== "POST") ||
+              typeof payload.path !== "string"
         ) {
           sendJson(response, 400, {
             ok: false,
@@ -254,8 +284,15 @@ export function createMcpSubprocessBroker(options: {
           });
           return;
         }
-
-        const parsed = parseMcpRequest(payload.method, payload.path);
+        const parsed = call
+          ? parseMcpRequest(
+              "GET",
+              `/v1/agents/${encodeURIComponent(call.agentId)}/mcp-servers`,
+            )
+          : (method === "GET" || method === "POST") &&
+              typeof payload.path === "string"
+            ? parseMcpRequest(method, payload.path)
+            : null;
         const [initialScope, allowedAgents] = await Promise.all([
           options.getScope(),
           resolveAllowedAgentIds(),
@@ -264,9 +301,20 @@ export function createMcpSubprocessBroker(options: {
           closed ||
           !parsed ||
           !initialScope ||
-          initialScope.agentId !== options.agentId ||
-          (parsed.agentId !== null && !allowedAgents.has(parsed.agentId))
+          initialScope.agentId !== options.agentId
         ) {
+          sendJson(response, 403, { ok: false, error: "Forbidden" });
+          return;
+        }
+
+        const agentId = call?.inherit
+          ? await options.getInheritedAgentId?.(call.agentId)
+          : parsed.agentId;
+        if (agentId === undefined) {
+          sendJson(response, 200, { ok: true, value: null });
+          return;
+        }
+        if (agentId !== null && !allowedAgents.has(agentId)) {
           sendJson(response, 403, { ok: false, error: "Forbidden" });
           return;
         }
@@ -283,12 +331,43 @@ export function createMcpSubprocessBroker(options: {
         }
         const headers = originatorHeaders(scope.originatorToken);
         const value =
-          payload.method === "GET"
-            ? await client.get(parsed.path, ...(headers ? [{ headers }] : []))
-            : await client.post(parsed.path, {
-                ...(payload.body !== undefined ? { body: payload.body } : {}),
-                ...(headers ? { headers } : {}),
-              });
+          call && agentId !== null
+            ? await callMcpSubprocessTool({
+                catalogs,
+                call: { ...call, agentId },
+                originatorToken: scope.originatorToken,
+                client: {
+                  get: (requestPath) => {
+                    if (!parseMcpRequest("GET", requestPath))
+                      throw new Error("Invalid MCP path");
+                    return client.get(
+                      requestPath,
+                      ...(headers ? [{ headers }] : []),
+                    );
+                  },
+                  post: async (requestPath, postOptions) => {
+                    const currentScope = await options.getScope();
+                    if (
+                      closed ||
+                      currentScope?.agentId !== options.agentId ||
+                      currentScope.originatorToken !== scope.originatorToken ||
+                      !parseMcpRequest("POST", requestPath)
+                    ) {
+                      throw new Error("Invalid MCP call scope");
+                    }
+                    return client.post(requestPath, {
+                      ...postOptions,
+                      ...(headers ? { headers } : {}),
+                    });
+                  },
+                },
+              })
+            : method === "GET"
+              ? await client.get(parsed.path, ...(headers ? [{ headers }] : []))
+              : await client.post(parsed.path, {
+                  ...(payload.body !== undefined ? { body: payload.body } : {}),
+                  ...(headers ? { headers } : {}),
+                });
         sendJson(response, 200, { ok: true, value });
       })().catch(() => {
         if (closed) {
@@ -361,121 +440,6 @@ export function createMcpSubprocessBroker(options: {
       } catch {}
       void rm(socket, { force: true }).catch(() => {});
     },
-  };
-}
-
-async function brokerRequestTarget(
-  endpoint: string,
-): Promise<{ socketPath: string } | { host: string; port: number }> {
-  if (!endpoint.startsWith(TCP_RENDEZVOUS_PREFIX)) {
-    return { socketPath: endpoint };
-  }
-  const rendezvousPath = endpoint.slice(TCP_RENDEZVOUS_PREFIX.length);
-  const value = (await readFile(rendezvousPath, "utf8")).trim();
-  const port = Number(value);
-  if (!Number.isInteger(port) || port <= 0 || port > 65_535) {
-    throw Object.assign(new Error("MCP broker is starting"), {
-      code: "EAGAIN",
-    });
-  }
-  return { host: "127.0.0.1", port };
-}
-
-async function requestBroker(
-  endpoint: string,
-  key: string,
-  payload: BrokerRequest,
-): Promise<unknown> {
-  const body = JSON.stringify(payload);
-  const target = await brokerRequestTarget(endpoint);
-  return new Promise((resolve, reject) => {
-    const request = httpRequest(
-      {
-        ...target,
-        path: BROKER_PATH,
-        method: "POST",
-        headers: {
-          authorization: `Bearer ${key}`,
-          "content-type": "application/json",
-          "content-length": Buffer.byteLength(body),
-        },
-      },
-      (response) => {
-        const chunks: Buffer[] = [];
-        let size = 0;
-        response.on("data", (chunk: Buffer) => {
-          size += chunk.length;
-          if (size > MAX_RESPONSE_BYTES) {
-            request.destroy(new Error("MCP broker response is too large"));
-            return;
-          }
-          chunks.push(chunk);
-        });
-        response.on("end", () => {
-          let parsed: BrokerResponse;
-          try {
-            parsed = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-          } catch {
-            reject(new Error("Invalid MCP broker response"));
-            return;
-          }
-          if (!parsed.ok) {
-            reject(new Error(parsed.error));
-            return;
-          }
-          resolve(parsed.value);
-        });
-        response.on("error", reject);
-        response.on("aborted", () => reject(new Error("MCP broker aborted")));
-      },
-    );
-    request.on("error", reject);
-    request.end(body);
-  });
-}
-
-async function requestBrokerWithStartupRetry(
-  endpoint: string,
-  key: string,
-  payload: BrokerRequest,
-): Promise<unknown> {
-  let lastError: unknown;
-  for (let attempt = 0; attempt < 100; attempt += 1) {
-    try {
-      return await requestBroker(endpoint, key, payload);
-    } catch (error) {
-      lastError = error;
-      const code =
-        error && typeof error === "object" && "code" in error
-          ? String(error.code)
-          : "";
-      if (code !== "ENOENT" && code !== "ECONNREFUSED" && code !== "EAGAIN") {
-        throw error;
-      }
-      await new Promise((resolve) => setTimeout(resolve, 10));
-    }
-  }
-  throw lastError;
-}
-
-export function createMcpSubprocessBrokerClient(
-  env: NodeJS.ProcessEnv,
-): UnifiedMcpClient | null {
-  const endpoint = env[MCP_SUBPROCESS_BROKER_SOCKET_ENV]?.trim();
-  const key = env[MCP_SUBPROCESS_BROKER_KEY_ENV]?.trim();
-  if (!endpoint || !key) return null;
-  return {
-    get: (requestPath) =>
-      requestBrokerWithStartupRetry(endpoint, key, {
-        method: "GET",
-        path: requestPath,
-      }),
-    post: (requestPath, options) =>
-      requestBrokerWithStartupRetry(endpoint, key, {
-        method: "POST",
-        path: requestPath,
-        ...(options?.body !== undefined ? { body: options.body } : {}),
-      }),
   };
 }
 

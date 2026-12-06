@@ -238,7 +238,7 @@ if (process.platform !== "win32") {
   try {
     const bunVersion = execSync("bun --version", { encoding: "utf-8" }).trim();
     if (isBunVersionSupported(bunVersion)) {
-      const lettaPath = join(pkgRoot, "letta.js");
+      const lettaPath = join(pkgRoot, packageJson.bin.letta);
       if (existsSync(lettaPath)) {
         let content = readFileSync(lettaPath, "utf-8");
         if (content.startsWith("#!/usr/bin/env node")) {

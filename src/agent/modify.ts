@@ -158,7 +158,9 @@ export function buildModelSettings(
     } else if (effort === "max") {
       (anthropicSettings as Record<string, unknown>).effort = effort;
     }
-    if (
+    if (effort === "none") {
+      anthropicSettings.thinking = { type: "disabled" };
+    } else if (
       updateArgs?.enable_reasoner !== undefined ||
       typeof updateArgs?.max_reasoning_tokens === "number"
     ) {
@@ -228,7 +230,9 @@ export function buildModelSettings(
     } else if (effort === "max") {
       bedrockSettings.effort = effort;
     }
-    if (
+    if (effort === "none") {
+      bedrockSettings.thinking = { type: "disabled" };
+    } else if (
       updateArgs?.enable_reasoner !== undefined ||
       typeof updateArgs?.max_reasoning_tokens === "number"
     ) {

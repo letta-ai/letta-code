@@ -10,7 +10,6 @@ import {
 import {
   CodexAppServerClient,
   type CodexAppServerTransport,
-  type JsonRpcMessage,
 } from "./codex-app-server-client";
 import {
   asRecord,
@@ -28,6 +27,8 @@ import {
   turnFailureMessage,
   turnReport,
 } from "./codex-app-server-payloads";
+import type { JsonRpcMessage } from "./codex-app-server-requests";
+import { spawnCodexTransport } from "./codex-app-server-transport";
 import {
   assertCodexReasoningEffort,
   isKnownCodexReasoningEffort,
@@ -201,31 +202,6 @@ export async function listCodexModels(
   }
 }
 
-function spawnTransport(options: {
-  configArgs?: string[];
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-}): CodexAppServerTransport {
-  const controller = new AbortController();
-  const { process: child, completion } = spawnManagedWorkloadProcess(
-    "codex",
-    [...(options.configArgs ?? []), "app-server", "--stdio"],
-    {
-      ...options,
-      signal: controller.signal,
-    },
-  );
-  return {
-    stdin: child.stdin,
-    stdout: child.stdout,
-    stderr: child.stderr,
-    kill: () => controller.abort(),
-    exited: completion.then((exit) => ({
-      code: exit.exitCode,
-      signal: exit.exitSignal,
-    })),
-  };
-}
 function failSession(session: CodexSession, error: Error): void {
   clearIdleSessionCleanup(session);
   if (sessions.get(session.threadId) === session)
@@ -235,7 +211,7 @@ function failSession(session: CodexSession, error: Error): void {
   session.activeWaiter = undefined;
   if (session.stopRequested) session.execution?.stop();
   if (!waiter) {
-    session.execution?.fail(error);
+    if (session.execution?.lifecycle.waiting) session.execution.fail(error);
     return;
   }
   waiter.resolve({
@@ -371,11 +347,15 @@ function recordError(
   params: Record<string, unknown>,
 ): boolean {
   const turnId = readString(params, "turnId");
-  if (turnId !== session.activeTurnId || !session.activeWaiter) return false;
+  if (!turnId || turnId !== session.activeTurnId || !session.activeWaiter)
+    return false;
   const error = asRecord(params.error);
-  if (error && params.willRetry !== true) {
+  if (params.willRetry === false)
+    return settleTurn(session, {
+      turn: { id: turnId, status: "failed", error },
+    });
+  if (error && params.willRetry !== true)
     session.activeWaiter.errors.push(error);
-  }
   return true;
 }
 
@@ -423,6 +403,8 @@ function replayPendingNotifications(session: CodexSession): void {
       session.pendingNotifications.push(message);
     }
   }
+  if (session.activeWaiter && session.client.closeError)
+    failSession(session, session.client.closeError);
 }
 
 function clearIdleSessionCleanup(session: CodexSession): void {
@@ -484,7 +466,7 @@ async function createSession(
         env,
         options.cwd,
       );
-  let transport = (deps.createTransport ?? spawnTransport)({
+  let transport = (deps.createTransport ?? spawnCodexTransport)({
     configArgs: cloudConfigArgs,
     cwd: options.cwd,
     env,
@@ -526,7 +508,7 @@ async function createSession(
         );
     if (trace) {
       client.dispose();
-      transport = spawnTransport({
+      transport = spawnCodexTransport({
         cwd: options.cwd,
         env,
         configArgs: [...cloudConfigArgs, ...trace.args],

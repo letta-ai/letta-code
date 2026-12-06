@@ -103,6 +103,9 @@ async function runLaunch(
   connectionSignal: AbortSignal | undefined,
   response: Pick<LaunchSubagentResponse, "type" | "request_id" | "runtime">,
 ): Promise<LaunchSubagentResponse> {
+  const workerDevice = connectionId
+    ? parent.listener.connections.get(connectionId)?.options.deviceId
+    : undefined;
   const controller = new AbortController();
   const signal = connectionSignal
     ? AbortSignal.any([controller.signal, connectionSignal])
@@ -121,9 +124,7 @@ async function runLaunch(
         runWithRuntimeContext(
           {
             connectionId,
-            environmentDeviceId: connectionId
-              ? parent.listener.connections.get(connectionId)?.options.deviceId
-              : undefined,
+            environmentDeviceId: workerDevice,
             agentId: parent.agentId,
             conversationId: parent.conversationId,
             actingUserId: command.runtime.acting_user_id,
@@ -146,6 +147,9 @@ async function runLaunch(
                 signal,
                 toolCallId: command.tool_call_id,
                 notifyCaller: command.notify === "caller",
+                persistenceWorkerDevice: command.worker_persists_status
+                  ? workerDevice
+                  : undefined,
                 parentScope: {
                   agentId: command.runtime.agent_id,
                   conversationId: command.runtime.conversation_id,

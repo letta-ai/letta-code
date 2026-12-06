@@ -43,6 +43,8 @@ export function isLaunchSubagentCommand(
     (c.tool_call_id !== undefined &&
       (typeof c.tool_call_id !== "string" || !c.tool_call_id.trim())) ||
     (c.notify !== undefined && c.notify !== "caller") ||
+    (c.worker_persists_status !== undefined &&
+      (c.worker_persists_status !== true || c.notify !== "caller")) ||
     !c.args ||
     typeof c.args !== "object" ||
     Array.isArray(c.args)
@@ -146,6 +148,7 @@ export function isSubagentMessageCommand(
   if (!hasValidControlBase(value) || value.type !== "subagent_message")
     return false;
   return (
+    (value.publish_result === undefined || value.publish_result === true) &&
     (value.persist_status === undefined ||
       typeof value.persist_status === "boolean") &&
     (value.worker_session_id === undefined ||
