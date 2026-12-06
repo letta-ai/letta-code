@@ -1,5 +1,6 @@
-import { afterEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, jest, mock, test } from "bun:test";
 import { SubagentLifecycle } from "@/agent/subagents/lifecycle";
+import { STDOUT_EXIT_GRACE_MS } from "@/utils/confirm-process-exit";
 import {
   __resetClaudeSessionsForTests,
   runClaudeTurn,
@@ -17,6 +18,29 @@ import {
 afterEach(() => {
   teardownOpenFixtures();
   __resetClaudeSessionsForTests();
+});
+
+test("settles when stdout ends while the CLI is still running", async () => {
+  const fixture = trackedFixture({ exitOnStdinEnd: false });
+  const receipt = await sendClaudeMessage(
+    { ...base, prompt: "work", sessionId: SESSION_ID },
+    { createTransport: () => fixture.transport },
+  );
+  jest.useFakeTimers();
+  try {
+    const closed = new Promise<void>((resolve) =>
+      fixture.stdout.once("end", resolve),
+    );
+    fixture.stdout.end();
+    await closed;
+    jest.advanceTimersByTime(STDOUT_EXIT_GRACE_MS);
+    expect(await receipt.completion).toMatchObject({
+      success: false,
+      error: expect.stringContaining("stdout closed before a final result"),
+    });
+  } finally {
+    jest.useRealTimers();
+  }
 });
 
 describe("Claude stream session lifecycle", () => {

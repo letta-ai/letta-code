@@ -4,10 +4,9 @@ import {
   getMcpOriginatorRunId,
   resolveMcpOriginatorToken,
 } from "@/backend/api/mcp-originator-resolver";
-import {
-  createMcpSubprocessBroker,
-  MCP_SUBPROCESS_BROKER_SOCKET_ENV,
-} from "@/backend/api/mcp-subprocess-broker";
+import { createMcpSubprocessBroker } from "@/backend/api/mcp-subprocess-broker";
+import { MCP_SUBPROCESS_BROKER_SOCKET_ENV } from "@/backend/api/mcp-subprocess-client";
+import { getMcpScopeAgentId } from "@/mcp-scope";
 import { getRuntimeContext } from "@/runtime-context";
 import { getCommandProcessFactory } from "@/utils/package-manager-spawn";
 import { isProcessGroupAlive } from "@/utils/process-liveness";
@@ -115,6 +114,9 @@ export function spawnSubagentProcess(
 ): RunningSubagentProcess {
   const context = getRuntimeContext();
   const brokerAgentId = context?.agentId;
+  const inheritedScopeFrom =
+    options.env.LETTA_AGENT_ID || options.env.AGENT_ID || brokerAgentId;
+  let inheritedAgentId: Promise<string> | undefined;
   const broker =
     brokerAgentId && !options.env[MCP_SUBPROCESS_BROKER_SOCKET_ENV]
       ? createMcpSubprocessBroker({
@@ -125,6 +127,11 @@ export function spawnSubagentProcess(
                 (id): id is string => !!id,
               ),
             ),
+          getInheritedAgentId: async (agentId) => {
+            if (agentId !== inheritedScopeFrom) return undefined;
+            inheritedAgentId ??= getMcpScopeAgentId(agentId, options.env);
+            return inheritedAgentId;
+          },
           getScope: async () => {
             const currentRunId = () => getMcpOriginatorRunId(context);
             const runId = currentRunId();

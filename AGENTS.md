@@ -417,30 +417,29 @@ corrupted state is a workaround, not a fix.
 4. Boolean terminal outcomes shared across cleanup layers, use a
    discriminated result (`continue | completed | interrupted | error`) instead.
 
-### pi-ai Ownership Boundary
+### Upstream Dependency Boundary
 
-Letta Code depends on `@earendil-works/pi-ai` specifically so that pi-ai owns:
-provider payload conversion, model capability enforcement (e.g. downgrading
-image parts for text-only models), the model catalog, and env key resolution.
+Letta Code deliberately leans on domain-owning dependencies so it inherits their
+fixes and improvements cleanly instead of maintaining its own versions:
+`@earendil-works/pi-ai` owns provider payload conversion, model capability
+enforcement, the model catalog, and env key resolution; `letta-client` owns API
+types. Accepting an upstream bug until it is fixed upstream is part of taking a
+dependency. Pick up upstream fixes on the next version bump rather than
+patching around them here; every downstream workaround is drift that the next
+upgrade has to unwind.
 
 LC's responsibility ends at a narrow seam: guarantee that only canonical,
 type-valid `LocalMessage` content enters the pi Context (ingestion sanitizers in
 `local-store.ts`, `toPiMessage`/`toPiMessages` in `pi-messages.ts`).
 
-**Any PR that adds capability-gated payload sanitization, image stripping,
-provider format fixups, or model-capability checks inside the LC adapter/dispatch
-layer is suspicious by default.** Before approving:
-1. Demand the failing transcript/payload that shows the root cause.
-2. Check pi-ai's installed source (`node_modules/@earendil-works/pi-ai/dist`) for
-   the same behavior.
-3. If LC genuinely needs a belt-and-braces invariant, it belongs at the
+When a change touches a dependency's domain:
+1. Check the installed source (`node_modules/@earendil-works/pi-ai/dist`) and
+   use what the dependency already provides.
+2. Demand the failing transcript/payload that shows the root cause.
+3. If LC genuinely needs an invariant of its own, it belongs at the
    `toPiMessage` boundary and must be capability-independent.
 4. Tests that use `as never` / `as any` to inject message shapes are proof no
    typed producer emits those shapes, they pin fiction.
-
-This generalizes: for ANY dependency adopted to own a domain (pi-ai for
-providers, letta-client for API types, Ink for rendering), a PR re-implementing
-that domain inside letta-code needs explicit justification.
 
 ### Leaked Module Mocks in Tests
 

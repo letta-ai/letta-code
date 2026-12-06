@@ -24,7 +24,7 @@ const {spawnSync} = require('node:child_process');
 const path = require('node:path');
 const fs = require('node:fs');
 const cli = process.argv[2];
-const app = path.dirname(cli);
+const app = path.dirname(path.dirname(cli));
 const req = createRequire(cli);
 const env = {...process.env};
 delete env.NODE_OPTIONS;
@@ -184,7 +184,7 @@ def main():
             ).strip()
         )
         node = payload / "bin" / ("node.exe" if os.name == "nt" else "node")
-        installed_cli = payload / "app" / "letta.js"
+        installed_cli = payload / "app" / "dist" / "letta.js"
         runtime_probe = root / "runtime-probe.mjs"
         runtime_probe.write_text(RUNTIME_PROBE, encoding="utf-8")
         env["PATH"] = str(node.parent) + os.pathsep + env["PATH"]

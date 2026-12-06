@@ -1,10 +1,12 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
+import { EventEmitter } from "node:events";
 import { createAppServerClient } from "@/app-server-client";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import { formatExternalCodingAgentId } from "./external-coding-agent";
 import {
   classifyRemoteExternalWorkerControlError,
+  REMOTE_EXTERNAL_WORKER_STOPPED,
   sendRemoteExternalCodingAgentMessage,
 } from "./remote-external-coding-agent";
 
@@ -151,3 +153,96 @@ test.each(wakeResponses)("cloud worker follow-up wake (%j)", async (wake) => {
   expect(wakeRequests).toEqual([{ conversationId, resumeOnly: true }]);
   expect(trackError).not.toHaveBeenCalled();
 });
+
+test.each([
+  ["claude-code", "caller abort"],
+  ["codex", "confirmed TaskStop"],
+] as const)(
+  "resumes %s through the public Status WebSocket and releases it on %s",
+  async (harness, source) => {
+    const controller = new AbortController();
+    const closed = Promise.withResolvers<void>();
+    const completion = Promise.withResolvers<unknown>();
+    let interrupt: ((reason?: unknown) => Promise<void>) | undefined;
+    const connect = async () =>
+      createAppServerClient({
+        url: "ws://worker.example.test",
+        WebSocket: class extends EventEmitter {
+          readyState = 1;
+          constructor(_url: string) {
+            super();
+          }
+          send(data: string) {
+            const command = JSON.parse(data);
+            if (command.type !== "subagent_message") return;
+            if (
+              command.persist_status !== undefined ||
+              command.worker_session_id !== undefined ||
+              command.notify_parent_on_completion !== undefined
+            ) {
+              this.close(1008);
+              return;
+            }
+            this.emit(
+              "message",
+              JSON.stringify({
+                type: "subagent_message_response",
+                request_id: command.request_id,
+                success: true,
+                delivery: "resumed",
+              }),
+            );
+          }
+          close(code = 1000) {
+            this.readyState = 3;
+            this.emit("close", { code });
+            closed.resolve();
+          }
+        },
+      });
+    const result = await sendRemoteExternalCodingAgentMessage(
+      {
+        agentId: formatExternalCodingAgentId(harness, sessionId, deviceId),
+        parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+        message: "Continue the task",
+        signal: controller.signal,
+      },
+      {
+        resolveComputer: async () => ({
+          connectionId: "connection",
+          environment: {
+            ...sandbox,
+            id: "environment",
+            connectionId: "connection",
+            organizationId: "org",
+            podId: "pod",
+            connectedAt: 1,
+            lastHeartbeat: 1,
+            lastSeenAt: 1,
+            firstSeenAt: 1,
+            metadata: { subagent_message: true, worker_persists_status: true },
+          },
+        }),
+        connect,
+        track: (args) => {
+          interrupt = args.interrupt;
+          void args.completion.then(completion.resolve, completion.resolve);
+          return { taskId: "task", outputFile: "/output", subagentId: "local" };
+        },
+      },
+    );
+    expect(result.delivery).toBe("resumed");
+    if (source === "caller abort") {
+      const reason = new Error("Follow cancelled");
+      controller.abort(reason);
+      expect(await completion.promise).toBe(reason);
+    } else {
+      if (!interrupt) throw new Error("The resumed task was not tracked");
+      await interrupt(REMOTE_EXTERNAL_WORKER_STOPPED);
+      expect(await completion.promise).toEqual(
+        new Error("Stopped following the remote worker"),
+      );
+    }
+    await closed.promise;
+  },
+);

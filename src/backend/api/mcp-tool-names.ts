@@ -1,4 +1,5 @@
 import { formatClientMcpToolName, normalizeMcpName } from "@/mcp-runtime";
+import type { UnifiedMcpServer, UnifiedMcpTool } from "./unified-mcp";
 
 export interface McpServerNamingTarget {
   key: string;
@@ -39,7 +40,7 @@ export function assignMcpServerAliases(
   return aliases;
 }
 
-export function formatServerMcpToolName(
+function formatServerMcpToolName(
   serverName: string,
   alias: string,
   toolName: string,
@@ -49,4 +50,21 @@ export function formatServerMcpToolName(
     ? toolName.slice(sourcePrefix.length)
     : toolName;
   return formatClientMcpToolName(alias, rawName);
+}
+
+export function nameServerMcpTools(
+  server: UnifiedMcpServer,
+  alias: string,
+  tools: UnifiedMcpTool[],
+  used: Set<string>,
+): { name: string; tool: UnifiedMcpTool }[] {
+  return [...tools]
+    .sort((left, right) => left.id.localeCompare(right.id))
+    .map((tool) => ({
+      name: uniqueMcpName(
+        formatServerMcpToolName(server.serverName, alias, tool.name),
+        used,
+      ),
+      tool,
+    }));
 }

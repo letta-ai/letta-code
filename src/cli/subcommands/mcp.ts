@@ -3,6 +3,11 @@ import { LETTA_CLOUD_API_URL } from "@/auth/oauth";
 import { getBackend } from "@/backend";
 import { getMcpOriginatorRunId } from "@/backend/api/mcp-originator-resolver";
 import { getMcpSubprocessBrokerClientOrDefault } from "@/backend/api/mcp-subprocess-broker";
+import {
+  assignMcpServerAliases,
+  nameServerMcpTools,
+  uniqueMcpName,
+} from "@/backend/api/mcp-tool-names";
 import { getServerUrl } from "@/backend/api/server-url";
 import {
   listUnifiedMcpServers,
@@ -10,7 +15,6 @@ import {
   runUnifiedMcpTool,
   searchUnifiedMcpTools,
   type UnifiedMcpClient,
-  type UnifiedMcpRunResult,
   type UnifiedMcpServer,
 } from "@/backend/api/unified-mcp";
 import {
@@ -26,16 +30,18 @@ import { formatClientMcpToolName } from "@/mcp-runtime";
 import { getMcpScopeAgentId, type ParentAgentLookup } from "@/mcp-scope";
 import { getRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
-import { isRecord } from "@/utils/type-guards";
 import { type McpConnectDependencies, runMcpConnect } from "./mcp-connect";
 import { runMcpEvents } from "./mcp-events";
 import {
   hasMcpAuthorizationHeader,
-  loadMcpToolArgs,
+  loadMcpCall,
   McpCliError,
   type McpOutput,
+  mcpAgentIdRequired,
+  mcpToolResultFromServer,
   type ParsedMcpArgs,
   parseMcpCommandLine,
+  printMcpCallResult,
   printMcpError,
   printMcpUsage,
   resolveMcpAgentId,
@@ -49,11 +55,6 @@ import {
   runMcpSearch,
   searchLocalMcpTools,
 } from "./mcp-search";
-import {
-  assignMcpServerAliases,
-  formatServerMcpToolName,
-  uniqueMcpName,
-} from "./mcp-tool-names";
 
 type McpTransport = "stdio" | "streamable_http" | "sse" | "unknown";
 
@@ -420,13 +421,12 @@ async function buildToolCatalog(
       for (const { server, tools } of toolLists) {
         const alias = aliases.get(`server:${server.id}`);
         if (!alias) throw new Error("MCP server alias was not assigned");
-        for (const tool of [...tools].sort((left, right) =>
-          left.id.localeCompare(right.id),
+        for (const { name, tool } of nameServerMcpTools(
+          server,
+          alias,
+          tools,
+          usedNames,
         )) {
-          const name = uniqueMcpName(
-            formatServerMcpToolName(server.serverName, alias, tool.name),
-            usedNames,
-          );
           catalog.push({
             schema: {
               name,
@@ -500,42 +500,6 @@ async function buildToolCatalog(
     );
     throw error;
   }
-}
-
-function mcpToolResultFromServer(result: UnifiedMcpRunResult): McpToolResult {
-  const success = result.status === "success";
-  const value = result.funcReturn;
-  let normalized: McpToolResult;
-  if (isRecord(value) && Array.isArray(value.content)) {
-    normalized = {
-      content: value.content,
-      ...(value.isError === true ? { isError: true } : {}),
-      ...(isRecord(value.structuredContent)
-        ? { structuredContent: value.structuredContent }
-        : {}),
-      ...(isRecord(value._meta) ? { _meta: value._meta } : {}),
-    };
-  } else if (isRecord(value)) {
-    normalized = {
-      content: [{ type: "text", text: JSON.stringify(value) }],
-      structuredContent: value,
-    };
-  } else if (value === undefined || value === null) {
-    normalized = { content: [] };
-  } else {
-    normalized = {
-      content: [
-        {
-          type: "text",
-          text: typeof value === "string" ? value : JSON.stringify(value),
-        },
-      ],
-    };
-  }
-  return {
-    ...normalized,
-    isError: !success || normalized.isError === true,
-  };
 }
 
 async function printJson(stdout: McpOutput, value: unknown): Promise<void> {
@@ -726,21 +690,9 @@ async function runCall(
   agentId: string,
   stdout: McpOutput,
 ): Promise<number> {
-  const toolName = parsed.target;
-  if (!toolName) {
-    throw new McpCliError(
-      "invalid_arguments",
-      "Usage: letta mcp call <tool-name> [--args '<json>']",
-    );
-  }
-  const args = await loadMcpToolArgs(
-    stringValue(parsed.values.args),
-    stringValue(parsed.values["args-file"]),
-    deps,
-  );
+  const { toolName, args } = await loadMcpCall(parsed, deps);
   const result = await callAgentMcpTool(agentId, toolName, args, deps);
-  await printJson(stdout, result);
-  return result.isError === true ? 2 : 0;
+  return printMcpCallResult(stdout, result);
 }
 
 async function callCatalogTool(
@@ -904,14 +856,7 @@ export async function runMcpSubcommand(
     env,
   );
   if (!agentId) {
-    await printMcpError(
-      stderr,
-      new McpCliError(
-        "agent_id_required",
-        "No agent context found",
-        "Pass --agent <agent-id> or set LETTA_AGENT_ID.",
-      ),
-    );
+    await printMcpError(stderr, mcpAgentIdRequired());
     return 1;
   }
 

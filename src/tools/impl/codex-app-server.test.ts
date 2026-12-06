@@ -6,6 +6,7 @@ import {
   sendCodexMessage,
   startCodexTurn,
 } from "./codex-app-server";
+import { CodexAppServerClient } from "./codex-app-server-client";
 import { CODEX_CAPACITY_ERROR } from "./codex-app-server-payloads";
 import { FakeCodexTransport } from "./codex-test-transport";
 
@@ -111,6 +112,70 @@ describe("Codex app-server lifecycle", () => {
       report: "fast completion",
       success: true,
     });
+  });
+
+  test("settles a non-retrying error before a later completion frame", async () => {
+    const fake = new FakeCodexTransport();
+    const handle = await startCodexTurn(
+      { prompt: "work", parentAgentId: "parent", cwd: "/repo" },
+      { createTransport: () => fake.transport() },
+    );
+    fake.errorNotification({ message: "turn failed" });
+    fake.complete("late completion");
+    expect(await handle.completion).toMatchObject({
+      success: false,
+      error: "turn failed",
+    });
+  });
+
+  test.each([true, false])(
+    "settles at the first terminal event when completion precedes process exit: %s",
+    async (completed) => {
+      const fake = new FakeCodexTransport();
+      const exit = Promise.withResolvers<{ code: number; signal: null }>();
+      const handle = await startCodexTurn(
+        { prompt: "work", parentAgentId: "parent", cwd: "/repo" },
+        {
+          createTransport: () => ({
+            ...fake.transport(),
+            childExit: exit.promise,
+          }),
+        },
+      );
+      if (completed) fake.complete("done");
+      exit.resolve({ code: 1, signal: null });
+      expect(await handle.completion).toMatchObject(
+        completed
+          ? { success: true, report: "done" }
+          : { success: false, error: expect.stringContaining("exit code 1") },
+      );
+    },
+  );
+
+  test("retires the app-server when a control request gets no reply", async () => {
+    const fake = new FakeCodexTransport();
+    const client = new CodexAppServerClient(
+      fake.transport(),
+      () => {},
+      () => {},
+    );
+    fake.onSteer = () => true;
+    jest.useFakeTimers();
+    try {
+      const result = client
+        .request("turn/steer", {})
+        .catch((error: unknown) => error);
+      jest.advanceTimersByTime(30_000);
+      expect(await result).toEqual(
+        new Error("Codex app-server request turn/steer timed out"),
+      );
+      expect(fake.killed).toBe(true);
+      await expect(client.request("turn/start", {})).rejects.toThrow(
+        "app-server closed",
+      );
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("rejects pending requests when stdout errors and the child does not exit", async () => {

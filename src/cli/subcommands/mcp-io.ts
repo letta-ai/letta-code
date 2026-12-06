@@ -1,5 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { parseArgs } from "node:util";
+import type { McpToolResult } from "@/mcp-client";
 import { readStdin } from "@/utils/stdin";
 import { isRecord } from "@/utils/type-guards";
 
@@ -144,6 +145,14 @@ export function resolveMcpAgentId(
   return (agent || agentId || env.LETTA_AGENT_ID || env.AGENT_ID || "").trim();
 }
 
+export function mcpAgentIdRequired(): McpCliError {
+  return new McpCliError(
+    "agent_id_required",
+    "No agent context found",
+    "Pass --agent <agent-id> or set LETTA_AGENT_ID.",
+  );
+}
+
 export async function loadMcpToolArgs(
   inline: string | undefined,
   file: string | undefined,
@@ -230,4 +239,70 @@ export function hasMcpAuthorizationHeader(
   return Object.keys(headers ?? {}).some(
     (name) => name.toLowerCase() === "authorization",
   );
+}
+
+export async function loadMcpCall(
+  parsed: ParsedMcpArgs,
+  deps: Parameters<typeof loadMcpToolArgs>[2],
+): Promise<{ toolName: string; args: Record<string, unknown> }> {
+  const toolName = parsed.target;
+  if (!toolName) {
+    throw new McpCliError(
+      "invalid_arguments",
+      "Usage: letta mcp call <tool-name> [--args '<json>']",
+    );
+  }
+  const args = await loadMcpToolArgs(
+    stringValue(parsed.values.args),
+    stringValue(parsed.values["args-file"]),
+    deps,
+  );
+  return { toolName, args };
+}
+
+export async function printMcpCallResult(
+  stdout: McpOutput,
+  result: McpToolResult,
+): Promise<number> {
+  await stdout(JSON.stringify(result, null, 2));
+  return result.isError === true ? 2 : 0;
+}
+
+export function mcpToolResultFromServer(result: unknown): McpToolResult {
+  if (!isRecord(result) || typeof result.status !== "string") {
+    throw new Error("Invalid MCP tool run response");
+  }
+  const { status, funcReturn: value } = result;
+  const success = status === "success";
+  let normalized: McpToolResult;
+  if (isRecord(value) && Array.isArray(value.content)) {
+    normalized = {
+      content: value.content,
+      ...(value.isError === true ? { isError: true } : {}),
+      ...(isRecord(value.structuredContent)
+        ? { structuredContent: value.structuredContent }
+        : {}),
+      ...(isRecord(value._meta) ? { _meta: value._meta } : {}),
+    };
+  } else if (isRecord(value)) {
+    normalized = {
+      content: [{ type: "text", text: JSON.stringify(value) }],
+      structuredContent: value,
+    };
+  } else if (value === undefined || value === null) {
+    normalized = { content: [] };
+  } else {
+    normalized = {
+      content: [
+        {
+          type: "text",
+          text: typeof value === "string" ? value : JSON.stringify(value),
+        },
+      ],
+    };
+  }
+  return {
+    ...normalized,
+    isError: !success || normalized.isError === true,
+  };
 }
