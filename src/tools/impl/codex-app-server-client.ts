@@ -4,16 +4,14 @@ import {
   confirmProcessExit,
   STDOUT_EXIT_GRACE_MS,
 } from "@/utils/confirm-process-exit";
+import {
+  codexServerRequestReply,
+  type JsonRpcMessage,
+  parseCodexMessage,
+} from "./codex-app-server-requests";
 
 declare const LETTA_VERSION: string | undefined;
 
-export interface JsonRpcMessage {
-  id?: number;
-  method?: string;
-  params?: Record<string, unknown>;
-  result?: Record<string, unknown>;
-  error?: { code?: number; message?: string; data?: unknown };
-}
 type CodexExit = { code: number | null; signal: NodeJS.Signals | null };
 
 export interface CodexAppServerTransport {
@@ -46,30 +44,35 @@ export class CodexAppServerClient {
     stdout.once("close", stdoutClosed);
     stdout.once("error", stdoutClosed);
     stdout.on("line", (line) => {
-      if (this.closeError || !line.trim()) return;
-      let message: JsonRpcMessage;
-      try {
-        message = JSON.parse(line) as JsonRpcMessage;
-      } catch {
-        return;
-      }
-      if (typeof message.id === "number") {
-        const pending = this.pending.get(message.id);
-        if (!pending) return;
-        this.pending.delete(message.id);
-        if (message.error) {
-          pending.reject(
-            Object.assign(
-              new Error(message.error.message ?? "Codex request failed"),
-              { code: message.error.code },
-            ),
+      if (this.closeError) return;
+      const message = parseCodexMessage(line);
+      if (!message) return;
+      if (typeof message.method === "string") {
+        const { id, method } = message;
+        if (typeof id === "number" || typeof id === "string") {
+          this.transport.stdin.write(
+            `${JSON.stringify(codexServerRequestReply(id, method))}\n`,
+            (error) => error && this.close(),
           );
-        } else {
-          pending.resolve(message.result ?? {});
+        } else if (id === undefined) {
+          this.onNotification(message);
         }
         return;
       }
-      if (message.method) this.onNotification(message);
+      if (typeof message.id !== "number") return;
+      const pending = this.pending.get(message.id);
+      if (!pending) return;
+      this.pending.delete(message.id);
+      if (message.error) {
+        pending.reject(
+          Object.assign(
+            new Error(message.error.message ?? "Codex request failed"),
+            { code: message.error.code },
+          ),
+        );
+      } else {
+        pending.resolve(message.result ?? {});
+      }
     });
     transport.stderr?.setEncoding("utf8");
     transport.stderr?.on("data", (chunk: string) => {
