@@ -1,5 +1,6 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
+import { readFile } from "node:fs/promises";
 import { clearAllSubagents } from "@/agent/subagent-state";
 import * as api from "@/backend/api/subagents";
 import { trackExternalFollowupCompletion } from "@/tools/impl/external-coding-agent-task";
@@ -61,6 +62,7 @@ test("resumes from the disk owner and writes status to the registered worker ses
     update,
   });
   let completion: Promise<unknown> | undefined;
+  let outputFile = "";
   const response = await handleSubagentMessageCommand(
     { ...command, persist_status: true, worker_session_id: workerSessionId },
     parent,
@@ -72,6 +74,7 @@ test("resumes from the disk owner and writes status to the registered worker ses
       sendClaude: async (options) => {
         expect(options.prompt).toBe(command.message);
         await options.beforeStart?.();
+        options.onText?.("Progress before terminal result");
         return {
           mode: "resumed",
           sessionId,
@@ -90,6 +93,7 @@ test("resumes from the disk owner and writes status to the registered worker ses
         });
         const task = trackExternalFollowupCompletion(args);
         completion = backgroundTasks.get(task.taskId)?.completion;
+        outputFile = task.outputFile;
         return task;
       },
     },
@@ -97,6 +101,9 @@ test("resumes from the disk owner and writes status to the registered worker ses
   expect(response).toMatchObject({ success: true, delivery: "resumed" });
   expect(completion).toBeDefined();
   await completion;
+  expect(await readFile(outputFile, "utf8")).toContain(
+    "Progress before terminal result",
+  );
   expect(writer).toHaveBeenCalledWith(
     "conv-a",
     { worker_session_id: workerSessionId },
