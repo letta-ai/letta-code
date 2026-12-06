@@ -23,11 +23,7 @@ export function codeModeScope() {
     (!runtime?.conversationId || runtime.conversationId === "default")
   )
     return undefined;
-  return JSON.stringify([
-    runtime.agentId,
-    runtime.conversationId ?? "default",
-    runtime.actingUserId ?? null,
-  ]);
+  return JSON.stringify([runtime.agentId, runtime.conversationId ?? "default"]);
 }
 
 export function boundedOutput(value: string, limit = MAX_OUTPUT_CHARS) {

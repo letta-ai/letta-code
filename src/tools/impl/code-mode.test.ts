@@ -95,6 +95,7 @@ async function run(
     max_output_chars?: number;
   } = {},
   extraTools: string[] = [],
+  actingUserId?: string,
 ) {
   const { preparedToolContext } =
     await prepareToolExecutionContextForResolvedTarget({
@@ -116,6 +117,7 @@ async function run(
       runtimeContext: {
         agentId,
         conversationId,
+        actingUserId,
         workingDirectory: home,
       },
     });
@@ -123,6 +125,7 @@ async function run(
     {
       agentId,
       conversationId,
+      actingUserId,
       workingDirectory: home,
       toolContextId: preparedToolContext.contextId,
     },
@@ -251,7 +254,7 @@ test("only the originating conversation can observe or terminate a yielded scrip
       await prepareToolExecutionContextForResolvedTarget({
         toolsetPreference: "letta",
         workingDirectory: home,
-        runtimeContext: { agentId, conversationId },
+        runtimeContext: { agentId, conversationId, actingUserId: "user-b" },
       });
     return executeTool(
       "CodeModeWait",
@@ -307,12 +310,15 @@ test("keeps stored data and state within a conversation while isolating bindings
     "unrestricted",
     undefined,
     "default",
+    {},
+    [],
+    "user-a",
   );
   expect(first.status).toBe("success");
 
   const script = 'return [load("item") ?? null, typeof local];';
   const read = (conversationId: string) =>
-    run(script, "unrestricted", undefined, conversationId);
+    run(script, "unrestricted", undefined, conversationId, {}, [], "user-b");
   const retained = await read("default");
   const isolated = await read("conv-code-mode-other");
   expect(JSON.parse(retained.toolReturn as string).result).toEqual([
