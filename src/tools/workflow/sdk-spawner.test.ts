@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { buildModelSettings } from "@/agent/modify";
 import {
   createSdkSpawner,
   parseJsonReply,
@@ -97,6 +98,17 @@ function bashArgs(issue: number): string {
     description: `View issue ${issue}`,
   });
 }
+
+test("serializes an explicit thinking disable for Claude workers", () => {
+  for (const model of [
+    "anthropic/claude-sonnet-4-6",
+    "bedrock/anthropic.claude-sonnet-4-6",
+  ]) {
+    expect(
+      buildModelSettings(model, { reasoning_effort: "none" }),
+    ).toHaveProperty("thinking", { type: "disabled" });
+  }
+});
 
 describe("parseJsonReply", () => {
   test("accepts bare JSON and a fenced block, rejects prose", () => {
