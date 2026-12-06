@@ -1,4 +1,6 @@
 import { clampToolReturnText } from "@/tools/impl/tool-return-clamp";
+import { debugLog } from "@/utils/debug";
+import { getErrorMessage } from "@/utils/error";
 import {
   formatTaskNotification,
   type TaskNotification,
@@ -112,7 +114,7 @@ export class SubagentLifecycle {
   private timer?: ReturnType<typeof setTimeout>;
   private note?: string;
   private terminalDelivered = false;
-  private terminalPersistence?: Promise<unknown>;
+  private terminalPersistence?: Promise<void>;
   private delivery: LifecycleDelivery;
   private pendingNotifications?: LifecycleNotification[];
 
@@ -333,16 +335,25 @@ export class SubagentLifecycle {
     this.isWaiting = false;
   }
 
-  private finish(outcome: SubagentOutcome): SubagentOutcome {
-    this.stopWaiting();
-    this.outcome = outcome;
-    this.terminalPersistence = Promise.resolve(
-      this.writeStatus?.(
+  private async persistTerminal(outcome: SubagentOutcome): Promise<void> {
+    try {
+      await this.writeStatus?.(
         outcome.status,
         this.assembledReport() || outcome.error,
         outcome,
-      ),
-    );
+      );
+    } catch (error) {
+      debugLog(
+        "subagents",
+        `Could not persist terminal status for task ${this.options.taskId}: ${getErrorMessage(error)}`,
+      );
+    }
+  }
+
+  private finish(outcome: SubagentOutcome): SubagentOutcome {
+    this.stopWaiting();
+    this.outcome = outcome;
+    this.terminalPersistence = this.persistTerminal(outcome);
     for (const listener of this.listeners) listener(outcome);
     return outcome;
   }
