@@ -7,7 +7,7 @@ description: Create and manage shared memory — git-tracked repositories hosted
 
 Shared memory is memory created independently of any single agent, designed to be dynamically attached to or detached from multiple agents. Each unit of shared memory is a **shared memory repository**: a git repository hosted on Letta Cloud, owned by your organization rather than by one agent, reachable from any environment (sandboxes, remote machines, sessions).
 
-Shared memory works like your MemFS: attached repositories are real git checkouts on disk, and you read, edit, and commit with ordinary git. The harness pushes clean committed changes after each turn. Each repository has its own projection root (next to your memory directory, not inside it) and its own remote origin, and other agents may be writing to it too.
+Shared memory works like your MemFS: attached repositories are real git checkouts on disk, and you read, edit, and commit with ordinary git. The harness syncs committed changes after each turn. Each repository has its own projection root (next to your memory directory, not inside it) and its own remote origin, and other agents may be writing to it too.
 
 Create a shared memory repository when:
 - You have context an agent should be able to access that doesn't belong in its own MemFS (input files, datasets, docs, working artifacts)
@@ -25,17 +25,17 @@ cat "$MEMORY_DIR/../<repo-name>/<path>"   # read like any file
 
 Edit files with your normal file tools, then commit from the mount (`cd "$MEMORY_DIR/../<repo-name>"`) using [Commit memory changes](#commit-memory-changes). The mount's origin and credentials are already configured. Other agents read this history, so the sources matter as much as in your own memory.
 
-The harness pushes clean commits from read/write attached repositories after the turn. If a push collides with another agent's work, it pulls with rebase and retries once. Dirty files and conflicts are not changed automatically; the harness adds a reminder to the next turn instead.
+The harness pushes committed changes from read/write attached repositories after the turn. It integrates diverged history with a merge in an isolated worktree and can launch a background repair worker for conflicts or invalid committed files. It does not commit your uncommitted edits for you; those edits can block incoming updates, so commit intended changes before syncing.
 
 To pick up other agents' changes:
 
 ```bash
-git -C "$MEMORY_DIR/../<repo-name>" pull --rebase
+letta shared-memory sync
 ```
 
-If a push is rejected (another agent pushed first), `git pull --rebase` then push again.
+Do not start a rebase or merge in the live mount to repair a rejected push. The harness handles integration and repair in worktrees.
 
-History is ordinary git history:
+History is ordinary git history, but mounts start as shallow checkouts with only the latest commit. Fetch older history only when needed, using `git fetch --deepen=<n>` or `git fetch --unshallow` inside the mount, then inspect it:
 
 ```bash
 git -C "$MEMORY_DIR/../<repo-name>" log --oneline -- <path>
@@ -77,7 +77,7 @@ letta shared-memory history shared-notes --path docs/plan.md
 - **`sync` reports "mount path already exists and is not a git repository"** — a plain directory (usually created by hand before the mount existed) is occupying the mount path. Inspect it, salvage anything worth keeping, move or delete it, then re-run `letta shared-memory sync`.
 - **Never hand-clone the repository to another location (e.g. /tmp) to work around a broken mount** — fix the mount with `letta shared-memory sync` so every session and other agents see the same checkout.
 - **Permission denied under another agent's directory** — shared repositories mount per-agent. Only your own mount (under your agent directory) is accessible; another agent's mount of the same repository is walled off by the cross-agent guard. Run `letta shared-memory sync` to get your own mount.
-- **Shared-memory conflict reminder** — resolve the conflict in the named repository, finish the rebase or commit, and leave the repository clean. The harness retries the push after a future turn.
+- **Sync or repair failure**: inspect the reported reason. If a background repair worker is running, let it finish in its assigned worktree; it commits the repair without pushing, and the harness integrates and pushes the result. Do not resolve conflicts in the live mount or start a competing rebase there.
 
 ## Commit memory changes
 
@@ -102,6 +102,6 @@ Sources:
 
 ## Notes and Limits
 
-- Shared memory is not part of your system prompt. Writing to it does not change your in-context memory — for that, edit your memory blocks or MemFS files.
+- The system prompt lists attached repositories and their top-level files. Read repository files as needed; editing shared memory does not edit your own MemFS core memory.
 - Attaching is asynchronous on the server; `letta shared-memory attach` waits for the attachment to be visible before cloning.
 - SDK/API equivalent for programmatic callers: `@letta-ai/letta-agent-sdk` exposes these operations as `client.repositories` (with `files` and `versions` helpers), and shared memory can be attached for a session's lifetime via `resources: [{ type: "repository", repositoryId }]` on cloud sessions. The REST resource is `/v1/repositories`.
