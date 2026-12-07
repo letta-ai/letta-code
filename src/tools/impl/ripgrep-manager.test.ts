@@ -17,7 +17,6 @@ import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { runWithRuntimeContext } from "@/runtime-context";
-import type { RuntimeExecutionSettings } from "@/runtime-execution-settings";
 import { SANDBOX_ENV_VAR } from "@/sandbox/spec";
 import { requireOsSandboxBackend } from "@/test-utils/sandbox-fixture";
 import { glob } from "./glob";
@@ -340,44 +339,28 @@ test.skipIf(win || process.getuid?.() === 0)(
   },
 );
 
-function createReadOnlySettings(
-  overrides: Partial<RuntimeExecutionSettings> = {},
-): RuntimeExecutionSettings {
-  return {
-    allowed_tools: [],
-    disallowed_tools: [],
-    disable_memory_guard: false,
-    sandbox_profile: "read-only",
-    ...overrides,
-  };
-}
-
 test.skipIf(win)(
-  "Glob and Grep kernel-block symlink escapes under workspaceSandbox and listener read-only sandboxes",
+  "Glob and Grep kernel-block symlink escapes under workspaceSandbox",
   async () => {
     const availability = await requireOsSandboxBackend();
     if (!availability) return;
 
     const home = join(root, "home");
     const configDir = join(home, ".letta");
-    const parentMemory = join(configDir, "agents", "agent-parent", "memory");
     const victimMemory = join(configDir, "agents", "agent-victim", "memory");
     const isolationRoot = join(home, "workspaces");
     const workspaceRoot = join(isolationRoot, "ws-self");
     const peerWorkspace = join(isolationRoot, "ws-peer");
     await Promise.all([
-      mkdir(parentMemory, { recursive: true }),
       mkdir(victimMemory, { recursive: true }),
       mkdir(workspaceRoot, { recursive: true }),
       mkdir(peerWorkspace, { recursive: true }),
     ]);
 
-    const parentFact = join(parentMemory, "fact.md");
     const victimSecret = join(victimMemory, "secret.md");
     const workspaceFile = join(workspaceRoot, "hello.txt");
     const peerFile = join(peerWorkspace, "peer.txt");
     await Promise.all([
-      writeFile(parentFact, "MARKER=PARENT_ALLOWED_PAYLOAD\n"),
       writeFile(victimSecret, "MARKER=VICTIM_SECRET_PAYLOAD\n"),
       writeFile(workspaceFile, "MARKER=WORKSPACE_VISIBLE_PAYLOAD\n"),
       writeFile(peerFile, "MARKER=PEER_SECRET_PAYLOAD\n"),
@@ -472,41 +455,6 @@ exit 2`,
           expect("error" in escapedPeerGrep).toBe(true);
           expect(JSON.stringify(escapedPeerGrep)).not.toContain(
             "PEER_SECRET_PAYLOAD",
-          );
-        },
-      );
-
-      await runWithRuntimeContext(
-        {
-          workingDirectory: workspaceRoot,
-          agentId: "agent-recall",
-          executionSettings: createReadOnlySettings({
-            parent_agent_id: "agent-parent",
-            memory_directory: parentMemory,
-          }),
-        },
-        async () => {
-          const parentGrep = await grep({
-            pattern: "MARKER=",
-            path: parentMemory,
-            output_mode: "content",
-          });
-          expect(parentGrep.output).toContain("PARENT_ALLOWED_PAYLOAD");
-
-          const recallGlob = await glob({ pattern: "*" });
-          expect(recallGlob.files).toContain(workspaceFile);
-          expect(
-            recallGlob.files.some((file) => file.endsWith("secret.md")),
-          ).toBe(false);
-
-          const victimGrep = await grep({
-            pattern: "MARKER=",
-            path: victimFileLink,
-            output_mode: "content",
-          }).catch((error: Error) => ({ error: error.message }));
-          expect("error" in victimGrep).toBe(true);
-          expect(JSON.stringify(victimGrep)).not.toContain(
-            "VICTIM_SECRET_PAYLOAD",
           );
         },
       );

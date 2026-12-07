@@ -7,7 +7,6 @@ import {
   SANDBOX_SCRATCH_DIR_ENV,
   type SandboxBackend,
   type SandboxEnforcement,
-  type SandboxProcessSpec,
   type SandboxSpec,
 } from "@/sandbox/spec";
 import { LOCAL_BACKEND_DIR_ENV } from "@/utils/local-backend-paths";
@@ -20,8 +19,6 @@ import {
   getLettaHomeRoot,
   getTranscriptTreeRoots,
 } from "./memory-perimeter";
-
-type SandboxExecutionMode = "whole-process" | "per-command";
 
 interface BasePerimeterInput {
   localBackendStorageDir?: string | null;
@@ -41,7 +38,6 @@ interface BaseAgentSandboxProfileInput extends BasePerimeterInput {
   backendMode?: string;
   agentIds?: Iterable<string>;
   transcriptPath?: string | null;
-  mode?: SandboxExecutionMode;
 }
 
 type SandboxProfileInput =
@@ -66,12 +62,6 @@ type SandboxProfileInput =
 
 function nonEmptyPaths(paths: Array<string | null | undefined>): string[] {
   return paths.filter((value): value is string => Boolean(value?.trim()));
-}
-
-function resolveProcessSpec(mode: SandboxExecutionMode): SandboxProcessSpec {
-  return mode === "whole-process"
-    ? { isolatePid: true, newSession: true }
-    : { isolatePid: false, newSession: false };
 }
 
 function resolveLocalBackendStorageDir(
@@ -118,13 +108,11 @@ function buildAgentSandboxSpec(
     sourceRoots: string[];
     resolveWritableRoots: (agentsTreeRoots: string[]) => string[];
     includeSelfReadonly: boolean;
-    includeScratchInPerCommand: boolean;
     allowLocalBackend: boolean;
     allowExplicitTranscriptRootWrite?: boolean;
   },
 ): SandboxSpec {
   const env = input.env ?? process.env;
-  const mode = input.mode ?? "whole-process";
   const explicitTranscriptRoot =
     config.allowExplicitTranscriptRootWrite && env[TRANSCRIPT_ROOT_ENV]?.trim()
       ? canonicalizeRoot(env[TRANSCRIPT_ROOT_ENV].trim())
@@ -136,14 +124,9 @@ function buildAgentSandboxSpec(
     explicitTranscriptRoot,
   );
 
-  const scratchRoots =
-    mode === "whole-process" || config.includeScratchInPerCommand
-      ? nonEmptyPaths([input.scratchDir, input.scratchpadDir])
-      : [];
+  const scratchRoots = nonEmptyPaths([input.scratchDir, input.scratchpadDir]);
   const localBackendWritable =
-    config.allowLocalBackend &&
-    mode === "whole-process" &&
-    input.backendMode === "local"
+    config.allowLocalBackend && input.backendMode === "local"
       ? [resolveLocalBackendStorageDir(input, env)]
       : [];
 
@@ -187,7 +170,7 @@ function buildAgentSandboxSpec(
       writableRoots,
       ensureWritableRoots,
     },
-    process: resolveProcessSpec(mode),
+    process: { isolatePid: true, newSession: true },
   });
 }
 
@@ -202,7 +185,6 @@ export function buildSandboxProfileSpec(
         resolveWritableRoots: (agentsTreeRoots) =>
           deriveWritableMemoryRootsForTrees(input.memoryRoots, agentsTreeRoots),
         includeSelfReadonly: true,
-        includeScratchInPerCommand: true,
         allowLocalBackend: true,
         allowExplicitTranscriptRootWrite:
           input.allowExplicitTranscriptRootWrite,
@@ -213,7 +195,6 @@ export function buildSandboxProfileSpec(
         sourceRoots: input.memoryRoots ?? [],
         resolveWritableRoots: () => [],
         includeSelfReadonly: true,
-        includeScratchInPerCommand: false,
         allowLocalBackend: true,
       });
     case "cross-agent":
@@ -223,7 +204,6 @@ export function buildSandboxProfileSpec(
         resolveWritableRoots: (agentsTreeRoots) =>
           deriveSelfAgentRootsForTrees(input.selfRoots, agentsTreeRoots),
         includeSelfReadonly: false,
-        includeScratchInPerCommand: true,
         allowLocalBackend: false,
       });
     case "workspace": {

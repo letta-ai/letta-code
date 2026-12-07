@@ -94,7 +94,6 @@ function buildSubagentSandboxSpec(
     ]),
     transcriptPath: input.transcriptPath ?? env.TRANSCRIPT_PATH,
     enforcement: resolveDefaultSandboxEnforcement(env),
-    mode: "whole-process" as const,
     env,
   };
 

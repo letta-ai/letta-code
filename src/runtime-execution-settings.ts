@@ -6,8 +6,6 @@ import {
 
 export const RUNTIME_ALLOWED_TOOLS_ENV = "LETTA_RUNTIME_ALLOWED_TOOLS";
 
-export type RuntimeSandboxProfile = "read-only";
-
 export interface RuntimeExecutionSettings {
   tools?: string[];
   runtime_allowed_tools?: string[];
@@ -23,7 +21,6 @@ export interface RuntimeExecutionSettings {
   transcript_path?: string;
   memory_directory?: string;
   disable_memory_guard: boolean;
-  sandbox_profile?: RuntimeSandboxProfile;
 }
 
 export function isRuntimeExecutionSettings(
@@ -44,8 +41,6 @@ export function isRuntimeExecutionSettings(
     (settings.cloud_skill_repositories === undefined ||
       isCloudRepositoryNames(settings.cloud_skill_repositories)) &&
     typeof settings.disable_memory_guard === "boolean" &&
-    (settings.sandbox_profile === undefined ||
-      settings.sandbox_profile === "read-only") &&
     (settings.max_turns === undefined ||
       (typeof settings.max_turns === "number" &&
         Number.isSafeInteger(settings.max_turns) &&

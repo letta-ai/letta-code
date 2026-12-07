@@ -185,7 +185,6 @@ function createLauncherInternal(
       .filter((value): value is string => Boolean(value)),
     transcriptPath: explicitTranscriptPath,
     enforcement,
-    mode: "whole-process" as const,
     env: specEnv,
   };
 

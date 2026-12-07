@@ -87,10 +87,10 @@ export interface ComposeSubagentChildEnvOptions {
   subagentId?: string;
 }
 
-function isWholeProcessOnlySandbox(
+function isSandboxedSubagent(
   sandbox: SubagentSandboxProfile | undefined,
 ): boolean {
-  return sandbox === "memory-write" || sandbox === "cross-agent";
+  return sandbox !== undefined && sandbox !== "none";
 }
 
 function resolveMemorySubagentScratchpad(
@@ -174,7 +174,7 @@ export function composeSubagentChildEnv(
       delete childEnv.MEMORY_DIR;
       delete childEnv.LETTA_MEMORY_DIR;
     }
-  } else if (isWholeProcessOnlySandbox(options.sandbox)) {
+  } else if (isSandboxedSubagent(options.sandbox)) {
     delete childEnv[LISTENER_CONNECTION_ENV];
   } else if (listenerConnectionId?.startsWith("conn-")) {
     childEnv[LISTENER_CONNECTION_ENV] = listenerConnectionId;
@@ -207,7 +207,7 @@ export function isUnattachedListenerLaunch(options: {
   return (
     !options.listenerConnectionId &&
     options.launchProfile !== "memory-subagent" &&
-    !isWholeProcessOnlySandbox(options.sandbox) &&
+    !isSandboxedSubagent(options.sandbox) &&
     options.listenerConnectionCount > 0
   );
 }
@@ -231,7 +231,7 @@ export function shouldLaunchThroughListener(options: {
       );
     return false;
   }
-  if (!options.computer && isWholeProcessOnlySandbox(options.sandbox)) {
+  if (!options.computer && isSandboxedSubagent(options.sandbox)) {
     return false;
   }
   return (

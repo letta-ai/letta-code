@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -6,15 +6,14 @@ import { join } from "node:path";
 
 import { getCrossAgentDeniedRoots } from "@/permissions/memory-perimeter";
 import { runWithRuntimeContext } from "@/runtime-context";
-import type { RuntimeExecutionSettings } from "@/runtime-execution-settings";
 import {
   detectSandboxBackend,
   resetSandboxAvailabilityCache,
-  resetSandboxUnavailableWarnings,
   type SandboxAvailability,
 } from "@/sandbox/availability";
 import { SANDBOX_EXEC_PATH } from "@/sandbox/seatbelt";
 import { canonicalizeRoot, SANDBOX_ENV_VAR } from "@/sandbox/spec";
+import { getSeatbeltDefineValues } from "@/test-utils/sandbox-fixture";
 import { bash } from "@/tools/impl/bash";
 import { exec_command } from "@/tools/impl/exec-command";
 import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
@@ -28,31 +27,6 @@ const BWRAP: SandboxAvailability = {
 const NO_BACKEND: SandboxAvailability = { backend: null, reason: "test" };
 const LAUNCHER = ["/bin/zsh", "-c", "echo hi"];
 const REPO_CWD = process.cwd();
-
-afterEach(() => {
-  resetSandboxUnavailableWarnings();
-});
-
-function defineValuesByPrefix(args: string[], prefix: string): string[] {
-  return args
-    .filter((a) => a.startsWith(prefix))
-    .map((a) => {
-      const eq = a.indexOf("=");
-      return eq === -1 ? "" : a.slice(eq + 1);
-    });
-}
-
-function createReadOnlyExecutionSettings(
-  overrides: Partial<RuntimeExecutionSettings> = {},
-): RuntimeExecutionSettings {
-  return {
-    allowed_tools: [],
-    disallowed_tools: [],
-    disable_memory_guard: false,
-    sandbox_profile: "read-only",
-    ...overrides,
-  };
-}
 
 test("no-op when no per-command runtime sandbox is active", async () => {
   const plain = await applyShellSandbox(
@@ -94,7 +68,7 @@ test("runtime workspace sandbox is fail-closed, composes cross-agent denies, and
     expect(result.launcher[0]).toBe(SANDBOX_EXEC_PATH);
     expect(result.env[SANDBOX_ENV_VAR]).toBe("seatbelt");
 
-    const denied = defineValuesByPrefix(result.launcher, "-DDENIED_");
+    const denied = getSeatbeltDefineValues(result.launcher, "-DDENIED_");
     expect(denied).toContain(canonicalizeRoot(isolationRoot));
     for (const crossAgentDenied of getCrossAgentDeniedRoots({
       env,
@@ -102,13 +76,13 @@ test("runtime workspace sandbox is fail-closed, composes cross-agent denies, and
     })) {
       expect(denied).toContain(crossAgentDenied);
     }
-    expect(defineValuesByPrefix(result.launcher, "-DWRITABLE_")).toEqual([
+    expect(getSeatbeltDefineValues(result.launcher, "-DWRITABLE_")).toEqual([
       canonicalizeRoot(root),
     ]);
-    expect(defineValuesByPrefix(result.launcher, "-DBASEWRITABLE_")).toEqual(
+    expect(getSeatbeltDefineValues(result.launcher, "-DBASEWRITABLE_")).toEqual(
       [],
     );
-    expect(defineValuesByPrefix(result.launcher, "-DREADONLY_")).toEqual([]);
+    expect(getSeatbeltDefineValues(result.launcher, "-DREADONLY_")).toEqual([]);
     expect(result.launcher[2]).toContain('(deny file-write* (subpath "/"))');
     expect(result.launcher[2]).not.toContain("(deny signal)");
     expect(result.launcher[2]).not.toContain("(deny process-info*)");
@@ -218,156 +192,3 @@ exec "$@"
     }
   },
 );
-
-test("listener sandbox_profile=read-only enforces per-command read-only with parent/self carves", async () => {
-  const home = mkdtempSync(join(tmpdir(), "shell-readonly-sandbox-"));
-  const parentAgentDir = join(home, ".letta", "agents", "agent-parent");
-  const parentMemDir = join(parentAgentDir, "memory");
-  const recallAgentDir = join(home, ".letta", "agents", "agent-recall");
-  const extraTranscript = join(home, "custom-transcript.jsonl");
-  mkdirSync(parentMemDir, { recursive: true });
-  mkdirSync(recallAgentDir, { recursive: true });
-  const env: NodeJS.ProcessEnv = { HOME: home };
-  const executionSettings = createReadOnlyExecutionSettings({
-    parent_agent_id: "agent-parent",
-    memory_directory: parentMemDir,
-    transcript_path: extraTranscript,
-  });
-
-  try {
-    const result = await runWithRuntimeContext(
-      { agentId: "agent-recall", executionSettings },
-      () =>
-        applyShellSandbox(LAUNCHER, REPO_CWD, env, { availability: SEATBELT }),
-    );
-    expect(result.backend).toBe("seatbelt");
-    expect(result.env[SANDBOX_ENV_VAR]).toBe("seatbelt");
-    expect(result.launcher[0]).toBe(SANDBOX_EXEC_PATH);
-    expect(result.launcher[2]).toContain('(deny file-write* (subpath "/"))');
-    expect(result.launcher[2]).not.toContain("(deny signal)");
-    expect(result.launcher[2]).not.toContain("(deny process-info*)");
-    expect(defineValuesByPrefix(result.launcher, "-DWRITABLE_")).toEqual([]);
-    expect(defineValuesByPrefix(result.launcher, "-DBASEWRITABLE_")).toEqual(
-      [],
-    );
-
-    const denied = defineValuesByPrefix(result.launcher, "-DDENIED_");
-    for (const expectedDenied of getCrossAgentDeniedRoots({
-      env,
-      homeDir: home,
-    })) {
-      expect(denied).toContain(expectedDenied);
-    }
-
-    const readonly = defineValuesByPrefix(result.launcher, "-DREADONLY_");
-    expect(readonly).toContain(canonicalizeRoot(parentAgentDir));
-    expect(readonly).toContain(canonicalizeRoot(recallAgentDir));
-    expect(readonly).toContain(
-      canonicalizeRoot(join(home, ".letta", "transcripts", "agent-parent")),
-    );
-    expect(readonly).toContain(
-      canonicalizeRoot(join(home, ".letta", "transcripts", "agent-recall")),
-    );
-    expect(readonly).toContain(canonicalizeRoot(extraTranscript));
-
-    const bwrapResult = await runWithRuntimeContext(
-      { agentId: "agent-recall", executionSettings },
-      () =>
-        applyShellSandbox(LAUNCHER, REPO_CWD, env, {
-          availability: BWRAP,
-        }),
-    );
-    expect(bwrapResult.backend).toBe("bwrap");
-    expect(bwrapResult.launcher).toContain("--unshare-user");
-    expect(bwrapResult.launcher).toContain("--ro-bind");
-    expect(bwrapResult.launcher).not.toContain("--unshare-pid");
-    expect(bwrapResult.launcher).not.toContain("--new-session");
-  } finally {
-    rmSync(home, { recursive: true, force: true });
-  }
-});
-
-test("listener sandbox_profile=read-only respects LETTA_FS_SANDBOX=0, best-effort, strict, and nested guard", async () => {
-  const executionSettings = createReadOnlyExecutionSettings({
-    parent_agent_id: "agent-parent",
-  });
-
-  const disabled = await runWithRuntimeContext({ executionSettings }, () =>
-    applyShellSandbox(
-      LAUNCHER,
-      REPO_CWD,
-      { LETTA_FS_SANDBOX: "0" },
-      { availability: SEATBELT },
-    ),
-  );
-  expect(disabled.backend).toBeNull();
-  expect(disabled.launcher).toBe(LAUNCHER);
-
-  const nested = await runWithRuntimeContext({ executionSettings }, () =>
-    applyShellSandbox(
-      LAUNCHER,
-      REPO_CWD,
-      { [SANDBOX_ENV_VAR]: "seatbelt" },
-      { availability: SEATBELT },
-    ),
-  );
-  expect(nested.backend).toBeNull();
-  expect(nested.launcher).toBe(LAUNCHER);
-
-  const warnSpy = spyOn(console, "warn").mockImplementation(() => {});
-  try {
-    const bestEffort = await runWithRuntimeContext({ executionSettings }, () =>
-      applyShellSandbox(LAUNCHER, REPO_CWD, {}, { availability: NO_BACKEND }),
-    );
-    expect(bestEffort.backend).toBeNull();
-    expect(bestEffort.launcher).toBe(LAUNCHER);
-    expect(warnSpy).toHaveBeenCalledTimes(1);
-  } finally {
-    warnSpy.mockRestore();
-  }
-
-  await expect(
-    runWithRuntimeContext({ executionSettings }, () =>
-      applyShellSandbox(
-        LAUNCHER,
-        REPO_CWD,
-        { LETTA_FS_SANDBOX: "strict" },
-        { availability: NO_BACKEND },
-      ),
-    ),
-  ).rejects.toThrow("requires a kernel sandbox backend");
-});
-
-test("workspaceSandbox takes priority over executionSettings.sandbox_profile", async () => {
-  const base = mkdtempSync(join(tmpdir(), "shell-priority-sandbox-"));
-  const isolationRoot = join(base, "runs");
-  const root = join(isolationRoot, "run-a");
-  mkdirSync(root, { recursive: true });
-  const executionSettings = createReadOnlyExecutionSettings({
-    parent_agent_id: "agent-parent",
-  });
-  try {
-    const result = await runWithRuntimeContext(
-      {
-        workspaceSandbox: { root, isolationRoot },
-        executionSettings,
-      },
-      () =>
-        applyShellSandbox(
-          LAUNCHER,
-          root,
-          { HOME: base, LETTA_FS_SANDBOX: "0" },
-          { availability: SEATBELT },
-        ),
-    );
-    expect(result.backend).toBe("seatbelt");
-    expect(defineValuesByPrefix(result.launcher, "-DWRITABLE_")).toEqual([
-      canonicalizeRoot(root),
-    ]);
-    expect(defineValuesByPrefix(result.launcher, "-DDENIED_")).toContain(
-      canonicalizeRoot(isolationRoot),
-    );
-  } finally {
-    rmSync(base, { recursive: true, force: true });
-  }
-});

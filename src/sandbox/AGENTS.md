@@ -22,10 +22,9 @@ Every caller compiles down to one `SandboxSpec` IR (`src/sandbox/spec.ts`) via
   opt-in via `@letta-ai/letta-code/memory-confinement`.
   Writable only on the carved memory scope and per-run scratchpad (plus local
   backend storage minus `memfs/` in local mode); `~/.letta` stays read-only.
-- **`read-only`** — No writes to memory, workspace, or `~/.letta`
-  (`defaultWrite: "deny"`). Default ON for `recall` (per-command on shared
-  listener without PID isolation; whole-process on standalone/local launches);
-  opt-in via `createSandboxLauncher`.
+- **`read-only`** — Whole-process (`defaultWrite: "deny"`, PID/session
+  isolated). No writes to memory, workspace, or `~/.letta`. Default ON for
+  `recall`; opt-in via `createSandboxLauncher`.
 - **`cross-agent`** — Whole-process (`defaultWrite: "allow"`, `fail-closed`),
   opt-in via `createSandboxLauncher`.
   Workspace/home writable, self/parent agent dir writable, sibling agent memory
@@ -37,10 +36,10 @@ Every caller compiles down to one `SandboxSpec` IR (`src/sandbox/spec.ts`) via
 
 ## Enforcement Surfaces
 
-1. **Whole-process spawns:** `reflection`, `init`, `memory`, standalone `recall`,
+1. **Whole-process spawns:** `reflection`, `init`, `memory`, `recall`,
    and programmatic launchers.
-2. **Per-command runtime sandboxes:** `workspace` and listener-hosted `recall`
-   (`read-only`) wrap `Bash`, `exec_command`, `Monitor`, and `rg` (`Glob`/`Grep`).
+2. **Per-command runtime sandboxes:** `workspace` wraps `Bash`, `exec_command`,
+   `Monitor`, and `rg` (`Glob`/`Grep`).
 3. **In-process file guards:** `workspace-sandbox.ts` and legacy
    `cross-agent-guard.ts` guard in-process file tools (interactive TUI shells
    are not OS-sandboxed).
