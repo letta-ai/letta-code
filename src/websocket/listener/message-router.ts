@@ -198,15 +198,7 @@ export function createListenerMessageHandler(
       if (opts.onLog || isDebugEnabled())
         logV2Command(opts, `Received ${summarizeV2Command(parsed)}`);
 
-      if (
-        parsedScope &&
-        !(
-          parsed.type === "input" &&
-          (parsed.payload.kind === "create_message" ||
-            (parsed.payload.kind === "teleport_continue" &&
-              parsed.payload.continuation?.runtime_settings))
-        )
-      ) {
+      if (parsedScope) {
         subscribeListenerConnection(runtime, connectionId, parsedScope);
       }
 
@@ -406,14 +398,6 @@ export function createListenerMessageHandler(
 
       if (parsed.type === "input") {
         await routeInputFrame({
-          subscribeToScope: parsedScope
-            ? () =>
-                subscribeListenerConnection(
-                  runtime,
-                  connectionId,
-                  parsed.runtime,
-                )
-            : undefined,
           frameBytes,
           runtime,
           socket,

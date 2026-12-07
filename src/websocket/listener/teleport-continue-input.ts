@@ -59,7 +59,6 @@ export async function admitTeleportContinueInput(params: {
   ) => void;
   processIncomingMessage: typeof handleIncomingMessage;
   socket?: ListenerTransport;
-  subscribeToScope?: () => void;
   connectionIsCurrent?: () => boolean;
   commitDisposition?: typeof commitInputDisposition;
 }): Promise<void> {
@@ -102,7 +101,6 @@ export async function admitTeleportContinueInput(params: {
     teleportInputIdentity(teleportId),
   );
   if (admission.kind === "duplicate") {
-    params.subscribeToScope?.();
     await acknowledgeInput(
       true,
       undefined,
@@ -143,6 +141,9 @@ export async function admitTeleportContinueInput(params: {
       currentTeleportId: teleportId,
     });
     const continuation = payload.continuation;
+    const restoresState = Boolean(
+      continuation?.runtime_settings || continuation?.external_tools,
+    );
     const identity = teleportInputIdentity(teleportId);
     const continuationInput = {
       type: "message" as const,
@@ -183,7 +184,7 @@ export async function admitTeleportContinueInput(params: {
       }
       return afterInputCommit(listener, scopedRuntime.key, async () => {
         if (
-          !connectionIsCurrent() ||
+          (restoresState && !connectionIsCurrent()) ||
           superseded() ||
           scopedRuntime.turnLifecycle.kind !== "idle"
         ) {
@@ -197,7 +198,7 @@ export async function admitTeleportContinueInput(params: {
         const transport =
           params.socket ?? getOrCreateProcessTransport(listener);
         const lease =
-          continuation?.runtime_settings || continuation?.external_tools
+          restoresState && continuation
             ? scopedRuntime.turnLifecycle.begin({
                 origin: "message",
                 workingDirectory: getConversationWorkingDirectory(
@@ -238,7 +239,6 @@ export async function admitTeleportContinueInput(params: {
               ),
             );
           } catch (error) {
-            if (connectionIsCurrent()) params.subscribeToScope?.();
             await acknowledgeInput(true, undefined, "started", "refresh");
             finishListenerTurn(scopedRuntime, lease, {
               agentId,
@@ -253,7 +253,6 @@ export async function admitTeleportContinueInput(params: {
             return;
           }
         }
-        params.subscribeToScope?.();
         const ack = waitForOutput(
           acknowledgeInput(true, undefined, "started", "refresh"),
         );

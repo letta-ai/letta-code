@@ -235,9 +235,7 @@ export function installExternalToolBridge(
     const writer = connection.writer;
 
     const requestId = `external-tool-${crypto.randomUUID()}`;
-    const requestKey = connection.cloudRelay
-      ? requestId
-      : createConnectionRequestKey(connection.id, requestId);
+    const requestKey = createConnectionRequestKey(connection.id, requestId);
     const toolRuntime = context?.tool.runtime;
     const requestRuntime = toolRuntime?.conversationId
       ? {
@@ -473,7 +471,13 @@ export function registerRuntimeExternalTools(
       inputTools:
         hash === undefined
           ? undefined
-          : { hash, tools: resolvedGroups.flatMap((group) => group.tools) },
+          : {
+              hash,
+              tools: resolvedGroups.flatMap((group) => group.tools),
+              ...(resolvedGroups[0]?.capabilities && {
+                capabilities: resolvedGroups[0].capabilities,
+              }),
+            },
       sequence: ++nextRegistrationSequence,
     };
     registeredTools.set(registrationScope, registration);
@@ -496,11 +500,10 @@ export function recordRuntimeSubmittingConnection(
   runtimeScope: RuntimeScope<string | null>,
   connectionId: ListenerConnectionId,
 ): void {
-  const key = getRuntimeKey(runtimeScope);
-  getLastSubmittingConnections(runtime).set(key, connectionId);
-  const inline = registeredToolsByRuntime.get(runtime)?.get(key);
-  if (inline && runtime.connections.get(connectionId)?.cloudRelay)
-    inline.controllerId = connectionId;
+  getLastSubmittingConnections(runtime).set(
+    getRuntimeKey(runtimeScope),
+    connectionId,
+  );
 }
 
 export function resolveRuntimeToolScope(
@@ -628,9 +631,10 @@ export function handleExternalToolCallResponseCommand(
   connectionId: ListenerConnectionId,
   command: ExternalToolCallResponseCommand,
 ): boolean {
-  const requestKey = runtime.connections.get(connectionId)?.cloudRelay
-    ? command.request_id
-    : createConnectionRequestKey(connectionId, command.request_id);
+  const requestKey = createConnectionRequestKey(
+    connectionId,
+    command.request_id,
+  );
   const pending = getPendingExternalToolCalls(runtime).get(requestKey);
   if (!pending) {
     return false;
@@ -725,7 +729,6 @@ export function rejectPendingExternalToolCallsForConnection(
   for (const [registrationScope, registration] of registeredTools.group(
     `connection:${connectionId}`,
   )) {
-    if (registration.inputTools !== undefined) continue;
     unregisterExternalTools(registration.tools);
     registeredTools.delete(registrationScope);
     for (const tool of registration.tools) {

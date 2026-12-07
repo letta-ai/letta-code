@@ -29,7 +29,7 @@ export function restoreInputRuntimeState(
         scopedRuntime.listener,
         connectionId,
         scope,
-        [{ tools: tools.tools }],
+        [tools],
         undefined,
         tools.hash,
       );

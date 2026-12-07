@@ -421,7 +421,6 @@ export type ListenerMessageRouting =
     };
 
 export type ListenerConnectionState = {
-  cloudRelay?: boolean;
   id: ListenerConnectionId;
   ordinal: number;
   startupOwner: StartupIngressOwner;

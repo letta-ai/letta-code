@@ -1,6 +1,6 @@
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import type { ClientPreferences } from "./client-preferences";
-import type { ExternalToolDefinitionPayload } from "./external-tool-protocol";
+import type { RuntimeStartExternalToolsGroup } from "./external-tool-protocol";
 import type { RuntimeStartCommand } from "./runtime-start-protocol";
 import type { ToolsetPreference } from "./toolset-protocol";
 
@@ -24,7 +24,7 @@ export interface ClientToolsetConfig {
 }
 
 export interface InputCreateMessagePayload {
-  external_tools?: { hash: string; tools: ExternalToolDefinitionPayload[] };
+  external_tools?: RuntimeStartExternalToolsGroup & { hash: string };
   runtime_settings?: InputRuntimeSettings;
   routing_context?: Record<string, unknown>;
   kind: "create_message";

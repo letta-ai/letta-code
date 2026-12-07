@@ -435,6 +435,7 @@ test("a teleported batch restores its tools and settings and routes approvals an
       options: { ...makeOptions(), connectionId: "target" },
     });
     markListenerConnectionInitialized(listener, "target");
+    subscribeListenerConnection(listener, "target", scope);
     await routeInputFrame({
       runtime: listener,
       socket: transport,
@@ -442,8 +443,6 @@ test("a teleported batch restores its tools and settings and routes approvals an
       connectionId: "target",
       parsed,
       frameBytes: 0,
-      subscribeToScope: () =>
-        subscribeListenerConnection(listener, "target", scope),
       getOrCreateScopedRuntime,
       handleApprovalResponseInput: async () => false,
       stampInboundUserMessageOtids: (input) => input,

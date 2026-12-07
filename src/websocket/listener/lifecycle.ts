@@ -724,7 +724,6 @@ async function connectWithRetry(
         runtime,
         connectionId: opts.connectionId,
         writer: socket,
-        cloudRelay: true,
         streamWriter: streamTransport,
         options: opts,
         startupOwner,

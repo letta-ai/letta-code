@@ -64,7 +64,6 @@ export interface InputFrameRouterDeps
     | "runDetachedListenerTask"
     | "trackListenerError"
   > {
-  subscribeToScope?: () => void;
   connectionId: ListenerConnectionId;
   parsed: InputCommand;
   frameBytes: number;
@@ -236,7 +235,6 @@ async function routeScopedInputFrame(
       return;
     await admitTeleportContinueInput({
       socket,
-      subscribeToScope: deps.subscribeToScope,
       connectionIsCurrent: current,
       listener: runtime,
       scopedRuntime:
@@ -325,18 +323,14 @@ async function routeScopedInputFrame(
       incoming.conversationId,
     );
 
-  while (scopedRuntime.applyingInputSettings)
-    await scopedRuntime.applyingInputSettings.catch(() => {});
-  if (!current() || runtime !== getActiveRuntime()) return;
-  if (inputPayload.runtime_settings || inputPayload.external_tools) {
-    if (
-      parsed.super_run_id &&
-      (!(await gateInputOriginatorAdmission()) ||
-        rejectPermanentlyDeniedInput())
-    )
-      return;
+  const applyInputState = async (): Promise<boolean> => {
+    while (scopedRuntime.applyingInputSettings)
+      await scopedRuntime.applyingInputSettings.catch(() => {});
+    if (!current() || runtime !== getActiveRuntime()) return false;
+    if (!inputPayload.runtime_settings && !inputPayload.external_tools)
+      return true;
     try {
-      const applying = restoreInputRuntimeState(
+      await restoreInputRuntimeState(
         scopedRuntime,
         connectionId,
         socket,
@@ -346,18 +340,15 @@ async function routeScopedInputFrame(
             throw new Error("Input connection is no longer current");
         },
       );
-      if (applying) await applying;
     } catch (error) {
       acknowledgeInput(
         false,
         error instanceof Error ? error.message : String(error),
       );
-      return;
+      return false;
     }
-  }
-
-  if (!current() || runtime !== getActiveRuntime()) return;
-  deps.subscribeToScope?.();
+    return current() && runtime === getActiveRuntime();
+  };
   const dispatchNonContentMessage = (
     nonContentIncoming: IncomingMessage,
   ): void => {
@@ -411,6 +402,11 @@ async function routeScopedInputFrame(
       return;
     }
     if (rejectPermanentlyDeniedInput()) return;
+    if (switching()) {
+      acknowledgeInput(false, "Conversation is switching computers");
+      return;
+    }
+    if (!(await applyInputState())) return;
     if (switching()) {
       acknowledgeInput(false, "Conversation is switching computers");
       return;
@@ -514,6 +510,7 @@ async function routeScopedInputFrame(
     (!(await gateInputOriginatorAdmission()) || rejectPermanentlyDeniedInput())
   )
     return;
+  if (!(await applyInputState())) return;
   dispatchNonContentMessage(incoming);
   return;
 }

@@ -391,9 +391,7 @@ async function applyRuntimeStartState(
     parsed.cwd ??
     workspaceSandbox?.root ??
     getBootWorkingDirectory(context.runtime);
-  const canonicalWorkingDirectory = workspaceSandbox
-    ? canonicalizeRoot(requestedWorkingDirectory)
-    : requestedWorkingDirectory;
+  const canonicalWorkingDirectory = canonicalizeRoot(requestedWorkingDirectory);
   if (
     workspaceSandbox &&
     canonicalWorkingDirectory !== workspaceSandbox.root &&
@@ -487,7 +485,6 @@ export async function applyInputRuntimeSettings(
   scope: RuntimeStartScope,
   scopedRuntime: ConversationRuntime,
 ): Promise<void> {
-  scopedRuntime.inputRuntimeSettings = undefined;
   if (
     settings.conversation_source_tags?.length &&
     scope.conversation_id !== "default"

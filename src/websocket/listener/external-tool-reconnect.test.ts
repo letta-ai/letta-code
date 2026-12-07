@@ -79,7 +79,6 @@ async function connect(
   openListenerConnection({
     runtime,
     connectionId: CONNECTION_ID,
-    cloudRelay: true,
     writer: socket,
     options,
   });
@@ -241,26 +240,4 @@ describe("external tool calls across a websocket reconnect", () => {
       expect(runtime.pendingExternalToolCalls.size).toBe(0);
     },
   );
-
-  test("another cloud connection can return the pending request ID", async () => {
-    const socket = createSocket(runtime, false);
-    await connect(runtime, socket);
-    const call = callReply("call-other");
-    await waitFor(() => socket.sent.length === 1);
-    openListenerConnection({
-      runtime,
-      cloudRelay: true,
-      connectionId: "second",
-      writer: createSocket(runtime, false),
-      options: { ...options, connectionId: "second" },
-    });
-    expect(
-      handleExternalToolCallResponseCommand(runtime, "second", {
-        type: "external_tool_call_response",
-        request_id: socket.sent[0]?.request_id ?? "",
-        result: { content: [] },
-      }),
-    ).toBe(true);
-    expect((await call).status).toBe("success");
-  });
 });
