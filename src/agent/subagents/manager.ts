@@ -917,17 +917,14 @@ async function spawnSubagentInContext(
           }),
       });
   const effectiveReasoningEffort =
-    reasoningEffort === null
-      ? !isDeployingExisting
-        ? parentEffort
-        : undefined
-      : reasoningEffort;
+    reasoningEffort === null && !isDeployingExisting
+      ? parentEffort
+      : (reasoningEffort ?? undefined);
   const newDispatch =
     config.dispatchWorker && !config.fork && !isDeployingExisting;
   if (newDispatch || config.detachedWorker) {
-    if (!resolvedParentAgentId) {
+    if (!resolvedParentAgentId)
       throw new Error("A worker conversation requires a parent agent");
-    }
     if (newDispatch) {
       const dispatchAgentId = parentAgentId ?? resolvedParentAgentId;
       existingConversationId = await createDispatchConversation(
