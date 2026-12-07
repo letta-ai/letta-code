@@ -1395,14 +1395,12 @@ class SettingsManager {
   }
 
   isMemfsEnabled(agentId: string): boolean {
-    const settings = this.getSettings();
-    const memfsServerKey = getCurrentMemfsServerKey(settings);
+    const memfsServerKey = getCurrentMemfsServerKey(this.getSettings());
     return this.getAgentSettings(agentId, memfsServerKey)?.memfs === true;
   }
 
   isMemfsExplicitlyDisabled(agentId: string): boolean {
-    const settings = this.getSettings();
-    const memfsServerKey = getCurrentMemfsServerKey(settings);
+    const memfsServerKey = getCurrentMemfsServerKey(this.getSettings());
     return this.getAgentSettings(agentId, memfsServerKey)?.memfs === false;
   }
 
@@ -1419,6 +1417,7 @@ class SettingsManager {
   }
   getToolsetPreference(agentId: string, conversationId = "default") {
     return readToolsetPreference(
+      agentId,
       this.getAgentSettings(agentId),
       conversationId,
     );
@@ -1430,6 +1429,7 @@ class SettingsManager {
     conversationId: string = "default",
   ): void {
     const update = toolsetPreferenceUpdate(
+      agentId,
       this.getAgentSettings(agentId),
       preference,
       conversationId,
