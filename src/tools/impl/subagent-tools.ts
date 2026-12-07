@@ -1,8 +1,12 @@
+import { getCurrentAgentId } from "@/agent/context";
+import { resolveEffectiveAgentId } from "@/agent/subagents/ephemeral-subagent";
 import AgentSchema from "@/tools/schemas/Agent.json";
 import HandoffSchema from "@/tools/schemas/Handoff.json";
 import { isExternalAgentHarnessOnly } from "@/tools/subagent-tool-policy";
+import { getErrorMessage } from "@/utils/error";
 import { EXTERNAL_CODING_AGENT_TYPES } from "./external-coding-agent";
 import { formatTaskLaunch } from "./format-task-launch";
+import { collectForwardedSkills } from "./forwarded-skills";
 import { launchSubagent } from "./task";
 import { shouldForkTaskContext, TASK_HARNESSES } from "./task-agent-selection";
 
@@ -13,6 +17,7 @@ type SubagentToolArgs = Omit<LaunchArgs, "description" | "prompt"> & {
 };
 
 type HandoffArgs = SubagentToolArgs & {
+  skills?: unknown;
   missing_context?: unknown;
   start_fresh?: unknown;
 };
@@ -80,7 +85,7 @@ export function parseHandoffArgs(
   const { task, fork_context = shouldForkTaskContext(args), ...current } = args;
   const invalid = invalidArgument(current, HandoffSchema.properties);
   if (invalid) return { error: `Unsupported Handoff argument: ${invalid}` };
-  const { missing_context = task, start_fresh, ...rest } = current;
+  const { missing_context = task, start_fresh, skills, ...rest } = current;
   if (start_fresh !== undefined && typeof start_fresh !== "boolean") {
     return { error: "start_fresh must be a boolean" };
   }
@@ -119,7 +124,31 @@ export async function handoff(args: HandoffArgs) {
   if ("error" in launch) {
     return formatTaskLaunch({ success: false, error: launch.error });
   }
+  const { harness } = launch.args;
+  let forwardedSkills: Awaited<ReturnType<typeof collectForwardedSkills>>;
+  if (args.skills !== undefined) {
+    if (harness === "letta")
+      return formatTaskLaunch({
+        success: false,
+        error: "skills requires an external harness",
+      });
+    try {
+      forwardedSkills = await collectForwardedSkills(
+        args.skills,
+        resolveEffectiveAgentId(
+          args.parentScope?.agentId ?? getCurrentAgentId(),
+        ),
+      );
+    } catch (error) {
+      return formatTaskLaunch({
+        success: false,
+        error: getErrorMessage(error),
+      });
+    }
+  }
   return formatTaskLaunch(
-    await launchSubagent(launch.args, undefined, { handoff: true }),
+    await launchSubagent({ ...launch.args, harness, forwardedSkills }, undefined, {
+      handoff: true,
+    }),
   );
 }

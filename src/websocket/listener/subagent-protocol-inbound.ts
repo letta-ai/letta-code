@@ -8,6 +8,7 @@ import type {
   SubagentStopCommand,
 } from "@/types/subagent-protocol";
 import { isCloudRepositoryNames } from "@/utils/cloud-repository-roots";
+import { isForwardedSkillFiles } from "@/utils/forwarded-skill-files";
 import { isAgentRuntimeScope } from "./protocol-validation";
 
 const ARGUMENTS = new Set([
@@ -24,6 +25,7 @@ const ARGUMENTS = new Set([
   "client_message_id",
   "computer",
   "cloud_skill_repositories",
+  "forwarded_skills",
   "max_turns",
   "mcp",
 ]);
@@ -96,6 +98,11 @@ export function isLaunchSubagentCommand(
   if (
     args.cloud_skill_repositories !== undefined &&
     !isCloudRepositoryNames(args.cloud_skill_repositories)
+  )
+    return false;
+  if (
+    args.forwarded_skills !== undefined &&
+    !isForwardedSkillFiles(args.forwarded_skills)
   )
     return false;
   if (

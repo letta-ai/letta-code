@@ -30,8 +30,8 @@ export interface CursorWorkerStart {
   unrestricted: boolean;
   trusted: boolean;
   cwd: string;
-  parentAgentId: string;
   cloudSkillRepositories?: string[];
+  forwardedSkillRoot?: string;
   model: string;
   reasoningEffort?: string;
   reminder?: string;
@@ -95,18 +95,17 @@ async function start(command: CursorWorkerStart): Promise<void> {
       if (error.code !== "ENOENT") throw error;
     }));
   const loadProject = !sandbox && command.trusted;
-  await using skills = await stageExternalSkillWorkspaces(
-    loadProject
-      ? resolveExternalCodingAgentSkillRoots(
-          cwd,
-          command.parentAgentId,
-          cloudSkillRepositories,
-          process.env,
-          "cursor",
-        )
-      : [],
-    ".cursor",
-  );
+  const skillRoots = loadProject
+    ? resolveExternalCodingAgentSkillRoots(
+        cwd,
+        cloudSkillRepositories,
+        process.env,
+        "cursor",
+      )
+    : [];
+  if (command.forwardedSkillRoot)
+    skillRoots.unshift(command.forwardedSkillRoot);
+  await using skills = await stageExternalSkillWorkspaces(skillRoots, ".cursor");
   const params = await resolveCursorReasoningParams(modelId, effort, () =>
     Cursor.models.list({ apiKey: process.env.CURSOR_API_KEY }),
   );

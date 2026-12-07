@@ -11,7 +11,6 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import {
   clearAllSubagents,
   registerSubagent,
@@ -31,6 +30,7 @@ import {
 } from "./antigravity-session";
 import { persistNativeSessionOwner } from "./native-session-owner";
 import { backgroundTasks } from "./process_manager";
+import { handoff } from "./subagent-tools";
 
 test("a different agent cannot resume or enqueue a turn on an owned Antigravity conversation", async () => {
   const dir = await mkdtemp(join(tmpdir(), "letta-antigravity-owner-"));
@@ -567,22 +567,87 @@ test.skipIf(process.platform === "win32")(
       expect(await readFile(join(cwd, "closed"), "utf8")).toBe("yes");
       const temp = await readFile(join(cwd, "temp-path"), "utf8");
       await expect(stat(temp)).rejects.toMatchObject({ code: "ENOENT" });
-      expect(await readFile(join(cwd, "contents-probe"), "utf8")).toBe(
-        "fixture contents",
-      );
-      const sharedSkill = join(
-        getSharedBuiltinSkillsDir(),
-        "video-generation",
-        "SKILL.md",
-      );
-      expect(
-        await readFile(join(cwd, "contents-video-generation"), "utf8"),
-      ).toBe(await readFile(sharedSkill, "utf8"));
-      const stagedSkill = await readFile(join(cwd, "skill-probe"), "utf8");
-      await expect(stat(stagedSkill)).rejects.toMatchObject({ code: "ENOENT" });
+      await expect(stat(join(cwd, "contents-probe"))).rejects.toMatchObject({
+        code: "ENOENT",
+      });
+      await expect(
+        stat(join(cwd, "contents-video-generation")),
+      ).rejects.toMatchObject({ code: "ENOENT" });
       expect(await readFile(join(skill, "SKILL.md"), "utf8")).toBe(
         "fixture contents",
       );
+    }),
+);
+
+test.skipIf(process.platform === "win32")(
+  "local Antigravity Handoff stages the named parent and bundled skills only",
+  async () =>
+    withFakeAgy(async (cwd, env) => {
+      for (const name of ["probe", "other-probe"]) {
+        const dir = join(cwd, "agents", "owner", "memory", "skills", name);
+        await mkdir(dir, { recursive: true });
+        await writeFile(
+          join(dir, "SKILL.md"),
+          `---\nname: ${name}\n---\nUse ${name}.`,
+        );
+      }
+      const originalPath = process.env.PATH;
+      const originalVersion = process.env.TEST_AGY_VERSION;
+      const external = process.env.LETTA_EXTERNAL_SKILLS_DIRECTORY;
+      try {
+        process.env.PATH = env.PATH;
+        process.env.TEST_AGY_VERSION = env.TEST_AGY_VERSION;
+        process.env.LETTA_EXTERNAL_SKILLS_DIRECTORY = join(cwd, "external");
+        const receipt = await runWithRuntimeContext(
+          {
+            agentId: "owner",
+            conversationId: "conversation",
+            workingDirectory: cwd,
+            permissionMode: "unrestricted",
+          },
+          () =>
+            handoff({
+              computer: "local",
+              harness: "antigravity",
+              description: "Use selected guides",
+              prompt: "Use the selected guides",
+              fork_context: false,
+              mcp: { inherit: false },
+              skills: ["probe", "video-generation"],
+            }),
+        );
+        expect(receipt.status, receipt.content).toBe("success");
+        const taskId = receipt.content.match(/task ID: (\S+)/)?.[1];
+        if (!taskId) throw new Error(receipt.content);
+        const task = backgroundTasks.get(taskId);
+        await task?.completion;
+        expect(task?.status).toBe("completed");
+        backgroundTasks.delete(taskId);
+        expect(await readFile(join(cwd, "contents-probe"), "utf8")).toContain(
+          "Use probe.",
+        );
+        expect(
+          await readFile(join(cwd, "contents-video-generation"), "utf8"),
+        ).toContain("name: video-generation");
+        await expect(
+          stat(join(cwd, "contents-other-probe")),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+        await expect(
+          stat(join(cwd, "contents-speech-generation")),
+        ).rejects.toMatchObject({ code: "ENOENT" });
+        const stagedSkill = await readFile(join(cwd, "skill-probe"), "utf8");
+        await expect(stat(stagedSkill)).rejects.toMatchObject({
+          code: "ENOENT",
+        });
+      } finally {
+        if (originalPath === undefined) delete process.env.PATH;
+        else process.env.PATH = originalPath;
+        if (originalVersion === undefined) delete process.env.TEST_AGY_VERSION;
+        else process.env.TEST_AGY_VERSION = originalVersion;
+        if (external === undefined)
+          delete process.env.LETTA_EXTERNAL_SKILLS_DIRECTORY;
+        else process.env.LETTA_EXTERNAL_SKILLS_DIRECTORY = external;
+      }
     }),
 );
 

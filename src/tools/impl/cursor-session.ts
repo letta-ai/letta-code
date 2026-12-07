@@ -26,6 +26,7 @@ import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
 import { createCursorProgress } from "./cursor-progress";
 import type { CursorWorkerEvent, CursorWorkerStart } from "./cursor-worker";
 import { withCommandPolicyNotice } from "./external-command-policy";
+import { forwardedSkillsRoot } from "./external-skill-workspaces";
 import type { ExternalWorkerListeners } from "./external-tool-call";
 import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 
@@ -41,6 +42,7 @@ interface CursorTurnOptions extends ExternalWorkerListeners {
   actingUserId?: string | null;
   cwd: string;
   cloudSkillRepositories?: string[];
+  forwardedSkillsId?: string;
   model?: string;
   reasoningEffort?: string;
   mcpReminder?: string;
@@ -164,15 +166,17 @@ export async function runCursorTurn(
       model: options.model,
       reasoningEffort: options.reasoningEffort,
       cloudSkillRepositories: options.cloudSkillRepositories,
+      forwardedSkillsId: options.forwardedSkillsId,
     });
-    if (readNativeSessionOwner("cursor", id)?.agentId !== options.parentAgentId)
+    const owner = readNativeSessionOwner("cursor", id);
+    if (owner?.agentId !== options.parentAgentId)
       throw new Error("Cursor session does not belong to this agent");
     const stateDir = join(
       resolveGlobalConfigDir(),
       "cursor-sessions",
       sessionKey,
     );
-    const completion = execute(stateDir)
+    const completion = execute(stateDir, owner.forwardedSkillsId)
       .catch(failure)
       .finally(() => {
         clearTimeout(timer);
@@ -191,7 +195,10 @@ export async function runCursorTurn(
     return failure(error);
   }
 
-  async function execute(stateDir: string): Promise<SubagentResult> {
+  async function execute(
+    stateDir: string,
+    forwardedSkillsId?: string,
+  ): Promise<SubagentResult> {
     const stored:
       | Pick<
           CursorWorkerStart,
@@ -230,7 +237,9 @@ export async function runCursorTurn(
         !context?.workspaceSandbox &&
         !isCommandPolicyProtectionActive() &&
         !isFilePolicyProtectionActive(),
-      parentAgentId: options.parentAgentId,
+      forwardedSkillRoot: forwardedSkillsId
+        ? forwardedSkillsRoot(forwardedSkillsId)
+        : undefined,
       cloudSkillRepositories:
         stored?.cloudSkillRepositories ?? options.cloudSkillRepositories,
       model,

@@ -46,7 +46,7 @@ lines.on("line", (line) => {
       for (let index = 3; process.argv[index] === "--add-dir"; index += 2) {
         const dir = process.argv[index + 1];
         const join = require("node:path").join;
-        for (const name of ["probe", "video-generation"]) {
+        for (const name of ["probe", "other-probe", "video-generation", "speech-generation"]) {
           const skill = join(dir, ".agents", "skills", name, "SKILL.md");
           if (fs.existsSync(skill)) {
             fs.writeFileSync("skill-" + name, skill);
