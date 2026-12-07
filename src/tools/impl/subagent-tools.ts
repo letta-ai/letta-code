@@ -2,7 +2,8 @@ import AgentSchema from "@/tools/schemas/Agent.json";
 import HandoffSchema from "@/tools/schemas/Handoff.json";
 import { isExternalAgentHarnessOnly } from "@/tools/subagent-tool-policy";
 import { EXTERNAL_CODING_AGENT_TYPES } from "./external-coding-agent";
-import { formatTaskLaunch, launchSubagent } from "./task";
+import { formatTaskLaunch } from "./format-task-launch";
+import { launchSubagent } from "./task";
 import { TASK_HARNESSES } from "./task-agent-selection";
 
 type LaunchArgs = Parameters<typeof launchSubagent>[0];

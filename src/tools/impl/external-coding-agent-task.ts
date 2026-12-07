@@ -39,8 +39,9 @@ export function trackExternalFollowupCompletion(args: {
   completion: Promise<SubagentResult>;
   firstModelOutput?: Promise<void>;
   sessionPersistsStatus?: boolean;
+  persistStatus?: boolean;
   lifecycle?: SubagentLifecycle;
-  interrupt: () => Promise<void>;
+  interrupt: (reason?: unknown) => Promise<void>;
   captureReservation?: NativeSessionCaptureReservation;
   toolCallId?: string;
   persistedWorkerSessionId?: string;
@@ -51,7 +52,9 @@ export function trackExternalFollowupCompletion(args: {
   return spawnBackgroundSubagentTask({
     lifecycle: args.lifecycle,
     openPersistence:
-      args.publishResult || args.sessionPersistsStatus || args.lifecycle
+      args.persistStatus === false ||
+      args.sessionPersistsStatus ||
+      args.lifecycle
         ? undefined
         : () =>
             openExternalResumePersistence(
@@ -76,7 +79,8 @@ export function trackExternalFollowupCompletion(args: {
     deps: {
       spawnSubagentImpl: async (_type, _prompt, _model, subagentId, signal) => {
         void args.firstModelOutput?.then(() => markTaskModelOutput(subagentId));
-        const interrupt = () => void args.interrupt().catch(() => undefined);
+        const interrupt = () =>
+          void args.interrupt(signal?.reason).catch(() => undefined);
         signal?.addEventListener("abort", interrupt, { once: true });
         if (signal?.aborted) interrupt();
         let result: SubagentResult | undefined;

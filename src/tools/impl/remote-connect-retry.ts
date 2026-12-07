@@ -23,7 +23,9 @@ export async function connectRemoteWorker(
     requestTimeoutMs: 30_000,
   });
   try {
-    return await client.connect();
+    await client.connect();
+    client.startStatusHeartbeat();
+    return client;
   } catch (error) {
     client.close();
     throw error;

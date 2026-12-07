@@ -11,6 +11,7 @@ import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { settingsManager } from "@/settings-manager";
+import { MEMORY_STALENESS_REMINDER } from "@/tools/impl/memory";
 import {
   clearCapturedToolExecutionContexts,
   executeTool,
@@ -120,6 +121,7 @@ describe("Memory tool", () => {
     expect(status).toBe("success");
     expect(text).toContain('<memory_content path="reference/new.md"');
     expect(text).toContain("new");
+    expect(text).toEndWith(`</memory_content>${MEMORY_STALENESS_REMINDER}`);
   });
 
   test.skipIf(process.platform === "win32")(

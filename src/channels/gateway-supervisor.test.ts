@@ -1,20 +1,11 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { ChildProcess, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { rm } from "node:fs/promises";
 import { PassThrough } from "node:stream";
 import {
   type ChannelGatewayLifecycleEvent,
   startChannelGatewaySupervisor,
 } from "./gateway-supervisor";
-
-const tempDirs: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
-});
 
 function createControllableGatewayProcess(): {
   child: ChildProcess;

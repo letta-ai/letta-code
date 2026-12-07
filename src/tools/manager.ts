@@ -270,12 +270,13 @@ function filterMemoryToolByMemoryFormat(
 function filterExternalToolsByRuntimeContext(
   externalTools: Map<string, ExternalToolDefinition>,
   runtimeContext: RuntimeContextSnapshot,
+  scopeAgentId: string | null = runtimeContext.agentId ?? null,
 ): Map<string, ExternalToolDefinition> {
   return new Map(
     Array.from(externalTools.entries()).filter(([, tool]) => {
       const matchesRuntime =
         !tool.runtime ||
-        ((tool.runtime.agentId ?? null) === (runtimeContext.agentId ?? null) &&
+        ((tool.runtime.agentId ?? null) === scopeAgentId &&
           tool.runtime.conversationId === runtimeContext.conversationId);
       const matchesConnection =
         tool.connectionId === undefined ||
@@ -618,15 +619,7 @@ function capturePreparedToolExecutionContext(
     modPermissions: Map<string, ModPermissionDefinition>;
     modTools: Map<string, ModToolDefinition>;
   },
-  options?: {
-    clientToolAllowlist?: string[];
-    externalToolOwnerConnectionId?: string;
-    workingDirectory?: string;
-    permissionModeState?: PermissionModeState;
-    modContext?: ModContext;
-    modEvents?: ModEvents;
-    runtimeContext?: Partial<RuntimeContextSnapshot>;
-  },
+  options?: Parameters<typeof prepareToolExecutionContextForModel>[1],
 ): PreparedToolExecutionContext {
   const runtimeContext = buildExecutionRuntimeContextSnapshot(options);
   const clientToolAllowlist =
@@ -650,6 +643,7 @@ function capturePreparedToolExecutionContext(
         filterExternalToolsByRuntimeContext(
           snapshot.externalTools,
           runtimeContext,
+          options?.externalToolAgentId,
         ),
         clientToolAllowlist,
       ),
@@ -793,6 +787,7 @@ export async function prepareToolExecutionContextForModel(
   modelIdentifier?: string,
   options?: ModelToolsetOptions & {
     externalToolOwnerConnectionId?: string;
+    externalToolAgentId?: string | null;
     workingDirectory?: string;
     permissionModeState?: PermissionModeState;
     modContext?: ModContext;

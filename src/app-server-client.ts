@@ -359,8 +359,10 @@ function messageDataToString(data: unknown): string {
   return String(raw);
 }
 
-function parseProtocolMessage(event: unknown): AppServerProtocolMessage {
-  return JSON.parse(messageDataToString(event)) as AppServerProtocolMessage;
+function parseProtocolMessage(
+  event: unknown,
+): AppServerProtocolMessage | { type: "pong" } {
+  return JSON.parse(messageDataToString(event));
 }
 
 function appServerSocketOptions(
@@ -386,6 +388,7 @@ export class AppServerClient {
   private readonly messageHandlers = new Set<AppServerMessageHandler>();
   private readonly sendHandlers = new Set<AppServerSendHandler>();
   private readonly disconnectHandlers = new Set<AppServerDisconnectHandler>();
+  private statusHeartbeat?: { pong: () => void; stop: () => void };
   private explicitlyClosed = false;
   private disconnectNotified = false;
   private nextRequestNumber = 0;
@@ -425,9 +428,48 @@ export class AppServerClient {
     }
   }
 
+  startStatusHeartbeat(): void {
+    if (
+      this.statusHeartbeat ||
+      this.explicitlyClosed ||
+      this.disconnectNotified
+    )
+      return;
+    const expire = () => {
+      this.handleDisconnect(
+        "control",
+        new Error("Status WebSocket heartbeat timed out"),
+      );
+      this.close();
+    };
+    let deadline: ReturnType<typeof setTimeout>;
+    const pong = () => {
+      clearTimeout(deadline);
+      deadline = setTimeout(expire, 45_000);
+    };
+    const interval = setInterval(() => {
+      try {
+        this.sendRaw({ type: "ping" });
+      } catch {
+        expire();
+      }
+    }, 20_000);
+    this.socket.on?.("pong", pong);
+    this.statusHeartbeat = {
+      pong,
+      stop: () => {
+        clearInterval(interval);
+        clearTimeout(deadline);
+        this.socket.off?.("pong", pong);
+      },
+    };
+    pong();
+  }
+
   close(): void {
     if (this.explicitlyClosed) return;
     this.explicitlyClosed = true;
+    this.statusHeartbeat?.stop();
     this.rejectAllPending("App-server client closed");
     this.socket.close();
   }
@@ -889,6 +931,10 @@ export class AppServerClient {
 
   private handleMessage(event: unknown, channel: AppServerChannel): void {
     const message = parseProtocolMessage(event);
+    if (message?.type === "pong") {
+      this.statusHeartbeat?.pong();
+      return;
+    }
 
     for (const handler of this.messageHandlers) {
       handler(message as WsProtocolMessage, channel);
@@ -921,6 +967,7 @@ export class AppServerClient {
   }
 
   private handleDisconnect(channel: AppServerChannel, event: unknown): void {
+    this.statusHeartbeat?.stop();
     this.rejectAllPending("App-server socket closed");
     if (this.explicitlyClosed || this.disconnectNotified) return;
     this.disconnectNotified = true;

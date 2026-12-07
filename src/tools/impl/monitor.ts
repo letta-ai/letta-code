@@ -419,7 +419,7 @@ async function startCommandMonitor(
   noteExpectedWorktreeForLauncher(launcher, cwd);
   const sandboxed = await applyShellSandbox(launcher, cwd, env);
   args.signal?.throwIfAborted();
-  assertBackgroundProcessCapacity();
+  assertBackgroundProcessCapacity(args.parentScope);
   const taskId = args.taskId;
   const outputFile = createBackgroundOutputFile(taskId);
   const output = new MonitorOutputWriter(outputFile);
@@ -603,7 +603,7 @@ async function startCommandMonitor(
 }
 
 function startWebSocketMonitor(args: MonitorSourceArgs): MonitorResult {
-  assertBackgroundProcessCapacity();
+  assertBackgroundProcessCapacity(args.parentScope);
   const source = args.ws as MonitorWebSocketSource;
   const taskId = args.taskId;
   const outputFile = createBackgroundOutputFile(taskId);

@@ -13,6 +13,7 @@ import {
   getActiveRuntime,
   setActiveRuntime,
 } from "@/websocket/listener/runtime";
+import { MAX_PENDING_STARTUP_FRAME_BYTES } from "@/websocket/listener/startup-frame-buffer";
 
 const ORIGINAL_DISABLE_MODS = process.env.LETTA_DISABLE_MODS;
 const ORIGINAL_DISABLE_CRON = process.env.LETTA_DISABLE_CRON_SCHEDULER;
@@ -215,9 +216,7 @@ describe("app-server startup lifecycle", () => {
     try {
       await waitForOpen(client);
       const closed = waitForClose(client);
-      for (let index = 0; index < 257; index += 1) {
-        client.send(JSON.stringify({ type: "invalid", index }));
-      }
+      client.send(Buffer.alloc(MAX_PENDING_STARTUP_FRAME_BYTES + 1));
       await closed;
       await waitFor(
         () => getActiveRuntime()?.connections.size === 0,

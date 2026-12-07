@@ -94,6 +94,7 @@ export class CodexTurnLifecycle {
         stopped,
         report: "",
         error: this.result.error,
+        errorCode: this.result.errorCode,
       });
       return;
     }

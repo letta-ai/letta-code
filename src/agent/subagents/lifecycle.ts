@@ -1,4 +1,6 @@
 import { clampToolReturnText } from "@/tools/impl/tool-return-clamp";
+import { debugLog } from "@/utils/debug";
+import { getErrorMessage } from "@/utils/error";
 import {
   formatTaskNotification,
   type TaskNotification,
@@ -20,7 +22,13 @@ export type SubagentRowStatus =
 
 export type OpenSubagentStatusWriter = (
   initial: "starting",
-) => ((status: SubagentRowStatus, report?: string) => void) | undefined;
+) =>
+  | ((
+      status: SubagentRowStatus,
+      report?: string,
+      outcome?: SubagentOutcome,
+    ) => unknown)
+  | undefined;
 
 export interface SubagentBackgroundJob {
   id: string;
@@ -43,6 +51,7 @@ export type SubagentLifecycleEvent =
 export interface SubagentOutcome {
   status: SubagentTerminalStatus;
   error?: string;
+  errorCode?: string;
   exited: boolean;
 }
 
@@ -105,13 +114,11 @@ export class SubagentLifecycle {
   private timer?: ReturnType<typeof setTimeout>;
   private note?: string;
   private terminalDelivered = false;
+  private terminalPersistence?: Promise<void>;
   private delivery: LifecycleDelivery;
   private pendingNotifications?: LifecycleNotification[];
 
-  private readonly writeStatus?: (
-    status: SubagentRowStatus,
-    report?: string,
-  ) => void;
+  private readonly writeStatus: ReturnType<OpenSubagentStatusWriter>;
 
   constructor(private readonly options: SubagentLifecycleOptions) {
     this.writeStatus = options.openStatusWriter?.("starting");
@@ -211,6 +218,7 @@ export class SubagentLifecycle {
     success: boolean;
     report: string;
     error?: string;
+    errorCode?: string;
     stopped?: boolean;
     timedOut?: boolean;
   }): SubagentOutcome {
@@ -224,9 +232,15 @@ export class SubagentLifecycle {
           : result.stopped
             ? "stopped"
             : "failed",
-      ...(result.success ? {} : { error: result.error }),
+      ...(result.success
+        ? {}
+        : { error: result.error, errorCode: result.errorCode }),
       exited: true,
     });
+  }
+
+  async waitForTerminalPersistence(): Promise<void> {
+    await this.terminalPersistence;
   }
 
   terminalResult(delivery: Pick<SubagentTerminalDelivery, "header" | "error">) {
@@ -321,10 +335,25 @@ export class SubagentLifecycle {
     this.isWaiting = false;
   }
 
+  private async persistTerminal(outcome: SubagentOutcome): Promise<void> {
+    try {
+      await this.writeStatus?.(
+        outcome.status,
+        this.assembledReport() || outcome.error,
+        outcome,
+      );
+    } catch (error) {
+      debugLog(
+        "subagents",
+        `Could not persist terminal status for task ${this.options.taskId}: ${getErrorMessage(error)}`,
+      );
+    }
+  }
+
   private finish(outcome: SubagentOutcome): SubagentOutcome {
     this.stopWaiting();
     this.outcome = outcome;
-    this.writeStatus?.(outcome.status, this.assembledReport() || outcome.error);
+    this.terminalPersistence = this.persistTerminal(outcome);
     for (const listener of this.listeners) listener(outcome);
     return outcome;
   }

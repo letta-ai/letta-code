@@ -111,6 +111,7 @@ export async function registerWithCloud(
         subagent_message: true,
         subagent_message_persist_status: true,
         external_fork_context: true,
+        worker_persists_status: true,
         supportsComputerLinkCredentialBootstrap: opts.onCredentialBootstrap
           ? true
           : undefined,
