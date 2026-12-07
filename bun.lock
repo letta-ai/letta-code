@@ -7,7 +7,7 @@
       "dependencies": {
         "@cursor/sdk": "1.1.0",
         "@earendil-works/pi-ai": "^1.6.0",
-        "@letta-ai/letta-agent-sdk": "0.8.38",
+        "@letta-ai/letta-agent-sdk": "0.8.91",
         "@letta-ai/letta-client": "^1.10.2",
         "@letta-ai/trajectory": "0.2.0",
         "@modelcontextprotocol/client": "2.4.0",
@@ -215,7 +215,7 @@
 
     "@jridgewell/sourcemap-codec": ["@jridgewell/sourcemap-codec@1.5.5", "", {}, "sha512-cYQ9310grqxueWbl+WuIUIaiUaDcj7WOq5fVhEljNVgRfOUhY9fy2zTvfoqWsnebh8Sl70VScFbICvJnLKB0Og=="],
 
-    "@letta-ai/letta-agent-sdk": ["@letta-ai/letta-agent-sdk@0.8.38", "", { "dependencies": { "@letta-ai/letta-client": "^1.12.1", "ajv": "^8.20.0" } }, "sha512-ayMN6fNMRlj368RPRPDBVYQQDujxcawqEnsNmyefEgIm0j0q1+33VZpAUNfVAvB0Vivvx4FTQDx/E9Lbmpafhw=="],
+    "@letta-ai/letta-agent-sdk": ["@letta-ai/letta-agent-sdk@0.8.91", "", { "dependencies": { "@letta-ai/letta-client": "^1.12.1", "ajv": "^8.20.0" } }, "sha512-uA1FCtyGftLC3FRpHm3W3ZUoyUE8s4Og9IndYAS22mFPiDCqN28Fcj8tBXqB8OEvNGSkIWK49eQrqqbKHaeusQ=="],
 
     "@letta-ai/letta-client": ["@letta-ai/letta-client@1.10.2", "", {}, "sha512-BYAPkIl6wHYORJ+zHmlWaPSrlsMbN5YkoSnHnEUvaIJBOpa5kLwldNjzHIALcSAV19Qc0ktRoIQy0i0Vqb21yQ=="],
 
