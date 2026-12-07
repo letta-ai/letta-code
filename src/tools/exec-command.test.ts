@@ -100,6 +100,14 @@ describe.skipIf(isWindows)("Codex unified exec tools", () => {
       runtimeScope,
     );
 
+    await expect(
+      write_stdin({
+        session_id: Number(match?.[1]),
+        chars: "\u0003",
+        signal: AbortSignal.abort(),
+      }),
+    ).rejects.toThrow("The operation was aborted");
+
     const second = await write_stdin({
       session_id: Number(match?.[1]),
       chars: "",
@@ -175,6 +183,14 @@ describe.skipIf(isWindows)("Codex unified exec tools", () => {
     const match = first.output.match(/Process running with session ID (\d+)/);
     expect(match?.[1]).toBeDefined();
 
+    await expect(
+      write_stdin({
+        session_id: Number(match?.[1]),
+        chars: "cancelled\n",
+        signal: AbortSignal.abort(),
+      }),
+    ).rejects.toThrow("The operation was aborted");
+
     const second = await write_stdin({
       session_id: Number(match?.[1]),
       chars: "hello\n",
@@ -183,6 +199,7 @@ describe.skipIf(isWindows)("Codex unified exec tools", () => {
 
     expect(second.output).toContain("Process running with session ID");
     expect(second.output).toContain("Output:\nhello");
+    expect(second.output).not.toContain("cancelled");
   });
 
   test("tty-enabled sessions allocate a terminal device", async () => {
