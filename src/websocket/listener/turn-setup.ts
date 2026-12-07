@@ -35,6 +35,7 @@ import {
   captureNotificationWait,
   recordRuntimeSubmittingConnection,
   resolveRuntimeToolContextOptions,
+  resolveRuntimeToolScope,
 } from "./external-tools";
 import { getInboundImageFailureModes } from "./image-policy";
 import { consumeInterruptQueue } from "./interrupts";
@@ -391,10 +392,18 @@ export async function prepareListenerTurn(params: {
   const environmentDeviceId = listenerOptions?.deviceId;
   if (msg.clientPreferences !== undefined)
     replaceClientPreferences(agentId, conversationId, msg.clientPreferences);
-  const toolRuntimeScope = {
-    agent_id: agentId,
-    conversation_id: conversationId,
-  };
+  const executionSettings = runtime.executionSettings;
+  const parentAgentId =
+    agentId === null && executionSettings?.agent_role === "subagent"
+      ? await lookupDetachedConversationParent(conversationId, getBackend())
+      : undefined;
+  if (isInterrupted()) return { kind: "interrupted" };
+  const runtimeScope = { agent_id: agentId, conversation_id: conversationId };
+  const toolRuntimeScope = resolveRuntimeToolScope(
+    runtime.listener,
+    runtimeScope,
+    parentAgentId,
+  );
   if (connectionId) {
     recordRuntimeSubmittingConnection(
       runtime.listener,
@@ -402,12 +411,6 @@ export async function prepareListenerTurn(params: {
       connectionId,
     );
   }
-  const executionSettings = runtime.executionSettings;
-  const parentAgentId =
-    agentId === null && executionSettings?.agent_role === "subagent"
-      ? await lookupDetachedConversationParent(conversationId, getBackend())
-      : undefined;
-  if (isInterrupted()) return { kind: "interrupted" };
   if (parentAgentId) {
     linkSecretsVault(conversationId, parentAgentId);
     linkVariablesVault(conversationId, parentAgentId);
@@ -454,7 +457,7 @@ export async function prepareListenerTurn(params: {
     modAdapters,
     shouldEnqueueBackground: captureNotificationWait(
       runtime.listener,
-      toolRuntimeScope,
+      runtimeScope,
     ),
     modEvents: createListenerModEvents(modAdapters),
   });

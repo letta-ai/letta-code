@@ -197,6 +197,7 @@ export async function prepareToolExecutionContextForResolvedTarget(params: {
   exclude?: ToolName[];
   clientToolAllowlist?: string[];
   externalToolOwnerConnectionId?: string;
+  externalToolAgentId?: string | null;
   workingDirectory?: string;
   permissionModeState?: PermissionModeState;
   modContext?: ModContext;
@@ -215,6 +216,7 @@ export async function prepareToolExecutionContextForResolvedTarget(params: {
     exclude,
     clientToolAllowlist: inputToolAllowlist,
     externalToolOwnerConnectionId,
+    externalToolAgentId,
     workingDirectory,
     permissionModeState,
     modContext,
@@ -271,6 +273,7 @@ export async function prepareToolExecutionContextForResolvedTarget(params: {
       include: includedToolNames,
       clientToolAllowlist,
       externalToolOwnerConnectionId,
+      externalToolAgentId,
       workingDirectory,
       permissionModeState,
       modContext: scopedModContext,
@@ -307,6 +310,7 @@ export async function prepareToolExecutionContextForScope(params: {
   clientToolset?: ClientToolsetConfig;
   clientToolAllowlist?: string[];
   externalToolOwnerConnectionId?: string;
+  externalToolAgentId?: string | null;
   workingDirectory?: string;
   permissionModeState?: PermissionModeState;
   skillsDirectory?: string;
@@ -342,6 +346,7 @@ export async function prepareToolExecutionContextForScope(params: {
     clientToolset: requestClientToolset,
     clientToolAllowlist,
     externalToolOwnerConnectionId,
+    externalToolAgentId,
     workingDirectory,
     permissionModeState,
     skillsDirectory,
@@ -439,6 +444,7 @@ export async function prepareToolExecutionContextForScope(params: {
     exclude,
     clientToolAllowlist,
     externalToolOwnerConnectionId,
+    externalToolAgentId,
     workingDirectory,
     permissionModeState,
     modContext,
