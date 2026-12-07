@@ -11,6 +11,8 @@ export type MemoryReadSummary =
 
 const OPEN_RE = /^<memory_content\b[^>]*>\n?/;
 const CLOSE = "</memory_content>";
+const TRAILING_REMINDER_RE =
+  /(<\/memory_content>)\s*<system-reminder>(?:(?!<\/?memory_content\b)[\s\S])*<\/system-reminder>$/;
 const DIRECTORY_FOOTER = "\n\nMemory directory: ";
 const DIRECTORY_PATHS_NOTE =
   "\nPaths in this memory are relative to the memory directory.";
@@ -24,7 +26,7 @@ function plural(count: number, singular: string, pluralForm: string): string {
 export function summarizeMemoryRead(
   resultText: string,
 ): MemoryReadSummary | null {
-  const trimmed = resultText.trim();
+  const trimmed = resultText.trim().replace(TRAILING_REMINDER_RE, "$1");
   const open = OPEN_RE.exec(trimmed);
   if (!open || !trimmed.endsWith(CLOSE)) return null;
   const body = trimmed.slice(open[0].length, -CLOSE.length).replace(/\n$/, "");

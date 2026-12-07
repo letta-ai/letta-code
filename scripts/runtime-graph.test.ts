@@ -64,6 +64,19 @@ describe("runtime dependency graph protocol", () => {
     expect(() => runtimeGraphDigest(lock)).toThrow(/not canonical/);
   });
 
+  test("rejects paths nested under the runtime package", () => {
+    const lock = dependencyLock();
+    const location = `node_modules/${lock.name}/node_modules/dependency`;
+    lock.packages = {
+      ...lock.packages,
+      [location]: lock.packages["node_modules/dependency"],
+    };
+
+    expect(() => runtimeGraphDigest(lock)).toThrow(
+      /nested under the runtime package/,
+    );
+  });
+
   test("rejects a stale release declaration", () => {
     const lock = dependencyLock();
 

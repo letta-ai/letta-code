@@ -1,28 +1,92 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { telemetry } from "./index";
 import {
+  reportDiskCleanupIneffective,
+  reportDiskFullIfDetected,
   reportExternalWorkerTurnFailure,
+  reportFilesystemDiskFull,
   resetFailureRateLimitForTest,
   scrubErrorSnippet,
 } from "./sandbox-failure-reporting";
 
 describe("sandbox failure reporting", () => {
-  let trackError: ReturnType<typeof spyOn>;
+  let previousManagedCloudRuntime: string | undefined;
+  let trackError: ReturnType<typeof spyOn<typeof telemetry, "trackError">>;
   beforeEach(() => {
+    previousManagedCloudRuntime = process.env.LETTA_MANAGED_CLOUD_RUNTIME;
     resetFailureRateLimitForTest();
     trackError = spyOn(telemetry, "trackError").mockImplementation(() => {});
     spyOn(telemetry, "flush").mockResolvedValue(undefined);
   });
   afterEach(() => {
-    (
-      telemetry.trackError as unknown as { mockRestore: () => void }
-    ).mockRestore();
+    if (previousManagedCloudRuntime === undefined) {
+      delete process.env.LETTA_MANAGED_CLOUD_RUNTIME;
+    } else {
+      process.env.LETTA_MANAGED_CLOUD_RUNTIME = previousManagedCloudRuntime;
+    }
+    resetFailureRateLimitForTest();
+    trackError.mockRestore();
     (telemetry.flush as unknown as { mockRestore: () => void }).mockRestore();
   });
 
   function reportedContext(call = 0): Record<string, unknown> {
     return JSON.parse(trackError.mock.calls[call]?.[2] as string);
   }
+
+  function reportDiskFullErrors(): void {
+    reportDiskFullIfDetected({
+      toolName: "write",
+      output: "No space left on device",
+      conversationId: "tool-conversation",
+      readSize: () => ({ disk_used_percent: 99 }),
+    });
+    reportFilesystemDiskFull(
+      Object.assign(new Error("No space left on device"), { code: "ENOSPC" }),
+      { agentId: "agent", conversationId: "filesystem-conversation" },
+      "listener_input_ledger",
+    );
+    reportDiskCleanupIneffective({
+      usedFraction: 0.98,
+      readSize: () => ({ disk_total_gb: 20 }),
+    });
+  }
+
+  test.each([undefined, "0"])(
+    "suppresses disk-full errors when the managed runtime flag is %p",
+    (value) => {
+      if (value === undefined) {
+        delete process.env.LETTA_MANAGED_CLOUD_RUNTIME;
+      } else {
+        process.env.LETTA_MANAGED_CLOUD_RUNTIME = value;
+      }
+      reportDiskFullErrors();
+      expect(trackError).not.toHaveBeenCalled();
+    },
+  );
+
+  test("reports disk-full errors in the managed cloud runtime", () => {
+    process.env.LETTA_MANAGED_CLOUD_RUNTIME = "1";
+    reportDiskFullErrors();
+    expect(trackError.mock.calls.map(([type]) => type)).toEqual([
+      "sandbox_disk_full",
+      "sandbox_disk_full",
+      "sandbox_disk_full",
+    ]);
+    expect(reportedContext(0)).toMatchObject({
+      reason: "disk_full",
+      tool_name: "write",
+      disk_used_percent: 99,
+    });
+    expect(reportedContext(1)).toMatchObject({
+      reason: "disk_full",
+      tool_name: "listener_input_ledger",
+      conversation_id: "filesystem-conversation",
+    });
+    expect(reportedContext(2)).toMatchObject({
+      tool_name: "disk_cleanup",
+      disk_used_percent: 98,
+    });
+  });
 
   test("reports the error code and a scrubbed snippet for unclassified failures", () => {
     reportExternalWorkerTurnFailure({

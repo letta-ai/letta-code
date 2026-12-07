@@ -4,10 +4,8 @@ import {
   getCloudToolsClient,
   listCloudTools,
 } from "./cloud-tools";
-import {
-  createMcpSubprocessBroker,
-  createMcpSubprocessBrokerClient,
-} from "./mcp-subprocess-broker";
+import { createMcpSubprocessBroker } from "./mcp-subprocess-broker";
+import { createMcpSubprocessBrokerClient } from "./mcp-subprocess-client";
 
 test("broker forwards only exact cloud tool routes with fresh parent proof", async () => {
   let token = "first-proof";

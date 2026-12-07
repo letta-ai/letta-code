@@ -35,6 +35,7 @@ import {
   captureNotificationWait,
   recordRuntimeSubmittingConnection,
   resolveRuntimeToolContextOptions,
+  resolveRuntimeToolScope,
 } from "./external-tools";
 import { getInboundImageFailureModes } from "./image-policy";
 import { consumeInterruptQueue } from "./interrupts";
@@ -392,17 +393,6 @@ export async function prepareListenerTurn(params: {
   const environmentDeviceId = listenerOptions?.deviceId;
   if (msg.clientPreferences !== undefined)
     replaceClientPreferences(agentId, conversationId, msg.clientPreferences);
-  const toolRuntimeScope = {
-    agent_id: agentId,
-    conversation_id: conversationId,
-  };
-  if (connectionId) {
-    recordRuntimeSubmittingConnection(
-      runtime.listener,
-      toolRuntimeScope,
-      connectionId,
-    );
-  }
   const readScopeState = <T>(read: () => Promise<T>) =>
     retryApprovalRecoveryRead(
       read,
@@ -431,6 +421,19 @@ export async function prepareListenerTurn(params: {
   const parentAgentId = sharedListenerChild
     ? detachedParentAddress?.agentId
     : undefined;
+  const runtimeScope = { agent_id: agentId, conversation_id: conversationId };
+  const toolRuntimeScope = resolveRuntimeToolScope(
+    runtime.listener,
+    runtimeScope,
+    parentAgentId,
+  );
+  if (connectionId) {
+    recordRuntimeSubmittingConnection(
+      runtime.listener,
+      toolRuntimeScope,
+      connectionId,
+    );
+  }
   if (parentAgentId) {
     linkSecretsVault(conversationId, parentAgentId);
     linkVariablesVault(conversationId, parentAgentId);
@@ -470,7 +473,7 @@ export async function prepareListenerTurn(params: {
     modAdapters,
     shouldEnqueueBackground: captureNotificationWait(
       runtime.listener,
-      toolRuntimeScope,
+      runtimeScope,
     ),
     modEvents: createListenerModEvents(modAdapters),
   });

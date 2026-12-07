@@ -896,7 +896,6 @@ export async function runListenSubcommand(
           onWsEvent: shouldLogWsEvents ? wsEventLogger : undefined,
           onStatusChange: (status) => {
             sessionLog.log(`status: ${status}`);
-            clearRetryStatusCallback?.();
             updateStatusCallback?.(status);
           },
           onLog: logListenerMessage,

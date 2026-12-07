@@ -475,6 +475,22 @@ export function recordRuntimeSubmittingConnection(
   );
 }
 
+export function resolveRuntimeToolScope(
+  runtime: ListenerRuntime,
+  scope: RuntimeScope<string | null>,
+  parentAgentId?: string,
+): RuntimeScope<string | null> {
+  if (scope.agent_id !== null || !parentAgentId) return scope;
+  const parentScope = {
+    agent_id: parentAgentId,
+    conversation_id: scope.conversation_id,
+  };
+  const registrations = registeredToolsByRuntime
+    .get(runtime)
+    ?.group(`runtime:${getRuntimeKey(parentScope)}`);
+  return registrations?.size ? parentScope : scope;
+}
+
 export function resolveRuntimeToolOwner(
   runtime: ListenerRuntime,
   runtimeScope: RuntimeScope<string | null>,
@@ -533,6 +549,7 @@ export function resolveRuntimeToolContextOptions(
   const selection = resolveTurnToolSelection(overrides, owner.toolPolicy);
   return {
     externalToolOwnerConnectionId: owner.connectionId,
+    externalToolAgentId: scope.agent_id,
     clientToolset: selection.clientToolset,
     clientToolAllowlist: selection.clientToolAllowlist,
     ...(selection.excludeInteractiveTools

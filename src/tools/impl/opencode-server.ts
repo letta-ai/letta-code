@@ -43,6 +43,9 @@ export interface OpenCodeEvent {
       messageID?: string;
       type: string;
       callID?: string;
+      id?: string;
+      text?: string;
+      time?: { end?: number };
       tool?: string;
       state?: {
         status: string;

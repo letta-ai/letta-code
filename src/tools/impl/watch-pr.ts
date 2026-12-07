@@ -314,7 +314,7 @@ export async function watch_pr(
     );
   }
 
-  assertBackgroundProcessCapacity();
+  assertBackgroundProcessCapacity(parentScope);
   installMonitorProcessExitCleanup();
   const description = isRun
     ? `Workflow run ${ref.owner}/${ref.repo}#${ref.number}`

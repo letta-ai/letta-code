@@ -1,4 +1,4 @@
-import { expect, mock, spyOn, test } from "bun:test";
+import { expect, jest, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import type {
   Message,
@@ -39,7 +39,7 @@ function transport(
   supportsSettings = true,
   runtimeScope: ConversationRuntimeScope = scope,
 ) {
-  const commands: WsProtocolCommand[] = [];
+  const commands: (WsProtocolCommand | { type: "ping" })[] = [];
   let socket!: Socket;
   class Socket extends EventEmitter {
     readyState = 1;
@@ -52,7 +52,7 @@ function transport(
       this.emit("close");
     }
     send(raw: string) {
-      const command = JSON.parse(raw) as WsProtocolCommand;
+      const command = JSON.parse(raw) as (typeof commands)[number];
       commands.push(command);
       if (command.type === "runtime_start")
         emit({
@@ -93,6 +93,27 @@ function transport(
   });
   return { client, emit, commands };
 }
+test("Status WebSocket pings and expires after the last pong", () => {
+  const wire = transport();
+  const disconnected = mock();
+  wire.client.onDisconnect(disconnected);
+  jest.useFakeTimers();
+  try {
+    wire.client.startStatusHeartbeat();
+    jest.advanceTimersByTime(40_000);
+    expect(wire.commands).toEqual([{ type: "ping" }, { type: "ping" }]);
+    wire.emit({ type: "pong" });
+    jest.advanceTimersByTime(44_000);
+    expect(disconnected).not.toHaveBeenCalled();
+    jest.advanceTimersByTime(1_000);
+    expect(disconnected).toHaveBeenCalledTimes(1);
+    expect(wire.client.socket.readyState).toBe(3);
+  } finally {
+    wire.client.close();
+    jest.useRealTimers();
+  }
+});
+
 function loop(clientMessageId: string, active = true): LoopState {
   return {
     status: active ? "EXECUTING_CLIENT_SIDE_TOOL" : "WAITING_ON_INPUT",
