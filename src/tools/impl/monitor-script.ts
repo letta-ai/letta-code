@@ -117,7 +117,7 @@ export async function startScriptMonitor(
   args: ScriptMonitorArgs,
   hooks: ScriptMonitorHooks,
 ): Promise<{ taskId: string; outputFile: string }> {
-  assertBackgroundProcessCapacity();
+  assertBackgroundProcessCapacity(args.parentScope);
   const controller = new AbortController();
   const parentAgentId = await resolveScriptParentAgentId(args);
   const toolScope = await createScriptToolScope(

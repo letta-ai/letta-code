@@ -24,7 +24,12 @@ const FOREGROUND_TOOLS = new Set([
   "TaskUpdate",
   "AskUserQuestionAsync",
 ]);
-const SELF_BACKGROUNDING_TOOLS = new Set(["Bash", "exec_command", "CodeMode"]);
+const SELF_BACKGROUNDING_TOOLS = new Set([
+  "Bash",
+  "exec_command",
+  "CodeMode",
+  "CodeModeWait",
+]);
 
 export const FOREGROUND_TOOL_TIMEOUT_MS = 10_000;
 export const WORKTREE_TOOL_TIMEOUT_MS = 60_000;

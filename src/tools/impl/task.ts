@@ -199,7 +199,7 @@ export function spawnBackgroundSubagentTask(
   args: SpawnBackgroundSubagentTaskArgs,
 ): SpawnBackgroundSubagentTaskResult {
   const remote = args.remoteFollower === true || Boolean(args.environment);
-  assertBackgroundTaskCapacity(remote);
+  assertBackgroundTaskCapacity(remote, args.parentScope);
 
   const {
     subagentType,

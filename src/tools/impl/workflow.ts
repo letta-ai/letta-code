@@ -375,7 +375,7 @@ export async function workflow(
   let meta: WorkflowMeta;
   try {
     meta = parseWorkflowMeta(script);
-    assertBackgroundProcessCapacity();
+    assertBackgroundProcessCapacity(args.parentScope);
   } catch (error) {
     return {
       toolReturn: error instanceof Error ? error.message : String(error),
