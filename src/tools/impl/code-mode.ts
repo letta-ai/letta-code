@@ -115,13 +115,28 @@ export async function code_mode(input: CodeModeArgs | string) {
     if (signal?.aborted) forwardAbort();
     else signal?.addEventListener("abort", forwardAbort, { once: true });
   }
+  const approvals = new Set<Promise<unknown>>();
+  const requestApproval = getRuntimeContext()?.requestScriptApproval;
   let scope: Awaited<ReturnType<typeof createScriptToolScope>>;
   try {
     assertBackgroundProcessCapacity(args.parentScope);
     scope = await createScriptToolScope(
       await resolveScriptParentAgentId(args),
       controller.signal,
-      { disableAutoBackground: true },
+      {
+        disableAutoBackground: true,
+        requestApproval:
+          requestApproval &&
+          (async (request) => {
+            const pending = requestApproval(request);
+            approvals.add(pending);
+            try {
+              return await pending;
+            } finally {
+              approvals.delete(pending);
+            }
+          }),
+      },
     );
   } catch (error) {
     signal?.removeEventListener("abort", forwardAbort);
@@ -257,10 +272,14 @@ export async function code_mode(input: CodeModeArgs | string) {
   };
 
   if (!run_in_background) {
-    const first =
+    let first =
       isQueueBridgeConnected() || args.yield_time_ms !== undefined
         ? await observeScript(settled, foregroundYieldMs)
         : await settled;
+    while (first === "yield" && approvals.size) {
+      await Promise.allSettled([...approvals]);
+      first = await observeScript(settled, foregroundYieldMs);
+    }
     signal?.removeEventListener("abort", forwardAbort);
     if (first !== "yield") {
       backgroundProcesses.delete(taskId);

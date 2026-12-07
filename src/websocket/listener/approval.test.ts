@@ -420,6 +420,34 @@ describe("listener approval lifecycle", () => {
     expect(socket.sentPayloads).toEqual([]);
   });
 
+  test("a nested script approval keeps the running turn status and aborts on its own signal", async () => {
+    const runtime = createScopedRuntime();
+    const socket = new MockSocket();
+    const turnLease = runtime.turnLifecycle.begin({
+      origin: "message",
+      workingDirectory: process.cwd(),
+    });
+    const status = runtime.loopStatus;
+    const nested = new AbortController();
+    const pending = requestApprovalOverWS(
+      runtime,
+      socket,
+      turnLease,
+      "perm-nested",
+      makeControlRequest("perm-nested"),
+      nested.signal,
+    );
+
+    expect(runtime.pendingApprovalResolvers.size).toBe(1);
+    expect(runtime.loopStatus).toBe(status);
+    expect(socket.sentPayloads.join("\n")).toContain("perm-nested");
+
+    nested.abort();
+    await expect(pending).rejects.toThrow("Cancelled by user");
+    expect(runtime.pendingApprovalResolvers.size).toBe(0);
+    expect(runtime.turnLifecycle.isCurrent(turnLease)).toBe(true);
+  });
+
   test("an abort after registration removes and rejects the resolver", async () => {
     const runtime = createScopedRuntime();
     const socket = new MockSocket();
