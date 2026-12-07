@@ -3,6 +3,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import {
   hasInternalSandboxAppliedFlag,
   INTERNAL_SANDBOX_APPLIED_FLAG,
@@ -30,7 +31,9 @@ import {
   requireOsSandboxBackend,
 } from "@/test-utils/sandbox-fixture";
 
-const REEXEC_MODULE = join(import.meta.dir, "sandbox-reexec.ts");
+const REEXEC_MODULE_URL = pathToFileURL(
+  join(import.meta.dir, "sandbox-reexec.ts"),
+).href;
 const MOCK_BWRAP: SandboxAvailability = {
   backend: "bwrap",
   bwrapPath: "/usr/bin/bwrap",
@@ -124,7 +127,7 @@ function writeProbeScript(dir: string): string {
   const lines = [
     'import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";',
     'import { join } from "node:path";',
-    `import { maybeReexecHeadlessSandbox } from ${JSON.stringify(REEXEC_MODULE)};`,
+    `import { maybeReexecHeadlessSandbox } from ${JSON.stringify(REEXEC_MODULE_URL)};`,
     "const args = await maybeReexecHeadlessSandbox(process.argv.slice(2));",
     "const counterFile = process.env.PROBE_COUNTER_FILE;",
     'if (counterFile) appendFileSync(counterFile, String(process.pid) + "\\n");',
@@ -552,7 +555,14 @@ describe("runHeadlessSandboxReexec and subprocess fail-fast lifecycle", () => {
     expect(existsSync(readyFile)).toBe(true);
     process.emit("SIGTERM");
     const sigResult = await sigRun;
-    expect(sigResult.signal).toBe("SIGTERM");
+    if (process.platform === "win32") {
+      expect(
+        sigResult.signal === "SIGTERM" ||
+          (sigResult.code !== null && sigResult.code !== 0),
+      ).toBe(true);
+    } else {
+      expect(sigResult.signal).toBe("SIGTERM");
+    }
     expect(existsSync(scratchB)).toBe(false);
 
     const errors: string[] = [];
@@ -780,7 +790,7 @@ describe("real-OS headless self-re-exec confinement", () => {
       scriptPath,
       [
         'import { writeFileSync } from "node:fs";',
-        `import { maybeReexecHeadlessSandbox } from ${JSON.stringify(REEXEC_MODULE)};`,
+        `import { maybeReexecHeadlessSandbox } from ${JSON.stringify(REEXEC_MODULE_URL)};`,
         "await maybeReexecHeadlessSandbox(process.argv.slice(2));",
         `writeFileSync(${JSON.stringify(readyFile)}, JSON.stringify({ scratchDir: process.env.LETTA_SANDBOX_SCRATCH_DIR }));`,
         "setInterval(() => {}, 1000);",
