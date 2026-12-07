@@ -17,7 +17,11 @@ import {
   __orgCredentialsTestUtils,
   activateOrgCredentials,
 } from "@/auth/org-credentials-session";
-import { ensureLettaShimDir, getShellEnv } from "@/tools/impl/shell-env";
+import {
+  ensureLettaShimDir,
+  getLettaShimDir,
+  getShellEnv,
+} from "@/tools/impl/shell-env";
 
 interface RecordedRequest {
   url: string;
