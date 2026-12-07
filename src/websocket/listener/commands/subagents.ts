@@ -163,6 +163,7 @@ async function runLaunch(
       controller.abort(error);
       rejectTimeout(error);
     }, startupTimeoutMs);
+    const { forwarded_skills, ...args } = command.args;
     const result = await Promise.race([
       timedOut,
       runOutsideRuntimeContext(() =>
@@ -186,7 +187,8 @@ async function runLaunch(
           () =>
             launch(
               {
-                ...toSubagentLaunchArgs(command.args),
+                ...toSubagentLaunchArgs(args),
+                forwardedSkills: forwarded_skills,
                 ...(command.notify === "caller" &&
                   command.args.computer === undefined && { computer: "local" }),
                 signal,
