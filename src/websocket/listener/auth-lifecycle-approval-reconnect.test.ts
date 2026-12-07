@@ -27,7 +27,7 @@ import { getOrCreateConversationPermissionModeStateRef } from "@/websocket/liste
 import { finalizeHandledRecoveryTurn } from "@/websocket/listener/recovery";
 import { getActiveRuntime } from "@/websocket/listener/runtime";
 import { settleWithin } from "@/websocket/listener/settle-within.test-helpers";
-import { MAX_PENDING_STARTUP_FRAMES } from "@/websocket/listener/startup-frame-buffer";
+import { MAX_PENDING_STARTUP_FRAME_BYTES } from "@/websocket/listener/startup-frame-buffer";
 import {
   isListenerTransportOpen,
   LocalListenerTransport,
@@ -356,14 +356,7 @@ describe("listener approval reconnect timing", () => {
       const control = connections[controlIndex];
       if (!control) throw new Error("control connection missing");
 
-      for (let index = 0; index <= MAX_PENDING_STARTUP_FRAMES; index += 1) {
-        control.send(
-          JSON.stringify({
-            type: "app_server_info",
-            request_id: `flood-${index}`,
-          }),
-        );
-      }
+      control.send(Buffer.alloc(MAX_PENDING_STARTUP_FRAME_BYTES + 1));
 
       await waitFor(
         () => countConnectionsForChannel("control") >= 2,
@@ -372,13 +365,6 @@ describe("listener approval reconnect timing", () => {
       expect(
         getActiveRuntime()?.connections.get("connection-id")?.initialized,
       ).not.toBe(true);
-      expect(
-        getConnectionMessages(controlIndex).some((message) =>
-          String((message as { request_id?: string }).request_id).startsWith(
-            "flood-",
-          ),
-        ),
-      ).toBe(false);
     } finally {
       releaseStartup();
     }
