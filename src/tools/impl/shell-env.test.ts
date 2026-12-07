@@ -17,7 +17,11 @@ import {
   __orgCredentialsTestUtils,
   activateOrgCredentials,
 } from "@/auth/org-credentials-session";
-import { ensureLettaShimDir, getShellEnv } from "@/tools/impl/shell-env";
+import {
+  ensureLettaShimDir,
+  getLettaShimDir,
+  getShellEnv,
+} from "@/tools/impl/shell-env";
 
 interface RecordedRequest {
   url: string;
@@ -298,23 +302,35 @@ test("concurrent shim preparation preserves its arguments, reuses the file, and 
   const dir = mkdtempSync(join(tmpdir(), "shell-shim-"));
   const config = process.env.LETTA_CONFIG_DIR;
   const sandbox = process.env.LETTA_SANDBOX;
+  const prevTmpDir = process.env.TMPDIR;
+  const prevTemp = process.env.TEMP;
+  const prevTmp = process.env.TMP;
   const invocation = {
     command: "tool with spaces",
     args: ["first's argument"],
   };
-  process.env.LETTA_CONFIG_DIR = dir;
-  process.env.LETTA_SANDBOX = "1";
+  const configDir = join(dir, "readonly-config");
+  const scratchDir = join(dir, "scratch");
+  process.env.LETTA_CONFIG_DIR = configDir;
+  process.env.LETTA_SANDBOX = "bwrap";
+  process.env.TMPDIR = scratchDir;
+  process.env.TEMP = scratchDir;
+  process.env.TMP = scratchDir;
   try {
+    expect(getLettaShimDir()).toBe(join(tmpdir(), "letta-code-shell-shim"));
+    expect(getLettaShimDir()).not.toContain(configDir);
     const dirs = new Set(
       await Promise.all(
         Array.from({ length: 100 }, () => ensureLettaShimDir(invocation)),
       ),
     );
     expect(dirs.size).toBe(1);
-    const dir = [...dirs][0];
-    if (!dir) throw new Error("Missing shim directory");
+    const shimDir = [...dirs][0];
+    if (!shimDir) throw new Error("Missing shim directory");
+    expect(shimDir).not.toContain(configDir);
+    expect(existsSync(configDir)).toBe(false);
     const file = join(
-      dir,
+      shimDir,
       process.platform === "win32" ? "letta.cmd" : "letta",
     );
     const initial = await readFile(file, "utf8");
@@ -331,7 +347,7 @@ test("concurrent shim preparation preserves its arguments, reuses the file, and 
     expect(await readFile(file, "utf8")).toBe(initial);
     if (process.platform !== "win32") {
       await chmod(file, 0o644);
-      expect(await ensureLettaShimDir(invocation)).toBe(dir);
+      expect(await ensureLettaShimDir(invocation)).toBe(shimDir);
       await access(file, constants.X_OK);
       expect(await readFile(file, "utf8")).toBe(initial);
     }
@@ -340,6 +356,12 @@ test("concurrent shim preparation preserves its arguments, reuses the file, and 
     else process.env.LETTA_CONFIG_DIR = config;
     if (sandbox === undefined) delete process.env.LETTA_SANDBOX;
     else process.env.LETTA_SANDBOX = sandbox;
+    if (prevTmpDir === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = prevTmpDir;
+    if (prevTemp === undefined) delete process.env.TEMP;
+    else process.env.TEMP = prevTemp;
+    if (prevTmp === undefined) delete process.env.TMP;
+    else process.env.TMP = prevTmp;
     rmSync(dir, { recursive: true, force: true });
   }
 });

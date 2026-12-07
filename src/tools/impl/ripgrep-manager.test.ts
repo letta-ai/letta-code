@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFile } from "node:child_process";
 import {
+  chmod,
   copyFile,
   mkdir,
   mkdtemp,
@@ -9,13 +10,16 @@ import {
   realpath,
   rm,
   stat,
+  symlink,
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { runWithRuntimeContext } from "@/runtime-context";
+import { SANDBOX_ENV_VAR } from "@/sandbox/spec";
+import { requireOsSandboxBackend } from "@/test-utils/sandbox-fixture";
 import { glob } from "./glob";
 import { grep } from "./grep";
 import {
@@ -110,7 +114,7 @@ async function installationFixture(valid: boolean) {
   const script = `
     import { spyOn } from "bun:test";
     import * as fs from "node:fs/promises";
-    import { join } from "node:path";
+    import { dirname, join } from "node:path";
     import { setTimeout as delay } from "node:timers/promises";
     const root = process.env.RG_FIXTURE;
     if (process.env.RG_PAUSE_PUBLICATION === "1") {
@@ -279,6 +283,195 @@ test.skipIf(win)(
       else process.env.LETTA_CODE_TOOLS_DIR = old;
       if (path === undefined) delete process.env.PATH;
       else process.env.PATH = path;
+    }
+  },
+);
+test.skipIf(win || process.getuid?.() === 0)(
+  "ensureRipgrep fails gracefully when ~/.letta/bin is read-only",
+  async () => {
+    const readonlyParent = join(root, "ro-config");
+    const readonlyBin = join(root, "ro-bin");
+    await mkdir(readonlyParent, { recursive: true });
+    await mkdir(readonlyBin, { recursive: true });
+    await chmod(readonlyParent, 0o555);
+    await chmod(readonlyBin, 0o555);
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = Object.assign(
+      async (): Promise<Response> => {
+        fetchCalls += 1;
+        throw new Error("unexpected network fetch");
+      },
+      { preconnect: originalFetch.preconnect },
+    );
+    try {
+      const existingReadonlyEnv: NodeJS.ProcessEnv = {
+        ...env,
+        LETTA_CODE_OFFLINE: "0",
+        LETTA_CODE_TOOLS_DIR: readonlyBin,
+        PATH: join(root, "empty"),
+      };
+      expect(
+        await ensureRipgrep(true, {
+          env: existingReadonlyEnv,
+          bundledPath: null,
+        }),
+      ).toBeUndefined();
+
+      const missingChildEnv: NodeJS.ProcessEnv = {
+        ...env,
+        LETTA_CODE_OFFLINE: "0",
+        LETTA_CONFIG_DIR: readonlyParent,
+        PATH: join(root, "empty"),
+      };
+      delete missingChildEnv.LETTA_CODE_TOOLS_DIR;
+      expect(
+        await ensureRipgrep(true, {
+          env: missingChildEnv,
+          bundledPath: null,
+        }),
+      ).toBeUndefined();
+      expect(fetchCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await chmod(readonlyParent, 0o755);
+      await chmod(readonlyBin, 0o755);
+    }
+  },
+);
+
+test.skipIf(win)(
+  "Glob and Grep kernel-block symlink escapes under workspaceSandbox",
+  async () => {
+    const availability = await requireOsSandboxBackend();
+    if (!availability) return;
+
+    const home = join(root, "home");
+    const configDir = join(home, ".letta");
+    const victimMemory = join(configDir, "agents", "agent-victim", "memory");
+    const isolationRoot = join(home, "workspaces");
+    const workspaceRoot = join(isolationRoot, "ws-self");
+    const peerWorkspace = join(isolationRoot, "ws-peer");
+    await Promise.all([
+      mkdir(victimMemory, { recursive: true }),
+      mkdir(workspaceRoot, { recursive: true }),
+      mkdir(peerWorkspace, { recursive: true }),
+    ]);
+
+    const victimSecret = join(victimMemory, "secret.md");
+    const workspaceFile = join(workspaceRoot, "hello.txt");
+    const peerFile = join(peerWorkspace, "peer.txt");
+    await Promise.all([
+      writeFile(victimSecret, "MARKER=VICTIM_SECRET_PAYLOAD\n"),
+      writeFile(workspaceFile, "MARKER=WORKSPACE_VISIBLE_PAYLOAD\n"),
+      writeFile(peerFile, "MARKER=PEER_SECRET_PAYLOAD\n"),
+    ]);
+
+    const victimDirLink = join(workspaceRoot, "victim-dir-link");
+    const victimFileLink = join(workspaceRoot, "victim-file-link");
+    const peerDirLink = join(workspaceRoot, "peer-dir-link");
+    await Promise.all([
+      symlink(victimMemory, victimDirLink),
+      symlink(victimSecret, victimFileLink),
+      symlink(peerWorkspace, peerDirLink),
+    ]);
+
+    const savedHome = process.env.HOME;
+    const savedConfigDir = process.env.LETTA_CONFIG_DIR;
+    const savedToolsDir = process.env.LETTA_CODE_TOOLS_DIR;
+    const savedFsSandbox = process.env.LETTA_FS_SANDBOX;
+    const savedSandbox = process.env[SANDBOX_ENV_VAR];
+    const savedOffline = process.env.LETTA_CODE_OFFLINE;
+    const existingRg = await getRipgrepPath({ cwd: workspaceRoot });
+    const shimToolsDir = join(root, "sandbox-rg-tools");
+    if (!existingRg) {
+      await mkdir(shimToolsDir, { recursive: true });
+      await executable(
+        join(shimToolsDir, rg),
+        `if [ "$1" = --version ]; then echo "ripgrep 14.0.0"; exit 0; fi
+if [ "$1" = --files ]; then
+  while [ "$#" -gt 1 ]; do shift; done
+  out=$(find -L "$1" -type f 2>/dev/null)
+  if [ -z "$out" ]; then exit 1; fi
+  printf '%s\\n' "$out"
+  exit 0
+fi
+if [ "$1" = -n ]; then
+  exec grep -rn "$2" "$3"
+fi
+exit 2`,
+      );
+      process.env.LETTA_CODE_TOOLS_DIR = shimToolsDir;
+    } else if (existingRg !== "rg") {
+      process.env.LETTA_CODE_TOOLS_DIR = dirname(existingRg);
+    }
+    process.env.HOME = home;
+    process.env.LETTA_CONFIG_DIR = configDir;
+    process.env.LETTA_CODE_OFFLINE = "1";
+    delete process.env.LETTA_FS_SANDBOX;
+    delete process.env[SANDBOX_ENV_VAR];
+
+    try {
+      const rgPath = await ensureRipgrep(true, { cwd: workspaceRoot });
+      expect(rgPath).toBeTruthy();
+
+      await runWithRuntimeContext(
+        {
+          workingDirectory: workspaceRoot,
+          workspaceSandbox: { root: workspaceRoot, isolationRoot },
+        },
+        async () => {
+          const globbed = await glob({ pattern: "*" });
+          expect(globbed.files).toContain(workspaceFile);
+          expect(globbed.files.some((file) => file.endsWith("secret.md"))).toBe(
+            false,
+          );
+          expect(globbed.files.some((file) => file.endsWith("peer.txt"))).toBe(
+            false,
+          );
+
+          const allowedGrep = await grep({
+            pattern: "MARKER=",
+            output_mode: "content",
+          });
+          expect(allowedGrep.output).toContain("WORKSPACE_VISIBLE_PAYLOAD");
+          expect(allowedGrep.output).not.toContain("VICTIM_SECRET_PAYLOAD");
+          expect(allowedGrep.output).not.toContain("PEER_SECRET_PAYLOAD");
+
+          const escapedFileGrep = await grep({
+            pattern: "MARKER=",
+            path: victimFileLink,
+            output_mode: "content",
+          }).catch((error: Error) => ({ error: error.message }));
+          expect("error" in escapedFileGrep).toBe(true);
+          expect(JSON.stringify(escapedFileGrep)).not.toContain(
+            "VICTIM_SECRET_PAYLOAD",
+          );
+
+          const escapedPeerGrep = await grep({
+            pattern: "MARKER=",
+            path: peerDirLink,
+            output_mode: "content",
+          }).catch((error: Error) => ({ error: error.message }));
+          expect("error" in escapedPeerGrep).toBe(true);
+          expect(JSON.stringify(escapedPeerGrep)).not.toContain(
+            "PEER_SECRET_PAYLOAD",
+          );
+        },
+      );
+    } finally {
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+      if (savedConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
+      else process.env.LETTA_CONFIG_DIR = savedConfigDir;
+      if (savedToolsDir === undefined) delete process.env.LETTA_CODE_TOOLS_DIR;
+      else process.env.LETTA_CODE_TOOLS_DIR = savedToolsDir;
+      if (savedFsSandbox === undefined) delete process.env.LETTA_FS_SANDBOX;
+      else process.env.LETTA_FS_SANDBOX = savedFsSandbox;
+      if (savedSandbox === undefined) delete process.env[SANDBOX_ENV_VAR];
+      else process.env[SANDBOX_ENV_VAR] = savedSandbox;
+      if (savedOffline === undefined) delete process.env.LETTA_CODE_OFFLINE;
+      else process.env.LETTA_CODE_OFFLINE = savedOffline;
     }
   },
 );

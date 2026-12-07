@@ -1,19 +1,16 @@
-import { resolveShellSandboxContext } from "@/permissions/sandbox-gate";
-import {
-  buildCrossAgentSandboxPolicy,
-  deriveSelfAgentRootsForTrees,
-} from "@/permissions/sandbox-policy";
-import {
-  buildWorkspaceSandboxPolicy,
-  resolveWorkspaceSandbox,
-} from "@/permissions/workspace-sandbox";
+import { buildSandboxProfileSpec } from "@/permissions/sandbox-profiles";
+import { resolveWorkspaceSandbox } from "@/permissions/workspace-sandbox";
 import { getRuntimeContext } from "@/runtime-context";
 import {
   detectSandboxBackend,
   type SandboxAvailability,
 } from "@/sandbox/availability";
-import { SANDBOX_ENV_VAR, type SandboxBackend } from "@/sandbox/policy";
+import { SANDBOX_ENV_VAR, type SandboxBackend } from "@/sandbox/spec";
 import { wrapLauncher } from "@/sandbox/wrap";
+
+interface ApplyShellSandboxOptions {
+  availability?: SandboxAvailability;
+}
 
 export interface ShellSandboxResult {
   launcher: string[];
@@ -25,61 +22,34 @@ export async function applyShellSandbox(
   launcher: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
-  availability?: SandboxAvailability,
+  options: ApplyShellSandboxOptions = {},
 ): Promise<ShellSandboxResult> {
   const unchanged: ShellSandboxResult = { launcher, env, backend: null };
-
   const requestedWorkspaceSandbox = getRuntimeContext()?.workspaceSandbox;
-  if (requestedWorkspaceSandbox) {
-    const available = availability ?? (await detectSandboxBackend());
-    const backend = available.backend;
-    if (!backend) {
-      throw new Error(
-        `workspace sandbox requires a kernel sandbox backend (${available.reason})`,
-      );
-    }
-    const workspaceSandbox = resolveWorkspaceSandbox(
-      requestedWorkspaceSandbox,
-      { availability: available },
-    );
-    const wrapped = wrapLauncher(
-      launcher,
-      buildWorkspaceSandboxPolicy(workspaceSandbox),
-      {
-        backend,
-        bwrapPath: available.bwrapPath,
-      },
-    );
-    if (!wrapped || wrapped.length === 0) {
-      throw new Error("workspace sandbox failed to wrap shell command");
-    }
-    return {
-      launcher: wrapped,
-      env: { ...env, [SANDBOX_ENV_VAR]: backend },
-      backend,
-    };
+  if (!requestedWorkspaceSandbox) {
+    return unchanged;
   }
 
-  const ctx = await resolveShellSandboxContext(cwd, env, availability);
-  if (!ctx) return unchanged;
-
-  const selfRoots = deriveSelfAgentRootsForTrees(
-    ctx.memoryRoots,
-    ctx.agentsTreeRoots,
-  );
-  const policy = buildCrossAgentSandboxPolicy({
-    selfRoots,
-    agentsTreeRoots: ctx.agentsTreeRoots,
+  const available = options.availability ?? (await detectSandboxBackend());
+  const workspaceSandbox = resolveWorkspaceSandbox(requestedWorkspaceSandbox, {
+    availability: available,
   });
-  const wrapped = wrapLauncher(launcher, policy, {
-    backend: ctx.backend,
-    bwrapPath: ctx.bwrapPath,
+  const spec = buildSandboxProfileSpec({
+    profile: "workspace",
+    root: workspaceSandbox.root,
+    isolationRoot: workspaceSandbox.isolationRoot,
+    env,
   });
-  if (!wrapped || wrapped.length === 0) return unchanged;
-
+  const wrapped = wrapLauncher(launcher, spec, available, {
+    context: "workspace sandbox",
+    chdir: cwd.trim() || undefined,
+  });
+  if (!wrapped || wrapped.length === 0 || !available.backend) {
+    throw new Error("workspace sandbox failed to wrap shell command");
+  }
   return {
     launcher: wrapped,
-    env: { ...env, [SANDBOX_ENV_VAR]: ctx.backend },
-    backend: ctx.backend,
+    env: { ...env, [SANDBOX_ENV_VAR]: available.backend },
+    backend: available.backend,
   };
 }

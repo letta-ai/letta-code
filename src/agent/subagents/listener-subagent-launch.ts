@@ -12,6 +12,7 @@ import { sessionPermissions } from "@/permissions/session";
 import { getRuntimeContext, runWithRuntimeContext } from "@/runtime-context";
 import { subagentExecutionSettings } from "@/runtime-execution-settings";
 import { SUBAGENT_NAME_ENV } from "@/utils/subagent-launch-marker";
+import type { SubagentSandboxProfile } from ".";
 import {
   applySubagentReasoningEffort,
   SUBAGENT_REASONING_EFFORT_ENV,
@@ -37,6 +38,7 @@ export async function launchSameComputerListenerSubagent(
     connectionId?: string;
     environment?: string;
     launchProfile?: string;
+    sandbox?: SubagentSandboxProfile;
     ephemeral: boolean;
     fork: boolean;
     existingAgentId?: string;
@@ -67,6 +69,7 @@ export async function launchSameComputerListenerSubagent(
     !shouldLaunchThroughListener({
       cloudBackend: backend.capabilities.environmentRouting,
       launchProfile: options.launchProfile,
+      sandbox: options.sandbox,
       connectionId,
       ephemeral: options.ephemeral,
     })

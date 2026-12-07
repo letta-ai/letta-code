@@ -31,6 +31,11 @@ import {
   newExecutionId,
 } from "@/tools/workflow/journal";
 import { parseWorkflowMeta } from "@/tools/workflow/meta";
+import {
+  assertWorkflowModelAllowed,
+  resolveWorkflowModelAllowlist,
+  WORKFLOW_ALLOWED_MODELS_ENV,
+} from "@/tools/workflow/model-allowlist";
 import { loadAgentSdk } from "@/tools/workflow/sdk-loader";
 import { createSdkSpawner } from "@/tools/workflow/sdk-spawner";
 import type {
@@ -112,6 +117,13 @@ export async function createSdkSpawnerHandle(
     throw new Error("Workflow requires an invoking parent agent.");
   }
   setStage("resolving model");
+  const orchestratorModel = async () =>
+    (
+      await getPrimaryAgentModelHandle({
+        agentId: parentAgentId,
+        conversationId: args.parentScope?.conversationId ?? getConversationId(),
+      })
+    ).handle;
   let model: string | null;
   if (args.model) {
     model = resolveModel(args.model);
@@ -121,18 +133,19 @@ export async function createSdkSpawnerHandle(
       );
     }
   } else {
-    model = (
-      await getPrimaryAgentModelHandle({
-        agentId: parentAgentId,
-        conversationId: args.parentScope?.conversationId ?? getConversationId(),
-      })
-    ).handle;
+    model = await orchestratorModel();
     if (!model) {
       throw new Error(
         "Could not resolve the invoking conversation's model; pass `model` explicitly.",
       );
     }
   }
+  const allowedModels = await resolveWorkflowModelAllowlist(
+    process.env[WORKFLOW_ALLOWED_MODELS_ENV],
+    orchestratorModel,
+    resolveModel,
+  );
+  assertWorkflowModelAllowed(model, allowedModels, args.model);
   const backendMode = resolveBackendMode();
   let parentModelSettings: Record<string, unknown> | undefined;
   let parentContextWindowLimit: number | null | undefined;
@@ -178,6 +191,7 @@ export async function createSdkSpawnerHandle(
       parentAgentId,
       model,
       resolveModel,
+      ...(allowedModels ? { allowedModels } : {}),
       allowedTools: args.allowedTools,
       parentToolNames: runtime?.clientToolNames,
       agentScopedToolNames: Array.from(

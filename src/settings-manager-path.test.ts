@@ -1,8 +1,9 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, stat } from "node:fs/promises";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { existsSync } from "node:fs";
+import { chmod, mkdir, mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { settingsManager } from "@/settings-manager";
+import { settingsManager, shouldPersistSessionState } from "@/settings-manager";
 import { removeTestDir } from "@/test-utils/test-fs";
 import { resolveGlobalSettingsPath } from "@/utils/settings-path";
 
@@ -86,5 +87,50 @@ describe("global settings path", () => {
     expect(await readFile(lettaSettingsPath, "utf8")).toBe(
       JSON.stringify({ sentinel: "letta" }),
     );
+  });
+  test("skips all disk writes silently when LETTA_SANDBOX_READONLY_CONFIG=1", async () => {
+    const prevReadOnly = process.env.LETTA_SANDBOX_READONLY_CONFIG;
+    const roConfigDir = join(testHomeDir, "ro-config");
+    const roProjectDir = join(testHomeDir, "ro-project");
+    await mkdir(roConfigDir, { recursive: true });
+    await mkdir(roProjectDir, { recursive: true });
+    process.env.LETTA_CONFIG_DIR = roConfigDir;
+    process.env.LETTA_SANDBOX_READONLY_CONFIG = "1";
+    const errorSpy = spyOn(console, "error");
+    if (process.platform !== "win32") {
+      await chmod(roConfigDir, 0o555);
+      await chmod(roProjectDir, 0o555);
+    }
+    try {
+      expect(shouldPersistSessionState()).toBe(false);
+      await settingsManager.initialize();
+      expect(existsSync(join(roConfigDir, "settings.json"))).toBe(false);
+
+      settingsManager.updateSettings({
+        lastAgent: "agent-ro",
+        env: { LETTA_API_KEY: "ephemeral-key" },
+      });
+      await settingsManager.loadProjectSettings(roProjectDir);
+      settingsManager.updateProjectSettings({}, roProjectDir);
+      await settingsManager.loadLocalProjectSettings(roProjectDir);
+      settingsManager.persistSession("agent-ro", "conv-ro", roProjectDir);
+      await settingsManager.flush();
+      await settingsManager.logout();
+
+      expect(existsSync(join(roConfigDir, "settings.json"))).toBe(false);
+      expect(existsSync(join(roProjectDir, ".letta"))).toBe(false);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      if (process.platform !== "win32") {
+        await chmod(roConfigDir, 0o755);
+        await chmod(roProjectDir, 0o755);
+      }
+      errorSpy.mockRestore();
+      if (prevReadOnly === undefined) {
+        delete process.env.LETTA_SANDBOX_READONLY_CONFIG;
+      } else {
+        process.env.LETTA_SANDBOX_READONLY_CONFIG = prevReadOnly;
+      }
+    }
   });
 });

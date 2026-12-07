@@ -29,6 +29,7 @@ import type {
   StoredReflectionSettings,
 } from "./reflection-settings";
 import { getRuntimeContext } from "./runtime-context";
+import { SANDBOX_READONLY_CONFIG_ENV } from "./sandbox/spec";
 import { trackBoundaryError } from "./telemetry/error-reporting";
 import type { ToolsetPreference } from "./tools/toolset-types";
 import type { ClientPreferences } from "./types/client-preferences";
@@ -175,10 +176,15 @@ function isSubagentProcess(): boolean {
   return process.env.LETTA_CODE_AGENT_ROLE === "subagent";
 }
 
+function isReadOnlyConfigMode(): boolean {
+  return process.env[SANDBOX_READONLY_CONFIG_ENV] === "1";
+}
+
 export function shouldPersistSessionState(): boolean {
   return (
     process.env.LETTA_CODE_AGENT_ROLE !== "subagent" &&
-    process.env.LETTA_DISABLE_SESSION_PERSIST !== "1"
+    process.env.LETTA_DISABLE_SESSION_PERSIST !== "1" &&
+    !isReadOnlyConfigMode()
   );
 }
 
@@ -284,12 +290,16 @@ class SettingsManager {
     }
   }
 
-  private updateSecureTokensCache(tokens: SecureTokens): void {
-    if (tokens.apiKey) {
-      this.secureTokensCache.apiKey = tokens.apiKey;
+  private updateSecureTokensCache(
+    tokens: SecureTokens,
+    preserveExisting = false,
+  ): void {
+    const cache = this.secureTokensCache;
+    if (tokens.apiKey && (!preserveExisting || !cache.apiKey)) {
+      cache.apiKey = tokens.apiKey;
     }
-    if (tokens.refreshToken) {
-      this.secureTokensCache.refreshToken = tokens.refreshToken;
+    if (tokens.refreshToken && (!preserveExisting || !cache.refreshToken)) {
+      cache.refreshToken = tokens.refreshToken;
     }
   }
 
@@ -362,12 +372,6 @@ class SettingsManager {
           await this.persistSettings();
         } catch {}
       }
-
-      await this.checkSecretsSupport();
-
-      if (!isSubagentProcess()) {
-        await this.migrateTokensToSecrets();
-      }
     } catch (error) {
       trackBoundaryError({
         errorType: "settings_load_failed",
@@ -380,11 +384,11 @@ class SettingsManager {
         this.markDirty(key);
       }
       this.initialized = true;
+    }
 
-      await this.checkSecretsSupport();
-      if (!isSubagentProcess()) {
-        await this.migrateTokensToSecrets();
-      }
+    await this.checkSecretsSupport();
+    if (!isSubagentProcess()) {
+      await this.migrateTokensToSecrets();
     }
   }
 
@@ -403,7 +407,7 @@ class SettingsManager {
   }
 
   private async migrateTokensToSecrets(): Promise<void> {
-    if (!this.settings) return;
+    if (!this.settings || isReadOnlyConfigMode()) return;
 
     try {
       const tokensToMigrate: SecureTokens = {};
@@ -470,32 +474,17 @@ class SettingsManager {
     const secureTokens: SecureTokens = { ...this.secureTokensCache };
 
     if (!getRuntimeContext()) {
-      const secretsAvailable = await this.isKeychainAvailable();
-      if (secretsAvailable) {
-        const storedTokens = await this.getSecureTokens();
-        secureTokens.apiKey = storedTokens.apiKey ?? secureTokens.apiKey;
-        secureTokens.refreshToken =
-          storedTokens.refreshToken ?? secureTokens.refreshToken;
-      }
+      const storedTokens = await this.getSecureTokens();
+      secureTokens.apiKey = storedTokens.apiKey ?? secureTokens.apiKey;
+      secureTokens.refreshToken =
+        storedTokens.refreshToken ?? secureTokens.refreshToken;
     }
 
-    const fallbackRefreshToken =
-      !secureTokens.refreshToken && baseSettings.refreshToken
-        ? baseSettings.refreshToken
-        : secureTokens.refreshToken;
-
-    const fallbackApiKey =
-      !secureTokens.apiKey && baseSettings.env?.LETTA_API_KEY
-        ? baseSettings.env.LETTA_API_KEY
-        : secureTokens.apiKey;
-
+    const apiKey = secureTokens.apiKey || baseSettings.env?.LETTA_API_KEY;
     return {
       ...baseSettings,
-      env: {
-        ...baseSettings.env,
-        ...(fallbackApiKey && { LETTA_API_KEY: fallbackApiKey }),
-      },
-      refreshToken: fallbackRefreshToken,
+      env: { ...baseSettings.env, ...(apiKey && { LETTA_API_KEY: apiKey }) },
+      refreshToken: secureTokens.refreshToken || baseSettings.refreshToken,
     };
   }
 
@@ -591,6 +580,10 @@ class SettingsManager {
   private async persistSettingsAndTokens(
     secureTokens: SecureTokens,
   ): Promise<void> {
+    if (isReadOnlyConfigMode()) {
+      this.updateSecureTokensCache(secureTokens);
+      return;
+    }
     const secretsAvailable = await this.isKeychainAvailable();
 
     if (secretsAvailable && Object.keys(secureTokens).length > 0) {
@@ -734,7 +727,7 @@ class SettingsManager {
   }
 
   private async persistSettings(): Promise<void> {
-    if (!this.settings) return;
+    if (!this.settings || isReadOnlyConfigMode()) return;
 
     const settingsPath = this.getSettingsPath();
     const dirPath = dirname(settingsPath);
@@ -785,6 +778,7 @@ class SettingsManager {
   private async persistProjectSettings(
     workingDirectory: string,
   ): Promise<void> {
+    if (isReadOnlyConfigMode()) return;
     if (this.isProjectSettingsPathCollidingWithGlobal(workingDirectory)) {
       return;
     }
@@ -930,6 +924,7 @@ class SettingsManager {
   private async persistLocalProjectSettings(
     workingDirectory: string,
   ): Promise<void> {
+    if (isReadOnlyConfigMode()) return;
     const settings = this.localProjectSettings.get(workingDirectory);
     if (!settings) return;
 
@@ -1571,8 +1566,9 @@ class SettingsManager {
 
     try {
       const tokens = await getSecureTokens();
-      this.updateSecureTokensCache(tokens);
-      return tokens;
+      const readOnly = isReadOnlyConfigMode();
+      this.updateSecureTokensCache(tokens, readOnly);
+      return readOnly ? { ...this.secureTokensCache } : tokens;
     } catch (error) {
       trackBoundaryError({
         errorType: "secrets_retrieve_tokens_failed",
@@ -1586,6 +1582,7 @@ class SettingsManager {
 
   async setSecureTokens(tokens: SecureTokens): Promise<void> {
     this.updateSecureTokensCache(tokens);
+    if (isReadOnlyConfigMode()) return;
     const available = await this.isKeychainAvailable();
     if (!available) {
       debugWarn(
@@ -1612,6 +1609,7 @@ class SettingsManager {
 
   async deleteSecureTokens(): Promise<void> {
     this.clearSecureTokensCache();
+    if (isReadOnlyConfigMode()) return;
     const available = await this.isKeychainAvailable();
     if (!available) {
       return;
@@ -1684,8 +1682,10 @@ class SettingsManager {
     this.clearSecureTokensCache();
   }
 
-  readStartupBackendSettingsSync(): StartupBackendSettings {
-    const raw = this.readJsonObjectSync(this.getSettingsPath());
+  readStartupBackendSettingsSync(
+    settingsPath?: string,
+  ): StartupBackendSettings {
+    const raw = this.readJsonObjectSync(settingsPath ?? this.getSettingsPath());
     const mode = raw.preferredBackendMode;
     const env = raw.env;
     const envBaseUrl =

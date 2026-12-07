@@ -28,7 +28,8 @@ test.skipIf(process.platform !== "linux")(
       )) {
         expect(result).toMatchObject({ backend: "bwrap", bwrapPath: file });
       }
-      const calls = "--version\n--ro-bind / / --unshare-user /bin/true\n";
+      const calls =
+        "--version\n--unshare-user --unshare-pid --ro-bind / / --proc /proc /bin/true\n";
       expect(await readFile(log, "utf8")).toBe(calls);
       await writeFile(
         file,

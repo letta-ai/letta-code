@@ -175,6 +175,36 @@ describe("createSdkSpawner", () => {
     expect(client.calls).toHaveLength(0);
   });
 
+  test("worker model allowlist rejects an unlisted agent() model before SDK query", async () => {
+    const client = fakeClient([
+      { type: "result", success: true, result: "ok" },
+    ]);
+    const locked = createSdkSpawner(client, {
+      ...CONFIG,
+      allowedModels: [CONFIG.model],
+    });
+    await expect(
+      locked(request({ model: "sonnet" }), new AbortController().signal),
+    ).rejects.toThrow(
+      'Worker model "sonnet (anthropic/claude-sonnet-5)" is not allowed. Allowed worker models: openai/gpt-5.6-luna.',
+    );
+    expect(client.calls).toHaveLength(0);
+    await locked(request(), new AbortController().signal);
+    await createSdkSpawner(client, {
+      ...CONFIG,
+      allowedModels: ["anthropic/claude-sonnet-5"],
+    })(request({ model: "sonnet" }), new AbortController().signal);
+    await createSdkSpawner(client, CONFIG)(
+      request({ model: "sonnet" }),
+      new AbortController().signal,
+    );
+    expect(client.calls.map((call) => call.options.model)).toEqual([
+      "openai/gpt-5.6-luna",
+      "anthropic/claude-sonnet-5",
+      "anthropic/claude-sonnet-5",
+    ]);
+  });
+
   test("continuation is gated before SDK query on an unverified release", async () => {
     const client = fakeClient([
       { type: "result", success: true, result: "wrong" },

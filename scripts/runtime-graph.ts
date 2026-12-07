@@ -311,7 +311,6 @@ async function generateRuntimeGraph(): Promise<string> {
       [
         "install",
         "--package-lock-only",
-        "--install-strategy=shallow",
         "--ignore-scripts",
         "--no-audit",
         "--no-fund",
@@ -322,16 +321,10 @@ async function generateRuntimeGraph(): Promise<string> {
       await readFile(join(installerRoot, "package-lock.json"), "utf8"),
     ) as DependencyLock;
     const runtimeLocation = `node_modules/${manifest.name}`;
-    const runtimePrefix = `${runtimeLocation}/`;
     const packages: Record<string, LockEntry> = {};
     for (const [location, entry] of Object.entries(outerLock.packages ?? {})) {
       if (!location || location === runtimeLocation) continue;
-      if (!location.startsWith(runtimePrefix)) {
-        throw new Error(
-          `Dependency graph entry ${location} is outside the staged runtime package`,
-        );
-      }
-      packages[location.slice(runtimePrefix.length)] = entry;
+      packages[location] = entry;
     }
     packages[""] = {
       name: manifest.name,

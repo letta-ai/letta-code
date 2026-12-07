@@ -5,6 +5,7 @@ import { APIError } from "@letta-ai/letta-client/core/error";
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
 import { isStatelessSubagentTags } from "@/agent/agent-tags";
 import { StartupAgentSelector } from "@/cli/components/StartupAgentSelector";
+import { maybeReexecHeadlessSandbox } from "@/cli/sandbox-reexec";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import {
   setAgentContext,
@@ -94,11 +95,7 @@ function trackCliBoundaryError(
   error: unknown,
   context: string,
 ): void {
-  trackBoundaryError({
-    errorType,
-    error,
-    context,
-  });
+  trackBoundaryError({ errorType, error, context });
 }
 
 async function refreshStartupOAuthToken(
@@ -514,9 +511,9 @@ async function getLocalBackendStartupFallbackSession(
 
 async function main(): Promise<void> {
   markMilestone("CLI_START");
+  let rawCliArgs = await maybeReexecHeadlessSandbox(process.argv.slice(2));
   await initializeDesktopCredentials();
   startOrphanDetection();
-  let rawCliArgs = process.argv.slice(2);
   if (rawCliArgs[0] === "dream") {
     const { expandDreamCommand } = await import("@/cli/subcommands/dream");
     rawCliArgs = expandDreamCommand(rawCliArgs);
@@ -909,6 +906,8 @@ async function main(): Promise<void> {
       isHeadless,
       memfs: memfsFlag,
       memfsStartup: values["memfs-startup"],
+      sandbox: values.sandbox,
+      computer: values.computer ?? values.environment ?? values.env,
     });
   } catch (error) {
     console.error(
