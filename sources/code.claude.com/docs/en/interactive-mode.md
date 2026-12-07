@@ -506,7 +506,7 @@ Claude Code keeps your recent notes and the topics you marked as known in a file
 
 To turn off You should know, use either of the following:
 
-* At the Claude Code prompt, run `/plugin disable cc-plugin-you-should-know@builtin`, or turn it off from the **Installed** tab of `/plugin`
+* At the Claude Code prompt, run `/plugin disable cc-plugin-you-should-know@builtin`, or turn the plugin off from the [**Built-in** tab](https://code.claude.com/docs/en/plugins/mods/overview.md#mods-built-into-claude-code) in `/plugin`
 * After you choose **Dismiss** on a note without opening **Learn more** first, choose **Turn off suggestions** on the `Dismissed.` line, which clears after 20 seconds
 
 ## Emoji shortcodes

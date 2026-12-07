@@ -381,7 +381,7 @@ This error means you passed `--worktree` in a directory that isn't a git checkou
 
 The errors `belongs to a different repository` and `is a leftover worktree` both mean git ties the directory for the worktree name you passed to another location. This can happen after you copy or move a project.
 
-Pass a different worktree name. If the directory has no work to keep and you didn't copy or move a project, you can remove it and retry the same name. After a copy or move, that retry can fail with `is already checked out elsewhere in this repository`, so use a different name.
+Pass a different worktree name. If the directory has no work to keep and you didn't copy or move a project, you can remove the directory and retry the same name. After a copy or move, retrying the same name can fail with an `is already checked out` error.
 
 ### Claude Code refuses to use a worktree
 
