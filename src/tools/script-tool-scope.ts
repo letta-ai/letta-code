@@ -6,7 +6,10 @@ import {
   getCurrentWorkingDirectory,
   getRuntimeContext,
 } from "@/runtime-context";
-import { serializeClientTools } from "@/tools/client-tool-serialization";
+import {
+  SCRIPT_EXCLUDED_TOOLS,
+  serializeClientTools,
+} from "@/tools/client-tool-serialization";
 import type {
   WorkflowToolCaller,
   WorkflowToolInfo,
@@ -25,13 +28,6 @@ export interface ScriptToolScope {
   env: Readonly<Record<string, string>>;
   cleanup(): Promise<void>;
 }
-
-const SCRIPT_EXCLUDED_TOOLS = new Set([
-  "AskUserQuestion",
-  "Workflow",
-  "CodeMode",
-  "Monitor",
-]);
 
 interface ServerTool extends WorkflowToolInfo {
   requiresApproval: boolean;
@@ -238,10 +234,21 @@ export async function createScriptToolScope(
           ...(toolContextId ? { toolContextId } : {}),
           ...(signal ? { signal } : {}),
         });
-        const text =
-          typeof result.toolReturn === "string"
-            ? result.toolReturn
-            : JSON.stringify(result.toolReturn);
+        const { toolReturn } = result;
+        let text = toolReturn;
+        if (Array.isArray(toolReturn)) {
+          const textParts = toolReturn.flatMap((part) =>
+            part.type === "text" &&
+            "text" in part &&
+            typeof part.text === "string"
+              ? [part.text]
+              : [],
+          );
+          text =
+            textParts.length === toolReturn.length
+              ? textParts.join("\n")
+              : JSON.stringify(toolReturn);
+        }
         return {
           content: [{ type: "text", text }],
           isError: result.status === "error",
