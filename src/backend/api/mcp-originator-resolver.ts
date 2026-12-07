@@ -7,13 +7,20 @@ type McpOriginatorTokenResolver = (
 const RESOLVER_KEY = Symbol.for("@letta/mcpOriginatorTokenResolver");
 
 type GlobalWithMcpOriginatorResolver = typeof globalThis & {
-  [RESOLVER_KEY]?: McpOriginatorTokenResolver;
+  [RESOLVER_KEY]?: {
+    resolve: McpOriginatorTokenResolver;
+    hasToken: (superRunId: string) => boolean;
+  };
 };
 
 export function registerMcpOriginatorTokenResolver(
-  resolver: McpOriginatorTokenResolver,
+  resolve: McpOriginatorTokenResolver,
+  hasToken: (superRunId: string) => boolean,
 ): void {
-  (globalThis as GlobalWithMcpOriginatorResolver)[RESOLVER_KEY] = resolver;
+  (globalThis as GlobalWithMcpOriginatorResolver)[RESOLVER_KEY] = {
+    resolve,
+    hasToken,
+  };
 }
 
 export function getMcpOriginatorRunId(
@@ -24,10 +31,18 @@ export function getMcpOriginatorRunId(
     : context?.mcpOriginatorSuperRunId;
 }
 
+export function hasMcpOriginatorToken(superRunId: string): boolean {
+  return (
+    (globalThis as GlobalWithMcpOriginatorResolver)[RESOLVER_KEY]?.hasToken(
+      superRunId,
+    ) ?? false
+  );
+}
+
 export async function resolveMcpOriginatorToken(
   superRunId: string | null | undefined,
 ): Promise<string | undefined> {
-  return (globalThis as GlobalWithMcpOriginatorResolver)[RESOLVER_KEY]?.(
+  return (globalThis as GlobalWithMcpOriginatorResolver)[RESOLVER_KEY]?.resolve(
     superRunId,
   );
 }

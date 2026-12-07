@@ -379,6 +379,7 @@ export function requestApprovalOverWS(
   turnLease: TurnLease,
   requestId: string,
   controlRequest: ControlRequest,
+  nestedSignal?: AbortSignal,
 ): Promise<ApprovalResponseBody> {
   if (runtime.listener.intentionallyClosed) {
     return Promise.reject(new Error("Listener runtime stopped"));
@@ -412,7 +413,9 @@ export function requestApprovalOverWS(
     ...controlRequest,
     routing_contexts: [...turnLease.routingContexts],
   };
-  const abortSignal = turnLease.signal;
+  const abortSignal = nestedSignal
+    ? AbortSignal.any([nestedSignal, turnLease.signal])
+    : turnLease.signal;
   const isInterrupted = () =>
     !runtime.turnLifecycle.isCurrent(turnLease) || abortSignal.aborted;
 
@@ -478,8 +481,10 @@ export function requestApprovalOverWS(
       handleAbort();
       return;
     }
-    runtime.turnLifecycle.recordStopReason(turnLease, "requires_approval");
-    setTurnLoopStatus(runtime, turnLease, "WAITING_ON_APPROVAL");
+    if (!nestedSignal) {
+      runtime.turnLifecycle.recordStopReason(turnLease, "requires_approval");
+      setTurnLoopStatus(runtime, turnLease, "WAITING_ON_APPROVAL");
+    }
     emitProtocolV2Message(
       socket,
       runtime,

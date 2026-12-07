@@ -185,6 +185,38 @@ describe.skipIf(isWindows)("Codex unified exec tools", () => {
     expect(second.output).toContain("Output:\nhello");
   });
 
+  test("aborted write_stdin does not deliver input to tty sessions", async () => {
+    const first = await exec_command({
+      cmd: "cat",
+      tty: true,
+      yield_time_ms: 50,
+    });
+
+    const sessionId = Number(
+      first.output.match(/Process running with session ID (\d+)/)?.[1],
+    );
+    expect(sessionId).toBeGreaterThan(0);
+
+    await expect(
+      write_stdin({
+        session_id: sessionId,
+        chars: "stale-input\n",
+        yield_time_ms: 200,
+        signal: AbortSignal.abort(),
+      }),
+    ).rejects.toThrow("The operation was aborted");
+
+    const next = await write_stdin({
+      session_id: sessionId,
+      chars: "fresh-input\n",
+      yield_time_ms: 500,
+    });
+
+    expect(next.output).toContain("Process running with session ID");
+    expect(next.output).toContain("fresh-input");
+    expect(next.output).not.toContain("stale-input");
+  });
+
   test("tty-enabled sessions allocate a terminal device", async () => {
     const result = await exec_command({
       cmd: "test -t 0 && printf tty || printf pipe",
@@ -212,5 +244,34 @@ describe.skipIf(isWindows)("Codex unified exec tools", () => {
 
     expect(second.output).toContain("Process exited with code 23");
     expect(second.output).toContain("Output:\ninterrupted");
+  });
+
+  test("aborted write_stdin does not interrupt non-tty sessions", async () => {
+    const first = await exec_command({
+      cmd: "trap 'printf interrupted; exit 23' INT; sleep 1; printf finished",
+      yield_time_ms: 250,
+    });
+
+    const sessionId = Number(
+      first.output.match(/Process running with session ID (\d+)/)?.[1],
+    );
+    expect(sessionId).toBeGreaterThan(0);
+
+    await expect(
+      write_stdin({
+        session_id: sessionId,
+        chars: "\u0003",
+        signal: AbortSignal.abort(),
+      }),
+    ).rejects.toThrow("The operation was aborted");
+
+    const next = await write_stdin({
+      session_id: sessionId,
+      chars: "",
+      yield_time_ms: 5_000,
+    });
+
+    expect(next.output).toContain("Process exited with code 0");
+    expect(next.output).toContain("Output:\nfinished");
   });
 });

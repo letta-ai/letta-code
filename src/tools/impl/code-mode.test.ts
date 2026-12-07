@@ -3,14 +3,18 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { executeApprovalBatch } from "@/agent/approval-execution";
+import { createLocalEphemeralConversation } from "@/agent/ephemeral-conversation";
 import { configureBackendMode, getBackend } from "@/backend";
 import { resolveBackendMode } from "@/backend/backend-mode";
+import { prepareHeadlessToolExecutionContext } from "@/headless-tool-context";
 import {
   clearModPermissions,
   registerModPermission,
@@ -22,8 +26,10 @@ import {
   clearExternalTools,
   executeTool,
   registerExternalTools,
+  releaseToolExecutionContext,
   setExternalToolExecutor,
 } from "@/tools/manager";
+import type { RequestScriptApproval } from "@/tools/script-approval";
 import { prepareToolExecutionContextForResolvedTarget } from "@/tools/toolset";
 import {
   clearPendingMessages,
@@ -84,13 +90,22 @@ async function run(
   mode: "unrestricted" | "strict" = "unrestricted",
   signal?: AbortSignal,
   conversationId = "default",
-  background: { run_in_background?: boolean; foregroundYieldMs?: number } = {},
+  background: {
+    run_in_background?: boolean;
+    foregroundYieldMs?: number;
+    yield_time_ms?: number;
+    max_output_chars?: number;
+  } = {},
+  extraTools: string[] = [],
+  actingUserId?: string,
+  requestScriptApproval?: RequestScriptApproval,
 ) {
   const { preparedToolContext } =
     await prepareToolExecutionContextForResolvedTarget({
       toolsetPreference: "letta",
       clientToolAllowlist: [
         "CodeMode",
+        ...extraTools,
         "Read",
         "Write",
         "Agent",
@@ -105,13 +120,16 @@ async function run(
       runtimeContext: {
         agentId,
         conversationId,
+        actingUserId,
         workingDirectory: home,
+        requestScriptApproval,
       },
     });
   return runWithRuntimeContext(
     {
       agentId,
       conversationId,
+      actingUserId,
       workingDirectory: home,
       toolContextId: preparedToolContext.contextId,
     },
@@ -126,6 +144,244 @@ async function run(
       ),
   );
 }
+
+test.each([
+  ["anthropic/claude-sonnet-4-6", "Bash"],
+  ["openai/gpt-5.3-codex", "exec_command"],
+] as const)(
+  "%s exposes control tools and runs sh through its scoped shell",
+  async (modelIdentifier, shell) => {
+    const { preparedToolContext } =
+      await prepareToolExecutionContextForResolvedTarget({
+        modelIdentifier,
+        toolsetPreference: "codemode",
+        workingDirectory: home,
+        permissionModeState: { mode: "unrestricted" },
+        runtimeContext: { agentId, conversationId: "default" },
+      });
+    const names = preparedToolContext.clientTools.map((tool) => tool.name);
+    expect(names).toEqual(
+      expect.arrayContaining([
+        "CodeMode",
+        "CodeModeWait",
+        "Workflow",
+        "TaskStop",
+        "Handoff",
+        "Agent",
+        "SendAgentMessage",
+        "Wake",
+        "Monitor",
+        "WatchPR",
+      ]),
+    );
+    expect(names).not.toContain(shell);
+
+    const result = await runWithRuntimeContext(
+      { toolContextId: preparedToolContext.contextId },
+      () =>
+        executeTool(
+          "CodeMode",
+          {
+            code: `return [await sh("printf codemode-ok"), await sh\`printf tagged-\${"ok"}\`];`,
+          },
+          { toolContextId: preparedToolContext.contextId },
+        ),
+    );
+    expect(result.status).toBe("success");
+    expect(result.toolReturn).toContain("codemode-ok");
+    expect(result.toolReturn).toContain("tagged-ok");
+  },
+);
+
+test("a successful Bash call returns its text directly to the script", async () => {
+  const result = await run(
+    'return await tools.Bash({ command: "printf plain-output" });',
+    "unrestricted",
+    undefined,
+    "default",
+    {},
+    ["Bash"],
+  );
+  expect(result.status).toBe("success");
+  expect(JSON.parse(result.toolReturn as string).result).toBe("plain-output");
+});
+
+test("sh returns Bash exit failures as plain text and direct Bash calls still throw", async () => {
+  const command =
+    "bun -e 'process.stdout.write(`stdout`); process.stderr.write(`stderr`); process.exitCode = 1'";
+  const result = await run(
+    `
+const output = await sh(${JSON.stringify(command)});
+const direct = await Promise.allSettled([tools.Bash({ command: "exit 1" })]);
+return [output, direct[0].status, direct[0].reason?.message];
+`,
+    "unrestricted",
+    undefined,
+    "default",
+    {},
+    ["Bash"],
+  );
+  expect(result.status).toBe("success");
+  const [output, status, message] = JSON.parse(
+    result.toolReturn as string,
+  ).result;
+  expect(output).toBe("Exit code: 1\nstdout\nstderr");
+  expect(status).toBe("rejected");
+  expect(message).toContain("Exit code: 1");
+});
+
+test("sh preserves Bash permission errors", async () => {
+  const result = await run(
+    'return await sh("printf unexpected");',
+    "strict",
+    undefined,
+    "default",
+    {},
+    ["Bash"],
+  );
+  expect(result.status).toBe("error");
+  expect(result.toolReturn).toContain("Bash needs approval");
+});
+
+test("only the originating conversation can observe or terminate a yielded script", async () => {
+  const launch = await run(
+    "console.log('started'); await sleep(60000); return tools.Write({file_path: args.path, content: 'late'});",
+    "unrestricted",
+    undefined,
+    "conv-cell",
+    { yield_time_ms: 0 },
+  );
+  const taskId = (launch.toolReturn as string).match(/task ID: (\S+)/)?.[1];
+  expect(taskId).toStartWith("code_mode_");
+  async function wait(conversationId: string, terminate: boolean) {
+    const { preparedToolContext } =
+      await prepareToolExecutionContextForResolvedTarget({
+        toolsetPreference: "letta",
+        workingDirectory: home,
+        runtimeContext: { agentId, conversationId, actingUserId: "user-b" },
+      });
+    return executeTool(
+      "CodeModeWait",
+      { task_id: taskId, yield_time_ms: terminate ? 1000 : 0, terminate },
+      { toolContextId: preparedToolContext.contextId },
+    );
+  }
+  expect((await wait("conv-other", true)).status).toBe("error");
+  expect((await wait("conv-cell", false)).toolReturn).toContain("started");
+  expect((await wait("conv-cell", false)).toolReturn).not.toContain("started");
+  expect((await wait("conv-cell", true)).toolReturn).toContain("stopped");
+  expect(existsSync(join(home, "input.txt"))).toBe(false);
+});
+
+test("executes raw JavaScript from an approval and caps its return", async () => {
+  const { preparedToolContext } =
+    await prepareToolExecutionContextForResolvedTarget({
+      toolsetPreference: "letta",
+      workingDirectory: home,
+      runtimeContext: { agentId, conversationId: "conv-raw" },
+    });
+  const result = await executeApprovalBatch(
+    [
+      {
+        type: "approve",
+        approval: {
+          toolName: "CodeMode",
+          toolCallId: "raw",
+          toolArgs: "return `line one\nline two`;",
+        },
+      },
+    ],
+    undefined,
+    { toolContextId: preparedToolContext.contextId },
+  );
+  expect(result[0]).toMatchObject({
+    status: "success",
+    tool_return: JSON.stringify({ result: "line one\nline two", output: [] }),
+  });
+  const capped = await run(
+    "return 'x'.repeat(90000);",
+    "unrestricted",
+    undefined,
+    "conv-raw",
+    { max_output_chars: 50 },
+  );
+  expect(capped.toolReturn).toHaveLength(50);
+});
+
+test("a nested write waits for permission and uses the approved input", async () => {
+  const observed: string[] = [];
+  const result = await run(
+    "return await tools.Write({file_path: args.path, content: 'original'});",
+    "strict",
+    undefined,
+    "conv-approve",
+    {},
+    [],
+    undefined,
+    async ({ toolName, input }) => {
+      expect(existsSync(join(home, "input.txt"))).toBe(false);
+      observed.push(toolName);
+      return {
+        decision: "allow",
+        updatedInput: { ...input, content: "approved" },
+      };
+    },
+  );
+  expect(result.status).toBe("success");
+  expect(observed).toEqual(["Write"]);
+  expect(readFileSync(join(home, "input.txt"), "utf8")).toBe("approved");
+});
+
+test("keeps stored data and state within a conversation while isolating bindings", async () => {
+  const first = await run(
+    'const local = 1; store("item", { count: local }); ',
+    "unrestricted",
+    undefined,
+    "default",
+    {},
+    [],
+    "user-a",
+  );
+  expect(first.status).toBe("success");
+
+  const script = 'return [load("item") ?? null, typeof local];';
+  const read = (conversationId: string) =>
+    run(script, "unrestricted", undefined, conversationId, {}, [], "user-b");
+  const retained = await read("default");
+  const isolated = await read("conv-code-mode-other");
+  expect(JSON.parse(retained.toolReturn as string).result).toEqual([
+    { count: 1 },
+    "undefined",
+  ]);
+  expect(JSON.parse(isolated.toolReturn as string).result).toEqual([
+    null,
+    "undefined",
+  ]);
+});
+
+test("honors the requested toolset when preparing an agent turn", async () => {
+  const model = "openai/gpt-5.3-codex";
+  const { agent, conversationId } = await createLocalEphemeralConversation({
+    model,
+    systemPromptCustom: "headless toolset override test",
+  });
+  const prepared = await prepareHeadlessToolExecutionContext({
+    agentId: agent.id,
+    conversationId,
+    cachedAgent: agent,
+    toolsetPreference: "codemode",
+  });
+
+  try {
+    expect(prepared.availableTools).toContain("CodeModeWait");
+    expect(prepared.availableTools).not.toContain("exec_command");
+    expect(prepared.preparedToolContext.toolset).toBe("codemode");
+  } finally {
+    releaseToolExecutionContext(
+      prepared.preparedToolContext.preparedToolContext.contextId,
+    );
+  }
+});
 
 test("combines a real file read and MCP calls without Workflow metadata or model setup", async () => {
   writeFileSync(join(home, "input.txt"), "hello from a file");

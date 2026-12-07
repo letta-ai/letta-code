@@ -13,6 +13,7 @@ import {
   watchDiskSpaceDuring,
 } from "@/reminders/disk-space";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
+import { normalizeCodeModeInput } from "@/tools/code-mode-input";
 import {
   executeTool,
   isModToolParallelSafeForContext,
@@ -225,7 +226,12 @@ async function executeSingleDecision(
       let parsedArgs: Record<string, unknown> = {};
       if (typeof decision.approval.toolArgs === "string") {
         try {
-          parsedArgs = JSON.parse(decision.approval.toolArgs);
+          parsedArgs = JSON.parse(
+            normalizeCodeModeInput(
+              decision.approval.toolName,
+              decision.approval.toolArgs,
+            ),
+          );
         } catch {
           parsedArgs = {};
         }
@@ -500,7 +506,12 @@ async function executeApprovalBatchUnwatched(
       let args: Record<string, unknown> = {};
       if (typeof decision.approval.toolArgs === "string") {
         try {
-          args = JSON.parse(decision.approval.toolArgs);
+          args = JSON.parse(
+            normalizeCodeModeInput(
+              decision.approval.toolName,
+              decision.approval.toolArgs,
+            ),
+          );
         } catch {
           args = {};
         }

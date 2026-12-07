@@ -1,8 +1,33 @@
+import { codeModeSignatures } from "@/tools/code-mode-signatures";
 import { debugLog } from "@/utils/debug";
 import {
   type ModelFacingToolForm,
   serializeFunctionOnlyToolPayload,
 } from "./model-facing-tool";
+
+const CODE_MODE_TOP_LEVEL = new Set([
+  "CodeMode",
+  "CodeModeWait",
+  "TaskStop",
+  "Agent",
+  "Handoff",
+  "Workflow",
+  "SendAgentMessage",
+  "ListAgents",
+  "Monitor",
+  "WatchPR",
+  "WatchThread",
+  "Wake",
+  "AskUserQuestion",
+]);
+
+export const SCRIPT_EXCLUDED_TOOLS = new Set([
+  "CodeModeWait",
+  "AskUserQuestion",
+  "Workflow",
+  "CodeMode",
+  "Monitor",
+]);
 
 interface ClientToolShape {
   name: string;
@@ -46,6 +71,7 @@ export function serializeClientTools(
   externalTools: ReadonlyMap<string, NamedToolShape>,
   modTools: ReadonlyMap<string, NamedToolShape>,
   getServerToolName: (name: string) => string,
+  codeModeOnly = false,
 ): ClientToolShape[] {
   const builtInTools = Array.from(registry.entries())
     .filter(([name]) => !externalTools.has(name) && !modTools.has(name))
@@ -64,11 +90,34 @@ export function serializeClientTools(
   const externalClientTools = Array.from(externalTools.values()).filter(
     (tool) => !modTools.has(tool.name),
   );
-  return [...builtInTools, ...externalClientTools, ...modTools.values()].map(
-    (tool) => ({
-      name: tool.name,
-      description: tool.description,
-      parameters: tool.parameters,
-    }),
-  );
+  const clientTools = [
+    ...builtInTools,
+    ...externalClientTools,
+    ...modTools.values(),
+  ];
+  const isDirect = (name: string) =>
+    CODE_MODE_TOP_LEVEL.has(name) || externalTools.has(name);
+  const signatures =
+    registry.has("CodeMode") &&
+    !externalTools.has("CodeMode") &&
+    !modTools.has("CodeMode")
+      ? codeModeSignatures(
+          clientTools.filter(
+            ({ name }) =>
+              !SCRIPT_EXCLUDED_TOOLS.has(name) &&
+              (!codeModeOnly || !isDirect(name)),
+          ),
+          codeModeOnly,
+        )
+      : "";
+  return clientTools
+    .filter(({ name }) => !codeModeOnly || !signatures || isDirect(name))
+    .map(({ name, description, parameters }) => ({
+      name,
+      description:
+        signatures && name === "CodeMode"
+          ? `${description}\n\n${signatures}`
+          : description,
+      parameters,
+    }));
 }
