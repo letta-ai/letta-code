@@ -6,6 +6,7 @@ import type {
   SDKMessage,
 } from "@letta-ai/letta-agent-sdk";
 import { TerminalSession } from "@/cli/app/terminal-session";
+import { connection } from "@/test-utils/terminal-session-connection";
 import { TuiVirtualTerminal } from "@/test-utils/tui-virtual-terminal";
 import { approvalDialog, DENIED_BY_USER } from "@/tui/dialogs";
 import { TuiApp } from "@/tui/tui-app";
@@ -123,6 +124,131 @@ test("a disconnect denies pending approvals and returns the dock to the editor",
     );
   } finally {
     app.stop();
+  }
+});
+
+test("a nested script approval prompts while the turn stays running", async () => {
+  const transport = connection();
+  let approve!: CanUseToolCallback;
+  const store = new TerminalSession((callback) => {
+    approve = callback;
+    return transport.session;
+  });
+  const terminal = new TuiVirtualTerminal(80, 24);
+  const app = new TuiApp(store, {
+    connectionMode: "remote",
+    terminal,
+    effortCycleEnabled: () => false,
+  });
+  const reading = store.connect();
+  app.start();
+  const ask = (
+    toolCallId: string,
+    input: Record<string, unknown>,
+  ): Promise<CanUseToolResponse> =>
+    Promise.resolve(
+      approve("Write", input, { toolCallId, permissionSuggestions: [] }),
+    );
+  try {
+    await Bun.sleep(0);
+    await store.send("Run the script");
+    transport.push({
+      type: "tool_call",
+      uuid: "code",
+      toolCallId: "code",
+      toolName: "CodeMode",
+      toolInput: { code: "await Write({ file_path: 'a.txt', content: 'a' })" },
+    });
+    transport.push({
+      type: "loop_status",
+      status: "EXECUTING_CLIENT_SIDE_TOOL",
+      activeRunIds: ["run-1"],
+    });
+    await Bun.sleep(0);
+    const denied = ask("nested-a", { file_path: "a.txt", content: "a" });
+    transport.push({
+      type: "loop_status",
+      status: "EXECUTING_CLIENT_SIDE_TOOL",
+      activeRunIds: ["run-1"],
+    });
+    await Bun.sleep(0);
+    const running = store.snapshot();
+    expect(running.turnActive).toBe(true);
+    expect(
+      running.approvals.map((approval) => approval.context?.toolCallId),
+    ).toEqual(["nested-a"]);
+    expect(
+      running.rows.some(
+        (row) => row.kind === "tool_call" && row.toolCallId === "nested-a",
+      ),
+    ).toBe(false);
+    expect(
+      running.rows.some(
+        (row) => row.kind === "tool_call" && row.toolCallId === "code",
+      ),
+    ).toBe(true);
+    app.tui.renderNow(true);
+    const prompt = (await terminal.viewport()).join("\n");
+    expect(prompt).toContain("Allow Write");
+    expect(prompt).toContain("a.txt");
+    expect(prompt).toContain("1. Yes");
+    expect(prompt).toContain("2. No, and tell");
+    expect(prompt).not.toContain("Yes, always");
+    expect(prompt).toContain("Waiting for approval");
+
+    terminal.send("\x1b");
+    await Bun.sleep(0);
+    expect(await denied).toEqual({
+      behavior: "deny",
+      message: DENIED_BY_USER,
+    });
+    expect(store.snapshot().approvals).toEqual([]);
+    expect(store.snapshot().turnActive).toBe(true);
+    expect(transport.abort).not.toHaveBeenCalled();
+
+    const allowed = ask("nested-b", { file_path: "b.txt", content: "b" });
+    transport.push({
+      type: "loop_status",
+      status: "EXECUTING_CLIENT_SIDE_TOOL",
+      activeRunIds: ["run-1"],
+    });
+    await Bun.sleep(0);
+    expect(store.snapshot().turnActive).toBe(true);
+    expect(store.snapshot().approvals).toHaveLength(1);
+    app.tui.renderNow(true);
+    expect((await terminal.viewport()).join("\n")).toContain(
+      "Allow Write b.txt",
+    );
+    terminal.send("\r");
+    await Bun.sleep(0);
+    expect(await allowed).toEqual({ behavior: "allow" });
+    expect(store.snapshot().approvals).toEqual([]);
+    expect(store.snapshot().turnActive).toBe(true);
+    expect(transport.abort).not.toHaveBeenCalled();
+
+    transport.push({
+      type: "tool_result",
+      uuid: "code-result",
+      toolCallId: "code",
+      content: "wrote a.txt",
+      isError: false,
+    });
+    transport.push({
+      type: "assistant",
+      uuid: "done",
+      content: "Wrote the file.",
+    });
+    await Bun.sleep(0);
+    expect(store.snapshot().turnActive).toBe(true);
+    expect(store.snapshot().rows.map((row) => row.kind)).toContain("assistant");
+    app.tui.renderNow(true);
+    const after = (await terminal.viewport()).join("\n");
+    expect(after).toContain("Wrote the file.");
+    expect(after).not.toContain("Allow Write");
+  } finally {
+    app.stop();
+    store.close();
+    await reading;
   }
 });
 
