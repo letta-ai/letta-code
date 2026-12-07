@@ -772,6 +772,7 @@ export async function write_stdin(
     throw new Error(`Unknown process id ${sessionId}`);
   }
 
+  throwIfAborted(args.signal);
   const chars = args.chars ?? "";
   if (chars && !session.tty) {
     if (chars === INTERRUPT) {
