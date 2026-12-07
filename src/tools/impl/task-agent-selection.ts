@@ -104,5 +104,6 @@ export function preparedConversationConfig(): SubagentConfig {
     skills: [],
     fork: false,
     launchProfile: "default",
+    sandbox: "none",
   };
 }

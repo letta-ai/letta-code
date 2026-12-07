@@ -1,20 +1,27 @@
-import { mkdirSync } from "node:fs";
-import { join } from "node:path";
+import { rm } from "node:fs/promises";
+import { resolveSandboxScratchDir } from "@/permissions/memory-perimeter";
 import {
-  buildMemorySubagentSandboxPolicy,
-  getCrossBackendAgentsTreeRoots,
-  getLettaHomeRoot,
-} from "@/permissions/sandbox-policy";
+  buildSandboxChildEnv,
+  buildSandboxProfileSpec,
+} from "@/permissions/sandbox-profiles";
 import {
   detectSandboxBackend,
   isFsSandboxEnabled,
+  resolveDefaultSandboxEnforcement,
   type SandboxAvailability,
-  warnSandboxBackendUnavailable,
 } from "@/sandbox/availability";
-import { SANDBOX_ENV_VAR, type SandboxBackend } from "@/sandbox/policy";
+import {
+  canonicalizeRoot,
+  SANDBOX_ENV_VAR,
+  type SandboxBackend,
+  type SandboxSpec,
+} from "@/sandbox/spec";
 import { wrapLauncher } from "@/sandbox/wrap";
-import { getTranscriptRoot } from "@/utils/transcript-paths";
-import type { SubagentLaunchProfile } from ".";
+import type {
+  SubagentLaunchProfile,
+  SubagentMemoryScope,
+  SubagentSandboxProfile,
+} from ".";
 
 interface SubagentLauncher {
   command: string;
@@ -23,17 +30,20 @@ interface SubagentLauncher {
 
 export interface WrapSubagentLauncherInput {
   launcher: SubagentLauncher;
-  launchProfile: SubagentLaunchProfile | undefined;
+  sandbox?: SubagentSandboxProfile;
+  launchProfile?: SubagentLaunchProfile;
   backendMode: string;
   memoryRoots: string[];
   inheritedPrimaryRoot: string | null;
-  memoryScope?: {
-    primaryRoot: string | null;
-    writableRoots: string[];
-    readonlyRoots?: string[];
-  };
+  memoryScope?: SubagentMemoryScope;
+  parentAgentId?: string | null;
+  existingAgentId?: string | null;
+  transcriptPath?: string | null;
   localBackendStorageDir?: string | null;
+  scratchDir?: string | null;
   scratchpadDir?: string | null;
+  subagentId?: string;
+  cwd?: string;
   env?: NodeJS.ProcessEnv;
   availability?: SandboxAvailability;
 }
@@ -43,6 +53,84 @@ export interface WrapSubagentLauncherResult {
   args: string[];
   sandboxEnv: Record<string, string>;
   backend: SandboxBackend;
+  scratchDir: string;
+}
+
+function collectUniquePaths(paths: Array<string | null | undefined>): string[] {
+  const seen = new Set<string>();
+  for (const value of paths) {
+    const trimmed = value?.trim();
+    if (trimmed) seen.add(trimmed);
+  }
+  return [...seen];
+}
+
+function resolveEffectiveSandboxProfile(
+  input: Pick<WrapSubagentLauncherInput, "sandbox" | "launchProfile">,
+): SubagentSandboxProfile {
+  if (input.sandbox) return input.sandbox;
+  return input.launchProfile === "memory-subagent" ? "memory-write" : "none";
+}
+
+function buildSubagentSandboxSpec(
+  profile: Exclude<SubagentSandboxProfile, "none">,
+  input: WrapSubagentLauncherInput,
+  env: NodeJS.ProcessEnv,
+  scratchDir: string,
+  existingScratchpad: string | undefined,
+): SandboxSpec | null {
+  const common = {
+    readonlyRoots: input.memoryScope?.readonlyRoots,
+    scratchDir,
+    scratchpadDir: existingScratchpad,
+    localBackendStorageDir: input.localBackendStorageDir ?? undefined,
+    backendMode: input.backendMode,
+    agentIds: collectUniquePaths([
+      input.parentAgentId,
+      input.existingAgentId,
+      env.LETTA_PARENT_AGENT_ID,
+      env.LETTA_AGENT_ID,
+      env.AGENT_ID,
+    ]),
+    transcriptPath: input.transcriptPath ?? env.TRANSCRIPT_PATH,
+    enforcement: resolveDefaultSandboxEnforcement(env),
+    env,
+  };
+
+  const writableMemoryRoots = input.memoryScope
+    ? collectUniquePaths([
+        ...input.memoryScope.writableRoots,
+        input.memoryScope.primaryRoot ?? input.inheritedPrimaryRoot,
+      ])
+    : collectUniquePaths([...input.memoryRoots, input.inheritedPrimaryRoot]);
+
+  if (profile === "memory-write") {
+    if (writableMemoryRoots.length === 0) return null;
+    return buildSandboxProfileSpec({
+      ...common,
+      profile: "memory-write",
+      memoryRoots: writableMemoryRoots,
+    });
+  }
+
+  if (profile === "read-only") {
+    return buildSandboxProfileSpec({
+      ...common,
+      profile: "read-only",
+      memoryRoots: collectUniquePaths([
+        ...input.memoryRoots,
+        input.inheritedPrimaryRoot,
+        input.memoryScope?.primaryRoot,
+        ...(input.memoryScope?.writableRoots ?? []),
+      ]),
+    });
+  }
+
+  return buildSandboxProfileSpec({
+    ...common,
+    profile: "cross-agent",
+    selfRoots: writableMemoryRoots,
+  });
 }
 
 export async function wrapSubagentLauncher(
@@ -51,64 +139,75 @@ export async function wrapSubagentLauncher(
   const env = input.env ?? process.env;
 
   if (!isFsSandboxEnabled(env)) return null;
-  if (input.launchProfile !== "memory-subagent") return null;
+  if (env[SANDBOX_ENV_VAR]?.trim()) return null;
 
-  const writableMemoryRoots = input.memoryScope
-    ? [...input.memoryScope.writableRoots]
-    : [...input.memoryRoots];
-  const primaryRoot =
-    input.memoryScope?.primaryRoot ?? input.inheritedPrimaryRoot;
-  if (primaryRoot && !writableMemoryRoots.includes(primaryRoot)) {
-    writableMemoryRoots.push(primaryRoot);
-  }
-  if (writableMemoryRoots.length === 0) return null;
+  const profile = resolveEffectiveSandboxProfile(input);
+  if (profile === "none") return null;
+
+  const existingScratchpad =
+    input.scratchpadDir?.trim() || env.LETTA_SCRATCHPAD?.trim() || undefined;
+  const scratchDir = input.scratchDir?.trim()
+    ? canonicalizeRoot(input.scratchDir.trim())
+    : resolveSandboxScratchDir({ runId: input.subagentId, env });
+
+  const spec = buildSubagentSandboxSpec(
+    profile,
+    input,
+    env,
+    scratchDir,
+    existingScratchpad,
+  );
+  if (!spec) return null;
 
   const availability = input.availability ?? (await detectSandboxBackend());
-  if (!availability.backend) {
-    warnSandboxBackendUnavailable(availability, "memory-subagent sandbox");
-    return null;
-  }
-
-  const isLocal = input.backendMode === "local";
-  const storageDir = input.localBackendStorageDir ?? undefined;
-  const scratchpadDir = input.scratchpadDir || undefined;
-  if (scratchpadDir) {
-    mkdirSync(scratchpadDir, { recursive: true });
-  }
-  const harnessWritableRoots = [
-    getTranscriptRoot(),
-    ...(isLocal && storageDir ? [storageDir] : []),
-    ...(scratchpadDir ? [scratchpadDir] : []),
-  ];
-  const policy = buildMemorySubagentSandboxPolicy({
-    memoryRoots: writableMemoryRoots,
-    readonlyRoots: input.memoryScope?.readonlyRoots,
-    agentsTreeRoots: getCrossBackendAgentsTreeRoots({
-      env,
-      localBackendStorageDir: storageDir,
-    }),
-    harnessWritableRoots,
-  });
-
   const wrapped = wrapLauncher(
     [input.launcher.command, ...input.launcher.args],
-    policy,
-    { backend: availability.backend, bwrapPath: availability.bwrapPath },
+    spec,
+    availability,
+    {
+      context: `${profile} subagent sandbox`,
+      ...(input.cwd ? { chdir: input.cwd } : {}),
+    },
   );
-  if (!wrapped || wrapped.length === 0) return null;
+  if (!wrapped || wrapped.length === 0 || !availability.backend) return null;
 
   const [command, ...args] = wrapped;
-  const scratchRoot = join(getLettaHomeRoot(), "tmp");
-  mkdirSync(scratchRoot, { recursive: true });
+  const sandboxEnv = {
+    ...buildSandboxChildEnv({
+      backend: availability.backend,
+      scratchDir,
+      readonlyConfig: spec.filesystem.defaultWrite === "deny",
+      existingScratchpad,
+    }),
+    LETTA_SCRATCHPAD: existingScratchpad ?? scratchDir,
+  };
+
   return {
     command: command as string,
     args,
-    sandboxEnv: {
-      [SANDBOX_ENV_VAR]: availability.backend,
-      TMPDIR: scratchRoot,
-      TMP: scratchRoot,
-      TEMP: scratchRoot,
-    },
+    sandboxEnv,
     backend: availability.backend,
+    scratchDir,
   };
+}
+
+export async function cleanupSubagentScratchDirs(
+  dirs: Iterable<string | null | undefined>,
+  parentScratchpad?: string | null,
+): Promise<void> {
+  const canonicalParent = parentScratchpad?.trim()
+    ? canonicalizeRoot(parentScratchpad.trim())
+    : null;
+  const seen = new Set<string>();
+  for (const dir of dirs) {
+    const trimmed = dir?.trim();
+    if (!trimmed) continue;
+    const canonical = canonicalizeRoot(trimmed);
+    if (seen.has(canonical)) continue;
+    seen.add(canonical);
+    if (canonicalParent && canonical === canonicalParent) continue;
+    try {
+      await rm(trimmed, { recursive: true, force: true });
+    } catch {}
+  }
 }

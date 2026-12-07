@@ -1,11 +1,11 @@
 import { getCurrentAgentId } from "@/agent/context";
+import { canonicalizeRoot } from "@/sandbox/spec";
 import { extractApplyPatchPaths, extractFilePath } from "./cross-agent-guard";
 import {
   isPathWithinRoots,
   resolveAllowedMemoryRoots,
   resolveMemoryTargetPath,
 } from "./memory-paths";
-import { canonicalizeRoot } from "./sandbox-policy";
 
 type ToolArgs = Record<string, unknown>;
 

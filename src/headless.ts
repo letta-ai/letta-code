@@ -908,6 +908,8 @@ export async function handleHeadlessCommand(
       isHeadless: true,
       memfs: memfsFlag,
       memfsStartup: values["memfs-startup"],
+      sandbox: values.sandbox,
+      computer: explicitEnvironmentSelector,
     });
   } catch (error) {
     return reportAndExitHeadless(
@@ -916,7 +918,6 @@ export async function handleHeadlessCommand(
       "headless_startup_flag_conflicts",
     );
   }
-
   if (ephemeralFlag && (isBidirectionalMode || usesRemoteEnvironment)) {
     return reportAndExitHeadless(
       "headless_ephemeral_transport_unsupported",
@@ -924,7 +925,6 @@ export async function handleHeadlessCommand(
       "headless_startup_flag_conflicts",
     );
   }
-
   if (specifiedAgentName) {
     if (specifiedAgentId) {
       console.error("Error: --name cannot be used with --agent");
