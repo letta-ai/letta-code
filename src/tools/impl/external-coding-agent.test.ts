@@ -4,10 +4,17 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { getSharedBuiltinSkillsDir } from "@/agent/skills";
+import {
+  __orgCredentialsTestUtils,
+  activateOrgCredentials,
+} from "@/auth/org-credentials-session";
+import { getServerUrl } from "@/backend/api/server-url";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
 import {
   buildExternalCodingAgentCommand,
+  buildExternalWorkerLaunchEnv,
+  buildExternalWorkerResumeEnv,
   runExternalCodingAgent,
   scrubWorkerListeners,
 } from "./external-coding-agent";
@@ -18,6 +25,86 @@ const SESSION_ID = "11111111-1111-4111-8111-111111111111";
 
 beforeAll(() => settingsManager.initialize());
 afterEach(() => clearNativeSessionCaptureForTests());
+
+describe("external worker session credentials", () => {
+  const token = "connected-computer-session-token";
+  const worker = { parentAgentId: "parent" };
+  const deps = { env: {}, resolveSecretEnv: async () => ({}) };
+
+  afterEach(() => __orgCredentialsTestUtils.reset());
+
+  test("supplies the active session key and server URL at launch", async () => {
+    activateOrgCredentials("org", "device", { apiKey: token });
+    const { env } = await buildExternalWorkerLaunchEnv(worker, deps);
+
+    expect(env.LETTA_API_KEY).toBe(token);
+    expect(env.LETTA_BASE_URL).toBe(getServerUrl());
+  });
+
+  test("prefers the active session key over an inherited API key", async () => {
+    activateOrgCredentials("org", "device", { apiKey: token });
+    const { env } = await buildExternalWorkerLaunchEnv(worker, {
+      ...deps,
+      env: { LETTA_API_KEY: "stale-api-key" },
+    });
+
+    expect(env.LETTA_API_KEY).toBe(token);
+  });
+
+  test("supplies the active session key at resume and preserves the server URL", async () => {
+    activateOrgCredentials("org", "device", { apiKey: token });
+    const baseUrl = "https://api.example.com";
+    const { env, secretEnv } = await buildExternalWorkerResumeEnv(worker, {
+      ...deps,
+      env: { LETTA_BASE_URL: baseUrl },
+      resolveMcpReminder: async () => undefined,
+    });
+
+    expect(env.LETTA_API_KEY).toBe(token);
+    expect(env.LETTA_BASE_URL).toBe(baseUrl);
+    expect(secretEnv.LETTA_API_KEY).toBe(token);
+  });
+
+  test("redacts the launched key from progress and results after the session key rotates", async () => {
+    activateOrgCredentials("org", "device", { apiKey: token });
+    const progress: string[] = [];
+    let traceSecrets: string[] | undefined;
+    let scrubbedText: string | undefined;
+    const result = await runExternalCodingAgent(
+      {
+        ...worker,
+        type: "codex",
+        prompt: "test",
+        parentConversationId: "conversation-parent",
+        onText: (line) => progress.push(line),
+      },
+      {
+        ...deps,
+        runPreflight: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
+        runCodexTurn: async (options, { env } = {}) => {
+          activateOrgCredentials("org", "device", { apiKey: "rotated-key" });
+          const line = `worker output ${env?.LETTA_API_KEY}`;
+          traceSecrets = options.traceContext?.secretValues;
+          scrubbedText = options.scrubText?.(line);
+          options.onText?.(line);
+          return {
+            agentId: worker.parentAgentId,
+            report: line,
+            error: line,
+            success: false,
+          };
+        },
+      },
+    );
+
+    const redacted = "worker output LETTA_API_KEY=<REDACTED>";
+    expect(traceSecrets).toContain(token);
+    expect(scrubbedText).toBe(redacted);
+    expect(progress).toEqual([redacted]);
+    expect(result.report).toBe(redacted);
+    expect(result.error).toBe(redacted);
+  });
+});
 
 test("scopes skill roots to the selected repository and explicit parent", () => {
   const configDir = mkdtempSync(join(tmpdir(), "agent-skill-roots-"));
