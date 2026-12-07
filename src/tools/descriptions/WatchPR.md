@@ -4,7 +4,7 @@ Cloud watches (task ids starting `cmon-`) run for up to 7 days and then stop sil
 
 Use WatchPR instead of writing a Monitor or shell polling loop when you need ongoing notifications about a PR: checks, comments, reviews, review threads, pushes, conflicts, merge state, merge, and close. Start at most one watch per PR.
 
-Pass `list: "self"` to see the active PR watches in this conversation, or `list: "all"` to also see those in this agent's other conversations that this conversation is allowed to see; add `url` to check one PR before starting a duplicate watch. A cloud watch's start result also lists this conversation's active PR watches.
+Pass `list: "self"` to see the active PR watches in this conversation; add `url` to check one PR. Pass `list: "all"` with a PR `url` (required) to see which of this agent's conversations that this conversation is allowed to see are already watching that PR, before starting a duplicate watch. A cloud watch's start result also lists this conversation's active PR watches.
 
 The initial result includes current blockers. Local watches also compare a saved snapshot up to seven days old. The first snapshot is never merge-ready: readiness requires a second consecutive read on the same head, so `awaiting a second same-head readiness read` is expected at startup. Later changes arrive as task notifications in this conversation. Cloud watches run remotely when enabled; others poll locally via the Cloud GitHub integration or `gh`. It keeps watching green PRs for feedback, conflicts and pushes. Green checks are not the same as a mergeable PR, so report the PR as ready, green, or mergeable only once the watcher reports it merge-ready.
 

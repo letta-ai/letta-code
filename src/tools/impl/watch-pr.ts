@@ -255,6 +255,10 @@ async function listPullRequestWatches(
 ): Promise<WatchPullRequestResult> {
   if (args.list !== "self" && args.list !== "all")
     throw new Error('WatchPR list must be "self" or "all".');
+  if (args.list === "all" && !args.url)
+    throw new Error(
+      'WatchPR list "all" requires url: pass the PR to see which conversations are watching it.',
+    );
   if (args.resume || args.note !== undefined || args.notify_on)
     throw new Error(
       "WatchPR list cannot be combined with resume, note, or notify_on.",

@@ -3,7 +3,7 @@
   "properties": {
     "url": {
       "type": "string",
-      "description": "Open github.com pull request URL ending at the PR number, for example https://github.com/owner/repo/pull/123. Remove sub-page suffixes such as /files or /commits. Also accepts https://github.com/owner/repo/actions/runs/123. Required unless `resume` or `list` is set. With `list`, filters the listing to this PR."
+      "description": "Open github.com pull request URL ending at the PR number, for example https://github.com/owner/repo/pull/123. Remove sub-page suffixes such as /files or /commits. Also accepts https://github.com/owner/repo/actions/runs/123. Required unless `resume` is set or `list` is `self`. With `list`, limits the listing to this PR."
     },
     "notify_on": {
       "type": "array",
@@ -32,7 +32,7 @@
     "list": {
       "type": "string",
       "enum": ["self", "all"],
-      "description": "List active PR watches instead of starting one: `self` for this conversation, `all` for every conversation of this agent that this conversation may see. Pass `url` to filter to one PR."
+      "description": "List active PR watches instead of starting one: `self` for this conversation (optionally limited to `url`), `all` for which of this agent's conversations that this conversation may see are watching the PR in `url`. `all` requires `url`."
     },
     "resume": {
       "type": "string",

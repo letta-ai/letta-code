@@ -384,6 +384,10 @@ describe("WatchPR list", () => {
       ).content[0]?.text;
       expect(other).not.toContain(mine.taskId);
 
+      await expect(
+        watch_pr({ list: "all", parentScope: here }),
+      ).rejects.toThrow('WatchPR list "all" requires url');
+
       await task_stop({ task_id: mine.taskId });
       const stopped = (await watch_pr({ list: "self", parentScope: here }))
         .content[0]?.text;
