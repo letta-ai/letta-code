@@ -34,9 +34,10 @@ let client: AppServerClient | undefined;
 const extraClients = new Set<AppServerClient>();
 const savedEnv = new Map<string, string | undefined>();
 
-function setEnv(key: string, value: string) {
+function setEnv(key: string, value: string | undefined) {
   if (!savedEnv.has(key)) savedEnv.set(key, process.env[key]);
-  process.env[key] = value;
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
 }
 
 afterEach(async () => {
@@ -169,6 +170,7 @@ test.skipIf(process.platform === "win32")(
     setEnv("LETTA_DISABLE_MODS", "1");
     setEnv("LETTA_DISABLE_CRON_SCHEDULER", "1");
     setEnv("LETTA_BASE_URL", "http://127.0.0.1:8283");
+    setEnv("LETTA_API_KEY", undefined);
     setEnv("LETTA_LOCAL_BACKEND_DIR", join(home, "store"));
     setEnv("LETTA_LOCAL_BACKEND_EXECUTOR", "deterministic");
     setEnv("FAKE_CLAUDE_LOG", logPath);
