@@ -6,6 +6,27 @@ describe("expandDreamCommand", () => {
   afterEach(() => {
     delete process.env.LETTA_RUN_MAX_COST_USD;
     delete process.env.LETTA_RUN_SPEND_FILE;
+    delete process.env.LETTA_WORKFLOW_ALLOWED_MODELS;
+  });
+
+  test("locks workflow workers to the dream model unless --allowed-worker-models is set", () => {
+    const args = expandDreamCommand(["dream", "t", "--model", "opus"]);
+    expect(process.env.LETTA_WORKFLOW_ALLOWED_MODELS).toBe("");
+    expect(args.slice(-2)).toEqual(["--model", "opus"]);
+    const custom = expandDreamCommand([
+      "dream",
+      "t",
+      "--allowed-worker-models",
+      "opus,deepseek-v4.1-flash",
+      "--model",
+      "opus",
+    ]);
+    expect(process.env.LETTA_WORKFLOW_ALLOWED_MODELS).toBe(
+      "opus,deepseek-v4.1-flash",
+    );
+    expect(custom).not.toContain("--allowed-worker-models");
+    expandDreamCommand(["dream", "t", "--allowed-worker-models=flash"]);
+    expect(process.env.LETTA_WORKFLOW_ALLOWED_MODELS).toBe("flash");
   });
 
   test("--budget-usd adds the budget and spend limit", () => {

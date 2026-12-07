@@ -6,6 +6,7 @@ import { getAvailableModToolsRegistry } from "@/mods/tool-registry";
 import type { RuntimePermissionMode } from "@/runtime-context";
 import { TOOL_DEFINITIONS } from "@/tools/tool-definitions";
 import { getInternalToolName } from "@/tools/tool-name-mapping";
+import { assertWorkflowModelAllowed } from "@/tools/workflow/model-allowlist";
 import { priceUsageEvent } from "@/usage/cost";
 import { isRecord } from "@/utils/type-guards";
 import type {
@@ -23,6 +24,7 @@ export interface SdkSpawnerConfig {
   parentAgentId: string;
   model: string;
   resolveModel?: (identifier: string) => string | null;
+  allowedModels?: readonly string[];
   allowedTools?: string[];
   parentToolNames?: string[];
   agentScopedToolNames?: string[];
@@ -544,6 +546,7 @@ export function createSdkSpawner(
         error: `Unknown model "${options.model}". Run \`letta model list\` for valid handles.`,
       };
     }
+    assertWorkflowModelAllowed(model, config.allowedModels, options.model);
     const { content: loadedSkills, missingIds: missingSkills } =
       await loadPreloadedSkills(options.skills ?? [], {
         agentId: config.parentAgentId,
