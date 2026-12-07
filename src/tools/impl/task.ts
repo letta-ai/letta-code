@@ -38,6 +38,7 @@ import type {
   SubagentLaunchResult,
 } from "@/types/subagent-protocol";
 import { getErrorMessage } from "@/utils/error";
+import type { ForwardedSkillFile } from "@/utils/forwarded-skill-files";
 import { addToMessageQueue } from "@/utils/message-queue-bridge.js";
 import {
   formatTaskNotification,
@@ -106,6 +107,7 @@ import { clampToolReturnText } from "./tool-return-clamp";
 
 interface TaskArgs extends Partial<SubagentLaunchArgs> {
   cloud?: unknown;
+  forwardedSkills?: ForwardedSkillFile[];
   toolCallId?: string;
   signal?: AbortSignal;
   parentScope?: { agentId: string; conversationId: string };
@@ -732,6 +734,7 @@ async function startSubagent(
             model,
             reasoningEffort: reasoning_effort,
             mcp: args.mcp,
+            forwardedSkills: args.forwardedSkills,
             cloudOptions: cloud.options,
             toolCallId,
             parentScope: {
@@ -823,6 +826,7 @@ async function startSubagent(
               actingUserId: resolvedParentScope?.actingUserId,
               cwd: getCurrentWorkingDirectory(),
               cloudSkillRepositories,
+              forwardedSkills: args.forwardedSkills,
               mcpReminder,
               signal: childSignal,
               lifecycle: entry?.[1].lifecycle,
