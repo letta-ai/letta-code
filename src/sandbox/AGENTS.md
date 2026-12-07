@@ -48,9 +48,11 @@ Every caller compiles down to one `SandboxSpec` IR (`src/sandbox/spec.ts`) via
 
 - **Seatbelt (macOS):** `detectSandboxBackend()` probes
   `sandbox-exec -p '(version 1)(allow default)' /usr/bin/true`. Emits
-  `(allow file-read-metadata)` after path rules so `cwd` inside carved memory
-  dirs works without bypassing read denials. Emits `signal`/`process-info*`
-  same-sandbox restrictions only when `process.isolatePid === true`.
+  `(allow file-read-metadata (literal ...))` only for denied roots and
+  intermediate ancestors of carved paths so `cwd` inside carved memory dirs
+  works while `stat`/`lstat` on sibling files inside denied subtrees stays
+  blocked. Emits `signal`/`process-info*` same-sandbox restrictions only when
+  `process.isolatePid === true`.
 - **bwrap (Linux):** `detectSandboxBackend()` probes
   `bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc /bin/true`.
   Emits `--unshare-user`, `--unshare-pid` (when `isolatePid`), `--new-session`

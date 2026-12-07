@@ -176,7 +176,9 @@ test("wraps memory-write with read-only ~/.letta, carved parent transcript root,
     "--headless",
   ]);
 
-  const expectedScratch = join(getSandboxScratchBaseDir({ env }), "run-123");
+  const expectedScratch = canonicalizeRoot(
+    join(getSandboxScratchBaseDir({ env }), "run-123"),
+  );
   expect(result?.backend).toBe("seatbelt");
   expect(result?.scratchDir).toBe(expectedScratch);
   expect(result?.sandboxEnv).toEqual({

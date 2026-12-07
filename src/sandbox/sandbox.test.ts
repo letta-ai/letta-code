@@ -192,24 +192,30 @@ describe("bwrap compiler", () => {
   });
 
   test("skips missing deniedRoots and remounts existing masked roots read-only after carves", () => {
+    const scratch = canonicalizeRoot("/scratch/run-1");
+    const agents = canonicalizeRoot("/home/u/.letta/agents");
+    const missing = canonicalizeRoot("/home/u/.letta/memfs-missing");
+    const self = canonicalizeRoot("/home/u/.letta/agents/self");
+    const selfMemory = canonicalizeRoot("/home/u/.letta/agents/self/memory");
+
     const spec = buildSandboxSpec({
       filesystem: {
         defaultWrite: "deny",
-        baseWritableRoots: ["/scratch/run-1"],
-        deniedRoots: ["/home/u/.letta/agents", "/home/u/.letta/memfs-missing"],
-        readonlyRoots: ["/home/u/.letta/agents/self"],
-        writableRoots: ["/home/u/.letta/agents/self/memory"],
+        baseWritableRoots: [scratch],
+        deniedRoots: [agents, missing],
+        readonlyRoots: [self],
+        writableRoots: [selfMemory],
       },
       process: { isolatePid: true, newSession: true },
     });
 
     const args = buildBwrapArgs(spec, {
-      pathExists: (path) => path === "/home/u/.letta/agents",
-      chdir: "/home/u/.letta/agents/self/memory",
+      pathExists: (path) => path === agents,
+      chdir: selfMemory,
     });
 
     expect(args).toContain("--tmpfs");
-    expect(args).not.toContain("/home/u/.letta/memfs-missing");
+    expect(args).not.toContain(missing);
 
     const tmpfsIdx = args.indexOf("--tmpfs");
     const roBindIdx = args.indexOf("--ro-bind-try");
@@ -220,23 +226,25 @@ describe("bwrap compiler", () => {
     expect(roBindIdx).toBeGreaterThan(tmpfsIdx);
     expect(rwBindIdx).toBeGreaterThan(roBindIdx);
     expect(remountIdx).toBeGreaterThan(rwBindIdx);
-    expect(args[remountIdx + 1]).toBe("/home/u/.letta/agents");
-    expect(args.slice(-2)).toEqual([
-      "--chdir",
-      canonicalizeRoot("/home/u/.letta/agents/self/memory"),
-    ]);
+    expect(args[remountIdx + 1]).toBe(agents);
+    expect(args.slice(-2)).toEqual(["--chdir", selfMemory]);
   });
 });
 
 describe("seatbelt compiler", () => {
-  test("emits ordered rules, file-read-metadata after rules, and gates process rules on isolatePid", () => {
+  test("emits ordered rules, literal-only file-read-metadata for denied/ancestor dirs, and gates process rules on isolatePid", () => {
+    const scratch = canonicalizeRoot("/scratch/run-1");
+    const agents = canonicalizeRoot("/home/u/.letta/agents");
+    const self = canonicalizeRoot("/home/u/.letta/agents/self");
+    const selfMemory = canonicalizeRoot("/home/u/.letta/agents/self/memory");
+
     const spec = buildSandboxSpec({
       filesystem: {
         defaultWrite: "deny",
-        baseWritableRoots: ["/scratch/run-1"],
-        deniedRoots: ["/home/u/.letta/agents"],
-        readonlyRoots: ["/home/u/.letta/agents/self"],
-        writableRoots: ["/home/u/.letta/agents/self/memory"],
+        baseWritableRoots: [scratch],
+        deniedRoots: [agents],
+        readonlyRoots: [self],
+        writableRoots: [selfMemory],
       },
       process: { isolatePid: true, newSession: true },
     });
@@ -251,6 +259,7 @@ describe("seatbelt compiler", () => {
     expect(lines).toContain(
       '(allow file-write* (subpath (param "BASEWRITABLE_0")))',
     );
+    expect(lines).not.toContain("(allow file-read-metadata)");
 
     const denyIdx = lines.indexOf(
       '(deny file-read* file-write* (subpath (param "DENIED_0")))',
@@ -261,7 +270,9 @@ describe("seatbelt compiler", () => {
     const rwIdx = lines.indexOf(
       '(allow file-read* file-write* (subpath (param "WRITABLE_0")))',
     );
-    const metaIdx = lines.indexOf("(allow file-read-metadata)");
+    const metaIdx = lines.indexOf(
+      '(allow file-read-metadata (literal (param "META_0")))',
+    );
     const signalDenyIdx = lines.indexOf("(deny signal)");
 
     expect(denyIdx).toBeGreaterThan(-1);
@@ -273,16 +284,18 @@ describe("seatbelt compiler", () => {
     expect(lines).toContain("(deny process-info*)");
     expect(lines).toContain("(allow process-info* (target same-sandbox))");
     expect(defines).toEqual([
-      { name: "BASEWRITABLE_0", value: "/scratch/run-1" },
-      { name: "DENIED_0", value: "/home/u/.letta/agents" },
-      { name: "READONLY_0", value: "/home/u/.letta/agents/self" },
-      { name: "WRITABLE_0", value: "/home/u/.letta/agents/self/memory" },
+      { name: "BASEWRITABLE_0", value: scratch },
+      { name: "DENIED_0", value: agents },
+      { name: "READONLY_0", value: self },
+      { name: "WRITABLE_0", value: selfMemory },
+      { name: "META_0", value: agents },
+      { name: "META_1", value: self },
     ]);
 
     const perCmdSpec = buildSandboxSpec({
       filesystem: {
         defaultWrite: "allow",
-        deniedRoots: ["/home/u/.letta/agents"],
+        deniedRoots: [agents],
       },
       process: { isolatePid: false, newSession: false },
     });
@@ -290,7 +303,10 @@ describe("seatbelt compiler", () => {
     expect(perCmdProfile).not.toContain('(deny file-write* (subpath "/"))');
     expect(perCmdProfile).not.toContain("(deny signal)");
     expect(perCmdProfile).not.toContain("(deny process-info*)");
-    expect(perCmdProfile).toContain("(allow file-read-metadata)");
+    expect(perCmdProfile).not.toContain("(allow file-read-metadata)");
+    expect(perCmdProfile).toContain(
+      '(allow file-read-metadata (literal (param "META_0")))',
+    );
   });
 
   test("passes paths with SBPL metacharacters only through -D defines", () => {
@@ -445,6 +461,14 @@ describe("real-OS sandbox boundary enforcement", () => {
       { env: fx.env },
     );
     expect(victimList.status).not.toBe(0);
+
+    const victimStat = runInSandbox(
+      spec,
+      availability,
+      `test -e "${fx.victimSecret}"`,
+      { env: fx.env },
+    );
+    expect(victimStat.status).not.toBe(0);
 
     const symlinkRead = runInSandbox(
       spec,
@@ -651,7 +675,11 @@ describe("real-OS sandbox boundary enforcement", () => {
     }
 
     const wrapped = wrapLauncher(
-      ["/bin/sh", "-c", "echo ready; sleep 30"],
+      [
+        process.execPath,
+        "-e",
+        'process.on("SIGINT", () => process.exit(130)); console.log("ready"); setInterval(() => {}, 10000);',
+      ],
       spec,
       availability,
     );

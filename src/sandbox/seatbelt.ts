@@ -1,3 +1,4 @@
+import { posix } from "node:path";
 import { getOrderedSandboxPathRules, type SandboxSpec } from "./spec";
 
 export const SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
@@ -5,6 +6,35 @@ export const SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 interface SeatbeltDefine {
   name: string;
   value: string;
+}
+
+function collectMetadataLiteralRoots(
+  filesystem: SandboxSpec["filesystem"],
+): string[] {
+  const deniedRoots = filesystem.deniedRoots;
+  if (deniedRoots.length === 0) return [];
+
+  const literals = new Set<string>(deniedRoots);
+  const carvedRoots = [
+    ...filesystem.baseWritableRoots,
+    ...filesystem.readonlyRoots,
+    ...filesystem.writableRoots,
+  ];
+
+  for (const carved of carvedRoots) {
+    for (const denied of deniedRoots) {
+      if (!carved.startsWith(`${denied}/`)) continue;
+      let cursor = posix.dirname(carved);
+      while (cursor !== denied && cursor.startsWith(`${denied}/`)) {
+        literals.add(cursor);
+        const parent = posix.dirname(cursor);
+        if (parent === cursor) break;
+        cursor = parent;
+      }
+    }
+  }
+
+  return [...literals].sort();
 }
 
 export function buildSeatbeltProfile(spec: SandboxSpec): {
@@ -44,7 +74,12 @@ export function buildSeatbeltProfile(spec: SandboxSpec): {
     }
   }
 
-  lines.push("(allow file-read-metadata)");
+  const metadataLiteralRoots = collectMetadataLiteralRoots(spec.filesystem);
+  metadataLiteralRoots.forEach((root, i) => {
+    const name = `META_${i}`;
+    defines.push({ name, value: root });
+    lines.push(`(allow file-read-metadata (literal (param "${name}")))`);
+  });
 
   if (spec.process.isolatePid) {
     lines.push("(deny signal)");

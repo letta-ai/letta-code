@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getSandboxScratchBaseDir } from "@/permissions/memory-perimeter";
+import { canonicalizeRoot } from "@/sandbox/spec";
 import { composeSubagentChildEnv } from "./subagent-launcher";
 
 test("memory-subagent generates scratchpad under <configDir>/tmp/sandbox/<runId> and preserves parent LETTA_SCRATCHPAD", () => {
@@ -17,9 +18,11 @@ test("memory-subagent generates scratchpad under <configDir>/tmp/sandbox/<runId>
       subagentId: "run-42",
     });
     expect(generated.LETTA_SCRATCHPAD).toBe(
-      join(
-        getSandboxScratchBaseDir({ env: { LETTA_CONFIG_DIR: configDir } }),
-        "run-42",
+      canonicalizeRoot(
+        join(
+          getSandboxScratchBaseDir({ env: { LETTA_CONFIG_DIR: configDir } }),
+          "run-42",
+        ),
       ),
     );
     expect(generated.LETTA_SCRATCHPAD).not.toContain("transcripts");
