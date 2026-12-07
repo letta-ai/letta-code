@@ -166,6 +166,8 @@ interface BackgroundRetentionConfig {
   maxProcessCharsPerStream: number;
   maxRunningProcesses: number;
   maxRunningTasks: number;
+  maxGlobalRunningProcesses: number;
+  maxGlobalRunningTasks: number;
 }
 
 const DEFAULT_BACKGROUND_RETENTION_CONFIG: BackgroundRetentionConfig = {
@@ -174,6 +176,8 @@ const DEFAULT_BACKGROUND_RETENTION_CONFIG: BackgroundRetentionConfig = {
   maxProcessCharsPerStream: 30_000,
   maxRunningProcesses: 32,
   maxRunningTasks: 32,
+  maxGlobalRunningProcesses: 256,
+  maxGlobalRunningTasks: 256,
 };
 
 let backgroundRetentionConfig: BackgroundRetentionConfig = {
@@ -274,25 +278,66 @@ export function clearBackgroundTaskCleanup(id: string): void {
   }
 }
 
-function countRunningEntries<T extends { status: string }>(
-  entries: Map<string, T>,
+function countRunning<T extends { status: string; remote?: boolean }>(
+  entries: ReadonlyMap<string, T>,
+  remote?: boolean,
 ): number {
   let count = 0;
   for (const entry of entries.values()) {
-    if (entry.status === "running") {
-      count += 1;
+    if (
+      entry.status === "running" &&
+      (remote === undefined || (entry.remote === true) === remote)
+    ) {
+      count++;
     }
   }
   return count;
 }
 
-export function assertBackgroundProcessCapacity(): void {
-  const runningCount = countRunningEntries(backgroundProcesses);
-  if (runningCount >= backgroundRetentionConfig.maxRunningProcesses) {
-    throw new Error(
-      `Too many background processes already running (${runningCount}/${backgroundRetentionConfig.maxRunningProcesses}). Stop one before starting another.`,
-    );
+function envLimit(name: string, fallback: number): number {
+  const value = Number(process.env[name]);
+  return Number.isSafeInteger(value) && value > 0 ? value : fallback;
+}
+
+function assertRunningCapacity<T extends { status: string; remote?: boolean }>(
+  entries: GroupedMap<string, T>,
+  scopedLimit: number,
+  globalLimit: number,
+  runtimeScope: BackgroundRuntimeScope | undefined,
+  remote: boolean | undefined,
+  message: (count: number, limit: number) => string,
+): void {
+  const scoped = runtimeScope
+    ? entries.group(
+        backgroundScopeKey(runtimeScope.agentId, runtimeScope.conversationId),
+      )
+    : entries;
+  const scopedCount = countRunning(scoped, remote);
+  if (scopedCount >= scopedLimit) {
+    throw new Error(message(scopedCount, scopedLimit));
   }
+  const ceiling = Math.max(globalLimit, scopedLimit);
+  const globalCount = countRunning(entries, remote);
+  if (globalCount >= ceiling) {
+    throw new Error(message(globalCount, ceiling));
+  }
+}
+
+export function assertBackgroundProcessCapacity(
+  runtimeScope?: BackgroundRuntimeScope,
+): void {
+  assertRunningCapacity(
+    backgroundProcesses,
+    backgroundRetentionConfig.maxRunningProcesses,
+    envLimit(
+      "LETTA_MAX_RUNNING_PROCESSES",
+      backgroundRetentionConfig.maxGlobalRunningProcesses,
+    ),
+    runtimeScope,
+    undefined,
+    (count, limit) =>
+      `Too many background processes already running (${count}/${limit}). Stop one before starting another.`,
+  );
 }
 
 let pendingRemoteTasks = 0;
@@ -308,23 +353,34 @@ export function reserveRemoteBackgroundTask(): () => void {
   };
 }
 
-export function assertBackgroundTaskCapacity(remote = false): void {
-  const limit = remote
-    ? Number(process.env.LETTA_MAX_REMOTE_RUNNING_TASKS)
-    : backgroundRetentionConfig.maxRunningTasks;
-  if (remote && (!Number.isSafeInteger(limit) || limit <= 0)) return;
-
-  let runningCount = remote ? pendingRemoteTasks : 0;
-  for (const task of backgroundTasks.values()) {
-    if (task.status === "running" && (task.remote === true) === remote) {
-      runningCount++;
-    }
-  }
-  if (runningCount >= limit) {
-    throw new Error(
-      `Too many background tasks already running (${runningCount}/${limit}). Wait for one to finish before starting another.`,
+export function assertBackgroundTaskCapacity(
+  remote = false,
+  runtimeScope?: BackgroundRuntimeScope,
+): void {
+  if (!remote) {
+    assertRunningCapacity(
+      backgroundTasks,
+      backgroundRetentionConfig.maxRunningTasks,
+      envLimit(
+        "LETTA_MAX_RUNNING_TASKS",
+        backgroundRetentionConfig.maxGlobalRunningTasks,
+      ),
+      runtimeScope,
+      false,
+      taskCapacityMessage,
     );
+    return;
   }
+  const limit = Number(process.env.LETTA_MAX_REMOTE_RUNNING_TASKS);
+  if (!Number.isSafeInteger(limit) || limit <= 0) return;
+  const runningCount = pendingRemoteTasks + countRunning(backgroundTasks, true);
+  if (runningCount >= limit) {
+    throw new Error(taskCapacityMessage(runningCount, limit));
+  }
+}
+
+function taskCapacityMessage(count: number, limit: number): string {
+  return `Too many background tasks already running (${count}/${limit}). Wait for one to finish before starting another.`;
 }
 
 export function scheduleBackgroundProcessCleanup(id: string): void {

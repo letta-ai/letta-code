@@ -32,7 +32,7 @@ export async function runSlackAttachmentDownloadTask(params: {
   yieldTimeMs?: number;
   runtimeScope: { agentId: string; conversationId: string };
 }): Promise<SlackAttachmentDownloadOutcome> {
-  assertBackgroundProcessCapacity();
+  assertBackgroundProcessCapacity(params.runtimeScope);
 
   const taskId = getNextDownloadId();
   const outputFile = createBackgroundOutputFile(taskId);
