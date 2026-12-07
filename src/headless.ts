@@ -161,12 +161,15 @@ import {
   type HeadlessPermissionResult,
   waitForHeadlessPermissionResponse,
 } from "./headless-permission";
+import {
+  createHeadlessScriptApprovals,
+  permissionRequest,
+} from "./headless-script-approval";
 import { prepareHeadlessToolExecutionContext } from "./headless-tool-context";
 import {
   emitLocalToolCalls,
   emitLocalToolReturns,
 } from "./headless-tool-events";
-import { computeDiffPreviews } from "./helpers/diff-preview";
 import { closeClientMcpServers } from "./mcp-runtime";
 import { disableModsForProcess, shouldDisableMods } from "./mods/disable";
 import type { ModAdapter } from "./mods/mod-adapter";
@@ -3231,6 +3234,7 @@ async function runBidirectionalMode(
     lineQueue.push(syntheticUserLine);
   });
 
+  const scriptApprovals = createHeadlessScriptApprovals();
   rl.on("line", (line) => {
     maybeNotifyBlocked(line);
     let parsedLine: {
@@ -3241,6 +3245,7 @@ async function runBidirectionalMode(
     try {
       parsedLine = JSON.parse(line);
     } catch {}
+    if (scriptApprovals.receive(parsedLine)) return;
     const interruptRequestId =
       parsedLine?.type === "control_request" &&
       parsedLine?.request?.subtype === "interrupt"
@@ -3274,6 +3279,7 @@ async function runBidirectionalMode(
   });
 
   rl.on("close", () => {
+    scriptApprovals.close();
     rlClosed = true;
     setMessageQueueAdder(null);
     msgQueueRuntime.clear("shutdown");
@@ -3324,25 +3330,9 @@ async function runBidirectionalMode(
   ): Promise<HeadlessPermissionResult> {
     const requestId = `perm-${toolCallId}`;
 
-    const diffs = await computeDiffPreviews(toolName, toolInput);
-
-    const canUseToolRequest: CanUseToolControlRequest = {
-      subtype: "can_use_tool",
-      tool_name: toolName,
-      input: toolInput,
-      tool_call_id: toolCallId,
-      permission_suggestions: [],
-      blocked_path: null,
-      ...(diffs.length > 0 ? { diffs } : {}),
-    };
-
-    const controlRequest: ControlRequest = {
-      type: "control_request",
-      request_id: requestId,
-      request: canUseToolRequest,
-    };
-
-    writeWireMessage(controlRequest);
+    writeWireMessage(
+      await permissionRequest({ toolCallId, toolName, input: toolInput }),
+    );
 
     return waitForHeadlessPermissionResponse({
       requestId,
@@ -3925,6 +3915,7 @@ async function runBidirectionalMode(
           let turnToolContextId: string | null = null;
           try {
             const turnToolContext = await prepareHeadlessToolExecutionContext({
+              requestScriptApproval: scriptApprovals.request,
               toolsetPreference,
               agentId: agent.id,
               conversationId,

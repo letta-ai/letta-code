@@ -8,4 +8,4 @@ When a shell is available, use `await sh(command)` or a tagged template. A comma
 
 Returns `{ result, output }`. Like a shell command, a script still running after a brief wait continues in the background and its result arrives as a task notification; `run_in_background: true` returns the task ID immediately. Set `yield_time_ms` to choose how long to wait and `max_output_chars` to limit the result. Use CodeModeWait with the task ID to read new output, wait for completion, or terminate the script. TaskStop also aborts it.
 
-Nested calls follow permission rules; calls that need approval fail, so call those tools directly. This is not a security sandbox.
+Nested calls follow permission rules. A call that needs approval waits for the interactive client to approve or deny it. This is not a security sandbox.

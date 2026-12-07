@@ -3,6 +3,7 @@ import {
   existsSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -28,6 +29,7 @@ import {
   releaseToolExecutionContext,
   setExternalToolExecutor,
 } from "@/tools/manager";
+import type { RequestScriptApproval } from "@/tools/script-approval";
 import { prepareToolExecutionContextForResolvedTarget } from "@/tools/toolset";
 import {
   clearPendingMessages,
@@ -96,6 +98,7 @@ async function run(
   } = {},
   extraTools: string[] = [],
   actingUserId?: string,
+  requestScriptApproval?: RequestScriptApproval,
 ) {
   const { preparedToolContext } =
     await prepareToolExecutionContextForResolvedTarget({
@@ -119,6 +122,7 @@ async function run(
         conversationId,
         actingUserId,
         workingDirectory: home,
+        requestScriptApproval,
       },
     });
   return runWithRuntimeContext(
@@ -302,6 +306,30 @@ test("executes raw JavaScript from an approval and caps its return", async () =>
     { max_output_chars: 50 },
   );
   expect(capped.toolReturn).toHaveLength(50);
+});
+
+test("a nested write waits for permission and uses the approved input", async () => {
+  const observed: string[] = [];
+  const result = await run(
+    "return await tools.Write({file_path: args.path, content: 'original'});",
+    "strict",
+    undefined,
+    "conv-approve",
+    {},
+    [],
+    undefined,
+    async ({ toolName, input }) => {
+      expect(existsSync(join(home, "input.txt"))).toBe(false);
+      observed.push(toolName);
+      return {
+        decision: "allow",
+        updatedInput: { ...input, content: "approved" },
+      };
+    },
+  );
+  expect(result.status).toBe("success");
+  expect(observed).toEqual(["Write"]);
+  expect(readFileSync(join(home, "input.txt"), "utf8")).toBe("approved");
 });
 
 test("keeps stored data and state within a conversation while isolating bindings", async () => {
