@@ -66,6 +66,11 @@
       },
       "additionalProperties": false
     },
+    "skills": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Forward these named parent skills to the external worker."
+    },
     "mcp": {
       "type": "object",
       "description": "External coding workers automatically inherit parent MCP discovery. Use this to opt out or advertise a subset; it does not change authorization.",

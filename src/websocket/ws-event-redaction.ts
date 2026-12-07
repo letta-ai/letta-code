@@ -6,6 +6,7 @@ const ALWAYS_SENSITIVE_KEYS = new Set([
   "authorization_code",
   "client_secret",
   "credentials",
+  "forwarded_skills",
   "handoff_key",
   "id_token",
   "mcp_originator_token",

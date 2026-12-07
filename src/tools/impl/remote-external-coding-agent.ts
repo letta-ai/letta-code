@@ -26,6 +26,7 @@ import {
 import type { SubagentSnapshot } from "@/types/protocol_v2";
 import type { SubagentLaunchResult } from "@/types/subagent-protocol";
 import { getErrorMessage as errorMessage } from "@/utils/error";
+import type { ForwardedSkillFile } from "@/utils/forwarded-skill-files";
 import { compareSemver } from "@/utils/version";
 import {
   CLAUDE_INTERRUPT_ACK_TIMEOUT_ERROR,
@@ -91,6 +92,7 @@ export interface RemoteExternalCodingAgentLaunch {
   model?: string;
   reasoningEffort?: string;
   mcp?: ExternalCodingAgentMcpOptions;
+  forwardedSkills?: ForwardedSkillFile[];
   toolCallId?: string;
   parentScope: ParentScope;
   signal?: AbortSignal;
@@ -508,6 +510,9 @@ export async function launchRemoteExternalCodingAgent(
           ? { reasoning_effort: params.reasoningEffort }
           : {}),
         ...(params.mcp ? { mcp: params.mcp } : {}),
+        ...(params.forwardedSkills && {
+          forwarded_skills: params.forwardedSkills,
+        }),
         ...((type === "claude-code" ||
           type === "codex" ||
           type === "opencode") &&

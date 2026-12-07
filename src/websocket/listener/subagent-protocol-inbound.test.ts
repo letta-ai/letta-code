@@ -1,5 +1,6 @@
 import { describe, expect, mock, test } from "bun:test";
 import type { SubagentLaunchResult } from "@/types/subagent-protocol";
+import { MAX_FORWARDED_SKILL_BYTES } from "@/utils/forwarded-skill-files";
 import { handleLaunchSubagentCommand } from "./commands/subagents";
 import {
   isLaunchSubagentCommand,
@@ -55,6 +56,35 @@ describe("launch_subagent protocol", () => {
   ])("rejects malformed or injected launch fields %j", (fields) => {
     expect(isLaunchSubagentCommand({ ...command, ...fields })).toBe(false);
   });
+});
+
+test("rejects unsafe and oversized skill files at the websocket boundary", () => {
+  const launch = (path: string, data: string) => ({
+    ...command,
+    args: {
+      harness: "codex",
+      description: command.args.description,
+      prompt: command.args.prompt,
+      forwarded_skills: [{ path, data }],
+    },
+  });
+  expect(isLaunchSubagentCommand(launch("guide/SKILL.md", "YQ=="))).toBe(true);
+  for (const path of [
+    "../SKILL.md",
+    "guide/../../SKILL.md",
+    "/guide/SKILL.md",
+    "guide\\SKILL.md",
+    "C:/guide/SKILL.md",
+  ]) {
+    expect(isLaunchSubagentCommand(launch(path, "YQ=="))).toBe(false);
+  }
+  expect(isLaunchSubagentCommand(launch("guide/SKILL.md", "%BAD"))).toBe(false);
+  const oversized = Buffer.alloc(MAX_FORWARDED_SKILL_BYTES + 1).toString(
+    "base64",
+  );
+  expect(isLaunchSubagentCommand(launch("guide/SKILL.md", oversized))).toBe(
+    false,
+  );
 });
 
 describe("subagent control protocol", () => {

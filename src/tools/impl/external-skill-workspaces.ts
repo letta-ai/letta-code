@@ -10,35 +10,34 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { resolveScopedMemoryDir } from "@/agent/memory-filesystem";
-import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import {
   cloudRepositoryRoots,
   scopeCloudRepositoryRoots,
 } from "@/utils/cloud-repository-roots";
+import { resolveGlobalConfigDir } from "@/utils/settings-path";
+
+export function forwardedSkillsRoot(id: string): string {
+  return join(resolveGlobalConfigDir(), "native-session-skills", id);
+}
 
 export function resolveExternalCodingAgentSkillRoots(
   cwd: string,
-  parentAgentId: string,
   repositories: readonly string[] | undefined,
   env: NodeJS.ProcessEnv,
   type?: string,
+  forwardedSkillsId?: string,
 ): string[] {
   const repos = scopeCloudRepositoryRoots(
     cwd,
     cloudRepositoryRoots(repositories),
   );
-  const memory = resolveScopedMemoryDir({ agentId: parentAgentId, env });
-  const skillRoots = [getSharedBuiltinSkillsDir()];
+  const skillRoots = forwardedSkillsId
+    ? [forwardedSkillsRoot(forwardedSkillsId)]
+    : [];
   for (const repo of repos) {
     if (type === "claude-code")
       skillRoots.push(join(repo, ".claude", "skills"));
     skillRoots.push(join(repo, ".agents", "skills"), join(repo, ".skills"));
-  }
-  if (memory) {
-    const skills = join(memory, "skills");
-    if (statSync(skills, { throwIfNoEntry: false })?.isDirectory())
-      skillRoots.push(skills);
   }
   const externalSkills = env.LETTA_EXTERNAL_SKILLS_DIRECTORY;
   if (

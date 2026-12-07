@@ -3,7 +3,6 @@ import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
-import { getSharedBuiltinSkillsDir } from "@/agent/skills";
 import {
   __orgCredentialsTestUtils,
   activateOrgCredentials,
@@ -106,56 +105,46 @@ describe("external worker session credentials", () => {
   });
 });
 
-test("scopes skill roots to the selected repository and explicit parent", () => {
+test("forwards only cloned and configured external skill roots by default", () => {
   const configDir = mkdtempSync(join(tmpdir(), "agent-skill-roots-"));
   try {
     const cwd = join("/root/workspace", "api", "src");
     const env = {
       LETTA_CONFIG_DIR: configDir,
       LETTA_MEMORY_DIR: join(configDir, "other", "memory"),
+      LETTA_EXTERNAL_SKILLS_DIRECTORY: join(configDir, "external"),
     };
     const memory = getScopedMemoryFilesystemRoot("parent", { env });
-    const shared = getSharedBuiltinSkillsDir();
     mkdirSync(join(env.LETTA_MEMORY_DIR, "skills"), { recursive: true });
-    expect(
-      resolveExternalCodingAgentSkillRoots(cwd, "parent", [], env),
-    ).toEqual([shared]);
+    expect(resolveExternalCodingAgentSkillRoots(cwd, [], env)).toEqual([]);
     mkdirSync(join(memory, "skills"), { recursive: true });
+    mkdirSync(env.LETTA_EXTERNAL_SKILLS_DIRECTORY);
     expect(
-      resolveExternalCodingAgentSkillRoots(
-        "/root/workspace",
-        "parent",
-        ["api"],
-        env,
-      ),
+      resolveExternalCodingAgentSkillRoots("/root/workspace", ["api"], env),
     ).toEqual([
-      shared,
       join("/root/workspace", "api", ".agents", "skills"),
       join("/root/workspace", "api", ".skills"),
-      join(memory, "skills"),
+      env.LETTA_EXTERNAL_SKILLS_DIRECTORY,
     ]);
     expect(
-      resolveExternalCodingAgentSkillRoots(cwd, "parent", ["web", "api"], env),
+      resolveExternalCodingAgentSkillRoots(cwd, ["web", "api"], env),
     ).toEqual([
-      shared,
       join("/root/workspace", "api", ".agents", "skills"),
       join("/root/workspace", "api", ".skills"),
-      join(memory, "skills"),
+      env.LETTA_EXTERNAL_SKILLS_DIRECTORY,
     ]);
     expect(
       resolveExternalCodingAgentSkillRoots(
         "/root/workspace",
-        "parent",
         ["web", "api"],
         env,
       ),
     ).toEqual([
-      shared,
       join("/root/workspace", "web", ".agents", "skills"),
       join("/root/workspace", "web", ".skills"),
       join("/root/workspace", "api", ".agents", "skills"),
       join("/root/workspace", "api", ".skills"),
-      join(memory, "skills"),
+      env.LETTA_EXTERNAL_SKILLS_DIRECTORY,
     ]);
   } finally {
     rmSync(configDir, { recursive: true, force: true });

@@ -1,3 +1,4 @@
+import type { ForwardedSkillFile } from "@/utils/forwarded-skill-files";
 import type {
   AgentRuntimeScope,
   ConversationRuntimeScope,
@@ -20,6 +21,7 @@ export interface SubagentLaunchArgs {
     servers?: string[];
   };
   max_turns?: number;
+  skills?: string[];
 }
 
 export type SubagentLaunchResult =
@@ -41,7 +43,8 @@ export type SubagentStartupErrorCode = "not_installed" | "not_signed_in";
 
 export type SubagentLaunchNotify = "caller";
 
-export type LaunchSubagentWireArgs = SubagentLaunchArgs & {
+export type LaunchSubagentWireArgs = Omit<SubagentLaunchArgs, "skills"> & {
+  forwarded_skills?: ForwardedSkillFile[];
   cloud_skill_repositories?: string[];
 };
 

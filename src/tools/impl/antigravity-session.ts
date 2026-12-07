@@ -39,6 +39,7 @@ interface Options extends ExternalWorkerListeners {
   traceContext?: ExternalTraceContext;
   cwd: string;
   cloudSkillRepositories?: string[];
+  forwardedSkillsId?: string;
   parentAgentId: string;
   parentConversationId?: string;
   prompt: string;
@@ -143,6 +144,7 @@ export async function runAntigravityTurn(
         cwd: owner.cwd ?? options.cwd,
         cloudSkillRepositories:
           owner.cloudSkillRepositories ?? options.cloudSkillRepositories,
+        forwardedSkillsId: owner.forwardedSkillsId,
         model: options.model ?? owner.model,
       };
     }
@@ -158,9 +160,10 @@ export async function runAntigravityTurn(
       cwd: options.cwd,
       skillRoots: resolveExternalCodingAgentSkillRoots(
         options.cwd,
-        options.parentAgentId,
         options.cloudSkillRepositories,
         env,
+        "antigravity",
+        options.forwardedSkillsId,
       ),
     };
     return await withAntigravityAcp(workspace, launchEnv, async (client) => {
@@ -200,6 +203,7 @@ export async function runAntigravityTurn(
             conversationId: options.parentConversationId ?? "default",
             cwd: options.cwd,
             cloudSkillRepositories: options.cloudSkillRepositories,
+            forwardedSkillsId: options.forwardedSkillsId,
             model: options.model,
             reasoningEffort: options.reasoningEffort,
           });
