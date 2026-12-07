@@ -144,6 +144,15 @@ export const CLI_FLAG_CATALOG = {
       ],
     },
   },
+  sandbox: {
+    parser: { type: "string" },
+    mode: "headless",
+    help: {
+      argLabel: "<profile>",
+      description:
+        "Filesystem sandbox profile for headless mode: off, cross-agent, read-only, or memory-write (default: off)",
+    },
+  },
   yolo: { parser: { type: "boolean" }, mode: "both" },
   "output-format": {
     parser: { type: "string" },
@@ -387,10 +396,56 @@ export function renderCliOptionsHelp(): string {
     .join("\n");
 }
 
+export const INTERNAL_SANDBOX_APPLIED_FLAG = "--__letta-sandbox-applied";
+
+function mapArgsBeforeDoubleDash(
+  args: string[],
+  transform: (arg: string) => string | null,
+): string[] {
+  const result: string[] = [];
+  let afterDoubleDash = false;
+  for (const arg of args) {
+    if (afterDoubleDash) {
+      result.push(arg);
+      continue;
+    }
+    if (arg === "--") {
+      afterDoubleDash = true;
+      result.push(arg);
+      continue;
+    }
+    const mapped = transform(arg);
+    if (mapped !== null) {
+      result.push(mapped);
+    }
+  }
+  return result;
+}
+
+export function hasInternalSandboxAppliedFlag(args: string[]): boolean {
+  const separatorIndex = args.indexOf("--");
+  const searchable =
+    separatorIndex === -1 ? args : args.slice(0, separatorIndex);
+  return searchable.includes(INTERNAL_SANDBOX_APPLIED_FLAG);
+}
+
+export function stripInternalSandboxAppliedFlag(args: string[]): string[] {
+  return mapArgsBeforeDoubleDash(args, (arg) =>
+    arg === INTERNAL_SANDBOX_APPLIED_FLAG ? null : arg,
+  );
+}
+
 export function preprocessCliArgs(args: string[]): string[] {
-  return args.map((arg) => {
-    if (arg === "--conv") return "--conversation";
-    if (arg === "--no-extensions") return "--no-mods";
+  return mapArgsBeforeDoubleDash(args, (arg) => {
+    if (arg === INTERNAL_SANDBOX_APPLIED_FLAG) {
+      return null;
+    }
+    if (arg === "--conv") {
+      return "--conversation";
+    }
+    if (arg === "--no-extensions") {
+      return "--no-mods";
+    }
     return arg;
   });
 }
