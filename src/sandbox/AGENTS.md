@@ -33,13 +33,19 @@ Every caller compiles down to one `SandboxSpec` IR (`src/sandbox/spec.ts`) via
   `isolatePid: false`, `baseWritableRoots: []`) for app-server `runtime_start`
   with `workspace_sandbox`. Composes `isolationRoot` with cross-agent denied
   trees (`agents`, `memfs`, `transcripts`).
+- **`process-only`** — Per-command (`defaultWrite: "allow"`, `best-effort`,
+  `isolatePid: true`, `newSession: false`, no filesystem rules) for headless
+  shell tool spawns (`Bash`, `exec_command`, `Monitor`). Prevents shell
+  commands from seeing or signaling the parent CLI process while leaving the
+  filesystem and `LETTA_SANDBOX` unchanged.
 
 ## Enforcement Surfaces
 
 1. **Whole-process spawns:** `reflection`, `init`, `memory`, `recall`,
    opt-in `letta -p --sandbox <profile>`, and programmatic launchers.
 2. **Per-command runtime sandboxes:** `workspace` wraps `Bash`, `exec_command`,
-   `Monitor`, and `rg` (`Glob`/`Grep`).
+   `Monitor`, and `rg` (`Glob`/`Grep`). `process-only` wraps headless `Bash`,
+   `exec_command`, and `Monitor` (best-effort; skipped for `rg`).
 3. **In-process file guards:** `workspace-sandbox.ts` and legacy
    `cross-agent-guard.ts` guard in-process file tools (interactive TUI shells
    are not OS-sandboxed).
@@ -81,6 +87,8 @@ live under `<configDir>/tmp/sandbox/<runId>`.
   (never disables explicit `--sandbox`, `workspace`, or programmatic launchers)
 - `LETTA_FS_SANDBOX=strict` — upgrades default-on subagents from `best-effort`
   to `fail-closed`
+- `LETTA_SHELL_PID_ISOLATION=0|false` — disables default-on headless per-command
+  PID/signal isolation (`process-only`)
 - `LETTA_SANDBOX=<backend>` — sentinel exported into sandboxed children
 - `LETTA_SANDBOX_SCRATCH_DIR` — per-run writable scratch dir for confined writers
 - `LETTA_SANDBOX_READONLY_CONFIG=1` — signals confined children to skip config
