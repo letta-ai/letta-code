@@ -5,8 +5,10 @@ export { rawDataByteLength } from "./wire-json";
 
 import type WebSocket from "ws";
 
-export const MAX_PENDING_STARTUP_FRAMES = 256;
-export const MAX_PENDING_STARTUP_FRAME_BYTES = 1024 * 1024;
+export const MAX_PENDING_STARTUP_FRAMES_PER_LANE = 64;
+export const MAX_PENDING_STARTUP_FRAME_BYTES_PER_LANE = 512 * 1024;
+export const MAX_PENDING_STARTUP_FRAMES = 4096;
+export const MAX_PENDING_STARTUP_FRAME_BYTES = 8 * 1024 * 1024;
 
 type Frame = WebSocket.RawData;
 type Handle = (frame: Frame) => Promise<void>;
@@ -194,8 +196,8 @@ export class StartupFrameBuffer {
       !startup &&
       (this.frameCount >= MAX_PENDING_STARTUP_FRAMES ||
         bytes > MAX_PENDING_STARTUP_FRAME_BYTES - this.byteLength ||
-        (lane?.pending.size ?? 0) >= MAX_PENDING_STARTUP_FRAMES / 4 ||
-        bytes > MAX_PENDING_STARTUP_FRAME_BYTES / 2 - (lane?.bytes ?? 0))
+        (lane?.pending.size ?? 0) >= MAX_PENDING_STARTUP_FRAMES_PER_LANE ||
+        bytes > MAX_PENDING_STARTUP_FRAME_BYTES_PER_LANE - (lane?.bytes ?? 0))
     ) {
       this.#reject?.(
         frame,

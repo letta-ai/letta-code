@@ -11,7 +11,9 @@ import { createListenerMessageHandler } from "./message-router";
 import { setActiveRuntime } from "./runtime";
 import {
   MAX_PENDING_STARTUP_FRAME_BYTES,
+  MAX_PENDING_STARTUP_FRAME_BYTES_PER_LANE,
   MAX_PENDING_STARTUP_FRAMES,
+  MAX_PENDING_STARTUP_FRAMES_PER_LANE,
   StartupFrameBuffer,
 } from "./startup-frame-buffer";
 import {
@@ -310,13 +312,15 @@ test("blocked scoped recovery bounds live admission, lets neighbors execute and 
   );
   const next = frame("A", "two");
   buffer.accept(next, handle);
-  for (let i = 0; i < MAX_PENDING_STARTUP_FRAMES; i++)
+  for (let i = 0; i < MAX_PENDING_STARTUP_FRAMES_PER_LANE; i++)
     buffer.accept(frame("A", "message", String(i)), handle);
   const live = frame("B", "live", "b2");
   buffer.accept(live, handle);
   expect(handled).toEqual([b, live]);
   expect(rejected.length).toBeGreaterThan(0);
-  expect(buffer.frameCount).toBeLessThan(MAX_PENDING_STARTUP_FRAMES);
+  expect(buffer.frameCount).toBeLessThanOrEqual(
+    MAX_PENDING_STARTUP_FRAMES_PER_LANE,
+  );
   expect(buffer.takeRequestlessInputFrames()).toEqual([first, next]);
   current = false;
   buffer.abort();
@@ -324,6 +328,144 @@ test("blocked scoped recovery bounds live admission, lets neighbors execute and 
   await held;
   expect(handled).toEqual([b, live]);
   expect(buffer.frameCount).toBe(0);
+});
+
+test("210 conversation scopes queue two frames each during live recovery without global rejection", async () => {
+  const buffer = new StartupFrameBuffer();
+  const scopeCount = 210;
+  const handled: WebSocket.RawData[] = [];
+  const rejected: Array<{ reason: string }> = [];
+  const barriers = new Map<
+    string,
+    { release: () => void; promise: Promise<void> }
+  >();
+  const scopedFrame = (conversationId: string, text: string) =>
+    Buffer.from(
+      JSON.stringify({
+        type: "input",
+        runtime: { agent_id: "agent", conversation_id: conversationId },
+        payload: {
+          kind: "create_message",
+          messages: [{ role: "user", content: text }],
+        },
+      }),
+    );
+  const handle = async (data: WebSocket.RawData) => {
+    handled.push(data);
+  };
+  await buffer.drainToLive(
+    handle,
+    () => true,
+    (scope) => {
+      const conversationId = scope?.conversation_id ?? "";
+      let entry = barriers.get(conversationId);
+      if (!entry) {
+        let release!: () => void;
+        const promise = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        entry = { release, promise };
+        barriers.set(conversationId, entry);
+      }
+      return () => entry.promise;
+    },
+    (_data, reason) => rejected.push({ reason }),
+  );
+  for (let index = 0; index < scopeCount; index += 1) {
+    const conversationId = `conv-${index}`;
+    buffer.accept(scopedFrame(conversationId, "sync"), handle);
+    buffer.accept(scopedFrame(conversationId, "input"), handle);
+  }
+  expect(rejected).toEqual([]);
+  expect(buffer.frameCount).toBe(scopeCount * 2);
+  for (const entry of barriers.values()) entry.release();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(handled.length).toBe(scopeCount * 2);
+});
+
+test("per-lane caps reject the 65th frame and oversized bytes without blocking neighbors", async () => {
+  const buffer = new StartupFrameBuffer();
+  const rejected: WebSocket.RawData[] = [];
+  let releaseBarrier!: () => void;
+  const held = new Promise<void>((resolve) => {
+    releaseBarrier = resolve;
+  });
+  const scopedFrame = (
+    conversationId: string,
+    text: string,
+    request_id?: string,
+  ) =>
+    Buffer.from(
+      JSON.stringify({
+        type: "input",
+        request_id,
+        runtime: { agent_id: "agent", conversation_id: conversationId },
+        payload: {
+          kind: "create_message",
+          messages: [{ role: "user", content: text }],
+        },
+      }),
+    );
+  const handled: WebSocket.RawData[] = [];
+  const handle = async (data: WebSocket.RawData) => {
+    handled.push(data);
+  };
+  await buffer.drainToLive(
+    handle,
+    () => true,
+    (scope) => (scope?.conversation_id === "flooder" ? () => held : undefined),
+    (data) => rejected.push(data),
+  );
+  for (let index = 0; index < MAX_PENDING_STARTUP_FRAMES_PER_LANE; index += 1) {
+    buffer.accept(scopedFrame("flooder", `frame-${index}`), handle);
+  }
+  const overflowFrame = scopedFrame("flooder", "overflow");
+  buffer.accept(overflowFrame, handle);
+  const neighbor = scopedFrame("neighbor", "healthy", "neighbor");
+  buffer.accept(neighbor, handle);
+  expect(rejected).toEqual([overflowFrame]);
+  expect(buffer.frameCount).toBe(MAX_PENDING_STARTUP_FRAMES_PER_LANE);
+  releaseBarrier();
+  await held;
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(handled).toContainEqual(neighbor);
+  buffer.clear();
+  rejected.length = 0;
+  handled.length = 0;
+  let releaseByteBarrier!: () => void;
+  const byteHeld = new Promise<void>((resolve) => {
+    releaseByteBarrier = resolve;
+  });
+  await buffer.drainToLive(
+    handle,
+    () => true,
+    (scope) =>
+      scope?.conversation_id === "bytes" ? () => byteHeld : undefined,
+    (data) => rejected.push(data),
+  );
+  const withinLane = scopedFrame("bytes", "seed");
+  buffer.accept(withinLane, handle);
+  const oversized = scopedFrame(
+    "bytes",
+    "x".repeat(MAX_PENDING_STARTUP_FRAME_BYTES_PER_LANE),
+  );
+  buffer.accept(oversized, handle);
+  const otherLane = scopedFrame("other", "ok", "other");
+  buffer.accept(otherLane, handle);
+  expect(rejected).toEqual([oversized]);
+  releaseByteBarrier();
+  await byteHeld;
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(handled).toContainEqual(otherLane);
+});
+
+test("global frame ceiling still terminates startup ingress", () => {
+  const buffer = new StartupFrameBuffer();
+  for (let index = 0; index < MAX_PENDING_STARTUP_FRAMES; index += 1) {
+    expect(buffer.push(Buffer.from(`frame-${index}`))).toBe(true);
+  }
+  expect(buffer.push(Buffer.from("overflow"))).toBe(false);
+  expect(buffer.phase).toBe("terminated");
 });
 
 test("a rejected recovery barrier releases the lane and rejects its waiting requests", async () => {

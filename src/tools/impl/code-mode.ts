@@ -68,7 +68,7 @@ export async function code_mode(args: CodeModeArgs) {
   }
   let scope: Awaited<ReturnType<typeof createScriptToolScope>>;
   try {
-    assertBackgroundProcessCapacity();
+    assertBackgroundProcessCapacity(args.parentScope);
     scope = await createScriptToolScope(
       await resolveScriptParentAgentId(args),
       controller.signal,
