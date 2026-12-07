@@ -2,8 +2,10 @@ import { access } from "node:fs/promises";
 import { delimiter, join, resolve } from "node:path";
 import { createBoundedChildRunner } from "@/utils/bounded-child";
 import { singleFlight, waitWithSignal } from "@/utils/single-flight";
-import type { SandboxBackend } from "./policy.js";
-import { SANDBOX_EXEC_PATH } from "./seatbelt.js";
+import { SANDBOX_EXEC_PATH } from "./seatbelt";
+import type { SandboxBackend, SandboxEnforcement } from "./spec";
+
+const FS_SANDBOX_ENV_VAR = "LETTA_FS_SANDBOX";
 
 export interface SandboxAvailability {
   backend: SandboxBackend | null;
@@ -71,18 +73,23 @@ export function resetSandboxAvailabilityCache(): void {
   pending = new Map();
 }
 
+export function resetSandboxUnavailableWarnings(): void {
+  warnedUnavailableContexts.clear();
+}
+
 export function isFsSandboxEnabled(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
-  const value = env.LETTA_FS_SANDBOX?.trim().toLowerCase();
+  const value = env[FS_SANDBOX_ENV_VAR]?.trim().toLowerCase();
   return value !== "0" && value !== "false";
 }
 
-export function isShellSandboxEnabled(
+export function resolveDefaultSandboxEnforcement(
   env: NodeJS.ProcessEnv = process.env,
-): boolean {
-  const value = env.LETTA_FS_SANDBOX?.trim().toLowerCase();
-  return value === "1" || value === "true";
+): SandboxEnforcement {
+  return env[FS_SANDBOX_ENV_VAR]?.trim().toLowerCase() === "strict"
+    ? "fail-closed"
+    : "best-effort";
 }
 
 export function warnSandboxBackendUnavailable(
@@ -127,7 +134,16 @@ export function* sandboxChecks(
       if (
         !(yield {
           file,
-          args: ["--ro-bind", "/", "/", "--unshare-user", "/bin/true"],
+          args: [
+            "--unshare-user",
+            "--unshare-pid",
+            "--ro-bind",
+            "/",
+            "/",
+            "--proc",
+            "/proc",
+            "/bin/true",
+          ],
         })
       ) {
         return {

@@ -212,3 +212,25 @@ test("rejects an explicit computer for an ephemeral launch", () => {
     }),
   ).toThrow("Ephemeral conversations cannot be routed to a Cloud computer");
 });
+
+test("keeps unsandboxed subagents on the shared listener", async () => {
+  const { options, launch } = fixture();
+  expect(
+    await launchSameComputerListenerSubagent(
+      { ...options, sandbox: "none" },
+      launch,
+    ),
+  ).toEqual(receipt);
+});
+
+test.each(["memory-write", "read-only", "cross-agent"] as const)(
+  "leaves %s sandbox subagents on the whole-process local subprocess path",
+  async (sandbox) => {
+    const { backend, options, launch } = fixture();
+    expect(
+      await launchSameComputerListenerSubagent({ ...options, sandbox }, launch),
+    ).toBeNull();
+    expect(backend.retrieveConversation).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  },
+);

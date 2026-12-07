@@ -16,6 +16,7 @@ const generalPurpose: SubagentConfig = {
   skills: [],
   fork: false,
   launchProfile: "default",
+  sandbox: "none",
 };
 
 function launchChild(parentProcessEnv: NodeJS.ProcessEnv) {

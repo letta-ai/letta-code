@@ -3,17 +3,48 @@ import { isAbsolute, resolve } from "node:path";
 
 import type { RuntimeWorkspaceSandbox } from "@/runtime-context";
 import type { SandboxAvailability } from "@/sandbox/availability";
-import { buildFsSandboxPolicy, type FsSandboxPolicy } from "@/sandbox/policy";
+import { canonicalizeRoot } from "@/sandbox/spec";
+import { expandFilePath } from "@/utils/file-path";
+import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { canonicalToolName, isShellToolName } from "./canonical";
 import { extractApplyPatchPaths, extractFilePath } from "./cross-agent-guard";
-import { expandPathArgs } from "./file-path-args";
-import { canonicalizeRoot } from "./sandbox-policy";
+import {
+  getCrossAgentDeniedRoots,
+  isWithinRoot,
+  resolveEffectiveHomeDir,
+} from "./memory-perimeter";
 
 type ToolArgs = Record<string, unknown>;
 
 export interface WorkspaceSandboxInput {
   root: string;
   isolationRoot: string;
+}
+
+interface WorkspaceSandboxGuardOptions {
+  env?: NodeJS.ProcessEnv;
+  homeDir?: string;
+}
+
+const ENV_PREFIX_PATTERN =
+  /^(?:~(?:\/|$)|\$(?:HOME|LETTA_CONFIG_DIR|PWD)(?:\/|$)|\$\{(?:HOME|LETTA_CONFIG_DIR|PWD)\}(?:\/|$))/;
+
+function isApplyPatchTool(toolName: string): boolean {
+  return (
+    toolName === "apply_patch" || canonicalToolName(toolName) === "ApplyPatch"
+  );
+}
+
+function isRecursivePathTool(toolName: string): boolean {
+  const canonical = canonicalToolName(toolName);
+  return (
+    canonical === "Glob" ||
+    canonical === "Grep" ||
+    canonical === "LS" ||
+    canonical === "ListDir" ||
+    toolName === "list_dir" ||
+    toolName === "grep_files"
+  );
 }
 
 export function resolveWorkspaceSandbox(
@@ -36,64 +67,83 @@ export function resolveWorkspaceSandbox(
   if (root === isolationRoot || !root.startsWith(`${isolationRoot}/`)) {
     throw new Error("workspace sandbox root must be inside its isolation root");
   }
-  const availability = options.availability;
-  if (!availability.backend) {
+  if (!options.availability.backend) {
     throw new Error(
-      `workspace sandbox requires a kernel sandbox backend (${availability.reason})`,
+      `workspace sandbox requires a kernel sandbox backend (${options.availability.reason})`,
     );
   }
   return { root, isolationRoot };
 }
 
-export function buildWorkspaceSandboxPolicy(
-  sandbox: RuntimeWorkspaceSandbox,
-): FsSandboxPolicy {
-  return buildFsSandboxPolicy({
-    deniedRoots: [sandbox.isolationRoot],
-    writableRoots: [sandbox.root],
-    restrictWrites: true,
-  });
+function expandGuardPath(
+  rawPath: string,
+  workingDirectory: string,
+  env: NodeJS.ProcessEnv,
+  homeDir: string,
+): string {
+  const trimmed = rawPath.trim();
+  const unquoted =
+    trimmed.length >= 2 &&
+    ((trimmed.startsWith('"') && trimmed.endsWith('"')) ||
+      (trimmed.startsWith("'") && trimmed.endsWith("'")))
+      ? trimmed.slice(1, -1)
+      : trimmed;
+  if (process.platform !== "win32" && /^[a-zA-Z]:[\\/]/.test(unquoted)) {
+    return unquoted;
+  }
+  const expansionEnv: NodeJS.ProcessEnv = {
+    ...env,
+    HOME: homeDir,
+    PWD: env.PWD?.trim() || workingDirectory,
+    LETTA_CONFIG_DIR:
+      env.LETTA_CONFIG_DIR?.trim() || resolveGlobalConfigDir(env, homeDir),
+  };
+  return expandFilePath(unquoted, workingDirectory, expansionEnv, homeDir);
 }
 
 function targetPaths(
   toolName: string,
   toolArgs: ToolArgs,
   workingDirectory: string,
+  env: NodeJS.ProcessEnv,
+  homeDir: string,
 ): string[] {
   if (isShellToolName(toolName)) return [];
   const rawPaths: string[] = [];
-  if (toolName === "ApplyPatch") {
+  if (isApplyPatchTool(toolName)) {
     if (typeof toolArgs.input === "string") {
       rawPaths.push(...extractApplyPatchPaths(toolArgs.input));
     }
   } else {
-    const filePath = extractFilePath(toolArgs);
-    if (filePath) rawPaths.push(filePath);
+    const filePath = extractFilePath(toolArgs)?.trim();
+    if (filePath) {
+      rawPaths.push(filePath);
+    } else if (isRecursivePathTool(toolName)) {
+      rawPaths.push(workingDirectory);
+    }
+    const canonical = canonicalToolName(toolName);
     if (
-      ["Glob", "Grep"].includes(canonicalToolName(toolName)) &&
+      (canonical === "Glob" || canonical === "Grep") &&
       typeof toolArgs.pattern === "string" &&
-      isAbsolute(toolArgs.pattern)
+      (isAbsolute(toolArgs.pattern) ||
+        (canonical === "Glob" &&
+          ENV_PREFIX_PATTERN.test(toolArgs.pattern.trim())))
     ) {
       rawPaths.push(toolArgs.pattern);
     }
   }
-  return rawPaths.map((path) =>
-    canonicalizeRoot(isAbsolute(path) ? path : resolve(workingDirectory, path)),
-  );
-}
-
-function isWithin(path: string, root: string): boolean {
-  return path === root || path.startsWith(`${root}/`);
-}
-
-function isRecursiveTool(toolName: string): boolean {
-  return ["Glob", "Grep", "ListDir"].includes(canonicalToolName(toolName));
+  return rawPaths.map((rawPath) => {
+    const expanded = expandGuardPath(rawPath, workingDirectory, env, homeDir);
+    return canonicalizeRoot(
+      isAbsolute(expanded) ? expanded : resolve(workingDirectory, expanded),
+    );
+  });
 }
 
 function isWriteTool(toolName: string): boolean {
   return (
     ["Write", "Edit"].includes(canonicalToolName(toolName)) ||
-    toolName === "ApplyPatch"
+    isApplyPatchTool(toolName)
   );
 }
 
@@ -107,22 +157,34 @@ export function evaluateWorkspaceSandboxGuard(
   toolArgs: ToolArgs,
   workingDirectory: string,
   sandbox?: RuntimeWorkspaceSandbox,
+  options: WorkspaceSandboxGuardOptions = {},
 ): WorkspaceSandboxGuardResult | null {
   if (!sandbox || isShellToolName(toolName)) return null;
-  toolArgs = expandPathArgs(toolName, toolArgs, workingDirectory);
-  const paths = targetPaths(toolName, toolArgs, workingDirectory);
+  const env = options.env ?? process.env;
+  const homeDir = resolveEffectiveHomeDir({ env, homeDir: options.homeDir });
+  const workspaceRoot = canonicalizeRoot(sandbox.root);
+  const isolationRoot = canonicalizeRoot(sandbox.isolationRoot);
+  const deniedRoots = [
+    ...new Set([isolationRoot, ...getCrossAgentDeniedRoots({ env, homeDir })]),
+  ];
+  const paths = targetPaths(toolName, toolArgs, workingDirectory, env, homeDir);
+  const recursive = isRecursivePathTool(toolName);
+  const writeTool = isWriteTool(toolName);
+
   for (const path of paths) {
-    const insideWorkspace = isWithin(path, sandbox.root);
-    const entersIsolationTree =
-      isWithin(path, sandbox.isolationRoot) ||
-      (isRecursiveTool(toolName) && isWithin(sandbox.isolationRoot, path));
-    if (
-      (isWriteTool(toolName) && !insideWorkspace) ||
-      (entersIsolationTree && !insideWorkspace)
-    ) {
+    const insideWorkspace = isWithinRoot(path, workspaceRoot);
+    const entersDeniedTree = deniedRoots.some((deniedRoot) => {
+      const deniedInsideWorkspace =
+        deniedRoot !== workspaceRoot && isWithinRoot(deniedRoot, workspaceRoot);
+      if (isWithinRoot(path, deniedRoot)) {
+        return !insideWorkspace || deniedInsideWorkspace;
+      }
+      return !insideWorkspace && recursive && isWithinRoot(deniedRoot, path);
+    });
+    if ((writeTool && !insideWorkspace) || entersDeniedTree) {
       return {
         matchedRule: "workspace sandbox",
-        reason: `Permission denied by workspace sandbox: ${path} is outside ${sandbox.root}`,
+        reason: `Permission denied by workspace sandbox: ${path} is outside ${workspaceRoot}`,
       };
     }
   }

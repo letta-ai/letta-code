@@ -16,9 +16,9 @@ import {
   type EphemeralConversationCreateBody,
 } from "@/backend/api/ephemeral-conversations";
 import { migratePermissionMode } from "@/permissions/mode";
-import { canonicalizeRoot } from "@/permissions/sandbox-policy";
 import { resolveWorkspaceSandbox } from "@/permissions/workspace-sandbox";
 import { detectSandboxBackend } from "@/sandbox/availability";
+import { canonicalizeRoot } from "@/sandbox/spec";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import type { RuntimeScope, RuntimeStartCommand } from "@/types/protocol_v2";

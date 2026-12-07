@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 import { getOverflowDirectory, writeOverflowFile } from "@/tools/impl/overflow";
 
@@ -31,6 +32,33 @@ describe("overflow utilities", () => {
       expect(dir).toContain(sanitizedSegment);
       expect(sanitizedSegment).not.toContain(" ");
       expect(sanitizedSegment).not.toContain(":");
+    });
+
+    test("routes overflow files into LETTA_SANDBOX_SCRATCH_DIR when confined", () => {
+      const scratchDir = fs.mkdtempSync(
+        path.join(os.tmpdir(), "overflow-scratch-"),
+      );
+      const prevScratch = process.env.LETTA_SANDBOX_SCRATCH_DIR;
+      process.env.LETTA_SANDBOX_SCRATCH_DIR = scratchDir;
+      try {
+        expect(getOverflowDirectory(testWorkingDir)).toBe(
+          path.join(scratchDir, "agent-tools"),
+        );
+        const writtenPath = writeOverflowFile(
+          "confined output",
+          testWorkingDir,
+          "Bash",
+        );
+        expect(path.dirname(writtenPath)).toBe(
+          path.join(scratchDir, "agent-tools"),
+        );
+        expect(fs.readFileSync(writtenPath, "utf-8")).toBe("confined output");
+      } finally {
+        if (prevScratch === undefined)
+          delete process.env.LETTA_SANDBOX_SCRATCH_DIR;
+        else process.env.LETTA_SANDBOX_SCRATCH_DIR = prevScratch;
+        fs.rmSync(scratchDir, { recursive: true, force: true });
+      }
     });
   });
 

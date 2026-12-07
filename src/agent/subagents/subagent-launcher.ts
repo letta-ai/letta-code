@@ -1,5 +1,3 @@
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { ACTING_USER_ID_ENV } from "@/agent/acting-user";
 import { type BackendMode, getLocalBackendStorageDir } from "@/backend";
 import { getLocalBackendMemoryFilesystemRoot } from "@/backend/local/paths";
@@ -7,9 +5,9 @@ import {
   LETTA_MOD_CAPABILITY_PROFILE_ENV,
   PROVIDERS_ONLY_MOD_CAPABILITY_PROFILE,
 } from "@/mods/capabilities";
+import { resolveSandboxScratchDir } from "@/permissions/memory-perimeter";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
-import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import {
   readSubagentDepth,
   SUBAGENT_DEPTH_ENV,
@@ -21,9 +19,12 @@ import {
   SUBAGENT_NAME_ENV,
   SUBAGENT_SUMMARY_ENV,
 } from "@/utils/subagent-launch-marker";
-import { TRANSCRIPT_ROOT_ENV } from "@/utils/transcript-paths";
 import { getActiveRuntime } from "@/websocket/listener/runtime";
-import type { SubagentLaunchProfile, SubagentMemoryScope } from ".";
+import type {
+  SubagentLaunchProfile,
+  SubagentMemoryScope,
+  SubagentSandboxProfile,
+} from ".";
 import { MEMORY_WORKER_SESSION_ENV } from "./memory-worker-session";
 
 export function resolveSubagentWorkingDirectory(
@@ -74,6 +75,7 @@ export interface ComposeSubagentChildEnvOptions {
   parentConversationId?: string;
   subagentType?: string;
   launchProfile: SubagentLaunchProfile | undefined;
+  sandbox?: SubagentSandboxProfile;
   inheritedPrimaryRoot: string | null;
   memoryScope?: SubagentMemoryScope;
   inheritedApiKey?: string | null;
@@ -85,6 +87,12 @@ export interface ComposeSubagentChildEnvOptions {
   subagentId?: string;
 }
 
+function isSandboxedSubagent(
+  sandbox: SubagentSandboxProfile | undefined,
+): boolean {
+  return sandbox !== undefined && sandbox !== "none";
+}
+
 function resolveMemorySubagentScratchpad(
   parentProcessEnv: NodeJS.ProcessEnv,
   subagentId?: string,
@@ -94,14 +102,10 @@ function resolveMemorySubagentScratchpad(
     return configuredScratchpad;
   }
 
-  const configuredTranscriptRoot = parentProcessEnv[TRANSCRIPT_ROOT_ENV];
-  const transcriptRoot =
-    configuredTranscriptRoot?.trim() ||
-    join(resolveGlobalConfigDir(parentProcessEnv, homedir()), "transcripts");
-  const scope = subagentId
-    ? encodeURIComponent(subagentId)
-    : crypto.randomUUID();
-  return join(transcriptRoot, "background", scope);
+  return resolveSandboxScratchDir({
+    runId: subagentId,
+    env: parentProcessEnv,
+  });
 }
 
 export function composeSubagentChildEnv(
@@ -170,12 +174,15 @@ export function composeSubagentChildEnv(
       delete childEnv.MEMORY_DIR;
       delete childEnv.LETTA_MEMORY_DIR;
     }
+  } else if (isSandboxedSubagent(options.sandbox)) {
+    delete childEnv[LISTENER_CONNECTION_ENV];
   } else if (listenerConnectionId?.startsWith("conn-")) {
     childEnv[LISTENER_CONNECTION_ENV] = listenerConnectionId;
   } else if (
     isUnattachedListenerLaunch({
       listenerConnectionId,
       launchProfile,
+      sandbox: options.sandbox,
       listenerConnectionCount: getActiveRuntime()?.connections.size ?? 0,
     })
   ) {
@@ -194,17 +201,20 @@ export function composeSubagentChildEnv(
 export function isUnattachedListenerLaunch(options: {
   listenerConnectionId?: string | null;
   launchProfile?: string;
+  sandbox?: SubagentSandboxProfile;
   listenerConnectionCount: number;
 }): boolean {
   return (
     !options.listenerConnectionId &&
     options.launchProfile !== "memory-subagent" &&
+    !isSandboxedSubagent(options.sandbox) &&
     options.listenerConnectionCount > 0
   );
 }
 
 export function shouldLaunchThroughListener(options: {
   launchProfile?: string;
+  sandbox?: SubagentSandboxProfile;
   cloudBackend: boolean;
   connectionId?: string;
   computer?: string;
@@ -219,6 +229,9 @@ export function shouldLaunchThroughListener(options: {
       throw new Error(
         "Memory subagents must run in their confined local process, not through a computer listener",
       );
+    return false;
+  }
+  if (!options.computer && isSandboxedSubagent(options.sandbox)) {
     return false;
   }
   return (
