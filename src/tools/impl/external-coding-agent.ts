@@ -43,6 +43,7 @@ import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 import { SYSTEMD_MISSING_EXECUTABLE_PATTERN } from "@/utils/systemd-workload-scope";
 import { runAntigravityTurn } from "./antigravity-session";
 import { runClaudeTurn } from "./claude-stream-session";
+import { waitForCloudRepositoryClones } from "./cloud-repository-wait";
 import { CODEX_NOT_SIGNED_IN_ERROR, runCodexTurn } from "./codex-app-server";
 import { runCursorTurn } from "./cursor-session";
 import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
@@ -670,6 +671,10 @@ export async function runExternalCodingAgent(
         task_description: options.description,
       }
     : undefined;
+  if (options.cloudSkillRepositories?.length)
+    await waitForCloudRepositoryClones(options.cloudSkillRepositories, {
+      signal: options.signal,
+    });
   if (options.type === "antigravity")
     return runAntigravityTurn(
       { ...options, cwd, traceContext },

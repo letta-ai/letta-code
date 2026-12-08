@@ -484,41 +484,41 @@ export async function launchRemoteExternalCodingAgent(
   follower.attach(client);
   const { githubRepositories, sandboxSize } = params.cloudOptions ?? {};
   const launch = (requestId = `launch-subagent-${randomUUID()}`) =>
-    client.launchSubagent({
-      request_id: requestId,
-      runtime: toWorkerRuntimeScope(parentScope),
-      args: {
-        ...(usesHarnessField
-          ? { harness: type, fork_context: false }
-          : { subagent_type: type }),
-        ...input,
-        description: params.description,
-        ...(params.model ? { model: params.model } : {}),
-        ...(supportsReasoningEffort && params.reasoningEffort
-          ? { reasoning_effort: params.reasoningEffort }
-          : {}),
-        ...(params.mcp ? { mcp: params.mcp } : {}),
-        ...((type === "claude-code" ||
-          type === "codex" ||
-          type === "opencode") &&
-          githubRepositories?.length && {
+    client.launchSubagent(
+      {
+        request_id: requestId,
+        runtime: toWorkerRuntimeScope(parentScope),
+        args: {
+          ...(usesHarnessField
+            ? { harness: type, fork_context: false }
+            : { subagent_type: type }),
+          ...input,
+          description: params.description,
+          ...(params.model ? { model: params.model } : {}),
+          ...(supportsReasoningEffort && params.reasoningEffort
+            ? { reasoning_effort: params.reasoningEffort }
+            : {}),
+          ...(params.mcp ? { mcp: params.mcp } : {}),
+          ...(githubRepositories?.length && {
             cloud_skill_repositories: githubRepositories.map(
               ({ repo }) => repo,
             ),
           }),
-      },
-      tool_call_id: toolCallId,
-      notify: "caller",
-      ...(requestWorkerPersistence && {
-        worker_persists_status: true as const,
-        ...((githubRepositories?.length || sandboxSize) && {
-          cloud_persistence: {
-            repositories: formatTaskCloudRepositories(githubRepositories),
-            sandbox_size: sandboxSize,
-          },
+        },
+        tool_call_id: toolCallId,
+        notify: "caller",
+        ...(requestWorkerPersistence && {
+          worker_persists_status: true as const,
+          ...((githubRepositories?.length || sandboxSize) && {
+            cloud_persistence: {
+              repositories: formatTaskCloudRepositories(githubRepositories),
+              sandbox_size: sandboxSize,
+            },
+          }),
         }),
-      }),
-    });
+      },
+      githubRepositories?.length ? { timeoutMs: 330_000 } : undefined,
+    );
   const requestId = `launch-subagent-${randomUUID()}`;
   let launched:
     | Awaited<ReturnType<AppServerClient["launchSubagent"]>>
