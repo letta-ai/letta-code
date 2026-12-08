@@ -64,7 +64,7 @@ import {
   validateConversationDefaultRequiresAgent,
   validatePrimaryStartupFlagConflicts,
 } from "./cli/startup-flag-validation";
-import { isHeadlessStartup } from "./cli/startup-mode";
+import { hideHeadlessPrompt, isHeadlessStartup } from "./cli/startup-mode";
 import * as startupReflection from "./cli/startup-reflection-settings";
 import { initTerminalTelemetry } from "./cli/startup-telemetry";
 import {
@@ -626,6 +626,7 @@ async function main(): Promise<void> {
   const { checkAndAutoUpdate } = await import("@/updater/auto-update");
   const autoUpdatePromise = startStartupAutoUpdateCheck(checkAndAutoUpdate);
 
+  hideHeadlessPrompt(values, process.stdin.isTTY, positionals);
   const command = positionals[2];
 
   if (values.help) {

@@ -9,17 +9,21 @@ const job = { id: "bash_3", label: "grep -r needle ." };
 function tracked(waitTimeoutMs?: number) {
   const notifications: string[] = [];
   const rowStatuses: string[] = [];
+  const idleReports: (string | undefined)[] = [];
   const lifecycle = new SubagentLifecycle({
     taskId: "task_1",
     description: "research",
     waitTimeoutMs,
     openStatusWriter: (initial) => {
       rowStatuses.push(initial);
-      return (status) => rowStatuses.push(status);
+      return (status, report) => {
+        rowStatuses.push(status);
+        if (status === "idle") idleReports.push(report);
+      };
     },
     deliver: (notification) => notifications.push(notification),
   });
-  return { lifecycle, notifications, rowStatuses };
+  return { lifecycle, notifications, rowStatuses, idleReports };
 }
 
 describe("subagent lifecycle", () => {
@@ -72,15 +76,14 @@ describe("subagent lifecycle", () => {
   });
 
   test("a repeated turn id is recorded once and identical text is kept", () => {
-    const { lifecycle, notifications } = tracked();
+    const { lifecycle, notifications, idleReports } = tracked();
     lifecycle.handle({ type: "background_changed", jobs: [job] });
     lifecycle.handle({ type: "turn_ended", text: "same", turnId: "a" });
     lifecycle.handle({ type: "turn_ended", text: "same", turnId: "a" });
-    lifecycle.handle({ type: "woke" });
     lifecycle.handle({ type: "turn_ended", text: "same", turnId: "b" });
     expect(notifications).toHaveLength(2);
-    expect(lifecycle.assembledReport()).toBe("same\n\nsame");
     lifecycle.handle({ type: "stopped", reason: "Stopped by parent" });
+    expect(idleReports).toEqual(["same", "same\n\nsame"]);
     expect(lifecycle.outcome?.status).toBe("stopped");
   });
 
