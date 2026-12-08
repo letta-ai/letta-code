@@ -1,10 +1,13 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { readdir, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 
 import { getCrossAgentDeniedRoots } from "@/permissions/memory-perimeter";
+import { buildSandboxProfileSpec } from "@/permissions/sandbox-profiles";
 import { runWithRuntimeContext } from "@/runtime-context";
 import {
   detectSandboxBackend,
@@ -13,7 +16,13 @@ import {
 } from "@/sandbox/availability";
 import { SANDBOX_EXEC_PATH } from "@/sandbox/seatbelt";
 import { canonicalizeRoot, SANDBOX_ENV_VAR } from "@/sandbox/spec";
-import { getSeatbeltDefineValues } from "@/test-utils/sandbox-fixture";
+import { wrapLauncher } from "@/sandbox/wrap";
+import {
+  createSandboxBoundaryFixture,
+  createTempDirTracker,
+  getSeatbeltDefineValues,
+  requireOsSandboxBackend,
+} from "@/test-utils/sandbox-fixture";
 import { bash } from "@/tools/impl/bash";
 import { exec_command } from "@/tools/impl/exec-command";
 import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
@@ -189,6 +198,226 @@ exec "$@"
       else process.env.PATH = path;
       resetSandboxAvailabilityCache();
       rmSync(base, { recursive: true, force: true });
+    }
+  },
+);
+
+test("headless mode enables best-effort process-only PID isolation without setting LETTA_SANDBOX", async () => {
+  const bwrapResult = await runWithRuntimeContext(
+    { sessionSource: "headless" },
+    () => applyShellSandbox(LAUNCHER, REPO_CWD, {}, { availability: BWRAP }),
+  );
+  expect(bwrapResult.backend).toBe("bwrap");
+  expect(bwrapResult.launcher).toContain("--unshare-user");
+  expect(bwrapResult.launcher).toContain("--unshare-pid");
+  expect(bwrapResult.launcher).not.toContain("--new-session");
+  expect(bwrapResult.launcher).toContain("--dev-bind");
+  expect(bwrapResult.launcher).not.toContain("--dev");
+  expect(bwrapResult.launcher).toContain("--proc");
+  expect(bwrapResult.env[SANDBOX_ENV_VAR]).toBeUndefined();
+
+  const seatbeltResult = await runWithRuntimeContext(
+    { sessionSource: "headless" },
+    () => applyShellSandbox(LAUNCHER, REPO_CWD, {}, { availability: SEATBELT }),
+  );
+  expect(seatbeltResult.backend).toBe("seatbelt");
+  expect(seatbeltResult.launcher[0]).toBe(SANDBOX_EXEC_PATH);
+  expect(seatbeltResult.launcher[2]).toContain("(deny signal)");
+  expect(seatbeltResult.launcher[2]).toContain(
+    "(allow signal (target same-sandbox))",
+  );
+  expect(seatbeltResult.launcher[2]).toContain("(deny process-info*)");
+  expect(seatbeltResult.launcher[2]).not.toContain(
+    '(deny file-write* (subpath "/"))',
+  );
+  expect(seatbeltResult.env[SANDBOX_ENV_VAR]).toBeUndefined();
+
+  const noBackend = await runWithRuntimeContext(
+    { sessionSource: "headless" },
+    () =>
+      applyShellSandbox(LAUNCHER, REPO_CWD, {}, { availability: NO_BACKEND }),
+  );
+  expect(noBackend.backend).toBeNull();
+  expect(noBackend.launcher).toBe(LAUNCHER);
+
+  const optedOut = await runWithRuntimeContext(
+    { sessionSource: "headless" },
+    () =>
+      applyShellSandbox(
+        LAUNCHER,
+        REPO_CWD,
+        { LETTA_SHELL_PID_ISOLATION: "0" },
+        { availability: BWRAP },
+      ),
+  );
+  expect(optedOut.backend).toBeNull();
+  expect(optedOut.launcher).toBe(LAUNCHER);
+
+  const skippedForRipgrep = await runWithRuntimeContext(
+    { sessionSource: "headless" },
+    () =>
+      applyShellSandbox(
+        LAUNCHER,
+        REPO_CWD,
+        {},
+        { availability: BWRAP, skipProcessIsolation: true },
+      ),
+  );
+  expect(skippedForRipgrep.backend).toBeNull();
+  expect(skippedForRipgrep.launcher).toBe(LAUNCHER);
+
+  for (const source of ["interactive-cli", "listen"] as const) {
+    const nonHeadless = await runWithRuntimeContext(
+      { sessionSource: source },
+      () => applyShellSandbox(LAUNCHER, REPO_CWD, {}, { availability: BWRAP }),
+    );
+    expect(nonHeadless.backend).toBeNull();
+    expect(nonHeadless.launcher).toBe(LAUNCHER);
+  }
+});
+
+test("real-OS headless Bash and exec_command cannot signal host bystander processes and still handle aborts", async () => {
+  const availability = await requireOsSandboxBackend();
+  if (!availability) return;
+
+  const bystander = spawn(process.execPath, [
+    "-e",
+    "setInterval(() => {}, 10000);",
+  ]);
+  const bystanderPid = bystander.pid;
+  expect(bystanderPid).toBeDefined();
+
+  const probeCmd = `if kill -TERM ${bystanderPid} 2>/dev/null; then echo KILLED; else echo BLOCKED; fi; echo "SANDBOX=\${LETTA_SANDBOX:-unset}"`;
+
+  try {
+    const [bashResult, execPipeResult] = await runWithRuntimeContext(
+      { sessionSource: "headless", workingDirectory: REPO_CWD },
+      () =>
+        Promise.all([
+          bash({ command: probeCmd }),
+          exec_command({ cmd: probeCmd, tty: false, yield_time_ms: 5000 }),
+        ]),
+    );
+
+    expect(bashResult.status).toBe("success");
+    expect(bashResult.content[0]?.text).toContain("BLOCKED");
+    expect(bashResult.content[0]?.text).not.toContain("KILLED");
+    expect(bashResult.content[0]?.text).toContain("SANDBOX=unset");
+
+    expect(execPipeResult.output).toContain("BLOCKED");
+    expect(execPipeResult.output).not.toContain("KILLED");
+    expect(execPipeResult.output).toContain("SANDBOX=unset");
+
+    expect(bystander.exitCode).toBeNull();
+
+    const ac = new AbortController();
+    const started = Date.now();
+    const timer = setTimeout(() => ac.abort(), 300);
+    try {
+      const abortResult = await runWithRuntimeContext(
+        { sessionSource: "headless", workingDirectory: REPO_CWD },
+        () =>
+          bash({
+            command: "sleep 30",
+            signal: ac.signal,
+          }),
+      );
+      expect(abortResult.status).toBe("error");
+      expect(Date.now() - started).toBeLessThan(8000);
+    } finally {
+      clearTimeout(timer);
+    }
+  } finally {
+    bystander.kill("SIGKILL");
+  }
+});
+
+test.skipIf(process.platform !== "linux")(
+  "real-OS nested headless Bash inside outer memory-write bwrap creates a new PID namespace while preserving outer filesystem bounds",
+  async () => {
+    const availability = await requireOsSandboxBackend();
+    if (!availability || availability.backend !== "bwrap") return;
+
+    const { makeTempDir, cleanup } = createTempDirTracker(
+      "nested-pid-isolation-",
+    );
+    try {
+      const fx = createSandboxBoundaryFixture(makeTempDir, {
+        prefix: "nested-pid-fx-",
+      });
+      const probePath = join(fx.base, "nested-probe.ts");
+      const bashModuleUrl = pathToFileURL(
+        join(import.meta.dir, "bash.ts"),
+      ).href;
+      const runtimeContextUrl = pathToFileURL(
+        join(import.meta.dir, "..", "..", "runtime-context.ts"),
+      ).href;
+
+      writeFileSync(
+        probePath,
+        [
+          'import { readlinkSync } from "node:fs";',
+          `import { runWithRuntimeContext } from ${JSON.stringify(runtimeContextUrl)};`,
+          `import { bash } from ${JSON.stringify(bashModuleUrl)};`,
+          "const outerPidNs = readlinkSync('/proc/self/ns/pid');",
+          `const cmd = [`,
+          `  'echo "INNER_NS=$(readlink /proc/self/ns/pid)"',`,
+          `  'if cat ${JSON.stringify(fx.victimSecret)} 2>/dev/null; then echo VICTIM_READ_OK; else echo VICTIM_READ_BLOCKED; fi',`,
+          `  'if touch ${JSON.stringify(join(fx.workspaceRoot, "blocked.txt"))} 2>/dev/null; then echo WS_WRITE_OK; else echo WS_WRITE_BLOCKED; fi',`,
+          `  'if touch ${JSON.stringify(join(fx.selfMemory, "nested-ok.txt"))} 2>/dev/null; then echo MEM_WRITE_OK; else echo MEM_WRITE_BLOCKED; fi',`,
+          `].join('; ');`,
+          `const res = await runWithRuntimeContext({ sessionSource: "headless", workingDirectory: ${JSON.stringify(fx.workspaceRoot)} }, () => bash({ command: cmd }));`,
+          "console.log(JSON.stringify({ outerPidNs, status: res.status, output: res.content[0]?.text ?? '' }));",
+        ].join("\n"),
+      );
+
+      const spec = buildSandboxProfileSpec({
+        profile: "memory-write",
+        memoryRoots: [fx.selfMemory],
+        scratchDir: fx.scratchDir,
+        env: fx.env,
+        homeDir: fx.home,
+        enforcement: "fail-closed",
+      });
+      const wrapped = wrapLauncher(
+        [process.execPath, probePath],
+        spec,
+        availability,
+        { context: "nested-pid-test", chdir: fx.workspaceRoot },
+      );
+      if (!wrapped?.[0]) {
+        throw new Error("Expected wrapped launcher");
+      }
+
+      const result = spawnSync(wrapped[0], wrapped.slice(1), {
+        cwd: fx.workspaceRoot,
+        env: {
+          ...fx.env,
+          LETTA_SANDBOX: "bwrap",
+          LETTA_SANDBOX_SCRATCH_DIR: fx.scratchDir,
+          TMPDIR: fx.scratchDir,
+        },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      const parsed = JSON.parse(result.stdout.trim()) as {
+        outerPidNs: string;
+        status: string;
+        output: string;
+      };
+      expect(parsed.status).toBe("success");
+      const innerNsMatch = parsed.output.match(/INNER_NS=(\S+)/);
+      if (!innerNsMatch?.[1]) {
+        throw new Error(`Missing INNER_NS in output: ${parsed.output}`);
+      }
+      expect(innerNsMatch[1]).not.toBe(parsed.outerPidNs);
+      expect(parsed.output).toContain("VICTIM_READ_BLOCKED");
+      expect(parsed.output).toContain("WS_WRITE_BLOCKED");
+      expect(parsed.output).toContain("MEM_WRITE_OK");
+    } finally {
+      cleanup();
     }
   },
 );
