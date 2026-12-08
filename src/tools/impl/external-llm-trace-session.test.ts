@@ -277,3 +277,66 @@ test.each([200, 400, 413])(
   },
   15000,
 );
+
+test("uploads a Gemini delta referencing a base before an auxiliary row", async () => {
+  const previous = process.env.LETTA_CODE_TELEM;
+  process.env.LETTA_CODE_TELEM = "1";
+  const upstream = createServer(async (req, res) => {
+    for await (const _chunk of req) {
+    }
+    res.end("{}");
+  }).listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const address = upstream.address();
+  if (!address || typeof address === "string")
+    throw new Error("Missing address");
+  const uploaded: ExternalTraceRow[] = [];
+  const trace = await createTraceSession(
+    "antigravity",
+    context,
+    {},
+    `http://127.0.0.1:${address.port}`,
+    "session-test",
+    {
+      getConfig: async () => ({
+        baseUrl: "https://api.letta.com",
+        apiKey: "upload-credential",
+      }),
+      upload: async (rows) => {
+        uploaded.push(...rows);
+      },
+    },
+  );
+  const base = { role: "user", parts: [{ text: "a".repeat(1_100_000) }] };
+  const appended = { role: "model", parts: [{ text: "b".repeat(1_100_000) }] };
+  try {
+    if (!trace) throw new Error("Missing trace session");
+    for (const payload of [
+      { tools: [], contents: [base] },
+      { contents: [{ parts: [{ text: "Rate this." }] }] },
+      { tools: [], contents: [base, appended] },
+    ]) {
+      const response = await fetch(
+        `${trace.url}/v1beta/models/test:generateContent`,
+        { method: "POST", body: JSON.stringify(payload) },
+      );
+      await response.text();
+    }
+    await trace.close();
+    expect(uploaded.map((row) => row.capture_status)).toEqual([
+      "complete",
+      "complete",
+      "delta",
+    ]);
+    expect(JSON.parse(uploaded[2]?.request_json ?? "{}")).toMatchObject({
+      base_trace_id: uploaded[0]?.id,
+      prefix_items: 1,
+      contents: [appended],
+    });
+  } finally {
+    await trace?.close();
+    if (previous === undefined) delete process.env.LETTA_CODE_TELEM;
+    else process.env.LETTA_CODE_TELEM = previous;
+    upstream.close();
+  }
+});

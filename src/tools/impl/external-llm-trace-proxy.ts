@@ -87,7 +87,9 @@ export async function startTraceProxy(options: {
       : "input";
   const comparable = (item: unknown) =>
     options.harness === "claude_code" ? withoutCacheBreakpoints(item) : item;
-  let previous: { id: string; sessionId: string; items: unknown[] } | undefined;
+  let previous:
+    | { id: string; sessionId: string; items: unknown[]; primary: boolean }
+    | undefined;
   let activeCaptures = 0;
   const pending = new Set<Promise<void>>();
   const server = createServer((req, res) => {
@@ -212,10 +214,20 @@ export async function startTraceProxy(options: {
         : TRUNCATED_TRACE_JSON;
       const request = JSON.parse(requestJson) as Record<string, unknown> | null;
       const items = request?.[historyKey];
+      const primary =
+        gemini &&
+        (request?.systemInstruction !== undefined ||
+          request?.tools !== undefined);
+      const auxiliary =
+        gemini &&
+        !primary &&
+        previous?.sessionId === scope.worker_session_id &&
+        previous.primary;
       let requestTruncated = !requestBuffered || !tracePayloadFits(requestJson);
       let delta: { baseId: string; fallbackJson: string } | undefined;
       if (requestBuffered && requestTruncated) {
         if (
+          !auxiliary &&
           previous?.sessionId === scope.worker_session_id &&
           Array.isArray(items)
         ) {
@@ -250,14 +262,17 @@ export async function startTraceProxy(options: {
           if (requestTruncated) requestJson = compactTracePayload(requestJson);
         }
       }
-      previous =
-        Array.isArray(items) && (!requestTruncated || delta)
-          ? {
-              id,
-              sessionId: scope.worker_session_id,
-              items: items.map(comparable),
-            }
-          : undefined;
+      if (!auxiliary) {
+        previous =
+          Array.isArray(items) && (!requestTruncated || delta)
+            ? {
+                id,
+                sessionId: scope.worker_session_id,
+                items: items.map(comparable),
+                primary,
+              }
+            : undefined;
+      }
       const response = assembled.response;
       const usage = response.usage ?? {};
       const token = (value: unknown): number | null =>
