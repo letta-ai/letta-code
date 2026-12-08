@@ -6,6 +6,7 @@ import { SANDBOX_EXEC_PATH } from "./seatbelt";
 import type { SandboxBackend, SandboxEnforcement } from "./spec";
 
 const FS_SANDBOX_ENV_VAR = "LETTA_FS_SANDBOX";
+export const SHELL_PID_ISOLATION_ENV = "LETTA_SHELL_PID_ISOLATION";
 
 export interface SandboxAvailability {
   backend: SandboxBackend | null;
@@ -81,6 +82,13 @@ export function isFsSandboxEnabled(
   env: NodeJS.ProcessEnv = process.env,
 ): boolean {
   const value = env[FS_SANDBOX_ENV_VAR]?.trim().toLowerCase();
+  return value !== "0" && value !== "false";
+}
+
+export function isShellPidIsolationEnabled(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const value = env[SHELL_PID_ISOLATION_ENV]?.trim().toLowerCase();
   return value !== "0" && value !== "false";
 }
 
