@@ -647,6 +647,7 @@ export async function execRipgrep(
       rawLauncher,
       context.cwd,
       runtimeEnv,
+      { skipProcessIsolation: true },
     );
     options.signal?.throwIfAborted();
     const [executable, ...executableArgs] = sandboxed.launcher;

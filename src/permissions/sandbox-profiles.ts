@@ -58,7 +58,11 @@ type SandboxProfileInput =
       profile: "workspace";
       root: string;
       isolationRoot: string;
-    });
+    })
+  | {
+      profile: "process-only";
+      enforcement?: SandboxEnforcement;
+    };
 
 function nonEmptyPaths(paths: Array<string | null | undefined>): string[] {
   return paths.filter((value): value is string => Boolean(value?.trim()));
@@ -229,6 +233,23 @@ export function buildSandboxProfileSpec(
         process: { isolatePid: false, newSession: false },
       });
     }
+    case "process-only":
+      return buildSandboxSpec({
+        enforcement: input.enforcement ?? "best-effort",
+        filesystem: {
+          defaultWrite: "allow",
+          baseWritableRoots: [],
+          deniedRoots: [],
+          readonlyRoots: [],
+          writableRoots: [],
+          ensureWritableRoots: [],
+        },
+        process: {
+          isolatePid: true,
+          newSession: false,
+          dieWithParent: false,
+        },
+      });
   }
 }
 

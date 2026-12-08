@@ -28,6 +28,7 @@ export interface SandboxFilesystemSpec {
 export interface SandboxProcessSpec {
   isolatePid: boolean;
   newSession: boolean;
+  dieWithParent?: boolean;
 }
 
 export interface SandboxSpec {
@@ -48,6 +49,7 @@ interface BuildSandboxFilesystemOptions {
 interface BuildSandboxProcessOptions {
   isolatePid?: boolean;
   newSession?: boolean;
+  dieWithParent?: boolean;
 }
 
 interface BuildSandboxSpecOptions {
@@ -125,6 +127,9 @@ export function buildSandboxSpec(
     process: {
       isolatePid: processOptions.isolatePid ?? false,
       newSession: processOptions.newSession ?? false,
+      ...(processOptions.dieWithParent !== undefined
+        ? { dieWithParent: processOptions.dieWithParent }
+        : {}),
     },
   };
 }
