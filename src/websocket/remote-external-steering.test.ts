@@ -8,7 +8,9 @@ import {
   AppServerClient,
   type AppServerSocketConstructor,
 } from "@/app-server-client";
+import { LETTA_CLOUD_API_URL } from "@/auth/oauth";
 import { __testSetBackend, type AgentCreateBody } from "@/backend";
+import type { SubagentSpawn } from "@/backend/api/subagents";
 import { createAssistantMessageStream } from "@/backend/dev/headless-turn-executor";
 import { LocalBackend } from "@/backend/local";
 import { settingsManager } from "@/settings-manager";
@@ -130,6 +132,145 @@ input.on("line", (line) => {
   start();
 });
 `;
+
+test.skipIf(process.platform === "win32")(
+  "persists a remote launch's cloud options from the executing worker",
+  async () => {
+    home = await mkdtemp(join(tmpdir(), "remote-worker-persistence-"));
+    const binDir = join(home, "bin");
+    const fakePath = join(binDir, "claude");
+    await Bun.write(fakePath, fakeClaude);
+    await chmod(fakePath, 0o755);
+    setEnv("LETTA_CONFIG_DIR", join(home, "config"));
+    setEnv("LETTA_SCRATCHPAD", home);
+    setEnv("LETTA_DISABLE_MODS", "1");
+    setEnv("LETTA_DISABLE_CRON_SCHEDULER", "1");
+    setEnv("LETTA_LOCAL_BACKEND_EXPERIMENTAL", "0");
+    setEnv("LETTA_BASE_URL", LETTA_CLOUD_API_URL);
+    setEnv("LETTA_API_KEY", "test-api-key");
+    setEnv("FAKE_CLAUDE_LOG", join(home, "fake-claude.jsonl"));
+    setEnv("PATH", `${binDir}:${process.env.PATH ?? ""}`);
+    await settingsManager.reset();
+    await settingsManager.initialize();
+    const backend = new LocalBackend({
+      storageDir: join(home, "store"),
+      memfsEnabled: false,
+      executor: { execute: async () => createAssistantMessageStream() },
+    });
+    __testSetBackend(backend);
+    const parent = await backend.createAgent({
+      name: "Parent",
+      model: "anthropic/claude-sonnet-4-6",
+      system: "PARENT_PROMPT",
+    } as AgentCreateBody);
+    settingsManager.setMemfsEnabled(parent.id, false);
+    const conversation = await backend.createConversation({
+      agent_id: parent.id,
+    });
+    const created = Promise.withResolvers<SubagentSpawn>();
+    const fetch = spyOn(globalThis, "fetch").mockImplementation(
+      Object.assign(
+        async (
+          url: Parameters<typeof globalThis.fetch>[0],
+          init?: RequestInit,
+        ) => {
+          const path = new URL(String(url)).pathname;
+          if (path === "/v1/subagents" && init?.method === "POST") {
+            created.resolve(JSON.parse(String(init.body)));
+            return Response.json({ subagent_id: "persisted-worker" });
+          }
+          if (
+            path === "/v1/subagents/persisted-worker" &&
+            init?.method === "PATCH"
+          )
+            return Response.json({});
+          return Response.json({}, { status: 404 });
+        },
+        { preconnect: globalThis.fetch.preconnect },
+      ),
+    );
+    try {
+      server = await startAppServer({ listen: "ws://127.0.0.1:0" });
+      client = await new AppServerClient({
+        url: server.controlUrl,
+        WebSocket: WebSocket as unknown as AppServerSocketConstructor,
+      }).connect();
+      const runtime = { agent_id: parent.id, conversation_id: conversation.id };
+      expect(
+        (
+          await client.runtimeStart({
+            ...runtime,
+            cwd: home,
+            recover_approvals: false,
+          })
+        ).success,
+      ).toBe(true);
+
+      const serverUrl = server.controlUrl;
+      const commit = "a".repeat(40);
+      const launched = await launchRemoteExternalCodingAgent(
+        {
+          type: "claude-code",
+          computer: "cloud",
+          prompt: "Inspect the workspace",
+          description: "Remote worker with cloud options",
+          parentScope: { agentId: parent.id, conversationId: conversation.id },
+          cloudOptions: {
+            githubRepositories: [
+              { owner: "example", repo: "pinned", commit },
+              { owner: "example", repo: "unpinned" },
+            ],
+            sandboxSize: "large",
+          },
+        },
+        {
+          spawn: spawnBackgroundSubagentTask,
+          requestWorkerPersistence: true,
+          resolveComputer: async () => ({
+            connectionId: "local-test",
+            environment: {
+              id: "environment-e2e",
+              connectionId: "local-test",
+              deviceId: "device-e2e",
+              connectionName: "cloud",
+              organizationId: "organization-e2e",
+              podId: null,
+              connectedAt: null,
+              lastHeartbeat: null,
+              lastSeenAt: Date.now(),
+              firstSeenAt: Date.now(),
+              metadata: {
+                launch_subagent_notify_caller: true,
+                external_fork_context: true,
+                worker_persists_status: true,
+              },
+            },
+          }),
+          connect: async () => {
+            const connected = await new AppServerClient({
+              url: serverUrl,
+              WebSocket: WebSocket as unknown as AppServerSocketConstructor,
+            }).connect();
+            extraClients.add(connected);
+            return connected;
+          },
+        },
+      );
+      if (!launched.success) throw new Error(launched.error);
+      expect(await created.promise).toMatchObject({
+        parent_conversation_id: conversation.id,
+        repositories: [`example/pinned@${commit}`, "example/unpinned"],
+        sandbox_size: "large",
+      });
+    } finally {
+      const tasks = [...backgroundTasks.values()];
+      for (const task of tasks) task.abortController?.abort();
+      await Promise.all(tasks.map((task) => task.completion));
+      fetch.mockRestore();
+    }
+  },
+  15_000,
+);
 
 test.skipIf(process.platform === "win32")(
   "steers, resumes, stops, and scopes a remote external agent over a real websocket",

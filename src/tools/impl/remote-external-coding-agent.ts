@@ -59,6 +59,7 @@ import {
   RemoteFollowUpTimeoutError,
   sendRemoteFollowUpWithReconnect,
 } from "./remote-follow-up-retry";
+import { formatTaskCloudRepositories } from "./task-cloud-options";
 export const REMOTE_EXTERNAL_WORKER_STOPPED = Symbol(
   "remote external worker stopped",
 );
@@ -487,6 +488,7 @@ export async function launchRemoteExternalCodingAgent(
     );
   let follower = createFollower();
   follower.attach(client);
+  const { githubRepositories, sandboxSize } = params.cloudOptions ?? {};
   const launch = (requestId = `launch-subagent-${randomUUID()}`) =>
     client.launchSubagent({
       request_id: requestId,
@@ -511,15 +513,22 @@ export async function launchRemoteExternalCodingAgent(
         ...((type === "claude-code" ||
           type === "codex" ||
           type === "opencode") &&
-          params.cloudOptions?.githubRepositories?.length && {
-            cloud_skill_repositories:
-              params.cloudOptions.githubRepositories.map(({ repo }) => repo),
+          githubRepositories?.length && {
+            cloud_skill_repositories: githubRepositories.map(
+              ({ repo }) => repo,
+            ),
           }),
       },
       tool_call_id: toolCallId,
       notify: "caller",
       ...(requestWorkerPersistence && {
         worker_persists_status: true as const,
+        ...((githubRepositories?.length || sandboxSize) && {
+          cloud_persistence: {
+            repositories: formatTaskCloudRepositories(githubRepositories),
+            sandbox_size: sandboxSize,
+          },
+        }),
       }),
     });
   const requestId = `launch-subagent-${randomUUID()}`;

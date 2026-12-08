@@ -55,6 +55,45 @@ describe("launch_subagent protocol", () => {
   ])("rejects malformed or injected launch fields %j", (fields) => {
     expect(isLaunchSubagentCommand({ ...command, ...fields })).toBe(false);
   });
+
+  const workerLaunch = {
+    ...command,
+    notify: "caller",
+    worker_persists_status: true,
+  };
+
+  test.each([
+    { repositories: [`example/project@${"a".repeat(40)}`] },
+    { sandbox_size: "large" },
+  ])(
+    "accepts cloud persistence options on a worker-owned launch %j",
+    (cloud) => {
+      expect(
+        isLaunchSubagentCommand({ ...workerLaunch, cloud_persistence: cloud }),
+      ).toBe(true);
+    },
+  );
+
+  test.each([
+    null,
+    { repositories: ["example/project@main"] },
+    { repositories: ["example/.."] },
+    { sandbox_size: "small" },
+    { wait_for_clones: true },
+  ])("rejects malformed cloud persistence options %j", (cloud) => {
+    expect(
+      isLaunchSubagentCommand({ ...workerLaunch, cloud_persistence: cloud }),
+    ).toBe(false);
+  });
+
+  test("rejects cloud persistence options without worker-owned persistence", () => {
+    expect(
+      isLaunchSubagentCommand({
+        ...command,
+        cloud_persistence: { sandbox_size: "large" },
+      }),
+    ).toBe(false);
+  });
 });
 
 describe("subagent control protocol", () => {
