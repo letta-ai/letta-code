@@ -617,12 +617,11 @@ async function startSubagent(
     : prepared
       ? preparedConversationConfig()
       : allConfigs[configName];
-  if (!resolvedConfig) {
+  if (!resolvedConfig)
     return {
       success: false,
       error: `Invalid subagent_type "${configName}". Available subagent types: ${listSubagentTypes(Object.keys(allConfigs))}. Omit subagent_type for the default agent.`,
     };
-  }
   const config = { ...resolvedConfig };
   if (localAgent) config.dispatchWorker = true;
   else
