@@ -250,8 +250,8 @@ export async function watch_pr(
       ? createGitHubWorkflowRunFetcher()
       : createGitHubPullRequestSnapshotFetcher({
           allowInaccessibleFallback:
-            experimentManager.isEnabled("cloud_watch_pr") &&
-            isManagedCloudRuntime(),
+            !isManagedCloudRuntime() ||
+            experimentManager.isEnabled("cloud_watch_pr"),
         }));
   const runtimeContext = getRuntimeContext();
   const parentScope =

@@ -13,9 +13,9 @@ import {
   type AgentSandboxOptions,
   CloudSandboxAccessDeniedError,
   ComputerResolutionError,
-  type EnvironmentConnection,
   getEnvironmentConnection,
   isEnvironmentOnline,
+  type ResolvedSandboxEnvironment,
   WorkerSandboxExpiredError,
 } from "@/backend/api/environments";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
@@ -117,7 +117,10 @@ export interface RemoteExternalCodingAgentDeps {
     computer: string,
     parentScope: ParentScope,
     cloudOptions?: AgentSandboxOptions,
-  ) => Promise<{ connectionId: string; environment: EnvironmentConnection }>;
+  ) => Promise<{
+    connectionId: string;
+    environment: ResolvedSandboxEnvironment;
+  }>;
   connect?: (
     connectionId: string,
     parentScope: ParentScope,
@@ -378,7 +381,7 @@ export async function launchRemoteExternalCodingAgent(
     });
     return { success: false, error };
   };
-  let selected!: EnvironmentConnection;
+  let selected!: ResolvedSandboxEnvironment;
   let connectionId = "";
   let deviceId = "";
   let environmentId = "";
@@ -389,7 +392,7 @@ export async function launchRemoteExternalCodingAgent(
   const resolveComputer = deps.resolveComputer ?? resolveExternalWorkerComputer;
   function configureComputer(resolved: {
     connectionId: string;
-    environment: EnvironmentConnection;
+    environment: ResolvedSandboxEnvironment;
   }): string | undefined {
     if (resolved.environment.metadata?.launch_subagent_notify_caller !== true)
       return formatOutdatedComputerError(type, computer);
@@ -699,7 +702,7 @@ export interface RemoteExternalCodingAgentControl {
 export interface RemoteExternalCodingAgentControlDeps {
   resolveComputer?: (deviceId: string) => Promise<{
     connectionId: string;
-    environment: EnvironmentConnection;
+    environment: ResolvedSandboxEnvironment;
   }>;
   connect?: (
     connectionId: string,
