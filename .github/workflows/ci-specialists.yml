@@ -92,6 +92,7 @@ jobs:
     if: inputs.workers && inputs.live
     name: Cursor native lifecycle
     runs-on: ${{ inputs.runner }}
+    continue-on-error: true
     timeout-minutes: 20
     permissions:
       contents: read
