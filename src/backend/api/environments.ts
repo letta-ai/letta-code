@@ -24,6 +24,7 @@ export interface EnvironmentConnection {
   deviceId: string;
   listenerInstanceId?: string;
   connectionName: string;
+  status?: "online" | "paused" | "offline";
   organizationId: string;
   userId?: string;
   apiKeyOwner?: string;
