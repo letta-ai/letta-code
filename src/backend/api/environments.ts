@@ -19,7 +19,6 @@ export interface EnvironmentMetadata {
 }
 
 export interface EnvironmentConnection {
-  sandboxId?: string;
   id: string;
   connectionId: string | null;
   deviceId: string;
@@ -376,6 +375,10 @@ export async function resolveEnvironmentConnectionId(
   return { connectionId: environment.connectionId, environment };
 }
 
+export interface ResolvedSandboxEnvironment extends EnvironmentConnection {
+  sandboxId?: string;
+}
+
 export async function resolveAgentSandboxConnectionId(
   agentId: string,
   options: AgentSandboxOptions & {
@@ -385,7 +388,7 @@ export async function resolveAgentSandboxConnectionId(
     pollIntervalMs?: number;
     retryDelay?: (ms: number) => Promise<void>;
   } = {},
-): Promise<{ connectionId: string; environment: EnvironmentConnection }> {
+): Promise<{ connectionId: string; environment: ResolvedSandboxEnvironment }> {
   const timeoutMs = options.timeoutMs ?? 3 * 60_000;
   const pollIntervalMs = options.pollIntervalMs ?? 2_000;
   let deviceId: string;
