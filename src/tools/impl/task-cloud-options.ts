@@ -6,6 +6,15 @@ const repositoryPattern = new RegExp(
   HandoffSchema.properties.cloud.properties.repositories.items.pattern,
 );
 
+export function formatTaskCloudRepositories(
+  repositories: AgentSandboxOptions["githubRepositories"],
+): string[] | undefined {
+  return repositories?.map(
+    ({ owner, repo, commit }) =>
+      `${owner}/${repo}${commit ? `@${commit}` : ""}`,
+  );
+}
+
 export function parseTaskCloudOptions(
   computer: unknown,
   cloud: unknown,

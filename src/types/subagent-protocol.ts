@@ -53,6 +53,10 @@ export interface LaunchSubagentCommand {
   tool_call_id?: string;
   notify?: SubagentLaunchNotify;
   worker_persists_status?: true;
+  cloud_persistence?: {
+    repositories?: string[];
+    sandbox_size?: "regular" | "large" | "xlarge";
+  };
 }
 
 export type LaunchSubagentResponse = SubagentLaunchResult & {
