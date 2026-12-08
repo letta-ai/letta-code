@@ -26,7 +26,7 @@
         "opencode",
         "antigravity"
       ],
-      "description": "Choose a listed coding CLI installed on the selected computer."
+      "description": "Choose a listed harness installed on the selected computer."
     },
     "fork_context": {
       "type": "boolean",
