@@ -21,7 +21,9 @@ export async function handleLaunchSubagentCommand(
   parent: ConversationRuntime,
   connectionId?: string,
   launch = launchSubagent,
-  startupTimeoutMs = 25_000,
+  startupTimeoutMs = command.args.cloud_skill_repositories?.length
+    ? 325_000
+    : 25_000,
 ): Promise<LaunchSubagentResponse> {
   const response = {
     type: "launch_subagent_response" as const,
