@@ -19,6 +19,7 @@ import {
 } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
+import { forwardedSkillsRoot } from "@/utils/forwarded-skill-files";
 import { electronRunAsNodeEnv } from "@/utils/letta-cli-launcher";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
@@ -26,7 +27,6 @@ import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
 import { createCursorProgress } from "./cursor-progress";
 import type { CursorWorkerEvent, CursorWorkerStart } from "./cursor-worker";
 import { withCommandPolicyNotice } from "./external-command-policy";
-import { forwardedSkillsRoot } from "./external-skill-workspaces";
 import type { ExternalWorkerListeners } from "./external-tool-call";
 import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 

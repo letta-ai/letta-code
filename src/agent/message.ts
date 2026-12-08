@@ -404,6 +404,7 @@ export async function sendMessageStreamWithBackend(
           executionRuntimeContext.executionSettings?.agent_role === "subagent"
             ? executionRuntimeContext.executionSettings.parent_agent_id
             : undefined),
+        conversationId,
         workingDirectory:
           opts.workingDirectory ??
           executionRuntimeContext?.workingDirectory ??

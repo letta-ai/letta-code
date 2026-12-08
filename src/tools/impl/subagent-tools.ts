@@ -85,7 +85,12 @@ export function parseHandoffArgs(
   const { task, fork_context = shouldForkTaskContext(args), ...current } = args;
   const invalid = invalidArgument(current, HandoffSchema.properties);
   if (invalid) return { error: `Unsupported Handoff argument: ${invalid}` };
-  const { missing_context = task, start_fresh, skills, ...rest } = current;
+  const {
+    missing_context = task,
+    start_fresh,
+    skills: _skills,
+    ...rest
+  } = current;
   if (start_fresh !== undefined && typeof start_fresh !== "boolean") {
     return { error: "start_fresh must be a boolean" };
   }
@@ -127,17 +132,13 @@ export async function handoff(args: HandoffArgs) {
   const { harness } = launch.args;
   let forwardedSkills: Awaited<ReturnType<typeof collectForwardedSkills>>;
   if (args.skills !== undefined) {
-    if (harness === "letta")
-      return formatTaskLaunch({
-        success: false,
-        error: "skills is not available with the letta harness",
-      });
     try {
       forwardedSkills = await collectForwardedSkills(
         args.skills,
         resolveEffectiveAgentId(
           args.parentScope?.agentId ?? getCurrentAgentId(),
         ),
+        harness === "letta",
       );
     } catch (error) {
       return formatTaskLaunch({
@@ -147,7 +148,7 @@ export async function handoff(args: HandoffArgs) {
     }
   }
   return formatTaskLaunch(
-    await launchSubagent({ ...launch.args, harness, forwardedSkills }, undefined, {
+    await launchSubagent({ ...launch.args, forwardedSkills }, undefined, {
       handoff: true,
     }),
   );

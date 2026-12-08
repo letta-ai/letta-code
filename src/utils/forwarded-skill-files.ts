@@ -1,3 +1,7 @@
+import { randomUUID } from "node:crypto";
+import { mkdir, rm, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
+import { resolveGlobalConfigDir } from "./settings-path";
 import { isRecord } from "./type-guards";
 
 export interface ForwardedSkillFile {
@@ -6,6 +10,7 @@ export interface ForwardedSkillFile {
   executable?: true;
 }
 
+export const SUBAGENT_FORWARDED_SKILLS_ENV = "LETTA_SUBAGENT_FORWARDED_SKILLS";
 export const MAX_FORWARDED_SKILL_BYTES = 3 * 1024 * 1024;
 export const MAX_FORWARDED_SKILL_FILES = 512;
 
@@ -65,4 +70,46 @@ export function isForwardedSkillFiles(
     seen.add(path);
   }
   return true;
+}
+
+export function forwardedSkillsRoot(id: string): string {
+  return join(resolveGlobalConfigDir(), "native-session-skills", id);
+}
+
+export async function stageForwardedSkills(
+  files: ForwardedSkillFile[] | undefined,
+  directory?: string,
+) {
+  if (!files?.length) return undefined;
+  if (!isForwardedSkillFiles(files))
+    throw new Error("Invalid forwarded skill files");
+
+  const id = randomUUID();
+  const root = directory ? join(directory, id) : forwardedSkillsRoot(id);
+  await mkdir(dirname(root), { recursive: true, mode: 0o700 });
+  await mkdir(root, { mode: 0o700 });
+  const cleanup = () => rm(root, { recursive: true, force: true });
+  try {
+    for (const file of files) {
+      const path = join(root, file.path);
+      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
+      await writeFile(path, Buffer.from(file.data, "base64"), {
+        flag: "wx",
+        mode: file.executable ? 0o700 : 0o600,
+      });
+    }
+  } catch (error) {
+    await cleanup();
+    throw error;
+  }
+  let retained = false;
+  return {
+    id,
+    retain: () => {
+      retained = true;
+    },
+    async [Symbol.asyncDispose]() {
+      if (!retained) await cleanup();
+    },
+  };
 }
