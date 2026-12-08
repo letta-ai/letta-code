@@ -65,3 +65,46 @@ test("malformed block indexes cannot create huge sparse capture arrays", () => {
   expect(result.complete).toBe(false);
   expect(result.response.content?.length ?? 0).toBeLessThan(10);
 });
+
+test("assembles Gemini text chunks without crossing thought, tool, or signature boundaries", () => {
+  const toolCall = { functionCall: { name: "lookup", args: {} } };
+  const signedThought = {
+    text: "Signed thought.",
+    thought: true,
+    thoughtSignature: "signature",
+  };
+  const parts = [
+    { text: "Use" },
+    { text: " " },
+    { text: "`letta" },
+    { text: "-code`", thought: false },
+    { text: "Think", thought: true },
+    { text: " first.", thought: true },
+    signedThought,
+    { text: "Before tool." },
+    toolCall,
+    { text: "After tool." },
+  ];
+  const events = parts.map((part, index) => ({
+    candidates: [
+      {
+        content: { role: "model", parts: [part] },
+        ...(index === parts.length - 1 ? { finishReason: "STOP" } : {}),
+      },
+    ],
+  }));
+  const stream = events
+    .map((event) => `data: ${JSON.stringify(event)}\n\n`)
+    .join("");
+  const result = assembleTraceResponse(stream, true, true);
+  expect(result.complete).toBe(true);
+  expect(result.events).toEqual(events);
+  expect(result.response.candidates[0].content.parts).toEqual([
+    { text: "Use `letta-code`" },
+    { text: "Think first.", thought: true },
+    signedThought,
+    { text: "Before tool." },
+    toolCall,
+    { text: "After tool." },
+  ]);
+});
