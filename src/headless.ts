@@ -18,6 +18,10 @@ import {
   createHeadlessInterrupt,
   waitForTerminationOutput,
 } from "@/headless-interrupt";
+import {
+  contentToTaskNotificationText,
+  toBidirectionalQueuedInput,
+} from "@/headless-message-content";
 import { buildHeadlessSenderReminder } from "@/headless-message-sender";
 import { createHeadlessResponseState } from "@/headless-response-state";
 import { createHeadlessRunLimits } from "@/headless-run-limits";
@@ -32,6 +36,12 @@ import {
   trackEndTurnNoAssistant,
 } from "@/telemetry/error-reporting";
 import { extractTelemetryInputText } from "@/telemetry/input";
+import {
+  agentFileContent,
+  SUBAGENT_FILE_PATHS_ENV,
+  stageAgentFiles,
+  validateAgentFiles,
+} from "@/tools/impl/agent-files";
 import { installHeadlessStdoutGuard } from "@/utils/headless-stdout-guard";
 import {
   type QueuedMessage,
@@ -313,38 +323,6 @@ function shouldTrackTelemetryForQueuedMessage(
   return queuedKind !== "task_notification";
 }
 
-function contentToTaskNotificationText(
-  content: MessageCreate["content"],
-): string {
-  if (typeof content === "string") {
-    return content;
-  }
-
-  return content
-    .flatMap((part) =>
-      part.type === "text" && typeof part.text === "string" ? [part.text] : [],
-    )
-    .join("");
-}
-
-function toBidirectionalQueuedInput(
-  content: MessageCreate["content"],
-  queuedKind?: QueuedMessage["kind"],
-): BidirectionalQueuedInput {
-  if (queuedKind === "task_notification") {
-    return {
-      kind: "task_notification",
-      text: contentToTaskNotificationText(content),
-      content,
-    };
-  }
-
-  return {
-    kind: "user",
-    content,
-  };
-}
-
 export type InterruptAction = "abort-active" | "latch" | "noop";
 
 export function decideInterruptAction(state: {
@@ -589,6 +567,8 @@ export async function handleHeadlessCommand(
     ? values.toolset
     : undefined;
   const isAgentLaunch = consumeSubagentLaunch(process.env);
+  const attachmentPaths = process.env[SUBAGENT_FILE_PATHS_ENV];
+  delete process.env[SUBAGENT_FILE_PATHS_ENV];
   const senderReminder = buildHeadlessSenderReminder(
     isAgentLaunch,
     values["from-agent"],
@@ -1733,6 +1713,9 @@ export async function handleHeadlessCommand(
     pushPart(content);
   }
   pushPart(prompt);
+  const files = await validateAgentFiles(
+    attachmentPaths ? JSON.parse(attachmentPaths) : undefined,
+  );
 
   telemetry.trackUserInput(prompt, "user", reportModel ?? "unknown");
   if (usesRemoteEnvironment) {
@@ -1752,6 +1735,19 @@ export async function handleHeadlessCommand(
         outputFormat,
       );
     const { connectionId, responseEnvironment } = target;
+    const actingUserId = resolveActingUserId();
+    const remoteFiles =
+      files.length > 0 && responseEnvironment.source !== "same-environment";
+    const staged =
+      remoteFiles && connectionId !== inheritedListenerConnectionId
+        ? await stageAgentFiles(files, {
+            agentId: publicAgentId ?? parentAgentId ?? undefined,
+            conversationId,
+            computer: connectionId,
+            sandboxId: target.sandboxId,
+            actingUserId,
+          })
+        : undefined;
     const launchParams: Parameters<typeof launchListenerConversation>[0] = {
       noWait: isAgentLaunch || Boolean(values["no-wait"]),
       clientMessageId: values["client-message-id"],
@@ -1760,9 +1756,12 @@ export async function handleHeadlessCommand(
       scope: {
         agent_id: publicAgentId,
         conversation_id: conversationId,
-        acting_user_id: resolveActingUserId(),
+        acting_user_id: actingUserId,
       },
-      content: contentParts,
+      content: await agentFileContent(contentParts, staged?.files ?? files),
+      deviceId:
+        staged?.deviceId ??
+        (remoteFiles ? responseEnvironment.device_id : undefined),
       backend,
       onMessage:
         outputFormat === "stream-json"
@@ -1866,7 +1865,7 @@ export async function handleHeadlessCommand(
   let currentInput: Array<MessageCreate | ApprovalCreate> = [
     {
       role: "user",
-      content: contentParts,
+      content: await agentFileContent(contentParts, files),
       otid: randomUUID(),
     },
   ];
