@@ -130,7 +130,7 @@ export async function handoff(args: HandoffArgs) {
     if (harness === "letta")
       return formatTaskLaunch({
         success: false,
-        error: "skills requires an external harness",
+        error: "skills is not available with the letta harness",
       });
     try {
       forwardedSkills = await collectForwardedSkills(
