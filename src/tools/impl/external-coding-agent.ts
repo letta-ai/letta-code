@@ -38,8 +38,9 @@ import {
 } from "@/tools/secret-substitution";
 import type { SubagentStartupErrorCode } from "@/types/subagent-protocol";
 import { debugLog } from "@/utils/debug";
-import type { Base64ImageContentPart } from "@/utils/message-image-normalization";
 import type { ForwardedSkillFile } from "@/utils/forwarded-skill-files";
+import { stageForwardedSkills } from "@/utils/forwarded-skill-files";
+import type { Base64ImageContentPart } from "@/utils/message-image-normalization";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 import { SYSTEMD_MISSING_EXECUTABLE_PATTERN } from "@/utils/systemd-workload-scope";
@@ -58,7 +59,6 @@ import {
   type ExternalWorkerListeners,
   modelOutputListeners,
 } from "./external-tool-call";
-import { stageForwardedSkills } from "./forwarded-skills";
 import {
   captureNativeSession,
   type NativeSessionCaptureReservation,

@@ -12,13 +12,13 @@ import {
   getRuntimeContext,
 } from "@/runtime-context";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
+import { forwardedSkillsRoot } from "@/utils/forwarded-skill-files";
 import { electronRunAsNodeEnv } from "@/utils/letta-cli-launcher";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
 import type { CursorWorkerEvent, CursorWorkerStart } from "./cursor-worker";
 import { withCommandPolicyNotice } from "./external-command-policy";
-import { forwardedSkillsRoot } from "./external-skill-workspaces";
 import {
   type ExternalToolCallListener,
   type ExternalWorkerListeners,
