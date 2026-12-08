@@ -9,12 +9,11 @@ import { getVersion } from "@/version.ts";
 
 type EnvironmentsSubcommandDeps = {
   initializeSettings?: () => Promise<void>;
+  getDeviceId?: () => string;
   listEnvironments?: typeof listEnvironments;
 };
 
-type EnvironmentWithOnlineStatus = EnvironmentConnection & {
-  isOnline: boolean;
-};
+type EnvironmentStatus = NonNullable<EnvironmentConnection["status"]>;
 
 function printUsage(): void {
   console.log(
@@ -32,10 +31,11 @@ Legacy aliases:
 List options:
   --limit <n>       Max results (default: 50)
   --after <id>      The id of the last record from the previous page
-  --online-only     Only include computers with a fresh active connection
+  --online-only     Only include online computers
 
 Notes:
   - Output is JSON only.
+  - By default, list includes online and paused computers.
   - Pass nextCursor to --after to advance, including with --online-only.
   - Uses CLI auth; override with LETTA_API_KEY/LETTA_BASE_URL if needed.
   - Use letta computers current to get this computer's stable deviceId.
@@ -54,53 +54,51 @@ function parseLimit(value: unknown, fallback: number): number {
   return Number.isNaN(parsed) ? fallback : parsed;
 }
 
-function isOnline(environment: EnvironmentConnection): boolean {
-  return (
-    typeof environment.connectionId === "string" &&
-    environment.connectionId.length > 0 &&
+function getEnvironmentStatus(
+  environment: EnvironmentConnection,
+): EnvironmentStatus {
+  if (environment.status !== undefined) return environment.status;
+
+  return environment.connectionId &&
     typeof environment.lastHeartbeat === "number" &&
     Date.now() - environment.lastHeartbeat < 120_000
-  );
+    ? "online"
+    : "offline";
 }
 
 function formatEnvironmentForCli(
-  environment: EnvironmentWithOnlineStatus,
-  options: { onlineOnly: boolean; currentConnectionId?: string | null },
+  environment: EnvironmentConnection,
+  status: "online" | "paused",
+  options: {
+    includeOnlineStatus?: boolean;
+    currentConnectionId?: string | null;
+  },
 ) {
-  const formatted = {
+  return {
     id: environment.id,
     deviceId: environment.deviceId,
     connectionName: environment.connectionName,
     connectionId: environment.connectionId ?? null,
+    status,
     lettaCodeVersion: environment.metadata?.lettaCodeVersion ?? null,
+    ...(options.includeOnlineStatus ? { isOnline: status === "online" } : {}),
     ...(environment.connectionId &&
     environment.connectionId === options.currentConnectionId
       ? { isCurrent: true }
       : {}),
-  };
-  if (options.onlineOnly) {
-    return formatted;
-  }
-  return {
-    ...formatted,
-    isOnline: environment.isOnline,
   };
 }
 
 function findCurrentEnvironment(
   environments: EnvironmentConnection[],
   options: { deviceId: string; savedName?: string; currentVersion: string },
-): EnvironmentWithOnlineStatus | null {
+): EnvironmentConnection | null {
   return (
     environments
-      .map((environment) => ({
-        ...environment,
-        isOnline: isOnline(environment),
-      }))
       .filter(
         (environment) =>
           environment.deviceId === options.deviceId &&
-          environment.isOnline &&
+          getEnvironmentStatus(environment) === "online" &&
           environment.connectionId,
       )
       .sort(
@@ -112,7 +110,7 @@ function findCurrentEnvironment(
 }
 
 function scoreCurrentEnvironment(
-  environment: EnvironmentWithOnlineStatus,
+  environment: EnvironmentConnection,
   options: { savedName?: string; currentVersion: string },
 ): number {
   let score = 0;
@@ -169,7 +167,7 @@ export async function runEnvironmentsSubcommand(
 
   await (deps.initializeSettings ?? (() => settingsManager.initialize()))();
   const list = deps.listEnvironments ?? listEnvironments;
-  const deviceId = getRuntimeEnvironmentDeviceId();
+  const deviceId = (deps.getDeviceId ?? getRuntimeEnvironmentDeviceId)();
   const savedName = settingsManager.getListenerEnvName();
   const currentVersion = getVersion();
   if (action === "current") {
@@ -188,8 +186,7 @@ export async function runEnvironmentsSubcommand(
 
     console.log(
       JSON.stringify(
-        formatEnvironmentForCli(current, {
-          onlineOnly: true,
+        formatEnvironmentForCli(current, "online", {
           currentConnectionId: current.connectionId,
         }),
         null,
@@ -214,15 +211,19 @@ export async function runEnvironmentsSubcommand(
   const currentConnectionId = current?.connectionId ?? null;
 
   const connections = result.connections
-    .map((environment) => ({
-      ...environment,
-      isOnline: isOnline(environment),
-    }))
-    .filter((environment) => !onlineOnly || environment.isOnline)
-    .slice(0, limit)
-    .map((environment) =>
-      formatEnvironmentForCli(environment, { onlineOnly, currentConnectionId }),
-    );
+    .flatMap((environment) => {
+      const status = getEnvironmentStatus(environment);
+      if (status === "online" || (status === "paused" && !onlineOnly)) {
+        return [
+          formatEnvironmentForCli(environment, status, {
+            includeOnlineStatus: true,
+            currentConnectionId,
+          }),
+        ];
+      }
+      return [];
+    })
+    .slice(0, limit);
 
   console.log(
     JSON.stringify(
