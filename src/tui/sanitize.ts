@@ -16,3 +16,17 @@ export function sanitizeLine(value: unknown): string {
     .replace(/\s*\n\s*/g, " ")
     .trim();
 }
+
+const ESC = String.fromCharCode(27);
+const SGR = new RegExp(`(${ESC}\\[[0-9;:]*m)`, "g");
+
+export function sanitizeStatusline(line: string): string {
+  const parts = line.split(SGR);
+  if (parts.length === 1) return sanitizeText(line).replaceAll("\n", " ");
+  const safe = parts
+    .map((part, index) =>
+      index % 2 ? part : sanitizeText(part).replaceAll("\n", " "),
+    )
+    .join("");
+  return `${safe}${ESC}[0m`;
+}

@@ -24,6 +24,7 @@ import {
 } from "@/cli/app/history-tool-messages";
 import { queuedDraft } from "@/cli/app/queued-draft";
 import { sessionConversations } from "@/cli/app/session-conversations";
+import { manageSessionHooks } from "@/cli/app/session-hooks";
 import {
   listSessionMemory,
   readSessionMemoryFile,
@@ -41,13 +42,12 @@ import {
   type ProviderChange,
   runServerCommand,
   runSessionCommand,
-  type SessionCommandHost,
 } from "@/cli/app/session-slash-commands";
+import { SessionStatusline } from "@/cli/app/session-statusline";
 import { sessionSubagents } from "@/cli/app/session-subagents";
 import {
   isSessionSkillCommand,
   normalizeSessionCommand,
-  projectAvailableSkills,
   renameTerminalTarget,
   resolveResumeTarget,
   targetPickerKind,
@@ -58,7 +58,11 @@ import {
   streamActivity,
   TerminalRowLifecycle,
 } from "@/cli/app/terminal-row-lifecycle";
-import type { Approval, Skill, Snapshot } from "@/cli/app/terminal-snapshot";
+import type {
+  Approval,
+  SessionCommandHost,
+  Snapshot,
+} from "@/cli/app/terminal-snapshot";
 import { createSubagentGroupItem } from "@/cli/helpers/subagent-aggregation";
 import type { PermissionMode } from "@/permissions/mode";
 import type {
@@ -66,6 +70,7 @@ import type {
   PickerPageResponse,
 } from "@/types/agent-picker";
 import type { CommandSearchResult } from "@/types/protocol_v2";
+import type { HookChange } from "@/types/terminal-customizations";
 import { isRecord } from "@/utils/type-guards";
 import { listPickerAgents } from "./session-agent-picker";
 
@@ -89,6 +94,20 @@ export class TerminalSession {
   private modelCatalog?: SessionModelCatalog;
   private modelUpdate?: LettaCodeSession;
   private turnTokens?: number;
+  private interruptRequest?: object;
+  private readonly statusline = new SessionStatusline(
+    () => {
+      const commands = this.state.device?.raw?.supported_commands;
+      if (
+        this.state.status === "online" &&
+        Array.isArray(commands) &&
+        commands.includes("statusline")
+      )
+        return this.session;
+      return undefined;
+    },
+    (statuslinePanels) => this.update({ statuslinePanels }),
+  );
   private state: Snapshot = {
     rows: [],
     notices: [],
@@ -230,6 +249,7 @@ export class TerminalSession {
               ? { turnActive: true, turnBytes: 0 }
               : {}),
           });
+        this.statusline.refresh();
       };
       this.unsubscribeDevice = session.onDeviceStatus(receiveDevice);
       if (this.initialPermissionMode) {
@@ -259,6 +279,7 @@ export class TerminalSession {
         model: ready.model ?? undefined,
         agentId: ready.agentId,
       });
+      this.statusline.refresh();
       void session.recoverPendingApprovals().catch((error) => {
         if (session === this.session) this.fail(error);
       });
@@ -270,17 +291,7 @@ export class TerminalSession {
           if (message.type === "queue_update")
             this.update({ queue: message.queue });
           else if (message.type === "loop_status") {
-            if (
-              message.status === "WAITING_ON_INPUT" &&
-              this.state.activity === "Interrupt requested"
-            )
-              this.update({
-                turnActive: false,
-                activity: undefined,
-                turnBytes: 0,
-              });
-            else if (message.activeRunIds.length)
-              this.update({ turnActive: true });
+            if (message.activeRunIds.length) this.update({ turnActive: true });
           } else if (
             message.type === "stream_event" &&
             message.event.message_type === "usage_statistics" &&
@@ -290,6 +301,7 @@ export class TerminalSession {
               (this.turnTokens ?? 0) + message.event.total_tokens;
           else if (message.type === "error") this.fail(message.message);
           else if (message.type === "result") {
+            this.interruptRequest = undefined;
             this.project(this.transcript.rows(), true);
             const interrupted =
               message.stopReason === "interrupted" ||
@@ -437,6 +449,15 @@ export class TerminalSession {
       switchTarget: (target) => this.switchTarget(target),
       refreshModels: () => void this.modelCatalog?.load(true).catch(() => {}),
     };
+  }
+
+  async changeHooks(change: HookChange) {
+    if (this.session)
+      await manageSessionHooks(this.commandHost(this.session), change);
+  }
+
+  setStatuslineWidth(width?: number) {
+    this.statusline.resize(width === undefined ? width : Math.min(width, 1000));
   }
 
   async changeProvider(change: ProviderChange) {
@@ -645,7 +666,7 @@ export class TerminalSession {
         ? { type: "skill_disable", name: skill.name }
         : { type: "skill_enable", skill_path: skill.path };
       const result = await session.sendCommand(command, {
-        responseType: command.type + "_response",
+        responseType: `${command.type}_response`,
       });
       if (session !== this.session || !this.state.skills) return;
       if (!result.success) throw new Error(String(result.error));
@@ -728,43 +749,6 @@ export class TerminalSession {
       const status = terminalStatusCommand(text, this.state);
       if (status)
         return this.update({ commandOutput: status, error: undefined });
-      if (text === "/skills") {
-        const status = await session.getDeviceStatus();
-        if (session !== this.session) return;
-        if (
-          Array.isArray(status.raw?.supported_commands) &&
-          !status.raw.supported_commands.includes("skills")
-        ) {
-          this.update({
-            skills: projectAvailableSkills(
-              status.raw.current_available_skills,
-              this.state.skills,
-            ),
-          });
-          return;
-        }
-        const result = await session.sendCommand(
-          {
-            type: "execute_command",
-            command_id: "skills",
-            runtime: {
-              agent_id: session.agentId,
-              conversation_id: session.conversationId,
-            },
-          },
-          { responseType: "execute_command_response" },
-        );
-        if (session !== this.session) return;
-        if (!result.success) throw new Error(String(result.output));
-        const entries: Skill[] = JSON.parse(String(result.output));
-        const retained =
-          this.state.skills?.filter(
-            (old) =>
-              !old.enabled && !entries.some((skill) => skill.path === old.path),
-          ) ?? [];
-        this.update({ skills: [...entries, ...retained], error: undefined });
-        return;
-      }
       const [, id, args] =
         /^\/([a-z][\w-]*)(?:\s+([\s\S]*))?$/i.exec(text) ?? [];
       if (id === "rename") {
@@ -948,20 +932,31 @@ export class TerminalSession {
     const session = this.session;
     if (!session) return;
     const activity = this.state.activity;
+    const request = {};
+    this.interruptRequest = request;
     this.update({ activity: "Interrupt requested" });
+    const current = () =>
+      this.session === session && this.interruptRequest === request;
+    const pending = () =>
+      current() && this.state.activity === "Interrupt requested";
     try {
       await session.abort();
+      if (pending())
+        this.update({ turnActive: false, activity: undefined, turnBytes: 0 });
     } catch (error) {
-      if (this.session !== session) return;
-      if (this.state.activity === "Interrupt requested")
-        this.update({ activity });
+      if (!current()) return;
+      if (pending()) this.update({ activity });
       this.fail(error);
+    } finally {
+      if (current()) this.interruptRequest = undefined;
     }
   }
 
   close(keepPicker = false) {
     const session = this.session;
     this.session = undefined;
+    this.statusline.refresh();
+    this.interruptRequest = undefined;
     this.modelCatalog = undefined;
     this.turnTokens = undefined;
     for (const approval of this.state.approvals)
@@ -981,6 +976,7 @@ export class TerminalSession {
       device: undefined,
       memory: undefined,
       dialog: undefined,
+      statuslinePanels: undefined,
       approvals: [],
       pausedQueueIds: undefined,
       queue: [],

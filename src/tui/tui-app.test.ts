@@ -316,12 +316,14 @@ test("an unsupported command keeps the draft and is not sent", async () => {
   const ui = mount(80, 24, {
     device: { ...DEVICE, raw: { supported_commands: ["init", "compact"] } },
   });
-  ui.type("/mods foo");
+  ui.type("/not-registered foo");
   ui.terminal.send("\r");
   await Bun.sleep(0);
   expect(ui.session.sent).toEqual([]);
-  expect(ui.app.editor.getText()).toBe("/mods foo");
-  expect((await ui.screen()).at(-1)).toContain("/mods is not available");
+  expect(ui.app.editor.getText()).toBe("/not-registered foo");
+  expect((await ui.screen()).at(-1)).toContain(
+    "/not-registered is not available",
+  );
 });
 
 test("footer only reports context usage when both counts are available", async () => {

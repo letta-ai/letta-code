@@ -75,6 +75,10 @@ export class FakeTuiSession implements TuiSession {
     this.calls.push("close");
   }
 
+  async changeHooks() {}
+
+  setStatuslineWidth() {}
+
   async send(text: string) {
     this.sent.push(text);
     if (this.sendError) this.update({ error: this.sendError });

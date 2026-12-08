@@ -45,7 +45,7 @@ import { settingsManager } from "@/settings-manager";
 import { ComposerEditor } from "@/tui/composer";
 import { DIALOGS } from "@/tui/dialogs";
 import { createKeyRouter, EXIT_ARM_MS } from "@/tui/key-router";
-import { sanitizeLine } from "@/tui/sanitize";
+import { sanitizeLine, sanitizeStatusline } from "@/tui/sanitize";
 import type {
   DialogHost,
   HostedDialog,
@@ -187,8 +187,16 @@ export class TuiApp {
     };
     const queue = lines(() => this.queueLines());
     const footer = lines((width) => this.footerLines(width));
+    const above = lines(() => {
+      if (this.slot !== this.editor) return [];
+      const panels = this.session.snapshot().statuslinePanels;
+      return [...(panels?.above ?? []), ...(panels?.product ?? [])].map(
+        sanitizeStatusline,
+      );
+    });
     const dock = new VStack([
       { component: queue, shrink: 99, minSize: 0, maxSize: 3 },
+      { component: above, shrink: 1, minSize: 0 },
       { component: slot, shrink: 0, minSize: 3 },
       { component: footer, shrink: 1, minSize: 0 },
     ]);
@@ -281,6 +289,7 @@ export class TuiApp {
 
   private footerLines(width: number): string[] {
     const state = this.session.snapshot();
+    this.session.setStatuslineWidth(Math.max(1, width));
     const { device, status, tokens } = state;
     const git = device?.raw?.git_context as { branch?: string } | undefined;
     const effort = sessionDisplayEffort(state);
@@ -325,7 +334,14 @@ export class TuiApp {
       provider,
     );
     footer.setAutoCompactEnabled(false);
-    return footer.render(width);
+    const rendered = footer.render(width);
+    const panels =
+      this.slot === this.editor ? state.statuslinePanels : undefined;
+    if (panels?.primary.length)
+      rendered.splice(1, 1, ...panels.primary.map(sanitizeStatusline));
+    if (panels?.below.length)
+      rendered.push(...panels.below.map(sanitizeStatusline));
+    return rendered;
   }
 
   private cyclePermissionMode(): void {
@@ -388,6 +404,7 @@ export class TuiApp {
     if (!this.running) return;
     this.running = false;
     this.unsubscribe?.();
+    this.session.setStatuslineWidth();
     this.stopShimmer?.();
     this.stopShimmer = undefined;
     this.shimmerPhase = undefined;

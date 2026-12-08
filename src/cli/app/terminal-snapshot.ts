@@ -2,6 +2,7 @@ import type {
   CanUseToolContext,
   CanUseToolResponse,
   LettaCodeModelEntry,
+  LettaCodeSession,
   SDKQueueItem,
   SessionDeviceStatus,
   TranscriptRow,
@@ -15,6 +16,11 @@ import type {
   ConnectProviderEntry,
   MemoryFileEntry,
 } from "@/types/protocol_v2";
+import type {
+  HookSettingsView,
+  StatuslinePanels,
+} from "@/types/terminal-customizations";
+
 export type Approval = {
   name: string;
   input: Record<string, unknown>;
@@ -36,6 +42,13 @@ export type WireMessage<T> = { [K in keyof T]: T[K] };
 export type SessionDialog =
   | { kind: "toolset" }
   | { kind: "feedback" }
+  | {
+      kind: "hooks";
+      event?: HookSettingsView["events"][number]["event"];
+      settings?: HookSettingsView;
+      busy?: boolean;
+      error?: string;
+    }
   | {
       kind: "search";
       query: string;
@@ -103,5 +116,15 @@ export type Snapshot = {
     entries: MemoryFileEntry[];
   };
   activity?: string;
+  statuslinePanels?: StatuslinePanels;
   dialog?: SessionDialog;
+};
+
+export type SessionCommandHost = {
+  session: LettaCodeSession;
+  live: () => boolean;
+  state: () => Snapshot;
+  update: (patch: Partial<Snapshot>) => void;
+  switchTarget: (target: string) => void;
+  refreshModels: () => void;
 };

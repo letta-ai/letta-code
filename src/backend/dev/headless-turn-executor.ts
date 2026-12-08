@@ -1,3 +1,4 @@
+import { readFile } from "node:fs/promises";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import type {
@@ -106,6 +107,42 @@ export class DeterministicReflectionExecutor implements HeadlessTurnExecutor {
 
   async execute(input: HeadlessTurnExecutorInput) {
     if (hasApprovalResults(input.body)) {
+      const transcriptPath = process.env.TRANSCRIPT_PATH;
+      if (
+        transcriptPath &&
+        JSON.stringify(input.history).includes(
+          "auto_transcript_reflection_candidates",
+        )
+      ) {
+        const { candidates } = JSON.parse(
+          await readFile(transcriptPath, "utf8"),
+        ) as {
+          candidates: Array<{
+            conversation_id: string;
+            has_unreflected_content: boolean;
+          }>;
+        };
+        const selected = candidates.find(
+          (candidate) => candidate.has_unreflected_content,
+        );
+        return createAssistantMessageStream({
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                selected_conversations: selected
+                  ? [
+                      {
+                        conversation_id: selected.conversation_id,
+                        reason: "Unreflected transcript content",
+                      },
+                    ]
+                  : [],
+              }),
+            },
+          ],
+        });
+      }
       return createAssistantMessageStream({
         content: [{ type: "text", text: "reflection transcript inspected" }],
       });

@@ -226,7 +226,7 @@ test("a failed interrupt can be retried without dropping queued messages", async
   await store.interrupt();
   expect(store.snapshot().error).toBe("Cancel failed");
   await store.interrupt();
-  expect(store.snapshot().activity).toBe("Interrupt requested");
+  expect(store.snapshot().activity).toBeUndefined();
   expect(store.snapshot().queue.map((item) => item.id)).toEqual(["next"]);
   store.close();
   await reading;
@@ -848,4 +848,54 @@ test("a later resume picker survives conversation creation and reconnect", async
   expect(store.snapshot().status).toBe("online");
   expect(store.snapshot().picker).toBe(reopened);
   store.close();
+});
+
+test("a prior turn's delayed idle status cannot settle an interrupt for the new turn", async () => {
+  const transport = connection();
+  const firstAck = Promise.withResolvers<void>();
+  const secondAck = Promise.withResolvers<void>();
+  transport.abort
+    .mockImplementationOnce(() => firstAck.promise)
+    .mockImplementationOnce(() => secondAck.promise);
+  const store = new TerminalSession(() => transport.session);
+  const reading = store.connect();
+  try {
+    await Bun.sleep(0);
+    await store.send("first turn");
+    const firstInterrupt = store.interrupt();
+    transport.push({
+      type: "result",
+      success: false,
+      stopReason: "interrupted",
+      durationMs: 1,
+      conversationId: "conv",
+    });
+    await Bun.sleep(0);
+    expect(store.snapshot().turnActive).toBe(false);
+
+    await store.send("second turn");
+    const secondInterrupt = store.interrupt();
+    transport.push({
+      type: "loop_status",
+      status: "WAITING_ON_INPUT",
+      activeRunIds: [],
+    });
+    firstAck.resolve();
+    await firstInterrupt;
+    await Bun.sleep(0);
+    expect(store.snapshot()).toMatchObject({
+      turnActive: true,
+      activity: "Interrupt requested",
+    });
+
+    secondAck.resolve();
+    await secondInterrupt;
+    expect(store.snapshot().turnActive).toBe(false);
+    expect(store.snapshot().activity).toBeUndefined();
+  } finally {
+    firstAck.resolve();
+    secondAck.resolve();
+    store.close();
+    await reading;
+  }
 });

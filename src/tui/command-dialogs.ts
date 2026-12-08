@@ -1,6 +1,7 @@
 import type { Focusable } from "@earendil-works/pi-tui";
 import { sessionToolsets } from "@/cli/app/session-toolsets";
 import type { SessionDialog, Snapshot } from "@/cli/app/terminal-snapshot";
+import { hooksDialog } from "@/tui/hooks-dialog";
 import { pickerItem as item, Picker } from "@/tui/picker";
 import { sanitizeLine } from "@/tui/sanitize";
 import type { DialogHost, HostedDialog } from "@/tui/session-port";
@@ -309,6 +310,8 @@ function connectDialog(host: DialogHost, state: Snapshot): HostedDialog {
 
 export function commandDialog(host: DialogHost, state: Snapshot): HostedDialog {
   switch (state.dialog?.kind) {
+    case "hooks":
+      return hooksDialog(host, state.dialog);
     case "connect":
       return connectDialog(host, state);
     case "search":

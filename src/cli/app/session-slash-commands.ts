@@ -1,10 +1,12 @@
-import type { LettaCodeSession } from "@letta-ai/letta-agent-sdk";
 import { isLocalAgentId } from "@/agent/agent-id";
+import { manageSessionHooks } from "@/cli/app/session-hooks";
 import { runSecretCommand } from "@/cli/app/session-secrets";
 import { switchSessionToolset } from "@/cli/app/session-toolsets";
+import { projectAvailableSkills } from "@/cli/app/terminal-commands";
 import type {
+  SessionCommandHost,
   SessionDialog,
-  Snapshot,
+  Skill,
   WireMessage,
 } from "@/cli/app/terminal-snapshot";
 import type {
@@ -14,15 +16,6 @@ import type {
   ExecuteCommandResponseMessage,
   ListConnectProvidersResponseMessage,
 } from "@/types/protocol_v2";
-
-export type SessionCommandHost = {
-  session: LettaCodeSession;
-  live: () => boolean;
-  state: () => Snapshot;
-  update: (patch: Partial<Snapshot>) => void;
-  switchTarget: (target: string) => void;
-  refreshModels: () => void;
-};
 
 export type ProviderChange =
   | {
@@ -64,7 +57,12 @@ async function executeServerCommand(
         conversation_id: session.conversationId,
       },
     },
-    { responseType: "execute_command_response" },
+    {
+      responseType: "execute_command_response",
+      ...((id === "mods" || id === "statusline") && {
+        timeoutMs: 60 * 60 * 1000,
+      }),
+    },
   );
   if (!host.live()) return undefined;
   if (!result.success) throw new Error(String(result.output));
@@ -215,12 +213,45 @@ export async function changeProvider(
   }
 }
 
+async function loadSkills(host: SessionCommandHost) {
+  const device = await host.session.getDeviceStatus();
+  if (!host.live()) return;
+  const previous = host.state().skills;
+  if (
+    Array.isArray(device.raw?.supported_commands) &&
+    !device.raw.supported_commands.includes("skills")
+  ) {
+    host.update({
+      skills: projectAvailableSkills(
+        device.raw.current_available_skills,
+        previous,
+      ),
+    });
+    return;
+  }
+  const result = await executeServerCommand(host, "skills");
+  if (!result) return;
+  const entries: Skill[] = JSON.parse(result.output);
+  const retained =
+    previous?.filter(
+      (old) =>
+        !old.enabled && !entries.some((skill) => skill.path === old.path),
+    ) ?? [];
+  host.update({ skills: [...entries, ...retained], error: undefined });
+}
+
 export async function runSessionCommand(
   host: SessionCommandHost,
   id: string,
   args?: string,
 ): Promise<boolean> {
   switch (id) {
+    case "skills":
+      await loadSkills(host);
+      return true;
+    case "hooks":
+      await manageSessionHooks(host);
+      return true;
     case "toolset":
       if (!args) host.update({ dialog: { kind: "toolset" } });
       else {
