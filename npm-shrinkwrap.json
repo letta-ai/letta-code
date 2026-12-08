@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.97",
+  "version": "0.34.97-pi-tui.17",
   "lockfileVersion": 3,
   "packages": {
     "node_modules/@alcalzone/ansi-tokenize": {
@@ -5122,7 +5122,7 @@
     },
     "": {
       "name": "@letta-ai/letta-code",
-      "version": "0.34.97",
+      "version": "0.34.97-pi-tui.17",
       "dependencies": {
         "@cursor/sdk": "1.1.0",
         "@earendil-works/pi-ai": "^1.6.0",
