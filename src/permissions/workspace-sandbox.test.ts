@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, parse } from "node:path";
 import { checkPermission } from "@/permissions/checker";
 import { getCrossAgentDeniedRoots } from "@/permissions/memory-perimeter";
 import { buildSandboxProfileSpec } from "@/permissions/sandbox-profiles";
@@ -346,7 +346,7 @@ test("classifies workingDirectory when recursive tools omit path", () => {
         dirs.isolationRoot,
         dirs.peer,
         separateHome,
-        "/",
+        parse(dirs.base).root,
       ]) {
         expect(
           evaluateWorkspaceSandboxGuard(toolName, args, blockedCwd, sandbox, {
