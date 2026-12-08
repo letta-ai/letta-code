@@ -305,16 +305,28 @@ describe("Codex app-server lifecycle", () => {
       sendCodexMessage({
         threadId: "thread-1",
         prompt: "First",
+        imagePaths: ["/tmp/start.png"],
         parentAgentId: "parent",
         cwd: "/repo",
       }),
       sendCodexMessage({
         threadId: "thread-1",
         prompt: "Second",
+        imagePaths: ["/tmp/steer.png"],
         parentAgentId: "parent",
         cwd: "/repo",
       }),
     ]);
+    for (const [method, path] of [
+      ["turn/start", "/tmp/start.png"],
+      ["turn/steer", "/tmp/steer.png"],
+    ]) {
+      expect(
+        fake.requests.filter((req) => req.method === method).at(-1)?.params,
+      ).toMatchObject({
+        input: expect.arrayContaining([{ type: "localImage", path }]),
+      });
+    }
     expect(receipts.map((receipt) => receipt.mode)).toEqual([
       "new_turn",
       "steered",

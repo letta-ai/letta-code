@@ -188,6 +188,9 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function textInput(text: string): Array<{ type: "text"; text: string }> {
-  return [{ type: "text", text }];
+export function textInput(text: string, paths: readonly string[] = []) {
+  return [
+    { type: "text" as const, text },
+    ...paths.map((path) => ({ type: "localImage" as const, path })),
+  ];
 }

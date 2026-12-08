@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
-import type { Writable } from "node:stream";
 import type { SubagentResult } from "@/agent/subagents";
 import {
   SUBAGENT_WAIT_TIMEOUT_MS,
@@ -16,6 +15,7 @@ import {
   confirmProcessExit,
   STDOUT_EXIT_GRACE_MS,
 } from "@/utils/confirm-process-exit";
+import type { Base64ImageContentPart } from "@/utils/message-image-normalization";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { stageClaudeRepositorySkills } from "./claude-repository-skills";
 import {
@@ -24,6 +24,7 @@ import {
   CLAUDE_TURN_START_TIMEOUT_ERROR,
   CLAUDE_TURN_START_TIMEOUT_MS,
 } from "./claude-steer-timeouts";
+import { writeInput, writeRaw } from "./claude-stream-input";
 import type {
   ClaudeMessageReceipt,
   ClaudeSession,
@@ -212,27 +213,6 @@ function settle(session: ClaudeSession, result: SubagentResult): void {
   rejectControls(session, completedError);
   rejectTurnWaiters(session, completedError);
   session.resolve(result);
-}
-
-function writeRaw(stdin: Writable, data: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    if (stdin.destroyed || stdin.writableEnded)
-      return reject(new Error("Claude Code session stdin is closed"));
-    stdin.write(data, (error) => {
-      if (error) reject(error);
-      else resolve();
-    });
-  });
-}
-
-function writeInput(session: ClaudeSession, prompt: string): Promise<void> {
-  const uuid = randomUUID();
-  session.latestInputUuid = uuid;
-  session.latestInputStarted = false;
-  return writeRaw(
-    session.transport.process.stdin,
-    `${JSON.stringify({ type: "user", uuid, message: { role: "user", content: [{ type: "text", text: prompt }] } })}\n`,
-  );
 }
 
 function acknowledgeInput(session: ClaudeSession, uuid: unknown): void {
@@ -684,7 +664,7 @@ async function launchSession(
       resolveExit();
     });
   try {
-    await writeInput(session, options.prompt);
+    await writeInput(session, options.prompt, options.images);
   } catch (error) {
     lifecycle.handle({ type: "error", error: errorMessage(error) });
     abortController.abort(error);
@@ -783,6 +763,7 @@ async function steerSession(
   session: ClaudeSession,
   prompt: string,
   signal?: AbortSignal,
+  images?: Base64ImageContentPart[],
 ): Promise<"steered" | "queued"> {
   return withWriteLock(session, async () => {
     signal?.throwIfAborted();
@@ -792,7 +773,7 @@ async function steerSession(
         throw new Error("Claude Code session is no longer active");
       }
       session.idleOnBackgroundTasks = false;
-      await writeInput(session, prompt);
+      await writeInput(session, prompt, images);
       return "steered";
     }
     if (session.settled || sessions.get(session.sessionId) !== session) {
@@ -831,7 +812,7 @@ async function steerSession(
       await response;
       interruptAcknowledged = true;
       signal?.throwIfAborted();
-      await writeInput(session, prompt);
+      await writeInput(session, prompt, images);
       session.awaitingReplacementStart = true;
       session.suppressedResult = undefined;
       return "steered";
@@ -841,7 +822,7 @@ async function steerSession(
         !signal?.aborted &&
         !session.settled &&
         sessions.get(session.sessionId) === session &&
-        (await queueSteerPrompt(session, prompt))
+        (await queueSteerPrompt(session, prompt, images))
       )
         return "queued";
       session.pendingSteers = Math.max(0, session.pendingSteers - 1);
@@ -871,9 +852,10 @@ async function steerSession(
 async function queueSteerPrompt(
   session: ClaudeSession,
   prompt: string,
+  images?: Base64ImageContentPart[],
 ): Promise<boolean> {
   try {
-    await writeInput(session, prompt);
+    await writeInput(session, prompt, images);
   } catch {
     return false;
   }
@@ -884,7 +866,12 @@ async function queueSteerPrompt(
 }
 
 async function deliverClaudeMessage(
-  options: { sessionId: string; prompt: string; signal?: AbortSignal },
+  options: {
+    sessionId: string;
+    prompt: string;
+    signal?: AbortSignal;
+    images?: Base64ImageContentPart[];
+  },
   deps: ClaudeSessionDependencies,
   launch?: () => Promise<ClaudeSession>,
 ): Promise<
@@ -909,6 +896,7 @@ async function deliverClaudeMessage(
         existing,
         options.prompt,
         options.signal,
+        options.images,
       );
       return {
         mode: "steered",

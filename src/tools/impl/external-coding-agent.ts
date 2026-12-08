@@ -37,6 +37,7 @@ import {
 } from "@/tools/secret-substitution";
 import type { SubagentStartupErrorCode } from "@/types/subagent-protocol";
 import { debugLog } from "@/utils/debug";
+import type { Base64ImageContentPart } from "@/utils/message-image-normalization";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 import { SYSTEMD_MISSING_EXECUTABLE_PATTERN } from "@/utils/systemd-workload-scope";
@@ -82,6 +83,8 @@ export interface ExternalCodingAgentMcpEntry {
 export interface ExternalCodingAgentRunOptions extends ExternalWorkerListeners {
   type: ExternalCodingAgentType;
   prompt: string;
+  images?: Base64ImageContentPart[];
+  imagePaths?: string[];
   description?: string;
   model?: string;
   reasoningEffort?: string;
@@ -783,6 +786,7 @@ export async function runExternalCodingAgent(
         {
           traceContext,
           prompt: options.prompt,
+          imagePaths: options.imagePaths,
           parentAgentId: options.parentAgentId,
           cwd,
           skillRoots,
@@ -845,6 +849,7 @@ export async function runExternalCodingAgent(
           {
             traceContext,
             prompt: options.prompt,
+            images: options.images,
             parentAgentId: options.parentAgentId,
             cwd,
             skillRoots,
