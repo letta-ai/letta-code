@@ -320,6 +320,7 @@
   "src/utils/headless-stdout-guard.test.ts": 44,
   "src/utils/package-manager-spawn.test.ts": 2,
   "src/utils/process-liveness.test.ts": 5042,
+  "src/utils/process-title.test.ts": 57,
   "src/utils/repository-checkout.test.ts": 241,
   "src/utils/startup-log-boundary.test.ts": 2245,
   "src/utils/task-notifications.test.ts": 2,
