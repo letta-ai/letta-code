@@ -9,6 +9,7 @@ import { getVersion } from "@/version.ts";
 
 type EnvironmentsSubcommandDeps = {
   initializeSettings?: () => Promise<void>;
+  getDeviceId?: () => string;
   listEnvironments?: typeof listEnvironments;
 };
 
@@ -171,7 +172,7 @@ export async function runEnvironmentsSubcommand(
 
   await (deps.initializeSettings ?? (() => settingsManager.initialize()))();
   const list = deps.listEnvironments ?? listEnvironments;
-  const deviceId = getRuntimeEnvironmentDeviceId();
+  const deviceId = (deps.getDeviceId ?? getRuntimeEnvironmentDeviceId)();
   const savedName = settingsManager.getListenerEnvName();
   const currentVersion = getVersion();
   if (action === "current") {

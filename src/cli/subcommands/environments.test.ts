@@ -19,6 +19,7 @@ test("computers list reports a paused computer as offline even with a fresh hear
   };
   const deps = {
     initializeSettings: async () => {},
+    getDeviceId: () => "local-device",
     listEnvironments: async () => ({
       connections: [paused],
       hasNextPage: false,
