@@ -434,8 +434,8 @@ test.skipIf(process.platform === "win32")(
             handoff({
               computer: "local",
               harness: "antigravity",
-              description: "Use selected guides",
-              prompt: "Use the selected guides",
+              title: "Use selected guides",
+              task: "Use the selected guides",
               fork_context: false,
               mcp: { inherit: false },
               skills: ["probe", "video-generation"],

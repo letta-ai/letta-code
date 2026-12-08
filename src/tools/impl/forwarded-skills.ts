@@ -1,13 +1,5 @@
-import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import {
-  mkdir,
-  open,
-  readdir,
-  realpath,
-  rm,
-  writeFile,
-} from "node:fs/promises";
+import { open, readdir, realpath } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { discoverClientSideSkills } from "@/agent/client-skills";
 import { getSkillsDirectory } from "@/agent/context";
@@ -19,7 +11,6 @@ import {
   MAX_FORWARDED_SKILL_BYTES,
   MAX_FORWARDED_SKILL_FILES,
 } from "@/utils/forwarded-skill-files";
-import { forwardedSkillsRoot } from "./external-skill-workspaces";
 
 const MAX_SKILLS = 32;
 const SIZE_ERROR = "Requested skills are too large to forward";
@@ -27,6 +18,7 @@ const SIZE_ERROR = "Requested skills are too large to forward";
 export async function collectForwardedSkills(
   names: unknown,
   agentId: string,
+  preserveSkillIds = false,
 ): Promise<ForwardedSkillFile[] | undefined> {
   if (names === undefined) return undefined;
   if (!Array.isArray(names) || names.length > MAX_SKILLS)
@@ -122,7 +114,9 @@ export async function collectForwardedSkills(
   for (const name of new Set<string>(names)) {
     const skill = skills.find((candidate) => candidate.id === name);
     if (!skill) throw new Error(`Skill "${name}" not found`);
-    const directory = name.slice(name.lastIndexOf("/") + 1);
+    const directory = preserveSkillIds
+      ? name
+      : name.slice(name.lastIndexOf("/") + 1);
     const key = directory.normalize("NFC").toLowerCase();
     if (directoryNames.has(key))
       throw new Error("Requested skills have conflicting names");
@@ -141,41 +135,4 @@ export async function collectForwardedSkills(
   if (!isForwardedSkillFiles(files))
     throw new Error("Invalid or oversized skill files");
   return files;
-}
-
-export async function stageForwardedSkills(
-  files: ForwardedSkillFile[] | undefined,
-) {
-  if (!files?.length) return undefined;
-  if (!isForwardedSkillFiles(files))
-    throw new Error("Invalid forwarded skill files");
-
-  const id = randomUUID();
-  const root = forwardedSkillsRoot(id);
-  await mkdir(dirname(root), { recursive: true, mode: 0o700 });
-  await mkdir(root, { mode: 0o700 });
-  const cleanup = () => rm(root, { recursive: true, force: true });
-  try {
-    for (const file of files) {
-      const path = join(root, file.path);
-      await mkdir(dirname(path), { recursive: true, mode: 0o700 });
-      await writeFile(path, Buffer.from(file.data, "base64"), {
-        flag: "wx",
-        mode: file.executable ? 0o700 : 0o600,
-      });
-    }
-  } catch (error) {
-    await cleanup();
-    throw error;
-  }
-  let retained = false;
-  return {
-    id,
-    retain: () => {
-      retained = true;
-    },
-    async [Symbol.asyncDispose]() {
-      if (!retained) await cleanup();
-    },
-  };
 }

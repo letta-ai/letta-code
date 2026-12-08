@@ -127,6 +127,7 @@ type TaskCompletion = Partial<SubagentResult> & { success: boolean };
 export interface SpawnBackgroundSubagentTaskArgs {
   lifecycle?: SubagentLifecycle;
   filePaths?: string[];
+  forwardedSkills?: ForwardedSkillFile[];
   openPersistence?: (subagentId: string) => OpenSubagentStatusWriter;
   taskId?: string;
   subagentType: string;
@@ -333,6 +334,7 @@ export function spawnBackgroundSubagentTask(
       onSpawn,
       args.reasoningEffort,
       args.filePaths,
+      args.forwardedSkills,
     );
   const subagentExecution =
     args.timeoutMs === undefined
@@ -661,16 +663,11 @@ async function startSubagent(
     subagentType: configName,
     config,
   });
-  if (localAgent && (resolvedComputer.computer || resolvedComputer.error)) {
-    return {
-      success: false,
-      error: "Agent requires local subagent launches to be allowed.",
-    };
-  }
-  if (resolvedComputer.error) {
-    return { success: false, error: resolvedComputer.error };
-  }
-
+  const computerError =
+    localAgent && (resolvedComputer.computer || resolvedComputer.error)
+      ? "Agent requires local subagent launches to be allowed."
+      : resolvedComputer.error;
+  if (computerError) return { success: false, error: computerError };
   const cloud = parseTaskCloudOptions(resolvedComputer.computer, args.cloud);
   if ("error" in cloud) return { success: false, error: cloud.error };
   const launchTool = localAgent ? "dispatch" : undefined;
@@ -946,6 +943,7 @@ async function startSubagent(
     config,
     prompt: inputPrompt,
     filePaths: files.length ? files.map((file) => file.source) : undefined,
+    forwardedSkills: args.forwardedSkills,
     description,
     model,
     reasoningEffort: config.fork ? undefined : (reasoning_effort ?? null),
@@ -961,7 +959,6 @@ async function startSubagent(
     environment: resolvedComputer.computer,
     cloudOptions: cloud.options,
   });
-
   const abortStartup = () =>
     backgroundTasks.get(taskId)?.abortController?.abort(signal?.reason);
   signal?.addEventListener("abort", abortStartup, { once: true });
