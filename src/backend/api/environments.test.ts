@@ -41,7 +41,7 @@ test.each([
     status: "paused",
     code: "computer_paused",
     message:
-      'Computer "workstation" is paused. Choose Connect from its menu bar menu to reconnect. Matched: workstation (device-test, offline)',
+      'Computer "workstation" is paused. Choose Connect from its menu bar menu to reconnect. Matched: workstation (device-test, paused)',
   },
   {
     selector: "missing",
@@ -53,15 +53,16 @@ test.each([
 ] as const)(
   "resolves $selector with $status discovery as $code",
   async ({ selector, status, code, message }) => {
+    const paused = status === "paused";
     const environment: EnvironmentConnection = {
       id: "env-test",
       deviceId: "device-test",
       connectionName: "workstation",
-      connectionId: null,
+      connectionId: paused ? "conn-test" : null,
       organizationId: "org-test",
       podId: null,
       connectedAt: null,
-      lastHeartbeat: null,
+      lastHeartbeat: paused ? Date.now() : null,
       lastSeenAt: 0,
       firstSeenAt: 0,
       status,
@@ -70,7 +71,7 @@ test.each([
       const { searchParams } = new URL(String(input));
       return Response.json({
         connections:
-          status === "paused" || searchParams.get("includeOffline") === "true"
+          paused || searchParams.get("includeOffline") === "true"
             ? [environment]
             : [],
         hasNextPage: false,

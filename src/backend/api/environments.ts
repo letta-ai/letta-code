@@ -230,6 +230,7 @@ export function isEnvironmentOnline(
   environment: EnvironmentConnection,
 ): boolean {
   return (
+    environment.status !== "paused" &&
     typeof environment.connectionId === "string" &&
     environment.connectionId.length > 0 &&
     typeof environment.lastHeartbeat === "number" &&
@@ -240,7 +241,12 @@ export function isEnvironmentOnline(
 export function describeEnvironment(
   environment: EnvironmentConnection,
 ): string {
-  const status = isEnvironmentOnline(environment) ? "online" : "offline";
+  const status =
+    environment.status === "paused"
+      ? "paused"
+      : isEnvironmentOnline(environment)
+        ? "online"
+        : "offline";
   return `${environment.connectionName} (${environment.deviceId}, ${status})`;
 }
 
