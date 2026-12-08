@@ -15,6 +15,45 @@ afterEach(() => {
   else process.env.LETTA_BASE_URL = originalBaseUrl;
 });
 
+test("rejects cloud OpenCode before contacting the provisioning API", async () => {
+  await settingsManager.initialize();
+  process.env.LETTA_API_KEY = "test-key";
+  process.env.LETTA_BASE_URL = "https://api.example.test";
+  const fetch = spyOn(globalThis, "fetch").mockRejectedValue(
+    new Error("Unexpected provisioning request"),
+  );
+  const trackError = spyOn(telemetry, "trackError").mockImplementation(
+    () => {},
+  );
+  spyOn(telemetry, "flush").mockResolvedValue(undefined);
+  const connect = mock(async () => {
+    throw new Error("Unexpected worker connection");
+  });
+  const result = await launchRemoteExternalCodingAgent(
+    {
+      type: "opencode",
+      computer: "cloud",
+      prompt: "Fix the bug",
+      description: "Fix the bug",
+      parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+    },
+    {
+      connect,
+      spawn: () => {
+        throw new Error("Unexpected follow task");
+      },
+    },
+  );
+
+  expect(fetch).not.toHaveBeenCalled();
+  expect(connect).not.toHaveBeenCalled();
+  expect(trackError).not.toHaveBeenCalled();
+  expect(result.success).toBe(false);
+  for (const harness of ["claude-code", "codex", "cursor", "antigravity"]) {
+    expect(result).toHaveProperty("error", expect.stringContaining(harness));
+  }
+});
+
 const cloudResolutionCases: {
   parent: string;
   status: number;

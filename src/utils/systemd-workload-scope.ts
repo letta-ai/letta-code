@@ -1,4 +1,6 @@
 export const WORKLOAD_SYSTEMD_SLICE_ENV = "LETTA_WORKLOAD_SYSTEMD_SLICE";
+export const SYSTEMD_MISSING_EXECUTABLE_PATTERN =
+  /Failed to find executable\s+\S+:\s+No such file or directory/i;
 
 type WorkloadScopeOptions = {
   env?: NodeJS.ProcessEnv;
