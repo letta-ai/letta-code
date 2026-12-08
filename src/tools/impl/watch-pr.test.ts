@@ -1,15 +1,20 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, readFileSync, rmSync } from "node:fs";
+import Letta from "@letta-ai/letta-client";
+import * as clientApi from "@/backend/api/client";
 import type { apiRequest } from "@/backend/api/request";
+import * as serverUrl from "@/backend/api/server-url";
 import {
   resolveBackendMode,
   setConfiguredBackendMode,
 } from "@/backend/backend-mode";
+import { experimentManager } from "@/experiments/manager";
 import {
   clearPendingMessages,
   setMessageQueueAdder,
 } from "@/utils/message-queue-bridge";
 import type { GitHubPullRequestSnapshot } from "./github-pull-request-types";
+import * as github from "./github-pull-request-watch";
 import { backgroundProcesses } from "./process_manager";
 import { task_stop } from "./task-stop";
 import { watch_pr } from "./watch-pr";
@@ -276,6 +281,38 @@ test("workflow completion stops the background task and records failed jobs and 
   expect(readFileSync(task?.outputFile ?? "", "utf8")).toContain(
     "Failed jobs/steps: build (compile)",
   );
+});
+
+test("WatchPR uses local gh for an inaccessible Cloud PR only on the non-managed runtime with cloud_watch_pr disabled", async () => {
+  setConfiguredBackendMode("api");
+  const client = spyOn(clientApi, "getClient").mockResolvedValue(
+    new Letta({
+      apiKey: "test-key",
+      fetch: async () =>
+        Response.json({
+          snapshots: [
+            { ...snapshot().ref, inaccessible: true, snapshot: null },
+          ],
+        }),
+    }),
+  );
+  const cloudUrl = spyOn(serverUrl, "isCloudServerUrl").mockReturnValue(true);
+  const flag = spyOn(experimentManager, "isEnabled").mockReturnValue(false);
+  const gh = spyOn(github, "fetchGitHubPullRequestSnapshot").mockResolvedValue(
+    snapshot({ state: "CLOSED" }),
+  );
+  try {
+    await expect(watch_pr({ url })).rejects.toThrow("is already closed");
+
+    process.env.LETTA_MANAGED_CLOUD_RUNTIME = "1";
+    await expect(watch_pr({ url })).rejects.toThrow("Cloud could not access");
+    expect(gh).toHaveBeenCalledTimes(1);
+  } finally {
+    gh.mockRestore();
+    flag.mockRestore();
+    cloudUrl.mockRestore();
+    client.mockRestore();
+  }
 });
 
 test("cloud WatchPR reports evicted monitors inline", async () => {
