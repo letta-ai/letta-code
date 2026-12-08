@@ -56,6 +56,7 @@ function parseLimit(value: unknown, fallback: number): number {
 
 function isOnline(environment: EnvironmentConnection): boolean {
   return (
+    environment.status !== "paused" &&
     typeof environment.connectionId === "string" &&
     environment.connectionId.length > 0 &&
     typeof environment.lastHeartbeat === "number" &&
@@ -72,6 +73,7 @@ function formatEnvironmentForCli(
     deviceId: environment.deviceId,
     connectionName: environment.connectionName,
     connectionId: environment.connectionId ?? null,
+    status: environment.status ?? (environment.isOnline ? "online" : "offline"),
     lettaCodeVersion: environment.metadata?.lettaCodeVersion ?? null,
     ...(environment.connectionId &&
     environment.connectionId === options.currentConnectionId
