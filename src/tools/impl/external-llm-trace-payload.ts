@@ -54,6 +54,13 @@ export function isAntigravityTitleRequest(raw: string): boolean {
   }
 }
 
+function isPlainGeminiText(part: JsonObject | null | undefined): boolean {
+  return (
+    typeof part?.text === "string" &&
+    Object.keys(part).every((key) => key === "text" || key === "thought")
+  );
+}
+
 function assembleGeminiEvent(
   response: JsonObject,
   event: JsonObject,
@@ -75,7 +82,22 @@ function assembleGeminiEvent(
       candidate.content ??= { parts: [] };
       Object.assign(candidate.content, contentFields);
       if (Array.isArray(parts)) {
-        for (const part of parts) candidate.content.parts.push(part);
+        const assembledParts = candidate.content.parts;
+        for (const part of parts) {
+          const previous = assembledParts.at(-1);
+          if (
+            isPlainGeminiText(previous) &&
+            isPlainGeminiText(part) &&
+            Boolean(previous.thought) === Boolean(part.thought)
+          ) {
+            assembledParts[assembledParts.length - 1] = {
+              ...previous,
+              text: previous.text + part.text,
+            };
+          } else {
+            assembledParts.push(part);
+          }
+        }
       }
     }
     candidates.set(index, candidate);
