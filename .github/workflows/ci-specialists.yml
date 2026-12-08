@@ -92,7 +92,6 @@ jobs:
     if: inputs.workers && inputs.live
     name: Cursor native lifecycle
     runs-on: ${{ inputs.runner }}
-    continue-on-error: true
     timeout-minutes: 20
     permissions:
       contents: read
@@ -102,6 +101,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - name: Run native Cursor tests
+        continue-on-error: true
         env:
           CURSOR_API_KEY: ${{ secrets.CURSOR_API_KEY }}
           CURSOR_TEST_MODEL: auto
