@@ -43,10 +43,15 @@ import { getRandomThinkingVerb } from "@/cli/helpers/thinking-messages";
 import type { PermissionMode } from "@/permissions/mode";
 import { settingsManager } from "@/settings-manager";
 import { ComposerEditor } from "@/tui/composer";
-import { DIALOGS, type DialogHost, type HostedDialog } from "@/tui/dialogs";
+import { DIALOGS } from "@/tui/dialogs";
 import { createKeyRouter, EXIT_ARM_MS } from "@/tui/key-router";
 import { sanitizeLine } from "@/tui/sanitize";
-import type { TuiHostOptions, TuiSession } from "@/tui/session-port";
+import type {
+  DialogHost,
+  HostedDialog,
+  TuiHostOptions,
+  TuiSession,
+} from "@/tui/session-port";
 import { type ThemeColor, theme } from "@/tui/theme";
 import { Transcript, type ViewPrefs } from "@/tui/transcript";
 import { getVersion } from "@/version";
@@ -426,7 +431,8 @@ export class TuiApp {
     if (intent.type !== "send") return this.session.send("/queue resume");
     const unknown = unsupportedCommand(intent.text, state.device?.raw);
     if (unknown) return this.hint(`/${unknown} is not available here`);
-    this.editor.addToHistory(raw.trim());
+    if (!/^\/secret\s+set\s/i.test(intent.text))
+      this.editor.addToHistory(raw.trim());
     this.draft("");
     await this.session.send(intent.text, intent.content);
     const after = this.session.snapshot();

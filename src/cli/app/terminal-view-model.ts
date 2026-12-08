@@ -55,7 +55,7 @@ export function submissionIntent(
 ): SubmissionIntent {
   const text = resolvePlaceholders(raw).trimEnd();
   if (!text) return { type: hasPausedQueue ? "resume_queue" : "none" };
-  if (text === "/exit") return { type: "exit" };
+  if (/^\/exit(?:\s|$)/i.test(text)) return { type: "exit" };
   const parts = buildMessageContentFromDisplay(raw).map((part) => {
     if (part.type === "text") return part;
     if (!IMAGE_TYPES.includes(part.source.media_type))

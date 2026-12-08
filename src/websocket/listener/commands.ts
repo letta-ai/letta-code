@@ -27,6 +27,7 @@ import { settingsManager } from "@/settings-manager";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type {
   ExecuteCommandCommand,
+  ExecuteCommandResponseMessage,
   SlashCommandEndMessage,
   SlashCommandStartMessage,
   StreamDelta,
@@ -36,6 +37,12 @@ import {
   terminalContext,
   terminalSkills,
 } from "@/websocket/listener/commands/terminal-inspection";
+import {
+  forkConversationCommand,
+  recompileConversationCommand,
+  searchMessagesCommand,
+  submitFeedbackCommand,
+} from "./commands/conversation-commands";
 import { markSecretsReminderRefreshPending } from "./commands/secrets";
 import { getConversationWorkingDirectory } from "./cwd";
 import {
@@ -101,6 +108,7 @@ export async function handleExecuteCommand(
 
   try {
     let output: string;
+    let extra: Partial<ExecuteCommandResponseMessage> = {};
 
     switch (command.command_id) {
       case "clear":
@@ -204,6 +212,34 @@ export async function handleExecuteCommand(
         output = await handleUpgradeLettaCodeCommand(opts);
         break;
 
+      case "fork": {
+        const { output: forked, ...fields } = await forkConversationCommand(
+          conversationRuntime,
+          trimmedArgs,
+        );
+        output = forked;
+        extra = fields;
+        break;
+      }
+
+      case "recompile":
+        output = await recompileConversationCommand(conversationRuntime);
+        break;
+
+      case "search": {
+        const { output: found, ...fields } = await searchMessagesCommand(
+          conversationRuntime,
+          trimmedArgs,
+        );
+        output = found;
+        extra = fields;
+        break;
+      }
+
+      case "feedback":
+        output = await submitFeedbackCommand(conversationRuntime, trimmedArgs);
+        break;
+
       default: {
         if (conversationRuntime.agentId) {
           await ensureListenerAgentModAdapter(
@@ -249,7 +285,11 @@ export async function handleExecuteCommand(
       output,
       success: true,
     });
-    emitExecuteCommandResponse(socket, command, { success: true, output });
+    emitExecuteCommandResponse(socket, command, {
+      ...extra,
+      success: true,
+      output,
+    });
   } catch (error) {
     trackBoundaryError({
       errorType: "listener_execute_command_failed",
@@ -469,7 +509,7 @@ function emitSlashCommandEnd(
 function emitExecuteCommandResponse(
   socket: WebSocket,
   command: ExecuteCommandCommand,
-  result: { success: boolean; output: string },
+  result: Omit<ExecuteCommandResponseMessage, "type" | "request_id">,
 ): void {
   safeSocketSend(
     socket,

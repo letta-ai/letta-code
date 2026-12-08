@@ -10,6 +10,7 @@ import {
   truncateToWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { sanitizeLine, sanitizeText } from "@/tui/sanitize";
 import { rule, selectListTheme, theme } from "@/tui/theme";
 
 export type PickerOptions = {
@@ -18,6 +19,7 @@ export type PickerOptions = {
   filter?: boolean;
   text?: (value: string) => boolean;
   digits?: boolean;
+  mask?: boolean;
   body?: () => string[];
   onSelect: (item: SelectItem, text: string) => void;
   onCancel: () => void;
@@ -29,6 +31,18 @@ export type Dialog = Component & {
 };
 
 const LIST_KEYS = ["up", "down", "pageUp", "pageDown", "confirm"] as const;
+
+export function pickerItem(
+  value: string,
+  label: unknown,
+  about?: unknown,
+): SelectItem {
+  return {
+    value,
+    label: sanitizeText(label).replace(/\n/g, " "),
+    description: sanitizeLine(about ?? ""),
+  };
+}
 const MAX_LIST_ROWS = 10;
 
 export class Picker implements Dialog, Focusable {
@@ -135,7 +149,9 @@ export class Picker implements Dialog, Focusable {
     if (body.length > bodyRoom)
       body.splice(bodyRoom - 1, hidden, theme.faint(`… +${hidden} lines`));
     this.input.focused = this.focused && typing;
-    const field = typing ? [this.input.render(width)[0] ?? ""] : [];
+    const masked = `${theme.dim("  ↳ ")}${"•".repeat(Math.min(this.input.getValue().length, Math.max(0, width - 4)))}`;
+    const line = options.mask ? masked : (this.input.render(width)[0] ?? "");
+    const field = typing ? [line] : [];
     return [
       rule(options.title(), width, theme.accentBold),
       ...body.slice(0, bodyRoom),

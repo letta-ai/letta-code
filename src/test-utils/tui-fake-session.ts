@@ -110,6 +110,19 @@ export class FakeTuiSession implements TuiSession {
     this.update({ picker: undefined });
   }
 
+  closeDialog() {
+    this.update({ dialog: undefined });
+  }
+
+  async changeProvider(change: unknown) {
+    this.calls.push(`provider:${JSON.stringify(change)}`);
+  }
+
+  openSearchResult(result: { conversation_id: string | null }) {
+    this.calls.push(`open:${result.conversation_id}`);
+    this.update({ dialog: undefined });
+  }
+
   closeHelp() {
     this.update({ help: undefined });
   }

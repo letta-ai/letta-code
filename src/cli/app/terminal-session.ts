@@ -24,6 +24,10 @@ import {
 } from "@/cli/app/history-tool-messages";
 import { queuedDraft } from "@/cli/app/queued-draft";
 import { sessionConversations } from "@/cli/app/session-conversations";
+import {
+  listSessionMemory,
+  readSessionMemoryFile,
+} from "@/cli/app/session-memory";
 import { SessionModelCatalog } from "@/cli/app/session-model-catalog";
 import {
   applySessionModelSelection,
@@ -31,9 +35,18 @@ import {
   pendingModelSelection,
   type SessionModelSelection,
 } from "@/cli/app/session-model-selection";
+import {
+  changeProvider,
+  openSearchResult,
+  type ProviderChange,
+  runServerCommand,
+  runSessionCommand,
+  type SessionCommandHost,
+} from "@/cli/app/session-slash-commands";
 import { sessionSubagents } from "@/cli/app/session-subagents";
 import {
   isSessionSkillCommand,
+  normalizeSessionCommand,
   projectAvailableSkills,
   renameTerminalTarget,
   resolveResumeTarget,
@@ -52,7 +65,7 @@ import type {
   PickerCollection,
   PickerPageResponse,
 } from "@/types/agent-picker";
-import type { MemoryFileEntry } from "@/types/protocol_v2";
+import type { CommandSearchResult } from "@/types/protocol_v2";
 import { isRecord } from "@/utils/type-guards";
 import { listPickerAgents } from "./session-agent-picker";
 
@@ -411,6 +424,30 @@ export class TerminalSession {
     this.update({ picker: undefined });
   }
 
+  closeDialog() {
+    this.update({ dialog: undefined });
+  }
+
+  private commandHost(session: LettaCodeSession): SessionCommandHost {
+    return {
+      session,
+      live: () => session === this.session,
+      state: () => this.state,
+      update: (patch) => this.update(patch),
+      switchTarget: (target) => this.switchTarget(target),
+      refreshModels: () => void this.modelCatalog?.load(true).catch(() => {}),
+    };
+  }
+
+  async changeProvider(change: ProviderChange) {
+    if (this.session)
+      await changeProvider(this.commandHost(this.session), change);
+  }
+
+  openSearchResult(result: CommandSearchResult) {
+    if (this.session) openSearchResult(this.commandHost(this.session), result);
+  }
+
   select(key: string) {
     if (
       !this.session ||
@@ -673,7 +710,8 @@ export class TerminalSession {
       : [];
   }
 
-  async send(text: string, content?: MessageContentItem[]) {
+  async send(input: string, content?: MessageContentItem[]) {
+    const text = normalizeSessionCommand(input);
     const session = this.session;
     const kind = targetPickerKind(text);
     if (kind && this.state.status !== "offline")
@@ -778,15 +816,6 @@ export class TerminalSession {
           );
         return;
       }
-      if (text === "/connect" || text === "/mcp") {
-        this.update({
-          commandOutput:
-            "Run letta " +
-            text.slice(1) +
-            " --help on the computer running the app server.",
-        });
-        return;
-      }
       if (text === "/history") {
         const oldest = this.historyMessages.values().next().value?.id;
         const page = await loadTerminalHistory(session, oldest);
@@ -844,42 +873,16 @@ export class TerminalSession {
       }
       if (text.startsWith("/memory ")) {
         const path = text.slice(8).trim();
-        const result = await session.sendCommand(
-          {
-            type: "read_memory_file",
-            agent_id: session.agentId,
-            path,
-            encoding: "utf8",
-          },
-          { responseType: "read_memory_file_response" },
-        );
-        if (session !== this.session) return;
-        if (!result.success) throw new Error(String(result.error));
-        this.update({ commandOutput: `${path}\n${result.content ?? ""}` });
+        const content = await readSessionMemoryFile(session, path);
+        if (session === this.session)
+          this.update({ commandOutput: `${path}\n${content}` });
         return;
       }
       if (text === "/memory") {
         if (!session.agentId) throw new Error("Memory requires an agent");
         this.update({ commandOutput: "Opening memory viewer..." });
-        const entries: MemoryFileEntry[] = [];
-        const result = await session.sendCommand(
-          {
-            type: "list_memory",
-            include_frontmatter: true,
-            agent_id: session.agentId,
-          },
-          {
-            predicate: (message) => {
-              if (message.type !== "list_memory_response") return false;
-              if (Array.isArray(message.entries))
-                for (const entry of message.entries) entries.push(entry);
-              return message.done === true || message.success === false;
-            },
-          },
-        );
+        const entries = await listSessionMemory(session, session.agentId);
         if (session !== this.session) return;
-        if (result.success === false) throw new Error(String(result.error));
-
         this.update({
           epoch: this.state.epoch + 1,
           memory: {
@@ -892,23 +895,11 @@ export class TerminalSession {
         return;
       }
       if (id && !isSessionSkillCommand(id, this.state.device?.raw)) {
-        if (["reflection", "clear-messages", "set-max-context"].includes(id))
-          throw new Error(`Unknown command: ${id}`);
-        const result = await session.sendCommand(
-          {
-            type: "execute_command",
-            command_id: id,
-            args,
-            runtime: {
-              agent_id: session.agentId,
-              conversation_id: session.conversationId,
-            },
-          },
-          { responseType: "execute_command_response" },
-        );
-        if (session !== this.session) return;
-        if (!result.success) throw new Error(String(result.output));
-        this.update({ commandOutput: String(result.output), error: undefined });
+        const host = this.commandHost(session);
+        const command = id.toLowerCase();
+        if (await runSessionCommand(host, command, args?.trim() || undefined))
+          return;
+        await runServerCommand(host, command, args);
         return;
       }
       if (!this.state.turnActive)
@@ -989,6 +980,7 @@ export class TerminalSession {
       subagents: undefined,
       device: undefined,
       memory: undefined,
+      dialog: undefined,
       approvals: [],
       pausedQueueIds: undefined,
       queue: [],

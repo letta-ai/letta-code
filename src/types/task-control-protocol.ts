@@ -35,11 +35,21 @@ export interface ExecuteCommandCommand {
   args?: string;
 }
 
+export interface CommandSearchResult {
+  agent_id: string | null;
+  conversation_id: string | null;
+  message_type: string;
+  text: string;
+  date: string | null;
+}
+
 export interface ExecuteCommandResponseMessage {
   type: "execute_command_response";
   request_id: string;
   success: boolean;
   output: string;
+  conversation_id?: string;
+  search_results?: CommandSearchResult[];
 }
 
 export interface RemoveQueueItemCommand {

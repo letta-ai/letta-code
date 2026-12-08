@@ -10,7 +10,11 @@ import type { ModelReasoningSelection } from "@/agent/model";
 import type { AskUserQuestionReceipt } from "@/ask-user-question";
 import type { SessionModelConfiguration } from "@/cli/app/session-model-selection";
 import type { sessionSubagents } from "@/cli/app/session-subagents";
-import type { MemoryFileEntry } from "@/types/protocol_v2";
+import type {
+  CommandSearchResult,
+  ConnectProviderEntry,
+  MemoryFileEntry,
+} from "@/types/protocol_v2";
 export type Approval = {
   name: string;
   input: Record<string, unknown>;
@@ -26,6 +30,25 @@ export type Skill = {
   enabled: boolean;
   fixed?: boolean;
 };
+
+export type WireMessage<T> = { [K in keyof T]: T[K] };
+
+export type SessionDialog =
+  | { kind: "toolset" }
+  | { kind: "feedback" }
+  | {
+      kind: "search";
+      query: string;
+      loading?: boolean;
+      results?: CommandSearchResult[];
+    }
+  | {
+      kind: "connect";
+      provider?: string;
+      providers?: ConnectProviderEntry[];
+      busy?: string;
+      error?: string;
+    };
 
 export type Snapshot = {
   rows: readonly TranscriptRow[];
@@ -80,4 +103,5 @@ export type Snapshot = {
     entries: MemoryFileEntry[];
   };
   activity?: string;
+  dialog?: SessionDialog;
 };

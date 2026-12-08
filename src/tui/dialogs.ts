@@ -8,7 +8,6 @@ import {
   type SelectItem,
   SettingsList,
   Text,
-  type TUI,
 } from "@earendil-works/pi-tui";
 import type { CanUseToolResponse } from "@letta-ai/letta-agent-sdk";
 import { isLocalAgentId } from "@/agent/agent-id";
@@ -24,33 +23,19 @@ import { sessionCommands } from "@/cli/app/terminal-commands";
 import type { Approval, Skill, Snapshot } from "@/cli/app/terminal-snapshot";
 import { isShellTool } from "@/cli/helpers/tool-name-mapping";
 import { settingsManager } from "@/settings-manager";
-import { type Dialog, Picker } from "@/tui/picker";
+import { commandDialog } from "@/tui/command-dialogs";
+import { pickerItem as item, Picker } from "@/tui/picker";
 import { sanitizeLine, sanitizeText } from "@/tui/sanitize";
-import type { TuiSession } from "@/tui/session-port";
+import type { DialogHost, HostedDialog, TuiSession } from "@/tui/session-port";
 import { rule, settingsListTheme, theme } from "@/tui/theme";
 import { isFileChangeTool, paintDiff, rawDiff } from "@/tui/tools";
 import { getVersion } from "@/version";
-
-export type DialogHost = {
-  session: TuiSession;
-  tui: TUI;
-  render: () => void;
-  draft: (text: string) => void;
-  openUrl: (url: string) => void;
-  rows: () => number;
-};
-export type HostedDialog = Dialog & { update?(state: Snapshot): void };
 
 export const DENIED_BY_USER = "Denied by user";
 const reason = (error: unknown) =>
   sanitizeLine(error instanceof Error ? error.message : error);
 const mark = (current: boolean, label: unknown) =>
   (current ? "✓ " : "  ") + sanitizeLine(label);
-const item = (value: string, label: unknown, about?: unknown): SelectItem => ({
-  value,
-  label: sanitizeText(label).replace(/\n/g, " "),
-  description: sanitizeLine(about ?? ""),
-});
 
 export function approvalDialog(
   request: Approval,
@@ -629,6 +614,7 @@ export const DIALOGS: [name: string, key: (s: Snapshot) => unknown, Make][] = [
       return (make ?? resumeDialog)(host, state);
     },
   ],
+  ["command", (state) => state.dialog, commandDialog],
   ["skills", (state) => state.skills && true, skillsDialog],
   ["memory", (state) => state.memory?.entries, memoryDialog],
 ];

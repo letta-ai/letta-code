@@ -13,5 +13,9 @@ export const SUPPORTED_REMOTE_COMMANDS: readonly string[] = [
   "upgrade-letta-code",
   "toolset",
   "secret",
+  "fork",
+  "recompile",
+  "search",
+  "feedback",
   "monitor_stop",
 ];

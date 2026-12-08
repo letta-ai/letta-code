@@ -13,8 +13,11 @@ const sessionBuiltins = new Set([
   "/connect",
   "/context",
   "/context-limit",
+  "/doctor",
   "/dream",
   "/exit",
+  "/feedback",
+  "/fork",
   "/help",
   "/init",
   "/login",
@@ -23,11 +26,29 @@ const sessionBuiltins = new Set([
   "/memory",
   "/model",
   "/new",
+  "/recompile",
   "/reflect",
+  "/reload",
   "/rename",
   "/resume",
+  "/search",
+  "/secret",
   "/skills",
+  "/toolset",
   "/usage",
+]);
+const ARGLESS_COMMANDS = new Set([
+  "agents",
+  "clear",
+  "exit",
+  "help",
+  "history",
+  "login",
+  "logout",
+  "new",
+  "recompile",
+  "skills",
+  "usage",
 ]);
 export const terminalCommands = [
   ...Object.entries(registry)
@@ -38,6 +59,16 @@ export const terminalCommands = [
       order: entry.order ?? 100,
     })),
   { cmd: "/history", desc: "Load older messages", order: 100 },
+  {
+    cmd: "/channels",
+    desc: "Manage channel integrations for this agent",
+    order: 100,
+  },
+  {
+    cmd: "/upgrade-letta-code",
+    desc: "Upgrade Letta Code on the app-server host",
+    order: 100,
+  },
   {
     cmd: "/queue",
     desc: "Use /queue remove <number> or /queue resume",
@@ -107,6 +138,16 @@ export function projectAvailableSkills(
       enabled: known?.enabled ?? skill.source === "global",
     };
   });
+}
+
+export function normalizeSessionCommand(text: string): string {
+  const [, raw, rest = ""] = /^\/([a-z][\w-]*)\s+([\s\S]*)$/i.exec(text) ?? [];
+  const id = raw?.toLowerCase();
+  if (!id) return text;
+  if (ARGLESS_COMMANDS.has(id)) return `/${id}`;
+  if (id === "queue" && !/^(remove|resume)\b/i.test(rest.trim()))
+    return "/queue";
+  return text;
 }
 
 export function targetPickerKind(text: string) {
