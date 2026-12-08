@@ -299,7 +299,7 @@ export class SubagentLifecycle {
     }
     const timeoutMs = this.options.waitTimeoutMs ?? SUBAGENT_WAIT_TIMEOUT_MS;
     const { jobs, jobCount } = this;
-    if (!this.isWaiting) this.writeStatus?.("idle");
+    this.writeStatus?.("idle", this.assembledReport());
     this.stopWaiting();
     this.isWaiting = true;
     this.timer = setTimeout(

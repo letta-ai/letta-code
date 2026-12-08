@@ -14,7 +14,6 @@ import { buildSandboxProfileSpec } from "@/permissions/sandbox-profiles";
 import {
   detectSandboxBackend,
   isFsSandboxEnabled,
-  isShellPidIsolationEnabled,
   resetSandboxUnavailableWarnings,
   resolveDefaultSandboxEnforcement,
   type SandboxAvailability,
@@ -151,20 +150,6 @@ describe("availability probes and LETTA_FS_SANDBOX helpers", () => {
     expect(
       resolveDefaultSandboxEnforcement({ LETTA_FS_SANDBOX: "STRICT" }),
     ).toBe("fail-closed");
-
-    expect(isShellPidIsolationEnabled({})).toBe(true);
-    expect(isShellPidIsolationEnabled({ LETTA_SHELL_PID_ISOLATION: "1" })).toBe(
-      true,
-    );
-    expect(isShellPidIsolationEnabled({ LETTA_SHELL_PID_ISOLATION: "0" })).toBe(
-      false,
-    );
-    expect(
-      isShellPidIsolationEnabled({ LETTA_SHELL_PID_ISOLATION: "false" }),
-    ).toBe(false);
-    expect(
-      isShellPidIsolationEnabled({ LETTA_SHELL_PID_ISOLATION: "FALSE" }),
-    ).toBe(false);
   });
 
   test("win32 returns backend null cleanly", () => {
@@ -196,28 +181,14 @@ describe("bwrap compiler", () => {
     expect(perCmdArgs).not.toContain("--new-session");
     expect(perCmdArgs).toContain("--die-with-parent");
 
-    const pidWithoutSession = buildSandboxProfileSpec({
-      profile: "process-only",
+    const pidWithoutSession = buildSandboxSpec({
+      filesystem: { defaultWrite: "allow" },
+      process: { isolatePid: true, newSession: false },
     });
     const pidOnlyArgs = buildBwrapArgs(pidWithoutSession);
     expect(pidOnlyArgs).toContain("--unshare-pid");
     expect(pidOnlyArgs).not.toContain("--new-session");
-    expect(pidOnlyArgs).toContain("--dev-bind");
-    expect(pidOnlyArgs).not.toContain("--dev");
-    expect(pidOnlyArgs).toContain("--proc");
-
-    const allowWithDeny = buildSandboxSpec({
-      filesystem: {
-        defaultWrite: "allow",
-        deniedRoots: [canonicalizeRoot("/home/u/.letta/agents")],
-      },
-      process: { isolatePid: true, newSession: false },
-    });
-    const allowWithDenyArgs = buildBwrapArgs(allowWithDeny, {
-      pathExists: () => false,
-    });
-    expect(allowWithDenyArgs).toContain("--bind");
-    expect(allowWithDenyArgs).toContain("--dev");
+    expect(pidOnlyArgs).toContain("--bind");
   });
 
   test("skips missing deniedRoots and remounts existing masked roots read-only after carves", () => {

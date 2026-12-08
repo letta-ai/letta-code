@@ -27,22 +27,12 @@ export function buildBwrapArgs(
 
   args.push("--die-with-parent");
 
-  const isProcessOnly =
-    spec.filesystem.defaultWrite === "allow" &&
-    spec.filesystem.baseWritableRoots.length === 0 &&
-    spec.filesystem.deniedRoots.length === 0 &&
-    spec.filesystem.readonlyRoots.length === 0 &&
-    spec.filesystem.writableRoots.length === 0;
-  if (isProcessOnly) {
-    args.push("--dev-bind", "/", "/");
-  } else {
-    args.push(
-      spec.filesystem.defaultWrite === "deny" ? "--ro-bind" : "--bind",
-      "/",
-      "/",
-    );
-    args.push("--dev", "/dev");
-  }
+  args.push(
+    spec.filesystem.defaultWrite === "deny" ? "--ro-bind" : "--bind",
+    "/",
+    "/",
+  );
+  args.push("--dev", "/dev");
   args.push("--proc", "/proc");
 
   for (const root of spec.filesystem.baseWritableRoots) {
