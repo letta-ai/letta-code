@@ -39,6 +39,7 @@ import type { SubagentStartupErrorCode } from "@/types/subagent-protocol";
 import { debugLog } from "@/utils/debug";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
+import { SYSTEMD_MISSING_EXECUTABLE_PATTERN } from "@/utils/systemd-workload-scope";
 import { runAntigravityTurn } from "./antigravity-session";
 import { runClaudeTurn } from "./claude-stream-session";
 import { CODEX_NOT_SIGNED_IN_ERROR, runCodexTurn } from "./codex-app-server";
@@ -396,7 +397,8 @@ export function classifyExternalCodingAgentStartupError(
 ): SubagentStartupErrorCode | undefined {
   if (
     error.startsWith(MISSING_EXECUTABLE_PREFIX) ||
-    error.startsWith(CODEX_NOT_READY_PREFIX)
+    error.startsWith(CODEX_NOT_READY_PREFIX) ||
+    SYSTEMD_MISSING_EXECUTABLE_PATTERN.test(error)
   )
     return "not_installed";
   if (

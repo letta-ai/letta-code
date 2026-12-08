@@ -383,6 +383,13 @@ export async function launchRemoteExternalCodingAgent(
   deps: RemoteExternalCodingAgentDeps,
 ): Promise<SubagentLaunchResult> {
   const { type, computer, parentScope } = params;
+  if (type === "opencode" && isCloudEnvironmentSelector(computer)) {
+    return {
+      success: false,
+      error:
+        'OpenCode is not supported on computer: "cloud". Use claude-code, codex, cursor, or antigravity on cloud, or target a connected computer where opencode is installed.',
+    };
+  }
   const fail = (
     stage: ExternalWorkerFailureStage,
     error: string,
