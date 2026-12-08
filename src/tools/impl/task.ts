@@ -103,6 +103,7 @@ interface TaskArgs extends Partial<SubagentLaunchArgs> {
   parentScope?: { agentId: string; conversationId: string };
   notifyCaller?: boolean;
   persistenceWorkerDevice?: string;
+  persistenceCloud?: AgentSandboxOptions;
 }
 
 export {
@@ -669,15 +670,11 @@ export async function launchSubagent(
     subagentType: configName,
     config,
   });
-  if (localAgent && (resolvedComputer.computer || resolvedComputer.error)) {
-    return {
-      success: false,
-      error: "Agent requires local subagent launches to be allowed.",
-    };
-  }
-  if (resolvedComputer.error) {
-    return { success: false, error: resolvedComputer.error };
-  }
+  const computerError =
+    localAgent && (resolvedComputer.computer || resolvedComputer.error)
+      ? "Agent requires local subagent launches to be allowed."
+      : resolvedComputer.error;
+  if (computerError) return { success: false, error: computerError };
 
   const cloud = parseTaskCloudOptions(resolvedComputer.computer, args.cloud);
   if ("error" in cloud) return { success: false, error: cloud.error };
@@ -696,7 +693,9 @@ export async function launchSubagent(
           externalCodingAgentType ?? "letta",
           Boolean(config.fork),
           workerDevice ?? resolvedComputer.computer,
-          cloud.options,
+          workerDevice
+            ? (args.persistenceCloud ?? cloud.options)
+            : cloud.options,
           launchTool,
           isExternalCodingAgent && !resolvedComputer.computer
             ? { workerDevice }

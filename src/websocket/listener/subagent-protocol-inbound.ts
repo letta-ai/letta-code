@@ -1,3 +1,4 @@
+import { parseTaskCloudOptions } from "@/tools/impl/task-cloud-options";
 import type {
   LaunchSubagentCommand,
   LaunchSubagentWireArgs,
@@ -47,6 +48,9 @@ export function isLaunchSubagentCommand(
     (c.notify !== undefined && c.notify !== "caller") ||
     (c.worker_persists_status !== undefined &&
       (c.worker_persists_status !== true || c.notify !== "caller")) ||
+    (c.cloud_persistence !== undefined &&
+      (c.worker_persists_status !== true ||
+        "error" in parseTaskCloudOptions("cloud", c.cloud_persistence))) ||
     !c.args ||
     typeof c.args !== "object" ||
     Array.isArray(c.args)

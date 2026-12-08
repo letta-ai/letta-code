@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.96",
+  "version": "0.34.97",
   "lockfileVersion": 3,
   "packages": {
     "node_modules/@alcalzone/ansi-tokenize": {
@@ -1188,9 +1188,9 @@
       "license": "BlueOak-1.0.0"
     },
     "node_modules/@letta-ai/letta-agent-sdk": {
-      "version": "0.8.38",
-      "resolved": "https://registry.npmjs.org/@letta-ai/letta-agent-sdk/-/letta-agent-sdk-0.8.38.tgz",
-      "integrity": "sha512-ayMN6fNMRlj368RPRPDBVYQQDujxcawqEnsNmyefEgIm0j0q1+33VZpAUNfVAvB0Vivvx4FTQDx/E9Lbmpafhw==",
+      "version": "0.8.91",
+      "resolved": "https://registry.npmjs.org/@letta-ai/letta-agent-sdk/-/letta-agent-sdk-0.8.91.tgz",
+      "integrity": "sha512-uA1FCtyGftLC3FRpHm3W3ZUoyUE8s4Og9IndYAS22mFPiDCqN28Fcj8tBXqB8OEvNGSkIWK49eQrqqbKHaeusQ==",
       "license": "Apache-2.0",
       "dependencies": {
         "@letta-ai/letta-client": "^1.12.1",
@@ -1200,7 +1200,7 @@
         "node": ">=22.19.0"
       },
       "peerDependencies": {
-        "@letta-ai/letta-code": ">=0.34.9 <0.35.0"
+        "@letta-ai/letta-code": ">=0.34.96 <0.35.0"
       }
     },
     "node_modules/@letta-ai/letta-client": {
@@ -5084,11 +5084,11 @@
     },
     "": {
       "name": "@letta-ai/letta-code",
-      "version": "0.34.96",
+      "version": "0.34.97",
       "dependencies": {
         "@cursor/sdk": "1.1.0",
         "@earendil-works/pi-ai": "^1.6.0",
-        "@letta-ai/letta-agent-sdk": "0.8.38",
+        "@letta-ai/letta-agent-sdk": "0.8.91",
         "@letta-ai/letta-client": "^1.10.2",
         "@letta-ai/trajectory": "0.2.0",
         "@modelcontextprotocol/client": "2.4.0",
