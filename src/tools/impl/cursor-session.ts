@@ -12,6 +12,7 @@ import {
   getRuntimeContext,
 } from "@/runtime-context";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
+import { forwardedSkillsRoot } from "@/utils/forwarded-skill-files";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 import {
@@ -19,7 +20,6 @@ import {
   nativeCloudToolsConfig,
 } from "./cloud-tools-config";
 import type { CursorWorkerEvent, CursorWorkerStart } from "./cursor-worker";
-import { forwardedSkillsRoot } from "./external-skill-workspaces";
 import {
   type ExternalToolCallListener,
   type ExternalWorkerListeners,

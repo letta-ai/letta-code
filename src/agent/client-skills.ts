@@ -11,10 +11,12 @@ import {
   cloudRepositoryRoots,
   scopeCloudRepositoryRoots,
 } from "@/utils/cloud-repository-roots";
+import { getConversationForwardedSkillRoot } from "@/utils/conversation-forwarded-skills";
 import type { AttachedAgentRepository } from "./attached-repositories";
 import { ClientSkillsWatcher } from "./client-skills-watcher";
 import {
   getBundledSkillAllowlist,
+  getConversationId,
   getSkillSources,
   getSkillsDirectory,
 } from "./context";
@@ -98,6 +100,7 @@ function getWatcher(): ClientSkillsWatcher {
 }
 
 function computeCacheKey(components: {
+  forwardedSkillRoot?: string;
   agentId: string | undefined;
   skillSources: SkillSource[];
   bundledSkills: string[] | undefined;
@@ -112,6 +115,7 @@ function computeCacheKey(components: {
 }): string {
   return [
     components.agentId ?? "",
+    components.forwardedSkillRoot ?? "",
     [...components.skillSources].sort().join(","),
     components.bundledSkills
       ? [...components.bundledSkills].sort().join(",")
@@ -330,6 +334,7 @@ export type ClientSkill = NonNullable<
 >[number];
 
 export interface BuildClientSkillsPayloadOptions {
+  conversationId?: string | null;
   agentId?: string;
   workingDirectory?: string;
   skillsDirectory?: string | null;
@@ -371,9 +376,10 @@ export function getCloudProjectSkillDirectories(
   ]);
 }
 
-function resolveSkillDiscoveryContext(
+async function resolveSkillDiscoveryContext(
   options: BuildClientSkillsPayloadOptions,
-): {
+): Promise<{
+  forwardedSkillRoot?: string;
   workingDirectory: string;
   configuredSkillsDirectory: string | null;
   legacySkillsDirectory: string;
@@ -381,7 +387,7 @@ function resolveSkillDiscoveryContext(
   extraProjectSkillsDirectories: string[];
   skillSources: SkillSource[];
   bundledSkills: string[] | undefined;
-} {
+}> {
   const workingDirectory = options.workingDirectory ?? process.cwd();
   const configuredSkillsDirectory =
     options.skillsDirectory ?? getSkillsDirectory();
@@ -395,6 +401,12 @@ function resolveSkillDiscoveryContext(
     ? undefined
     : (options.bundledSkills ?? getBundledSkillAllowlist());
   return {
+    forwardedSkillRoot: await getConversationForwardedSkillRoot(
+      options.conversationId === undefined
+        ? getConversationId()
+        : options.conversationId,
+      options.agentId,
+    ),
     workingDirectory,
     configuredSkillsDirectory,
     legacySkillsDirectory,
@@ -409,6 +421,7 @@ function resolveSkillDiscoveryContext(
 }
 
 export interface DiscoverClientSideSkillsOptions {
+  conversationId?: string | null;
   agentId?: string;
   workingDirectory?: string;
   skillsDirectory?: string | null;
@@ -421,6 +434,7 @@ export interface DiscoverClientSideSkillsOptions {
 
 interface CollectClientSideSkillsOptions
   extends DiscoverClientSideSkillsOptions {
+  forwardedSkillRoot?: string;
   configuredSkillsDirectory: string | null;
   legacySkillsDirectory: string;
   primaryProjectSkillsDirectory: string;
@@ -574,6 +588,16 @@ async function collectClientSideSkills(
     }
   }
 
+  if (options.forwardedSkillRoot) {
+    const forwarded = await discoverSkillsFn(
+      options.forwardedSkillRoot,
+      options.agentId,
+      { sources: ["project"] },
+    );
+    errors.push(...forwarded.errors);
+    for (const skill of forwarded.skills) skillsById.set(skill.id, skill);
+  }
+
   return {
     skills: [...skillsById.values()].sort(compareSkills),
     errors,
@@ -590,7 +614,8 @@ export async function discoverClientSideSkills(
     extraProjectSkillsDirectories,
     skillSources,
     bundledSkills,
-  } = resolveSkillDiscoveryContext(options);
+    forwardedSkillRoot,
+  } = await resolveSkillDiscoveryContext(options);
   const sharedMemoryContext = await resolveSharedMemorySkillsContext({
     agentId: options.agentId,
     skillSources,
@@ -598,6 +623,7 @@ export async function discoverClientSideSkills(
   });
   return collectClientSideSkills({
     ...options,
+    forwardedSkillRoot,
     configuredSkillsDirectory,
     legacySkillsDirectory,
     skillSources,
@@ -620,7 +646,8 @@ export async function buildClientSkillsPayload(
     extraProjectSkillsDirectories,
     skillSources,
     bundledSkills,
-  } = resolveSkillDiscoveryContext(options);
+    forwardedSkillRoot,
+  } = await resolveSkillDiscoveryContext(options);
   const discoverSkillsFn = options.discoverSkillsFn ?? discoverSkills;
 
   const useCache = !options.discoverSkillsFn;
@@ -645,6 +672,7 @@ export async function buildClientSkillsPayload(
     getWatcher().ensureRoots(skillRoots);
   }
   const cacheComponents = {
+    forwardedSkillRoot,
     agentId: options.agentId,
     skillSources,
     bundledSkills,
@@ -671,6 +699,7 @@ export async function buildClientSkillsPayload(
   const checkoutGenerationBeforeDiscovery = getCheckoutGeneration();
   const discovery = await collectClientSideSkills({
     ...options,
+    forwardedSkillRoot,
     configuredSkillsDirectory,
     legacySkillsDirectory,
     skillSources,

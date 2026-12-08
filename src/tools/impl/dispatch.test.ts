@@ -101,28 +101,31 @@ test("rejects cross-tool arguments at execution even with the legacy flag set", 
   }
 });
 
-test("Handoff rejects unknown skills and traversal before starting a worker", async () => {
-  const args = {
-    harness: "codex",
-    description: "Use a skill",
-    prompt: "Review the project.",
-  };
-  await runWithRuntimeContext(
-    { agentId: "agent-test", skillSources: ["bundled"] },
-    async () => {
-      expect(
-        await handoff({ ...args, skills: ["../image-generation"] }),
-      ).toEqual({
-        status: "error",
-        content: "Error: Invalid skill name",
-      });
-      expect(await handoff({ ...args, skills: ["missing-guide"] })).toEqual({
-        status: "error",
-        content: 'Error: Skill "missing-guide" not found',
-      });
-    },
-  );
-});
+test.each(["codex", "letta"])(
+  "Handoff rejects unknown skills and traversal for %s",
+  async (harness) => {
+    const args = {
+      harness,
+      description: "Use a skill",
+      prompt: "Review the project.",
+    };
+    await runWithRuntimeContext(
+      { agentId: "agent-test", skillSources: ["bundled"] },
+      async () => {
+        expect(
+          await handoff({ ...args, skills: ["../image-generation"] }),
+        ).toEqual({
+          status: "error",
+          content: "Error: Invalid skill name",
+        });
+        expect(await handoff({ ...args, skills: ["missing-guide"] })).toEqual({
+          status: "error",
+          content: 'Error: Skill "missing-guide" not found',
+        });
+      },
+    );
+  },
+);
 
 test("Dispatch aborts at its deadline and sends partial output once despite late success", async () => {
   const notifications: string[] = [];

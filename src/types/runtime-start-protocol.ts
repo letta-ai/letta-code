@@ -8,6 +8,7 @@ import type {
 } from "@letta-ai/letta-client/resources/conversations/conversations";
 import type { EphemeralConversationCreateBody } from "@/backend/api/ephemeral-conversations";
 import type { RuntimeExecutionSettings } from "@/runtime-execution-settings";
+import type { ForwardedSkillFile } from "@/utils/forwarded-skill-files";
 import type {
   RuntimeStartExternalToolsGroup,
   RuntimeToolPolicy,
@@ -32,6 +33,7 @@ export interface RuntimeStartCommand {
   mode?: DevicePermissionMode;
   mode_is_default?: boolean;
   execution_settings?: RuntimeExecutionSettings;
+  forwarded_skills?: ForwardedSkillFile[];
   workspace_sandbox?: { root: string; isolation_root: string };
   skill_sources?: readonly ("bundled" | "global" | "agent" | "project")[];
   preserve_skill_sources?: boolean;
@@ -53,6 +55,7 @@ export interface RuntimeStartResponseMessage {
   agent: AgentState | null;
   conversation: Conversation | null;
   execution_settings?: RuntimeExecutionSettings;
+  forwarded_skills_initialized?: true;
   created: { agent: boolean; conversation: boolean };
   error?: string;
 }

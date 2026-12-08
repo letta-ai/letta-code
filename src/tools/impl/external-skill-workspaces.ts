@@ -14,11 +14,7 @@ import {
   cloudRepositoryRoots,
   scopeCloudRepositoryRoots,
 } from "@/utils/cloud-repository-roots";
-import { resolveGlobalConfigDir } from "@/utils/settings-path";
-
-export function forwardedSkillsRoot(id: string): string {
-  return join(resolveGlobalConfigDir(), "native-session-skills", id);
-}
+import { forwardedSkillsRoot } from "@/utils/forwarded-skill-files";
 
 export function resolveExternalCodingAgentSkillRoots(
   cwd: string,

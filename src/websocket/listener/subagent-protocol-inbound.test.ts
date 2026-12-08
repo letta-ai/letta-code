@@ -2,6 +2,7 @@ import { describe, expect, mock, test } from "bun:test";
 import type { SubagentLaunchResult } from "@/types/subagent-protocol";
 import { MAX_FORWARDED_SKILL_BYTES } from "@/utils/forwarded-skill-files";
 import { handleLaunchSubagentCommand } from "./commands/subagents";
+import { isRuntimeStartCommand } from "./runtime-start-validation";
 import {
   isLaunchSubagentCommand,
   isSubagentMessageCommand,
@@ -122,6 +123,24 @@ test("rejects unsafe and oversized skill files at the websocket boundary", () =>
     "base64",
   );
   expect(isLaunchSubagentCommand(launch("guide/SKILL.md", oversized))).toBe(
+    false,
+  );
+});
+
+test("validates Letta worker skill files when starting a remote runtime", () => {
+  const launch = (path: string, data: string) => ({
+    type: "runtime_start",
+    request_id: "start-worker",
+    conversation_id: "conv-worker",
+    forwarded_skills: [{ path, data }],
+  });
+  expect(isRuntimeStartCommand(launch("guide/SKILL.md", "YQ=="))).toBe(true);
+  expect(isRuntimeStartCommand(launch("../SKILL.md", "YQ=="))).toBe(false);
+  expect(isRuntimeStartCommand(launch("guide/SKILL.md", "%BAD"))).toBe(false);
+  const oversized = Buffer.alloc(MAX_FORWARDED_SKILL_BYTES + 1).toString(
+    "base64",
+  );
+  expect(isRuntimeStartCommand(launch("guide/SKILL.md", oversized))).toBe(
     false,
   );
 });

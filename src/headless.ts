@@ -171,6 +171,7 @@ import {
   type HeadlessPermissionResult,
   waitForHeadlessPermissionResponse,
 } from "./headless-permission";
+import { readHeadlessPrompt } from "./headless-prompt";
 import {
   createHeadlessScriptApprovals,
   permissionRequest,
@@ -226,6 +227,7 @@ import type {
   StreamEvent,
   SystemInitMessage,
 } from "./types/protocol";
+import { installConversationForwardedSkills } from "./utils/conversation-forwarded-skills";
 import { debugLog, debugWarn, isDebugEnabled } from "./utils/debug";
 import { getErrorMessage } from "./utils/error";
 import {
@@ -629,18 +631,11 @@ export async function handleHeadlessCommand(
   const isBidirectionalMode = inputFormat === "stream-json";
 
   installHeadlessStdoutGuard();
-
-  let prompt = positionals.slice(2).join(" ");
-
-  if (!prompt && !isBidirectionalMode) {
-    if (!process.stdin.isTTY) {
-      const chunks: Buffer[] = [];
-      for await (const chunk of process.stdin) {
-        chunks.push(chunk);
-      }
-      prompt = Buffer.concat(chunks).toString("utf-8").trim();
-    }
-  }
+  const { prompt, forwardedSkills } = await readHeadlessPrompt(
+    positionals.slice(2).join(" "),
+    isBidirectionalMode,
+    isAgentLaunch,
+  );
 
   if (!prompt && !isBidirectionalMode) {
     trackHeadlessBoundaryError(
@@ -1354,9 +1349,13 @@ export async function handleHeadlessCommand(
   conversationId = openedConversation.id;
   const conversationOpenReason = openedConversation.reason;
   markMilestone("HEADLESS_CONVERSATION_READY");
-
+  if (!usesRemoteEnvironment && forwardedSkills)
+    await installConversationForwardedSkills(
+      conversationId,
+      publicAgentId,
+      forwardedSkills,
+    );
   setConversationId(conversationId);
-
   if (!isDetached && shouldPersistSessionState()) {
     await settingsManager.loadLocalProjectSettings();
     settingsManager.persistSession(agent.id, conversationId);
@@ -1785,6 +1784,7 @@ export async function handleHeadlessCommand(
       cwd: environmentSelector ? undefined : getCurrentWorkingDirectory(),
       mode: headlessPermissionMode,
       skillSources: resolvedSkillSources,
+      forwardedSkills,
       settings: {
         ...(values.tools !== undefined
           ? {

@@ -66,17 +66,13 @@ export async function handoff(args: LaunchArgs) {
   }
   let forwardedSkills: Awaited<ReturnType<typeof collectForwardedSkills>>;
   if (args.skills !== undefined) {
-    if (harness === "letta")
-      return formatTaskLaunch({
-        success: false,
-        error: "skills is not available with the letta harness",
-      });
     try {
       forwardedSkills = await collectForwardedSkills(
         args.skills,
         resolveEffectiveAgentId(
           args.parentScope?.agentId ?? getCurrentAgentId(),
         ),
+        harness === "letta",
       );
     } catch (error) {
       return formatTaskLaunch({

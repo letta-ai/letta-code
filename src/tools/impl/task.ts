@@ -121,6 +121,7 @@ export {
 export interface SpawnBackgroundSubagentTaskArgs {
   lifecycle?: SubagentLifecycle;
   filePaths?: string[];
+  forwardedSkills?: ForwardedSkillFile[];
   openPersistence?: (subagentId: string) => OpenSubagentStatusWriter;
   taskId?: string;
   subagentType: string;
@@ -336,6 +337,7 @@ export function spawnBackgroundSubagentTask(
       onSpawn,
       args.reasoningEffort,
       args.filePaths,
+      args.forwardedSkills,
     );
   const subagentExecution =
     args.timeoutMs === undefined
@@ -918,7 +920,6 @@ export async function launchSubagent(
   }
 
   signal?.throwIfAborted();
-
   const { taskId, outputFile, subagentId } = spawnBackgroundSubagentTask({
     subagentType: configName,
     displayType: isDispatch
@@ -942,6 +943,7 @@ export async function launchSubagent(
     config,
     prompt: inputPrompt,
     filePaths: files.length ? files.map((file) => file.source) : undefined,
+    forwardedSkills: args.forwardedSkills,
     description,
     model,
     reasoningEffort: config.fork ? undefined : (reasoning_effort ?? null),
@@ -957,7 +959,6 @@ export async function launchSubagent(
     environment: resolvedComputer.computer,
     cloudOptions: cloud.options,
   });
-
   const abortStartup = () =>
     backgroundTasks.get(taskId)?.abortController?.abort(signal?.reason);
   signal?.addEventListener("abort", abortStartup, { once: true });
