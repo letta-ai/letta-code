@@ -86,6 +86,7 @@ function parseWorkerLog(text: string) {
           event: string;
           resume?: string;
           prompt?: string;
+          image?: string;
           skills?: string[];
         },
     );
@@ -134,8 +135,10 @@ input.on("line", (line) => {
     output({ type: "result", is_error: false, result: "interrupted result" });
     return;
   }
-  const prompt = value.message?.content?.[0]?.text;
-  log({ event: "prompt", prompt });
+  const content = value.message?.content ?? [];
+  const prompt = content[0]?.text;
+  const image = content.find((part) => part.type === "image")?.source.data;
+  log({ event: "prompt", prompt, image });
   if (prompt === "steer the active run" || prompt === "finish resumed run") {
     setTimeout(() => {
       start();
@@ -539,29 +542,28 @@ test.skipIf(process.platform === "win32")(
       }),
     ).toMatchObject({ success: false, stopped: false });
 
+    const imagePath = join(home, "resume.png");
+    const image =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    await writeFile(imagePath, Buffer.from(image, "base64"));
     const resumed = await client.sendSubagentMessage({
       runtime,
       agent_id: bareAgentId,
       message: "resume after idle",
+      file_paths: [imagePath],
       tool_call_id: "resume-call",
     });
     expect(resumed).toMatchObject({ success: true, delivery: "resumed" });
-    await waitFor(async () => {
+    const resumedPrompt = await waitFor(async () => {
       const records = parseWorkerLog(await readFile(logPath, "utf8"));
-      const resumeStart = records.findIndex(
+      return records.find(
         (entry) =>
-          entry.event === "started" && entry.resume === bareAgentId.slice(7),
+          entry.event === "prompt" &&
+          entry.prompt?.startsWith("resume after idle"),
       );
-      return resumeStart >= 0 &&
-        records
-          .slice(resumeStart + 1)
-          .some(
-            (entry) =>
-              entry.event === "prompt" && entry.prompt === "resume after idle",
-          )
-        ? true
-        : undefined;
     }, "fake Claude resumed prompt");
+    expect(resumedPrompt.prompt).toContain("resume.png");
+    expect(resumedPrompt.image).toBe(image);
     const resumedLaunch = parseWorkerLog(await readFile(logPath, "utf8")).find(
       (entry) =>
         entry.event === "started" && entry.resume === bareAgentId.slice(7),

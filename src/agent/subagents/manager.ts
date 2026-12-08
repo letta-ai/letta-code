@@ -33,6 +33,7 @@ import {
   RUNTIME_ALLOWED_TOOLS_ENV,
 } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
+import { SUBAGENT_FILE_PATHS_ENV } from "@/tools/impl/agent-files";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
 import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
@@ -262,6 +263,7 @@ async function executeSubagent(
   cloudOptions?: AgentSandboxOptions,
   onSpawn?: () => void,
   reasoningEffort?: string,
+  filePaths?: string[],
 ): Promise<SubagentResult> {
   const withModel = (result: SubagentResult): SubagentResult =>
     model ? { ...result, model } : result;
@@ -391,7 +393,11 @@ async function executeSubagent(
     if (reasoningEffort !== undefined)
       childEnv[SUBAGENT_REASONING_EFFORT_ENV] = reasoningEffort;
 
+    delete childEnv[SUBAGENT_FILE_PATHS_ENV];
+    if (filePaths)
+      childEnv[SUBAGENT_FILE_PATHS_ENV] = JSON.stringify(filePaths);
     const receipt = await launchSameComputerListenerSubagent({
+      filePaths,
       backend: activeBackend,
       connectionId: childEnv[LISTENER_CONNECTION_ENV],
       environment,
@@ -580,6 +586,7 @@ async function executeSubagent(
     if (exitCode !== 0) {
       if (
         !isRetry &&
+        !filePaths &&
         (type !== "custom" || !existingConversationId) &&
         isProviderNotSupportedError(stderr)
       ) {
@@ -610,11 +617,12 @@ async function executeSubagent(
             cloudOptions,
             onSpawn,
             reasoningEffort,
+            filePaths,
           );
         }
       }
 
-      if (!isRetry && isSubagentStdoutLostError(stderr)) {
+      if (!isRetry && !filePaths && isSubagentStdoutLostError(stderr)) {
         debugWarn(
           "subagent",
           `Subagent ${subagentId} lost stdout before its result envelope; retrying once`,
@@ -642,6 +650,7 @@ async function executeSubagent(
           cloudOptions,
           onSpawn,
           reasoningEffort,
+          filePaths,
         );
       }
 
@@ -724,7 +733,7 @@ async function executeSubagent(
         `parseResultFromStdout failed for ${subagentId}: ${result.error}. ` +
           `stdout first 500 chars: ${stdout.slice(0, 500)}`,
       );
-      if (!isRetry && looksLikeTruncatedStreamJson(stdout)) {
+      if (!isRetry && !filePaths && looksLikeTruncatedStreamJson(stdout)) {
         debugWarn(
           "subagent",
           `Subagent ${subagentId} stdout ends mid-line with no result envelope; retrying once`,
@@ -752,6 +761,7 @@ async function executeSubagent(
           cloudOptions,
           onSpawn,
           reasoningEffort,
+          filePaths,
         );
       }
     }
@@ -788,6 +798,7 @@ async function spawnSubagentInContext(
   cloudOptions?: AgentSandboxOptions,
   onSpawn?: () => void,
   reasoningEffort?: string | null,
+  filePaths?: string[],
 ): Promise<SubagentResult> {
   const launchActingUserId =
     actingUserId !== undefined
@@ -937,6 +948,7 @@ async function spawnSubagentInContext(
     cloudOptions,
     onSpawn,
     effectiveReasoningEffort,
+    filePaths,
   );
 }
 

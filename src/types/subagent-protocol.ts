@@ -5,6 +5,7 @@ import type {
 } from "./runtime-scope";
 
 export interface SubagentLaunchArgs {
+  file_paths?: string[];
   harness?: string;
   subagent_type?: string;
   fork_context?: boolean;
@@ -78,6 +79,7 @@ export interface SubagentMessageCommand {
   publish_result?: true;
   worker_session_id?: string;
   notify_parent_on_completion?: boolean;
+  file_paths?: string[];
   tool_call_id?: string;
 }
 

@@ -5,6 +5,7 @@ import {
   runOutsideRuntimeContext,
   runWithRuntimeContext,
 } from "@/runtime-context";
+import { validateAgentFiles } from "@/tools/impl/agent-files";
 import { hasActiveAntigravityTurn } from "@/tools/impl/antigravity-session";
 import { REMOTE_SUBAGENT_MESSAGE_DEDUPE_PENDING_TTL_MS } from "@/tools/impl/claude-steer-timeouts";
 import {
@@ -228,13 +229,16 @@ export async function handleSubagentMessageCommand(
       const progress = bufferExternalWorkerProgress();
       const send = (signal?: AbortSignal) =>
         runOutsideRuntimeContext(() =>
-          runWithRuntimeContext(context, () =>
-            runExternalTurn({
+          runWithRuntimeContext(context, async () => {
+            signal?.throwIfAborted();
+            const files = await validateAgentFiles(command.file_paths);
+            return runExternalTurn({
               mode: "resume",
               type: target.type,
               sessionId,
               taskId: traceContext.task_id,
               prompt: command.message,
+              files,
               signal,
               parentAgentId: command.runtime.agent_id,
               parentConversationId: parent.conversationId,
@@ -255,8 +259,8 @@ export async function handleSubagentMessageCommand(
                   actingUserId: command.runtime.acting_user_id,
                 });
               },
-            }),
-          ),
+            });
+          }),
         );
       const track = (
         completion: Promise<SubagentResult>,

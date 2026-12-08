@@ -43,6 +43,7 @@ import {
   resolveNotificationScope,
   taskNotificationMessage,
 } from "@/utils/task-notifications.js";
+import { externalFileInput, validateAgentFiles } from "./agent-files";
 import {
   DispatchTimeout,
   readDispatchPartialOutput,
@@ -84,7 +85,12 @@ import {
   shouldForkTaskContext,
 } from "./task-agent-selection";
 import { parseTaskCloudOptions } from "./task-cloud-options";
-import { recordTaskSummary, resolveTaskInput } from "./task-summary";
+import {
+  recordTaskSummary,
+  resolveCompletionSummary,
+  resolveTaskInput,
+  type TaskCompletionSummary,
+} from "./task-summary";
 import {
   buildTaskResultHeader,
   closeTaskProgressLog,
@@ -114,6 +120,7 @@ export {
 
 export interface SpawnBackgroundSubagentTaskArgs {
   lifecycle?: SubagentLifecycle;
+  filePaths?: string[];
   openPersistence?: (subagentId: string) => OpenSubagentStatusWriter;
   taskId?: string;
   subagentType: string;
@@ -143,12 +150,7 @@ export interface SpawnBackgroundSubagentTaskArgs {
   emitCompletionNotification?: boolean;
   claimsParentRuntime?: boolean;
   publishResult?: boolean;
-  completionSummary?:
-    | string
-    | ((result: {
-        success: boolean;
-        error?: string;
-      }) => string | Promise<string>);
+  completionSummary?: TaskCompletionSummary;
   onComplete?: (result: {
     success: boolean;
     error?: string;
@@ -178,24 +180,6 @@ interface SpawnBackgroundSubagentTaskDeps {
   registerSubagentImpl: typeof registerSubagent;
   completeSubagentImpl: typeof completeSubagent;
   getSubagentSnapshotImpl: typeof getSubagentSnapshot;
-}
-
-async function resolveCompletionSummary(
-  defaultSummary: string,
-  completionSummary:
-    | SpawnBackgroundSubagentTaskArgs["completionSummary"]
-    | undefined,
-  result: { success: boolean; error?: string },
-): Promise<string> {
-  if (!completionSummary) return defaultSummary;
-
-  const resolved =
-    typeof completionSummary === "function"
-      ? await completionSummary(result)
-      : completionSummary;
-
-  const trimmed = resolved.trim();
-  return trimmed.length > 0 ? trimmed : defaultSummary;
 }
 
 export function spawnBackgroundSubagentTask(
@@ -351,6 +335,7 @@ export function spawnBackgroundSubagentTask(
       args.cloudOptions,
       onSpawn,
       args.reasoningEffort,
+      args.filePaths,
     );
   const subagentExecution =
     args.timeoutMs === undefined
@@ -565,6 +550,12 @@ export async function launchSubagent(
 ): Promise<SubagentLaunchResult> {
   const isDispatch = toolCall?.dispatchTimeoutMs !== undefined;
   const localAgent = isDispatch || toolCall?.localAgent === true;
+  let files: Awaited<ReturnType<typeof validateAgentFiles>>;
+  try {
+    files = await validateAgentFiles(args.file_paths);
+  } catch (error) {
+    return { success: false, error: getErrorMessage(error) };
+  }
   const prepared =
     args.subagent_type === "custom" &&
     Boolean(args.agent_id || args.conversation_id);
@@ -731,6 +722,7 @@ export async function launchSubagent(
         return await launchRemoteExternalCodingAgent(
           {
             type: externalCodingAgentType,
+            files,
             computer: resolvedComputer.computer,
             prompt: inputPrompt,
             forkContext: shouldForkTaskContext(args),
@@ -787,11 +779,17 @@ export async function launchSubagent(
       };
     }
 
+    const { prompt: launchPrompt, ...imageInput } = await externalFileInput(
+      worker.prompt,
+      files,
+      externalCodingAgentType,
+    );
+    signal?.throwIfAborted();
     const { taskId, outputFile, subagentId } = spawnBackgroundSubagentTask({
       subagentType: configName,
       config,
       openPersistence,
-      prompt: worker.prompt,
+      prompt: launchPrompt,
       description,
       model,
       toolCallId,
@@ -812,6 +810,7 @@ export async function launchSubagent(
             mode: "launch",
             subagentId: workerSubagentId,
             options: {
+              ...imageInput,
               type: externalCodingAgentType,
               taskId: entry?.[0],
               prompt,
@@ -942,6 +941,7 @@ export async function launchSubagent(
         : undefined,
     config,
     prompt: inputPrompt,
+    filePaths: files.length ? files.map((file) => file.source) : undefined,
     description,
     model,
     reasoningEffort: config.fork ? undefined : (reasoning_effort ?? null),
