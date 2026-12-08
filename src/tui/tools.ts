@@ -1,8 +1,21 @@
 import { generateDiffString } from "@earendil-works/pi-coding-agent/dist/core/tools/edit-diff.js";
 import { createShellRenderers } from "@earendil-works/pi-coding-agent/dist/core/tools/renderers/bash.js";
+import { findRenderers } from "@earendil-works/pi-coding-agent/dist/core/tools/renderers/find.js";
+import { grepRenderers } from "@earendil-works/pi-coding-agent/dist/core/tools/renderers/grep.js";
+import { lsRenderers } from "@earendil-works/pi-coding-agent/dist/core/tools/renderers/ls.js";
+import { readRenderers } from "@earendil-works/pi-coding-agent/dist/core/tools/renderers/read.js";
+import { writeRenderers } from "@earendil-works/pi-coding-agent/dist/core/tools/renderers/write.js";
 import { renderDiff } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/diff.js";
-import { ToolExecutionComponent } from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/tool-execution.js";
-import { type Component, Text, type TUI } from "@earendil-works/pi-tui";
+import {
+  ToolExecutionComponent,
+  type ToolRenderers,
+} from "@earendil-works/pi-coding-agent/dist/modes/interactive/components/tool-execution.js";
+import {
+  type Component,
+  Container,
+  Text,
+  type TUI,
+} from "@earendil-works/pi-tui";
 import type { TranscriptToolCallRow } from "@letta-ai/letta-agent-sdk";
 import {
   formatArgsDisplay,
@@ -59,15 +72,17 @@ export function rawDiff(
     return rows.length ? [str(file.fileName), ...rows] : [];
   });
   if (preview?.length) return preview;
-  const ops = parsePatchOperations(str(input.input ?? input.patch));
-  if (names.isPatchTool(tool))
-    return ops.flatMap((op) => {
-      if (op.kind === "delete") return [`@ ${op.path} (deleted)`];
-      const lines = op.patchLines.map((line) =>
-        line.trim() === "@@" ? "     ..." : line.replace(/^([+-])/, "$1 "),
-      );
-      return ops.length > 1 ? [`@ ${op.path}`, ...lines] : lines;
-    });
+  if (names.isPatchTool(tool) || tool === "memory_apply_patch") {
+    const ops = parsePatchOperations(str(input.input ?? input.patch));
+    if (ops.length || names.isPatchTool(tool))
+      return ops.flatMap((op) => {
+        if (op.kind === "delete") return [`@ ${op.path} (deleted)`];
+        const lines = op.patchLines.map((line) =>
+          line.trim() === "@@" ? "     ..." : line.replace(/^([+-])/, "$1 "),
+        );
+        return ops.length > 1 ? [`@ ${op.path}`, ...lines] : lines;
+      });
+  }
   const edits = names.isFileWriteTool(tool)
     ? [{ new_string: input.content ?? input.contents }]
     : Array.isArray(input.edits)
@@ -85,7 +100,7 @@ export function paintDiff(lines: readonly string[]): string[] {
   return renderDiff(lines.map(sanitizeText).join("\n")).split("\n");
 }
 
-export function clip(lines: string[], limit: number, expanded = false) {
+function clip(lines: string[], limit: number, expanded = false) {
   if (lines.length <= limit) return lines;
   const hint = expanded ? "" : " (ctrl+o to expand)";
   const more = theme.faint(`… +${lines.length - limit} lines${hint}`);
@@ -98,10 +113,7 @@ function header({ row, input, complete }: ToolView): string {
   let args = "(…)";
   if (complete) {
     const shown = formatArgsDisplay(JSON.stringify(input), tool);
-    const shell = shown.shellSemantic;
-    if (shell?.kind === "run" && typeof input.description !== "string")
-      return `${theme.bold("$")} ${sanitizeText(shell.rawCommand)}`;
-    name = shell?.label ?? shown.displayName ?? name;
+    name = shown.displayName ?? name;
     args = sanitizeLine(shown.display);
   }
   if (names.isPatchTool(tool)) {
@@ -134,75 +146,153 @@ function unwrap(text: string): string {
   return text;
 }
 
-function memorySummary(tool: string, content: string): string | undefined {
-  if (!names.isMemoryReadTool(tool)) return undefined;
-  const summary = summarizeMemoryRead(unwrap(content));
-  return summary ? sanitizeLine(formatMemoryReadSummary(summary)) : undefined;
-}
-
 const bash = createShellRenderers("$");
 
-export function toolPanel(view: ToolView, tui: TUI): Component {
-  const { row, input, expanded } = view;
-  const { toolName, result } = row;
+function rendererFor(view: ToolView): [ToolRenderers, Record<string, unknown>] {
+  const {
+    row: { toolName },
+    input,
+  } = view;
+  const { pattern, path, offset, limit, glob } = input;
+  const filePath = input.file_path ?? path;
+  if (names.isFileReadTool(toolName) && toolName !== "ViewImage")
+    return [readRenderers, { file_path: filePath, offset, limit }];
+  if (names.isSearchTool(toolName))
+    return [
+      grepRenderers,
+      {
+        pattern: pattern ?? input.query,
+        path: path ?? input.file_path,
+        glob,
+        limit: limit ?? input.head_limit,
+      },
+    ];
+  if (names.isGlobTool(toolName))
+    return [findRenderers, { pattern, path: path ?? input.file_path, limit }];
+  if (["LS", "ls", "ListDir", "list_dir"].includes(toolName))
+    return [lsRenderers, { path: path ?? input.dir_path, limit }];
+
+  const write = names.isFileWriteTool(toolName);
+  if (write && !view.pending && !view.previews?.length)
+    return [
+      writeRenderers,
+      { file_path: filePath, content: input.content ?? input.contents },
+    ];
+
+  const command = input.command ?? input.cmd;
+  if (
+    names.isShellTool(toolName) &&
+    (typeof command === "string" || Array.isArray(command))
+  )
+    return [
+      bash,
+      {
+        command: Array.isArray(command)
+          ? command.filter((part) => typeof part === "string").join(" ")
+          : command,
+        timeout: typeof input.timeout === "number" ? input.timeout : undefined,
+      },
+    ];
+
+  return [
+    {
+      renderCall: () => new Text(header(view), 0, 0),
+      renderResult: names.isShellOutputTool(toolName)
+        ? bash.renderResult
+        : write
+          ? writeRenderers.renderResult
+          : undefined,
+    },
+    {},
+  ];
+}
+
+export function toolPanel(view: ToolView, tui: TUI, cwd: string): Component {
+  const {
+    row: { toolName, toolCallId, result },
+    input,
+  } = view;
+  const [renderers, args] = rendererFor(view);
+  for (const [key, value] of Object.entries(args)) {
+    args[key] =
+      typeof value === "string"
+        ? sanitizeText(value)
+        : typeof value === "number"
+          ? value
+          : undefined;
+  }
   const shell = names.isShellOutputTool(toolName);
   const output = result?.content ?? "";
   const text = sanitizeText(
     shell
       ? formatUnifiedExecOutputForTui(output, { hideEmptyCompletion: true })
-      : unwrap(output),
+      : renderers === readRenderers && !result?.isError
+        ? output
+        : unwrap(output),
   );
   const isError =
     !!result?.isError || (shell && /^Exit code:\s*[1-9]\d*\b/im.test(text));
-  const command = input.command ?? input.cmd;
-  const useBash =
-    names.isShellTool(toolName) &&
-    typeof command === "string" &&
-    !input.description &&
-    !view.pending;
-  const args = useBash
-    ? {
-        command: sanitizeText(command),
-        timeout: typeof input.timeout === "number" ? input.timeout : undefined,
-      }
-    : input;
-  const diff =
-    view.complete && !isError && isFileChangeTool(toolName)
-      ? paintDiff(rawDiff(toolName, input, view.previews))
+  const lines =
+    view.complete &&
+    !isError &&
+    renderers !== writeRenderers &&
+    (isFileChangeTool(toolName) || names.isMemoryTool(toolName))
+      ? rawDiff(toolName, input, view.previews)
       : [];
-  const preview = diff.length
-    ? clip(diff, expanded ? 200 : 40, expanded).join("\n")
-    : "";
-  const call = () => {
-    const lines = [header(view)];
-    if (view.pending) lines.push(theme.warning("⧗ Awaiting approval"));
-    if (!result && preview) lines.push(preview);
-    return new Text(lines.join("\n"), 0, 0);
-  };
+  const diff = lines.length ? paintDiff(lines) : [];
+  const preview = (expanded: boolean) =>
+    clip(diff, expanded ? 200 : 40, expanded).join("\n");
+  const summary =
+    !isError && names.isMemoryReadTool(toolName)
+      ? summarizeMemoryRead(text)
+      : null;
+  const renderCall = renderers.renderCall;
   const component = new ToolExecutionComponent(
-    toolName,
-    row.toolCallId,
+    sanitizeLine(toolName),
+    toolCallId,
     args,
     { showImages: false },
     {
-      renderCall: useBash ? bash.renderCall : call,
-      renderResult: preview
-        ? () => new Text(preview, 0, 0)
-        : shell
-          ? bash.renderResult
-          : undefined,
+      ...renderers,
+      renderCall:
+        renderCall && (view.pending || (!result && diff.length))
+          ? (args, piTheme, context) => {
+              const call = new Container();
+              call.addChild(
+                renderCall(args, piTheme, {
+                  ...context,
+                  lastComponent: undefined,
+                }),
+              );
+              if (view.pending)
+                call.addChild(
+                  new Text(theme.warning("⧗ Awaiting approval"), 0, 0),
+                );
+              if (!result && diff.length)
+                call.addChild(new Text(preview(context.expanded), 0, 0));
+              return call;
+            }
+          : renderCall,
+      renderResult: diff.length
+        ? (_result, { expanded }) => new Text(preview(expanded), 0, 0)
+        : summary
+          ? (_result, { expanded }, piTheme) =>
+              new Text(
+                piTheme.fg(
+                  "toolOutput",
+                  expanded ? text : formatMemoryReadSummary(summary),
+                ),
+                0,
+                0,
+              )
+          : renderers.renderResult,
     },
     tui,
-    "",
+    cwd,
   );
   component.setExpanded(view.expanded);
   if (view.complete) component.setArgsComplete();
-  if (result) {
-    const summary = !expanded && !isError && memorySummary(toolName, output);
-    component.updateResult({
-      content: [{ type: "text", text: summary || text }],
-      isError,
-    });
-  }
+  if (result)
+    component.updateResult({ content: [{ type: "text", text }], isError });
   return component;
 }

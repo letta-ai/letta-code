@@ -76,6 +76,7 @@ function* entries(
   )
     return;
   const { finished, durations } = session.rowLifecycle;
+  const cwd = state.device?.workingDirectory || process.cwd();
   const waiting = new Map(
     state.approvals.map((a) => [a.context?.toolCallId, a.context?.diffs]),
   );
@@ -120,8 +121,8 @@ function* entries(
         previews,
       };
       const deps: unknown[] = [row.status, row.result, row.rawArguments];
-      deps.push(row.toolInput, approved, pending, previews);
-      return [row.key, deps, () => toolPanel(view, tui)];
+      deps.push(row.toolInput, approved, pending, previews, cwd);
+      return [row.key, deps, () => toolPanel(view, tui, cwd)];
     }
     const { text, key } = row;
     if (row.kind === "user") {
