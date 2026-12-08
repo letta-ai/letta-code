@@ -132,6 +132,7 @@ export interface ExternalCodingAgentProcessResult {
 }
 
 export interface ExternalCodingAgentDependencies {
+  waitForCloudRepositoryClones?: typeof waitForCloudRepositoryClones;
   runCodexTurn?: typeof runCodexTurn;
   runProcess?: (
     command: ExternalCodingAgentCommand,
@@ -671,10 +672,26 @@ export async function runExternalCodingAgent(
         task_description: options.description,
       }
     : undefined;
-  if (options.cloudSkillRepositories?.length)
-    await waitForCloudRepositoryClones(options.cloudSkillRepositories, {
-      signal: options.signal,
-    });
+  try {
+    options.signal?.throwIfAborted();
+    if (options.cloudSkillRepositories?.length) {
+      const waitForClones =
+        deps.waitForCloudRepositoryClones ?? waitForCloudRepositoryClones;
+      await waitForClones(options.cloudSkillRepositories, {
+        signal: options.signal,
+      });
+      options.signal?.throwIfAborted();
+    }
+  } catch (error) {
+    return {
+      agentId: options.parentAgentId,
+      model: options.model,
+      report: "",
+      success: false,
+      error: scrubSecretsFromString(normalizeError(error), secretEnv),
+      durationMs: Date.now() - startedAt,
+    };
+  }
   if (options.type === "antigravity")
     return runAntigravityTurn(
       { ...options, cwd, traceContext },
@@ -725,18 +742,6 @@ export async function runExternalCodingAgent(
     }
     return result;
   };
-  try {
-    options.signal?.throwIfAborted();
-  } catch (error) {
-    return {
-      agentId: options.parentAgentId,
-      model: options.model,
-      report: "",
-      success: false,
-      error: scrubSecretsFromString(normalizeError(error), secretEnv),
-      durationMs: Date.now() - startedAt,
-    };
-  }
   const skillRoots = resolveExternalCodingAgentSkillRoots(
     cwd,
     options.parentAgentId,
