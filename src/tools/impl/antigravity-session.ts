@@ -9,6 +9,7 @@ import { isRecord } from "@/utils/type-guards";
 import {
   AntigravityRpcError,
   antigravityConfig,
+  flattenAntigravityOptions,
   openAntigravitySession,
   withAntigravityAcp,
 } from "./antigravity-acp";
@@ -194,13 +195,33 @@ export async function runAntigravityTurn(
 
       try {
         signal?.throwIfAborted();
+        let selectedModel = options.model;
         if (!options.resumeSessionId) {
+          if (selectedModel === undefined) {
+            const modelConfig = antigravityConfig(setup, "model");
+            if (modelConfig) {
+              const topModel = flattenAntigravityOptions(modelConfig.options)
+                .map((option) => option.value)
+                .find(
+                  (value): value is string =>
+                    typeof value === "string" && value.length > 0,
+                );
+              if (topModel && topModel !== modelConfig.currentValue) {
+                await client.request("session/set_config_option", {
+                  sessionId: id,
+                  configId: modelConfig.id,
+                  value: topModel,
+                });
+                selectedModel = topModel;
+              }
+            }
+          }
           persistNativeSessionOwner("antigravity", id, {
             agentId: options.parentAgentId,
             conversationId: options.parentConversationId ?? "default",
             cwd: options.cwd,
             cloudSkillRepositories: options.cloudSkillRepositories,
-            model: options.model,
+            model: selectedModel,
             reasoningEffort: options.reasoningEffort,
           });
           requireOwner(id, options.parentAgentId);
@@ -363,7 +384,7 @@ export async function runAntigravityTurn(
         }
         state.closing = true;
         return {
-          model: options.model,
+          model: selectedModel,
           agentId: `antigravity_${id}`,
           runtimeSessionId: id,
           report,

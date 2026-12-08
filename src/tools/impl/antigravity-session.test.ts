@@ -48,7 +48,7 @@ test("a different agent cannot resume or enqueue a turn on an owned Antigravity 
 });
 
 const fixture = `#!/usr/bin/env node
-const sessionId = require("node:crypto").randomUUID();
+let sessionId = require("node:crypto").randomUUID();
 const fs = require("node:fs");
 const lines = require("node:readline").createInterface({input: process.stdin});
 const send = (message) => console.log(JSON.stringify({jsonrpc: "2.0", ...message}));
@@ -57,6 +57,8 @@ const update = (text) => send({method: "session/update", params: {sessionId, upd
   sessionUpdate: "agent_message_chunk", content: {type: "text", text}
 }}});
 let active;
+const modelConfig = JSON.parse(process.env.TEST_AGY_MODEL_CONFIG ?? "null");
+let model = modelConfig?.currentValue;
 lines.on("line", (line) => {
   const {id, method, params, result: response} = JSON.parse(line);
   switch (method) {
@@ -76,15 +78,32 @@ lines.on("line", (line) => {
       result(id, {agentInfo: {version: process.env.TEST_AGY_VERSION}, agentCapabilities: {sessionCapabilities: {close: {}}}});
       break;
     case "authenticate": result(id); break;
-    case "session/new":
-      result(id, {sessionId, configOptions: [{id: "thought_level", category: "thought_level", type: "select"}]});
+    case "session/load":
+      sessionId = params.sessionId;
+    case "session/new": {
+      const configOptions = [{id: "thought_level", category: "thought_level", type: "select"}];
+      if (modelConfig) configOptions.push(modelConfig);
+      result(id, {sessionId, configOptions});
       break;
+    }
     case "session/set_config_option":
+      if (modelConfig && params.configId === modelConfig.id && params.sessionId === sessionId) {
+        if (params.value === model) {
+          send({id, error: {code: -32602, message: "Model is already selected"}});
+        } else {
+          model = params.value;
+          result(id);
+        }
+        break;
+      }
       send({id, error: {code: -32602, message: "Thinking level " + params.value + " is not offered"}});
       break;
     case "session/prompt": {
       const prompt = params.prompt[0].text;
-      if (prompt === "steer") {
+      if (prompt === "report model") {
+        update(model);
+        result(id, {stopReason: "end_turn"});
+      } else if (prompt === "steer") {
         if (active && process.env.TEST_AGY_VERSION === "1.5.14") {
           send({id, error: {code: -32603, message: "The running prompt is waiting for a permission or question answer"}});
           result(active, {stopReason: "end_turn"});
@@ -251,3 +270,85 @@ test.skipIf(process.platform === "win32")(
       );
     }),
 );
+
+for (const {
+  label,
+  currentValue,
+  grouped,
+  explicitModel,
+  resume,
+  verifyColdResume,
+  expectedModel,
+} of [
+  {
+    label: "selects the first model and restores it on a cold resume",
+    verifyColdResume: true,
+    currentValue: "gemini-3.1-pro",
+    expectedModel: "gemini-4-neon",
+  },
+  {
+    label: "keeps the first model when it is already selected",
+    currentValue: "gemini-4-neon",
+    expectedModel: "gemini-4-neon",
+  },
+  {
+    label: "selects the first non-empty model from grouped options",
+    currentValue: "gemini-3.1-pro",
+    grouped: true,
+    expectedModel: "gemini-4-neon",
+  },
+  {
+    label: "honors an explicit model",
+    currentValue: "gemini-3.1-pro",
+    explicitModel: "gemini-4-carbon",
+    expectedModel: "gemini-4-carbon",
+  },
+  {
+    label: "preserves the model of a resumed session without a saved model",
+    currentValue: "gemini-3.1-pro",
+    resume: true,
+    expectedModel: "gemini-3.1-pro",
+  },
+]) {
+  test.skipIf(process.platform === "win32")(label, async () =>
+    withFakeAgy(async (cwd, env) => {
+      const models = [
+        { value: "" },
+        { value: "gemini-4-neon" },
+        { value: "gemini-4-carbon" },
+        { value: "gemini-3.1-pro" },
+      ];
+      env.TEST_AGY_MODEL_CONFIG = JSON.stringify({
+        id: "model",
+        category: "model",
+        type: "select",
+        currentValue,
+        options: grouped ? [{ options: models }] : models.slice(1),
+      });
+      const resumeSessionId = resume ? randomUUID() : undefined;
+      if (resumeSessionId)
+        persistNativeSessionOwner("antigravity", resumeSessionId, {
+          agentId: "owner",
+          conversationId: "conversation",
+        });
+      const options = { cwd, parentAgentId: "owner", prompt: "report model" };
+      const result = await runAntigravityTurn(
+        { ...options, model: explicitModel, resumeSessionId },
+        env,
+        {},
+      );
+      expect(result.success, result.error).toBe(true);
+      expect(result.report).toBe(expectedModel);
+      if (verifyColdResume) {
+        expect(result.runtimeSessionId).toBeDefined();
+        const resumed = await runAntigravityTurn(
+          { ...options, resumeSessionId: result.runtimeSessionId },
+          env,
+          {},
+        );
+        expect(resumed.success, resumed.error).toBe(true);
+        expect(resumed.report).toBe(expectedModel);
+      }
+    }),
+  );
+}
