@@ -15,6 +15,7 @@ import {
   buildExternalCodingAgentCommand,
   buildExternalWorkerLaunchEnv,
   buildExternalWorkerResumeEnv,
+  classifyExternalCodingAgentStartupError,
   runExternalCodingAgent,
   scrubWorkerListeners,
 } from "./external-coding-agent";
@@ -183,6 +184,18 @@ describe("external coding agent commands", () => {
 });
 
 describe("external coding agent output and preflight", () => {
+  test.each([
+    "Failed to find executable opencode: No such file or directory",
+    "OpenCode server exited (1): Failed to find executable opencode: No such file or directory",
+  ])(
+    "classifies a missing managed executable as not installed (%s)",
+    (error) => {
+      expect(classifyExternalCodingAgentStartupError(error)).toBe(
+        "not_installed",
+      );
+    },
+  );
+
   test.each(["claude-code", "codex"] as const)(
     "does not start %s preflight after cancellation",
     async (type) => {

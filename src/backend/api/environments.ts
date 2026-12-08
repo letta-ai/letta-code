@@ -19,11 +19,13 @@ export interface EnvironmentMetadata {
 }
 
 export interface EnvironmentConnection {
+  sandboxId?: string;
   id: string;
   connectionId: string | null;
   deviceId: string;
   listenerInstanceId?: string;
   connectionName: string;
+  status?: "online" | "paused" | "offline";
   organizationId: string;
   userId?: string;
   apiKeyOwner?: string;
@@ -388,10 +390,12 @@ export async function resolveAgentSandboxConnectionId(
   const pollIntervalMs = options.pollIntervalMs ?? 2_000;
   let deviceId: string;
   let connectionName: string;
+  let sandboxId: string;
   try {
     const sandbox = await createAgentSandbox(agentId, options);
     deviceId = sandbox.deviceId || `sandbox-${agentId}`;
     connectionName = sandbox.connectionName;
+    sandboxId = sandbox.sandboxId;
   } catch (error) {
     if (
       error instanceof WorkerSandboxExpiredError ||
@@ -413,7 +417,10 @@ export async function resolveAgentSandboxConnectionId(
       const environment = await getEnvironmentConnection(deviceId);
       lastEnvironment = environment;
       if (isEnvironmentOnline(environment) && environment.connectionId) {
-        return { connectionId: environment.connectionId, environment };
+        return {
+          connectionId: environment.connectionId,
+          environment: { ...environment, sandboxId },
+        };
       }
     } catch (error) {
       lastError = error;

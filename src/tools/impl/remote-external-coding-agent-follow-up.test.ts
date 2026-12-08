@@ -5,10 +5,10 @@ import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import { formatExternalCodingAgentId } from "./external-coding-agent";
 import {
-  classifyRemoteExternalWorkerControlError,
   REMOTE_EXTERNAL_WORKER_STOPPED,
   sendRemoteExternalCodingAgentMessage,
 } from "./remote-external-coding-agent";
+import { classifyRemoteExternalWorkerControlError } from "./remote-external-worker-control-errors";
 
 const originalBaseUrl = process.env.LETTA_BASE_URL;
 
