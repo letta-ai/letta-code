@@ -69,6 +69,20 @@ def wait_for(predicate, description):
         time.sleep(0.02)
 
 
+def find_host_pid(script_path):
+    needle = str(script_path).encode()
+    for entry in Path("/proc").iterdir():
+        if not entry.name.isdigit():
+            continue
+        try:
+            parts = (entry / "cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if needle in parts:
+            return int(entry.name)
+    return None
+
+
 class Shutdown(unittest.TestCase):
     def exercise(self, cli, scenario):
         with (
@@ -157,6 +171,7 @@ class Shutdown(unittest.TestCase):
                         stderr=log,
                     ) as proc,
                 ):
+                    child_host_pid = None
                     try:
                         self.assertTrue(
                             server.ready.wait(20), "provider request never arrived"
@@ -165,6 +180,10 @@ class Shutdown(unittest.TestCase):
                             wait_for(
                                 lambda: ready.exists() and ready.stat().st_size,
                                 "foreground child",
+                            )
+                            child_host_pid = find_host_pid(child)
+                            self.assertIsNotNone(
+                                child_host_pid, "could not locate child host PID"
                             )
                         if scenario == "full":
                             os.set_blocking(write_fd, False)
@@ -183,8 +202,8 @@ class Shutdown(unittest.TestCase):
                             self.assertTrue(
                                 cleaned.exists(), "TERM cleanup was cut short"
                             )
-                        if ready.exists():
-                            stat = Path(f"/proc/{ready.read_text()}/stat")
+                        if child_host_pid is not None:
+                            stat = Path(f"/proc/{child_host_pid}/stat")
                             try:
                                 alive = stat.read_text().split()[2] != "Z"
                             except FileNotFoundError:
@@ -211,9 +230,9 @@ class Shutdown(unittest.TestCase):
                             )
                     finally:
                         proc.kill()
-                        if ready.exists() and ready.read_text():
+                        if child_host_pid is not None:
                             try:
-                                os.kill(int(ready.read_text()), signal.SIGKILL)
+                                os.kill(child_host_pid, signal.SIGKILL)
                             except ProcessLookupError:
                                 pass
             finally:
