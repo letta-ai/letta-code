@@ -101,6 +101,7 @@ interface TaskArgs extends Partial<SubagentLaunchArgs> {
   parentScope?: { agentId: string; conversationId: string };
   notifyCaller?: boolean;
   persistenceWorkerDevice?: string;
+  persistenceCloud?: AgentSandboxOptions;
 }
 
 export {
@@ -694,7 +695,9 @@ export async function launchSubagent(
           externalCodingAgentType ?? "letta",
           Boolean(config.fork),
           workerDevice ?? resolvedComputer.computer,
-          cloud.options,
+          workerDevice
+            ? (args.persistenceCloud ?? cloud.options)
+            : cloud.options,
           launchTool,
           isExternalCodingAgent && !resolvedComputer.computer
             ? { workerDevice }

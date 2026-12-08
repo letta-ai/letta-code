@@ -10,6 +10,7 @@ import {
 } from "@/backend/api/subagents";
 import { getRuntimeActingUserAttribution } from "@/runtime-context";
 import type { SubagentLaunchArgs } from "@/types/subagent-protocol";
+import { formatTaskCloudRepositories } from "./task-cloud-options";
 
 export function createLaunchSubagentPersistence(
   scope: { agentId: string; conversationId: string } | undefined,
@@ -43,10 +44,7 @@ export function createLaunchSubagentPersistence(
         : (args.conversation_id ?? null),
     computer: computer ?? null,
     repositories:
-      cloud?.githubRepositories?.map(
-        ({ owner, repo, commit }) =>
-          `${owner}/${repo}${commit ? `@${commit}` : ""}`,
-      ) ?? null,
+      formatTaskCloudRepositories(cloud?.githubRepositories) ?? null,
     sandbox_size: cloud?.sandboxSize ?? null,
     mcp_config: args.mcp ?? null,
     worker_session_id: null,
