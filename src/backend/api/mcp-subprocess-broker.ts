@@ -264,7 +264,7 @@ export function createMcpSubprocessBroker(options: {
           const headers = originatorHeaders(
             await options.getGoogleWorkspaceOriginatorToken?.(),
           );
-          if (closed || !headers) {
+          if (closed) {
             sendJson(response, 403, { ok: false, error: "Forbidden" });
             return;
           }
@@ -275,7 +275,7 @@ export function createMcpSubprocessBroker(options: {
                 account_id: body.account_id,
                 account_email: body.account_email,
               },
-              headers,
+              ...(headers ? { headers } : {}),
             });
             response.writeHead(200, { "content-type": "application/json" });
             response.end(JSON.stringify(value));
