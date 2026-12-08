@@ -61,10 +61,7 @@ import {
   resolveEffectiveAgentId,
   shouldRunSubagentEphemerally,
 } from "./ephemeral-subagent";
-import {
-  createDetachedWorkerConversation,
-  createDispatchConversation,
-} from "./fresh-worker-conversation";
+import { createFreshWorkerConversation } from "./fresh-worker-conversation";
 import { launchSameComputerListenerSubagent } from "./listener-subagent-launch";
 import { allocateSubagentName } from "./names";
 import { SUBAGENT_REASONING_EFFORT_ENV } from "./reasoning-effort";
@@ -905,31 +902,19 @@ async function spawnSubagentInContext(
   const newDispatch =
     config.dispatchWorker && !config.fork && !isDeployingExisting;
   if (newDispatch || config.detachedWorker) {
-    if (!resolvedParentAgentId)
-      throw new Error("A worker conversation requires a parent agent");
-    if (newDispatch) {
-      const dispatchAgentId = parentAgentId ?? resolvedParentAgentId;
-      existingConversationId = await createDispatchConversation(
-        activeBackend,
-        dispatchAgentId,
-        model,
-        signal,
-      );
-      existingAgentId = dispatchAgentId;
-    } else {
-      existingConversationId = await createDetachedWorkerConversation(
-        activeBackend,
-        {
-          parentAgentId: resolvedParentAgentId,
-          type,
-          model,
-          reasoningEffort: effectiveReasoningEffort,
-          systemPromptOverride: effectiveSystemPromptOverride,
-          signal,
-          actingUserId: launchActingUserId,
-        },
-      );
-    }
+    const worker = await createFreshWorkerConversation(activeBackend, {
+      parentAgentId: resolvedParentAgentId,
+      dispatch: newDispatch,
+      dispatchAgentId: parentAgentId,
+      type,
+      model,
+      reasoningEffort: effectiveReasoningEffort,
+      systemPromptOverride: effectiveSystemPromptOverride,
+      signal,
+      actingUserId: launchActingUserId,
+    });
+    existingConversationId = worker.conversationId;
+    if (worker.agentId) existingAgentId = worker.agentId;
   }
   let finalPrompt = prompt;
   if (newDispatch && type !== "general-purpose" && config.systemPrompt) {

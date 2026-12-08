@@ -70,3 +70,34 @@ export async function createDetachedWorkerConversation(
     throw new Error("Expected a detached worker conversation");
   return conversation.id;
 }
+
+export async function createFreshWorkerConversation(
+  backend: Backend,
+  options: Omit<
+    Parameters<typeof createDetachedWorkerConversation>[1],
+    "parentAgentId"
+  > & {
+    parentAgentId?: string;
+    dispatch?: boolean;
+    dispatchAgentId?: string;
+  },
+): Promise<{ conversationId: string; agentId?: string }> {
+  const { parentAgentId, dispatch, dispatchAgentId, model, signal } = options;
+  if (!parentAgentId)
+    throw new Error("A worker conversation requires a parent agent");
+  if (dispatch) {
+    const agentId = dispatchAgentId ?? parentAgentId;
+    const conversationId = await createDispatchConversation(
+      backend,
+      agentId,
+      model,
+      signal,
+    );
+    return { conversationId, agentId };
+  }
+  const conversationId = await createDetachedWorkerConversation(backend, {
+    ...options,
+    parentAgentId,
+  });
+  return { conversationId };
+}
