@@ -262,6 +262,18 @@ export function antigravityConfig(setup: RecordValue, category: string) {
     : undefined;
 }
 
+export function flattenAntigravityOptions(options: unknown) {
+  return Array.isArray(options)
+    ? options
+        .filter(isRecord)
+        .flatMap((option) =>
+          Array.isArray(option.options)
+            ? option.options.filter(isRecord)
+            : [option],
+        )
+    : [];
+}
+
 export async function listAntigravityModels(
   cwd: string,
   env: NodeJS.ProcessEnv,
@@ -275,15 +287,7 @@ export async function listAntigravityModels(
       );
       try {
         const model = antigravityConfig(setup, "model");
-        const options = Array.isArray(model?.options)
-          ? model.options.filter(isRecord)
-          : [];
-        return options
-          .flatMap((option) =>
-            Array.isArray(option.options)
-              ? option.options.filter(isRecord)
-              : [option],
-          )
+        return flattenAntigravityOptions(model?.options)
           .filter(
             (option) =>
               typeof option.value === "string" &&
