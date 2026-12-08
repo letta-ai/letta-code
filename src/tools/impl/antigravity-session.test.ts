@@ -58,7 +58,23 @@ const update = (text) => send({method: "session/update", params: {sessionId, upd
 }}});
 let active;
 const modelConfig = JSON.parse(process.env.TEST_AGY_MODEL_CONFIG ?? "null");
+const legacyModels = JSON.parse(process.env.TEST_AGY_LEGACY_MODELS ?? "null");
+const configModelIds = modelConfig?.options
+  .flatMap((option) => option.options ?? [option])
+  .map((option) => option.value);
+const legacyModelIds = legacyModels?.map((option) => option.modelId);
 let model = modelConfig?.currentValue;
+const setModel = (id, method, value, offeredModels) => {
+  if (value === model) {
+    send({id, error: {code: -32602, message: "Model is already selected"}});
+  } else if (offeredModels && !offeredModels.includes(value)) {
+    send({id, error: {code: -32602, message: "Unknown model ID: " + value}});
+  } else {
+    model = value;
+    fs.writeFileSync("model-method", method);
+    result(id);
+  }
+};
 lines.on("line", (line) => {
   const {id, method, params, result: response} = JSON.parse(line);
   switch (method) {
@@ -83,20 +99,18 @@ lines.on("line", (line) => {
     case "session/new": {
       const configOptions = [{id: "thought_level", category: "thought_level", type: "select"}];
       if (modelConfig) configOptions.push(modelConfig);
-      result(id, {sessionId, configOptions});
+      result(id, {sessionId, configOptions, models: legacyModels && {availableModels: legacyModels}});
       break;
     }
     case "session/set_config_option":
       if (modelConfig && params.configId === modelConfig.id && params.sessionId === sessionId) {
-        if (params.value === model) {
-          send({id, error: {code: -32602, message: "Model is already selected"}});
-        } else {
-          model = params.value;
-          result(id);
-        }
+        setModel(id, method, params.value, configModelIds);
         break;
       }
       send({id, error: {code: -32602, message: "Thinking level " + params.value + " is not offered"}});
+      break;
+    case "session/set_model":
+      setModel(id, method, params.modelId, legacyModelIds);
       break;
     case "session/prompt": {
       const prompt = params.prompt[0].text;
@@ -350,5 +364,78 @@ for (const {
         expect(resumed.report).toBe(expectedModel);
       }
     }),
+  );
+}
+
+test.skipIf(process.platform === "win32")(
+  "selects an explicit grouped model through config options when legacy models also list it",
+  async () =>
+    withFakeAgy(async (cwd, env) => {
+      const model = "gemini-2.5-pro";
+      env.TEST_AGY_MODEL_CONFIG = JSON.stringify({
+        id: "model",
+        category: "model",
+        type: "select",
+        currentValue: "gemini-2.5-flash",
+        options: [{ options: [{ value: model }] }],
+      });
+      env.TEST_AGY_LEGACY_MODELS = JSON.stringify([{ modelId: model }]);
+      const result = await runAntigravityTurn(
+        { cwd, parentAgentId: "owner", prompt: "report model", model },
+        env,
+        {},
+      );
+      expect(result.success, result.error).toBe(true);
+      expect(result.report).toBe(model);
+      expect(await readFile(join(cwd, "model-method"), "utf8")).toBe(
+        "session/set_config_option",
+      );
+    }),
+);
+
+for (const { authMethod, apiKey, modelOptions } of [
+  {
+    authMethod: "gemini-api-key",
+    apiKey: "test-api-key",
+    modelOptions: [
+      { options: [{ value: "" }, { value: "gemini-2.5-flash" }] },
+      { options: [{ value: "gemini-2.5-pro" }] },
+    ],
+  },
+  {
+    authMethod: "oauth-personal",
+    apiKey: undefined,
+    modelOptions: [{ value: "gemini-2.5-flash" }, { value: "gemini-2.5-pro" }],
+  },
+]) {
+  test.skipIf(process.platform === "win32")(
+    `reports the models ACP offers when it rejects an explicit model under ${authMethod}`,
+    async () =>
+      withFakeAgy(async (cwd, env) => {
+        env.TEST_AGY_MODEL_CONFIG = JSON.stringify({
+          id: "model",
+          category: "model",
+          type: "select",
+          currentValue: "gemini-2.5-flash",
+          options: modelOptions,
+        });
+        env.TEST_AGY_LEGACY_MODELS = JSON.stringify([
+          { modelId: "gemini-2.5-flash-lite" },
+        ]);
+        const result = await runAntigravityTurn(
+          {
+            cwd,
+            parentAgentId: "owner",
+            prompt: "report model",
+            model: "unavailable-model",
+          },
+          apiKey ? { ...env, GEMINI_API_KEY: apiKey } : env,
+          {},
+        );
+        expect(result.success).toBe(false);
+        expect(result.error).toBe(
+          `Antigravity rejected model "unavailable-model" (auth: ${authMethod}; available models: gemini-2.5-flash, gemini-2.5-pro): Unknown model ID: unavailable-model`,
+        );
+      }),
   );
 }
