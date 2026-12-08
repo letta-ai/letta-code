@@ -2,14 +2,14 @@ import { expect, spyOn, test } from "bun:test";
 import type { EnvironmentConnection } from "@/backend/api/environments";
 import { runEnvironmentsSubcommand } from "./environments";
 
-test("computers list reports a paused computer as offline even with a fresh heartbeat", async () => {
+test("computers list shows only online and paused computers and supports legacy responses", async () => {
   const now = Date.now();
-  const paused: EnvironmentConnection = {
+  const online: EnvironmentConnection = {
     id: "env-1",
     deviceId: "device-1",
     connectionName: "workstation",
     connectionId: "conn-1",
-    status: "paused",
+    status: "online",
     organizationId: "org-1",
     podId: "pod-1",
     connectedAt: now,
@@ -17,25 +17,59 @@ test("computers list reports a paused computer as offline even with a fresh hear
     lastSeenAt: now,
     firstSeenAt: now,
   };
+  const connections: EnvironmentConnection[] = [
+    online,
+    { ...online, id: "env-2", status: "paused" },
+    { ...online, id: "env-3", status: "offline" },
+    { ...online, id: "env-4", status: undefined },
+    {
+      ...online,
+      id: "env-5",
+      status: undefined,
+      lastHeartbeat: now - 120_000,
+    },
+    {
+      ...online,
+      id: "env-6",
+      status: undefined,
+      connectionId: null,
+      lastHeartbeat: null,
+    },
+  ];
   const deps = {
     initializeSettings: async () => {},
     getDeviceId: () => "local-device",
     listEnvironments: async () => ({
-      connections: [paused],
-      hasNextPage: false,
+      connections,
+      hasNextPage: true,
     }),
   };
   const log = spyOn(console, "log").mockImplementation(() => {});
   try {
     expect(await runEnvironmentsSubcommand(["list"], deps)).toBe(0);
-    expect(JSON.parse(log.mock.calls[0]?.[0])).toMatchObject({
-      connections: [{ id: paused.id, status: "paused", isOnline: false }],
+    const all = JSON.parse(log.mock.calls[0]?.[0]);
+    expect(all.connections).toHaveLength(3);
+    expect(all).toMatchObject({
+      nextCursor: "env-6",
+      connections: [
+        { id: "env-1", status: "online", isOnline: true },
+        { id: "env-2", status: "paused", isOnline: false },
+        { id: "env-4", status: "online", isOnline: true },
+      ],
     });
 
     expect(
       await runEnvironmentsSubcommand(["list", "--online-only"], deps),
     ).toBe(0);
-    expect(JSON.parse(log.mock.calls[1]?.[0]).connections).toEqual([]);
+    const onlineOnly = JSON.parse(log.mock.calls[1]?.[0]);
+    expect(onlineOnly.connections).toHaveLength(2);
+    expect(onlineOnly).toMatchObject({
+      nextCursor: "env-6",
+      connections: [
+        { id: "env-1", status: "online", isOnline: true },
+        { id: "env-4", status: "online", isOnline: true },
+      ],
+    });
   } finally {
     log.mockRestore();
   }
