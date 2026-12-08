@@ -223,6 +223,41 @@ describe("external coding agent output and preflight", () => {
     },
   );
 
+  test("returns a scrubbed failure when cancelled during a clone wait", async () => {
+    const controller = new AbortController();
+    const token = "clone-wait-cancellation-secret";
+    const result = await runExternalCodingAgent(
+      {
+        type: "codex",
+        prompt: "test",
+        parentAgentId: "parent",
+        model: "test-model",
+        cloudSkillRepositories: ["project"],
+        signal: controller.signal,
+      },
+      {
+        env: {},
+        resolveSecretEnv: async () => ({ GITHUB_TOKEN: token }),
+        waitForCloudRepositoryClones: async (_repositories, options) => {
+          controller.abort(new Error(`Clone wait cancelled: ${token}`));
+          options?.signal?.throwIfAborted();
+        },
+        runPreflight: async () => {
+          throw new Error("Worker preflight started after cancellation");
+        },
+      },
+    );
+    expect(result).toMatchObject({
+      agentId: "parent",
+      model: "test-model",
+      report: "",
+      success: false,
+      durationMs: expect.any(Number),
+    });
+    expect(result.error).toContain("Clone wait cancelled");
+    expect(result.error).not.toContain(token);
+  });
+
   test("a failed new Codex start settles its thread capture admission", async () => {
     let starts = 0;
     let taskDescription: string | undefined;
