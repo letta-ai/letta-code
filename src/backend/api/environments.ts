@@ -61,7 +61,12 @@ export interface CreateAgentSandboxResponse {
 }
 
 export async function listEnvironments(
-  options: { limit?: number; after?: string; onlineOnly?: boolean } = {},
+  options: {
+    limit?: number;
+    after?: string;
+    onlineOnly?: boolean;
+    includeOffline?: boolean;
+  } = {},
 ): Promise<ListEnvironmentsResponse> {
   return apiRequest<ListEnvironmentsResponse>(
     "GET",
@@ -72,6 +77,7 @@ export async function listEnvironments(
         limit: options.limit,
         after: options.after,
         onlineOnly: options.onlineOnly,
+        includeOffline: options.includeOffline,
       },
     },
   );
@@ -224,6 +230,7 @@ export function isEnvironmentOnline(
   environment: EnvironmentConnection,
 ): boolean {
   return (
+    environment.status !== "paused" &&
     typeof environment.connectionId === "string" &&
     environment.connectionId.length > 0 &&
     typeof environment.lastHeartbeat === "number" &&
@@ -234,7 +241,12 @@ export function isEnvironmentOnline(
 export function describeEnvironment(
   environment: EnvironmentConnection,
 ): string {
-  const status = isEnvironmentOnline(environment) ? "online" : "offline";
+  const status =
+    environment.status === "paused"
+      ? "paused"
+      : isEnvironmentOnline(environment)
+        ? "online"
+        : "offline";
   return `${environment.connectionName} (${environment.deviceId}, ${status})`;
 }
 
@@ -291,6 +303,7 @@ export class ComputerResolutionError extends Error {
       | "computer_selector_empty"
       | "computer_not_found"
       | "computer_offline"
+      | "computer_paused"
       | "computer_ambiguous"
       | "cloud_conversation_create_failed"
       | "cloud_sandbox_create_failed"
@@ -327,7 +340,7 @@ export async function resolveEnvironmentConnectionId(
     );
   }
 
-  const response = await list({ limit: 100 });
+  const response = await list({ limit: 100, includeOffline: true });
   const matches = response.connections.filter((environment) =>
     environmentMatchesSelector(environment, trimmed),
   );
@@ -341,6 +354,12 @@ export async function resolveEnvironmentConnectionId(
 
   const onlineMatches = matches.filter(isEnvironmentOnline);
   if (onlineMatches.length === 0) {
+    if (matches.some((environment) => environment.status === "paused")) {
+      throw new ComputerResolutionError(
+        "computer_paused",
+        `Computer "${trimmed}" is paused. Choose Connect from its menu bar menu to reconnect. Matched: ${matches.map(describeEnvironment).join(", ")}`,
+      );
+    }
     throw new ComputerResolutionError(
       "computer_offline",
       `Computer "${trimmed}" is offline. Matched: ${matches.map(describeEnvironment).join(", ")}`,
