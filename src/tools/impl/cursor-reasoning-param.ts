@@ -1,0 +1,60 @@
+import type { ModelListItem, ModelParameterValue } from "@cursor/sdk";
+
+const REASONING_PARAMETER_IDS = new Set([
+  "effort",
+  "reasoning",
+  "reasoning_effort",
+]);
+
+const VALUE_ALIASES: Record<string, string> = {
+  xhigh: "extra-high",
+  "extra-high": "xhigh",
+};
+
+export function resolveCursorReasoningParamFromModels(
+  modelId: string,
+  reasoningEffort: string,
+  models: readonly ModelListItem[],
+): ModelParameterValue {
+  const model =
+    models.find((entry) => entry.id === modelId) ??
+    models.find((entry) => entry.aliases?.includes(modelId));
+  const param = model?.parameters?.find((entry) =>
+    REASONING_PARAMETER_IDS.has(entry.id),
+  );
+  if (!param) {
+    return { id: "effort", value: reasoningEffort };
+  }
+  const allowed = new Set(param.values.map((entry) => entry.value));
+  const alias = VALUE_ALIASES[reasoningEffort];
+  const value =
+    !allowed.has(reasoningEffort) && alias && allowed.has(alias)
+      ? alias
+      : reasoningEffort;
+  return { id: param.id, value };
+}
+
+export async function resolveCursorReasoningParams(
+  modelId: string,
+  reasoningEffort: string | undefined,
+  listModels: () => Promise<readonly ModelListItem[]>,
+): Promise<ModelParameterValue[] | undefined> {
+  if (reasoningEffort === undefined) return undefined;
+  const separator = reasoningEffort.indexOf("=");
+  if (separator >= 0) {
+    return [
+      {
+        id: reasoningEffort.slice(0, separator),
+        value: reasoningEffort.slice(separator + 1),
+      },
+    ];
+  }
+  try {
+    const models = await listModels();
+    return [
+      resolveCursorReasoningParamFromModels(modelId, reasoningEffort, models),
+    ];
+  } catch {
+    return [{ id: "effort", value: reasoningEffort }];
+  }
+}

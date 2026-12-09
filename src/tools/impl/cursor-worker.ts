@@ -12,6 +12,7 @@ import {
 } from "@cursor/sdk";
 
 import { getMcpRelayEnv } from "@/utils/mcp-relay-env";
+import { resolveCursorReasoningParams } from "./cursor-reasoning-param";
 import { isCursorModelRejection, retryCursorStart } from "./cursor-start-retry";
 import {
   resolveExternalCodingAgentSkillRoots,
@@ -94,17 +95,11 @@ async function start(command: CursorWorkerStart): Promise<void> {
     ),
     ".cursor",
   );
+  const modelId = command.model ?? config.model;
   const effort = command.reasoningEffort;
-  const separator = effort?.indexOf("=") ?? -1;
-  const params =
-    effort === undefined
-      ? undefined
-      : [
-          {
-            id: separator < 0 ? "effort" : effort.slice(0, separator),
-            value: effort.slice(separator + 1),
-          },
-        ];
+  const params = await resolveCursorReasoningParams(modelId, effort, () =>
+    Cursor.models.list({ apiKey: process.env.CURSOR_API_KEY }),
+  );
   const options: AgentOptions = {
     mcpServers: Object.fromEntries(
       Object.entries(command.mcpServers ?? {}).map(([name, config]) => [
@@ -113,7 +108,7 @@ async function start(command: CursorWorkerStart): Promise<void> {
       ]),
     ),
     apiKey: process.env.CURSOR_API_KEY,
-    model: { id: command.model ?? config.model, params },
+    model: { id: modelId, params },
     tools: [
       "shell",
       "read",
