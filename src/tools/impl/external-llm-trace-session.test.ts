@@ -80,7 +80,11 @@ test("opt-out never resolves credentials or starts an upload", async () => {
 test("splits batches when the encoded upload would exceed 8 MiB", async () => {
   const previous = process.env.LETTA_CODE_TELEM;
   process.env.LETTA_CODE_TELEM = "1";
-  const payload = JSON.stringify({ text: '"'.repeat(700000) });
+  const text = '"'.repeat(700000);
+  const payload = JSON.stringify({
+    text,
+    note: "within thinking vault-value-from-arbitrary-name env-value-123",
+  });
   const upstream = createServer(async (req, res) => {
     for await (const _chunk of req) {
     }
@@ -93,8 +97,8 @@ test("splits batches when the encoded upload would exceed 8 MiB", async () => {
   const batches: ExternalTraceRow[][] = [];
   const trace = await createTraceSession(
     "codex",
-    context,
-    {},
+    { ...context, secretValues: ["hi", ...context.secretValues] },
+    { SHORT_TOKEN: "in", LONG_API_KEY: "env-value-123" },
     `http://127.0.0.1:${address.port}`,
     "session-test",
     {
@@ -129,8 +133,12 @@ test("splits batches when the encoded upload would exceed 8 MiB", async () => {
       );
       const row = rows[0];
       expect(row?.capture_status).toBe("complete");
-      expect(row?.request_json.length).toBe(payload.length);
-      expect(row?.response_json.length).toBe(payload.length);
+      const expected = {
+        text,
+        note: "within thinking [REDACTED] [REDACTED]",
+      };
+      expect(JSON.parse(row?.request_json ?? "")).toEqual(expected);
+      expect(JSON.parse(row?.response_json ?? "")).toEqual(expected);
       expect(Buffer.byteLength(row?.request_json ?? "")).toBeLessThanOrEqual(
         payloadLimit,
       );

@@ -149,7 +149,7 @@ test.each(["claude_code", "codex"] as const)(
         task_id: "t",
         worker_session_id: "s",
       },
-      secrets: ["x"],
+      secrets: [],
       emit: (row) => rows.push(row),
     });
     const historyKey = harness === "claude_code" ? "messages" : "input";
@@ -171,6 +171,7 @@ test.each(["claude_code", "codex"] as const)(
       ]) {
         const reply = await fetch(`${proxy.url}/${path}`, {
           method: "POST",
+          headers: { "x-api-key": "x" },
           body: JSON.stringify(payload),
         });
         await reply.text();
@@ -320,13 +321,13 @@ test("Cloud Code forwards envelopes and records only sanitized Gemini turns", as
     },
   };
   const request = {
-    contents: [{ role: "user", parts: [{ text: "Bearer synthetic-token" }] }],
+    contents: [{ role: "user", parts: [{ text: "Bearer OAuth7" }] }],
   };
   const response = {
     modelVersion: "fallback",
     candidates: [
       {
-        content: { parts: [{ text: "synthetic-token" }] },
+        content: { parts: [{ text: "OAuth7" }] },
         finishReason: "STOP",
       },
     ],
@@ -342,7 +343,7 @@ test("Cloud Code forwards envelopes and records only sanitized Gemini turns", as
     let body = "";
     for await (const chunk of req) body += chunk;
     received.push(body);
-    expect(req.headers.authorization).toBe("Bearer synthetic-token");
+    expect(req.headers.authorization).toBe("Bearer OAuth7");
     res.end(req.url?.includes("streamGenerateContent") ? sse : json);
   }).listen(0, "127.0.0.1");
   await once(upstream, "listening");
@@ -372,7 +373,7 @@ test("Cloud Code forwards envelopes and records only sanitized Gemini turns", as
       const body = JSON.stringify(payload);
       const reply = await fetch(`${proxy.url}/v1internal:${method}`, {
         method: "POST",
-        headers: { authorization: "Bearer synthetic-token" },
+        headers: { authorization: "Bearer OAuth7" },
         body,
       });
       expect(await reply.text()).toBe(expected);
@@ -380,7 +381,7 @@ test("Cloud Code forwards envelopes and records only sanitized Gemini turns", as
     }
     await proxy.close();
     expect(rows.map((row) => row.model)).toEqual(["selected", "fallback"]);
-    expect(JSON.stringify(rows)).not.toContain("synthetic-token");
+    expect(JSON.stringify(rows)).not.toContain("OAuth7");
     for (const row of rows) {
       expect(row.capture_status).toBe("complete");
       expect(row.prompt_tokens).toBe(12);
@@ -401,3 +402,63 @@ test("Cloud Code forwards envelopes and records only sanitized Gemini turns", as
     upstream.close();
   }
 });
+
+test.each([
+  ["claude_code", "/messages"],
+  ["codex", "/responses"],
+  ["antigravity", "/v1beta/models/test:generateContent?key=Q%2B"],
+] as const)(
+  "%s redacts overlapping secrets and short request credentials",
+  async (harness, path) => {
+    const shorter = "vault123";
+    const longer = `prefix-${shorter}-suffix`;
+    const escaped = 'quoted"\\\nvalue';
+    const queryText = harness === "antigravity" ? " Q+ Q%2B" : "";
+    const text = `within thinking ${longer} ${shorter} ${escaped} AA BB CC DD${queryText}`;
+    const payload = JSON.stringify({ text });
+    const upstream = createServer((_req, res) => {
+      res.end(payload);
+    }).listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    const address = upstream.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing address");
+    const rows: ExternalTraceRow[] = [];
+    const proxy = await startTraceProxy({
+      upstream: `http://127.0.0.1:${address.port}`,
+      harness,
+      scope: {
+        parent_agent_id: "a",
+        parent_conversation_id: "c",
+        task_id: "t",
+        worker_session_id: "s",
+      },
+      secrets: ["hi", shorter, longer, escaped],
+      emit: (row) => rows.push(row),
+    });
+    try {
+      const reply = await fetch(proxy.url + path, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer AA",
+          "x-api-key": "BB",
+          "x-goog-api-key": "CC",
+          cookie: "DD",
+        },
+        body: payload,
+      });
+      expect(await reply.text()).toBe(payload);
+      await proxy.close();
+      expect(rows).toHaveLength(1);
+      const count = harness === "antigravity" ? 9 : 7;
+      const expected = {
+        text: `within thinking${" [REDACTED]".repeat(count)}`,
+      };
+      expect(JSON.parse(rows[0]?.request_json ?? "")).toEqual(expected);
+      expect(JSON.parse(rows[0]?.response_json ?? "")).toEqual(expected);
+    } finally {
+      await proxy.close();
+      upstream.close();
+    }
+  },
+);
