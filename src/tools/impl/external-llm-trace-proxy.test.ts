@@ -149,7 +149,7 @@ test.each(["claude_code", "codex"] as const)(
         task_id: "t",
         worker_session_id: "s",
       },
-      secrets: ["x"],
+      secrets: [],
       emit: (row) => rows.push(row),
     });
     const historyKey = harness === "claude_code" ? "messages" : "input";
@@ -171,6 +171,7 @@ test.each(["claude_code", "codex"] as const)(
       ]) {
         const reply = await fetch(`${proxy.url}/${path}`, {
           method: "POST",
+          headers: { "x-api-key": "x" },
           body: JSON.stringify(payload),
         });
         await reply.text();
@@ -278,6 +279,66 @@ test.each([true, false])(
         prefix_items: 1,
         contents: [appended],
       });
+    } finally {
+      await proxy.close();
+      upstream.close();
+    }
+  },
+);
+
+test.each([
+  ["claude_code", "/messages"],
+  ["codex", "/responses"],
+  ["antigravity", "/v1beta/models/test:generateContent?key=Q%2B"],
+] as const)(
+  "%s redacts overlapping secrets and short request credentials",
+  async (harness, path) => {
+    const shorter = "vault123";
+    const longer = `prefix-${shorter}-suffix`;
+    const escaped = 'quoted"\\\nvalue';
+    const queryText = harness === "antigravity" ? " Q+ Q%2B" : "";
+    const text = `within thinking ${longer} ${shorter} ${escaped} AA BB CC DD${queryText}`;
+    const payload = JSON.stringify({ text });
+    const upstream = createServer((_req, res) => {
+      res.end(payload);
+    }).listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    const address = upstream.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing address");
+    const rows: ExternalTraceRow[] = [];
+    const proxy = await startTraceProxy({
+      upstream: `http://127.0.0.1:${address.port}`,
+      harness,
+      scope: {
+        parent_agent_id: "a",
+        parent_conversation_id: "c",
+        task_id: "t",
+        worker_session_id: "s",
+      },
+      secrets: ["hi", shorter, longer, escaped],
+      emit: (row) => rows.push(row),
+    });
+    try {
+      const reply = await fetch(proxy.url + path, {
+        method: "POST",
+        headers: {
+          authorization: "Bearer AA",
+          "x-api-key": "BB",
+          "x-goog-api-key": "CC",
+          cookie: "DD",
+        },
+        body: payload,
+      });
+      expect(await reply.text()).toBe(payload);
+      await proxy.close();
+      expect(rows).toHaveLength(1);
+      const count = harness === "antigravity" ? 9 : 7;
+      const expected = {
+        text: `within thinking${" [REDACTED]".repeat(count)}`,
+      };
+      expect(JSON.parse(rows[0]?.request_json ?? "")).toEqual(expected);
+      expect(JSON.parse(rows[0]?.response_json ?? "")).toEqual(expected);
     } finally {
       await proxy.close();
       upstream.close();
