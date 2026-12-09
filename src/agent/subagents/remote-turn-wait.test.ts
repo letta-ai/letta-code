@@ -414,3 +414,103 @@ test("a failed remote launch persists starting then failed without becoming acti
     backgroundTasks.delete(SUBAGENT);
   }
 });
+
+test("remote turn wait timeout stops the listener conversation", async () => {
+  const dequeueSpy = spyOn(
+    enqueueApi,
+    "dequeueConversationMessage",
+  ).mockResolvedValue({
+    client_message_id: "msg-1",
+    status: "dequeued",
+  });
+  const stopCommands: unknown[] = [];
+  const unregister = registerLocalSubagentStop(
+    "conn-timeout-1",
+    async (cmd) => {
+      stopCommands.push(cmd);
+      return {
+        type: "subagent_stop_response",
+        request_id: cmd.request_id,
+        runtime: cmd.runtime,
+        agent_id: cmd.agent_id,
+        success: true,
+        stopped: true,
+        cleanup_confirmed: true,
+      };
+    },
+  );
+  const lifecycle = new SubagentLifecycle({
+    taskId: SUBAGENT,
+    description: "remote timeout",
+    waitTimeoutMs: 30,
+  });
+  backgroundTasks.set(SUBAGENT, {
+    subagentId: SUBAGENT,
+    description: "remote timeout",
+    subagentType: "general-purpose",
+    status: "running",
+    startTime: new Date(),
+    outputFile: "",
+    lifecycle,
+  });
+  try {
+    const result = await collectRemoteTurnResult(
+      {
+        status: "queued",
+        agent_id: "agent-1",
+        conversation_id: "conv-1",
+        super_run_id: "sr-1",
+        connection_id: "conn-timeout-1",
+        client_message_id: "msg-1",
+      } as EnqueueReceipt,
+      { displayedToolCalls: new Set() } as ExecutionState,
+      SUBAGENT,
+      new AbortController().signal,
+      {
+        exact: async () => ({ ...superRun(["run-1"]), status: "STC" }),
+        run: async (id) =>
+          ({ id, status: "completed", stop_reason: "end_turn" }) as Run,
+        listMessages: async (id) => [say(id, 1, "Waiting on monitor.")],
+        runtimeStatus: async () => ({
+          conversation_id: "conv-1",
+          state: "ACTIVE",
+          loop_state: { status: "WAITING_ON_INPUT" },
+          active_run_ids: [],
+          active_non_persistent_monitor_count: 1,
+          last_activity_at: 0,
+        }),
+        sleep: async (_ms, signal) => {
+          await new Promise<void>((resolve, reject) => {
+            if (signal?.aborted) {
+              reject(signal.reason ?? new Error("aborted"));
+              return;
+            }
+            const timer = setTimeout(resolve, 10);
+            signal?.addEventListener(
+              "abort",
+              () => {
+                clearTimeout(timer);
+                reject(signal.reason ?? new Error("aborted"));
+              },
+              { once: true },
+            );
+          });
+        },
+      },
+    );
+    expect(lifecycle.outcome?.status).toBe("timed_out");
+    expect(result.report).toContain(
+      "The background jobs and pending wakes were stopped",
+    );
+    expect(stopCommands).toHaveLength(1);
+    expect(stopCommands[0]).toMatchObject({
+      type: "subagent_stop",
+      agent_id: "agent-1",
+      conversation: { agent_id: "agent-1", conversation_id: "conv-1" },
+    });
+  } finally {
+    unregister();
+    dequeueSpy.mockRestore();
+    backgroundTasks.delete(SUBAGENT);
+  }
+});

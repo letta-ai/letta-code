@@ -325,7 +325,7 @@ export class SubagentLifecycle {
     this.timer = undefined;
     if (this.outcome) return;
     const minutes = Math.round(timeoutMs / 60_000);
-    this.note = `[Timed out after waiting ${plural(minutes, "minute")} on ${plural(jobCount, "background job")}${jobs.length ? ` (${jobs.map((job) => job.id).join(", ")})` : ""}. The jobs were left running; this is the report so far.]`;
+    this.note = `[Timed out after waiting ${plural(minutes, "minute")} on ${plural(jobCount, "background job")}${jobs.length ? ` (${jobs.map((job) => job.id).join(", ")})` : ""}. The background jobs and pending wakes were stopped; this is the report so far.]`;
     this.finish({ status: "timed_out", exited: false });
   }
 
