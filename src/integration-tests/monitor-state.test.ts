@@ -18,6 +18,10 @@ import {
   clearBackgroundProcessCleanup,
 } from "@/tools/impl/process_manager";
 import { task_stop } from "@/tools/impl/task-stop";
+import {
+  clearPendingMessages,
+  setMessageQueueAdder,
+} from "@/utils/message-queue-bridge";
 
 test.each(["current", "legacy"])(
   "monitors persist their lifecycle through the %s monitor API",
@@ -81,6 +85,8 @@ test.each(["current", "legacy"])(
     });
     const previousMode = resolveBackendMode();
     setConfiguredBackendMode("api");
+    clearPendingMessages();
+    setMessageQueueAdder(() => {});
     const ids: string[] = [];
     const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
     const scope = { agentId, conversationId };
@@ -221,6 +227,8 @@ test.each(["current", "legacy"])(
       for (const peer of server.clients) peer.terminate();
       server.close();
       await api.stop(true);
+      setMessageQueueAdder(null);
+      clearPendingMessages();
       setConfiguredBackendMode(previousMode);
       restoreEnv();
     }
