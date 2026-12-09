@@ -1,5 +1,7 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { resolve } from "node:path";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { expandDreamCommand } from "@/cli/subcommands/dream";
 
 describe("expandDreamCommand", () => {
@@ -75,4 +77,122 @@ describe("expandDreamCommand", () => {
       }
     },
   );
+
+  describe("--prompt-file", () => {
+    let path: string;
+    let directory: string;
+
+    beforeEach(() => {
+      directory = mkdtempSync(join(tmpdir(), "letta-dream-test-"));
+      path = join(directory, "custom prompt.md");
+    });
+
+    afterEach(() => {
+      rmSync(directory, { recursive: true, force: true });
+    });
+
+    test("passes file contents and headless options without a trajectories directory", () => {
+      writeFileSync(path, "Custom prompt\n");
+      expect(
+        expandDreamCommand([
+          "dream",
+          "--prompt-file",
+          path,
+          "--model",
+          "opus",
+          "--",
+          "--prompt-file=literal",
+        ]),
+      ).toEqual([
+        "-p",
+        "Custom prompt\n",
+        "--new-agent",
+        "--memfs",
+        "--base-tools",
+        "none",
+        "--yolo",
+        "--model",
+        "opus",
+        "--",
+        "--prompt-file=literal",
+      ]);
+    });
+
+    test("resolves the corpus for an inline prompt-file option", () => {
+      const corpus = "trajectories-$&";
+      writeFileSync(path, "{{corpus}}");
+      expect(
+        expandDreamCommand(["dream", corpus, `--prompt-file=${path}`])[1],
+      ).toBe(resolve(corpus));
+    });
+
+    test.each(["{{budget}} {{spendFile}}", "{{budget}}", "{{spendFile}}"])(
+      "uses inline budget placeholders %s",
+      (template) => {
+        writeFileSync(path, template);
+        const [, prompt] = expandDreamCommand([
+          "dream",
+          "--prompt-file",
+          path,
+          "--budget-usd",
+          "250",
+        ]);
+        const spendFile = process.env.LETTA_RUN_SPEND_FILE;
+        expect(process.env.LETTA_RUN_MAX_COST_USD).toBe("250");
+        expect(spendFile).toBeTruthy();
+        expect(prompt).toBe(
+          template
+            .replaceAll("{{budget}}", "250")
+            .replaceAll("{{spendFile}}", String(spendFile)),
+        );
+      },
+    );
+
+    test("appends the default budget instructions without inline placeholders", () => {
+      writeFileSync(path, "Custom prompt");
+      const [, prompt] = expandDreamCommand([
+        "dream",
+        "--prompt-file",
+        path,
+        "--budget-usd",
+        "250",
+      ]);
+      expect(prompt).toStartWith("Custom prompt\n");
+      expect(prompt).toContain("$250");
+      expect(prompt).toContain(String(process.env.LETTA_RUN_SPEND_FILE));
+      expect(prompt).not.toMatch(/\{\{\w+\}\}/);
+    });
+
+    test.each([
+      ["missing file", undefined, "Cannot read prompt file"],
+      ["blank file", " \n", "Prompt file is empty"],
+      [
+        "corpus without directory",
+        "{{corpus}}",
+        "A trajectories directory is required",
+      ],
+      ["empty option", "", "--prompt-file needs a path"],
+      ["missing option value", "", "--prompt-file needs a path"],
+    ])("rejects %s", (scenario, contents, message) => {
+      const options =
+        scenario === "empty option"
+          ? ["--prompt-file="]
+          : scenario === "missing option value"
+            ? ["--prompt-file"]
+            : ["--prompt-file", path];
+      if (contents !== undefined) writeFileSync(path, contents);
+      const exit = spyOn(process, "exit").mockImplementation(() => {
+        throw new Error("exit");
+      });
+      const error = spyOn(console, "error").mockImplementation(() => {});
+      try {
+        expect(() => expandDreamCommand(["dream", ...options])).toThrow("exit");
+        expect(exit).toHaveBeenCalledWith(1);
+        expect(error).toHaveBeenCalledWith(expect.stringContaining(message));
+      } finally {
+        exit.mockRestore();
+        error.mockRestore();
+      }
+    });
+  });
 });

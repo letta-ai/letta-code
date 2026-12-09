@@ -8,6 +8,7 @@ export const DREAM_HEADLESS_FLAGS = [
 
 export interface ParsedDreamOptions {
   budget?: string;
+  promptFile?: string;
   reasoningEffort?: string;
   allowedWorkerModels: string;
   rest: string[];
@@ -15,6 +16,7 @@ export interface ParsedDreamOptions {
 
 export function parseDreamOptions(options: string[]): ParsedDreamOptions {
   let budget: string | undefined;
+  let promptFile: string | undefined;
   let reasoningEffort: string | undefined;
   let allowedWorkerModels = "";
   const rest: string[] = [];
@@ -32,7 +34,17 @@ export function parseDreamOptions(options: string[]): ParsedDreamOptions {
     }
     if (arg === "--budget-usd") budget = options[++i] ?? "";
     else if (arg.startsWith("--budget-usd=")) budget = arg.slice(13);
-    else if (arg === "--reasoning-effort") reasoningEffort = options[++i] ?? "";
+    else if (arg === "--prompt-file") {
+      const path = options[i + 1];
+      promptFile = "";
+      if (path !== undefined && !path.startsWith("-")) {
+        promptFile = path;
+        i += 1;
+      }
+    } else if (arg.startsWith("--prompt-file=")) {
+      promptFile = arg.slice("--prompt-file=".length);
+    } else if (arg === "--reasoning-effort")
+      reasoningEffort = options[++i] ?? "";
     else if (arg.startsWith("--reasoning-effort="))
       reasoningEffort = arg.slice(19);
     else if (arg === "--allowed-worker-models")
@@ -41,5 +53,5 @@ export function parseDreamOptions(options: string[]): ParsedDreamOptions {
       allowedWorkerModels = arg.slice(24);
     else rest.push(arg);
   }
-  return { budget, reasoningEffort, allowedWorkerModels, rest };
+  return { budget, promptFile, reasoningEffort, allowedWorkerModels, rest };
 }

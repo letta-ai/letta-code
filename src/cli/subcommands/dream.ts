@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import dreamBudgetPrompt from "@/cli/subcommands/dream/dream-budget-prompt.md";
@@ -8,7 +9,7 @@ import {
 } from "@/cli/subcommands/dream-args";
 import { WORKFLOW_ALLOWED_MODELS_ENV } from "@/tools/workflow/model-allowlist";
 
-const DREAM_USAGE = `Usage: letta dream <trajectories-dir> [options]
+const DREAM_USAGE = `Usage: letta dream [trajectories-dir] [options]
 
 Create a new agent and have it write its own memory from a directory of past
 trajectories (for example, the output of \`letta trajectories export\`). The
@@ -16,6 +17,9 @@ agent decides how to work: alone, or with its own Workflow.
 Other options are passed through to the headless run; choose the model and
 reasoning effort with a catalog ID such as --model opus-5.5-1m-max.
 
+  --prompt-file <path>  Read the prompt from a file. A trajectories directory
+                        is required for the default prompt or if the file
+                        contains {{corpus}}.
   --budget-usd <n>     Optional spending limit in USD. The run stops at the
                        limit, and the prompt asks the agent to stay within it.
   --reasoning-effort <level>  Reasoning effort for the new agent, for models
@@ -30,20 +34,41 @@ function usageError(message: string): never {
   process.exit(1);
 }
 
+function readPromptFile(path: string): string {
+  if (!path.trim()) usageError("--prompt-file needs a path.");
+  let prompt: string;
+  try {
+    prompt = readFileSync(resolve(path), "utf8");
+  } catch {
+    usageError(`Cannot read prompt file: ${path}`);
+  }
+  if (!prompt.trim()) usageError(`Prompt file is empty: ${path}`);
+  return prompt;
+}
+
 export function expandDreamCommand(args: string[]): string[] {
   if (args[0] !== "dream") return args;
-  const [dir, ...options] = args.slice(1);
-  if (!dir || dir.startsWith("-")) {
+  const [first, ...options] = args.slice(1);
+  if (first === "-h" || first === "--help") {
     console.log(DREAM_USAGE);
-    process.exit(dir === "-h" || dir === "--help" ? 0 : 1);
+    process.exit(0);
   }
-  const { budget, reasoningEffort, allowedWorkerModels, rest } =
-    parseDreamOptions(options);
+  const dir = first && !first.startsWith("-") ? first : undefined;
+  const { budget, promptFile, reasoningEffort, allowedWorkerModels, rest } =
+    parseDreamOptions(dir ? options : args.slice(1));
+  if (!dir && promptFile === undefined) {
+    console.log(DREAM_USAGE);
+    process.exit(1);
+  }
+  let prompt =
+    promptFile === undefined ? dreamPrompt : readPromptFile(promptFile);
+  if (!dir && prompt.includes("{{corpus}}")) {
+    usageError("A trajectories directory is required for {{corpus}}.");
+  }
   if (reasoningEffort !== undefined) {
     process.env.LETTA_DREAM_REASONING_EFFORT = reasoningEffort;
   }
   process.env[WORKFLOW_ALLOWED_MODELS_ENV] = allowedWorkerModels;
-  let prompt = dreamPrompt;
   if (budget !== undefined) {
     const usd = Number(budget);
     if (!Number.isFinite(usd) || usd <= 0) {
@@ -52,14 +77,19 @@ export function expandDreamCommand(args: string[]): string[] {
     const spendFile = join(tmpdir(), `letta-dream-spend-${process.pid}.json`);
     process.env.LETTA_RUN_MAX_COST_USD = String(usd);
     process.env.LETTA_RUN_SPEND_FILE = spendFile;
-    prompt += `\n${dreamBudgetPrompt
+    if (
+      promptFile === undefined ||
+      (!prompt.includes("{{budget}}") && !prompt.includes("{{spendFile}}"))
+    ) {
+      prompt += `\n${dreamBudgetPrompt}`;
+    }
+    prompt = prompt
       .replaceAll("{{budget}}", String(usd))
-      .replaceAll("{{spendFile}}", spendFile)}`;
+      .replaceAll("{{spendFile}}", () => spendFile);
   }
-  return [
-    "-p",
-    prompt.replaceAll("{{corpus}}", resolve(dir)),
-    ...DREAM_HEADLESS_FLAGS,
-    ...rest,
-  ];
+  if (dir) {
+    const corpus = resolve(dir);
+    prompt = prompt.replaceAll("{{corpus}}", () => corpus);
+  }
+  return ["-p", prompt, ...DREAM_HEADLESS_FLAGS, ...rest];
 }
