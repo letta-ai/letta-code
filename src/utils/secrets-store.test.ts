@@ -106,9 +106,11 @@ test("a timed-out stale refresh keeps cached secrets and allows a fresh attempt"
   expect(loadSecrets(AGENT_ID)).toEqual({ SECRET: "refreshed" });
 });
 
-test("a cold vault read rejects at the refresh deadline if the backend hangs", async () => {
+test("a cold vault read rejects at the deadline and handles a later backend rejection", async () => {
   jest.useFakeTimers();
-  overrideListSecrets(() => new Promise(() => {}));
+  const stalled =
+    Promise.withResolvers<Array<{ key: string; value: string }>>();
+  overrideListSecrets(() => stalled.promise);
 
   const load = ensureSecretsLoaded(AGENT_ID);
   expect(jest.getTimerCount()).toBe(1);
@@ -117,4 +119,16 @@ test("a cold vault read rejects at the refresh deadline if the backend hangs", a
     "Loading agent secrets timed out after 5000ms",
   );
   expect(loadSecrets(AGENT_ID)).toEqual({});
+
+  jest.useRealTimers();
+  const unhandled: unknown[] = [];
+  const onUnhandled = (reason: unknown) => unhandled.push(reason);
+  process.on("unhandledRejection", onUnhandled);
+  try {
+    stalled.reject(new Error("Backend request timed out"));
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(unhandled).toEqual([]);
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+  }
 });
