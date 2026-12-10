@@ -101,8 +101,8 @@ lines.on("line", (line) => {
     case "session/prompt": {
       const text = params.prompt[0].text;
       fs.appendFileSync("prompts", JSON.stringify(text) + "\\n");
-      const reminder = "<system-reminder>Session ID: " + sessionId + "</system-reminder>\\n\\n";
-      const prompt = text.startsWith(reminder) ? text.slice(reminder.length) : text;
+      const reminder = "\\n\\n<system-reminder>Session ID: " + sessionId + "</system-reminder>";
+      const prompt = text.endsWith(reminder) ? text.slice(0, -reminder.length) : text;
       if (prompt === "report model") {
         update(model);
         result(id, {stopReason: "end_turn"});
@@ -227,7 +227,7 @@ for (const version of ["1.5.15", "1.5.14", "1.4.9"]) {
           .split("\n")
           .map((line) => JSON.parse(line));
         expect(prompts[0]).toBe(
-          `<system-reminder>Session ID: ${result.runtimeSessionId}</system-reminder>\n\nhold`,
+          `hold\n\n<system-reminder>Session ID: ${result.runtimeSessionId}</system-reminder>`,
         );
         expect(prompts.slice(1)).toEqual(
           version === "1.5.14" ? ["steer", "steer"] : ["steer"],

@@ -43,7 +43,7 @@ import {
   modelOutputListeners,
   toolOutputText,
 } from "./external-tool-call";
-import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
+import { externalWorkerSessionReminder } from "./external-worker-session-prompt";
 
 export type {
   ClaudeMessageReceipt,
@@ -491,7 +491,11 @@ async function launchSession(
           : nativeCloudToolsConfig(await discoverCloudToolsConfig(env)),
         model: options.model,
         reasoningEffort: options.reasoningEffort,
-        mcpReminder: options.mcpReminder,
+        mcpReminder: options.resumeSessionId
+          ? options.mcpReminder
+          : [options.mcpReminder, externalWorkerSessionReminder(sessionId)]
+              .filter(Boolean)
+              .join("\n\n"),
         resumeSessionId: options.resumeSessionId,
         sessionId,
         sessionName: options.sessionName,
@@ -666,10 +670,7 @@ async function launchSession(
       resolveExit();
     });
   try {
-    const prompt = options.resumeSessionId
-      ? options.prompt
-      : withExternalWorkerSessionId(options.prompt, sessionId);
-    await writeInput(session, prompt, options.images);
+    await writeInput(session, options.prompt, options.images);
   } catch (error) {
     lifecycle.handle({ type: "error", error: errorMessage(error) });
     abortController.abort(error);

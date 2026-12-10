@@ -23,10 +23,20 @@ describe("Claude stream sessions", () => {
   test("awaits the matching interrupt response before accepting a steer", async () => {
     const fixture = transportFixture();
     void runClaudeTurn(
-      { ...base, prompt: "original", sessionId: SESSION_ID },
       {
-        createTransport: ({ env }) => {
+        ...base,
+        prompt: "original",
+        sessionId: SESSION_ID,
+        mcpReminder: "MCP reminder",
+      },
+      {
+        createTransport: ({ args, env }) => {
           expect(env.LETTA_SESSION_ID).toBe(SESSION_ID);
+          const reminderIndex = args.indexOf("--append-system-prompt");
+          expect(reminderIndex).toBeGreaterThan(-1);
+          expect(args[reminderIndex + 1]).toBe(
+            `MCP reminder\n\n<system-reminder>Session ID: ${SESSION_ID}</system-reminder>`,
+          );
           return fixture.transport;
         },
       },
@@ -36,7 +46,7 @@ describe("Claude stream sessions", () => {
       content: [
         {
           type: "text",
-          text: `<system-reminder>Session ID: ${SESSION_ID}</system-reminder>\n\noriginal`,
+          text: "original",
         },
       ],
     });
@@ -138,7 +148,14 @@ describe("Claude stream sessions", () => {
     let creates = 0;
     const deps = {
       env: { HOME: "/home/test", PATH: "/usr/bin:/bin" },
-      createTransport: ({ env }: { env: NodeJS.ProcessEnv }) => {
+      createTransport: ({
+        args,
+        env,
+      }: {
+        args: string[];
+        env: NodeJS.ProcessEnv;
+      }) => {
+        expect(args).not.toContain("--append-system-prompt");
         if (process.platform !== "win32") {
           expect(env.PATH).toBe("/usr/bin:/bin:/home/test/.local/bin");
         }

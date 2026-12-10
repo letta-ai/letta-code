@@ -43,7 +43,7 @@ describe("Codex app-server lifecycle", () => {
       input: [
         {
           type: "text",
-          text: "<system-reminder>Session ID: thread-1</system-reminder>\n\nImplement it",
+          text: "Implement it\n\n<system-reminder>Session ID: thread-1</system-reminder>",
         },
       ],
     });
