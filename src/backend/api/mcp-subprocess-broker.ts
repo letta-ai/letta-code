@@ -47,10 +47,7 @@ type ParsedMcpRequest = {
 };
 
 type BrokerUpstreamClient = {
-  get(
-    path: string,
-    options?: { headers?: Record<string, string> },
-  ): Promise<unknown>;
+  get: UnifiedMcpClient["get"];
   post(
     path: string,
     options?: { body?: unknown; headers?: Record<string, string> },
@@ -398,12 +395,12 @@ export function createMcpSubprocessBroker(options: {
                 originatorToken: scope.originatorToken,
                 conversationId: scope.conversationId,
                 client: {
-                  get: (requestPath) => {
+                  get: (requestPath, requestOptions) => {
                     if (!parseMcpRequest("GET", requestPath))
                       throw new Error("Invalid MCP path");
                     return client.get(
                       requestPath,
-                      ...(headers ? [{ headers }] : []),
+                      headers ? { ...requestOptions, headers } : requestOptions,
                     );
                   },
                   post: async (requestPath, postOptions) => {

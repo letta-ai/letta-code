@@ -1,6 +1,30 @@
 import { expect, test } from "bun:test";
 import Letta from "@letta-ai/letta-client";
-import { runUnifiedMcpTool, type UnifiedMcpClient } from "./unified-mcp";
+import {
+  listUnifiedMcpServers,
+  runUnifiedMcpTool,
+  type UnifiedMcpClient,
+} from "./unified-mcp";
+
+test("SDK server discovery uses the requested timeout and surfaces a 429 on the first request", async () => {
+  const timeouts: Array<string | null> = [];
+  const client = new Letta({
+    apiKey: "test-only-key",
+    fetch: async (_input, init) => {
+      timeouts.push(new Headers(init?.headers).get("x-stainless-timeout"));
+      if (timeouts.length > 1) return Response.json([]);
+      return Response.json(
+        { message: "Rate limited" },
+        { status: 429, headers: { "Retry-After": "0" } },
+      );
+    },
+  });
+
+  await expect(
+    listUnifiedMcpServers(client, "agent-test", 5_000),
+  ).rejects.toMatchObject({ status: 429 });
+  expect(timeouts).toEqual(["5"]);
+});
 
 test("SDK transport forwards conversation and originator headers for each tool run", async () => {
   const received: Array<[string | null, string | null, string | null]> = [];
@@ -22,7 +46,7 @@ test("SDK transport forwards conversation and originator headers for each tool r
       baseURL: String(server.url),
     });
     const client: UnifiedMcpClient = {
-      get: (path) => sdk.get(path),
+      get: (path, options) => sdk.get(path, options),
       post: (path, options) => sdk.post(path, options),
     };
     for (const [conversationId, originatorToken] of [

@@ -3,7 +3,12 @@ import { dirname, join } from "node:path";
 import { PermissionDeniedError } from "@letta-ai/letta-client/core/error";
 import { isLocalAgentId } from "@/agent/agent-id";
 import { getCurrentAgentId } from "@/agent/context";
-import { type AgentRetrieveOptions, type Backend, getBackend } from "@/backend";
+import {
+  type AgentRetrieveOptions,
+  type AgentSecretsRequestOptions,
+  type Backend,
+  getBackend,
+} from "@/backend";
 import { isCloudServerUrl } from "@/backend/api/server-url";
 import { getLocalBackendStorageDir } from "@/backend/local/paths";
 import { debugLog } from "@/utils/debug";
@@ -21,6 +26,7 @@ type SecretsBackend = {
   mutateAgentVaultSecret?: VaultMutation;
   listAgentSecrets: (
     agentId: string,
+    options?: AgentSecretsRequestOptions,
   ) => Promise<Array<{ key?: string; value?: string }>>;
   retrieveAgent?: (
     agentId: string,
@@ -226,6 +232,7 @@ async function mutateCloudSecret(
 }
 
 const DEFAULT_SECRETS_MAX_AGE_MS = 60_000;
+const SECRETS_REFRESH_TIMEOUT_MS = 5_000;
 let testSecretsMaxAgeOverride: number | null = null;
 
 export function __testSetSecretsMaxAgeMs(ms: number | null): void {
@@ -404,6 +411,7 @@ function resolveSecretsAgentId(explicitAgentId?: string): string | null {
 async function loadSecretsFromServer(
   agentId: string,
   allowForbidden = false,
+  timeoutMs?: number,
 ): Promise<void> {
   if (isLocalAgentId(agentId)) {
     setCache(agentId, await loadLocalAgentSecrets(agentId));
@@ -416,8 +424,25 @@ async function loadSecretsFromServer(
     return;
   }
   let agentSecrets: Awaited<ReturnType<SecretsBackend["listAgentSecrets"]>>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
   try {
-    agentSecrets = await backend.listAgentSecrets(agentId);
+    agentSecrets =
+      timeoutMs === undefined
+        ? await backend.listAgentSecrets(agentId)
+        : await Promise.race([
+            backend.listAgentSecrets(agentId, { timeoutMs, maxRetries: 0 }),
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(
+                () =>
+                  reject(
+                    new Error(
+                      `Loading agent secrets timed out after ${timeoutMs}ms`,
+                    ),
+                  ),
+                timeoutMs,
+              );
+            }),
+          ]);
   } catch (error) {
     if (
       allowForbidden &&
@@ -432,6 +457,8 @@ async function loadSecretsFromServer(
       return;
     }
     throw error;
+  } finally {
+    clearTimeout(timer);
   }
 
   const secrets: Record<string, string> = {};
@@ -479,7 +506,7 @@ export function loadSecrets(agentId?: string): Record<string, string> {
 export async function ensureSecretsLoaded(agentId: string): Promise<void> {
   const vaultId = readVaultId(agentId);
   if (!getCache().has(vaultId)) {
-    await initSecretsFromServer(vaultId);
+    await loadSecretsFromServer(vaultId, true, SECRETS_REFRESH_TIMEOUT_MS);
     return;
   }
   const loadedAt = getLoadedAt().get(vaultId) ?? 0;
@@ -487,7 +514,7 @@ export async function ensureSecretsLoaded(agentId: string): Promise<void> {
   if (Date.now() - loadedAt < maxAge) return;
   let refresh = staleRefreshes.get(vaultId);
   if (!refresh) {
-    refresh = initSecretsFromServer(vaultId)
+    refresh = loadSecretsFromServer(vaultId, true, SECRETS_REFRESH_TIMEOUT_MS)
       .catch(() => undefined)
       .finally(() => staleRefreshes.delete(vaultId));
     staleRefreshes.set(vaultId, refresh);

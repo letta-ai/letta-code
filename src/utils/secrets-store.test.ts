@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, jest, test } from "bun:test";
 import { PermissionDeniedError } from "@letta-ai/letta-client/core/error";
 import {
   __testOverrideSecretsBackend,
@@ -30,6 +30,7 @@ function overrideListSecrets(
 }
 
 afterEach(() => {
+  jest.useRealTimers();
   __testOverrideSecretsBackend(null);
   __testSetSecretsMaxAgeMs(null);
   clearSecretsCache(AGENT_ID);
@@ -80,4 +81,40 @@ test("HTTP 500 propagates on initial load and preserves a stale cache during ref
   __testSetSecretsMaxAgeMs(0);
   await ensureSecretsLoaded(AGENT_ID);
   expect(loadSecrets(AGENT_ID)).toEqual(cached);
+});
+
+test("a timed-out stale refresh keeps cached secrets and allows a fresh attempt", async () => {
+  jest.useFakeTimers();
+  const cached = { SECRET: "previously-cached" };
+  __testSeedSecretsCache(AGENT_ID, cached);
+  __testSetSecretsMaxAgeMs(0);
+  const stalled =
+    Promise.withResolvers<Array<{ key: string; value: string }>>();
+  overrideListSecrets(() => stalled.promise);
+
+  const refresh = ensureSecretsLoaded(AGENT_ID);
+  expect(jest.getTimerCount()).toBe(1);
+  jest.advanceTimersByTime(5_000);
+  await refresh;
+  expect(loadSecrets(AGENT_ID)).toEqual(cached);
+
+  overrideListSecrets(async () => [{ key: "SECRET", value: "refreshed" }]);
+  await ensureSecretsLoaded(AGENT_ID);
+  expect(jest.getTimerCount()).toBe(0);
+  stalled.resolve([{ key: "SECRET", value: "late" }]);
+  await stalled.promise;
+  expect(loadSecrets(AGENT_ID)).toEqual({ SECRET: "refreshed" });
+});
+
+test("a cold vault read rejects at the refresh deadline if the backend hangs", async () => {
+  jest.useFakeTimers();
+  overrideListSecrets(() => new Promise(() => {}));
+
+  const load = ensureSecretsLoaded(AGENT_ID);
+  expect(jest.getTimerCount()).toBe(1);
+  jest.advanceTimersByTime(5_000);
+  await expect(load).rejects.toThrow(
+    "Loading agent secrets timed out after 5000ms",
+  );
+  expect(loadSecrets(AGENT_ID)).toEqual({});
 });
