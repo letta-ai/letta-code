@@ -72,15 +72,18 @@ describe("MCP originator token forwarding", () => {
 
   test("forwards the held token when the call runs inside an attributed super run", async () => {
     const { deps, requests, runPath } = originatorHarness();
+    deps.env = { ...deps.env, LETTA_CONVERSATION_ID: "conv-env" };
     setMcpOriginatorToken("sr-1", "mst_one.secret-a");
 
-    await runWithRuntimeContext({ mcpOriginatorSuperRunId: "sr-1" }, async () =>
-      callAgentMcpTool(
-        "agent-cloud",
-        "mcp__github__create_issue",
-        { title: "Bug" },
-        deps,
-      ),
+    await runWithRuntimeContext(
+      { mcpOriginatorSuperRunId: "sr-1", conversationId: " conv-runtime " },
+      async () =>
+        callAgentMcpTool(
+          "agent-cloud",
+          "mcp__github__create_issue",
+          { title: "Bug" },
+          deps,
+        ),
     );
 
     expect(requests).toEqual([
@@ -88,10 +91,32 @@ describe("MCP originator token forwarding", () => {
         path: runPath,
         body: { args: { title: "Bug" } },
         headers: {
+          "x-letta-conversation-id": "conv-runtime",
           "x-letta-mcp-originator-token": "mst_one.secret-a",
           "x-letta-mcp-originator-isolation": "1",
         },
       },
+    ]);
+  });
+
+  test("falls back to the exported conversation for calls without a runtime context", async () => {
+    const { deps, requests } = originatorHarness();
+    const env = { ...deps.env, CONVERSATION_ID: " conv-legacy " };
+    for (const LETTA_CONVERSATION_ID of [" conv-env ", " ", "default"]) {
+      await callAgentMcpTool(
+        "agent-cloud",
+        "mcp__github__create_issue",
+        {},
+        {
+          ...deps,
+          env: { ...env, LETTA_CONVERSATION_ID },
+        },
+      );
+    }
+    expect(requests.map(({ headers }) => headers)).toEqual([
+      { "x-letta-conversation-id": "conv-env" },
+      { "x-letta-conversation-id": "conv-legacy" },
+      undefined,
     ]);
   });
 
