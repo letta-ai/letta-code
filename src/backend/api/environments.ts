@@ -398,6 +398,17 @@ export interface ResolvedSandboxEnvironment extends EnvironmentConnection {
   sandboxId?: string;
 }
 
+const MAX_RATE_LIMIT_BACKOFF_MS = 30_000;
+
+function parseRetryAfterMs(value: string | null | undefined): number {
+  if (!value) return 0;
+  if (/^\d+$/.test(value)) return Number(value) * 1_000;
+  if (!/^[a-z]/i.test(value)) return 0;
+
+  const retryAt = Date.parse(value);
+  return Number.isNaN(retryAt) ? 0 : Math.max(0, retryAt - Date.now());
+}
+
 export async function resolveAgentSandboxConnectionId(
   agentId: string,
   options: AgentSandboxOptions & {
@@ -410,6 +421,7 @@ export async function resolveAgentSandboxConnectionId(
 ): Promise<{ connectionId: string; environment: ResolvedSandboxEnvironment }> {
   const timeoutMs = options.timeoutMs ?? 3 * 60_000;
   const pollIntervalMs = options.pollIntervalMs ?? 2_000;
+  const retryDelay = options.retryDelay ?? delay;
   let deviceId: string;
   let connectionName: string;
   let sandboxId: string;
@@ -433,10 +445,13 @@ export async function resolveAgentSandboxConnectionId(
   const deadline = Date.now() + timeoutMs;
   let lastEnvironment: EnvironmentConnection | null = null;
   let lastError: unknown = null;
+  let rateLimitBackoffMs = pollIntervalMs;
 
   while (Date.now() < deadline) {
+    let waitMs = pollIntervalMs;
     try {
       const environment = await getEnvironmentConnection(deviceId);
+      rateLimitBackoffMs = pollIntervalMs;
       lastEnvironment = environment;
       if (isEnvironmentOnline(environment) && environment.connectionId) {
         return {
@@ -446,8 +461,22 @@ export async function resolveAgentSandboxConnectionId(
       }
     } catch (error) {
       lastError = error;
+      if (error instanceof ApiRequestError && error.status === 429) {
+        rateLimitBackoffMs = Math.min(
+          rateLimitBackoffMs * 2,
+          MAX_RATE_LIMIT_BACKOFF_MS,
+        );
+        waitMs = Math.max(
+          rateLimitBackoffMs,
+          parseRetryAfterMs(error.headers?.get("Retry-After")),
+        );
+      } else {
+        rateLimitBackoffMs = pollIntervalMs;
+      }
     }
-    await new Promise((resolve) => setTimeout(resolve, pollIntervalMs));
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) break;
+    await retryDelay(Math.min(waitMs, remainingMs));
   }
 
   if (lastEnvironment) {
