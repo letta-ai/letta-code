@@ -1,4 +1,11 @@
 import { expect, test } from "bun:test";
+import Letta from "@letta-ai/letta-client";
+import {
+  deleteMcpOriginatorToken,
+  setMcpOriginatorToken,
+} from "@/agent/mcp-originator-tokens";
+import { runWithRuntimeContext } from "@/runtime-context";
+import { __testOverrideGetClient } from "./client";
 import {
   callCloudTool,
   getCloudToolsClient,
@@ -6,6 +13,89 @@ import {
 } from "./cloud-tools";
 import { createMcpSubprocessBroker } from "./mcp-subprocess-broker";
 import { createMcpSubprocessBrokerClient } from "./mcp-subprocess-client";
+
+test("scopes direct cloud tool discovery by endpoint, credential, and originator token", async () => {
+  const runId = `run-${crypto.randomUUID()}`;
+  let apiKey = `key-${crypto.randomUUID()}`;
+  let baseURL = "https://api.example.com";
+  const catalog = { serverName: "example", instructions: "", tools: [] };
+  const requests: Array<string | null> = [];
+  __testOverrideGetClient(
+    async () =>
+      new Letta({
+        apiKey,
+        baseURL,
+        maxRetries: 0,
+        fetch: async (_url, options) => {
+          const headers = new Headers(options?.headers);
+          const token = headers.get("x-letta-mcp-originator-token");
+          requests.push(token);
+          return token?.startsWith("allowed-")
+            ? Response.json(catalog)
+            : Response.json({}, { status: 403 });
+        },
+      }),
+  );
+  const discover = async () => listCloudTools(await getCloudToolsClient({}));
+  const discoverAsOriginator = () =>
+    runWithRuntimeContext({ mcpOriginatorSuperRunId: runId }, discover);
+  try {
+    await expect(discover()).rejects.toMatchObject({ status: 403 });
+    await expect(discover()).rejects.toMatchObject({ status: 403 });
+    expect(requests).toEqual([null]);
+
+    setMcpOriginatorToken(runId, "allowed-first");
+    expect(
+      await Promise.all([discoverAsOriginator(), discoverAsOriginator()]),
+    ).toEqual([catalog, catalog]);
+    expect(await discoverAsOriginator()).toEqual(catalog);
+
+    setMcpOriginatorToken(runId, "denied");
+    await expect(discoverAsOriginator()).rejects.toMatchObject({ status: 403 });
+    await expect(discoverAsOriginator()).rejects.toMatchObject({ status: 403 });
+
+    setMcpOriginatorToken(runId, "allowed-second");
+    expect(await discoverAsOriginator()).toEqual(catalog);
+    expect(requests).toEqual([
+      null,
+      "allowed-first",
+      "denied",
+      "allowed-second",
+    ]);
+
+    apiKey = `key-${crypto.randomUUID()}`;
+    expect(await discoverAsOriginator()).toEqual(catalog);
+    baseURL = "https://other.example.com";
+    expect(await discoverAsOriginator()).toEqual(catalog);
+    expect(requests).toHaveLength(6);
+  } finally {
+    deleteMcpOriginatorToken(runId);
+    __testOverrideGetClient(null);
+  }
+});
+
+test("direct cloud tool discovery retries after rate limits and server errors", async () => {
+  const catalog = { serverName: "example", instructions: "", tools: [] };
+  const statuses = [429, 500];
+  const upstream = new Letta({
+    baseURL: "https://api.example.com",
+    apiKey: `key-${crypto.randomUUID()}`,
+    maxRetries: 0,
+    fetch: async () => {
+      const status = statuses.shift();
+      return status ? Response.json({}, { status }) : Response.json(catalog);
+    },
+  });
+  __testOverrideGetClient(async () => upstream);
+  try {
+    const client = await getCloudToolsClient({});
+    await expect(listCloudTools(client)).rejects.toMatchObject({ status: 429 });
+    await expect(listCloudTools(client)).rejects.toMatchObject({ status: 500 });
+    expect(await listCloudTools(client)).toEqual(catalog);
+  } finally {
+    __testOverrideGetClient(null);
+  }
+});
 
 test("broker forwards only exact cloud tool routes with fresh parent proof", async () => {
   let token = "first-proof";

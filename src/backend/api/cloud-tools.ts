@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import { APIError } from "@letta-ai/letta-client";
 import {
   CallToolResultSchema,
   ListToolsResultSchema,
@@ -5,11 +7,17 @@ import {
 import { z } from "zod";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { getRuntimeContext } from "@/runtime-context";
+import { getClient } from "./client";
+import {
+  CLOUD_TOOL_LIST_PATH,
+  type CloudToolCatalogs,
+  getCloudToolCatalog,
+} from "./cloud-tool-catalog-cache";
 import {
   getMcpOriginatorRunId,
   resolveMcpOriginatorToken,
 } from "./mcp-originator-resolver";
-import { getMcpSubprocessBrokerClientOrDefault } from "./mcp-subprocess-broker";
+import { createMcpSubprocessBrokerClient } from "./mcp-subprocess-client";
 import type { UnifiedMcpClient } from "./unified-mcp";
 
 export const cloudToolServerNameSchema = z
@@ -25,6 +33,8 @@ export type CloudToolCatalog = Omit<z.infer<typeof catalogSchema>, "tools"> & {
   tools: ReturnType<typeof ListToolsResultSchema.parse>["tools"];
 };
 
+const directCatalogs: CloudToolCatalogs = new Map();
+
 export async function getCloudToolsClient(
   env: NodeJS.ProcessEnv = process.env,
 ): Promise<UnifiedMcpClient> {
@@ -35,7 +45,7 @@ export async function getCloudToolsClient(
   if (!getBackend().capabilities.serverSideToolManagement) {
     throw new Error("Active backend does not support API tools");
   }
-  const client = await getMcpSubprocessBrokerClientOrDefault(env);
+  const client = createMcpSubprocessBrokerClient(env) ?? (await getClient());
   return {
     get: (path) => client.get(path),
     post: async (path, options) => {
@@ -43,17 +53,41 @@ export async function getCloudToolsClient(
       const currentRunId = () => getMcpOriginatorRunId(context);
       const runId = currentRunId();
       const token = await resolveMcpOriginatorToken(runId);
-      return client.post(path, {
+      const originatorToken =
+        token && currentRunId() === runId ? token : undefined;
+      const requestOptions = {
         ...options,
-        ...(token && currentRunId() === runId
+        ...(originatorToken
           ? {
               headers: {
-                "x-letta-mcp-originator-token": token,
+                "x-letta-mcp-originator-token": originatorToken,
                 "x-letta-mcp-originator-isolation": "1",
               },
             }
           : {}),
-      });
+      };
+      if (
+        path !== CLOUD_TOOL_LIST_PATH ||
+        options?.headers ||
+        !("apiKey" in client)
+      ) {
+        return client.post(path, requestOptions);
+      }
+
+      const apiKey = client.apiKey;
+      const credentialHash = createHash("sha256")
+        .update(apiKey ?? "")
+        .digest("hex");
+      const result = await getCloudToolCatalog(
+        directCatalogs,
+        [client.baseURL, credentialHash],
+        originatorToken,
+        () => client.withOptions({ apiKey }).post(path, requestOptions),
+      );
+      if (result.status === 403) {
+        throw new APIError(403, undefined, "Forbidden", undefined);
+      }
+      return result.value;
     },
   };
 }
@@ -62,7 +96,7 @@ export async function listCloudTools(
   client: UnifiedMcpClient,
 ): Promise<CloudToolCatalog> {
   const { serverName, instructions, tools } = catalogSchema.parse(
-    await client.post("/v1/subagent-tools/list", { body: {} }),
+    await client.post(CLOUD_TOOL_LIST_PATH, { body: {} }),
   );
   return {
     serverName,
