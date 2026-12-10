@@ -2,6 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { parseSkillDeltaReminder } from "@/test-utils/skill-delta-reminder";
 import {
   buildClientSkillsPayload,
   buildClientSkillsUpdateReminder,
@@ -65,8 +66,7 @@ describe("client skill fingerprints", () => {
       { alpha: "2000:20" },
     );
 
-    expect(reminder).toContain("Updated skills:");
-    expect(reminder).toContain("<name>alpha</name>");
+    expect(parseSkillDeltaReminder(reminder)?.updated).toEqual(["alpha"]);
   });
 
   test("unchanged fingerprints produce no reminder", () => {
@@ -88,7 +88,7 @@ describe("client skill fingerprints", () => {
       { alpha: "1000:10" },
     );
 
-    expect(reminder).toContain("<name>alpha</name>");
+    expect(parseSkillDeltaReminder(reminder)?.updated).toEqual(["alpha"]);
   });
 
   test("missing previous fingerprints do not count as a change", () => {
