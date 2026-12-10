@@ -1,7 +1,11 @@
+import type { Letta } from "@letta-ai/letta-client";
 import { isRecord } from "@/utils/type-guards";
 
 export interface UnifiedMcpClient {
-  get(path: string): Promise<unknown>;
+  get(
+    path: string,
+    options?: Pick<Letta.RequestOptions, "headers" | "timeout" | "maxRetries">,
+  ): Promise<unknown>;
   post(
     path: string,
     options?: { body?: unknown; headers?: Record<string, string> },
@@ -221,7 +225,10 @@ export async function listUnifiedMcpServers(
   timeoutMs = 10_000,
 ): Promise<UnifiedMcpServer[]> {
   const value = await withTimeout(
-    client.get(`/v1/agents/${encodeURIComponent(agentId)}/mcp-servers`),
+    client.get(`/v1/agents/${encodeURIComponent(agentId)}/mcp-servers`, {
+      timeout: timeoutMs,
+      maxRetries: 0,
+    }),
     timeoutMs,
     "Listing agent MCP servers",
   );

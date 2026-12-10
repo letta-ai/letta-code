@@ -193,6 +193,11 @@ export interface AgentSecret {
   value: string;
 }
 
+export interface AgentSecretsRequestOptions {
+  timeoutMs?: number;
+  maxRetries?: number;
+}
+
 export interface Backend {
   readonly capabilities: BackendCapabilities;
 
@@ -228,7 +233,10 @@ export interface Backend {
     options?: { headers: Record<string, string> },
   ): Promise<ReflectionRunReceipt>;
 
-  listAgentSecrets?(agentId: string): Promise<AgentSecret[]>;
+  listAgentSecrets?(
+    agentId: string,
+    options?: AgentSecretsRequestOptions,
+  ): Promise<AgentSecret[]>;
   mutateAgentVaultSecret?(
     agentId: string,
     key: string,
@@ -478,11 +486,19 @@ export class APIBackend implements Backend {
     return postReflectionRun(client, agentId, body, headers);
   }
 
-  async listAgentSecrets(agentId: string): Promise<AgentSecret[]> {
+  async listAgentSecrets(
+    agentId: string,
+    options?: AgentSecretsRequestOptions,
+  ): Promise<AgentSecret[]> {
     const client = await this.getClient();
-    return client.get<AgentSecret[]>(
-      `/v1/agents/${encodeURIComponent(agentId)}/secrets`,
-    );
+    const path = `/v1/agents/${encodeURIComponent(agentId)}/secrets`;
+    if (!options) return client.get<AgentSecret[]>(path);
+    return client.get<AgentSecret[]>(path, {
+      ...(options.timeoutMs === undefined
+        ? {}
+        : { timeout: options.timeoutMs }),
+      maxRetries: options.maxRetries,
+    });
   }
 
   async mutateAgentVaultSecret(
