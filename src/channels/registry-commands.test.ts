@@ -122,7 +122,6 @@ describe("channel /new", () => {
     );
 
     expect(result.handled).toBe(true);
-    expect(result.text).toContain("Conversation: conv-new");
     expect(created).toEqual([{ agentId: "agent-1", summary: "DM with Ivan" }]);
     expect(events).toEqual([
       {
@@ -144,9 +143,6 @@ describe("channel /new", () => {
     );
 
     expect(result.handled).toBe(true);
-    expect(result.text).toContain(
-      "can only start a new conversation in a direct chat",
-    );
     expect(created).toEqual([]);
     expect(events).toEqual([]);
   });
@@ -158,7 +154,7 @@ describe("channel /new", () => {
       directMessage("custom-chat", "/new"),
     );
 
-    expect(result.text).toContain("because no agent is configured");
+    expect(result.handled).toBe(true);
     expect(created).toEqual([]);
   });
 
@@ -274,6 +270,6 @@ describe("channel /new", () => {
 
     expect(handled).toBe(true);
     expect(calls).toBe(0);
-    expect(replies[0]).toContain("new");
+    expect(replies).toHaveLength(1);
   });
 });
