@@ -276,6 +276,13 @@ export function buildChannelNewConversationUnavailableMessage(
   return `${displayName} cannot start a new conversation for this chat because no agent is configured.`;
 }
 
+export function buildChannelNewConversationGroupUnsupportedMessage(
+  channelId: string,
+): string {
+  const displayName = channelDisplayName(channelId);
+  return `${displayName} can only start a new conversation in a direct chat. Group conversations are not supported yet.`;
+}
+
 export function buildChannelCurrentModelMessage(
   channelId: string,
   params: {
@@ -516,7 +523,7 @@ export async function tryHandleChannelSlashCommand(
             handler: options.handlers?.model,
           });
         case "new":
-          if (!isSlackMentionControl) {
+          if (msg.channel === "slack" && !isSlackMentionControl) {
             return buildUnsupportedChannelCommandMessage(msg.channel, command);
           }
           return handleScopedCommand({

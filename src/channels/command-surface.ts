@@ -140,6 +140,12 @@ const CHANNEL_SLASH_COMMANDS: ChannelSlashCommandDefinition[] = [
     kind: "agent-scoped",
     summary: "Reload settings, local mods, and agent secrets.",
   },
+  {
+    name: "new",
+    kind: "agent-scoped",
+    summary:
+      "Start a fresh conversation with the same agent for this chat, keeping its memory and persona.",
+  },
 ];
 
 const SLACK_MENTION_COMMAND_NAMES = [

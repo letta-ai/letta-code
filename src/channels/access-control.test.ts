@@ -114,7 +114,7 @@ describe("evaluateChannelSenderAccess — env allowlists", () => {
 });
 
 describe("channel command tiers", () => {
-  test("admins can run everything; users get the read-only floor", () => {
+  test("admins can run everything; users get the self-service floor", () => {
     const account = makeAccount({ adminUsers: ["admin-1"] });
     const adminGate = resolveChannelCommandGate({
       account,
@@ -134,6 +134,7 @@ describe("channel command tiers", () => {
     expect(canRunChannelCommand(userGate, "help")).toBe(true);
     expect(canRunChannelCommand(userGate, "status")).toBe(true);
     expect(canRunChannelCommand(userGate, "whoami")).toBe(true);
+    expect(canRunChannelCommand(userGate, "new")).toBe(true);
     expect(canRunChannelCommand(userGate, "pause")).toBe(false);
     expect(canRunChannelCommand(userGate, "model")).toBe(false);
     expect(canRunChannelCommand(userGate, "reload")).toBe(false);
@@ -162,12 +163,13 @@ describe("channel command tiers", () => {
     expect(exactGate.isAdmin).toBe(false);
   });
 
-  test("pre-pairing floor gate blocks mutating commands regardless of admins", () => {
+  test("pre-pairing floor gate blocks privileged commands regardless of admins", () => {
     const gate = floorOnlyChannelCommandGate();
     expect(gate.enabled).toBe(true);
     expect(canRunChannelCommand(gate, "help")).toBe(true);
     expect(canRunChannelCommand(gate, "status")).toBe(true);
     expect(canRunChannelCommand(gate, "whoami")).toBe(true);
+    expect(canRunChannelCommand(gate, "new")).toBe(true);
     expect(canRunChannelCommand(gate, "cancel")).toBe(false);
     expect(canRunChannelCommand(gate, "model")).toBe(false);
     expect(canRunChannelCommand(gate, "pause")).toBe(false);

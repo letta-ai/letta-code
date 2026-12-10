@@ -175,7 +175,12 @@ export function buildChannelAccessDeniedMessage(channelId: string): string {
   return `You are not on the allowed users list for this ${noun}.`;
 }
 
-export const CHANNEL_COMMAND_FLOOR = ["help", "status", "whoami"] as const;
+export const CHANNEL_COMMAND_FLOOR = [
+  "help",
+  "status",
+  "whoami",
+  "new",
+] as const;
 
 export interface ChannelCommandGate {
   enabled: boolean;

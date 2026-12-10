@@ -11,6 +11,7 @@ import {
   buildChannelDetachedMessage,
   buildChannelDetachUnsupportedMessage,
   buildChannelModelUnavailableMessage,
+  buildChannelNewConversationGroupUnsupportedMessage,
   buildChannelNewConversationMessage,
   buildChannelNewConversationUnavailableMessage,
   buildChannelNoRouteMessage,
@@ -26,7 +27,10 @@ import type {
   ChannelReflectionHandler,
   ChannelReloadHandler,
 } from "./registry-handlers";
-import { buildSlackConversationSummary } from "./registry-presentation";
+import {
+  buildChannelConversationSummary,
+  getConfiguredAgentId,
+} from "./registry-presentation";
 import type { ChannelRouteProvisioner } from "./registry-routes";
 import {
   addRoute,
@@ -233,37 +237,41 @@ export function createChannelCommandRouter(deps: {
   async function handleNewConversationSlashCommand(
     msg: InboundChannelMessage,
   ): Promise<{ handled: boolean; text?: string }> {
-    if (msg.channel !== "slack") {
+    if (msg.channel !== "slack" && msg.chatType === "channel") {
       return {
         handled: true,
-        text: buildChannelNewConversationUnavailableMessage(msg.channel),
+        text: buildChannelNewConversationGroupUnsupportedMessage(msg.channel),
       };
     }
 
     const accountId = msg.accountId ?? LEGACY_CHANNEL_ACCOUNT_ID;
     const config = getChannelAccount(msg.channel, accountId);
-    if (!config || !isSlackChannelAccount(config) || !config.agentId) {
+    const existingRoute = loadAndFindRawRouteForMessage(msg);
+    const agentId = existingRoute?.agentId ?? getConfiguredAgentId(config);
+    if (!agentId) {
       return {
         handled: true,
         text: buildChannelNewConversationUnavailableMessage(msg.channel),
       };
     }
 
-    const existingRoute = loadAndFindRawRouteForMessage(msg);
-    const agentId = existingRoute?.agentId ?? config.agentId;
     const conversationId = await deps.routes.createConversationForAgent(
       agentId,
-      buildSlackConversationSummary(msg),
+      buildChannelConversationSummary(msg.channel, msg),
     );
     const now = new Date().toISOString();
+    const routeAccountId =
+      existingRoute?.accountId ?? config?.accountId ?? accountId;
     const route: ChannelRoute = {
-      accountId: config.accountId,
+      accountId: routeAccountId,
       chatId: msg.chatId,
       chatType: msg.chatType,
       threadId:
-        msg.chatType === "channel"
-          ? (msg.threadId ?? msg.messageId ?? null)
-          : null,
+        msg.channel === "slack"
+          ? msg.chatType === "channel"
+            ? (msg.threadId ?? msg.messageId ?? null)
+            : null
+          : (msg.threadId ?? null),
       agentId,
       conversationId,
       enabled: true,
@@ -275,12 +283,14 @@ export function createChannelCommandRouter(deps: {
 
     addRoute(msg.channel, route);
     deps.emitEvent({
-      type: "slack_conversation_created",
-      channelId: "slack",
-      accountId: config.accountId,
+      type: "channel_conversation_created",
+      channelId: msg.channel,
+      accountId: routeAccountId,
       agentId,
       conversationId,
-      defaultPermissionMode: config.defaultPermissionMode,
+      ...(config && "defaultPermissionMode" in config
+        ? { defaultPermissionMode: config.defaultPermissionMode }
+        : {}),
     });
 
     return {

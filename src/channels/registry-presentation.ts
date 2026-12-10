@@ -210,6 +210,51 @@ export function buildSignalConversationSummary(
   return `[Signal] Group${channelLabel || ` ${msg.chatId}`}`;
 }
 
+export function buildChannelConversationSummary(
+  channelId: string,
+  msg: Pick<
+    InboundChannelMessage,
+    | "chatId"
+    | "chatLabel"
+    | "chatType"
+    | "senderId"
+    | "senderName"
+    | "text"
+    | "threadId"
+  >,
+): string {
+  switch (channelId) {
+    case "slack":
+      return buildSlackConversationSummary(msg);
+    case "discord":
+      return buildDiscordConversationSummary(msg);
+    case "telegram":
+      return buildTelegramConversationSummary(msg);
+    case "whatsapp":
+      return buildWhatsAppConversationSummary(msg);
+    case "signal":
+      return buildSignalConversationSummary(msg);
+    default:
+      return buildGenericConversationSummary(msg);
+  }
+}
+
+function buildGenericConversationSummary(
+  msg: Pick<
+    InboundChannelMessage,
+    "chatId" | "chatLabel" | "chatType" | "senderId" | "senderName" | "text"
+  >,
+): string {
+  if (msg.chatType === "direct") {
+    return `DM with ${msg.senderName?.trim() || msg.senderId}`;
+  }
+  const preview = truncateChannelSummaryPreview(msg.text);
+  const channelLabel =
+    msg.chatLabel && msg.chatLabel !== msg.chatId ? ` in ${msg.chatLabel}` : "";
+  if (preview) return `Group${channelLabel}: ${preview}`;
+  return `Group${channelLabel || ` ${msg.chatId}`}`;
+}
+
 export function buildChannelTurnSource(
   route: ChannelRoute,
   msg: Pick<
