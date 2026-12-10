@@ -14,6 +14,7 @@ import {
   type EnvironmentConnection,
   getEnvironmentConnection,
   isEnvironmentOnline,
+  type ResolvedSandboxEnvironment,
   resolveAgentSandboxConnectionId,
   resolveEnvironmentConnectionId,
   type SendEnvironmentMessageBody,
@@ -122,7 +123,7 @@ export function isCloudEnvironmentSelector(
 
 type EnvironmentRouting = {
   connectionId: string;
-  environment: EnvironmentConnection;
+  environment: ResolvedSandboxEnvironment;
 };
 
 export async function resolveListenerLaunchTarget(input: {

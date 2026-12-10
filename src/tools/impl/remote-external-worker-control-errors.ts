@@ -19,6 +19,7 @@ export function classifyRemoteExternalWorkerControlError(
   if (error instanceof WorkerSandboxExpiredError) return "sandbox_expired";
   if (error instanceof ComputerResolutionError) {
     return error.code === "computer_offline" ||
+      error.code === "computer_paused" ||
       error.code === "computer_not_found"
       ? error.code
       : "other";
@@ -39,6 +40,8 @@ export function classifyRemoteExternalWorkerControlError(
     message.startsWith("Timed out waiting for cloud sandbox ")
   )
     return "computer_offline";
+  if (/^Computer ".*" is paused(?:\.|$)/.test(message))
+    return "computer_paused";
   if (/^Computer ".*" not found(?:\.|$)/.test(message))
     return "computer_not_found";
   if (/^Subagent .* was not found on this computer$/.test(message))

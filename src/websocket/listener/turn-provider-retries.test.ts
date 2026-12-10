@@ -2,6 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { APIError } from "@letta-ai/letta-client/core/error";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
@@ -14,7 +15,7 @@ import { handleIncomingMessage } from "./turn";
 
 type StopReason = "llm_api_error" | "requires_approval" | "end_turn";
 
-async function runTurn(stopReasons: StopReason[]) {
+async function runTurn(outcomes: Array<StopReason | APIError>) {
   const storageDir = await mkdtemp(join(tmpdir(), "listener-provider-retry-"));
   const path = join(storageDir, "input.txt");
   const backend = new LocalBackend({
@@ -32,7 +33,8 @@ async function runTurn(stopReasons: StopReason[]) {
     "createConversationMessageStream",
   ).mockImplementation(async () => {
     const attempt = nextAttempt++;
-    const stopReason = stopReasons[attempt];
+    const stopReason = outcomes[attempt];
+    if (stopReason instanceof APIError) throw stopReason;
     if (!stopReason) throw new Error("Unexpected additional request");
     const runId = `run-${attempt}`;
     return {
@@ -132,3 +134,24 @@ test("four consecutive provider failures end the step after three retries", asyn
     ]),
   ).toEqual({ stopReason: "llm_api_error", attempts: 4 });
 }, 30_000);
+
+test("a Cloudflare DNS failure before streaming retries the listener send", async () => {
+  const error = new APIError(
+    409,
+    {
+      error: {
+        cloudflare_error: true,
+        error_code: 1001,
+        error_name: "dns_resolution_error",
+        message: "DNS resolution failed",
+      },
+    },
+    undefined,
+    new Headers({ "retry-after": "0" }),
+  );
+
+  expect(await runTurn([error, "end_turn"])).toEqual({
+    stopReason: "end_turn",
+    attempts: 2,
+  });
+});

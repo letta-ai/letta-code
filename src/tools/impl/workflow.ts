@@ -341,6 +341,13 @@ function formatCompletionResult(
 export async function workflow(
   requestedArgs: WorkflowArgs,
 ): Promise<WorkflowResult> {
+  if (requestedArgs.wait === false && !isQueueBridgeConnected()) {
+    return {
+      toolReturn:
+        "Background workflows (wait: false) are not supported in one-shot headless runs because this session cannot receive background task notifications and exits when the turn ends. Call Workflow with wait: true or omit wait.",
+      status: "error",
+    };
+  }
   const args: WorkflowArgs = {
     ...requestedArgs,
     wait: requestedArgs.wait ?? !isQueueBridgeConnected(),

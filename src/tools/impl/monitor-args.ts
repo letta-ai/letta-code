@@ -1,3 +1,4 @@
+import { isQueueBridgeConnected } from "@/utils/message-queue-bridge.js";
 import type { UrlMonitorMatch } from "./monitor-url-cloud";
 
 export interface MonitorWebSocketSource {
@@ -27,4 +28,16 @@ export interface MonitorArgs {
   variableEnv?: Record<string, string>;
   parentScope?: { agentId: string; conversationId: string };
   signal?: AbortSignal;
+}
+
+export function assertMonitorNotificationSupport(
+  cloud: boolean,
+  signal?: AbortSignal,
+): void {
+  signal?.throwIfAborted();
+  if (!cloud && !isQueueBridgeConnected()) {
+    throw new Error(
+      "Monitor is not available in one-shot headless runs because this session cannot receive background event notifications and exits when the turn ends. Wait synchronously or run in an interactive or bidirectional stream-json session.",
+    );
+  }
 }

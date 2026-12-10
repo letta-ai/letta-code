@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
+import { APIError } from "@letta-ai/letta-client/core/error";
 import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type {
   LettaStreamingResponse,
@@ -164,4 +165,85 @@ describe("stream recovery", () => {
     expect(streamRunMessages).toHaveBeenCalledTimes(1);
     expect(retrieveRun).toHaveBeenCalledTimes(1);
   });
+
+  test.each([
+    { retryable: false, error_code: "INVALID_REQUEST" },
+    { error_code: "APPROVAL_TOOL_CALL_ID_MISMATCH" },
+    { detail: "Invalid tool call IDs" },
+  ])(
+    "keeps terminal errors without replaying a running run (%j)",
+    async (error) => {
+      const retrieveRun = mock(async () => runningRun());
+      const streamRunMessages = mock(async () =>
+        stream([stop("run-1", 4, "end_turn")]),
+      );
+      __testSetBackend({
+        capabilities,
+        retrieveRun,
+        streamRunMessages,
+      } as unknown as Backend);
+
+      const result = await drain(
+        stream([
+          ping("run-1", 1),
+          {
+            message_type: "error_message",
+            message: "Request rejected",
+            ...error,
+          } as LettaStreamingResponse,
+          stop("run-1", 3, "error"),
+        ]),
+      );
+
+      expect(result.stopReason).toBe("error");
+      expect(result.errorInfo).toMatchObject(error);
+      expect(retrieveRun).not.toHaveBeenCalled();
+      expect(streamRunMessages).not.toHaveBeenCalled();
+    },
+  );
+
+  test("stops after an empty replay of a finalized run", async () => {
+    const streamRunMessages = mock(async () => stream([]));
+    const retrieveRun = async (): Promise<Run> => ({
+      ...runningRun(),
+      status: "failed",
+    });
+    __testSetBackend({
+      capabilities,
+      retrieveRun,
+      streamRunMessages,
+    } as unknown as Backend);
+
+    const result = await drain(stream([ping("run-1", 1)]));
+
+    expect(result.stopReason).toBe("error");
+    expect(result.lastSeqId).toBe(1);
+    expect(streamRunMessages).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["stream", "lookup"])(
+    "stops on a run 404 from %s",
+    async (endpoint) => {
+      const notFound = new APIError(404, undefined, "Run not found", undefined);
+      const streamRunMessages = mock(async () => {
+        if (endpoint === "stream") throw notFound;
+        return stream([]);
+      });
+      const retrieveRun = mock(async () => {
+        if (endpoint === "lookup") throw notFound;
+        return runningRun();
+      });
+      __testSetBackend({
+        capabilities,
+        retrieveRun,
+        streamRunMessages,
+      } as unknown as Backend);
+
+      const result = await drain(stream([ping("run-1", 1)]));
+
+      expect(result.stopReason).toBe("error");
+      expect(streamRunMessages).toHaveBeenCalledTimes(1);
+      expect(retrieveRun).toHaveBeenCalledTimes(endpoint === "lookup" ? 1 : 0);
+    },
+  );
 });
