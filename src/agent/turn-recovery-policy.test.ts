@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { APIError } from "@letta-ai/letta-client/core/error";
 import {
   extractConflictDetail,
   getPreStreamErrorAction,
@@ -22,6 +23,77 @@ describe("getPreStreamErrorAction", () => {
         3,
       ),
     ).toBe("rethrow");
+  });
+
+  test("retries a Cloudflare DNS conflict and uses edge backoff", () => {
+    const body = {
+      cloudflare_error: true,
+      error_code: 1001,
+      status: 409,
+      error_name: "dns_resolution_error",
+      zone: "api.example.com",
+      ray_id: "abc123",
+    };
+    for (const error of [
+      new APIError(409, body, undefined, new Headers()),
+      new APIError(
+        409,
+        { error: { ...body, message: "DNS error" } },
+        undefined,
+        new Headers(),
+      ),
+      new APIError(409, undefined, JSON.stringify(body), new Headers()),
+    ]) {
+      const detail = extractConflictDetail(error);
+      expect(
+        getPreStreamErrorAction(detail, 0, 3, {
+          status: error.status,
+          maxTransientRetries: 3,
+        }),
+      ).toBe("retry_transient");
+      expect(
+        getRetryDelayMs({
+          category: "transient_provider",
+          attempt: 2,
+          detail,
+        }),
+      ).toBe(10000);
+    }
+  });
+
+  test("rejects Cloudflare blocks and ordinary HTTP conflicts", () => {
+    for (const error of [
+      new APIError(409, { message: "Conflict" }, undefined, new Headers()),
+      new APIError(
+        403,
+        {
+          cloudflare_error: true,
+          error_category: "access_denied",
+          error_code: 1016,
+        },
+        undefined,
+        new Headers(),
+      ),
+      new APIError(
+        451,
+        { cloudflare_error: true, error_category: "legal" },
+        undefined,
+        new Headers(),
+      ),
+      new APIError(
+        525,
+        { cloudflare_error: true, error_category: "tls" },
+        undefined,
+        new Headers(),
+      ),
+    ]) {
+      expect(
+        getPreStreamErrorAction(extractConflictDetail(error), 0, 3, {
+          status: error.status,
+          maxTransientRetries: 3,
+        }),
+      ).toBe("rethrow");
+    }
   });
 });
 
