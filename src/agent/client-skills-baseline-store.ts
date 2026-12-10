@@ -18,6 +18,7 @@ import type { ClientSkill } from "./client-skills";
 export type PersistedClientSkillsBaseline = {
   frozen: ClientSkill[];
   announced: ClientSkill[];
+  announcedFingerprints: Record<string, string>;
   rebaseline: boolean;
 };
 
@@ -94,6 +95,15 @@ function isClientSkillList(value: unknown): value is ClientSkill[] {
   );
 }
 
+function isFingerprintMap(value: unknown): value is Record<string, string> {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    !Array.isArray(value) &&
+    Object.values(value).every((entry) => typeof entry === "string")
+  );
+}
+
 function parseBaselineFile(
   raw: string,
   scope: string,
@@ -113,6 +123,9 @@ function parseBaselineFile(
   return {
     frozen: parsed.frozen,
     announced: parsed.announced,
+    announcedFingerprints: isFingerprintMap(parsed.announcedFingerprints)
+      ? parsed.announcedFingerprints
+      : {},
     rebaseline: parsed.rebaseline,
   };
 }
@@ -148,6 +161,7 @@ export function saveClientSkillsBaseline(
       scope,
       frozen: baseline.frozen,
       announced: baseline.announced,
+      announcedFingerprints: baseline.announcedFingerprints,
       rebaseline: baseline.rebaseline,
       updatedAtMs: Date.now(),
     };

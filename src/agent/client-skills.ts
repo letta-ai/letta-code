@@ -1,4 +1,5 @@
 import { existsSync } from "node:fs";
+import { stat } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import type { MessageCreateParams as ConversationMessageCreateParams } from "@letta-ai/letta-client/resources/conversations/messages";
 import {
@@ -178,6 +179,7 @@ function cloneResult(
     clientSkills: result.clientSkills.map((s) => ({ ...s })),
     availableSkills: result.availableSkills.map((skill) => ({ ...skill })),
     skillPathById: { ...result.skillPathById },
+    skillFingerprints: { ...result.skillFingerprints },
     errors: result.errors.map((e) => ({ ...e })),
   };
 }
@@ -204,6 +206,8 @@ export function invalidateClientSkillsPayloadCacheForAgent(
 export function buildClientSkillsUpdateReminder(
   previous: BuildClientSkillsPayloadResult["clientSkills"] | undefined,
   current: BuildClientSkillsPayloadResult["clientSkills"],
+  previousFingerprints: Record<string, string> = {},
+  currentFingerprints: Record<string, string> = {},
 ): string | null {
   if (!previous) return null;
   const previousByName = new Map(previous.map((skill) => [skill.name, skill]));
@@ -211,9 +215,18 @@ export function buildClientSkillsUpdateReminder(
   const added = current.filter((skill) => !previousByName.has(skill.name));
   const updated = current.filter((skill) => {
     const old = previousByName.get(skill.name);
+    if (old === undefined) return false;
+    if (
+      old.description !== skill.description ||
+      old.location !== skill.location
+    )
+      return true;
+    const previousFingerprint = previousFingerprints[skill.name];
+    const currentFingerprint = currentFingerprints[skill.name];
     return (
-      old !== undefined &&
-      (old.description !== skill.description || old.location !== skill.location)
+      previousFingerprint !== undefined &&
+      currentFingerprint !== undefined &&
+      previousFingerprint !== currentFingerprint
     );
   });
   const removed = previous
@@ -345,6 +358,7 @@ export interface BuildClientSkillsPayloadResult {
   clientSkills: NonNullable<ConversationMessageCreateParams["client_skills"]>;
   availableSkills: AvailableSkillSummary[];
   skillPathById: Record<string, string>;
+  skillFingerprints: Record<string, string>;
   errors: SkillDiscoveryError[];
 }
 
@@ -354,6 +368,27 @@ function toClientSkill(skill: Skill): ClientSkill {
     description: skill.description,
     location: skill.path,
   };
+}
+
+async function computeSkillFingerprints(
+  skills: Skill[],
+): Promise<Record<string, string>> {
+  const entries = await Promise.all(
+    skills.map(async (skill) => {
+      if (!skill.path) return null;
+      try {
+        const stats = await stat(skill.path);
+        return [skill.id, `${stats.mtimeMs}:${stats.size}`] as const;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  const fingerprints: Record<string, string> = {};
+  for (const entry of entries) {
+    if (entry) fingerprints[entry[0]] = entry[1];
+  }
+  return fingerprints;
 }
 
 export function getCloudProjectSkillDirectories(
@@ -710,6 +745,7 @@ export async function buildClientSkillsPayload(
         )
         .map((skill) => [skill.id, skill.path]),
     ),
+    skillFingerprints: await computeSkillFingerprints(sortedSkills),
     errors,
   };
 

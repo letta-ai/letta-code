@@ -14,6 +14,7 @@ type ClientSkillsPayload = BuildClientSkillsPayloadResult["clientSkills"];
 type ClientSkillsBaseline = {
   frozen: ClientSkillsPayload;
   announced: ClientSkillsPayload;
+  announcedFingerprints: Record<string, string>;
   rebaseline: boolean;
 };
 
@@ -67,6 +68,7 @@ export function planClientSkillsRequest(
   backend: Backend,
   scope: ClientSkillsScope,
   current: ClientSkillsPayload,
+  currentFingerprints: Record<string, string> = {},
 ): ClientSkillsRequestPlan {
   const baselines = getBaselines(backend);
   const key = scopeKey(scope);
@@ -79,17 +81,24 @@ export function planClientSkillsRequest(
         acceptBaseline(backend, baselines, key, {
           frozen: current,
           announced: current,
+          announcedFingerprints: currentFingerprints,
           rebaseline: false,
         }),
     };
   }
   return {
     clientSkills: baseline.frozen,
-    reminder: buildClientSkillsUpdateReminder(baseline.announced, current),
+    reminder: buildClientSkillsUpdateReminder(
+      baseline.announced,
+      current,
+      baseline.announcedFingerprints,
+      currentFingerprints,
+    ),
     accept: () =>
       acceptBaseline(backend, baselines, key, {
         ...baseline,
         announced: current,
+        announcedFingerprints: currentFingerprints,
       }),
   };
 }

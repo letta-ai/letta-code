@@ -114,4 +114,30 @@ describe("client_skills baseline persistence", () => {
     expect(other.clientSkills).toEqual([bravo]);
     expect(other.reminder).toBeNull();
   });
+
+  test("a content-only change is announced once and survives a restart", () => {
+    const scope = { conversationId: "conv-fingerprint" };
+    planClientSkillsRequest(backendFor("srv"), scope, [alpha], {
+      alpha: "1000:10",
+    }).accept();
+    resetClientSkillsBaselinesForTests();
+
+    const changed = planClientSkillsRequest(backendFor("srv"), scope, [alpha], {
+      alpha: "2000:20",
+    });
+    expect(changed.clientSkills).toEqual([alpha]);
+    expect(parseSkillDeltaReminder(changed.reminder)?.updated).toEqual([
+      "alpha",
+    ]);
+    changed.accept();
+
+    resetClientSkillsBaselinesForTests();
+    const unchanged = planClientSkillsRequest(
+      backendFor("srv"),
+      scope,
+      [alpha],
+      { alpha: "2000:20" },
+    );
+    expect(unchanged.reminder).toBeNull();
+  });
 });

@@ -392,6 +392,7 @@ export async function sendMessageStreamWithBackend(
   const skillsStartedAt = performance.now();
   const {
     clientSkills: discoveredClientSkills,
+    skillFingerprints: discoveredSkillFingerprints,
     errors: clientSkillDiscoveryErrors,
   } = await buildClientSkillsPayload({
     agentId: opts.agentId,
@@ -416,6 +417,7 @@ export async function sendMessageStreamWithBackend(
     backend,
     { conversationId: resolvedConversationId, agentId: opts.agentId },
     discoveredClientSkills,
+    discoveredSkillFingerprints,
   );
   const { clientSkills, reminder: skillReminder } = skillPlan;
   const diskReminder = takePendingDiskSpaceReminder();
