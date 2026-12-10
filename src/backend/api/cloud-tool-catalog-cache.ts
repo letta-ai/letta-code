@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { isRecord } from "@/utils/type-guards";
 
 export const CLOUD_TOOL_LIST_PATH = "/v1/subagent-tools/list";
@@ -25,10 +24,7 @@ export function getCloudToolCatalog(
   originatorToken: string | undefined,
   list: () => Promise<unknown>,
 ): Promise<CatalogResult> {
-  const tokenHash = originatorToken
-    ? createHash("sha256").update(originatorToken).digest("hex")
-    : "";
-  const key = JSON.stringify([...scope, tokenHash]);
+  const key = JSON.stringify([...scope, originatorToken ?? ""]);
   const cached = catalogs.get(key);
   if (cached) {
     catalogs.delete(key);

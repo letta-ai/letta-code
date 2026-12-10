@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { APIError } from "@letta-ai/letta-client";
 import {
   CallToolResultSchema,
@@ -75,12 +74,9 @@ export async function getCloudToolsClient(
       }
 
       const apiKey = client.apiKey;
-      const credentialHash = createHash("sha256")
-        .update(apiKey ?? "")
-        .digest("hex");
       const result = await getCloudToolCatalog(
         directCatalogs,
-        [client.baseURL, credentialHash],
+        [client.baseURL, apiKey ?? ""],
         originatorToken,
         () => client.withOptions({ apiKey }).post(path, requestOptions),
       );

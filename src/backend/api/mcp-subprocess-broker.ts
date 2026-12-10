@@ -407,6 +407,10 @@ export function createMcpSubprocessBroker(options: {
                 ...(headers && { headers }),
               }),
           );
+          if (closed) {
+            response.destroy();
+            return;
+          }
           if (result.status === 403) {
             sendJson(response, 403, { ok: false, error: "Forbidden" });
           } else {
