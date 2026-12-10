@@ -1,9 +1,12 @@
 import { randomUUID } from "node:crypto";
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import type { ApprovalCreate } from "@letta-ai/letta-client/resources/agents/messages";
-import { isCloudflareEdge52xErrorText } from "@/cli/helpers/error-formatter";
 import { isZaiNonRetryableError } from "@/cli/helpers/zai-errors";
 import type { StopReasonType } from "@/types/protocol_v2";
+import {
+  findCloudflareJsonError,
+  getCloudflareEdgeRetryability,
+} from "@/utils/cloudflare-edge-error";
 
 const INVALID_TOOL_CALL_IDS_FRAGMENT = "invalid tool call ids";
 const APPROVAL_PENDING_DETAIL_FRAGMENT = "waiting for approval";
@@ -94,14 +97,9 @@ const NON_RETRYABLE_QUOTA_DETAIL_PATTERNS = [
 const NON_RETRYABLE_4XX_PATTERN = /Error code:\s*4(0[0-8]|1\d|2\d|3\d|4\d|51)/i;
 const RETRYABLE_429_PATTERN = /Error code:\s*429|rate limit|too many requests/i;
 const DEFAULT_TRANSIENT_RETRY_BASE_DELAY_MS = 1000;
-const CLOUDFLARE_EDGE_52X_RETRY_BASE_DELAY_MS = 5000;
+const CLOUDFLARE_EDGE_RETRY_BASE_DELAY_MS = 5000;
 const CONVERSATION_BUSY_RETRY_BASE_DELAY_MS = 10000;
 const EMPTY_RESPONSE_RETRY_BASE_DELAY_MS = 500;
-
-function isCloudflareEdge52xDetail(detail: unknown): boolean {
-  if (typeof detail !== "string") return false;
-  return isCloudflareEdge52xErrorText(detail);
-}
 
 export function isQuotaLimitErrorDetail(detail: unknown): boolean {
   return hasNonRetryableQuotaDetail(detail);
@@ -166,7 +164,8 @@ export function isProviderStreamTimeoutDetail(detail: unknown): boolean {
 }
 
 export function isRetryableProviderErrorDetail(detail: unknown): boolean {
-  if (isCloudflareEdge52xDetail(detail)) return true;
+  const cloudflareRetryable = getCloudflareEdgeRetryability(detail);
+  if (cloudflareRetryable !== undefined) return cloudflareRetryable;
   if (typeof detail !== "string") return false;
   return RETRYABLE_PROVIDER_DETAIL_PATTERNS.some((pattern) =>
     detail.includes(pattern),
@@ -251,6 +250,8 @@ export function shouldRetryPreStreamTransientError(opts: {
   detail: unknown;
 }): boolean {
   const { status, detail } = opts;
+  const cloudflareRetryable = getCloudflareEdgeRetryability(detail);
+  if (cloudflareRetryable !== undefined) return cloudflareRetryable;
   if (hasNonRetryableQuotaDetail(detail)) return false;
 
   if (status === 429) {
@@ -298,8 +299,8 @@ export function getRetryDelayMs(opts: {
 
   if (category === "transient_provider") {
     if (retryAfterMs !== null) return retryAfterMs;
-    const baseDelayMs = isCloudflareEdge52xDetail(detail)
-      ? CLOUDFLARE_EDGE_52X_RETRY_BASE_DELAY_MS
+    const baseDelayMs = getCloudflareEdgeRetryability(detail)
+      ? CLOUDFLARE_EDGE_RETRY_BASE_DELAY_MS
       : DEFAULT_TRANSIENT_RETRY_BASE_DELAY_MS;
     return baseDelayMs * 2 ** (attempt - 1);
   }
@@ -355,7 +356,9 @@ export function getPreStreamErrorAction(
   maxConversationBusyRetries: number,
   opts?: PreStreamErrorOptions,
 ): PreStreamErrorAction {
-  const kind = classifyPreStreamConflict(detail);
+  const kind = findCloudflareJsonError(detail)
+    ? null
+    : classifyPreStreamConflict(detail);
 
   if (kind === "approval_pending") {
     return "resolve_approval_pending";
@@ -380,6 +383,9 @@ export function getPreStreamErrorAction(
 }
 
 export function extractConflictDetail(error: unknown): string {
+  const cloudflare = findCloudflareJsonError(error);
+  if (cloudflare) return JSON.stringify(cloudflare);
+
   if (error && typeof error === "object" && "error" in error) {
     const errObj = (error as Record<string, unknown>).error;
     if (typeof errObj === "string") return errObj;
