@@ -43,6 +43,7 @@ import {
   modelOutputListeners,
   toolOutputText,
 } from "./external-tool-call";
+import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 
 export type {
   ClaudeMessageReceipt,
@@ -462,6 +463,7 @@ async function launchSession(
     ...(deps.env ?? process.env),
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
+    LETTA_SESSION_ID: sessionId,
     IS_SANDBOX: "1",
   });
   const abortController = new AbortController();
@@ -664,7 +666,10 @@ async function launchSession(
       resolveExit();
     });
   try {
-    await writeInput(session, options.prompt, options.images);
+    const prompt = options.resumeSessionId
+      ? options.prompt
+      : withExternalWorkerSessionId(options.prompt, sessionId);
+    await writeInput(session, prompt, options.images);
   } catch (error) {
     lifecycle.handle({ type: "error", error: errorMessage(error) });
     abortController.abort(error);

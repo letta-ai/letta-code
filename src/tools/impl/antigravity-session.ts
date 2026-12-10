@@ -22,6 +22,7 @@ import {
   formatExternalToolCallArgs,
   toolOutputText,
 } from "./external-tool-call";
+import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 import {
   persistNativeSessionOwner,
   readNativeSessionOwner,
@@ -148,7 +149,7 @@ export async function runAntigravityTurn(
       };
     }
 
-    const launchEnv = { ...env };
+    const launchEnv = { ...env, LETTA_SESSION_ID: sessionId };
     trace = await traceAntigravityLaunch(
       options.traceContext,
       launchEnv,
@@ -323,7 +324,10 @@ export async function runAntigravityTurn(
             },
             0,
           );
-        let next = [options.mcpReminder, options.prompt]
+        const initialPrompt = options.resumeSessionId
+          ? options.prompt
+          : withExternalWorkerSessionId(options.prompt, id);
+        let next = [options.mcpReminder, initialPrompt]
           .filter(Boolean)
           .join("\n\n");
         let report = "";

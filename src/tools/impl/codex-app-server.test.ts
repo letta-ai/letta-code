@@ -37,9 +37,16 @@ describe("Codex app-server lifecycle", () => {
     expect(handle.threadId).toBe("thread-1");
     expect(admitted).toBe("thread-1");
     expect(started).toBe("thread-1");
-    expect(fake.requests.map((request) => request.method)).toContain(
-      "turn/start",
-    );
+    expect(
+      fake.requests.find(({ method }) => method === "turn/start")?.params,
+    ).toMatchObject({
+      input: [
+        {
+          type: "text",
+          text: "<system-reminder>Session ID: thread-1</system-reminder>\n\nImplement it",
+        },
+      ],
+    });
     fake.complete("finished");
     expect(await handle.completion).toMatchObject({
       agentId: "codex_thread-1",
@@ -440,6 +447,9 @@ describe("Codex capacity failures", () => {
     const result = await receipt.completion;
     expect(result?.error).toStartWith(CODEX_CAPACITY_ERROR);
     expect(turnStarts(fake)).toHaveLength(2);
+    expect(turnStarts(fake)[1]?.params).toMatchObject({
+      input: [{ type: "text", text: "Follow up" }],
+    });
     expect(
       fake.requests.find((request) => request.method === "turn/interrupt")
         ?.params,

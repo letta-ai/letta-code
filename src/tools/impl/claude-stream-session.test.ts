@@ -24,9 +24,22 @@ describe("Claude stream sessions", () => {
     const fixture = transportFixture();
     void runClaudeTurn(
       { ...base, prompt: "original", sessionId: SESSION_ID },
-      { createTransport: () => fixture.transport },
+      {
+        createTransport: ({ env }) => {
+          expect(env.LETTA_SESSION_ID).toBe(SESSION_ID);
+          return fixture.transport;
+        },
+      },
     );
     await Bun.sleep(0);
+    expect(parseWrite(fixture, 0).message).toMatchObject({
+      content: [
+        {
+          type: "text",
+          text: `<system-reminder>Session ID: ${SESSION_ID}</system-reminder>\n\noriginal`,
+        },
+      ],
+    });
     fixture.emit({ type: "stream_event", event: { type: "message_start" } });
     let accepted = false;
     const sending = sendClaudeMessage({
@@ -164,7 +177,7 @@ describe("Claude stream sessions", () => {
     expect((await second).mode).toBe("steered");
     for (const index of [0, 2]) {
       expect(parseWrite(fixture, index).message).toMatchObject({
-        content: expect.arrayContaining([image]),
+        content: [{ type: "text", text: index === 0 ? "one" : "two" }, image],
       });
     }
     expect(creates).toBe(1);
