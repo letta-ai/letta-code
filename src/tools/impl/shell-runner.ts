@@ -10,6 +10,7 @@ import {
   createMcpSubprocessBroker,
   type McpSubprocessBroker,
 } from "@/backend/api/mcp-subprocess-broker";
+import { MCP_SUBPROCESS_BROKER_SOCKET_ENV } from "@/backend/api/mcp-subprocess-client";
 import { isUsableDirectory } from "@/helpers/usable-directory";
 import { getMcpScopeAgentId } from "@/mcp-scope";
 import { getRuntimeContext } from "@/runtime-context";
@@ -398,12 +399,16 @@ export function startShellProcess(
   const currentRunId = () => getMcpOriginatorRunId(runtimeContext);
   const initialOrigin = currentRunId();
   const brokerAgentId = runtimeContext?.agentId;
+  const conversationId = runtimeContext?.conversationId?.trim();
   let broker: McpSubprocessBroker | null = null;
   if (
     brokerAgentId &&
     (initialOrigin ||
       (runtimeContext.connectionId &&
-        runtimeContext.resolveMcpOriginatorSuperRunId))
+        runtimeContext.resolveMcpOriginatorSuperRunId) ||
+      (conversationId &&
+        conversationId !== "default" &&
+        !options.env[MCP_SUBPROCESS_BROKER_SOCKET_ENV]))
   ) {
     try {
       let inheritedAgentId: Promise<string> | undefined;
@@ -434,6 +439,7 @@ export function startShellProcess(
           return {
             agentId: brokerAgentId,
             originatorToken: runId === currentRunId() ? token : undefined,
+            conversationId: runtimeContext.conversationId ?? undefined,
           };
         },
         getGoogleWorkspaceOriginatorToken:

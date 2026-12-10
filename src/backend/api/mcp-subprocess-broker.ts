@@ -25,7 +25,7 @@ import {
   MCP_SUBPROCESS_BROKER_SOCKET_ENV,
   TCP_RENDEZVOUS_PREFIX,
 } from "./mcp-subprocess-client";
-import type { UnifiedMcpClient } from "./unified-mcp";
+import { mcpConversationHeaders, type UnifiedMcpClient } from "./unified-mcp";
 
 const MCP_ORIGINATOR_TOKEN_HEADER = "x-letta-mcp-originator-token";
 const MCP_ORIGINATOR_ISOLATION_HEADER = "x-letta-mcp-originator-isolation";
@@ -37,11 +37,13 @@ const sharedCatalogs: McpSubprocessCatalogs = new Map();
 type McpBrokerScope = {
   agentId: string;
   originatorToken?: string;
+  conversationId?: string;
 };
 
 type ParsedMcpRequest = {
   agentId: string | null;
   path: string;
+  toolRun?: true;
 };
 
 type BrokerUpstreamClient = {
@@ -163,6 +165,7 @@ function parseMcpRequest(
     return {
       agentId,
       path: `/v1/agents/${encodeURIComponent(agentId)}/mcp-servers/${encodeURIComponent(serverId)}/tools/${encodeURIComponent(toolId)}/run`,
+      toolRun: true,
     };
   }
   return null;
@@ -384,12 +387,16 @@ export function createMcpSubprocessBroker(options: {
           return;
         }
         const headers = originatorHeaders(scope.originatorToken);
+        const conversationHeaders = parsed.toolRun
+          ? mcpConversationHeaders(scope.conversationId)
+          : undefined;
         const value =
           call && agentId !== null
             ? await callMcpSubprocessTool({
                 catalogs,
                 call: { ...call, agentId },
                 originatorToken: scope.originatorToken,
+                conversationId: scope.conversationId,
                 client: {
                   get: (requestPath) => {
                     if (!parseMcpRequest("GET", requestPath))
@@ -411,7 +418,9 @@ export function createMcpSubprocessBroker(options: {
                     }
                     return client.post(requestPath, {
                       ...postOptions,
-                      ...(headers ? { headers } : {}),
+                      ...(headers
+                        ? { headers: { ...postOptions?.headers, ...headers } }
+                        : {}),
                     });
                   },
                 },
@@ -420,7 +429,9 @@ export function createMcpSubprocessBroker(options: {
               ? await client.get(parsed.path, ...(headers ? [{ headers }] : []))
               : await client.post(parsed.path, {
                   ...(payload.body !== undefined ? { body: payload.body } : {}),
-                  ...(headers ? { headers } : {}),
+                  ...(headers || conversationHeaders
+                    ? { headers: { ...headers, ...conversationHeaders } }
+                    : {}),
                 });
         sendJson(response, 200, { ok: true, value });
       })().catch(() => {
