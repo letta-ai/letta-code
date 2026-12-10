@@ -347,4 +347,46 @@ return self`,
     expect(queuedMessages[0]?.text).toContain("<status>completed</status>");
     expect(queuedMessages[0]?.text).toContain("[object Object]");
   });
+
+  test("rejects wait: false when no notification queue is connected while allowing inline wait", async () => {
+    let factoryCalls = 0;
+    __setWorkflowSpawnerFactoryForTests(async () => {
+      factoryCalls += 1;
+      return {
+        spawner: async (request) => ({
+          value: `done:${request.prompt}`,
+          failed: false,
+          durationMs: 1,
+        }),
+        cleanup: async () => {
+          cleanupCalls += 1;
+        },
+      };
+    });
+
+    setMessageQueueAdder(null);
+    const rejected = await workflow({ script: SCRIPT, wait: false });
+    expect(rejected.status).toBe("error");
+    expect(rejected.toolReturn).toContain("wait: true");
+    expect(factoryCalls).toBe(0);
+    expect(backgroundProcesses.size).toBe(0);
+
+    const omittedWait = await workflow({ script: SCRIPT });
+    expect(omittedWait.status).toBe("success");
+    expect(omittedWait.toolReturn).toContain('"count": 2');
+    expect(omittedWait.toolReturn).not.toContain("Task ID");
+    expect(backgroundProcesses.size).toBe(0);
+
+    const explicitWait = await workflow({ script: SCRIPT, wait: true });
+    expect(explicitWait.status).toBe("success");
+    expect(explicitWait.toolReturn).toContain('"count": 2');
+    expect(explicitWait.toolReturn).not.toContain("Task ID");
+    expect(backgroundProcesses.size).toBe(0);
+
+    setMessageQueueAdder((message) => queuedMessages.push(message));
+    const background = await workflow({ script: SCRIPT, wait: false });
+    expect(background.status).toBe("success");
+    expect(background.toolReturn).toContain("Task ID");
+    await waitFor(() => queuedMessages.length === 1);
+  });
 });

@@ -2,7 +2,7 @@ import { constants } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import { basename, extname } from "node:path";
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
-import type { EnvironmentConnection } from "@/backend/api/environments";
+import type { ResolvedSandboxEnvironment } from "@/backend/api/environments";
 import {
   type AgentFileDestination,
   uploadAgentFiles,
@@ -255,7 +255,7 @@ export async function remoteFileInput(
     conversationId: string;
     actingUserId?: string | null;
   },
-  environment: EnvironmentConnection,
+  environment: ResolvedSandboxEnvironment,
   signal?: AbortSignal,
 ) {
   if (!files?.length) return { prompt };

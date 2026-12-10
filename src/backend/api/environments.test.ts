@@ -2,8 +2,12 @@ import { afterEach, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { settingsManager } from "@/settings-manager";
 import {
   CloudSandboxAccessDeniedError,
+  ComputerResolutionError,
   createAgentSandbox,
+  type EnvironmentConnection,
+  listEnvironments,
   resolveAgentSandboxConnectionId,
+  resolveEnvironmentConnectionId,
 } from "./environments";
 
 beforeEach(async () => {
@@ -11,6 +15,79 @@ beforeEach(async () => {
   await settingsManager.initialize();
 });
 afterEach(() => mock.restore());
+
+test("environment discovery forwards the includeOffline query parameter", async () => {
+  const fetchMock = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({ connections: [], hasNextPage: false }),
+  );
+
+  await listEnvironments({ limit: 100, includeOffline: true });
+
+  const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+  expect(url.pathname).toBe("/v1/environments");
+  expect(url.searchParams.get("includeOffline")).toBe("true");
+});
+
+test.each([
+  {
+    selector: "workstation",
+    status: "offline",
+    code: "computer_offline",
+    message:
+      'Computer "workstation" is offline. Matched: workstation (device-test, offline)',
+  },
+  {
+    selector: "workstation",
+    status: "paused",
+    code: "computer_paused",
+    message:
+      'Computer "workstation" is paused. Choose Connect from its menu bar menu to reconnect. Matched: workstation (device-test, paused)',
+  },
+  {
+    selector: "missing",
+    status: "offline",
+    code: "computer_not_found",
+    message:
+      'Computer "missing" not found. Run `letta computers list` to discover available computers.',
+  },
+] as const)(
+  "resolves $selector with $status discovery as $code",
+  async ({ selector, status, code, message }) => {
+    const paused = status === "paused";
+    const environment: EnvironmentConnection = {
+      id: "env-test",
+      deviceId: "device-test",
+      connectionName: "workstation",
+      connectionId: paused ? "conn-test" : null,
+      organizationId: "org-test",
+      podId: null,
+      connectedAt: null,
+      lastHeartbeat: paused ? Date.now() : null,
+      lastSeenAt: 0,
+      firstSeenAt: 0,
+      status,
+    };
+    const fetch = (async (input) => {
+      const { searchParams } = new URL(String(input));
+      return Response.json({
+        connections:
+          paused || searchParams.get("includeOffline") === "true"
+            ? [environment]
+            : [],
+        hasNextPage: false,
+      });
+    }) as typeof globalThis.fetch;
+    spyOn(globalThis, "fetch").mockImplementation(fetch);
+
+    await expect(
+      resolveEnvironmentConnectionId(selector),
+    ).rejects.toMatchObject({
+      constructor: ComputerResolutionError,
+      code,
+      message,
+    });
+  },
+);
 
 test.each([
   [
