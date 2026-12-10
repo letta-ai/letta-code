@@ -52,9 +52,11 @@ export async function getPrimaryAgentModelHandle(
 ): Promise<{
   handle: string | null;
   reasoningEffort?: string;
+  conversation?: Record<string, unknown>;
   agent: {
     model?: string | null;
     name?: string | null;
+    context_window_limit?: number | null;
     model_settings?: { provider_type?: unknown } | null;
     llm_config?: { model_endpoint_type?: string | null; model?: string | null };
   } | null;
@@ -76,6 +78,7 @@ export async function getPrimaryAgentModelHandle(
           return {
             handle: conversationHandle,
             agent,
+            conversation: conversation as unknown as Record<string, unknown>,
             reasoningEffort:
               readSubagentReasoningEffort(conversation) ??
               readSubagentReasoningEffort(agent),
