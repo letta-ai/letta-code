@@ -8,7 +8,11 @@ import {
   mergeSubagentReasoningEffort,
   SUBAGENT_REASONING_EFFORT_ENV,
 } from "@/agent/subagents/reasoning-effort";
-import { subagentModelLimitsFromEnv } from "@/agent/subagents/subagent-model";
+import {
+  type ParentModelLimits,
+  resolveSameModelLimits,
+  subagentModelLimitsFromEnv,
+} from "@/agent/subagents/subagent-model";
 import { resolveAndBuildSystemPrompt } from "@/agent/system-prompt-resolution";
 import { type Backend, getBackend } from "@/backend";
 import {
@@ -19,6 +23,7 @@ import {
 
 export interface CreateEphemeralConversationOptions {
   model?: string;
+  parentModelLimits?: ParentModelLimits;
   reasoningEffort?: string;
   systemPromptPreset?: string;
   systemPromptCustom?: string;
@@ -50,7 +55,9 @@ export async function buildEphemeralConversationCreateBody(
   const presetSettings = options.model
     ? getModelUpdateArgs(options.model)
     : undefined;
-  const limits = subagentModelLimitsFromEnv(request.model, env);
+  const limits = options.parentModelLimits
+    ? resolveSameModelLimits(request.model, options.parentModelLimits)
+    : subagentModelLimitsFromEnv(request.model, env);
   const local = getBackend().capabilities.localModelCatalog;
   const contextWindow =
     limits.contextWindowLimit ??
