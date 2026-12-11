@@ -45,6 +45,9 @@ run_memory_node() {
   ${electron ? "ELECTRON_RUN_AS_NODE=1 " : ""}${quotedPath} "$@"
 }
 
+repo_root=$(git rev-parse --show-toplevel) || exit $?
+cd -- "$repo_root" || exit $?
+
 memory_layout_policy_file="$(git rev-parse --git-common-dir 2>/dev/null)/${MEMORY_LAYOUT_POLICY}"
 memory_layout_policy=$(cat "$memory_layout_policy_file" 2>/dev/null || true)
 
@@ -65,22 +68,33 @@ validate_memory_files() {
 const { execFileSync, spawnSync } = require("node:child_process");
 const validateMemoryFileFrontmatter = ${validateMemoryFileFrontmatter.toString()};
 const [format, policy, ...stagedPaths] = process.argv.slice(2);
+const gitOptions = { encoding: "utf8", maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"], windowsHide: true };
+let currentPath;
 try {
-  // MemFS v2 validates the complete staged tree, not just changed files. Read
-  // paths from Git inside the child instead of passing them through argv: Git
-  // Bash on Windows cannot launch Node with a sufficiently large path list.
-  const paths = format === "memfs-v2"
-    ? execFileSync("git", ["ls-files", "-z", "*.md"], { encoding: "utf8", maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"], windowsHide: true }).split("\\0").filter(Boolean)
-    : stagedPaths;
-  for (const path of paths) {
+  const entries = stagedPaths.map((path) => ({ path }));
+  const indexed = new Set();
+  if (format === "memfs-v2") {
+    const snapshot = execFileSync("git", ["ls-files", "--stage", "--full-name", "-z", "--", "*.md"], gitOptions);
+    for (const entry of snapshot.split("\\0")) {
+      if (!entry) continue;
+      const separator = entry.indexOf("\\t");
+      const [mode, oid, stage] = entry.slice(0, separator).split(" ");
+      const path = entry.slice(separator + 1);
+      if (stage !== "0") throw new Error(path + ": unmerged index entry (stage " + stage + ")");
+      if (mode === "160000") continue;
+      entries.push({ path, oid });
+      indexed.add(path);
+    }
+  }
+  for (const { path, oid } of entries) {
+    currentPath = path;
     if (format === "memfs-v2") {
       if (path.startsWith("skills/")) continue;
       if (policy === "root-marker") {
         let slash = path.lastIndexOf("/");
         let projected = true;
         while (slash >= 0) {
-          const index = ":" + path.slice(0, slash) + "/MEMORY.md";
-          if (spawnSync("git", ["cat-file", "-e", index], { stdio: "ignore", windowsHide: true }).status !== 0) {
+          if (!indexed.has(path.slice(0, slash) + "/MEMORY.md")) {
             projected = false;
             break;
           }
@@ -89,19 +103,21 @@ try {
         if (!projected) continue;
       }
     }
-    const content = execFileSync("git", ["show", ":" + path], { encoding: "utf8", maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+    const content = execFileSync("git", format === "memfs-v2" ? ["cat-file", "blob", oid] : ["show", ":0:" + path], gitOptions);
     let previousContent = null;
     if (format === "legacy") {
-      const previous = spawnSync("git", ["show", "HEAD:" + path], { encoding: "utf8", maxBuffer: Infinity, stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+      const previous = spawnSync("git", ["show", "HEAD:" + path], gitOptions);
       if (previous.error) throw previous.error;
       if (previous.status === 0) previousContent = previous.stdout;
     }
     const errors = validateMemoryFileFrontmatter({ path, content, previousContent, format });
     for (const error of errors) console.log("  " + error);
   }
-} catch {
+} catch (error) {
+  const detail = error?.stderr?.toString().trim() || error?.message || String(error);
   console.error("Memory validation could not read Git contents. No files were committed.");
-  process.exit(1);
+  console.error("  " + (currentPath && !detail.includes(currentPath) ? currentPath + ": " : "") + detail);
+  process.exitCode = 1;
 }
 LETTA_MEMORY_FRONTMATTER
   ) || exit $?

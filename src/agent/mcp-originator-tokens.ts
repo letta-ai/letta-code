@@ -41,7 +41,9 @@ export async function getMcpOriginatorToken(
   return entry.token;
 }
 
-registerMcpOriginatorTokenResolver(getMcpOriginatorToken);
+registerMcpOriginatorTokenResolver(getMcpOriginatorToken, (superRunId) =>
+  Boolean(entriesBySuperRunId.get(superRunId)?.token),
+);
 
 export function setMcpOriginatorToken(superRunId: string, token: string): void {
   entriesBySuperRunId.set(superRunId, { token });

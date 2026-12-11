@@ -41,7 +41,27 @@ export function stripEmptyAgentSettings(
   return settings;
 }
 
+let startupToolset:
+  | { agentId: string; conversationId: string; preference: ToolsetPreference }
+  | undefined;
+
+export function setStartupToolset(
+  agentId: string,
+  conversationId: string,
+  preference?: ToolsetPreference,
+) {
+  startupToolset = preference && { agentId, conversationId, preference };
+}
+
+function startupPreference(agentId: string, conversationId: string) {
+  return startupToolset?.agentId === agentId &&
+    startupToolset.conversationId === conversationId
+    ? startupToolset.preference
+    : undefined;
+}
+
 export function readToolsetPreference(
+  agentId: string,
   settings: AgentSettings | undefined,
   conversationId: string,
 ): ToolsetPreference {
@@ -49,14 +69,19 @@ export function readToolsetPreference(
     !conversationId || conversationId === "default"
       ? settings?.toolset
       : settings?.toolsetsByConversation?.[conversationId];
-  return isToolsetPreference(preference) ? preference : "auto";
+  return (
+    startupPreference(agentId, conversationId) ??
+    (isToolsetPreference(preference) ? preference : "auto")
+  );
 }
 
 export function toolsetPreferenceUpdate(
+  agentId: string,
   settings: AgentSettings | undefined,
   preference: ToolsetPreference,
   conversationId: string,
 ): Partial<AgentSettings> | null {
+  if (startupPreference(agentId, conversationId)) startupToolset = undefined;
   if (!conversationId || conversationId === "default") {
     if (preference === "auto" && settings?.toolset === undefined) return null;
     return { toolset: preference };

@@ -218,3 +218,69 @@ test.each(["claude_code", "codex"] as const)(
     }
   },
 );
+
+test.each([true, false])(
+  "captures Gemini history deltas with primary request fields present: %s",
+  async (primary) => {
+    const upstream = createServer(async (req, res) => {
+      for await (const _chunk of req) {
+      }
+      res.end("{}");
+    }).listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    const address = upstream.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing address");
+    const rows: ExternalTraceRow[] = [];
+    const proxy = await startTraceProxy({
+      upstream: `http://127.0.0.1:${address.port}`,
+      harness: "antigravity",
+      scope: {
+        parent_agent_id: "a",
+        parent_conversation_id: "c",
+        task_id: "t",
+        worker_session_id: "s",
+      },
+      secrets: [],
+      emit: (row) => rows.push(row),
+    });
+    const base = { role: "user", parts: [{ text: "a".repeat(1_100_000) }] };
+    const appended = {
+      role: "model",
+      parts: [{ text: "b".repeat(1_100_000) }],
+    };
+    const fields = primary
+      ? {
+          systemInstruction: { parts: [{ text: "Answer the user." }] },
+          tools: [],
+        }
+      : {};
+    try {
+      for (const payload of [
+        { ...fields, contents: [base] },
+        ...(primary
+          ? [{ contents: [{ parts: [{ text: "Rate this." }] }] }]
+          : []),
+        { ...fields, contents: [base, appended] },
+      ]) {
+        const reply = await fetch(
+          `${proxy.url}/v1beta/models/test:generateContent`,
+          { method: "POST", body: JSON.stringify(payload) },
+        );
+        await reply.text();
+      }
+      await proxy.close();
+      expect(rows.map((row) => row.capture_status)).toEqual(
+        primary ? ["complete", "complete", "delta"] : ["complete", "delta"],
+      );
+      expect(JSON.parse(rows.at(-1)?.request_json ?? "{}")).toMatchObject({
+        base_trace_id: rows[0]?.id,
+        prefix_items: 1,
+        contents: [appended],
+      });
+    } finally {
+      await proxy.close();
+      upstream.close();
+    }
+  },
+);

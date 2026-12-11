@@ -204,6 +204,7 @@ export async function stopAcceptedListenerConversation(
 export async function launchListenerConversation(
   params: {
     connectionId: string;
+    deviceId?: string;
     scope: ConversationRuntimeScope;
     parentAgentId?: string;
     content: MessageCreate["content"];
@@ -350,6 +351,7 @@ export async function launchListenerConversation(
         clientMessageId,
         content: params.content,
         computer: params.connectionId,
+        ...(params.deviceId && { deviceId: params.deviceId }),
         actingUserId: params.scope.acting_user_id,
       },
       AbortSignal.timeout(30_000),

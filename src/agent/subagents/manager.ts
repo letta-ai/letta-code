@@ -1,10 +1,12 @@
-import { rmSync } from "node:fs";
 import { platform } from "node:os";
 import { getConversationId } from "@/agent/context";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { detectMemoryFormat } from "@/agent/memory-format";
 import { getSubagents, updateSubagent } from "@/agent/subagent-state.js";
-import { wrapSubagentLauncher } from "@/agent/subagents/sandbox";
+import {
+  cleanupSubagentScratchDirs,
+  wrapSubagentLauncher,
+} from "@/agent/subagents/sandbox";
 import { getSessionAccessToken } from "@/auth/org-credentials-session";
 import {
   type BackendMode,
@@ -31,6 +33,7 @@ import {
   RUNTIME_ALLOWED_TOOLS_ENV,
 } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
+import { SUBAGENT_FILE_PATHS_ENV } from "@/tools/impl/agent-files";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
 import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
@@ -46,6 +49,7 @@ import {
   type SubagentConfig,
   type SubagentMemoryScope,
   type SubagentResult,
+  type SubagentSandboxProfile,
 } from ".";
 import { buildSubagentPrompt } from "./context-budget";
 import {
@@ -67,6 +71,7 @@ import {
 import {
   getCurrentBillingTier,
   getPrimaryAgentModelHandle,
+  type ParentModelLimits,
   resolveSubagentModel,
 } from "./subagent-model";
 import { spawnSubagentProcess } from "./subagent-process";
@@ -254,11 +259,13 @@ async function executeSubagent(
   environment?: string,
   actingUserIdOverride?: string | null,
   parentAgentName?: string | null,
+  parentModelLimits?: ParentModelLimits,
   parentConversationId?: string,
   clientMessageId?: string,
   cloudOptions?: AgentSandboxOptions,
   onSpawn?: () => void,
   reasoningEffort?: string,
+  filePaths?: string[],
 ): Promise<SubagentResult> {
   const withModel = (result: SubagentResult): SubagentResult =>
     model ? { ...result, model } : result;
@@ -314,6 +321,9 @@ async function executeSubagent(
     const effectiveLaunchProfile = memoryScope
       ? "memory-subagent"
       : config.launchProfile;
+    const effectiveSandbox: SubagentSandboxProfile = memoryScope
+      ? "memory-write"
+      : config.sandbox;
     const localBackendStorageDir =
       backendMode === "local" ? getLocalBackendStorageDir() : null;
     const inheritedPrimaryRoot = resolveSubagentInheritedPrimaryRoot({
@@ -347,7 +357,12 @@ async function executeSubagent(
       parentAgentId,
       subagentType: type,
       parentConversationId,
+      parentModelLimits:
+        existingAgentId || existingConversationId
+          ? undefined
+          : parentModelLimits,
       launchProfile: effectiveLaunchProfile,
+      sandbox: effectiveSandbox,
       inheritedPrimaryRoot,
       memoryScope,
       inheritedApiKey,
@@ -384,11 +399,16 @@ async function executeSubagent(
     if (reasoningEffort !== undefined)
       childEnv[SUBAGENT_REASONING_EFFORT_ENV] = reasoningEffort;
 
+    delete childEnv[SUBAGENT_FILE_PATHS_ENV];
+    if (filePaths)
+      childEnv[SUBAGENT_FILE_PATHS_ENV] = JSON.stringify(filePaths);
     const receipt = await launchSameComputerListenerSubagent({
+      filePaths,
       backend: activeBackend,
       connectionId: childEnv[LISTENER_CONNECTION_ENV],
       environment,
       launchProfile: effectiveLaunchProfile,
+      sandbox: effectiveSandbox,
       ephemeral,
       fork: config.fork,
       existingAgentId,
@@ -443,16 +463,30 @@ async function executeSubagent(
       },
     );
 
+    const parentScratchpad = parentProcessEnv.LETTA_SCRATCHPAD?.trim();
+    const generatedChildScratchpad =
+      !parentScratchpad && childEnv.LETTA_SCRATCHPAD
+        ? childEnv.LETTA_SCRATCHPAD
+        : undefined;
     const launcher = resolveLettaCliLauncher(cliArgs);
+    signal?.throwIfAborted();
     const sandbox = await wrapSubagentLauncher({
       launcher,
+      sandbox: effectiveSandbox,
       launchProfile: effectiveLaunchProfile,
       backendMode,
       memoryRoots: inheritedMemoryRoots.roots,
       inheritedPrimaryRoot,
       memoryScope,
+      parentAgentId,
+      existingAgentId,
+      transcriptPath,
       localBackendStorageDir,
+      scratchDir: generatedChildScratchpad,
       scratchpadDir: childEnv.LETTA_SCRATCHPAD,
+      subagentId,
+      cwd: subagentWorkingDirectory,
+      env: childEnv,
     });
     const spawnLauncher = sandbox
       ? { command: sandbox.command, args: sandbox.args }
@@ -463,82 +497,79 @@ async function executeSubagent(
     if (sandbox) {
       debugLog(
         "subagent",
-        `memory subagent child sandboxed via ${sandbox.backend}`,
+        `${effectiveSandbox} subagent child sandboxed via ${sandbox.backend}`,
       );
     }
 
-    const managedLauncher = wrapManagedWorkloadLauncher(
-      [spawnLauncher.command, ...spawnLauncher.args],
-      { env: spawnEnv },
-    );
-    const [managedCommand, ...managedArgs] = managedLauncher;
-    if (!managedCommand) {
-      throw new Error("Subagent executable is required");
-    }
-    signal?.throwIfAborted();
-    const runningProcess = spawnSubagentProcess(managedCommand, managedArgs, {
-      cwd: subagentWorkingDirectory,
-      env: spawnEnv,
-      signal,
-      forceKillGraceMs:
-        process.env[DISPATCH_WORKER_ENV] === "1" ? 250 : undefined,
-    });
-    const proc = runningProcess.process;
-    proc.stdin.on("error", () => {});
-    proc.stdin.end(boundedUserPrompt);
-
-    proc.once("spawn", () => {
-      updateSubagent(subagentId, { status: "running" });
-      onSpawn?.();
-    });
-
     const stdoutChunks: Buffer[] = [];
     const stderrChunks: Buffer[] = [];
-
     const state = newExecutionState(
       existingAgentId ?? null,
       existingConversationId ?? null,
       parentAgentId,
     );
-
     let stdoutBuffer = "";
-    proc.stdout.on("data", (data: Buffer | string) => {
-      const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
-      stdoutChunks.push(chunk);
-      stdoutBuffer += chunk.toString("utf-8");
+    let exitCode: number | null;
+    let exitSignal: NodeJS.Signals | null;
+    let wasAborted = false;
 
-      const lines = stdoutBuffer.split(/\r?\n/);
-      stdoutBuffer = lines.pop() ?? "";
-
-      for (const line of lines) {
-        processStreamEvent(line, state, subagentId, !environment);
+    try {
+      const managedLauncher = wrapManagedWorkloadLauncher(
+        [spawnLauncher.command, ...spawnLauncher.args],
+        { env: spawnEnv },
+      );
+      const [managedCommand, ...managedArgs] = managedLauncher;
+      if (!managedCommand) {
+        throw new Error("Subagent executable is required");
       }
-    });
+      signal?.throwIfAborted();
+      const runningProcess = spawnSubagentProcess(managedCommand, managedArgs, {
+        cwd: subagentWorkingDirectory,
+        env: spawnEnv,
+        signal,
+        forceKillGraceMs:
+          process.env[DISPATCH_WORKER_ENV] === "1" ? 250 : undefined,
+      });
+      const proc = runningProcess.process;
+      proc.stdin.on("error", () => {});
+      proc.stdin.end(boundedUserPrompt);
 
-    proc.stderr.on("data", (data: Buffer) => {
-      stderrChunks.push(data);
-    });
+      proc.once("spawn", () => {
+        updateSubagent(subagentId, { status: "running" });
+        onSpawn?.();
+      });
 
-    const flushPartialOutput = () =>
-      flushPendingProgressText(state, subagentId);
-    signal?.addEventListener("abort", flushPartialOutput, { once: true });
-    const { exitCode, exitSignal } = await runningProcess.completion.finally(
-      () => signal?.removeEventListener("abort", flushPartialOutput),
-    );
+      proc.stdout.on("data", (data: Buffer | string) => {
+        const chunk = Buffer.isBuffer(data) ? data : Buffer.from(data);
+        stdoutChunks.push(chunk);
+        stdoutBuffer += chunk.toString("utf-8");
 
-    if (
-      effectiveLaunchProfile === "memory-subagent" &&
-      !parentProcessEnv.LETTA_SCRATCHPAD?.trim() &&
-      childEnv.LETTA_SCRATCHPAD
-    ) {
-      try {
-        rmSync(childEnv.LETTA_SCRATCHPAD, { recursive: true, force: true });
-      } catch (error) {
-        debugWarn(
-          "subagent",
-          `Failed to clean up memory-subagent scratchpad: ${getErrorMessage(error)}`,
-        );
-      }
+        const lines = stdoutBuffer.split(/\r?\n/);
+        stdoutBuffer = lines.pop() ?? "";
+
+        for (const line of lines) {
+          processStreamEvent(line, state, subagentId, !environment);
+        }
+      });
+
+      proc.stderr.on("data", (data: Buffer) => {
+        stderrChunks.push(data);
+      });
+
+      const flushPartialOutput = () =>
+        flushPendingProgressText(state, subagentId);
+      signal?.addEventListener("abort", flushPartialOutput, { once: true });
+      const completion = await runningProcess.completion.finally(() =>
+        signal?.removeEventListener("abort", flushPartialOutput),
+      );
+      exitCode = completion.exitCode;
+      exitSignal = completion.exitSignal;
+      wasAborted = runningProcess.wasAborted();
+    } finally {
+      await cleanupSubagentScratchDirs(
+        [generatedChildScratchpad, sandbox?.scratchDir],
+        parentScratchpad,
+      );
     }
 
     if (stdoutBuffer.length > 0) {
@@ -546,7 +577,7 @@ async function executeSubagent(
     }
     flushPendingProgressText(state, subagentId);
 
-    if (runningProcess.wasAborted()) {
+    if (wasAborted) {
       return withModel({
         agentId: state.agentId || "",
         conversationId: state.conversationId || undefined,
@@ -561,6 +592,7 @@ async function executeSubagent(
     if (exitCode !== 0) {
       if (
         !isRetry &&
+        !filePaths &&
         (type !== "custom" || !existingConversationId) &&
         isProviderNotSupportedError(stderr)
       ) {
@@ -586,16 +618,18 @@ async function executeSubagent(
             environment,
             actingUserIdOverride,
             parentAgentName,
+            parentModelLimits,
             parentConversationId,
             clientMessageId,
             cloudOptions,
             onSpawn,
             reasoningEffort,
+            filePaths,
           );
         }
       }
 
-      if (!isRetry && isSubagentStdoutLostError(stderr)) {
+      if (!isRetry && !filePaths && isSubagentStdoutLostError(stderr)) {
         debugWarn(
           "subagent",
           `Subagent ${subagentId} lost stdout before its result envelope; retrying once`,
@@ -618,11 +652,13 @@ async function executeSubagent(
           environment,
           actingUserIdOverride,
           parentAgentName,
+          parentModelLimits,
           parentConversationId,
           clientMessageId,
           cloudOptions,
           onSpawn,
           reasoningEffort,
+          filePaths,
         );
       }
 
@@ -705,7 +741,7 @@ async function executeSubagent(
         `parseResultFromStdout failed for ${subagentId}: ${result.error}. ` +
           `stdout first 500 chars: ${stdout.slice(0, 500)}`,
       );
-      if (!isRetry && looksLikeTruncatedStreamJson(stdout)) {
+      if (!isRetry && !filePaths && looksLikeTruncatedStreamJson(stdout)) {
         debugWarn(
           "subagent",
           `Subagent ${subagentId} stdout ends mid-line with no result envelope; retrying once`,
@@ -728,11 +764,13 @@ async function executeSubagent(
           environment,
           actingUserIdOverride,
           parentAgentName,
+          parentModelLimits,
           parentConversationId,
           clientMessageId,
           cloudOptions,
           onSpawn,
           reasoningEffort,
+          filePaths,
         );
       }
     }
@@ -769,6 +807,7 @@ async function spawnSubagentInContext(
   cloudOptions?: AgentSandboxOptions,
   onSpawn?: () => void,
   reasoningEffort?: string | null,
+  filePaths?: string[],
 ): Promise<SubagentResult> {
   const launchActingUserId =
     actingUserId !== undefined
@@ -809,6 +848,7 @@ async function spawnSubagentInContext(
   const {
     handle: parentModelHandle,
     agent: parentAgent,
+    modelLimits: parentModelLimits,
     reasoningEffort: parentEffort,
   } = await getPrimaryAgentModelHandle({
     agentId: resolvedParentAgentId,
@@ -913,11 +953,13 @@ async function spawnSubagentInContext(
     environment,
     launchActingUserId,
     parentAgent?.name,
+    parentModelLimits,
     resolvedParentConversationId,
     clientMessageId,
     cloudOptions,
     onSpawn,
     effectiveReasoningEffort,
+    filePaths,
   );
 }
 

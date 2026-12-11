@@ -15,6 +15,7 @@ import {
 import { updateAgentLLMConfig } from "./modify";
 import { isKnownPreset, type MemoryPromptMode } from "./prompt-assets";
 import { resolveCreatedAgentName } from "./subagents/names";
+import { subagentModelLimitsFromEnv } from "./subagents/subagent-model";
 import { resolveAndBuildSystemPrompt } from "./system-prompt-resolution";
 import { recordManagedSystemPrompt } from "./system-prompt-versioning";
 
@@ -173,6 +174,7 @@ export function resolveCreatedAgentMemfsConfig(
 
 export interface CreateAgentOptions {
   isSubagent?: boolean;
+  subagentEnv?: NodeJS.ProcessEnv;
   name?: string;
   description?: string;
   model?: string;
@@ -310,7 +312,23 @@ export async function createAgent(
   const modelUpdateArgs = options.model
     ? getModelUpdateArgs(modelIdentifierForDefaults)
     : undefined;
+  const inherited = isSubagent
+    ? subagentModelLimitsFromEnv(modelHandle, options.subagentEnv)
+    : {};
+  const childContextWindow = options.updateArgs?.context_window;
+  const contextWindowOverride =
+    isSubagent && typeof childContextWindow === "number"
+      ? childContextWindow
+      : inherited.contextWindowLimit;
+  const childMaxTokens = options.updateArgs?.max_output_tokens;
+  const maxTokens =
+    isSubagent &&
+    (typeof childMaxTokens === "number" || childMaxTokens === null)
+      ? childMaxTokens
+      : inherited.maxOutputTokens;
+  const local = backend.capabilities.localModelCatalog;
   const contextWindow =
+    contextWindowOverride ??
     (modelUpdateArgs?.context_window as number | undefined) ??
     (await getModelContextWindow(modelHandle));
 
@@ -347,6 +365,11 @@ export async function createAgent(
     backend.createAgent({
       ...createAgentRequestBase,
       ...(contextWindow && { context_window_limit: contextWindow }),
+      ...(maxTokens !== undefined && { max_tokens: maxTokens }),
+      ...(!local &&
+        typeof maxTokens === "number" && {
+          model_settings: { max_output_tokens: maxTokens },
+        }),
       tools,
     });
 
@@ -361,7 +384,16 @@ export async function createAgent(
     ...(options.updateArgs ?? {}),
   };
   if (Object.keys(mergedUpdateArgs).length > 0) {
-    await updateAgentLLMConfig(agent.id, modelHandle, mergedUpdateArgs);
+    await updateAgentLLMConfig(
+      agent.id,
+      modelHandle,
+      {
+        ...mergedUpdateArgs,
+        ...(!local &&
+          maxTokens !== undefined && { max_output_tokens: maxTokens }),
+      },
+      { contextWindowOverride },
+    );
   }
 
   const fullAgent = await backend.retrieveAgent(agent.id, {

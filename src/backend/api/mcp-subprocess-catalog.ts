@@ -80,11 +80,13 @@ export async function callMcpSubprocessTool({
   catalogs,
   call,
   originatorToken,
+  conversationId,
   client,
 }: {
   catalogs: McpSubprocessCatalogs;
   call: BrokerToolCall;
   originatorToken?: string;
+  conversationId?: string;
   client: UnifiedMcpClient;
 }) {
   const key = JSON.stringify([call.agentId, originatorToken]);
@@ -127,6 +129,7 @@ export async function callMcpSubprocessTool({
           client,
           agentId: call.agentId,
           args: call.args,
+          conversationId,
           ...target,
         });
       }

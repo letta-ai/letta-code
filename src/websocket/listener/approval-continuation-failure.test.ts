@@ -38,6 +38,7 @@ async function runFailedContinuationThenNextInput(
   failContinuation: (
     runtime: ConversationRuntime,
   ) => Stream<LettaStreamingResponse>,
+  toolCallIds = ["call-read"],
 ) {
   const storageDir = await mkdtemp(join(tmpdir(), "listener-cont-fail-"));
   const sync = spyOn(
@@ -58,14 +59,15 @@ async function runFailedContinuationThenNextInput(
     "createConversationMessageStream",
   ).mockImplementation(async (_conversationId, body) => {
     bodies.push(body as { messages?: unknown[] });
-    if (bodies.length === 1) {
-      return chunkStream("run-tool", [
+    const toolCallId = toolCallIds[bodies.length - 1];
+    if (toolCallId) {
+      return chunkStream(`run-tool-${bodies.length}`, [
         {
           message_type: "approval_request_message",
-          id: "message-tool",
+          id: `message-${toolCallId}`,
           date: "2026-10-20T00:00:00Z",
           tool_call: {
-            tool_call_id: "call-read",
+            tool_call_id: toolCallId,
             name: "Read",
             arguments: JSON.stringify({ file_path: path }),
           },
@@ -73,7 +75,7 @@ async function runFailedContinuationThenNextInput(
         { message_type: "stop_reason", stop_reason: "requires_approval" },
       ]);
     }
-    if (bodies.length === 2 && runtime) {
+    if (bodies.length === toolCallIds.length + 1 && runtime) {
       return failContinuation(runtime);
     }
     return chunkStream("run-next", [
@@ -143,7 +145,7 @@ async function runFailedContinuationThenNextInput(
     return {
       parkedAfterFailure,
       requestCount: request.mock.calls.length,
-      nextInput: bodies[2]?.messages ?? [],
+      nextInput: bodies[toolCallIds.length + 1]?.messages ?? [],
       finalLifecycle: scoped.turnLifecycle.kind,
     };
   } finally {
@@ -155,14 +157,17 @@ async function runFailedContinuationThenNextInput(
   }
 }
 
-function expectApprovalResultsBeforeUserInput(nextInput: unknown[]) {
+function expectApprovalResultsBeforeUserInput(
+  nextInput: unknown[],
+  toolCallId = "call-read",
+) {
   expect(nextInput[0]).toEqual(
     expect.objectContaining({
       type: "approval",
       approvals: [
         expect.objectContaining({
           type: "tool",
-          tool_call_id: "call-read",
+          tool_call_id: toolCallId,
           status: "success",
         }),
       ],
@@ -184,6 +189,22 @@ test("a continuation aborted mid-send still carries tool results into the next i
   ]);
   expect(result.requestCount).toBe(3);
   expectApprovalResultsBeforeUserInput(result.nextInput);
+  expect(result.finalLifecycle).toBe("idle");
+}, 30_000);
+
+test("a failed second continuation only resends its own tool results", async () => {
+  const result = await runFailedContinuationThenNextInput(() => {
+    throw new Error("continuation send failed");
+  }, ["call-first-step", "call-second-step"]);
+
+  expect(result.requestCount).toBe(4);
+  expect(result.parkedAfterFailure).toEqual([
+    expect.objectContaining({
+      tool_call_id: "call-second-step",
+      status: "success",
+    }),
+  ]);
+  expectApprovalResultsBeforeUserInput(result.nextInput, "call-second-step");
   expect(result.finalLifecycle).toBe("idle");
 }, 30_000);
 

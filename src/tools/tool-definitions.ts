@@ -40,6 +40,7 @@ import { read_artifact_file, write_artifact_file } from "./impl/artifact-files";
 import { ask_user_question_async } from "./impl/ask-user-question";
 import { bash } from "./impl/bash";
 import { code_mode } from "./impl/code-mode";
+import { codeModeWait } from "./impl/code-mode-wait";
 import { edit } from "./impl/edit";
 import { enter_worktree } from "./impl/enter-worktree";
 import { exec_command, write_stdin } from "./impl/exec-command";
@@ -73,6 +74,7 @@ import ApplyPatchSchema from "./schemas/ApplyPatch.json";
 import AskUserQuestionSchema from "./schemas/AskUserQuestion.json";
 import BashSchema from "./schemas/Bash.json";
 import CodeModeSchema from "./schemas/CodeMode.json";
+import CodeModeWaitSchema from "./schemas/CodeModeWait.json";
 import EditSchema from "./schemas/Edit.json";
 import EnterWorktreeSchema from "./schemas/EnterWorktree.json";
 import ExecCommandSchema from "./schemas/ExecCommand.json";
@@ -272,7 +274,27 @@ const toolDefinitions = {
   CodeMode: defineTool({
     schema: CodeModeSchema,
     description: CodeModeDescription.trim(),
+    modelForm: {
+      type: "custom",
+      description: CodeModeDescription.trim(),
+      format: {
+        type: "grammar",
+        syntax: "lark",
+        definition: String.raw`start: /[\s\S]+/`,
+      },
+      functionFallback: {
+        type: "function",
+        description: CodeModeDescription.trim(),
+        parameters: CodeModeSchema,
+      },
+    },
     impl: code_mode,
+  }),
+  CodeModeWait: defineTool({
+    schema: CodeModeWaitSchema,
+    description:
+      "Wait for a CodeMode task in this conversation and return new log output or its final result.",
+    impl: codeModeWait,
   }),
   Workflow: defineTool({
     schema: WorkflowSchema,

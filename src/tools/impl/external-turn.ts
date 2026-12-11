@@ -5,6 +5,7 @@ import type {
 } from "@/agent/subagents/lifecycle";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
+import { type AgentFile, externalFileInput } from "./agent-files";
 import { sendAntigravityMessage } from "./antigravity-session";
 import { sendClaudeMessage } from "./claude-stream-session";
 import { sendCodexMessage } from "./codex-app-server";
@@ -51,6 +52,7 @@ type FollowExternalTurn = {
 
 type ResumeExternalTurn = {
   mode: "resume";
+  files?: AgentFile[];
   type: ExternalCodingAgentType;
   sessionId: string;
   prompt: string;
@@ -157,11 +159,15 @@ async function resumeExternalTurn(
   if (type === "claude-code" && reasoningEffort !== undefined)
     delete env.CLAUDE_CODE_EFFORT_LEVEL;
   signal?.throwIfAborted();
+  const input = turn.files?.length
+    ? await externalFileInput(turn.prompt, turn.files, type)
+    : { prompt: turn.prompt };
+  signal?.throwIfAborted();
   const options = {
+    ...input,
     ...scrubWorkerListeners(turn.listeners, secretEnv),
     sessionId,
     signal,
-    prompt: turn.prompt,
     parentAgentId,
     parentConversationId,
     cwd,

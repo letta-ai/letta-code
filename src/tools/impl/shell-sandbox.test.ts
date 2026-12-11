@@ -1,64 +1,124 @@
 import { expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
-import { readdir, readFile, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
-
-import { getLocalBackendCrossAgentTreeRoot } from "@/backend/local/paths";
+import { spawn, spawnSync } from "node:child_process";
 import {
-  canonicalizeRoot,
-  getDefaultAgentsTreeRoot,
-} from "@/permissions/sandbox-policy";
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { readdir, readFile, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { getCrossAgentDeniedRoots } from "@/permissions/memory-perimeter";
+import { buildSandboxProfileSpec } from "@/permissions/sandbox-profiles";
 import { runWithRuntimeContext } from "@/runtime-context";
 import {
   detectSandboxBackend,
   resetSandboxAvailabilityCache,
   type SandboxAvailability,
 } from "@/sandbox/availability";
-import { SANDBOX_ENV_VAR } from "@/sandbox/policy";
 import { SANDBOX_EXEC_PATH } from "@/sandbox/seatbelt";
+import { canonicalizeRoot, SANDBOX_ENV_VAR } from "@/sandbox/spec";
+import { wrapLauncher } from "@/sandbox/wrap";
+import {
+  createSandboxBoundaryFixture,
+  createTempDirTracker,
+  getSeatbeltDefineValues,
+  requireOsSandboxBackend,
+} from "@/test-utils/sandbox-fixture";
 import { bash } from "@/tools/impl/bash";
 import { exec_command } from "@/tools/impl/exec-command";
 import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
 
 const SEATBELT: SandboxAvailability = { backend: "seatbelt", reason: "test" };
+const BWRAP: SandboxAvailability = {
+  backend: "bwrap",
+  bwrapPath: "/usr/bin/bwrap",
+  reason: "test",
+};
 const NO_BACKEND: SandboxAvailability = { backend: null, reason: "test" };
 const LAUNCHER = ["/bin/zsh", "-c", "echo hi"];
 const REPO_CWD = process.cwd();
 
-function defineValue(args: string[], prefix: string): string | undefined {
-  return args.find((a) => a.startsWith(prefix))?.slice(prefix.length);
-}
+test("no-op when no per-command runtime sandbox is active", async () => {
+  const plain = await applyShellSandbox(
+    LAUNCHER,
+    REPO_CWD,
+    {},
+    {
+      availability: SEATBELT,
+    },
+  );
+  expect(plain.backend).toBeNull();
+  expect(plain.launcher).toBe(LAUNCHER);
 
-function defineValues(args: string[], prefix: string): string[] {
-  return args
-    .filter((a) => a.startsWith(prefix))
-    .map((a) => a.slice(prefix.length));
-}
+  const interactiveWithEnv = await applyShellSandbox(
+    LAUNCHER,
+    REPO_CWD,
+    { LETTA_FS_SANDBOX: "1", MEMORY_DIR: "/tmp/x/memory" },
+    { availability: SEATBELT },
+  );
+  expect(interactiveWithEnv.backend).toBeNull();
+  expect(interactiveWithEnv.launcher).toBe(LAUNCHER);
+});
 
-test("runtime workspace sandbox is fail-closed and does not need the global flag", async () => {
+test("runtime workspace sandbox is fail-closed, composes cross-agent denies, and ignores LETTA_FS_SANDBOX=0", async () => {
   const base = mkdtempSync(join(tmpdir(), "shell-workspace-sandbox-"));
   const isolationRoot = join(base, "runs");
   const root = join(isolationRoot, "run-a");
   mkdirSync(root, { recursive: true });
+  const env: NodeJS.ProcessEnv = {
+    HOME: base,
+    LETTA_FS_SANDBOX: "0",
+  };
   try {
     const result = await runWithRuntimeContext(
       { workspaceSandbox: { root, isolationRoot } },
-      () => applyShellSandbox(LAUNCHER, root, {}, SEATBELT),
+      () => applyShellSandbox(LAUNCHER, root, env, { availability: SEATBELT }),
     );
     expect(result.backend).toBe("seatbelt");
+    expect(result.launcher[0]).toBe(SANDBOX_EXEC_PATH);
     expect(result.env[SANDBOX_ENV_VAR]).toBe("seatbelt");
-    expect(defineValue(result.launcher, "-DDENIED_0=")).toBe(
-      canonicalizeRoot(isolationRoot),
-    );
-    expect(defineValue(result.launcher, "-DWRITABLE_0=")).toBe(
+
+    const denied = getSeatbeltDefineValues(result.launcher, "-DDENIED_");
+    expect(denied).toContain(canonicalizeRoot(isolationRoot));
+    for (const crossAgentDenied of getCrossAgentDeniedRoots({
+      env,
+      homeDir: base,
+    })) {
+      expect(denied).toContain(crossAgentDenied);
+    }
+    expect(getSeatbeltDefineValues(result.launcher, "-DWRITABLE_")).toEqual([
       canonicalizeRoot(root),
+    ]);
+    expect(getSeatbeltDefineValues(result.launcher, "-DBASEWRITABLE_")).toEqual(
+      [],
     );
-    expect(result.launcher[2]).toContain("(deny file-write*");
+    expect(getSeatbeltDefineValues(result.launcher, "-DREADONLY_")).toEqual([]);
+    expect(result.launcher[2]).toContain('(deny file-write* (subpath "/"))');
+    expect(result.launcher[2]).not.toContain("(deny signal)");
+    expect(result.launcher[2]).not.toContain("(deny process-info*)");
+
+    const bwrapResult = await runWithRuntimeContext(
+      { workspaceSandbox: { root, isolationRoot } },
+      () =>
+        applyShellSandbox(LAUNCHER, root, env, {
+          availability: BWRAP,
+        }),
+    );
+    expect(bwrapResult.backend).toBe("bwrap");
+    expect(bwrapResult.launcher).toContain("--unshare-user");
+    expect(bwrapResult.launcher).toContain("--die-with-parent");
+    expect(bwrapResult.launcher).toContain("--ro-bind");
+    expect(bwrapResult.launcher).not.toContain("--unshare-pid");
+    expect(bwrapResult.launcher).not.toContain("--new-session");
 
     await expect(
       runWithRuntimeContext({ workspaceSandbox: { root, isolationRoot } }, () =>
-        applyShellSandbox(LAUNCHER, root, {}, NO_BACKEND),
+        applyShellSandbox(LAUNCHER, root, env, { availability: NO_BACKEND }),
       ),
     ).rejects.toThrow("requires a kernel sandbox backend");
   } finally {
@@ -97,7 +157,7 @@ test.skipIf(process.platform !== "linux")(
         file,
         `#!/bin/sh
 if [ "$1" = --version ]; then echo version >> "$0.probes"; exit 0; fi
-if [ "$4" = --unshare-user ]; then echo userns >> "$0.probes"; [ -f "$0.ready" ]; exit $?; fi
+if [ "$1" = --unshare-user ] && [ "$2" = --unshare-pid ] && [ "$8" = /bin/true ]; then echo userns >> "$0.probes"; [ -f "$0.ready" ]; exit $?; fi
 printf 'PATH=%s\\n' "$PATH" > "$WRAP_LOG"
 while [ "$#" -gt 0 ] && [ "$1" != -- ]; do printf '%s\\n' "$1"; shift; done >> "$WRAP_LOG"
 [ "$1" = -- ] || exit 1
@@ -129,6 +189,9 @@ exec "$@"
       expect(await readFile(join(root, "exec"), "utf8")).toBe(launch);
       expect(launch).toContain(`--tmpfs\n${canonicalizeRoot(base)}\n`);
       expect(launch).toContain(`--bind-try\n${canonicalizeRoot(root)}\n`);
+      expect(launch).toContain(`--remount-ro\n${canonicalizeRoot(base)}\n`);
+      expect(launch).not.toContain("--unshare-pid\n");
+      expect(launch).not.toContain("--new-session\n");
       for (const tool of ["bash", "exec"])
         expect(await readFile(join(root, tool + ".ran"), "utf8")).toBe(
           "bwrap\n",
@@ -145,137 +208,254 @@ exec "$@"
   },
 );
 
-test("wraps unsandboxed subagent shell commands", async () => {
-  const result = await applyShellSandbox(
-    LAUNCHER,
-    REPO_CWD,
-    {
-      LETTA_FS_SANDBOX: "1",
-      LETTA_CODE_AGENT_ROLE: "subagent",
-      MEMORY_DIR: "/tmp/x/memory",
-    },
-    SEATBELT,
+test("headless mode enables best-effort process-only PID isolation without setting LETTA_SANDBOX or --die-with-parent", async () => {
+  const bwrapResult = await runWithRuntimeContext(
+    { sessionSource: "headless" },
+    () => applyShellSandbox(LAUNCHER, REPO_CWD, {}, { availability: BWRAP }),
   );
-  expect(result.backend).toBe("seatbelt");
-  expect(result.env[SANDBOX_ENV_VAR]).toBe("seatbelt");
+  expect(bwrapResult.backend).toBe("bwrap");
+  expect(bwrapResult.launcher).toContain("--unshare-user");
+  expect(bwrapResult.launcher).toContain("--unshare-pid");
+  expect(bwrapResult.launcher).not.toContain("--new-session");
+  expect(bwrapResult.launcher).not.toContain("--die-with-parent");
+  expect(bwrapResult.launcher).toContain("--dev-bind");
+  expect(bwrapResult.launcher).not.toContain("--dev");
+  expect(bwrapResult.launcher).toContain("--proc");
+  expect(bwrapResult.env[SANDBOX_ENV_VAR]).toBeUndefined();
+
+  const seatbeltResult = await runWithRuntimeContext(
+    { sessionSource: "headless" },
+    () => applyShellSandbox(LAUNCHER, REPO_CWD, {}, { availability: SEATBELT }),
+  );
+  expect(seatbeltResult.backend).toBe("seatbelt");
+  expect(seatbeltResult.launcher[0]).toBe(SANDBOX_EXEC_PATH);
+  expect(seatbeltResult.launcher[2]).toContain("(deny signal)");
+  expect(seatbeltResult.launcher[2]).toContain(
+    "(allow signal (target same-sandbox))",
+  );
+  expect(seatbeltResult.launcher[2]).toContain("(deny process-info*)");
+  expect(seatbeltResult.launcher[2]).not.toContain(
+    '(deny file-write* (subpath "/"))',
+  );
+  expect(seatbeltResult.env[SANDBOX_ENV_VAR]).toBeUndefined();
+
+  const noBackend = await runWithRuntimeContext(
+    { sessionSource: "headless" },
+    () =>
+      applyShellSandbox(LAUNCHER, REPO_CWD, {}, { availability: NO_BACKEND }),
+  );
+  expect(noBackend.backend).toBeNull();
+  expect(noBackend.launcher).toBe(LAUNCHER);
+
+  const optedOut = await runWithRuntimeContext(
+    { sessionSource: "headless" },
+    () =>
+      applyShellSandbox(
+        LAUNCHER,
+        REPO_CWD,
+        { LETTA_SHELL_PID_ISOLATION: "0" },
+        { availability: BWRAP },
+      ),
+  );
+  expect(optedOut.backend).toBeNull();
+  expect(optedOut.launcher).toBe(LAUNCHER);
+
+  const skippedForRipgrep = await runWithRuntimeContext(
+    { sessionSource: "headless" },
+    () =>
+      applyShellSandbox(
+        LAUNCHER,
+        REPO_CWD,
+        {},
+        { availability: BWRAP, skipProcessIsolation: true },
+      ),
+  );
+  expect(skippedForRipgrep.backend).toBeNull();
+  expect(skippedForRipgrep.launcher).toBe(LAUNCHER);
+
+  for (const source of ["interactive-cli", "listen"] as const) {
+    const nonHeadless = await runWithRuntimeContext(
+      { sessionSource: source },
+      () => applyShellSandbox(LAUNCHER, REPO_CWD, {}, { availability: BWRAP }),
+    );
+    expect(nonHeadless.backend).toBeNull();
+    expect(nonHeadless.launcher).toBe(LAUNCHER);
+  }
 });
 
-test("no-op when no sandbox backend is available", async () => {
-  const result = await applyShellSandbox(
-    LAUNCHER,
-    REPO_CWD,
-    { LETTA_FS_SANDBOX: "1", MEMORY_DIR: "/tmp/x/memory" },
-    NO_BACKEND,
-  );
-  expect(result.backend).toBeNull();
-});
+test("real-OS headless Bash and exec_command cannot signal host bystanders and preserve SIGTERM grace cleanup", async () => {
+  const availability = await requireOsSandboxBackend();
+  if (!availability) return;
 
-test("no-op when cwd is inside the agents tree (Seatbelt empty-env hazard)", async () => {
-  const cwdInTree = join(homedir(), ".letta", "agents", "self", "memory");
-  const result = await applyShellSandbox(
-    LAUNCHER,
-    cwdInTree,
-    { LETTA_FS_SANDBOX: "1", MEMORY_DIR: cwdInTree },
-    SEATBELT,
-  );
-  expect(result.backend).toBeNull();
-});
-
-test("wraps an agent shell launcher: denies agents tree, carves self, sets sentinel", async () => {
-  const memDir = join(REPO_CWD, "nonexistent-mem", "memory");
-  const result = await applyShellSandbox(
-    LAUNCHER,
-    REPO_CWD,
-    { LETTA_FS_SANDBOX: "1", MEMORY_DIR: memDir },
-    SEATBELT,
-  );
-
-  expect(result.backend).toBe("seatbelt");
-  expect(result.launcher[0]).toBe(SANDBOX_EXEC_PATH);
-  expect(result.launcher).toContain("--");
-  expect(result.launcher.slice(-3)).toEqual(LAUNCHER);
-  expect(result.env[SANDBOX_ENV_VAR]).toBe("seatbelt");
-
-  expect(defineValue(result.launcher, "-DDENIED_0=")).toBe(
-    getDefaultAgentsTreeRoot(),
-  );
-  expect(defineValue(result.launcher, "-DWRITABLE_0=")).toBe(
-    canonicalizeRoot(memDir),
-  );
-});
-
-test("api backend: also walls off the local memfs tree", async () => {
-  const storageDir = join(REPO_CWD, "custom-local-backend");
-  const memfsTree = getLocalBackendCrossAgentTreeRoot(storageDir);
-  const apiMemDir = join(getDefaultAgentsTreeRoot(), "api-agent-xyz", "memory");
-  const result = await applyShellSandbox(
-    LAUNCHER,
-    REPO_CWD,
-    {
-      LETTA_FS_SANDBOX: "1",
-      LETTA_LOCAL_BACKEND_DIR: storageDir,
-      MEMORY_DIR: apiMemDir,
-    },
-    SEATBELT,
-  );
-
-  expect(result.backend).toBe("seatbelt");
-  expect(new Set(defineValues(result.launcher, "-DDENIED_"))).toEqual(
-    new Set([
-      `0=${getDefaultAgentsTreeRoot()}`,
-      `1=${canonicalizeRoot(memfsTree)}`,
-      `2=${canonicalizeRoot(getLocalBackendCrossAgentTreeRoot())}`,
-    ]),
-  );
-});
-
-test("local backend: walls off both local memfs and ~/.letta/agents", async () => {
-  const storageDir = join(REPO_CWD, "custom-local-backend");
-  const memfsTree = getLocalBackendCrossAgentTreeRoot(storageDir);
-  const memDir = join(memfsTree, "local-agent-xyz", "memory");
-  const result = await applyShellSandbox(
-    LAUNCHER,
-    REPO_CWD,
-    {
-      LETTA_FS_SANDBOX: "1",
-      LETTA_LOCAL_BACKEND_EXPERIMENTAL: "1",
-      LETTA_LOCAL_BACKEND_DIR: storageDir,
-      MEMORY_DIR: memDir,
-    },
-    SEATBELT,
-  );
-
-  expect(result.backend).toBe("seatbelt");
-  expect(new Set(defineValues(result.launcher, "-DDENIED_"))).toEqual(
-    new Set([
-      `0=${getDefaultAgentsTreeRoot()}`,
-      `1=${canonicalizeRoot(memfsTree)}`,
-      `2=${canonicalizeRoot(getLocalBackendCrossAgentTreeRoot())}`,
-    ]),
-  );
-  const writables = result.launcher.filter((a) => a.startsWith("-DWRITABLE_"));
-  expect(writables).toEqual([
-    `-DWRITABLE_0=${canonicalizeRoot(join(memfsTree, "local-agent-xyz"))}`,
+  const bystander = spawn(process.execPath, [
+    "-e",
+    "setInterval(() => {}, 10000);",
   ]);
+  const bystanderPid = bystander.pid;
+  expect(bystanderPid).toBeDefined();
+
+  const probeCmd = `if kill -TERM ${bystanderPid} 2>/dev/null; then echo KILLED; else echo BLOCKED; fi; echo "SANDBOX=\${LETTA_SANDBOX:-unset}"`;
+
+  const tempDir = mkdtempSync(join(tmpdir(), "headless-pid-grace-"));
+  const readyFile = join(tempDir, "ready");
+  const cleanedFile = join(tempDir, "cleaned");
+  const graceScript = join(tempDir, "grace.js");
+  writeFileSync(
+    graceScript,
+    [
+      'const fs = require("node:fs");',
+      'process.on("SIGTERM", () => {',
+      "  setTimeout(() => {",
+      `    fs.writeFileSync(${JSON.stringify(cleanedFile)}, "ok");`,
+      "    process.exit(0);",
+      "  }, 400);",
+      "});",
+      `fs.writeFileSync(${JSON.stringify(readyFile)}, "1");`,
+      "setInterval(() => {}, 10000);",
+    ].join("\n"),
+  );
+
+  try {
+    const [bashResult, execPipeResult] = await runWithRuntimeContext(
+      { sessionSource: "headless", workingDirectory: REPO_CWD },
+      () =>
+        Promise.all([
+          bash({ command: probeCmd }),
+          exec_command({ cmd: probeCmd, tty: false, yield_time_ms: 5000 }),
+        ]),
+    );
+
+    expect(bashResult.status).toBe("success");
+    expect(bashResult.content[0]?.text).toContain("BLOCKED");
+    expect(bashResult.content[0]?.text).not.toContain("KILLED");
+    expect(bashResult.content[0]?.text).toContain("SANDBOX=unset");
+
+    expect(execPipeResult.output).toContain("BLOCKED");
+    expect(execPipeResult.output).not.toContain("KILLED");
+    expect(execPipeResult.output).toContain("SANDBOX=unset");
+
+    expect(bystander.exitCode).toBeNull();
+
+    const ac = new AbortController();
+    const gracePromise = runWithRuntimeContext(
+      { sessionSource: "headless", workingDirectory: REPO_CWD },
+      () =>
+        bash({
+          command: `${JSON.stringify(process.execPath)} ${JSON.stringify(graceScript)} >/dev/null 2>&1 & wait`,
+          signal: ac.signal,
+        }),
+    );
+    const deadline = Date.now() + 5000;
+    while (!existsSync(readyFile) && Date.now() < deadline) {
+      await Bun.sleep(20);
+    }
+    expect(existsSync(readyFile)).toBe(true);
+    ac.abort();
+    const abortResult = await gracePromise;
+    expect(abortResult.status).toBe("error");
+    expect(existsSync(cleanedFile)).toBe(true);
+  } finally {
+    bystander.kill("SIGKILL");
+    rmSync(tempDir, { recursive: true, force: true });
+  }
 });
 
-test("carves the whole self agent dir for an in-tree memory root", async () => {
-  const agentDir = join(getDefaultAgentsTreeRoot(), "test-cross-agent-xyz");
-  const memDir = join(
-    homedir(),
-    ".letta",
-    "agents",
-    "test-cross-agent-xyz",
-    "memory",
-  );
-  const result = await applyShellSandbox(
-    LAUNCHER,
-    REPO_CWD,
-    { LETTA_FS_SANDBOX: "1", MEMORY_DIR: memDir },
-    SEATBELT,
-  );
+test.skipIf(process.platform !== "linux")(
+  "real-OS nested headless Bash inside outer memory-write bwrap preserves outer filesystem bounds and isolates PID when nested userns is allowed",
+  async () => {
+    const availability = await requireOsSandboxBackend();
+    if (!availability || availability.backend !== "bwrap") return;
 
-  expect(result.backend).toBe("seatbelt");
-  const writables = result.launcher.filter((a) => a.startsWith("-DWRITABLE_"));
-  expect(writables).toEqual([`-DWRITABLE_0=${canonicalizeRoot(agentDir)}`]);
-});
+    const { makeTempDir, cleanup } = createTempDirTracker(
+      "nested-pid-isolation-",
+    );
+    try {
+      const fx = createSandboxBoundaryFixture(makeTempDir, {
+        prefix: "nested-pid-fx-",
+      });
+      const probePath = join(fx.base, "nested-probe.ts");
+      const bashModuleUrl = pathToFileURL(
+        join(import.meta.dir, "bash.ts"),
+      ).href;
+      const availabilityUrl = pathToFileURL(
+        join(import.meta.dir, "..", "..", "sandbox", "availability.ts"),
+      ).href;
+      const runtimeContextUrl = pathToFileURL(
+        join(import.meta.dir, "..", "..", "runtime-context.ts"),
+      ).href;
+
+      writeFileSync(
+        probePath,
+        [
+          'import { readlinkSync } from "node:fs";',
+          `import { detectSandboxBackend } from ${JSON.stringify(availabilityUrl)};`,
+          `import { runWithRuntimeContext } from ${JSON.stringify(runtimeContextUrl)};`,
+          `import { bash } from ${JSON.stringify(bashModuleUrl)};`,
+          "const outerPidNs = readlinkSync('/proc/self/ns/pid');",
+          "const innerAvailability = await detectSandboxBackend({ force: true });",
+          `const cmd = [`,
+          `  'echo "INNER_NS=$(readlink /proc/self/ns/pid)"',`,
+          `  'if cat ${JSON.stringify(fx.victimSecret)} 2>/dev/null; then echo VICTIM_READ_OK; else echo VICTIM_READ_BLOCKED; fi',`,
+          `  'if touch ${JSON.stringify(join(fx.workspaceRoot, "blocked.txt"))} 2>/dev/null; then echo WS_WRITE_OK; else echo WS_WRITE_BLOCKED; fi',`,
+          `  'if touch ${JSON.stringify(join(fx.selfMemory, "nested-ok.txt"))} 2>/dev/null; then echo MEM_WRITE_OK; else echo MEM_WRITE_BLOCKED; fi',`,
+          `].join('; ');`,
+          `const res = await runWithRuntimeContext({ sessionSource: "headless", workingDirectory: ${JSON.stringify(fx.workspaceRoot)} }, () => bash({ command: cmd }));`,
+          "console.log(JSON.stringify({ outerPidNs, innerBackend: innerAvailability.backend, status: res.status, output: res.content[0]?.text ?? '' }));",
+        ].join("\n"),
+      );
+
+      const spec = buildSandboxProfileSpec({
+        profile: "memory-write",
+        memoryRoots: [fx.selfMemory],
+        scratchDir: fx.scratchDir,
+        env: fx.env,
+        homeDir: fx.home,
+        enforcement: "fail-closed",
+      });
+      const wrapped = wrapLauncher(
+        [process.execPath, probePath],
+        spec,
+        availability,
+        { context: "nested-pid-test", chdir: fx.workspaceRoot },
+      );
+      if (!wrapped?.[0]) {
+        throw new Error("Expected wrapped launcher");
+      }
+
+      const result = spawnSync(wrapped[0], wrapped.slice(1), {
+        cwd: fx.workspaceRoot,
+        env: {
+          ...fx.env,
+          LETTA_SANDBOX: "bwrap",
+          LETTA_SANDBOX_SCRATCH_DIR: fx.scratchDir,
+          TMPDIR: fx.scratchDir,
+        },
+        encoding: "utf8",
+        timeout: 20_000,
+      });
+
+      expect(result.status, result.stderr).toBe(0);
+      const parsed = JSON.parse(result.stdout.trim()) as {
+        outerPidNs: string;
+        innerBackend: string | null;
+        status: string;
+        output: string;
+      };
+      expect(parsed.status).toBe("success");
+      const innerNsMatch = parsed.output.match(/INNER_NS=(\S+)/);
+      if (!innerNsMatch?.[1]) {
+        throw new Error(`Missing INNER_NS in output: ${parsed.output}`);
+      }
+      if (parsed.innerBackend === "bwrap") {
+        expect(innerNsMatch[1]).not.toBe(parsed.outerPidNs);
+      } else {
+        expect(innerNsMatch[1]).toBe(parsed.outerPidNs);
+      }
+      expect(parsed.output).toContain("VICTIM_READ_BLOCKED");
+      expect(parsed.output).toContain("WS_WRITE_BLOCKED");
+      expect(parsed.output).toContain("MEM_WRITE_OK");
+    } finally {
+      cleanup();
+    }
+  },
+);

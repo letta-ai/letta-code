@@ -157,6 +157,38 @@ describe("createSdkSpawner", () => {
     ).toBe(true);
   });
 
+  test("passes parent settings to same-model workers and uses the Dream tool default", async () => {
+    const client = fakeClient([
+      { type: "result", success: true, result: "done" },
+    ]);
+    const spawner = createSdkSpawner(client, {
+      ...CONFIG,
+      parentModel: CONFIG.model,
+      parentModelSettings: { max_output_tokens: 8192 },
+      parentContextWindowLimit: 240_000,
+      parentToolNames: ["Read", "Workflow"],
+      defaultWorkerTools: ["Bash", "Read", "Write", "Edit"],
+      resolveModel: (id) => id,
+    });
+    const signal = new AbortController().signal;
+    await spawner(request(), signal);
+    await spawner(request({ model: CONFIG.model }), signal);
+    await spawner(
+      request({ model: "anthropic/other", allowedTools: ["Read"] }),
+      signal,
+    );
+    for (const call of client.calls.slice(0, 2)) {
+      expect(call.options).toMatchObject({
+        contextWindowLimit: 240_000,
+        modelSettings: { max_output_tokens: 8192 },
+        toolset: { base: "none", include: ["Bash", "Read", "Write", "Edit"] },
+      });
+    }
+    expect(client.calls[2]?.options.contextWindowLimit).toBeUndefined();
+    expect(client.calls[2]?.options.modelSettings).toBeUndefined();
+    expect(client.calls[2]?.options.allowedTools).toEqual(["Read"]);
+  });
+
   test("rejects an agent-scoped parent tool unavailable to workers", async () => {
     const client = fakeClient([]);
     const spawner = createSdkSpawner(client, {
@@ -173,6 +205,36 @@ describe("createSdkSpawner", () => {
       'Workflow worker tool "agent_lookup" is agent-scoped and is not available to workflow workers.',
     );
     expect(client.calls).toHaveLength(0);
+  });
+
+  test("worker model allowlist rejects an unlisted agent() model before SDK query", async () => {
+    const client = fakeClient([
+      { type: "result", success: true, result: "ok" },
+    ]);
+    const locked = createSdkSpawner(client, {
+      ...CONFIG,
+      allowedModels: [CONFIG.model],
+    });
+    await expect(
+      locked(request({ model: "sonnet" }), new AbortController().signal),
+    ).rejects.toThrow(
+      'Worker model "sonnet (anthropic/claude-sonnet-5)" is not allowed. Allowed worker models: openai/gpt-5.6-luna.',
+    );
+    expect(client.calls).toHaveLength(0);
+    await locked(request(), new AbortController().signal);
+    await createSdkSpawner(client, {
+      ...CONFIG,
+      allowedModels: ["anthropic/claude-sonnet-5"],
+    })(request({ model: "sonnet" }), new AbortController().signal);
+    await createSdkSpawner(client, CONFIG)(
+      request({ model: "sonnet" }),
+      new AbortController().signal,
+    );
+    expect(client.calls.map((call) => call.options.model)).toEqual([
+      "openai/gpt-5.6-luna",
+      "anthropic/claude-sonnet-5",
+      "anthropic/claude-sonnet-5",
+    ]);
   });
 
   test("continuation is gated before SDK query on an unverified release", async () => {

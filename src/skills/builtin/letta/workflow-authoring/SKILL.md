@@ -19,8 +19,10 @@ export const meta = { name: 'kebab-name', description: 'One line', phases: [{ ti
 - `agent(prompt, opts?)` → final text, or a validated object with `schema`.
   Opts: `label`, `phase`, `schema`, `json`, `model`, `effort`, `allowedTools`,
   `systemPrompt`, `skills`, `timeoutMs` (default 10 min), `maxToolCalls`,
-  `conversationId`. Prefer `schema` over `json: true`. Failures reject with the
-  cause, `callIndex`, and `conversationId` when available.
+  `conversationId`. Default to plain text (or files written via `Write`) for
+  prose, reports, or synthesis; pass `schema` (prefer over `json: true`) only
+  when your JS script needs typed fields to branch or filter on. Failures reject
+  with the cause, `callIndex`, and `conversationId` when available.
 - `pipeline(items, stage1, stage2, ...)` → each item moves through the stages
   independently; stages receive `(prevResult, originalItem, index)`. A thrown
   stage skips that item's remaining stages; siblings finish, then it rejects.

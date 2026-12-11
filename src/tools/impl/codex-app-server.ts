@@ -52,6 +52,7 @@ import {
   type ExternalWorkerListeners,
   emitProgress,
 } from "./external-tool-call";
+import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 
 interface TurnOutcome {
   result: SubagentResult;
@@ -106,6 +107,7 @@ interface CodexSession {
 export interface CodexTurnOptions
   extends CodexTurnLifecycleOptions,
     Pick<ExternalWorkerListeners, "onToolResult" | "onReasoning"> {
+  imagePaths?: string[];
   prompt: string;
   cwd: string;
   skillRoots?: string[];
@@ -458,6 +460,7 @@ async function createSession(
     ...(deps.env ?? process.env),
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
+    LETTA_SESSION_ID: options.resumeThreadId,
   });
   const cloudConfigArgs = deps.createTransport
     ? []
@@ -606,7 +609,12 @@ interface TurnAttempt {
 
 type TurnListenerOptions = Pick<
   CodexTurnOptions,
-  "onToolCall" | "onText" | "onToolResult" | "onReasoning" | "reasoningEffort"
+  | "onToolCall"
+  | "onText"
+  | "onToolResult"
+  | "onReasoning"
+  | "reasoningEffort"
+  | "imagePaths"
 >;
 
 type TurnListeners = TurnListenerOptions & {
@@ -626,7 +634,7 @@ async function startTurnAttempt(
   clearIdleSessionCleanup(session);
   const response = await session.client.request("turn/start", {
     threadId: session.threadId,
-    input: textInput(prompt),
+    input: textInput(prompt, listeners.imagePaths),
     effort: listeners.reasoningEffort,
     cwd: session.cwd,
     approvalPolicy: "never",
@@ -815,10 +823,17 @@ export async function startCodexTurn(
   try {
     const created = await createSession(options, deps);
     session = created;
+    const initialOptions = options.resumeThreadId
+      ? options
+      : {
+          ...options,
+          prompt: withExternalWorkerSessionId(options.prompt, created.threadId),
+        };
     return await withSessionLock(
       created,
       async () =>
-        (await startExecutionTurn(created, options, options.signal)).handle,
+        (await startExecutionTurn(created, initialOptions, options.signal))
+          .handle,
     );
   } catch (error) {
     if (session) disposeSession(session);
@@ -886,7 +901,7 @@ export async function sendCodexMessage(
             await session.client.request("turn/steer", {
               threadId: session.threadId,
               expectedTurnId: activeTurnId,
-              input: textInput(options.prompt),
+              input: textInput(options.prompt, options.imagePaths),
             });
             if (session.activeWaiter?.turnId === activeTurnId) {
               session.activeWaiter.steered = true;

@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { SANDBOX_SCRATCH_DIR_ENV } from "@/sandbox/spec";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 
@@ -10,8 +11,16 @@ export const OVERFLOW_CONFIG = {
     process.env.LETTA_TOOL_MIDDLE_TRUNCATE?.toLowerCase() !== "false",
 } as const;
 
-export function getOverflowDirectory(workingDirectory: string): string {
-  const configDir = resolveGlobalConfigDir();
+export function getOverflowDirectory(
+  workingDirectory: string,
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  const scratchDir = env[SANDBOX_SCRATCH_DIR_ENV]?.trim();
+  if (scratchDir) {
+    return path.join(scratchDir, "agent-tools");
+  }
+
+  const configDir = resolveGlobalConfigDir(env);
 
   const normalizedPath = path.normalize(workingDirectory);
   const sanitizedPath = normalizedPath

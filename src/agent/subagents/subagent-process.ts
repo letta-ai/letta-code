@@ -139,6 +139,7 @@ export function spawnSubagentProcess(
             return {
               agentId: brokerAgentId,
               originatorToken: runId === currentRunId() ? token : undefined,
+              conversationId: context.conversationId ?? undefined,
             };
           },
           getClient: async () => await getClient(),

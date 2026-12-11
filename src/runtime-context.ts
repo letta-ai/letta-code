@@ -19,6 +19,7 @@ export interface RuntimeWorkspaceSandbox {
 }
 
 export interface RuntimeContextSnapshot {
+  requestScriptApproval?: import("@/tools/script-approval").RequestScriptApproval;
   turnStartedAt?: number;
   sessionSource?: RuntimeSessionSource;
   connectionId?: string | null;

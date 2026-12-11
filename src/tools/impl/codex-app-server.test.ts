@@ -37,9 +37,16 @@ describe("Codex app-server lifecycle", () => {
     expect(handle.threadId).toBe("thread-1");
     expect(admitted).toBe("thread-1");
     expect(started).toBe("thread-1");
-    expect(fake.requests.map((request) => request.method)).toContain(
-      "turn/start",
-    );
+    expect(
+      fake.requests.find(({ method }) => method === "turn/start")?.params,
+    ).toMatchObject({
+      input: [
+        {
+          type: "text",
+          text: "Implement it\n\n<system-reminder>Session ID: thread-1</system-reminder>",
+        },
+      ],
+    });
     fake.complete("finished");
     expect(await handle.completion).toMatchObject({
       agentId: "codex_thread-1",
@@ -305,16 +312,28 @@ describe("Codex app-server lifecycle", () => {
       sendCodexMessage({
         threadId: "thread-1",
         prompt: "First",
+        imagePaths: ["/tmp/start.png"],
         parentAgentId: "parent",
         cwd: "/repo",
       }),
       sendCodexMessage({
         threadId: "thread-1",
         prompt: "Second",
+        imagePaths: ["/tmp/steer.png"],
         parentAgentId: "parent",
         cwd: "/repo",
       }),
     ]);
+    for (const [method, path] of [
+      ["turn/start", "/tmp/start.png"],
+      ["turn/steer", "/tmp/steer.png"],
+    ]) {
+      expect(
+        fake.requests.filter((req) => req.method === method).at(-1)?.params,
+      ).toMatchObject({
+        input: expect.arrayContaining([{ type: "localImage", path }]),
+      });
+    }
     expect(receipts.map((receipt) => receipt.mode)).toEqual([
       "new_turn",
       "steered",
@@ -428,6 +447,9 @@ describe("Codex capacity failures", () => {
     const result = await receipt.completion;
     expect(result?.error).toStartWith(CODEX_CAPACITY_ERROR);
     expect(turnStarts(fake)).toHaveLength(2);
+    expect(turnStarts(fake)[1]?.params).toMatchObject({
+      input: [{ type: "text", text: "Follow up" }],
+    });
     expect(
       fake.requests.find((request) => request.method === "turn/interrupt")
         ?.params,

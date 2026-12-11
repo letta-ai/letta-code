@@ -6,6 +6,7 @@ import { getAvailableModToolsRegistry } from "@/mods/tool-registry";
 import type { RuntimePermissionMode } from "@/runtime-context";
 import { TOOL_DEFINITIONS } from "@/tools/tool-definitions";
 import { getInternalToolName } from "@/tools/tool-name-mapping";
+import { assertWorkflowModelAllowed } from "@/tools/workflow/model-allowlist";
 import { priceUsageEvent } from "@/usage/cost";
 import { isRecord } from "@/utils/type-guards";
 import type {
@@ -23,12 +24,15 @@ export interface SdkSpawnerConfig {
   parentAgentId: string;
   model: string;
   resolveModel?: (identifier: string) => string | null;
+  allowedModels?: readonly string[];
   allowedTools?: string[];
+  defaultWorkerTools?: string[];
   parentToolNames?: string[];
   agentScopedToolNames?: string[];
   permissionMode?: RuntimePermissionMode;
   cwd?: string;
   localModelCatalog?: boolean;
+  parentModel?: string | null;
   parentModelSettings?: Record<string, unknown>;
   parentContextWindowLimit?: number | null;
   supportsAgentFreeResume?: boolean;
@@ -335,7 +339,7 @@ async function buildWorkerModelSettings(
   config: SdkSpawnerConfig,
 ): Promise<Record<string, unknown>> {
   const inherited =
-    !options.model && model === config.model
+    model === (config.parentModel ?? config.model)
       ? config.parentModelSettings
       : undefined;
   if (!options.effort) return inherited ?? {};
@@ -389,7 +393,8 @@ function buildQueryOptions(
   ]
     .filter(Boolean)
     .join("\n\n");
-  const explicitAllowedTools = options.allowedTools ?? config.allowedTools;
+  const explicitAllowedTools =
+    options.allowedTools ?? config.allowedTools ?? config.defaultWorkerTools;
   const bundledTools = new Set<string>(Object.keys(TOOL_DEFINITIONS));
   const globalModTools = new Set(
     Array.from(getAvailableModToolsRegistry().entries()).flatMap(
@@ -446,7 +451,8 @@ function buildQueryOptions(
     ...(config.cwd ? { cwd: config.cwd } : {}),
     disableMemoryGuard: true,
     ...(Object.keys(modelSettings).length > 0 ? { modelSettings } : {}),
-    ...(!options.model && config.parentContextWindowLimit !== undefined
+    ...(model === (config.parentModel ?? config.model) &&
+    config.parentContextWindowLimit !== undefined
       ? { contextWindowLimit: config.parentContextWindowLimit }
       : {}),
   };
@@ -544,6 +550,7 @@ export function createSdkSpawner(
         error: `Unknown model "${options.model}". Run \`letta model list\` for valid handles.`,
       };
     }
+    assertWorkflowModelAllowed(model, config.allowedModels, options.model);
     const { content: loadedSkills, missingIds: missingSkills } =
       await loadPreloadedSkills(options.skills ?? [], {
         agentId: config.parentAgentId,

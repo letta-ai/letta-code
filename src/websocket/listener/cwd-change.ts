@@ -1,5 +1,5 @@
-import { canonicalizeRoot } from "@/permissions/sandbox-policy";
 import { updateRuntimeContext } from "@/runtime-context";
+import { canonicalizeRoot } from "@/sandbox/spec";
 import { settingsManager } from "@/settings-manager";
 import { getOrCreateProcessTransport } from "./connection";
 import {

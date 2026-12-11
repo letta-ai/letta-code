@@ -11,7 +11,9 @@ import { cliPermissions } from "@/permissions/cli-permissions-instance";
 import { sessionPermissions } from "@/permissions/session";
 import { getRuntimeContext, runWithRuntimeContext } from "@/runtime-context";
 import { subagentExecutionSettings } from "@/runtime-execution-settings";
+import { agentFileContent, validateAgentFiles } from "@/tools/impl/agent-files";
 import { SUBAGENT_NAME_ENV } from "@/utils/subagent-launch-marker";
+import type { SubagentSandboxProfile } from ".";
 import {
   applySubagentReasoningEffort,
   SUBAGENT_REASONING_EFFORT_ENV,
@@ -37,6 +39,7 @@ export async function launchSameComputerListenerSubagent(
     connectionId?: string;
     environment?: string;
     launchProfile?: string;
+    sandbox?: SubagentSandboxProfile;
     ephemeral: boolean;
     fork: boolean;
     existingAgentId?: string;
@@ -53,6 +56,7 @@ export async function launchSameComputerListenerSubagent(
     cwd: string;
     env: NodeJS.ProcessEnv;
     prompt: string;
+    filePaths?: string[];
     clientMessageId?: string;
     signal?: AbortSignal;
   },
@@ -67,6 +71,7 @@ export async function launchSameComputerListenerSubagent(
     !shouldLaunchThroughListener({
       cloudBackend: backend.capabilities.environmentRouting,
       launchProfile: options.launchProfile,
+      sandbox: options.sandbox,
       connectionId,
       ephemeral: options.ephemeral,
     })
@@ -148,6 +153,7 @@ export async function launchSameComputerListenerSubagent(
       } else if (fresh) {
         const { agent } = await create({
           isSubagent: true,
+          subagentEnv: env,
           name: env[SUBAGENT_NAME_ENV],
           model: model ?? undefined,
           systemPromptPreset: type,
@@ -223,12 +229,12 @@ export async function launchSameComputerListenerSubagent(
         skillSources: resolveSkillSourcesSelection({
           noSkills: fresh && (type === "reflection" || type === "memory"),
         }),
-        content: [
-          buildHeadlessSenderReminder(true, undefined, env),
-          options.prompt,
-        ]
-          .filter(Boolean)
-          .map((text) => ({ type: "text" as const, text })),
+        content: await agentFileContent(
+          [buildHeadlessSenderReminder(true, undefined, env), options.prompt]
+            .filter(Boolean)
+            .map((text) => ({ type: "text" as const, text })),
+          await validateAgentFiles(options.filePaths),
+        ),
         signal: options.signal,
         clientMessageId: options.clientMessageId,
         noWait: true,

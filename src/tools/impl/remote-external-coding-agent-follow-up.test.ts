@@ -1,14 +1,16 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { createAppServerClient } from "@/app-server-client";
+import { ComputerResolutionError } from "@/backend/api/environments";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import { formatExternalCodingAgentId } from "./external-coding-agent";
 import {
-  classifyRemoteExternalWorkerControlError,
   REMOTE_EXTERNAL_WORKER_STOPPED,
   sendRemoteExternalCodingAgentMessage,
 } from "./remote-external-coding-agent";
+import { resolveQualifiedComputer } from "./remote-external-worker-computer";
+import { classifyRemoteExternalWorkerControlError } from "./remote-external-worker-control-errors";
 
 const originalBaseUrl = process.env.LETTA_BASE_URL;
 
@@ -22,6 +24,41 @@ const conversationId = "conv-00000000-0000-4000-8000-000000000001";
 const deviceId = `sandbox-agent-parent-${conversationId}-linux-vm`;
 const sessionId = "00000000-0000-4000-8000-000000000002";
 const sandbox = { deviceId, connectionName: "worker" };
+
+const pausedComputerMessage =
+  'Computer "device-test" is paused. Choose Connect from its menu bar menu to reconnect.';
+
+test("a qualified paused computer reports how to reconnect", async () => {
+  await settingsManager.initialize();
+  spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({
+      deviceId: "device-test",
+      connectionId: null,
+      lastHeartbeat: null,
+      status: "paused",
+    }),
+  );
+
+  await expect(
+    resolveQualifiedComputer("device-test", { agentId: "agent-parent" }),
+  ).rejects.toMatchObject({
+    constructor: ComputerResolutionError,
+    code: "computer_paused",
+    message: pausedComputerMessage,
+  });
+});
+
+test.each([
+  [
+    "a resolution error",
+    new ComputerResolutionError("computer_paused", pausedComputerMessage),
+  ],
+  ["a plain error", new Error(pausedComputerMessage)],
+])("classifies a paused computer reported as %s", (_kind, error) => {
+  expect(classifyRemoteExternalWorkerControlError(error)).toBe(
+    "computer_paused",
+  );
+});
 
 const wakeResponses = [
   { status: 410, body: {}, lookupStatus: 200, expires: true },

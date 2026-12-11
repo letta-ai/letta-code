@@ -1,7 +1,14 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { LettaAgentClient } from "@letta-ai/letta-agent-sdk";
+import { __testSetBackend, getBackend } from "@/backend";
+import {
+  resolveBackendMode,
+  setConfiguredBackendMode,
+} from "@/backend/backend-mode";
+import { LocalBackend } from "@/backend/local/local-backend";
 import { runWithRuntimeContext } from "@/runtime-context";
 import {
   clearCapturedToolExecutionContexts,
@@ -179,6 +186,86 @@ describe("Workflow tool (background launch)", () => {
     }
   });
 
+  test("passes limits from an unpinned parent conversation and falls back only to the same model", async () => {
+    const originalBackend = getBackend();
+    const originalMode = resolveBackendMode();
+    const backend = new LocalBackend({
+      storageDir: join(scratchpad, "backend"),
+      memfsEnabled: false,
+    });
+    setConfiguredBackendMode("local");
+    __testSetBackend(backend);
+    const query = spyOn(LettaAgentClient.prototype, "query").mockImplementation(
+      () =>
+        Object.assign(
+          (async function* () {
+            yield {
+              type: "result",
+              success: true,
+              result: "done",
+              durationMs: 0,
+              conversationId: "local-conv-worker",
+            } as const;
+          })(),
+          {
+            conversationId: "local-conv-worker",
+            agentId: null,
+            close() {},
+            async interrupt() {},
+          },
+        ),
+    );
+    try {
+      const parent = await backend.createAgent({
+        model: "openai/gpt-5.6-luna",
+        max_tokens: 6_001,
+      });
+      const conversation = await backend.createConversation({
+        agent_id: parent.id,
+        context_window_limit: 61_000,
+      });
+      const differentModel = await backend.createConversation({
+        agent_id: parent.id,
+        model: "example/custom-worker",
+        context_window_limit: 62_000,
+      });
+      for (const source of [conversation, differentModel]) {
+        const handle = await createSdkSpawnerHandle({
+          wait: true,
+          parentScope: { agentId: parent.id, conversationId: source.id },
+        });
+        try {
+          await handle.spawner(
+            {
+              prompt: "work",
+              callIndex: 0,
+              options: { model: source.model ?? parent.model ?? undefined },
+            },
+            new AbortController().signal,
+          );
+        } finally {
+          await handle.cleanup();
+        }
+      }
+      expect(query.mock.calls[0]?.[0].options).toMatchObject({
+        model: parent.model,
+        contextWindowLimit: 61_000,
+        modelSettings: { max_tokens: 6_001 },
+      });
+      expect(query.mock.calls[1]?.[0].options).toMatchObject({
+        model: differentModel.model,
+        contextWindowLimit: 62_000,
+      });
+      expect(
+        query.mock.calls[1]?.[0].options.modelSettings?.max_tokens,
+      ).toBeUndefined();
+    } finally {
+      query.mockRestore();
+      setConfiguredBackendMode(originalMode);
+      __testSetBackend(originalBackend);
+    }
+  });
+
   test("retains launch-time acting user through delayed completion", async () => {
     installSpawner(gatedSpawner());
     const result = await runWithRuntimeContext(
@@ -346,5 +433,47 @@ return self`,
     await waitFor(() => queuedMessages.length === 1);
     expect(queuedMessages[0]?.text).toContain("<status>completed</status>");
     expect(queuedMessages[0]?.text).toContain("[object Object]");
+  });
+
+  test("rejects wait: false when no notification queue is connected while allowing inline wait", async () => {
+    let factoryCalls = 0;
+    __setWorkflowSpawnerFactoryForTests(async () => {
+      factoryCalls += 1;
+      return {
+        spawner: async (request) => ({
+          value: `done:${request.prompt}`,
+          failed: false,
+          durationMs: 1,
+        }),
+        cleanup: async () => {
+          cleanupCalls += 1;
+        },
+      };
+    });
+
+    setMessageQueueAdder(null);
+    const rejected = await workflow({ script: SCRIPT, wait: false });
+    expect(rejected.status).toBe("error");
+    expect(rejected.toolReturn).toContain("wait: true");
+    expect(factoryCalls).toBe(0);
+    expect(backgroundProcesses.size).toBe(0);
+
+    const omittedWait = await workflow({ script: SCRIPT });
+    expect(omittedWait.status).toBe("success");
+    expect(omittedWait.toolReturn).toContain('"count": 2');
+    expect(omittedWait.toolReturn).not.toContain("Task ID");
+    expect(backgroundProcesses.size).toBe(0);
+
+    const explicitWait = await workflow({ script: SCRIPT, wait: true });
+    expect(explicitWait.status).toBe("success");
+    expect(explicitWait.toolReturn).toContain('"count": 2');
+    expect(explicitWait.toolReturn).not.toContain("Task ID");
+    expect(backgroundProcesses.size).toBe(0);
+
+    setMessageQueueAdder((message) => queuedMessages.push(message));
+    const background = await workflow({ script: SCRIPT, wait: false });
+    expect(background.status).toBe("success");
+    expect(background.toolReturn).toContain("Task ID");
+    await waitFor(() => queuedMessages.length === 1);
   });
 });

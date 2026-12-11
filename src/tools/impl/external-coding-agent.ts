@@ -10,6 +10,11 @@ import {
   spawnManagedWorkloadProcess,
   spawnSubagentProcess,
 } from "@/agent/subagents/subagent-process";
+import {
+  getSessionAccessToken,
+  peekSessionAccessToken,
+} from "@/auth/org-credentials-session";
+import { getServerUrl } from "@/backend/api/server-url";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { getMcpScopeAgentId, type ParentAgentLookup } from "@/mcp-scope";
 import {
@@ -23,6 +28,7 @@ import {
   getRuntimeActingUserAttribution,
   getRuntimeContext,
 } from "@/runtime-context";
+import { settingsManager } from "@/settings-manager";
 import { reportExternalWorkerTurnFailure } from "@/telemetry/sandbox-failure-reporting";
 import {
   captureSecretRedactions,
@@ -31,8 +37,10 @@ import {
 } from "@/tools/secret-substitution";
 import type { SubagentStartupErrorCode } from "@/types/subagent-protocol";
 import { debugLog } from "@/utils/debug";
+import type { Base64ImageContentPart } from "@/utils/message-image-normalization";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
+import { SYSTEMD_MISSING_EXECUTABLE_PATTERN } from "@/utils/systemd-workload-scope";
 import { runAntigravityTurn } from "./antigravity-session";
 import { runClaudeTurn } from "./claude-stream-session";
 import { CODEX_NOT_SIGNED_IN_ERROR, runCodexTurn } from "./codex-app-server";
@@ -75,6 +83,8 @@ export interface ExternalCodingAgentMcpEntry {
 export interface ExternalCodingAgentRunOptions extends ExternalWorkerListeners {
   type: ExternalCodingAgentType;
   prompt: string;
+  images?: Base64ImageContentPart[];
+  imagePaths?: string[];
   description?: string;
   model?: string;
   reasoningEffort?: string;
@@ -110,6 +120,7 @@ export function createExternalCodingAgentConfig(
     skills: [],
     fork,
     launchProfile: "default",
+    sandbox: "none",
   };
 }
 
@@ -389,7 +400,8 @@ export function classifyExternalCodingAgentStartupError(
 ): SubagentStartupErrorCode | undefined {
   if (
     error.startsWith(MISSING_EXECUTABLE_PREFIX) ||
-    error.startsWith(CODEX_NOT_READY_PREFIX)
+    error.startsWith(CODEX_NOT_READY_PREFIX) ||
+    SYSTEMD_MISSING_EXECUTABLE_PATTERN.test(error)
   )
     return "not_installed";
   if (
@@ -522,11 +534,14 @@ export async function buildExternalWorkerLaunchEnv(
     ]
       .filter(Boolean)
       .join("\n\n") || undefined;
-  const secretEnv = await (
-    deps.resolveSecretEnv ?? resolveExternalCodingAgentSecretEnv
-  )(options.parentAgentId);
+  const secretEnv = {
+    ...(await (deps.resolveSecretEnv ?? resolveExternalCodingAgentSecretEnv)(
+      options.parentAgentId,
+    )),
+  };
+  const baseEnv = deps.env ?? process.env;
   const env = withNativeCliPath({
-    ...(deps.env ?? process.env),
+    ...baseEnv,
     ...secretEnv,
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
@@ -536,6 +551,20 @@ export async function buildExternalWorkerLaunchEnv(
     LETTA_CODE_AGENT_ROLE: "subagent",
     [SUBAGENT_DEPTH_ENV]: String(getCurrentSubagentDepth() + 1),
   });
+  const sessionAccessToken = await getSessionAccessToken().catch(() =>
+    peekSessionAccessToken(),
+  );
+  let apiKey = sessionAccessToken || baseEnv.LETTA_API_KEY;
+  try {
+    if (!apiKey && deps.env === undefined) {
+      apiKey = settingsManager.getSettings().env?.LETTA_API_KEY;
+    }
+    if (!env.LETTA_BASE_URL && (deps.env === undefined || apiKey)) {
+      env.LETTA_BASE_URL = getServerUrl();
+    }
+  } catch {}
+  if (apiKey) env.LETTA_API_KEY = apiKey;
+  if (env.LETTA_API_KEY) secretEnv.LETTA_API_KEY = env.LETTA_API_KEY;
   if (typeof options.actingUserId === "string") {
     env[ACTING_USER_ID_ENV] = options.actingUserId;
   } else if (
@@ -699,7 +728,7 @@ export async function runExternalCodingAgent(
       model: options.model,
       report: "",
       success: false,
-      error: normalizeError(error),
+      error: scrubSecretsFromString(normalizeError(error), secretEnv),
       durationMs: Date.now() - startedAt,
     };
   }
@@ -711,7 +740,7 @@ export async function runExternalCodingAgent(
     options.type,
   );
   if (options.type === "opencode") {
-    return runOpenCodeTurn(
+    const result = await runOpenCodeTurn(
       {
         ...options,
         cwd,
@@ -726,6 +755,7 @@ export async function runExternalCodingAgent(
       },
       env,
     );
+    return scrubExternalWorkerResult(result, secretEnv);
   }
   if (options.type === "cursor") {
     return runCursorTurn(
@@ -756,6 +786,7 @@ export async function runExternalCodingAgent(
         {
           traceContext,
           prompt: options.prompt,
+          imagePaths: options.imagePaths,
           parentAgentId: options.parentAgentId,
           cwd,
           skillRoots,
@@ -818,6 +849,7 @@ export async function runExternalCodingAgent(
           {
             traceContext,
             prompt: options.prompt,
+            images: options.images,
             parentAgentId: options.parentAgentId,
             cwd,
             skillRoots,

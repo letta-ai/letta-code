@@ -12,10 +12,10 @@ import {
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import {
-  canonicalizeRoot,
   deriveSelfAgentRootsForTrees,
   getCrossBackendAgentsTreeRoots,
-} from "@/permissions/sandbox-policy";
+} from "@/permissions/memory-perimeter";
+import { canonicalizeRoot, SANDBOX_SCRATCH_DIR_ENV } from "@/sandbox/spec";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 
 function sanitizeSingleLine(value: string): string {
@@ -188,9 +188,16 @@ function ensureMemoryGitIdentityConfigFile(params: {
   ].join("\n");
 
   const hash = createHash("sha256").update(content).digest("hex").slice(0, 16);
-  const fallbackHome = params.env.HOME || params.env.USERPROFILE || homedir();
-  const configDir = resolveGlobalConfigDir(params.env, fallbackHome);
-  const identitiesDir = join(configDir, "git-identities");
+  const scratchDir = params.env[SANDBOX_SCRATCH_DIR_ENV]?.trim();
+  const identitiesDir = scratchDir
+    ? join(scratchDir, "git-identities")
+    : join(
+        resolveGlobalConfigDir(
+          params.env,
+          params.env.HOME || params.env.USERPROFILE || homedir(),
+        ),
+        "git-identities",
+      );
   const filePath = join(identitiesDir, `id-${hash}.gitconfig`);
 
   if (!existsSync(filePath)) {

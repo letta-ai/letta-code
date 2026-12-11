@@ -1,19 +1,29 @@
 import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
-import { existsSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Letta from "@letta-ai/letta-client";
+import * as clientApi from "@/backend/api/client";
 import type { apiRequest } from "@/backend/api/request";
+import * as serverUrl from "@/backend/api/server-url";
 import {
   resolveBackendMode,
   setConfiguredBackendMode,
 } from "@/backend/backend-mode";
+import { experimentManager } from "@/experiments/manager";
 import {
   clearPendingMessages,
   setMessageQueueAdder,
 } from "@/utils/message-queue-bridge";
 import type { GitHubPullRequestSnapshot } from "./github-pull-request-types";
+import * as github from "./github-pull-request-watch";
 import { backgroundProcesses } from "./process_manager";
 import { task_stop } from "./task-stop";
 import { watch_pr } from "./watch-pr";
-import { startCloudPullRequestWatch } from "./watch-pr-cloud";
+import {
+  listCloudPullRequestWatches,
+  startCloudPullRequestWatch,
+} from "./watch-pr-cloud";
 
 const url = "https://github.com/letta-ai/letta-code/pull/42";
 let previousManagedCloud: string | undefined;
@@ -278,6 +288,38 @@ test("workflow completion stops the background task and records failed jobs and 
   );
 });
 
+test("WatchPR uses local gh for an inaccessible Cloud PR only on the non-managed runtime with cloud_watch_pr disabled", async () => {
+  setConfiguredBackendMode("api");
+  const client = spyOn(clientApi, "getClient").mockResolvedValue(
+    new Letta({
+      apiKey: "test-key",
+      fetch: async () =>
+        Response.json({
+          snapshots: [
+            { ...snapshot().ref, inaccessible: true, snapshot: null },
+          ],
+        }),
+    }),
+  );
+  const cloudUrl = spyOn(serverUrl, "isCloudServerUrl").mockReturnValue(true);
+  const flag = spyOn(experimentManager, "isEnabled").mockReturnValue(false);
+  const gh = spyOn(github, "fetchGitHubPullRequestSnapshot").mockResolvedValue(
+    snapshot({ state: "CLOSED" }),
+  );
+  try {
+    await expect(watch_pr({ url })).rejects.toThrow("is already closed");
+
+    process.env.LETTA_MANAGED_CLOUD_RUNTIME = "1";
+    await expect(watch_pr({ url })).rejects.toThrow("Cloud could not access");
+    expect(gh).toHaveBeenCalledTimes(1);
+  } finally {
+    gh.mockRestore();
+    flag.mockRestore();
+    cloudUrl.mockRestore();
+    client.mockRestore();
+  }
+});
+
 test("cloud WatchPR reports evicted monitors inline", async () => {
   const request: typeof apiRequest = async <T>() =>
     ({
@@ -301,4 +343,127 @@ test("cloud WatchPR reports evicted monitors inline", async () => {
     "Evicted quiet monitor old-monitor (https://github.com/letta-ai/letta-code/pull/41)",
   );
   expect(text).toContain("re-arming it may evict another monitor");
+});
+
+describe("WatchPR list", () => {
+  test("lists only this conversation's running local watches and filters by URL", async () => {
+    const previousConfigDir = process.env.LETTA_CONFIG_DIR;
+    const configDir = mkdtempSync(join(tmpdir(), "watch-pr-list-"));
+    process.env.LETTA_CONFIG_DIR = configDir;
+    try {
+      const blockUntilAbort = (signal: AbortSignal) =>
+        new Promise<void>((_resolve, reject) => {
+          signal.addEventListener("abort", () => reject(signal.reason), {
+            once: true,
+          });
+        });
+      const here = { agentId: "agent-1", conversationId: "conv-a" };
+      const mine = await watch_pr(
+        { url, parentScope: here },
+        { fetchSnapshot: async () => snapshot(), wait: blockUntilAbort },
+      );
+      const theirs = await watch_pr(
+        {
+          url,
+          parentScope: { agentId: "agent-1", conversationId: "conv-b" },
+        },
+        { fetchSnapshot: async () => snapshot(), wait: blockUntilAbort },
+      );
+
+      const self = (await watch_pr({ list: "self", parentScope: here }))
+        .content[0]?.text;
+      expect(self).toContain(mine.taskId);
+      expect(self).not.toContain(theirs.taskId);
+
+      const other = (
+        await watch_pr({
+          list: "self",
+          url: "https://github.com/letta-ai/letta-code/pull/43",
+          parentScope: here,
+        })
+      ).content[0]?.text;
+      expect(other).not.toContain(mine.taskId);
+
+      await expect(
+        watch_pr({ list: "all", parentScope: here }),
+      ).rejects.toThrow('WatchPR list "all" requires url');
+
+      await task_stop({ task_id: mine.taskId });
+      const stopped = (await watch_pr({ list: "self", parentScope: here }))
+        .content[0]?.text;
+      expect(stopped).not.toContain(mine.taskId);
+    } finally {
+      if (previousConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
+      else process.env.LETTA_CONFIG_DIR = previousConfigDir;
+      rmSync(configDir, { recursive: true, force: true });
+    }
+  });
+
+  test("cloud watches use the server TTL, list across conversations, and report active watches", async () => {
+    const calls: Array<{ method: string; path: string; body: unknown }> = [];
+    const pr = {
+      type: "github_pull_request",
+      owner: "letta-ai",
+      repo: "letta-code",
+      number: 42,
+    };
+    const request = (async (method: string, path: string, body?: unknown) => {
+      calls.push({ method, path, body });
+      if (method === "POST")
+        return {
+          id: "cmon-new",
+          expires_at: "2026-12-14T00:00:00.000Z",
+          active_watches: [
+            {
+              id: "cmon-new",
+              owner: "letta-ai",
+              repo: "letta-code",
+              number: 42,
+              expires_at: "2026-12-14T00:00:00.000Z",
+            },
+            {
+              id: "cmon-old",
+              owner: "letta-ai",
+              repo: "letta-code",
+              number: 7,
+              expires_at: "2026-12-10T00:00:00.000Z",
+            },
+          ],
+        };
+      return [
+        { id: "cmon-new", conversation_id: "conv-a", source: pr },
+        {
+          id: "cmon-elsewhere",
+          conversation_id: "conv-b",
+          channel_name: "eng",
+          source: pr,
+        },
+        { id: "cmon-url", conversation_id: "conv-a", source: { type: "url" } },
+      ];
+    }) as unknown as typeof apiRequest;
+    const deps = { enabled: () => true, request };
+    const parentScope = { agentId: "agent-1", conversationId: "conv-a" };
+
+    const started = await startCloudPullRequestWatch(
+      { url, parentScope },
+      deps,
+    );
+    expect(calls[0]?.body).not.toHaveProperty("timeout_ms");
+    const receipt = started?.content[0]?.text ?? "";
+    expect(receipt).toContain("Active WatchPRs in this conversation (2)");
+    expect(receipt).toContain("cmon-old: letta-ai/letta-code#7");
+
+    const listed = await listCloudPullRequestWatches(
+      { list: "all", url, parentScope },
+      deps,
+    );
+    expect(calls[1]?.path).toBe(
+      "/v1/conversations/conv-a/cloud-monitors?type=github_pull_request&scope=all&owner=letta-ai&repo=letta-code&number=42",
+    );
+    expect(listed).toContain("visible from this conversation (2)");
+    expect(listed).toContain(
+      "cmon-elsewhere: letta-ai/letta-code#42, conversation conv-b, #eng",
+    );
+    expect(listed).not.toContain("cmon-url");
+  });
 });

@@ -7,7 +7,10 @@ import type { launchListenerConversation } from "@/headless-listener-launch";
 import { type Settings, settingsManager } from "@/settings-manager";
 import { setupRuntimeModelCatalogFixture } from "@/test-utils/runtime-model-catalog";
 import { launchSameComputerListenerSubagent } from "./listener-subagent-launch";
-import { shouldLaunchThroughListener } from "./subagent-launcher";
+import {
+  composeSubagentChildEnv,
+  shouldLaunchThroughListener,
+} from "./subagent-launcher";
 
 setupRuntimeModelCatalogFixture();
 
@@ -130,7 +133,20 @@ test("creates a fresh agent-backed child with skills disabled for reflection", a
 
 test("launches a fresh ephemeral child directly with its detached scope", async () => {
   const { backend, options, launch } = fixture();
-  options.env.LETTA_SUBAGENT_REASONING_EFFORT = "xhigh";
+  options.env = composeSubagentChildEnv({
+    parentProcessEnv: {
+      ...options.env,
+      LETTA_SUBAGENT_REASONING_EFFORT: "xhigh",
+    },
+    parentAgentId: "agent-parent",
+    parentModelLimits: {
+      model: "anthropic/claude-sonnet-4-6",
+      contextWindowLimit: 61_000,
+      maxOutputTokens: 6_001,
+    },
+    launchProfile: undefined,
+    inheritedPrimaryRoot: null,
+  });
   options.model = "sonnet-4.6";
   options.systemPromptOverride = "Inspect the fixtures.";
   backend.retrieveConversation.mockResolvedValue({
@@ -174,10 +190,11 @@ test("launches a fresh ephemeral child directly with its detached scope", async 
     expect(request?.method).toBe("POST");
     expect(JSON.parse(String(request?.body))).toMatchObject({
       model: "anthropic/claude-sonnet-4-6",
+      context_window_limit: 61_000,
       model_settings: {
         provider_type: "anthropic",
         effort: "max",
-        max_output_tokens: 128000,
+        max_output_tokens: 6_001,
       },
     });
   } finally {
@@ -212,3 +229,25 @@ test("rejects an explicit computer for an ephemeral launch", () => {
     }),
   ).toThrow("Ephemeral conversations cannot be routed to a Cloud computer");
 });
+
+test("keeps unsandboxed subagents on the shared listener", async () => {
+  const { options, launch } = fixture();
+  expect(
+    await launchSameComputerListenerSubagent(
+      { ...options, sandbox: "none" },
+      launch,
+    ),
+  ).toEqual(receipt);
+});
+
+test.each(["memory-write", "read-only", "cross-agent"] as const)(
+  "leaves %s sandbox subagents on the whole-process local subprocess path",
+  async (sandbox) => {
+    const { backend, options, launch } = fixture();
+    expect(
+      await launchSameComputerListenerSubagent({ ...options, sandbox }, launch),
+    ).toBeNull();
+    expect(backend.retrieveConversation).not.toHaveBeenCalled();
+    expect(launch).not.toHaveBeenCalled();
+  },
+);

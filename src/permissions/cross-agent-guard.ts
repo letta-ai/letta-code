@@ -1,15 +1,12 @@
 import { homedir } from "node:os";
 import { getRuntimeContext } from "@/runtime-context";
 import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
-import { SANDBOX_ENV_VAR } from "@/sandbox/policy";
+import { canonicalizeRoot, SANDBOX_ENV_VAR } from "@/sandbox/spec";
 import { canonicalToolName, isShellToolName } from "./canonical";
 import { cliPermissions } from "./cli-permissions-instance";
 import { expandPathArgs } from "./file-path-args";
 import { deriveAgentId, resolveMemoryTargetPath } from "./memory-paths";
-import {
-  canonicalizeRoot,
-  getCrossBackendAgentsTreeRoots,
-} from "./sandbox-policy";
+import { getCrossBackendAgentsTreeRoots } from "./memory-perimeter";
 
 export interface CrossAgentGuardOptions {
   env?: NodeJS.ProcessEnv;
