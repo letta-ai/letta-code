@@ -58,7 +58,6 @@ import {
   formatTaskNotification,
   resolveNotificationScope,
 } from "@/utils/task-notifications";
-import { isRecord } from "@/utils/type-guards";
 import {
   appendToOutputFile,
   assertBackgroundProcessCapacity,
@@ -146,13 +145,15 @@ export async function createSdkSpawnerHandle(
   );
   assertWorkflowModelAllowed(model, allowedModels, args.model);
   const backendMode = resolveBackendMode();
+  const { contextWindowLimit, maxOutputTokens } = parent.modelLimits ?? {};
   const parentModelSettings =
-    parent.conversation?.model_settings ?? parent.agent?.model_settings;
-  const conversationLimit = parent.conversation?.context_window_limit;
-  const parentContextWindowLimit =
-    typeof conversationLimit === "number"
-      ? conversationLimit
-      : parent.agent?.context_window_limit;
+    maxOutputTokens === undefined
+      ? parent.modelSettings
+      : {
+          ...parent.modelSettings,
+          [backendMode === "local" ? "max_tokens" : "max_output_tokens"]:
+            maxOutputTokens,
+        };
   setStage("loading Agent SDK");
   const sdk = await loadAgentSdk();
   setStage("creating SDK client and spawner");
@@ -184,9 +185,9 @@ export async function createSdkSpawnerHandle(
       verifyPersistedRuns: backendMode === "api",
       localModelCatalog: backendMode === "local",
       parentModel: parent.handle,
-      ...(isRecord(parentModelSettings) ? { parentModelSettings } : {}),
-      ...(parentContextWindowLimit !== undefined
-        ? { parentContextWindowLimit }
+      ...(parentModelSettings ? { parentModelSettings } : {}),
+      ...(contextWindowLimit !== undefined
+        ? { parentContextWindowLimit: contextWindowLimit }
         : {}),
     });
   } catch (error) {

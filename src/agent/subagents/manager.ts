@@ -71,6 +71,7 @@ import {
 import {
   getCurrentBillingTier,
   getPrimaryAgentModelHandle,
+  type ParentModelLimits,
   resolveSubagentModel,
 } from "./subagent-model";
 import { spawnSubagentProcess } from "./subagent-process";
@@ -258,6 +259,7 @@ async function executeSubagent(
   environment?: string,
   actingUserIdOverride?: string | null,
   parentAgentName?: string | null,
+  parentModelLimits?: ParentModelLimits,
   parentConversationId?: string,
   clientMessageId?: string,
   cloudOptions?: AgentSandboxOptions,
@@ -355,6 +357,10 @@ async function executeSubagent(
       parentAgentId,
       subagentType: type,
       parentConversationId,
+      parentModelLimits:
+        existingAgentId || existingConversationId
+          ? undefined
+          : parentModelLimits,
       launchProfile: effectiveLaunchProfile,
       sandbox: effectiveSandbox,
       inheritedPrimaryRoot,
@@ -612,6 +618,7 @@ async function executeSubagent(
             environment,
             actingUserIdOverride,
             parentAgentName,
+            parentModelLimits,
             parentConversationId,
             clientMessageId,
             cloudOptions,
@@ -645,6 +652,7 @@ async function executeSubagent(
           environment,
           actingUserIdOverride,
           parentAgentName,
+          parentModelLimits,
           parentConversationId,
           clientMessageId,
           cloudOptions,
@@ -756,6 +764,7 @@ async function executeSubagent(
           environment,
           actingUserIdOverride,
           parentAgentName,
+          parentModelLimits,
           parentConversationId,
           clientMessageId,
           cloudOptions,
@@ -839,6 +848,7 @@ async function spawnSubagentInContext(
   const {
     handle: parentModelHandle,
     agent: parentAgent,
+    modelLimits: parentModelLimits,
     reasoningEffort: parentEffort,
   } = await getPrimaryAgentModelHandle({
     agentId: resolvedParentAgentId,
@@ -943,6 +953,7 @@ async function spawnSubagentInContext(
     environment,
     launchActingUserId,
     parentAgent?.name,
+    parentModelLimits,
     resolvedParentConversationId,
     clientMessageId,
     cloudOptions,

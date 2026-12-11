@@ -107,7 +107,9 @@ export type ConversationListBody = ConversationListParams[0];
 export type ConversationCreateParams = Parameters<
   APIClient["conversations"]["create"]
 >;
-export type ConversationCreateBody = ConversationCreateParams[0];
+export type ConversationCreateBody = ConversationCreateParams[0] & {
+  context_window_limit?: number | null;
+};
 export type ConversationCreateOptions = ConversationCreateParams[1];
 
 export type ConversationUpdateParams = Parameters<

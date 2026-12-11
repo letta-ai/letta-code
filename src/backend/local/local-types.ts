@@ -26,6 +26,7 @@ export type StoredConversation = Conversation & {
   id: string;
   agent_id: string;
   in_context_message_ids: string[];
+  context_window_limit?: number | null;
   hidden?: boolean;
   tags?: string[];
   system?: string;

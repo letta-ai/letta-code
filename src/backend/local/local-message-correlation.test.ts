@@ -436,11 +436,15 @@ describe("local transcript residency", () => {
       storageDir,
       residentMessageTailLimit: 3,
     });
+    const source = store.createConversation({
+      agent_id: agentId,
+      context_window_limit: 61_000,
+    });
     for (let turn = 0; turn < 4; turn += 1) {
-      appendTurn(store, agentId, `turn-${turn}`);
+      appendTurn(store, agentId, `turn-${turn}`, source.id);
     }
 
-    const forked = store.forkConversation("default", { agentId });
+    const forked = store.forkConversation(source.id);
     expect(store.listLocalMessages(forked.id, agentId)).toHaveLength(8);
 
     appendTurn(store, agentId, "after-fork", forked.id);
@@ -449,6 +453,9 @@ describe("local transcript residency", () => {
     const reloaded = new LocalStore(agentId, {
       storageDir,
       residentMessageTailLimit: 3,
+    });
+    expect(reloaded.retrieveConversation(forked.id)).toMatchObject({
+      context_window_limit: 61_000,
     });
     expect(reloaded.listLocalMessages(forked.id, agentId)).toHaveLength(10);
   });

@@ -2,7 +2,7 @@ import { getAvailableModelHandles } from "@/agent/available-models";
 import { getCurrentAgentId } from "@/agent/context";
 import { getDefaultModelForTier, resolveModel } from "@/agent/model";
 import { resolveCatalogModel } from "@/agent/model-catalog";
-import { type BackendMode, getBackend } from "@/backend";
+import { type Backend, type BackendMode, getBackend } from "@/backend";
 import { getBillingTier } from "@/backend/api/metadata";
 
 import { isRecord } from "@/utils/type-guards";
@@ -47,49 +47,109 @@ export function getModelHandleFromAgent(agent: {
   return directModel || model || null;
 }
 
+export interface ParentModelLimits {
+  model: string;
+  contextWindowLimit?: number;
+  maxOutputTokens?: number;
+}
+
+export const SUBAGENT_MODEL_LIMITS_ENV = "LETTA_SUBAGENT_MODEL_LIMITS";
+
+function tokenLimit(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0
+    ? value
+    : undefined;
+}
+
+export function subagentModelLimitsFromEnv(
+  model: string,
+  env = process.env,
+): Omit<ParentModelLimits, "model"> {
+  const raw = env[SUBAGENT_MODEL_LIMITS_ENV];
+  if (!raw || env.LETTA_CODE_AGENT_ROLE !== "subagent") return {};
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (isRecord(value) && value.model === model) {
+      return {
+        contextWindowLimit: tokenLimit(value.contextWindowLimit),
+        maxOutputTokens: tokenLimit(value.maxOutputTokens),
+      };
+    }
+  } catch {}
+  return {};
+}
+
+function readModelLimits(entity: unknown, local: boolean) {
+  const record = isRecord(entity) ? entity : {};
+  const settings = isRecord(record.model_settings)
+    ? record.model_settings
+    : undefined;
+  const config = isRecord(record.llm_config) ? record.llm_config : {};
+  return {
+    settings,
+    contextWindowLimit:
+      tokenLimit(record.context_window_limit) ??
+      tokenLimit(settings?.context_window_limit) ??
+      tokenLimit(config.context_window),
+    maxOutputTokens:
+      tokenLimit(settings?.[local ? "max_tokens" : "max_output_tokens"]) ??
+      tokenLimit(config.max_tokens),
+  };
+}
+
 export async function getPrimaryAgentModelHandle(
   scope: { agentId?: string | null; conversationId?: string | null } = {},
 ): Promise<{
   handle: string | null;
   reasoningEffort?: string;
-  conversation?: Record<string, unknown>;
-  agent: {
-    model?: string | null;
-    name?: string | null;
-    context_window_limit?: number | null;
-    model_settings?: { provider_type?: unknown } | null;
-    llm_config?: { model_endpoint_type?: string | null; model?: string | null };
-  } | null;
+  agent: Awaited<ReturnType<Backend["retrieveAgent"]>> | null;
+  modelLimits?: ParentModelLimits;
+  modelSettings?: Record<string, unknown>;
 }> {
   try {
+    const backend = getBackend();
     const agentId = scope.agentId ?? getCurrentAgentId();
-    const agent = await getBackend().retrieveAgent(agentId);
+    const agent = await backend.retrieveAgent(agentId);
     const conversationId = scope.conversationId;
-    if (conversationId && conversationId !== "default") {
-      try {
-        const conversation = await getBackend().retrieveConversation(
-          conversationId,
-          {
-            query: { include_context_message_ids: false },
-          },
-        );
-        const conversationHandle = getModelHandleFromAgent(conversation);
-        if (conversationHandle) {
-          return {
-            handle: conversationHandle,
-            agent,
-            conversation: conversation as unknown as Record<string, unknown>,
-            reasoningEffort:
-              readSubagentReasoningEffort(conversation) ??
-              readSubagentReasoningEffort(agent),
-          };
-        }
-      } catch {}
-    }
+    const conversation =
+      conversationId && conversationId !== "default"
+        ? await backend
+            .retrieveConversation(conversationId, {
+              query: { include_context_message_ids: false },
+            })
+            .catch(() => undefined)
+        : undefined;
+    const agentModel = getModelHandleFromAgent(agent);
+    const conversationModel =
+      conversation && getModelHandleFromAgent(conversation);
+    const agentHandle = agentModel && (resolveModel(agentModel) ?? agentModel);
+    const handle = conversationModel
+      ? (resolveModel(conversationModel) ?? conversationModel)
+      : agentHandle;
+    const local = backend.capabilities.localModelCatalog;
+    const conversationLimits = readModelLimits(conversation, local);
+    const agentLimits = readModelLimits(
+      handle === agentHandle ? agent : undefined,
+      local,
+    );
     return {
-      handle: getModelHandleFromAgent(agent),
+      handle,
       agent,
-      reasoningEffort: readSubagentReasoningEffort(agent),
+      modelLimits: handle
+        ? {
+            model: handle,
+            contextWindowLimit:
+              conversationLimits.contextWindowLimit ??
+              agentLimits.contextWindowLimit,
+            maxOutputTokens:
+              conversationLimits.maxOutputTokens ?? agentLimits.maxOutputTokens,
+          }
+        : undefined,
+      modelSettings: conversationLimits.settings ?? agentLimits.settings,
+      reasoningEffort:
+        (conversationModel
+          ? readSubagentReasoningEffort(conversation)
+          : undefined) ?? readSubagentReasoningEffort(agent),
     };
   } catch {
     return { handle: null, agent: null };
