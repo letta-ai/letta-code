@@ -14,7 +14,7 @@
     },
     "prompt": {
       "type": "string",
-      "description": "Specify the task to complete. Provide context from your memory, and specify any required paths, links, and IDs to read."
+      "description": "Specify the task to complete. When forked (the default), include only what cannot be inferred from this conversation, such as paths, links, and IDs to read, context from your memory, or what done looks like. Set `fork_context` to false for a standalone brief."
     },
     "harness": {
       "type": "string",
@@ -26,7 +26,7 @@
         "opencode",
         "antigravity"
       ],
-      "description": "Choose a listed coding CLI installed on the selected computer."
+      "description": "Choose a listed harness installed on the selected computer."
     },
     "fork_context": {
       "type": "boolean",
