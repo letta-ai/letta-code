@@ -319,9 +319,11 @@ export function recordListenerWork(
   const sameRecoveryLineage =
     previous?.recoveryClaimCompletion !== undefined &&
     recoveryLineageId === previous.recoveryClaimCompletion.lineageId;
+  const routingContexts = runtime.turnLifecycle.currentLease?.routingContexts;
+  const turnUpdate = routingContexts ? { ...update, routingContexts } : update;
   const inheritedCompletion = inheritRecoveryCompletion(
     previous,
-    update,
+    turnUpdate,
     sameRecoveryLineage,
   );
   const consumesInheritedTeleport =
@@ -347,13 +349,14 @@ export function recordListenerWork(
     actingUserId: previous?.actingUserId,
     recoveryClaimCompletion: inheritedCompletion,
     durableInputIdentities: previous?.durableInputIdentities,
+    routingContexts: previous?.routingContexts,
     terminalConsumerIds: previous?.terminalConsumerIds,
     teleport: consumesInheritedTeleport ? undefined : previous?.teleport,
     workingDirectory:
       runtime.activeWorkingDirectory ??
       previous?.workingDirectory ??
       process.cwd(),
-    ...update,
+    ...turnUpdate,
   };
   try {
     const independentRecoveryWrite =
@@ -364,7 +367,7 @@ export function recordListenerWork(
           agentId: record.agentId,
           conversationId: record.conversationId,
           lineageId: recoveryLineageId as string,
-          update,
+          update: turnUpdate,
           expectedSidecarRevision: expectedRevision ?? undefined,
         })
       : store.write(

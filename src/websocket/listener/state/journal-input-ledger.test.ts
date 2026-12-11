@@ -363,7 +363,12 @@ test("verified import and reverse export retain opaque routing, expiry, generati
     agentId: "agent",
     conversationId: "s0",
     messages: [{ role: "user" as const, content: "text" }],
-    routingContexts: [{ key: "opaque", nested: { v: [1, 2] } }],
+    routingContexts: [
+      {
+        client_message_id: "opaque",
+        routing_context: { nested: { v: [1, 2] } },
+      },
+    ],
     terminalConsumerIds: ["c"],
   };
   row.queuedInput = {

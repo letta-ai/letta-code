@@ -75,6 +75,7 @@ export function planTurnInput(
           ? {
               durableInputIdentities: owner.durableInputIdentities,
               terminalConsumerIds: owner.terminalConsumerIds,
+              routingContexts: owner.routingContexts,
               mcpOriginatorIds: owner.mcpOriginatorIds,
               actingUserId: owner.actingUserId,
             }
@@ -82,6 +83,10 @@ export function planTurnInput(
       },
       mcpOriginatorIds: mcpOriginatorIds.length ? mcpOriginatorIds : undefined,
       durableInputIdentities: [...ids.values()],
+      routingContexts: [
+        ...(owner?.routingContexts ?? []),
+        ...inputs.flatMap((input) => input.routingContexts ?? []),
+      ],
       terminalConsumerIds: [
         ...new Set([
           ...(owner?.terminalConsumerIds ?? []),

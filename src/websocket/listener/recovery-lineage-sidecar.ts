@@ -36,6 +36,7 @@ export interface RecoveryLineageSidecar {
   actingUserId?: string;
   durableInputIdentities?: InputIdentity[];
   terminalConsumerIds?: string[];
+  routingContexts?: InterruptedTurnRecord["routingContexts"];
   teleport?: InterruptedTurnRecord["teleport"];
   pendingAuthorityRevision?: string;
   retiredInterruptedRevision?: string;

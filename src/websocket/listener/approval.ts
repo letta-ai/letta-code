@@ -409,6 +409,10 @@ export function requestApprovalOverWS(
   ) {
     connectionIds.add(runtime.listener.connectionId ?? "legacy");
   }
+  controlRequest = {
+    ...controlRequest,
+    routing_contexts: [...turnLease.routingContexts],
+  };
   const abortSignal = nestedSignal
     ? AbortSignal.any([nestedSignal, turnLease.signal])
     : turnLease.signal;

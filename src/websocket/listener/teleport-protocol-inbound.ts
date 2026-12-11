@@ -4,6 +4,7 @@ import type {
   TeleportProtocolCommand,
 } from "@/types/teleport-protocol";
 import { isTerminalConsumerId } from "@/types/turn-finished-protocol";
+import { getInputRuntimeStateError } from "./input-tool-selection";
 import { isObjectRecord, isRuntimeScope } from "./protocol-validation";
 
 function isOptionalStringOrNull(value: unknown): boolean {
@@ -71,6 +72,18 @@ export function isTeleportContinuation(value: unknown): boolean {
   ) {
     return false;
   }
+  if (
+    getInputRuntimeStateError(value) ||
+    (value.routing_contexts !== undefined &&
+      (!Array.isArray(value.routing_contexts) ||
+        !value.routing_contexts.every(
+          (entry) =>
+            isObjectRecord(entry) &&
+            typeof entry.client_message_id === "string" &&
+            isObjectRecord(entry.routing_context),
+        )))
+  )
+    return false;
   return value.approvals.every((approval) => {
     if (
       !isObjectRecord(approval) ||

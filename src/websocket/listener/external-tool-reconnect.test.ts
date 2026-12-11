@@ -74,6 +74,7 @@ function createSocket(runtime: ListenerRuntime, respond: boolean): FakeSocket {
 async function connect(
   runtime: ListenerRuntime,
   socket: FakeSocket,
+  register = true,
 ): Promise<void> {
   openListenerConnection({
     runtime,
@@ -88,6 +89,7 @@ async function connect(
     async () => {},
     { startHeartbeat: false, startCronScheduler: false },
   );
+  if (!register) return;
   registerRuntimeExternalTools(runtime, CONNECTION_ID, RUNTIME_SCOPE, [
     {
       tools: [
@@ -157,14 +159,29 @@ describe("external tool calls across a websocket reconnect", () => {
 
   test("resends a request lost to a socket close once the new socket is ready", async () => {
     const first = createSocket(runtime, false);
-    await connect(runtime, first);
+    await connect(runtime, first, false);
 
+    const contexts = [
+      { client_message_id: "first", routing_context: { sender: "one" } },
+    ];
+    runtime.conversationRuntimes
+      .values()
+      .next()
+      .value?.turnLifecycle.currentLease?.routingContexts.push(...contexts);
+    registerRuntimeExternalTools(
+      runtime,
+      CONNECTION_ID,
+      RUNTIME_SCOPE,
+      [{ tools: [{ name: "reply", description: "Reply", parameters: {} }] }],
+      undefined,
+      "hash",
+    );
     const call = callReply("call-reply");
     await waitFor(() => first.sent.length === 1);
     dropSocket(runtime, first);
 
     const second = createSocket(runtime, true);
-    await connect(runtime, second);
+    await connect(runtime, second, false);
     const result = await call;
 
     expect(result.status).toBe("success");
@@ -176,6 +193,12 @@ describe("external tool calls across a websocket reconnect", () => {
       throw new Error("Missing external tool request");
     expect(replayed.event_seq).toBeGreaterThan(original.event_seq);
     expect(replayed).toEqual({ ...original, event_seq: replayed.event_seq });
+    expect(second.sent[0]).toMatchObject({
+      runtime: RUNTIME_SCOPE,
+      routing_contexts: contexts,
+    });
+    expect((await callReply("after-reconnect")).status).toBe("success");
+    expect(second.sent[1]?.routing_contexts).toEqual(contexts);
     expect(runtime.pendingExternalToolCalls.size).toBe(0);
   });
 

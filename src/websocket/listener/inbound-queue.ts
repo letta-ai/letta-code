@@ -62,6 +62,9 @@ export function enqueueInboundUserMessage(
         `cm-submit-${crypto.randomUUID()}`,
       agentId: incoming.agentId,
       conversationId: incoming.conversationId || "default",
+      ...(incoming.routingContext && {
+        routingContext: incoming.routingContext,
+      }),
       ...(incoming.noCoalesce ? { noCoalesce: true } : {}),
       actingUserId,
     } as Parameters<typeof runtime.queueRuntime.enqueue>[0],

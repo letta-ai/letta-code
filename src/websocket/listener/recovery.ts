@@ -312,6 +312,7 @@ async function runRecoveredApprovalContinuation(
   }
   recoveryLease = runtime.turnLifecycle.begin({
     origin: "approval_recovery",
+    routingContexts: recovered.routingContexts,
     workingDirectory,
     initialStatus: "EXECUTING_CLIENT_SIDE_TOOL",
   });
@@ -663,6 +664,7 @@ async function executeRecoveredApprovalContinuation(params: {
             effectInputIdentities: [
               ...(recovered.durableInputIdentities ?? []),
             ],
+            effectRoutingContexts: [...recoveryLease.routingContexts],
             effectTerminalConsumerIds: [
               ...(recovered.terminalConsumerIds ?? []),
             ],

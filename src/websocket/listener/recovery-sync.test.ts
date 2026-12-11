@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   STALE_APPROVAL_RECOVERY_DENIAL_REASON,
@@ -10,6 +12,10 @@ import {
   openListenerConnection,
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import {
+  createInterruptedTurnStore,
+  recordListenerWork,
+} from "./interrupted-turn-record";
 import { createRuntime } from "./lifecycle";
 import { recoverApprovalStateForSync } from "./recovery-sync";
 import { getPendingControlRequests } from "./runtime";
@@ -379,6 +385,53 @@ describe("recoverApprovalStateForSync restart recovery", () => {
       })),
     );
     expect(getPendingControlRequests(runtime.listener, scope)).toHaveLength(0);
+  });
+
+  test("routing contexts from an interrupted turn lease survive a restart into recovery", async () => {
+    const directory = mkdtempSync(join(tmpdir(), "listener-routing-restart-"));
+    const routingContexts = [
+      { client_message_id: "cm-1", routing_context: { thread: "t-1" } },
+      { client_message_id: "cm-2", routing_context: { thread: "t-2" } },
+    ];
+    try {
+      const crashed = createRuntime();
+      crashed.connectionId = "conn-crashed";
+      const before = getOrCreateScopedRuntime(crashed, "agent-1", "conv-1");
+      before.turnLifecycle.begin({
+        origin: "message",
+        workingDirectory: "/project",
+        routingContexts,
+      });
+      recordListenerWork(
+        before,
+        { runId: "run-1", toolCallIds: [bashApproval.toolCallId] },
+        "before_tool_execution",
+        undefined,
+        undefined,
+        createInterruptedTurnStore(directory),
+      );
+
+      const restarted = createInterruptedTurnStore(directory);
+      const after = createScopedRuntime();
+      await recoverApprovalStateForSync(
+        after,
+        scope,
+        {
+          ...createDeps([bashApproval]),
+          readInterruptedTurn: () => restarted.read("agent-1", "conv-1"),
+        },
+        { resumeInterruptedTurn: true },
+      );
+
+      expect(restarted.read("agent-1", "conv-1")?.routingContexts).toEqual(
+        routingContexts,
+      );
+      expect(after.recoveredApprovalState?.routingContexts).toEqual(
+        routingContexts,
+      );
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
   });
 
   test("sync wiring replays only explicitly unstarted approvals", () => {

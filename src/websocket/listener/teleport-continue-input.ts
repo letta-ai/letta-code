@@ -4,6 +4,7 @@ import {
   waitForOutput,
 } from "@/websocket/listener/state/input-output";
 import { getOrCreateProcessTransport } from "./connection";
+import { getConversationWorkingDirectory } from "./cwd";
 import {
   commitAdmittedInput,
   type commitInputDisposition,
@@ -13,6 +14,7 @@ import {
 } from "./input-disposition";
 import { hasLiveAcceptedInputOwnerWithOriginatorRetirement } from "./input-disposition-ownership";
 import { rollbackInputDisposition } from "./input-disposition-rollback";
+import { restoreInputRuntimeState } from "./input-runtime-state";
 import { withDirectInputHandoff } from "./queued-input-handoff";
 import {
   buildTeleportContinuationMessages,
@@ -20,7 +22,9 @@ import {
   clearPriorReadyTeleports,
   isInboundTeleportExpected,
 } from "./teleport";
+import type { ListenerTransport } from "./transport";
 import type { handleIncomingMessage } from "./turn";
+import { finishListenerTurn } from "./turn-terminal";
 import type {
   ConversationRuntime,
   ListenerConnectionId,
@@ -37,9 +41,9 @@ export type AcknowledgeInput = (
   disposition?: "started" | "queued",
   deliveryHandling?: "create" | "refresh",
   mayRecreateOwner?: () => boolean,
-) => void;
+) => unknown;
 
-export function admitTeleportContinueInput(params: {
+export async function admitTeleportContinueInput(params: {
   listener: ListenerRuntime;
   scopedRuntime: ConversationRuntime;
   connectionId: ListenerConnectionId;
@@ -54,8 +58,10 @@ export function admitTeleportContinueInput(params: {
     task: () => Promise<void>,
   ) => void;
   processIncomingMessage: typeof handleIncomingMessage;
+  socket?: ListenerTransport;
+  connectionIsCurrent?: () => boolean;
   commitDisposition?: typeof commitInputDisposition;
-}): void | Promise<void> {
+}): Promise<void> {
   const {
     listener,
     scopedRuntime,
@@ -65,7 +71,24 @@ export function admitTeleportContinueInput(params: {
     payload,
     acknowledgeInput,
   } = params;
+  const connection = listener.connections.get(connectionId);
+  const expectedId = scopedRuntime.expectedTeleportId;
+  const busyOnArrival = scopedRuntime.turnLifecycle.kind !== "idle";
+  const connectionIsCurrent = () =>
+    (params.connectionIsCurrent?.() ?? true) &&
+    !listener.intentionallyClosed &&
+    listener.conversationRuntimes.get(scopedRuntime.key) === scopedRuntime &&
+    (!params.socket || connection?.writer === params.socket) &&
+    (!connection ||
+      (listener.connections.get(connectionId) === connection &&
+        !connection.cancellation.signal.aborted));
+  while (scopedRuntime.applyingInputSettings)
+    await scopedRuntime.applyingInputSettings.catch(() => {});
   const teleportId = payload.teleport_id;
+  if (!connectionIsCurrent()) {
+    acknowledgeInput(false, "Teleport continuation is no longer current");
+    return;
+  }
   const superseded = (): boolean =>
     isInboundTeleportExpected(scopedRuntime) &&
     scopedRuntime.expectedTeleportId !== teleportId;
@@ -78,7 +101,7 @@ export function admitTeleportContinueInput(params: {
     teleportInputIdentity(teleportId),
   );
   if (admission.kind === "duplicate") {
-    return acknowledgeInput(
+    await acknowledgeInput(
       true,
       undefined,
       admission.disposition,
@@ -89,6 +112,7 @@ export function admitTeleportContinueInput(params: {
           teleportInputIdentity(teleportId),
         ),
     );
+    return;
   }
   if (admission.kind === "full") {
     acknowledgeInput(
@@ -100,7 +124,12 @@ export function admitTeleportContinueInput(params: {
   const reservation =
     admission.kind === "reserved" ? admission.reservation : undefined;
   try {
-    if (scopedRuntime.isProcessing) {
+    if (expectedId && expectedId !== scopedRuntime.expectedTeleportId) {
+      rollbackInputDisposition(scopedRuntime, reservation);
+      acknowledgeInput(false, "Expected teleport changed during admission");
+      return;
+    }
+    if (busyOnArrival || scopedRuntime.turnLifecycle.kind !== "idle") {
       rollbackInputDisposition(scopedRuntime, reservation);
       acknowledgeInput(false, "Destination runtime is already processing");
       return;
@@ -111,12 +140,19 @@ export function admitTeleportContinueInput(params: {
       conversationId,
       currentTeleportId: teleportId,
     });
+    const continuation = payload.continuation;
+    const restoresState = Boolean(
+      continuation?.runtime_settings || continuation?.external_tools,
+    );
     const identity = teleportInputIdentity(teleportId);
     const continuationInput = {
       type: "message" as const,
       connectionId,
       agentId,
       conversationId,
+      ...(continuation?.routing_contexts && {
+        routingContexts: continuation.routing_contexts,
+      }),
       clientPreferences: payload.client_preferences,
       ...(params.originatorSuperRunId
         ? { mcpOriginatorSuperRunId: params.originatorSuperRunId }
@@ -146,8 +182,12 @@ export function admitTeleportContinueInput(params: {
         );
         return;
       }
-      return afterInputCommit(listener, scopedRuntime.key, () => {
-        if (superseded()) {
+      return afterInputCommit(listener, scopedRuntime.key, async () => {
+        if (
+          (restoresState && !connectionIsCurrent()) ||
+          superseded() ||
+          scopedRuntime.turnLifecycle.kind !== "idle"
+        ) {
           if (!forgetQueuedInputDisposition(scopedRuntime, identity))
             throw new Error("Superseded teleport input could not be withdrawn");
           return afterInputCommit(listener, scopedRuntime.key, () =>
@@ -155,6 +195,64 @@ export function admitTeleportContinueInput(params: {
           );
         }
         clearExpectedInboundTeleport(scopedRuntime);
+        const transport =
+          params.socket ?? getOrCreateProcessTransport(listener);
+        const lease =
+          restoresState && continuation
+            ? scopedRuntime.turnLifecycle.begin({
+                origin: "message",
+                workingDirectory: getConversationWorkingDirectory(
+                  listener,
+                  agentId,
+                  conversationId,
+                ),
+                routingContexts: continuation.routing_contexts,
+              })
+            : undefined;
+        if (lease && continuation) {
+          scopedRuntime.activeConnectionId = connectionId;
+          const assertTurnOwner = () => {
+            if (
+              !connectionIsCurrent() ||
+              !scopedRuntime.turnLifecycle.isCurrent(lease) ||
+              lease.signal.aborted
+            )
+              throw new Error("Teleport continuation lost its turn owner");
+          };
+          try {
+            const applying = restoreInputRuntimeState(
+              scopedRuntime,
+              connectionId,
+              transport,
+              continuation,
+              assertTurnOwner,
+              true,
+            );
+            if (applying) await applying;
+            assertTurnOwner();
+            scopedRuntime.turnLifecycle.setWorkingDirectory(
+              lease,
+              getConversationWorkingDirectory(
+                listener,
+                agentId,
+                conversationId,
+              ),
+            );
+          } catch (error) {
+            await acknowledgeInput(true, undefined, "started", "refresh");
+            finishListenerTurn(scopedRuntime, lease, {
+              agentId,
+              conversationId,
+              socket: transport,
+              turnId: lease.id,
+              stopReason: lease.signal.aborted ? "cancelled" : "error",
+              error: error instanceof Error ? error.message : String(error),
+              durableInputIdentities: [identity],
+              terminalConsumerIds: continuationInput.terminalConsumerIds,
+            });
+            return;
+          }
+        }
         const ack = waitForOutput(
           acknowledgeInput(true, undefined, "started", "refresh"),
         );
@@ -167,6 +265,8 @@ export function admitTeleportContinueInput(params: {
             scopedRuntime,
             params.onStatusChange,
             connectionId,
+            undefined,
+            lease,
           );
         });
         return ack;

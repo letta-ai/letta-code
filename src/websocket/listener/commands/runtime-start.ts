@@ -21,6 +21,7 @@ import { detectSandboxBackend } from "@/sandbox/availability";
 import { canonicalizeRoot } from "@/sandbox/spec";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
+import type { InputRuntimeSettings } from "@/types/input-create-message";
 import type { RuntimeScope, RuntimeStartCommand } from "@/types/protocol_v2";
 import {
   getOrCreateProcessTransport,
@@ -54,6 +55,13 @@ import type {
   RunDetachedListenerTask,
   SafeSocketSend,
 } from "./types";
+
+type RuntimeSettingsContext = {
+  assertTurnOwner?: () => void;
+  ownsActiveTurn?: boolean;
+  runtime: ListenerRuntime;
+  socket: import("@/websocket/listener/transport").ListenerTransport;
+};
 
 type RuntimeStartScope = RuntimeScope<string | null>;
 
@@ -329,7 +337,7 @@ function removeMatchingSourcePrefix(
 }
 
 async function applyRuntimeStartConversationSourceTags(
-  parsed: RuntimeStartCommand,
+  parsed: InputRuntimeSettings,
   conversation: Conversation,
 ): Promise<Conversation> {
   const sourceTags = parsed.conversation_source_tags;
@@ -357,15 +365,16 @@ async function applyRuntimeStartConversationSourceTags(
 }
 
 async function applyRuntimeStartState(
-  parsed: RuntimeStartCommand,
-  context: RuntimeStartCommandContext,
+  parsed: InputRuntimeSettings,
+  context: RuntimeSettingsContext,
   scope: RuntimeStartScope,
   scopedRuntime: ConversationRuntime,
   workspaceSandbox: ConversationRuntime["workspaceSandbox"],
 ): Promise<void> {
   if (parsed.execution_settings !== undefined) {
     if (
-      (scopedRuntime.turnLifecycle.kind !== "idle" ||
+      ((scopedRuntime.turnLifecycle.kind !== "idle" &&
+        !context.ownsActiveTurn) ||
         scopedRuntime.queueRuntime.length > 0) &&
       JSON.stringify(scopedRuntime.executionSettings) !==
         JSON.stringify(parsed.execution_settings)
@@ -465,8 +474,47 @@ async function applyRuntimeStartState(
       emitStatus: false,
       statusRuntime: scopedRuntime,
       statusSocket: context.socket,
+      assertTurnOwner: context.assertTurnOwner,
     });
   }
+}
+
+export async function applyInputRuntimeSettings(
+  settings: InputRuntimeSettings,
+  context: RuntimeSettingsContext,
+  scope: RuntimeStartScope,
+  scopedRuntime: ConversationRuntime,
+): Promise<void> {
+  if (
+    settings.conversation_source_tags?.length &&
+    scope.conversation_id !== "default"
+  ) {
+    const conversation = await getBackend().retrieveConversation(
+      scope.conversation_id,
+    );
+    context.assertTurnOwner?.();
+    await applyRuntimeStartConversationSourceTags(settings, conversation);
+  }
+  context.assertTurnOwner?.();
+  const workspaceSandbox = settings.workspace_sandbox
+    ? resolveWorkspaceSandbox(
+        {
+          root: settings.workspace_sandbox.root,
+          isolationRoot: settings.workspace_sandbox.isolation_root,
+        },
+        { availability: await detectSandboxBackend() },
+      )
+    : scopedRuntime.workspaceSandbox;
+  context.assertTurnOwner?.();
+  await applyRuntimeStartState(
+    settings,
+    context,
+    scope,
+    scopedRuntime,
+    workspaceSandbox,
+  );
+  context.assertTurnOwner?.();
+  scopedRuntime.inputRuntimeSettings = settings;
 }
 
 export async function handleRuntimeStartCommand(
@@ -554,6 +602,7 @@ export async function handleRuntimeStartCommand(
       runtimeScope.agent_id,
       runtimeScope.conversation_id,
     );
+    scopedRuntime.inputRuntimeSettings = undefined;
     await applyRuntimeStartState(
       parsed,
       context,

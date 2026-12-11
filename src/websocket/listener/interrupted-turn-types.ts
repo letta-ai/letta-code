@@ -9,6 +9,7 @@ export interface PendingTurnSend {
   predecessor?: {
     durableInputIdentities?: InputIdentity[];
     terminalConsumerIds?: string[];
+    routingContexts?: InterruptedTurnRecord["routingContexts"];
     mcpOriginatorIds?: string[];
     actingUserId?: string;
   };
@@ -48,6 +49,7 @@ export interface InterruptedTurnRecord {
     effectResults?: ApprovalResult[];
     effectUnstartedToolCallIds?: string[];
     effectTerminalConsumerIds?: string[];
+    effectRoutingContexts?: InterruptedTurnRecord["routingContexts"];
     effectTeleport?: InterruptedTurnRecord["teleport"];
     independentSuccessor?: boolean;
   };
@@ -65,5 +67,6 @@ export interface InterruptedTurnRecord {
   requestOtid: string;
   workingDirectory: string;
   durableInputIdentities?: InputIdentity[];
+  routingContexts?: import("@/types/external-tool-protocol").InputRoutingContext[];
   terminalConsumerIds?: string[];
 }

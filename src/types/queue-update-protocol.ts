@@ -3,6 +3,7 @@ import type { ConversationRuntimeScope } from "./runtime-scope";
 
 export interface QueueRemovalTransition {
   client_message_id: string;
+  routing_context?: Record<string, unknown>;
   disposition: "dequeued" | "cancelled";
   source?: QueueItemSource;
 }

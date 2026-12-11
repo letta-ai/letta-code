@@ -6,7 +6,11 @@ import {
   settleTurnOutput,
 } from "@/test-utils/listener-journal";
 import { TestDirectory } from "@/test-utils/test-fs";
-import { finishListenerTurn } from "@/websocket/listener/turn-terminal";
+import type { TeleportContinuation } from "@/types/teleport-protocol";
+import {
+  requestApprovalOverWS,
+  resolvePendingApprovalResolver,
+} from "./approval";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -17,12 +21,18 @@ import {
   promotePreparedInputTerminals,
 } from "./conversation-runtime";
 import {
+  getInputExternalTools,
+  registerRuntimeExternalTools,
+  rejectPendingExternalToolCalls,
+} from "./external-tools";
+import {
   commitInputDisposition,
   createAcceptedInputDispositionLedger,
   ordinaryInputIdentity,
   reserveInputDisposition,
 } from "./input-disposition";
 import { attachTerminalConsumerToLiveAcceptedInput } from "./input-disposition-ownership";
+import { routeInputFrame } from "./input-frame-router";
 import {
   loadPreparedInputTerminals,
   prepareInputTerminal,
@@ -32,6 +42,8 @@ import {
   recordListenerWork,
 } from "./interrupted-turn-record";
 import { createRuntime } from "./lifecycle";
+import { parseServerMessage } from "./protocol-inbound";
+import { setActiveRuntime } from "./runtime";
 import {
   claimPendingTeleportAtBoundary,
   finalizeClaimedTeleport,
@@ -46,6 +58,7 @@ import {
   createTurnFinishedStore,
   replayPendingTurnFinishedToConnection,
 } from "./turn-finished-replay";
+import { finishListenerTurn } from "./turn-terminal";
 import type { IncomingMessage, StartListenerOptions } from "./types";
 
 const AGENT_ID = "agent-1";
@@ -85,6 +98,7 @@ function yieldSourceTurnToTeleport(
   lateDuplicate = false,
   durableListener = true,
   forceTerminalStoreFailure = false,
+  state?: Omit<TeleportContinuation, "approvals">,
 ) {
   const listener = createRuntime();
   if (!durableListener)
@@ -106,7 +120,18 @@ function yieldSourceTurnToTeleport(
     conversation_id: CONVERSATION_ID,
   });
   markListenerConnectionInitialized(listener, "source");
+  if (state?.external_tools)
+    registerRuntimeExternalTools(
+      listener,
+      "source",
+      { agent_id: AGENT_ID, conversation_id: CONVERSATION_ID },
+      [{ tools: state.external_tools.tools }],
+      undefined,
+      state.external_tools.hash,
+    );
+  runtime.inputRuntimeSettings = state?.runtime_settings;
   const lease = runtime.turnLifecycle.begin({
+    routingContexts: state?.routing_contexts,
     origin: "message",
     workingDirectory: process.cwd(),
   });
@@ -349,6 +374,141 @@ test("restart promotion keeps transferred consumers off the source terminal", as
       stop_reason: "cancelled",
     });
   });
+});
+
+test("a teleported batch restores its tools and settings and routes approvals and terminal on the destination", async () => {
+  const routing = ["first", "second"].map((id) => ({
+    client_message_id: id,
+    routing_context: { sender: id },
+  }));
+  const tools = {
+    hash: "v1",
+    tools: [{ name: "reply", description: "Reply", parameters: {} }],
+  };
+  const settings = { skill_sources: ["bundled"] as const };
+  let continuation: unknown;
+  await withTemporaryHome(async () => {
+    const { socket, listener } = yieldSourceTurnToTeleport(
+      false,
+      false,
+      true,
+      false,
+      {
+        routing_contexts: routing,
+        external_tools: tools,
+        runtime_settings: settings,
+      },
+    );
+    continuation = socket.sent.find(
+      (frame) => frame.type === "teleport_ready",
+    )?.continuation;
+    rejectPendingExternalToolCalls(listener, "source shut down");
+  });
+  const scope = { agent_id: AGENT_ID, conversation_id: CONVERSATION_ID };
+  const parsed = parseServerMessage(
+    Buffer.from(
+      JSON.stringify({
+        type: "input",
+        request_id: "resume",
+        runtime: scope,
+        payload: {
+          kind: "teleport_continue",
+          teleport_id: "teleport-1",
+          source: { device_id: "source", connection_name: "source" },
+          continuation,
+        },
+      }),
+    ),
+  );
+  if (parsed?.type !== "input") throw new Error("Invalid continuation");
+  const listener = createRuntime();
+  const runtime = getOrCreateScopedRuntime(listener, AGENT_ID, CONVERSATION_ID);
+  const socket = new MockSocket();
+  const transport = socket as unknown as WebSocket;
+  const tasks: Promise<void>[] = [];
+  setActiveRuntime(listener);
+  try {
+    openListenerConnection({
+      runtime: listener,
+      connectionId: "target",
+      writer: transport,
+      options: { ...makeOptions(), connectionId: "target" },
+    });
+    markListenerConnectionInitialized(listener, "target");
+    subscribeListenerConnection(listener, "target", scope);
+    await routeInputFrame({
+      runtime: listener,
+      socket: transport,
+      opts: makeOptions(),
+      connectionId: "target",
+      parsed,
+      frameBytes: 0,
+      getOrCreateScopedRuntime,
+      handleApprovalResponseInput: async () => false,
+      stampInboundUserMessageOtids: (input) => input,
+      processQueuedTurn: async () => {},
+      trackListenerError: () => {},
+      safeSocketSend: (_socket, frame) => {
+        expect(frame).toMatchObject({ type: "input_accepted", accepted: true });
+        expect(getInputExternalTools(listener, scope)).toEqual(tools);
+        expect(runtime.skillSources).toEqual(["bundled"]);
+        return true;
+      },
+      runDetachedListenerTask: (_name, task) => {
+        tasks.push(task());
+      },
+      processIncomingMessage: async (
+        _input,
+        _socket,
+        _runtime,
+        _status,
+        _connection,
+        _batch,
+        lease,
+      ) => {
+        if (!lease) throw new Error("Missing admitted teleport lease");
+        const approval = requestApprovalOverWS(
+          runtime,
+          transport,
+          lease,
+          "approve",
+          {
+            type: "control_request",
+            request_id: "approve",
+            request: {
+              subtype: "can_use_tool",
+              tool_name: "reply",
+              input: {},
+              tool_call_id: "call",
+              permission_suggestions: [],
+              blocked_path: null,
+            },
+          },
+        );
+        resolvePendingApprovalResolver(
+          runtime,
+          { request_id: "approve", decision: { behavior: "allow" } },
+          "target",
+        );
+        await approval;
+        finishListenerTurn(runtime, lease, {
+          socket: transport,
+          conversationId: CONVERSATION_ID,
+          turnId: "resumed",
+          stopReason: "end_turn",
+          forgetWork: () => {},
+        });
+      },
+    });
+    await Promise.all(tasks);
+    for (const type of ["control_request", "turn_finished"])
+      expect(socket.sent).toContainEqual(
+        expect.objectContaining({ type, routing_contexts: routing }),
+      );
+  } finally {
+    rejectPendingExternalToolCalls(listener, "test cleanup");
+    setActiveRuntime(null);
+  }
 });
 
 test("teleport readiness is fenced by durable source terminal commit", async () => {
