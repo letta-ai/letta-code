@@ -3,6 +3,7 @@ import type { AppServerClient } from "@/app-server-client";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import { launchRemoteExternalCodingAgent } from "./remote-external-coding-agent";
+import { formatOutdatedComputerError } from "./remote-external-startup-errors";
 
 const originalApiKey = process.env.LETTA_API_KEY;
 const originalBaseUrl = process.env.LETTA_BASE_URL;
@@ -349,5 +350,89 @@ test.each([200, 404])(
     expect(String(fetch.mock.calls[0]?.[0])).toBe(
       "https://api.example.test/v1/environments/sandbox-worker",
     );
+  },
+);
+
+test.each([
+  { version: "0.34.59", supported: false },
+  { version: "0.34.70", supported: false },
+  { version: undefined, supported: false },
+  { version: "0.34.71", supported: true },
+])(
+  "remote Antigravity listener compatibility (%j)",
+  async ({ version, supported }) => {
+    const trackError = spyOn(telemetry, "trackError").mockImplementation(
+      () => {},
+    );
+    spyOn(telemetry, "flush").mockResolvedValue(undefined);
+    const launchSubagent = mock(
+      async (_command: Parameters<AppServerClient["launchSubagent"]>[0]) => ({
+        success: true,
+        task_id: "remote-task",
+        output_file: "/remote/output",
+      }),
+    );
+    const client = {
+      onMessage: () => () => {},
+      onDisconnect: () => () => {},
+      close: () => {},
+      launchSubagent,
+    } as unknown as AppServerClient;
+    const connect = mock(async () => client);
+    const result = await launchRemoteExternalCodingAgent(
+      {
+        type: "antigravity",
+        computer: "worker",
+        prompt: "Fix the bug",
+        description: "Fix the bug",
+        parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+      },
+      {
+        resolveComputer: async () => ({
+          connectionId: "conn-worker",
+          environment: {
+            id: "env-worker",
+            deviceId: "device-worker",
+            connectionId: "conn-worker",
+            connectionName: "worker",
+            organizationId: "org-example",
+            podId: "pod-example",
+            connectedAt: 1,
+            lastHeartbeat: Date.now(),
+            lastSeenAt: 1,
+            firstSeenAt: 1,
+            metadata: {
+              launch_subagent_notify_caller: true,
+              ...(version === undefined ? {} : { lettaCodeVersion: version }),
+            },
+          },
+        }),
+        connect,
+        spawn: () => ({
+          taskId: "local-task",
+          outputFile: "/local/output",
+          subagentId: "local-subagent",
+        }),
+      },
+    );
+
+    if (supported) {
+      expect(result.success).toBe(true);
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(launchSubagent).toHaveBeenCalledTimes(1);
+      expect(launchSubagent.mock.calls[0]?.[0].args.harness).toBe(
+        "antigravity",
+      );
+      expect(trackError).not.toHaveBeenCalled();
+    } else {
+      expect(result).toEqual({
+        success: false,
+        error: formatOutdatedComputerError("antigravity", "worker"),
+      });
+      expect(connect).not.toHaveBeenCalled();
+      expect(trackError.mock.calls[0]?.[2]).toEqual(
+        expect.stringContaining('"stage":"outdated_computer"'),
+      );
+    }
   },
 );
