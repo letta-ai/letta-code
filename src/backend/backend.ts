@@ -20,6 +20,7 @@ import type {
   ForkConversationOptions,
   forkConversation as forkConversationRequest,
 } from "./api/conversations";
+import type { EphemeralConversationCreateBody } from "./api/ephemeral-conversations";
 import {
   type CloudReflectionConfig,
   retrieveCloudReflectionConfig,
@@ -266,15 +267,9 @@ export interface Backend {
     options?: ConversationCreateOptions,
   ): Promise<Awaited<ReturnType<APIClient["conversations"]["create"]>>>;
 
-  createEphemeralConversation?(body: {
-    model: string;
-    system: string;
-    model_settings?: Record<string, unknown>;
-    context_window_limit?: number | null;
-    parent_agent_id?: string | null;
-    name?: string;
-    is_subagent?: boolean;
-  }): Promise<Awaited<ReturnType<APIClient["conversations"]["create"]>>>;
+  createEphemeralConversation?(
+    body: EphemeralConversationCreateBody,
+  ): Promise<Awaited<ReturnType<APIClient["conversations"]["create"]>>>;
 
   deleteConversation?(
     conversationId: string,

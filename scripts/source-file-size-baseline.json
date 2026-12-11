@@ -1,6 +1,6 @@
 {
   "src/agent/memory-git.ts": 1308,
-  "src/backend/local/local-store.ts": 3163,
+  "src/backend/local/local-store.ts": 3158,
   "src/cli/app/AppCoordinator.tsx": 4702,
   "src/cli/app/AppView.tsx": 1653,
   "src/cli/app/use-approval-flow.ts": 1030,

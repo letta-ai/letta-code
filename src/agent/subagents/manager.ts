@@ -57,6 +57,10 @@ import {
   resolveEffectiveAgentId,
   shouldRunSubagentEphemerally,
 } from "./ephemeral-subagent";
+import {
+  buildDispatchPrompt,
+  createFreshWorkerConversation,
+} from "./fresh-worker-conversation";
 import { launchSameComputerListenerSubagent } from "./listener-subagent-launch";
 import { allocateSubagentName } from "./names";
 import { SUBAGENT_REASONING_EFFORT_ENV } from "./reasoning-effort";
@@ -349,6 +353,7 @@ async function executeSubagent(
       ),
       USER_CWD: subagentWorkingDirectory,
     };
+    const resuming = existingAgentId || existingConversationId;
     const childEnv = composeSubagentChildEnv({
       parentProcessEnv,
       listenerConnectionId: getRuntimeContext()?.connectionId,
@@ -357,10 +362,7 @@ async function executeSubagent(
       parentAgentId,
       subagentType: type,
       parentConversationId,
-      parentModelLimits:
-        existingAgentId || existingConversationId
-          ? undefined
-          : parentModelLimits,
+      parentModelLimits: resuming ? undefined : parentModelLimits,
       launchProfile: effectiveLaunchProfile,
       sandbox: effectiveSandbox,
       inheritedPrimaryRoot,
@@ -370,15 +372,12 @@ async function executeSubagent(
       actingUserId: actingUserIdOverride,
       transcriptPath,
       subagentId,
-      subagentSummary:
-        existingAgentId || existingConversationId
-          ? undefined
-          : getSubagents().find((agent) => agent.id === subagentId)
-              ?.description,
-      subagentName:
-        existingAgentId || existingConversationId
-          ? undefined
-          : allocateSubagentName(parentAgentName),
+      subagentSummary: resuming
+        ? undefined
+        : getSubagents().find((agent) => agent.id === subagentId)?.description,
+      subagentName: resuming
+        ? undefined
+        : allocateSubagentName(parentAgentName),
     });
 
     delete childEnv[RUNTIME_ALLOWED_TOOLS_ENV];
@@ -391,12 +390,16 @@ async function executeSubagent(
     }
     if (config.dispatchWorker) childEnv[DISPATCH_WORKER_ENV] = "1";
     else delete childEnv[DISPATCH_WORKER_ENV];
+    if (config.detachedWorker) {
+      delete childEnv.MEMORY_DIR;
+      delete childEnv.LETTA_MEMORY_DIR;
+    }
     delete childEnv[SUBAGENT_CLOUD_OPTIONS_ENV];
     if (cloudOptions)
       childEnv[SUBAGENT_CLOUD_OPTIONS_ENV] = JSON.stringify(cloudOptions);
 
     delete childEnv[SUBAGENT_REASONING_EFFORT_ENV];
-    if (reasoningEffort !== undefined)
+    if (reasoningEffort !== undefined && !config.detachedWorker)
       childEnv[SUBAGENT_REASONING_EFFORT_ENV] = reasoningEffort;
 
     delete childEnv[SUBAGENT_FILE_PATHS_ENV];
@@ -411,6 +414,7 @@ async function executeSubagent(
       sandbox: effectiveSandbox,
       ephemeral,
       fork: config.fork,
+      preparedDetached: config.detachedWorker,
       existingAgentId,
       existingConversationId,
       type,
@@ -593,6 +597,8 @@ async function executeSubagent(
       if (
         !isRetry &&
         !filePaths &&
+        !(config.dispatchWorker && !config.fork) &&
+        !config.detachedWorker &&
         (type !== "custom" || !existingConversationId) &&
         isProviderNotSupportedError(stderr)
       ) {
@@ -883,7 +889,31 @@ async function spawnSubagentInContext(
         subagentType: type,
         backendMode,
       });
-  let finalPrompt = prompt;
+  const effectiveReasoningEffort =
+    reasoningEffort === null && !isDeployingExisting
+      ? parentEffort
+      : (reasoningEffort ?? undefined);
+  const newDispatch =
+    config.dispatchWorker && !config.fork && !isDeployingExisting;
+  if (newDispatch || config.detachedWorker) {
+    const worker = await createFreshWorkerConversation(activeBackend, {
+      parentAgentId: resolvedParentAgentId,
+      dispatch: newDispatch,
+      dispatchAgentId: parentAgentId,
+      type,
+      model,
+      reasoningEffort: effectiveReasoningEffort,
+      parentModelLimits,
+      systemPromptOverride: effectiveSystemPromptOverride,
+      signal,
+      actingUserId: launchActingUserId,
+    });
+    existingConversationId = worker.conversationId;
+    if (worker.agentId) existingAgentId = worker.agentId;
+  }
+  let finalPrompt = newDispatch
+    ? buildDispatchPrompt(prompt, type, config.systemPrompt)
+    : prompt;
   if (
     (type !== "custom" || forkedContext) &&
     isDeployingExisting &&
@@ -911,12 +941,6 @@ async function spawnSubagentInContext(
     } catch {}
   }
 
-  const effectiveReasoningEffort =
-    reasoningEffort === null
-      ? !isDeployingExisting
-        ? parentEffort
-        : undefined
-      : reasoningEffort;
   if (
     !environment &&
     (forkedContext ||

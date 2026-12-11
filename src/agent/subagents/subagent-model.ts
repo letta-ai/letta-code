@@ -61,6 +61,17 @@ function tokenLimit(value: unknown): number | undefined {
     : undefined;
 }
 
+export function resolveSameModelLimits(
+  model: string,
+  limits: unknown,
+): Omit<ParentModelLimits, "model"> {
+  if (!isRecord(limits) || limits.model !== model) return {};
+  return {
+    contextWindowLimit: tokenLimit(limits.contextWindowLimit),
+    maxOutputTokens: tokenLimit(limits.maxOutputTokens),
+  };
+}
+
 export function subagentModelLimitsFromEnv(
   model: string,
   env = process.env,
@@ -68,13 +79,7 @@ export function subagentModelLimitsFromEnv(
   const raw = env[SUBAGENT_MODEL_LIMITS_ENV];
   if (!raw || env.LETTA_CODE_AGENT_ROLE !== "subagent") return {};
   try {
-    const value: unknown = JSON.parse(raw);
-    if (isRecord(value) && value.model === model) {
-      return {
-        contextWindowLimit: tokenLimit(value.contextWindowLimit),
-        maxOutputTokens: tokenLimit(value.maxOutputTokens),
-      };
-    }
+    return resolveSameModelLimits(model, JSON.parse(raw));
   } catch {}
   return {};
 }
