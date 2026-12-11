@@ -64,7 +64,7 @@ processing-pdfs/
 
 Every SKILL.md in Letta Code consists of:
 
-- **Frontmatter** (YAML): Contains `name` and `description` fields. These are the only fields that the Letta Code agent reads to determine when the skill gets used, thus it is very important to be clear and comprehensive in describing what the skill is, and when it should be used.
+- **Frontmatter** (YAML): Contains `name` and `description` fields. Describe clearly and comprehensively what the skill does and when it should be used in `description`.
 - **Body** (Markdown): Instructions and guidance for using the skill. Only loaded AFTER the skill triggers (if at all).
 
 #### Bundled Resources (optional)
@@ -114,8 +114,8 @@ The skill should only contain the information needed for an AI agent to do the j
 
 Skills use a three-level loading system to manage context efficiently:
 
-1. **Metadata (name + description)** - Always in context (~100 words)
-2. **SKILL.md body** - When skill triggers (<5k words)
+1. **Metadata (name + description)** - Always in context (~100 tokens)
+2. **SKILL.md body** - When skill triggers (<5k tokens recommended)
 3. **Bundled resources** - As needed by the Letta Code agent (Unlimited because scripts can be executed without reading into context window)
 
 #### Progressive Disclosure Patterns
@@ -334,7 +334,7 @@ Write instructions for using the skill and its bundled resources.
 
 Package the skill only when it needs to be distributed as a file, for example when sharing it with a user. Skills maintained in place, such as those under an agent's memory `skills/` directory, are used directly and need no packaging. Commit them instead, following [Commit memory changes](#commit-memory-changes).
 
-To package a skill into a distributable .skill file, run the packaging script. The packaging process automatically validates the skill first to ensure it meets all requirements:
+To package a skill into a distributable .skill file, run the packaging script. The packaging process runs basic frontmatter validation first:
 
 ```bash
 npx tsx <SKILL_DIR>/scripts/package-skill.ts <path/to/skill-folder>
@@ -350,14 +350,15 @@ The packaging script will:
 
 1. **Validate** the skill automatically, checking:
 
-   - YAML frontmatter format and required fields
-   - Skill naming conventions and directory structure
-   - Description completeness and quality
-   - File organization and resource references
+   - Frontmatter format and presence of `name` and `description` string fields
+   - Syntax and length of non-empty names
+   - Length and absence of angle brackets in non-empty descriptions
 
 2. **Package** the skill if validation passes, creating a .skill file named after the skill (e.g., `my-skill.skill`) that includes all files and maintains the proper directory structure for distribution. The .skill file is a zip file with a .skill extension.
 
 If validation fails, the script will report the errors and exit without creating a package. Fix any validation errors and run the packaging command again.
+
+Check non-empty names and descriptions, directory-name agreement, description quality, file organization, and resource references yourself. Passing validation does not guarantee these requirements are met.
 
 ### Step 6: Iterate
 
