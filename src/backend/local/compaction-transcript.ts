@@ -213,7 +213,8 @@ export function formatLocalMessagesForSummary(
         options.truncationChars ?? LOCAL_SUMMARY_TOOL_RETURN_TRUNCATION_CHARS,
     }),
   );
-  return options.maxChars
+  const boundedTranscript = options.maxChars
     ? middleTruncateText(transcript, options.maxChars)
     : transcript;
+  return boundedTranscript.replace(/(?![\t\n\r])\p{Cc}/gu, " ");
 }
