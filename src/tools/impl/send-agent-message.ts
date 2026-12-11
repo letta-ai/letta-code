@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { actingUserRequestOptions } from "@/agent/acting-user";
 import {
   resolveChildSubagent,
   trackChildSend,
@@ -29,6 +30,7 @@ import {
   getRuntimeExecutionEnv,
   type RuntimeExecutionSettings,
 } from "@/runtime-execution-settings";
+import { isExternalAgentHarnessOnly } from "@/tools/subagent-tool-policy";
 import { debugLog } from "@/utils/debug";
 import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
 import { readSubagentDepth } from "@/utils/subagent-depth-env";
@@ -387,10 +389,22 @@ export async function send_agent_message(
       args.agent_id || args.conversation_id
         ? undefined
         : resolveParentAddress(context?.executionSettings);
+    const agentId = parent?.agentId ?? args.agent_id;
+    const conversationId = parent?.conversationId ?? args.conversation_id;
+    const externalOnly = isExternalAgentHarnessOnly();
+    if (
+      externalOnly &&
+      agentId === sender.agentId &&
+      (!conversationId || conversationId === "default")
+    ) {
+      throw new Error(
+        "SendAgentMessage cannot start a new conversation of your own agent or send to its default conversation in external-only mode. Use Handoff with an external harness.",
+      );
+    }
     destination = await resolveAgentMessageDestination(
       {
-        agentId: parent?.agentId ?? args.agent_id,
-        conversationId: parent?.conversationId ?? args.conversation_id,
+        agentId,
+        conversationId,
         senderAgentId: sender.agentId,
         actingUserId,
         currentConversation: sender,
@@ -398,6 +412,23 @@ export async function send_agent_message(
       backend,
       signal,
     );
+    if (
+      externalOnly &&
+      computer &&
+      backend.capabilities.environmentRouting &&
+      conversationId &&
+      conversationId !== "default"
+    ) {
+      const target = await backend.retrieveConversation(conversationId, {
+        signal,
+        ...actingUserRequestOptions(actingUserId),
+      });
+      if (target.agent_id === sender.agentId) {
+        throw new Error(
+          "SendAgentMessage cannot select a computer for an existing conversation of your own agent in external-only mode. Omit computer to message the existing conversation, or use Handoff with an external harness to run work on another computer.",
+        );
+      }
+    }
     signal.throwIfAborted();
     if (!backend.capabilities.environmentRouting) {
       const launcher = resolveLettaCliLauncher(
