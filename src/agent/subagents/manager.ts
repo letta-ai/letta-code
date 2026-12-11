@@ -18,11 +18,7 @@ import {
   SUBAGENT_CLOUD_OPTIONS_ENV,
 } from "@/backend/api/environments";
 import { buildAgentReference } from "@/cli/helpers/app-urls";
-import {
-  INTERRUPTED_BY_USER,
-  SYSTEM_REMINDER_CLOSE,
-  SYSTEM_REMINDER_OPEN,
-} from "@/constants";
+import { INTERRUPTED_BY_USER } from "@/constants";
 import { cliPermissions } from "@/permissions/cli-permissions-instance";
 import { resolveAllowedMemoryRoots } from "@/permissions/memory-paths";
 import { sessionPermissions } from "@/permissions/session";
@@ -64,7 +60,10 @@ import {
   resolveEffectiveAgentId,
   shouldRunSubagentEphemerally,
 } from "./ephemeral-subagent";
-import { createFreshWorkerConversation } from "./fresh-worker-conversation";
+import {
+  buildDispatchPrompt,
+  createFreshWorkerConversation,
+} from "./fresh-worker-conversation";
 import { launchSameComputerListenerSubagent } from "./listener-subagent-launch";
 import { allocateSubagentName } from "./names";
 import { SUBAGENT_REASONING_EFFORT_ENV } from "./reasoning-effort";
@@ -358,6 +357,7 @@ async function executeSubagent(
       ),
       USER_CWD: subagentWorkingDirectory,
     };
+    const resuming = existingAgentId || existingConversationId;
     const childEnv = composeSubagentChildEnv({
       parentProcessEnv,
       listenerConnectionId: getRuntimeContext()?.connectionId,
@@ -366,10 +366,7 @@ async function executeSubagent(
       parentAgentId,
       subagentType: type,
       parentConversationId,
-      parentModelLimits:
-        existingAgentId || existingConversationId
-          ? undefined
-          : parentModelLimits,
+      parentModelLimits: resuming ? undefined : parentModelLimits,
       launchProfile: effectiveLaunchProfile,
       sandbox: effectiveSandbox,
       inheritedPrimaryRoot,
@@ -379,15 +376,12 @@ async function executeSubagent(
       actingUserId: actingUserIdOverride,
       transcriptPath,
       subagentId,
-      subagentSummary:
-        existingAgentId || existingConversationId
-          ? undefined
-          : getSubagents().find((agent) => agent.id === subagentId)
-              ?.description,
-      subagentName:
-        existingAgentId || existingConversationId
-          ? undefined
-          : allocateSubagentName(parentAgentName),
+      subagentSummary: resuming
+        ? undefined
+        : getSubagents().find((agent) => agent.id === subagentId)?.description,
+      subagentName: resuming
+        ? undefined
+        : allocateSubagentName(parentAgentName),
     });
 
     delete childEnv[RUNTIME_ALLOWED_TOOLS_ENV];
@@ -927,6 +921,7 @@ async function spawnSubagentInContext(
       type,
       model,
       reasoningEffort: effectiveReasoningEffort,
+      parentModelLimits,
       systemPromptOverride: effectiveSystemPromptOverride,
       signal,
       actingUserId: launchActingUserId,
@@ -934,14 +929,9 @@ async function spawnSubagentInContext(
     existingConversationId = worker.conversationId;
     if (worker.agentId) existingAgentId = worker.agentId;
   }
-  let finalPrompt = prompt;
-  if (newDispatch && type !== "general-purpose" && config.systemPrompt) {
-    finalPrompt = `${SYSTEM_REMINDER_OPEN}
-${config.systemPrompt}
-${SYSTEM_REMINDER_CLOSE}
-
-${prompt}`;
-  }
+  let finalPrompt = newDispatch
+    ? buildDispatchPrompt(prompt, type, config.systemPrompt)
+    : prompt;
   if (
     (type !== "custom" || forkedContext) &&
     isDeployingExisting &&
