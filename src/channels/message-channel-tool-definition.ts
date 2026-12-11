@@ -28,7 +28,7 @@ export interface MessageChannelToolDiscoveryResult {
 
 export interface BuildMessageChannelToolOptions {
   channels: readonly MessageChannelToolChannel[];
-  scoped: boolean;
+  scoped?: boolean;
   allowProactiveTargets?: boolean;
 }
 
@@ -201,7 +201,7 @@ function pruneInactiveChannelGuidance(
 export function buildMessageChannelDescriptionFromDiscovery(
   baseDescription: string,
   discovery: MessageChannelToolDiscoveryResult,
-  scoped: boolean,
+  _scoped = false,
   allowProactiveTargets = true,
 ): string {
   const description = (
@@ -227,9 +227,8 @@ export function buildMessageChannelDescriptionFromDiscovery(
   const actionList = discovery.actions.join(", ");
   const hasAction = (action: string): boolean =>
     discovery.actions.includes(action);
-  const scopedReplyContract = scoped
-    ? '\n\nThis tool is currently scoped to a routed external channel turn. Plain assistant text is not delivered to that external user. If a user-visible reply is appropriate, your final action for the turn must be one MessageChannel call with action="send", channel from the notification, chat_id from the notification, and message containing the reply. After that final send succeeds, do not repeat or paraphrase the sent message in assistant text; finish with only `Sent.` as the internal confirmation. This does not apply to a short acknowledgement sent before continuing substantive work. If no user-visible response is appropriate, do not call MessageChannel and do not send an empty acknowledgement. For lightweight acknowledgement, prefer action="react" when supported. If the useful response belongs later, schedule the follow-up instead of sending a placeholder.'
-    : "";
+  const scopedReplyContract =
+    '\n\nWhen responding to a `<channel-notification>` on a routed external channel turn, plain assistant text is not delivered to that external user. If a user-visible reply is appropriate, your final action for the turn must be one MessageChannel call with action="send", channel from the notification, chat_id from the notification, and message containing the reply. After that final send succeeds, do not repeat or paraphrase the sent message in assistant text; finish with only `Sent.` as the internal confirmation. This does not apply to a short acknowledgement sent before continuing substantive work. If no user-visible response is appropriate, do not call MessageChannel and do not send an empty acknowledgement. For lightweight acknowledgement, prefer action="react" when supported. If the useful response belongs later, schedule the follow-up instead of sending a placeholder.';
   const slackWorkAcknowledgement = discovery.activeChannels.includes("slack")
     ? '\n\nFor Slack requests that require nontrivial work or several tool calls, send one short MessageChannel call with action="send" before starting other tools. This gives the Slack user verbal acknowledgement and a View in web link. Do not do this for no-ops, reaction-only responses, or simple no-tool answers.'
     : "";
@@ -237,14 +236,12 @@ export function buildMessageChannelDescriptionFromDiscovery(
     discovery.activeChannels.includes("slack") && hasAction("download-file")
       ? '\n\nSlack attachments that exceed the automatic download limit include an exact recovery instruction. Use action="download-file" with channel, chat_id, attachmentId, and messageId from that instruction. The action saves the file in the normal Slack inbound attachment directory and returns its local_path. Downloads that outlast the synchronous window continue in the background and return a task_id; a task notification delivers the local_path when the download finishes. Cancel with TaskStop.'
       : "";
-  const slackThreadGuidance =
-    scoped && discovery.activeChannels.includes("slack")
-      ? "\n\nReplies to routed Slack threads stay in the current thread automatically."
-      : "";
-  const telegramTopicGuidance =
-    scoped && discovery.activeChannels.includes("telegram")
-      ? "\n\nReplies to routed Telegram topics stay in the current topic automatically."
-      : "";
+  const slackThreadGuidance = discovery.activeChannels.includes("slack")
+    ? "\n\nReplies to routed Slack threads stay in the current thread automatically."
+    : "";
+  const telegramTopicGuidance = discovery.activeChannels.includes("telegram")
+    ? "\n\nReplies to routed Telegram topics stay in the current topic automatically."
+    : "";
   const slackCapabilities = discovery.activeChannels.includes("slack")
     ? [
         hasAction("react") ? 'action="react" with emoji + messageId' : "",
@@ -287,7 +284,7 @@ export function buildMessageChannelToolFromDiscovery(params: {
   baseDescription: string;
   baseSchema: Record<string, unknown>;
   discovery: MessageChannelToolDiscoveryResult;
-  scoped: boolean;
+  scoped?: boolean;
   allowProactiveTargets?: boolean;
 }): ResolvedMessageChannelToolDefinition {
   return {
