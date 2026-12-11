@@ -3,23 +3,57 @@ import { getModelUpdateArgs, resolveModel } from "@/agent/model";
 import type { Backend } from "@/backend";
 import { createEphemeralConversation } from "@/backend/api/ephemeral-conversations";
 
+import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { DISPATCH_CONVERSATION_TAG } from "@/utils/subagent-launch-marker";
+import {
+  type ParentModelLimits,
+  resolveSameModelLimits,
+} from "./subagent-model";
+
+export function buildDispatchPrompt(
+  prompt: string,
+  type: string,
+  systemPrompt: string | undefined,
+): string {
+  if (type === "general-purpose" || !systemPrompt) return prompt;
+  return `${SYSTEM_REMINDER_OPEN}
+${systemPrompt}
+${SYSTEM_REMINDER_CLOSE}
+
+${prompt}`;
+}
 
 export async function createDispatchConversation(
   backend: Pick<Backend, "createConversation">,
   parentAgentId: string,
   model: string | null,
   signal?: AbortSignal,
+  parentModelLimits?: ParentModelLimits,
+  local = false,
 ): Promise<string> {
   signal?.throwIfAborted();
+  const resolvedModel = model ? (resolveModel(model) ?? model) : undefined;
+  const { contextWindowLimit, maxOutputTokens } = resolvedModel
+    ? resolveSameModelLimits(resolvedModel, parentModelLimits)
+    : {};
+  const modelSettings = model ? getModelUpdateArgs(model) : undefined;
   const body = {
     agent_id: parentAgentId,
     hidden: true,
     tags: [DISPATCH_CONVERSATION_TAG],
-    ...(model && {
-      model: resolveModel(model) ?? model,
-      model_settings: getModelUpdateArgs(model),
+    ...(resolvedModel && {
+      model: resolvedModel,
+      model_settings:
+        maxOutputTokens === undefined
+          ? modelSettings
+          : {
+              ...modelSettings,
+              [local ? "max_tokens" : "max_output_tokens"]: maxOutputTokens,
+            },
     }),
+    ...(contextWindowLimit === undefined
+      ? {}
+      : { context_window_limit: contextWindowLimit }),
   };
   const conversation = await backend.createConversation(body, { signal });
   signal?.throwIfAborted();
@@ -38,6 +72,7 @@ export async function createDetachedWorkerConversation(
     type: string;
     model: string | null;
     reasoningEffort?: string;
+    parentModelLimits?: ParentModelLimits;
     systemPromptOverride?: string;
     signal?: AbortSignal;
     actingUserId?: string | null;
@@ -50,6 +85,7 @@ export async function createDetachedWorkerConversation(
     {
       model: options.model ?? undefined,
       reasoningEffort: options.reasoningEffort,
+      parentModelLimits: options.parentModelLimits,
       systemPromptPreset: options.type,
       systemPromptCustom: options.systemPromptOverride,
     },
@@ -92,6 +128,8 @@ export async function createFreshWorkerConversation(
       agentId,
       model,
       signal,
+      options.parentModelLimits,
+      backend.capabilities.localModelCatalog,
     );
     return { conversationId, agentId };
   }

@@ -43,7 +43,12 @@ test("API Dispatch requests an empty hidden conversation owned by the parent", a
 });
 
 test("API Letta worker creates a hidden detached conversation linked to the parent", async () => {
-  __testSetBackend(new FakeHeadlessBackend());
+  const backend = new FakeHeadlessBackend();
+  __testSetBackend(
+    Object.assign(backend, {
+      capabilities: { ...backend.capabilities, localModelCatalog: false },
+    }),
+  );
   const create = mock<typeof createEphemeralConversation>(async () => ({
     id: "conv-worker",
     agent_id: null,
@@ -59,6 +64,11 @@ test("API Letta worker creates a hidden detached conversation linked to the pare
         type: "general-purpose",
         model: "sonnet-4.6",
         reasoningEffort: "xhigh",
+        parentModelLimits: {
+          model: "anthropic/claude-sonnet-4-6",
+          contextWindowLimit: 61_000,
+          maxOutputTokens: 4_096,
+        },
         systemPromptOverride: "Work independently.",
         actingUserId: "user-actor",
         signal,
@@ -72,7 +82,9 @@ test("API Letta worker creates a hidden detached conversation linked to the pare
       is_subagent: true,
       hidden: true,
       model: "anthropic/claude-sonnet-4-6",
+      context_window_limit: 61_000,
       model_settings: expect.objectContaining({
+        max_output_tokens: 4_096,
         provider_type: "anthropic",
         effort: "max",
       }),
