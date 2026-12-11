@@ -26,6 +26,10 @@ import type {
   SubagentSandboxProfile,
 } from ".";
 import { MEMORY_WORKER_SESSION_ENV } from "./memory-worker-session";
+import {
+  type ParentModelLimits,
+  SUBAGENT_MODEL_LIMITS_ENV,
+} from "./subagent-model";
 
 export function resolveSubagentWorkingDirectory(
   env: NodeJS.ProcessEnv = process.env,
@@ -73,6 +77,7 @@ export interface ComposeSubagentChildEnvOptions {
   localBackendStorageDir?: string | null;
   parentAgentId: string | undefined;
   parentConversationId?: string;
+  parentModelLimits?: ParentModelLimits;
   subagentType?: string;
   launchProfile: SubagentLaunchProfile | undefined;
   sandbox?: SubagentSandboxProfile;
@@ -141,6 +146,9 @@ export function composeSubagentChildEnv(
     }),
     LETTA_PARENT_AGENT_ID: parentAgentId,
     LETTA_PARENT_CONVERSATION_ID: options.parentConversationId,
+    [SUBAGENT_MODEL_LIMITS_ENV]: options.parentModelLimits
+      ? JSON.stringify(options.parentModelLimits)
+      : undefined,
     [SUBAGENT_SUMMARY_ENV]: options.subagentSummary,
     [SUBAGENT_DEPTH_ENV]: String(readSubagentDepth(parentProcessEnv) + 1),
     ...(transcriptPath && { TRANSCRIPT_PATH: transcriptPath }),
