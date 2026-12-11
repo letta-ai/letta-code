@@ -212,7 +212,7 @@ export function formatLocalMessagesForSummary(
       toolReturnTruncationChars:
         options.truncationChars ?? LOCAL_SUMMARY_TOOL_RETURN_TRUNCATION_CHARS,
     }),
-  );
+  ).replace(/(?![\t\n\r])\p{Cc}/gu, " ");
   return options.maxChars
     ? middleTruncateText(transcript, options.maxChars)
     : transcript;

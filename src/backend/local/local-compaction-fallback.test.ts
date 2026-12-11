@@ -7,8 +7,12 @@ import type { Stream } from "@letta-ai/letta-client/core/streaming";
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import type { ConversationMessageCreateBody } from "@/backend";
 import type { HeadlessTurnExecutor } from "@/backend/dev/headless-turn-executor";
+import { formatLocalMessagesForSummary } from "@/backend/local/compaction-transcript";
 import { LocalBackend } from "@/backend/local/local-backend";
-import { emptyLocalUsage } from "@/backend/local/local-message";
+import {
+  emptyLocalUsage,
+  type LocalToolResultMessage,
+} from "@/backend/local/local-message";
 import type { LocalStore } from "@/backend/local/local-store";
 
 async function drain(stream: AsyncIterable<unknown>): Promise<void> {
@@ -62,6 +66,32 @@ function turnExecutor(): HeadlessTurnExecutor {
     },
   };
 }
+
+test("normalizes tool result controls in full and truncated compaction transcripts", () => {
+  const toolResult: LocalToolResultMessage = {
+    id: "result-1",
+    role: "toolResult",
+    toolCallId: "call-1",
+    toolName: "Shell",
+    content: [
+      {
+        type: "text",
+        text: `a\u0000b\u007fc\u0085dé\t中\n🙂\rZ${"x".repeat(200)}`,
+      },
+    ],
+    isError: false,
+    timestamp: 0,
+  };
+  const expected = "a b c dé\t中\n🙂\rZ";
+  const full = formatLocalMessagesForSummary([toolResult]);
+  const truncated = formatLocalMessagesForSummary([toolResult], {
+    maxChars: 100,
+  });
+
+  expect(truncated.length).toBeLessThan(full.length);
+  expect(full).toContain(expected);
+  expect(truncated).toContain(expected);
+});
 
 describe("local compaction fallback keeps custom prompt", () => {
   test("leaves empty history unchanged when full compaction cannot reduce context", async () => {
