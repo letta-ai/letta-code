@@ -10,16 +10,14 @@ For UI that belongs to a larger command/event mod, also read `architecture.md` f
 letta.capabilities.ui.panels
 ```
 
-- `panels`: TUI-only local UI, including text panels around the input bar and persistent transcript notifications. Desktop/listener disables this capability.
+- `panels`: TUI-only text panels around the input bar. Desktop/listener disables this capability.
 
 ## Persistent transcript notifications
 
-Use `letta.ui.notify(message)` for a persistent TUI-only event line such as a model auto-swap or background-work completion. It uses the same transcript visual as `Dreamed; no memory changes were needed.` and is not sent to the model or added to agent context. Guard calls with `letta.capabilities.ui.panels`; Desktop/listener cannot render them.
+Use `letta.ui.notify(message)` for a host notification such as a model auto-swap or background-work completion. In the TUI it renders a persistent transcript event line and is not added to agent context. Listener hosts route scoped notifications through status updates, independently of `ui.panels`; call from a command, tool, or event callback so the notification carries the active agent and conversation.
 
 ```ts
-if (letta.capabilities.ui.panels) {
-  letta.ui.notify("The fallback model is now active.");
-}
+letta.ui.notify("The fallback model is now active.");
 ```
 
 ## Panels
