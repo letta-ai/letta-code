@@ -1,10 +1,17 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { PermissionDeniedError } from "@letta-ai/letta-client/core/error";
 import { isLocalAgentId } from "@/agent/agent-id";
 import { getCurrentAgentId } from "@/agent/context";
-import { type AgentRetrieveOptions, type Backend, getBackend } from "@/backend";
+import {
+  type AgentRetrieveOptions,
+  type AgentSecretsRequestOptions,
+  type Backend,
+  getBackend,
+} from "@/backend";
 import { isCloudServerUrl } from "@/backend/api/server-url";
 import { getLocalBackendStorageDir } from "@/backend/local/paths";
+import { debugLog } from "@/utils/debug";
 import {
   deleteSecretValue,
   getSecretValue,
@@ -19,6 +26,7 @@ type SecretsBackend = {
   mutateAgentVaultSecret?: VaultMutation;
   listAgentSecrets: (
     agentId: string,
+    options?: AgentSecretsRequestOptions,
   ) => Promise<Array<{ key?: string; value?: string }>>;
   retrieveAgent?: (
     agentId: string,
@@ -176,7 +184,7 @@ function getLocalSecretStorage(): LocalSecretStorage {
 }
 
 const SECRETS_CACHE_KEY = Symbol.for("@letta/secretsCache");
-type SecretsCache = Map<string, Record<string, string>>;
+type SecretsCache = Map<string, Record<string, string> | null>;
 type GlobalWithSecrets = typeof globalThis & {
   [key: symbol]: SecretsCache | undefined;
 };
@@ -200,8 +208,11 @@ function getLoadedAt(): Map<string, number> {
   return global[SECRETS_LOADED_AT_KEY];
 }
 
-function setCache(agentId: string, secrets: Record<string, string>): void {
-  getCache().set(agentId, { ...secrets });
+function setCache(
+  agentId: string,
+  secrets: Record<string, string> | null,
+): void {
+  getCache().set(agentId, secrets === null ? null : { ...secrets });
   getLoadedAt().set(agentId, Date.now());
 }
 
@@ -221,6 +232,7 @@ async function mutateCloudSecret(
 }
 
 const DEFAULT_SECRETS_MAX_AGE_MS = 60_000;
+const SECRETS_REFRESH_TIMEOUT_MS = 5_000;
 let testSecretsMaxAgeOverride: number | null = null;
 
 export function __testSetSecretsMaxAgeMs(ms: number | null): void {
@@ -396,7 +408,11 @@ function resolveSecretsAgentId(explicitAgentId?: string): string | null {
   return envAgentId || null;
 }
 
-export async function initSecretsFromServer(agentId: string): Promise<void> {
+async function loadSecretsFromServer(
+  agentId: string,
+  allowForbidden = false,
+  timeoutMs?: number,
+): Promise<void> {
   if (isLocalAgentId(agentId)) {
     setCache(agentId, await loadLocalAgentSecrets(agentId));
     return;
@@ -407,7 +423,43 @@ export async function initSecretsFromServer(agentId: string): Promise<void> {
     setCache(agentId, {});
     return;
   }
-  const agentSecrets = await backend.listAgentSecrets(agentId);
+  let agentSecrets: Awaited<ReturnType<SecretsBackend["listAgentSecrets"]>>;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    agentSecrets =
+      timeoutMs === undefined
+        ? await backend.listAgentSecrets(agentId)
+        : await Promise.race([
+            backend.listAgentSecrets(agentId, { timeoutMs, maxRetries: 0 }),
+            new Promise<never>((_resolve, reject) => {
+              timer = setTimeout(
+                () =>
+                  reject(
+                    new Error(
+                      `Loading agent secrets timed out after ${timeoutMs}ms`,
+                    ),
+                  ),
+                timeoutMs,
+              );
+            }),
+          ]);
+  } catch (error) {
+    if (
+      allowForbidden &&
+      (error instanceof PermissionDeniedError ||
+        (error as { status?: number } | null | undefined)?.status === 403)
+    ) {
+      debugLog(
+        "secrets",
+        `Vault read returned HTTP 403 for agent ${agentId}. Caching no secrets.`,
+      );
+      setCache(agentId, null);
+      return;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
 
   const secrets: Record<string, string> = {};
   if (Array.isArray(agentSecrets)) {
@@ -419,6 +471,10 @@ export async function initSecretsFromServer(agentId: string): Promise<void> {
   }
 
   setCache(agentId, secrets);
+}
+
+export function initSecretsFromServer(agentId: string): Promise<void> {
+  return loadSecretsFromServer(agentId, true);
 }
 
 const VAULT_LINKS_KEY = Symbol.for("@letta/secretsVaultLinks");
@@ -450,7 +506,7 @@ export function loadSecrets(agentId?: string): Record<string, string> {
 export async function ensureSecretsLoaded(agentId: string): Promise<void> {
   const vaultId = readVaultId(agentId);
   if (!getCache().has(vaultId)) {
-    await initSecretsFromServer(vaultId);
+    await loadSecretsFromServer(vaultId, true, SECRETS_REFRESH_TIMEOUT_MS);
     return;
   }
   const loadedAt = getLoadedAt().get(vaultId) ?? 0;
@@ -458,7 +514,7 @@ export async function ensureSecretsLoaded(agentId: string): Promise<void> {
   if (Date.now() - loadedAt < maxAge) return;
   let refresh = staleRefreshes.get(vaultId);
   if (!refresh) {
-    refresh = initSecretsFromServer(vaultId)
+    refresh = loadSecretsFromServer(vaultId, true, SECRETS_REFRESH_TIMEOUT_MS)
       .catch(() => undefined)
       .finally(() => staleRefreshes.delete(vaultId));
     staleRefreshes.set(vaultId, refresh);
@@ -477,7 +533,7 @@ export async function refreshAndListSecrets(
   if (!agentId) {
     throw new Error("No agent context set. Agent ID is required.");
   }
-  await initSecretsFromServer(agentId);
+  await loadSecretsFromServer(agentId);
   const cache = loadSecrets(agentId);
   return Object.keys(cache)
     .sort()
@@ -515,10 +571,14 @@ export async function applySecretBatch(
     for (const key of normalized.unset) {
       await mutateCloudSecret(vaultMutation, agentId, key);
     }
-    if (!getCache().has(agentId)) await initSecretsFromServer(agentId);
+    if (!getCache().get(agentId)) await loadSecretsFromServer(agentId);
     return Object.keys(getCache().get(agentId) ?? {}).sort();
   }
 
+  const vaultId = readVaultId(agentId);
+  if (getCache().get(vaultId) === null) {
+    await loadSecretsFromServer(vaultId);
+  }
   const next: Record<string, string> = { ...loadSecrets(agentId) };
   for (const [key, value] of Object.entries(normalized.set)) {
     next[key] = value;
@@ -561,7 +621,7 @@ export async function setSecretOnServer(
     return;
   }
 
-  await initSecretsFromServer(agentId);
+  await loadSecretsFromServer(agentId);
 
   const secrets = { ...loadSecrets(agentId) };
   secrets[normalizedKey] = value;
@@ -596,7 +656,7 @@ export async function deleteSecretOnServer(
     return mutateCloudSecret(vaultMutation, agentId, normalizedKey);
   }
 
-  await initSecretsFromServer(agentId);
+  await loadSecretsFromServer(agentId);
 
   const secrets = { ...loadSecrets(agentId) };
 

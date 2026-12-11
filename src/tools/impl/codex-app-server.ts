@@ -52,6 +52,7 @@ import {
   type ExternalWorkerListeners,
   emitProgress,
 } from "./external-tool-call";
+import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 
 interface TurnOutcome {
   result: SubagentResult;
@@ -459,6 +460,7 @@ async function createSession(
     ...(deps.env ?? process.env),
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
+    LETTA_SESSION_ID: options.resumeThreadId,
   });
   const cloudConfigArgs = deps.createTransport
     ? []
@@ -821,10 +823,17 @@ export async function startCodexTurn(
   try {
     const created = await createSession(options, deps);
     session = created;
+    const initialOptions = options.resumeThreadId
+      ? options
+      : {
+          ...options,
+          prompt: withExternalWorkerSessionId(options.prompt, created.threadId),
+        };
     return await withSessionLock(
       created,
       async () =>
-        (await startExecutionTurn(created, options, options.signal)).handle,
+        (await startExecutionTurn(created, initialOptions, options.signal))
+          .handle,
     );
   } catch (error) {
     if (session) disposeSession(session);

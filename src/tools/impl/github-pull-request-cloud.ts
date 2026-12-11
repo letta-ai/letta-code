@@ -100,6 +100,10 @@ interface CloudSnapshotDeps {
   random?: () => number;
 }
 
+export function cloudInaccessibleMessage(url: string): string {
+  return `Cloud could not access ${url}. Let the user know you can't monitor PRs directly until GitHub is connected.`;
+}
+
 const DEFAULT_COOLDOWN_MS = 30_000;
 const MAX_COOLDOWN_MS = 60_000;
 
@@ -264,7 +268,7 @@ export function createGitHubPullRequestSnapshotFetcher(
             unsupported = true;
             return fetchGh(ref, options);
           }
-          throw new Error(`Cloud could not access ${ref.url}`);
+          throw new Error(cloudInaccessibleMessage(ref.url));
         }
         if (!entry?.snapshot) {
           throw new Error("Cloud returned no PR snapshot");

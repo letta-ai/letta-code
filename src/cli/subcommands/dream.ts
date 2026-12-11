@@ -9,6 +9,8 @@ import {
 } from "@/cli/subcommands/dream-args";
 import { WORKFLOW_ALLOWED_MODELS_ENV } from "@/tools/workflow/model-allowlist";
 
+import { WORKFLOW_DEFAULT_TOOLS_ENV } from "@/tools/workflow/worker-tools";
+
 const DREAM_USAGE = `Usage: letta dream [trajectories-dir] [options]
 
 Create a new agent and have it write its own memory from a directory of past
@@ -27,7 +29,10 @@ reasoning effort with a catalog ID such as --model opus-5.5-1m-max.
                               BYOK handles such as lc-openrouter/qwen/qwen4-max).
   --allowed-worker-models <ids>  Comma-separated models that Workflow workers
                                  may use. Defaults to the dreaming agent's own
-                                 model; any other worker model is rejected.`;
+                                 model; any other worker model is rejected.
+  --worker-tools <names>  Comma-separated default tools for Workflow workers
+                          when the Workflow supplies no tool list.
+                          Defaults to Bash, Read, Write, Edit.`;
 
 function usageError(message: string): never {
   console.error(`${message}\n\n${DREAM_USAGE}`);
@@ -54,8 +59,14 @@ export function expandDreamCommand(args: string[]): string[] {
     process.exit(0);
   }
   const dir = first && !first.startsWith("-") ? first : undefined;
-  const { budget, promptFile, reasoningEffort, allowedWorkerModels, rest } =
-    parseDreamOptions(dir ? options : args.slice(1));
+  const {
+    budget,
+    promptFile,
+    reasoningEffort,
+    allowedWorkerModels,
+    workerTools,
+    rest,
+  } = parseDreamOptions(dir ? options : args.slice(1));
   if (!dir && promptFile === undefined) {
     console.log(DREAM_USAGE);
     process.exit(1);
@@ -69,6 +80,15 @@ export function expandDreamCommand(args: string[]): string[] {
     process.env.LETTA_DREAM_REASONING_EFFORT = reasoningEffort;
   }
   process.env[WORKFLOW_ALLOWED_MODELS_ENV] = allowedWorkerModels;
+  const tools = (workerTools ?? "Bash,Read,Write,Edit")
+    .split(",")
+    .map((tool) => tool.trim());
+  if (tools.some((tool) => !tool) || new Set(tools).size !== tools.length) {
+    usageError(
+      "--worker-tools needs a comma-separated list of unique tool names.",
+    );
+  }
+  process.env[WORKFLOW_DEFAULT_TOOLS_ENV] = tools.join(",");
   if (budget !== undefined) {
     const usd = Number(budget);
     if (!Number.isFinite(usd) || usd <= 0) {

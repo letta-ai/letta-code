@@ -4,7 +4,10 @@ import { APIConnectionError, APIError } from "@letta-ai/letta-client";
 import { getClient } from "@/backend/api/client";
 import { isCloudServerUrl } from "@/backend/api/server-url";
 import { resolveBackendMode } from "@/backend/backend-mode";
-import { GitHubPullRequestSnapshotPending } from "./github-pull-request-cloud";
+import {
+  cloudInaccessibleMessage,
+  GitHubPullRequestSnapshotPending,
+} from "./github-pull-request-cloud";
 import type {
   GitHubPullRequestRef,
   GitHubPullRequestSnapshot,
@@ -168,7 +171,7 @@ export function createGitHubWorkflowRunFetcher(deps: RunFetcherDeps = {}) {
         const entry = await (deps.request ?? requestRun)(ref, options.signal);
         if (entry) {
           if (entry.inaccessible)
-            throw new Error(`Cloud could not access ${ref.url}`);
+            throw new Error(cloudInaccessibleMessage(ref.url));
           if (entry.stale || entry.retry_at)
             throw new GitHubPullRequestSnapshotPending();
           if (!entry.snapshot)

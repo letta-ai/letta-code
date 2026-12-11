@@ -191,6 +191,20 @@ describe("pre-commit hook: skill path guard", () => {
 });
 
 describe("pre-commit hook: top-level layout (no memory/ prefix)", () => {
+  test.skipIf(process.platform === "win32")(
+    "validates a system filename with a stage-like prefix",
+    () => {
+      const path = "system/1:notes.md";
+      writeAndStage(path, `${VALID_FM}Valid notes.\n`);
+      expect(tryCommit().success).toBe(true);
+
+      writeAndStage(path, "Invalid memory.\n");
+      const invalid = tryCommit();
+      expect(invalid.success).toBe(false);
+      expect(invalid.output).toContain(`${path}: missing frontmatter`);
+    },
+  );
+
   test("validates frontmatter for system files without memory/ prefix", () => {
     writeAndStage(
       "system/human.md",
