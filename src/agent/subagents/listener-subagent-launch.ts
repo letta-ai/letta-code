@@ -153,6 +153,7 @@ export async function launchSameComputerListenerSubagent(
       } else if (fresh) {
         const { agent } = await create({
           isSubagent: true,
+          subagentEnv: env,
           name: env[SUBAGENT_NAME_ENV],
           model: model ?? undefined,
           systemPromptPreset: type,

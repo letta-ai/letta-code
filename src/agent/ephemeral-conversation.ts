@@ -8,6 +8,7 @@ import {
   mergeSubagentReasoningEffort,
   SUBAGENT_REASONING_EFFORT_ENV,
 } from "@/agent/subagents/reasoning-effort";
+import { resolveSubagentModelLimits } from "@/agent/subagents/subagent-model";
 import { resolveAndBuildSystemPrompt } from "@/agent/system-prompt-resolution";
 import { type Backend, getBackend } from "@/backend";
 import {
@@ -44,19 +45,34 @@ export async function buildEphemeralConversationCreateBody(
   const presetSettings = options.model
     ? getModelUpdateArgs(options.model)
     : undefined;
+  const backend = getBackend();
+  const inherited = await resolveSubagentModelLimits(
+    request.model,
+    env,
+    backend,
+  );
+  const localModelCatalog = backend.capabilities.localModelCatalog;
   const contextWindow =
+    inherited.contextWindowLimit ??
     (presetSettings?.context_window as number | undefined) ??
     (await getModelContextWindow(request.model));
   const effort = options.reasoningEffort ?? env[SUBAGENT_REASONING_EFFORT_ENV];
   let modelSettings = presetSettings;
+  if (inherited.maxOutputTokens !== undefined) {
+    modelSettings = {
+      ...modelSettings,
+      [localModelCatalog ? "max_tokens" : "max_output_tokens"]:
+        inherited.maxOutputTokens,
+    };
+  }
   if (effort !== undefined) {
-    const settings = { ...presetSettings };
+    const settings = { ...modelSettings };
     delete settings.reasoning_effort;
     modelSettings = mergeSubagentReasoningEffort(
       request.model,
       settings,
       effort,
-      getBackend().capabilities.localModelCatalog,
+      localModelCatalog,
     );
   }
   return {

@@ -2,7 +2,7 @@ import { getAvailableModelHandles } from "@/agent/available-models";
 import { getCurrentAgentId } from "@/agent/context";
 import { getDefaultModelForTier, resolveModel } from "@/agent/model";
 import { resolveCatalogModel } from "@/agent/model-catalog";
-import { type BackendMode, getBackend } from "@/backend";
+import { type Backend, type BackendMode, getBackend } from "@/backend";
 import { getBillingTier } from "@/backend/api/metadata";
 
 import { isRecord } from "@/utils/type-guards";
@@ -45,6 +45,80 @@ export function getModelHandleFromAgent(agent: {
     return `${endpoint}/${model}`;
   }
   return directModel || model || null;
+}
+
+function tokenLimit(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isInteger(value) && value > 0
+    ? value
+    : undefined;
+}
+
+function readModelLimits(entity: unknown, local: boolean) {
+  const record = isRecord(entity) ? entity : {};
+  const settings = isRecord(record.model_settings) ? record.model_settings : {};
+  const llmConfig = isRecord(record.llm_config) ? record.llm_config : {};
+  return {
+    contextWindowLimit:
+      tokenLimit(record.context_window_limit) ??
+      tokenLimit(settings.context_window_limit) ??
+      tokenLimit(llmConfig.context_window),
+    maxOutputTokens:
+      tokenLimit(settings[local ? "max_tokens" : "max_output_tokens"]) ??
+      tokenLimit(llmConfig.max_tokens),
+  };
+}
+
+export async function resolveSubagentModelLimits(
+  model: string,
+  env: NodeJS.ProcessEnv,
+  backend: Pick<
+    Backend,
+    "capabilities" | "retrieveAgent" | "retrieveConversation"
+  > = getBackend(),
+): Promise<{ contextWindowLimit?: number; maxOutputTokens?: number }> {
+  if (env.LETTA_CODE_AGENT_ROLE !== "subagent") return {};
+  const conversationId = env.LETTA_PARENT_CONVERSATION_ID?.trim();
+  const hasConversation = conversationId && conversationId !== "default";
+  const conversation = hasConversation
+    ? await backend
+        .retrieveConversation(conversationId, {
+          query: { include_context_message_ids: false },
+        })
+        .catch(() => undefined)
+    : undefined;
+  if (hasConversation && !conversation) return {};
+
+  const matchesModel = (handle: string | null) =>
+    handle !== null && (resolveModel(handle) ?? handle) === model;
+  const conversationModel =
+    conversation && getModelHandleFromAgent(conversation);
+  if (conversationModel && !matchesModel(conversationModel)) return {};
+
+  const local = backend.capabilities.localModelCatalog;
+  const limits = readModelLimits(conversation, local);
+  if (
+    conversationModel &&
+    limits.contextWindowLimit &&
+    limits.maxOutputTokens
+  ) {
+    return limits;
+  }
+
+  const agentId = conversation
+    ? conversation.agent_id
+    : env.LETTA_PARENT_AGENT_ID?.trim();
+  const agent = agentId
+    ? await backend.retrieveAgent(agentId).catch(() => undefined)
+    : undefined;
+  const agentMatches = agent && matchesModel(getModelHandleFromAgent(agent));
+  if (!agentMatches) return conversationModel ? limits : {};
+
+  const agentLimits = readModelLimits(agent, local);
+  return {
+    contextWindowLimit:
+      limits.contextWindowLimit ?? agentLimits.contextWindowLimit,
+    maxOutputTokens: limits.maxOutputTokens ?? agentLimits.maxOutputTokens,
+  };
 }
 
 export async function getPrimaryAgentModelHandle(
