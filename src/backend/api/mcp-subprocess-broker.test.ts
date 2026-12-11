@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { APIError } from "@letta-ai/letta-client";
+import { listCloudTools } from "./cloud-tools";
 import { createMcpSubprocessBroker } from "./mcp-subprocess-broker";
 import {
   createMcpSubprocessBrokerClient,
@@ -72,6 +74,87 @@ test("forwards the scoped conversation on tool runs by name and by path", async 
   } finally {
     broker.close();
   }
+});
+
+test("shares cloud tool discovery across brokers within the same agent and token scope", async () => {
+  const agentId = `agent-${crypto.randomUUID()}`;
+  const requests: Array<string | undefined> = [];
+  const catalog = { serverName: "example", instructions: "", tools: [] };
+  const transient = [429, 500];
+  async function withBroker(
+    agentId: string,
+    check: (
+      discover: (token?: string) => ReturnType<typeof listCloudTools>,
+    ) => Promise<void>,
+  ) {
+    let originatorToken: string | undefined;
+    const broker = createMcpSubprocessBroker({
+      agentId,
+      getScope: () => ({ agentId, originatorToken }),
+      getClient: async () => ({
+        get: async () => null,
+        post: async (_path, options) => {
+          const token = options?.headers?.["x-letta-mcp-originator-token"];
+          requests.push(token);
+          if (!token)
+            throw new APIError(403, undefined, "Access denied", undefined);
+          if (token === "denied")
+            throw Object.assign(new Error("Access denied"), { status: 403 });
+          const status = token === "retry" ? transient.shift() : undefined;
+          if (status)
+            throw new APIError(status, undefined, undefined, undefined);
+          return catalog;
+        },
+      }),
+    });
+    try {
+      const client = createMcpSubprocessBrokerClient(broker.env);
+      if (!client) throw new Error("Missing broker credentials");
+      await check((token) => {
+        originatorToken = token;
+        return listCloudTools(client);
+      });
+    } finally {
+      broker.close();
+    }
+  }
+
+  await withBroker(agentId, async (discover) => {
+    await expect(discover()).rejects.toThrow("Forbidden");
+    await expect(discover()).rejects.toThrow("Forbidden");
+  });
+  await withBroker(agentId, async (discover) => {
+    await expect(discover()).rejects.toThrow("Forbidden");
+    expect(requests).toEqual([undefined]);
+    expect(await discover("allowed-first")).toEqual(catalog);
+    expect(await discover("allowed-first")).toEqual(catalog);
+    await expect(discover("denied")).rejects.toThrow("Forbidden");
+    await expect(discover("denied")).rejects.toThrow("Forbidden");
+    expect(await discover("allowed-second")).toEqual(catalog);
+  });
+  await withBroker(agentId, async (discover) => {
+    expect(await discover("allowed-second")).toEqual(catalog);
+    await expect(discover("retry")).rejects.toThrow(
+      "MCP broker request failed",
+    );
+    await expect(discover("retry")).rejects.toThrow(
+      "MCP broker request failed",
+    );
+    expect(await discover("retry")).toEqual(catalog);
+  });
+  await withBroker(`${agentId}-other`, async (discover) => {
+    await expect(discover()).rejects.toThrow("Forbidden");
+  });
+  expect(requests).toEqual([
+    undefined,
+    "allowed-first",
+    "denied",
+    "allowed-second",
+    "retry",
+    "retry",
+    "retry",
+    undefined,
+  ]);
 });
 
 test("coalesces catalog loads per agent and originator and refreshes stale targets once", async () => {
