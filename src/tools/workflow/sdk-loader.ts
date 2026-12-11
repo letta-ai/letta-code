@@ -2,6 +2,10 @@ import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import {
+  getLocalBackendStorageDir,
+  LOCAL_BACKEND_DIR_ENV,
+} from "@/utils/local-backend-paths";
 import type { SdkClient } from "./types.ts";
 
 const SDK_PACKAGE = ["@letta-ai", "letta-agent-sdk"].join("/");
@@ -140,6 +144,9 @@ export async function loadAgentSdk(): Promise<LoadedSdk> {
           (specifier.startsWith("file:") &&
             supportsPublishedResume(packageVersion(fileURLToPath(specifier)))),
         createLocalClient: (harnessBackend) => {
+          if (harnessBackend === "local") {
+            process.env[LOCAL_BACKEND_DIR_ENV] ??= getLocalBackendStorageDir();
+          }
           const client = new sdk.LettaAgentClient({
             backend: "local",
             appServer: { harnessBackend },

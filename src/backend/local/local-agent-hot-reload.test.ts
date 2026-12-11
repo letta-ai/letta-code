@@ -112,6 +112,7 @@ describe("local agent hot-reload", () => {
       expect(updated).toMatchObject({
         name: "API rename",
         system: "Externally edited system prompt",
+        context_window_limit: 96_000,
         model_settings: { context_window_limit: 96_000 },
       });
       expect(await readAgentRecord(fixture.agentFile)).toMatchObject({

@@ -742,13 +742,11 @@ export async function handleHeadlessCommand(
     memfsStartupRaw === "background" || memfsStartupRaw === "skip"
       ? memfsStartupRaw
       : "blocking";
-  const requestedMemoryPromptMode: "memfs" | undefined = memfsFlag
-    ? "memfs"
-    : undefined;
-  if (memfsFlag && !backend.capabilities.remoteMemfs) {
+  const { localMemfs, remoteMemfs } = backend.capabilities;
+  if (memfsFlag && !remoteMemfs && !localMemfs) {
     trackHeadlessBoundaryError(
       "headless_memfs_unsupported_backend",
-      "MemFS requires a backend with remote MemFS support",
+      "MemFS requires a backend with MemFS support",
       "headless_startup_memfs_flags",
     );
     console.error("Error: --memfs is not supported by this backend yet");
@@ -1035,8 +1033,9 @@ export async function handleHeadlessCommand(
       ? memfsPolicy.isFreshStatelessSubagent
         ? "standard"
         : "local-memfs"
-      : (requestedMemoryPromptMode ??
-        (willAutoEnableMemfs ? "memfs" : undefined));
+      : memfsFlag || willAutoEnableMemfs
+        ? "memfs"
+        : undefined;
 
     const personalityOptions = personality
       ? await buildCreateAgentOptionsForPersonality({
