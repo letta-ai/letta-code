@@ -14,6 +14,8 @@ import {
   __testSeedSecretsCache,
   applySecretBatch,
   clearSecretsCache,
+  deleteSecretOnServer,
+  initSecretsFromServer,
   loadSecrets,
   setSecretOnServer,
 } from "@/utils/secrets-store";
@@ -244,6 +246,33 @@ describe("/secret command", () => {
       ).rejects.toBe(error);
 
       expect(loadSecrets(AGENT_ID)).toEqual({ FIRST: "new", KEEP: "existing" });
+    });
+
+    test("Cloud batch surfaces a forbidden readback after startup was denied", async () => {
+      const error = Object.assign(new Error("Forbidden"), { status: 403 });
+      listAgentSecretsMock.mockRejectedValue(error);
+      await initSecretsFromServer(AGENT_ID);
+
+      await expect(
+        applySecretBatch({ set: { token: "new" } }, AGENT_ID),
+      ).rejects.toBe(error);
+      expect(loadSecrets(AGENT_ID)).toEqual({});
+    });
+
+    test("self-hosted edits reject a forbidden read before replacing the vault", async () => {
+      process.env.LETTA_BASE_URL = "http://localhost:8283";
+      const error = Object.assign(new Error("Forbidden"), { status: 403 });
+      listAgentSecretsMock.mockRejectedValue(error);
+      await initSecretsFromServer(AGENT_ID);
+
+      await expect(setSecretOnServer("token", "new", AGENT_ID)).rejects.toBe(
+        error,
+      );
+      await expect(deleteSecretOnServer("token", AGENT_ID)).rejects.toBe(error);
+      await expect(
+        applySecretBatch({ set: { token: "new" } }, AGENT_ID),
+      ).rejects.toBe(error);
+      expect(updateAgentMock).not.toHaveBeenCalled();
     });
 
     test("self-hosted API still patches the full secret map", async () => {

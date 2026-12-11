@@ -8,6 +8,10 @@ import {
   getStreamRequestStartTime,
 } from "@/agent/message";
 import {
+  isApprovalPendingError,
+  isInvalidToolCallIdsError,
+} from "@/agent/turn-recovery-policy";
+import {
   type ConversationMessageStreamBody,
   getBackend,
   type RunMessageStreamBody,
@@ -482,6 +486,19 @@ export async function drainStream(
   };
 }
 
+function isNonRetryableTerminalError(result: DrainResult): boolean {
+  if (!result.sawStopReasonChunk) return false;
+  const { errorInfo } = result;
+  return (
+    errorInfo?.retryable === false ||
+    errorInfo?.error_code === "APPROVAL_TOOL_CALL_ID_MISMATCH" ||
+    [errorInfo?.detail, errorInfo?.message, result.fallbackError].some(
+      (detail) =>
+        isInvalidToolCallIdsError(detail) || isApprovalPendingError(detail),
+    )
+  );
+}
+
 export async function drainStreamWithResume(
   stream: Stream<LettaStreamingResponse>,
   buffers: ReturnType<typeof createBuffers>,
@@ -516,6 +533,7 @@ export async function drainStreamWithResume(
 
   const supportsStreamResume =
     getBackend().capabilities?.streamResume !== false;
+  const nonRetryableTerminalError = isNonRetryableTerminalError(result);
   let runIdToResume = result.lastRunId ?? null;
   let runIdSource: "stream_chunk" | "discovery" | "otid" | null =
     result.lastRunId ? "stream_chunk" : null;
@@ -523,6 +541,7 @@ export async function drainStreamWithResume(
   if (
     supportsStreamResume &&
     result.stopReason === "error" &&
+    !nonRetryableTerminalError &&
     !runIdToResume &&
     streamRequestContext &&
     abortSignal &&
@@ -581,6 +600,7 @@ export async function drainStreamWithResume(
     supportsStreamResume &&
     resumePolicy &&
     result.stopReason === "error" &&
+    !nonRetryableTerminalError &&
     result.sawStopReasonChunk &&
     runIdToResume &&
     abortSignal &&
@@ -721,24 +741,24 @@ export async function drainStreamWithResume(
             candidate.approvals,
           );
           originalApproval = originalApprovals[0] ?? null;
+        } catch (resumeError) {
+          lastResumeError = resumeError;
+          if (resumeError instanceof APIError && resumeError.status === 404) {
+            break;
+          }
+        }
 
-          if (candidate.sawStopReasonChunk && runIdToResume) {
+        if (runIdToResume && backend.retrieveRun) {
+          try {
             const run = await backend.retrieveRun(
               runIdToResume,
               recoveryRequestOptions,
             );
             if (!isReplayableRun(run)) break;
-          }
-        } catch (resumeError) {
-          lastResumeError = resumeError;
-          if (runIdToResume) {
-            try {
-              const run = await backend.retrieveRun(
-                runIdToResume,
-                recoveryRequestOptions,
-              );
-              if (!isReplayableRun(run)) break;
-            } catch {}
+          } catch (lookupError) {
+            if (lookupError instanceof APIError && lookupError.status === 404) {
+              break;
+            }
           }
         }
 

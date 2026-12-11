@@ -4,6 +4,12 @@ import {
   isCloudApiShutdownRejection,
 } from "@/utils/cloud-api-shutdown";
 import {
+  findCloudflareJsonError,
+  getCloudflareEdgeRetryability,
+  isCloudflareEdge52xHtmlError,
+  isCloudflareJsonErrorRetryable,
+} from "@/utils/cloudflare-edge-error";
+import {
   formatConversationBusyErrorMessage,
   isConversationBusyErrorText,
 } from "@/utils/conversation-busy-error";
@@ -51,51 +57,12 @@ interface CloudflareEdgeErrorInfo {
   statusText?: string;
   host?: string;
   rayId?: string;
+  retryable: boolean;
 }
 
-const CLOUDFLARE_EDGE_5XX_MARKER_PATTERN =
-  /(^|\s)(502|52[0-6])\s*<!doctype html|error code\s*(502|52[0-6])/i;
-const CLOUDFLARE_EDGE_5XX_TITLE_PATTERN = /\|\s*(502|52[0-6])\s*:/i;
-const CLOUDFLARE_EDGE_5XX_FORMATTED_PATTERN = /\bCloudflare\s+(502|52[0-6])\b/i;
-const CLOUDFLARE_JSON_5XX_PATTERN = /"cloudflare_error"\s*:\s*true/s;
-
-export function isCloudflareEdge52xHtmlError(text: string): boolean {
-  const normalized = text.toLowerCase();
-  const hasCloudflare = normalized.includes("cloudflare");
-  const hasHtml =
-    normalized.includes("<!doctype html") ||
-    normalized.includes("<html") ||
-    normalized.includes("error code");
-  const has52xCode =
-    CLOUDFLARE_EDGE_5XX_MARKER_PATTERN.test(text) ||
-    CLOUDFLARE_EDGE_5XX_TITLE_PATTERN.test(text);
-
-  return hasCloudflare && hasHtml && has52xCode;
-}
-
-export function isCloudflareEdge52xErrorText(text: string): boolean {
-  return (
-    CLOUDFLARE_EDGE_5XX_FORMATTED_PATTERN.test(text) ||
-    CLOUDFLARE_JSON_5XX_PATTERN.test(text) ||
-    isCloudflareEdge52xHtmlError(text)
-  );
-}
-
-function parseCloudflareEdgeError(
+function parseCloudflareHtmlError(
   text: string,
 ): CloudflareEdgeErrorInfo | undefined {
-  if (CLOUDFLARE_JSON_5XX_PATTERN.test(text)) {
-    try {
-      const obj = JSON.parse(text);
-      return {
-        code: String(obj.status),
-        statusText: obj.error_name || obj.title || undefined,
-        host: obj.zone || undefined,
-        rayId: obj.ray_id || undefined,
-      };
-    } catch {}
-  }
-
   if (!isCloudflareEdge52xHtmlError(text)) return undefined;
 
   const code =
@@ -120,21 +87,37 @@ function parseCloudflareEdgeError(
 
   if (!code && !statusText && !host && !rayId) return undefined;
 
-  return { code, statusText, host, rayId };
+  return { code, statusText, host, rayId, retryable: true };
 }
 
-export function checkCloudflareEdgeError(text: string): string | undefined {
-  const info = parseCloudflareEdgeError(text);
+export function checkCloudflareEdgeError(error: unknown): string | undefined {
+  const json = findCloudflareJsonError(error);
+  const info = json
+    ? {
+        code: json.error_code ?? json.status,
+        statusText: json.error_name ?? json.title,
+        host: json.zone,
+        rayId: json.ray_id,
+        retryable: isCloudflareJsonErrorRetryable(json),
+      }
+    : typeof error === "string"
+      ? parseCloudflareHtmlError(error)
+      : undefined;
   if (!info) return undefined;
 
   const codeLabel = info.code ? `Cloudflare ${info.code}` : "Cloudflare";
   const statusSegment = info.statusText
     ? `: ${info.statusText}`
-    : " upstream error";
+    : info.retryable
+      ? " upstream error"
+      : " error";
   const hostSegment = info.host ? ` for ${info.host}` : "";
   const raySegment = info.rayId ? ` (Ray ID: ${info.rayId})` : "";
 
-  return `${codeLabel}${statusSegment}${hostSegment}${raySegment}. This is usually a temporary edge/origin outage. Please retry in a moment.`;
+  const summary = `${codeLabel}${statusSegment}${hostSegment}${raySegment}.`;
+  return info.retryable
+    ? `${summary} This is usually a temporary edge/origin outage. Please retry in a moment.`
+    : summary;
 }
 
 export function formatTelemetryErrorMessage(
@@ -235,7 +218,8 @@ function getRateLimitResetMs(e: APIError): number | undefined {
 }
 
 function findAndFormatCloudflareEdgeError(e: unknown): string | undefined {
-  if (typeof e === "string") return checkCloudflareEdgeError(e);
+  const formatted = checkCloudflareEdgeError(e);
+  if (formatted) return formatted;
 
   if (typeof e !== "object" || e === null) return undefined;
 
@@ -804,8 +788,12 @@ export function getRetryStatusMessage(
 ): string | null {
   if (!errorDetail) return DEFAULT_RETRY_MESSAGE;
 
-  if (isCloudflareEdge52xErrorText(errorDetail))
-    return "Cloudflare transient error, retrying...";
+  const cloudflareRetryable = getCloudflareEdgeRetryability(errorDetail);
+  if (cloudflareRetryable !== undefined) {
+    return cloudflareRetryable
+      ? "Cloudflare transient error, retrying..."
+      : null;
+  }
 
   if (checkZaiError(errorDetail)) return "Z.ai API error, retrying...";
 

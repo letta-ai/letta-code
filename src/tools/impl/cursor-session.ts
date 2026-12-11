@@ -24,6 +24,7 @@ import {
   type ExternalWorkerListeners,
   parseToolInput,
 } from "./external-tool-call";
+import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 
 import {
   persistNativeSessionOwner,
@@ -168,6 +169,7 @@ export async function runCursorTurn(
           AGENT_ID: options.parentAgentId,
           LETTA_AGENT_ID: options.parentAgentId,
           LETTA_PARENT_AGENT_ID: options.parentAgentId,
+          LETTA_SESSION_ID: id,
           LETTA_CODE_AGENT_ROLE: "subagent",
           [SUBAGENT_DEPTH_ENV]: String(getCurrentSubagentDepth() + 1),
         },
@@ -292,7 +294,9 @@ export async function runCursorTurn(
       reasoningEffort: options.reasoningEffort,
       mcpServers: nativeCloudToolsConfig(await discoverCloudToolsConfig(env)),
       reminder: options.mcpReminder,
-      prompt: options.prompt,
+      prompt: options.resumeSessionId
+        ? options.prompt
+        : withExternalWorkerSessionId(options.prompt, id),
       name: options.sessionName,
     };
     running.process.stdin.write(`${JSON.stringify(command)}\n`);

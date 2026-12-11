@@ -437,6 +437,47 @@ describe("Monitor", () => {
     TEST_TIMEOUT_MS,
   );
 
+  test("rejects Monitor when no notification queue is connected and allows it once connected", async () => {
+    setMessageQueueAdder(null);
+    const prepared = await prepareToolExecutionContextForSpecificTools([
+      "Monitor",
+    ]);
+    try {
+      await expect(
+        monitor({
+          description: "one-shot watch",
+          persistent: true,
+          command: nodeCommand("setInterval(() => {}, 1000)"),
+        }),
+      ).rejects.toThrow("one-shot headless");
+      const toolResult = await executeTool(
+        "Monitor",
+        {
+          description: "one-shot watch",
+          persistent: true,
+          command: nodeCommand("setInterval(() => {}, 1000)"),
+        },
+        { toolContextId: prepared.contextId },
+      );
+      expect(toolResult.status).toBe("error");
+      expect(String(toolResult.toolReturn)).toContain("one-shot headless");
+      expect(backgroundProcesses.size).toBe(0);
+
+      setMessageQueueAdder((message) => queuedMessages.push(message));
+      const armed = await monitor({
+        description: "connected watch",
+        persistent: true,
+        command: nodeCommand("setInterval(() => {}, 1000)"),
+      });
+      expect(armed.taskId).toMatch(/^monitor_/);
+      expect(await task_stop({ task_id: armed.taskId })).toEqual({
+        killed: true,
+      });
+    } finally {
+      releaseToolExecutionContext(prepared.contextId);
+    }
+  });
+
   test("force-stops running monitors when the process exits", () => {
     const signals: Array<string | number | undefined> = [];
     backgroundProcesses.set("monitor_exit", {

@@ -226,6 +226,7 @@ export function getLoopErrorNoticeDecision(params: {
   }
 
   const cloudflareMessage =
+    checkCloudflareEdgeError(params.error) ??
     checkCloudflareEdgeError(detail) ??
     checkCloudflareEdgeError(params.message);
   if (cloudflareMessage) {

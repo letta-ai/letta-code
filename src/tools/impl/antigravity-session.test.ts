@@ -99,7 +99,10 @@ lines.on("line", (line) => {
       send({id, error: {code: -32602, message: "Thinking level " + params.value + " is not offered"}});
       break;
     case "session/prompt": {
-      const prompt = params.prompt[0].text;
+      const text = params.prompt[0].text;
+      fs.appendFileSync("prompts", JSON.stringify(text) + "\\n");
+      const reminder = "\\n\\n<system-reminder>Session ID: " + sessionId + "</system-reminder>";
+      const prompt = text.endsWith(reminder) ? text.slice(0, -reminder.length) : text;
       if (prompt === "report model") {
         update(model);
         result(id, {stopReason: "end_turn"});
@@ -219,6 +222,16 @@ for (const version of ["1.5.15", "1.5.14", "1.4.9"]) {
         expect(result.success, result.error).toBe(true);
         const queued = version === "1.4.9";
         expect(receipts).toEqual([{ mode: "steered", queued }]);
+        const prompts = (await readFile(join(cwd, "prompts"), "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        expect(prompts[0]).toBe(
+          `hold\n\n<system-reminder>Session ID: ${result.runtimeSessionId}</system-reminder>`,
+        );
+        expect(prompts.slice(1)).toEqual(
+          version === "1.5.14" ? ["steer", "steer"] : ["steer"],
+        );
         expect(result.report).toBe(
           version === "1.5.15"
             ? "steered before completion"

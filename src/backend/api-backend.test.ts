@@ -4,7 +4,7 @@ import type { APIClient } from "@/backend";
 const retrieveAgentMock = mock(
   async (_agentId: string, _options?: unknown) => ({ id: "agent-1" }),
 );
-const getMock = mock(async (_path: string) => [
+const getMock = mock(async (_path: string, _options?: unknown) => [
   { key: "API_KEY", value: "secret-value" },
 ]);
 const updateAgentMock = mock(
@@ -146,6 +146,21 @@ describe("APIBackend", () => {
     retrieveRunMock.mockClear();
     streamRunMessagesMock.mockClear();
     forkConversationMock.mockClear();
+  });
+
+  test("passes the bounded vault read policy to the SDK", async () => {
+    const backend = new APIBackend({
+      getClient: getClientMock as unknown as () => Promise<APIClient>,
+    });
+
+    await backend.listAgentSecrets("agent-1", {
+      timeoutMs: 5_000,
+      maxRetries: 0,
+    });
+    expect(getMock).toHaveBeenCalledWith("/v1/agents/agent-1/secrets", {
+      timeout: 5_000,
+      maxRetries: 0,
+    });
   });
 
   test("coalesces concurrent identical agent retrievals", async () => {

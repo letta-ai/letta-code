@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { request } from "node:http";
+import { NotFoundError } from "@letta-ai/letta-client";
 import { resetMcpOriginatorAuthority } from "@/agent/mcp-originator-authority";
 import {
   clearMcpOriginatorTokens,
@@ -71,15 +72,18 @@ describe("MCP originator token forwarding", () => {
 
   test("forwards the held token when the call runs inside an attributed super run", async () => {
     const { deps, requests, runPath } = originatorHarness();
+    deps.env = { ...deps.env, LETTA_CONVERSATION_ID: "conv-env" };
     setMcpOriginatorToken("sr-1", "mst_one.secret-a");
 
-    await runWithRuntimeContext({ mcpOriginatorSuperRunId: "sr-1" }, async () =>
-      callAgentMcpTool(
-        "agent-cloud",
-        "mcp__github__create_issue",
-        { title: "Bug" },
-        deps,
-      ),
+    await runWithRuntimeContext(
+      { mcpOriginatorSuperRunId: "sr-1", conversationId: " conv-runtime " },
+      async () =>
+        callAgentMcpTool(
+          "agent-cloud",
+          "mcp__github__create_issue",
+          { title: "Bug" },
+          deps,
+        ),
     );
 
     expect(requests).toEqual([
@@ -87,10 +91,32 @@ describe("MCP originator token forwarding", () => {
         path: runPath,
         body: { args: { title: "Bug" } },
         headers: {
+          "x-letta-conversation-id": "conv-runtime",
           "x-letta-mcp-originator-token": "mst_one.secret-a",
           "x-letta-mcp-originator-isolation": "1",
         },
       },
+    ]);
+  });
+
+  test("falls back to the exported conversation for calls without a runtime context", async () => {
+    const { deps, requests } = originatorHarness();
+    const env = { ...deps.env, CONVERSATION_ID: " conv-legacy " };
+    for (const LETTA_CONVERSATION_ID of [" conv-env ", " ", "default"]) {
+      await callAgentMcpTool(
+        "agent-cloud",
+        "mcp__github__create_issue",
+        {},
+        {
+          ...deps,
+          env: { ...env, LETTA_CONVERSATION_ID },
+        },
+      );
+    }
+    expect(requests.map(({ headers }) => headers)).toEqual([
+      { "x-letta-conversation-id": "conv-env" },
+      { "x-letta-conversation-id": "conv-legacy" },
+      undefined,
     ]);
   });
 
@@ -143,17 +169,31 @@ describe("MCP originator token forwarding", () => {
   });
 
   test.skipIf(process.platform === "win32")(
-    "only brokers Google Workspace credentials for the shell's agent and active originator",
+    "brokers Google Workspace credentials for the shell's agent after the originator clears",
     async () => {
       const { deps, requests } = originatorHarness();
       const upstream = await deps.getClient?.();
       if (!upstream) throw new Error("Missing test client");
       let token: string | undefined = "originator";
+      let upstreamNotFound = false;
+      let closeOnTokenLookup = false;
       const broker = createMcpSubprocessBroker({
         agentId: "agent-cloud",
         getScope: () => ({ agentId: "agent-cloud" }),
-        getGoogleWorkspaceOriginatorToken: async () => token,
-        getClient: async () => upstream,
+        getGoogleWorkspaceOriginatorToken: async () => {
+          if (closeOnTokenLookup) broker.close();
+          return token;
+        },
+        getClient: async () => ({
+          ...upstream,
+          post: async (path, options) => {
+            const result = await upstream.post(path, options);
+            if (upstreamNotFound) {
+              throw new NotFoundError(404, {}, "Not found", new Headers());
+            }
+            return result;
+          },
+        }),
       });
       const endpoint = new URL(
         broker.env.LETTA_GOOGLE_WORKSPACE_BROKER_URL ?? "",
@@ -183,7 +223,11 @@ describe("MCP originator token forwarding", () => {
         expect(await send("different-agent")).toBe(403);
         expect(await send("agent-cloud")).toBe(200);
         token = undefined;
-        expect(await send("agent-cloud")).toBe(403);
+        expect(await send("agent-cloud")).toBe(200);
+        upstreamNotFound = true;
+        expect(await send("agent-cloud")).toBe(404);
+        closeOnTokenLookup = true;
+        await expect(send("agent-cloud")).rejects.toThrow();
         expect(requests).toEqual([
           {
             path: endpoint.pathname,
@@ -192,6 +236,16 @@ describe("MCP originator token forwarding", () => {
               "x-letta-mcp-originator-token": "originator",
               "x-letta-mcp-originator-isolation": "1",
             },
+          },
+          {
+            path: endpoint.pathname,
+            body: { agent_id: "agent-cloud" },
+            headers: undefined,
+          },
+          {
+            path: endpoint.pathname,
+            body: { agent_id: "agent-cloud" },
+            headers: undefined,
           },
         ]);
       } finally {

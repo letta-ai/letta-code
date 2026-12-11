@@ -102,7 +102,21 @@ export function createTurnDurabilityOwnership() {
     get terminalConsumerIds(): string[] {
       return [...terminalConsumerIds];
     },
-    record(metadata: TurnContinuationMetadata): TurnContinuationMetadata {
+    record(
+      metadata: TurnContinuationMetadata & {
+        lastApprovalContinuationAccepted?: boolean;
+      },
+    ): TurnContinuationMetadata {
+      if (metadata.lastApprovalContinuationAccepted) {
+        resultsByToolCallId.clear();
+        executingToolCallIds.clear();
+        needsUserInputToolCallIds.clear();
+        return {
+          lastExecutionResults: null,
+          lastExecutingToolCallIds: [],
+          lastNeedsUserInputToolCallIds: [],
+        };
+      }
       for (const result of metadata.lastExecutionResults ?? []) {
         resultsByToolCallId.set(result.tool_call_id, result);
         executingToolCallIds.delete(result.tool_call_id);

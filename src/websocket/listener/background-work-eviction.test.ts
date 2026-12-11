@@ -305,6 +305,12 @@ test("retiring a listener prevents its finite monitor from enqueueing in a repla
   const previous = createRuntime();
   setActiveRuntime(previous);
   getOrCreateScopedRuntime(previous, AGENT_ID, CONVERSATION_ID);
+  installProcessEventRouting({
+    runtime: previous,
+    processTransport: new MockTransport(),
+    opts: options,
+    processQueuedTurn: async () => {},
+  });
   const taskId = await launchBackgroundWork("monitor", script);
   const process = backgroundProcesses.get(taskId as string);
   const completion = process?.completion;

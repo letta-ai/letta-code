@@ -1,6 +1,78 @@
 import { expect, test } from "bun:test";
 import { createMcpSubprocessBroker } from "./mcp-subprocess-broker";
-import { createMcpSubprocessToolCaller } from "./mcp-subprocess-client";
+import {
+  createMcpSubprocessBrokerClient,
+  createMcpSubprocessToolCaller,
+} from "./mcp-subprocess-client";
+
+test("forwards the scoped conversation on tool runs by name and by path", async () => {
+  const agentId = "agent-test";
+  const runPath = `/v1/agents/${agentId}/mcp-servers/db-id/tools/query-id/run`;
+  const searchPath = `/v1/agents/${agentId}/mcp-servers/tools/search`;
+  let conversationId: string | undefined = "conv-first";
+  let originatorToken: string | undefined = "originator-first";
+  const broker = createMcpSubprocessBroker({
+    agentId,
+    catalogs: new Map(),
+    getScope: () => ({ agentId, conversationId, originatorToken }),
+    getClient: async () => ({
+      get: async (path) =>
+        path.endsWith("/tools")
+          ? [{ id: "query-id", name: "query" }]
+          : [{ id: "db-id", server_name: "db" }],
+      post: async (path, options) => ({
+        status: "success",
+        func_return: { path, headers: options?.headers ?? null },
+      }),
+    }),
+  });
+  try {
+    const call = createMcpSubprocessToolCaller(broker.env);
+    const client = createMcpSubprocessBrokerClient(broker.env);
+    if (!call || !client) throw new Error("Missing broker credentials");
+    const request = {
+      agentId,
+      toolName: "mcp__db__query",
+      args: {},
+      hosted: true,
+      inherit: false,
+    };
+    const originatorHeaders = {
+      "x-letta-mcp-originator-token": "originator-first",
+      "x-letta-mcp-originator-isolation": "1",
+    };
+    expect(await client.post(searchPath)).toEqual({
+      status: "success",
+      func_return: { path: searchPath, headers: originatorHeaders },
+    });
+
+    for (const [id, token, expectedHeaders] of [
+      [
+        "conv-first",
+        "originator-first",
+        { ...originatorHeaders, "x-letta-conversation-id": "conv-first" },
+      ],
+      ["conv-second", undefined, { "x-letta-conversation-id": "conv-second" }],
+      ["default", undefined, null],
+      ["", undefined, null],
+      [undefined, undefined, null],
+    ] as const) {
+      conversationId = id;
+      originatorToken = token;
+      const result = { path: runPath, headers: expectedHeaders };
+      expect(await call(request)).toEqual({
+        status: "success",
+        funcReturn: result,
+      });
+      expect(await client.post(runPath, { body: { args: {} } })).toEqual({
+        status: "success",
+        func_return: result,
+      });
+    }
+  } finally {
+    broker.close();
+  }
+});
 
 test("coalesces catalog loads per agent and originator and refreshes stale targets once", async () => {
   const firstTool = { id: "tool-1", name: "query" };
