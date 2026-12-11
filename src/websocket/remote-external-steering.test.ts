@@ -1,5 +1,12 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
-import { chmod, mkdtemp, readFile, writeFile } from "node:fs/promises";
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
@@ -13,8 +20,10 @@ import { __testSetBackend, type AgentCreateBody } from "@/backend";
 import type { SubagentSpawn } from "@/backend/api/subagents";
 import { createAssistantMessageStream } from "@/backend/dev/headless-turn-executor";
 import { LocalBackend } from "@/backend/local";
+import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
 import { removeTestDir } from "@/test-utils/test-fs";
+import { collectForwardedSkills } from "@/tools/impl/forwarded-skills";
 import { backgroundTasks } from "@/tools/impl/process_manager";
 import { launchRemoteExternalCodingAgent } from "@/tools/impl/remote-external-coding-agent";
 import { spawnBackgroundSubagentTask } from "@/tools/impl/task";
@@ -27,9 +36,10 @@ let client: AppServerClient | undefined;
 const extraClients = new Set<AppServerClient>();
 const savedEnv = new Map<string, string | undefined>();
 
-function setEnv(key: string, value: string) {
+function setEnv(key: string, value: string | undefined) {
   if (!savedEnv.has(key)) savedEnv.set(key, process.env[key]);
-  process.env[key] = value;
+  if (value === undefined) delete process.env[key];
+  else process.env[key] = value;
 }
 
 afterEach(async () => {
@@ -76,6 +86,8 @@ function parseWorkerLog(text: string) {
           event: string;
           resume?: string;
           prompt?: string;
+          image?: string;
+          skills?: string[];
         },
     );
 }
@@ -91,7 +103,8 @@ test("reads complete worker log records while the next append is in progress", (
 });
 
 const fakeClaude = String.raw`#!/usr/bin/env bun
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
 
 const log = (value) => appendFileSync(process.env.FAKE_CLAUDE_LOG, JSON.stringify(value) + "\n");
@@ -100,7 +113,13 @@ if (process.argv.includes("auth")) {
   process.exit(0);
 }
 const resumeIndex = process.argv.indexOf("--resume");
-log({ event: "started", args: process.argv.slice(2), resume: resumeIndex >= 0 ? process.argv[resumeIndex + 1] : null });
+const skillIndex = process.argv.indexOf("--add-dir");
+const roots = skillIndex < 0 ? [] : process.argv.slice(skillIndex + 1);
+const skills = roots.flatMap((root) => {
+  const dir = join(root, ".claude", "skills");
+  return readdirSync(dir).map((name) => readFileSync(join(dir, name, "SKILL.md"), "utf8"));
+});
+log({ event: "started", resume: resumeIndex >= 0 ? process.argv[resumeIndex + 1] : null, skills });
 const output = (value) => process.stdout.write(JSON.stringify(value) + "\n");
 output({ type: "system", subtype: "init", session_id: resumeIndex >= 0 ? process.argv[resumeIndex + 1] : null });
 const start = () => {
@@ -116,8 +135,10 @@ input.on("line", (line) => {
     output({ type: "result", is_error: false, result: "interrupted result" });
     return;
   }
-  const prompt = value.message?.content?.[0]?.text;
-  log({ event: "prompt", prompt });
+  const content = value.message?.content ?? [];
+  const prompt = content[0]?.text;
+  const image = content.find((part) => part.type === "image")?.source.data;
+  log({ event: "prompt", prompt, image });
   if (prompt === "steer the active run" || prompt === "finish resumed run") {
     setTimeout(() => {
       start();
@@ -283,10 +304,17 @@ test.skipIf(process.platform === "win32")(
     await chmod(fakePath, 0o755);
     await writeFile(logPath, "");
     setEnv("HOME", home);
+    const external = join(home, "external-skills");
+    const automatic =
+      "---\nname: automatic-guide\n---\nConfigured external skill.";
+    setEnv("LETTA_EXTERNAL_SKILLS_DIRECTORY", external);
+    await mkdir(join(external, "automatic-guide"), { recursive: true });
+    await writeFile(join(external, "automatic-guide", "SKILL.md"), automatic);
     setEnv("LETTA_SCRATCHPAD", home);
     setEnv("LETTA_DISABLE_MODS", "1");
     setEnv("LETTA_DISABLE_CRON_SCHEDULER", "1");
     setEnv("LETTA_BASE_URL", "http://127.0.0.1:8283");
+    setEnv("LETTA_API_KEY", undefined);
     setEnv("LETTA_LOCAL_BACKEND_DIR", join(home, "store"));
     setEnv("LETTA_LOCAL_BACKEND_EXECUTOR", "deterministic");
     setEnv("FAKE_CLAUDE_LOG", logPath);
@@ -369,13 +397,41 @@ test.skipIf(process.platform === "win32")(
       backend,
       "retrieveConversation",
     ).mockRejectedValueOnce(new Error("No context IDs"));
+    const parentConfig = join(home, "parent-config");
+    const parentSkills = join(
+      parentConfig,
+      "agents",
+      parent.id,
+      "memory",
+      "skills",
+    );
+    const selected =
+      "---\nname: selected-guide\n---\nSelected skill from the parent.";
+    for (const [name, body] of [
+      ["selected-guide", selected],
+      ["other-guide", "---\nname: other-guide\n---\nDifferent skill."],
+    ] as const) {
+      await mkdir(join(parentSkills, name), { recursive: true });
+      await writeFile(join(parentSkills, name, "SKILL.md"), body);
+    }
+    const remoteConfig = process.env.LETTA_CONFIG_DIR;
+    process.env.LETTA_CONFIG_DIR = parentConfig;
+    const forwardedSkills = await runWithRuntimeContext(
+      { agentId: parent.id, workingDirectory: home },
+      () => collectForwardedSkills(["selected-guide"], parent.id),
+    ).finally(() => {
+      if (remoteConfig === undefined) delete process.env.LETTA_CONFIG_DIR;
+      else process.env.LETTA_CONFIG_DIR = remoteConfig;
+    });
+    await rm(parentConfig, { recursive: true });
     const launched = await launchRemoteExternalCodingAgent(
       {
         type: "claude-code",
-        computer: "test computer",
+        computer: "cloud",
         prompt: "initial assignment",
         forkContext: true,
         description: "remote fake Claude",
+        forwardedSkills,
         toolCallId: "launch-call",
         parentScope,
       },
@@ -424,6 +480,10 @@ test.skipIf(process.platform === "win32")(
       const records = parseWorkerLog(await readFile(logPath, "utf8"));
       return records.find((entry) => entry.event === "prompt")?.prompt;
     }, "initial worker prompt");
+    const firstLaunch = parseWorkerLog(await readFile(logPath, "utf8")).find(
+      (entry) => entry.event === "started",
+    );
+    expect(firstLaunch?.skills).toEqual([selected, automatic]);
     expect(initialPrompt).toContain("initial assignment");
     expect(initialPrompt).toContain(history[0]?.content as string);
     expect(Buffer.byteLength(initialPrompt)).toBeGreaterThan(128 * 1024);
@@ -482,29 +542,33 @@ test.skipIf(process.platform === "win32")(
       }),
     ).toMatchObject({ success: false, stopped: false });
 
+    const imagePath = join(home, "resume.png");
+    const image =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    await writeFile(imagePath, Buffer.from(image, "base64"));
     const resumed = await client.sendSubagentMessage({
       runtime,
       agent_id: bareAgentId,
       message: "resume after idle",
+      file_paths: [imagePath],
       tool_call_id: "resume-call",
     });
     expect(resumed).toMatchObject({ success: true, delivery: "resumed" });
-    await waitFor(async () => {
+    const resumedPrompt = await waitFor(async () => {
       const records = parseWorkerLog(await readFile(logPath, "utf8"));
-      const resumeStart = records.findIndex(
+      return records.find(
         (entry) =>
-          entry.event === "started" && entry.resume === bareAgentId.slice(7),
+          entry.event === "prompt" &&
+          entry.prompt?.startsWith("resume after idle"),
       );
-      return resumeStart >= 0 &&
-        records
-          .slice(resumeStart + 1)
-          .some(
-            (entry) =>
-              entry.event === "prompt" && entry.prompt === "resume after idle",
-          )
-        ? true
-        : undefined;
     }, "fake Claude resumed prompt");
+    expect(resumedPrompt.prompt).toContain("resume.png");
+    expect(resumedPrompt.image).toBe(image);
+    const resumedLaunch = parseWorkerLog(await readFile(logPath, "utf8")).find(
+      (entry) =>
+        entry.event === "started" && entry.resume === bareAgentId.slice(7),
+    );
+    expect(resumedLaunch?.skills).toEqual([selected, automatic]);
     const activeResume = await waitFor(
       () =>
         snapshots.find(

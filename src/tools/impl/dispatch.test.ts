@@ -7,6 +7,7 @@ import {
   registerSubagentAbortHook,
   updateSubagent,
 } from "@/agent/subagent-state";
+import { runWithRuntimeContext } from "@/runtime-context";
 import AgentSchema from "@/tools/schemas/Agent.json";
 import { buildHandoffSchema } from "@/tools/task-tool-assets";
 import {
@@ -46,7 +47,12 @@ test("validates the local Agent and Handoff schema boundaries", () => {
   expect(
     validateHandoff({ ...assignment, harness: "letta", computer: "local" }),
   ).toBe(true);
-  expect(validateHandoff({ ...assignment, harness: "codex" })).toBe(true);
+  expect(
+    validateHandoff({ ...assignment, harness: "codex", skills: ["example"] }),
+  ).toBe(true);
+  expect(
+    validateHandoff({ ...assignment, harness: "codex", skills: [7] }),
+  ).toBe(false);
 });
 
 test("rejects cross-tool arguments at execution even with the legacy flag set", async () => {
@@ -94,6 +100,32 @@ test("rejects cross-tool arguments at execution even with the legacy flag set", 
     else process.env[flag] = before;
   }
 });
+
+test.each(["codex", "letta"])(
+  "Handoff rejects unknown skills and traversal for %s",
+  async (harness) => {
+    const args = {
+      harness,
+      description: "Use a skill",
+      prompt: "Review the project.",
+    };
+    await runWithRuntimeContext(
+      { agentId: "agent-test", skillSources: ["bundled"] },
+      async () => {
+        expect(
+          await handoff({ ...args, skills: ["../image-generation"] }),
+        ).toEqual({
+          status: "error",
+          content: "Error: Invalid skill name",
+        });
+        expect(await handoff({ ...args, skills: ["missing-guide"] })).toEqual({
+          status: "error",
+          content: 'Error: Skill "missing-guide" not found',
+        });
+      },
+    );
+  },
+);
 
 test("Dispatch aborts at its deadline and sends partial output once despite late success", async () => {
   const notifications: string[] = [];

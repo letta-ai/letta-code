@@ -22,6 +22,7 @@ import { canonicalizeRoot } from "@/sandbox/spec";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import type { RuntimeScope, RuntimeStartCommand } from "@/types/protocol_v2";
+import { installConversationForwardedSkills } from "@/utils/conversation-forwarded-skills";
 import {
   getOrCreateProcessTransport,
   subscribeListenerConnection,
@@ -138,6 +139,10 @@ function sendRuntimeStartResponse(
       type: "runtime_start_response",
       request_id: parsed.request_id,
       ...response,
+      ...(response.success &&
+        parsed.forwarded_skills?.length && {
+          forwarded_skills_initialized: true as const,
+        }),
       ...(response.success && parsed.execution_settings !== undefined
         ? { execution_settings: parsed.execution_settings }
         : {}),
@@ -561,6 +566,38 @@ export async function handleRuntimeStartCommand(
       scopedRuntime,
       workspaceSandbox,
     );
+    assertConnectionOpen();
+    if (parsed.forwarded_skills?.length) {
+      if (
+        scopedRuntime.queueRuntime.length ||
+        !scopedRuntime.turnLifecycle.startCommand()
+      ) {
+        throw new Error(
+          "Cannot change execution settings while the conversation has active or queued work",
+        );
+      }
+      try {
+        await installConversationForwardedSkills(
+          runtimeScope.conversation_id,
+          runtimeScope.agent_id,
+          parsed.forwarded_skills,
+        );
+      } finally {
+        scopedRuntime.turnLifecycle.finishCommand();
+        if (
+          context.queuePumpOptions &&
+          context.processQueuedTurn &&
+          !scopedRuntime.queueRuntime.isEmpty
+        ) {
+          scheduleQueuePump(
+            scopedRuntime,
+            getOrCreateProcessTransport(context.runtime),
+            context.queuePumpOptions,
+            context.processQueuedTurn,
+          );
+        }
+      }
+    }
     assertConnectionOpen();
     if (parsed.teleport_id) {
       expectInboundTeleport(scopedRuntime, parsed.teleport_id);

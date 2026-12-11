@@ -177,10 +177,10 @@ async function resumeExternalTurn(
     mcpReminder,
     skillRoots: resolveExternalCodingAgentSkillRoots(
       cwd,
-      parentAgentId,
       owner?.cloudSkillRepositories,
       turn.workerEnv?.env ?? process.env,
       type,
+      owner?.forwardedSkillsId,
     ),
     traceContext: {
       actingUserId: turn.actingUserId,

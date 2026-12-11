@@ -12,6 +12,7 @@ import { sessionPermissions } from "@/permissions/session";
 import { getRuntimeContext, runWithRuntimeContext } from "@/runtime-context";
 import { subagentExecutionSettings } from "@/runtime-execution-settings";
 import { agentFileContent, validateAgentFiles } from "@/tools/impl/agent-files";
+import type { ForwardedSkillFile } from "@/utils/forwarded-skill-files";
 import { SUBAGENT_NAME_ENV } from "@/utils/subagent-launch-marker";
 import type { SubagentSandboxProfile } from ".";
 import {
@@ -57,6 +58,7 @@ export async function launchSameComputerListenerSubagent(
     env: NodeJS.ProcessEnv;
     prompt: string;
     filePaths?: string[];
+    forwardedSkills?: ForwardedSkillFile[];
     clientMessageId?: string;
     signal?: AbortSignal;
   },
@@ -197,6 +199,7 @@ export async function launchSameComputerListenerSubagent(
         backend,
         connectionId,
         parentAgentId,
+        forwardedSkills: options.forwardedSkills,
         scope: {
           agent_id: agentId,
           conversation_id: conversationId,

@@ -395,6 +395,7 @@ export async function sendMessageStreamWithBackend(
     errors: clientSkillDiscoveryErrors,
   } = await buildClientSkillsPayload({
     agentId: opts.agentId,
+    conversationId,
     workingDirectory:
       opts.workingDirectory ??
       executionRuntimeContext?.workingDirectory ??

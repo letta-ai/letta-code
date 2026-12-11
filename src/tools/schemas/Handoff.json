@@ -63,7 +63,7 @@
             "type": "string",
             "pattern": "^[A-Za-z0-9-]+/[A-Za-z0-9._-]+(@[0-9a-fA-F]{40})?$"
           },
-          "description": "GitHub repositories to clone, as \"owner/repo\" or \"owner/repo@<40-char commit SHA>\". Without a SHA you get the default branch. Only repos the org's GitHub App can access will clone."
+          "description": "GitHub repositories to clone, as \"owner/repo\" or \"owner/repo@<40-char commit SHA>\". Without a SHA you get the default branch. Only repos the org's GitHub App can access will clone. Skills in these repos load automatically."
         },
         "sandbox_size": {
           "type": "string",
@@ -72,6 +72,11 @@
         }
       },
       "additionalProperties": false
+    },
+    "skills": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Names of skills you currently have that the subagent should be initialized with."
     },
     "mcp": {
       "type": "object",
