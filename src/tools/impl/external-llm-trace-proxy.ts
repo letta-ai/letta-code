@@ -4,6 +4,7 @@ import { request as httpsRequest } from "node:https";
 import { Writable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
+import { MIN_VAULT_SECRET_LENGTH } from "@/tools/secret-substitution";
 import {
   assembleTraceResponse,
   compactTracePayload,
@@ -122,7 +123,9 @@ export async function startTraceProxy(options: {
     let status = 0,
       streaming = false,
       finished = false;
-    const credentials = [...options.secrets];
+    const credentials = options.secrets.filter(
+      (secret) => secret.length >= MIN_VAULT_SECRET_LENGTH,
+    );
     if (geminiCall && queryStart >= 0) {
       const query = path.slice(queryStart + 1);
       for (const parameter of query.split("&")) {
@@ -149,7 +152,7 @@ export async function startTraceProxy(options: {
           credentials.push(header.replace(/^Bearer\s+/i, ""));
       }
     }
-    if (gemini) credentials.sort((left, right) => right.length - left.length);
+    credentials.sort((left, right) => right.length - left.length);
     const finish = (transportError = false) => {
       if (finished) return;
       finished = true;
