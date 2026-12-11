@@ -43,6 +43,7 @@ import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 import { SYSTEMD_MISSING_EXECUTABLE_PATTERN } from "@/utils/systemd-workload-scope";
 import { runAntigravityTurn } from "./antigravity-session";
 import { runClaudeTurn } from "./claude-stream-session";
+import { waitForCloudRepositoryClones } from "./cloud-repository-wait";
 import { CODEX_NOT_SIGNED_IN_ERROR, runCodexTurn } from "./codex-app-server";
 import { runCursorTurn } from "./cursor-session";
 import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
@@ -131,6 +132,7 @@ export interface ExternalCodingAgentProcessResult {
 }
 
 export interface ExternalCodingAgentDependencies {
+  waitForCloudRepositoryClones?: typeof waitForCloudRepositoryClones;
   runCodexTurn?: typeof runCodexTurn;
   runProcess?: (
     command: ExternalCodingAgentCommand,
@@ -670,6 +672,26 @@ export async function runExternalCodingAgent(
         task_description: options.description,
       }
     : undefined;
+  try {
+    options.signal?.throwIfAborted();
+    if (options.cloudSkillRepositories?.length) {
+      const waitForClones =
+        deps.waitForCloudRepositoryClones ?? waitForCloudRepositoryClones;
+      await waitForClones(options.cloudSkillRepositories, {
+        signal: options.signal,
+      });
+      options.signal?.throwIfAborted();
+    }
+  } catch (error) {
+    return {
+      agentId: options.parentAgentId,
+      model: options.model,
+      report: "",
+      success: false,
+      error: scrubSecretsFromString(normalizeError(error), secretEnv),
+      durationMs: Date.now() - startedAt,
+    };
+  }
   if (options.type === "antigravity")
     return runAntigravityTurn(
       { ...options, cwd, traceContext },
@@ -720,18 +742,6 @@ export async function runExternalCodingAgent(
     }
     return result;
   };
-  try {
-    options.signal?.throwIfAborted();
-  } catch (error) {
-    return {
-      agentId: options.parentAgentId,
-      model: options.model,
-      report: "",
-      success: false,
-      error: scrubSecretsFromString(normalizeError(error), secretEnv),
-      durationMs: Date.now() - startedAt,
-    };
-  }
   const skillRoots = resolveExternalCodingAgentSkillRoots(
     cwd,
     options.parentAgentId,

@@ -59,7 +59,6 @@ export async function resolveExternalWorkerComputer(
   return resolveAgentSandboxConnectionId(scope.agentId, {
     ...cloudOptions,
     conversationId,
-    waitForClones: true,
   });
 }
 

@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, jest, mock, test } from "bun:test";
 import type { SubagentLaunchResult } from "@/types/subagent-protocol";
 import { handleLaunchSubagentCommand } from "./commands/subagents";
 import {
@@ -209,3 +209,57 @@ test.each(["before launch", "during launch"])(
     expect(launch).toHaveBeenCalledTimes(inFlight ? 2 : 1);
   },
 );
+
+test("repository launches can outlast the standard startup deadline", async () => {
+  jest.useFakeTimers();
+  try {
+    const parent = {
+      agentId: command.runtime.agent_id,
+      conversationId: command.runtime.conversation_id,
+      listener: {
+        bootWorkingDirectory: process.cwd(),
+        workingDirectoryByConversation: new Map(),
+      },
+    } as ConversationRuntime;
+    const ready = Promise.withResolvers<SubagentLaunchResult>();
+    const launch = () => ready.promise;
+    const repositoryCommand = {
+      ...command,
+      args: { ...command.args, cloud_skill_repositories: ["project"] },
+    };
+    const standard = handleLaunchSubagentCommand(
+      { ...command, request_id: "standard-deadline" },
+      parent,
+      undefined,
+      launch,
+    );
+    const extended = handleLaunchSubagentCommand(
+      { ...repositoryCommand, request_id: "clone-deadline" },
+      parent,
+      undefined,
+      launch,
+    );
+    const explicit = handleLaunchSubagentCommand(
+      { ...repositoryCommand, request_id: "explicit-deadline" },
+      parent,
+      undefined,
+      launch,
+      25_000,
+    );
+    jest.advanceTimersByTime(25_000);
+    const timeout = { success: false, error: "Subagent launch timed out" };
+    expect(await standard).toMatchObject(timeout);
+    expect(await explicit).toMatchObject(timeout);
+    jest.advanceTimersByTime(275_000);
+    ready.resolve({
+      success: true,
+      task_id: "worker-task",
+      output_file: "/tmp/worker-output",
+      agent_id: null,
+      conversation_id: null,
+    });
+    expect(await extended).toMatchObject({ success: true });
+  } finally {
+    jest.useRealTimers();
+  }
+});
