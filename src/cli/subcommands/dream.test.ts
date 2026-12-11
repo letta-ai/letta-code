@@ -9,11 +9,15 @@ describe("expandDreamCommand", () => {
     delete process.env.LETTA_RUN_MAX_COST_USD;
     delete process.env.LETTA_RUN_SPEND_FILE;
     delete process.env.LETTA_WORKFLOW_ALLOWED_MODELS;
+    delete process.env.LETTA_WORKFLOW_DEFAULT_TOOLS;
   });
 
   test("locks workflow workers to the dream model unless --allowed-worker-models is set", () => {
     const args = expandDreamCommand(["dream", "t", "--model", "opus"]);
     expect(process.env.LETTA_WORKFLOW_ALLOWED_MODELS).toBe("");
+    expect(process.env.LETTA_WORKFLOW_DEFAULT_TOOLS).toBe(
+      "Bash,Read,Write,Edit",
+    );
     expect(args.slice(-2)).toEqual(["--model", "opus"]);
     const custom = expandDreamCommand([
       "dream",
@@ -22,11 +26,14 @@ describe("expandDreamCommand", () => {
       "opus,deepseek-v4.1-flash",
       "--model",
       "opus",
+      "--worker-tools=Read,Write",
     ]);
     expect(process.env.LETTA_WORKFLOW_ALLOWED_MODELS).toBe(
       "opus,deepseek-v4.1-flash",
     );
     expect(custom).not.toContain("--allowed-worker-models");
+    expect(custom).not.toContain("--worker-tools=Read,Write");
+    expect(process.env.LETTA_WORKFLOW_DEFAULT_TOOLS).toBe("Read,Write");
     expandDreamCommand(["dream", "t", "--allowed-worker-models=flash"]);
     expect(process.env.LETTA_WORKFLOW_ALLOWED_MODELS).toBe("flash");
   });

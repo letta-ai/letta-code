@@ -9,6 +9,7 @@ import {
   formatExternalToolCallArgs,
   toolOutputText,
 } from "./external-tool-call";
+import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 import { type OpenCodeEvent, OpenCodeServer } from "./opencode-server";
 
 interface OpenCodeTurnOptions
@@ -229,6 +230,7 @@ async function createSession(
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
     LETTA_PARENT_AGENT_ID: options.parentAgentId,
+    LETTA_SESSION_ID: options.resumeSessionId,
     LETTA_CODE_AGENT_ROLE: "subagent",
     [SUBAGENT_DEPTH_ENV]: String(getCurrentSubagentDepth() + 1),
   });
@@ -379,7 +381,15 @@ export async function runOpenCodeTurn(
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
     const current = session;
-    const turn = await withLock(current, async () => start(current, options));
+    const initialOptions = options.resumeSessionId
+      ? options
+      : {
+          ...options,
+          prompt: withExternalWorkerSessionId(options.prompt, current.id),
+        };
+    const turn = await withLock(current, async () =>
+      start(current, initialOptions),
+    );
     return await turn.completion;
   } catch (error) {
     if (session) await dispose(session, message(error));

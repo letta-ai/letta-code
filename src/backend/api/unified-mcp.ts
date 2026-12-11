@@ -1,7 +1,11 @@
+import type { Letta } from "@letta-ai/letta-client";
 import { isRecord } from "@/utils/type-guards";
 
 export interface UnifiedMcpClient {
-  get(path: string): Promise<unknown>;
+  get(
+    path: string,
+    options?: Pick<Letta.RequestOptions, "headers" | "timeout" | "maxRetries">,
+  ): Promise<unknown>;
   post(
     path: string,
     options?: { body?: unknown; headers?: Record<string, string> },
@@ -13,6 +17,16 @@ export interface UnifiedMcpClient {
 
 const MCP_ORIGINATOR_TOKEN_HEADER = "x-letta-mcp-originator-token";
 const MCP_ORIGINATOR_ISOLATION_HEADER = "x-letta-mcp-originator-isolation";
+const MCP_CONVERSATION_ID_HEADER = "x-letta-conversation-id";
+
+export function mcpConversationHeaders(
+  conversationId?: string,
+): Record<string, string> | undefined {
+  const id = conversationId?.trim();
+  return id && id !== "default"
+    ? { [MCP_CONVERSATION_ID_HEADER]: id }
+    : undefined;
+}
 
 export interface UnifiedMcpServer {
   id: string;
@@ -211,7 +225,10 @@ export async function listUnifiedMcpServers(
   timeoutMs = 10_000,
 ): Promise<UnifiedMcpServer[]> {
   const value = await withTimeout(
-    client.get(`/v1/agents/${encodeURIComponent(agentId)}/mcp-servers`),
+    client.get(`/v1/agents/${encodeURIComponent(agentId)}/mcp-servers`, {
+      timeout: timeoutMs,
+      maxRetries: 0,
+    }),
     timeoutMs,
     "Listing agent MCP servers",
   );
@@ -303,20 +320,22 @@ export async function runUnifiedMcpTool(params: {
   args: Record<string, unknown>;
   timeoutMs?: number;
   originatorToken?: string;
+  conversationId?: string;
 }): Promise<UnifiedMcpRunResult> {
+  let headers = mcpConversationHeaders(params.conversationId);
+  if (params.originatorToken) {
+    headers = {
+      ...headers,
+      [MCP_ORIGINATOR_TOKEN_HEADER]: params.originatorToken,
+      [MCP_ORIGINATOR_ISOLATION_HEADER]: "1",
+    };
+  }
   const value = await withTimeout(
     params.client.post(
       `/v1/agents/${encodeURIComponent(params.agentId)}/mcp-servers/${encodeURIComponent(params.mcpServerId)}/tools/${encodeURIComponent(params.toolId)}/run`,
       {
         body: { args: params.args },
-        ...(params.originatorToken
-          ? {
-              headers: {
-                [MCP_ORIGINATOR_TOKEN_HEADER]: params.originatorToken,
-                [MCP_ORIGINATOR_ISOLATION_HEADER]: "1",
-              },
-            }
-          : {}),
+        ...(headers ? { headers } : {}),
       },
     ),
     params.timeoutMs ?? 60_000,

@@ -43,6 +43,7 @@ import {
   modelOutputListeners,
   toolOutputText,
 } from "./external-tool-call";
+import { externalWorkerSessionReminder } from "./external-worker-session-prompt";
 
 export type {
   ClaudeMessageReceipt,
@@ -462,6 +463,7 @@ async function launchSession(
     ...(deps.env ?? process.env),
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
+    LETTA_SESSION_ID: sessionId,
     IS_SANDBOX: "1",
   });
   const abortController = new AbortController();
@@ -489,7 +491,11 @@ async function launchSession(
           : nativeCloudToolsConfig(await discoverCloudToolsConfig(env)),
         model: options.model,
         reasoningEffort: options.reasoningEffort,
-        mcpReminder: options.mcpReminder,
+        mcpReminder: options.resumeSessionId
+          ? options.mcpReminder
+          : [options.mcpReminder, externalWorkerSessionReminder(sessionId)]
+              .filter(Boolean)
+              .join("\n\n"),
         resumeSessionId: options.resumeSessionId,
         sessionId,
         sessionName: options.sessionName,

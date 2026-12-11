@@ -3,7 +3,6 @@ import { join, resolve } from "node:path";
 import { getConversationId } from "@/agent/context";
 import { resolveModel } from "@/agent/model-catalog";
 import { getPrimaryAgentModelHandle } from "@/agent/subagents/subagent-model";
-import { getBackend } from "@/backend";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { permissionMode } from "@/permissions/mode";
 import {
@@ -46,6 +45,7 @@ import type {
   WorkflowToolCaller,
   WorkflowToolInfo,
 } from "@/tools/workflow/types";
+import { WORKFLOW_DEFAULT_TOOLS_ENV } from "@/tools/workflow/worker-tools";
 import {
   DEFAULT_MAX_CONCURRENT,
   executeWorkflow,
@@ -117,13 +117,11 @@ export async function createSdkSpawnerHandle(
     throw new Error("Workflow requires an invoking parent agent.");
   }
   setStage("resolving model");
-  const orchestratorModel = async () =>
-    (
-      await getPrimaryAgentModelHandle({
-        agentId: parentAgentId,
-        conversationId: args.parentScope?.conversationId ?? getConversationId(),
-      })
-    ).handle;
+  const parent = await getPrimaryAgentModelHandle({
+    agentId: parentAgentId,
+    conversationId: args.parentScope?.conversationId ?? getConversationId(),
+  });
+  const orchestratorModel = () => Promise.resolve(parent.handle);
   let model: string | null;
   if (args.model) {
     model = resolveModel(args.model);
@@ -147,34 +145,15 @@ export async function createSdkSpawnerHandle(
   );
   assertWorkflowModelAllowed(model, allowedModels, args.model);
   const backendMode = resolveBackendMode();
-  let parentModelSettings: Record<string, unknown> | undefined;
-  let parentContextWindowLimit: number | null | undefined;
-  if (backendMode === "local") {
-    setStage("snapshotting local parent settings");
-    const conversationId =
-      args.parentScope?.conversationId ?? getConversationId();
-    const source =
-      conversationId && conversationId !== "default"
-        ? await getBackend().retrieveConversation(conversationId)
-        : await getBackend().retrieveAgent(parentAgentId);
-    const record = source as unknown as Record<string, unknown>;
-    if (
-      record.model_settings &&
-      typeof record.model_settings === "object" &&
-      !Array.isArray(record.model_settings)
-    ) {
-      parentModelSettings = { ...record.model_settings } as Record<
-        string,
-        unknown
-      >;
-    }
-    if (
-      typeof record.context_window_limit === "number" ||
-      record.context_window_limit === null
-    ) {
-      parentContextWindowLimit = record.context_window_limit;
-    }
-  }
+  const { contextWindowLimit, maxOutputTokens } = parent.modelLimits ?? {};
+  const parentModelSettings =
+    maxOutputTokens === undefined
+      ? parent.modelSettings
+      : {
+          ...parent.modelSettings,
+          [backendMode === "local" ? "max_tokens" : "max_output_tokens"]:
+            maxOutputTokens,
+        };
   setStage("loading Agent SDK");
   const sdk = await loadAgentSdk();
   setStage("creating SDK client and spawner");
@@ -193,6 +172,7 @@ export async function createSdkSpawnerHandle(
       resolveModel,
       ...(allowedModels ? { allowedModels } : {}),
       allowedTools: args.allowedTools,
+      defaultWorkerTools: process.env[WORKFLOW_DEFAULT_TOOLS_ENV]?.split(","),
       parentToolNames: runtime?.clientToolNames,
       agentScopedToolNames: Array.from(
         executionContext?.modTools.values() ?? [],
@@ -204,9 +184,10 @@ export async function createSdkSpawnerHandle(
       supportsAgentFreeResume: sdk.supportsAgentFreeResume,
       verifyPersistedRuns: backendMode === "api",
       localModelCatalog: backendMode === "local",
+      parentModel: parent.handle,
       ...(parentModelSettings ? { parentModelSettings } : {}),
-      ...(parentContextWindowLimit !== undefined
-        ? { parentContextWindowLimit }
+      ...(contextWindowLimit !== undefined
+        ? { parentContextWindowLimit: contextWindowLimit }
         : {}),
     });
   } catch (error) {

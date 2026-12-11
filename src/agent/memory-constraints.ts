@@ -188,7 +188,7 @@ async function main() {
   errors.push(...await validateMemoryTreeConstraints({
     async countCharacters(path) {
       return new Promise((resolveCount, reject) => {
-        const child = spawn("git", ["show", ":" + path], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+        const child = spawn("git", ["show", ":0:" + path], { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
         let characters = 0;
         let stderr = "";
         child.stdout.setEncoding("utf8");
@@ -205,7 +205,7 @@ async function main() {
       });
     },
     async readFile(path) {
-      return runGit(["show", ":" + path], "buffer");
+      return runGit(["show", ":0:" + path], "buffer");
     },
   }, {
     config,

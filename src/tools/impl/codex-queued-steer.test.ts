@@ -159,7 +159,12 @@ test.each([
   const receipt = await delivery;
   expect(receipt).toMatchObject({ mode: "new_turn", turnId: "turn-2" });
   expect(inputs).toEqual([
-    [{ type: "text", text: "Initial" }],
+    [
+      {
+        type: "text",
+        text: "Initial\n\n<system-reminder>Session ID: thread-race</system-reminder>",
+      },
+    ],
     [{ type: "text", text: "Follow-up" }],
   ]);
   expect(await initial.completion).toMatchObject({

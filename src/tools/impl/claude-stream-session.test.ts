@@ -23,10 +23,33 @@ describe("Claude stream sessions", () => {
   test("awaits the matching interrupt response before accepting a steer", async () => {
     const fixture = transportFixture();
     void runClaudeTurn(
-      { ...base, prompt: "original", sessionId: SESSION_ID },
-      { createTransport: () => fixture.transport },
+      {
+        ...base,
+        prompt: "original",
+        sessionId: SESSION_ID,
+        mcpReminder: "MCP reminder",
+      },
+      {
+        createTransport: ({ args, env }) => {
+          expect(env.LETTA_SESSION_ID).toBe(SESSION_ID);
+          const reminderIndex = args.indexOf("--append-system-prompt");
+          expect(reminderIndex).toBeGreaterThan(-1);
+          expect(args[reminderIndex + 1]).toBe(
+            `MCP reminder\n\n<system-reminder>Session ID: ${SESSION_ID}</system-reminder>`,
+          );
+          return fixture.transport;
+        },
+      },
     );
     await Bun.sleep(0);
+    expect(parseWrite(fixture, 0).message).toMatchObject({
+      content: [
+        {
+          type: "text",
+          text: "original",
+        },
+      ],
+    });
     fixture.emit({ type: "stream_event", event: { type: "message_start" } });
     let accepted = false;
     const sending = sendClaudeMessage({
@@ -125,7 +148,14 @@ describe("Claude stream sessions", () => {
     let creates = 0;
     const deps = {
       env: { HOME: "/home/test", PATH: "/usr/bin:/bin" },
-      createTransport: ({ env }: { env: NodeJS.ProcessEnv }) => {
+      createTransport: ({
+        args,
+        env,
+      }: {
+        args: string[];
+        env: NodeJS.ProcessEnv;
+      }) => {
+        expect(args).not.toContain("--append-system-prompt");
         if (process.platform !== "win32") {
           expect(env.PATH).toBe("/usr/bin:/bin:/home/test/.local/bin");
         }
@@ -164,7 +194,7 @@ describe("Claude stream sessions", () => {
     expect((await second).mode).toBe("steered");
     for (const index of [0, 2]) {
       expect(parseWrite(fixture, index).message).toMatchObject({
-        content: expect.arrayContaining([image]),
+        content: [{ type: "text", text: index === 0 ? "one" : "two" }, image],
       });
     }
     expect(creates).toBe(1);

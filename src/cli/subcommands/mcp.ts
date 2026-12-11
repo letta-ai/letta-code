@@ -716,6 +716,12 @@ async function callCatalogTool(
     return tool.target.connection.callTool(tool.target.rawName, args, options);
   const client = await getServerClient(deps);
   const context = getRuntimeContext();
+  const env = deps.env ?? process.env;
+  const conversationId =
+    context?.conversationId?.trim() ||
+    env.LETTA_CONVERSATION_ID?.trim() ||
+    env.CONVERSATION_ID?.trim() ||
+    undefined;
   const currentOrigin = () => getMcpOriginatorRunId(context);
   const runId = currentOrigin();
   const token = await getMcpOriginatorToken(runId);
@@ -731,6 +737,7 @@ async function callCatalogTool(
       mcpServerId: tool.target.serverId,
       toolId: tool.target.toolId,
       args,
+      conversationId: conversationId === "default" ? undefined : conversationId,
       ...(token && runId === currentOrigin() ? { originatorToken: token } : {}),
     }),
   );

@@ -60,6 +60,18 @@ function tryCommit(
   });
 }
 
+function runPreCommitHook(cwd: string) {
+  return spawnSync(
+    "git",
+    [
+      "-c",
+      `alias.run-memory-hook=!cd "\${GIT_PREFIX:-.}" && exec "$(git rev-parse --git-path hooks/pre-commit)"`,
+      "run-memory-hook",
+    ],
+    { cwd, encoding: "utf8" },
+  );
+}
+
 function v2Memory(body: string, name = "Notes"): string {
   return `---\nname: ${name}\ndescription: Test memory\n---\n${body}`;
 }
@@ -78,6 +90,99 @@ describe("MemFS v2 pre-commit hook", () => {
 
   afterEach(() => {
     if (repo) rmSync(repo, { recursive: true, force: true });
+  });
+
+  test("validates the staged tree when invoked directly from a subdirectory", async () => {
+    repo = initRepo("memfs-v2-subdirectory-");
+    await installPreCommitHook(repo, true);
+    const reference = join(repo, "reference");
+    mkdirSync(reference);
+    writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
+    writeFileSync(join(reference, "MEMORY.md"), "# Reference\n");
+    writeFileSync(join(reference, "notes.md"), v2Memory("Reference notes.\n"));
+    execFileSync("git", ["add", "."], { cwd: repo });
+
+    expect(runPreCommitHook(reference).status).toBe(0);
+
+    writeFileSync(join(repo, "persona.md"), "Invalid root memory.\n");
+    writeFileSync(join(reference, "notes.md"), "Invalid nested memory.\n");
+    execFileSync("git", ["add", "persona.md", "reference/notes.md"], {
+      cwd: repo,
+    });
+    const invalid = runPreCommitHook(reference);
+    expect(invalid.status).toBe(1);
+    const output = invalid.stdout + invalid.stderr;
+    expect(output).toContain("persona.md: missing frontmatter");
+    expect(output).toContain("reference/notes.md: missing frontmatter");
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "validates a memory filename with a stage-like prefix",
+    async () => {
+      repo = initRepo("memfs-v2-stage-prefix-");
+      await installPreCommitHook(repo, true);
+      const path = "1:notes.md";
+      writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
+      writeFileSync(join(repo, path), v2Memory("Valid notes.\n"));
+      execFileSync("git", ["add", "--", "MEMORY.md", path], { cwd: repo });
+      const valid = tryCommit(repo, "commit valid stage-like path");
+      expect(valid.status).toBe(0);
+
+      writeFileSync(join(repo, path), "Invalid memory.\n");
+      execFileSync("git", ["add", "--", path], { cwd: repo });
+      const invalid = tryCommit(repo, "reject invalid stage-like path");
+      expect(invalid.status).toBe(1);
+      expect(invalid.stdout + invalid.stderr).toContain(
+        `${path}: missing frontmatter`,
+      );
+    },
+  );
+
+  test("fails with the path and stage of an unmerged Markdown file", async () => {
+    repo = initRepo("memfs-v2-unmerged-");
+    await installPreCommitHook(repo, true);
+    writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
+    const path = "notes.md";
+    writeFileSync(join(repo, path), v2Memory("Base notes.\n"));
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-qm", "seed memory"], { cwd: repo });
+    execFileSync("git", ["switch", "-qc", "other"], { cwd: repo });
+    writeFileSync(join(repo, path), v2Memory("Other notes.\n"));
+    execFileSync("git", ["commit", "-qam", "edit other notes"], { cwd: repo });
+    execFileSync("git", ["switch", "-q", "main"], { cwd: repo });
+    writeFileSync(join(repo, path), v2Memory("Main notes.\n"));
+    execFileSync("git", ["commit", "-qam", "edit main notes"], { cwd: repo });
+    const merge = spawnSync("git", ["merge", "--no-edit", "other"], {
+      cwd: repo,
+      encoding: "utf8",
+    });
+    expect(merge.status).toBe(1);
+    expect(merge.stdout).toContain(`Merge conflict in ${path}`);
+
+    const result = runPreCommitHook(repo);
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(
+      "Memory validation could not read Git contents. No files were committed.",
+    );
+    expect(result.stderr).toContain(`${path}: unmerged index entry (stage 1)`);
+  });
+
+  test("commits a staged Markdown deletion", async () => {
+    repo = initRepo("memfs-v2-deletion-");
+    await installPreCommitHook(repo, true);
+    writeFileSync(join(repo, "MEMORY.md"), "# Memory\n");
+    writeFileSync(join(repo, "notes.md"), v2Memory("Unused notes.\n"));
+    execFileSync("git", ["add", "."], { cwd: repo });
+    execFileSync("git", ["commit", "-qm", "seed memory"], { cwd: repo });
+    execFileSync("git", ["rm", "--", "notes.md"], { cwd: repo });
+
+    expect(tryCommit(repo, "delete unused notes").status).toBe(0);
+    expect(
+      execFileSync("git", ["ls-tree", "HEAD", "--", "notes.md"], {
+        cwd: repo,
+        encoding: "utf8",
+      }),
+    ).toBe("");
   });
 
   test.each(["skills/my skill.md", "skills/café.md"])(
