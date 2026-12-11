@@ -43,7 +43,7 @@ description: Who the user is and how they want to work together.
 - The `description` is rendered into the prompt. Write it for the agent: one line saying what the block holds.
 - Root `MEMORY.md` has no frontmatter. Its body is the only part of `<memory>` you write.
 - The `<deferred-memory>` list is generated: one entry per top-level directory that has its own `MEMORY.md`, showing only the path. `skills/` is never listed; skills appear separately.
-- Edits take effect only after they are committed, and only in later system prompts. The current conversation keeps the prompt it started with.
+- Only committed edits are included when memory is next compiled.
 
 Read `$MEMORY_DIR/.memfs.config.json` if it exists. The memory repository's pre-commit hook enforces it:
 
