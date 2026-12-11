@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import Ajv from "ajv";
 import {
   clearSubagentAbortHook,
@@ -7,16 +7,22 @@ import {
   registerSubagentAbortHook,
   updateSubagent,
 } from "@/agent/subagent-state";
+import { SubagentLifecycle } from "@/agent/subagents/lifecycle";
+import { getBackend } from "@/backend";
 import AgentSchema from "@/tools/schemas/Agent.json";
 import { buildHandoffSchema } from "@/tools/task-tool-assets";
+import { stopDispatchScope } from "./dispatch-timeout";
 import {
   appendToOutputFile,
+  backgroundProcesses,
   backgroundTasks,
+  clearBackgroundProcessCleanup,
   clearBackgroundTaskCleanup,
 } from "./process_manager";
 import { agent, handoff } from "./subagent-tools";
 import { spawnBackgroundSubagentTask } from "./task";
 import { recordTaskProgressText } from "./task-transcript";
+import * as wakeModule from "./wake";
 
 test("validates the local Agent and Handoff schema boundaries", () => {
   const ajv = new Ajv();
@@ -173,5 +179,121 @@ test("Dispatch aborts at its deadline and sends partial output once despite late
     clearSubagentAbortHook(childId);
     updateSubagent(childId, { cancelPending: undefined });
     clearSubagentsByIds([task.subagentId, childId]);
+  }
+});
+
+test("stopDispatchScope cancels conversation wakes alongside background jobs and conversation", async () => {
+  const scope = {
+    agentId: "agent-wake-stop",
+    conversationId: "conv-wake-stop",
+  };
+  let persisted = false;
+  backgroundProcesses.set("monitor-dispatch-1", {
+    kind: "monitor",
+    description: "watch",
+    process: { kill: () => undefined },
+    command: "sleep 60",
+    stdout: [],
+    stderr: [],
+    status: "running",
+    exitCode: null,
+    runtimeScope: scope,
+    persistState: async () => {
+      await Bun.sleep(10);
+      persisted = true;
+    },
+  });
+  const cancelWakesSpy = spyOn(
+    wakeModule,
+    "cancelConversationWakes",
+  ).mockResolvedValue(undefined);
+  const cancelConversationSpy = spyOn(
+    getBackend(),
+    "cancelConversation",
+  ).mockResolvedValue({});
+  try {
+    await stopDispatchScope(scope, "Dispatch timed out");
+    expect(cancelWakesSpy).toHaveBeenCalledWith(scope);
+    expect(cancelConversationSpy).toHaveBeenCalledWith(scope.conversationId);
+    expect(persisted).toBe(true);
+    expect(backgroundProcesses.get("monitor-dispatch-1")?.status).toBe(
+      "failed",
+    );
+  } finally {
+    cancelWakesSpy.mockRestore();
+    cancelConversationSpy.mockRestore();
+    clearBackgroundProcessCleanup("monitor-dispatch-1");
+    backgroundProcesses.delete("monitor-dispatch-1");
+  }
+});
+
+test("local subagent wait timeout aborts the task and cancels its wakes", async () => {
+  const scope = {
+    agentId: "agent-local-timeout",
+    conversationId: "conv-local-timeout",
+  };
+  const cancelWakesSpy = spyOn(
+    wakeModule,
+    "cancelConversationWakes",
+  ).mockResolvedValue(undefined);
+  const cancelConversationSpy = spyOn(
+    getBackend(),
+    "cancelConversation",
+  ).mockResolvedValue({});
+  let aborted = false;
+  const lifecycle = new SubagentLifecycle({
+    taskId: "task-local-timeout",
+    description: "local wait",
+    waitTimeoutMs: 25,
+  });
+  const task = spawnBackgroundSubagentTask({
+    taskId: "task-local-timeout",
+    lifecycle,
+    subagentType: "fork",
+    description: "local wait",
+    prompt: "wait on job",
+    existingAgentId: scope.agentId,
+    existingConversationId: scope.conversationId,
+    deps: {
+      spawnSubagentImpl: async (...args) => {
+        const signal = args[4];
+        lifecycle.handle({
+          type: "background_changed",
+          jobs: [{ id: "mon_1", label: "watch" }],
+        });
+        lifecycle.handle({ type: "turn_ended", text: "Waiting on monitor." });
+        await new Promise<void>((resolve) => {
+          signal?.addEventListener(
+            "abort",
+            () => {
+              aborted = true;
+              resolve();
+            },
+            { once: true },
+          );
+        });
+        return { success: false, agentId: scope.agentId, report: "" };
+      },
+      runSubagentStopHooksImpl: async () => ({
+        blocked: false,
+        errored: false,
+        feedback: [],
+        results: [],
+      }),
+      addToMessageQueueImpl: () => undefined,
+    },
+  });
+  try {
+    await backgroundTasks.get(task.taskId)?.completion;
+    expect(aborted).toBe(true);
+    expect(lifecycle.outcome?.status).toBe("timed_out");
+    expect(cancelWakesSpy).toHaveBeenCalledWith(scope);
+    expect(cancelConversationSpy).toHaveBeenCalledWith(scope.conversationId);
+  } finally {
+    cancelWakesSpy.mockRestore();
+    cancelConversationSpy.mockRestore();
+    clearBackgroundTaskCleanup(task.taskId);
+    backgroundTasks.delete(task.taskId);
+    clearSubagentsByIds([task.subagentId]);
   }
 });
