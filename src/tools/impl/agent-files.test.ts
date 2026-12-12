@@ -141,31 +141,113 @@ describe("agent file delivery", () => {
       ),
     ).rejects.toThrow("incomplete");
   });
+  const uploadDeps = {
+    getConfig: async () => ({ baseUrl: "https://example.com", apiKey: "test" }),
+    retryDelay: async () => {},
+  };
   test.each([undefined, "sandbox-recipient"])(
-    "attributes the file upload to the destination actor (sandbox %s)",
+    "preserves the destination actor and multipart files across upload retries (sandbox %s)",
     async (sandboxId) => {
       const form = new FormData();
+      form.append("file", new Blob(["first"]), "one.txt");
+      form.append("file", new Blob(["second"]), "two.txt");
       const destination = {
         conversationId: "conv-recipient",
         sandboxId,
         actingUserId: "user-destination",
       };
-      await runWithRuntimeContext(caller, () =>
+      const receipt = {
+        device_id: "device-recipient",
+        files: [
+          { name: "one.txt", path: "/one.txt" },
+          { name: "two.txt", path: "/two.txt" },
+        ],
+      };
+      const bodies: FormData[] = [];
+      const result = await runWithRuntimeContext(caller, () =>
         sandboxFiles.uploadAgentFiles(destination, form, undefined, {
-          getConfig: async () => ({
-            baseUrl: "https://example.com",
-            apiKey: "test",
-          }),
-          fetch: async (_url, init) => {
+          ...uploadDeps,
+          fetch: async (url, init) => {
             expect(
               new Headers(init?.headers).get("X-Letta-Acting-User-Id"),
             ).toBe("user-destination");
-            return Response.json({ device_id: "device-recipient", files: [] });
+            bodies.push(init?.body as FormData);
+            const payload = await new Request(String(url), init).formData();
+            const files = payload.getAll("file") as File[];
+            expect(files.map((file) => file.name)).toEqual([
+              "one.txt",
+              "two.txt",
+            ]);
+            expect(await Promise.all(files.map((file) => file.text()))).toEqual(
+              ["first", "second"],
+            );
+            if (bodies.length === 1)
+              return new Response("busy", { status: 503 });
+            if (bodies.length === 2) throw new TypeError("fetch failed");
+            return Response.json(receipt);
           },
         }),
       );
+      expect(result).toEqual(receipt);
+      expect(new Set([form, ...bodies]).size).toBe(4);
     },
   );
+  test.each([
+    [413, 1],
+    [500, 1],
+    [520, 3],
+  ])(
+    "surfaces HTTP %i after %i upload attempt(s)",
+    async (status, expected) => {
+      let attempts = 0;
+      await expect(
+        sandboxFiles.uploadAgentFiles(
+          { conversationId: "conv-1" },
+          new FormData(),
+          undefined,
+          {
+            ...uploadDeps,
+            fetch: async () =>
+              new Response(`attempt ${++attempts}`, { status }),
+          },
+        ),
+      ).rejects.toMatchObject({ status, responseText: `attempt ${expected}` });
+    },
+  );
+  test("does not retry an aborted fetch", async () => {
+    const abort = new DOMException("cancelled", "AbortError");
+    await expect(
+      sandboxFiles.uploadAgentFiles(
+        { conversationId: "conv-1" },
+        new FormData(),
+        undefined,
+        {
+          ...uploadDeps,
+          fetch: async () => {
+            throw abort;
+          },
+          retryDelay: async () => {
+            throw new Error("unexpected retry");
+          },
+        },
+      ),
+    ).rejects.toBe(abort);
+  });
+  test("cancelling during backoff prevents another upload", async () => {
+    const controller = new AbortController();
+    await expect(
+      sandboxFiles.uploadAgentFiles(
+        { conversationId: "conv-1" },
+        new FormData(),
+        controller.signal,
+        {
+          ...uploadDeps,
+          fetch: async () => new Response("busy", { status: 503 }),
+          retryDelay: async () => controller.abort(),
+        },
+      ),
+    ).rejects.toMatchObject({ name: "AbortError" });
+  });
   test("stages an attachment and sends the recipient path when the runtime status lookup fails", async () => {
     await writeFile(join(dir, "note.txt"), "attached note");
     const saved = "/recipient/download/note.txt";
