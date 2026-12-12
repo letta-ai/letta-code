@@ -11,6 +11,10 @@ import {
 import { LocalBackend } from "@/backend/local/local-backend";
 import { runWithRuntimeContext } from "@/runtime-context";
 import {
+  clearRuntimeModelCatalogFixture,
+  installRuntimeModelCatalogFixture,
+} from "@/test-utils/runtime-model-catalog";
+import {
   clearCapturedToolExecutionContexts,
   getExecutionContextById,
 } from "@/tools/manager";
@@ -273,6 +277,7 @@ describe("Workflow tool (background launch)", () => {
   test("passes limits from an unpinned parent conversation and falls back only to the same model", async () => {
     const { backend, query, restore } = setupLocalWorker();
     try {
+      installRuntimeModelCatalogFixture();
       const parent = await backend.createAgent({
         model: "openai/gpt-5.6-luna",
         max_tokens: 6_001,
@@ -286,9 +291,14 @@ describe("Workflow tool (background launch)", () => {
         model: "example/custom-worker",
         context_window_limit: 62_000,
       });
-      for (const source of [conversation, differentModel]) {
+      for (const [source, preset] of [
+        [conversation],
+        [differentModel],
+        [conversation, "opus-4.8-1m"],
+      ] as const) {
         const handle = await createSdkSpawnerHandle({
           wait: true,
+          model: preset,
           parentScope: { agentId: parent.id, conversationId: source.id },
         });
         try {
@@ -296,7 +306,9 @@ describe("Workflow tool (background launch)", () => {
             {
               prompt: "work",
               callIndex: 0,
-              options: { model: source.model ?? parent.model ?? undefined },
+              options: preset
+                ? {}
+                : { model: source.model ?? parent.model ?? undefined },
             },
             new AbortController().signal,
           );
@@ -316,7 +328,17 @@ describe("Workflow tool (background launch)", () => {
       expect(
         query.mock.calls[1]?.[0].options.modelSettings?.max_tokens,
       ).toBeUndefined();
+      expect(query.mock.calls[2]?.[0].options).toMatchObject({
+        model: "anthropic/claude-opus-4-8",
+        contextWindowLimit: 950_000,
+        modelSettings: {
+          max_output_tokens: 128_000,
+          max_tokens: 128_000,
+          reasoning_effort: "high",
+        },
+      });
     } finally {
+      clearRuntimeModelCatalogFixture();
       restore();
     }
   });
