@@ -1,4 +1,7 @@
-import { getModelProviderType } from "@/agent/available-models";
+import {
+  getCachedModelProviderType,
+  getModelProviderType,
+} from "@/agent/available-models";
 import { getModelUpdateArgs } from "@/agent/model";
 import { buildModelSettings } from "@/agent/modify";
 import { loadPreloadedSkills } from "@/agent/preloaded-skills";
@@ -351,16 +354,42 @@ async function buildWorkerModelOptions(
     if (options.effort) {
       updateArgs.reasoning_effort = options.effort;
       updateArgs.enable_reasoner = options.effort !== "none";
-      if (options.effort === "none") updateArgs.thinking_budget = 0;
+      if (typeof updateArgs.thinking_budget === "number") {
+        if (options.effort === "none") updateArgs.thinking_budget = 0;
+        else delete updateArgs.thinking_budget;
+      }
     }
-    const modelSettings: Record<string, unknown> = {
-      ...buildModelSettings(model, updateArgs, config.localModelCatalog),
-    };
+    const resolveProvider =
+      !config.localModelCatalog &&
+      updateArgs.provider_type === undefined &&
+      !model.startsWith("openai/");
+    if (resolveProvider) {
+      updateArgs.provider_type = getCachedModelProviderType(model);
+    }
+    let modelSettings = buildModelSettings(
+      model,
+      updateArgs,
+      config.localModelCatalog,
+    );
+    if (resolveProvider && modelSettings.provider_type === "openai") {
+      const providerType = await getModelProviderType(model).catch(
+        () => undefined,
+      );
+      if (providerType) {
+        modelSettings = buildModelSettings(model, {
+          ...updateArgs,
+          provider_type: providerType,
+        });
+      }
+    }
     if (
       config.localModelCatalog &&
       typeof preset.max_output_tokens === "number"
     ) {
-      modelSettings.max_tokens = preset.max_output_tokens;
+      modelSettings = {
+        ...modelSettings,
+        max_tokens: preset.max_output_tokens,
+      };
     }
     return {
       modelSettings,

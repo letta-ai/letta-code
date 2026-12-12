@@ -214,6 +214,15 @@ describe("createSdkSpawner", () => {
     expect(await spawn(model, "none")).toHaveProperty("thinking", {
       type: "disabled",
     });
+
+    await spawner(
+      request({ model: "google_ai/gemini-3.5-flash", effort: "none" }),
+      signal,
+    );
+    expect(client.calls.at(-1)?.options).toMatchObject({
+      contextWindowLimit: 1_048_576,
+      modelSettings: { thinking_config: { thinking_level: "NONE" } },
+    });
   });
 
   test("rejects an agent-scoped parent tool unavailable to workers", async () => {
