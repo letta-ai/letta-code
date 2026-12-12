@@ -117,6 +117,9 @@ await Bun.build({
 await Bun.build({
   ...runtimeOptions,
   entrypoints: ["./src/multi-harness.ts"],
+  external: [...runtimeOptions.external, ...Object.keys(pkg.dependencies)],
+  minify: true,
+  sourcemap: "none",
   outdir: ".",
   naming: { entry: "multi-harness.js" },
 });
