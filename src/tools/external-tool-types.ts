@@ -14,6 +14,7 @@ export interface ExternalToolDefinition {
   parameters: Record<string, unknown>;
   timeoutMs?: number;
   autoBackground?: boolean;
+  parallelSafe?: boolean;
   registrationKey?: string;
   connectionId?: string;
   supportsCancellation?: boolean;
