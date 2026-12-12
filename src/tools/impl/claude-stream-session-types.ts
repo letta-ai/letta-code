@@ -40,6 +40,7 @@ export interface TurnWaiter {
 }
 
 export interface ClaudeSession {
+  costUsd?: number;
   sessionId: string;
   transport: ClaudeSessionTransport;
   model?: string;

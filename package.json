@@ -13,6 +13,7 @@
     "LICENSE",
     "README.md",
     "letta.js",
+    "multi-harness.js",
     "dist/letta.js",
     "image-resize-worker.js",
     "image-resize.js",
@@ -61,6 +62,11 @@
     },
     "./app-server-protocol": {
       "types": "./dist/types/types/app-server-protocol.d.ts"
+    },
+    "./multi-harness": {
+      "types": "./dist/types/multi-harness.d.ts",
+      "import": "./multi-harness.js",
+      "default": "./multi-harness.js"
     },
     "./app-server-client": {
       "types": "./dist/types/app-server-client.d.ts",
@@ -232,6 +238,9 @@
       ],
       "app-server-protocol": [
         "./dist/types/types/app-server-protocol.d.ts"
+      ],
+      "multi-harness": [
+        "./dist/types/multi-harness.d.ts"
       ],
       "app-server-client": [
         "./dist/types/app-server-client.d.ts"

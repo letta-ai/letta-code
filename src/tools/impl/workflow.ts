@@ -35,8 +35,8 @@ import {
   resolveWorkflowModelAllowlist,
   WORKFLOW_ALLOWED_MODELS_ENV,
 } from "@/tools/workflow/model-allowlist";
-import { loadAgentSdk } from "@/tools/workflow/sdk-loader";
-import { createSdkSpawner } from "@/tools/workflow/sdk-spawner";
+import { createMultiHarnessSpawner } from "@/tools/workflow/multi-harness-spawner";
+import type { SdkSpawnerConfig } from "@/tools/workflow/sdk-spawner";
 import type {
   SubagentSpawner,
   WorkflowExecutionResult,
@@ -93,6 +93,7 @@ export interface WorkflowSpawnerHandle {
   callTool?: WorkflowToolCaller;
   builtinToolNames?: readonly string[];
   listTools?: () => Promise<WorkflowToolInfo[]>;
+  refresh?: () => Promise<void>;
   env?: Readonly<Record<string, string>>;
   backgroundStopController?: AbortController;
   cleanup(): Promise<void>;
@@ -107,15 +108,11 @@ const MAX_NOTIFICATION_RESULT_CHARS = 30_000;
 const DEFAULT_STARTUP_TIMEOUT_MS = 30_000;
 let startupTimeoutMs = DEFAULT_STARTUP_TIMEOUT_MS;
 
-export async function createSdkSpawnerHandle(
+async function captureInvokingContext(
   args: WorkflowArgs,
-  setStage: (stage: string) => void = () => {},
-): Promise<WorkflowSpawnerHandle> {
-  setStage("resolving parent agent");
-  const parentAgentId = await resolveScriptParentAgentId(args);
-  if (!parentAgentId) {
-    throw new Error("Workflow requires an invoking parent agent.");
-  }
+  parentAgentId: string,
+  setStage: (stage: string) => void,
+): Promise<Partial<SdkSpawnerConfig> & { model: string }> {
   setStage("resolving model");
   const parent = await getPrimaryAgentModelHandle({
     agentId: parentAgentId,
@@ -154,46 +151,51 @@ export async function createSdkSpawnerHandle(
           [backendMode === "local" ? "max_tokens" : "max_output_tokens"]:
             maxOutputTokens,
         };
-  setStage("loading Agent SDK");
-  const sdk = await loadAgentSdk();
-  setStage("creating SDK client and spawner");
   const runtime = getRuntimeContext();
   const toolContextId = runtime?.toolContextId ?? null;
   const manager = await import("@/tools/manager");
   const executionContext = toolContextId
     ? manager.getExecutionContextById(toolContextId)
     : undefined;
-  const client = sdk.createLocalClient(backendMode);
-  let spawner: SubagentSpawner;
-  try {
-    spawner = createSdkSpawner(client, {
-      parentAgentId,
-      model,
-      resolveModel,
-      ...(allowedModels ? { allowedModels } : {}),
-      allowedTools: args.allowedTools,
-      defaultWorkerTools: process.env[WORKFLOW_DEFAULT_TOOLS_ENV]?.split(","),
-      parentToolNames: runtime?.clientToolNames,
-      agentScopedToolNames: Array.from(
-        executionContext?.modTools.values() ?? [],
-      )
-        .filter((tool) => tool.owner?.scope === "agent")
-        .map((tool) => tool.name),
-      permissionMode: runtime?.permissionMode ?? permissionMode.getMode(),
-      cwd: getCurrentWorkingDirectory(),
-      supportsAgentFreeResume: sdk.supportsAgentFreeResume,
-      verifyPersistedRuns: backendMode === "api",
-      localModelCatalog: backendMode === "local",
-      parentModel: parent.handle,
-      ...(parentModelSettings ? { parentModelSettings } : {}),
-      ...(contextWindowLimit !== undefined
-        ? { parentContextWindowLimit: contextWindowLimit }
-        : {}),
-    });
-  } catch (error) {
-    void client[Symbol.asyncDispose]?.().catch(() => undefined);
-    throw error;
+  return {
+    model,
+    parentToolNames: runtime?.clientToolNames,
+    agentScopedToolNames: Array.from(executionContext?.modTools.values() ?? [])
+      .filter((tool) => tool.owner?.scope === "agent")
+      .map((tool) => tool.name),
+    permissionMode: runtime?.permissionMode ?? permissionMode.getMode(),
+    cwd: getCurrentWorkingDirectory(),
+    parentModelSettings,
+    parentContextWindowLimit: contextWindowLimit,
+    parentModel: parent.handle,
+    allowedModels,
+    defaultWorkerTools: process.env[WORKFLOW_DEFAULT_TOOLS_ENV]?.split(","),
+  };
+}
+
+export async function createSdkSpawnerHandle(
+  args: WorkflowArgs,
+  setStage: (stage: string) => void = () => {},
+): Promise<WorkflowSpawnerHandle> {
+  setStage("resolving parent agent");
+  const parentAgentId = await resolveScriptParentAgentId(args);
+  if (!parentAgentId) {
+    throw new Error("Workflow requires an invoking parent agent.");
   }
+  const config: SdkSpawnerConfig = {
+    parentAgentId,
+    resolveModel,
+    allowedTools: args.allowedTools,
+    verifyPersistedRuns: resolveBackendMode() === "api",
+    localModelCatalog: resolveBackendMode() === "local",
+    ...(await captureInvokingContext(args, parentAgentId, setStage)),
+  };
+  const spawner = createMultiHarnessSpawner({
+    parentAgentId,
+    parentConversationId:
+      args.parentScope?.conversationId ?? getConversationId() ?? undefined,
+    letta: config,
+  });
   const backgroundStopController = args.wait
     ? undefined
     : new AbortController();
@@ -204,10 +206,16 @@ export async function createSdkSpawnerHandle(
   return {
     spawner,
     ...toolScope,
+    refresh: async () => {
+      Object.assign(
+        config,
+        await captureInvokingContext(args, parentAgentId, () => {}),
+      );
+    },
     backgroundStopController,
     cleanup: async () => {
       await toolScope.cleanup();
-      await client[Symbol.asyncDispose]?.().catch(() => undefined);
+      await spawner.cleanup();
     },
   };
 }

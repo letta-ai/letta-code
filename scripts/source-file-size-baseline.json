@@ -22,7 +22,7 @@
   "src/mods/package-registry.ts": 1033,
   "src/permissions/read-only-shell.ts": 1858,
   "src/settings-manager.ts": 1711,
-  "src/tools/manager.ts": 2284,
+  "src/tools/manager.ts": 2283,
   "src/types/protocol_v2.ts": 2128,
   "src/websocket/listen-client-concurrency.test.ts": 1282,
   "src/websocket/listener/commands/memory.ts": 1034,

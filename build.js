@@ -40,15 +40,27 @@ function toDeclarationSpecifier(fromFile, targetRoot, aliasPath) {
 }
 
 function rewriteDeclarationAliases(typesRoot) {
-  for (const file of walkFiles(typesRoot)) {
+  const files = new Set(walkFiles(typesRoot));
+  for (const file of files) {
     if (!file.endsWith(".d.ts")) {
       continue;
     }
     const source = readFileSync(file, "utf-8");
     const rewritten = source.replace(
-      /(["'])@\/([^"']+)\1/g,
-      (_match, quote, aliasPath) =>
-        `${quote}${toDeclarationSpecifier(file, typesRoot, aliasPath)}${quote}`,
+      /(["'])(@\/|\.{1,2}\/)([^"'\n]+)\1/g,
+      (_match, quote, prefix, path) => {
+        const specifier =
+          prefix === "@/"
+            ? toDeclarationSpecifier(file, typesRoot, path)
+            : prefix + path;
+        const target = join(dirname(file), specifier);
+        const suffix = files.has(`${target}.d.ts`)
+          ? ".js"
+          : files.has(join(target, "index.d.ts"))
+            ? "/index.js"
+            : "";
+        return `${quote}${specifier}${suffix}${quote}`;
+      },
     );
     if (rewritten !== source) {
       writeFileSync(file, rewritten);
@@ -67,16 +79,11 @@ if (useMagick) {
   features.push("USE_MAGICK");
 }
 
-await Bun.build({
-  entrypoints: ["./src/standalone-entry.ts"],
-  outdir: ".",
+const runtimeOptions = {
   target: "node",
   format: "esm",
   minify: false,
   sourcemap: "external",
-  naming: {
-    entry: "letta.js",
-  },
   define: {
     LETTA_VERSION: JSON.stringify(version),
     BUILD_TIME: JSON.stringify(new Date().toISOString()),
@@ -98,6 +105,23 @@ await Bun.build({
     "@shikijs/langs/*",
   ],
   features: features,
+};
+
+await Bun.build({
+  ...runtimeOptions,
+  entrypoints: ["./src/standalone-entry.ts"],
+  outdir: ".",
+  naming: { entry: "letta.js" },
+});
+
+await Bun.build({
+  ...runtimeOptions,
+  entrypoints: ["./src/multi-harness.ts"],
+  external: [...runtimeOptions.external, ...Object.keys(pkg.dependencies)],
+  minify: true,
+  sourcemap: "none",
+  outdir: ".",
+  naming: { entry: "multi-harness.js" },
 });
 
 await Bun.build({
@@ -324,6 +348,7 @@ rewriteDeclarationAliases(join(__dirname, "dist/types"));
 console.log("   Output: dist/types/protocol.d.ts");
 
 console.log("✅ Build complete!");
+console.log("   Output: multi-harness.js");
 console.log(`   Output: letta.js`);
 console.log("   Output: dist/app-server-client.js and .cjs");
 console.log(`   Size: ${(Bun.file(outputPath).size / 1024).toFixed(0)}KB`);

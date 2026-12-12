@@ -213,6 +213,7 @@ function settle(session: ClaudeSession, result: SubagentResult): void {
   const completedError = new Error("Claude Code session completed");
   rejectControls(session, completedError);
   rejectTurnWaiters(session, completedError);
+  if (session.costUsd !== undefined) result.costUsd = session.costUsd;
   session.resolve(result);
 }
 
@@ -425,6 +426,8 @@ function handleResult(
 ): void {
   session.interruptible = false;
   session.resultCount++;
+  if (typeof value.total_cost_usd === "number")
+    session.costUsd = value.total_cost_usd;
   if (
     session.queuedSteer &&
     session.acknowledgesInputs &&
