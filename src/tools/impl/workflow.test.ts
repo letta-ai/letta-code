@@ -19,6 +19,7 @@ import {
   __resetWorkflowExecutionsForTests,
   listWorkflowExecutions,
 } from "@/tools/workflow/execution-registry";
+import { WORKFLOW_ALLOWED_MODELS_ENV } from "@/tools/workflow/model-allowlist";
 import type { SubagentSpawner } from "@/tools/workflow/types";
 import {
   clearPendingMessages,
@@ -186,7 +187,7 @@ describe("Workflow tool (background launch)", () => {
     }
   });
 
-  test("passes limits from an unpinned parent conversation and falls back only to the same model", async () => {
+  function setupLocalWorker() {
     const originalBackend = getBackend();
     const originalMode = resolveBackendMode();
     const backend = new LocalBackend({
@@ -215,6 +216,62 @@ describe("Workflow tool (background launch)", () => {
           },
         ),
     );
+    return {
+      backend,
+      query,
+      restore() {
+        query.mockRestore();
+        setConfiguredBackendMode(originalMode);
+        __testSetBackend(originalBackend);
+      },
+    };
+  }
+
+  test("a worker-only allowlist checks explicit workflow defaults and every effective agent model", async () => {
+    const { backend, query, restore } = setupLocalWorker();
+    const previous = process.env[WORKFLOW_ALLOWED_MODELS_ENV];
+    const orchestrator = "openai/gpt-4.1-mini";
+    const worker = "llama-cpp/worker";
+    process.env[WORKFLOW_ALLOWED_MODELS_ENV] = worker;
+    try {
+      const parent = await backend.createAgent({ model: orchestrator });
+      const conversation = await backend.createConversation({
+        agent_id: parent.id,
+      });
+      const args = {
+        wait: true,
+        parentScope: { agentId: parent.id, conversationId: conversation.id },
+      };
+      const denied = `Worker model "${orchestrator}" is not allowed`;
+      await expect(
+        createSdkSpawnerHandle({ ...args, model: orchestrator }),
+      ).rejects.toThrow(denied);
+      const handle = await createSdkSpawnerHandle(args);
+      try {
+        const spawn = (model?: string) =>
+          handle.spawner(
+            { prompt: "work", callIndex: 0, options: { model } },
+            new AbortController().signal,
+          );
+        expect((await spawn(worker)).value).toBe("done");
+        await expect(spawn()).rejects.toThrow(denied);
+        await expect(spawn(orchestrator)).rejects.toThrow(denied);
+        expect(query.mock.calls.map(([call]) => call.options.model)).toEqual([
+          worker,
+        ]);
+      } finally {
+        await handle.cleanup();
+      }
+    } finally {
+      if (previous === undefined)
+        delete process.env[WORKFLOW_ALLOWED_MODELS_ENV];
+      else process.env[WORKFLOW_ALLOWED_MODELS_ENV] = previous;
+      restore();
+    }
+  });
+
+  test("passes limits from an unpinned parent conversation and falls back only to the same model", async () => {
+    const { backend, query, restore } = setupLocalWorker();
     try {
       const parent = await backend.createAgent({
         model: "openai/gpt-5.6-luna",
@@ -260,9 +317,7 @@ describe("Workflow tool (background launch)", () => {
         query.mock.calls[1]?.[0].options.modelSettings?.max_tokens,
       ).toBeUndefined();
     } finally {
-      query.mockRestore();
-      setConfiguredBackendMode(originalMode);
-      __testSetBackend(originalBackend);
+      restore();
     }
   });
 

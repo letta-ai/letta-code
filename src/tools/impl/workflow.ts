@@ -143,7 +143,7 @@ export async function createSdkSpawnerHandle(
     orchestratorModel,
     resolveModel,
   );
-  assertWorkflowModelAllowed(model, allowedModels, args.model);
+  if (args.model) assertWorkflowModelAllowed(model, allowedModels, args.model);
   const backendMode = resolveBackendMode();
   const { contextWindowLimit, maxOutputTokens } = parent.modelLimits ?? {};
   const parentModelSettings =
