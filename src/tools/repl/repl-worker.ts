@@ -1,8 +1,11 @@
 import type {
   AgentCallOptions,
+  Harness,
   SubagentOutcome,
   SubagentSpawner,
 } from "@/tools/workflow/types";
+import { removeWorkerWorktree } from "@/tools/workflow/worker-worktree";
+import type { ReplBudget } from "./repl-budget";
 
 export type ReplWorkerStatus =
   | "running"
@@ -21,13 +24,22 @@ export interface ReplTurnRecord {
   error?: string;
   durationMs?: number;
   totalTokens?: number;
+  costUsd?: number | null;
 }
 
-export interface ReplWorkerInfo {
+export interface ReplWorkerState {
   id: string;
   label: string;
+  harness: Harness;
+  model?: string;
+  effort?: string;
+  cwd?: string;
+  temporary?: boolean;
   conversationId: string | null;
   status: ReplWorkerStatus;
+}
+
+export interface ReplWorkerInfo extends ReplWorkerState {
   turns: number;
   queued: number;
   lastResult?: unknown;
@@ -43,6 +55,9 @@ export interface ReplSendOptions {
 }
 
 export interface ReplWorkerDeps {
+  budget?: ReplBudget;
+  onChange?: (state: ReplWorkerState) => void;
+  temporary?: boolean;
   id: string;
   getSpawner: () => Promise<SubagentSpawner>;
   nextCallIndex: () => number;
@@ -85,22 +100,32 @@ export class ReplWorker {
   status: ReplWorkerStatus = "idle";
   readonly turns: ReplTurnRecord[] = [];
 
+  get harness() {
+    return this.startOptions.harness ?? "letta";
+  }
+
   private readonly deps: ReplWorkerDeps;
   private readonly startOptions: AgentCallOptions;
+  private temporary: boolean;
   private openingPrompt: string | null;
   private active: { controller: AbortController; done: Promise<void> } | null =
     null;
   private queue: QueuedMessage[] = [];
   private waiters: Waiter[] = [];
 
-  constructor(deps: ReplWorkerDeps, prompt: string, options: AgentCallOptions) {
+  constructor(
+    deps: ReplWorkerDeps,
+    prompt: string | null,
+    options: AgentCallOptions,
+  ) {
     this.deps = deps;
     this.id = deps.id;
     this.label = options.label ?? deps.id;
     this.startOptions = { ...options, label: this.label };
     this.conversationId = options.conversationId ?? null;
     this.openingPrompt = this.conversationId ? null : prompt;
-    void this.enqueue(prompt, {});
+    this.temporary = deps.temporary ?? false;
+    if (prompt !== null) void this.enqueue(prompt, {});
   }
 
   send(message: unknown, options: ReplSendOptions = {}): Promise<unknown> {
@@ -115,6 +140,8 @@ export class ReplWorker {
       );
     }
     const running = this.active;
+    if (this.deps.budget?.signal.aborted)
+      return guarded(Promise.reject(this.deps.budget.signal.reason));
     const turn = this.enqueue(message, options);
     if (running && options.interrupt !== false) {
       running.controller.abort();
@@ -125,6 +152,7 @@ export class ReplWorker {
   async pause(): Promise<ReplWorkerInfo> {
     if (this.status !== "stopped") {
       this.status = "paused";
+      this.changed();
       await this.interruptActive();
     }
     return this.info();
@@ -145,6 +173,7 @@ export class ReplWorker {
     }
     const wasPaused = this.status === "paused";
     if (wasPaused) this.status = this.lastTurnStatus();
+    this.changed();
     const last = this.turns.at(-1);
     let turn: Promise<unknown>;
     if (typeof message === "string") {
@@ -163,6 +192,7 @@ export class ReplWorker {
     this.rejectQueue(`Worker ${this.id} was interrupted.`);
     await this.interruptActive();
     if (this.status === "paused") this.status = this.lastTurnStatus();
+    this.changed();
     this.notifyWaiters();
     return this.info();
   }
@@ -173,6 +203,9 @@ export class ReplWorker {
     this.rejectQueue(`Worker ${this.id} is stopped.`);
     await this.interruptActive();
     this.notifyWaiters();
+    if (this.temporary && this.startOptions.cwd)
+      await removeWorkerWorktree(this.startOptions.cwd);
+    this.changed();
     return this.info();
   }
 
@@ -184,15 +217,31 @@ export class ReplWorker {
     );
   }
 
+  private changed() {
+    this.deps.onChange?.(this.state());
+  }
+
+  private state(): ReplWorkerState {
+    const { model, effort, cwd } = this.startOptions;
+    return {
+      harness: this.harness,
+      model,
+      effort,
+      cwd,
+      temporary: this.temporary,
+      id: this.id,
+      label: this.label,
+      conversationId: this.conversationId,
+      status: this.status,
+    };
+  }
+
   info(): ReplWorkerInfo {
     const last = [...this.turns]
       .reverse()
       .find((turn) => turn.status !== "running");
     return {
-      id: this.id,
-      label: this.label,
-      conversationId: this.conversationId,
-      status: this.status,
+      ...this.state(),
       turns: this.turns.length,
       queued: this.queue.length,
       ...(last?.status === "done" ? { lastResult: last.value } : {}),
@@ -220,9 +269,11 @@ export class ReplWorker {
     if (batch.length === 0) return;
     const controller = new AbortController();
     this.status = "running";
+    this.changed();
     const done = this.runTurn(batch, controller).finally(() => {
       this.active = null;
       if (this.status === "running") this.status = this.lastTurnStatus();
+      this.changed();
       this.pump();
       if (!this.active) this.notifyWaiters();
     });
@@ -254,6 +305,8 @@ export class ReplWorker {
     }
     record.durationMs = outcome.durationMs;
     record.totalTokens = outcome.totalTokens;
+    record.costUsd = outcome.costUsd;
+    this.changed();
     if (!outcome.failed) {
       record.status = "done";
       record.value = outcome.value;
@@ -263,7 +316,10 @@ export class ReplWorker {
       record.error = outcome.error ?? "worker turn failed";
       const error = Object.assign(
         new Error(`Worker ${this.id} turn ${record.status}: ${record.error}`),
-        { conversationId: this.conversationId },
+        {
+          conversationId: this.conversationId,
+          code: this.deps.budget?.signal.reason?.code,
+        },
       );
       for (const entry of batch) entry.reject(error);
     }
@@ -293,7 +349,10 @@ export class ReplWorker {
               : {}),
           };
         }
-        return await spawner(
+        const budget = this.deps.budget;
+        budget?.assertAvailable();
+        const meter = budget?.meter();
+        const outcome = await spawner(
           {
             prompt,
             options: this.turnOptions(overrides),
@@ -301,12 +360,23 @@ export class ReplWorker {
           },
           signal,
           {
+            budgetSignal: budget?.signal,
+            onUsage: (_tokens, cost) => meter?.(cost),
+            onWorkspace: (cwd, temporary) => {
+              this.startOptions.cwd = cwd;
+              this.startOptions.worktree = undefined;
+              this.temporary ||= temporary;
+              this.changed();
+            },
             onStarted: (conversationId) => {
               this.conversationId = conversationId;
               this.openingPrompt = null;
+              this.changed();
             },
           },
         );
+        meter?.(outcome.costUsd);
+        return outcome;
       } catch (error) {
         const text = error instanceof Error ? error.message : String(error);
         if (
@@ -331,8 +401,12 @@ export class ReplWorker {
 
   private turnOptions(overrides: ReplSendOptions): AgentCallOptions {
     const { interrupt: _interrupt, ...perTurn } = overrides;
-    if (this.conversationId === null) {
-      return { ...this.startOptions, ...perTurn };
+    if (this.conversationId === null || this.harness !== "letta") {
+      return {
+        ...this.startOptions,
+        ...perTurn,
+        conversationId: this.conversationId ?? undefined,
+      };
     }
     const {
       model: _model,
@@ -371,7 +445,10 @@ export class ReplWorker {
       return null;
     }
     const last = this.turns.at(-1);
-    if (!last) return null;
+    if (!last)
+      return Promise.reject(
+        new Error(`No local result for restored worker ${this.id}.`),
+      );
     if (last.status === "done") return Promise.resolve(last.value);
     return Promise.reject(
       Object.assign(

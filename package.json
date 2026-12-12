@@ -24,6 +24,8 @@
     "skills",
     "vendor",
     "dist/app-server-client.js",
+    "multi-harness.js",
+    "multi-harness.js.map",
     "dist/app-server-client.js.map",
     "dist/app-server-client.cjs",
     "dist/app-server-client.cjs.map",
@@ -61,6 +63,11 @@
     },
     "./app-server-protocol": {
       "types": "./dist/types/types/app-server-protocol.d.ts"
+    },
+    "./multi-harness": {
+      "types": "./dist/types/multi-harness.d.ts",
+      "import": "./multi-harness.js",
+      "default": "./multi-harness.js"
     },
     "./app-server-client": {
       "types": "./dist/types/app-server-client.d.ts",
@@ -232,6 +239,9 @@
       ],
       "app-server-protocol": [
         "./dist/types/types/app-server-protocol.d.ts"
+      ],
+      "multi-harness": [
+        "./dist/types/multi-harness.d.ts"
       ],
       "app-server-client": [
         "./dist/types/app-server-client.d.ts"

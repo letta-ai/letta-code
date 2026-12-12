@@ -29,6 +29,7 @@ import {
 } from "./process_manager.js";
 
 interface ReplArgs {
+  maxCostUsd?: number;
   code?: string;
   args?: unknown;
   reset?: boolean;
@@ -55,6 +56,7 @@ function createProductionSession(
   onWorkerSettled: ReplSessionDeps["onWorkerSettled"],
 ): ReplSession {
   return new ReplSession({
+    sessionKey: sessionKey(args),
     createSpawner: () =>
       createSdkSpawnerHandle({
         ...(args.parentScope ? { parentScope: args.parentScope } : {}),
@@ -150,14 +152,12 @@ export async function repl(args: ReplArgs) {
   const code = typeof args.code === "string" ? args.code : "";
   if (args.reset) {
     const key = sessionKey(args);
-    const session = sessions.get(key);
+    const session = getOrCreateSession(args);
     sessions.delete(key);
-    await session?.close();
+    await session.close(true);
     if (!code.trim()) {
       return {
-        content: session
-          ? "Repl session reset; its workers were stopped."
-          : "No Repl session to reset.",
+        content: "Repl session reset; its workers were stopped.",
         status: "success",
       };
     }
@@ -214,6 +214,7 @@ export async function repl(args: ReplArgs) {
 
   const settled: Promise<Outcome> = session
     .runCell(code, {
+      maxCostUsd: args.maxCostUsd,
       args: args.args,
       signal: controller.signal,
       scope,
@@ -223,6 +224,8 @@ export async function repl(args: ReplArgs) {
       const workers = session.workerInfo().map((worker) => ({
         id: worker.id,
         label: worker.label,
+        harness: worker.harness,
+        cwd: worker.cwd,
         status: worker.status,
         conversationId: worker.conversationId,
       }));

@@ -3,10 +3,15 @@
   "properties": {
     "code": {
       "type": "string",
-      "description": "JavaScript cell body (top-level await allowed) run in this conversation's persistent session; `return` a value to see it."
+      "description": "JavaScript cell body with top-level await and return; agent options include harness, cwd, env, and worktree."
     },
     "args": {
       "description": "Optional input data exposed as the args global for this cell."
+    },
+    "maxCostUsd": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Set or lower the session budget in dollars; budget exposes spent, limit, and remaining."
     },
     "reset": {
       "type": "boolean",

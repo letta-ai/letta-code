@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { format } from "node:util";
 import vm from "node:vm";
 import {
@@ -5,6 +6,7 @@ import {
   ReplWorker,
   type ReplWorkerInfo,
 } from "@/tools/repl/repl-worker";
+import { validateAgentOptions } from "@/tools/workflow/agent-options";
 import {
   createToolHooks,
   parallel,
@@ -13,6 +15,8 @@ import {
   Semaphore,
 } from "@/tools/workflow/script-hooks";
 import type { AgentCallOptions, SubagentSpawner } from "@/tools/workflow/types";
+import { ReplBudget } from "./repl-budget";
+import { ReplJournal } from "./repl-journal";
 
 const MAX_CONCURRENT_TOOL_CALLS = 16;
 const MAX_SESSION_TOOL_CALLS = 10_000;
@@ -30,12 +34,16 @@ export interface ReplToolScope extends ScriptToolBindings {
 }
 
 export interface ReplSessionDeps {
-  createSpawner: () => Promise<ReplSpawnerHandle>;
+  sessionKey?: string;
+  maxCostUsd?: number;
+  createSpawner?: () => Promise<ReplSpawnerHandle>;
+  spawner?: SubagentSpawner & { cleanup?(): Promise<void> };
   onWorkerSettled?: (worker: ReplWorker, turn: ReplTurnRecord) => void;
   workerRetryDelayMs?: number;
 }
 
 export interface ReplCellOptions {
+  maxCostUsd?: number;
   args?: unknown;
   signal?: AbortSignal;
   scope?: ReplToolScope;
@@ -55,42 +63,17 @@ interface ScopeEntry {
 
 const USES_AGENT = /\bagent\s*(?:\.\s*start\b|\()/;
 
-function validateAgentOptions(callOptions: unknown): AgentCallOptions {
-  if (
-    callOptions !== undefined &&
-    (!callOptions ||
-      typeof callOptions !== "object" ||
-      Array.isArray(callOptions))
-  ) {
-    throw new Error("agent() options must be an object.");
-  }
-  const opts = { ...(callOptions as AgentCallOptions | undefined) };
-  if (
-    opts.conversationId !== undefined &&
-    (typeof opts.conversationId !== "string" ||
-      !/^(?:conv-|local-conv-)[A-Za-z0-9_-]+$/.test(opts.conversationId))
-  ) {
-    throw new Error(
-      "agent() conversationId must be a conv-... or local-conv-... ID.",
-    );
-  }
-  if (
-    opts.maxToolCalls !== undefined &&
-    (!Number.isSafeInteger(opts.maxToolCalls) || opts.maxToolCalls <= 0)
-  ) {
-    throw new Error("agent() maxToolCalls must be a positive safe integer.");
-  }
-  if (
-    opts.skills !== undefined &&
-    (!Array.isArray(opts.skills) ||
-      !opts.skills.every((id) => typeof id === "string" && id.trim()))
-  ) {
-    throw new Error("agent() skills must be an array of skill names.");
-  }
-  return opts;
-}
-
 export class ReplSession {
+  readonly agent: {
+    (prompt: string, options?: AgentCallOptions): Promise<unknown>;
+    start(prompt: string, options?: AgentCallOptions): ReplWorker;
+    get(id: string): ReplWorker | undefined;
+    list(): ReplWorkerInfo[];
+  };
+  readonly ready: Promise<void>;
+  private readonly journal?: ReplJournal;
+  private readonly meter: ReplBudget;
+  private loading = false;
   private readonly deps: ReplSessionDeps;
   private readonly context: vm.Context;
   private readonly workers = new Map<string, ReplWorker>();
@@ -108,6 +91,21 @@ export class ReplSession {
 
   constructor(deps: ReplSessionDeps) {
     this.deps = deps;
+    if (deps.sessionKey !== undefined)
+      this.journal = new ReplJournal(deps.sessionKey);
+    this.meter = new ReplBudget((budget) =>
+      this.journal?.append({ kind: "budget", budget }),
+    );
+    const spawner = deps.spawner;
+    if (spawner) {
+      this.spawnerHandle = Promise.resolve({
+        spawner,
+        cleanup: async () => spawner.cleanup?.(),
+      });
+    } else if (!deps.createSpawner)
+      throw new Error("A worker spawner is required.");
+    this.ready = this.restore();
+    void this.ready.catch(() => {});
     const toolHooks = createToolHooks({
       bindings: () => this.currentScope?.scope ?? {},
       signal: () => this.lifetime.signal,
@@ -123,7 +121,7 @@ export class ReplSession {
 
     const start = (prompt: unknown, options?: unknown) =>
       this.startWorker(prompt, options);
-    const agent = Object.assign(
+    this.agent = Object.assign(
       (prompt: unknown, options?: unknown) => start(prompt, options).result(),
       {
         start,
@@ -133,15 +131,50 @@ export class ReplSession {
       },
     );
     const log = (...messages: unknown[]) => this.log(format(...messages));
+    const session = this;
     this.context = vm.createContext({
       tools: toolHooks.tools,
       listTools: toolHooks.listTools,
       describeTool: toolHooks.describeTool,
-      agent,
+      agent: this.agent,
+      get budget() {
+        return session.budget;
+      },
       parallel,
       pipeline,
       console: { log, warn: log, error: log, info: log },
     });
+  }
+
+  private async restore() {
+    if (this.journal) {
+      this.loading = true;
+      const { workers, cellIndex, budget } = await this.journal.load();
+      this.cellCounter = cellIndex;
+      if (budget) this.meter.restore(budget);
+      for (const state of workers.values()) {
+        const { id, status, temporary, conversationId, ...options } = state;
+        this.workerCounter = Math.max(this.workerCounter, Number(id.slice(1)));
+        if (status === "stopped" || !conversationId) continue;
+        this.registerWorker(
+          id,
+          null,
+          validateAgentOptions({ ...options, conversationId }),
+          temporary,
+        );
+      }
+      this.loading = false;
+    }
+    this.meter.setLimit(this.deps.maxCostUsd);
+  }
+
+  get budget() {
+    return this.meter.snapshot();
+  }
+
+  async flush() {
+    await this.ready;
+    await this.journal?.flush();
   }
 
   get activeCells(): number {
@@ -160,8 +193,22 @@ export class ReplSession {
     code: string,
     options: ReplCellOptions = {},
   ): Promise<ReplCellResult> {
-    if (this.closed) throw new Error(SESSION_ABORTED);
+    try {
+      await this.ready;
+      if (this.closed) throw new Error(SESSION_ABORTED);
+      this.meter.setLimit(options.maxCostUsd);
+    } catch (error) {
+      await options.scope?.cleanup();
+      throw error;
+    }
     const cellIndex = ++this.cellCounter;
+    const started = Date.now();
+    let success = false;
+    this.journal?.append({
+      kind: "cell",
+      index: cellIndex,
+      codeHash: createHash("sha256").update(code).digest("hex"),
+    });
     const output: string[] = [];
     const sink = (message: string) => {
       output.push(message);
@@ -174,6 +221,7 @@ export class ReplSession {
     const signal = options.signal ?? new AbortController().signal;
     let abortCell = () => {};
     try {
+      if (this.journal) await this.journal.flush();
       if (USES_AGENT.test(code) || this.hasLiveWorkers()) {
         await this.captureSpawnerContext();
       }
@@ -213,6 +261,7 @@ export class ReplSession {
       });
       void aborted.catch(() => {});
       const result = await Promise.race([pending, aborted]);
+      success = true;
       return { result, output };
     } finally {
       signal.removeEventListener("abort", abortCell);
@@ -221,14 +270,24 @@ export class ReplSession {
       const index = this.logSinks.lastIndexOf(sink);
       if (index >= 0) this.logSinks.splice(index, 1);
       if (scopeEntry) this.releaseScope(scopeEntry);
+      if (this.journal) {
+        this.journal.append({
+          kind: "outcome",
+          index: cellIndex,
+          success,
+          durationMs: Date.now() - started,
+        });
+        await this.journal.flush();
+      }
     }
   }
 
-  async close(): Promise<void> {
+  async close(reset = false): Promise<void> {
     if (this.closed) return;
     this.closed = true;
     this.lifetime.abort(new Error(SESSION_ABORTED));
-    await Promise.allSettled(
+    await this.ready;
+    const stops = await Promise.allSettled(
       [...this.workers.values()].map((worker) => worker.stop()),
     );
     const scope = this.currentScope;
@@ -237,26 +296,52 @@ export class ReplSession {
     const handle = this.spawnerHandle;
     this.spawnerHandle = undefined;
     await handle?.then((resolved) => resolved.cleanup()).catch(() => undefined);
+    const failed = stops.find((stop) => stop.status === "rejected");
+    if (failed) throw failed.reason;
+    if (reset) this.journal?.append({ kind: "reset" });
+    await this.journal?.flush();
   }
 
   private startWorker(prompt: unknown, callOptions?: unknown): ReplWorker {
     if (this.closed) throw new Error(SESSION_ABORTED);
+    if (this.loading)
+      throw new Error("Await session.ready before starting workers.");
+    this.meter.assertAvailable();
     if (typeof prompt !== "string" || !prompt.trim()) {
       throw new Error("agent() requires a non-empty prompt string.");
     }
     const options = validateAgentOptions(callOptions);
     if (options.conversationId) {
-      const existing = this.findWorker(options.conversationId);
+      const existing = [...this.workers.values()].find(
+        (worker) =>
+          worker.status !== "stopped" &&
+          worker.conversationId === options.conversationId &&
+          worker.harness === (options.harness ?? "letta"),
+      );
       if (existing) {
         throw new Error(
           `Conversation ${options.conversationId} is already worker ${existing.id}; use agent.get("${existing.id}").send(...).`,
         );
       }
     }
-    const id = `w${++this.workerCounter}`;
+    return this.registerWorker(`w${++this.workerCounter}`, prompt, options);
+  }
+
+  private registerWorker(
+    id: string,
+    prompt: string | null,
+    options: AgentCallOptions,
+    temporary = false,
+  ) {
     const worker = new ReplWorker(
       {
         id,
+        temporary,
+        budget: this.meter,
+        onChange: (worker) => {
+          if (!this.closed || worker.temporary)
+            this.journal?.append({ kind: "worker", worker });
+        },
         getSpawner: async () => (await this.getSpawner()).spawner,
         nextCallIndex: () => this.callCounter++,
         onSettled: (settled, turn) =>
@@ -297,7 +382,10 @@ export class ReplSession {
 
   private getSpawner(): Promise<ReplSpawnerHandle> {
     if (this.closed) return Promise.reject(new Error(SESSION_ABORTED));
-    this.spawnerHandle ??= this.deps.createSpawner().catch((error) => {
+    if (this.spawnerHandle) return this.spawnerHandle;
+    if (!this.deps.createSpawner)
+      throw new Error("A worker spawner is required.");
+    this.spawnerHandle = this.deps.createSpawner().catch((error) => {
       this.spawnerHandle = undefined;
       throw error;
     });

@@ -12,6 +12,7 @@
     "src/types/protocol.ts",
     "src/types/app-server-protocol.ts",
     "src/app-server-client.ts",
+    "src/multi-harness.ts",
     "src/memory-confinement.ts",
     "src/memory-constraints.ts",
     "src/mcp-client.ts",

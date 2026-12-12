@@ -11,6 +11,12 @@ Globals:
 
 Worker options: `label`, `model`, `effort`, `allowedTools`, `systemPrompt`, `skills`, `json`, `schema`, `timeoutMs`, `maxToolCalls`, and `conversationId` to continue an existing worker conversation. Model, effort, system prompt, and skills are fixed when the worker starts.
 
+- `harness` selects `letta` (default), `claude-code`, `codex`, `opencode`, `antigravity`, or `cursor`.
+- `cwd` sets the worker's working directory.
+- `env` sets worker-only environment variables for this session.
+- `worktree: true` creates a temporary checkout removed on stop or reset; a branch name keeps the checkout.
+- `maxCostUsd` caps session spending; `budget` exposes `spent`, `limit`, and `remaining` in dollars.
+
 Workers belong to the session, not the cell: they keep running after the cell returns or is stopped. When a worker finishes while no cell is running, you receive a task notification. `reset: true` stops every worker and clears the session.
 
 Returns `{ result, output, workers }`. A cell still running after a brief wait continues in the background and its result arrives as a task notification; TaskStop stops the cell. This is not a security sandbox.

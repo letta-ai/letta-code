@@ -77,7 +77,7 @@ const SUBAGENT_PREAMBLE = `You are a subagent inside a deterministic workflow. \
 You are not talking to a human: your final output is consumed by a script. \
 Return raw data with no preamble, no markdown framing, and no questions.`;
 
-const JSON_PREAMBLE = `Your final message must be a single JSON value and \
+export const JSON_PREAMBLE = `Your final message must be a single JSON value and \
 nothing else: no prose, no markdown code fence.`;
 
 export function parseJsonReply(text: string): unknown {
@@ -449,7 +449,8 @@ function buildQueryOptions(
         }
       : {}),
     skillSources: [],
-    ...(config.cwd ? { cwd: config.cwd } : {}),
+    ...(options.cwd || config.cwd ? { cwd: options.cwd ?? config.cwd } : {}),
+    ...(options.env ? { env: options.env } : {}),
     disableMemoryGuard: true,
     ...(Object.keys(modelSettings).length > 0 ? { modelSettings } : {}),
     ...(model === (config.parentModel ?? config.model) &&
@@ -572,7 +573,7 @@ export function createSdkSpawner(
     const { content: loadedSkills, missingIds: missingSkills } =
       await loadPreloadedSkills(options.skills ?? [], {
         agentId: config.parentAgentId,
-        ...(config.cwd ? { workingDirectory: config.cwd } : {}),
+        workingDirectory: options.cwd ?? config.cwd,
       });
     if (missingSkills.length) {
       return {

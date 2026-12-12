@@ -195,7 +195,7 @@ async function listWorktreeUnsafeConfigKeys(cwd: string): Promise<string[]> {
 
 export async function addWorktreeSafely(params: {
   repoRoot: string;
-  branchName: string;
+  branchName?: string;
   worktreePath: string;
   baseRef: string;
 }): Promise<void> {
@@ -254,9 +254,9 @@ export async function addWorktreeSafely(params: {
         "core.fsmonitor=false",
         "worktree",
         "add",
-        "--no-track",
-        "-b",
-        params.branchName,
+        ...(params.branchName
+          ? ["--no-track", "-b", params.branchName]
+          : ["--detach"]),
         params.worktreePath,
         params.baseRef,
       ],

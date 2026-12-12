@@ -149,7 +149,7 @@ describe("ReplSession workers", () => {
     const fake = scriptedSpawner();
     const { repl, spawnerCount } = session(fake.spawner);
     const started = await repl.runCell(
-      "w = agent.start('Audit auth.ts', { label: 'audit', model: 'openai/gpt-5.6-luna' }); return w.info();",
+      "w = agent.start('Audit auth.ts', { label: 'audit', model: 'openai/gpt-4.1' }); return w.info();",
     );
     expect(started.result).toMatchObject({ id: "w1", status: "running" });
 

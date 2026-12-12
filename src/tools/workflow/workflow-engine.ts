@@ -7,6 +7,7 @@ import {
   runBudgetLimit,
 } from "@/usage/run-budget";
 import { isRecord } from "@/utils/type-guards";
+import { validateAgentOptions } from "./agent-options";
 import { submitWorkflowDecision } from "./decide.ts";
 import { formatUsd } from "./format-stats.ts";
 import { appendJournalEntry } from "./journal.ts";
@@ -18,7 +19,6 @@ import {
   Semaphore,
 } from "./script-hooks.ts";
 import type {
-  AgentCallOptions,
   RunWorkflowOptions,
   SubagentSpawner,
   WorkflowExecutionResult,
@@ -287,37 +287,7 @@ async function executeScript(
     if (callCounter >= maxTotalAgents) {
       throw new Error(`Lifetime agent cap of ${maxTotalAgents} reached.`);
     }
-    if (
-      callOptions !== undefined &&
-      (!callOptions ||
-        typeof callOptions !== "object" ||
-        Array.isArray(callOptions))
-    ) {
-      throw new Error("agent() options must be an object.");
-    }
-    const opts: AgentCallOptions = { ...(callOptions as AgentCallOptions) };
-    if (
-      opts.conversationId !== undefined &&
-      (typeof opts.conversationId !== "string" ||
-        !/^(?:conv-|local-conv-)[A-Za-z0-9_-]+$/.test(opts.conversationId))
-    ) {
-      throw new Error(
-        "agent() conversationId must be a conv-... or local-conv-... ID.",
-      );
-    }
-    if (
-      opts.maxToolCalls !== undefined &&
-      (!Number.isSafeInteger(opts.maxToolCalls) || opts.maxToolCalls <= 0)
-    ) {
-      throw new Error("agent() maxToolCalls must be a positive safe integer.");
-    }
-    if (
-      opts.skills !== undefined &&
-      (!Array.isArray(opts.skills) ||
-        !opts.skills.every((id) => typeof id === "string" && id.trim()))
-    ) {
-      throw new Error("agent() skills must be an array of skill names.");
-    }
+    const opts = validateAgentOptions(callOptions);
     const callIndex = callCounter++;
     const label = opts.label ?? defaultLabel(prompt);
     const phase = opts.phase ?? currentPhase;

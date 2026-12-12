@@ -35,11 +35,8 @@ import {
   resolveWorkflowModelAllowlist,
   WORKFLOW_ALLOWED_MODELS_ENV,
 } from "@/tools/workflow/model-allowlist";
-import { loadAgentSdk } from "@/tools/workflow/sdk-loader";
-import {
-  createSdkSpawner,
-  type SdkSpawnerConfig,
-} from "@/tools/workflow/sdk-spawner";
+import { createMultiHarnessSpawner } from "@/tools/workflow/multi-harness-spawner";
+import type { SdkSpawnerConfig } from "@/tools/workflow/sdk-spawner";
 import type {
   SubagentSpawner,
   WorkflowExecutionResult,
@@ -193,18 +190,12 @@ export async function createSdkSpawnerHandle(
     localModelCatalog: resolveBackendMode() === "local",
     ...(await captureInvokingContext(args, parentAgentId, setStage)),
   };
-  setStage("loading Agent SDK");
-  const sdk = await loadAgentSdk();
-  setStage("creating SDK client and spawner");
-  config.supportsAgentFreeResume = sdk.supportsAgentFreeResume;
-  const client = sdk.createLocalClient(resolveBackendMode());
-  let spawner: SubagentSpawner;
-  try {
-    spawner = createSdkSpawner(client, config);
-  } catch (error) {
-    void client[Symbol.asyncDispose]?.().catch(() => undefined);
-    throw error;
-  }
+  const spawner = createMultiHarnessSpawner({
+    parentAgentId,
+    parentConversationId:
+      args.parentScope?.conversationId ?? getConversationId() ?? undefined,
+    letta: config,
+  });
   const backgroundStopController = args.wait
     ? undefined
     : new AbortController();
@@ -224,7 +215,7 @@ export async function createSdkSpawnerHandle(
     backgroundStopController,
     cleanup: async () => {
       await toolScope.cleanup();
-      await client[Symbol.asyncDispose]?.().catch(() => undefined);
+      await spawner.cleanup();
     },
   };
 }

@@ -89,12 +89,18 @@ describe("Claude stream sessions", () => {
           subtype: "background_tasks_changed",
           tasks: [{ task_id: "bg1", task_type: "local_bash" }],
         });
-        fixture.emit({ type: "result", is_error: false, result: "WAITING" });
+        fixture.emit({
+          type: "result",
+          is_error: false,
+          result: "WAITING",
+          total_cost_usd: 0.12,
+        });
         await Bun.sleep(0);
         fixture.finish({ exitCode: 0, exitSignal: null });
         expect(await running).toMatchObject({
           success: true,
           report: "WAITING",
+          costUsd: 0.12,
         });
       } finally {
         teardownFixture(fixture);
