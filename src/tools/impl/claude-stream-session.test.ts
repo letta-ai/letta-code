@@ -156,7 +156,11 @@ describe("Claude stream sessions", () => {
         env: NodeJS.ProcessEnv;
       }) => {
         expect(args).not.toContain("--append-system-prompt");
-        if (process.platform !== "win32") {
+        if (process.platform === "darwin") {
+          expect(env.PATH).toBe(
+            "/usr/bin:/bin:/home/test/.local/bin:/opt/homebrew/bin:/usr/local/bin",
+          );
+        } else if (process.platform !== "win32") {
           expect(env.PATH).toBe("/usr/bin:/bin:/home/test/.local/bin");
         }
         creates++;
