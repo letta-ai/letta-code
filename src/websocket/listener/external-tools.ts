@@ -188,6 +188,7 @@ function toExternalToolDefinition(
     parameters: tool.parameters,
     ...(tool.timeout_ms !== undefined ? { timeoutMs: tool.timeout_ms } : {}),
     autoBackground: tool.auto_background ?? true,
+    parallelSafe: tool.parallel_safe === true,
     registrationKey: getToolRegistrationKey(
       connectionId,
       runtimeScope,

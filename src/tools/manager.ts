@@ -813,15 +813,13 @@ export async function prepareToolExecutionContextForModel(
   );
 }
 
-export function isModToolParallelSafeForContext(
-  toolName: string,
-  contextId?: string,
-): boolean {
+export function registeredToolParallelSafety(name: string, contextId?: string) {
   const context = contextId ? getExecutionContextById(contextId) : undefined;
-  return isModToolParallelSafe(
-    toolName,
-    context?.modTools ?? getAvailableModToolsRegistry(),
-  );
+  const mods = context?.modTools ?? getAvailableModToolsRegistry();
+  if (mods.has(name)) return isModToolParallelSafe(name, mods);
+  const tools = context?.externalTools ?? getExternalToolsRegistry();
+  const external = tools.get(name);
+  return external && external.parallelSafe === true;
 }
 
 async function checkModPermissionForContext(options: {
