@@ -117,7 +117,21 @@ lines.on("line", (line) => {
       fs.appendFileSync("prompts", JSON.stringify(text) + "\\n");
       const reminder = "\\n\\n<system-reminder>Session ID: " + sessionId + "</system-reminder>";
       const prompt = text.endsWith(reminder) ? text.slice(0, -reminder.length) : text;
-      if (prompt === "report model") {
+      if (prompt === "provider error") {
+        update("Some progress before the failure.\\n");
+        update("\\n⚠ Agent execution ");
+        update("terminated due to error.\\n");
+        result(id, {stopReason: "end_turn"});
+      } else if (prompt === "provider status error") {
+        update("⚠ NOT_FOUND (code 404): Requested entity was not found.");
+        result(id, {stopReason: "end_turn"});
+      } else if (prompt === "provider executor error") {
+        update("\\n⚠ agent executor error: generating and executing: Error 400, Message: API key not valid.\\n");
+        result(id, {stopReason: "end_turn"});
+      } else if (prompt === "provider refusal") {
+        update("Usage limit reached.");
+        result(id, {stopReason: "refusal"});
+      } else if (prompt === "report model") {
         update(model);
         result(id, {stopReason: "end_turn"});
       } else if (prompt === "steer") {
@@ -179,6 +193,33 @@ async function withFakeAgy(
     await rm(cwd, { recursive: true, force: true });
   }
 }
+
+test.skipIf(process.platform === "win32")(
+  "surfaces Antigravity turn failures reported through ACP",
+  async () =>
+    withFakeAgy(async (cwd, env) => {
+      for (const [prompt, error] of [
+        ["provider error", "⚠ Agent execution terminated due to error."],
+        [
+          "provider status error",
+          "⚠ NOT_FOUND (code 404): Requested entity was not found.",
+        ],
+        [
+          "provider executor error",
+          "⚠ agent executor error: generating and executing: Error 400, Message: API key not valid.",
+        ],
+        ["provider refusal", "Usage limit reached."],
+      ] as const) {
+        const result = await runAntigravityTurn(
+          { cwd, parentAgentId: "owner", prompt },
+          env,
+          {},
+        );
+        expect(result.success).toBe(false);
+        expect(result.error).toBe(error);
+      }
+    }),
+);
 
 test.skipIf(process.platform === "win32")(
   "answers server permission requests according to parent policy",
