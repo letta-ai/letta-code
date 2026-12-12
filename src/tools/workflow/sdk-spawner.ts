@@ -7,6 +7,7 @@ import type { RuntimePermissionMode } from "@/runtime-context";
 import { TOOL_DEFINITIONS } from "@/tools/tool-definitions";
 import { getInternalToolName } from "@/tools/tool-name-mapping";
 import { assertWorkflowModelAllowed } from "@/tools/workflow/model-allowlist";
+import { WORKFLOW_LOCK_WORKER_EFFORT_ENV } from "@/tools/workflow/worker-effort";
 import { priceUsageEvent } from "@/usage/cost";
 import { isRecord } from "@/utils/type-guards";
 import type {
@@ -32,6 +33,7 @@ export interface SdkSpawnerConfig {
   permissionMode?: RuntimePermissionMode;
   cwd?: string;
   localModelCatalog?: boolean;
+  lockWorkerEffort?: boolean;
   parentModel?: string | null;
   parentModelSettings?: Record<string, unknown>;
   parentContextWindowLimit?: number | null;
@@ -342,7 +344,13 @@ async function buildWorkerModelSettings(
     model === (config.parentModel ?? config.model)
       ? config.parentModelSettings
       : undefined;
-  if (!options.effort) return inherited ?? {};
+  if (
+    config.lockWorkerEffort ||
+    process.env[WORKFLOW_LOCK_WORKER_EFFORT_ENV] === "1" ||
+    !options.effort
+  ) {
+    return inherited ?? {};
+  }
 
   if (config.localModelCatalog) {
     const settings: Record<string, unknown> = {

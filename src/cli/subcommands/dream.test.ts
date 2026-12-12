@@ -5,16 +5,29 @@ import { join, resolve } from "node:path";
 import { expandDreamCommand } from "@/cli/subcommands/dream";
 
 describe("expandDreamCommand", () => {
+  let previousLockWorkerEffort: string | undefined;
+
+  beforeEach(() => {
+    previousLockWorkerEffort = process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT;
+    delete process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT;
+  });
+
   afterEach(() => {
     delete process.env.LETTA_RUN_MAX_COST_USD;
     delete process.env.LETTA_RUN_SPEND_FILE;
     delete process.env.LETTA_WORKFLOW_ALLOWED_MODELS;
     delete process.env.LETTA_WORKFLOW_DEFAULT_TOOLS;
+    if (previousLockWorkerEffort === undefined) {
+      delete process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT;
+    } else {
+      process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT = previousLockWorkerEffort;
+    }
   });
 
   test("locks workflow workers to the dream model unless --allowed-worker-models is set", () => {
     const args = expandDreamCommand(["dream", "t", "--model", "opus"]);
     expect(process.env.LETTA_WORKFLOW_ALLOWED_MODELS).toBe("");
+    expect(process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT).toBeUndefined();
     expect(process.env.LETTA_WORKFLOW_DEFAULT_TOOLS).toBe(
       "Bash,Read,Write,Edit",
     );
@@ -36,6 +49,49 @@ describe("expandDreamCommand", () => {
     expect(process.env.LETTA_WORKFLOW_DEFAULT_TOOLS).toBe("Read,Write");
     expandDreamCommand(["dream", "t", "--allowed-worker-models=flash"]);
     expect(process.env.LETTA_WORKFLOW_ALLOWED_MODELS).toBe("flash");
+  });
+
+  test("consumes --lock-worker-effort and enables the Workflow effort lock", () => {
+    const args = expandDreamCommand([
+      "dream",
+      "t",
+      "--lock-worker-effort",
+      "--model",
+      "opus",
+    ]);
+    expect(args).not.toContain("--lock-worker-effort");
+    expect(args.slice(-2)).toEqual(["--model", "opus"]);
+    expect(process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT).toBe("1");
+  });
+
+  test("preserves the Workflow effort lock set in the environment", () => {
+    process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT = "1";
+    expandDreamCommand(["dream", "t"]);
+    expect(process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT).toBe("1");
+  });
+
+  test.each([
+    [["--lock-worker-effort=false"]],
+    [["--lock-worker-effort", "false"]],
+    [["--lock-worker-effort="]],
+  ])("rejects a value in %p", (options) => {
+    const exit = spyOn(process, "exit").mockImplementation(() => {
+      throw new Error("exit");
+    });
+    const error = spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(() => expandDreamCommand(["dream", "t", ...options])).toThrow(
+        "exit",
+      );
+      expect(exit).toHaveBeenCalledWith(1);
+      expect(error).toHaveBeenCalledWith(
+        expect.stringContaining("--lock-worker-effort does not take a value"),
+      );
+      expect(process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT).toBeUndefined();
+    } finally {
+      exit.mockRestore();
+      error.mockRestore();
+    }
   });
 
   test("--budget-usd adds the budget and spend limit", () => {
