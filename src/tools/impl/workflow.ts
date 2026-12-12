@@ -159,6 +159,7 @@ async function captureInvokingContext(
     : undefined;
   return {
     model,
+    modelIdentifier: args.model,
     parentToolNames: runtime?.clientToolNames,
     agentScopedToolNames: Array.from(executionContext?.modTools.values() ?? [])
       .filter((tool) => tool.owner?.scope === "agent")

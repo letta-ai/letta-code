@@ -145,7 +145,7 @@ export class ChannelControlRequestCoordinator {
       return false;
     }
     if (
-      pending.event.source.senderId &&
+      !pending.event.source.senderId ||
       pending.event.source.senderId !== input.senderId
     ) {
       return false;
