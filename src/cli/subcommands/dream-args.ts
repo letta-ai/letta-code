@@ -11,15 +11,19 @@ export interface ParsedDreamOptions {
   promptFile?: string;
   reasoningEffort?: string;
   allowedWorkerModels: string;
+  lockWorkerEffort: boolean;
   workerTools?: string;
   rest: string[];
 }
 
-export function parseDreamOptions(options: string[]): ParsedDreamOptions {
+export function parseDreamOptions(
+  options: string[],
+): ParsedDreamOptions | { error: string } {
   let budget: string | undefined;
   let promptFile: string | undefined;
   let reasoningEffort: string | undefined;
   let allowedWorkerModels = "";
+  let lockWorkerEffort = false;
   let workerTools: string | undefined;
   const rest: string[] = [];
   let afterDoubleDash = false;
@@ -53,7 +57,19 @@ export function parseDreamOptions(options: string[]): ParsedDreamOptions {
       allowedWorkerModels = options[++i] ?? "";
     else if (arg.startsWith("--allowed-worker-models="))
       allowedWorkerModels = arg.slice(24);
-    else if (arg === "--worker-tools") {
+    else if (
+      arg === "--lock-worker-effort" ||
+      arg.startsWith("--lock-worker-effort=")
+    ) {
+      const next = options[i + 1];
+      if (
+        arg !== "--lock-worker-effort" ||
+        (next !== undefined && !next.startsWith("-"))
+      ) {
+        return { error: "--lock-worker-effort does not take a value." };
+      }
+      lockWorkerEffort = true;
+    } else if (arg === "--worker-tools") {
       const tools = options[i + 1];
       workerTools = "";
       if (tools !== undefined && !tools.startsWith("-")) {
@@ -69,6 +85,7 @@ export function parseDreamOptions(options: string[]): ParsedDreamOptions {
     promptFile,
     reasoningEffort,
     allowedWorkerModels,
+    lockWorkerEffort,
     workerTools,
     rest,
   };
