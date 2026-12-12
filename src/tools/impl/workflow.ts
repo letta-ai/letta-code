@@ -169,6 +169,7 @@ export async function createSdkSpawnerHandle(
     spawner = createSdkSpawner(client, {
       parentAgentId,
       model,
+      modelIdentifier: args.model,
       resolveModel,
       ...(allowedModels ? { allowedModels } : {}),
       allowedTools: args.allowedTools,
