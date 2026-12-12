@@ -175,6 +175,10 @@ export class LocalPiModelsRuntime {
   private readonly endpointSignatures = new Map<string, string>();
   private readonly modSignatures = new Map<string, string>();
   private readonly modelsStore = new InMemoryModelsStore();
+  private readonly pendingRefreshes = new WeakMap<
+    Provider,
+    Promise<Error | undefined>
+  >();
   private readonly credentials: CredentialStore;
   private readonly dynamicBuiltinIds: ReadonlySet<string>;
   private readonly credentialSignatures = new Map<string, string>();
@@ -296,7 +300,7 @@ export class LocalPiModelsRuntime {
       let model = lookup();
       if (!model) {
         try {
-          await this.models.refresh({ force: true });
+          await this.refreshProvider(this.models.getProvider(providerId));
         } catch {}
         model = lookup();
       }
@@ -458,17 +462,34 @@ export class LocalPiModelsRuntime {
     return this.models.getModel(providerId, modelId);
   }
 
+  private refreshProvider(provider: Provider | undefined) {
+    if (!provider?.refreshModels) return;
+    const pending = this.pendingRefreshes.get(provider);
+    if (pending) return pending;
+    const refresh = this.models
+      .refresh({ force: true, providers: [provider.id] })
+      .then(({ errors }) => errors.get(provider.id))
+      .finally(() => this.pendingRefreshes.delete(provider));
+    this.pendingRefreshes.set(provider, refresh);
+    return refresh;
+  }
+
   async refreshAll(): Promise<void> {
     this.ensureManagedProviders();
     await this.invalidateOnCredentialChange();
-    await this.models.refresh({ force: true });
+    await Promise.all(
+      this.models
+        .getProviders()
+        .map((provider) => this.refreshProvider(provider)),
+    );
   }
 
   async refresh(providerId: string): Promise<void> {
     this.ensureManagedProviders(providerId);
     await this.invalidateOnCredentialChange();
-    const result = await this.models.refresh({ force: true });
-    const error = result.errors.get(providerId);
+    const error = await this.refreshProvider(
+      this.models.getProvider(providerId),
+    );
     if (error) throw error;
   }
 
