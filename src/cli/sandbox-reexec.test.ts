@@ -324,7 +324,7 @@ describe("planHeadlessSandboxReexec", () => {
     const fx = createSandboxFixture();
 
     const dreamReadOnly = await planHeadlessSandboxReexec(
-      ["dream", fx.workspace, "--sandbox", "read-only"],
+      ["dream", fx.workspace, "--sandbox", "read-only", "--lock-worker-effort"],
       makePlanOpts(fx, {
         stdinIsTTY: true,
         argv: ["/usr/bin/bun", "/repo/src/index.ts"],
@@ -333,12 +333,13 @@ describe("planHeadlessSandboxReexec", () => {
     );
     expect(dreamReadOnly.kind).toBe("reexec");
     if (dreamReadOnly.kind === "reexec") {
-      expect(dreamReadOnly.args.slice(-5)).toEqual([
+      expect(dreamReadOnly.args.slice(-6)).toEqual([
         INTERNAL_SANDBOX_APPLIED_FLAG,
         "dream",
         fx.workspace,
         "--sandbox",
         "read-only",
+        "--lock-worker-effort",
       ]);
     }
 

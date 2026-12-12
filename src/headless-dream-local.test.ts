@@ -19,7 +19,7 @@ interface ChatRequest {
 
 const WORKER_PROMPT = "Write the local Dream test fixture";
 const WORKFLOW_SCRIPT = `export const meta = { name: "local-dream-test", description: "Write a memory file" };
-return await agent(${JSON.stringify(WORKER_PROMPT)});`;
+return await agent(${JSON.stringify(WORKER_PROMPT)}, { effort: "low" });`;
 const MEMORY_FILENAME = "worker.md";
 const MEMORY_CONTENT =
   "---\nname: worker\ndescription: Test fixture\n---\nlocal worker\n";
@@ -180,6 +180,7 @@ test("local Dream gives its Workflow worker the parent MemFS", async () => {
         "llama-cpp/policy",
         "--worker-tools",
         "Bash,Read,Write,Edit",
+        "--lock-worker-effort",
         "--reasoning-effort",
         "max",
         "--budget-usd",

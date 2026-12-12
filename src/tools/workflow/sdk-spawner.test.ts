@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { buildModelSettings } from "@/agent/modify";
 import {
   createSdkSpawner,
@@ -187,6 +187,87 @@ describe("createSdkSpawner", () => {
     expect(client.calls[2]?.options.contextWindowLimit).toBeUndefined();
     expect(client.calls[2]?.options.modelSettings).toBeUndefined();
     expect(client.calls[2]?.options.allowedTools).toEqual(["Read"]);
+  });
+
+  describe("worker effort", () => {
+    let previousLockWorkerEffort: string | undefined;
+
+    beforeEach(() => {
+      previousLockWorkerEffort = process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT;
+      delete process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT;
+    });
+
+    afterEach(() => {
+      if (previousLockWorkerEffort === undefined) {
+        delete process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT;
+      } else {
+        process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT =
+          previousLockWorkerEffort;
+      }
+    });
+
+    test("preserves parent model settings and context limit when locked by config", async () => {
+      const client = fakeClient([
+        { type: "result", success: true, result: "done" },
+      ]);
+      const model = "anthropic/claude-opus-5";
+      const parentModelSettings = {
+        provider_type: "anthropic",
+        effort: "max",
+        max_output_tokens: 8192,
+      };
+      const config = {
+        ...CONFIG,
+        model,
+        parentModel: model,
+        parentModelSettings,
+        parentContextWindowLimit: 240_000,
+      };
+      const signal = new AbortController().signal;
+      const locked = createSdkSpawner(client, {
+        ...config,
+        lockWorkerEffort: true,
+      });
+      const unlocked = createSdkSpawner(client, config);
+      for (const effort of ["medium", "low", "high"]) {
+        await locked(request({ effort }), signal);
+        await unlocked(request({ effort }), signal);
+        const [lockedCall, unlockedCall] = client.calls.slice(-2);
+        expect(lockedCall?.options.modelSettings).toEqual(parentModelSettings);
+        expect(lockedCall?.options.contextWindowLimit).toBe(240_000);
+        expect(unlockedCall?.options.modelSettings).toEqual({
+          ...parentModelSettings,
+          effort,
+          parallel_tool_calls: true,
+          thinking: { type: "enabled" },
+        });
+        expect(unlockedCall?.options.contextWindowLimit).toBe(240_000);
+      }
+    });
+
+    test("uses the selected model's settings when locked by the environment", async () => {
+      process.env.LETTA_WORKFLOW_LOCK_WORKER_EFFORT = "1";
+      const client = fakeClient([
+        { type: "result", success: true, result: "done" },
+      ]);
+      const parentModelSettings = { thinkingLevel: "xhigh", max_tokens: 8192 };
+      const spawner = createSdkSpawner(client, {
+        ...CONFIG,
+        localModelCatalog: true,
+        parentModelSettings,
+        parentContextWindowLimit: 240_000,
+      });
+      const signal = new AbortController().signal;
+      await spawner(request({ effort: "high" }), signal);
+      await spawner(request({ model: "sonnet", effort: "low" }), signal);
+      expect(client.calls[0]?.options.modelSettings).toEqual(
+        parentModelSettings,
+      );
+      expect(client.calls[0]?.options.contextWindowLimit).toBe(240_000);
+      expect(client.calls[1]?.options.model).toBe("anthropic/claude-sonnet-5");
+      expect(client.calls[1]?.options.modelSettings).toBeUndefined();
+      expect(client.calls[1]?.options.contextWindowLimit).toBeUndefined();
+    });
   });
 
   test("rejects an agent-scoped parent tool unavailable to workers", async () => {

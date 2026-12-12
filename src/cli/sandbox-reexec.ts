@@ -121,12 +121,9 @@ function expandDreamArgsForSandboxCheck(args: string[]): string[] {
   ) {
     return ["--help"];
   }
-  return [
-    "-p",
-    "dream",
-    ...DREAM_HEADLESS_FLAGS,
-    ...parseDreamOptions(optionArgs).rest,
-  ];
+  const parsed = parseDreamOptions(optionArgs);
+  if ("error" in parsed) throw new Error(parsed.error);
+  return ["-p", "dream", ...DREAM_HEADLESS_FLAGS, ...parsed.rest];
 }
 
 function resolveReexecBackendMode(options: {
