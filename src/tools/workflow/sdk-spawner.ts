@@ -11,6 +11,7 @@ import type { RuntimePermissionMode } from "@/runtime-context";
 import { TOOL_DEFINITIONS } from "@/tools/tool-definitions";
 import { getInternalToolName } from "@/tools/tool-name-mapping";
 import { assertWorkflowModelAllowed } from "@/tools/workflow/model-allowlist";
+import { WORKFLOW_LOCK_WORKER_EFFORT_ENV } from "@/tools/workflow/worker-effort";
 import { priceUsageEvent } from "@/usage/cost";
 import { isRecord } from "@/utils/type-guards";
 import type {
@@ -37,6 +38,7 @@ export interface SdkSpawnerConfig {
   permissionMode?: RuntimePermissionMode;
   cwd?: string;
   localModelCatalog?: boolean;
+  lockWorkerEffort?: boolean;
   parentModel?: string | null;
   parentModelSettings?: Record<string, unknown>;
   parentContextWindowLimit?: number | null;
@@ -342,6 +344,11 @@ async function buildWorkerModelOptions(
   model: string,
   config: SdkSpawnerConfig,
 ): Promise<Record<string, unknown>> {
+  const lockWorkerEffort = Boolean(
+    config.lockWorkerEffort ||
+      process.env[WORKFLOW_LOCK_WORKER_EFFORT_ENV] === "1",
+  );
+  const effectiveEffort = lockWorkerEffort ? undefined : options.effort;
   const sameModel = model === (config.parentModel ?? config.model);
   const preset =
     sameModel || options.conversationId
@@ -350,11 +357,11 @@ async function buildWorkerModelOptions(
         getModelUpdateArgs(model));
   if (preset) {
     const updateArgs = { ...preset };
-    if (options.effort) {
-      updateArgs.reasoning_effort = options.effort;
-      updateArgs.enable_reasoner = options.effort !== "none";
+    if (effectiveEffort) {
+      updateArgs.reasoning_effort = effectiveEffort;
+      updateArgs.enable_reasoner = effectiveEffort !== "none";
       if (typeof updateArgs.thinking_budget === "number") {
-        if (options.effort === "none") updateArgs.thinking_budget = 0;
+        if (effectiveEffort === "none") updateArgs.thinking_budget = 0;
         else delete updateArgs.thinking_budget;
       }
     }
@@ -399,10 +406,10 @@ async function buildWorkerModelOptions(
   }
 
   const inherited = sameModel ? config.parentModelSettings : undefined;
-  const modelSettings = options.effort
+  const modelSettings = effectiveEffort
     ? await applyWorkerEffort(
         model,
-        options.effort,
+        effectiveEffort,
         inherited,
         config.localModelCatalog,
       )
