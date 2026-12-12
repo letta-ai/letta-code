@@ -1,9 +1,9 @@
-import { sessionDiff } from "@/cli/components/SessionDiff";
 import type { AdvancedDiffSuccess } from "@/cli/helpers/diff";
 import {
   normalizePatchPath,
   parsePatchOperations,
 } from "@/cli/helpers/format-args-display";
+import { sessionDiff } from "@/cli/helpers/session-diff";
 import { isPatchTool } from "@/cli/helpers/tool-name-mapping";
 import type { DiffPreview } from "@/types/protocol_v2";
 import type { StaticItem } from "./types";

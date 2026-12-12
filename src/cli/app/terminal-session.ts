@@ -17,9 +17,18 @@ import {
   prepareAskUserQuestionNotif,
 } from "@/ask-user-question";
 import { INTERRUPT_MESSAGE } from "@/cli/app/constants";
-import { splitParallelToolMessages } from "@/cli/app/history-tool-messages";
+import {
+  historyMessageKey,
+  loadTerminalHistory,
+  splitParallelToolMessages,
+} from "@/cli/app/history-tool-messages";
 import { queuedDraft } from "@/cli/app/queued-draft";
 import { sessionConversations } from "@/cli/app/session-conversations";
+import { manageSessionHooks } from "@/cli/app/session-hooks";
+import {
+  listSessionMemory,
+  readSessionMemoryFile,
+} from "@/cli/app/session-memory";
 import { SessionModelCatalog } from "@/cli/app/session-model-catalog";
 import {
   applySessionModelSelection,
@@ -27,25 +36,45 @@ import {
   pendingModelSelection,
   type SessionModelSelection,
 } from "@/cli/app/session-model-selection";
+import {
+  changeProvider,
+  openSearchResult,
+  type ProviderChange,
+  runServerCommand,
+  runSessionCommand,
+} from "@/cli/app/session-slash-commands";
+import { SessionStatusline } from "@/cli/app/session-statusline";
 import { sessionSubagents } from "@/cli/app/session-subagents";
 import {
   isSessionSkillCommand,
-  projectAvailableSkills,
+  normalizeSessionCommand,
+  renameTerminalTarget,
+  resolveResumeTarget,
+  targetPickerKind,
+  terminalStatusCommand,
 } from "@/cli/app/terminal-commands";
 import {
   projectTranscript,
-  streamBytes,
+  streamActivity,
   TerminalRowLifecycle,
 } from "@/cli/app/terminal-row-lifecycle";
-import type { Approval, Skill, Snapshot } from "@/cli/app/terminal-snapshot";
+import type {
+  Approval,
+  SessionCommandHost,
+  Snapshot,
+} from "@/cli/app/terminal-snapshot";
 import { createSubagentGroupItem } from "@/cli/helpers/subagent-aggregation";
 import type { PermissionMode } from "@/permissions/mode";
 import type {
   PickerCollection,
   PickerPageResponse,
 } from "@/types/agent-picker";
-import type { MemoryFileEntry } from "@/types/protocol_v2";
+import type { CommandSearchResult } from "@/types/protocol_v2";
+import type { HookChange } from "@/types/terminal-customizations";
 import { isRecord } from "@/utils/type-guards";
+import { listPickerAgents } from "./session-agent-picker";
+
+const PICKER_AGENT_TAGS = ["origin:letta-code", "git-memory-enabled"];
 
 export class TerminalSession {
   private pendingAnswers = new Set<string>();
@@ -64,6 +93,21 @@ export class TerminalSession {
   private session?: LettaCodeSession;
   private modelCatalog?: SessionModelCatalog;
   private modelUpdate?: LettaCodeSession;
+  private turnTokens?: number;
+  private interruptRequest?: object;
+  private readonly statusline = new SessionStatusline(
+    () => {
+      const commands = this.state.device?.raw?.supported_commands;
+      if (
+        this.state.status === "online" &&
+        Array.isArray(commands) &&
+        commands.includes("statusline")
+      )
+        return this.session;
+      return undefined;
+    },
+    (statuslinePanels) => this.update({ statuslinePanels }),
+  );
   private state: Snapshot = {
     rows: [],
     notices: [],
@@ -87,6 +131,7 @@ export class TerminalSession {
     >,
     private readonly logout?: () => Promise<string>,
     private readonly catalog?: LettaCodeModelEntry[],
+    private readonly initialPermissionMode?: () => PermissionMode,
   ) {}
 
   get modelDisplayName() {
@@ -119,6 +164,7 @@ export class TerminalSession {
 
   private update(patch: Partial<Snapshot>) {
     this.state = { ...this.state, ...patch };
+    if (!this.state.turnActive) this.state.executionPhase = undefined;
     for (const notify of this.listeners) notify();
   }
 
@@ -145,54 +191,21 @@ export class TerminalSession {
   private rebase(page: ListMessagesResult, prepend = false) {
     const existing = prepend ? [...this.historyMessages] : [];
     if (prepend) this.historyMessages.clear();
-    for (const message of [...page.messages].reverse()) {
-      const key = JSON.stringify([
-        message.message_type,
-        message.id,
-        message.otid,
-      ]);
+    const chronological = [...page.messages].reverse();
+    for (const message of splitParallelToolMessages(chronological)) {
+      const key = historyMessageKey(message);
       this.historyMessages.delete(key);
       this.historyMessages.set(key, message);
     }
     for (const [key, message] of existing)
       this.historyMessages.set(key, message);
-    const history = splitParallelToolMessages(this.historyMessages.values());
+    const history = [...this.historyMessages.values()];
     const rows = this.transcript.rebase(history, { order: "asc" });
     this.project(rows, true);
   }
 
-  private async history(session: LettaCodeSession, before?: string) {
-    if (session.conversationId !== "default")
-      return session.listMessages({
-        ...(before && { before }),
-        limit: 50,
-        order: "desc",
-      });
-    const page = await session.sendCommand<{
-      type: "conversation_messages_list_response";
-      success: boolean;
-      error?: string;
-      messages: ListMessagesResult["messages"];
-    }>(
-      {
-        type: "conversation_messages_list",
-        conversation_id: "default",
-        query: {
-          agent_id: session.agentId,
-          ...(before && { before }),
-          limit: 50,
-          order: "desc",
-        },
-      },
-      { responseType: "conversation_messages_list_response" },
-    );
-    if (!page.success)
-      throw new Error(page.error ?? "Could not read conversation history");
-    return page;
-  }
-
-  async connect() {
-    this.close();
+  async connect(keepPicker = false) {
+    this.close(keepPicker);
     this.update({
       status: "connecting",
       error: undefined,
@@ -200,6 +213,7 @@ export class TerminalSession {
       modelConfiguration: undefined,
       modelEffort: undefined,
       modelHasDistinctMaxTier: undefined,
+      lastTurnTokens: undefined,
     });
     const session = this.open(
       (name, input, context) =>
@@ -235,15 +249,28 @@ export class TerminalSession {
               ? { turnActive: true, turnBytes: 0 }
               : {}),
           });
+        this.statusline.refresh();
       };
       this.unsubscribeDevice = session.onDeviceStatus(receiveDevice);
-      void session
-        .getDeviceStatus()
-        .then(receiveDevice)
-        .catch((error) => {
-          if (session === this.session) this.fail(error);
-        });
-      const page = await this.history(session);
+      if (this.initialPermissionMode) {
+        const permissionMode = this.initialPermissionMode();
+        await session.changeDeviceState({ permissionMode });
+        const device = await session.getDeviceStatus();
+        if (this.session !== session) return;
+        if (device.permissionMode !== permissionMode)
+          throw new Error(
+            `Device did not confirm permission mode ${permissionMode} (reported ${device.permissionMode}).`,
+          );
+        receiveDevice(device);
+      } else {
+        void session
+          .getDeviceStatus()
+          .then(receiveDevice)
+          .catch((error) => {
+            if (session === this.session) this.fail(error);
+          });
+      }
+      const page = await loadTerminalHistory(session);
       if (this.session !== session) return;
       this.rebase(page);
       this.update({
@@ -252,6 +279,7 @@ export class TerminalSession {
         model: ready.model ?? undefined,
         agentId: ready.agentId,
       });
+      this.statusline.refresh();
       void session.recoverPendingApprovals().catch((error) => {
         if (session === this.session) this.fail(error);
       });
@@ -262,24 +290,34 @@ export class TerminalSession {
           received = true;
           if (message.type === "queue_update")
             this.update({ queue: message.queue });
-          else if (message.type === "loop_status")
-            this.update(
-              message.activeRunIds.length ? { turnActive: true } : {},
-            );
+          else if (message.type === "loop_status") {
+            if (message.activeRunIds.length) this.update({ turnActive: true });
+          } else if (
+            message.type === "stream_event" &&
+            message.event.message_type === "usage_statistics" &&
+            typeof message.event.total_tokens === "number"
+          )
+            this.turnTokens =
+              (this.turnTokens ?? 0) + message.event.total_tokens;
           else if (message.type === "error") this.fail(message.message);
           else if (message.type === "result") {
+            this.interruptRequest = undefined;
             this.project(this.transcript.rows(), true);
             const interrupted =
               message.stopReason === "interrupted" ||
               message.stopReason === "cancelled";
-            if (interrupted) this.notice(INTERRUPT_MESSAGE);
+            if (interrupted) this.notice({ text: INTERRUPT_MESSAGE });
             this.update({
               activity: undefined,
               turnActive: false,
               turnBytes: 0,
+              ...(this.turnTokens !== undefined && {
+                lastTurnTokens: this.turnTokens,
+              }),
             });
+            this.turnTokens = undefined;
             try {
-              const page = await this.history(session);
+              const page = await loadTerminalHistory(session);
               if (session !== this.session) return;
               this.rebase(page);
             } catch (error) {
@@ -299,12 +337,10 @@ export class TerminalSession {
               )
             )
               this.update({ turnBytes: 0 });
-            const bytes = previous === after ? undefined : streamBytes(message);
-            if (bytes !== undefined)
-              this.update({
-                turnActive: true,
-                turnBytes: this.state.turnBytes + bytes,
-              });
+            if (previous !== after) {
+              const activity = streamActivity(message, this.state.turnBytes);
+              if (activity) this.update(activity);
+            }
             this.project(after);
           }
         }
@@ -325,16 +361,14 @@ export class TerminalSession {
     first.resolve(response);
   }
 
-  private notice(text: string, input?: string) {
+  private notice(notice: Omit<Snapshot["notices"][number], "id" | "index">) {
+    const { committed: index, notices } = this.state;
     this.update({
-      notices: [
-        ...this.state.notices,
-        { id: crypto.randomUUID(), index: this.state.committed, input, text },
-      ],
+      notices: [...notices, { id: crypto.randomUUID(), index, ...notice }],
     });
   }
 
-  private switchTarget(target: string) {
+  private switchTarget(target: string, keepPicker = false) {
     this.approvedArguments.clear();
     this.rowLifecycle = new TerminalRowLifecycle();
     this.eventSeq.clear();
@@ -348,7 +382,7 @@ export class TerminalSession {
       committed: 0,
       epoch: this.state.epoch + 1,
       notices: [],
-      picker: undefined,
+      ...(keepPicker ? {} : { picker: undefined }),
       skills: undefined,
       commandOutput: undefined,
       model: undefined,
@@ -357,7 +391,7 @@ export class TerminalSession {
       tokens: undefined,
       subagents: undefined,
     });
-    void this.connect();
+    void this.connect(keepPicker);
   }
 
   async answer(
@@ -400,6 +434,39 @@ export class TerminalSession {
 
   closePicker() {
     this.update({ picker: undefined });
+  }
+
+  closeDialog() {
+    this.update({ dialog: undefined });
+  }
+
+  private commandHost(session: LettaCodeSession): SessionCommandHost {
+    return {
+      session,
+      live: () => session === this.session,
+      state: () => this.state,
+      update: (patch) => this.update(patch),
+      switchTarget: (target) => this.switchTarget(target),
+      refreshModels: () => void this.modelCatalog?.load(true).catch(() => {}),
+    };
+  }
+
+  async changeHooks(change: HookChange) {
+    if (this.session)
+      await manageSessionHooks(this.commandHost(this.session), change);
+  }
+
+  setStatuslineWidth(width?: number) {
+    this.statusline.resize(width === undefined ? width : Math.min(width, 1000));
+  }
+
+  async changeProvider(change: ProviderChange) {
+    if (this.session)
+      await changeProvider(this.commandHost(this.session), change);
+  }
+
+  openSearchResult(result: CommandSearchResult) {
+    if (this.session) openSearchResult(this.commandHost(this.session), result);
   }
 
   select(key: string) {
@@ -488,7 +555,7 @@ export class TerminalSession {
       const result = await session.sendCommand(
         {
           type: "agent_create",
-          body: { name, tags: ["origin:letta-code", "git-memory-enabled"] },
+          body: { name, tags: PICKER_AGENT_TAGS, model: this.state.model },
         },
         { responseType: "agent_create_response" },
       );
@@ -506,28 +573,8 @@ export class TerminalSession {
       }
     }
   };
-  listAgents = async (after?: string | null, query?: string) => {
-    if (!this.management) throw new Error("Session management unavailable");
-    const agents = await this.management.agents.list({
-      limit: 20,
-      after: after ?? undefined,
-      query,
-      order: "desc",
-      orderBy: "lastRunCompletion",
-    });
-    return {
-      agents: agents.map(
-        ({ id, name, description, model, last_run_completion }) => ({
-          id,
-          name,
-          description,
-          model,
-          last_run_completion,
-        }),
-      ),
-      nextCursor: agents.length === 20 ? (agents.at(-1)?.id ?? null) : null,
-    };
-  };
+  listAgents = (after?: string | null, query?: string) =>
+    listPickerAgents(this.management, after, query);
 
   refreshModelPicker = async () => {
     await this.modelCatalog?.load(true);
@@ -537,7 +584,7 @@ export class TerminalSession {
     const session = this.session;
     if (event.type === "skills_updated" && this.state.skills)
       void this.send("/skills");
-    const scope = event.runtime;
+    const { type, runtime: scope } = event;
     if (
       !session ||
       !isRecord(scope) ||
@@ -546,7 +593,6 @@ export class TerminalSession {
       typeof event.event_seq !== "number"
     )
       return;
-    const type = event.type;
     if (
       type !== "update_subagent_state" &&
       type !== "turn_finished" &&
@@ -557,7 +603,7 @@ export class TerminalSession {
     if (event.event_seq <= (this.eventSeq.get(type) ?? -1)) return;
     this.eventSeq.set(type, event.event_seq);
     if (type === "memory_sync_warning" && typeof event.message === "string")
-      this.notice(event.message);
+      this.notice({ text: event.message, level: "warning" });
     if (type === "update_queue" && Array.isArray(event.queue))
       this.update({
         pausedQueueIds: event.queue.flatMap((item) =>
@@ -620,7 +666,7 @@ export class TerminalSession {
         ? { type: "skill_disable", name: skill.name }
         : { type: "skill_enable", skill_path: skill.path };
       const result = await session.sendCommand(command, {
-        responseType: command.type + "_response",
+        responseType: `${command.type}_response`,
       });
       if (session !== this.session || !this.state.skills) return;
       if (!result.success) throw new Error(String(result.error));
@@ -685,8 +731,12 @@ export class TerminalSession {
       : [];
   }
 
-  async send(text: string, content?: MessageContentItem[]) {
+  async send(input: string, content?: MessageContentItem[]) {
+    const text = normalizeSessionCommand(input);
     const session = this.session;
+    const kind = targetPickerKind(text);
+    if (kind && this.state.status !== "offline")
+      return this.update({ picker: { kind } });
     if (!session || this.state.status !== "online") return;
     const otid = crypto.randomUUID();
     try {
@@ -696,64 +746,27 @@ export class TerminalSession {
         else this.modelCatalog?.open();
         return;
       }
-      if (text === "/usage") {
-        this.update({
-          commandOutput:
-            this.state.tokens === undefined
-              ? "No turn usage reported by the server yet"
-              : "Last turn: " + this.state.tokens + " tokens",
-        });
-        return;
-      }
-      if (text === "/skills") {
-        const status = await session.getDeviceStatus();
-        if (session !== this.session) return;
-        if (
-          Array.isArray(status.raw?.supported_commands) &&
-          !status.raw.supported_commands.includes("skills")
-        ) {
-          this.update({
-            skills: projectAvailableSkills(
-              status.raw.current_available_skills,
-              this.state.skills,
-            ),
-          });
-          return;
-        }
-        const result = await session.sendCommand(
-          {
-            type: "execute_command",
-            command_id: "skills",
-            runtime: {
-              agent_id: session.agentId,
-              conversation_id: session.conversationId,
-            },
-          },
-          { responseType: "execute_command_response" },
+      const status = terminalStatusCommand(text, this.state);
+      if (status)
+        return this.update({ commandOutput: status, error: undefined });
+      const [, id, args] =
+        /^\/([a-z][\w-]*)(?:\s+([\s\S]*))?$/i.exec(text) ?? [];
+      if (id === "rename") {
+        const patch = await renameTerminalTarget(
+          session,
+          this.management,
+          args,
         );
-        if (session !== this.session) return;
-        if (!result.success) throw new Error(String(result.output));
-        const entries: Skill[] = JSON.parse(String(result.output));
-        const retained =
-          this.state.skills?.filter(
-            (old) =>
-              !old.enabled && !entries.some((skill) => skill.path === old.path),
-          ) ?? [];
-        this.update({ skills: [...entries, ...retained], error: undefined });
+        if (session === this.session) this.update(patch);
         return;
       }
-      if (text.startsWith("/rename ")) {
-        const name = text.slice(8).trim();
-        if (!name || !this.management || !session.agentId)
-          throw new Error("Enter a name after /rename");
-        if (session.conversationId === "default" || !session.conversationId)
-          await this.management.agents.update(session.agentId, { name });
-        else
-          await this.management.conversations.update(session.conversationId, {
-            summary: name,
-          });
-        if (session === this.session)
-          this.update({ commandOutput: "Renamed to " + name });
+      if (id === "resume" && args) {
+        const target = await resolveResumeTarget(
+          session,
+          this.management,
+          args,
+        );
+        if (session === this.session) this.switchTarget(target);
         return;
       }
       if (text === "/login" || text === "/logout") {
@@ -767,27 +780,29 @@ export class TerminalSession {
           return;
         }
         if (text === "/login") {
-          this.update({ login: true });
+          this.update(
+            session.agentId && isLocalAgentId(session.agentId)
+              ? {
+                  commandOutput:
+                    "Restart with letta --backend cloud to sign in with Letta.",
+                }
+              : { login: true },
+          );
           return;
         }
-        if (this.state.device?.isProcessing || this.state.approvals.length)
+        if (this.state.turnActive || this.state.approvals.length)
           throw new Error("Finish the current turn before signing out.");
+        const local = session.agentId && isLocalAgentId(session.agentId);
         const output = await this.logout();
-        if (session === this.session) this.update({ commandOutput: output });
-        return;
-      }
-      if (text === "/connect" || text === "/mcp") {
-        this.update({
-          commandOutput:
-            "Run letta " +
-            text.slice(1) +
-            " --help on the computer running the app server.",
-        });
+        if (session === this.session)
+          this.update(
+            local ? { commandOutput: output } : { exitMessage: output },
+          );
         return;
       }
       if (text === "/history") {
         const oldest = this.historyMessages.values().next().value?.id;
-        const page = await this.history(session, oldest);
+        const page = await loadTerminalHistory(session, oldest);
         if (session !== this.session) return;
         this.rebase(page, true);
         this.update({
@@ -797,19 +812,18 @@ export class TerminalSession {
         });
         return;
       }
-      if (text === "/agents" || text === "/resume") {
-        this.update({
-          picker: { kind: text === "/agents" ? "agents" : "resume" },
-        });
-        return;
-      }
       if (text === "/new" || text === "/clear") {
         if (!session.agentId || !this.management)
           throw new Error("Select an agent first");
+        const originalPicker = this.state.picker;
         const conversation = await this.management.conversations.create({
           agentId: session.agentId,
         });
-        if (this.session === session) this.switchTarget(conversation.id);
+        if (this.session === session)
+          this.switchTarget(
+            conversation.id,
+            this.state.picker !== originalPicker,
+          );
         return;
       }
       if (text === "/help") {
@@ -843,42 +857,16 @@ export class TerminalSession {
       }
       if (text.startsWith("/memory ")) {
         const path = text.slice(8).trim();
-        const result = await session.sendCommand(
-          {
-            type: "read_memory_file",
-            agent_id: session.agentId,
-            path,
-            encoding: "utf8",
-          },
-          { responseType: "read_memory_file_response" },
-        );
-        if (session !== this.session) return;
-        if (!result.success) throw new Error(String(result.error));
-        this.update({ commandOutput: `${path}\n${result.content ?? ""}` });
+        const content = await readSessionMemoryFile(session, path);
+        if (session === this.session)
+          this.update({ commandOutput: `${path}\n${content}` });
         return;
       }
       if (text === "/memory") {
         if (!session.agentId) throw new Error("Memory requires an agent");
         this.update({ commandOutput: "Opening memory viewer..." });
-        const entries: MemoryFileEntry[] = [];
-        const result = await session.sendCommand(
-          {
-            type: "list_memory",
-            include_frontmatter: true,
-            agent_id: session.agentId,
-          },
-          {
-            predicate: (message) => {
-              if (message.type !== "list_memory_response") return false;
-              if (Array.isArray(message.entries))
-                for (const entry of message.entries) entries.push(entry);
-              return message.done === true || message.success === false;
-            },
-          },
-        );
+        const entries = await listSessionMemory(session, session.agentId);
         if (session !== this.session) return;
-        if (result.success === false) throw new Error(String(result.error));
-
         this.update({
           epoch: this.state.epoch + 1,
           memory: {
@@ -890,32 +878,12 @@ export class TerminalSession {
         });
         return;
       }
-      const command = /^\/([a-z][\w-]*)(?:\s+([\s\S]*))?$/i.exec(text);
-      if (
-        command &&
-        !isSessionSkillCommand(command[1] ?? "", this.state.device?.raw)
-      ) {
-        if (
-          ["reflection", "clear-messages", "set-max-context"].includes(
-            command[1] ?? "",
-          )
-        )
-          throw new Error("Unknown command: " + command[1]);
-        const result = await session.sendCommand(
-          {
-            type: "execute_command",
-            command_id: command[1],
-            args: command[2],
-            runtime: {
-              agent_id: session.agentId,
-              conversation_id: session.conversationId,
-            },
-          },
-          { responseType: "execute_command_response" },
-        );
-        if (session !== this.session) return;
-        if (!result.success) throw new Error(String(result.output));
-        this.update({ commandOutput: String(result.output), error: undefined });
+      if (id && !isSessionSkillCommand(id, this.state.device?.raw)) {
+        const host = this.commandHost(session);
+        const command = id.toLowerCase();
+        if (await runSessionCommand(host, command, args?.trim() || undefined))
+          return;
+        await runServerCommand(host, command, args);
         return;
       }
       if (!this.state.turnActive)
@@ -944,37 +912,53 @@ export class TerminalSession {
   }
 
   closeMemory() {
-    this.notice("Memory viewer dismissed", "/memory");
+    this.notice({ text: "Memory viewer dismissed", input: "/memory" });
     this.update({ memory: undefined, epoch: this.state.epoch + 1 });
   }
 
   async setPermissionMode(permissionMode: PermissionMode) {
     const session = this.session;
-    if (!session) return;
+    if (!session) return false;
     try {
       await session.changeDeviceState({ permissionMode });
+      return true;
     } catch (error) {
       if (session === this.session) this.fail(error);
+      return false;
     }
   }
 
   async interrupt() {
     const session = this.session;
+    if (!session) return;
+    const activity = this.state.activity;
+    const request = {};
+    this.interruptRequest = request;
+    this.update({ activity: "Interrupt requested" });
+    const current = () =>
+      this.session === session && this.interruptRequest === request;
+    const pending = () =>
+      current() && this.state.activity === "Interrupt requested";
     try {
-      if (session) {
-        await session.abort();
-        if (this.session === session)
-          this.update({ activity: "Interrupt requested" });
-      }
+      await session.abort();
+      if (pending())
+        this.update({ turnActive: false, activity: undefined, turnBytes: 0 });
     } catch (error) {
-      if (this.session === session) this.fail(error);
+      if (!current()) return;
+      if (pending()) this.update({ activity });
+      this.fail(error);
+    } finally {
+      if (current()) this.interruptRequest = undefined;
     }
   }
 
-  close() {
+  close(keepPicker = false) {
     const session = this.session;
     this.session = undefined;
+    this.statusline.refresh();
+    this.interruptRequest = undefined;
     this.modelCatalog = undefined;
+    this.turnTokens = undefined;
     for (const approval of this.state.approvals)
       approval.resolve({ behavior: "deny", message: "Disconnected" });
     this.unsubscribeDevice?.();
@@ -984,13 +968,15 @@ export class TerminalSession {
       status: "offline",
       turnActive: false,
       turnBytes: 0,
-      picker: undefined,
+      ...(keepPicker ? {} : { picker: undefined }),
       skills: undefined,
       question: undefined,
       login: false,
       subagents: undefined,
       device: undefined,
       memory: undefined,
+      dialog: undefined,
+      statuslinePanels: undefined,
       approvals: [],
       pausedQueueIds: undefined,
       queue: [],

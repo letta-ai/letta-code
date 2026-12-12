@@ -19,6 +19,10 @@ import { appendInputHistory } from "@/cli/components/input-history";
 import { shouldRenderDefaultStatuslineRenderer } from "@/cli/display/statusline/default-renderer-activation";
 import { truncateToWidth } from "@/cli/display/statusline/formatting";
 import {
+  newestPanel,
+  renderModPanelLines,
+} from "@/cli/display/statusline/panels";
+import {
   buildDefaultStatuslineParts,
   renderDefaultStatusline,
 } from "@/cli/display/statusline/renderers/Default";
@@ -35,6 +39,10 @@ import {
   type ExecutionPhase,
   getPhaseVisual,
 } from "@/cli/helpers/phase-visuals";
+import {
+  contextTierFromRatio,
+  spinnerWidthForTier,
+} from "@/cli/helpers/spinner-animations";
 import {
   findCursorLine,
   getVisualLines,
@@ -57,15 +65,11 @@ import { settingsManager } from "@/settings-manager";
 import type { QueuedMessage } from "@/utils/message-queue-bridge";
 import { colors } from "./colors";
 import { InputAssist } from "./InputAssist";
-import { ModPanelRow, renderModPanelLines } from "./ModPanelRow";
+import { ModPanelRow } from "./ModPanelRow";
 import { PasteAwareTextInput } from "./PasteAwareTextInput";
 import { getPermissionModeTransientHintInfo } from "./permission-mode-hint";
 import { QueuedMessages } from "./QueuedMessages";
 import { ShimmerText } from "./ShimmerText";
-import {
-  contextTierFromRatio,
-  spinnerWidthForTier,
-} from "./spinners/animations.js";
 import { StreamingStatusSpinner } from "./spinners/StreamingStatusSpinner.js";
 import { Text } from "./Text";
 import { handleTranscriptDisplayShortcut } from "./transcript-display-state";
@@ -400,9 +404,9 @@ const StatuslineSlot = memo(function StatuslineSlot({
   };
 
   const panels = modAdapter.registry?.ui.panels ?? {};
-  const primaryPanel = Object.values(panels)
-    .filter((panel) => panel.order === 0)
-    .sort((a, b) => b.updatedAt - a.updatedAt)[0];
+  const primaryPanel = newestPanel(
+    Object.values(panels).filter((panel) => panel.order === 0),
+  );
   const modPanelsLoading =
     modAdapter.isLoading &&
     (modAdapter.hasModSources || modAdapter.hadModPanels);
@@ -428,13 +432,8 @@ const StatuslineSlot = memo(function StatuslineSlot({
     return <BlankStatuslineRow rightColumnWidth={rightColumnWidth} />;
   }
 
-  const defaultStatuslineParts = buildDefaultStatuslineParts(
-    modContext,
-    statuslineUi,
-    rightColumnWidth,
-  );
-  const rightLabel = defaultStatuslineParts.right;
-  const defaultLeftStatusline = defaultStatuslineParts.left;
+  const { right: rightLabel, left: defaultLeftStatusline } =
+    buildDefaultStatuslineParts(modContext, statuslineUi, rightColumnWidth);
 
   const leftContent = preemption ? (
     <StatuslinePreemptionView preemption={preemption} />

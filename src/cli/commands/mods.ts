@@ -2,7 +2,7 @@ import path from "node:path";
 import memoryCitationsEnvJson from "@/../docs/examples/mods/learning/memory-citations.env.json";
 import type { AppCommandRunner } from "@/cli/app/types";
 import type { CommandHandle } from "@/cli/commands/runner";
-import { BRAILLE_ANIMATIONS } from "@/cli/components/spinners/animations";
+import { BRAILLE_ANIMATIONS } from "@/cli/helpers/spinner-animations";
 import { parseModCommandArgv } from "@/cli/mods/command-runtime";
 import type {
   CommandRunner,
@@ -92,6 +92,9 @@ function formatModsUsage(error?: string): string {
     "  /mods learn [memory-citations] [options]",
     "  /mods learn --env <path> [options]",
     "  /mods generate-env [request]",
+    "  /mods list [--agent <id>]",
+    "  /mods package <mod-file> --name <package-name> [--out <dir>]",
+    "  /mods update|enable|disable|remove <package-spec>",
     "",
     "Options:",
     "  --model <handle>              Model for generation and eval (default: auto)",

@@ -6,10 +6,10 @@ import {
 } from "@/agent/max-context";
 import { getScopedMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { getActiveMemoryDirectory } from "@/agent/memory-runtime";
-import { requestCloudReflectionRun } from "@/agent/reflection-runs";
 import type { ConversationMessageCompactBody } from "@/backend";
 import { getBackend } from "@/backend";
 import { refreshCustomCommands } from "@/cli/commands/custom";
+import { parseModsGenerateEnvCommand } from "@/cli/commands/mods";
 import { buildDoctorMessage } from "@/cli/helpers/doctor-command";
 import { formatErrorDetails } from "@/cli/helpers/error-formatter";
 import {
@@ -17,8 +17,6 @@ import {
   gatherInitGitContext,
 } from "@/cli/helpers/init-command";
 import { getReflectionSettings } from "@/cli/helpers/memory-reminder";
-import { parseReflectCommandArgs } from "@/cli/helpers/reflect-command";
-import { launchReflectionSubagent } from "@/cli/helpers/reflection-launcher";
 import { buildModCommandPrompt } from "@/cli/mods/command-runtime";
 import { runPreCompactHooks } from "@/hooks";
 import type { ModCommand } from "@/mods/types";
@@ -27,6 +25,7 @@ import { settingsManager } from "@/settings-manager";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import type {
   ExecuteCommandCommand,
+  ExecuteCommandResponseMessage,
   SlashCommandEndMessage,
   SlashCommandStartMessage,
   StreamDelta,
@@ -36,7 +35,18 @@ import {
   terminalContext,
   terminalSkills,
 } from "@/websocket/listener/commands/terminal-inspection";
+import {
+  forkConversationCommand,
+  recompileConversationCommand,
+  searchMessagesCommand,
+  submitFeedbackCommand,
+} from "./commands/conversation-commands";
+import { manageHooks } from "./commands/hooks";
+import { manageMods } from "./commands/mods";
+import { handleReflectCommand } from "./commands/reflection";
 import { markSecretsReminderRefreshPending } from "./commands/secrets";
+import { runSkillCommand } from "./commands/skill-turn";
+import { renderStatuslinePanels } from "./commands/statusline";
 import { getConversationWorkingDirectory } from "./cwd";
 import {
   ensureListenerAgentModAdapter,
@@ -55,10 +65,7 @@ import {
 } from "./secrets-sync";
 import { safeSocketSend } from "./socket-send";
 import { handleIncomingMessage } from "./turn";
-import {
-  buildMaybeLaunchReflectionSubagent,
-  escapeTaskNotificationSummary,
-} from "./turn-events";
+import { buildMaybeLaunchReflectionSubagent } from "./turn-events";
 import type { ConversationRuntime, StartListenerOptions } from "./types";
 
 export { SUPPORTED_REMOTE_COMMANDS } from "./listener-constants";
@@ -77,6 +84,39 @@ export async function handleExecuteCommand(
     connectionName?: string;
   },
 ): Promise<void> {
+  if (
+    command.command_id === "hooks" ||
+    command.statusline_width !== undefined
+  ) {
+    try {
+      const fields =
+        command.command_id === "hooks"
+          ? {
+              hooks: await manageHooks(
+                conversationRuntime,
+                command.hook_change,
+              ),
+            }
+          : {
+              statusline_panels: await renderStatuslinePanels(
+                conversationRuntime,
+                command.statusline_width ?? 1,
+              ),
+            };
+      emitExecuteCommandResponse(socket, command, {
+        ...fields,
+        output: "",
+        success: true,
+      });
+    } catch (error) {
+      emitExecuteCommandResponse(socket, command, {
+        output: error instanceof Error ? error.message : String(error),
+        success: false,
+      });
+    }
+    return;
+  }
+
   const scope = {
     agent_id: conversationRuntime.agentId,
     conversation_id: conversationRuntime.conversationId,
@@ -101,6 +141,8 @@ export async function handleExecuteCommand(
 
   try {
     let output: string;
+    let success = true;
+    let extra: Partial<ExecuteCommandResponseMessage> = {};
 
     switch (command.command_id) {
       case "clear":
@@ -184,6 +226,42 @@ export async function handleExecuteCommand(
         );
         break;
 
+      case "mods": {
+        const generate = parseModsGenerateEnvCommand(input);
+        if (generate) {
+          const request = generate.args
+            ? `The user ran \`/mods generate-env ${generate.args}\`. Use the loaded skill to help them generate, review, validate, or improve a mod learning env JSON.`
+            : "The user ran `/mods generate-env` without arguments. Use the loaded skill's bare behavior for mod learning env generation.";
+          await runSkillCommand(conversationRuntime, socket, {
+            ...opts,
+            skill: "generating-mod-envs",
+            request,
+            actingUserId: command.runtime.acting_user_id,
+          });
+          output = "";
+        } else {
+          ({ output, success } = await manageMods(
+            conversationRuntime,
+            trimmedArgs ?? "",
+          ));
+        }
+        break;
+      }
+
+      case "statusline": {
+        const request = trimmedArgs
+          ? `The user ran \`/statusline ${trimmedArgs}\`. Use the loaded skill to help them create, edit, or migrate their Letta Code statusline mod.`
+          : "The user ran `/statusline` without arguments. Use the loaded skill's bare `/statusline` behavior.";
+        await runSkillCommand(conversationRuntime, socket, {
+          ...opts,
+          skill: "customizing-statusline",
+          request,
+          actingUserId: command.runtime.acting_user_id,
+        });
+        output = "";
+        break;
+      }
+
       case "context-limit":
         output = await handleSetMaxContextCommand(
           conversationRuntime,
@@ -202,6 +280,34 @@ export async function handleExecuteCommand(
 
       case "upgrade-letta-code":
         output = await handleUpgradeLettaCodeCommand(opts);
+        break;
+
+      case "fork": {
+        const { output: forked, ...fields } = await forkConversationCommand(
+          conversationRuntime,
+          trimmedArgs,
+        );
+        output = forked;
+        extra = fields;
+        break;
+      }
+
+      case "recompile":
+        output = await recompileConversationCommand(conversationRuntime);
+        break;
+
+      case "search": {
+        const { output: found, ...fields } = await searchMessagesCommand(
+          conversationRuntime,
+          trimmedArgs,
+        );
+        output = found;
+        extra = fields;
+        break;
+      }
+
+      case "feedback":
+        output = await submitFeedbackCommand(conversationRuntime, trimmedArgs);
         break;
 
       default: {
@@ -247,9 +353,13 @@ export async function handleExecuteCommand(
       command_id: command.command_id,
       input,
       output,
-      success: true,
+      success,
     });
-    emitExecuteCommandResponse(socket, command, { success: true, output });
+    emitExecuteCommandResponse(socket, command, {
+      ...extra,
+      success,
+      output,
+    });
   } catch (error) {
     trackBoundaryError({
       errorType: "listener_execute_command_failed",
@@ -469,7 +579,7 @@ function emitSlashCommandEnd(
 function emitExecuteCommandResponse(
   socket: WebSocket,
   command: ExecuteCommandCommand,
-  result: { success: boolean; output: string },
+  result: Omit<ExecuteCommandResponseMessage, "type" | "request_id">,
 ): void {
   safeSocketSend(
     socket,
@@ -723,79 +833,4 @@ async function handleChannelsCommand(
   return response.kind === "text"
     ? response.text
     : "Error: ChannelGateway returned an invalid slash-command response.";
-}
-
-async function handleReflectCommand(
-  socket: WebSocket,
-  conversationRuntime: ConversationRuntime,
-  args = "",
-  actingUserId?: string,
-): Promise<string> {
-  const agentId = conversationRuntime.agentId;
-  if (!agentId) throw new Error("No agent ID available for reflection.");
-  const conversationId = conversationRuntime.conversationId;
-  const listener = conversationRuntime.listener;
-  const output = await requestCloudReflectionRun(
-    { agentId, conversationId, actingUserId },
-    args,
-  );
-  if (output !== null) return output;
-  const parsed = parseReflectCommandArgs(`/reflect ${args}`);
-  if (parsed.kind !== "single") {
-    throw new Error(
-      "The remote listener supports only the current conversation and --instruction. Use the TUI for --recent, --conversation, or --auto with Code-managed reflection.",
-    );
-  }
-  const result = await launchReflectionSubagent(
-    {
-      instruction: parsed.instruction,
-      agentId,
-      conversationId,
-      memfsEnabled: settingsManager.isMemfsEnabled(agentId),
-      triggerSource: "manual",
-      description: "Reflecting on conversation",
-      recompileByConversation: listener.systemPromptRecompileByConversation,
-      recompileQueuedByConversation:
-        listener.queuedSystemPromptRecompileByConversation,
-      onCompletionMessage: async (completionMessage, reflectionResult) => {
-        const reflectionAgentIdTag = reflectionResult.reflectionAgentId
-          ? `<reflection-agent-id>${escapeTaskNotificationSummary(reflectionResult.reflectionAgentId)}</reflection-agent-id>`
-          : "";
-        emitCanonicalMessageDelta(
-          socket,
-          conversationRuntime,
-          {
-            type: "message",
-            id: `user-msg-${crypto.randomUUID()}`,
-            date: new Date().toISOString(),
-            message_type: "user_message",
-            content: [
-              {
-                type: "text",
-                text: `<task-notification><summary>${escapeTaskNotificationSummary(completionMessage)}</summary>${reflectionAgentIdTag}</task-notification>`,
-              },
-            ],
-          } as StreamDelta,
-          { agent_id: agentId, conversation_id: conversationId },
-        );
-      },
-    },
-    { isCutover: async () => false },
-  );
-  if (result.launched)
-    return "Started a reflection pass for this conversation.";
-  if (result.reason === "memfs_disabled") {
-    return "Reflection needs the memory filesystem to be enabled for this agent.";
-  }
-  if (result.reason === "already_active") {
-    return "A reflection agent is already running for this conversation.";
-  }
-  if (result.reason === "no_payload") {
-    return "No new transcript content to reflect on for this conversation.";
-  }
-  return `Failed to start reflection: ${
-    result.error instanceof Error
-      ? result.error.message
-      : String(result.error ?? "Unknown error")
-  }`;
 }

@@ -1,0 +1,178 @@
+--- a/dist/client-entry.js
++++ b/dist/client-entry.js
+@@ -18119,6 +18119,7 @@
+     const messages = normalizeHistoryPage(page, options?.order);
+     if (messages.length === 0)
+       return this.rows();
++    const previousKeys = [...this.byKey.keys()];
+     const historyKeys = [];
+     const seen = new Set;
+     for (const message of messages) {
+@@ -18128,7 +18129,7 @@
+       seen.add(key);
+       historyKeys.push(key);
+     }
+-    this.reorder(historyKeys);
++    this.reorder(historyKeys, previousKeys);
+     return this.rows();
+   }
+   rows() {
+@@ -18357,21 +18358,31 @@
+     this.byKey.set(key, row);
+     this.snapshot = null;
+   }
+-  reorder(historyKeys) {
++  reorder(historyKeys, previousKeys) {
+     if (historyKeys.length === 0)
+       return;
+     const historySet = new Set(historyKeys);
+-    const reordered = new Map;
+-    for (const key of historyKeys) {
+-      const row = this.byKey.get(key);
+-      if (row)
+-        reordered.set(key, row);
++    // A partial history page can confirm the final reply before earlier live rows.
++    // Keep each unconfirmed group immediately before its next confirmed neighbor.
++    const before = new Map();
++    let pending = [];
++    for (const key of previousKeys) {
++      if (!historySet.has(key)) pending.push(key);
++      else if (pending.length) {
++        before.set(key, pending);
++        pending = [];
++      }
+     }
+-    for (const [key, row] of this.byKey) {
+-      if (historySet.has(key))
+-        continue;
+-      reordered.set(key, row);
++    const reordered = new Map();
++    const add = (key) => {
++      const row = this.byKey.get(key);
++      if (row) reordered.set(key, row);
++    };
++    for (const key of historyKeys) {
++      for (const liveKey of before.get(key) ?? []) add(liveKey);
++      add(key);
+     }
++    for (const key of pending) add(key);
+     this.byKey = reordered;
+     this.snapshot = null;
+   }
+--- a/dist/index.js
++++ b/dist/index.js
+@@ -37255,6 +37255,7 @@
+     const messages = normalizeHistoryPage(page, options?.order);
+     if (messages.length === 0)
+       return this.rows();
++    const previousKeys = [...this.byKey.keys()];
+     const historyKeys = [];
+     const seen = new Set;
+     for (const message of messages) {
+@@ -37264,7 +37265,7 @@
+       seen.add(key);
+       historyKeys.push(key);
+     }
+-    this.reorder(historyKeys);
++    this.reorder(historyKeys, previousKeys);
+     return this.rows();
+   }
+   rows() {
+@@ -37493,21 +37494,31 @@
+     this.byKey.set(key, row);
+     this.snapshot = null;
+   }
+-  reorder(historyKeys) {
++  reorder(historyKeys, previousKeys) {
+     if (historyKeys.length === 0)
+       return;
+     const historySet = new Set(historyKeys);
+-    const reordered = new Map;
+-    for (const key of historyKeys) {
+-      const row = this.byKey.get(key);
+-      if (row)
+-        reordered.set(key, row);
++    // A partial history page can confirm the final reply before earlier live rows.
++    // Keep each unconfirmed group immediately before its next confirmed neighbor.
++    const before = new Map();
++    let pending = [];
++    for (const key of previousKeys) {
++      if (!historySet.has(key)) pending.push(key);
++      else if (pending.length) {
++        before.set(key, pending);
++        pending = [];
++      }
+     }
+-    for (const [key, row] of this.byKey) {
+-      if (historySet.has(key))
+-        continue;
+-      reordered.set(key, row);
++    const reordered = new Map();
++    const add = (key) => {
++      const row = this.byKey.get(key);
++      if (row) reordered.set(key, row);
++    };
++    for (const key of historyKeys) {
++      for (const liveKey of before.get(key) ?? []) add(liveKey);
++      add(key);
+     }
++    for (const key of pending) add(key);
+     this.byKey = reordered;
+     this.snapshot = null;
+   }
+--- a/src/transcript-accumulator.ts
++++ b/src/transcript-accumulator.ts
+@@ -393,6 +393,7 @@
+     const messages = normalizeHistoryPage(page, options?.order);
+     if (messages.length === 0) return this.rows();
+ 
++    const previousKeys = [...this.byKey.keys()];
+     const historyKeys: string[] = [];
+     const seen = new Set<string>();
+     for (const message of messages) {
+@@ -402,7 +403,7 @@
+       historyKeys.push(key);
+     }
+ 
+-    this.reorder(historyKeys);
++    this.reorder(historyKeys, previousKeys);
+     return this.rows();
+   }
+ 
+@@ -742,18 +743,30 @@
+   }
+ 
+   /** Move backfilled rows ahead of rows that only exist in the live stream. */
+-  private reorder(historyKeys: readonly string[]): void {
++  private reorder(historyKeys: readonly string[], previousKeys: readonly string[]): void {
+     if (historyKeys.length === 0) return;
+     const historySet = new Set(historyKeys);
++    // A partial history page can confirm the final reply before earlier live rows.
++    // Keep each unconfirmed group immediately before its next confirmed neighbor.
++    const before = new Map<string, string[]>();
++    let pending: string[] = [];
++    for (const key of previousKeys) {
++      if (!historySet.has(key)) pending.push(key);
++      else if (pending.length) {
++        before.set(key, pending);
++        pending = [];
++      }
++    }
+     const reordered = new Map<string, TranscriptRow>();
+-    for (const key of historyKeys) {
++    const add = (key: string) => {
+       const row = this.byKey.get(key);
+       if (row) reordered.set(key, row);
++    };
++    for (const key of historyKeys) {
++      for (const liveKey of before.get(key) ?? []) add(liveKey);
++      add(key);
+     }
+-    for (const [key, row] of this.byKey) {
+-      if (historySet.has(key)) continue;
+-      reordered.set(key, row);
+-    }
++    for (const key of pending) add(key);
+     this.byKey = reordered;
+     this.snapshot = null;
+   }

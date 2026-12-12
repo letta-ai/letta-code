@@ -21,7 +21,7 @@ export async function searchMessagesForBackend<T = MessageSearchResponse>(
   backend: Backend = getBackend(),
 ): Promise<T> {
   if (backend.capabilities.localModelCatalog) {
-    return searchLocalTranscriptMessages(
+    return (await searchLocalTranscriptMessages(
       localStorageDirForBackend(backend),
       body,
       {
@@ -30,7 +30,7 @@ export async function searchMessagesForBackend<T = MessageSearchResponse>(
           process.env.LETTA_CONVERSATION_ID ??
           process.env.CONVERSATION_ID,
       },
-    ) as T;
+    )) as T;
   }
 
   return searchMessages<T>({

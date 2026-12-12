@@ -1,4 +1,9 @@
 import type { AgentRuntimeScope } from "./runtime-scope";
+import type {
+  HookChange,
+  HookSettingsView,
+  StatuslinePanels,
+} from "./terminal-customizations";
 
 export type BrowserDeviceMcpOAuthErrorCode =
   | "already_connecting"
@@ -33,6 +38,16 @@ export interface ExecuteCommandCommand {
   request_id: string;
   runtime: AgentRuntimeScope;
   args?: string;
+  hook_change?: HookChange;
+  statusline_width?: number;
+}
+
+export interface CommandSearchResult {
+  agent_id: string | null;
+  conversation_id: string | null;
+  message_type: string;
+  text: string;
+  date: string | null;
 }
 
 export interface ExecuteCommandResponseMessage {
@@ -40,6 +55,10 @@ export interface ExecuteCommandResponseMessage {
   request_id: string;
   success: boolean;
   output: string;
+  conversation_id?: string;
+  search_results?: CommandSearchResult[];
+  hooks?: HookSettingsView;
+  statusline_panels?: StatuslinePanels;
 }
 
 export interface RemoveQueueItemCommand {
