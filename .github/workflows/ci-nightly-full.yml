@@ -74,19 +74,11 @@ jobs:
   ollama-smoke:
     name: Ollama Smoke / ${{ matrix.model }}
     runs-on: ubuntu-latest
-    # Land non-blocking while we observe CPU inference timing + reliability;
-    # flip to a required check once stable.
     continue-on-error: true
-    # Ollama inference runs on the CPU-only runner, so keep a generous cap.
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        # Small fast model: this job runs a lightweight provider smoke
-        # (--smoke), not the full tool-calling scenario, so it only needs to
-        # round-trip a trivial prompt. The strict scenario is unworkable on
-        # CPU runners (0.5b/1b too weak to emit the sentinel; 3b too slow and
-        # hits the 6-min/attempt CLI timeout).
         model: [qwen2.5:1.5b]
     steps:
       - name: Checkout

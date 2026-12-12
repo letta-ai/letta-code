@@ -220,3 +220,37 @@ test("a TUI fire waits for an in-process writer and rechecks the schedule it pub
     fire_count: 0,
   });
 });
+
+test("scoped leases survive a legacy writer and keep the all-schedules owner fenced", async () => {
+  const cloud = await claimSchedulerLease("cloud");
+  const local = await claimSchedulerLease("local");
+  const legacy = readSync();
+  await writeFile(
+    getCronFilePath(),
+    JSON.stringify({
+      version: 1,
+      tasks: legacy.tasks,
+      scheduler_owner: legacy.scheduler_owner,
+    }),
+  );
+  expect(await refreshSchedulerLease(cloud.token, "cloud")).toBe(true);
+  expect(
+    await refreshSchedulerLease(local.token, "local", cloud.tombstoneToken),
+  ).toBe(true);
+  const restored = readSync();
+  expect(restored.scheduler_owners.cloud?.token).toBe(cloud.token);
+  expect(restored.scheduler_owners.local?.token).toBe(local.token);
+  expect(restored.scheduler_owner?.token).toBe(cloud.token);
+  await expect(claimSchedulerLease("all")).rejects.toThrow();
+});
+
+test("invalid schedule edits preserve the persisted task", async () => {
+  const { task } = await addTask(input);
+  const before = await readFile(getCronFilePath(), "utf8");
+  await expect(
+    updateTask(task.id, (draft) => {
+      draft.cron = "0 0 */32 * *";
+    }),
+  ).rejects.toThrow();
+  expect(await readFile(getCronFilePath(), "utf8")).toBe(before);
+});

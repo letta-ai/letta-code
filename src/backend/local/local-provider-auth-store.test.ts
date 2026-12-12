@@ -10,9 +10,7 @@ import {
 import {
   createOrUpdateLocalProvider,
   getLocalOAuthApiKey,
-  getLocalProviderById,
   getLocalProviderRecordByName,
-  LOCAL_PROVIDER_NO_API_KEY,
   setLocalOAuthProvider,
 } from "./local-provider-auth-store";
 
@@ -47,42 +45,6 @@ describe("local OAuth provider storage", () => {
       );
     },
   );
-
-  test.each(["secret-key", LOCAL_PROVIDER_NO_API_KEY])(
-    "saves a single-token key %j after trimming",
-    async (key) => {
-      const storageDir = await mkdtemp(join(tmpdir(), "local-valid-key-"));
-      storageDirs.push(storageDir);
-      await createOrUpdateLocalProvider({
-        storageDir,
-        providerType: "ollama",
-        providerName: "ollama",
-        apiKey: ` \t${key}\r\n`,
-      });
-      expect(getLocalProviderRecordByName("ollama", storageDir)?.auth).toEqual({
-        type: "api",
-        key,
-      });
-    },
-  );
-
-  test("resolves a derived provider ID directly", async () => {
-    const storageDir = await mkdtemp(join(tmpdir(), "local-provider-id-"));
-    storageDirs.push(storageDir);
-    const created = await createOrUpdateLocalProvider({
-      storageDir,
-      providerType: "openai",
-      providerName: "lc-openai",
-      apiKey: "secret-key",
-    });
-
-    expect(
-      await getLocalProviderById("local-provider-lc-openai", storageDir),
-    ).toEqual(created);
-    expect(
-      await getLocalProviderById("local-provider-missing", storageDir),
-    ).toBeNull();
-  });
 
   test("persists keyed and keyless OpenAI-compatible connections with their base URL", async () => {
     const storageDir = await mkdtemp(

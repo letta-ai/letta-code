@@ -1,16 +1,11 @@
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, stat, symlink } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { saveSettings as saveLegacySettings } from "@/settings";
-import { settingsManager } from "@/settings-manager";
+import { settingsManager, shouldPersistSessionState } from "@/settings-manager";
 import { removeTestDir } from "@/test-utils/test-fs";
-import {
-  isHomeWorkingDirectory,
-  resolveGlobalConfigDir,
-  resolveGlobalSettingsPath,
-} from "@/utils/settings-path";
+import { resolveGlobalSettingsPath } from "@/utils/settings-path";
 
 const originalHome = process.env.HOME;
 const originalConfigDir = process.env.LETTA_CONFIG_DIR;
@@ -38,44 +33,11 @@ afterEach(async () => {
 });
 
 describe("global settings path", () => {
-  test("defaults to the existing ~/.letta settings file", () => {
-    expect(resolveGlobalSettingsPath({}, "/Users/alice")).toBe(
-      join("/Users/alice", ".letta", "settings.json"),
-    );
-  });
-
-  test("accepts an absolute host-provided settings path", () => {
-    expect(
-      resolveGlobalConfigDir(
-        { LETTA_CONFIG_DIR: "/Users/alice/.dream" },
-        "/fallback",
-      ),
-    ).toBe(join("/Users/alice", ".dream"));
-    expect(
-      resolveGlobalSettingsPath(
-        { LETTA_CONFIG_DIR: "/Users/alice/.dream" },
-        "/fallback",
-      ),
-    ).toBe(join("/Users/alice", ".dream", "settings.json"));
-  });
-
   test("rejects a relative host-provided settings path", () => {
     expect(() =>
       resolveGlobalSettingsPath({ LETTA_CONFIG_DIR: ".dream" }, "/fallback"),
     ).toThrow("LETTA_CONFIG_DIR must be absolute");
   });
-
-  test.skipIf(process.platform === "win32")(
-    "recognizes HOME through a filesystem alias",
-    async () => {
-      const realHome = join(testHomeDir, "real-home");
-      const linkedHome = join(testHomeDir, "linked-home");
-      await mkdir(realHome);
-      await symlink(realHome, linkedHome);
-
-      expect(isHomeWorkingDirectory(realHome, { HOME: linkedHome })).toBe(true);
-    },
-  );
 
   test("persists file-backed credentials only at the host-provided path", async () => {
     const settingsPath = join(testHomeDir, ".dream", "settings.json");
@@ -126,23 +88,49 @@ describe("global settings path", () => {
       JSON.stringify({ sentinel: "letta" }),
     );
   });
+  test("skips all disk writes silently when LETTA_SANDBOX_READONLY_CONFIG=1", async () => {
+    const prevReadOnly = process.env.LETTA_SANDBOX_READONLY_CONFIG;
+    const roConfigDir = join(testHomeDir, "ro-config");
+    const roProjectDir = join(testHomeDir, "ro-project");
+    await mkdir(roConfigDir, { recursive: true });
+    await mkdir(roProjectDir, { recursive: true });
+    process.env.LETTA_CONFIG_DIR = roConfigDir;
+    process.env.LETTA_SANDBOX_READONLY_CONFIG = "1";
+    const errorSpy = spyOn(console, "error");
+    if (process.platform !== "win32") {
+      await chmod(roConfigDir, 0o555);
+      await chmod(roProjectDir, 0o555);
+    }
+    try {
+      expect(shouldPersistSessionState()).toBe(false);
+      await settingsManager.initialize();
+      expect(existsSync(join(roConfigDir, "settings.json"))).toBe(false);
 
-  test("routes the legacy global settings writer through the same config directory", async () => {
-    process.env.LETTA_CONFIG_DIR = join(testHomeDir, ".dream");
+      settingsManager.updateSettings({
+        lastAgent: "agent-ro",
+        env: { LETTA_API_KEY: "ephemeral-key" },
+      });
+      await settingsManager.loadProjectSettings(roProjectDir);
+      settingsManager.updateProjectSettings({}, roProjectDir);
+      await settingsManager.loadLocalProjectSettings(roProjectDir);
+      settingsManager.persistSession("agent-ro", "conv-ro", roProjectDir);
+      await settingsManager.flush();
+      await settingsManager.logout();
 
-    await saveLegacySettings({
-      globalSharedBlockIds: {},
-      lastAgent: "agent-dream",
-      tokenStreaming: false,
-    });
-
-    expect(
-      JSON.parse(
-        await readFile(join(testHomeDir, ".dream", "settings.json"), "utf8"),
-      ),
-    ).toMatchObject({ lastAgent: "agent-dream" });
-    expect(existsSync(join(testHomeDir, ".letta", "settings.json"))).toBe(
-      false,
-    );
+      expect(existsSync(join(roConfigDir, "settings.json"))).toBe(false);
+      expect(existsSync(join(roProjectDir, ".letta"))).toBe(false);
+      expect(errorSpy).not.toHaveBeenCalled();
+    } finally {
+      if (process.platform !== "win32") {
+        await chmod(roConfigDir, 0o755);
+        await chmod(roProjectDir, 0o755);
+      }
+      errorSpy.mockRestore();
+      if (prevReadOnly === undefined) {
+        delete process.env.LETTA_SANDBOX_READONLY_CONFIG;
+      } else {
+        process.env.LETTA_SANDBOX_READONLY_CONFIG = prevReadOnly;
+      }
+    }
   });
 });

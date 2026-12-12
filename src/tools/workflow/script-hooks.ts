@@ -73,6 +73,11 @@ export interface ToolHooksConfig {
 }
 
 export interface ToolHooks {
+  callTool(
+    name: string,
+    args?: unknown,
+    allowNonZeroExit?: boolean,
+  ): Promise<unknown>;
   tools: object;
   listTools(): Promise<Array<{ name: string; description: string }>>;
   describeTool(name: unknown): Promise<WorkflowToolInfo | undefined>;
@@ -104,7 +109,11 @@ export function createToolHooks(config: ToolHooksConfig): ToolHooks {
     return toolInfo;
   }
 
-  async function callTool(toolName: string, args?: unknown): Promise<unknown> {
+  async function callTool(
+    toolName: string,
+    args?: unknown,
+    allowNonZeroExit = false,
+  ): Promise<unknown> {
     const call = config.bindings().callTool;
     if (!call) {
       throw new Error("tools are unavailable: no invoking tool scope.");
@@ -148,14 +157,22 @@ export function createToolHooks(config: ToolHooksConfig): ToolHooks {
     if (result.isError) {
       const message = mcpErrorText(result);
       journal(true, message);
-      throw new Error(`${toolName} failed: ${message}`);
+      const shellExited =
+        allowNonZeroExit &&
+        /^(?:Note: working directory [^\n]* instead\.\n)?Exit code: [1-9]\d*(?:\n|$)/.test(
+          message,
+        );
+      if (!shellExited || signal.aborted)
+        throw new Error(`${toolName} failed: ${message}`);
+    } else {
+      journal(false);
     }
-    journal(false);
     if (isBuiltin(toolName)) return mcpText(result.content).join("\n");
     return result.structuredContent ?? mcpContentValue(result.content);
   }
 
   return {
+    callTool,
     tools,
     async listTools() {
       return (await loadToolInfo()).map(({ name, description }) => ({

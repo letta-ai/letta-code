@@ -1,3 +1,4 @@
+import { parseTaskCloudOptions } from "@/tools/impl/task-cloud-options";
 import type {
   LaunchSubagentCommand,
   LaunchSubagentWireArgs,
@@ -14,6 +15,7 @@ const ARGUMENTS = new Set([
   "subagent_type",
   "fork_context",
   "prompt",
+  "file_paths",
   "description",
   "model",
   "reasoning_effort",
@@ -25,6 +27,16 @@ const ARGUMENTS = new Set([
   "max_turns",
   "mcp",
 ]);
+
+function validFilePaths(value: unknown) {
+  return (
+    value === undefined ||
+    (Array.isArray(value) &&
+      value.length >= 1 &&
+      value.length <= 10 &&
+      value.every((path) => typeof path === "string" && path.length > 0))
+  );
+}
 
 export function isLaunchSubagentCommand(
   value: unknown,
@@ -43,6 +55,11 @@ export function isLaunchSubagentCommand(
     (c.tool_call_id !== undefined &&
       (typeof c.tool_call_id !== "string" || !c.tool_call_id.trim())) ||
     (c.notify !== undefined && c.notify !== "caller") ||
+    (c.worker_persists_status !== undefined &&
+      (c.worker_persists_status !== true || c.notify !== "caller")) ||
+    (c.cloud_persistence !== undefined &&
+      (c.worker_persists_status !== true ||
+        "error" in parseTaskCloudOptions("cloud", c.cloud_persistence))) ||
     !c.args ||
     typeof c.args !== "object" ||
     Array.isArray(c.args)
@@ -51,6 +68,7 @@ export function isLaunchSubagentCommand(
   const args = c.args as unknown as Record<string, unknown>;
   if (Object.keys(args).some((key) => !ARGUMENTS.has(key))) return false;
   if (
+    !validFilePaths(args.file_paths) ||
     typeof args.prompt !== "string" ||
     !args.prompt.trim() ||
     typeof args.description !== "string" ||
@@ -146,6 +164,7 @@ export function isSubagentMessageCommand(
   if (!hasValidControlBase(value) || value.type !== "subagent_message")
     return false;
   return (
+    (value.publish_result === undefined || value.publish_result === true) &&
     (value.persist_status === undefined ||
       typeof value.persist_status === "boolean") &&
     (value.worker_session_id === undefined ||
@@ -153,6 +172,7 @@ export function isSubagentMessageCommand(
         value.worker_session_id.trim().length > 0)) &&
     (value.notify_parent_on_completion === undefined ||
       typeof value.notify_parent_on_completion === "boolean") &&
+    validFilePaths(value.file_paths) &&
     typeof value.message === "string" &&
     value.message.trim().length > 0 &&
     (value.tool_call_id === undefined ||

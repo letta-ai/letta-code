@@ -4,7 +4,12 @@ import { join } from "node:path";
 import { isCloudRepositoryNames } from "@/utils/cloud-repository-roots";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 
-type NativeSessionSource = "claude_code" | "codex" | "antigravity" | "cursor";
+type NativeSessionSource =
+  | "claude_code"
+  | "codex"
+  | "antigravity"
+  | "cursor"
+  | "opencode";
 export interface NativeSessionOwner {
   agentId: string;
   conversationId: string;
@@ -12,7 +17,7 @@ export interface NativeSessionOwner {
   cloudSkillRepositories?: string[];
   cwd?: string;
   model?: string;
-  /** The Agent task description the session was launched for. */
+  reasoningEffort?: string;
   description?: string;
 }
 

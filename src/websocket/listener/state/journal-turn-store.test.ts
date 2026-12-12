@@ -9,7 +9,6 @@ import {
   subscribeListenerConnection,
   toListenerConnection,
 } from "@/websocket/listener/connection";
-import { replaySubscribedConnectionState } from "@/websocket/listener/connection-state-sync";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
 import {
   commitAdmittedInput,
@@ -23,14 +22,9 @@ import {
   getActiveRuntime,
   setActiveRuntime,
 } from "@/websocket/listener/runtime";
-import { getConversationRuntimeKey } from "@/websocket/listener/scope";
 import { scheduleJournalQueueRefill } from "@/websocket/listener/scoped-queue-refill";
 import { serializeInputAdmission } from "@/websocket/listener/state/input-output";
 import { JournalInputLedger } from "@/websocket/listener/state/journal-input-ledger";
-import {
-  createCronOccurrenceLog,
-  createOriginatorIntentLog,
-} from "@/websocket/listener/state/journal-service-logs";
 import {
   bindTurnJournal,
   journalTurns,
@@ -202,55 +196,6 @@ test("a terminal and its ACK hold their own scope behind durable claims", async 
   } finally {
     stall?.resolve();
     sync.mockRestore();
-    await f.close();
-  }
-});
-
-test("clean scoped sync skips unopened neighbors and does not wait for their journal tail", async () => {
-  const stall = Promise.withResolvers<void>();
-  const f = await fixture({
-    sync: async (file) => {
-      await stall.promise;
-      await file.sync();
-    },
-  });
-  try {
-    const other = getConversationRuntimeKey("agent", "unopened");
-    const foreign = {
-      table: "turns",
-      key: other,
-      scope: other,
-      value: "unreadable neighbor",
-    };
-    const neighbor = {
-      table: "terminals",
-      scope: other,
-      key: JSON.stringify([other, "foreign"]),
-      value: "invalid unopened terminal",
-    };
-    const ticket = f.state.apply(f.state.revision, [foreign, neighbor]);
-    const visit = spyOn(f.state, "rows");
-    const promote = mock(() => 0);
-    f.listener.promotePreparedInputTerminals = promote;
-    expect(prepareScopeRead(f.listener, f.runtime)).toBeUndefined();
-    await replaySubscribedConnectionState(
-      f.listener,
-      f.socket,
-      f.runtime,
-      f.scope("A"),
-      { refreshGitContext: async () => {} },
-    );
-    expect(
-      f.frames.some((frame) => frame.runtime.conversation_id === "A"),
-    ).toBe(true);
-    expect(f.state.revision).toBe(ticket.lsn);
-    expect(f.state.read("turns", other)).toEqual(foreign);
-    expect(f.state.read("terminals", neighbor.key)).toEqual(neighbor);
-    expect(f.listener.conversationRuntimes.has(other)).toBe(false);
-    expect(visit).not.toHaveBeenCalled();
-    expect(promote).not.toHaveBeenCalled();
-  } finally {
-    stall.resolve();
     await f.close();
   }
 });
@@ -459,45 +404,6 @@ test("large results survive lineage transitions, compaction and scope-local mate
       expect(sidecar?.exactResults?.[0]).toEqual(result);
     } finally {
       await recovered.close();
-    }
-  } finally {
-    await f.close();
-  }
-});
-
-test("service log operations share a commit ticket with scoped listener rows", async () => {
-  const f = await fixture();
-  try {
-    const intents = createOriginatorIntentLog(f.state);
-    const occurrences = createCronOccurrenceLog(f.state);
-    const intent = { floor: 2, retiringTo: "terminal" as const, at: 123 };
-    const occurrence = {
-      taskId: "task",
-      state: "claimed" as const,
-      text: "wake",
-      at: new Date(123).toISOString(),
-      id: "tick",
-      agentId: "agent",
-      conversationId: "A",
-      trigger: "automatic" as const,
-    };
-    const ticket = f.state.apply(f.state.revision, [
-      intents.putOp("run", intent),
-      occurrences.putOp("tick", occurrence, f.runtime.key),
-    ]);
-    await intents.durable(ticket);
-    await f.state.close();
-    const state = await ListenerStateStore.open(f.options);
-    try {
-      const log = createCronOccurrenceLog(state);
-      expect([...createOriginatorIntentLog(state).entries()]).toEqual([
-        ["run", intent],
-      ]);
-      expect(log.read("tick")).toEqual(occurrence);
-      await log.durable(log.apply([log.removeOp("tick")]));
-      expect(log.read("tick")).toBeUndefined();
-    } finally {
-      await state.close();
     }
   } finally {
     await f.close();

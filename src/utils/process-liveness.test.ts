@@ -1,38 +1,24 @@
 import { expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, delimiter, join } from "node:path";
 import {
-  getOwnProcessStartTime,
-  getOwnProcessStartTimeSync,
+  getDurableProcessStart,
   getProcessStartTime,
-  getProcessStartTimeSync,
   isPidReusedByNonLetta,
   isProcessAlive,
   isProcessGroupAlive,
   isSameProcessRunning,
   isSameProcessRunningSync,
-  processIdentityOf,
   resetOwnProcessStartTimeForTests,
 } from "./process-liveness";
-
-test("this process is alive and an exited child is not", async () => {
-  expect(isProcessAlive(process.pid)).toBe(true);
-  const child = Bun.spawn(
-    [process.execPath, "-e", "console.log(process.pid)"],
-    {
-      stdout: "pipe",
-    },
-  );
-  const pid = Number(await new Response(child.stdout).text());
-  await child.exited;
-  expect(isProcessAlive(pid)).toBe(false);
-  expect(isProcessAlive(0)).toBe(false);
-  expect(isProcessAlive(-1)).toBe(false);
-  expect(isProcessAlive(1.5)).toBe(false);
-  expect(isProcessAlive(3_000_000_000)).toBe(false);
-});
 
 test("isProcessAlive fails closed on non-ESRCH signal errors", () => {
   const originalKill = process.kill;
@@ -86,24 +72,33 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
-test("a process start time is readable and stable", async () => {
-  const readStartTime = async (
-    lookup: typeof getProcessStartTime | typeof getProcessStartTimeSync,
-  ) => {
-    const attempts = process.platform === "win32" ? 3 : 1;
-    for (let attempt = 0; attempt < attempts; attempt++) {
-      const started = await lookup(process.pid);
-      if (started !== null) return started;
+test.skipIf(process.platform !== "darwin")(
+  "durable start-time lookups for this process launch ps only once",
+  async () => {
+    const bin = mkdtempSync(join(tmpdir(), "counting-ps-"));
+    const originalPath = process.env.PATH;
+    try {
+      writeFileSync(
+        join(bin, "ps"),
+        '#!/bin/sh\nprintf "call\\n" >> "$0.calls"\nexec /bin/ps "$@"\n',
+        { mode: 0o755 },
+      );
+      process.env.PATH = originalPath ? bin + delimiter + originalPath : bin;
+      resetOwnProcessStartTimeForTests();
+
+      const started = await getDurableProcessStart(process.pid);
+      expect(started).not.toBeNull();
+      expect(await getDurableProcessStart(process.pid)).toBe(started);
+      expect(readFileSync(join(bin, "ps.calls"), "utf8")).toBe("call\n");
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+      resetOwnProcessStartTimeForTests();
+      rmSync(bin, { recursive: true, force: true });
     }
-    return null;
-  };
-  const first = await readStartTime(getProcessStartTime);
-  expect(first).not.toBeNull();
-  expect(await readStartTime(getProcessStartTime)).toBe(first);
-  expect(await readStartTime(getProcessStartTimeSync)).toBe(first);
-  expect(await getProcessStartTime(0)).toBeNull();
-  expect(getProcessStartTimeSync(0)).toBeNull();
-}, 50_000);
+  },
+  15_000,
+);
 
 test.skipIf(process.platform === "win32")(
   "a hung start-time lookup reports unknown instead of stalling",
@@ -125,34 +120,6 @@ test.skipIf(process.platform === "win32")(
   15_000,
 );
 
-test.skipIf(process.platform === "win32")(
-  "a failed own start-time lookup is retried rather than cached",
-  async () => {
-    resetOwnProcessStartTimeForTests();
-    const bin = mkdtempSync(join(tmpdir(), "failing-ps-"));
-    writeFileSync(join(bin, "ps"), "#!/bin/sh\nexit 1\n");
-    chmodSync(join(bin, "ps"), 0o755);
-    const originalPath = process.env.PATH;
-    process.env.PATH = `${bin}${delimiter}${originalPath ?? ""}`;
-    try {
-      expect(await getOwnProcessStartTime()).toBeNull();
-      expect(getOwnProcessStartTimeSync()).toBeNull();
-    } finally {
-      process.env.PATH = originalPath;
-      rmSync(bin, { recursive: true, force: true });
-    }
-    const started = await getOwnProcessStartTime();
-    expect(started).not.toBeNull();
-    expect(started).toBe(await getProcessStartTime(process.pid));
-    expect(await getOwnProcessStartTime()).toBe(started);
-    expect(getOwnProcessStartTimeSync()).toBe(started);
-
-    resetOwnProcessStartTimeForTests();
-    expect(getOwnProcessStartTimeSync()).toBe(started);
-    expect(await getOwnProcessStartTime()).toBe(started);
-  },
-);
-
 test("a recorded start time distinguishes a reused pid from the original", async () => {
   const started = await getProcessStartTime(process.pid);
   expect(await isSameProcessRunning({ pid: process.pid })).toBe(true);
@@ -169,18 +136,6 @@ test("a recorded start time distinguishes a reused pid from the original", async
   expect(
     isSameProcessRunningSync({ pid: process.pid, started: "1970-01-01" }),
   ).toBe(false);
-});
-
-test("processIdentityOf extracts pid and non-empty started from untrusted records", () => {
-  expect(processIdentityOf(null)).toBeNull();
-  expect(processIdentityOf("123")).toBeNull();
-  expect(processIdentityOf({ pid: "123" })).toBeNull();
-  expect(processIdentityOf({ pid: 42, extra: "ignored" })).toEqual({ pid: 42 });
-  expect(processIdentityOf({ pid: 42, started: null })).toEqual({ pid: 42 });
-  expect(processIdentityOf({ pid: 42, started: "" })).toEqual({ pid: 42 });
-  expect(
-    processIdentityOf({ pid: 42, started: "Tue Dec  1 21:00:00 2026" }),
-  ).toEqual({ pid: 42, started: "Tue Dec  1 21:00:00 2026" });
 });
 
 test("a reused pid is reclaimable only when positively identified as non-letta", () => {

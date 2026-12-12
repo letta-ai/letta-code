@@ -14,6 +14,7 @@ import {
   type EnvironmentConnection,
   getEnvironmentConnection,
   isEnvironmentOnline,
+  type ResolvedSandboxEnvironment,
   resolveAgentSandboxConnectionId,
   resolveEnvironmentConnectionId,
   type SendEnvironmentMessageBody,
@@ -122,7 +123,7 @@ export function isCloudEnvironmentSelector(
 
 type EnvironmentRouting = {
   connectionId: string;
-  environment: EnvironmentConnection;
+  environment: ResolvedSandboxEnvironment;
 };
 
 export async function resolveListenerLaunchTarget(input: {
@@ -140,6 +141,7 @@ export async function resolveListenerLaunchTarget(input: {
   | {
       connectionId: string;
       responseEnvironment: ReplyEnvironmentMetadata;
+      sandboxId?: string;
       cloudSkillRepositories?: string[];
     }
   | { error: string }
@@ -181,6 +183,9 @@ export async function resolveListenerLaunchTarget(input: {
       cloudSkillRepositories: sandboxOptions.githubRepositories.map(
         ({ repo }) => repo,
       ),
+    }),
+    ...(routing?.environment.sandboxId && {
+      sandboxId: routing.environment.sandboxId,
     }),
     responseEnvironment: routing
       ? buildEnvironmentResponseMetadata({

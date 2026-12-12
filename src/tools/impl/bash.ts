@@ -391,7 +391,7 @@ export async function bash(args: BashArgs): Promise<BashResult> {
   const sandboxed = await applyShellSandbox(launcher, userCwd, bgEnv);
   signal?.throwIfAborted();
   try {
-    assertBackgroundProcessCapacity();
+    assertBackgroundProcessCapacity(parentScope);
   } catch (error) {
     return {
       content: [

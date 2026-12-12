@@ -52,8 +52,8 @@ import {
 } from "./monitor";
 import {
   createMonitorEventStream,
-  MONITOR_EVENT_BATCH_CHARS,
-  MONITOR_EVENT_LINE_CHARS,
+  truncateMonitorBatch,
+  truncateMonitorLine,
 } from "./monitor-event-stream";
 import { readResumableMonitor } from "./monitor-resume";
 import { withMonitorState } from "./monitor-state";
@@ -65,11 +65,15 @@ import {
   assertBackgroundProcessCapacity,
   type BackgroundProcess,
   backgroundProcesses,
+  backgroundScopeKey,
   createBackgroundOutputFile,
   notifyBackgroundProcessStateChanged,
   unrefTimer,
 } from "./process_manager";
-import { startCloudPullRequestWatch } from "./watch-pr-cloud";
+import {
+  listCloudPullRequestWatches,
+  startCloudPullRequestWatch,
+} from "./watch-pr-cloud";
 
 const WATCH_POLL_MS = 30_000;
 const WATCH_MAX_POLL_MS = 5 * 60_000;
@@ -77,6 +81,7 @@ const WATCH_FRESH_SNAPSHOT_NOTIFY_AFTER_MS = 30 * 60_000;
 
 interface WatchPullRequestArgs {
   toolCallId?: string;
+  list?: "self" | "all";
   resume?: string;
   url?: string;
   note?: string;
@@ -191,25 +196,97 @@ function resumedChanges(
       notifyOn,
     ).events;
     if (!changes.length) return "";
-    let text = changes
-      .map((line) =>
-        line.length > MONITOR_EVENT_LINE_CHARS
-          ? `${line.slice(0, MONITOR_EVENT_LINE_CHARS)}...(truncated)`
-          : line,
-      )
-      .join("\n");
-    if (text.length > MONITOR_EVENT_BATCH_CHARS)
-      text = `${text.slice(0, MONITOR_EVENT_BATCH_CHARS)}\n...(truncated)`;
+    const text = truncateMonitorBatch(
+      changes.map(truncateMonitorLine).join("\n"),
+    );
     return `\n\nChanges since the previous watch ended:\n${text}`;
   } catch {
     return "";
   }
 }
 
+function watchParentScope(parentScope: WatchPullRequestArgs["parentScope"]) {
+  const runtimeContext = getRuntimeContext();
+  return (
+    parentScope ??
+    (runtimeContext?.agentId
+      ? {
+          agentId: runtimeContext.agentId,
+          conversationId: runtimeContext.conversationId ?? "default",
+        }
+      : undefined)
+  );
+}
+
+function localPullRequestWatchLines(
+  parentScope: WatchPullRequestArgs["parentScope"],
+  url: string | undefined,
+): string[] {
+  const scope = resolveNotificationScope(watchParentScope(parentScope));
+  const scopeKey = scope
+    ? backgroundScopeKey(scope.agentId, scope.conversationId)
+    : undefined;
+  const lines: string[] = [];
+  for (const [taskId, process] of backgroundProcesses) {
+    const processKey = process.runtimeScope
+      ? backgroundScopeKey(
+          process.runtimeScope.agentId,
+          process.runtimeScope.conversationId,
+        )
+      : undefined;
+    if (
+      process.kind !== "monitor" ||
+      process.monitorSource !== "github_pull_request" ||
+      process.status !== "running" ||
+      processKey !== scopeKey ||
+      (url && process.command !== url)
+    )
+      continue;
+    const since = process.startTime
+      ? `, since ${process.startTime.toISOString()}`
+      : "";
+    lines.push(`- ${taskId}: ${process.command}${since}`);
+  }
+  return lines;
+}
+
+async function listPullRequestWatches(
+  args: WatchPullRequestArgs,
+): Promise<WatchPullRequestResult> {
+  if (args.list !== "self" && args.list !== "all")
+    throw new Error('WatchPR list must be "self" or "all".');
+  if (args.list === "all" && !args.url)
+    throw new Error(
+      'WatchPR list "all" requires url: pass the PR to see which conversations are watching it.',
+    );
+  if (args.resume || args.note !== undefined || args.notify_on)
+    throw new Error(
+      "WatchPR list cannot be combined with resume, note, or notify_on.",
+    );
+  const url = args.url ? parseGitHubPullRequestUrl(args.url).url : undefined;
+  const cloud = await listCloudPullRequestWatches(args);
+  const local = localPullRequestWatchLines(args.parentScope, url);
+  const localText = local.length
+    ? `Local WatchPRs in this session (${local.length}):\n${local.join("\n")}`
+    : "No local WatchPRs in this session.";
+  const text =
+    cloud === undefined
+      ? `${args.list === "all" ? "Listing other conversations needs cloud watches; showing this session only.\n\n" : ""}${localText}`
+      : `${cloud}${local.length ? `\n\n${localText}` : ""}`;
+  return {
+    content: [{ type: "text", text }],
+    taskId: "",
+    url: url ?? "",
+    headSha: "",
+    persistent: false,
+  };
+}
+
 export async function watch_pr(
   args: WatchPullRequestArgs,
   deps: WatchPullRequestDeps = {},
 ): Promise<WatchPullRequestResult> {
+  if (args.list !== undefined) return listPullRequestWatches(args);
   const maxNoteLength = WatchPRSchema.properties.note.maxLength;
   if (
     args.note !== undefined &&
@@ -256,18 +333,10 @@ export async function watch_pr(
       ? createGitHubWorkflowRunFetcher()
       : createGitHubPullRequestSnapshotFetcher({
           allowInaccessibleFallback:
-            experimentManager.isEnabled("cloud_watch_pr") &&
-            isManagedCloudRuntime(),
+            !isManagedCloudRuntime() ||
+            experimentManager.isEnabled("cloud_watch_pr"),
         }));
-  const runtimeContext = getRuntimeContext();
-  const parentScope =
-    args.parentScope ??
-    (runtimeContext?.agentId
-      ? {
-          agentId: runtimeContext.agentId,
-          conversationId: runtimeContext.conversationId ?? "default",
-        }
-      : undefined);
+  const parentScope = watchParentScope(args.parentScope);
   const scope = resolveNotificationScope(parentScope);
   let snapshotPath: string | undefined;
   try {
@@ -320,7 +389,7 @@ export async function watch_pr(
     );
   }
 
-  assertBackgroundProcessCapacity();
+  assertBackgroundProcessCapacity(parentScope);
   installMonitorProcessExitCleanup();
   const description = isRun
     ? `Workflow run ${ref.owner}/${ref.repo}#${ref.number}`

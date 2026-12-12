@@ -1,4 +1,5 @@
-import { type FsSandboxPolicy, getOrderedSandboxPathRules } from "./policy.js";
+import { posix } from "node:path";
+import { getOrderedSandboxPathRules, type SandboxSpec } from "./spec";
 
 export const SANDBOX_EXEC_PATH = "/usr/bin/sandbox-exec";
 
@@ -7,25 +8,53 @@ interface SeatbeltDefine {
   value: string;
 }
 
-export function buildSeatbeltProfile(policy: FsSandboxPolicy): {
+function collectMetadataLiteralRoots(
+  filesystem: SandboxSpec["filesystem"],
+): string[] {
+  const deniedRoots = filesystem.deniedRoots;
+  if (deniedRoots.length === 0) return [];
+
+  const literals = new Set<string>(deniedRoots);
+  const carvedRoots = [
+    ...filesystem.baseWritableRoots,
+    ...filesystem.readonlyRoots,
+    ...filesystem.writableRoots,
+  ];
+
+  for (const carved of carvedRoots) {
+    for (const denied of deniedRoots) {
+      if (!carved.startsWith(`${denied}/`)) continue;
+      let cursor = posix.dirname(carved);
+      while (cursor !== denied && cursor.startsWith(`${denied}/`)) {
+        literals.add(cursor);
+        const parent = posix.dirname(cursor);
+        if (parent === cursor) break;
+        cursor = parent;
+      }
+    }
+  }
+
+  return [...literals].sort();
+}
+
+export function buildSeatbeltProfile(spec: SandboxSpec): {
   profile: string;
   defines: SeatbeltDefine[];
 } {
   const defines: SeatbeltDefine[] = [];
   const lines: string[] = ["(version 1)", "(allow default)"];
 
-  if (policy.restrictWrites) {
+  if (spec.filesystem.defaultWrite === "deny") {
     lines.push('(deny file-write* (subpath "/"))');
     lines.push('(allow file-write* (subpath "/dev"))');
+    spec.filesystem.baseWritableRoots.forEach((root, i) => {
+      const name = `BASEWRITABLE_${i}`;
+      defines.push({ name, value: root });
+      lines.push(`(allow file-write* (subpath (param "${name}")))`);
+    });
   }
 
-  policy.baseWritableRoots.forEach((root, i) => {
-    const name = `BASEWRITABLE_${i}`;
-    defines.push({ name, value: root });
-    lines.push(`(allow file-write* (subpath (param "${name}")))`);
-  });
-
-  for (const rule of getOrderedSandboxPathRules(policy)) {
+  for (const rule of getOrderedSandboxPathRules(spec.filesystem)) {
     const prefix =
       rule.kind === "deny"
         ? "DENIED"
@@ -37,7 +66,6 @@ export function buildSeatbeltProfile(policy: FsSandboxPolicy): {
 
     if (rule.kind === "deny") {
       lines.push(`(deny file-read* file-write* (subpath (param "${name}")))`);
-      lines.push(`(allow file-read-metadata (literal (param "${name}")))`);
     } else if (rule.kind === "readonly") {
       lines.push(`(deny file-write* (subpath (param "${name}")))`);
       lines.push(`(allow file-read* (subpath (param "${name}")))`);
@@ -46,11 +74,25 @@ export function buildSeatbeltProfile(policy: FsSandboxPolicy): {
     }
   }
 
+  const metadataLiteralRoots = collectMetadataLiteralRoots(spec.filesystem);
+  metadataLiteralRoots.forEach((root, i) => {
+    const name = `META_${i}`;
+    defines.push({ name, value: root });
+    lines.push(`(allow file-read-metadata (literal (param "${name}")))`);
+  });
+
+  if (spec.process.isolatePid) {
+    lines.push("(deny signal)");
+    lines.push("(allow signal (target same-sandbox))");
+    lines.push("(deny process-info*)");
+    lines.push("(allow process-info* (target same-sandbox))");
+  }
+
   return { profile: `${lines.join("\n")}\n`, defines };
 }
 
-export function buildSeatbeltArgs(policy: FsSandboxPolicy): string[] {
-  const { profile, defines } = buildSeatbeltProfile(policy);
+export function buildSeatbeltArgs(spec: SandboxSpec): string[] {
+  const { profile, defines } = buildSeatbeltProfile(spec);
   const args = ["-p", profile];
   for (const { name, value } of defines) {
     args.push(`-D${name}=${value}`);

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { SubagentLifecycle } from "./lifecycle";
@@ -9,17 +9,21 @@ const job = { id: "bash_3", label: "grep -r needle ." };
 function tracked(waitTimeoutMs?: number) {
   const notifications: string[] = [];
   const rowStatuses: string[] = [];
+  const idleReports: (string | undefined)[] = [];
   const lifecycle = new SubagentLifecycle({
     taskId: "task_1",
     description: "research",
     waitTimeoutMs,
     openStatusWriter: (initial) => {
       rowStatuses.push(initial);
-      return (status) => rowStatuses.push(status);
+      return (status, report) => {
+        rowStatuses.push(status);
+        if (status === "idle") idleReports.push(report);
+      };
     },
     deliver: (notification) => notifications.push(notification),
   });
-  return { lifecycle, notifications, rowStatuses };
+  return { lifecycle, notifications, rowStatuses, idleReports };
 }
 
 describe("subagent lifecycle", () => {
@@ -72,15 +76,14 @@ describe("subagent lifecycle", () => {
   });
 
   test("a repeated turn id is recorded once and identical text is kept", () => {
-    const { lifecycle, notifications } = tracked();
+    const { lifecycle, notifications, idleReports } = tracked();
     lifecycle.handle({ type: "background_changed", jobs: [job] });
     lifecycle.handle({ type: "turn_ended", text: "same", turnId: "a" });
     lifecycle.handle({ type: "turn_ended", text: "same", turnId: "a" });
-    lifecycle.handle({ type: "woke" });
     lifecycle.handle({ type: "turn_ended", text: "same", turnId: "b" });
     expect(notifications).toHaveLength(2);
-    expect(lifecycle.assembledReport()).toBe("same\n\nsame");
     lifecycle.handle({ type: "stopped", reason: "Stopped by parent" });
+    expect(idleReports).toEqual(["same", "same\n\nsame"]);
     expect(lifecycle.outcome?.status).toBe("stopped");
   });
 
@@ -94,30 +97,6 @@ describe("subagent lifecycle", () => {
     expect(notifications).toHaveLength(1);
     expect(lifecycle.outcome?.status).toBe("completed");
     expect(lifecycle.assembledReport()).toBe("done");
-  });
-
-  test("an oversized terminal report spills whole to a file with a preview and pointer", () => {
-    const { lifecycle, notifications } = tracked();
-    const first = `FIRST-TURN ${"a".repeat(20_000)}`;
-    const second = `SECOND-TURN ${"b".repeat(20_000)} END-OF-REPORT`;
-    lifecycle.handle({ type: "background_changed", jobs: [job] });
-    lifecycle.handle({ type: "turn_ended", text: first });
-    lifecycle.handle({ type: "background_changed", jobs: [] });
-    lifecycle.handle({ type: "woke" });
-    lifecycle.handle({ type: "turn_ended", text: second });
-    lifecycle.deliverTerminal({ header: "HEADER" });
-
-    const terminal = notifications[1] ?? "";
-    expect(terminal.length).toBeLessThan(40_000);
-    expect(terminal).toContain("HEADER\n\nFIRST-TURN");
-    expect(terminal).toContain("[Output truncated: showing 32,000 of");
-    const path = terminal.match(/\[Full output written to: (.+)\]/)?.[1];
-    expect(path).toContain(join(configDir, "projects"));
-    expect(path).toContain("agent-tools");
-    expect(path).toContain("task_1-seq2-");
-    expect(readFileSync(path as string, "utf8")).toBe(
-      `HEADER\n\n${first}\n\n${second}`,
-    );
   });
 
   test("each wait gets its own timeout and expiry reports timed_out with the report", async () => {

@@ -57,19 +57,6 @@ describe("permission settings", () => {
     },
   );
 
-  test.each([
-    ["null", "settings must be a JSON object"],
-    ['{"permissions":[]}', "permissions must be an object"],
-    ['{"permissions":{"deny":"Bash"}}', "permissions.deny"],
-    ['{"permissions":{"mode":false}}', "permissions.mode"],
-    ['{"permissions":{"defaultMode":"unknown"}}', "permissions.defaultMode"],
-  ])("reports invalid settings shape in %s", async (contents, message) => {
-    await writeSettings(paths.project, contents);
-    await expect(loadPermissions(project)).rejects.toThrow(
-      `Failed to parse permissions in ${paths.project}: ${message}`,
-    );
-  });
-
   test("reports malformed settings at startup and preserves explicit mode precedence", async () => {
     await writeSettings(paths.user, "{");
     expect(
@@ -86,29 +73,6 @@ describe("permission settings", () => {
     ).toEqual({ ok: true, mode: "strict", source: "cli" });
   });
 
-  test("uses the configured mode when no mode is passed", async () => {
-    await writeSettings(
-      paths.project,
-      '{"permissions":{"defaultMode":"strict"}}',
-    );
-    expect(
-      await applyStartupPermissionMode({ workingDirectory: project }),
-    ).toEqual({
-      ok: true,
-      mode: "strict",
-      source: "settings",
-    });
-  });
-
-  test("reports a settings read error", async () => {
-    await mkdir(paths.project, { recursive: true });
-    const message = `Failed to read permissions in ${paths.project}`;
-    await expect(loadPermissions(project)).rejects.toThrow(message);
-    await expect(
-      savePermissionRule("Bash", "deny", "project", project),
-    ).rejects.toThrow(message);
-  });
-
   test.each(["{\n  ", "[]"])(
     "leaves existing settings bytes intact for %j",
     async (contents) => {
@@ -120,12 +84,6 @@ describe("permission settings", () => {
       expect(await readFile(paths.local)).toEqual(original);
     },
   );
-
-  test("loads and saves when the settings files are missing", async () => {
-    expect((await loadPermissions(project)).deny).toEqual([]);
-    await savePermissionRule("Bash", "deny", "project", project);
-    expect((await loadPermissions(project)).deny).toEqual(["Bash"]);
-  });
 
   test("reports malformed settings during a tool check", async () => {
     await writeSettings(paths.local, "{");

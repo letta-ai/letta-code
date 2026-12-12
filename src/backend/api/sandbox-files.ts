@@ -1,3 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { z } from "zod";
+import { actingUserRequestOptions } from "@/agent/acting-user";
 import { getLettaCodeHeaders } from "@/backend/api/http-headers";
 import {
   type ApiRequestConfig,
@@ -26,6 +29,7 @@ export interface SandboxFilesApiDeps {
     init?: RequestInit,
   ) => Promise<Response>;
   getConfig: () => Promise<ApiRequestConfig>;
+  retryDelay?: (ms: number) => Promise<void>;
 }
 
 const defaultDeps: SandboxFilesApiDeps = {
@@ -42,25 +46,34 @@ async function throwResponseError(response: Response): Promise<never> {
   );
 }
 
-async function request(
+async function prepareRequest(
   path: string,
-  init: RequestInit,
+  { actingUserId, ...init }: RequestInit & { actingUserId?: string | null },
   deps: SandboxFilesApiDeps,
-): Promise<Response> {
+) {
   const config = await deps.getConfig();
-  const headers = new Headers(getLettaCodeHeaders(config.apiKey));
+  const headers = new Headers(getLettaCodeHeaders(config.apiKey, actingUserId));
   new Headers(init.headers).forEach((value, key) => {
     headers.set(key, value);
   });
   if (init.body instanceof FormData) {
     headers.delete("Content-Type");
   }
-  const response = await deps.fetch(new URL(path, config.baseUrl), {
-    ...init,
-    headers,
-  });
-  if (!response.ok) await throwResponseError(response);
-  return response;
+  const url = new URL(path, config.baseUrl);
+  return async (body = init.body) => {
+    const response = await deps.fetch(url, { ...init, headers, body });
+    if (!response.ok) await throwResponseError(response);
+    return response;
+  };
+}
+
+async function request(
+  path: string,
+  init: RequestInit & { actingUserId?: string | null },
+  deps: SandboxFilesApiDeps,
+): Promise<Response> {
+  const send = await prepareRequest(path, init, deps);
+  return send();
 }
 
 export async function ensureConversationSandbox(
@@ -97,6 +110,92 @@ export async function uploadFileToSandbox(
     deps,
   );
   return (await response.json()) as { files: SandboxFileMetadata[] };
+}
+
+export interface AgentFileDestination {
+  agentId?: string;
+  conversationId: string;
+  computer?: string;
+  sandboxId?: string;
+  actingUserId?: string | null;
+}
+
+const UPLOAD_RETRY_STATUSES = new Set([502, 503, 504, 520, 522, 523, 524]);
+
+function isRetryableUploadError(error: unknown): boolean {
+  if (!(error instanceof Error) || error.name === "AbortError") return false;
+  if (error instanceof ApiRequestError)
+    return UPLOAD_RETRY_STATUSES.has(error.status);
+  return (
+    error instanceof TypeError ||
+    ("code" in error &&
+      /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ConnectionClosed)$/.test(
+        String(error.code),
+      ))
+  );
+}
+
+export async function uploadAgentFiles(
+  destination: AgentFileDestination,
+  form: FormData,
+  signal?: AbortSignal,
+  deps: SandboxFilesApiDeps = defaultDeps,
+): Promise<{
+  files: Array<{ path: string; name: string }>;
+  device_id?: string;
+}> {
+  const query = new URLSearchParams();
+  if (destination.agentId) query.set("agent_id", destination.agentId);
+  if (destination.computer) query.set("computer", destination.computer);
+  const path = destination.sandboxId
+    ? `/v1/sandboxes/${encodeURIComponent(destination.sandboxId)}/files`
+    : `/v1/conversations/${encodeURIComponent(destination.conversationId)}/files?${query}`;
+  const { getRuntimeActingUserAttribution } = await import("@/runtime-context");
+  const { actingUserId = getRuntimeActingUserAttribution() } = destination;
+  signal?.throwIfAborted();
+  const send = await prepareRequest(
+    path,
+    {
+      method: "POST",
+      body: form,
+      signal,
+      ...actingUserRequestOptions(actingUserId),
+    },
+    deps,
+  );
+  const entries: [string, string | File][] = Array.from(form.entries());
+  const retryDelay =
+    deps.retryDelay ?? ((ms) => delay(ms, undefined, { signal }));
+  let response: Response;
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    const body = new FormData();
+    for (const [key, value] of entries) {
+      if (typeof value === "string") body.append(key, value);
+      else body.append(key, value, value.name);
+    }
+    try {
+      response = await send(body);
+      break;
+    } catch (error) {
+      if (attempt >= 2 || signal?.aborted || !isRetryableUploadError(error))
+        throw error;
+      await retryDelay(500 * 2 ** attempt);
+    }
+  }
+  const receipt = z
+    .object({
+      files: z.array(
+        z.object({ path: z.string().min(1), name: z.string().min(1) }),
+      ),
+      device_id: z.string().min(1).optional(),
+    })
+    .safeParse(await response.json());
+  if (!receipt.success || (!destination.sandboxId && !receipt.data.device_id))
+    throw new Error(
+      "Server does not support preparing files on the recipient computer",
+    );
+  return receipt.data;
 }
 
 export interface SandboxDesktopSession {

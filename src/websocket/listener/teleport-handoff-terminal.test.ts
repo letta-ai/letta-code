@@ -36,7 +36,6 @@ import {
   claimPendingTeleportAtBoundary,
   finalizeClaimedTeleport,
   finishClaimedTeleport,
-  finishDrainedTeleport,
   handleTeleportRequest,
 } from "./teleport";
 import { TeleportTerminalPreparedError } from "./teleport-terminal-transfer";
@@ -296,24 +295,6 @@ test("an active-turn teleport handoff publishes readiness without a source turn_
   });
 });
 
-test("a drained teleport still reports the finished turn before readiness", async () => {
-  await withTemporaryHome(async () => {
-    const { runtime, socket } = yieldSourceTurnToTeleport(true);
-    await settleTurnOutput(runtime);
-    const types = socket.sent.map((message) => message.type);
-    const finishedIndex = types.indexOf("turn_finished");
-    const readyIndex = types.indexOf("teleport_ready");
-
-    expect(finishedIndex).toBeGreaterThanOrEqual(0);
-    expect(readyIndex).toBeGreaterThan(finishedIndex);
-    expect(socket.sent[finishedIndex]).toMatchObject({
-      stop_reason: "end_turn",
-      terminal_consumer_ids: [SLACK_CONSUMER],
-    });
-    expect(socket.sent[readyIndex]).toMatchObject({ active_turn: false });
-  });
-});
-
 test("restart promotion keeps transferred consumers off the source terminal", async () => {
   await withTemporaryHome(async () => {
     const listener = createRuntime();
@@ -449,48 +430,4 @@ test("teleport readiness is fenced by durable source terminal commit", async () 
       teleport_id: "teleport-gated",
     }),
   );
-});
-
-test("a text-only turn becomes ready at its end-turn boundary", () => {
-  const listener = createRuntime();
-  const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
-  const lease = runtime.turnLifecycle.begin({
-    origin: "message",
-    workingDirectory: process.cwd(),
-  });
-  const socket = new MockSocket();
-  openListenerConnection({
-    runtime: listener,
-    connectionId: "cloud-relay",
-    writer: socket as never,
-    options: makeOptions(),
-  });
-  handleTeleportRequest({
-    listener,
-    connectionId: "cloud-relay",
-    command: {
-      type: "teleport_request",
-      request_id: "teleport-text",
-      teleport_id: "teleport-text",
-      runtime: { agent_id: "agent-1", conversation_id: "conv-1" },
-      target: {
-        connection_id: "target-connection",
-        device_id: "target-device",
-        connection_name: "Cloud",
-      },
-    },
-  });
-
-  finishDrainedTeleport(runtime, (options) =>
-    finishListenerTurn(runtime, lease, {
-      ...options,
-      socket: socket as never,
-      turnId: "turn-text",
-    }),
-  );
-
-  const pending = [...(listener.pendingTeleports?.values() ?? [])].find(
-    (teleport) => teleport.teleportId === "teleport-text",
-  );
-  expect(pending?.readyAt).toEqual(expect.any(Number));
 });

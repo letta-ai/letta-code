@@ -9,6 +9,14 @@ interface ToolsetDefinition extends Omit<ToolsetOption, "id"> {
   tools: readonly ToolName[];
 }
 
+export const SCOPED_BACKGROUND_TOOLS = new Set([
+  "Monitor",
+  "Workflow",
+  "CodeMode",
+  "Agent",
+  "Repl",
+]);
+
 export const WORKTREE_TOOL_NAMES = new Set<ToolName>([
   "EnterWorktree",
   "ExitWorktree",
@@ -36,6 +44,7 @@ export const TOOLSET_CATALOG: Readonly<Record<ToolsetName, ToolsetDefinition>> =
         "Skill",
         "Memory",
         "CodeMode",
+        "CodeModeWait",
         "Workflow",
         "Repl",
         "exec_command",
@@ -74,6 +83,7 @@ export const TOOLSET_CATALOG: Readonly<Record<ToolsetName, ToolsetDefinition>> =
         "Skill",
         "Memory",
         "CodeMode",
+        "CodeModeWait",
         "Workflow",
         "Repl",
         "Handoff",
@@ -86,6 +96,13 @@ export const TOOLSET_CATALOG: Readonly<Record<ToolsetName, ToolsetDefinition>> =
         "TaskUpdate",
         "Write",
       ],
+    },
+    codemode: {
+      display_name: "Code Mode",
+      label: "Code Mode only (experimental)",
+      description: "Expose CodeMode and call other tools from scripts",
+      is_featured: false,
+      tools: ["CodeMode", "CodeModeWait"],
     },
     codex: {
       display_name: "Codex",
@@ -107,6 +124,7 @@ export const TOOLSET_CATALOG: Readonly<Record<ToolsetName, ToolsetDefinition>> =
         "Skill",
         "Memory",
         "CodeMode",
+        "CodeModeWait",
         "Workflow",
         "Repl",
         "exec_command",

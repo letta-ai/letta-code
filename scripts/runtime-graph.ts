@@ -70,8 +70,18 @@ export function canonicalRuntimeGraph(
   }
 
   const graph: CanonicalGraphEntry[] = [];
+  const runtimeLocation = `node_modules/${lock.name}`;
   for (const [location, entry] of Object.entries(lock.packages)) {
     if (!location) continue;
+    if (
+      lock.name &&
+      (location === runtimeLocation ||
+        location.startsWith(`${runtimeLocation}/`))
+    ) {
+      throw new Error(
+        `Dependency graph entry ${location} is nested under the runtime package`,
+      );
+    }
     if (entry.link || typeof entry.version !== "string") {
       throw new Error(`Dependency graph entry ${location} is not immutable`);
     }
@@ -311,9 +321,11 @@ async function generateRuntimeGraph(): Promise<string> {
       await readFile(join(installerRoot, "package-lock.json"), "utf8"),
     ) as DependencyLock;
     const runtimeLocation = `node_modules/${manifest.name}`;
-    const packages = { ...outerLock.packages };
-    delete packages[""];
-    delete packages[runtimeLocation];
+    const packages: Record<string, LockEntry> = {};
+    for (const [location, entry] of Object.entries(outerLock.packages ?? {})) {
+      if (!location || location === runtimeLocation) continue;
+      packages[location] = entry;
+    }
     packages[""] = {
       name: manifest.name,
       version: manifest.version,

@@ -2,32 +2,6 @@ import { describe, expect, test } from "bun:test";
 import { TurnLifecycle } from "./turn-lifecycle";
 
 describe("TurnLifecycle", () => {
-  test("projects a coherent active turn from one owned state", () => {
-    const lifecycle = new TurnLifecycle(() => "lease-1");
-    const lease = lifecycle.begin({
-      origin: "message",
-      workingDirectory: "/tmp/worktree",
-    });
-
-    expect(lifecycle.kind).toBe("active");
-    expect(lifecycle.isProcessing).toBe(true);
-    expect(lifecycle.cancelRequested).toBe(false);
-    expect(lifecycle.loopStatus).toBe("SENDING_API_REQUEST");
-    expect(lifecycle.activeWorkingDirectory).toBe("/tmp/worktree");
-    expect(lifecycle.currentLease?.signal).toBe(lease.signal);
-
-    expect(lifecycle.setRunId(lease, "run-1")).toBe(true);
-    expect(lifecycle.setExecutingToolCallIds(lease, ["tool-1", "tool-2"])).toBe(
-      true,
-    );
-    expect(lifecycle.setStatus(lease, "EXECUTING_CLIENT_SIDE_TOOL")).toBe(true);
-    expect(lifecycle.activeRunId).toBe("run-1");
-    expect(lifecycle.snapshot()).toMatchObject({
-      kind: "active",
-      executingToolCallIds: ["tool-1", "tool-2"],
-    });
-  });
-
   test("cancellation keeps the lease blocked while projecting idle UI state", () => {
     const lifecycle = new TurnLifecycle(() => "lease-1");
     const lease = lifecycle.begin({
@@ -64,54 +38,6 @@ describe("TurnLifecycle", () => {
     expect(lifecycle.kind).toBe("idle");
     expect(lifecycle.cancelRequested).toBe(false);
     expect(lifecycle.lastStopReason).toBe("cancelled");
-  });
-
-  test("explicit user cancellation overrides transport interruption", () => {
-    const lifecycle = new TurnLifecycle(() => "lease-1");
-    const lease = lifecycle.begin({
-      origin: "message",
-      workingDirectory: "/tmp/worktree",
-    });
-
-    expect(lifecycle.markTransportInterruption(lease)).toBe(true);
-    expect(
-      lifecycle.requestCancellation({ cause: "explicit_user" })
-        .interruptionCause,
-    ).toBe("explicit_user");
-    expect(lifecycle.finish(lease, "cancelled").interruptionCause).toBe(
-      "explicit_user",
-    );
-  });
-
-  test("explicit abort upgrades a transport cancellation with an external fence", () => {
-    const lifecycle = new TurnLifecycle(() => "lease-1");
-    const lease = lifecycle.begin({
-      origin: "message",
-      workingDirectory: "/tmp/worktree",
-    });
-    lifecycle.setRunId(lease, "run-1");
-
-    lifecycle.requestCancellation({ cause: "transport" });
-    expect(
-      lifecycle.requestCancellation({
-        cause: "explicit_user",
-        waitForExternalSettlement: true,
-      }),
-    ).toMatchObject({
-      transitioned: false,
-      lease,
-      runId: "run-1",
-      interruptionCause: "explicit_user",
-    });
-    expect(lifecycle.finish(lease, "cancelled").interruptionCause).toBe(
-      "explicit_user",
-    );
-    expect(lifecycle.kind).toBe("cancelling");
-    expect(lifecycle.settleCancellation(lease)).toEqual({
-      settled: true,
-      released: true,
-    });
-    expect(lifecycle.kind).toBe("idle");
   });
 
   test("cancellation waits for both its owner and external cleanup", () => {

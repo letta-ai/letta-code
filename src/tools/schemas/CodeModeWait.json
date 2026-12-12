@@ -1,0 +1,26 @@
+{
+  "type": "object",
+  "properties": {
+    "task_id": {
+      "type": "string"
+    },
+    "terminate": {
+      "type": "boolean",
+      "description": "Stop the running script before collecting its output."
+    },
+    "yield_time_ms": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 60000,
+      "description": "Milliseconds to wait before returning a task ID."
+    },
+    "max_output_chars": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 30000,
+      "description": "Maximum characters of script output to return in this observation."
+    }
+  },
+  "required": ["task_id"],
+  "additionalProperties": false
+}

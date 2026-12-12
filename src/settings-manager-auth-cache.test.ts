@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { SANDBOX_READONLY_CONFIG_ENV } from "@/sandbox/spec";
 import { settingsManager } from "@/settings-manager";
 import { removeTestDir } from "@/test-utils/test-fs";
 import {
@@ -48,5 +49,36 @@ describe("settings auth cache", () => {
     const settings = await settingsManager.getSettingsWithSecureTokens();
     expect(settings.env?.LETTA_API_KEY).toBe("sk-listener-cache");
     expect(settings.refreshToken).toBe("rt-listener-cache");
+  });
+
+  test("preserves refreshed in-memory tokens over stale keychain entries in readonly config mode", async () => {
+    const prevReadOnly = process.env[SANDBOX_READONLY_CONFIG_ENV];
+    process.env[SANDBOX_READONLY_CONFIG_ENV] = "1";
+    try {
+      __setSecretGetOverrideForTests(async ({ name }) => {
+        if (name === "letta-api-key") return "sk-stale-keychain";
+        if (name === "letta-refresh-token") return "rt-stale-keychain";
+        return null;
+      });
+      const initial = await settingsManager.getSettingsWithSecureTokens();
+      expect(initial.env?.LETTA_API_KEY).toBe("sk-stale-keychain");
+      expect(initial.refreshToken).toBe("rt-stale-keychain");
+
+      settingsManager.updateSettings({
+        env: { LETTA_API_KEY: "sk-refreshed-readonly" },
+        refreshToken: "rt-refreshed-readonly",
+      });
+      await settingsManager.flush();
+
+      const afterRefresh = await settingsManager.getSettingsWithSecureTokens();
+      expect(afterRefresh.env?.LETTA_API_KEY).toBe("sk-refreshed-readonly");
+      expect(afterRefresh.refreshToken).toBe("rt-refreshed-readonly");
+    } finally {
+      if (prevReadOnly === undefined) {
+        delete process.env[SANDBOX_READONLY_CONFIG_ENV];
+      } else {
+        process.env[SANDBOX_READONLY_CONFIG_ENV] = prevReadOnly;
+      }
+    }
   });
 });

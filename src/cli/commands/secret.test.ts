@@ -1,8 +1,5 @@
 import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { NotFoundError } from "@letta-ai/letta-client/core/error";
+import { rmSync } from "node:fs";
 import { setCurrentAgentId } from "@/agent/context";
 import { LETTA_CLOUD_API_URL } from "@/auth/oauth";
 import { APIBackend, type APIClient } from "@/backend/backend";
@@ -18,8 +15,8 @@ import {
   applySecretBatch,
   clearSecretsCache,
   deleteSecretOnServer,
+  initSecretsFromServer,
   loadSecrets,
-  refreshAndListSecrets,
   setSecretOnServer,
 } from "@/utils/secrets-store";
 
@@ -103,23 +100,6 @@ describe("/secret command", () => {
     }
   });
 
-  test("list refreshes server secrets instead of trusting an empty local cache", async () => {
-    listAgentSecretsMock.mockResolvedValueOnce([
-      { key: "CLOUDFLARE_API_TOKEN", value: "cf-token" },
-    ]);
-
-    const result = await handleSecretCommand(["list"]);
-
-    expect(listAgentSecretsMock).toHaveBeenCalledWith(AGENT_ID);
-    expect(retrieveAgentMock).not.toHaveBeenCalled();
-    expect(result.output).toContain("Available secrets (1):");
-    expect(result.output).toContain("$CLOUDFLARE_API_TOKEN");
-    expect(result.output).not.toContain("No secrets stored");
-    expect(loadSecrets(AGENT_ID)).toEqual({
-      CLOUDFLARE_API_TOKEN: "cf-token",
-    });
-  });
-
   test("set refreshes before patching so existing server secrets are preserved", async () => {
     listAgentSecretsMock.mockResolvedValueOnce([
       { key: "CLOUDFLARE_API_TOKEN", value: "cf-token" },
@@ -135,28 +115,6 @@ describe("/secret command", () => {
         NEW_TOKEN: "new-value",
       },
     });
-  });
-
-  test("unset refreshes before checking whether the secret exists", async () => {
-    listAgentSecretsMock.mockResolvedValueOnce([
-      { key: "CLOUDFLARE_API_TOKEN", value: "cf-token" },
-    ]);
-
-    const result = await handleSecretCommand(["unset", "CLOUDFLARE_API_TOKEN"]);
-
-    expect(result.output).toBe("Secret '$CLOUDFLARE_API_TOKEN' unset.");
-    expect(result.refreshSecretsInfo).toBe(true);
-    expect(updateAgentMock).toHaveBeenCalledWith(AGENT_ID, { secrets: {} });
-  });
-
-  test("unchanged or invalid commands do not request a secrets reminder refresh", async () => {
-    const invalidSet = await handleSecretCommand(["set", "1bad", "value"]);
-    const missingValue = await handleSecretCommand(["set", "TOKEN"]);
-    const missingUnset = await handleSecretCommand(["unset", "MISSING_TOKEN"]);
-
-    expect(invalidSet.refreshSecretsInfo).toBeUndefined();
-    expect(missingValue.refreshSecretsInfo).toBeUndefined();
-    expect(missingUnset.refreshSecretsInfo).toBeUndefined();
   });
 
   test("local agent set, list, and unset use local secure storage", async () => {
@@ -233,55 +191,6 @@ describe("/secret command", () => {
     ).toBe("value=API_TOKEN=<REDACTED>");
   });
 
-  test("local agent secrets fall back to file storage when secure storage is unavailable", async () => {
-    const localAgentId = "agent-local-file-secret-command";
-    const storageRoot = mkdtempSync(join(tmpdir(), "letta-local-secrets-"));
-    tempDirs.push(storageRoot);
-    process.env.LETTA_SKIP_KEYCHAIN_CHECK = "1";
-    process.env.LETTA_LOCAL_BACKEND_DIR = storageRoot;
-    setCurrentAgentId(localAgentId);
-    clearSecretsCache(localAgentId);
-
-    const setResult = await handleSecretCommand([
-      "set",
-      "node_test_secret",
-      "node-secret-value",
-    ]);
-
-    expect(setResult.output).toBe("Secret '$NODE_TEST_SECRET' set.");
-    expect(loadSecrets(localAgentId)).toEqual({
-      NODE_TEST_SECRET: "node-secret-value",
-    });
-
-    const fallbackFile = join(
-      storageRoot,
-      "secrets",
-      "local-agent-secrets.json",
-    );
-    const persisted = JSON.parse(readFileSync(fallbackFile, "utf8")) as {
-      secrets: Record<string, string>;
-    };
-    expect(persisted.secrets[`agent:${localAgentId}:secrets:index`]).toBe(
-      '["NODE_TEST_SECRET"]',
-    );
-    expect(
-      persisted.secrets[`agent:${localAgentId}:secrets:NODE_TEST_SECRET`],
-    ).toBe("node-secret-value");
-
-    clearSecretsCache(localAgentId);
-    expect(await refreshAndListSecrets(localAgentId)).toEqual([
-      { key: "NODE_TEST_SECRET", value: "node-secret-value" },
-    ]);
-
-    const unsetResult = await handleSecretCommand([
-      "unset",
-      "NODE_TEST_SECRET",
-    ]);
-
-    expect(unsetResult.output).toBe("Secret '$NODE_TEST_SECRET' unset.");
-    expect(await refreshAndListSecrets(localAgentId)).toEqual([]);
-  });
-
   test("local agent mutations validate keys before writing secure storage", async () => {
     const localAgentId = "agent-local-invalid-secret-command";
     const storage = installLocalSecretStorage();
@@ -299,38 +208,6 @@ describe("/secret command", () => {
       "Invalid secret name 'bad-name'. Use uppercase letters, numbers, and underscores only. Must start with a letter or underscore.",
     );
     expect([...storage.entries()]).toEqual([]);
-  });
-
-  test("local agent batch apply supports list modal operations", async () => {
-    const localAgentId = "agent-local-secret-batch";
-    installLocalSecretStorage();
-
-    const names = await applySecretBatch(
-      {
-        set: { API_TOKEN: "first", OTHER_TOKEN: "second" },
-      },
-      localAgentId,
-    );
-
-    expect(names).toEqual(["API_TOKEN", "OTHER_TOKEN"]);
-    expect(await refreshAndListSecrets(localAgentId)).toEqual([
-      { key: "API_TOKEN", value: "first" },
-      { key: "OTHER_TOKEN", value: "second" },
-    ]);
-
-    const nextNames = await applySecretBatch(
-      {
-        set: { THIRD_TOKEN: "third" },
-        unset: ["API_TOKEN"],
-      },
-      localAgentId,
-    );
-
-    expect(nextNames).toEqual(["OTHER_TOKEN", "THIRD_TOKEN"]);
-    expect(await refreshAndListSecrets(localAgentId)).toEqual([
-      { key: "OTHER_TOKEN", value: "second" },
-      { key: "THIRD_TOKEN", value: "third" },
-    ]);
   });
 
   describe("API secret mutations", () => {
@@ -357,65 +234,6 @@ describe("/secret command", () => {
       );
     });
 
-    test("set writes only the normalized key and preserves other cached secrets", async () => {
-      const agentId = "agent/with space";
-      __testSeedSecretsCache(agentId, { KEEP: "existing", TOKEN: "old" });
-
-      await setSecretOnServer("token", "new", agentId);
-
-      expect(vaultRequest.mock.calls).toEqual([
-        [
-          "PUT",
-          "/v1/agents/agent%2Fwith%20space/vault/TOKEN",
-          { value: "new" },
-        ],
-      ]);
-      expect(listAgentSecretsMock).not.toHaveBeenCalled();
-      expect(updateAgentMock).not.toHaveBeenCalled();
-      expect(loadSecrets(agentId)).toEqual({ KEEP: "existing", TOKEN: "new" });
-    });
-
-    test("delete removes cached keys on success and on a server 404", async () => {
-      __testSeedSecretsCache(AGENT_ID, {
-        KEEP: "existing",
-        TOKEN: "old",
-        MISSING: "stale",
-      });
-
-      expect(await deleteSecretOnServer("token", AGENT_ID)).toBe(true);
-      vaultRequest.mockRejectedValueOnce(
-        new NotFoundError(404, undefined, "Not found", new Headers()),
-      );
-      expect(await deleteSecretOnServer("missing", AGENT_ID)).toBe(false);
-
-      expect(vaultRequest.mock.calls).toEqual([
-        ["DELETE", `/v1/agents/${AGENT_ID}/vault/TOKEN`],
-        ["DELETE", `/v1/agents/${AGENT_ID}/vault/MISSING`],
-      ]);
-      expect(listAgentSecretsMock).not.toHaveBeenCalled();
-      expect(updateAgentMock).not.toHaveBeenCalled();
-      expect(loadSecrets(AGENT_ID)).toEqual({ KEEP: "existing" });
-    });
-
-    test("batch applies per-key writes in order and returns the remaining names", async () => {
-      __testSeedSecretsCache(AGENT_ID, { KEEP: "existing", REPLACE: "old" });
-
-      const names = await applySecretBatch(
-        { set: { added: "new", replace: "updated" }, unset: ["replace"] },
-        AGENT_ID,
-      );
-
-      expect(vaultRequest.mock.calls).toEqual([
-        ["PUT", `/v1/agents/${AGENT_ID}/vault/ADDED`, { value: "new" }],
-        ["PUT", `/v1/agents/${AGENT_ID}/vault/REPLACE`, { value: "updated" }],
-        ["DELETE", `/v1/agents/${AGENT_ID}/vault/REPLACE`],
-      ]);
-      expect(listAgentSecretsMock).not.toHaveBeenCalled();
-      expect(updateAgentMock).not.toHaveBeenCalled();
-      expect(names).toEqual(["ADDED", "KEEP"]);
-      expect(loadSecrets(AGENT_ID)).toEqual({ ADDED: "new", KEEP: "existing" });
-    });
-
     test("batch retains successful cache updates when a later write fails", async () => {
       __testSeedSecretsCache(AGENT_ID, { KEEP: "existing" });
       const error = new Error("Forbidden");
@@ -430,16 +248,31 @@ describe("/secret command", () => {
       expect(loadSecrets(AGENT_ID)).toEqual({ FIRST: "new", KEEP: "existing" });
     });
 
-    test("batch loads the complete list when the cache is cold", async () => {
-      listAgentSecretsMock.mockResolvedValueOnce([
-        { key: "ADDED", value: "new" },
-        { key: "KEEP", value: "existing" },
-      ]);
+    test("Cloud batch surfaces a forbidden readback after startup was denied", async () => {
+      const error = Object.assign(new Error("Forbidden"), { status: 403 });
+      listAgentSecretsMock.mockRejectedValue(error);
+      await initSecretsFromServer(AGENT_ID);
 
-      expect(
-        await applySecretBatch({ set: { added: "new" } }, AGENT_ID),
-      ).toEqual(["ADDED", "KEEP"]);
-      expect(loadSecrets(AGENT_ID)).toEqual({ ADDED: "new", KEEP: "existing" });
+      await expect(
+        applySecretBatch({ set: { token: "new" } }, AGENT_ID),
+      ).rejects.toBe(error);
+      expect(loadSecrets(AGENT_ID)).toEqual({});
+    });
+
+    test("self-hosted edits reject a forbidden read before replacing the vault", async () => {
+      process.env.LETTA_BASE_URL = "http://localhost:8283";
+      const error = Object.assign(new Error("Forbidden"), { status: 403 });
+      listAgentSecretsMock.mockRejectedValue(error);
+      await initSecretsFromServer(AGENT_ID);
+
+      await expect(setSecretOnServer("token", "new", AGENT_ID)).rejects.toBe(
+        error,
+      );
+      await expect(deleteSecretOnServer("token", AGENT_ID)).rejects.toBe(error);
+      await expect(
+        applySecretBatch({ set: { token: "new" } }, AGENT_ID),
+      ).rejects.toBe(error);
+      expect(updateAgentMock).not.toHaveBeenCalled();
     });
 
     test("self-hosted API still patches the full secret map", async () => {

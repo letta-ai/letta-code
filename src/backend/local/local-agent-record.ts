@@ -191,6 +191,7 @@ export function projectLocalAgentState(
     record.model,
     record.model_settings,
   );
+  const contextWindow = record.model_settings.context_window_limit;
   return {
     id: record.id,
     name: record.name,
@@ -200,6 +201,9 @@ export function projectLocalAgentState(
     tags: record.tags,
     model: record.model,
     model_settings: record.model_settings,
+    ...(typeof contextWindow === "number" && {
+      context_window_limit: contextWindow,
+    }),
     ...(hidden !== undefined ? { hidden } : {}),
     ...(record.compaction_settings !== undefined
       ? { compaction_settings: record.compaction_settings }
@@ -211,9 +215,7 @@ export function projectLocalAgentState(
       ...llmConfigModelPatch,
       model_endpoint: "https://example.invalid/v1",
       context_window:
-        typeof record.model_settings.context_window_limit === "number"
-          ? record.model_settings.context_window_limit
-          : 128000,
+        typeof contextWindow === "number" ? contextWindow : 128000,
       ...(reasoningEffort && { reasoning_effort: reasoningEffort }),
       ...(enableReasoner !== undefined && { enable_reasoner: enableReasoner }),
       ...((typeof record.model_settings.max_tokens === "number" ||

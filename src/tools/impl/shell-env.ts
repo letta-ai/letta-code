@@ -44,7 +44,6 @@ import {
   type LettaInvocation,
   resolveLettaInvocation,
 } from "@/utils/letta-cli-launcher";
-import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { singleFlight, waitWithSignal } from "@/utils/single-flight";
 import { LISTENER_CONNECTION_ENV } from "@/utils/subagent-launch-marker";
 import { applyMemoryGitIdentityEnv } from "./memory-git-identity";
@@ -74,11 +73,7 @@ function shellEscape(arg: string): string {
 
 const SHELL_SHIM_DIR_NAME = "letta-code-shell-shim";
 
-export function getLettaShimDir(env: NodeJS.ProcessEnv = process.env): string {
-  if (env.LETTA_SANDBOX) {
-    return path.join(resolveGlobalConfigDir(env), SHELL_SHIM_DIR_NAME);
-  }
-
+export function getLettaShimDir(): string {
   return path.join(tmpdir(), SHELL_SHIM_DIR_NAME);
 }
 

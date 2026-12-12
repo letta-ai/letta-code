@@ -26,9 +26,6 @@ jobs:
     name: Conventional PR title
     runs-on: ubuntu-latest
     steps:
-      # This workflow intentionally uses pull_request_target and does not check
-      # out or execute pull request code. That keeps the check enforceable even
-      # when a PR changes workflow files.
       - name: Validate PR title
         env:
           PR_TITLE: ${{ github.event.pull_request.title }}

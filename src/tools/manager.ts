@@ -137,13 +137,6 @@ const STREAMING_SHELL_TOOLS = new Set([
   "Monitor",
   "Workflow",
 ]);
-const SCOPED_BACKGROUND_TOOLS = new Set([
-  "Monitor",
-  "Workflow",
-  "CodeMode",
-  "Agent",
-  "Repl",
-]);
 const TOOL_CALL_ID_TOOLS = new Set([
   "Handoff",
   "Agent",
@@ -271,12 +264,13 @@ function filterMemoryToolByMemoryFormat(
 function filterExternalToolsByRuntimeContext(
   externalTools: Map<string, ExternalToolDefinition>,
   runtimeContext: RuntimeContextSnapshot,
+  scopeAgentId: string | null = runtimeContext.agentId ?? null,
 ): Map<string, ExternalToolDefinition> {
   return new Map(
     Array.from(externalTools.entries()).filter(([, tool]) => {
       const matchesRuntime =
         !tool.runtime ||
-        ((tool.runtime.agentId ?? null) === (runtimeContext.agentId ?? null) &&
+        ((tool.runtime.agentId ?? null) === scopeAgentId &&
           tool.runtime.conversationId === runtimeContext.conversationId);
       const matchesConnection =
         tool.connectionId === undefined ||
@@ -304,7 +298,11 @@ function filterModToolsByClientAllowlist(
 }
 
 import { resolveMemoryToolDirectory } from "./impl/memory";
-import { TOOLSET_CATALOG, WORKTREE_TOOL_NAMES } from "./toolset-catalog";
+import {
+  SCOPED_BACKGROUND_TOOLS,
+  TOOLSET_CATALOG,
+  WORKTREE_TOOL_NAMES,
+} from "./toolset-catalog";
 import type { ToolsetName } from "./toolset-types";
 
 type ToolArgs = Record<string, unknown>;
@@ -354,6 +352,7 @@ function getSwitchLock(): SwitchLockState {
 }
 
 const toolRegistry = getRegistry();
+let startupCodeModeOnly = false;
 let toolExecutionContextCounter = 0;
 
 export type CapturedToolExecutionContext = {
@@ -587,25 +586,14 @@ export async function executeExternalTool(
 }
 
 export function getClientToolsFromRegistry(): ClientTool[] {
-  return buildClientToolsFromSnapshot(
+  return serializeClientTools(
     filterMemoryToolByMemoryFormat(toolRegistry, undefined),
     selectModelFacingExternalTools(
       filterExternalToolsByRuntimeContext(getExternalToolsRegistry(), {}),
     ),
     getAvailableModToolsRegistry(),
-  );
-}
-
-function buildClientToolsFromSnapshot(
-  registry: ToolRegistry,
-  externalTools: Map<string, ExternalToolDefinition>,
-  modTools: Map<string, ModToolDefinition>,
-): ClientTool[] {
-  return serializeClientTools(
-    registry,
-    externalTools,
-    modTools,
     getServerToolName,
+    startupCodeModeOnly,
   );
 }
 
@@ -619,14 +607,8 @@ function capturePreparedToolExecutionContext(
     modPermissions: Map<string, ModPermissionDefinition>;
     modTools: Map<string, ModToolDefinition>;
   },
-  options?: {
-    clientToolAllowlist?: string[];
-    externalToolOwnerConnectionId?: string;
-    workingDirectory?: string;
-    permissionModeState?: PermissionModeState;
-    modContext?: ModContext;
-    modEvents?: ModEvents;
-    runtimeContext?: Partial<RuntimeContextSnapshot>;
+  options?: Parameters<typeof prepareToolExecutionContextForModel>[1] & {
+    codeModeOnly?: boolean;
   },
 ): PreparedToolExecutionContext {
   const runtimeContext = buildExecutionRuntimeContextSnapshot(options);
@@ -651,6 +633,7 @@ function capturePreparedToolExecutionContext(
         filterExternalToolsByRuntimeContext(
           snapshot.externalTools,
           runtimeContext,
+          options?.externalToolAgentId,
         ),
         clientToolAllowlist,
       ),
@@ -671,10 +654,12 @@ function capturePreparedToolExecutionContext(
       options?.permissionModeState,
     ),
   };
-  const clientTools = buildClientToolsFromSnapshot(
+  const clientTools = serializeClientTools(
     executionSnapshot.toolRegistry,
     executionSnapshot.externalTools,
     executionSnapshot.modTools,
+    getServerToolName,
+    options?.codeModeOnly,
   );
   executionSnapshot.runtimeContext.clientToolNames = clientTools.map(
     (tool) => tool.name,
@@ -686,10 +671,12 @@ function capturePreparedToolExecutionContext(
   return {
     contextId,
     clientTools,
-    loadedToolNames: buildClientToolsFromSnapshot(
+    loadedToolNames: serializeClientTools(
       executionSnapshot.toolRegistry,
       new Map(),
       executionSnapshot.modTools,
+      getServerToolName,
+      options?.codeModeOnly,
     ).map((tool) => tool.name),
   };
 }
@@ -712,6 +699,7 @@ export function captureToolExecutionContext(
       workingDirectory,
       permissionModeState,
       modContext,
+      codeModeOnly: startupCodeModeOnly,
     },
   );
 }
@@ -744,7 +732,7 @@ export async function prepareCurrentToolExecutionContext(options?: {
       modTools:
         options?.modTools ?? getAvailableModToolsRegistry(options?.modContext),
     },
-    options,
+    { ...options, codeModeOnly: startupCodeModeOnly },
   );
 }
 
@@ -794,6 +782,7 @@ export async function prepareToolExecutionContextForModel(
   modelIdentifier?: string,
   options?: ModelToolsetOptions & {
     externalToolOwnerConnectionId?: string;
+    externalToolAgentId?: string | null;
     workingDirectory?: string;
     permissionModeState?: PermissionModeState;
     modContext?: ModContext;
@@ -820,7 +809,7 @@ export async function prepareToolExecutionContextForModel(
       modTools:
         options?.modTools ?? getAvailableModToolsRegistry(options?.modContext),
     },
-    options,
+    { ...options, codeModeOnly: options?.resolvedToolset === "codemode" },
   );
 }
 
@@ -1056,9 +1045,10 @@ function resolveBaseToolNamesForModel(
   modelIdentifier?: string,
   options?: ModelToolsetOptions,
 ): ToolName[] {
-  const toolset =
-    options?.resolvedToolset ??
-    (modelIdentifier && isOpenAIModel(modelIdentifier) ? "codex" : "default");
+  const modelToolset =
+    modelIdentifier && isOpenAIModel(modelIdentifier) ? "codex" : "default";
+  const toolset = options?.resolvedToolset ?? modelToolset;
+  const registryToolset = toolset === "codemode" ? modelToolset : toolset;
   const allowlist =
     options?.clientToolAllowlist ?? toolFilter.getEnabledTools();
   const allowlistedTools = (allowlist ?? [])
@@ -1066,7 +1056,7 @@ function resolveBaseToolNamesForModel(
     .filter((name): name is ToolName => Object.hasOwn(TOOL_DEFINITIONS, name));
   let toolNames = resolveArtifactToolNames([
     ...new Set([
-      ...TOOLSET_CATALOG[toolset].tools,
+      ...TOOLSET_CATALOG[registryToolset].tools,
       ...(options?.include ?? []),
       ...allowlistedTools,
     ]),
@@ -1097,6 +1087,7 @@ export async function loadSpecificTools(toolNames: string[]): Promise<void> {
   try {
     const newRegistry = await buildToolRegistry(toolNames);
     replaceRegistry(newRegistry);
+    startupCodeModeOnly = false;
   } finally {
     releaseSwitchLock();
   }
@@ -1111,6 +1102,7 @@ export async function loadTools(
   try {
     const newRegistry = await buildRegistryForModel(modelIdentifier, options);
     replaceRegistry(newRegistry);
+    startupCodeModeOnly = options?.resolvedToolset === "codemode";
   } finally {
     releaseSwitchLock();
   }
@@ -2004,9 +1996,8 @@ async function executeToolInner(
       if (
         parentScope &&
         (STREAMING_SHELL_TOOLS.has(internalName) ||
-          ["Handoff", "Agent", "Skill", "CodeMode", "Repl"].includes(
-            internalName,
-          ))
+          SCOPED_BACKGROUND_TOOLS.has(internalName) ||
+          ["Handoff", "Skill"].includes(internalName))
       ) {
         enhancedArgs = { ...enhancedArgs, parentScope };
       }

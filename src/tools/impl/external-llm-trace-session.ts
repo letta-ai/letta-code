@@ -53,6 +53,7 @@ interface TraceSessionDependencies {
 const WARN_INTERVAL_MS = 60_000;
 const MAX_TRACE_BATCH_BYTES = 8 * 1024 * 1024;
 const MAX_TRACE_INGEST_BYTES = 20 * 1024 * 1024;
+const MAX_UPLOADED_BASE_IDS = 1024;
 const TRACE_BATCH_ENVELOPE_BYTES = Buffer.byteLength('{"rows":[]}');
 
 function isLargeTraceRow(row: ExternalTraceRow): boolean {
@@ -156,7 +157,7 @@ export async function createTraceSession(
       delta?: { baseId: string; fallbackJson: string };
       size: number;
     }[] = [];
-    let uploadedBaseId: string | undefined;
+    const uploadedBaseIds = new Set<string>();
     let bytes = 0;
     let draining: Promise<void> | undefined;
     let closed = false;
@@ -175,11 +176,15 @@ export async function createTraceSession(
           }
           const batch: ExternalTraceRow[] = [];
           let batchBytes = TRACE_BATCH_ENVELOPE_BYTES;
-          let baseId = uploadedBaseId;
+          const batchBaseIds = new Set<string>();
           let queuedBytes = 0;
           for (const entry of queue) {
             const fallback =
-              entry.delta?.baseId !== baseId ? entry.delta : undefined;
+              entry.delta &&
+              !uploadedBaseIds.has(entry.delta.baseId) &&
+              !batchBaseIds.has(entry.delta.baseId)
+                ? entry.delta
+                : undefined;
             const row: ExternalTraceRow = fallback
               ? {
                   ...entry.row,
@@ -209,8 +214,8 @@ export async function createTraceSession(
             batch.push(uploadRow);
             batchBytes += nextBytes;
             queuedBytes += entry.size;
-            baseId =
-              fallback || legacy?.canUseAsBase === false ? undefined : row.id;
+            if (!fallback && legacy?.canUseAsBase !== false)
+              batchBaseIds.add(row.id);
             if (large) break;
           }
           let success = false;
@@ -240,7 +245,7 @@ export async function createTraceSession(
                 try {
                   await deps.upload([legacy.row], config, context);
                   success = true;
-                  if (!legacy.canUseAsBase) baseId = undefined;
+                  if (!legacy.canUseAsBase) batchBaseIds.delete(row.id);
                 } catch (retryError) {
                   lastError = retryError;
                 }
@@ -260,7 +265,13 @@ export async function createTraceSession(
           }
           queue.splice(0, batch.length);
           bytes -= queuedBytes;
-          if (success) uploadedBaseId = baseId;
+          if (success) {
+            for (const id of batchBaseIds) uploadedBaseIds.add(id);
+            for (const id of uploadedBaseIds) {
+              if (uploadedBaseIds.size <= MAX_UPLOADED_BASE_IDS) break;
+              uploadedBaseIds.delete(id);
+            }
+          }
           if (!success && closed) {
             queue.length = 0;
             bytes = 0;

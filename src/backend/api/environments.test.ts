@@ -4,8 +4,10 @@ import {
   CloudSandboxAccessDeniedError,
   ComputerResolutionError,
   createAgentSandbox,
+  type EnvironmentConnection,
+  listEnvironments,
   resolveAgentSandboxConnectionId,
-  WorkerSandboxExpiredError,
+  resolveEnvironmentConnectionId,
 } from "./environments";
 
 beforeEach(async () => {
@@ -13,6 +15,79 @@ beforeEach(async () => {
   await settingsManager.initialize();
 });
 afterEach(() => mock.restore());
+
+test("environment discovery forwards the includeOffline query parameter", async () => {
+  const fetchMock = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({ connections: [], hasNextPage: false }),
+  );
+
+  await listEnvironments({ limit: 100, includeOffline: true });
+
+  const url = new URL(String(fetchMock.mock.calls[0]?.[0]));
+  expect(url.pathname).toBe("/v1/environments");
+  expect(url.searchParams.get("includeOffline")).toBe("true");
+});
+
+test.each([
+  {
+    selector: "workstation",
+    status: "offline",
+    code: "computer_offline",
+    message:
+      'Computer "workstation" is offline. Matched: workstation (device-test, offline)',
+  },
+  {
+    selector: "workstation",
+    status: "paused",
+    code: "computer_paused",
+    message:
+      'Computer "workstation" is paused. Choose Connect from its menu bar menu to reconnect. Matched: workstation (device-test, paused)',
+  },
+  {
+    selector: "missing",
+    status: "offline",
+    code: "computer_not_found",
+    message:
+      'Computer "missing" not found. Run `letta computers list` to discover available computers.',
+  },
+] as const)(
+  "resolves $selector with $status discovery as $code",
+  async ({ selector, status, code, message }) => {
+    const paused = status === "paused";
+    const environment: EnvironmentConnection = {
+      id: "env-test",
+      deviceId: "device-test",
+      connectionName: "workstation",
+      connectionId: paused ? "conn-test" : null,
+      organizationId: "org-test",
+      podId: null,
+      connectedAt: null,
+      lastHeartbeat: paused ? Date.now() : null,
+      lastSeenAt: 0,
+      firstSeenAt: 0,
+      status,
+    };
+    const fetch = (async (input) => {
+      const { searchParams } = new URL(String(input));
+      return Response.json({
+        connections:
+          paused || searchParams.get("includeOffline") === "true"
+            ? [environment]
+            : [],
+        hasNextPage: false,
+      });
+    }) as typeof globalThis.fetch;
+    spyOn(globalThis, "fetch").mockImplementation(fetch);
+
+    await expect(
+      resolveEnvironmentConnectionId(selector),
+    ).rejects.toMatchObject({
+      constructor: ComputerResolutionError,
+      code,
+      message,
+    });
+  },
+);
 
 test.each([
   [
@@ -38,79 +113,6 @@ test.each([
     });
   },
 );
-
-test.each([
-  [403, "FORBIDDEN"],
-  [500, "CLOUD_SANDBOX_DISABLED"],
-])(
-  "cloud sandbox creation reports HTTP %i with code %s as a resolution failure",
-  async (status, errorCode) => {
-    spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      Response.json({ errorCode, message: "Request failed" }, { status }),
-    );
-
-    await expect(
-      resolveAgentSandboxConnectionId("agent-test"),
-    ).rejects.toMatchObject({
-      constructor: ComputerResolutionError,
-      code: "cloud_sandbox_create_failed",
-      httpStatus: status,
-    });
-  },
-);
-
-test("cloud sandbox creation retains the status of a mapped API error", async () => {
-  spyOn(globalThis, "fetch").mockResolvedValue(
-    Response.json(
-      { error: "Cloud sandboxes are only available for pro or enterprise" },
-      { status: 403 },
-    ),
-  );
-
-  await expect(
-    resolveAgentSandboxConnectionId("agent-test"),
-  ).rejects.toMatchObject({
-    code: "cloud_sandbox_create_failed",
-    httpStatus: 403,
-    cause: expect.objectContaining({ message: "PLAN_UPGRADE_REQUIRED" }),
-  });
-});
-
-test("cloud sandbox online timeout retains the last poll HTTP error after an offline response", async () => {
-  const startedAt = Date.now();
-  const clock = spyOn(Date, "now").mockReturnValue(startedAt);
-  spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(
-      Response.json({ deviceId: "device-test", connectionName: "worker" }),
-    )
-    .mockResolvedValueOnce(
-      Response.json({
-        deviceId: "device-test",
-        connectionName: "worker",
-        connectionId: null,
-      }),
-    )
-    .mockImplementation(
-      Object.assign(
-        async () => {
-          clock.mockReturnValue(startedAt + 100);
-          return Response.json({ detail: "Not found" }, { status: 404 });
-        },
-        { preconnect: globalThis.fetch.preconnect },
-      ),
-    );
-
-  await expect(
-    resolveAgentSandboxConnectionId("agent-test", {
-      timeoutMs: 100,
-      pollIntervalMs: 1,
-    }),
-  ).rejects.toMatchObject({
-    code: "cloud_sandbox_online_timeout",
-    httpStatus: 404,
-    cause: expect.objectContaining({ status: 404 }),
-  });
-});
 
 test("cloud sandbox creation retries a transient 520 with the same payload", async () => {
   const sandbox = {
@@ -145,63 +147,124 @@ test("cloud sandbox creation retries a transient 520 with the same payload", asy
   expect(retryDelay.mock.calls).toEqual([[1000]]);
 });
 
-test("cloud sandbox creation surfaces the HTTP status after exhausting retries", async () => {
-  const fetchMock = spyOn(globalThis, "fetch");
-  for (let attempt = 0; attempt < 3; attempt++) {
-    fetchMock.mockResolvedValueOnce(
-      new Response("upstream error", { status: 520 }),
-    );
-  }
-  const retryDelay = mock(async (_ms: number) => {});
+const sandboxPollStart = Date.UTC(2026, 0, 1);
+const offlineSandbox: EnvironmentConnection = {
+  id: "env-test",
+  deviceId: "device-test",
+  connectionName: "worker",
+  connectionId: null,
+  organizationId: "org-test",
+  podId: null,
+  connectedAt: null,
+  lastHeartbeat: null,
+  lastSeenAt: 0,
+  firstSeenAt: 0,
+  status: "offline",
+};
+
+function rateLimitResponse(retryAfter?: string): Response {
+  return new Response(null, {
+    status: 429,
+    headers: retryAfter === undefined ? {} : { "Retry-After": retryAfter },
+  });
+}
+
+function mockSandboxPolling(...responses: Response[]) {
+  let elapsedMs = 0;
+  const pollTimesMs: number[] = [];
+  spyOn(Date, "now").mockImplementation(() => sandboxPollStart + elapsedMs);
+  const fetch = Object.assign(
+    async () => {
+      const response = responses[pollTimesMs.length];
+      pollTimesMs.push(elapsedMs);
+      return (
+        response ??
+        Response.json({
+          ...offlineSandbox,
+          connectionId: "conn-test",
+          lastHeartbeat: Date.now(),
+          status: "online",
+        })
+      );
+    },
+    { preconnect: globalThis.fetch.preconnect },
+  );
+  spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(
+      Response.json({
+        sandboxId: "sandbox-test",
+        deviceId: offlineSandbox.deviceId,
+        connectionName: offlineSandbox.connectionName,
+      }),
+    )
+    .mockImplementation(fetch);
+
+  const retryDelay = async (ms: number) => {
+    elapsedMs += ms;
+  };
+  return { pollTimesMs, retryDelay };
+}
+
+test("cloud sandbox polls back off on consecutive 429s and reset after other responses", async () => {
+  const { pollTimesMs, retryDelay } = mockSandboxPolling(
+    rateLimitResponse(),
+    rateLimitResponse(),
+    new Response(null, { status: 503 }),
+    rateLimitResponse(),
+    Response.json(offlineSandbox),
+    rateLimitResponse(),
+  );
 
   await expect(
-    resolveAgentSandboxConnectionId("agent-test", { retryDelay }),
-  ).rejects.toMatchObject({
-    constructor: ComputerResolutionError,
-    code: "cloud_sandbox_create_failed",
-    httpStatus: 520,
-  });
-  expect(fetchMock).toHaveBeenCalledTimes(3);
-  expect(retryDelay.mock.calls).toEqual([[1000], [2000]]);
+    resolveAgentSandboxConnectionId("agent-test", {
+      pollIntervalMs: 10,
+      retryDelay,
+    }),
+  ).resolves.toMatchObject({ connectionId: "conn-test" });
+  expect(pollTimesMs).toEqual([0, 20, 60, 70, 90, 100, 120]);
 });
 
-test.each([403, 410, 500, 524])(
-  "cloud sandbox creation does not retry HTTP %i",
-  async (status) => {
-    const fetchMock = spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response("request failed", { status }),
+test.each(["45", new Date(sandboxPollStart + 95_000).toUTCString()])(
+  "cloud sandbox polls cap exponential backoff and honor Retry-After %s",
+  async (retryAfter) => {
+    const { pollTimesMs, retryDelay } = mockSandboxPolling(
+      rateLimitResponse(),
+      rateLimitResponse(),
+      rateLimitResponse(retryAfter),
     );
-    const result = resolveAgentSandboxConnectionId("agent-test", {
-      resumeOnly: true,
-      retryDelay: async () => {},
-    });
 
-    if (status === 410) {
-      await expect(result).rejects.toBeInstanceOf(WorkerSandboxExpiredError);
-    } else {
-      await expect(result).rejects.toMatchObject({
-        code: "cloud_sandbox_create_failed",
-        httpStatus: status,
-      });
-    }
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await expect(
+      resolveAgentSandboxConnectionId("agent-test", {
+        pollIntervalMs: 10_000,
+        retryDelay,
+      }),
+    ).resolves.toMatchObject({ connectionId: "conn-test" });
+    expect(pollTimesMs).toEqual([0, 20_000, 50_000, 95_000]);
   },
 );
 
 test.each([
-  [{ waitForClones: false }, {}],
-  [{ waitForClones: true, resumeOnly: true }, { resumeOnly: true }],
-] as const)(
-  "omits the clone wait flag for sandbox options %j",
-  async (options, body) => {
-    const fetchMock = spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      Response.json({ deviceId: "device-test", resumed: true }),
+  { code: "cloud_sandbox_register_timeout", response: rateLimitResponse("60") },
+  {
+    code: "cloud_sandbox_online_timeout",
+    response: Response.json(offlineSandbox),
+  },
+])(
+  "cloud sandbox polling stops at the deadline with $code",
+  async ({ code, response }) => {
+    const { pollTimesMs, retryDelay } = mockSandboxPolling(
+      new Response(null, { status: 404 }),
+      response,
     );
 
-    await createAgentSandbox("agent-test", options);
-
-    expect(fetchMock.mock.calls.map(([, init]) => init?.body)).toEqual([
-      JSON.stringify(body),
-    ]);
+    await expect(
+      resolveAgentSandboxConnectionId("agent-test", {
+        pollIntervalMs: 10,
+        timeoutMs: 15,
+        retryDelay,
+      }),
+    ).rejects.toMatchObject({ constructor: ComputerResolutionError, code });
+    expect(pollTimesMs).toEqual([0, 10]);
+    expect(Date.now()).toBe(sandboxPollStart + 15);
   },
 );

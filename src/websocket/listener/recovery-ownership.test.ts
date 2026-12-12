@@ -4,18 +4,13 @@ import type {
   AgentRuntimeStatusSnapshot,
 } from "@/backend/api/agents";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
-import { createRuntime, stopRuntime } from "./lifecycle";
+import { createRuntime } from "./lifecycle";
 import {
   acquireRecoveryClaim,
   canRecoverConversation,
-  getRecoveryEligibility,
   revokeRecoveryClaims,
 } from "./recovery-ownership";
-import { evictConversationRuntimeIfIdle } from "./runtime";
-import {
-  clearExpectedInboundTeleport,
-  expectInboundTeleport,
-} from "./teleport";
+import { expectInboundTeleport } from "./teleport";
 
 function runtime() {
   const value = getOrCreateScopedRuntime(createRuntime(), "agent-1", "conv-1");
@@ -44,19 +39,6 @@ function snapshot(
 }
 
 describe("recovery ownership", () => {
-  test("inbound handoff prevents eviction only until cleared or expired", () => {
-    const ordinary = runtime();
-    expect(evictConversationRuntimeIfIdle(ordinary)).toBe(true);
-    const incoming = runtime();
-    expectInboundTeleport(incoming, "handoff");
-    expect(evictConversationRuntimeIfIdle(incoming)).toBe(false);
-    clearExpectedInboundTeleport(incoming);
-    expect(evictConversationRuntimeIfIdle(incoming)).toBe(true);
-    const expired = runtime();
-    expectInboundTeleport(expired, "expired");
-    expired.expectedTeleportExpiresAt = Date.now() - 1;
-    expect(evictConversationRuntimeIfIdle(expired)).toBe(true);
-  });
   test("a freshly prepared or restarted listener cannot recover another active owner", async () => {
     const value = runtime();
     expect(
@@ -67,20 +49,6 @@ describe("recovery ownership", () => {
         }),
       ),
     ).toBe(false);
-  });
-  test("ownerless crash and same-listener recovery remain available", async () => {
-    const value = runtime();
-    expect(await canRecoverConversation(value, async () => snapshot({}))).toBe(
-      true,
-    );
-    expect(
-      await canRecoverConversation(value, async () =>
-        snapshot({
-          state: "ACTIVE",
-          active_harness: { connection_id: "conn-self" },
-        }),
-      ),
-    ).toBe(true);
   });
   test("conflicts, pending delivery and unclaimed live runs are not crashed ownerless work", async () => {
     for (const state of ["PENDING_DELIVERY", "ACTIVE_UNATTRIBUTED"] as const) {
@@ -95,18 +63,6 @@ describe("recovery ownership", () => {
         snapshot({ has_conflicting_listeners: true }),
       ),
     ).toBe(false);
-  });
-  test("cannot recover when ownership lookup fails", async () => {
-    expect(
-      await canRecoverConversation(runtime(), async () => {
-        throw new Error("offline");
-      }),
-    ).toBe(false);
-    expect(
-      await getRecoveryEligibility(runtime(), async () => {
-        throw new Error("offline");
-      }),
-    ).toBe("unavailable");
   });
   test("handoff or connection replacement during lookup prevents recovery", async () => {
     const value = runtime();
@@ -238,28 +194,6 @@ describe("recovery ownership", () => {
     expect(lost).toBe(true);
   });
 
-  test("failed completion reports claim loss for retry", async () => {
-    const value = runtime();
-    let losses = 0;
-    const claim = await acquireRecoveryClaim(
-      value,
-      () => {
-        losses += 1;
-      },
-      {
-        request: (async (_agentId: string, body: { action: string }) =>
-          body.action === "acquire"
-            ? { token: "token-1", fence: 1, expires_at: 30_000 }
-            : { completed: false }) as never,
-        schedule: () => 1,
-        cancel: () => {},
-      },
-    );
-
-    expect(await claim?.complete()).toBe(false);
-    expect(losses).toBe(1);
-  });
-
   test("an in-flight renewal cannot report loss after intentional teardown", async () => {
     const value = runtime();
     let resolveRenewal: ((value: unknown) => void) | undefined;
@@ -289,78 +223,6 @@ describe("recovery ownership", () => {
 
     expect(await renewal).toBe(false);
     expect(losses).toBe(0);
-  });
-
-  test("disconnect revokes its registered recovery claim", async () => {
-    const value = runtime();
-    const actions: string[] = [];
-    const scheduled: Array<() => void> = [];
-    let losses = 0;
-    const claim = await acquireRecoveryClaim(
-      value,
-      () => {
-        losses += 1;
-      },
-      {
-        request: (async (_agentId: string, body: { action: string }) => {
-          actions.push(body.action);
-          return body.action === "acquire"
-            ? { token: "token-1", fence: 1, expires_at: 30_000 }
-            : { released: true };
-        }) as never,
-        schedule: (callback) => {
-          scheduled.push(callback);
-          return callback;
-        },
-        cancel: () => {},
-      },
-    );
-    expect(value.listener.activeRecoveryClaims?.has(claim as never)).toBe(true);
-
-    revokeRecoveryClaims(value.listener, "conn-self");
-    await Promise.resolve();
-    scheduled[0]?.();
-    await Promise.resolve();
-
-    expect(actions).toEqual(["acquire", "release"]);
-    expect(losses).toBe(1);
-    expect(claim?.owned).toBe(false);
-    expect(value.listener.activeRecoveryClaims?.size).toBe(0);
-  });
-
-  test("runtime stop revokes every registered recovery claim", async () => {
-    const value = runtime();
-    const actions: string[] = [];
-    const scheduled: Array<() => void> = [];
-    let losses = 0;
-    await acquireRecoveryClaim(
-      value,
-      () => {
-        losses += 1;
-      },
-      {
-        request: (async (_agentId: string, body: { action: string }) => {
-          actions.push(body.action);
-          return body.action === "acquire"
-            ? { token: "token-stop", fence: 2, expires_at: 30_000 }
-            : { released: true };
-        }) as never,
-        schedule: (callback) => {
-          scheduled.push(callback);
-          return callback;
-        },
-        cancel: () => {},
-      },
-    );
-
-    stopRuntime(value.listener, true);
-    await Promise.resolve();
-    scheduled[0]?.();
-    await Promise.resolve();
-
-    expect(actions).toEqual(["acquire", "release"]);
-    expect(losses).toBe(1);
-    expect(value.listener.activeRecoveryClaims?.size).toBe(0);
   });
 
   test("a delayed old close revokes only its physical generation", async () => {

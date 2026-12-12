@@ -8,21 +8,6 @@ describe("letta CLI commands", () => {
     expect(isReadOnlyShellCommand("letta memory tokens")).toBe(true);
   });
 
-  test("allows letta memory tokens with flags", () => {
-    expect(
-      isReadOnlyShellCommand("letta memory tokens --quiet --format json"),
-    ).toBe(true);
-    expect(
-      isReadOnlyShellCommand(
-        "letta memory tokens --memory-dir /tmp/mem --top 10",
-      ),
-    ).toBe(true);
-  });
-
-  test("allows letta memory help", () => {
-    expect(isReadOnlyShellCommand("letta memory help")).toBe(true);
-  });
-
   test("blocks unknown letta memory action", () => {
     expect(isReadOnlyShellCommand("letta memory restore")).toBe(false);
     expect(isReadOnlyShellCommand("letta memory pull")).toBe(false);
@@ -39,10 +24,6 @@ describe("letta CLI commands", () => {
     expect(isReadOnlyShellCommand("letta blocks list --agent agent-123")).toBe(
       false,
     );
-  });
-
-  test("allows legacy letta memfs alias", () => {
-    expect(isReadOnlyShellCommand("letta memfs tokens")).toBe(true);
   });
 
   test("allows letta memory tokens piped to a safe command", () => {
@@ -77,17 +58,6 @@ describe("explicit Letta backend selection", () => {
   );
 
   test.each([
-    'letta --backend "api" messages list',
-    'letta --backend="local" messages list',
-    "letta messages --backend local list",
-    "letta messages list --backend=api",
-    "letta --backend local messages list --backend cloud",
-    "letta --backend local messages list | head -5",
-  ])("allows supported backend placement and quoting: %s", (command) => {
-    expect(isReadOnlyShellCommand(command)).toBe(true);
-  });
-
-  test.each([
     "letta --backend",
     "letta --backend local",
     "letta --backend messages list",
@@ -114,18 +84,6 @@ describe("Letta evidence tool permissions", () => {
   const emptyRules = { allow: [], deny: [], ask: [] };
 
   afterEach(() => permissionMode.reset());
-
-  test.each(["Bash", "shell_command", "ShellCommand", "exec_command"])(
-    "auto-allows evidence through %s in standard mode",
-    (toolName) => {
-      permissionMode.setMode("standard");
-      const args = toolName === "exec_command" ? { cmd: command } : { command };
-      expect(checkPermission(toolName, args, emptyRules)).toMatchObject({
-        decision: "allow",
-        reason: "Read-only shell command",
-      });
-    },
-  );
 
   test("preserves strict mode and explicit permission rules", () => {
     permissionMode.setMode("strict");

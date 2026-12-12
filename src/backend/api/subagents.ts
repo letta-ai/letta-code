@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { SubagentRowStatus } from "@/agent/subagents/lifecycle";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { debugLog } from "@/utils/debug";
-import { apiRequest } from "./request";
+import { ApiRequestError, apiRequest } from "./request";
 import { isCloudServerUrl } from "./server-url";
 
 export type PersistedSubagentStatus = SubagentRowStatus;
@@ -17,10 +17,14 @@ interface SubagentUpdate extends SubagentLinks {
   status?: PersistedSubagentStatus;
   archived?: boolean;
   report?: string;
+  error_code?: string;
+  error_message?: string;
   run_start?: true;
 }
 
 const MAX_RUN_REPORT_CHARS = 4_000;
+const TERMINAL_PATCH_BACKOFF_MS = [250, 1_000];
+const WORKER_HEARTBEAT_MS = 60_000;
 
 export interface SubagentSpawn extends SubagentLinks {
   description: string;
@@ -96,10 +100,28 @@ async function listCloudSubagents(
   }
 }
 
+function isTransientUpdateError(error: unknown): boolean {
+  if (error instanceof ApiRequestError)
+    return error.status === 408 || error.status === 429 || error.status >= 500;
+  return (
+    error instanceof TypeError ||
+    (error instanceof Error && error.name === "TimeoutError")
+  );
+}
+
+function isTerminalStatus(status?: PersistedSubagentStatus): boolean {
+  return (
+    status === "completed" ||
+    status === "failed" ||
+    status === "stopped" ||
+    status === "timed_out"
+  );
+}
+
 export function queueSubagentUpdates(
   record: Promise<string | undefined>,
   update: (id: string, change: SubagentUpdate) => Promise<unknown>,
-): (change: SubagentUpdate) => void {
+): (change: SubagentUpdate) => unknown {
   let pending = record.catch(() => {
     debugLog("subagents", "Could not resolve the persisted subagent");
     return undefined;
@@ -107,21 +129,39 @@ export function queueSubagentUpdates(
   return (change) => {
     pending = pending.then(async (id) => {
       if (id) {
-        try {
-          await update(id, change);
-        } catch {
-          debugLog("subagents", "Could not update the persisted subagent");
+        const terminal = isTerminalStatus(change.status);
+        for (let attempt = 0; ; attempt++) {
+          try {
+            await update(id, change);
+            break;
+          } catch (error) {
+            const backoff = TERMINAL_PATCH_BACKOFF_MS[attempt];
+            if (
+              !terminal ||
+              backoff === undefined ||
+              !isTransientUpdateError(error)
+            ) {
+              debugLog(
+                "subagents",
+                `Could not update the persisted subagent (${change.status ?? "links"})`,
+              );
+              break;
+            }
+            await new Promise((resolve) => setTimeout(resolve, backoff));
+          }
         }
       }
       return id;
     });
+    return pending;
   };
 }
 
 export function createSubagentWriter(
   input: SubagentSpawn,
   actingUserId?: string | null,
-): (change: SubagentUpdate) => void {
+  heartbeat = false,
+): (change: SubagentUpdate) => unknown {
   const record = apiRequest<SubagentRecord>(
     "POST",
     "/v1/subagents",
@@ -131,7 +171,7 @@ export function createSubagentWriter(
       signal: AbortSignal.timeout(15_000),
     },
   );
-  const write = subagentRunWriter(record, actingUserId, false);
+  const write = subagentRunWriter(record, actingUserId, false, heartbeat);
   write({ status: input.status });
   return write;
 }
@@ -140,38 +180,67 @@ function subagentRunWriter(
   record: Promise<SubagentRecord | undefined>,
   actingUserId: string | null | undefined,
   reopen: boolean,
-): (change: SubagentUpdate) => void {
+  heartbeat: boolean,
+): (change: SubagentUpdate) => unknown {
   const runId = randomUUID();
+  let timer: ReturnType<typeof setInterval> | undefined;
+  let status: PersistedSubagentStatus = "starting";
   const update = queueSubagentUpdates(
     record.then((row) => row?.subagent_id),
-    async (id, { report, ...change }) => {
+    async (id, { report, error_message, ...change }) => {
       const previousRunId = change.run_start
         ? (await record)?.run_id
         : undefined;
-      return apiRequest(
-        "PATCH",
-        `/v1/subagents/${encodeURIComponent(id)}`,
-        {
-          ...change,
-          run_id: runId,
-          ...(change.run_start && { expected_run_id: previousRunId ?? null }),
-          ...(report ? { report: report.slice(0, MAX_RUN_REPORT_CHARS) } : {}),
-        },
-        {
-          actingUserId,
-          signal: AbortSignal.timeout(15_000),
-        },
-      );
+      try {
+        await apiRequest(
+          "PATCH",
+          `/v1/subagents/${encodeURIComponent(id)}`,
+          {
+            ...change,
+            run_id: runId,
+            ...(change.run_start && { expected_run_id: previousRunId ?? null }),
+            ...(report
+              ? { report: report.slice(0, MAX_RUN_REPORT_CHARS) }
+              : {}),
+            ...(error_message !== undefined && {
+              error_message: error_message.slice(0, MAX_RUN_REPORT_CHARS),
+            }),
+          },
+          { actingUserId, signal: AbortSignal.timeout(15_000) },
+        );
+        if (heartbeat && change.run_start && !isTerminalStatus(status)) {
+          timer = setInterval(() => update({ status }), WORKER_HEARTBEAT_MS);
+          timer.unref();
+        }
+      } catch (error) {
+        if (error instanceof ApiRequestError) {
+          if (
+            error.status === 404 ||
+            error.status === 409 ||
+            error.status === 412
+          ) {
+            clearInterval(timer);
+          }
+        }
+        throw error;
+      }
     },
   );
   let first = true;
   return (change) => {
-    update(
+    status = change.status ?? status;
+    if (isTerminalStatus(status)) clearInterval(timer);
+    const writing = update(
       first
-        ? { ...change, run_start: true, ...(reopen && { archived: false }) }
+        ? {
+            ...change,
+            run_start: true,
+            ...(reopen && { archived: false }),
+          }
         : change,
     );
     first = false;
+    return writing;
   };
 }
 
@@ -179,6 +248,7 @@ export function resumeSubagentWriter(
   conversationId: string,
   target: Pick<SubagentLinks, "conversation_id" | "worker_session_id">,
   actingUserId?: string | null,
+  heartbeat = false,
 ) {
   if (
     !usesCloudSubagents() ||
@@ -204,6 +274,6 @@ export function resumeSubagentWriter(
     }
     return undefined;
   })();
-  const update = subagentRunWriter(record, actingUserId, true);
+  const update = subagentRunWriter(record, actingUserId, true, heartbeat);
   return { update, found: record.then(Boolean, () => false) };
 }

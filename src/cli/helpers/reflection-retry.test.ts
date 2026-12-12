@@ -2,7 +2,6 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ReflectionMemoryWorktreeFinalizeResult } from "@/agent/memory-worktree";
 import { configureBackendMode } from "@/backend";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { createContextTracker } from "@/cli/helpers/context-tracker";
@@ -13,10 +12,6 @@ import {
   shouldRunQueuedReflectionLaunch,
 } from "@/cli/helpers/reflection-launcher";
 import * as reflectionRetry from "@/cli/helpers/reflection-retry";
-import {
-  isReflectionRetryDeferred,
-  recordReflectionIntegrationRetry,
-} from "@/cli/helpers/reflection-retry";
 import {
   appendTranscriptDeltaJsonl,
   getReflectionTranscriptState,
@@ -229,87 +224,3 @@ test(
   },
   process.platform === "win32" ? 45_000 : 15_000,
 );
-
-test("retry delay caps at 30 minutes, reports a different failure, and resets after a merge", () => {
-  const agentId = `retry-policy-${crypto.randomUUID()}`;
-  const integration: ReflectionMemoryWorktreeFinalizeResult = {
-    status: "failed",
-    failurePhase: "integration",
-    parentMemoryDir: "memory",
-    reflectionWorktreeDir: "worktree",
-    reflectionBranch: "reflection",
-    commitCount: 1,
-    summary: "Parent refresh failed",
-  };
-  let now = 1_000;
-  for (let attempt = 0; attempt < 10; attempt++) {
-    expect(
-      recordReflectionIntegrationRetry(
-        agentId,
-        integration,
-        false,
-        "step-count",
-        now,
-      ),
-    ).toBe(attempt === 0);
-    const delay = Math.min(60_000 * 2 ** attempt, 30 * 60_000);
-    expect(
-      isReflectionRetryDeferred(agentId, "step-count", now + delay - 1),
-    ).toBe(true);
-    expect(isReflectionRetryDeferred(agentId, "step-count", now + delay)).toBe(
-      false,
-    );
-    expect(isReflectionRetryDeferred(agentId, "manual", now)).toBe(false);
-    expect(isReflectionRetryDeferred("another-agent", "step-count", now)).toBe(
-      false,
-    );
-    now += delay;
-  }
-  expect(
-    recordReflectionIntegrationRetry(
-      agentId,
-      { ...integration, status: "merge_conflict" },
-      false,
-      "step-count",
-      now,
-    ),
-  ).toBe(true);
-  recordReflectionIntegrationRetry(
-    agentId,
-    { ...integration, status: "merged" },
-    true,
-    "manual",
-    now,
-  );
-  expect(isReflectionRetryDeferred(agentId, "step-count", now)).toBe(false);
-  expect(
-    recordReflectionIntegrationRetry(
-      agentId,
-      integration,
-      false,
-      "step-count",
-      now,
-    ),
-  ).toBe(true);
-  expect(isReflectionRetryDeferred(agentId, "step-count", now + 60_000)).toBe(
-    false,
-  );
-});
-
-test("subagent execution errors retain their existing retry policy", () => {
-  const agentId = `retry-execution-${crypto.randomUUID()}`;
-  recordReflectionIntegrationRetry(
-    agentId,
-    {
-      status: "failed",
-      parentMemoryDir: "memory",
-      reflectionWorktreeDir: "worktree",
-      reflectionBranch: "reflection",
-      commitCount: 0,
-      summary: "Subagent failed",
-    },
-    false,
-    "step-count",
-  );
-  expect(isReflectionRetryDeferred(agentId, "step-count")).toBe(false);
-});

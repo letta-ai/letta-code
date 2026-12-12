@@ -9,6 +9,7 @@ import { isRecord } from "@/utils/type-guards";
 import {
   AntigravityRpcError,
   antigravityConfig,
+  flattenAntigravityOptions,
   openAntigravitySession,
   withAntigravityAcp,
 } from "./antigravity-acp";
@@ -21,6 +22,7 @@ import {
   formatExternalToolCallArgs,
   toolOutputText,
 } from "./external-tool-call";
+import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 import {
   persistNativeSessionOwner,
   readNativeSessionOwner,
@@ -147,7 +149,7 @@ export async function runAntigravityTurn(
       };
     }
 
-    const launchEnv = { ...env };
+    const launchEnv = { ...env, LETTA_SESSION_ID: sessionId };
     trace = await traceAntigravityLaunch(
       options.traceContext,
       launchEnv,
@@ -163,6 +165,7 @@ export async function runAntigravityTurn(
         env,
       ),
     };
+    const authMethod = env.GEMINI_API_KEY ? "gemini-api-key" : "oauth-personal";
     return await withAntigravityAcp(workspace, launchEnv, async (client) => {
       const { setup, liveSteering, canClose } = await openAntigravitySession(
         client,
@@ -194,13 +197,34 @@ export async function runAntigravityTurn(
 
       try {
         signal?.throwIfAborted();
+        let selectedModel = options.model;
         if (!options.resumeSessionId) {
+          if (selectedModel === undefined) {
+            const modelConfig = antigravityConfig(setup, "model");
+            if (modelConfig) {
+              const topModel = flattenAntigravityOptions(modelConfig.options)
+                .map((option) => option.value)
+                .find(
+                  (value): value is string =>
+                    typeof value === "string" && value.length > 0,
+                );
+              if (topModel && topModel !== modelConfig.currentValue) {
+                await client.request("session/set_config_option", {
+                  sessionId: id,
+                  configId: modelConfig.id,
+                  value: topModel,
+                });
+                selectedModel = topModel;
+              }
+            }
+          }
           persistNativeSessionOwner("antigravity", id, {
             agentId: options.parentAgentId,
             conversationId: options.parentConversationId ?? "default",
             cwd: options.cwd,
             cloudSkillRepositories: options.cloudSkillRepositories,
-            model: options.model,
+            model: selectedModel,
+            reasoningEffort: options.reasoningEffort,
           });
           requireOwner(id, options.parentAgentId);
         }
@@ -208,9 +232,9 @@ export async function runAntigravityTurn(
         const mode = antigravityConfig(setup, "mode");
         if (
           !unrestricted &&
-          Array.isArray(mode?.options) &&
-          mode.options.some(
-            (entry) => isRecord(entry) && entry.value === "accept-edits",
+          mode &&
+          flattenAntigravityOptions(mode?.options).some(
+            (entry) => entry.value === "accept-edits",
           )
         ) {
           await client.request("session/set_config_option", {
@@ -221,32 +245,51 @@ export async function runAntigravityTurn(
         }
         if (options.model) {
           const model = antigravityConfig(setup, "model");
+          const offeredConfigModels = flattenAntigravityOptions(model?.options)
+            .map((entry) => entry.value)
+            .filter(
+              (value): value is string =>
+                typeof value === "string" && value.length > 0,
+            );
           const legacyModels = isRecord(setup.models)
             ? setup.models.availableModels
             : undefined;
+          const offeredLegacyModels = Array.isArray(legacyModels)
+            ? legacyModels
+                .filter(isRecord)
+                .map((entry) => entry.modelId)
+                .filter(
+                  (value): value is string =>
+                    typeof value === "string" && value.length > 0,
+                )
+            : [];
           const useLegacy =
             !model ||
-            (Array.isArray(legacyModels) &&
-              legacyModels.some(
-                (entry) => isRecord(entry) && entry.modelId === options.model,
-              ) &&
-              !(
-                Array.isArray(model.options) &&
-                model.options.some(
-                  (entry) => isRecord(entry) && entry.value === options.model,
-                )
-              ));
-          if (useLegacy) {
-            await client.request("session/set_model", {
-              sessionId: id,
-              modelId: options.model,
-            });
-          } else {
-            await client.request("session/set_config_option", {
-              sessionId: id,
-              configId: model.id,
-              value: options.model,
-            });
+            (offeredLegacyModels.includes(options.model) &&
+              !offeredConfigModels.includes(options.model));
+          try {
+            if (useLegacy) {
+              await client.request("session/set_model", {
+                sessionId: id,
+                modelId: options.model,
+              });
+            } else {
+              await client.request("session/set_config_option", {
+                sessionId: id,
+                configId: model.id,
+                value: options.model,
+              });
+            }
+          } catch (error) {
+            if (!(error instanceof AntigravityRpcError)) throw error;
+            const available =
+              offeredConfigModels.length > 0
+                ? offeredConfigModels
+                : offeredLegacyModels;
+            throw new AntigravityRpcError(
+              `Antigravity rejected model "${options.model}" (auth: ${authMethod}; available models: ${available.length > 0 ? available.join(", ") : "none"}): ${error.message}`,
+              error.code,
+            );
           }
         }
         if (options.reasoningEffort !== undefined) {
@@ -301,7 +344,10 @@ export async function runAntigravityTurn(
             },
             0,
           );
-        let next = [options.mcpReminder, options.prompt]
+        const initialPrompt = options.resumeSessionId
+          ? options.prompt
+          : withExternalWorkerSessionId(options.prompt, id);
+        let next = [options.mcpReminder, initialPrompt]
           .filter(Boolean)
           .join("\n\n");
         let report = "";
@@ -362,7 +408,7 @@ export async function runAntigravityTurn(
         }
         state.closing = true;
         return {
-          model: options.model,
+          model: selectedModel,
           agentId: `antigravity_${id}`,
           runtimeSessionId: id,
           report,

@@ -9,7 +9,7 @@ Generate images via Letta's hosted endpoint `POST /v1/images/generations`. The A
 usually returns base64 image bytes, but some providers return signed image URLs;
 save either form to a local image file before replying.
 
-If the ask names a real thing (a product, place, meme, emoji or person), look up what it actually looks like before drawing it. If the real image is all they asked for, post it (slackmojis.com for Slack emoji); otherwise pass it to the generator as a reference so the thing looks right in the new image. A name you don't recognize may be newer than you know, so search it rather than guessing from the words.
+If the ask names a real thing (a product, place, meme, emoji or person), look up what it actually looks like before drawing it; for a brand's logo, use its official file, checking brand files in memory and repos before the web. If the real image is all they asked for, post it (slackmojis.com for Slack emoji); otherwise pass it to the generator as a reference so the thing looks right in the new image. A name you don't recognize may be newer than you know, so search it rather than guessing from the words.
 
 ## Example
 
@@ -77,20 +77,21 @@ read `billing.credits_charged` from the saved response.
 | `prompt` | string | Required, 1–32000 chars. |
 | `model` | string | Optional; defaults per provider (below). |
 | `n` | int 1–4 | Optional, default 1. Request variations in one call. |
-| `size` | string | Optional, e.g. `"1024x1024"` (OpenAI). |
-| `quality` | `low`\|`medium`\|`high`\|`xhigh`\|`max`\|`auto` | Optional (OpenAI; higher = more credits; `xhigh`/`max` need GPT Image 2.6). |
+| `size` | string | Optional, e.g. `"1024x1024"` (OpenAI and Flux; up to 4K on FLUX 3.1). |
+| `aspect_ratio` | string | Optional, e.g. `"16:9"`, `"3:2"`, `"1:1"` (Gemini and Flux). |
+| `quality` | `low`\|`medium`\|`high`\|`xhigh`\|`max`\|`auto` | Optional (OpenAI; higher = more credits; `xhigh`/`max` need GPT Image 2.6). On FLUX 3.1, `low` selects fast mode. |
 | `background` | `auto`\|`opaque`\|`transparent` | Optional (OpenAI). Transparent works with png, webp and svg. |
 | `complexity` | `low`\|`medium`\|`high` | Optional (OpenAI GPT Image 2.6). How much the model plans before rendering; defaults to `high`. |
-| `output_format` | `png`\|`jpeg`\|`webp`\|`gif`\|`svg` | Optional (OpenAI). `gif` and `svg` need GPT Image 2.6; see below. |
+| `output_format` | `png`\|`jpeg`\|`webp`\|`gif`\|`svg` | Optional (OpenAI). `png` and `jpeg` also work on FLUX 3.1. `gif` and `svg` need OpenAI GPT Image 2.6; see below. |
 | `frame_count` / `frame_duration_ms` | int 2–16 / int 20–2000 | Optional, `gif` only. Defaults 9 frames, 200 ms. |
 | `svg` | `{ "model"?, "reasoning"?: { "effort" } }` | Optional, `svg` only. Model that writes the SVG: `gpt-6.1-terra` (default), `gpt-6.1-sol`, `gpt-6-luna` or `gpt-6-astra`. |
-| `input_images` | string[] (max 14) | Optional. Base64 **data URLs** for edit/remix. |
+| `input_images` | string[] (max 14) | Optional. Base64 **data URLs** for edit/remix. Up to 10 on FLUX 3.1. |
 | `markup_image` | string | Optional (OpenAI edits). Base64 data URL of a transparent annotation layer marking where to change the first input image. |
-| `seed` | int | Optional. |
+| `seed` | int | Optional. Ignored on FLUX 3.1 and Gemini. |
 
 ## Choose a model for the task
 
-These choices reflect models tested as of November 2026; image models change often.
+These choices reflect models tested as of December 2026; image models change often.
 
 - For fast, general text-to-image work, use `openai` with
   `model: "gpt-image-2.6-flare"` (the OpenAI default). `quality: "low"` is the
@@ -100,18 +101,19 @@ These choices reflect models tested as of November 2026; image models change oft
   use `openai` with `model: "gpt-image-2.6-sunburst"` (`quality: "high"`, or
   `"xhigh"` when fine skin and hair detail matter). It holds identity across
   edits best.
-- `flux` (`model: "flux-2-pro"`) and `gemini` (`model: "gemini-3-pro-image"`)
-  are optional alternatives when face consistency isn't needed; both can drift
-  faces.
-- Explicit size and quality, animated GIFs, SVG vectors and markup-guided
-  edits are `openai` only.
+- `flux` (`model: "flux-3.1-image"`, the default, or `"flux-3.1-image-fast"`
+  for faster, cheaper runs) handles multi-reference edits (up to 10 images) and
+  output up to 4K. It and `gemini` (`model: "gemini-nano-banana-2.1"`, the
+  default; `"gemini-3-pro-image"` is still available) are optional alternatives
+  when face consistency isn't needed; both can drift faces.
+- Animated GIFs, SVG vectors and markup-guided edits are `openai` only.
 
 ## Response
 
 ```json
 {
   "provider": "gemini",
-  "model": "gemini-3-pro-image",
+  "model": "gemini-nano-banana-2.1",
   "images": [{ "b64_json": "<base64>", "mime_type": "image/png" }],
   "billing": { "credits_charged": 12, "...": "..." }
 }
@@ -194,7 +196,10 @@ and refine one thing at a time.
 10. **Give each reference image a role by number**: "image 1 is the scene,
     image 2 is the dog; put the dog on the sofa in image 1, keep everything else
     unchanged". For style references, say which part to borrow (palette,
-    texture, medium) and describe the new subject separately.
+    texture, medium) and describe the new subject separately. If a reference
+    (logo, mark, icon, product) should keep its original features, say so
+    explicitly (for example: exact shapes, proportions, colors, and sharp
+    edges).
 11. **Iterate deliberately.** Feed the previous output back as the next
     `input_images[0]`, ask for one change, and restate the critical constraints.
     For a recurring character, generate a character reference first, then reuse

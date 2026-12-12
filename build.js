@@ -154,8 +154,16 @@ const withShebang = `#!/usr/bin/env node
 ${content}`;
 await Bun.write(outputPath, withShebang);
 
+await Bun.build({
+  entrypoints: ["./src/cli-entry.ts"],
+  outdir: "./dist",
+  target: "node",
+  format: "esm",
+  naming: { entry: "letta.js" },
+});
+
 if (process.platform !== "win32") {
-  await Bun.$`chmod +x letta.js`;
+  await Bun.$`chmod +x letta.js dist/letta.js`;
 }
 
 await Bun.build({

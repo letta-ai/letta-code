@@ -9,9 +9,11 @@ import {
   formatExternalToolCallArgs,
   toolOutputText,
 } from "./external-tool-call";
+import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 import { type OpenCodeEvent, OpenCodeServer } from "./opencode-server";
 
-interface OpenCodeTurnOptions {
+interface OpenCodeTurnOptions
+  extends Pick<ExternalWorkerListeners, "onText" | "onReasoning"> {
   prompt: string;
   parentAgentId: string;
   cwd: string;
@@ -37,7 +39,7 @@ interface OpenCodeMessage {
   parts: Array<{ type: string; text?: string }>;
 }
 
-interface Turn {
+interface Turn extends Pick<ExternalWorkerListeners, "onText" | "onReasoning"> {
   completion: Promise<SubagentResult>;
   resolve: (result: SubagentResult) => void;
   startedAt: number;
@@ -137,8 +139,16 @@ function onEvent(session: Session, event: OpenCodeEvent): void {
     part?.messageID &&
     part.messageID === turn.assistantMessageId &&
     (part.type === "text" || part.type === "reasoning")
-  )
+  ) {
     turn.onStarted?.();
+    if (part.id && part.text && part.time?.end && !turn.seen.has(part.id)) {
+      turn.seen.add(part.id);
+      emitProgress(
+        part.type === "text" ? turn.onText : turn.onReasoning,
+        part.text,
+      );
+    }
+  }
   if (event.type === "permission.asked" || event.type === "question.asked") {
     dispose(
       session,
@@ -220,6 +230,7 @@ async function createSession(
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
     LETTA_PARENT_AGENT_ID: options.parentAgentId,
+    LETTA_SESSION_ID: options.resumeSessionId,
     LETTA_CODE_AGENT_ROLE: "subagent",
     [SUBAGENT_DEPTH_ENV]: String(getCurrentSubagentDepth() + 1),
   });
@@ -347,6 +358,8 @@ function start(session: Session, options: OpenCodeTurnOptions): Turn {
     },
     onToolCall: options.onToolCall,
     onToolResult: options.onToolResult,
+    onText: options.onText,
+    onReasoning: options.onReasoning,
   };
   session.active = turn;
   submit(session, turn, options.prompt);
@@ -368,7 +381,15 @@ export async function runOpenCodeTurn(
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
     const current = session;
-    const turn = await withLock(current, async () => start(current, options));
+    const initialOptions = options.resumeSessionId
+      ? options
+      : {
+          ...options,
+          prompt: withExternalWorkerSessionId(options.prompt, current.id),
+        };
+    const turn = await withLock(current, async () =>
+      start(current, initialOptions),
+    );
     return await turn.completion;
   } catch (error) {
     if (session) await dispose(session, message(error));
@@ -412,10 +433,18 @@ export async function sendOpenCodeMessage(
       }
       return { mode: "steered" };
     }
-    const turn = start(session, { ...options, signal: undefined });
+    const turn = start(session, options);
+    const abort = () => {
+      if (session.active === turn)
+        void dispose(session, "OpenCode turn cancelled");
+    };
+    options.signal?.addEventListener("abort", abort, { once: true });
+    if (options.signal?.aborted) abort();
     return {
       mode: "new_turn",
-      completion: turn.completion,
+      completion: turn.completion.finally(() =>
+        options.signal?.removeEventListener("abort", abort),
+      ),
       interrupt: async () => {
         if (session.active === turn)
           await dispose(session, "OpenCode turn cancelled");

@@ -20,8 +20,6 @@ export function validateMcpEventArguments(
     typeof schema.$schema === "string" && schema.$schema.includes("draft-07")
       ? draft7
       : draft2020;
-  // Use a per-descriptor validator. Servers may reuse a schema ID with
-  // different content, and compilation must never fetch remote references.
   try {
     const validate = validator.compile(schema);
     if (!validate(args)) {

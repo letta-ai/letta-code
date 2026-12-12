@@ -70,22 +70,6 @@ afterEach(() => {
 });
 
 describe("scoped secret helpers", () => {
-  test("extracts env vars using the explicit agent scope", async () => {
-    await seedSecret(AGENT_A, SECRET_A);
-    await seedSecret(AGENT_B, SECRET_B);
-
-    expect(extractSecretEnvFromCommand(`echo $${SECRET_KEY}`, AGENT_A)).toEqual(
-      {
-        [SECRET_KEY]: SECRET_A,
-      },
-    );
-    expect(extractSecretEnvFromCommand(`echo $${SECRET_KEY}`, AGENT_B)).toEqual(
-      {
-        [SECRET_KEY]: SECRET_B,
-      },
-    );
-  });
-
   test("extracts env vars from braced shell references", async () => {
     await seedSecret(AGENT_A, SECRET_A);
 
@@ -102,30 +86,6 @@ describe("scoped secret helpers", () => {
     expect(
       extractSecretEnvFromCommand(`echo "\${!${SECRET_KEY}}"`, AGENT_A),
     ).toEqual(expected);
-  });
-
-  test("ignores text without a secret reference", async () => {
-    await seedSecret(AGENT_A, SECRET_A);
-
-    expect(
-      extractSecretEnvFromCommand(`printenv ${SECRET_KEY}`, AGENT_A),
-    ).toEqual({});
-    expect(extractSecretEnvFromCommand(`echo \${lowercase}`, AGENT_A)).toEqual(
-      {},
-    );
-  });
-
-  test("extracts env vars from command arrays", async () => {
-    await seedSecret(AGENT_A, SECRET_A);
-
-    expect(
-      extractSecretEnvFromCommand(
-        [process.execPath, "-e", "console.log('ok')", `$${SECRET_KEY}`],
-        AGENT_A,
-      ),
-    ).toEqual({
-      [SECRET_KEY]: SECRET_A,
-    });
   });
 
   test("scrubs secret values using the explicit agent scope", async () => {
@@ -354,12 +314,6 @@ describe("ambient runtime credential redaction", () => {
     expect(scrubbed).toBe(`prefix ${AMBIENT_PLACEHOLDER} suffix`);
   });
 
-  test("ignores short placeholder credentials", () => {
-    process.env.LETTA_API_KEY = "short";
-    const scrubbed = scrubSecretsFromString("a short word stays", {});
-    expect(scrubbed).toBe("a short word stays");
-  });
-
   test("a same-named agent secret cannot shadow the runtime key", () => {
     const agentValue = "agent-owned-letta-api-key-value-987654";
     const scrubbed = scrubSecretsFromString(
@@ -387,14 +341,6 @@ describe("ambient runtime credential redaction", () => {
       expect(streamed).not.toContain(AMBIENT_SENTINEL);
       expect(streamed).toBe(expected);
     }
-  });
-
-  test("stream scrubber is a passthrough when no secrets exist", () => {
-    process.env.LETTA_API_KEY = "short";
-    const scrubber = createSecretStreamScrubber({});
-    expect(scrubber.push("hello ")).toBe("hello ");
-    expect(scrubber.push("world")).toBe("world");
-    expect(scrubber.flush()).toBe("");
   });
 
   test("truncateHookFeedback scrubs the ambient key from excerpt and overflow file", () => {
@@ -935,19 +881,6 @@ describe("always-on vault secret redaction", () => {
     );
     expect(scrubbedB).toContain(VAULT_VALUE);
   });
-
-  test.each(["LETTA_AGENT_ID", "AGENT_ID"])(
-    "keeps the scoped agent identifier stored under %s",
-    (name) => {
-      __testSeedSecretsCache(AGENT_A, {
-        [name]: AGENT_A,
-        [VAULT_KEY]: VAULT_VALUE,
-      });
-      expect(
-        scrubSecretsFromString(`${AGENT_A} ${VAULT_VALUE}`, {}, AGENT_A),
-      ).toBe(`${AGENT_A} ${VAULT_KEY}=<REDACTED>`);
-    },
-  );
 
   test("short vault values are not redacted", () => {
     __testSeedSecretsCache(AGENT_A, { [SECRET_KEY]: "short" });

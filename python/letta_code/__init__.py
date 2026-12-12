@@ -1,4 +1,3 @@
-"""Launcher for the bundled Letta Code CLI (not a Python API client)."""
 
 import os
 import subprocess
@@ -9,7 +8,7 @@ from pathlib import Path
 def main():
     payload = Path(__file__).resolve().parent / "_payload"
     node = payload / "bin" / ("node.exe" if os.name == "nt" else "node")
-    cli = payload / "app" / "letta.js"
+    cli = payload / "app" / "dist" / "letta.js"
     if not node.is_file() or not cli.is_file():
         raise SystemExit(
             "Incomplete Letta Code installation. Reinstall the letta wheel."

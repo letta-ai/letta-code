@@ -48,7 +48,7 @@ test("a different agent cannot resume or enqueue a turn on an owned Antigravity 
 });
 
 const fixture = `#!/usr/bin/env node
-const sessionId = require("node:crypto").randomUUID();
+let sessionId = require("node:crypto").randomUUID();
 const fs = require("node:fs");
 const lines = require("node:readline").createInterface({input: process.stdin});
 const send = (message) => console.log(JSON.stringify({jsonrpc: "2.0", ...message}));
@@ -57,6 +57,24 @@ const update = (text) => send({method: "session/update", params: {sessionId, upd
   sessionUpdate: "agent_message_chunk", content: {type: "text", text}
 }}});
 let active;
+const modelConfig = JSON.parse(process.env.TEST_AGY_MODEL_CONFIG ?? "null");
+const legacyModels = JSON.parse(process.env.TEST_AGY_LEGACY_MODELS ?? "null");
+const configModelIds = modelConfig?.options
+  .flatMap((option) => option.options ?? [option])
+  .map((option) => option.value);
+const legacyModelIds = legacyModels?.map((option) => option.modelId);
+let model = modelConfig?.currentValue;
+const setModel = (id, method, value, offeredModels) => {
+  if (value === model) {
+    send({id, error: {code: -32602, message: "Model is already selected"}});
+  } else if (offeredModels && !offeredModels.includes(value)) {
+    send({id, error: {code: -32602, message: "Unknown model ID: " + value}});
+  } else {
+    model = value;
+    fs.writeFileSync("model-method", method);
+    result(id);
+  }
+};
 lines.on("line", (line) => {
   const {id, method, params, result: response} = JSON.parse(line);
   switch (method) {
@@ -76,15 +94,33 @@ lines.on("line", (line) => {
       result(id, {agentInfo: {version: process.env.TEST_AGY_VERSION}, agentCapabilities: {sessionCapabilities: {close: {}}}});
       break;
     case "authenticate": result(id); break;
-    case "session/new":
-      result(id, {sessionId, configOptions: [{id: "thought_level", category: "thought_level", type: "select"}]});
+    case "session/load":
+      sessionId = params.sessionId;
+    case "session/new": {
+      const configOptions = [{id: "thought_level", category: "thought_level", type: "select"}];
+      if (modelConfig) configOptions.push(modelConfig);
+      result(id, {sessionId, configOptions, models: legacyModels && {availableModels: legacyModels}});
       break;
+    }
     case "session/set_config_option":
+      if (modelConfig && params.configId === modelConfig.id && params.sessionId === sessionId) {
+        setModel(id, method, params.value, configModelIds);
+        break;
+      }
       send({id, error: {code: -32602, message: "Thinking level " + params.value + " is not offered"}});
       break;
+    case "session/set_model":
+      setModel(id, method, params.modelId, legacyModelIds);
+      break;
     case "session/prompt": {
-      const prompt = params.prompt[0].text;
-      if (prompt === "steer") {
+      const text = params.prompt[0].text;
+      fs.appendFileSync("prompts", JSON.stringify(text) + "\\n");
+      const reminder = "\\n\\n<system-reminder>Session ID: " + sessionId + "</system-reminder>";
+      const prompt = text.endsWith(reminder) ? text.slice(0, -reminder.length) : text;
+      if (prompt === "report model") {
+        update(model);
+        result(id, {stopReason: "end_turn"});
+      } else if (prompt === "steer") {
         if (active && process.env.TEST_AGY_VERSION === "1.5.14") {
           send({id, error: {code: -32603, message: "The running prompt is waiting for a permission or question answer"}});
           result(active, {stopReason: "end_turn"});
@@ -169,32 +205,6 @@ test.skipIf(process.platform === "win32")(
     }),
 );
 
-test.skipIf(process.platform === "win32")(
-  "returns Antigravity's effort rejection before announcing the session",
-  async () =>
-    withFakeAgy(async (cwd, env) => {
-      let started = false;
-      const result = await runAntigravityTurn(
-        {
-          cwd,
-          parentAgentId: "owner",
-          prompt: "hold",
-          reasoningEffort: "bogus-effort",
-          onStarted: () => {
-            started = true;
-          },
-        },
-        env,
-        {},
-      );
-      expect(result).toMatchObject({
-        success: false,
-        error: "Thinking level bogus-effort is not offered",
-      });
-      expect(started).toBe(false);
-    }),
-);
-
 for (const version of ["1.5.15", "1.5.14", "1.4.9"]) {
   test.skipIf(process.platform === "win32")(
     `serializes prompts according to ACP steering support in ${version}`,
@@ -226,6 +236,16 @@ for (const version of ["1.5.15", "1.5.14", "1.4.9"]) {
         expect(result.success, result.error).toBe(true);
         const queued = version === "1.4.9";
         expect(receipts).toEqual([{ mode: "steered", queued }]);
+        const prompts = (await readFile(join(cwd, "prompts"), "utf8"))
+          .trim()
+          .split("\n")
+          .map((line) => JSON.parse(line));
+        expect(prompts[0]).toBe(
+          `hold\n\n<system-reminder>Session ID: ${result.runtimeSessionId}</system-reminder>`,
+        );
+        expect(prompts.slice(1)).toEqual(
+          version === "1.5.14" ? ["steer", "steer"] : ["steer"],
+        );
         expect(result.report).toBe(
           version === "1.5.15"
             ? "steered before completion"
@@ -277,3 +297,158 @@ test.skipIf(process.platform === "win32")(
       );
     }),
 );
+
+for (const {
+  label,
+  currentValue,
+  grouped,
+  explicitModel,
+  resume,
+  verifyColdResume,
+  expectedModel,
+} of [
+  {
+    label: "selects the first model and restores it on a cold resume",
+    verifyColdResume: true,
+    currentValue: "gemini-3.1-pro",
+    expectedModel: "gemini-4-neon",
+  },
+  {
+    label: "keeps the first model when it is already selected",
+    currentValue: "gemini-4-neon",
+    expectedModel: "gemini-4-neon",
+  },
+  {
+    label: "selects the first non-empty model from grouped options",
+    currentValue: "gemini-3.1-pro",
+    grouped: true,
+    expectedModel: "gemini-4-neon",
+  },
+  {
+    label: "honors an explicit model",
+    currentValue: "gemini-3.1-pro",
+    explicitModel: "gemini-4-carbon",
+    expectedModel: "gemini-4-carbon",
+  },
+  {
+    label: "preserves the model of a resumed session without a saved model",
+    currentValue: "gemini-3.1-pro",
+    resume: true,
+    expectedModel: "gemini-3.1-pro",
+  },
+]) {
+  test.skipIf(process.platform === "win32")(label, async () =>
+    withFakeAgy(async (cwd, env) => {
+      const models = [
+        { value: "" },
+        { value: "gemini-4-neon" },
+        { value: "gemini-4-carbon" },
+        { value: "gemini-3.1-pro" },
+      ];
+      env.TEST_AGY_MODEL_CONFIG = JSON.stringify({
+        id: "model",
+        category: "model",
+        type: "select",
+        currentValue,
+        options: grouped ? [{ options: models }] : models.slice(1),
+      });
+      const resumeSessionId = resume ? randomUUID() : undefined;
+      if (resumeSessionId)
+        persistNativeSessionOwner("antigravity", resumeSessionId, {
+          agentId: "owner",
+          conversationId: "conversation",
+        });
+      const options = { cwd, parentAgentId: "owner", prompt: "report model" };
+      const result = await runAntigravityTurn(
+        { ...options, model: explicitModel, resumeSessionId },
+        env,
+        {},
+      );
+      expect(result.success, result.error).toBe(true);
+      expect(result.report).toBe(expectedModel);
+      if (verifyColdResume) {
+        expect(result.runtimeSessionId).toBeDefined();
+        const resumed = await runAntigravityTurn(
+          { ...options, resumeSessionId: result.runtimeSessionId },
+          env,
+          {},
+        );
+        expect(resumed.success, resumed.error).toBe(true);
+        expect(resumed.report).toBe(expectedModel);
+      }
+    }),
+  );
+}
+
+test.skipIf(process.platform === "win32")(
+  "selects an explicit grouped model through config options when legacy models also list it",
+  async () =>
+    withFakeAgy(async (cwd, env) => {
+      const model = "gemini-2.5-pro";
+      env.TEST_AGY_MODEL_CONFIG = JSON.stringify({
+        id: "model",
+        category: "model",
+        type: "select",
+        currentValue: "gemini-2.5-flash",
+        options: [{ options: [{ value: model }] }],
+      });
+      env.TEST_AGY_LEGACY_MODELS = JSON.stringify([{ modelId: model }]);
+      const result = await runAntigravityTurn(
+        { cwd, parentAgentId: "owner", prompt: "report model", model },
+        env,
+        {},
+      );
+      expect(result.success, result.error).toBe(true);
+      expect(result.report).toBe(model);
+      expect(await readFile(join(cwd, "model-method"), "utf8")).toBe(
+        "session/set_config_option",
+      );
+    }),
+);
+
+for (const { authMethod, apiKey, modelOptions } of [
+  {
+    authMethod: "gemini-api-key",
+    apiKey: "test-api-key",
+    modelOptions: [
+      { options: [{ value: "" }, { value: "gemini-2.5-flash" }] },
+      { options: [{ value: "gemini-2.5-pro" }] },
+    ],
+  },
+  {
+    authMethod: "oauth-personal",
+    apiKey: undefined,
+    modelOptions: [{ value: "gemini-2.5-flash" }, { value: "gemini-2.5-pro" }],
+  },
+]) {
+  test.skipIf(process.platform === "win32")(
+    `reports the models ACP offers when it rejects an explicit model under ${authMethod}`,
+    async () =>
+      withFakeAgy(async (cwd, env) => {
+        env.TEST_AGY_MODEL_CONFIG = JSON.stringify({
+          id: "model",
+          category: "model",
+          type: "select",
+          currentValue: "gemini-2.5-flash",
+          options: modelOptions,
+        });
+        env.TEST_AGY_LEGACY_MODELS = JSON.stringify([
+          { modelId: "gemini-2.5-flash-lite" },
+        ]);
+        const result = await runAntigravityTurn(
+          {
+            cwd,
+            parentAgentId: "owner",
+            prompt: "report model",
+            model: "unavailable-model",
+          },
+          apiKey ? { ...env, GEMINI_API_KEY: apiKey } : env,
+          {},
+        );
+        expect(result.success).toBe(false);
+        expect(result.error).toBe(
+          `Antigravity rejected model "unavailable-model" (auth: ${authMethod}; available models: gemini-2.5-flash, gemini-2.5-pro): Unknown model ID: unavailable-model`,
+        );
+      }),
+  );
+}

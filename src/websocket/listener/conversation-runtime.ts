@@ -372,6 +372,7 @@ export function restoreDurableQueuedInputs(
         );
     const incoming = {
       ...payload.incoming,
+      ...(disposition === "started" ? { noCoalesce: true } : {}),
       connectionId: replayOwner?.id,
       durableInputIdentities: [payload.identity],
     };

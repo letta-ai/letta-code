@@ -1,10 +1,3 @@
-"""Build a self-contained letta wheel on its target OS/CPU.
-
-Prerequisites: locked `bun install --frozen-lockfile`, Bun, npm, Python 3.9+,
-C/C++ toolchain (node-pty). Run from any directory; artifacts go to python/dist.
-Linux release builds MUST run in the manylinux_2_28 CI image, not a newer host.
-No upload/publish is performed by this script.
-"""
 
 import hashlib
 import importlib.util

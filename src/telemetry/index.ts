@@ -31,8 +31,17 @@ export type TelemetryBackend =
   | "self_hosted_api"
   | "unknown";
 
+function formatFlagNames(args: string[]): string {
+  const terminatorIndex = args.indexOf("--");
+  return (terminatorIndex === -1 ? args : args.slice(0, terminatorIndex))
+    .filter((arg) => arg.startsWith("-"))
+    .map((arg) => arg.split("=")[0])
+    .join(" ");
+}
+
 export interface TelemetryInitOptions {
   handleSigint?: boolean;
+  startupCommand?: string;
 }
 export interface TelemetryEvent {
   type:
@@ -398,7 +407,7 @@ class TelemetryManager {
 
     this.deviceId = settingsManager.getOrCreateDeviceId();
 
-    this.trackSessionStart();
+    this.trackSessionStart(options.startupCommand);
 
     this.fetchServerVersion().catch(() => {});
 
@@ -565,7 +574,7 @@ class TelemetryManager {
     return this.toolCallCount;
   }
 
-  trackSessionStart() {
+  trackSessionStart(startupCommand?: string) {
     const args = process.argv.slice(2);
     const agentFlagIndex = args.findIndex(
       (arg) => arg === "--agent" || arg === "-a",
@@ -578,7 +587,7 @@ class TelemetryManager {
     }
 
     const data: SessionStartData = {
-      startup_command: args.join(" "),
+      startup_command: startupCommand ?? formatFlagNames(args),
       version: getVersion(),
       platform: process.platform,
       node_version: process.version,

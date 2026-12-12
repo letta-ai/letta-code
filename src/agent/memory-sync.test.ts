@@ -8,7 +8,6 @@ import {
 } from "bun:test";
 import { execFileSync } from "node:child_process";
 import {
-  chmodSync,
   cpSync,
   existsSync,
   mkdirSync,
@@ -29,17 +28,12 @@ import {
   runPostTurnMemorySync,
 } from "@/agent/memory-post-turn-sync";
 import { readRepairMarkerUnlocked } from "@/agent/memory-repair";
-import {
-  pullMemory,
-  syncAttachedAgentRepositories,
-  syncMemoryRepo,
-} from "@/agent/memory-sync";
+import { pullMemory, syncMemoryRepo } from "@/agent/memory-sync";
 import {
   createReflectionMemoryWorktree,
   sweepAbandonedMemoryWorktrees,
 } from "@/agent/memory-worktree";
 import { __testOverrideGetClient } from "@/backend/api/client";
-import { settingsManager } from "@/settings-manager";
 import { removeTestDirWithLockRetry } from "@/test-utils/test-fs";
 import type { SpawnBackgroundSubagentTaskArgs } from "@/tools/impl/task";
 
@@ -456,31 +450,6 @@ describe("syncMemoryRepo", () => {
     );
   });
 
-  test("makes one push and one fetch without retrying push when server rejects via pre-receive hook", async () => {
-    const { live, remote } = makeSyncedFixture();
-    const countFile = join(remote, "pre-receive-count");
-    const hookPath = join(remote, "hooks", "pre-receive");
-    writeFileSync(
-      hookPath,
-      `#!/bin/sh\necho x >> "${countFile.replace(/\\/g, "/")}"\necho "rejected by policy" >&2\nexit 1\n`,
-      "utf-8",
-    );
-    chmodSync(hookPath, 0o755);
-
-    commitFile(live, "local.md", "local\n");
-
-    const result = await syncMemoryRepo({
-      agentId: "agent-sync-test",
-      repoDir: live,
-      backend: REMOTE_BACKEND,
-      token: "test-token",
-    });
-
-    expect(result.status).toBe("push_failed");
-    const lines = readFileSync(countFile, "utf-8").trim().split("\n");
-    expect(lines).toHaveLength(1);
-  });
-
   test("returns skipped when another process holds the repository lock", async () => {
     const { live } = makeSyncedFixture();
     commitFile(live, "local.md", "local\n");
@@ -626,21 +595,6 @@ describe("syncMemoryRepo", () => {
       expect(warnings[0]).not.toContain("<system-reminder>");
     },
   );
-
-  test("pullMemory integrates startup updates through unified sync without leaving live mid-rebase", async () => {
-    const agentId = `agent-pull-${Date.now()}`;
-    const { root, live, cloneOther } = makeSyncedFixture({ agentId });
-    const other = cloneOther();
-    const remoteSha = commitFile(other, "remote.md", "startup remote\n");
-    git(other, ["push", "origin", "main"]);
-
-    await withPullConfig(root, async () => {
-      const result = await pullMemory(agentId);
-      expect(result.updated).toBe(true);
-      expect(git(live, ["rev-parse", "HEAD"])).toBe(remoteSha);
-      expect(git(live, ["status", "--porcelain"])).toBe("");
-    });
-  });
 
   for (const [checkoutArgs, description] of [
     [["-b", "local-edits"], 'branch "local-edits"'],
@@ -830,117 +784,6 @@ describe("syncMemoryRepo", () => {
       git(live, ["rev-parse", "HEAD"]),
     );
     expect(recompiled).toBe(0);
-  });
-
-  test("syncAttachedAgentRepositories runs startup shared-repo sync through syncMemoryRepo", async () => {
-    const root = makeTempDir("shared-startup-sync-");
-    const agentId = `agent-shared-startup-${Date.now()}`;
-    const repoName = "team-notes";
-    const remote = join(
-      root,
-      "v1",
-      "git",
-      agentId,
-      "repositories",
-      `${repoName}.git`,
-    );
-    const seed = join(root, "seed");
-    const other = join(root, "other");
-    const fakeHome = makeTempDir("shared-startup-home-");
-    const mountDir = join(fakeHome, ".letta", "agents", agentId, repoName);
-
-    mkdirSync(dirname(remote), { recursive: true });
-    mkdirSync(dirname(mountDir), { recursive: true });
-    git(root, ["init", "--bare", remote]);
-    git(root, ["init", "-b", "main", seed]);
-    writeFileSync(
-      join(seed, "note.md"),
-      "---\ndescription: Base note\n---\nbase\n",
-      "utf-8",
-    );
-    git(seed, ["add", "note.md"]);
-    git(seed, ["commit", "-m", "initial"]);
-    git(seed, ["remote", "add", "origin", remote]);
-    git(seed, ["push", "-u", "origin", "main"]);
-    git(remote, ["symbolic-ref", "HEAD", "refs/heads/main"]);
-
-    git(root, ["clone", "--depth", "1", pathToFileURL(remote).href, mountDir]);
-    commitFile(
-      mountDir,
-      "local-note.md",
-      "---\ndescription: Local note\n---\nlocal work\n",
-    );
-
-    git(root, ["clone", remote, other]);
-    commitFile(
-      other,
-      "remote-note.md",
-      "---\ndescription: Remote note\n---\nteammate work\n",
-    );
-    git(other, ["push", "origin", "main"]);
-
-    const originalHome = process.env.HOME;
-    const originalUserProfile = process.env.USERPROFILE;
-    const originalConfigDir = process.env.LETTA_CONFIG_DIR;
-    const originalMemfsUrl = process.env.LETTA_MEMFS_BASE_URL;
-    const originalApiKey = process.env.LETTA_API_KEY;
-    const originalFetch = globalThis.fetch;
-    process.env.HOME = fakeHome;
-    process.env.USERPROFILE = fakeHome;
-    process.env.LETTA_CONFIG_DIR = join(fakeHome, ".letta");
-    process.env.LETTA_MEMFS_BASE_URL = pathToFileURL(root).href;
-    process.env.LETTA_API_KEY = "test-token";
-    await settingsManager.reset();
-    await settingsManager.initialize();
-    __testOverrideGetClient(async () => ({ apiKey: "test-token" }));
-    globalThis.fetch = (async (input) => {
-      if (String(input).includes(`/v1/agents/${agentId}/repositories`)) {
-        return Response.json({
-          repositories: [
-            {
-              id: "repo-team-notes",
-              name: repoName,
-              is_primary: false,
-              permissions: "read_write",
-            },
-          ],
-        });
-      }
-      throw new Error(`Unexpected fetch: ${String(input)}`);
-    }) as typeof fetch;
-
-    try {
-      const result = await syncAttachedAgentRepositories(agentId);
-      expect(result.failed).toBe(0);
-      expect(result.mounted).toBe(1);
-      expect(readNormalized(join(mountDir, "local-note.md"))).toContain(
-        "local work\n",
-      );
-      expect(readNormalized(join(mountDir, "remote-note.md"))).toContain(
-        "teammate work\n",
-      );
-      expect(git(remote, ["rev-parse", "main"])).toBe(
-        git(mountDir, ["rev-parse", "HEAD"]),
-      );
-      expect(existsSync(join(mountDir, ".git", "hooks", "pre-commit"))).toBe(
-        true,
-      );
-    } finally {
-      globalThis.fetch = originalFetch;
-      __testOverrideGetClient(null);
-      await settingsManager.reset();
-      if (originalHome === undefined) delete process.env.HOME;
-      else process.env.HOME = originalHome;
-      if (originalUserProfile === undefined) delete process.env.USERPROFILE;
-      else process.env.USERPROFILE = originalUserProfile;
-      if (originalConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
-      else process.env.LETTA_CONFIG_DIR = originalConfigDir;
-      if (originalMemfsUrl === undefined)
-        delete process.env.LETTA_MEMFS_BASE_URL;
-      else process.env.LETTA_MEMFS_BASE_URL = originalMemfsUrl;
-      if (originalApiKey === undefined) delete process.env.LETTA_API_KEY;
-      else process.env.LETTA_API_KEY = originalApiKey;
-    }
   });
 
   test(

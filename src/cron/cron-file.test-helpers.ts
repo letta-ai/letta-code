@@ -17,7 +17,7 @@ import {
 import { dirname, join } from "node:path";
 import { isLocalAgentId } from "@/agent/agent-id";
 import { resolveGlobalStateDir } from "@/utils/settings-path";
-import { leaseRules, ownerMatches } from "./cron-lease";
+import { leaseRules } from "./cron-lease";
 import {
   type AddTaskInput,
   type AddTaskResult,
@@ -26,19 +26,14 @@ import {
   type CronSchedulerScope,
   type CronStateChangeResult,
   type CronTask,
-  collectTasks,
   editTask,
   emptyFile,
-  filterTasks,
   getCronFilePath,
   insertTask,
   NO_SCHEDULER_WARNING,
   normalizeCronFileData,
   pauseSchedule,
-  projectTaskQueued,
-  removeAgentTasks,
   removeTask,
-  resumeSchedule,
   type SchedulerOwner,
 } from "./cron-task-data";
 
@@ -280,10 +275,6 @@ function withOwnedLock<T>(
   }
 }
 
-export function withLock<T>(fn: () => T): T {
-  return withOwnedLock(() => fn());
-}
-
 function editCronFile<T>(edit: (draft: CronDraft) => T): T {
   return withOwnedLock((lock) => {
     const draft = { data: readCronFile(), changed: false };
@@ -311,13 +302,6 @@ export function addTask(input: AddTaskInput): AddTaskResult {
   });
 }
 
-export function listTasks(filters?: {
-  agent_id?: string;
-  conversation_id?: string;
-}): CronTask[] {
-  return filterTasks(readCronFile(), filters);
-}
-
 export function getTask(taskId: string): CronTask | null {
   const data = readCronFile();
   return data.tasks.find((t) => t.id === taskId) ?? null;
@@ -325,10 +309,6 @@ export function getTask(taskId: string): CronTask | null {
 
 export function deleteTask(taskId: string): boolean {
   return editCronFile((draft) => removeTask(draft, taskId));
-}
-
-export function deleteAllTasks(agentId: string): number {
-  return editCronFile((draft) => removeAgentTasks(draft, agentId));
 }
 
 function isLiveOwner(
@@ -347,11 +327,12 @@ function createSchedulerOwner(token: string): SchedulerOwner {
 }
 
 const leases = leaseRules(isLiveOwner);
-export function hasLiveSchedulerOwner(
+function hasLiveSchedulerOwner(
   ...args: Parameters<typeof leases.hasLiveSchedulerOwner>
 ): boolean {
   return leases.hasLiveSchedulerOwner(...args);
 }
+
 export function claimSchedulerLease(scope: CronSchedulerScope = "all"): string {
   return editCronFile((draft) =>
     leases.claim(
@@ -361,55 +342,6 @@ export function claimSchedulerLease(scope: CronSchedulerScope = "all"): string {
     ),
   );
 }
-export function verifySchedulerLease(
-  token: string,
-  scope: CronSchedulerScope = "all",
-): boolean {
-  const data = readCronFile();
-  const owner =
-    scope === "all" ? data.scheduler_owner : data.scheduler_owners[scope];
-  return ownerMatches(owner, token);
-}
-
-let failNextRefreshSchedulerLease = false;
-let throwNextRefreshSchedulerLease = false;
-
-export function __testFailNextRefreshSchedulerLease(fail = true): void {
-  failNextRefreshSchedulerLease = fail;
-}
-
-export function __testThrowNextRefreshSchedulerLease(shouldThrow = true): void {
-  throwNextRefreshSchedulerLease = shouldThrow;
-}
-
-export function refreshSchedulerLease(
-  token: string,
-  scope: CronSchedulerScope = "all",
-  knownTombstoneToken?: string,
-): boolean {
-  return editCronFile((draft) => {
-    if (throwNextRefreshSchedulerLease) {
-      throwNextRefreshSchedulerLease = false;
-      throw new Error("Failed to acquire crons.lock — timed out after 5s");
-    }
-    if (failNextRefreshSchedulerLease) {
-      failNextRefreshSchedulerLease = false;
-      return false;
-    }
-    return (
-      leases.refresh(draft, token, scope, knownTombstoneToken, () =>
-        createSchedulerOwner(token),
-      ) === true
-    );
-  });
-}
-
-export function releaseSchedulerLease(
-  token: string,
-  scope: CronSchedulerScope = "all",
-): void {
-  editCronFile((draft) => leases.release(draft, token, scope));
-}
 
 export function updateTask(
   taskId: string,
@@ -418,37 +350,8 @@ export function updateTask(
   return editCronFile((draft) => editTask(draft, taskId, updater));
 }
 
-export function recordTaskQueued(
-  taskId: string,
-  trigger: "automatic" | "manual",
-  queuedAt: Date,
-): CronTask | null {
-  return updateTask(taskId, (task) => {
-    projectTaskQueued(task, trigger, queuedAt);
-  });
-}
-
 export function pauseTask(taskId: string): CronStateChangeResult {
   return editCronFile((draft) => pauseSchedule(draft, taskId));
-}
-
-export function resumeTask(
-  taskId: string,
-  scheduledFor?: Date,
-  now = new Date(),
-): CronStateChangeResult {
-  return editCronFile((draft) =>
-    resumeSchedule(draft, taskId, scheduledFor, now),
-  );
-}
-
-export function garbageCollect(): number {
-  return editCronFile((draft) => collectTasks(draft));
-}
-
-export function getActiveTasks(): CronTask[] {
-  const data = readCronFile();
-  return data.tasks.filter((t) => t.status === "active");
 }
 
 export function getCronFileMtime(): number {

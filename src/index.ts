@@ -5,7 +5,6 @@ import { APIError } from "@letta-ai/letta-client/core/error";
 import type { AgentState } from "@letta-ai/letta-client/resources/agents/agents";
 import type { Message } from "@letta-ai/letta-client/resources/agents/messages";
 import { isStatelessSubagentTags } from "@/agent/agent-tags";
-import { getTerminalTelemetrySurface, telemetry } from "@/telemetry";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import {
   getResumeDataFromBackend,
@@ -29,6 +28,7 @@ import { resolvePersonalityId } from "./agent/personality-presets";
 import type { MemoryPromptMode } from "./agent/prompt-assets";
 import { prepareResumedAgentModel } from "./agent/resumed-agent-model";
 import { resolveSkillSourcesSelection } from "./agent/skill-sources";
+import { setStartupToolset } from "./agent-settings";
 import { initializeDesktopCredentials } from "./auth/desktop-credentials";
 import { LETTA_CLOUD_API_URL, refreshAccessToken } from "./auth/oauth";
 import {
@@ -61,6 +61,7 @@ import { listPinnedAgentsForCurrentUser } from "./cli/helpers/pinned-agent-listi
 import type { ApprovalRequest } from "./cli/helpers/stream";
 import { initTerminalTheme } from "./cli/helpers/terminal-theme";
 import { ProfileSelectionInline } from "./cli/profile-selection";
+import { maybeReexecHeadlessSandbox } from "./cli/sandbox-reexec";
 import {
   createStartupAgentPickerHandler,
   getStartupBackendLookupOrder,
@@ -71,8 +72,9 @@ import {
   validateConversationDefaultRequiresAgent,
   validatePrimaryStartupFlagConflicts,
 } from "./cli/startup-flag-validation";
-import { hideHeadlessPrompt, isHeadlessStartup } from "./cli/startup-mode";
+import { isHeadlessStartup } from "./cli/startup-mode";
 import * as startupReflection from "./cli/startup-reflection-settings";
+import { initTerminalTelemetry } from "./cli/startup-telemetry";
 import {
   runSubcommand,
   subcommandNeedsEarlyBackendMode,
@@ -116,11 +118,7 @@ function trackCliBoundaryError(
   error: unknown,
   context: string,
 ): void {
-  trackBoundaryError({
-    errorType,
-    error,
-    context,
-  });
+  trackBoundaryError({ errorType, error, context });
 }
 
 async function refreshStartupOAuthToken(
@@ -538,9 +536,9 @@ async function getLocalBackendStartupFallbackSession(
 
 async function main(): Promise<void> {
   markMilestone("CLI_START");
+  let rawCliArgs = await maybeReexecHeadlessSandbox(process.argv.slice(2));
   await initializeDesktopCredentials();
   startOrphanDetection();
-  let rawCliArgs = process.argv.slice(2);
   if (rawCliArgs[0] === "dream") {
     const { expandDreamCommand } = await import("./cli/subcommands/dream");
     rawCliArgs = expandDreamCommand(rawCliArgs);
@@ -654,7 +652,6 @@ async function main(): Promise<void> {
   const { checkAndAutoUpdate } = await import("@/updater/auto-update");
   const autoUpdatePromise = startStartupAutoUpdateCheck(checkAndAutoUpdate);
 
-  hideHeadlessPrompt(values, process.stdin.isTTY, positionals);
   const command = positionals[2];
 
   if (values.help) {
@@ -846,8 +843,7 @@ async function main(): Promise<void> {
   process.env.LETTA_RUNTIME_SESSION_SOURCE = isHeadless
     ? "headless"
     : "interactive-cli";
-  telemetry.setSurface(getTerminalTelemetrySurface(isHeadless));
-  telemetry.init({ handleSigint: !isHeadless });
+  initTerminalTelemetry(isHeadless);
 
   if (!isHeadless) {
     const { startDockerVersionCheck } = await import("@/startup-docker-check");
@@ -938,6 +934,8 @@ async function main(): Promise<void> {
       isHeadless,
       memfs: memfsFlag,
       memfsStartup: values["memfs-startup"],
+      sandbox: values.sandbox,
+      computer: values.computer ?? values.environment ?? values.env,
     });
   } catch (error) {
     console.error(
@@ -2093,15 +2091,14 @@ async function main(): Promise<void> {
           }
         }
 
-        const fdPath = await ensureFdPath();
-        setFileAutocompleteFdPath(fdPath);
-
+        setFileAutocompleteFdPath(await ensureFdPath());
         await secretsInitPromise;
 
         if (shouldPersistSessionState()) {
           settingsManager.persistSession(agent.id, conversationIdToUse);
         }
 
+        setStartupToolset(agent.id, conversationIdToUse, toolset);
         setAgentId(agent.id);
         setAgentState(agent);
         setConversationId(conversationIdToUse);

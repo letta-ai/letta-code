@@ -632,7 +632,7 @@ async function startExecSession(args: ExecCommandArgs): Promise<ExecSession> {
   const spawnEnv = sandboxed.env;
 
   args.signal?.throwIfAborted();
-  assertBackgroundProcessCapacity();
+  assertBackgroundProcessCapacity(args.parentScope);
   const outputFile = createBackgroundOutputFile(`exec_${id}`);
   const session: ExecSession = {
     id,
@@ -772,6 +772,7 @@ export async function write_stdin(
     throw new Error(`Unknown process id ${sessionId}`);
   }
 
+  throwIfAborted(args.signal);
   const chars = args.chars ?? "";
   if (chars && !session.tty) {
     if (chars === INTERRUPT) {

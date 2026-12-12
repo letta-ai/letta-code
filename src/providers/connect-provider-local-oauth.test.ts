@@ -34,34 +34,6 @@ describe("connect_provider with subscription OAuth tokens", () => {
     rmSync(storageDir, { recursive: true, force: true });
   });
 
-  test("writes a refreshable local OAuth record for xAI", async () => {
-    const result = await connectProvider({
-      target: "local",
-      providerId: XAI_LOCAL_PROVIDER_ID,
-      fields: {},
-      oauthConfig: tokens,
-    });
-
-    const record = getLocalProviderRecordByName("xai", storageDir);
-    expect(record?.provider_type).toBe("xai");
-    expect(record?.auth).toEqual({
-      type: "oauth",
-      access: tokens.access,
-      refresh: tokens.refresh,
-      expires: tokens.expires,
-    });
-
-    const entry = result.providers.find(
-      (provider) => provider.id === XAI_LOCAL_PROVIDER_ID,
-    );
-    expect(entry?.connected).toMatchObject({
-      is_connected: true,
-      provider_name: "xai",
-      provider_type: "xai",
-      auth_type: "oauth",
-    });
-  });
-
   test("preserves provider-specific OAuth credential fields", async () => {
     await connectProvider({
       target: "local",

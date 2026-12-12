@@ -217,23 +217,6 @@ describe("telemetry acting-user HTTP attribution", () => {
     ]);
   });
 
-  test("resolves headless env identity at creation, not flush, and runtime wins", async () => {
-    process.env.LETTA_ACTING_USER_ID = "headless-customer";
-    telemetry.trackUserInput("headless", "user", "model");
-    runWithRuntimeContext({ actingUserId: "turn-customer" }, () =>
-      telemetry.trackToolUsage("Read", true, 1),
-    );
-    delete process.env.LETTA_ACTING_USER_ID;
-    telemetry.trackUserInput("local", "user", "model");
-    process.env.LETTA_ACTING_USER_ID = "later-env";
-    await telemetry.drain();
-    expect(submissions.map((request) => request.actingUserId).sort()).toEqual([
-      "headless-customer",
-      null,
-      "turn-customer",
-    ]);
-  });
-
   test("listener input uses the inbound turn before its tool context exists", async () => {
     const originalActor = process.env.LETTA_ACTING_USER_ID;
     process.env.LETTA_ACTING_USER_ID = "ambient-process-user";

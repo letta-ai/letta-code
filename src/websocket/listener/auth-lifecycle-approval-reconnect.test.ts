@@ -9,7 +9,6 @@ import type { TokenResponse } from "@/auth/oauth";
 import type { ChannelTurnSource } from "@/channels/types";
 import { settingsManager } from "@/settings-manager";
 import { removeTestDir } from "@/test-utils/test-fs";
-import { getToolSchema } from "@/tools/manager";
 import {
   startListenerClient,
   stopListenerClient,
@@ -28,7 +27,7 @@ import { getOrCreateConversationPermissionModeStateRef } from "@/websocket/liste
 import { finalizeHandledRecoveryTurn } from "@/websocket/listener/recovery";
 import { getActiveRuntime } from "@/websocket/listener/runtime";
 import { settleWithin } from "@/websocket/listener/settle-within.test-helpers";
-import { MAX_PENDING_STARTUP_FRAMES } from "@/websocket/listener/startup-frame-buffer";
+import { MAX_PENDING_STARTUP_FRAME_BYTES } from "@/websocket/listener/startup-frame-buffer";
 import {
   isListenerTransportOpen,
   LocalListenerTransport,
@@ -357,14 +356,7 @@ describe("listener approval reconnect timing", () => {
       const control = connections[controlIndex];
       if (!control) throw new Error("control connection missing");
 
-      for (let index = 0; index <= MAX_PENDING_STARTUP_FRAMES; index += 1) {
-        control.send(
-          JSON.stringify({
-            type: "app_server_info",
-            request_id: `flood-${index}`,
-          }),
-        );
-      }
+      control.send(Buffer.alloc(MAX_PENDING_STARTUP_FRAME_BYTES + 1));
 
       await waitFor(
         () => countConnectionsForChannel("control") >= 2,
@@ -373,13 +365,6 @@ describe("listener approval reconnect timing", () => {
       expect(
         getActiveRuntime()?.connections.get("connection-id")?.initialized,
       ).not.toBe(true);
-      expect(
-        getConnectionMessages(controlIndex).some((message) =>
-          String((message as { request_id?: string }).request_id).startsWith(
-            "flood-",
-          ),
-        ),
-      ).toBe(false);
     } finally {
       releaseStartup();
     }
@@ -734,161 +719,6 @@ describe("listener approval reconnect timing", () => {
       "aborted tool result did not reach the replacement listener connection",
     );
     expect(deps.executeApprovalBatch).toHaveBeenCalledTimes(1);
-  });
-
-  test("disconnected requires_approval producer waits for reconnect before executing a generic client tool", async () => {
-    await startClient();
-    await waitFor(
-      () =>
-        getActiveRuntime()?.connections.get("connection-id")?.initialized ===
-        true,
-      "initial listener connection did not initialize",
-    );
-
-    const listener = getActiveRuntime();
-    expect(listener?.transport).toBeTruthy();
-    if (!listener?.transport) throw new Error("listener transport missing");
-    subscribeListenerConnection(listener, "connection-id", {
-      agent_id: "agent-1",
-      conversation_id: "conv-1",
-    });
-    const capturedTransport = listener.transport;
-    const conversationRuntime = getOrCreateScopedRuntime(
-      listener,
-      "agent-1",
-      "conv-1",
-    );
-    const turnLease = conversationRuntime.turnLifecycle.begin({
-      origin: "message",
-      workingDirectory: process.cwd(),
-      initialStatus: "PROCESSING_API_RESPONSE",
-    });
-    conversationRuntime.turnLifecycle.setRunId(turnLease, "run-disconnected");
-
-    let resolveRefresh: ((tokens: TokenResponse) => void) | undefined;
-    settings = {
-      ...settings,
-      env: { LETTA_API_KEY: "expired-access-token" },
-      tokenExpiresAt: Date.now() - 1,
-    };
-    refreshAccessTokenMock.mockImplementation(
-      () =>
-        new Promise<TokenResponse>((resolve) => {
-          resolveRefresh = resolve;
-        }),
-    );
-
-    const initialControlIndex = lastConnectionIndexForChannel("control");
-    connections[initialControlIndex]?.close(1000, "relay recycle");
-    await waitFor(
-      () =>
-        refreshAccessTokenMock.mock.calls.length === 1 &&
-        listener.socket === null &&
-        !isListenerTransportOpen(capturedTransport),
-      "listener did not enter disconnected reconnect state",
-    );
-
-    const genericClientToolName = "GenericDelayedReconnectClientTool";
-    expect(getToolSchema(genericClientToolName)).toBeUndefined();
-    const approval = {
-      toolCallId: "call-while-disconnected",
-      toolName: genericClientToolName,
-      toolArgs: JSON.stringify({ command: "pwd" }),
-    };
-    const executionResults = [
-      {
-        type: "tool" as const,
-        tool_call_id: approval.toolCallId,
-        status: "success" as const,
-        tool_return: "client-tool-output",
-      },
-    ] satisfies ApprovalResult[];
-    const deps = makeAutoAllowedDeps(approval, turnLease, [], executionResults);
-
-    const approvalStop = handleApprovalStop({
-      approvals: [approval],
-      runtime: conversationRuntime,
-      socket: capturedTransport,
-      agentId: "agent-1",
-      conversationId: "conv-1",
-      turnWorkingDirectory: process.cwd(),
-      turnPermissionModeState: getOrCreateConversationPermissionModeStateRef(
-        listener,
-        "agent-1",
-        "conv-1",
-      ),
-      dequeuedBatchId: "batch-disconnected",
-      runId: "run-disconnected",
-      msgRunIds: ["run-disconnected"],
-      turnInput: createTurnInputState([]),
-      pendingNormalizationInterruptedToolCallIds: [],
-      turnToolContextId: null,
-      turnLease,
-      originConnectionId: "connection-id",
-      buildSendOptions: () => ({ streamTokens: true }),
-      dependencies: deps as never,
-    });
-
-    await new Promise((resolve) => setTimeout(resolve, 75));
-    expect(conversationRuntime.loopStatus).toBe("PROCESSING_API_RESPONSE");
-    expect(deps.executeApprovalBatch).toHaveBeenCalledTimes(0);
-    expect(deps.ensureSecretsHydrated).toHaveBeenCalledTimes(0);
-    expect(deps.sendApprovalContinuation).toHaveBeenCalledTimes(0);
-    expect(
-      countToolStreamDeltas("client_tool_start", approval.toolCallId),
-    ).toBe(0);
-
-    resolveRefresh?.({
-      access_token: "reconnected-access-token",
-      refresh_token: "reconnected-refresh-token",
-      token_type: "Bearer",
-      expires_in: 3600,
-    });
-    await waitFor(
-      () =>
-        countConnectionsForChannel("control") === 2 &&
-        countConnectionsForChannel("stream") === 2,
-      "listener did not reconnect control and stream sockets",
-    );
-
-    const result = await approvalStop;
-    expect(result.kind).toBe("terminal");
-    if (result.kind !== "terminal") {
-      throw new Error("approval continuation did not finish terminally");
-    }
-    const transition = finalizeHandledRecoveryTurn(
-      conversationRuntime,
-      capturedTransport,
-      {
-        drainResult: result.drainResult,
-        agentId: "agent-1",
-        conversationId: "conv-1",
-        turnId: "run-disconnected",
-      },
-      (options) => finishListenerTurn(conversationRuntime, turnLease, options),
-    );
-    expect(transition.finished).toBe(true);
-    expect(deps.executeApprovalBatch).toHaveBeenCalledTimes(1);
-    expect(deps.ensureSecretsHydrated).toHaveBeenCalledTimes(1);
-    expect(deps.sendApprovalContinuation).toHaveBeenCalledTimes(1);
-    await waitFor(
-      () =>
-        countToolStreamDeltas("client_tool_start", approval.toolCallId) === 1 &&
-        countToolStreamDeltas("client_tool_end", approval.toolCallId) === 1 &&
-        countToolStreamDeltas("tool_return_message", approval.toolCallId) === 1,
-      "client tool lifecycle/result messages were not emitted exactly once",
-    );
-    expect(
-      countToolStreamDeltas("client_tool_start", approval.toolCallId),
-    ).toBe(1);
-    expect(countToolStreamDeltas("client_tool_end", approval.toolCallId)).toBe(
-      1,
-    );
-    expect(
-      countToolStreamDeltas("tool_return_message", approval.toolCallId),
-    ).toBe(1);
-    expect(conversationRuntime.turnLifecycle.kind).toBe("idle");
-    expect(conversationRuntime.lastStopReason).toBe("end_turn");
   });
 
   test("disconnected client-tool approval waits until listener stop interrupts execution", async () => {

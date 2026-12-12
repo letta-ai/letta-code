@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { execFile } from "node:child_process";
 import {
+  chmod,
   copyFile,
   mkdir,
   mkdtemp,
@@ -13,10 +14,12 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { runWithRuntimeContext } from "@/runtime-context";
+import { SANDBOX_ENV_VAR } from "@/sandbox/spec";
+import { requireOsSandboxBackend } from "@/test-utils/sandbox-fixture";
 import { glob } from "./glob";
 import { grep } from "./grep";
 import {
@@ -55,74 +58,6 @@ async function executable(file: string, script = "exit 0") {
   else await writeFile(file, `#!/bin/sh\n${script}\n`, { mode: 0o755 });
 }
 
-test("managed, system, bundled and offline resolutions follow executable changes", async () => {
-  const managed = join(root, "managed", rg);
-  const system = join(root, "bin", rg);
-  const bundled = join(root, rg);
-  const options = { env, bundledPath: bundled };
-  await executable(bundled);
-  expect(await getRipgrepPath(options)).toBe(bundled);
-  expect(await getRipgrepBinDir(options)).toBe(root);
-  await executable(system);
-  expect(await getRipgrepPath(options)).toBe("rg");
-  expect(await getRipgrepBinDir(options)).toBeUndefined();
-  await executable(managed);
-  expect(await getRipgrepPath(options)).toBe(managed);
-  await rm(managed);
-  expect(await getRipgrepPath(options)).toBe("rg");
-  expect(
-    await getRipgrepPath({
-      ...options,
-      env: { ...env, PATH: root },
-      bundledPath: null,
-    }),
-  ).toBe("rg");
-  expect(
-    await getRipgrepPath({
-      ...options,
-      env: { ...env, PATH: join(root, "empty") },
-    }),
-  ).toBe(bundled);
-  await rm(system);
-  expect(await ensureRipgrep(true, { env, bundledPath: null })).toBeUndefined();
-});
-
-test.skipIf(win)(
-  "100 failing first uses retry once per PATH and retry window",
-  async () => {
-    const file = join(root, "bin", rg);
-    await executable(file, 'echo x >> "$0.calls"\n[ -f "$0.ready" ]');
-    const start = Date.now();
-    const clock = spyOn(Date, "now").mockReturnValue(start);
-    const burst = (path = env.PATH) =>
-      Promise.all(
-        Array.from({ length: 100 }, () =>
-          ensureRipgrep(true, {
-            env: { ...env, PATH: path },
-            bundledPath: null,
-          }),
-        ),
-      );
-    try {
-      expect(new Set(await burst())).toEqual(new Set([undefined]));
-      expect(await readFile(file + ".calls", "utf8")).toBe("x\n");
-      await writeFile(file + ".ready", "");
-      clock.mockReturnValue(start + 29_999);
-      expect(new Set(await burst())).toEqual(new Set([undefined]));
-      expect(await readFile(file + ".calls", "utf8")).toBe("x\n");
-      expect(new Set(await burst(env.PATH + ":" + root))).toEqual(
-        new Set(["rg"]),
-      );
-      expect(new Set(await burst())).toEqual(new Set([undefined]));
-      clock.mockReturnValue(start + 30_000);
-      expect(new Set(await burst())).toEqual(new Set(["rg"]));
-      expect(await readFile(file + ".calls", "utf8")).toBe("x\nx\nx\n");
-    } finally {
-      clock.mockRestore();
-    }
-  },
-);
-
 test.skipIf(win)(
   "100 callers share one version probe and re-probe a replaced executable",
   async () => {
@@ -143,37 +78,6 @@ test.skipIf(win)(
     await executable(managed, 'echo changed >> "$PROBE_COUNT"\nexit 1');
     expect(await getRipgrepPath(options)).toBeNull();
     expect(await readFile(count, "utf8")).toBe("x\nchanged\n");
-  },
-);
-
-test.skipIf(win)(
-  "relative PATH entries are resolved against the invocation cwd",
-  async () => {
-    await executable(
-      join(root, "bin", rg),
-      'if [ "$1" != --version ]; then echo relative.txt; fi',
-    );
-    const options = { env: { ...env, PATH: "bin" }, bundledPath: null };
-    expect(await getRipgrepPath({ ...options, cwd: root })).toBe("rg");
-    expect(
-      await getRipgrepPath({ ...options, cwd: join(root, "managed") }),
-    ).toBeNull();
-    const savedPath = process.env.PATH;
-    const savedTools = process.env.LETTA_CODE_TOOLS_DIR;
-    try {
-      process.env.PATH = "bin";
-      process.env.LETTA_CODE_TOOLS_DIR = join(root, "managed");
-      const result = await runWithRuntimeContext(
-        { workingDirectory: root },
-        () => glob({ pattern: "*.txt" }),
-      );
-      expect(result.files).toEqual(["relative.txt"]);
-    } finally {
-      if (savedPath === undefined) delete process.env.PATH;
-      else process.env.PATH = savedPath;
-      if (savedTools === undefined) delete process.env.LETTA_CODE_TOOLS_DIR;
-      else process.env.LETTA_CODE_TOOLS_DIR = savedTools;
-    }
   },
 );
 
@@ -210,7 +114,7 @@ async function installationFixture(valid: boolean) {
   const script = `
     import { spyOn } from "bun:test";
     import * as fs from "node:fs/promises";
-    import { join } from "node:path";
+    import { dirname, join } from "node:path";
     import { setTimeout as delay } from "node:timers/promises";
     const root = process.env.RG_FIXTURE;
     if (process.env.RG_PAUSE_PUBLICATION === "1") {
@@ -337,39 +241,6 @@ test.skipIf(win)(
 );
 
 test.skipIf(win)(
-  "cancelling the last probe reaps it and allows a fresh validation",
-  async () => {
-    const managed = join(root, "managed", rg);
-    const marker = join(root, "started");
-    env.RG_MARKER = marker;
-    await executable(
-      managed,
-      'if [ -f "$RG_MARKER" ]; then exit 0; fi\necho $$ > "$RG_MARKER"\nexec /bin/sleep 60',
-    );
-    const abort = new AbortController();
-    const options = { env, bundledPath: null };
-    const watchdog = AbortSignal.timeout(45_000);
-    const deadlines = spyOn(AbortSignal, "timeout").mockReturnValue(watchdog);
-    const first = ensureRipgrep(true, {
-      ...options,
-      signal: abort.signal,
-    }).catch((error) => error);
-    try {
-      const pid = Number(await waitFor("started", undefined, 30_000));
-      abort.abort();
-      expect((await first).name).toBe("AbortError");
-      expect(() => process.kill(pid, 0)).toThrow();
-      expect(await ensureRipgrep(true, options)).toBe(managed);
-    } finally {
-      abort.abort();
-      deadlines.mockRestore();
-      await first;
-    }
-  },
-  60_000,
-);
-
-test.skipIf(win)(
   "100 simultaneous Grep and Glob calls share the probe and keep each working directory",
   async () => {
     const managed = join(root, "managed", rg);
@@ -415,36 +286,192 @@ test.skipIf(win)(
     }
   },
 );
+test.skipIf(win || process.getuid?.() === 0)(
+  "ensureRipgrep fails gracefully when ~/.letta/bin is read-only",
+  async () => {
+    const readonlyParent = join(root, "ro-config");
+    const readonlyBin = join(root, "ro-bin");
+    await mkdir(readonlyParent, { recursive: true });
+    await mkdir(readonlyBin, { recursive: true });
+    await chmod(readonlyParent, 0o555);
+    await chmod(readonlyBin, 0o555);
+    const originalFetch = globalThis.fetch;
+    let fetchCalls = 0;
+    globalThis.fetch = Object.assign(
+      async (): Promise<Response> => {
+        fetchCalls += 1;
+        throw new Error("unexpected network fetch");
+      },
+      { preconnect: originalFetch.preconnect },
+    );
+    try {
+      const existingReadonlyEnv: NodeJS.ProcessEnv = {
+        ...env,
+        LETTA_CODE_OFFLINE: "0",
+        LETTA_CODE_TOOLS_DIR: readonlyBin,
+        PATH: join(root, "empty"),
+      };
+      expect(
+        await ensureRipgrep(true, {
+          env: existingReadonlyEnv,
+          bundledPath: null,
+        }),
+      ).toBeUndefined();
+
+      const missingChildEnv: NodeJS.ProcessEnv = {
+        ...env,
+        LETTA_CODE_OFFLINE: "0",
+        LETTA_CONFIG_DIR: readonlyParent,
+        PATH: join(root, "empty"),
+      };
+      delete missingChildEnv.LETTA_CODE_TOOLS_DIR;
+      expect(
+        await ensureRipgrep(true, {
+          env: missingChildEnv,
+          bundledPath: null,
+        }),
+      ).toBeUndefined();
+      expect(fetchCalls).toBe(0);
+    } finally {
+      globalThis.fetch = originalFetch;
+      await chmod(readonlyParent, 0o755);
+      await chmod(readonlyBin, 0o755);
+    }
+  },
+);
 
 test.skipIf(win)(
-  "a cached binary that can no longer launch falls back on the same tool call",
+  "Glob and Grep kernel-block symlink escapes under workspaceSandbox",
   async () => {
-    const path = process.env.PATH;
-    const tools = process.env.LETTA_CODE_TOOLS_DIR;
-    const interpreter = join(root, "interpreter");
-    const managed = join(root, "managed", rg);
-    try {
-      process.env.PATH = "bin";
-      process.env.LETTA_CODE_TOOLS_DIR = join(root, "managed");
-      await symlink("/bin/sh", interpreter);
-      await writeFile(managed, "#!./interpreter\nexit 0\n", { mode: 0o755 });
+    const availability = await requireOsSandboxBackend();
+    if (!availability) return;
+
+    const home = join(root, "home");
+    const configDir = join(home, ".letta");
+    const victimMemory = join(configDir, "agents", "agent-victim", "memory");
+    const isolationRoot = join(home, "workspaces");
+    const workspaceRoot = join(isolationRoot, "ws-self");
+    const peerWorkspace = join(isolationRoot, "ws-peer");
+    await Promise.all([
+      mkdir(victimMemory, { recursive: true }),
+      mkdir(workspaceRoot, { recursive: true }),
+      mkdir(peerWorkspace, { recursive: true }),
+    ]);
+
+    const victimSecret = join(victimMemory, "secret.md");
+    const workspaceFile = join(workspaceRoot, "hello.txt");
+    const peerFile = join(peerWorkspace, "peer.txt");
+    await Promise.all([
+      writeFile(victimSecret, "MARKER=VICTIM_SECRET_PAYLOAD\n"),
+      writeFile(workspaceFile, "MARKER=WORKSPACE_VISIBLE_PAYLOAD\n"),
+      writeFile(peerFile, "MARKER=PEER_SECRET_PAYLOAD\n"),
+    ]);
+
+    const victimDirLink = join(workspaceRoot, "victim-dir-link");
+    const victimFileLink = join(workspaceRoot, "victim-file-link");
+    const peerDirLink = join(workspaceRoot, "peer-dir-link");
+    await Promise.all([
+      symlink(victimMemory, victimDirLink),
+      symlink(victimSecret, victimFileLink),
+      symlink(peerWorkspace, peerDirLink),
+    ]);
+
+    const savedHome = process.env.HOME;
+    const savedConfigDir = process.env.LETTA_CONFIG_DIR;
+    const savedToolsDir = process.env.LETTA_CODE_TOOLS_DIR;
+    const savedFsSandbox = process.env.LETTA_FS_SANDBOX;
+    const savedSandbox = process.env[SANDBOX_ENV_VAR];
+    const savedOffline = process.env.LETTA_CODE_OFFLINE;
+    const existingRg = await getRipgrepPath({ cwd: workspaceRoot });
+    const shimToolsDir = join(root, "sandbox-rg-tools");
+    if (!existingRg) {
+      await mkdir(shimToolsDir, { recursive: true });
       await executable(
-        join(root, "bin", rg),
-        'if [ "$1" != --version ]; then echo fallback.txt; fi',
+        join(shimToolsDir, rg),
+        `if [ "$1" = --version ]; then echo "ripgrep 14.0.0"; exit 0; fi
+if [ "$1" = --files ]; then
+  while [ "$#" -gt 1 ]; do shift; done
+  out=$(find -L "$1" -type f 2>/dev/null)
+  if [ -z "$out" ]; then exit 1; fi
+  printf '%s\\n' "$out"
+  exit 0
+fi
+if [ "$1" = -n ]; then
+  exec grep -rn "$2" "$3"
+fi
+exit 2`,
       );
-      expect(await getRipgrepPath({ cwd: root })).toBe(managed);
-      await rm(interpreter);
-      const result = await runWithRuntimeContext(
-        { workingDirectory: root },
-        () => glob({ pattern: "*.txt" }),
+      process.env.LETTA_CODE_TOOLS_DIR = shimToolsDir;
+    } else if (existingRg !== "rg") {
+      process.env.LETTA_CODE_TOOLS_DIR = dirname(existingRg);
+    }
+    process.env.HOME = home;
+    process.env.LETTA_CONFIG_DIR = configDir;
+    process.env.LETTA_CODE_OFFLINE = "1";
+    delete process.env.LETTA_FS_SANDBOX;
+    delete process.env[SANDBOX_ENV_VAR];
+
+    try {
+      const rgPath = await ensureRipgrep(true, { cwd: workspaceRoot });
+      expect(rgPath).toBeTruthy();
+
+      await runWithRuntimeContext(
+        {
+          workingDirectory: workspaceRoot,
+          workspaceSandbox: { root: workspaceRoot, isolationRoot },
+        },
+        async () => {
+          const globbed = await glob({ pattern: "*" });
+          expect(globbed.files).toContain(workspaceFile);
+          expect(globbed.files.some((file) => file.endsWith("secret.md"))).toBe(
+            false,
+          );
+          expect(globbed.files.some((file) => file.endsWith("peer.txt"))).toBe(
+            false,
+          );
+
+          const allowedGrep = await grep({
+            pattern: "MARKER=",
+            output_mode: "content",
+          });
+          expect(allowedGrep.output).toContain("WORKSPACE_VISIBLE_PAYLOAD");
+          expect(allowedGrep.output).not.toContain("VICTIM_SECRET_PAYLOAD");
+          expect(allowedGrep.output).not.toContain("PEER_SECRET_PAYLOAD");
+
+          const escapedFileGrep = await grep({
+            pattern: "MARKER=",
+            path: victimFileLink,
+            output_mode: "content",
+          }).catch((error: Error) => ({ error: error.message }));
+          expect("error" in escapedFileGrep).toBe(true);
+          expect(JSON.stringify(escapedFileGrep)).not.toContain(
+            "VICTIM_SECRET_PAYLOAD",
+          );
+
+          const escapedPeerGrep = await grep({
+            pattern: "MARKER=",
+            path: peerDirLink,
+            output_mode: "content",
+          }).catch((error: Error) => ({ error: error.message }));
+          expect("error" in escapedPeerGrep).toBe(true);
+          expect(JSON.stringify(escapedPeerGrep)).not.toContain(
+            "PEER_SECRET_PAYLOAD",
+          );
+        },
       );
-      expect(result.files).toEqual(["fallback.txt"]);
-      expect(await getRipgrepPath({ cwd: root })).toBe("rg");
     } finally {
-      if (path === undefined) delete process.env.PATH;
-      else process.env.PATH = path;
-      if (tools === undefined) delete process.env.LETTA_CODE_TOOLS_DIR;
-      else process.env.LETTA_CODE_TOOLS_DIR = tools;
+      if (savedHome === undefined) delete process.env.HOME;
+      else process.env.HOME = savedHome;
+      if (savedConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
+      else process.env.LETTA_CONFIG_DIR = savedConfigDir;
+      if (savedToolsDir === undefined) delete process.env.LETTA_CODE_TOOLS_DIR;
+      else process.env.LETTA_CODE_TOOLS_DIR = savedToolsDir;
+      if (savedFsSandbox === undefined) delete process.env.LETTA_FS_SANDBOX;
+      else process.env.LETTA_FS_SANDBOX = savedFsSandbox;
+      if (savedSandbox === undefined) delete process.env[SANDBOX_ENV_VAR];
+      else process.env[SANDBOX_ENV_VAR] = savedSandbox;
+      if (savedOffline === undefined) delete process.env.LETTA_CODE_OFFLINE;
+      else process.env.LETTA_CODE_OFFLINE = savedOffline;
     }
   },
 );

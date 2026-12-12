@@ -9,6 +9,7 @@ import {
   setCurrentAgentId,
   setCurrentAgentName,
 } from "@/agent/context";
+import { getActiveMemoryDirectory } from "@/agent/memory-runtime";
 import { loadPreloadedSkills } from "@/agent/preloaded-skills";
 import { INTERRUPT_RECOVERY_ALERT } from "@/agent/prompt-assets";
 import { lookupDetachedConversationParent } from "@/agent/subagents/ephemeral-subagent";
@@ -35,6 +36,7 @@ import {
   captureNotificationWait,
   recordRuntimeSubmittingConnection,
   resolveRuntimeToolContextOptions,
+  resolveRuntimeToolScope,
 } from "./external-tools";
 import { getInboundImageFailureModes } from "./image-policy";
 import { consumeInterruptQueue } from "./interrupts";
@@ -391,10 +393,37 @@ export async function prepareListenerTurn(params: {
   const environmentDeviceId = listenerOptions?.deviceId;
   if (msg.clientPreferences !== undefined)
     replaceClientPreferences(agentId, conversationId, msg.clientPreferences);
-  const toolRuntimeScope = {
-    agent_id: agentId,
-    conversation_id: conversationId,
-  };
+  let executionSettings = runtime.executionSettings;
+  if (
+    agentId === null &&
+    cachedConversation &&
+    executionSettings?.disable_memory_guard &&
+    executionSettings.memory_directory === undefined &&
+    getBackend().capabilities.localMemfs
+  ) {
+    const workerParent = Reflect.get(cachedConversation, "parent_agent_id");
+    if (
+      Reflect.get(cachedConversation, "is_subagent") === true &&
+      typeof workerParent === "string" &&
+      /^agent-local-[a-z0-9_-]+$/i.test(workerParent)
+    ) {
+      executionSettings = {
+        ...executionSettings,
+        memory_directory: getActiveMemoryDirectory(workerParent),
+      };
+    }
+  }
+  const parentAgentId =
+    agentId === null && executionSettings?.agent_role === "subagent"
+      ? await lookupDetachedConversationParent(conversationId, getBackend())
+      : undefined;
+  if (isInterrupted()) return { kind: "interrupted" };
+  const runtimeScope = { agent_id: agentId, conversation_id: conversationId };
+  const toolRuntimeScope = resolveRuntimeToolScope(
+    runtime.listener,
+    runtimeScope,
+    parentAgentId,
+  );
   if (connectionId) {
     recordRuntimeSubmittingConnection(
       runtime.listener,
@@ -402,12 +431,6 @@ export async function prepareListenerTurn(params: {
       connectionId,
     );
   }
-  const executionSettings = runtime.executionSettings;
-  const parentAgentId =
-    agentId === null && executionSettings?.agent_role === "subagent"
-      ? await lookupDetachedConversationParent(conversationId, getBackend())
-      : undefined;
-  if (isInterrupted()) return { kind: "interrupted" };
   if (parentAgentId) {
     linkSecretsVault(conversationId, parentAgentId);
     linkVariablesVault(conversationId, parentAgentId);
@@ -454,7 +477,7 @@ export async function prepareListenerTurn(params: {
     modAdapters,
     shouldEnqueueBackground: captureNotificationWait(
       runtime.listener,
-      toolRuntimeScope,
+      runtimeScope,
     ),
     modEvents: createListenerModEvents(modAdapters),
   });

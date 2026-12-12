@@ -10,7 +10,6 @@ import {
 import {
   CodexAppServerClient,
   type CodexAppServerTransport,
-  type JsonRpcMessage,
 } from "./codex-app-server-client";
 import {
   asRecord,
@@ -28,6 +27,8 @@ import {
   turnFailureMessage,
   turnReport,
 } from "./codex-app-server-payloads";
+import type { JsonRpcMessage } from "./codex-app-server-requests";
+import { spawnCodexTransport } from "./codex-app-server-transport";
 import {
   assertCodexReasoningEffort,
   isKnownCodexReasoningEffort,
@@ -51,6 +52,7 @@ import {
   type ExternalWorkerListeners,
   emitProgress,
 } from "./external-tool-call";
+import { withExternalWorkerSessionId } from "./external-worker-session-prompt";
 
 interface TurnOutcome {
   result: SubagentResult;
@@ -105,6 +107,7 @@ interface CodexSession {
 export interface CodexTurnOptions
   extends CodexTurnLifecycleOptions,
     Pick<ExternalWorkerListeners, "onToolResult" | "onReasoning"> {
+  imagePaths?: string[];
   prompt: string;
   cwd: string;
   skillRoots?: string[];
@@ -201,31 +204,6 @@ export async function listCodexModels(
   }
 }
 
-function spawnTransport(options: {
-  configArgs?: string[];
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-}): CodexAppServerTransport {
-  const controller = new AbortController();
-  const { process: child, completion } = spawnManagedWorkloadProcess(
-    "codex",
-    [...(options.configArgs ?? []), "app-server", "--stdio"],
-    {
-      ...options,
-      signal: controller.signal,
-    },
-  );
-  return {
-    stdin: child.stdin,
-    stdout: child.stdout,
-    stderr: child.stderr,
-    kill: () => controller.abort(),
-    exited: completion.then((exit) => ({
-      code: exit.exitCode,
-      signal: exit.exitSignal,
-    })),
-  };
-}
 function failSession(session: CodexSession, error: Error): void {
   clearIdleSessionCleanup(session);
   if (sessions.get(session.threadId) === session)
@@ -235,7 +213,7 @@ function failSession(session: CodexSession, error: Error): void {
   session.activeWaiter = undefined;
   if (session.stopRequested) session.execution?.stop();
   if (!waiter) {
-    session.execution?.fail(error);
+    if (session.execution?.lifecycle.waiting) session.execution.fail(error);
     return;
   }
   waiter.resolve({
@@ -371,11 +349,15 @@ function recordError(
   params: Record<string, unknown>,
 ): boolean {
   const turnId = readString(params, "turnId");
-  if (turnId !== session.activeTurnId || !session.activeWaiter) return false;
+  if (!turnId || turnId !== session.activeTurnId || !session.activeWaiter)
+    return false;
   const error = asRecord(params.error);
-  if (error && params.willRetry !== true) {
+  if (params.willRetry === false)
+    return settleTurn(session, {
+      turn: { id: turnId, status: "failed", error },
+    });
+  if (error && params.willRetry !== true)
     session.activeWaiter.errors.push(error);
-  }
   return true;
 }
 
@@ -423,6 +405,8 @@ function replayPendingNotifications(session: CodexSession): void {
       session.pendingNotifications.push(message);
     }
   }
+  if (session.activeWaiter && session.client.closeError)
+    failSession(session, session.client.closeError);
 }
 
 function clearIdleSessionCleanup(session: CodexSession): void {
@@ -476,6 +460,7 @@ async function createSession(
     ...(deps.env ?? process.env),
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
+    LETTA_SESSION_ID: options.resumeThreadId,
   });
   const cloudConfigArgs = deps.createTransport
     ? []
@@ -484,7 +469,7 @@ async function createSession(
         env,
         options.cwd,
       );
-  let transport = (deps.createTransport ?? spawnTransport)({
+  let transport = (deps.createTransport ?? spawnCodexTransport)({
     configArgs: cloudConfigArgs,
     cwd: options.cwd,
     env,
@@ -526,7 +511,7 @@ async function createSession(
         );
     if (trace) {
       client.dispose();
-      transport = spawnTransport({
+      transport = spawnCodexTransport({
         cwd: options.cwd,
         env,
         configArgs: [...cloudConfigArgs, ...trace.args],
@@ -624,7 +609,12 @@ interface TurnAttempt {
 
 type TurnListenerOptions = Pick<
   CodexTurnOptions,
-  "onToolCall" | "onText" | "onToolResult" | "onReasoning" | "reasoningEffort"
+  | "onToolCall"
+  | "onText"
+  | "onToolResult"
+  | "onReasoning"
+  | "reasoningEffort"
+  | "imagePaths"
 >;
 
 type TurnListeners = TurnListenerOptions & {
@@ -644,7 +634,7 @@ async function startTurnAttempt(
   clearIdleSessionCleanup(session);
   const response = await session.client.request("turn/start", {
     threadId: session.threadId,
-    input: textInput(prompt),
+    input: textInput(prompt, listeners.imagePaths),
     effort: listeners.reasoningEffort,
     cwd: session.cwd,
     approvalPolicy: "never",
@@ -833,10 +823,17 @@ export async function startCodexTurn(
   try {
     const created = await createSession(options, deps);
     session = created;
+    const initialOptions = options.resumeThreadId
+      ? options
+      : {
+          ...options,
+          prompt: withExternalWorkerSessionId(options.prompt, created.threadId),
+        };
     return await withSessionLock(
       created,
       async () =>
-        (await startExecutionTurn(created, options, options.signal)).handle,
+        (await startExecutionTurn(created, initialOptions, options.signal))
+          .handle,
     );
   } catch (error) {
     if (session) disposeSession(session);
@@ -904,7 +901,7 @@ export async function sendCodexMessage(
             await session.client.request("turn/steer", {
               threadId: session.threadId,
               expectedTurnId: activeTurnId,
-              input: textInput(options.prompt),
+              input: textInput(options.prompt, options.imagePaths),
             });
             if (session.activeWaiter?.turnId === activeTurnId) {
               session.activeWaiter.steered = true;

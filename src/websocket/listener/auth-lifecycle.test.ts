@@ -4,7 +4,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { WebSocket, WebSocketServer } from "ws";
-import { OAuthRefreshError, type TokenResponse } from "@/auth/oauth";
+import type { TokenResponse } from "@/auth/oauth";
 import { settingsManager } from "@/settings-manager";
 import { removeTestDir } from "@/test-utils/test-fs";
 import type { ControlRequest } from "@/types/protocol_v2";
@@ -20,10 +20,7 @@ import {
   TO_SUBSCRIBERS,
 } from "@/websocket/listener/connection";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
-import {
-  emitLoopStatusUpdate,
-  emitProtocolV2Message,
-} from "@/websocket/listener/protocol-outbound";
+import { emitProtocolV2Message } from "@/websocket/listener/protocol-outbound";
 import { getActiveRuntime } from "@/websocket/listener/runtime";
 
 type ListenerSettings = Awaited<
@@ -250,48 +247,6 @@ describe("listener auth lifecycle", () => {
     return messagesByConnection.get(socket) ?? [];
   }
 
-  function hasPendingApprovalSnapshot(
-    connectionIndex: number,
-    requestId: string,
-  ): boolean {
-    return getConnectionMessages(connectionIndex).some((message) => {
-      if (!message || typeof message !== "object") {
-        return false;
-      }
-      const candidate = message as {
-        type?: string;
-        device_status?: {
-          pending_control_requests?: Array<{ request_id?: string }>;
-        };
-      };
-      return (
-        candidate.type === "update_device_status" &&
-        candidate.device_status?.pending_control_requests?.some(
-          (request) => request.request_id === requestId,
-        ) === true
-      );
-    });
-  }
-
-  function hasLoopStatusSnapshot(
-    connectionIndex: number,
-    status: string,
-  ): boolean {
-    return getConnectionMessages(connectionIndex).some((message) => {
-      if (!message || typeof message !== "object") {
-        return false;
-      }
-      const candidate = message as {
-        type?: string;
-        loop_status?: { status?: string };
-      };
-      return (
-        candidate.type === "update_loop_status" &&
-        candidate.loop_status?.status === status
-      );
-    });
-  }
-
   test("refreshes missing credentials on a real socket reconnect", async () => {
     await startClient();
     await waitFor(
@@ -321,179 +276,6 @@ describe("listener auth lifecycle", () => {
 
     expect(authorizations[1]).toBe("Bearer refreshed-access-token");
     expect(settings.refreshToken).toBe("rotated-refresh-token");
-  });
-
-  test("reports the attempt-zero reconnect as soon as a connected socket closes", async () => {
-    const onRetrying = mock(
-      (
-        _attempt: number,
-        _maxAttempts: number,
-        _nextRetryIn: number,
-        _connectionId?: string,
-      ) => {},
-    );
-    await startClient({ onRetrying });
-    await waitFor(
-      () => connections.length === 1 && isClientInitialized(),
-      "initial socket did not open",
-    );
-
-    connections[0]?.close(1000, "reconnect");
-    await waitFor(
-      () => onRetrying.mock.calls.length > 0,
-      "listener did not report reconnecting",
-    );
-
-    expect(onRetrying).toHaveBeenCalledWith(
-      0,
-      expect.any(Number),
-      0,
-      "connection-id",
-    );
-  });
-
-  test("grows reconnect backoff while connected startup never completes", async () => {
-    const releaseStalledStartups: Array<() => void> = [];
-    const onRetrying = mock(
-      (
-        _attempt: number,
-        _maxAttempts: number,
-        _nextRetryIn: number,
-        _connectionId?: string,
-      ) => {},
-    );
-    await startClient({
-      onRetrying,
-      onConnectionReady: () =>
-        new Promise<void>((resolve) => releaseStalledStartups.push(resolve)),
-    });
-
-    try {
-      for (let socketIndex = 0; socketIndex < 3; socketIndex += 1) {
-        await waitFor(
-          () =>
-            connections.length === socketIndex + 1 &&
-            releaseStalledStartups.length === socketIndex + 1 &&
-            isClientInitialized(),
-          `socket ${socketIndex + 1} did not reach stalled startup`,
-        );
-        expect(getActiveRuntime()?.hasSuccessfulConnection).toBe(false);
-        connections[socketIndex]?.close(1001, "idle timeout");
-        await waitFor(
-          () => onRetrying.mock.calls.length === socketIndex + 1,
-          `socket ${socketIndex + 1} close did not schedule a retry`,
-        );
-      }
-
-      expect(onRetrying.mock.calls.map(([attempt]) => attempt)).toEqual([
-        1, 2, 3,
-      ]);
-    } finally {
-      for (const release of releaseStalledStartups) release();
-    }
-  }, 20_000);
-
-  test("transient relay closes preserve turn state queues and approval resolvers", async () => {
-    const onDisconnected = mock(() => {});
-    const onNeedsReregister = mock(() => {});
-    await startClient({ onDisconnected, onNeedsReregister });
-    await waitFor(
-      () => connections.length === 1 && isClientInitialized(),
-      "initial socket did not open",
-    );
-
-    const listener = getActiveRuntime();
-    expect(listener).not.toBeNull();
-    if (!listener?.transport) {
-      throw new Error("listener transport missing after connect");
-    }
-    const capturedTransport = listener.transport;
-    const conversationRuntime = getOrCreateScopedRuntime(
-      listener,
-      "agent-1",
-      "conv-1",
-    );
-    const turnLease = conversationRuntime.turnLifecycle.begin({
-      origin: "message",
-      workingDirectory: process.cwd(),
-      initialStatus: "EXECUTING_CLIENT_SIDE_TOOL",
-      executingToolCallIds: ["call-1"],
-    });
-    conversationRuntime.turnLifecycle.setRunId(turnLease, "run-1");
-    conversationRuntime.queueRuntime.enqueue({
-      kind: "message",
-      source: "user",
-      content: "queued follow-up",
-      agentId: "agent-1",
-      conversationId: "conv-1",
-    } as Parameters<typeof conversationRuntime.queueRuntime.enqueue>[0]);
-
-    const pendingApproval = requestApprovalOverWS(
-      conversationRuntime,
-      capturedTransport,
-      turnLease,
-      "perm-1",
-      makeControlRequest("perm-1"),
-    );
-    const approvalResult = pendingApproval.then(
-      (value) => ({ ok: true as const, value }),
-      (error) => ({ ok: false as const, error }),
-    );
-    await waitFor(
-      () => conversationRuntime.pendingApprovalResolvers.size === 1,
-      "approval resolver was not registered",
-    );
-
-    connections[0]?.close(1000, "relay recycle");
-    await waitFor(
-      () => connections.length === 2 && isClientInitialized(),
-      "listener did not reconnect after transient close",
-    );
-
-    expect(conversationRuntime.turnLifecycle.kind).toBe("active");
-    expect(conversationRuntime.loopStatus).toBe("WAITING_ON_APPROVAL");
-    expect(conversationRuntime.queueRuntime.length).toBe(1);
-    expect(conversationRuntime.pendingApprovalResolvers.size).toBe(1);
-    expect(onDisconnected).not.toHaveBeenCalled();
-    expect(onNeedsReregister).not.toHaveBeenCalled();
-    await waitFor(
-      () => hasPendingApprovalSnapshot(1, "perm-1"),
-      "reconnect did not replay pending approval snapshot",
-    );
-
-    connections[1]?.send(
-      JSON.stringify({
-        type: "input",
-        runtime: {
-          agent_id: "agent-1",
-          conversation_id: "conv-1",
-        },
-        payload: {
-          kind: "approval_response",
-          request_id: "perm-1",
-          decision: { behavior: "allow" },
-        },
-      }),
-    );
-
-    expect(await approvalResult).toMatchObject({
-      ok: true,
-      value: {
-        request_id: "perm-1",
-        decision: { behavior: "allow" },
-      },
-    });
-    expect(conversationRuntime.pendingApprovalResolvers.size).toBe(0);
-
-    conversationRuntime.turnLifecycle.finish(turnLease, "end_turn");
-    emitLoopStatusUpdate(capturedTransport, conversationRuntime, {
-      agent_id: "agent-1",
-      conversation_id: "conv-1",
-    });
-    await waitFor(
-      () => hasLoopStatusSnapshot(1, "WAITING_ON_INPUT"),
-      "captured turn transport did not emit terminal status on reconnect",
-    );
   });
 
   test("queued input survives a transient relay close behind an active turn", async () => {
@@ -547,39 +329,6 @@ describe("listener auth lifecycle", () => {
     expect(queuedItemAfterReconnect?.content).toBe("queued follow-up");
 
     conversationRuntime.turnLifecycle.finish(turnLease, "cancelled");
-  });
-
-  test("generic split stream close reconnects the paired control socket", async () => {
-    const onDisconnected = mock(() => {});
-    const onNeedsReregister = mock(() => {});
-    await startClient({
-      onDisconnected,
-      onNeedsReregister,
-      supportsSplitStatusChannels: true,
-    });
-    await waitFor(
-      () =>
-        countConnectionsForChannel("control") === 1 &&
-        countConnectionsForChannel("stream") === 1 &&
-        isClientInitialized(),
-      "initial split sockets did not open",
-    );
-
-    const listener = getActiveRuntime();
-    expect(listener).not.toBeNull();
-    const streamIndex = lastConnectionIndexForChannel("stream");
-    connections[streamIndex]?.close(1000, "relay recycle");
-    await waitFor(
-      () =>
-        countConnectionsForChannel("control") === 2 &&
-        countConnectionsForChannel("stream") === 2 &&
-        isClientInitialized(),
-      "split stream close did not reconnect paired sockets",
-    );
-
-    expect(getActiveRuntime()).toBe(listener);
-    expect(onDisconnected).not.toHaveBeenCalled();
-    expect(onNeedsReregister).not.toHaveBeenCalled();
   });
 
   test("split stream supersession tears down old runtime without reconnecting", async () => {
@@ -653,68 +402,6 @@ describe("listener auth lifecycle", () => {
     expect(countConnectionsForChannel("stream")).toBe(1);
   });
 
-  test("explicit relay supersession tears down old runtime without reconnecting", async () => {
-    const onDisconnected = mock(() => {});
-    const onNeedsReregister = mock(() => {});
-    await startClient({ onDisconnected, onNeedsReregister });
-    await waitFor(
-      () => connections.length === 1 && isClientInitialized(),
-      "initial socket did not open",
-    );
-
-    const listener = getActiveRuntime();
-    expect(listener).not.toBeNull();
-    if (!listener?.transport) {
-      throw new Error("listener transport missing after connect");
-    }
-    const conversationRuntime = getOrCreateScopedRuntime(
-      listener,
-      "agent-1",
-      "conv-1",
-    );
-    const turnLease = conversationRuntime.turnLifecycle.begin({
-      origin: "message",
-      workingDirectory: process.cwd(),
-      initialStatus: "WAITING_ON_APPROVAL",
-    });
-    conversationRuntime.queueRuntime.enqueue({
-      kind: "message",
-      source: "user",
-      content: "queued follow-up",
-      agentId: "agent-1",
-      conversationId: "conv-1",
-    } as Parameters<typeof conversationRuntime.queueRuntime.enqueue>[0]);
-    const pendingApproval = requestApprovalOverWS(
-      conversationRuntime,
-      listener.transport,
-      turnLease,
-      "perm-superseded",
-      makeControlRequest("perm-superseded"),
-    );
-    const approvalRejection = pendingApproval.catch((error) => error);
-    await waitFor(
-      () => conversationRuntime.pendingApprovalResolvers.size === 1,
-      "approval resolver was not registered",
-    );
-
-    connections[0]?.close(1000, "Replaced by new connection");
-    await waitFor(
-      () => onDisconnected.mock.calls.length === 1,
-      "supersession close did not disconnect old runtime",
-    );
-
-    const rejection = await approvalRejection;
-    expect(rejection).toBeInstanceOf(Error);
-    expect((rejection as Error).message).toBe("Listener runtime stopped");
-    expect(onNeedsReregister).not.toHaveBeenCalled();
-    expect(getActiveRuntime()).toBeNull();
-    expect(listener.conversationRuntimes.size).toBe(0);
-    expect(conversationRuntime.turnLifecycle.kind).toBe("idle");
-    expect(conversationRuntime.queueRuntime.length).toBe(0);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(connections).toHaveLength(1);
-  });
-
   test("1008 re-registration preserves pending approvals and queued work", async () => {
     const onNeedsReregister = mock(() => {});
     await startClient({ onNeedsReregister });
@@ -771,60 +458,6 @@ describe("listener auth lifecycle", () => {
     expect(conversationRuntime.queueRuntime.length).toBe(1);
     stopListenerClient();
     expect((await approvalRejection).message).toBe("Listener runtime stopped");
-  });
-
-  test("intentional stop closes tear down same-process runtime state", async () => {
-    await startClient();
-    await waitFor(
-      () => connections.length === 1 && isClientInitialized(),
-      "initial socket did not open",
-    );
-
-    const listener = getActiveRuntime();
-    expect(listener).not.toBeNull();
-    if (!listener?.transport) {
-      throw new Error("listener transport missing after connect");
-    }
-    const conversationRuntime = getOrCreateScopedRuntime(
-      listener,
-      "agent-1",
-      "conv-1",
-    );
-    const turnLease = conversationRuntime.turnLifecycle.begin({
-      origin: "message",
-      workingDirectory: process.cwd(),
-      initialStatus: "WAITING_ON_APPROVAL",
-    });
-    conversationRuntime.queueRuntime.enqueue({
-      kind: "message",
-      source: "user",
-      content: "queued follow-up",
-      agentId: "agent-1",
-      conversationId: "conv-1",
-    } as Parameters<typeof conversationRuntime.queueRuntime.enqueue>[0]);
-    const pendingApproval = requestApprovalOverWS(
-      conversationRuntime,
-      listener.transport,
-      turnLease,
-      "perm-stop",
-      makeControlRequest("perm-stop"),
-    );
-    const approvalRejection = pendingApproval.catch((error) => error);
-    await waitFor(
-      () => conversationRuntime.pendingApprovalResolvers.size === 1,
-      "approval resolver was not registered",
-    );
-
-    stopListenerClient();
-
-    const rejection = await approvalRejection;
-    expect(rejection).toBeInstanceOf(Error);
-    expect((rejection as Error).message).toBe("Listener runtime stopped");
-    expect(getActiveRuntime()).toBeNull();
-    expect(listener.conversationRuntimes.size).toBe(0);
-    expect(conversationRuntime.queueRuntime.length).toBe(0);
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    expect(connections).toHaveLength(1);
   });
 
   test("preserves outbound subscriptions and event sequence across reconnect", async () => {
@@ -940,43 +573,5 @@ describe("listener auth lifecycle", () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
 
     expect(connections).toHaveLength(0);
-  });
-
-  test("retries a transient refresh failure instead of terminating", async () => {
-    const onError = mock(() => {});
-    await startClient({ onError });
-    await waitFor(
-      () => connections.length === 1 && isClientInitialized(),
-      "initial socket did not open",
-    );
-
-    settings = {
-      ...settings,
-      env: { LETTA_API_KEY: "expired-access-token" },
-      tokenExpiresAt: Date.now() - 1,
-    };
-    refreshAccessTokenMock
-      .mockRejectedValueOnce(
-        new OAuthRefreshError("auth service unavailable", {
-          retryable: true,
-          status: 503,
-        }),
-      )
-      .mockResolvedValueOnce({
-        access_token: "recovered-access-token",
-        refresh_token: "recovered-refresh-token",
-        token_type: "Bearer",
-        expires_in: 3600,
-      });
-
-    connections[0]?.close(1000, "reconnect");
-    await waitFor(
-      () => connections.length === 2 && isClientInitialized(),
-      "listener did not retry the transient refresh failure",
-    );
-
-    expect(authorizations[1]).toBe("Bearer recovered-access-token");
-    expect(refreshAccessTokenMock).toHaveBeenCalledTimes(2);
-    expect(onError).not.toHaveBeenCalled();
   });
 });

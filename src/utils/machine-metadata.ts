@@ -77,15 +77,6 @@ function modelName(value: unknown): string | undefined {
     : undefined;
 }
 
-function records(value: unknown): Record<string, unknown>[] {
-  return Array.isArray(value)
-    ? value.filter(
-        (item): item is Record<string, unknown> =>
-          !!item && typeof item === "object",
-      )
-    : [];
-}
-
 function gpuNames(values: unknown[]): string[] | undefined {
   const names = values
     .map(text)
@@ -94,20 +85,15 @@ function gpuNames(values: unknown[]): string[] | undefined {
   return names.length ? names : undefined;
 }
 
-function parseMac(output: string): Partial<MachineMetadata> {
-  const data = JSON.parse(output);
-  const hardware = records(data?.SPHardwareDataType)[0];
-  const software = records(data?.SPSoftwareDataType)[0];
-  return {
-    model: text(hardware?.machine_name),
-    cpu: text(hardware?.chip_type) ?? text(hardware?.cpu_type),
-    osVersion: text(software?.os_version)?.match(
-      /(?:macOS|OS X)\s+([\d.]+)/,
-    )?.[1],
-    gpus: gpuNames(
-      records(data?.SPDisplaysDataType).map((gpu) => gpu.sppci_model),
-    ),
-  };
+function parseMacModel(output: string): string | undefined {
+  const properties = new Map<string, string>();
+  for (const [, key, bytes, quoted] of output.matchAll(
+    /^[ |\t]*"(product-name|model)"[ \t]*=[ \t]*(?:<"([^"\r\n]*)">|"([^"\r\n]*)")[ \t]*$/gm,
+  )) {
+    const name = modelName((bytes ?? quoted)?.replaceAll("\0", ""));
+    if (name && key && !properties.has(key)) properties.set(key, name);
+  }
+  return properties.get("product-name") ?? properties.get("model");
 }
 
 function parseWindows(output: string): Partial<MachineMetadata> {
@@ -156,18 +142,31 @@ export async function collectMachineMetadata(
   };
   const probe = async () => {
     if (sources.platform === "darwin") {
-      assign(
-        parseMac(
-          await run("/usr/sbin/system_profiler", [
-            "-json",
-            "-detailLevel",
-            "mini",
-            "SPHardwareDataType",
-            "SPSoftwareDataType",
-            "SPDisplaysDataType",
-          ]),
+      await Promise.all([
+        run("/usr/bin/sw_vers", ["-productVersion"]).then((output) =>
+          assign({ osVersion: text(output) }),
         ),
-      );
+        run("/usr/sbin/ioreg", [
+          "-r",
+          "-d",
+          "2",
+          "-c",
+          "IOPlatformExpertDevice",
+        ]).then((output) => assign({ model: parseMacModel(output) })),
+        run("/usr/sbin/ioreg", ["-r", "-d", "1", "-c", "IOAccelerator"]).then(
+          (output) =>
+            assign({
+              gpus: gpuNames(
+                Array.from(
+                  output.matchAll(
+                    /^[ |\t]*"model"[ \t]*=[ \t]*"([^"\r\n]*)"[ \t]*$/gm,
+                  ),
+                  (match) => match[1],
+                ),
+              ),
+            }),
+        ),
+      ]);
     } else if (sources.platform === "win32") {
       assign(
         parseWindows(

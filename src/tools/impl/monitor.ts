@@ -20,7 +20,11 @@ import {
 } from "@/utils/task-notifications.js";
 import { noteExpectedWorktreeForLauncher } from "@/websocket/listener/worktree-ownership";
 import { getBackgroundLauncher } from "./bash.js";
-import type { MonitorArgs, MonitorWebSocketSource } from "./monitor-args";
+import {
+  assertMonitorNotificationSupport,
+  type MonitorArgs,
+  type MonitorWebSocketSource,
+} from "./monitor-args";
 import {
   armMonitorBackup,
   cancelMonitorBackup,
@@ -419,7 +423,7 @@ async function startCommandMonitor(
   noteExpectedWorktreeForLauncher(launcher, cwd);
   const sandboxed = await applyShellSandbox(launcher, cwd, env);
   args.signal?.throwIfAborted();
-  assertBackgroundProcessCapacity();
+  assertBackgroundProcessCapacity(args.parentScope);
   const taskId = args.taskId;
   const outputFile = createBackgroundOutputFile(taskId);
   const output = new MonitorOutputWriter(outputFile);
@@ -603,7 +607,7 @@ async function startCommandMonitor(
 }
 
 function startWebSocketMonitor(args: MonitorSourceArgs): MonitorResult {
-  assertBackgroundProcessCapacity();
+  assertBackgroundProcessCapacity(args.parentScope);
   const source = args.ws as MonitorWebSocketSource;
   const taskId = args.taskId;
   const outputFile = createBackgroundOutputFile(taskId);
@@ -833,6 +837,8 @@ function backupScopeFor(taskId: string) {
 }
 
 export async function monitor(args: MonitorArgs): Promise<MonitorResult> {
+  const cloud = experimentManager.isEnabled("cloud_monitors");
+  assertMonitorNotificationSupport(cloud, args.signal);
   const resumeRecord = args.resume
     ? await readResumableMonitor(args.resume, args.parentScope)
     : undefined;
@@ -856,7 +862,6 @@ export async function monitor(args: MonitorArgs): Promise<MonitorResult> {
     }
   }
   args.signal?.throwIfAborted();
-  const cloud = experimentManager.isEnabled("cloud_monitors");
   const forbidden = cloud
     ? [
         "command",

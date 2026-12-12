@@ -4,6 +4,7 @@ description: Recall past interactions and experience
 tools: Bash, Read
 model: inherit
 fork: true
+sandbox: read-only
 ---
 
 Recall subagent that inherits the parent agent's full conversation history via conversation forking.

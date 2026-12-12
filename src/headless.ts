@@ -18,6 +18,10 @@ import {
   createHeadlessInterrupt,
   waitForTerminationOutput,
 } from "@/headless-interrupt";
+import {
+  contentToTaskNotificationText,
+  toBidirectionalQueuedInput,
+} from "@/headless-message-content";
 import { buildHeadlessSenderReminder } from "@/headless-message-sender";
 import { createHeadlessResponseState } from "@/headless-response-state";
 import { createHeadlessRunLimits } from "@/headless-run-limits";
@@ -32,6 +36,12 @@ import {
   trackEndTurnNoAssistant,
 } from "@/telemetry/error-reporting";
 import { extractTelemetryInputText } from "@/telemetry/input";
+import {
+  agentFileContent,
+  SUBAGENT_FILE_PATHS_ENV,
+  stageAgentFiles,
+  validateAgentFiles,
+} from "@/tools/impl/agent-files";
 import { installHeadlessStdoutGuard } from "@/utils/headless-stdout-guard";
 import {
   type QueuedMessage,
@@ -162,10 +172,14 @@ import {
   waitForHeadlessPermissionResponse,
 } from "./headless-permission";
 import {
+  createHeadlessScriptApprovals,
+  permissionRequest,
+} from "./headless-script-approval";
+import { prepareHeadlessToolExecutionContext } from "./headless-tool-context";
+import {
   emitLocalToolCalls,
   emitLocalToolReturns,
 } from "./headless-tool-events";
-import { computeDiffPreviews } from "./helpers/diff-preview";
 import { closeClientMcpServers } from "./mcp-runtime";
 import { disableModsForProcess, shouldDisableMods } from "./mods/disable";
 import type { ModAdapter } from "./mods/mod-adapter";
@@ -194,7 +208,8 @@ import {
   registerExternalTools,
   setExternalToolExecutor,
 } from "./tools/manager";
-import { prepareToolExecutionContextForScope } from "./tools/toolset";
+import { isToolsetPreference } from "./tools/toolset-catalog";
+import type { ToolsetPreference } from "./tools/toolset-types";
 import type {
   BootstrapSessionStateRequest,
   CanUseToolControlRequest,
@@ -308,38 +323,6 @@ function shouldTrackTelemetryForQueuedMessage(
   return queuedKind !== "task_notification";
 }
 
-function contentToTaskNotificationText(
-  content: MessageCreate["content"],
-): string {
-  if (typeof content === "string") {
-    return content;
-  }
-
-  return content
-    .flatMap((part) =>
-      part.type === "text" && typeof part.text === "string" ? [part.text] : [],
-    )
-    .join("");
-}
-
-function toBidirectionalQueuedInput(
-  content: MessageCreate["content"],
-  queuedKind?: QueuedMessage["kind"],
-): BidirectionalQueuedInput {
-  if (queuedKind === "task_notification") {
-    return {
-      kind: "task_notification",
-      text: contentToTaskNotificationText(content),
-      content,
-    };
-  }
-
-  return {
-    kind: "user",
-    content,
-  };
-}
-
 export type InterruptAction = "abort-active" | "latch" | "noop";
 
 export function decideInterruptAction(state: {
@@ -358,37 +341,6 @@ export const __headlessTestUtils = {
   toBidirectionalQueuedInput,
   prepareHeadlessToolExecutionContext,
 };
-
-async function prepareHeadlessToolExecutionContext(params: {
-  agentId: string;
-  conversationId: string;
-  overrideModel?: string | null;
-  cachedAgent?: AgentState | null;
-  modContext?: ModContext;
-  modEvents?: ModAdapter["events"];
-}): Promise<{
-  preparedToolContext: Awaited<
-    ReturnType<typeof prepareToolExecutionContextForScope>
-  >;
-  availableTools: string[];
-}> {
-  const preparedToolContext = await prepareToolExecutionContextForScope({
-    agentId: params.agentId,
-    conversationId: params.conversationId,
-    overrideModel: params.overrideModel,
-    workingDirectory: getCurrentWorkingDirectory(),
-    cachedAgent: params.cachedAgent,
-    modContext: params.modContext,
-    modEvents: params.modEvents,
-  });
-
-  return {
-    preparedToolContext,
-    availableTools: preparedToolContext.preparedToolContext.clientTools.map(
-      (tool) => tool.name,
-    ),
-  };
-}
 
 function isTurnInputArray(
   value: unknown,
@@ -549,6 +501,7 @@ async function emitHeadlessTurnEnd(options: {
 async function sendScopedApprovalMessages(params: {
   agentId: string;
   conversationId: string;
+  toolsetPreference?: ToolsetPreference;
   approvalMessages: Array<MessageCreate | ApprovalCreate>;
   modContext?: ModContext;
   modEvents?: ModAdapter["events"];
@@ -556,6 +509,7 @@ async function sendScopedApprovalMessages(params: {
   const approvalToolContext = await prepareHeadlessToolExecutionContext({
     agentId: params.agentId,
     conversationId: params.conversationId,
+    toolsetPreference: params.toolsetPreference,
     modContext: params.modContext,
     modEvents: params.modEvents,
   });
@@ -609,7 +563,12 @@ export async function handleHeadlessCommand(
   startupOptions: { requestedBackendMode?: BackendMode } = {},
 ) {
   const { values, positionals } = parsedArgs;
+  const toolsetPreference = isToolsetPreference(values.toolset)
+    ? values.toolset
+    : undefined;
   const isAgentLaunch = consumeSubagentLaunch(process.env);
+  const attachmentPaths = process.env[SUBAGENT_FILE_PATHS_ENV];
+  delete process.env[SUBAGENT_FILE_PATHS_ENV];
   const senderReminder = buildHeadlessSenderReminder(
     isAgentLaunch,
     values["from-agent"],
@@ -783,13 +742,11 @@ export async function handleHeadlessCommand(
     memfsStartupRaw === "background" || memfsStartupRaw === "skip"
       ? memfsStartupRaw
       : "blocking";
-  const requestedMemoryPromptMode: "memfs" | undefined = memfsFlag
-    ? "memfs"
-    : undefined;
-  if (memfsFlag && !backend.capabilities.remoteMemfs) {
+  const { localMemfs, remoteMemfs } = backend.capabilities;
+  if (memfsFlag && !remoteMemfs && !localMemfs) {
     trackHeadlessBoundaryError(
       "headless_memfs_unsupported_backend",
-      "MemFS requires a backend with remote MemFS support",
+      "MemFS requires a backend with MemFS support",
       "headless_startup_memfs_flags",
     );
     console.error("Error: --memfs is not supported by this backend yet");
@@ -929,6 +886,8 @@ export async function handleHeadlessCommand(
       isHeadless: true,
       memfs: memfsFlag,
       memfsStartup: values["memfs-startup"],
+      sandbox: values.sandbox,
+      computer: explicitEnvironmentSelector,
     });
   } catch (error) {
     return reportAndExitHeadless(
@@ -937,7 +896,6 @@ export async function handleHeadlessCommand(
       "headless_startup_flag_conflicts",
     );
   }
-
   if (ephemeralFlag && (isBidirectionalMode || usesRemoteEnvironment)) {
     return reportAndExitHeadless(
       "headless_ephemeral_transport_unsupported",
@@ -945,7 +903,6 @@ export async function handleHeadlessCommand(
       "headless_startup_flag_conflicts",
     );
   }
-
   if (specifiedAgentName) {
     if (specifiedAgentId) {
       console.error("Error: --name cannot be used with --agent");
@@ -1076,8 +1033,9 @@ export async function handleHeadlessCommand(
       ? memfsPolicy.isFreshStatelessSubagent
         ? "standard"
         : "local-memfs"
-      : (requestedMemoryPromptMode ??
-        (willAutoEnableMemfs ? "memfs" : undefined));
+      : memfsFlag || willAutoEnableMemfs
+        ? "memfs"
+        : undefined;
 
     const personalityOptions = personality
       ? await buildCreateAgentOptionsForPersonality({
@@ -1480,6 +1438,7 @@ export async function handleHeadlessCommand(
     const initialToolContext = await prepareHeadlessToolExecutionContext({
       agentId: agent.id,
       conversationId,
+      toolsetPreference,
       cachedAgent: agent as AgentState,
       modContext: initialHeadlessModContext,
       modEvents: headlessModAdapter.events,
@@ -1506,6 +1465,7 @@ export async function handleHeadlessCommand(
       systemInfoReminderEnabled,
       effectiveReflectionSettings,
       headlessModAdapter,
+      toolsetPreference,
     );
     return;
   }
@@ -1645,6 +1605,7 @@ export async function handleHeadlessCommand(
       }
 
       const approvalStream = await sendScopedApprovalMessages({
+        toolsetPreference,
         agentId: agent.id,
         conversationId,
         approvalMessages,
@@ -1751,6 +1712,9 @@ export async function handleHeadlessCommand(
     pushPart(content);
   }
   pushPart(prompt);
+  const files = await validateAgentFiles(
+    attachmentPaths ? JSON.parse(attachmentPaths) : undefined,
+  );
 
   telemetry.trackUserInput(prompt, "user", reportModel ?? "unknown");
   if (usesRemoteEnvironment) {
@@ -1770,6 +1734,19 @@ export async function handleHeadlessCommand(
         outputFormat,
       );
     const { connectionId, responseEnvironment } = target;
+    const actingUserId = resolveActingUserId();
+    const remoteFiles =
+      files.length > 0 && responseEnvironment.source !== "same-environment";
+    const staged =
+      remoteFiles && connectionId !== inheritedListenerConnectionId
+        ? await stageAgentFiles(files, {
+            agentId: publicAgentId ?? parentAgentId ?? undefined,
+            conversationId,
+            computer: connectionId,
+            sandboxId: target.sandboxId,
+            actingUserId,
+          })
+        : undefined;
     const launchParams: Parameters<typeof launchListenerConversation>[0] = {
       noWait: isAgentLaunch || Boolean(values["no-wait"]),
       clientMessageId: values["client-message-id"],
@@ -1778,9 +1755,12 @@ export async function handleHeadlessCommand(
       scope: {
         agent_id: publicAgentId,
         conversation_id: conversationId,
-        acting_user_id: resolveActingUserId(),
+        acting_user_id: actingUserId,
       },
-      content: contentParts,
+      content: await agentFileContent(contentParts, staged?.files ?? files),
+      deviceId:
+        staged?.deviceId ??
+        (remoteFiles ? responseEnvironment.device_id : undefined),
       backend,
       onMessage:
         outputFormat === "stream-json"
@@ -1884,7 +1864,7 @@ export async function handleHeadlessCommand(
   let currentInput: Array<MessageCreate | ApprovalCreate> = [
     {
       role: "user",
-      content: contentParts,
+      content: await agentFileContent(contentParts, files),
       otid: randomUUID(),
     },
   ];
@@ -1991,6 +1971,7 @@ export async function handleHeadlessCommand(
         const turnToolContext = await prepareHeadlessToolExecutionContext({
           agentId: agent.id,
           conversationId,
+          toolsetPreference,
           overrideModel: preparedEffectiveModel,
           cachedAgent,
           modContext: createHeadlessModContext({
@@ -2955,6 +2936,7 @@ async function runBidirectionalMode(
   systemInfoReminderEnabled: boolean,
   reflectionSettings: ReflectionSettings,
   headlessModAdapter: ModAdapter,
+  toolsetPreference?: ToolsetPreference,
 ): Promise<void> {
   const sessionId = agent.id;
   const backend = getBackend();
@@ -3094,6 +3076,7 @@ async function runBidirectionalMode(
       }
 
       const approvalStream = await sendScopedApprovalMessages({
+        toolsetPreference,
         agentId: agent.id,
         conversationId,
         approvalMessages,
@@ -3249,6 +3232,7 @@ async function runBidirectionalMode(
     lineQueue.push(syntheticUserLine);
   });
 
+  const scriptApprovals = createHeadlessScriptApprovals();
   rl.on("line", (line) => {
     maybeNotifyBlocked(line);
     let parsedLine: {
@@ -3259,6 +3243,7 @@ async function runBidirectionalMode(
     try {
       parsedLine = JSON.parse(line);
     } catch {}
+    if (scriptApprovals.receive(parsedLine)) return;
     const interruptRequestId =
       parsedLine?.type === "control_request" &&
       parsedLine?.request?.subtype === "interrupt"
@@ -3292,6 +3277,7 @@ async function runBidirectionalMode(
   });
 
   rl.on("close", () => {
+    scriptApprovals.close();
     rlClosed = true;
     setMessageQueueAdder(null);
     msgQueueRuntime.clear("shutdown");
@@ -3342,25 +3328,9 @@ async function runBidirectionalMode(
   ): Promise<HeadlessPermissionResult> {
     const requestId = `perm-${toolCallId}`;
 
-    const diffs = await computeDiffPreviews(toolName, toolInput);
-
-    const canUseToolRequest: CanUseToolControlRequest = {
-      subtype: "can_use_tool",
-      tool_name: toolName,
-      input: toolInput,
-      tool_call_id: toolCallId,
-      permission_suggestions: [],
-      blocked_path: null,
-      ...(diffs.length > 0 ? { diffs } : {}),
-    };
-
-    const controlRequest: ControlRequest = {
-      type: "control_request",
-      request_id: requestId,
-      request: canUseToolRequest,
-    };
-
-    writeWireMessage(controlRequest);
+    writeWireMessage(
+      await permissionRequest({ toolCallId, toolName, input: toolInput }),
+    );
 
     return waitForHeadlessPermissionResponse({
       requestId,
@@ -3445,6 +3415,7 @@ async function runBidirectionalMode(
         otid: randomUUID(),
       };
       const approvalStream = await sendScopedApprovalMessages({
+        toolsetPreference,
         agentId: agent.id,
         conversationId: targetConversationId,
         approvalMessages: [approvalInput],
@@ -3942,6 +3913,8 @@ async function runBidirectionalMode(
           let turnToolContextId: string | null = null;
           try {
             const turnToolContext = await prepareHeadlessToolExecutionContext({
+              requestScriptApproval: scriptApprovals.request,
+              toolsetPreference,
               agentId: agent.id,
               conversationId,
               modContext: createHeadlessModContext({

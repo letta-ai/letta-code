@@ -48,7 +48,8 @@ forwards the click, and updates the widget; it does not implement another queue.
 
 ## Tests and verification
 
-Tests live beside their owning Slack module. Keep the fake write client strict:
+Use existing adapter flows to verify delivery and ownership. Do not pin Slack
+copy, block layout, or mock calls. Keep the fake write client strict:
 known-invalid Slack argument combinations must fail rather than silently pass.
 Prefer dependency injection; any unavoidable `mock.module()` must preserve every
 export and follow the repository mock-isolation rules.

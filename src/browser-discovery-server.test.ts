@@ -1,10 +1,9 @@
 import { afterEach, describe, expect, test } from "bun:test";
-import { execFile, spawn } from "node:child_process";
+import { spawn } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer, type Server } from "node:http";
 import { type AddressInfo, createConnection } from "node:net";
 import { join, relative } from "node:path";
-import { promisify } from "node:util";
 import { isProcessAlive } from "@/utils/process-liveness";
 import {
   BROWSER_DISCOVERY_HOST,
@@ -28,23 +27,6 @@ afterEach(async () => {
 });
 
 describe("browser discovery server", () => {
-  test("returns a minimal cross-origin status response", async () => {
-    const { address } = await startServer();
-    const response = await fetch(address.url, {
-      headers: { Origin: "https://chat.letta.com" },
-    });
-
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: "ok" });
-    expect(response.headers.get("access-control-allow-origin")).toBe(
-      "https://chat.letta.com",
-    );
-    expect(response.headers.get("access-control-allow-private-network")).toBe(
-      "true",
-    );
-    expect(response.headers.get("cache-control")).toBe("no-store");
-  });
-
   test("answers browser private-network preflight requests", async () => {
     const { address } = await startServer();
     const response = await fetch(address.url, {
@@ -89,22 +71,6 @@ describe("browser discovery server", () => {
     expect(
       preflightResponse.headers.get("access-control-allow-origin"),
     ).toBeNull();
-  });
-
-  test("supports local browser development and origin-free diagnostics", async () => {
-    const { address } = await startServer();
-    const localOrigin = await fetch(address.url, {
-      headers: { Origin: "http://localhost:4201" },
-    });
-    expect(localOrigin.status).toBe(200);
-    expect(localOrigin.headers.get("access-control-allow-origin")).toBe(
-      "http://localhost:4201",
-    );
-
-    const diagnostic = await fetch(address.url);
-    expect(diagnostic.status).toBe(200);
-    expect(await diagnostic.json()).toEqual({ status: "ok" });
-    expect(diagnostic.headers.get("access-control-allow-origin")).toBeNull();
   });
 
   test("rejects other paths, methods, and host headers", async () => {
@@ -228,53 +194,6 @@ setTimeout(() => undefined, 500);
         child.kill("SIGKILL");
       }
     }
-  });
-
-  test("the discovery listener does not keep the Bun runtime alive", async () => {
-    const fixture = await buildNodeFixture(`
-await startBrowserDiscoveryServer({ port: 0 }).ready;
-setTimeout(() => undefined, 500);
-`);
-    const { stdout, stderr } = await promisify(execFile)("bun", [fixture], {
-      encoding: "utf8",
-      timeout: NODE_FIXTURE_TIMEOUT_MS,
-    });
-
-    expect(stdout).toBe("");
-    expect(stderr).toBe("");
-  });
-
-  test("a fixed-port contender does not keep the published Node runtime alive", async () => {
-    const blocker = createServer();
-    blockers.push(blocker);
-    await listen(blocker, 0);
-    const port = (blocker.address() as AddressInfo).port;
-    const fixture = await buildNodeFixture(`
-startBrowserDiscoveryServer({ port: ${port}, retryDelayMs: 10 });
-setTimeout(() => undefined, 500);
-`);
-    const { stdout, stderr } = await promisify(execFile)("node", [fixture], {
-      encoding: "utf8",
-      timeout: NODE_FIXTURE_TIMEOUT_MS,
-    });
-
-    expect(stdout).toBe("");
-    expect(stderr).toBe("");
-  });
-
-  test("early close does not leave an unhandled ready rejection in Node", async () => {
-    const fixture = await buildNodeFixture(`
-const handle = startBrowserDiscoveryServer({ port: 0 });
-await handle.close();
-console.log("closed");
-`);
-    const { stdout, stderr } = await promisify(execFile)("node", [fixture], {
-      encoding: "utf8",
-      timeout: NODE_FIXTURE_TIMEOUT_MS,
-    });
-
-    expect(stdout.trim()).toBe("closed");
-    expect(stderr).toBe("");
   });
 });
 

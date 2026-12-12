@@ -3,12 +3,14 @@ import { StringDecoder } from "node:string_decoder";
 import { getClient } from "@/backend/api/client";
 import {
   getMcpOriginatorRunId,
+  hasMcpOriginatorToken,
   resolveMcpOriginatorToken,
 } from "@/backend/api/mcp-originator-resolver";
 import {
   createMcpSubprocessBroker,
   type McpSubprocessBroker,
 } from "@/backend/api/mcp-subprocess-broker";
+import { MCP_SUBPROCESS_BROKER_SOCKET_ENV } from "@/backend/api/mcp-subprocess-client";
 import { isUsableDirectory } from "@/helpers/usable-directory";
 import { getMcpScopeAgentId } from "@/mcp-scope";
 import { getRuntimeContext } from "@/runtime-context";
@@ -395,26 +397,41 @@ export function startShellProcess(
 ): RunningShellProcess {
   const runtimeContext = getRuntimeContext();
   const currentRunId = () => getMcpOriginatorRunId(runtimeContext);
+  const initialOrigin = currentRunId();
   const brokerAgentId = runtimeContext?.agentId;
+  const conversationId = runtimeContext?.conversationId?.trim();
   let broker: McpSubprocessBroker | null = null;
   if (
     brokerAgentId &&
-    (currentRunId() ||
+    (initialOrigin ||
       (runtimeContext.connectionId &&
-        runtimeContext.resolveMcpOriginatorSuperRunId))
+        runtimeContext.resolveMcpOriginatorSuperRunId) ||
+      (conversationId &&
+        conversationId !== "default" &&
+        !options.env[MCP_SUBPROCESS_BROKER_SOCKET_ENV]))
   ) {
     try {
+      let inheritedAgentId: Promise<string> | undefined;
+      const getInheritedAgentId = () => {
+        inheritedAgentId ??= getMcpScopeAgentId(
+          brokerAgentId,
+          getRuntimeExecutionEnv(process.env, runtimeContext.executionSettings),
+        );
+        return inheritedAgentId;
+      };
+      const exportedAgentId =
+        options.env?.LETTA_AGENT_ID || options.env?.AGENT_ID;
       broker = createMcpSubprocessBroker({
         agentId: brokerAgentId,
-        getAllowedAgentIds: async () => {
-          const inheritedAgentId = await getMcpScopeAgentId(
-            brokerAgentId,
-            getRuntimeExecutionEnv(
-              process.env,
-              runtimeContext.executionSettings,
-            ),
-          );
-          return new Set([brokerAgentId, inheritedAgentId]);
+        getAllowedAgentIds: async () =>
+          new Set([brokerAgentId, await getInheritedAgentId()]),
+        getInheritedAgentId: async (agentId) => {
+          const inherited = await getInheritedAgentId();
+          return agentId === brokerAgentId ||
+            agentId === inherited ||
+            agentId === exportedAgentId
+            ? inherited
+            : undefined;
         },
         getScope: async () => {
           const runId = currentRunId();
@@ -422,8 +439,17 @@ export function startShellProcess(
           return {
             agentId: brokerAgentId,
             originatorToken: runId === currentRunId() ? token : undefined,
+            conversationId: runtimeContext.conversationId ?? undefined,
           };
         },
+        getGoogleWorkspaceOriginatorToken:
+          initialOrigin && hasMcpOriginatorToken(initialOrigin)
+            ? async () => {
+                if (currentRunId() !== initialOrigin) return undefined;
+                const token = await resolveMcpOriginatorToken(initialOrigin);
+                return currentRunId() === initialOrigin ? token : undefined;
+              }
+            : undefined,
         getClient: async () => await getClient(),
       });
     } catch {}

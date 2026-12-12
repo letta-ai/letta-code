@@ -4,6 +4,11 @@ import { buildCreateAgentRequest } from "@/agent/create-agent-request";
 import { getModelUpdateArgs } from "@/agent/model";
 import type { MemoryPromptMode } from "@/agent/prompt-assets";
 import { resolveEphemeralSubagentLink } from "@/agent/subagents/ephemeral-subagent";
+import {
+  mergeSubagentReasoningEffort,
+  SUBAGENT_REASONING_EFFORT_ENV,
+} from "@/agent/subagents/reasoning-effort";
+import { subagentModelLimitsFromEnv } from "@/agent/subagents/subagent-model";
 import { resolveAndBuildSystemPrompt } from "@/agent/system-prompt-resolution";
 import { type Backend, getBackend } from "@/backend";
 import {
@@ -13,6 +18,7 @@ import {
 
 export interface CreateEphemeralConversationOptions {
   model?: string;
+  reasoningEffort?: string;
   systemPromptPreset?: string;
   systemPromptCustom?: string;
   memoryPromptMode?: MemoryPromptMode;
@@ -36,12 +42,33 @@ export async function buildEphemeralConversationCreateBody(
     isSubagent: true,
     baseTools: [],
   });
-  const modelSettings = options.model
+  const presetSettings = options.model
     ? getModelUpdateArgs(options.model)
     : undefined;
+  const limits = subagentModelLimitsFromEnv(request.model, env);
+  const local = getBackend().capabilities.localModelCatalog;
   const contextWindow =
-    (modelSettings?.context_window as number | undefined) ??
+    limits.contextWindowLimit ??
+    (presetSettings?.context_window as number | undefined) ??
     (await getModelContextWindow(request.model));
+  const effort = options.reasoningEffort ?? env[SUBAGENT_REASONING_EFFORT_ENV];
+  let modelSettings =
+    limits.maxOutputTokens === undefined
+      ? presetSettings
+      : {
+          ...presetSettings,
+          [local ? "max_tokens" : "max_output_tokens"]: limits.maxOutputTokens,
+        };
+  if (effort !== undefined) {
+    const settings = { ...modelSettings };
+    delete settings.reasoning_effort;
+    modelSettings = mergeSubagentReasoningEffort(
+      request.model,
+      settings,
+      effort,
+      local,
+    );
+  }
   return {
     model: request.model,
     system: request.system ?? system,
@@ -112,8 +139,9 @@ export async function retrieveResumeState(
 
 export async function createLocalEphemeralConversation(
   options: CreateEphemeralConversationOptions,
+  env: NodeJS.ProcessEnv = process.env,
 ): Promise<{ agent: AgentState; conversationId: string }> {
-  const body = await buildEphemeralConversationCreateBody(options);
+  const body = await buildEphemeralConversationCreateBody(options, env);
   const backend = getBackend();
   const internalAgent = await backend.createAgent({
     agent_type: "letta_v1_agent",

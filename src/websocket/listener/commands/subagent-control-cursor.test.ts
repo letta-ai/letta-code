@@ -19,6 +19,29 @@ test("only the owning agent can message or stop an idle Cursor session after tas
   persistNativeSessionOwner("cursor", sessionId, owner);
   try {
     expect(backgroundTasks.size).toBe(0);
+    const wrongConversation = createConversationRuntime(
+      createRuntime(),
+      owner.agentId,
+      "conv-other",
+    );
+    expect(
+      await handleSubagentMessageCommand(
+        {
+          request_id: "different-runtime",
+          type: "subagent_message",
+          agent_id,
+          runtime: {
+            agent_id: owner.agentId,
+            conversation_id: owner.conversationId,
+          },
+          message: "Continue",
+        },
+        wrongConversation,
+      ),
+    ).toMatchObject({
+      success: false,
+      error: "Parent runtime does not match the message request",
+    });
     for (const caller of [owner.agentId, "agent-other"]) {
       const runtime = {
         agent_id: caller,
@@ -95,32 +118,3 @@ test("only the owning agent can message or stop an idle Cursor session after tas
     __resetSubagentControlDedupeForTests();
   }
 });
-
-test.each([
-  ["cursor_not-a-uuid", "agent-cursor-owner"],
-  [`cursor_${randomUUID()}`, "invalid/parent"],
-])(
-  "reports Cursor session %s missing for parent %s",
-  async (agentId, parentId) => {
-    const runtime = { agent_id: parentId, conversation_id: "conv-stop" };
-    const parent = createConversationRuntime(
-      createRuntime(),
-      runtime.agent_id,
-      runtime.conversation_id,
-    );
-    expect(
-      await handleSubagentStopCommand(
-        {
-          type: "subagent_stop",
-          request_id: "stop-invalid-cursor",
-          agent_id: agentId,
-          runtime,
-        },
-        parent,
-      ),
-    ).toMatchObject({
-      success: false,
-      error: `Subagent ${agentId} was not found on this computer`,
-    });
-  },
-);

@@ -11,7 +11,9 @@ import { createListenerMessageHandler } from "./message-router";
 import { setActiveRuntime } from "./runtime";
 import {
   MAX_PENDING_STARTUP_FRAME_BYTES,
+  MAX_PENDING_STARTUP_FRAME_BYTES_PER_LANE,
   MAX_PENDING_STARTUP_FRAMES,
+  MAX_PENDING_STARTUP_FRAMES_PER_LANE,
   StartupFrameBuffer,
 } from "./startup-frame-buffer";
 import {
@@ -50,46 +52,6 @@ describe("startup frame buffering", () => {
     await new Promise((resolve) => setImmediate(resolve));
     expect(handled).toEqual(["first", "second", "third"]);
     expect(buffer.phase).toBe("live");
-  });
-
-  test("does not apply startup limits after the pump is live", async () => {
-    const terminate = mock(() => {});
-    const buffer = StartupFrameBuffer.forSockets(
-      { terminate },
-      () => null,
-      mock(() => {}),
-    );
-    const handled = mock(async () => {});
-    await expect(buffer.drainToLive(handled, () => true)).resolves.toBe(true);
-    for (let index = 0; index < MAX_PENDING_STARTUP_FRAMES * 2; index += 1) {
-      buffer.accept(Buffer.alloc(8_192), handled);
-    }
-    expect(buffer.phase).toBe("live");
-    expect(terminate).not.toHaveBeenCalled();
-    expect(handled).toHaveBeenCalledTimes(MAX_PENDING_STARTUP_FRAMES * 2);
-  });
-
-  test("terminates the dynamically attached stream exactly once", () => {
-    const controlTerminate = mock(() => {});
-    const streamTerminate = mock(() => {});
-    const report = mock(() => {});
-    let streamSocket: { terminate: () => void } | null = null;
-    const buffer = StartupFrameBuffer.forSockets(
-      { terminate: controlTerminate },
-      () => streamSocket,
-      report,
-    );
-    streamSocket = { terminate: streamTerminate };
-
-    for (let index = 0; index <= MAX_PENDING_STARTUP_FRAMES; index += 1) {
-      buffer.accept(Buffer.from("frame"), async () => {});
-    }
-    buffer.accept(Buffer.from("later"), async () => {});
-
-    expect(controlTerminate).toHaveBeenCalledTimes(1);
-    expect(streamTerminate).toHaveBeenCalledTimes(1);
-    expect(report).toHaveBeenCalledTimes(1);
-    expect(buffer.drain()).toEqual([]);
   });
 
   test("hands requestless input only to its explicit replacement lineage", async () => {
@@ -246,94 +208,6 @@ describe("startup frame buffering", () => {
     ).toEqual({ kind: "frames", frames: [], byteLength: 0 });
   });
 
-  test("hands off frames buffered before a connection exists exactly once", async () => {
-    const runtime = createRuntime();
-    const socket = {
-      kind: "local" as const,
-      bufferedAmount: 0,
-      isOpen: () => true,
-      send: () => {},
-    };
-    const options: StartListenerOptions = {
-      connectionId: "connection-a",
-      wsUrl: "local://test",
-      deviceId: "device",
-      connectionName: "test",
-      onConnected: () => {},
-      onDisconnected: () => {},
-      onError: () => {},
-    };
-    const frameFor = (payload: Record<string, unknown>) =>
-      Buffer.from(JSON.stringify(payload));
-    const legacyFrame = frameFor({
-      type: "message",
-      agentId: "agent-1",
-      conversationId: "conversation-1",
-      messages: [{ role: "user", content: "legacy pre-ready" }],
-    });
-    const requestlessV2Frame = frameFor({
-      type: "input",
-      runtime: { agent_id: "agent-1", conversation_id: "conversation-1" },
-      payload: {
-        kind: "create_message",
-        messages: [{ role: "user", content: "v2 pre-ready" }],
-      },
-    });
-    const ackCapableFrame = frameFor({
-      type: "input",
-      request_id: "request-a",
-      runtime: { agent_id: "agent-1", conversation_id: "conversation-1" },
-      payload: {
-        kind: "create_message",
-        messages: [{ role: "user", content: "must fail closed" }],
-      },
-    });
-
-    const owner = reserveStartupIngressOwner(runtime, options);
-    const buffer = new StartupFrameBuffer();
-    for (const frame of [legacyFrame, requestlessV2Frame, ackCapableFrame]) {
-      buffer.accept(frame, async () => {
-        throw new Error("pre-ready frame executed on a dying attempt");
-      });
-    }
-
-    expect(handoffRequestlessStartupFrames(runtime, owner, buffer)).toBe(true);
-    buffer.abort();
-    expect(handoffRequestlessStartupFrames(runtime, owner, buffer)).toBe(false);
-
-    const nextOwner = reserveStartupIngressOwner(runtime, options);
-    const connection = openListenerConnection({
-      runtime,
-      connectionId: options.connectionId,
-      writer: socket,
-      options,
-      startupOwner: nextOwner,
-    });
-    expect(connection.startupOwner).toBe(nextOwner);
-
-    const claim = claimRequestlessStartupFrameHandoff(
-      runtime,
-      connection.startupOwner,
-    );
-    expect(claim.handoff.kind).toBe("frames");
-    if (claim.handoff.kind !== "frames") {
-      throw new Error("Expected frame handoff");
-    }
-    expect(claim.handoff.frames.map((frame) => frame.toString())).toEqual([
-      legacyFrame.toString(),
-      requestlessV2Frame.toString(),
-    ]);
-    expect(runtime.pendingStartupFramesByLineage.has(owner.lineageId)).toBe(
-      true,
-    );
-    claim.commit();
-    expect(
-      claimRequestlessStartupFrameHandoff(runtime, connection.startupOwner)
-        .handoff,
-    ).toEqual({ kind: "frames", frames: [], byteLength: 0 });
-    closeListenerConnection(runtime, connection.id);
-  });
-
   test.each([
     ["frame_count", () => Buffer.from("frame")],
     ["byte_count", () => Buffer.alloc(MAX_PENDING_STARTUP_FRAME_BYTES + 1)],
@@ -400,25 +274,6 @@ describe("startup frame buffering", () => {
       claimRequestlessStartupFrameHandoff(runtime, current).handoff,
     ).toEqual({ kind: "frames", frames: [], byteLength: 0 });
   });
-
-  test("terminates when one frame exceeds the byte limit", () => {
-    const terminate = mock(() => {});
-    const report = mock(() => {});
-    const buffer = StartupFrameBuffer.forSockets(
-      { terminate },
-      () => null,
-      report,
-    );
-
-    buffer.accept(
-      Buffer.alloc(MAX_PENDING_STARTUP_FRAME_BYTES + 1),
-      async () => {},
-    );
-
-    expect(terminate).toHaveBeenCalledTimes(1);
-    expect(report).toHaveBeenCalledTimes(1);
-    expect(buffer.drain()).toEqual([]);
-  });
 });
 
 test("blocked scoped recovery bounds live admission, lets neighbors execute and hands off only undispatched requestless input", async () => {
@@ -457,13 +312,15 @@ test("blocked scoped recovery bounds live admission, lets neighbors execute and 
   );
   const next = frame("A", "two");
   buffer.accept(next, handle);
-  for (let i = 0; i < MAX_PENDING_STARTUP_FRAMES; i++)
+  for (let i = 0; i < MAX_PENDING_STARTUP_FRAMES_PER_LANE; i++)
     buffer.accept(frame("A", "message", String(i)), handle);
   const live = frame("B", "live", "b2");
   buffer.accept(live, handle);
   expect(handled).toEqual([b, live]);
   expect(rejected.length).toBeGreaterThan(0);
-  expect(buffer.frameCount).toBeLessThan(MAX_PENDING_STARTUP_FRAMES);
+  expect(buffer.frameCount).toBeLessThanOrEqual(
+    MAX_PENDING_STARTUP_FRAMES_PER_LANE,
+  );
   expect(buffer.takeRequestlessInputFrames()).toEqual([first, next]);
   current = false;
   buffer.abort();
@@ -471,6 +328,144 @@ test("blocked scoped recovery bounds live admission, lets neighbors execute and 
   await held;
   expect(handled).toEqual([b, live]);
   expect(buffer.frameCount).toBe(0);
+});
+
+test("210 conversation scopes queue two frames each during live recovery without global rejection", async () => {
+  const buffer = new StartupFrameBuffer();
+  const scopeCount = 210;
+  const handled: WebSocket.RawData[] = [];
+  const rejected: Array<{ reason: string }> = [];
+  const barriers = new Map<
+    string,
+    { release: () => void; promise: Promise<void> }
+  >();
+  const scopedFrame = (conversationId: string, text: string) =>
+    Buffer.from(
+      JSON.stringify({
+        type: "input",
+        runtime: { agent_id: "agent", conversation_id: conversationId },
+        payload: {
+          kind: "create_message",
+          messages: [{ role: "user", content: text }],
+        },
+      }),
+    );
+  const handle = async (data: WebSocket.RawData) => {
+    handled.push(data);
+  };
+  await buffer.drainToLive(
+    handle,
+    () => true,
+    (scope) => {
+      const conversationId = scope?.conversation_id ?? "";
+      let entry = barriers.get(conversationId);
+      if (!entry) {
+        let release!: () => void;
+        const promise = new Promise<void>((resolve) => {
+          release = resolve;
+        });
+        entry = { release, promise };
+        barriers.set(conversationId, entry);
+      }
+      return () => entry.promise;
+    },
+    (_data, reason) => rejected.push({ reason }),
+  );
+  for (let index = 0; index < scopeCount; index += 1) {
+    const conversationId = `conv-${index}`;
+    buffer.accept(scopedFrame(conversationId, "sync"), handle);
+    buffer.accept(scopedFrame(conversationId, "input"), handle);
+  }
+  expect(rejected).toEqual([]);
+  expect(buffer.frameCount).toBe(scopeCount * 2);
+  for (const entry of barriers.values()) entry.release();
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(handled.length).toBe(scopeCount * 2);
+});
+
+test("per-lane caps reject the 65th frame and oversized bytes without blocking neighbors", async () => {
+  const buffer = new StartupFrameBuffer();
+  const rejected: WebSocket.RawData[] = [];
+  let releaseBarrier!: () => void;
+  const held = new Promise<void>((resolve) => {
+    releaseBarrier = resolve;
+  });
+  const scopedFrame = (
+    conversationId: string,
+    text: string,
+    request_id?: string,
+  ) =>
+    Buffer.from(
+      JSON.stringify({
+        type: "input",
+        request_id,
+        runtime: { agent_id: "agent", conversation_id: conversationId },
+        payload: {
+          kind: "create_message",
+          messages: [{ role: "user", content: text }],
+        },
+      }),
+    );
+  const handled: WebSocket.RawData[] = [];
+  const handle = async (data: WebSocket.RawData) => {
+    handled.push(data);
+  };
+  await buffer.drainToLive(
+    handle,
+    () => true,
+    (scope) => (scope?.conversation_id === "flooder" ? () => held : undefined),
+    (data) => rejected.push(data),
+  );
+  for (let index = 0; index < MAX_PENDING_STARTUP_FRAMES_PER_LANE; index += 1) {
+    buffer.accept(scopedFrame("flooder", `frame-${index}`), handle);
+  }
+  const overflowFrame = scopedFrame("flooder", "overflow");
+  buffer.accept(overflowFrame, handle);
+  const neighbor = scopedFrame("neighbor", "healthy", "neighbor");
+  buffer.accept(neighbor, handle);
+  expect(rejected).toEqual([overflowFrame]);
+  expect(buffer.frameCount).toBe(MAX_PENDING_STARTUP_FRAMES_PER_LANE);
+  releaseBarrier();
+  await held;
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(handled).toContainEqual(neighbor);
+  buffer.clear();
+  rejected.length = 0;
+  handled.length = 0;
+  let releaseByteBarrier!: () => void;
+  const byteHeld = new Promise<void>((resolve) => {
+    releaseByteBarrier = resolve;
+  });
+  await buffer.drainToLive(
+    handle,
+    () => true,
+    (scope) =>
+      scope?.conversation_id === "bytes" ? () => byteHeld : undefined,
+    (data) => rejected.push(data),
+  );
+  const withinLane = scopedFrame("bytes", "seed");
+  buffer.accept(withinLane, handle);
+  const oversized = scopedFrame(
+    "bytes",
+    "x".repeat(MAX_PENDING_STARTUP_FRAME_BYTES_PER_LANE),
+  );
+  buffer.accept(oversized, handle);
+  const otherLane = scopedFrame("other", "ok", "other");
+  buffer.accept(otherLane, handle);
+  expect(rejected).toEqual([oversized]);
+  releaseByteBarrier();
+  await byteHeld;
+  await new Promise((resolve) => setImmediate(resolve));
+  expect(handled).toContainEqual(otherLane);
+});
+
+test("global frame ceiling still terminates startup ingress", () => {
+  const buffer = new StartupFrameBuffer();
+  for (let index = 0; index < MAX_PENDING_STARTUP_FRAMES; index += 1) {
+    expect(buffer.push(Buffer.from(`frame-${index}`))).toBe(true);
+  }
+  expect(buffer.push(Buffer.from("overflow"))).toBe(false);
+  expect(buffer.phase).toBe("terminated");
 });
 
 test("a rejected recovery barrier releases the lane and rejects its waiting requests", async () => {

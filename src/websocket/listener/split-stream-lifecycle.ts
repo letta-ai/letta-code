@@ -4,6 +4,7 @@ export { parseListenerReadyMessage } from "./wire-json";
 
 import { WebSocket } from "ws";
 import { debugLog, isDebugEnabled } from "@/utils/debug";
+import { findListenerConnectionByTransport } from "./connection";
 import { LISTENER_STREAM_OPEN_TIMEOUT_MS } from "./constants";
 import { getActiveRuntime } from "./runtime";
 import { isListenerTransportOpen, type ListenerTransport } from "./transport";
@@ -112,14 +113,19 @@ export function trackReconnectInFlight(
 
 export function shouldRecoverOrphanedControlClose(
   runtime: ListenerRuntime,
+  connectionId: string,
 ): boolean {
+  const { socket } = runtime;
+  const socketOwner =
+    socket && findListenerConnectionByTransport(runtime, socket);
+  const connection = runtime.connections.get(connectionId);
   return (
     runtime === getActiveRuntime() &&
     !runtime.intentionallyClosed &&
-    (!runtime.socket || runtime.socket.readyState === WebSocket.CLOSED) &&
-    ![...runtime.connections.values()].some(({ writer }) =>
-      isListenerTransportOpen(writer),
-    ) &&
+    (!socket ||
+      socket.readyState === WebSocket.CLOSED ||
+      (socketOwner != null && socketOwner.id !== connectionId)) &&
+    (!connection || !isListenerTransportOpen(connection.writer)) &&
     !runtime.reconnectTimeout &&
     !reconnectsInFlight.has(runtime)
   );

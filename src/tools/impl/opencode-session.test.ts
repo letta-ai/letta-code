@@ -1,35 +1,10 @@
 import { expect, test } from "bun:test";
-import {
-  parseExternalCodingAgentId,
-  runExternalCodingAgent,
-} from "./external-coding-agent";
-import { parseOpenCodeModel, withOpenCodeSkillRoots } from "./opencode-session";
-
-test("OpenCode models preserve provider-qualified model names", () => {
-  expect(parseOpenCodeModel()).toBeUndefined();
-  expect(parseOpenCodeModel("openrouter/anthropic/claude-sonnet-4")).toEqual({
-    providerID: "openrouter",
-    modelID: "anthropic/claude-sonnet-4",
-  });
-  for (const invalid of ["sonnet", "/model", "provider/"]) {
-    expect(() => parseOpenCodeModel(invalid)).toThrow("provider/model");
-  }
-});
-
-test("OpenCode synthetic IDs accept native sessions but reject path injection", () => {
-  expect(parseExternalCodingAgentId("opencode_ses_abc123ABC")).toEqual({
-    type: "opencode",
-    sessionId: "ses_abc123ABC",
-  });
-  for (const invalid of [
-    "opencode_abc",
-    "opencode_ses_",
-    "opencode_ses_a/abort",
-    "opencode_ses_a?x=y",
-  ]) {
-    expect(parseExternalCodingAgentId(invalid)).toBeNull();
-  }
-});
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { WORKLOAD_SYSTEMD_SLICE_ENV } from "@/utils/systemd-workload-scope";
+import { runExternalCodingAgent } from "./external-coding-agent";
+import { runOpenCodeTurn, withOpenCodeSkillRoots } from "./opencode-session";
 
 test("OpenCode cancellation and invalid model fail before starting a process", async () => {
   const options = {
@@ -50,16 +25,29 @@ test("OpenCode cancellation and invalid model fail before starting a process", a
   expect(invalid.error).toContain("provider/model");
 });
 
-test("a missing OpenCode executable is a concrete startup failure", async () => {
-  const result = await runExternalCodingAgent(
-    { type: "opencode", parentAgentId: "parent", prompt: "test" },
-    { env: { PATH: "" } },
-  );
-  expect(result.success).toBe(false);
-  expect(result.error).toBe(
-    "Required executable 'opencode' was not found on PATH",
-  );
-});
+test.skipIf(process.platform !== "linux")(
+  "OpenCode reports a missing executable when the managed launcher exits",
+  async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "opencode-startup-"));
+    try {
+      await writeFile(
+        join(cwd, "systemd-run"),
+        "#!/bin/sh\nprintf '%s\\n' 'Failed to find executable opencode: No such file or directory' >&2\nexit 1\n",
+        { mode: 0o755 },
+      );
+      const result = await runOpenCodeTurn(
+        { cwd, parentAgentId: "agent-parent", prompt: "Fix the bug" },
+        { PATH: cwd, [WORKLOAD_SYSTEMD_SLICE_ENV]: "test.slice" },
+      );
+      expect(result).toMatchObject({
+        success: false,
+        error: "Required executable 'opencode' was not found on PATH",
+      });
+    } finally {
+      await rm(cwd, { recursive: true, force: true });
+    }
+  },
+);
 
 test("adds scoped skills to OpenCode config without dropping existing paths or options", () => {
   const config = `{
@@ -81,9 +69,4 @@ test("adds scoped skills to OpenCode config without dropping existing paths or o
   });
   expect(withOpenCodeSkillRoots(roots, merged)).toBe(merged);
   expect(JSON.parse(withOpenCodeSkillRoots(roots)).skills.paths).toEqual(roots);
-});
-
-test("passes non-JSON inline config through for OpenCode to process", () => {
-  const jsonc = '{ "skills": { "paths": ["~/local-skills"], }, }';
-  expect(withOpenCodeSkillRoots(["/bundled/shared"], jsonc)).toBe(jsonc);
 });

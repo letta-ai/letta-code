@@ -4,6 +4,7 @@ import type {
   OpenSubagentStatusWriter,
   SubagentLifecycle,
 } from "@/agent/subagents/lifecycle";
+import type { Base64ImageContentPart } from "@/utils/message-image-normalization";
 import type { ExternalTraceContext } from "./external-llm-trace-session";
 import type {
   ExternalTextListener,
@@ -12,7 +13,15 @@ import type {
 } from "./external-tool-call";
 
 export interface ClaudeSessionTransport {
-  process: Pick<ChildProcessWithoutNullStreams, "stdout" | "stderr" | "stdin">;
+  process: Pick<
+    ChildProcessWithoutNullStreams,
+    "stdout" | "stderr" | "stdin"
+  > & {
+    once(
+      event: "exit",
+      listener: (code: number | null, signal: NodeJS.Signals | null) => void,
+    ): void;
+  };
   completion: Promise<{
     exitCode: number | null;
     exitSignal: NodeJS.Signals | null;
@@ -74,6 +83,7 @@ export interface ClaudeTurnOptions
   extends Pick<ExternalWorkerListeners, "onToolResult" | "onReasoning"> {
   traceContext?: ExternalTraceContext;
   prompt: string;
+  images?: Base64ImageContentPart[];
   parentAgentId: string;
   cwd: string;
   skillRoots?: string[];
@@ -83,7 +93,6 @@ export interface ClaudeTurnOptions
   signal?: AbortSignal;
   resumeSessionId?: string;
   sessionId?: string;
-  /** Display name for a new session (the Agent task description). */
   sessionName?: string;
   onStarted?: (sessionId: string) => void;
   onToolCall?: ExternalToolCallListener;

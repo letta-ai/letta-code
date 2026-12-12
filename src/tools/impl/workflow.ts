@@ -3,7 +3,6 @@ import { join, resolve } from "node:path";
 import { getConversationId } from "@/agent/context";
 import { resolveModel } from "@/agent/model-catalog";
 import { getPrimaryAgentModelHandle } from "@/agent/subagents/subagent-model";
-import { getBackend } from "@/backend";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { permissionMode } from "@/permissions/mode";
 import {
@@ -31,6 +30,11 @@ import {
   newExecutionId,
 } from "@/tools/workflow/journal";
 import { parseWorkflowMeta } from "@/tools/workflow/meta";
+import {
+  assertWorkflowModelAllowed,
+  resolveWorkflowModelAllowlist,
+  WORKFLOW_ALLOWED_MODELS_ENV,
+} from "@/tools/workflow/model-allowlist";
 import { loadAgentSdk } from "@/tools/workflow/sdk-loader";
 import {
   createSdkSpawner,
@@ -44,6 +48,7 @@ import type {
   WorkflowToolCaller,
   WorkflowToolInfo,
 } from "@/tools/workflow/types";
+import { WORKFLOW_DEFAULT_TOOLS_ENV } from "@/tools/workflow/worker-tools";
 import {
   DEFAULT_MAX_CONCURRENT,
   executeWorkflow,
@@ -112,6 +117,11 @@ async function captureInvokingContext(
   setStage: (stage: string) => void,
 ): Promise<Partial<SdkSpawnerConfig> & { model: string }> {
   setStage("resolving model");
+  const parent = await getPrimaryAgentModelHandle({
+    agentId: parentAgentId,
+    conversationId: args.parentScope?.conversationId ?? getConversationId(),
+  });
+  const orchestratorModel = () => Promise.resolve(parent.handle);
   let model: string | null;
   if (args.model) {
     model = resolveModel(args.model);
@@ -121,46 +131,29 @@ async function captureInvokingContext(
       );
     }
   } else {
-    model = (
-      await getPrimaryAgentModelHandle({
-        agentId: parentAgentId,
-        conversationId: args.parentScope?.conversationId ?? getConversationId(),
-      })
-    ).handle;
+    model = await orchestratorModel();
     if (!model) {
       throw new Error(
         "Could not resolve the invoking conversation's model; pass `model` explicitly.",
       );
     }
   }
-  let parentModelSettings: Record<string, unknown> | undefined;
-  let parentContextWindowLimit: number | null | undefined;
-  if (resolveBackendMode() === "local") {
-    setStage("snapshotting local parent settings");
-    const conversationId =
-      args.parentScope?.conversationId ?? getConversationId();
-    const source =
-      conversationId && conversationId !== "default"
-        ? await getBackend().retrieveConversation(conversationId)
-        : await getBackend().retrieveAgent(parentAgentId);
-    const record = source as unknown as Record<string, unknown>;
-    if (
-      record.model_settings &&
-      typeof record.model_settings === "object" &&
-      !Array.isArray(record.model_settings)
-    ) {
-      parentModelSettings = { ...record.model_settings } as Record<
-        string,
-        unknown
-      >;
-    }
-    if (
-      typeof record.context_window_limit === "number" ||
-      record.context_window_limit === null
-    ) {
-      parentContextWindowLimit = record.context_window_limit;
-    }
-  }
+  const allowedModels = await resolveWorkflowModelAllowlist(
+    process.env[WORKFLOW_ALLOWED_MODELS_ENV],
+    orchestratorModel,
+    resolveModel,
+  );
+  if (args.model) assertWorkflowModelAllowed(model, allowedModels, args.model);
+  const backendMode = resolveBackendMode();
+  const { contextWindowLimit, maxOutputTokens } = parent.modelLimits ?? {};
+  const parentModelSettings =
+    maxOutputTokens === undefined
+      ? parent.modelSettings
+      : {
+          ...parent.modelSettings,
+          [backendMode === "local" ? "max_tokens" : "max_output_tokens"]:
+            maxOutputTokens,
+        };
   const runtime = getRuntimeContext();
   const toolContextId = runtime?.toolContextId ?? null;
   const manager = await import("@/tools/manager");
@@ -176,7 +169,10 @@ async function captureInvokingContext(
     permissionMode: runtime?.permissionMode ?? permissionMode.getMode(),
     cwd: getCurrentWorkingDirectory(),
     parentModelSettings,
-    parentContextWindowLimit,
+    parentContextWindowLimit: contextWindowLimit,
+    parentModel: parent.handle,
+    allowedModels,
+    defaultWorkerTools: process.env[WORKFLOW_DEFAULT_TOOLS_ENV]?.split(","),
   };
 }
 
@@ -343,6 +339,13 @@ function formatCompletionResult(
 export async function workflow(
   requestedArgs: WorkflowArgs,
 ): Promise<WorkflowResult> {
+  if (requestedArgs.wait === false && !isQueueBridgeConnected()) {
+    return {
+      toolReturn:
+        "Background workflows (wait: false) are not supported in one-shot headless runs because this session cannot receive background task notifications and exits when the turn ends. Call Workflow with wait: true or omit wait.",
+      status: "error",
+    };
+  }
   const args: WorkflowArgs = {
     ...requestedArgs,
     wait: requestedArgs.wait ?? !isQueueBridgeConnected(),
@@ -391,7 +394,7 @@ export async function workflow(
   let meta: WorkflowMeta;
   try {
     meta = parseWorkflowMeta(script);
-    assertBackgroundProcessCapacity();
+    assertBackgroundProcessCapacity(args.parentScope);
   } catch (error) {
     return {
       toolReturn: error instanceof Error ? error.message : String(error),

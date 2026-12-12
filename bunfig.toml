@@ -1,4 +1,3 @@
-# Bun configuration for Letta Code
 
 [loader]
 ".mdx" = "text"

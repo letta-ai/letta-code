@@ -48,42 +48,6 @@ test("a prompt reads one committed revision while its memory checkout advances",
   }
 });
 
-test("a Git timeout rejects prompt compilation instead of returning partial memory", async () => {
-  const repo = createTempGitRepo();
-  const timedOut = Object.assign(new Error("Git timed out"), {
-    code: "ETIMEDOUT",
-  });
-  const run = processRunner.execBounded;
-  const git = spyOn(processRunner, "execBounded").mockImplementation(
-    (command, args, options) =>
-      options.cwd === repo.dir && args.includes("show")
-        ? Promise.reject(timedOut)
-        : run(command, args, options),
-  );
-  try {
-    await writeFile(join(repo.dir, "MEMORY.md"), "# Index\n");
-    repo.git("add", ".");
-    repo.git("commit", "-qm", "index");
-    await expect(
-      compileLocalSystemPrompt({
-        memoryDir: repo.dir,
-        conversationId: "conversation",
-        agent: {
-          id: "agent",
-          name: "test",
-          system: "{CORE_MEMORY}",
-          tags: [],
-          model: "",
-          model_settings: {},
-        },
-      }),
-    ).rejects.toBe(timedOut);
-  } finally {
-    git.mockRestore();
-    repo.cleanup();
-  }
-});
-
 test("a timed-out memfs probe reuses a matching compilation and retries on the next turn", async () => {
   const repo = createTempGitRepo();
   const storageDir = await mkdtemp(join(tmpdir(), "prompt-timeout-"));

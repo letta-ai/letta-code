@@ -6,6 +6,10 @@ import {
   createScriptToolScope,
   resolveScriptParentAgentId,
 } from "@/tools/script-tool-scope";
+import {
+  captureSecretRedactions,
+  scrubSecretsFromString,
+} from "@/tools/secret-substitution";
 import { retainToolContext } from "@/tools/tool-context-retention";
 import { formatWorkflowDuration } from "@/tools/workflow/format-stats";
 import { executeToolScript } from "@/tools/workflow/workflow-engine";
@@ -17,6 +21,14 @@ import {
   formatTaskNotification,
   resolveNotificationScope,
 } from "@/utils/task-notifications";
+import {
+  boundedOutput,
+  codeModeCells,
+  codeModeScope,
+  MAX_OUTPUT_CHARS,
+  observeScript,
+  type ScriptOutcome,
+} from "./code-mode-wait";
 import {
   appendToOutputFile,
   assertBackgroundProcessCapacity,
@@ -31,28 +43,65 @@ import {
 interface CodeModeArgs {
   code: string;
   args?: unknown;
+  yield_time_ms?: number;
+  max_output_chars?: number;
   run_in_background?: boolean;
   signal?: AbortSignal;
   parentScope?: { agentId: string; conversationId: string };
   foregroundYieldMs?: number;
 }
 
-const MAX_NOTIFICATION_RESULT_CHARS = 30_000;
+const MAX_SESSIONS = 64;
+const sessions = new Map<string, ReturnType<typeof createSession>>();
 
-type Outcome = { ok: true; text: string } | { ok: false; error: string };
-
-function truncateResult(text: string): string {
-  if (text.length <= MAX_NOTIFICATION_RESULT_CHARS) return text;
-  const notice =
-    "\n\n[CodeMode result truncated. Read the task output file for the full value.]";
-  return `${text.slice(0, MAX_NOTIFICATION_RESULT_CHARS - notice.length)}${notice}`;
+function createSession() {
+  const values = new Map<string, string>();
+  return {
+    store(key: string, value: unknown) {
+      const json = JSON.stringify(value);
+      if (
+        typeof key !== "string" ||
+        json === undefined ||
+        json.length + key.length > 65536 ||
+        (!values.has(key) && values.size >= 64)
+      ) {
+        throw new Error(
+          "store requires a string key and JSON data within the session limit (64 entries, 64 KiB each).",
+        );
+      }
+      values.set(key, json);
+    },
+    load(key: string) {
+      const json = values.get(key);
+      return json === undefined ? undefined : JSON.parse(json);
+    },
+  };
 }
 
-export async function code_mode(args: CodeModeArgs) {
+function sessionFor(key?: string) {
+  if (!key) return createSession();
+  const session = sessions.get(key) ?? createSession();
+  sessions.delete(key);
+  sessions.set(key, session);
+  if (sessions.size > MAX_SESSIONS) {
+    const oldest = sessions.keys().next();
+    if (!oldest.done) sessions.delete(oldest.value);
+  }
+  return session;
+}
+
+export async function code_mode(
+  input: string,
+): Promise<{ content: string; status: string }>;
+export async function code_mode(
+  input: CodeModeArgs,
+): Promise<{ content: string; status: string }>;
+export async function code_mode(input: CodeModeArgs | string) {
+  const args = typeof input === "string" ? { code: input } : input;
   const {
     run_in_background = false,
     signal,
-    foregroundYieldMs = resolveForegroundYieldMs(),
+    foregroundYieldMs = args.yield_time_ms ?? resolveForegroundYieldMs(),
   } = args;
   if (typeof args.code !== "string" || !args.code.trim()) {
     return {
@@ -66,13 +115,28 @@ export async function code_mode(args: CodeModeArgs) {
     if (signal?.aborted) forwardAbort();
     else signal?.addEventListener("abort", forwardAbort, { once: true });
   }
+  const approvals = new Set<Promise<unknown>>();
+  const requestApproval = getRuntimeContext()?.requestScriptApproval;
   let scope: Awaited<ReturnType<typeof createScriptToolScope>>;
   try {
-    assertBackgroundProcessCapacity();
+    assertBackgroundProcessCapacity(args.parentScope);
     scope = await createScriptToolScope(
       await resolveScriptParentAgentId(args),
       controller.signal,
-      { disableAutoBackground: true },
+      {
+        disableAutoBackground: true,
+        requestApproval:
+          requestApproval &&
+          (async (request) => {
+            const pending = requestApproval(request);
+            approvals.add(pending);
+            try {
+              return await pending;
+            } finally {
+              approvals.delete(pending);
+            }
+          }),
+      },
     );
   } catch (error) {
     signal?.removeEventListener("abort", forwardAbort);
@@ -90,6 +154,7 @@ export async function code_mode(args: CodeModeArgs) {
   const outputFile = createBackgroundOutputFile(taskId);
   const firstLine = args.code.trim().split("\n")[0] ?? "";
   const processState: BackgroundProcess = {
+    kind: "tool",
     process: {
       kill() {
         controller.abort(new Error("CodeMode stopped via TaskStop"));
@@ -105,22 +170,38 @@ export async function code_mode(args: CodeModeArgs) {
   backgroundProcesses.set(taskId, processState);
   const notificationScope = resolveNotificationScope(args.parentScope);
 
+  const scopeKey = codeModeScope();
+  const redactions = captureSecretRedactions(
+    getRuntimeContext()?.agentId ?? undefined,
+  );
+  const scrub = (value: string) => scrubSecretsFromString(value, redactions);
   const output: string[] = [];
-  const settled: Promise<Outcome> = executeToolScript({
+  let outputSize = 0;
+  let logs = "";
+  const settled: Promise<ScriptOutcome> = executeToolScript({
     ...scope,
     script: args.code,
+    globals: sessionFor(scopeKey),
     args: args.args,
     signal: controller.signal,
     onProgress: (event) => {
       if (event.kind !== "log") return;
-      output.push(event.message);
-      appendToOutputFile(outputFile, `${event.message}\n`);
+      const message = scrub(event.message);
+      if (outputSize < MAX_OUTPUT_CHARS) {
+        const part = boundedOutput(message, MAX_OUTPUT_CHARS - outputSize);
+        output.push(part);
+        outputSize += part.length + 1;
+      }
+      logs = `${logs}${message.slice(-MAX_OUTPUT_CHARS)}\n`.slice(
+        -MAX_OUTPUT_CHARS,
+      );
+      appendToOutputFile(outputFile, `${message}\n`);
     },
   })
     .finally(retainToolContext(getRuntimeContext()?.toolContextId))
-    .then((result): Outcome => {
+    .then((result): ScriptOutcome => {
       try {
-        return { ok: true, text: JSON.stringify({ result, output }) };
+        return { ok: true, text: scrub(JSON.stringify({ result, output })) };
       } catch (error) {
         return {
           ok: false,
@@ -129,7 +210,7 @@ export async function code_mode(args: CodeModeArgs) {
       }
     })
     .catch(
-      (error: unknown): Outcome => ({
+      (error: unknown): ScriptOutcome => ({
         ok: false,
         error: controller.signal.aborted
           ? "CodeMode script stopped."
@@ -145,13 +226,26 @@ export async function code_mode(args: CodeModeArgs) {
         outputFile,
         outcome.ok
           ? `\n[result]\n${outcome.text}\n`
-          : `\n[error] ${outcome.error}\n`,
+          : `\n[error] ${scrub(outcome.error)}\n`,
       );
-      return outcome;
+      return outcome.ok
+        ? { ok: true as const, text: boundedOutput(outcome.text) }
+        : { ok: false as const, error: boundedOutput(scrub(outcome.error)) };
     })
     .finally(() => scope.cleanup());
 
+  processState.completion = settled;
   const notifyWhenSettled = () => {
+    if (scopeKey)
+      codeModeCells.set(processState, {
+        scope: scopeKey,
+        completed: settled,
+        takeLogs() {
+          const chunk = logs;
+          logs = "";
+          return chunk;
+        },
+      });
     notifyBackgroundProcessStateChanged(notificationScope);
     void settled.then((outcome) => {
       notifyBackgroundProcessStateChanged(notificationScope);
@@ -165,8 +259,9 @@ export async function code_mode(args: CodeModeArgs) {
           taskId,
           status,
           summary: `CodeMode script ${status} after ${formatWorkflowDuration(durationMs)}`,
-          result: truncateResult(
+          result: boundedOutput(
             outcome.ok ? outcome.text : `CodeMode failed: ${outcome.error}`,
+            args.max_output_chars,
           ),
           outputFile,
           usage: { durationMs },
@@ -177,29 +272,33 @@ export async function code_mode(args: CodeModeArgs) {
   };
 
   if (!run_in_background) {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const first = isQueueBridgeConnected()
-      ? await Promise.race([
-          settled,
-          new Promise<"yield">((resolve) => {
-            timer = setTimeout(() => resolve("yield"), foregroundYieldMs);
-          }),
-        ])
-      : await settled;
-    clearTimeout(timer);
+    let first =
+      isQueueBridgeConnected() || args.yield_time_ms !== undefined
+        ? await observeScript(settled, foregroundYieldMs)
+        : await settled;
+    while (first === "yield" && approvals.size) {
+      await Promise.allSettled([...approvals]);
+      first = await observeScript(settled, foregroundYieldMs);
+    }
     signal?.removeEventListener("abort", forwardAbort);
     if (first !== "yield") {
       backgroundProcesses.delete(taskId);
       rmSync(outputFile, { force: true });
-      if (first.ok) return { content: first.text, status: "success" };
+      if (first.ok)
+        return {
+          content: boundedOutput(first.text, args.max_output_chars),
+          status: "success",
+        };
       return {
-        content: signal?.aborted ? INTERRUPTED_BY_USER : first.error,
+        content: signal?.aborted
+          ? INTERRUPTED_BY_USER
+          : boundedOutput(first.error, args.max_output_chars),
         status: "error",
       };
     }
     notifyWhenSettled();
     return {
-      content: `CodeMode script is still running with task ID: ${taskId}\nOutput file: ${outputFile}\nYou will be notified when it completes. Do not poll unless you need intermediate output.`,
+      content: `CodeMode script is still running with task ID: ${taskId}\nOutput file: ${outputFile}\nUse CodeModeWait to collect output or terminate the task.`,
       status: "success",
     };
   }

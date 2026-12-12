@@ -4,17 +4,26 @@ import { getMcpScopeAgentId } from "@/mcp-scope";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { getShellEnv } from "@/tools/impl/shell-env";
 import {
+  clearExternalTools,
+  executeTool,
   getExecutionContextById,
   releaseToolExecutionContext,
 } from "@/tools/manager";
+import type { ExternalToolCallRequestMessage } from "@/types/protocol_v2";
 import {
   __testOverrideSecretsBackend,
   clearSecretsCache,
   loadSecrets,
 } from "@/utils/secrets-store";
 import { refreshAndListVariables } from "@/utils/variables-store";
+import { openListenerConnection } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
-import { createRuntime } from "./lifecycle";
+import {
+  handleExternalToolCallResponseCommand,
+  installExternalToolBridge,
+  registerRuntimeExternalTools,
+} from "./external-tools";
+import { createRuntime, stopRuntime } from "./lifecycle";
 import { getConversationPermissionModeState } from "./permission-mode";
 import { prepareListenerTurn } from "./turn-setup";
 
@@ -109,3 +118,148 @@ test("a detached listener child uses its persisted parent for vaults, MCP, and s
     parent.mockRestore();
   }
 });
+
+const PARENT_AGENT_ID = "agent-detached-parent";
+
+test.each([
+  ["detached subagent tools under the parent", null, true, PARENT_AGENT_ID],
+  ["detached subagent tools under its own scope", null, true, null],
+  ["detached non-subagent", null, false, null],
+  ["agent turn", "agent-owner", false, "agent-owner"],
+] as const)(
+  "%s resolve and execute in the registered runtime scope",
+  async (_label, agentId, subagent, registeredAgentId) => {
+    const conversationId = "conv-external-tools";
+    const connectionId = "tool-host";
+    const backend = getBackend();
+    const conversation = spyOn(
+      backend,
+      "retrieveConversation",
+    ).mockResolvedValue({
+      id: conversationId,
+      agent_id: agentId,
+      parent_agent_id: PARENT_AGENT_ID,
+      is_subagent: agentId === null,
+      model: "openai/gpt-4.1",
+    } as unknown as Awaited<ReturnType<typeof backend.retrieveConversation>>);
+    const agent = spyOn(backend, "retrieveAgent").mockImplementation(
+      async (id) =>
+        ({ id, tags: [], variables: [] }) as unknown as Awaited<
+          ReturnType<typeof backend.retrieveAgent>
+        >,
+    );
+    __testOverrideSecretsBackend({
+      capabilities: { serverSecrets: true },
+      listAgentSecrets: async () => [],
+      updateAgent: async () => ({}),
+    });
+    const listener = createRuntime();
+    const requests: ExternalToolCallRequestMessage[] = [];
+    openListenerConnection({
+      runtime: listener,
+      connectionId,
+      writer: {
+        kind: "local",
+        bufferedAmount: 0,
+        isOpen: () => true,
+        send(data: string) {
+          const request = JSON.parse(data);
+          if (request.type !== "external_tool_call_request") return;
+          requests.push(request);
+          queueMicrotask(() =>
+            handleExternalToolCallResponseCommand(listener, connectionId, {
+              type: "external_tool_call_response",
+              request_id: request.request_id,
+              result: { content: [{ type: "text", text: "posted" }] },
+            }),
+          );
+        },
+      },
+      options: {
+        connectionId,
+        wsUrl: "wss://example.test/listener",
+        deviceId: "test-device",
+        connectionName: connectionId,
+        onConnected: () => {},
+        onDisconnected: () => {},
+        onError: () => {},
+      },
+    });
+    installExternalToolBridge(listener);
+    registerRuntimeExternalTools(
+      listener,
+      connectionId,
+      { agent_id: registeredAgentId, conversation_id: conversationId },
+      [
+        {
+          tools: [
+            {
+              name: "reply",
+              description: "Reply to the host",
+              parameters: { type: "object", properties: {} },
+            },
+          ],
+        },
+      ],
+    );
+    const runtime = getOrCreateScopedRuntime(listener, agentId, conversationId);
+    if (subagent) {
+      runtime.executionSettings = {
+        agent_role: "subagent",
+        allowed_tools: [],
+        disallowed_tools: [],
+        disable_memory_guard: false,
+      };
+    }
+    const workingDirectory = process.cwd();
+    const turnLease = runtime.turnLifecycle.begin({
+      origin: "message",
+      workingDirectory,
+    });
+    let contextId: string | undefined;
+    try {
+      const setup = await runWithRuntimeContext({}, () =>
+        prepareListenerTurn({
+          msg: {
+            type: "message",
+            messages: [{ role: "user", content: "Reply to the host" }],
+          },
+          runtime,
+          agentId,
+          conversationId,
+          connectionId,
+          workingDirectory,
+          permissionModeState: getConversationPermissionModeState(
+            listener,
+            agentId,
+            conversationId,
+          ),
+          turnLease,
+        }),
+      );
+      if (setup.kind !== "ready") throw new Error("Expected a prepared turn");
+      contextId = setup.preparedToolContext.preparedToolContext.contextId;
+      expect(
+        setup.preparedToolContext.preparedToolContext.clientTools.map(
+          (tool) => tool.name,
+        ),
+      ).toContain("reply");
+      const result = await executeTool(
+        "reply",
+        {},
+        { toolContextId: contextId, toolCallId: "call-reply" },
+      );
+      expect(result.toolReturn).toBe("posted");
+      expect(requests.map((request) => request.runtime)).toEqual([
+        { agent_id: registeredAgentId, conversation_id: conversationId },
+      ]);
+    } finally {
+      if (contextId) releaseToolExecutionContext(contextId);
+      stopRuntime(listener, true);
+      clearExternalTools();
+      __testOverrideSecretsBackend(null);
+      conversation.mockRestore();
+      agent.mockRestore();
+    }
+  },
+);

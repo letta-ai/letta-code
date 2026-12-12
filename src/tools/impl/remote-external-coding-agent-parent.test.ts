@@ -1,12 +1,9 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
-import {
-  type AppServerClient,
-  AppServerRequestTimeoutError,
-} from "@/app-server-client";
-import type { EnvironmentMetadata } from "@/backend/api/environments";
+import type { AppServerClient } from "@/app-server-client";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import { launchRemoteExternalCodingAgent } from "./remote-external-coding-agent";
+import { formatOutdatedComputerError } from "./remote-external-startup-errors";
 
 const originalApiKey = process.env.LETTA_API_KEY;
 const originalBaseUrl = process.env.LETTA_BASE_URL;
@@ -17,6 +14,45 @@ afterEach(() => {
   else process.env.LETTA_API_KEY = originalApiKey;
   if (originalBaseUrl === undefined) delete process.env.LETTA_BASE_URL;
   else process.env.LETTA_BASE_URL = originalBaseUrl;
+});
+
+test("rejects cloud OpenCode before contacting the provisioning API", async () => {
+  await settingsManager.initialize();
+  process.env.LETTA_API_KEY = "test-key";
+  process.env.LETTA_BASE_URL = "https://api.example.test";
+  const fetch = spyOn(globalThis, "fetch").mockRejectedValue(
+    new Error("Unexpected provisioning request"),
+  );
+  const trackError = spyOn(telemetry, "trackError").mockImplementation(
+    () => {},
+  );
+  spyOn(telemetry, "flush").mockResolvedValue(undefined);
+  const connect = mock(async () => {
+    throw new Error("Unexpected worker connection");
+  });
+  const result = await launchRemoteExternalCodingAgent(
+    {
+      type: "opencode",
+      computer: "cloud",
+      prompt: "Fix the bug",
+      description: "Fix the bug",
+      parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+    },
+    {
+      connect,
+      spawn: () => {
+        throw new Error("Unexpected follow task");
+      },
+    },
+  );
+
+  expect(fetch).not.toHaveBeenCalled();
+  expect(connect).not.toHaveBeenCalled();
+  expect(trackError).not.toHaveBeenCalled();
+  expect(result.success).toBe(false);
+  for (const harness of ["claude-code", "codex", "cursor", "antigravity"]) {
+    expect(result).toHaveProperty("error", expect.stringContaining(harness));
+  }
 });
 
 const cloudResolutionCases: {
@@ -218,83 +254,6 @@ test.each(cloudResolutionCases)(
   },
 );
 
-test.each([
-  ["an older listener", { lettaCodeVersion: "0.34.59" }, false],
-  ["a listener at 0.34.84", { lettaCodeVersion: "0.34.84" }, true],
-  [
-    "a listener advertising support",
-    {
-      lettaCodeVersion: "0.34.59",
-      launch_subagent_reasoning_effort: true,
-    },
-    true,
-  ],
-] satisfies [string, EnvironmentMetadata, boolean][])(
-  "launches with compatible reasoning effort args for %s",
-  async (_listener, metadata, supportsReasoningEffort) => {
-    const launchSubagent = mock<
-      AppServerClient["launchSubagent"]
-    >().mockResolvedValue({
-      type: "launch_subagent_response",
-      request_id: "launch-request",
-      success: true,
-      task_id: "remote-task",
-      output_file: "/remote/output",
-      agent_id: null,
-      conversation_id: null,
-    });
-    const client = {
-      onMessage: () => () => {},
-      onDisconnect: () => () => {},
-      close: () => {},
-      launchSubagent,
-    } as unknown as AppServerClient;
-    const result = await launchRemoteExternalCodingAgent(
-      {
-        type: "codex",
-        computer: "worker",
-        prompt: "Fix the bug",
-        description: "Fix the bug",
-        reasoningEffort: "high",
-        parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
-      },
-      {
-        resolveComputer: async () => ({
-          connectionId: "conn-worker",
-          environment: {
-            id: "env-worker",
-            deviceId: "device-worker",
-            connectionId: "conn-worker",
-            connectionName: "worker",
-            organizationId: "org-example",
-            podId: "pod-example",
-            connectedAt: 1,
-            lastHeartbeat: 1,
-            lastSeenAt: 1,
-            firstSeenAt: 1,
-            metadata: { launch_subagent_notify_caller: true, ...metadata },
-          },
-        }),
-        connect: async () => client,
-        spawn: () => ({
-          taskId: "local-task",
-          outputFile: "/local/output",
-          subagentId: "local-subagent",
-        }),
-      },
-    );
-
-    expect(result.success).toBe(true);
-    expect(launchSubagent).toHaveBeenCalledTimes(1);
-    const args = launchSubagent.mock.calls[0]?.[0].args;
-    if (supportsReasoningEffort) {
-      expect(args).toHaveProperty("reasoning_effort", "high");
-    } else {
-      expect(args).not.toHaveProperty("reasoning_effort");
-    }
-  },
-);
-
 test.each([200, 404])(
   "cloud launch retry looks up the same sandbox by device ID (HTTP %i)",
   async (status) => {
@@ -394,145 +353,39 @@ test.each([200, 404])(
   },
 );
 
-const launchRecoveryScenarios = [
-  "empty",
-  "completed",
-  "timeout without snapshot",
-  "timeout with snapshot",
-  "timeout with interrupted sync and snapshot",
-  "sync closes",
-  "replay closes",
-  "sync retries exhausted",
-  "snapshot before disconnect",
-];
-
-test.each(launchRecoveryScenarios)(
-  "same-connection launch recovery with %s",
-  async (scenario) => {
+test.each([
+  { version: "0.34.59", supported: false },
+  { version: "0.34.70", supported: false },
+  { version: undefined, supported: false },
+  { version: "0.34.71", supported: true },
+])(
+  "remote Antigravity listener compatibility (%j)",
+  async ({ version, supported }) => {
     const trackError = spyOn(telemetry, "trackError").mockImplementation(
       () => {},
     );
-    const timedOut = scenario.startsWith("timeout");
-    const syncCloses =
-      scenario === "sync closes" ||
-      scenario === "timeout with interrupted sync and snapshot";
     spyOn(telemetry, "flush").mockResolvedValue(undefined);
-    const runtime = {
-      agent_id: "agent-parent",
-      conversation_id: "conv-parent",
-    };
-    const toolCallId = "launch-tool-call";
-    const transport = {
+    const launchSubagent = mock(
+      async (_command: Parameters<AppServerClient["launchSubagent"]>[0]) => ({
+        success: true,
+        task_id: "remote-task",
+        output_file: "/remote/output",
+      }),
+    );
+    const client = {
       onMessage: () => () => {},
       onDisconnect: () => () => {},
-      close: mock(() => {}),
-    };
-    const socketClosed = new Error("App-server socket closed");
-    const firstLaunch = mock<AppServerClient["launchSubagent"]>(
-      async ({ request_id }) => {
-        if (scenario === "snapshot before disconnect") emitSnapshot();
-        if (timedOut)
-          throw new AppServerRequestTimeoutError(request_id ?? "launch");
-        throw socketClosed;
-      },
-    );
-    const retryLaunch = mock<
-      AppServerClient["launchSubagent"]
-    >().mockResolvedValue({
-      type: "launch_subagent_response",
-      request_id: "retry-response",
-      success: true,
-      task_id: "remote-task",
-      output_file: "/remote/output",
-      agent_id: null,
-      conversation_id: null,
-    });
-    let onMessage: Parameters<AppServerClient["onMessage"]>[0] | undefined;
-    const emitSnapshot = () => {
-      onMessage?.(
-        {
-          type: "update_subagent_state",
-          event_seq: 1,
-          emitted_at: "2026-01-01T00:00:00.000Z",
-          idempotency_key: "launch-replay",
-          runtime,
-          subagents: [
-            {
-              subagent_id: "existing-worker",
-              subagent_type: "codex",
-              description: "Worker task",
-              status: "completed",
-              agent_url: null,
-              tool_call_id: toolCallId,
-              start_time: 1,
-              tool_calls: [],
-              total_tokens: 0,
-              duration_ms: 5,
-            },
-          ],
-        },
-        "control",
-      );
-    };
-    let syncAttempts = 0;
-    const sync = mock<AppServerClient["sync"]>(async () => {
-      syncAttempts++;
-      if (
-        scenario === "sync retries exhausted" ||
-        (syncCloses && syncAttempts === 1)
-      )
-        throw socketClosed;
-      if (
-        scenario === "completed" ||
-        scenario === "timeout with snapshot" ||
-        syncAttempts === 2
-      )
-        emitSnapshot();
-      return {
-        type: "sync_response",
-        runtime,
-        request_id: "sync",
-        success: true,
-      };
-    });
-    if (scenario === "replay closes")
-      retryLaunch.mockRejectedValueOnce(socketClosed);
-    const onClientMessage: AppServerClient["onMessage"] = (listener) => {
-      onMessage = listener;
-      return () => {
-        onMessage = undefined;
-      };
-    };
-    const connect = mock(
-      async (_id: string) =>
-        ({
-          ...transport,
-          launchSubagent: retryLaunch,
-          sync,
-          onMessage: onClientMessage,
-        }) as unknown as AppServerClient,
-    ).mockResolvedValueOnce({
-      ...transport,
-      launchSubagent: firstLaunch,
-      onMessage: onClientMessage,
-    } as unknown as AppServerClient);
-    const spawn = mock(() => ({
-      taskId: "local-task",
-      outputFile: "/local/output",
-      subagentId: "local-subagent",
-    }));
-
+      close: () => {},
+      launchSubagent,
+    } as unknown as AppServerClient;
+    const connect = mock(async () => client);
     const result = await launchRemoteExternalCodingAgent(
       {
-        type: "codex",
+        type: "antigravity",
         computer: "worker",
-        prompt: "Do the work",
-        description: "Worker task",
-        parentScope: {
-          agentId: runtime.agent_id,
-          conversationId: runtime.conversation_id,
-        },
-        toolCallId,
+        prompt: "Fix the bug",
+        description: "Fix the bug",
+        parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
       },
       {
         resolveComputer: async () => ({
@@ -545,66 +398,41 @@ test.each(launchRecoveryScenarios)(
             organizationId: "org-example",
             podId: "pod-example",
             connectedAt: 1,
-            lastHeartbeat: 1,
+            lastHeartbeat: Date.now(),
             lastSeenAt: 1,
             firstSeenAt: 1,
-            metadata: { launch_subagent_notify_caller: true },
+            metadata: {
+              launch_subagent_notify_caller: true,
+              ...(version === undefined ? {} : { lettaCodeVersion: version }),
+            },
           },
         }),
         connect,
-        reconnectDelayMs: 0,
-        spawn,
+        spawn: () => ({
+          taskId: "local-task",
+          outputFile: "/local/output",
+          subagentId: "local-subagent",
+        }),
       },
     );
 
-    if (scenario === "timeout without snapshot") {
-      const requestId = firstLaunch.mock.calls[0]?.[0].request_id;
-      expect(result).toEqual({
-        success: false,
-        error: `Couldn't launch codex on worker: Timed out waiting for ${requestId}`,
-      });
-      expect(connect).toHaveBeenCalledTimes(2);
-      expect(sync).toHaveBeenCalledTimes(1);
-      expect(trackError).toHaveBeenCalledTimes(1);
-      expect(trackError.mock.calls[0]?.[0]).toBe(
-        "external_worker_launch_failed",
-      );
-      expect(JSON.parse(trackError.mock.calls[0]?.[2] ?? "{}")).toMatchObject({
-        stage: "launch_request",
-        error_code: "launch_timeout",
-        tool_call_id: toolCallId,
-      });
-      expect(spawn).not.toHaveBeenCalled();
-    } else if (scenario === "sync retries exhausted") {
-      expect(result).toEqual({
-        success: false,
-        error: "Couldn't launch codex on worker: App-server socket closed",
-      });
-      expect(connect).toHaveBeenCalledTimes(4);
-      expect(sync).toHaveBeenCalledTimes(3);
-      expect(transport.close).toHaveBeenCalledTimes(4);
-      expect(spawn).not.toHaveBeenCalled();
-    } else {
-      const retried = syncCloses || scenario === "replay closes";
+    if (supported) {
       expect(result.success).toBe(true);
-      expect(connect.mock.calls.map(([id]) => id)).toEqual(
-        Array(retried ? 3 : 2).fill("conn-worker"),
+      expect(connect).toHaveBeenCalledTimes(1);
+      expect(launchSubagent).toHaveBeenCalledTimes(1);
+      expect(launchSubagent.mock.calls[0]?.[0].args.harness).toBe(
+        "antigravity",
       );
-      expect(sync).toHaveBeenCalledTimes(retried ? 2 : 1);
-      expect(transport.close).toHaveBeenCalledTimes(retried ? 2 : 1);
-      expect(spawn).toHaveBeenCalledTimes(1);
       expect(trackError).not.toHaveBeenCalled();
-    }
-    expect(sync).toHaveBeenCalledWith({ runtime, recover_approvals: false });
-    expect(firstLaunch).toHaveBeenCalledTimes(1);
-    if (scenario === "empty" || scenario === "replay closes") {
-      expect(retryLaunch).toHaveBeenCalledTimes(1);
-      expect(retryLaunch.mock.calls[0]?.[0]).toEqual(
-        firstLaunch.mock.calls[0]?.[0],
-      );
-      expect(retryLaunch.mock.calls[0]?.[0].tool_call_id).toBe(toolCallId);
     } else {
-      expect(retryLaunch).not.toHaveBeenCalled();
+      expect(result).toEqual({
+        success: false,
+        error: formatOutdatedComputerError("antigravity", "worker"),
+      });
+      expect(connect).not.toHaveBeenCalled();
+      expect(trackError.mock.calls[0]?.[2]).toEqual(
+        expect.stringContaining('"stage":"outdated_computer"'),
+      );
     }
   },
 );

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { format } from "node:util";
 import vm from "node:vm";
 import {
@@ -201,6 +202,31 @@ async function executeScript(
     abortError,
   });
 
+  const builtinToolNames = new Set(options.builtinToolNames);
+  const sleepController = new AbortController();
+  const sleepSignal = AbortSignal.any([signal, sleepController.signal]);
+
+  function sleep(ms: number): Promise<void> {
+    const pending = delay(ms, undefined, { signal: sleepSignal });
+    void pending.catch(() => {});
+    return pending;
+  }
+
+  async function sh(
+    command: string | TemplateStringsArray,
+    ...values: unknown[]
+  ): Promise<unknown> {
+    const cmd =
+      typeof command === "string" ? command : String.raw(command, ...values);
+    if (builtinToolNames.has("exec_command")) {
+      return trackCall(toolHooks.callTool("exec_command", { cmd }));
+    }
+    if (builtinToolNames.has("Bash")) {
+      return trackCall(toolHooks.callTool("Bash", { command: cmd }, true));
+    }
+    throw new Error("sh() requires exec_command or Bash in the tool scope.");
+  }
+
   async function callDecision(
     state: unknown,
     questions: unknown,
@@ -390,7 +416,15 @@ async function executeScript(
     listTools: toolHooks.listTools,
     describeTool: toolHooks.describeTool,
     decide,
-    ...(spawner ? { agent, parallel, pipeline, phase, log, budget } : {}),
+    ...(spawner
+      ? { agent, parallel, pipeline, phase, log, budget }
+      : {
+          ...(builtinToolNames.has("Bash") ||
+          builtinToolNames.has("exec_command")
+            ? { sh }
+            : {}),
+          sleep,
+        }),
     args: options.args,
     console: { log, warn: log, error: log, info: log },
     process: Object.freeze({ env: Object.freeze({ ...options.env }) }),
@@ -475,6 +509,7 @@ async function executeScript(
     }
     throw error;
   } finally {
+    sleepController.abort();
     settled = true;
     options.signal?.removeEventListener("abort", abortFromCaller);
   }

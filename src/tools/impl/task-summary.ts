@@ -1,11 +1,5 @@
 import { type Backend, getBackend } from "@/backend";
 
-/**
- * Record the task description as a new subagent conversation's summary, so
- * conversation lists show which task each subagent owns. Callers skip resumed
- * conversations, which keep their own summary. Best effort: a failed write
- * never fails the launch.
- */
 export function recordTaskSummary(
   conversationId: string | null | undefined,
   description: string,
@@ -23,7 +17,6 @@ export function recordTaskSummary(
     .catch(() => undefined);
 }
 
-/** A forked worker without a prompt takes its task description as the assignment. */
 export function resolveTaskInput(
   args: { prompt?: unknown; description?: unknown },
   forked: boolean,
@@ -40,4 +33,27 @@ export function resolveTaskInput(
     error:
       "prompt is required unless the agent forks this conversation (fork_context)",
   };
+}
+
+export type TaskCompletionSummary =
+  | string
+  | ((result: {
+      success: boolean;
+      error?: string;
+    }) => string | Promise<string>);
+
+export async function resolveCompletionSummary(
+  defaultSummary: string,
+  completionSummary: TaskCompletionSummary | undefined,
+  result: { success: boolean; error?: string },
+): Promise<string> {
+  if (!completionSummary) return defaultSummary;
+
+  const resolved =
+    typeof completionSummary === "function"
+      ? await completionSummary(result)
+      : completionSummary;
+
+  const trimmed = resolved.trim();
+  return trimmed.length > 0 ? trimmed : defaultSummary;
 }

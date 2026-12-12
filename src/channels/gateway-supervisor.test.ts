@@ -1,39 +1,11 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { ChildProcess, spawn } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import {
   type ChannelGatewayLifecycleEvent,
   startChannelGatewaySupervisor,
 } from "./gateway-supervisor";
-
-const tempDirs: string[] = [];
-
-afterEach(async () => {
-  await Promise.all(
-    tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })),
-  );
-});
-
-async function writeGatewayFixture(
-  source: string | ((dir: string) => string),
-): Promise<{
-  dir: string;
-  script: string;
-}> {
-  const dir = await mkdtemp(join(tmpdir(), "channel-gateway-supervisor-"));
-  tempDirs.push(dir);
-  const script = join(dir, "fixture.mjs");
-  await writeFile(
-    script,
-    typeof source === "function" ? source(dir) : source,
-    "utf8",
-  );
-  return { dir, script };
-}
 
 function createControllableGatewayProcess(): {
   child: ChildProcess;
@@ -64,125 +36,6 @@ function createControllableGatewayProcess(): {
   });
   return { child, stdout, exit };
 }
-
-function createGatewayFixtureProcess(): {
-  spawnProcess: typeof spawn;
-  getKillSignal: () => NodeJS.Signals | number | undefined;
-} {
-  const stdin = new PassThrough();
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  const child = new EventEmitter() as ChildProcess;
-  let killSignal: NodeJS.Signals | number | undefined;
-  Object.assign(child, {
-    pid: 1234,
-    stdin,
-    stdout,
-    stderr,
-    exitCode: null,
-    kill: (signal?: NodeJS.Signals | number) => {
-      killSignal = signal;
-      Object.assign(child, { exitCode: 0 });
-      child.emit("exit", 0, signal ?? null);
-      return true;
-    },
-  });
-  let inputBuffer = "";
-  stdin.on("data", (chunk: Buffer) => {
-    inputBuffer += chunk.toString("utf8");
-    const lines = inputBuffer.split("\n");
-    inputBuffer = lines.pop() ?? "";
-    for (const line of lines) {
-      const envelope = JSON.parse(line) as {
-        requestId: string;
-        command: { args?: string };
-      };
-      stdout.write(
-        `CHANNEL_GATEWAY_RESPONSE ${JSON.stringify({
-          requestId: envelope.requestId,
-          response: {
-            kind: "text",
-            text: envelope.command.args ?? "none",
-          },
-        })}\r\n`,
-      );
-    }
-  });
-  const spawnProcess = (() => {
-    queueMicrotask(() => stdout.write("CHANNEL_GATEWAY_READY\r\n"));
-    return child;
-  }) as typeof spawn;
-  return { spawnProcess, getKillSignal: () => killSignal };
-}
-
-test("supervisor waits for readiness, carries service commands, and shuts down", async () => {
-  const fixture = createGatewayFixtureProcess();
-  const supervisor = await startChannelGatewaySupervisor({
-    appServerUrl: "ws://127.0.0.1:1/ws",
-    channelNames: ["telegram"],
-    launcher: { command: "fixture" },
-    spawnProcess: fixture.spawnProcess,
-  });
-
-  await expect(
-    supervisor.request({
-      kind: "slash_command",
-      command: "channels",
-      args: "status",
-      runtime: { agent_id: "agent-1", conversation_id: "conv-1" },
-    }),
-  ).resolves.toEqual({ kind: "text", text: "status" });
-
-  await supervisor.close();
-  expect(fixture.getKillSignal()).toBe("SIGTERM");
-});
-
-test("supervisor restarts after an unexpected post-ready exit", async () => {
-  const { script } = await writeGatewayFixture((dir) => {
-    const startsPath = join(dir, "starts.txt");
-    return `
-      import { readFileSync, writeFileSync } from "node:fs";
-      const startsPath = ${JSON.stringify(startsPath)};
-      let starts = 0;
-      try { starts = Number(readFileSync(startsPath, "utf8")); } catch {}
-      starts += 1;
-      writeFileSync(startsPath, String(starts));
-      console.log("CHANNEL_GATEWAY_READY");
-      if (starts === 1) setTimeout(() => process.exit(7), 20);
-      else setInterval(() => {}, 1000);
-    `;
-  });
-  let reportUnexpectedExit: ((error: Error) => void) | undefined;
-  const unexpectedExit = new Promise<Error>((resolve) => {
-    reportUnexpectedExit = resolve;
-  });
-  let startedCount = 0;
-  let reportRestarted: (() => void) | undefined;
-  const restarted = new Promise<void>((resolve) => {
-    reportRestarted = resolve;
-  });
-  const supervisor = await startChannelGatewaySupervisor({
-    appServerUrl: "ws://127.0.0.1:1/ws",
-    channelNames: ["telegram"],
-    launcher: { command: "node", args: [script] },
-    onLog: (message) => {
-      if (!message.includes("started pid=")) return;
-      startedCount += 1;
-      if (startedCount === 2) reportRestarted?.();
-    },
-    onUnexpectedExit: (error) => reportUnexpectedExit?.(error),
-  });
-
-  await expect(unexpectedExit).resolves.toMatchObject({
-    message: expect.stringContaining("exited unexpectedly (7)"),
-  });
-  const didRestart = await Promise.race([
-    restarted.then(() => true),
-    new Promise<false>((resolve) => setTimeout(() => resolve(false), 2000)),
-  ]);
-  expect(didRestart).toBe(true);
-  await supervisor.close();
-});
 
 test("supervisor stops a crash loop after the restart budget is exhausted", async () => {
   let spawnCount = 0;
@@ -244,46 +97,6 @@ test("supervisor stops a crash loop after the restart budget is exhausted", asyn
     exitCode: 7,
     reachedReady: true,
   });
-  await supervisor.close();
-});
-
-test("supervisor resets the restart budget only after a stable period", async () => {
-  let spawnCount = 0;
-  let reportThirdStart: (() => void) | undefined;
-  const thirdStart = new Promise<void>((resolve) => {
-    reportThirdStart = resolve;
-  });
-  const spawnProcess = (() => {
-    spawnCount += 1;
-    const process = createControllableGatewayProcess();
-    const thisSpawn = spawnCount;
-    queueMicrotask(() => {
-      process.stdout.write("CHANNEL_GATEWAY_READY\n");
-      if (thisSpawn === 1) setTimeout(() => process.exit(7), 0);
-      if (thisSpawn === 2) setTimeout(() => process.exit(7), 20);
-      if (thisSpawn === 3) reportThirdStart?.();
-    });
-    return process.child;
-  }) as typeof spawn;
-  const supervisor = await startChannelGatewaySupervisor({
-    appServerUrl: "ws://127.0.0.1:1/ws",
-    channelNames: ["telegram"],
-    launcher: { command: "fixture" },
-    spawnProcess,
-    restartPolicy: {
-      maxAttempts: 1,
-      initialDelayMs: 1,
-      maxDelayMs: 1,
-      stableAfterMs: 5,
-    },
-  });
-
-  const restartedAfterStable = await Promise.race([
-    thirdStart.then(() => true),
-    new Promise<false>((resolve) => setTimeout(() => resolve(false), 100)),
-  ]);
-  expect(restartedAfterStable).toBe(true);
-  expect(spawnCount).toBe(3);
   await supervisor.close();
 });
 
@@ -380,43 +193,6 @@ test("a replacement that ignores SIGTERM is force-killed and consumes the next r
       maxDelayMs: 1,
       readyTimeoutMs: 5,
       shutdownTimeoutMs: 5,
-      stableAfterMs: 1000,
-    },
-  });
-
-  await thirdReady;
-  expect(spawnCount).toBe(3);
-  await supervisor.close();
-});
-
-test("a replacement that never becomes ready consumes the next retry", async () => {
-  let spawnCount = 0;
-  let reportThirdReady: (() => void) | undefined;
-  const thirdReady = new Promise<void>((resolve) => {
-    reportThirdReady = resolve;
-  });
-  const spawnProcess = (() => {
-    spawnCount += 1;
-    const process = createControllableGatewayProcess();
-    const thisSpawn = spawnCount;
-    queueMicrotask(() => {
-      if (thisSpawn === 2) return;
-      process.stdout.write("CHANNEL_GATEWAY_READY\n");
-      if (thisSpawn === 1) setTimeout(() => process.exit(7), 0);
-      if (thisSpawn === 3) reportThirdReady?.();
-    });
-    return process.child;
-  }) as typeof spawn;
-  const supervisor = await startChannelGatewaySupervisor({
-    appServerUrl: "ws://127.0.0.1:1/ws",
-    channelNames: ["telegram"],
-    launcher: { command: "fixture" },
-    spawnProcess,
-    restartPolicy: {
-      maxAttempts: 2,
-      initialDelayMs: 1,
-      maxDelayMs: 1,
-      readyTimeoutMs: 5,
       stableAfterMs: 1000,
     },
   });

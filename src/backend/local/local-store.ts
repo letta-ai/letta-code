@@ -826,10 +826,9 @@ export class LocalStore {
       targetAgentId,
       {
         summary: source.summary ?? null,
-        ...(source.model !== undefined ? { model: source.model } : {}),
-        ...(source.model_settings !== undefined
-          ? { model_settings: source.model_settings }
-          : {}),
+        model: source.model,
+        model_settings: source.model_settings,
+        context_window_limit: source.context_window_limit,
         ...(typeof options.hidden === "boolean"
           ? { hidden: options.hidden }
           : {}),

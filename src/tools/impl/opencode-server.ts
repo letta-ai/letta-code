@@ -5,7 +5,10 @@ import {
 import { randomUUID } from "node:crypto";
 import { type IncomingMessage, request } from "node:http";
 import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
+import { SYSTEMD_MISSING_EXECUTABLE_PATTERN } from "@/utils/systemd-workload-scope";
 
+const MISSING_OPENCODE_EXECUTABLE =
+  "Required executable 'opencode' was not found on PATH";
 const children = new Set<ChildProcessWithoutNullStreams>();
 let exitCleanupInstalled = false;
 
@@ -43,6 +46,9 @@ export interface OpenCodeEvent {
       messageID?: string;
       type: string;
       callID?: string;
+      id?: string;
+      text?: string;
+      time?: { end?: number };
       tool?: string;
       state?: {
         status: string;
@@ -112,7 +118,7 @@ export class OpenCodeServer {
       running.process.once("error", (error: NodeJS.ErrnoException) => {
         this.close(
           error.code === "ENOENT"
-            ? new Error("Required executable 'opencode' was not found on PATH")
+            ? new Error(MISSING_OPENCODE_EXECUTABLE)
             : error,
         );
       });
@@ -120,7 +126,9 @@ export class OpenCodeServer {
     void running.completion.then(({ exitCode }) => {
       this.close(
         new Error(
-          `OpenCode server exited (${exitCode ?? "unknown"}): ${stderr}`,
+          SYSTEMD_MISSING_EXECUTABLE_PATTERN.test(stderr)
+            ? MISSING_OPENCODE_EXECUTABLE
+            : `OpenCode server exited (${exitCode ?? "unknown"}): ${stderr}`,
         ),
       );
     });

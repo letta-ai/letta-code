@@ -10,6 +10,7 @@ import {
 } from "@/backend/api/subagents";
 import { getRuntimeActingUserAttribution } from "@/runtime-context";
 import type { SubagentLaunchArgs } from "@/types/subagent-protocol";
+import { formatTaskCloudRepositories } from "./task-cloud-options";
 
 export function createLaunchSubagentPersistence(
   scope: { agentId: string; conversationId: string } | undefined,
@@ -21,6 +22,7 @@ export function createLaunchSubagentPersistence(
   computer?: string,
   cloud?: AgentSandboxOptions,
   launchTool?: "dispatch",
+  worker?: { workerDevice?: string },
 ): ((subagentId: string) => OpenSubagentStatusWriter) | undefined {
   if (!scope || scope.conversationId === "default" || !usesCloudSubagents())
     return;
@@ -42,16 +44,17 @@ export function createLaunchSubagentPersistence(
         : (args.conversation_id ?? null),
     computer: computer ?? null,
     repositories:
-      cloud?.githubRepositories?.map(
-        ({ owner, repo, commit }) =>
-          `${owner}/${repo}${commit ? `@${commit}` : ""}`,
-      ) ?? null,
+      formatTaskCloudRepositories(cloud?.githubRepositories) ?? null,
     sandbox_size: cloud?.sandboxSize ?? null,
     mcp_config: args.mcp ?? null,
     worker_session_id: null,
   };
   return (subagentId) => (status) => {
-    const write = createSubagentWriter({ ...input, status }, actingUserId);
+    const write = createSubagentWriter(
+      { ...input, status },
+      actingUserId,
+      worker !== undefined,
+    );
     let resolvedLinks: SubagentLinks = {};
     observeSubagentState(subagentId, (state) => {
       const links: SubagentLinks =
@@ -63,14 +66,26 @@ export function createLaunchSubagentPersistence(
                 : {}),
             }
           : state.agentId
-            ? { worker_session_id: state.agentId }
+            ? {
+                worker_session_id: worker?.workerDevice
+                  ? `${state.agentId}@${worker.workerDevice}`
+                  : state.agentId,
+              }
             : {};
       const next = { ...resolvedLinks, ...links };
       if (JSON.stringify(next) === JSON.stringify(resolvedLinks)) return;
       resolvedLinks = next;
       write(next);
     });
-    return (status, report) => write({ status, report });
+    return (status, report, outcome) => {
+      const writing = write({
+        status,
+        report,
+        error_code: outcome?.errorCode,
+        error_message: outcome?.error,
+      });
+      return worker && writing;
+    };
   };
 }
 
@@ -84,9 +99,17 @@ export function openExternalResumePersistence(
       conversationId,
       { worker_session_id: agentId },
       actingUserId,
+      true,
     );
     writer?.update({ status: initial });
-    return (status, report) =>
-      writer?.update({ status, report, worker_session_id: agentId });
+    return (status, report, outcome) => {
+      return writer?.update({
+        status,
+        report,
+        error_code: outcome?.errorCode,
+        error_message: outcome?.error,
+        worker_session_id: agentId,
+      });
+    };
   };
 }

@@ -7,10 +7,4 @@ describe("memfs git integration", () => {
   test.skip("pull memory on startup", () => {
     expect(true).toBe(true);
   });
-  test.skip("git status detects uncommitted changes", () => {
-    expect(true).toBe(true);
-  });
-  test.skip("git status detects local ahead of remote", () => {
-    expect(true).toBe(true);
-  });
 });

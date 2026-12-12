@@ -62,6 +62,102 @@ function validateStatelessStartupOptions(
   }
 }
 
+const CLI_SANDBOX_PROFILES = [
+  "off",
+  "cross-agent",
+  "read-only",
+  "memory-write",
+] as const;
+
+type CliSandboxProfile = (typeof CLI_SANDBOX_PROFILES)[number];
+export type ActiveCliSandboxProfile = Exclude<CliSandboxProfile, "off">;
+
+function parseCliSandboxProfile(
+  value: string | null | undefined,
+): CliSandboxProfile | undefined {
+  if (value === undefined || value === null) {
+    return undefined;
+  }
+  if ((CLI_SANDBOX_PROFILES as readonly string[]).includes(value)) {
+    return value as CliSandboxProfile;
+  }
+  throw new Error(
+    `Invalid --sandbox value "${value}". Expected one of: ${CLI_SANDBOX_PROFILES.join(", ")}.`,
+  );
+}
+
+interface SandboxStartupOptions {
+  sandbox: string | null | undefined;
+  isHeadless: boolean;
+  computer?: string | null;
+  ephemeral?: boolean | null;
+  forceNewAgent?: boolean | null;
+  specifiedAgentId?: string | null;
+  specifiedAgentName?: string | null;
+  specifiedConversationId?: string | null;
+  hasExplicitMemoryDir?: boolean | null;
+  env?: NodeJS.ProcessEnv;
+}
+
+export function validateSandboxStartupOptions(
+  options: SandboxStartupOptions,
+): ActiveCliSandboxProfile | null {
+  const profile = parseCliSandboxProfile(options.sandbox);
+  if (!profile || profile === "off") {
+    return null;
+  }
+
+  if (!options.isHeadless) {
+    throw new Error("--sandbox is only supported in headless mode");
+  }
+
+  if (options.computer?.trim()) {
+    throw new Error("--sandbox cannot be used with --computer");
+  }
+
+  if (profile === "read-only") {
+    return profile;
+  }
+
+  if (options.ephemeral) {
+    throw new Error(
+      `--sandbox ${profile} cannot be used with --ephemeral (use --sandbox read-only)`,
+    );
+  }
+
+  if (options.forceNewAgent) {
+    throw new Error(
+      `--sandbox ${profile} cannot be used with --new-agent (requires --agent <id> or MEMORY_DIR/LETTA_MEMORY_DIR)`,
+    );
+  }
+
+  const env = options.env ?? process.env;
+  const hasExplicitMemoryDir =
+    options.hasExplicitMemoryDir ??
+    Boolean(env.MEMORY_DIR?.trim() || env.LETTA_MEMORY_DIR?.trim());
+  const hasExplicitScope = Boolean(
+    options.specifiedAgentId?.trim() || hasExplicitMemoryDir,
+  );
+
+  if (!hasExplicitScope) {
+    if (options.specifiedConversationId) {
+      throw new Error(
+        `--sandbox ${profile} cannot be used with --conversation without --agent <id> or MEMORY_DIR/LETTA_MEMORY_DIR`,
+      );
+    }
+    if (options.specifiedAgentName) {
+      throw new Error(
+        `--sandbox ${profile} cannot be used with --name without --agent <id> or MEMORY_DIR/LETTA_MEMORY_DIR`,
+      );
+    }
+    throw new Error(
+      `--sandbox ${profile} requires --agent <id> or MEMORY_DIR/LETTA_MEMORY_DIR`,
+    );
+  }
+
+  return profile;
+}
+
 interface PrimaryStartupFlagOptions {
   specifiedConversationId: string | null | undefined;
   specifiedAgentId: string | null | undefined;
@@ -74,6 +170,10 @@ interface PrimaryStartupFlagOptions {
   isHeadless: boolean;
   memfs: boolean | null | undefined;
   memfsStartup: string | null | undefined;
+  sandbox?: string | null;
+  computer?: string | null;
+  hasExplicitMemoryDir?: boolean | null;
+  env?: NodeJS.ProcessEnv;
 }
 
 export function validatePrimaryStartupFlagConflicts(
@@ -158,5 +258,18 @@ export function validatePrimaryStartupFlagConflicts(
         message: "--new cannot be used with --resume",
       },
     ],
+  });
+
+  validateSandboxStartupOptions({
+    sandbox: options.sandbox,
+    isHeadless: options.isHeadless,
+    computer: options.computer,
+    ephemeral: options.ephemeral,
+    forceNewAgent: options.forceNewAgent,
+    specifiedAgentId: options.specifiedAgentId,
+    specifiedAgentName: options.specifiedAgentName,
+    specifiedConversationId: options.specifiedConversationId,
+    hasExplicitMemoryDir: options.hasExplicitMemoryDir,
+    env: options.env,
   });
 }

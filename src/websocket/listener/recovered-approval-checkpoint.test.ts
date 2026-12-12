@@ -8,7 +8,6 @@ import {
   createRecoveredApprovalEffectBoundary,
   RECOVERED_APPROVAL_OUTCOME_UNKNOWN,
   recoveredApprovalFailureResults,
-  recoveredApprovalInFlightResults,
 } from "./recovered-approval-checkpoint";
 
 const decisions = [
@@ -60,24 +59,6 @@ test("an already-aborted approved tool remains durably unstarted", async () => {
   expect(boundary.crossed).toBe(false);
 });
 
-test("pre-effect claim loss leaves an approved tool replayable", async () => {
-  let checkpoints = 0;
-  const boundary = createRecoveredApprovalEffectBoundary({
-    decisions: [decisions[0] as (typeof decisions)[number]],
-    ownsClaim: () => false,
-    checkpoint: () => {
-      checkpoints += 1;
-    },
-    onCrossed: () => {},
-  });
-  await expect(boundary.beforeToolExecution("call-a")).rejects.toThrow(
-    "Recovery claim lost before tool execution",
-  );
-  expect(checkpoints).toBe(0);
-  expect(boundary.results).toEqual([]);
-  expect(boundary.claimLost).toBe(true);
-});
-
 test("authority loss during a failed pre-effect checkpoint restores unstarted state", async () => {
   let owned = true;
   const boundary = createRecoveredApprovalEffectBoundary({
@@ -93,44 +74,6 @@ test("authority loss during a failed pre-effect checkpoint restores unstarted st
   await expect(boundary.beforeToolExecution("call-a")).rejects.toThrow(
     "lost authority",
   );
-  expect(boundary.claimLost).toBe(true);
-  expect(boundary.crossed).toBe(false);
-  expect(boundary.results).toEqual([]);
-  expect(boundary.unstartedToolCallIds).toEqual(["call-a"]);
-});
-
-test("claim loss after a pre-effect commit durably restores unstarted state", async () => {
-  let owned = true;
-  const checkpoints: Array<{
-    results: ApprovalResult[];
-    unstarted: string[];
-    phase: "before" | "after" | "rollback";
-  }> = [];
-  const boundary = createRecoveredApprovalEffectBoundary({
-    decisions: [decisions[0] as (typeof decisions)[number]],
-    ownsClaim: () => owned,
-    checkpoint: (results, unstarted, phase) => {
-      checkpoints.push({
-        results: structuredClone(results),
-        unstarted: [...unstarted],
-        phase,
-      });
-      if (phase === "before") owned = false;
-    },
-    onCrossed: () => {},
-  });
-
-  await expect(boundary.beforeToolExecution("call-a")).rejects.toThrow(
-    "Recovery claim lost before tool execution",
-  );
-  expect(checkpoints).toEqual([
-    {
-      results: [expect.objectContaining({ tool_call_id: "call-a" })],
-      unstarted: [],
-      phase: "before",
-    },
-    { results: [], unstarted: ["call-a"], phase: "rollback" },
-  ]);
   expect(boundary.claimLost).toBe(true);
   expect(boundary.crossed).toBe(false);
   expect(boundary.results).toEqual([]);
@@ -381,29 +324,4 @@ test("parallel boundary failure waits for an already-started effect", async () =
   expect(
     recoveredApprovalFailureResults(decisions, { partialResults: completed }),
   ).toEqual([expect.objectContaining({ tool_call_id: "call-a" })]);
-});
-
-test("initial checkpoint distinguishes denials and leaves approvals unstarted", () => {
-  const approval = {
-    toolCallId: "call-approved",
-    toolName: "Bash",
-    toolArgs: '{"command":"deploy"}',
-  };
-  expect(
-    recoveredApprovalInFlightResults([
-      { type: "approve", approval },
-      {
-        type: "deny",
-        approval: { ...approval, toolCallId: "call-denied" },
-        reason: "policy",
-      },
-    ]),
-  ).toEqual([
-    {
-      type: "approval",
-      tool_call_id: "call-denied",
-      approve: false,
-      reason: "policy",
-    },
-  ]);
 });

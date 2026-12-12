@@ -250,6 +250,7 @@ import { useFeedbackHandler } from "./use-feedback-handler";
 import { useInterruptHandler } from "./use-interrupt-handler";
 import { useQueuedApprovalSubmit } from "./use-queued-approval-submit";
 import { useReasoningCycle } from "./use-reasoning-cycle";
+import { useScriptApproval } from "./use-script-approval";
 import { useSubmitHandler } from "./use-submit-handler";
 
 function buildStartupCommandHints(options: {
@@ -399,6 +400,8 @@ export function App({
   const [conversationSummary, setConversationSummary] = useState<string | null>(
     null,
   );
+  const { request: requestScriptApproval, pending: scriptApproval } =
+    useScriptApproval(agentId, conversationId);
   const agentIdRef = useRef(agentId);
   useEffect(() => {
     agentIdRef.current = agentId;
@@ -1423,6 +1426,7 @@ export function App({
 
       if (agentIdRef.current) {
         return prepareToolExecutionContextForScope({
+          requestScriptApproval,
           agentId: agentIdRef.current,
           conversationId: conversationIdRef.current,
           overrideModel: desiredModel,
@@ -1432,19 +1436,9 @@ export function App({
         });
       }
 
-      if (desiredModel) {
-        return prepareToolExecutionContextForResolvedTarget({
-          modelIdentifier: desiredModel,
-          conversationId: conversationIdRef.current,
-          modContext: modAdapterRef.current?.context,
-          modEvents: modAdapterRef.current?.events,
-          toolsetPreference: currentToolsetPreference,
-          workingDirectory,
-        });
-      }
-
       return prepareToolExecutionContextForResolvedTarget({
-        modelIdentifier: null,
+        modelIdentifier: desiredModel,
+        runtimeContext: { requestScriptApproval },
         conversationId: conversationIdRef.current,
         modContext: modAdapterRef.current?.context,
         modEvents: modAdapterRef.current?.events,
@@ -1452,7 +1446,7 @@ export function App({
         workingDirectory,
       });
     },
-    [currentModelHandle, currentToolsetPreference],
+    [currentModelHandle, currentToolsetPreference, requestScriptApproval],
   );
   const pendingInterruptRecoveryConversationIdRef = useRef<string | null>(null);
 
@@ -4570,6 +4564,7 @@ export function App({
         conversationId={conversationId}
         conversationSummary={conversationSummary}
         projectDirectory={projectDirectory}
+        scriptApproval={scriptApproval}
         currentApproval={currentApproval}
         currentApprovalContext={currentApprovalContext}
         currentModelDisplay={currentModelDisplay}
@@ -4622,7 +4617,7 @@ export function App({
         hasBackfilledRef={hasBackfilledRef}
         hasTemporaryModelOverride={hasTemporaryModelOverride}
         includeSystemPromptUpgradeTip={includeSystemPromptUpgradeTip}
-        inputEnabled={inputEnabled}
+        inputEnabled={inputEnabled && !scriptApproval}
         inputVisible={inputVisible}
         interruptRequested={
           interruptRequested || !!abortControllerRef.current?.signal.aborted

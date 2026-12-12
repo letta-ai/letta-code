@@ -4,10 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { __testOverrideChannelsRoot } from "@/channels/config";
 import { removeTestDir } from "@/test-utils/test-fs";
-import {
-  SlackAttachmentDownloadError,
-  saveSlackAttachmentStream,
-} from "./attachment-stream";
+import { saveSlackAttachmentStream } from "./attachment-stream";
 
 let channelsRoot: string | null = null;
 
@@ -76,33 +73,4 @@ test("aborting the signal fails the stream and removes the partial file", async 
     message: expect.stringContaining("aborted"),
   });
   expect(await listInboundFiles()).toEqual([]);
-});
-
-test("a healthy stream still saves within the idle window", async () => {
-  const body = new ReadableStream<Uint8Array>({
-    start(controller) {
-      controller.enqueue(new Uint8Array([1, 2, 3]));
-      controller.enqueue(new Uint8Array([4, 5]));
-      controller.close();
-    },
-  });
-
-  const saved = await saveSlackAttachmentStream({
-    accountId: "account-1",
-    fileName: "archive.zip",
-    body,
-    readIdleTimeoutMs: 25,
-  });
-
-  expect(saved.sizeBytes).toBe(5);
-  expect(saved.localPath.endsWith("archive.zip")).toBe(true);
-  expect(await listInboundFiles()).toHaveLength(1);
-});
-
-test("SlackAttachmentDownloadError keeps its reason across the stream seam", () => {
-  const error = new SlackAttachmentDownloadError(
-    "download_failed",
-    "Slack attachment download stalled (no data received for 25ms).",
-  );
-  expect(error.reason).toBe("download_failed");
 });

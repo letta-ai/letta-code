@@ -13,9 +13,9 @@ import {
   type AgentSandboxOptions,
   CloudSandboxAccessDeniedError,
   ComputerResolutionError,
-  type EnvironmentConnection,
   getEnvironmentConnection,
   isEnvironmentOnline,
+  type ResolvedSandboxEnvironment,
   WorkerSandboxExpiredError,
 } from "@/backend/api/environments";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
@@ -24,15 +24,10 @@ import {
   reportExternalWorkerLaunchFailure,
 } from "@/telemetry/error-reporting";
 import type { SubagentSnapshot } from "@/types/protocol_v2";
-import type {
-  SubagentLaunchResult,
-  SubagentStartupErrorCode,
-} from "@/types/subagent-protocol";
+import type { SubagentLaunchResult } from "@/types/subagent-protocol";
+import { getErrorMessage as errorMessage } from "@/utils/error";
 import { compareSemver } from "@/utils/version";
-import {
-  CLAUDE_INTERRUPT_ACK_TIMEOUT_ERROR,
-  CLAUDE_TURN_START_TIMEOUT_ERROR,
-} from "./claude-steer-timeouts";
+import { type AgentFile, remoteFileInput } from "./agent-files";
 import {
   createExternalCodingAgentConfig,
   type ExternalCodingAgentMcpOptions,
@@ -41,21 +36,32 @@ import {
   parseExternalCodingAgentId,
 } from "./external-coding-agent";
 import { prependParentContext } from "./external-fork-context";
+import { runExternalTurn } from "./external-turn";
 import {
   connectRemoteWorker,
   connectRemoteWorkerWithRetry,
   recoverRemoteLaunchWithRetry,
 } from "./remote-connect-retry";
 import {
+  formatOutdatedComputerError,
+  formatOutdatedSteeringError,
+  formatRemoteStartupError,
+} from "./remote-external-startup-errors";
+import {
   resolveExternalWorkerComputer,
   resolveQualifiedComputer,
 } from "./remote-external-worker-computer";
 import {
-  RemoteFollowUpSocketClosedError,
-  RemoteFollowUpTimeoutError,
-  sendRemoteFollowUpWithReconnect,
-} from "./remote-follow-up-retry";
-import { followRemoteTask } from "./remote-subagent-events";
+  classifyRemoteExternalWorkerControlError,
+  OutdatedRemoteWorkerError,
+} from "./remote-external-worker-control-errors";
+import { sendRemoteFollowUpWithReconnect } from "./remote-follow-up-retry";
+import { formatTaskCloudRepositories } from "./task-cloud-options";
+
+export {
+  formatOutdatedComputerError,
+  formatRemoteStartupError,
+} from "./remote-external-startup-errors";
 export const REMOTE_EXTERNAL_WORKER_STOPPED = Symbol(
   "remote external worker stopped",
 );
@@ -66,6 +72,14 @@ interface ParentScope {
   actingUserId?: string | null;
 }
 
+function toWorkerRuntimeScope(scope: ParentScope) {
+  return {
+    agent_id: scope.agentId,
+    conversation_id: scope.conversationId,
+    ...(scope.actingUserId && { acting_user_id: scope.actingUserId }),
+  };
+}
+
 export type SpawnRemoteFollowTask = (args: {
   subagentType: string;
   config: SubagentConfig;
@@ -74,10 +88,12 @@ export type SpawnRemoteFollowTask = (args: {
   model?: string;
   toolCallId?: string;
   parentScope: ParentScope;
+  workerPersistsStatus?: boolean;
   deps: { spawnSubagentImpl: typeof spawnSubagent };
 }) => { taskId: string; outputFile: string; subagentId: string };
 
 export interface RemoteExternalCodingAgentLaunch {
+  files?: AgentFile[];
   type: ExternalCodingAgentType;
   computer: string;
   cloudOptions?: AgentSandboxOptions;
@@ -94,11 +110,15 @@ export interface RemoteExternalCodingAgentLaunch {
 
 export interface RemoteExternalCodingAgentDeps {
   spawn: SpawnRemoteFollowTask;
+  requestWorkerPersistence?: boolean;
   resolveComputer?: (
     computer: string,
     parentScope: ParentScope,
     cloudOptions?: AgentSandboxOptions,
-  ) => Promise<{ connectionId: string; environment: EnvironmentConnection }>;
+  ) => Promise<{
+    connectionId: string;
+    environment: ResolvedSandboxEnvironment;
+  }>;
   connect?: (
     connectionId: string,
     parentScope: ParentScope,
@@ -107,98 +127,7 @@ export interface RemoteExternalCodingAgentDeps {
   agentIdWaitMs?: number;
 }
 
-const DISPLAY_NAMES: Record<ExternalCodingAgentType, string> = {
-  antigravity: "Antigravity",
-  "claude-code": "Claude Code",
-  codex: "Codex",
-  opencode: "OpenCode",
-  cursor: "Cursor",
-};
-
-const CLI_EXECUTABLES: Record<ExternalCodingAgentType, string | null> = {
-  antigravity: "agy",
-  "claude-code": "claude",
-  codex: "codex",
-  opencode: "opencode",
-  cursor: null,
-};
-
-export function formatRemoteStartupError(
-  type: ExternalCodingAgentType,
-  computer: string,
-  code: SubagentStartupErrorCode,
-): string {
-  const name = DISPLAY_NAMES[type];
-  if (code === "not_installed") {
-    const executable = CLI_EXECUTABLES[type];
-    if (!executable) {
-      return `The Letta process on ${computer} couldn't start ${name}. Check the Letta installation and restart the Letta listener.`;
-    }
-    return `The Letta process on ${computer} couldn't find or start ${name} (\`${executable}\`). Check the CLI installation and PATH on that computer. If you just installed the CLI, restart the Letta listener.`;
-  }
-  return `${name} is installed on ${computer} but not signed in. Ask the user to sign in there or choose another supported harness on that computer.`;
-}
-
-export function formatOutdatedComputerError(
-  type: ExternalCodingAgentType,
-  computer: string,
-): string {
-  return `${computer} is running an older Letta Code that can't run ${DISPLAY_NAMES[type]} subagents remotely. Update Letta Code on ${computer}.`;
-}
-
-function formatOutdatedSteeringError(computer: string): string {
-  return `${computer} is running an older Letta Code that can't steer Claude Code subagents remotely. Update Letta Code on ${computer}.`;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 class RemoteWorkerLostError extends Error {}
-
-class OutdatedRemoteWorkerError extends Error {}
-export function classifyRemoteExternalWorkerControlError(
-  error: unknown,
-): string {
-  if (error instanceof WorkerSandboxExpiredError) return "sandbox_expired";
-  if (error instanceof ComputerResolutionError) {
-    return error.code === "computer_offline" ||
-      error.code === "computer_not_found"
-      ? error.code
-      : "other";
-  }
-  if (error instanceof OutdatedRemoteWorkerError) return "outdated_computer";
-  if (error instanceof RemoteFollowUpTimeoutError) return "steer_timeout";
-  if (error instanceof RemoteFollowUpSocketClosedError) return "socket_closed";
-  const message = errorMessage(error);
-  if (/no active turn to steer/i.test(message)) return "turn_ended";
-  if (message === "App-server socket closed") return "socket_closed";
-  if (
-    message === CLAUDE_TURN_START_TIMEOUT_ERROR ||
-    message === CLAUDE_INTERRUPT_ACK_TIMEOUT_ERROR
-  )
-    return "worker_busy";
-  if (
-    /^Computer ".*" is offline(?:\.|$)/.test(message) ||
-    message.startsWith("Timed out waiting for cloud sandbox ")
-  )
-    return "computer_offline";
-  if (/^Computer ".*" not found(?:\.|$)/.test(message))
-    return "computer_not_found";
-  if (/^Subagent .* was not found on this computer$/.test(message))
-    return "subagent_not_found";
-  if (message === "Subagent does not belong to this conversation")
-    return "subagent_not_owned";
-  if (
-    /^.* is running an older Letta Code that can't steer Claude Code subagents remotely\./.test(
-      message,
-    )
-  )
-    return "outdated_computer";
-  if (message.startsWith("App-server WebSocket failed to open:"))
-    return "connect_failed";
-  return "other";
-}
 
 const MAX_RECONNECT_DELAY_MS = 30_000;
 
@@ -254,11 +183,11 @@ class RemoteSubagentFollower {
     this.launched = true;
   }
 
-  async readEvents(afterSeq: number) {
+  readEvents(afterSeq: number) {
     const subagentId = this.latest?.subagent_id;
     if (!this.client || this.disconnected || !subagentId)
-      throw new Error("Not connected");
-    const page = await this.client.readSubagentEvents({
+      return Promise.reject(new Error("Not connected"));
+    return this.client.readSubagentEvents({
       runtime: {
         agent_id: this.scope.agentId,
         conversation_id: this.scope.conversationId,
@@ -266,8 +195,6 @@ class RemoteSubagentFollower {
       subagent_id: subagentId,
       after_seq: afterSeq,
     });
-    if (!page.success) throw new Error(page.error);
-    return page;
   }
 
   hasSnapshot(): boolean {
@@ -337,6 +264,7 @@ class RemoteSubagentFollower {
   async waitForTerminal(
     signal: AbortSignal | undefined,
     onProgress: (snapshot: SubagentSnapshot) => void,
+    onReconnect: () => void,
   ): Promise<SubagentSnapshot> {
     const onAbort = () => this.wake.resolve();
     signal?.addEventListener("abort", onAbort, { once: true });
@@ -387,7 +315,18 @@ class RemoteSubagentFollower {
               throw new Error("Stopped following the subagent");
             }
             this.attach(client);
-            await this.untilStopped(this.sync(client), signal);
+            onReconnect();
+            try {
+              const synced = await this.untilStopped(this.sync(client), signal);
+              if (!synced.success)
+                throw new Error(
+                  synced.error ?? "Could not sync remote worker state",
+                );
+            } catch (error) {
+              this.disconnect();
+              this.disconnected = true;
+              throw error;
+            }
             failedReconnects = 0;
             disconnectedSince = undefined;
           } catch (error) {
@@ -414,6 +353,13 @@ export async function launchRemoteExternalCodingAgent(
   deps: RemoteExternalCodingAgentDeps,
 ): Promise<SubagentLaunchResult> {
   const { type, computer, parentScope } = params;
+  if (type === "opencode" && isCloudEnvironmentSelector(computer)) {
+    return {
+      success: false,
+      error:
+        'OpenCode is not supported on computer: "cloud". Use claude-code, codex, cursor, or antigravity on cloud, or target a connected computer where opencode is installed.',
+    };
+  }
   const fail = (
     stage: ExternalWorkerFailureStage,
     error: string,
@@ -433,19 +379,32 @@ export async function launchRemoteExternalCodingAgent(
     });
     return { success: false, error };
   };
+  let selected!: ResolvedSandboxEnvironment;
   let connectionId = "";
   let deviceId = "";
   let environmentId = "";
   let supportsSteering = false;
+  let requestWorkerPersistence = false;
   let usesHarnessField = false;
   let supportsReasoningEffort = false;
   const resolveComputer = deps.resolveComputer ?? resolveExternalWorkerComputer;
   function configureComputer(resolved: {
     connectionId: string;
-    environment: EnvironmentConnection;
+    environment: ResolvedSandboxEnvironment;
   }): string | undefined {
     if (resolved.environment.metadata?.launch_subagent_notify_caller !== true)
       return formatOutdatedComputerError(type, computer);
+    if (
+      type === "antigravity" &&
+      (compareSemver(
+        resolved.environment.metadata?.lettaCodeVersion ?? "",
+        "0.34.71",
+      ) ?? -1) < 0
+    )
+      return formatOutdatedComputerError(type, computer);
+    requestWorkerPersistence =
+      deps.requestWorkerPersistence === true &&
+      resolved.environment.metadata?.worker_persists_status === true;
     usesHarnessField =
       resolved.environment.metadata?.external_fork_context === true ||
       (compareSemver(
@@ -459,6 +418,7 @@ export async function launchRemoteExternalCodingAgent(
         resolved.environment.metadata?.lettaCodeVersion ?? "",
         "0.34.84",
       ) ?? -1) >= 0;
+    selected = resolved.environment;
     connectionId = resolved.connectionId;
     deviceId = resolved.environment.deviceId;
     environmentId = resolved.environment.id;
@@ -497,6 +457,13 @@ export async function launchRemoteExternalCodingAgent(
     launchPrompt = prepared.prompt;
   }
 
+  const input = await remoteFileInput(
+    params.files,
+    launchPrompt,
+    parentScope,
+    selected,
+    params.signal,
+  );
   const connect = () =>
     (deps.connect ?? connectRemoteWorker)(connectionId, parentScope);
   const toolCallId = params.toolCallId ?? `remote-${randomUUID()}`;
@@ -515,21 +482,16 @@ export async function launchRemoteExternalCodingAgent(
     );
   let follower = createFollower();
   follower.attach(client);
+  const { githubRepositories, sandboxSize } = params.cloudOptions ?? {};
   const launch = (requestId = `launch-subagent-${randomUUID()}`) =>
     client.launchSubagent({
       request_id: requestId,
-      runtime: {
-        agent_id: parentScope.agentId,
-        conversation_id: parentScope.conversationId,
-        ...(parentScope.actingUserId
-          ? { acting_user_id: parentScope.actingUserId }
-          : {}),
-      },
+      runtime: toWorkerRuntimeScope(parentScope),
       args: {
         ...(usesHarnessField
           ? { harness: type, fork_context: false }
           : { subagent_type: type }),
-        prompt: launchPrompt,
+        ...input,
         description: params.description,
         ...(params.model ? { model: params.model } : {}),
         ...(supportsReasoningEffort && params.reasoningEffort
@@ -539,13 +501,23 @@ export async function launchRemoteExternalCodingAgent(
         ...((type === "claude-code" ||
           type === "codex" ||
           type === "opencode") &&
-          params.cloudOptions?.githubRepositories?.length && {
-            cloud_skill_repositories:
-              params.cloudOptions.githubRepositories.map(({ repo }) => repo),
+          githubRepositories?.length && {
+            cloud_skill_repositories: githubRepositories.map(
+              ({ repo }) => repo,
+            ),
           }),
       },
       tool_call_id: toolCallId,
       notify: "caller",
+      ...(requestWorkerPersistence && {
+        worker_persists_status: true as const,
+        ...((githubRepositories?.length || sandboxSize) && {
+          cloud_persistence: {
+            repositories: formatTaskCloudRepositories(githubRepositories),
+            sandbox_size: sandboxSize,
+          },
+        }),
+      }),
     });
   const requestId = `launch-subagent-${randomUUID()}`;
   let launched:
@@ -577,7 +549,7 @@ export async function launchRemoteExternalCodingAgent(
         throw error;
       }
       if (
-        params.forkContext &&
+        (params.forkContext || params.files?.length) &&
         (resolved.environment.deviceId !== deviceId ||
           resolved.environment.id !== environmentId)
       )
@@ -670,23 +642,24 @@ export async function launchRemoteExternalCodingAgent(
     model: params.model,
     toolCallId: params.toolCallId,
     parentScope,
+    workerPersistsStatus: launched
+      ? launched.worker_persists_status
+      : requestWorkerPersistence,
     deps: {
       spawnSubagentImpl: async (_type, _prompt, model, subagentId, signal) => {
         const startedAt = Date.now();
         updateSubagent(subagentId, { status: "running" });
         try {
-          const final = await followRemoteTask(follower, subagentId, signal);
-          return {
-            agentId: workerAgentId(),
-            model: final.model ?? model,
-            report: final.result ?? "",
-            success: final.status === "completed",
-            ...(final.status === "error"
-              ? { error: final.error ?? `${type} failed on ${computer}` }
-              : {}),
-            totalTokens: final.total_tokens,
-            durationMs: final.duration_ms || Date.now() - startedAt,
-          } satisfies SubagentResult;
+          return await runExternalTurn({
+            mode: "follow",
+            follower,
+            subagentId,
+            signal,
+            agentId: workerAgentId,
+            model,
+            fallbackError: `${type} failed on ${computer}`,
+            startedAt,
+          });
         } catch (error) {
           const remoteWorkerStopped =
             signal?.reason === REMOTE_EXTERNAL_WORKER_STOPPED;
@@ -721,6 +694,8 @@ export async function launchRemoteExternalCodingAgent(
 }
 
 export interface RemoteExternalCodingAgentControl {
+  signal?: AbortSignal;
+  files?: AgentFile[];
   agentId: string;
   message?: string;
   toolCallId?: string;
@@ -730,7 +705,7 @@ export interface RemoteExternalCodingAgentControl {
 export interface RemoteExternalCodingAgentControlDeps {
   resolveComputer?: (deviceId: string) => Promise<{
     connectionId: string;
-    environment: EnvironmentConnection;
+    environment: ResolvedSandboxEnvironment;
   }>;
   connect?: (
     connectionId: string,
@@ -742,7 +717,7 @@ export interface RemoteExternalCodingAgentControlDeps {
     message: string;
     parentScope: ParentScope;
     completion: Promise<SubagentResult>;
-    interrupt: () => Promise<void>;
+    interrupt: (reason?: unknown) => Promise<void>;
   }) => { taskId: string; outputFile: string; subagentId: string };
 }
 
@@ -751,11 +726,7 @@ async function connectQualifiedTarget(
   parentScope: ParentScope,
   deps: RemoteExternalCodingAgentControlDeps,
   resumeOnly = false,
-): Promise<{
-  target: NonNullable<ReturnType<typeof parseExternalCodingAgentId>>;
-  client: AppServerClient;
-  lettaCodeVersion?: string;
-}> {
+) {
   const target = parseExternalCodingAgentId(agentId);
   if (!target?.computer || target.type === "opencode")
     throw new Error(`Invalid remote external coding agent ID: ${agentId}`);
@@ -768,7 +739,7 @@ async function connectQualifiedTarget(
     throw new Error(formatOutdatedSteeringError(target.computer));
   return {
     target,
-    lettaCodeVersion: resolved.environment.metadata?.lettaCodeVersion,
+    environment: resolved.environment,
     client: await connectRemoteWorkerWithRetry(() =>
       (deps.connect ?? connectRemoteWorker)(resolved.connectionId, parentScope),
     ),
@@ -788,13 +759,7 @@ export async function stopRemoteExternalCodingAgent(
   try {
     const response = await client.stopSubagent({
       request_id: requestId,
-      runtime: {
-        agent_id: params.parentScope.agentId,
-        conversation_id: params.parentScope.conversationId,
-        ...(params.parentScope.actingUserId
-          ? { acting_user_id: params.parentScope.actingUserId }
-          : {}),
-      },
+      runtime: toWorkerRuntimeScope(params.parentScope),
       agent_id: formatExternalCodingAgentId(target.type, target.sessionId),
     });
     if (!response.success) throw new Error(response.error ?? "Stop failed");
@@ -850,8 +815,9 @@ async function deliverRemoteExternalCodingAgentMessage(
   taskId?: string;
   outputFile?: string;
 }> {
+  params.signal?.throwIfAborted();
   const requestId = `subagent-message-${randomUUID()}`;
-  const { target, client, lettaCodeVersion } = await connectQualifiedTarget(
+  const { target, client, environment } = await connectQualifiedTarget(
     params.agentId,
     params.parentScope,
     deps,
@@ -864,6 +830,12 @@ async function deliverRemoteExternalCodingAgentMessage(
       params.parentScope,
       true,
     );
+    if (
+      params.files?.length &&
+      (resolved.environment.id !== environment.id ||
+        resolved.environment.deviceId !== environment.deviceId)
+    )
+      throw new Error("File destination changed before dispatch");
     return (deps.connect ?? connectRemoteWorker)(
       resolved.connectionId,
       params.parentScope,
@@ -882,19 +854,22 @@ async function deliverRemoteExternalCodingAgentMessage(
   );
   let response: Awaited<ReturnType<AppServerClient["sendSubagentMessage"]>>;
   try {
+    const input = await remoteFileInput(
+      params.files,
+      params.message,
+      params.parentScope,
+      environment,
+      params.signal,
+    );
+    params.signal?.throwIfAborted();
     response = await sendRemoteFollowUpWithReconnect(
       client,
       {
         request_id: requestId,
-        runtime: {
-          agent_id: params.parentScope.agentId,
-          conversation_id: params.parentScope.conversationId,
-          ...(params.parentScope.actingUserId
-            ? { acting_user_id: params.parentScope.actingUserId }
-            : {}),
-        },
+        runtime: toWorkerRuntimeScope(params.parentScope),
         agent_id: bareAgentId,
-        message: params.message,
+        message: input.prompt,
+        ...(input.file_paths && { file_paths: input.file_paths }),
         tool_call_id: toolCallId,
       },
       connect,
@@ -907,6 +882,7 @@ async function deliverRemoteExternalCodingAgentMessage(
   }
   if (!response.success) {
     follower.close();
+    const lettaCodeVersion = environment.metadata?.lettaCodeVersion;
     if (
       response.error === "Subagent does not belong to this conversation" &&
       (compareSemver(lettaCodeVersion ?? "", "0.34.54") ?? -1) < 0
@@ -922,24 +898,26 @@ async function deliverRemoteExternalCodingAgentMessage(
     return { delivery: response.delivery };
   }
   follower.markLaunched();
+  const stopFollowing = new AbortController();
+  const signal = params.signal
+    ? AbortSignal.any([params.signal, stopFollowing.signal])
+    : stopFollowing.signal;
   const localTask = Promise.withResolvers<string>();
   const completion = localTask.promise
-    .then(async (subagentId): Promise<SubagentResult> => {
-      const final = await followRemoteTask(follower, subagentId);
-      return {
-        agentId: bareAgentId,
-        model: final.model,
-        report: final.result ?? "",
-        success: final.status === "completed",
-        ...(final.status === "error"
-          ? { error: final.error ?? "Remote follow-up failed" }
-          : {}),
-        totalTokens: final.total_tokens,
-        durationMs: final.duration_ms,
-      };
-    })
+    .then((subagentId) =>
+      runExternalTurn({
+        mode: "follow",
+        follower,
+        subagentId,
+        signal,
+        agentId: () => bareAgentId,
+        fallbackError: "Remote follow-up failed",
+      }),
+    )
     .finally(() => follower.close());
-  const interrupt = async () => {
+  const interrupt = async (reason?: unknown) => {
+    stopFollowing.abort(new Error("Stopped following the remote worker"));
+    if (reason === REMOTE_EXTERNAL_WORKER_STOPPED) return;
     const resolved = await (deps.resolveComputer ?? resolveQualifiedComputer)(
       target.computer as string,
       params.parentScope,
