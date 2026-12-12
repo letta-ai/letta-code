@@ -14,7 +14,7 @@
     },
     "prompt": {
       "type": "string",
-      "description": "Specify the task to complete. Provide context from your memory, and specify any required paths, links, and IDs to read."
+      "description": "Specify the task to complete. Provide context from your memory, and specify any required paths, links, and IDs to read. Forked prompts are limited to 2,000 characters."
     },
     "harness": {
       "type": "string",
