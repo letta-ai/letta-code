@@ -14,10 +14,7 @@ function errorMessage(payload: unknown, report: string) {
     payload instanceof Uint8Array ? new TextDecoder().decode(payload) : "";
   if (/\breason"?\s*:\s*"?QUOTA_EXHAUSTED\b/.test(text))
     return "You have reached your Antigravity quota for this period.";
-  if (
-    text.includes("cloudcode-pa.googleapis.com") &&
-    text.includes("VALIDATION_REQUIRED")
-  )
+  if (/\breason"?\s*:\s*"?VALIDATION_REQUIRED\b/.test(text))
     return "Verify your Google account, then retry this turn.";
   const api = API_ERROR.exec(text);
   if (api?.[2] && api[3])
@@ -84,7 +81,7 @@ async function readStep(
         "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'steps'",
       )
       .get();
-    if (!steps) return undefined;
+    if (!steps) return startIndex === undefined ? { idx: -1 } : undefined;
     if (startIndex === undefined)
       return database.prepare("SELECT max(idx) AS idx FROM steps").get();
     return database

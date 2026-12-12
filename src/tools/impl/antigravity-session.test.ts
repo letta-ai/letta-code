@@ -221,10 +221,7 @@ for (const [payload, expected] of [
   ],
   ["NOT_FOUND (code 404): Model unavailable", "Model unavailable"],
   ["reason:QUOTA_EXHAUSTED", "Antigravity quota"],
-  [
-    '{"domain":"cloudcode-pa.googleapis.com","reason":"VALIDATION_REQUIRED"}',
-    "Verify your Google account",
-  ],
+  ['{"reason":"VALIDATION_REQUIRED"}', "Verify your Google account"],
   ["stream reading error: unexpected EOF", "network issue"],
   ["request failed: stream idle timeout", "timed out"],
 ] as const) {
@@ -253,6 +250,14 @@ test.skipIf(process.platform === "win32")(
   async () =>
     withFakeAgy(async (cwd, env) => {
       const resumeSessionId = randomUUID();
+      const directory = join(
+        cwd,
+        ".gemini",
+        "antigravity-cli",
+        "conversations",
+      );
+      await mkdir(directory, { recursive: true });
+      await writeFile(join(directory, `${resumeSessionId}.db`), "");
       persistNativeSessionOwner("antigravity", resumeSessionId, {
         agentId: "owner",
         conversationId: "conversation",
