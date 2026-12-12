@@ -60,6 +60,8 @@ export async function drainTurnStreamWithEmission(
   const { agentId, conversationId, turnLease, turnCorrelation, msgRunIds } =
     params;
   const turnAbortSignal = turnLease.signal;
+  const ownsTurn = () =>
+    !turnAbortSignal.aborted && runtime.turnLifecycle.isCurrent(turnLease);
   let runIdSent = false;
   let runId = params.runId;
 
@@ -72,10 +74,7 @@ export async function drainTurnStreamWithEmission(
     async ({ chunk, shouldOutput, errorInfo }) => {
       const nextSlice = listenerWorkBudget.enter();
       if (nextSlice) await nextSlice;
-      if (
-        turnAbortSignal.aborted ||
-        !runtime.turnLifecycle.isCurrent(turnLease)
-      ) {
+      if (!ownsTurn()) {
         return { shouldOutput: false, shouldAccumulate: false };
       }
       const maybeRunId = (chunk as { run_id?: unknown }).run_id;
@@ -152,9 +151,7 @@ export async function drainTurnStreamWithEmission(
                 expectedRevision,
                 params.recoveryLineageId,
                 {
-                  shouldContinue: () =>
-                    runtime.turnLifecycle.isCurrent(turnLease) &&
-                    hasAuthority(),
+                  shouldContinue: () => ownsTurn() && hasAuthority(),
                 },
               );
               if (revision && params.interruptedRevisionRef) {
@@ -162,19 +159,19 @@ export async function drainTurnStreamWithEmission(
               }
             }
           }
+          if (!ownsTurn())
+            return { shouldOutput: false, shouldAccumulate: false };
           const gate = pendingTurnCommit(
             runtime.listener.acceptedInputDispositionLedger?.journal?.store,
             runtime,
           );
-          if (gate) await gate;
+          if (gate) {
+            await gate;
+            if (!ownsTurn())
+              return { shouldOutput: false, shouldAccumulate: false };
+          }
           runIdSent = true;
           msgRunIds.push(maybeRunId);
-          if (
-            gate &&
-            (turnAbortSignal.aborted ||
-              !runtime.turnLifecycle.isCurrent(turnLease))
-          )
-            return;
           if (hasAuthority()) {
             emitLoopStatusUpdate(socket, runtime, {
               agent_id: agentId,

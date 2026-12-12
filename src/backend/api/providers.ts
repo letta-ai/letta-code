@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { debugWarn } from "@/utils/debug";
-import { ApiRequestError, apiRequest } from "./request";
+import { ApiRequestError, apiRequest, getApiRequestConfig } from "./request";
 
 export interface ProviderResponse {
   id: string;
@@ -68,6 +69,65 @@ export async function listProviders(
   }
 }
 
+const MODEL_PROVIDER_CACHE_TTL_MS = 60_000;
+
+type ModelProviderCache = {
+  scope: string;
+  force: boolean;
+  expiresAt: number;
+  pending: Promise<ProviderResponse[]>;
+};
+
+let modelProviderCache: ModelProviderCache | undefined;
+
+export function clearModelProviderCache(): void {
+  modelProviderCache = undefined;
+}
+
+export async function listModelProviders(
+  force = false,
+): Promise<ProviderResponse[]> {
+  const config = await getApiRequestConfig();
+  const actingUserId = process.env.LETTA_ACTING_USER_ID?.trim() || null;
+  const scope = createHash("sha256")
+    .update(JSON.stringify({ ...config, actingUserId }))
+    .digest("hex");
+  const cached = modelProviderCache;
+  if (
+    cached?.scope === scope &&
+    (!force || cached.force) &&
+    cached.expiresAt > Date.now()
+  )
+    return cached.pending;
+
+  const request: typeof apiRequest = (method, path, body, options) =>
+    apiRequest(method, path, body, { ...options, ...config, actingUserId });
+  const pending = listProviderPages({}, request).then(
+    (providers) => {
+      if (modelProviderCache?.pending === pending) {
+        modelProviderCache.expiresAt = Date.now() + MODEL_PROVIDER_CACHE_TTL_MS;
+        modelProviderCache.force = false;
+      }
+      return providers.map(
+        ({ id, name, provider_type, provider_category, base_url }) => ({
+          id,
+          name,
+          provider_type,
+          provider_category,
+          base_url,
+        }),
+      );
+    },
+    (error: unknown) => {
+      if (modelProviderCache?.pending === pending)
+        modelProviderCache = undefined;
+      throw error;
+    },
+  );
+  modelProviderCache = { scope, force, expiresAt: Infinity, pending };
+  return pending;
+}
+
 export async function getProviderById(
   providerId: string,
   request: typeof apiRequest = apiRequest,
@@ -119,7 +179,7 @@ export async function createProvider(
   profile?: string,
   baseURL?: string,
 ): Promise<ProviderResponse> {
-  return apiRequest<ProviderResponse>("POST", "/v1/providers", {
+  const provider = await apiRequest<ProviderResponse>("POST", "/v1/providers", {
     name: providerName,
     provider_type: providerType,
     api_key: apiKey,
@@ -128,6 +188,8 @@ export async function createProvider(
     ...(profile && { profile }),
     ...(baseURL && { base_url: baseURL }),
   });
+  clearModelProviderCache();
+  return provider;
 }
 
 export async function updateProvider(
@@ -138,17 +200,24 @@ export async function updateProvider(
   profile?: string,
   baseURL?: string,
 ): Promise<ProviderResponse> {
-  return apiRequest<ProviderResponse>("PATCH", `/v1/providers/${providerId}`, {
-    api_key: apiKey,
-    ...(accessKey && { access_key: accessKey }),
-    ...(region && { region }),
-    ...(profile && { profile }),
-    ...(baseURL && { base_url: baseURL }),
-  });
+  const provider = await apiRequest<ProviderResponse>(
+    "PATCH",
+    `/v1/providers/${providerId}`,
+    {
+      api_key: apiKey,
+      ...(accessKey && { access_key: accessKey }),
+      ...(region && { region }),
+      ...(profile && { profile }),
+      ...(baseURL && { base_url: baseURL }),
+    },
+  );
+  clearModelProviderCache();
+  return provider;
 }
 
 export async function deleteProvider(providerId: string): Promise<void> {
   await apiRequest<void>("DELETE", `/v1/providers/${providerId}`);
+  clearModelProviderCache();
 }
 
 export async function createOrUpdateProvider(
@@ -205,6 +274,7 @@ export async function refreshByokProviders(): Promise<void> {
             "PATCH",
             `/v1/providers/${provider.id}/refresh`,
           );
+          clearModelProviderCache();
         } catch (error) {
           debugWarn(
             "available-models",
