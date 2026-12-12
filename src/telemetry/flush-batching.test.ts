@@ -25,12 +25,14 @@ function deleteEnvVarCaseInsensitive(name: string): void {
 }
 
 describe("telemetry flush batching", () => {
+  const originalTelemetry = process.env.LETTA_CODE_TELEM;
   const originalFetch = globalThis.fetch;
   const originalGetSettingsWithSecureTokens =
     settingsManager.getSettingsWithSecureTokens;
   const originalGetSettings = settingsManager.getSettings;
 
   beforeEach(() => {
+    process.env.LETTA_CODE_TELEM = "1";
     telemetry.cleanup();
     telemetryState.events = [];
     telemetryState.messageCount = 0;
@@ -50,10 +52,65 @@ describe("telemetry flush batching", () => {
   });
 
   afterEach(() => {
+    process.env.LETTA_CODE_TELEM = originalTelemetry;
     globalThis.fetch = originalFetch;
     settingsManager.getSettingsWithSecureTokens =
       originalGetSettingsWithSecureTokens;
     settingsManager.getSettings = originalGetSettings;
+  });
+
+  test("scrubs errors and nested data before queueing without mutating inputs", () => {
+    const recentChunks = [
+      {
+        details: [{ api_key: "private", message: "Bearer example" }],
+        count: 2,
+      },
+    ];
+    telemetry.trackError(
+      "headless_turn_failed",
+      "Request failed: sk-proj-example auth_token=private",
+      '{"password":"two words","prompt_tokens":42}',
+      { recentChunks, omitDebugLogTail: true },
+    );
+
+    expect(telemetryState.events[0]).toMatchObject({
+      data: {
+        error_type: "headless_turn_failed",
+        error_message: "Request failed: [REDACTED] auth_token=[REDACTED]",
+        context: '{"password":"[REDACTED]","prompt_tokens":42}',
+        recent_chunks: [
+          {
+            details: [{ api_key: "[REDACTED]", message: "Bearer [REDACTED]" }],
+            count: 2,
+          },
+        ],
+      },
+    });
+    expect(recentChunks[0]?.details[0]?.api_key).toBe("private");
+  });
+
+  test("removes provider keys and URL credentials from tool diagnostics", () => {
+    const keys = [
+      "sk-ant-example",
+      "sk-or-v1-example",
+      "sk-let-example",
+      `AIza${"a".repeat(35)}`,
+      "nvapi-example",
+      "gsk_example",
+      "ghp_example",
+      "gho_example",
+      "ghs_example",
+      "github_pat_example",
+      "phx_example",
+      "xoxb-example",
+    ];
+    const stderr = `Request to https://user:pass@example.com/api failed: ${keys.join(" ")}`;
+    telemetry.trackToolUsage("fetch", false, 42, 0, "http_error", stderr);
+    expect(telemetryState.events[0]).toMatchObject({
+      data: {
+        stderr: `Request to https://[REDACTED]@example.com/api failed: ${keys.map(() => "[REDACTED]").join(" ")}`,
+      },
+    });
   });
 
   test("concurrent flush() callers share one in-flight POST", async () => {
