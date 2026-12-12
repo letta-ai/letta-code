@@ -2,6 +2,7 @@ import { statfsSync } from "node:fs";
 import { totalmem } from "node:os";
 import { isManagedCloudRuntime } from "@/managed-cloud-runtime";
 import { telemetry } from "./index";
+import { scrubCredentialAssignments } from "./redaction";
 
 export const EXTERNAL_WORKER_TURN_FAILED = "external_worker_turn_failed";
 export const SANDBOX_DISK_FULL = "sandbox_disk_full";
@@ -73,15 +74,11 @@ export function classifyWorkerFailure(
 const ERROR_SNIPPET_MAX_LENGTH = 160;
 
 export function scrubErrorSnippet(message: string): string | undefined {
-  const scrubbed = message
+  const text = message
     .replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "<url>")
     .replace(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g, "<email>")
-    .replace(/\b(Bearer|Basic|Digest)\s+\S+/gi, "$1 <redacted>")
-    .replace(
-      /\b(\w*(?:key|token|secret|password|auth)\w*)(["']?\s*[:=]\s*)(?:(["'])(?:\\[\s\S]|(?!\3)[^\\])*(?:\3|$)|(?!(?:Bearer|Basic|Digest)\b|<)[^\s"',;&]+)/gi,
-      (_match: string, key: string, separator: string, quote?: string) =>
-        `${key}${separator}${quote ? `${quote}<redacted>${quote}` : "<redacted>"}`,
-    )
+    .replace(/\b(Bearer|Basic|Digest)\s+\S+/gi, "$1 <redacted>");
+  const scrubbed = scrubCredentialAssignments(text, "snippet")
     .replace(/\b[a-zA-Z]:\\[^\s"'`]*/g, "<path>")
     .replace(/(^|[\s"'`(=:])(?:~|\.{1,2})?\/[^\s"'`)]*/g, "$1<path>")
     .replace(/\b(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{24,}\b/g, "<redacted>")
