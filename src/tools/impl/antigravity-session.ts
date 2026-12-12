@@ -398,6 +398,15 @@ export async function runAntigravityTurn(
           )
             throw new Error("Antigravity turn cancelled");
           report = progress.finish();
+          if ((steered?.stopReason ?? result.stopReason) === "refusal")
+            throw new Error(report.trim() || "Antigravity refused the turn");
+          const lastLine = report.trimEnd().split("\n").at(-1)?.trim() ?? "";
+          if (
+            lastLine === "⚠ Agent execution terminated due to error." ||
+            lastLine.startsWith("⚠ agent executor error: ") ||
+            /^⚠ [A-Z][A-Z_]+ \(code [45]\d{2}\): /u.test(lastLine)
+          )
+            throw new Error(lastLine);
           if (!report.trim() && denied)
             throw new Error("Antigravity tool permission denied");
           const queued = state.queue.shift();
