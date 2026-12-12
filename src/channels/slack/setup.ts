@@ -69,7 +69,7 @@ export async function runSlackSetup(): Promise<boolean> {
 
     const policyInput = await rl.question("DM policy [open]: ");
     const policy = (policyInput.trim() || "open") as DmPolicy;
-    if (!["pairing", "allowlist", "open"].includes(policy)) {
+    if (!["allowlist", "open"].includes(policy)) {
       console.error(`Invalid policy "${policy}". Setup cancelled.`);
       return false;
     }
