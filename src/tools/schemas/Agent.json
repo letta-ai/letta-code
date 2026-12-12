@@ -14,7 +14,7 @@
     },
     "prompt": {
       "type": "string",
-      "description": "Instructions for the parallel work. When forking, omit to use the title as the assignment."
+      "description": "Instructions for the parallel work. When forking, omit to use the title as the assignment. Forked prompts are limited to 2,000 characters."
     },
     "subagent_type": {
       "type": "string",
