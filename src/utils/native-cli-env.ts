@@ -31,6 +31,12 @@ export function withNativeCliPath(
   }
   const nativeBin = posix.join(env.HOME || homedir(), ".local", "bin");
   const paths = (env.PATH ?? "/usr/bin:/bin").split(":");
-  if (!paths.includes(nativeBin)) paths.push(nativeBin);
+  const fallbacks = [nativeBin];
+  if (platform === "darwin") {
+    fallbacks.push("/opt/homebrew/bin", "/usr/local/bin");
+  }
+  for (const bin of fallbacks) {
+    if (!paths.includes(bin)) paths.push(bin);
+  }
   return { ...env, PATH: paths.join(":") };
 }
