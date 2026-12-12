@@ -3,7 +3,7 @@ import { launchSubagent } from "./task";
 
 export async function dispatch(
   args: Parameters<typeof launchSubagent>[0] & { timeout_seconds?: unknown },
-): Promise<string | { content: string; status: "error" }> {
+): Promise<ReturnType<typeof formatTaskLaunch>> {
   const {
     timeout_seconds = 120,
     description,
