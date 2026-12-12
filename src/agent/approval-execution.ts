@@ -16,8 +16,8 @@ import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { normalizeCodeModeInput } from "@/tools/code-mode-input";
 import {
   executeTool,
-  isModToolParallelSafeForContext,
   prepareCurrentToolExecutionContext,
+  registeredToolParallelSafety,
   type ToolExecutionResult,
   type ToolReturnContent,
 } from "@/tools/manager";
@@ -112,8 +112,8 @@ const PARALLEL_SAFE_TOOLS = new Set([
 
 function isParallelSafe(toolName: string, toolContextId?: string): boolean {
   return (
-    PARALLEL_SAFE_TOOLS.has(toolName) ||
-    isModToolParallelSafeForContext(toolName, toolContextId)
+    registeredToolParallelSafety(toolName, toolContextId) ??
+    PARALLEL_SAFE_TOOLS.has(toolName)
   );
 }
 

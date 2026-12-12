@@ -255,7 +255,51 @@ describe("LocalPiModelsRuntime + Ollama provider", () => {
     }
   });
 
-  test("refresh is collection-wide across dynamic providers (scoped refresh pending upstream pi-ai API)", async () => {
+  for (const provider of ["llama-cpp", "openai-compatible"] as const) {
+    test(`parallel ${provider} workers share cold discovery until publication`, async () => {
+      const storageDir = await mkdtemp(join(tmpdir(), "pi-models-runtime-"));
+      storageDirs.push(storageDir);
+      let discoveries = 0;
+      const server = Bun.serve({
+        port: 0,
+        fetch(request) {
+          if (new URL(request.url).pathname !== "/v1/models") {
+            return new Response(null, { status: 404 });
+          }
+          discoveries++;
+          return Response.json({ data: [{ id: "worker" }] });
+        },
+      });
+      servers.push({ url: "", chatBodies: [], stop: () => server.stop(true) });
+      await createOrUpdateLocalProvider({
+        providerType: provider === "llama-cpp" ? "llama_cpp" : provider,
+        providerName: provider,
+        apiKey: "not-needed",
+        baseURL: `http://localhost:${server.port}`,
+        storageDir,
+      });
+      const modelsRuntime = new LocalPiModelsRuntime({ storageDir });
+      const workers = await Promise.all(
+        Array.from({ length: 8 }, () =>
+          resolvePiModelForAgent(
+            `${provider}/worker`,
+            {},
+            {
+              localProviderAuthStorageDir: storageDir,
+              modelsRuntime,
+            },
+          ),
+        ),
+      );
+      expect(discoveries).toBe(1);
+      const published = modelsRuntime.getModel(provider, "worker");
+      for (const worker of workers) expect(published).toBe(worker.model);
+      await modelsRuntime.refresh(provider);
+      expect(discoveries).toBe(2);
+    });
+  }
+
+  test("a scoped refresh leaves other dynamic providers to refreshAll", async () => {
     const ollamaServer = startFakeOllama([
       { id: "model-a:1b", capabilities: ["completion"] },
     ]);
@@ -285,6 +329,8 @@ describe("LocalPiModelsRuntime + Ollama provider", () => {
 
     runtime.getModels("llama-cpp");
     await runtime.refresh("ollama");
+    expect(llamaRequests).toHaveLength(0);
+    await runtime.refreshAll();
     expect(llamaRequests.length).toBeGreaterThan(0);
   });
 

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { actingUserRequestOptions } from "@/agent/acting-user";
 import { getLettaCodeHeaders } from "@/backend/api/http-headers";
@@ -28,6 +29,7 @@ export interface SandboxFilesApiDeps {
     init?: RequestInit,
   ) => Promise<Response>;
   getConfig: () => Promise<ApiRequestConfig>;
+  retryDelay?: (ms: number) => Promise<void>;
 }
 
 const defaultDeps: SandboxFilesApiDeps = {
@@ -44,11 +46,11 @@ async function throwResponseError(response: Response): Promise<never> {
   );
 }
 
-async function request(
+async function prepareRequest(
   path: string,
   { actingUserId, ...init }: RequestInit & { actingUserId?: string | null },
   deps: SandboxFilesApiDeps,
-): Promise<Response> {
+) {
   const config = await deps.getConfig();
   const headers = new Headers(getLettaCodeHeaders(config.apiKey, actingUserId));
   new Headers(init.headers).forEach((value, key) => {
@@ -57,12 +59,21 @@ async function request(
   if (init.body instanceof FormData) {
     headers.delete("Content-Type");
   }
-  const response = await deps.fetch(new URL(path, config.baseUrl), {
-    ...init,
-    headers,
-  });
-  if (!response.ok) await throwResponseError(response);
-  return response;
+  const url = new URL(path, config.baseUrl);
+  return async (body = init.body) => {
+    const response = await deps.fetch(url, { ...init, headers, body });
+    if (!response.ok) await throwResponseError(response);
+    return response;
+  };
+}
+
+async function request(
+  path: string,
+  init: RequestInit & { actingUserId?: string | null },
+  deps: SandboxFilesApiDeps,
+): Promise<Response> {
+  const send = await prepareRequest(path, init, deps);
+  return send();
 }
 
 export async function ensureConversationSandbox(
@@ -109,6 +120,21 @@ export interface AgentFileDestination {
   actingUserId?: string | null;
 }
 
+const UPLOAD_RETRY_STATUSES = new Set([502, 503, 504, 520, 522, 523, 524]);
+
+function isRetryableUploadError(error: unknown): boolean {
+  if (!(error instanceof Error) || error.name === "AbortError") return false;
+  if (error instanceof ApiRequestError)
+    return UPLOAD_RETRY_STATUSES.has(error.status);
+  return (
+    error instanceof TypeError ||
+    ("code" in error &&
+      /^(ECONNRESET|ECONNREFUSED|ETIMEDOUT|EPIPE|EAI_AGAIN|ConnectionClosed)$/.test(
+        String(error.code),
+      ))
+  );
+}
+
 export async function uploadAgentFiles(
   destination: AgentFileDestination,
   form: FormData,
@@ -126,7 +152,8 @@ export async function uploadAgentFiles(
     : `/v1/conversations/${encodeURIComponent(destination.conversationId)}/files?${query}`;
   const { getRuntimeActingUserAttribution } = await import("@/runtime-context");
   const { actingUserId = getRuntimeActingUserAttribution() } = destination;
-  const response = await request(
+  signal?.throwIfAborted();
+  const send = await prepareRequest(
     path,
     {
       method: "POST",
@@ -136,6 +163,26 @@ export async function uploadAgentFiles(
     },
     deps,
   );
+  const entries: [string, string | File][] = Array.from(form.entries());
+  const retryDelay =
+    deps.retryDelay ?? ((ms) => delay(ms, undefined, { signal }));
+  let response: Response;
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    const body = new FormData();
+    for (const [key, value] of entries) {
+      if (typeof value === "string") body.append(key, value);
+      else body.append(key, value, value.name);
+    }
+    try {
+      response = await send(body);
+      break;
+    } catch (error) {
+      if (attempt >= 2 || signal?.aborted || !isRetryableUploadError(error))
+        throw error;
+      await retryDelay(500 * 2 ** attempt);
+    }
+  }
   const receipt = z
     .object({
       files: z.array(
