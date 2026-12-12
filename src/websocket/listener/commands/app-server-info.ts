@@ -43,6 +43,7 @@ export function buildAppServerInfoResponse(
       runtime_tool_policy: true,
       runtime_tool_policy_foreground_yield: true,
       external_tool_foreground_yield: true,
+      external_tool_parallel_safe: true,
       structured_outputs: options.backend === "api",
       write_file_base64: true,
       split_channels: false,

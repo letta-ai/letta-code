@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { executeApprovalBatch } from "@/agent/approval-execution";
 import {
   clearExternalTools,
   executeTool,
@@ -47,7 +48,10 @@ type FakeSocket = LocalTransport & {
   open: boolean;
 };
 
-function createSocket(runtime: ListenerRuntime, respond: boolean): FakeSocket {
+function createSocket(
+  runtime: ListenerRuntime,
+  respond: boolean | ((request: ExternalToolCallRequestMessage) => void),
+): FakeSocket {
   const socket: FakeSocket = {
     kind: "local",
     bufferedAmount: 0,
@@ -58,6 +62,7 @@ function createSocket(runtime: ListenerRuntime, respond: boolean): FakeSocket {
       const request: FakeSocket["sent"][number] = JSON.parse(data);
       if (request.type !== "external_tool_call_request") return;
       socket.sent.push(request);
+      if (typeof respond === "function") return respond(request);
       if (!respond) return;
       queueMicrotask(() => {
         handleExternalToolCallResponseCommand(runtime, CONNECTION_ID, {
@@ -153,6 +158,61 @@ describe("external tool calls across a websocket reconnect", () => {
     stopRuntime(runtime, true);
     setActiveRuntime(null);
     clearExternalTools();
+  });
+
+  test("overlaps opted-in calls, routes reversed responses and serializes other calls", async () => {
+    const pending: ExternalToolCallRequestMessage[] = [];
+    const batches: string[][] = [];
+    const socket = createSocket(runtime, (request) => {
+      pending.push(request);
+      if (pending.length > 1) return;
+      queueMicrotask(() => {
+        batches.push(pending.map((call) => call.tool_call_id).sort());
+        for (const call of pending.splice(0).reverse()) {
+          handleExternalToolCallResponseCommand(runtime, CONNECTION_ID, {
+            type: "external_tool_call_response",
+            request_id: call.request_id,
+            result: { content: [{ type: "text", text: call.tool_call_id }] },
+          });
+        }
+      });
+    });
+    await connect(runtime, socket);
+    const definition = { description: "test", parameters: { type: "object" } };
+    registerRuntimeExternalTools(runtime, CONNECTION_ID, RUNTIME_SCOPE, [
+      {
+        tools: [
+          {
+            ...definition,
+            name: "lookup",
+            parallel_safe: true,
+            foreground_yield_ms: 12000,
+          },
+          { ...definition, name: "write" },
+          { ...definition, name: "Read", parallel_safe: false },
+        ],
+      },
+    ]);
+    const { contextId } = await prepareToolExecutionContextForModel(undefined, {
+      runtimeContext: {
+        agentId: RUNTIME_SCOPE.agent_id,
+        conversationId: RUNTIME_SCOPE.conversation_id,
+      },
+    });
+    const calls = ["write", "Read", "lookup", "lookup"].map(
+      (toolName, index) => ({
+        type: "approve" as const,
+        approval: { toolCallId: `call-${index}`, toolName, toolArgs: "{}" },
+      }),
+    );
+    const results = await executeApprovalBatch(calls, undefined, {
+      toolContextId: contextId,
+    });
+    expect(batches).toEqual([["call-0", "call-2", "call-3"], ["call-1"]]);
+    expect(
+      results.map((result) => result.type === "tool" && result.tool_return),
+    ).toEqual(["call-0", "call-1", "call-2", "call-3"]);
+    expect(runtime.pendingExternalToolCalls.size).toBe(0);
   });
 
   test("resends a request lost to a socket close once the new socket is ready", async () => {
