@@ -17,6 +17,7 @@ import {
   backgroundProcesses,
   clearBackgroundProcessCleanup,
 } from "./process_manager";
+import { stopConversationBackground } from "./stop-conversation-background";
 import { stopMonitor } from "./stop-monitor";
 
 let dir: string;
@@ -114,5 +115,22 @@ describe("stopMonitor", () => {
     expect(backgroundProcesses.get(result.taskId)?.status).toBe("failed");
     expect(notices).toHaveLength(1);
     expect(notices[0]).toContain("The user cancelled this Monitor.");
+  });
+
+  test("stopConversationBackground persists stopped monitor state with notifications suppressed", async () => {
+    let persisted = false;
+    const proc = fakeMonitor("monitor-persist");
+    proc.persistState = async () => {
+      await Bun.sleep(10);
+      persisted = true;
+    };
+    await stopConversationBackground({
+      agentId: "agent-a",
+      conversationId: "conv-a",
+    });
+    expect(proc.completionNotificationSuppressed).toBe(true);
+    expect(proc.status).toBe("failed");
+    expect(persisted).toBe(true);
+    expect(notices).toHaveLength(0);
   });
 });

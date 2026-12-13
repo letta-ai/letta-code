@@ -27,6 +27,7 @@ export async function stopConversationBackground(
       if (process.completion) await confirmProcessExit(process.completion, id);
       else if (!process.kind)
         throw new Error("Process exit cannot be confirmed");
+      await process.persistState?.();
     } catch {
       failures.push(id);
     }
