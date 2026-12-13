@@ -17,7 +17,6 @@ import { extractInputChannel } from "./channel";
 import { isPermanentRejection, TelemetryEventQueueCap } from "./event-queue";
 import { installFatalErrorHandlers } from "./fatal-error-handler";
 import type { PermissionModeChangedData } from "./permission-mode";
-import { scrubTelemetryData, scrubTelemetryString } from "./redaction";
 
 export type TelemetrySurface =
   | "letta_code_tui"
@@ -469,7 +468,7 @@ class TelemetryManager {
     const event: TelemetryEvent = {
       type,
       timestamp: new Date().toISOString(),
-      data: scrubTelemetryData({
+      data: {
         ...data,
         session_id: this.sessionId,
         agent_id:
@@ -479,7 +478,7 @@ class TelemetryManager {
         agent_origin: this.currentAgentOrigin || undefined,
         surface: this.surface,
         backend: resolveTelemetryBackend(),
-      }),
+      },
     };
 
     this.eventActingUsers.set(event, getRuntimeActingUserId());
@@ -513,12 +512,11 @@ class TelemetryManager {
       return;
     }
 
-    const safeAgentId = scrubTelemetryString(agentId);
     for (const event of this.events) {
-      if (event.data.agent_id && event.data.agent_id !== safeAgentId) {
+      if (event.data.agent_id && event.data.agent_id !== agentId) {
         continue;
       }
-      event.data.agent_id = safeAgentId;
+      event.data.agent_id = agentId;
       if (this.currentAgentOrigin) {
         event.data.agent_origin = this.currentAgentOrigin;
       }

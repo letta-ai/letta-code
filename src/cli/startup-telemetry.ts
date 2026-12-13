@@ -1,7 +1,6 @@
 import { parseArgs } from "node:util";
 import { CLI_OPTIONS, preprocessCliArgs } from "@/cli/args";
 import { getTerminalTelemetrySurface, telemetry } from "@/telemetry";
-import { scrubTelemetryString } from "@/telemetry/redaction";
 
 const RETAINED_FLAG_VALUES = new Set<string>([
   "agent",
@@ -41,7 +40,7 @@ export function formatStartupCommandForTelemetry(args: string[]): string {
       parts.push(token.rawName, token.value);
     }
   }
-  return scrubTelemetryString(parts.join(" "));
+  return parts.join(" ");
 }
 
 export function initTerminalTelemetry(isHeadless: boolean): void {

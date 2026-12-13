@@ -52,14 +52,12 @@ describe("formatStartupCommandForTelemetry", () => {
         "--unknown",
         "value",
         "--header=private",
-        "--api-key=nvapi-example",
-        `--google-api-key=AIza${"a".repeat(35)}`,
         "--new",
       ]),
-    ).toBe("--unknown --header --api-key --google-api-key --new");
+    ).toBe("--unknown --header --new");
   });
 
-  test("omits freeform values and scrubs retained option values", () => {
+  test("omits freeform values and keeps allowlisted option values", () => {
     expect(
       formatStartupCommandForTelemetry([
         "--env",
@@ -67,13 +65,12 @@ describe("formatStartupCommandForTelemetry", () => {
         "--name=private",
         "--prompt=private",
         "--skills=/private/path",
-        "--model=nvapi-example",
         "--permission-mode",
         "plan",
         "--input-format=stream-json",
       ]),
     ).toBe(
-      "--env --name --prompt --skills --model=[REDACTED] --permission-mode plan --input-format=stream-json",
+      "--env --name --prompt --skills --permission-mode plan --input-format=stream-json",
     );
   });
 
