@@ -1,10 +1,16 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
+import { clearSubagentsByIds } from "@/agent/subagent-state";
 import { emptyEventEmissionResult, type ModEvents } from "@/mods/event-emitter";
+import { formatTaskLaunch } from "@/tools/impl/format-task-launch";
 import {
   backgroundProcesses,
+  backgroundTasks,
   clearBackgroundProcessCleanup,
+  clearBackgroundTaskCleanup,
+  subscribeToBackgroundProcessState,
 } from "@/tools/impl/process_manager";
+import { spawnBackgroundSubagentTask } from "@/tools/impl/task";
 import {
   executeTool,
   getExecutionContextById,
@@ -42,7 +48,7 @@ function deferred<T>() {
   return { promise, resolve };
 }
 async function prepare(
-  name: "TaskStop" | "Edit",
+  name: "TaskStop" | "Edit" | "Handoff" | "Agent" | "WatchPR",
   fn: () => Promise<unknown>,
   events?: ModEvents,
 ) {
@@ -70,6 +76,94 @@ function backgroundEntry(receipt: { toolReturn: unknown }) {
 }
 
 describe("shared executor background boundary", () => {
+  test.each(["Handoff", "Agent"] as const)(
+    "%s retains a late launch receipt and only wakes for the child result",
+    async (name) => {
+      const launch = deferred<unknown>();
+      const finish = deferred<void>();
+      const notifications: QueuedMessage[] = [];
+      setMessageQueueAdder((message) => notifications.push(message));
+      const options = await prepare(name, () => launch.promise);
+      const receipt = await executeTool(name, {}, options);
+      const [, entry] = backgroundEntry(receipt);
+      const task = spawnBackgroundSubagentTask({
+        subagentType: "fork",
+        description: "Research",
+        prompt: "Research",
+        parentScope: { agentId: "agent-budget", conversationId: "conv-budget" },
+        deps: {
+          spawnSubagentImpl: async () => {
+            await finish.promise;
+            return { success: true, agentId: "worker", report: "Findings" };
+          },
+          copyGitHubPullRequestTagsImpl: async () => undefined,
+        },
+      });
+      const completed = deferred<void>();
+      const unsubscribe = subscribeToBackgroundProcessState(() => {
+        if (entry.status === "completed") setImmediate(completed.resolve);
+      });
+      try {
+        launch.resolve(
+          formatTaskLaunch({
+            success: true,
+            task_id: task.taskId,
+            output_file: task.outputFile,
+            agent_id: "agent-child",
+            conversation_id: "conv-child",
+          }),
+        );
+        await completed.promise;
+        const output = readFileSync(entry.outputFile as string, "utf8");
+        expect(receipt.toolReturn).toContain(entry.outputFile as string);
+        expect(output).toContain(task.taskId);
+        expect(output).toContain("agent-child");
+        expect(output).toContain("conv-child");
+        expect(notifications).toHaveLength(0);
+        finish.resolve();
+        await backgroundTasks.get(task.taskId)?.completion;
+        expect(notifications).toHaveLength(1);
+        expect(notifications[0]?.text).toContain("Findings");
+        expect(notifications[0]?.text).toContain(
+          `<task-id>${task.taskId}</task-id>`,
+        );
+      } finally {
+        unsubscribe();
+        finish.resolve();
+        await backgroundTasks.get(task.taskId)?.completion;
+        clearBackgroundTaskCleanup(task.taskId);
+        backgroundTasks.delete(task.taskId);
+        clearSubagentsByIds([task.subagentId]);
+      }
+    },
+  );
+
+  test("a late launch error wakes the parent", async () => {
+    const launch = deferred<unknown>();
+    const notification = deferred<QueuedMessage>();
+    setMessageQueueAdder(notification.resolve);
+    const options = await prepare("Handoff", () => launch.promise);
+    await executeTool("Handoff", {}, options);
+    launch.resolve(
+      formatTaskLaunch({ success: false, error: "Launch failed" }),
+    );
+    const { text } = await notification.promise;
+    expect(text).toContain("<status>failed</status>");
+    expect(text).toContain("Launch failed");
+  });
+
+  test("a late WatchPR snapshot still wakes the parent", async () => {
+    const snapshot = deferred<unknown>();
+    const notification = deferred<QueuedMessage>();
+    setMessageQueueAdder(notification.resolve);
+    const options = await prepare("WatchPR", () => snapshot.promise);
+    await executeTool("WatchPR", {}, options);
+    snapshot.resolve(
+      "WatchPR started (task monitor_1). Current state: conflict",
+    );
+    expect((await notification.promise).text).toContain("conflict");
+  });
+
   test("TaskStop uses the conversation budget and notifies with the real late result", async () => {
     const done = deferred<unknown>();
     const notifications: QueuedMessage[] = [];
