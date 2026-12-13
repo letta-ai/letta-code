@@ -119,6 +119,10 @@ describe("shared executor background boundary", () => {
         expect(output).toContain(task.taskId);
         expect(output).toContain("agent-child");
         expect(output).toContain("conv-child");
+        expect(output).toContain("notified automatically");
+        expect(output).toContain("<task-notification>");
+        expect(output).toContain("No need to poll or sleep-wait");
+        expect(output).not.toContain("To see what it is doing meanwhile");
         expect(notifications).toHaveLength(0);
         finish.resolve();
         await backgroundTasks.get(task.taskId)?.completion;
