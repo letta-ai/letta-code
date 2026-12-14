@@ -160,7 +160,11 @@ export async function createTraceSession(
     const uploadedBaseIds = new Set<string>();
     let bytes = 0;
     let draining: Promise<void> | undefined;
-    let closed = false;
+    let stopped = false;
+    const stopCollecting = () => {
+      stopped = true;
+      clearInterval(timer);
+    };
     let serverRejectsOversizedImages = false;
     let lastWarnAt = Number.NEGATIVE_INFINITY;
     const flush = (): Promise<void> => {
@@ -219,20 +223,26 @@ export async function createTraceSession(
             if (large) break;
           }
           let success = false;
-          let lastError: unknown;
-          for (let attempt = 0; attempt < 3; attempt++) {
+          let uploadRows = batch;
+          let retries = 0;
+          while (true) {
             try {
-              await deps.upload(batch, config, context);
+              await deps.upload(uploadRows, config, context);
               success = true;
               break;
             } catch (error) {
-              lastError = error;
-              const row = batch[0];
+              const status =
+                error instanceof Error &&
+                "status" in error &&
+                typeof error.status === "number"
+                  ? error.status
+                  : undefined;
+              const row = uploadRows[0];
               if (
                 row &&
-                batch.length === 1 &&
-                error instanceof ApiRequestError &&
-                (error.status === 400 || error.status === 413) &&
+                uploadRows.length === 1 &&
+                !serverRejectsOversizedImages &&
+                (status === 400 || status === 413) &&
                 isLargeTraceRow(row)
               ) {
                 serverRejectsOversizedImages = true;
@@ -242,26 +252,32 @@ export async function createTraceSession(
                     ? queue[0]?.delta?.fallbackJson
                     : undefined,
                 );
-                try {
-                  await deps.upload([legacy.row], config, context);
-                  success = true;
-                  if (!legacy.canUseAsBase) batchBaseIds.delete(row.id);
-                } catch (retryError) {
-                  lastError = retryError;
-                }
-                break;
+                uploadRows = [legacy.row];
+                if (!legacy.canUseAsBase) batchBaseIds.delete(row.id);
+                continue;
               }
-              if (attempt < 2)
+              const retryable =
+                status === undefined ||
+                status === 408 ||
+                status === 429 ||
+                status >= 500;
+              if (retryable && retries < 2) {
                 await new Promise((resolve) =>
-                  setTimeout(resolve, 250 * 2 ** attempt),
+                  setTimeout(resolve, 250 * 2 ** retries),
                 );
+                retries++;
+                continue;
+              }
+              const denied = status === 401 || status === 403;
+              if (denied) stopCollecting();
+              if (denied || Date.now() - lastWarnAt >= WARN_INTERVAL_MS) {
+                lastWarnAt = Date.now();
+                warn(
+                  `External trace upload failed: ${describeUploadError(error, secrets)} rows=${batch.length} harness=${harness} conversation=${context.parent_conversation_id}`,
+                );
+              }
+              break;
             }
-          }
-          if (!success && Date.now() - lastWarnAt >= WARN_INTERVAL_MS) {
-            lastWarnAt = Date.now();
-            warn(
-              `External trace upload failed: ${describeUploadError(lastError, secrets)} rows=${batch.length} harness=${harness} conversation=${context.parent_conversation_id}`,
-            );
           }
           queue.splice(0, batch.length);
           bytes -= queuedBytes;
@@ -272,7 +288,7 @@ export async function createTraceSession(
               uploadedBaseIds.delete(id);
             }
           }
-          if (!success && closed) {
+          if (!success && stopped) {
             queue.length = 0;
             bytes = 0;
             break;
@@ -297,7 +313,7 @@ export async function createTraceSession(
       secrets,
       emit: (row, delta) => {
         if (
-          closed ||
+          stopped ||
           !traceCaptureEnabled(process.env, config.baseUrl, config.apiKey)
         )
           return;
@@ -355,8 +371,7 @@ export async function createTraceSession(
         if (sessionScopes.get(scope.worker_session_id) === scope)
           sessionScopes.delete(scope.worker_session_id);
         await proxy.close();
-        closed = true;
-        clearInterval(timer);
+        stopCollecting();
         await flush();
       },
     };
