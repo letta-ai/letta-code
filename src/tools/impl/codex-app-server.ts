@@ -35,6 +35,7 @@ import {
   readCodexModelCatalog,
   readCodexReasoningEfforts,
 } from "./codex-model-catalog";
+import { SessionCreations } from "./codex-session-creation";
 import {
   waitForRejectedCodexSteer,
   withCodexSteerReceipt,
@@ -147,7 +148,7 @@ export interface CodexAppServerDependencies {
 }
 
 const sessions = new Map<string, CodexSession>();
-const sessionCreations = new Map<string, Promise<CodexSession>>();
+const sessionCreations = new SessionCreations<CodexSession>();
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 export async function listCodexModels(
   cwd: string,
@@ -813,10 +814,10 @@ async function startExecutionTurn(
     );
     return { handle, execution, continued: execution === previous };
   } catch (error) {
+    const failure = signal?.aborted ? signal.reason : error;
     if (execution !== previous || !execution.lifecycle.waiting)
-      execution.fail(error, options.signal?.aborted);
-    signal?.throwIfAborted();
-    throw error;
+      execution.fail(failure, signal?.aborted);
+    throw failure;
   }
 }
 
@@ -861,14 +862,12 @@ async function resumeSession(
     clearIdleSessionCleanup(loaded);
     return loaded;
   }
-  const pending = sessionCreations.get(threadId);
-  if (pending) return pending;
-  const creation = createSession(
-    { ...options, prompt: "", resumeThreadId: threadId },
-    deps,
-  ).finally(() => sessionCreations.delete(threadId));
-  sessionCreations.set(threadId, creation);
-  return creation;
+  return sessionCreations.getOrCreate(threadId, options.signal, (signal) =>
+    createSession(
+      { ...options, signal, prompt: "", resumeThreadId: threadId },
+      deps,
+    ),
+  );
 }
 
 export async function sendCodexMessage(
@@ -929,11 +928,9 @@ export async function sendCodexMessage(
         const { handle, execution, continued } = await startExecutionTurn(
           session,
           options,
+          options.signal,
         );
-        if (options.signal?.aborted) {
-          await handle.interrupt();
-          options.signal.throwIfAborted();
-        }
+        options.signal?.throwIfAborted();
         return {
           mode: continued ? "continued" : "new_turn",
           lifecycle: execution.lifecycle,
