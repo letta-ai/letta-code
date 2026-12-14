@@ -50,6 +50,7 @@ import type {
 } from "@/types/subagent-protocol";
 import { getConversationWorkingDirectory } from "@/websocket/listener/cwd";
 import type { ConversationRuntime } from "@/websocket/listener/types";
+import { cancelPendingRepositoryLaunch } from "./subagents";
 
 const DEDUPE_TTL_MS = 30_000;
 const responses = new Map<
@@ -445,6 +446,11 @@ export async function handleSubagentStopCommand(
     !ownsRegisteredWorker(command, parent, deviceId)
   )
     return { ...base, error: subagentAccessError(command.agent_id) };
+  if (
+    !command.worker_session_id &&
+    cancelPendingRepositoryLaunch(parent, command.agent_id)
+  )
+    return { ...base, success: true, stopped: true };
   const owned = findOwnedTask(parent, command.agent_id);
   let nativeStopped = false;
   if (!owned && ownsNativeSession(parent, command.agent_id)) {

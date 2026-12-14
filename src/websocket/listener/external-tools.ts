@@ -26,7 +26,10 @@ import type {
 } from "@/types/protocol_v2";
 import { debugLog } from "@/utils/debug";
 import { GroupedMap } from "@/utils/grouped-map";
-import { createConnectionRequestKey } from "@/websocket/listener/connection";
+import {
+  createConnectionRequestKey,
+  reconnectingListenerOrdinal,
+} from "@/websocket/listener/connection";
 import { getConversationRuntimeKey } from "@/websocket/listener/runtime";
 import { isListenerTransportOpen } from "@/websocket/listener/transport";
 import type {
@@ -210,29 +213,9 @@ function toExternalToolDefinition(
 
 export function installExternalToolBridge(
   runtime: ListenerRuntime,
-  options?: { cancelTimeoutMs?: number },
+  options?: { cancelTimeoutMs?: number; reconnectTimeoutMs?: number },
 ): void {
   setExternalToolExecutor(async (toolCallId, toolName, input, context) => {
-    const registrationKey = context?.tool.registrationKey;
-    const connectionId = registrationKey
-      ? getConnectionIdsByRegistrationKey(runtime).get(registrationKey)
-      : undefined;
-    const connection = connectionId
-      ? runtime.connections.get(connectionId)
-      : undefined;
-    if (
-      !connection ||
-      !isListenerTransportOpen(connection.writer) ||
-      runtime.intentionallyClosed
-    ) {
-      throw new Error(
-        "External tool controller is not connected; the tool call was not sent and is safe to retry.",
-      );
-    }
-    const writer = connection.writer;
-
-    const requestId = `external-tool-${crypto.randomUUID()}`;
-    const requestKey = createConnectionRequestKey(connection.id, requestId);
     const toolRuntime = context?.tool.runtime;
     const requestRuntime = toolRuntime?.conversationId
       ? {
@@ -254,6 +237,52 @@ export function installExternalToolBridge(
         ? () =>
             conversation.turnLifecycle.isCurrent(lease) && !lease.signal.aborted
         : undefined;
+    const registrationKey = context?.tool.registrationKey;
+    const controllers = getConnectionIdsByRegistrationKey(runtime);
+    const connectionId = registrationKey
+      ? controllers.get(registrationKey)
+      : undefined;
+    const disconnected = () =>
+      new Error(
+        "External tool controller is not connected; the tool call was not sent and is safe to retry.",
+      );
+    if (!registrationKey || !connectionId) throw disconnected();
+    const assertActive = () => {
+      if (
+        runtime.intentionallyClosed ||
+        context?.signal?.aborted ||
+        (isOwningTurnCurrent && !isOwningTurnCurrent()) ||
+        controllers.get(registrationKey) !== connectionId
+      )
+        throw disconnected();
+    };
+    assertActive();
+    const ordinal = reconnectingListenerOrdinal(runtime, connectionId);
+    if (ordinal !== undefined) {
+      const deadline =
+        performance.now() + (options?.reconnectTimeoutMs ?? 5_000);
+      let remaining = deadline - performance.now();
+      while (reconnectingListenerOrdinal(runtime, connectionId) === ordinal) {
+        if (!(remaining > 0)) throw disconnected();
+        await new Promise<void>((resolve) =>
+          setTimeout(resolve, Math.min(25, remaining)),
+        );
+        assertActive();
+        remaining = deadline - performance.now();
+      }
+      if (remaining <= 0) throw disconnected();
+    }
+    const connection = runtime.connections.get(connectionId);
+    if (
+      !connection ||
+      !isListenerTransportOpen(connection.writer) ||
+      (ordinal !== undefined &&
+        (connection.ordinal !== ordinal || !connection.initialized))
+    )
+      throw disconnected();
+    const writer = connection.writer;
+    const requestId = `external-tool-${crypto.randomUUID()}`;
+    const requestKey = createConnectionRequestKey(connection.id, requestId);
     const request: ExternalToolCallRequestMessage = {
       type: "external_tool_call_request",
       request_id: requestId,

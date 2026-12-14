@@ -2091,14 +2091,14 @@ async function executeToolInner(
           errorType: "tool_error",
         },
       );
-      const finalToolReturn = appendHookFeedbackToToolReturn(
-        flattenedResponse,
-        hookFeedback,
-      );
-
+      const launchReceipt = recordResult?.launchReceipt === true;
       return {
-        toolReturn: finalToolReturn,
+        toolReturn: appendHookFeedbackToToolReturn(
+          flattenedResponse,
+          hookFeedback,
+        ),
         status: toolStatus,
+        ...(launchReceipt && !hookFeedback.length && { launchReceipt }),
         ...(stdout && { stdout }),
         ...(stderr && { stderr }),
       };

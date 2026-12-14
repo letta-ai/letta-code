@@ -12,7 +12,6 @@ import { validateAgentOptions } from "./agent-options";
 import { loadAgentSdk } from "./sdk-loader";
 import {
   createSdkSpawner,
-  DEFAULT_SUBAGENT_TIMEOUT_MS,
   JSON_PREAMBLE,
   parseJsonReply,
   type SdkSpawnerConfig,
@@ -63,12 +62,6 @@ export function createExternalHarnessSpawner(
       controller.signal,
       ...(hooks?.budgetSignal ? [hooks.budgetSignal] : []),
     ]);
-    const timeoutMs = options.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS;
-    const timer = setTimeout(
-      () =>
-        controller.abort(new Error(`Worker timed out after ${timeoutMs}ms`)),
-      timeoutMs,
-    );
     const started = Date.now();
     let conversationId = options.conversationId;
     let calls = 0;
@@ -151,8 +144,6 @@ export function createExternalHarnessSpawner(
         error: String(combined.reason ?? error),
         durationMs: Date.now() - started,
       };
-    } finally {
-      clearTimeout(timer);
     }
   };
 }

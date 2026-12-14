@@ -44,6 +44,7 @@ import {
 } from "@/utils/task-notifications.js";
 import { externalFileInput, validateAgentFiles } from "./agent-files";
 import {
+  bindLocalSubagentTimeout,
   DispatchTimeout,
   readDispatchPartialOutput,
   runWithDispatchTimeout,
@@ -299,6 +300,7 @@ export function spawnBackgroundSubagentTask(
       : undefined,
   });
   bgTask.lifecycle = lifecycle;
+  bindLocalSubagentTimeout(bgTask, existingAgentId, existingConversationId);
   backgroundTasks.set(taskId, bgTask);
   registerSubagentAbortHook(
     subagentId,
@@ -373,7 +375,6 @@ export function spawnBackgroundSubagentTask(
     if (outcome.error) {
       bgTask.error = outcome.error;
     }
-
     scheduleBackgroundTaskCleanup(taskId);
     clearSubagentAbortHook(subagentId);
 

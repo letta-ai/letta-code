@@ -445,7 +445,7 @@ describe("listener turn lifecycle integration", () => {
     expect(sendApprovalContinuation).toHaveBeenCalledTimes(0);
   });
 
-  test("checkpoints exact tool outcomes before waiting for replacement transport", async () => {
+  test("recovery checkpoints exact tool outcomes before a transport timeout", async () => {
     const directory = mkdtempSync(join(tmpdir(), "approval-checkpoint-"));
     try {
       const store = createInterruptedTurnStore(directory);
@@ -455,7 +455,7 @@ describe("listener turn lifecycle integration", () => {
         "conv-1",
       );
       const turnLease = runtime.turnLifecycle.begin({
-        origin: "message",
+        origin: "approval_recovery",
         workingDirectory: process.cwd(),
         initialStatus: "PROCESSING_API_RESPONSE",
       });
@@ -494,6 +494,7 @@ describe("listener turn lifecycle integration", () => {
 
       const approvalPromise = startToolApproval(runtime, turnLease, {
         approvals: [approval],
+        recoveryLineageId: "lineage-checkpoint",
         socket: {
           kind: "runtime",
           bufferedAmount: 0,
@@ -537,9 +538,11 @@ describe("listener turn lifecycle integration", () => {
         recovered && recordedToolResults(recovered, [approval.toolCallId]),
       ).toEqual(exactResults);
 
-      runtime.turnLifecycle.requestCancellation({ cause: "transport" });
       releaseTransportWait("interrupted");
       expect((await approvalPromise).kind).toBe("interrupted");
+      expect(runtime.turnLifecycle.getInterruptionCause(turnLease)).toBe(
+        "transport",
+      );
     } finally {
       rmSync(directory, { recursive: true, force: true });
     }

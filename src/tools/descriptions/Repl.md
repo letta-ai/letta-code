@@ -9,7 +9,7 @@ Globals:
 - `agent.get(id)` returns a worker by id, label, or conversation ID; `agent.list()` lists all workers.
 - `parallel(thunks)`, `pipeline(items, ...stages)`, `args`, and `console.log()` (captured as output).
 
-Worker options: `label`, `model`, `effort`, `allowedTools`, `systemPrompt`, `skills`, `json`, `schema`, `timeoutMs`, `maxToolCalls`, and `conversationId` to continue an existing worker conversation. Model, effort, system prompt, and skills are fixed when the worker starts.
+Worker options: `label`, `model`, `effort`, `allowedTools`, `systemPrompt`, `skills`, `json`, `schema`, `maxToolCalls`, and `conversationId` to continue an existing worker conversation. Model, effort, system prompt, and skills are fixed when the worker starts.
 
 - `harness` selects `letta` (default), `claude-code`, `codex`, `opencode`, `antigravity`, or `cursor`.
 - `cwd` sets the worker's working directory.

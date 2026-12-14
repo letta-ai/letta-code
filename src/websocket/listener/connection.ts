@@ -59,6 +59,20 @@ function getResumeStates(
   return states;
 }
 
+const resumedConnections = new WeakSet<ListenerConnectionState>();
+
+export function reconnectingListenerOrdinal(
+  runtime: ListenerRuntime,
+  connectionId: ListenerConnectionId,
+): number | undefined {
+  const connection = runtime.connections.get(connectionId);
+  if (!connection)
+    return resumeStateByRuntime.get(runtime)?.get(connectionId)?.ordinal;
+  return !connection.initialized && resumedConnections.has(connection)
+    ? connection.ordinal
+    : undefined;
+}
+
 function socketForTransport(transport: ListenerTransport): WebSocket | null {
   return "kind" in transport ? null : transport;
 }
@@ -147,7 +161,9 @@ export function openListenerConnection(params: {
     eventSeqCounter: resumed?.eventSeqCounter ?? 0,
     options: params.options,
   };
-  if (!resumed) {
+  if (resumed) {
+    resumedConnections.add(connection);
+  } else {
     params.runtime.nextConnectionOrdinal += 1;
   }
   params.runtime.connections.set(connection.id, connection);

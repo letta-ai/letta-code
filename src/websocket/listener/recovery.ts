@@ -824,6 +824,7 @@ async function executeRecoveredApprovalContinuation(params: {
         actingUserId: continuationActingUserId,
         suppressActingUserFallback: continuationActingUserId === undefined,
         connectionId: continuationConnectionId,
+        processOwnedTurn: !continuationConnectionId,
         durableInputIdentities: continuationOwnership.durableInputIdentities,
         terminalConsumerIds: continuationOwnership.terminalConsumerIds,
         messages: continuationInput.messages,
@@ -852,6 +853,15 @@ async function executeRecoveredApprovalContinuation(params: {
       return;
     }
     continuationFinalized = true;
+    if (runtime.turnLifecycle.isTransportInterruptedRecovery(recoveryLease)) {
+      if (runtime.recoveredApprovalState === recovered) {
+        clearRecoveredApprovalState(runtime);
+      }
+      await recoveryClaim?.release();
+      claimSettled = true;
+      runtime.listener.scheduleRecordedRecovery?.(runtime);
+      return;
+    }
     if (recoveryClaim) {
       const completed = recoveryAuthorityStore.readRecoverySnapshot(
         runtime.agentId ?? "",

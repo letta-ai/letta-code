@@ -21,6 +21,7 @@ import {
 } from "./canonical";
 import { cliPermissions } from "./cli-permissions-instance";
 import { evaluateCrossAgentGuard, extractFilePath } from "./cross-agent-guard";
+import { destructiveCommandHazard } from "./destructive-command";
 import { expandPathArgs } from "./file-path-args";
 import {
   type MatcherOptions,
@@ -370,6 +371,31 @@ function checkPermissionForEngine(
       },
       trace,
     };
+  }
+
+  const optOut = "LETTA_CODE_DISABLE_DESTRUCTIVE_COMMAND_GUARD";
+  if (canonicalTool === "Bash" && !envFlagEnabled(optOut)) {
+    const command = extractShellCommand({ command: toolArgs.command });
+    const cwd =
+      typeof toolArgs.workdir === "string"
+        ? resolve(workingDirectory, toolArgs.workdir)
+        : workingDirectory;
+    const hazard =
+      (command && destructiveCommandHazard(command, cwd)) ||
+      (typeof toolArgs.cmd === "string" &&
+        destructiveCommandHazard(toolArgs.cmd, cwd));
+    if (hazard) {
+      const reason = `Blocked ${hazard}. To disable only this guard, start Letta Code with ${optOut}=1.`;
+      traceEvent(trace, "destructive-command", reason);
+      return {
+        result: {
+          decision: "deny",
+          matchedRule: "destructive-command",
+          reason,
+        },
+        trace,
+      };
+    }
   }
 
   const effectiveMode = modeState?.mode ?? permissionMode.getMode();

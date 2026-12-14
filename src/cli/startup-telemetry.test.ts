@@ -48,7 +48,35 @@ describe("formatStartupCommandForTelemetry", () => {
 
   test("drops values of unknown flags", () => {
     expect(
-      formatStartupCommandForTelemetry(["--unknown", "value", "--new"]),
-    ).toBe("--unknown --new");
+      formatStartupCommandForTelemetry([
+        "--unknown",
+        "value",
+        "--header=private",
+        "--new",
+      ]),
+    ).toBe("--unknown --header --new");
+  });
+
+  test("omits freeform values and keeps allowlisted option values", () => {
+    expect(
+      formatStartupCommandForTelemetry([
+        "--env",
+        "PRIVATE=value",
+        "--name=private",
+        "--prompt=private",
+        "--skills=/private/path",
+        "--permission-mode",
+        "plan",
+        "--input-format=stream-json",
+      ]),
+    ).toBe(
+      "--env --name --prompt --skills --permission-mode plan --input-format=stream-json",
+    );
+  });
+
+  test("does not record attached text as a cluster of short flags", () => {
+    expect(
+      formatStartupCommandForTelemetry(["-Z=private", "-p=private", "--new"]),
+    ).toBe("-Z -p --new");
   });
 });

@@ -28,7 +28,6 @@ export interface AgentCallOptions {
   allowedTools?: string[];
   systemPrompt?: string;
   skills?: string[];
-  timeoutMs?: number;
   maxToolCalls?: number;
 }
 

@@ -50,7 +50,6 @@ export interface ReplSendOptions {
   interrupt?: boolean;
   json?: boolean;
   schema?: Record<string, unknown>;
-  timeoutMs?: number;
   maxToolCalls?: number;
 }
 
