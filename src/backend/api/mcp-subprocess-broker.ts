@@ -12,6 +12,11 @@ import { APIError } from "@letta-ai/letta-client";
 import { isRecord } from "@/utils/type-guards";
 import { getClient } from "./client";
 import {
+  CLOUD_TOOL_LIST_PATH,
+  type CloudToolCatalogs,
+  getCloudToolCatalog,
+} from "./cloud-tool-catalog-cache";
+import {
   callMcpSubprocessTool,
   type McpSubprocessCatalogs,
 } from "./mcp-subprocess-catalog";
@@ -33,6 +38,7 @@ const MAX_REQUEST_BYTES = 8 * 1024 * 1024;
 const GOOGLE_WORKSPACE_TOKEN_PATH =
   "/v1/integrations/google-workspace/access-token";
 const sharedCatalogs: McpSubprocessCatalogs = new Map();
+const sharedCloudToolCatalogs: CloudToolCatalogs = new Map();
 
 type McpBrokerScope = {
   agentId: string;
@@ -108,7 +114,7 @@ function parseMcpRequest(
   if (requestPath.includes("?") || requestPath.includes("#")) return null;
   if (
     method === "POST" &&
-    (requestPath === "/v1/subagent-tools/list" ||
+    (requestPath === CLOUD_TOOL_LIST_PATH ||
       requestPath === "/v1/subagent-tools/call")
   ) {
     return { agentId: null, path: requestPath };
@@ -184,6 +190,7 @@ function sendJson(
 export function createMcpSubprocessBroker(options: {
   agentId: string;
   catalogs?: McpSubprocessCatalogs;
+  cloudToolCatalogs?: CloudToolCatalogs;
   getAllowedAgentIds?: () => Promise<ReadonlySet<string>>;
   getInheritedAgentId?: (agentId: string) => Promise<string | undefined>;
   getScope: () => McpBrokerScope | null | Promise<McpBrokerScope | null>;
@@ -206,6 +213,8 @@ export function createMcpSubprocessBroker(options: {
   };
   let closed = false;
   const catalogs = options.catalogs ?? sharedCatalogs;
+  const cloudToolCatalogs =
+    options.cloudToolCatalogs ?? sharedCloudToolCatalogs;
   const server = createServer(
     (request: IncomingMessage, response: ServerResponse) => {
       void (async () => {
@@ -384,6 +393,28 @@ export function createMcpSubprocessBroker(options: {
           return;
         }
         const headers = originatorHeaders(scope.originatorToken);
+        if (parsed.path === CLOUD_TOOL_LIST_PATH) {
+          const result = await getCloudToolCatalog(
+            cloudToolCatalogs,
+            [options.agentId],
+            scope.originatorToken,
+            () =>
+              client.post(parsed.path, {
+                body: {},
+                ...(headers && { headers }),
+              }),
+          );
+          if (closed) {
+            response.destroy();
+            return;
+          }
+          if (result.status === 403) {
+            sendJson(response, 403, { ok: false, error: "Forbidden" });
+          } else {
+            sendJson(response, 200, { ok: true, value: result.value });
+          }
+          return;
+        }
         const conversationHeaders = parsed.toolRun
           ? mcpConversationHeaders(scope.conversationId)
           : undefined;
