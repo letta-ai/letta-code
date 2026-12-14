@@ -45,6 +45,7 @@ import { runAntigravityTurn } from "./antigravity-session";
 import { runClaudeTurn } from "./claude-stream-session";
 import { waitForCloudRepositoryClones } from "./cloud-repository-wait";
 import { CODEX_NOT_SIGNED_IN_ERROR, runCodexTurn } from "./codex-app-server";
+import { CODEX_CONNECTION_ERROR } from "./codex-catalog-recovery";
 import { runCursorTurn } from "./cursor-session";
 import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
 import {
@@ -409,6 +410,7 @@ export function classifyExternalCodingAgentStartupError(
   if (
     error.startsWith(CLAUDE_NOT_SIGNED_IN_PREFIX) ||
     error.startsWith(CODEX_NOT_SIGNED_IN_ERROR) ||
+    error.startsWith(CODEX_CONNECTION_ERROR) ||
     error.startsWith("Cursor is not signed in:") ||
     error.startsWith("Antigravity is not signed in:")
   )

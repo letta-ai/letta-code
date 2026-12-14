@@ -15,6 +15,8 @@ export class FakeCodexTransport {
   steerRace = false;
   onSteer?: (requestId: number) => boolean;
   completeBeforeTurnStartSettles = false;
+  configRead?: Record<string, unknown>;
+  threadError?: { message: string; data?: Record<string, unknown> };
   initializeError = false;
   onInitialize?: (id: number) => void;
   failNextTurns = 0;
@@ -100,6 +102,8 @@ export class FakeCodexTransport {
       if (this.account) this.reply(request.id, this.account);
       else this.send({ id: request.id, error: { message: "unknown method" } });
     }
+    if (method === "config/read" && this.configRead)
+      this.reply(request.id, this.configRead);
     if (method === "skills/extraRoots/set") this.reply(request.id, {});
     if (method === "model/list") {
       const params = request.params as Record<string, unknown>;
@@ -112,6 +116,10 @@ export class FakeCodexTransport {
     }
     if (method === "thread/start" || method === "thread/resume") {
       const params = request.params as Record<string, unknown>;
+      if (this.threadError) {
+        this.send({ id: request.id, error: this.threadError });
+        return;
+      }
       if (typeof params.threadId === "string") this.threadId = params.threadId;
       this.reply(request.id, {
         thread: { id: this.threadId },
