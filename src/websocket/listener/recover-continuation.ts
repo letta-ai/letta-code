@@ -136,6 +136,10 @@ export async function recoverContinuation(
       runtime.turnLifecycle.isCurrent(activeContinuationLease) &&
       hasRecoveryOwnership(),
   );
+  const connectionId = getSubscribedListenerConnections(listener, {
+    agent_id: recoveryRecord.agentId,
+    conversation_id: recoveryRecord.conversationId,
+  })[0]?.id;
   const continuationPromise = (deps.processTurn ?? handleIncomingMessage)(
     {
       type: "message",
@@ -143,10 +147,8 @@ export async function recoverContinuation(
       conversationId: recoveryRecord.conversationId,
       actingUserId: recoveryRecord.actingUserId,
       suppressActingUserFallback: recoveryRecord.actingUserId === undefined,
-      connectionId: getSubscribedListenerConnections(listener, {
-        agent_id: recoveryRecord.agentId,
-        conversation_id: recoveryRecord.conversationId,
-      })[0]?.id,
+      connectionId,
+      processOwnedTurn: !connectionId,
       durableInputIdentities: recoveryRecord.durableInputIdentities,
       terminalConsumerIds: recoveryRecord.terminalConsumerIds,
       messages: [
@@ -180,6 +182,9 @@ export async function recoverContinuation(
       );
       const completed = completedSnapshot?.record;
       if (
+        runtime.turnLifecycle.isTransportInterruptedRecovery(
+          activeContinuationLease,
+        ) ||
         !completed?.revision ||
         completed.recoveryClaimCompletion?.lineageId !== recoveryLineageId ||
         !hasRecordedTerminalEvidence(listener, terminalStore, {
