@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import type { CodexAppServerClient } from "./codex-app-server-client";
 import {
   createTraceSession,
   type ExternalTraceContext,
@@ -51,12 +52,6 @@ export async function traceAntigravityLaunch(
   return trace;
 }
 
-interface ConfigClient {
-  request(
-    method: string,
-    params: Record<string, unknown>,
-  ): Promise<Record<string, unknown>>;
-}
 function record(value: unknown): Record<string, unknown> {
   return value && typeof value === "object" && !Array.isArray(value)
     ? (value as Record<string, unknown>)
@@ -66,28 +61,30 @@ function record(value: unknown): Record<string, unknown> {
 export async function traceCodexLaunch(
   context: ExternalTraceContext | undefined,
   env: NodeJS.ProcessEnv,
-  client: ConfigClient,
+  client: CodexAppServerClient,
+  accountRead: Promise<Record<string, unknown> | undefined>,
   resumeThreadId?: string,
   createTrace: typeof createTraceSession = createTraceSession,
 ) {
-  if (
-    !context ||
-    env.LETTA_CODE_TELEM === "0" ||
-    env.LETTA_CODE_TELEM === "false" ||
-    env.DO_NOT_TRACK === "1"
-  )
-    return undefined;
+  const configRead =
+    context &&
+    env.LETTA_CODE_TELEM !== "0" &&
+    env.LETTA_CODE_TELEM !== "false" &&
+    env.DO_NOT_TRACK !== "1"
+      ? client.requestOptional("config/read", { includeLayers: false })
+      : undefined;
+  const accountResult = await accountRead;
+  if (!context || !accountResult || !configRead) return undefined;
+  const config = await configRead;
+  if (!config) return undefined;
   try {
-    const configuration = record(
-      (await client.request("config/read", { includeLayers: false })).config,
-    );
+    const account = record(accountResult.account);
+    const configuration = record(config.config);
     const resumed = resumeThreadId
-      ? await client
-          .request("thread/read", {
-            threadId: resumeThreadId,
-            includeTurns: false,
-          })
-          .catch(() => undefined)
+      ? await client.requestOptional("thread/read", {
+          threadId: resumeThreadId,
+          includeTurns: false,
+        })
       : undefined;
     const persistedProvider = record(resumed?.thread).modelProvider;
     const configuredProvider = configuration.model_provider;
@@ -100,9 +97,6 @@ export async function traceCodexLaunch(
         ? sourceProvider
         : "openai";
     const provider = record(record(configuration.model_providers)[providerId]);
-    const account = record(
-      (await client.request("account/read", { refreshToken: false })).account,
-    );
     const configuredUrl =
       provider.base_url ??
       (providerId === "openai"
@@ -116,7 +110,11 @@ export async function traceCodexLaunch(
             ? "https://chatgpt.com/backend-api/codex"
             : "https://api.openai.com/v1"
           : undefined;
-    if (!upstream || (provider.wire_api && provider.wire_api !== "responses"))
+    if (
+      client.closeError ||
+      !upstream ||
+      (provider.wire_api && provider.wire_api !== "responses")
+    )
       return undefined;
     const trace = await createTrace("codex", context, env, upstream);
     if (!trace) return undefined;

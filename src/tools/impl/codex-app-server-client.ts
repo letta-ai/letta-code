@@ -96,20 +96,32 @@ export class CodexAppServerClient {
     this.notify("initialized", {});
   }
 
-  request(
+  request(method: string, params: Record<string, unknown>) {
+    return this.sendRequest(method, params, "required");
+  }
+
+  requestOptional(method: string, params: Record<string, unknown>) {
+    return this.sendRequest(method, params, "optional").catch(() => undefined);
+  }
+
+  private sendRequest(
     method: string,
     params: Record<string, unknown>,
+    mode: "required" | "optional",
   ): Promise<Record<string, unknown>> {
     if (this.closeError) return Promise.reject(this.closeError);
     const id = this.nextRequestId++;
     let timeout: ReturnType<typeof setTimeout>;
     return new Promise<Record<string, unknown>>((resolve, reject) => {
       this.pending.set(id, { resolve, reject });
-      timeout = setTimeout(() => {
-        this.pending.delete(id);
-        reject(new Error(`Codex app-server request ${method} timed out`));
-        this.dispose();
-      }, APP_SERVER_RPC_TIMEOUT_MS);
+      timeout = setTimeout(
+        () => {
+          this.pending.delete(id);
+          reject(new Error(`Codex app-server request ${method} timed out`));
+          if (mode === "required") this.dispose();
+        },
+        mode === "optional" ? 10_000 : APP_SERVER_RPC_TIMEOUT_MS,
+      );
       this.transport.stdin.write(
         `${JSON.stringify({ id, method, params })}\n`,
         (error) => {
