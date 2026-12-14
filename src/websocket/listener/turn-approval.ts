@@ -302,6 +302,13 @@ export async function handleApprovalStop(params: {
       originConnectionId,
       originConnectionCanResume,
     );
+  const waitForDelivery = async () => {
+    const result = await waitForTransportOpen(isDeliveryReady, shouldInterrupt);
+    if (result === "interrupted" && recoveryLineageId) {
+      runtime.turnLifecycle.markTransportInterruption(turnLease);
+    }
+    return result;
+  };
   const interruptTermination = (
     interruptedTurnInput: TurnInputState = turnInput,
     interruptedBatchId: string = dequeuedBatchId,
@@ -472,11 +479,7 @@ export async function handleApprovalStop(params: {
   const executionRunId =
     runId || runtime.activeRunId || msgRunIds[msgRunIds.length - 1];
   if (approvedDecisions.length > 0 && !processOwnedTurn && !isDeliveryReady()) {
-    const transportOpenResult = await waitForTransportOpen(
-      isDeliveryReady,
-      shouldInterrupt,
-    );
-    if (transportOpenResult === "interrupted") {
+    if ((await waitForDelivery()) === "interrupted") {
       return interruptTermination();
     }
   }
@@ -652,11 +655,7 @@ export async function handleApprovalStop(params: {
 
     emitToolExecutionOutput.flush();
     if (!shouldInterrupt() && !processOwnedTurn && !isDeliveryReady()) {
-      if (
-        (await waitForTransportOpen(isDeliveryReady, shouldInterrupt)) ===
-        "interrupted"
-      )
-        throw error;
+      if ((await waitForDelivery()) === "interrupted") throw error;
     }
     if (!shouldInterrupt()) {
       const abortedDeliveries = emitToolExecutionAbortedEvents(
@@ -670,7 +669,10 @@ export async function handleApprovalStop(params: {
         },
       );
       if (!processOwnedTurn) {
-        await awaitTerminalDeliveries(abortedDeliveries);
+        const result = await awaitTerminalDeliveries(abortedDeliveries);
+        if (result === "interrupted" && recoveryLineageId) {
+          runtime.turnLifecycle.markTransportInterruption(turnLease);
+        }
       }
     }
     throw error;
@@ -702,11 +704,7 @@ export async function handleApprovalStop(params: {
   if (shouldInterrupt()) return interruptTermination();
 
   if (!processOwnedTurn && !isDeliveryReady()) {
-    const transportOpenResult = await waitForTransportOpen(
-      isDeliveryReady,
-      shouldInterrupt,
-    );
-    if (transportOpenResult === "interrupted") {
+    if ((await waitForDelivery()) === "interrupted") {
       return interruptTermination();
     }
   }
