@@ -16,6 +16,7 @@ import {
   buildExternalWorkerLaunchEnv,
   buildExternalWorkerResumeEnv,
   classifyExternalCodingAgentStartupError,
+  EXTERNAL_CODING_AGENT_TYPES,
   runExternalCodingAgent,
   scrubWorkerListeners,
 } from "./external-coding-agent";
@@ -257,6 +258,69 @@ describe("external coding agent output and preflight", () => {
     expect(result.error).toContain("Clone wait cancelled");
     expect(result.error).not.toContain(token);
   });
+
+  test.each([...EXTERNAL_CODING_AGENT_TYPES])(
+    "cancellation as the clone wait resolves prevents %s startup",
+    async (type) => {
+      const controller = new AbortController();
+      const result = await runExternalCodingAgent(
+        {
+          type,
+          prompt: "test",
+          parentAgentId: "parent",
+          cloudSkillRepositories: ["project"],
+          signal: controller.signal,
+        },
+        {
+          env: {},
+          resolveSecretEnv: async () => ({}),
+          waitForCloudRepositoryClones: async () => {
+            controller.abort(new Error("Worker stopped"));
+          },
+          runPreflight: async () => {
+            throw new Error("Unexpected preflight");
+          },
+        },
+      );
+      expect(result).toMatchObject({
+        success: false,
+        agentId: "parent",
+        error: "Worker stopped",
+      });
+    },
+  );
+
+  test.each(["claude-code", "codex"] as const)(
+    "cancellation as %s preflight finishes prevents startup after cloning",
+    async (type) => {
+      const controller = new AbortController();
+      const result = await runExternalCodingAgent(
+        {
+          type,
+          prompt: "test",
+          parentAgentId: "parent",
+          cloudSkillRepositories: ["project"],
+          signal: controller.signal,
+        },
+        {
+          env: {},
+          resolveSecretEnv: async () => ({}),
+          waitForCloudRepositoryClones: async () => {},
+          runPreflight: async () => {
+            controller.abort(new Error("Worker stopped"));
+            return { exitCode: 0, stdout: '{"loggedIn":true}', stderr: "" };
+          },
+          runCodexTurn: async () => {
+            throw new Error("Unexpected Codex turn");
+          },
+          runProcess: async () => {
+            throw new Error("Unexpected Claude process");
+          },
+        },
+      );
+      expect(result).toMatchObject({ success: false, error: "Worker stopped" });
+    },
+  );
 
   test("a failed new Codex start settles its thread capture admission", async () => {
     let starts = 0;

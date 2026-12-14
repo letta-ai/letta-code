@@ -483,11 +483,12 @@ export async function launchRemoteExternalCodingAgent(
   let follower = createFollower();
   follower.attach(client);
   const { githubRepositories, sandboxSize } = params.cloudOptions ?? {};
-  const launch = (requestId = `launch-subagent-${randomUUID()}`) =>
+  const runtime = toWorkerRuntimeScope(parentScope);
+  const sendLaunch = (requestId: string) =>
     client.launchSubagent(
       {
         request_id: requestId,
-        runtime: toWorkerRuntimeScope(parentScope),
+        runtime,
         args: {
           ...(usesHarnessField
             ? { harness: type, fork_context: false }
@@ -519,6 +520,32 @@ export async function launchRemoteExternalCodingAgent(
       },
       githubRepositories?.length ? { timeoutMs: 330_000 } : undefined,
     );
+  const launch = async (requestId = `launch-subagent-${randomUUID()}`) => {
+    const { signal } = params;
+    signal?.throwIfAborted();
+    if (!signal || !githubRepositories?.length) return sendLaunch(requestId);
+    const cancelled = Promise.withResolvers<never>();
+    const stop = (agent_id: string) =>
+      client
+        .stopSubagent({ runtime, agent_id }, { timeoutMs: 5_000 })
+        .catch(() => {});
+    const abort = () => {
+      void stop(requestId).then(() => cancelled.reject(signal.reason));
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const result = await Promise.race([
+        sendLaunch(requestId),
+        cancelled.promise,
+      ]);
+      if (signal.aborted && result.success && result.agent_id)
+        await stop(result.agent_id);
+      signal.throwIfAborted();
+      return result;
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  };
   const requestId = `launch-subagent-${randomUUID()}`;
   let launched:
     | Awaited<ReturnType<AppServerClient["launchSubagent"]>>
@@ -527,6 +554,7 @@ export async function launchRemoteExternalCodingAgent(
     try {
       launched = await launch(requestId);
     } catch (error) {
+      params.signal?.throwIfAborted();
       follower.disconnect();
       let resolved: Awaited<ReturnType<typeof resolveComputer>>;
       try {
@@ -590,6 +618,7 @@ export async function launchRemoteExternalCodingAgent(
     }
   } catch (error) {
     follower.close();
+    params.signal?.throwIfAborted();
     const message = errorMessage(error);
     const errorCode =
       error instanceof AppServerRequestTimeoutError

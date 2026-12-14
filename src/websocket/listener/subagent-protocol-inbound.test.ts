@@ -239,6 +239,12 @@ test("repository launches can outlast the standard startup deadline", async () =
       undefined,
       launch,
     );
+    const stalled = handleLaunchSubagentCommand(
+      { ...repositoryCommand, request_id: "stalled-clone" },
+      parent,
+      undefined,
+      () => new Promise<never>(() => {}),
+    );
     const explicit = handleLaunchSubagentCommand(
       { ...repositoryCommand, request_id: "explicit-deadline" },
       parent,
@@ -250,7 +256,7 @@ test("repository launches can outlast the standard startup deadline", async () =
     const timeout = { success: false, error: "Subagent launch timed out" };
     expect(await standard).toMatchObject(timeout);
     expect(await explicit).toMatchObject(timeout);
-    jest.advanceTimersByTime(275_000);
+    jest.advanceTimersByTime(299_999);
     ready.resolve({
       success: true,
       task_id: "worker-task",
@@ -259,6 +265,8 @@ test("repository launches can outlast the standard startup deadline", async () =
       conversation_id: null,
     });
     expect(await extended).toMatchObject({ success: true });
+    jest.advanceTimersByTime(1);
+    expect(await stalled).toMatchObject(timeout);
   } finally {
     jest.useRealTimers();
   }

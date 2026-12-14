@@ -17,14 +17,16 @@ afterEach(async () => {
 });
 
 test("ignores absent lock directories and unsafe repository names", async () => {
-  await writeFile(join(lockDirectory, "two..dots.pending"), "");
   await writeFile(join(lockDirectory, "project.pending"), "");
   await waitForCloudRepositoryClones(["project"], {
     lockDirectory: join(lockDirectory, "missing"),
   });
-  await waitForCloudRepositoryClones(["two..dots", "../project", "./project"], {
-    lockDirectory,
-  });
+  await waitForCloudRepositoryClones(
+    ["owner/project", "../project", "./project", ".", ".."],
+    {
+      lockDirectory,
+    },
+  );
 });
 
 test("returns when a pending marker outlives the wait deadline", async () => {
@@ -37,16 +39,34 @@ test("returns when a pending marker outlives the wait deadline", async () => {
   expect(await Bun.file(marker).exists()).toBe(true);
 });
 
-test("propagates cancellation while waiting for a pending clone", async () => {
-  await writeFile(join(lockDirectory, "project.pending"), "");
+test("propagates cancellation before lock creation for a name with consecutive dots", async () => {
+  await writeFile(join(lockDirectory, "two..dots.pending"), "");
   const controller = new AbortController();
-  const clone = waitForCloudRepositoryClones(["project"], {
+  const reason = new Error("Worker stopped");
+  const clone = waitForCloudRepositoryClones(["two..dots"], {
     lockDirectory,
     signal: controller.signal,
+    poll: async () => controller.abort(reason),
   });
-  const reason = new Error("Worker stopped");
-  controller.abort(reason);
   await expect(clone).rejects.toBe(reason);
+});
+
+test("a repository error cancels outstanding clone waits", async () => {
+  await writeFile(join(lockDirectory, "one.pending"), "");
+  await writeFile(join(lockDirectory, "two.pending"), "");
+  const waiting = Promise.withResolvers<AbortSignal>();
+  let first = true;
+  const clone = waitForCloudRepositoryClones(["one", "two"], {
+    lockDirectory,
+    poll: async (signal) => {
+      if (!first) throw new Error("Clone wait failed");
+      first = false;
+      waiting.resolve(signal);
+      await once(signal, "abort");
+    },
+  });
+  await expect(clone).rejects.toThrow("Clone wait failed");
+  expect((await waiting.promise).aborted).toBe(true);
 });
 
 test.skipIf(process.platform !== "linux")(

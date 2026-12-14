@@ -16,6 +16,24 @@ const LAUNCH_DEDUPE_TTL_MS = 30_000;
 const LAUNCH_TIMEOUT_ERROR = "Subagent launch timed out";
 const launchResponses = new Map<string, Promise<LaunchSubagentResponse>>();
 
+const pendingRepositoryLaunches = new Map<string, AbortController>();
+
+function launchKey(parent: ConversationRuntime, requestId: string) {
+  return JSON.stringify([parent.agentId, parent.conversationId, requestId]);
+}
+
+export function cancelPendingRepositoryLaunch(
+  parent: ConversationRuntime,
+  requestId: string,
+): boolean {
+  const controller = pendingRepositoryLaunches.get(
+    launchKey(parent, requestId),
+  );
+  if (!controller) return false;
+  controller.abort(new Error("Subagent launch cancelled"));
+  return true;
+}
+
 export async function handleLaunchSubagentCommand(
   command: LaunchSubagentCommand,
   parent: ConversationRuntime,
@@ -49,11 +67,7 @@ export async function handleLaunchSubagentCommand(
       error: "Parent runtime does not match the launch request",
     };
   }
-  const key = JSON.stringify([
-    command.runtime.agent_id,
-    command.runtime.conversation_id,
-    command.request_id,
-  ]);
+  const key = launchKey(parent, command.request_id);
   const cached = launchResponses.get(key);
   if (cached) {
     const result = await cached;
@@ -123,6 +137,13 @@ async function runLaunch(
   const signal = connectionSignal
     ? AbortSignal.any([controller.signal, connectionSignal])
     : controller.signal;
+  const key = launchKey(parent, command.request_id);
+  if (
+    command.notify === "caller" &&
+    command.args.cloud_skill_repositories?.length &&
+    command.request_id.startsWith("launch-subagent-")
+  )
+    pendingRepositoryLaunches.set(key, controller);
   const timedOut = Promise.withResolvers<never>();
   const timeout = setTimeout(() => {
     const error = new Error(LAUNCH_TIMEOUT_ERROR);
@@ -180,6 +201,7 @@ async function runLaunch(
       error: error instanceof Error ? error.message : String(error),
     };
   } finally {
+    pendingRepositoryLaunches.delete(key);
     clearTimeout(timeout);
   }
 }

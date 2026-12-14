@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import { access } from "node:fs/promises";
 import { join } from "node:path";
-import { setTimeout } from "node:timers/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { isCloudRepositoryNames } from "@/utils/cloud-repository-roots";
 
@@ -21,7 +21,13 @@ export async function waitForCloudRepositoryClones(
     signal,
     lockDirectory = LOCK_DIRECTORY,
     timeoutMs = 300_000,
-  }: { signal?: AbortSignal; lockDirectory?: string; timeoutMs?: number } = {},
+    poll = (signal) => delay(100, undefined, { signal }),
+  }: {
+    signal?: AbortSignal;
+    lockDirectory?: string;
+    timeoutMs?: number;
+    poll?: (signal: AbortSignal) => Promise<void>;
+  } = {},
 ): Promise<void> {
   if (
     (process.platform !== "linux" && lockDirectory === LOCK_DIRECTORY) ||
@@ -35,12 +41,15 @@ export async function waitForCloudRepositoryClones(
     return;
   }
 
-  const timeout = AbortSignal.timeout(timeoutMs);
-  const waitSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  const waitSignal = signal
+    ? AbortSignal.any([signal, controller.signal])
+    : controller.signal;
   try {
     await Promise.all(
       [...new Set(repositories)].map(async (repo) => {
-        if (!isCloudRepositoryNames([repo]) || repo.includes("..")) return;
+        if (!isCloudRepositoryNames([repo])) return;
         const lock = join(lockDirectory, `${repo}.lock`);
         const pending = join(lockDirectory, `${repo}.pending`);
         while (!waitSignal.aborted) {
@@ -55,12 +64,17 @@ export async function waitForCloudRepositoryClones(
           } else if (!wasPending) {
             return;
           }
-          await setTimeout(100, undefined, { signal: waitSignal });
+          await poll(waitSignal);
         }
       }),
     );
   } catch (error) {
-    if (!waitSignal.aborted) throw error;
+    if (!waitSignal.aborted) {
+      controller.abort();
+      throw error;
+    }
+  } finally {
+    clearTimeout(timeout);
   }
   signal?.throwIfAborted();
 }

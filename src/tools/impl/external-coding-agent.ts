@@ -788,6 +788,7 @@ export async function runExternalCodingAgent(
         env,
         options.signal,
       );
+      options.signal?.throwIfAborted();
       assertPreflightReady("codex", preflight);
       if (scope && options.resumeSessionId) {
         await reserveCapture(options.resumeSessionId);
@@ -845,12 +846,14 @@ export async function runExternalCodingAgent(
       env,
       options.signal,
     );
+    options.signal?.throwIfAborted();
     assertPreflightReady(options.type, preflight);
     if (options.type === "claude-code" && !deps.runProcess) {
       const sessionId = options.resumeSessionId ?? randomUUID();
       if (scope && !options.resumeSessionId)
         rememberNativeSession("claude_code", sessionId, scope);
       if (scope) await reserveCapture(sessionId);
+      options.signal?.throwIfAborted();
       options.onStarted?.(
         formatExternalCodingAgentId("claude-code", sessionId),
       );
