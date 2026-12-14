@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { resolveModel } from "@/agent/model-catalog";
 import { buildModelSettings } from "@/agent/modify";
 import { setupRuntimeModelCatalogFixture } from "@/test-utils/runtime-model-catalog";
@@ -13,6 +13,7 @@ import type {
   SdkStreamMessage,
   SubagentRequest,
 } from "./types.ts";
+import { executeWorkflow } from "./workflow-engine.ts";
 
 const CONFIG: SdkSpawnerConfig = {
   parentAgentId: "agent-parent",
@@ -452,35 +453,186 @@ describe("createSdkSpawner", () => {
     expect(stopped.totalTokens).toBe(700);
   });
 
-  test("times out and honors abort while streaming", async () => {
-    let closed = 0;
-    const hanging = (): SdkClient => ({
-      query: () => ({
-        conversationId: "conv-hang",
-        agentId: null,
-        async *[Symbol.asyncIterator]() {
-          await new Promise(() => {});
-        },
-        async interrupt() {},
-        close() {
-          closed++;
-        },
-      }),
-    });
-    const timedOut = await createSdkSpawner(hanging(), {
-      ...CONFIG,
-      stopDrainMs: 20,
-    })(request({ timeoutMs: 20 }), new AbortController().signal);
-    expect(timedOut.error).toContain("timed out after 20ms");
-    expect(closed).toBeGreaterThan(0);
+  test("rejects invalid timeouts before starting a worker", async () => {
+    const client = fakeClient([]);
+    const spawn = createSdkSpawner(client, CONFIG);
+    for (const timeoutMs of [0, -1, NaN, Infinity, "10", null]) {
+      await expect(
+        executeWorkflow(spawn, {
+          script: `export const meta = { name: 'test', description: 'timeout' }
+          return agent("work", { timeoutMs: args })`,
+          args: timeoutMs,
+        }),
+      ).rejects.toThrow("timeoutMs");
+    }
+    expect(client.calls).toHaveLength(0);
+  });
 
-    const controller = new AbortController();
-    const pending = createSdkSpawner(hanging(), { ...CONFIG, stopDrainMs: 20 })(
-      request(),
-      controller.signal,
-    );
-    controller.abort();
-    expect((await pending).error).toBe("Workflow subagent interrupted");
+  test("only an explicit deadline interrupts at the step boundary and the worker can resume", async () => {
+    jest.useFakeTimers();
+    try {
+      const events: string[] = [];
+      const spawn = createSdkSpawner(
+        {
+          query({ options }) {
+            if (options.conversationId) {
+              return completedQuery([
+                { type: "result", success: true, result: "continued" },
+              ]);
+            }
+            let interrupted = false;
+            return {
+              conversationId: "conv-worker",
+              async *[Symbol.asyncIterator]() {
+                yield {
+                  type: "loop_status",
+                  status: "WAITING_FOR_API_RESPONSE",
+                };
+                jest.advanceTimersByTime(11 * 60_000);
+                yield { type: "assistant", content: "partial" };
+                yield usage(100);
+                yield interrupted
+                  ? {
+                      type: "result",
+                      success: false,
+                      errorCode: "interrupted",
+                      result: "",
+                    }
+                  : { type: "result", success: true, result: "finished" };
+              },
+              async interrupt() {
+                interrupted = true;
+                events.push("interrupt");
+              },
+              close() {
+                events.push("close");
+              },
+            };
+          },
+        },
+        {
+          ...CONFIG,
+          supportsAgentFreeResume: true,
+          verifyPersistedRuns: false,
+          retrieveConversation: async () => ({
+            agent_id: null,
+            parent_agent_id: CONFIG.parentAgentId,
+            model: CONFIG.model,
+          }),
+        },
+      );
+      const signal = new AbortController().signal;
+      const hooks = {
+        onUsage: () => {
+          events.push("usage");
+        },
+      };
+      const partial = await spawn(request({ timeoutMs: 20 }), signal, hooks);
+      expect(events).toEqual(["usage", "interrupt", "close"]);
+      expect(partial).toMatchObject({
+        value: "partial",
+        failed: false,
+        totalTokens: 100,
+        conversationId: "conv-worker",
+      });
+      expect(
+        await spawn(
+          request({ conversationId: partial.conversationId }),
+          signal,
+        ),
+      ).toMatchObject({ value: "continued", failed: false });
+      events.length = 0;
+      expect(await spawn(request(), signal, hooks)).toMatchObject({
+        value: "finished",
+        failed: false,
+        totalTokens: 100,
+      });
+      expect(events).toEqual(["usage", "close"]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("a structured output retry already in flight can finish during timeout cleanup", async () => {
+    jest.useFakeTimers();
+    try {
+      const query: SdkQuery = {
+        ...completedQuery([]),
+        async *[Symbol.asyncIterator]() {
+          yield { type: "loop_status", status: "PROCESSING_API_RESPONSE" };
+          jest.advanceTimersByTime(20);
+          yield usage(50);
+          yield { type: "loop_status", status: "SENDING_API_REQUEST" };
+          jest.advanceTimersByTime(100);
+          yield usage(75);
+          yield {
+            type: "result",
+            success: true,
+            structuredOutput: { ok: true },
+          };
+        },
+      };
+      const spawn = createSdkSpawner(
+        { query: () => query },
+        { ...CONFIG, stopDrainMs: 20 },
+      );
+      const result = await spawn(
+        request({ timeoutMs: 20, schema: { type: "object" } }),
+        new AbortController().signal,
+      );
+      expect(result).toMatchObject({
+        failed: false,
+        value: { ok: true },
+        totalTokens: 125,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  test("a stalled stream preserves usable output but still enforces JSON, schema and abort", async () => {
+    jest.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const spawn = createSdkSpawner(
+        {
+          query({ prompt }) {
+            return {
+              conversationId: "conv-hang",
+              async *[Symbol.asyncIterator]() {
+                yield { type: "assistant", content: prompt };
+                jest.advanceTimersByTime(20);
+                if (prompt === "abort") controller.abort();
+                jest.advanceTimersByTime(20);
+                await new Promise(() => {});
+              },
+              async interrupt() {},
+              close() {},
+            };
+          },
+        },
+        { ...CONFIG, stopDrainMs: 20 },
+      );
+      const run = (prompt: string, options: SubagentRequest["options"] = {}) =>
+        spawn(
+          { ...request({ timeoutMs: 20, ...options }), prompt },
+          controller.signal,
+        );
+      expect((await run(" ")).error).toContain("timed out after 20ms");
+      expect(await run('{"ok":true}', { json: true })).toMatchObject({
+        failed: false,
+        value: { ok: true },
+      });
+      expect((await run('{"ok":', { json: true })).error).toContain(
+        "not valid JSON",
+      );
+      expect((await run("{}", { schema: { type: "object" } })).failed).toBe(
+        true,
+      );
+      expect((await run("abort")).error).toBe("Workflow subagent interrupted");
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("does not treat a valid interior JSON delta as the complete arguments", async () => {

@@ -17,12 +17,14 @@ import type {
   AgentCallOptions,
   SdkClient,
   SdkQuery,
+  SdkStreamMessage,
   SubagentOutcome,
   SubagentRequest,
   SubagentSpawner,
   SubagentSpawnHooks,
   SubagentUsage,
 } from "./types.ts";
+import { validateAgentTimeout } from "./workflow-engine.ts";
 
 export interface SdkSpawnerConfig {
   parentAgentId: string;
@@ -72,7 +74,7 @@ async function retrieveWorkerConversation(
   return getBackend().retrieveConversation(id) as Promise<WorkerConversation>;
 }
 
-export const DEFAULT_SUBAGENT_TIMEOUT_MS = 10 * 60 * 1000;
+const MAX_TIMER_MS = 2_147_483_647;
 export const DEFAULT_MAX_SUBAGENT_TOOL_CALLS = 1000;
 export const STOP_DRAIN_MS = 5_000;
 export const MAX_IDENTICAL_TOOL_CALLS = 3;
@@ -193,12 +195,9 @@ function createToolCallGuard(maxToolCalls: number): {
   };
 }
 
-interface DrainedTurn {
-  finalText: string;
-  success: boolean;
-  error?: string;
-  structuredOutput?: unknown;
-  usage: SubagentUsage;
+interface TurnOutput {
+  assistantText: string;
+  result?: SdkStreamMessage;
 }
 
 interface RunningUsage {
@@ -263,6 +262,7 @@ function recordUsage(
 
 async function drainTurn(
   query: SdkQuery,
+  output: TurnOutput,
   usage: RunningUsage,
   step: StepState,
   stop: (reason: string) => void,
@@ -272,12 +272,7 @@ async function drainTurn(
   model: string,
   hasSchema: boolean,
   checkBudget: (startingNewStep?: boolean) => void,
-): Promise<DrainedTurn> {
-  let assistantText = "";
-  let resultText: string | undefined;
-  let success = false;
-  let error: string | undefined;
-  let structuredOutput: unknown;
+): Promise<void> {
   let startedNotified = false;
   const guard = createToolCallGuard(maxToolCalls);
   for await (const message of query) {
@@ -295,7 +290,9 @@ async function drainTurn(
       step.inFlight = PROVIDER_STEP_STATUSES.has(message.status);
       if (!step.inFlight) step.onStepEnd?.();
     }
-    if (message.type === "assistant") assistantText += message.content ?? "";
+    if (message.type === "assistant") {
+      output.assistantText += message.content ?? "";
+    }
     if (message.type === "stream_event") {
       if (message.event) message.event = priceUsageEvent(message.event, model);
       if (recordUsage(message.event, usage)) {
@@ -322,20 +319,12 @@ async function drainTurn(
       if (reason) stop(reason);
     }
     if (message.type === "result") {
-      success = message.success === true;
-      resultText = message.result;
-      error = message.errorDetail ?? message.error ?? message.errorCode;
-      structuredOutput = message.structuredOutput;
+      output.result = message;
+      step.inFlight = false;
+      step.onStepEnd?.();
     }
     checkBudget();
   }
-  return {
-    finalText: (resultText ?? assistantText).trim(),
-    success,
-    error,
-    structuredOutput,
-    usage: snapshotUsage(usage),
-  };
 }
 
 async function buildWorkerModelOptions(
@@ -544,6 +533,8 @@ export function createSdkSpawner(
     hooks?: SubagentSpawnHooks,
   ): Promise<SubagentOutcome> => {
     const { prompt, options } = request;
+    const { timeoutMs } = options;
+    validateAgentTimeout(timeoutMs);
     const resumeId = options.conversationId;
     if (
       resumeId !== undefined &&
@@ -679,10 +670,10 @@ export function createSdkSpawner(
         "SDK resumed an unexpected worker conversation; refusing continuation.",
       );
     }
-    let settleStopped!: (turn: DrainedTurn) => void;
-    const stopped = new Promise<DrainedTurn>((resolve) => {
-      settleStopped = resolve;
-    });
+    if (resumeId) locallyCompletedIds.delete(resumeId);
+    const output: TurnOutput = { assistantText: "" };
+    const stopped = Promise.withResolvers<void>();
+    let timedOut = false;
     let finished = false;
     let stopReason: string | undefined;
     let interrupted = false;
@@ -699,22 +690,35 @@ export function createSdkSpawner(
       interrupted = true;
       void query.interrupt().catch(() => undefined);
     };
+    const startDrain = () => {
+      if (drainTimer !== undefined) return;
+      drainTimer = setTimeout(() => {
+        if (step.inFlight && stopReason === undefined) {
+          drainTimer = undefined;
+          step.onStepEnd = startDrain;
+          return;
+        }
+        if (!output.result) interrupt();
+        finished = true;
+        stopped.resolve();
+      }, config.stopDrainMs ?? STOP_DRAIN_MS);
+    };
     const stop = (reason: string) => {
       if (finished || stopReason !== undefined) return;
       stopReason = reason;
       if (step.inFlight) step.onStepEnd = interrupt;
       else interrupt();
-      drainTimer = setTimeout(() => {
-        interrupt();
-        finished = true;
-        query.close();
-        settleStopped({
-          finalText: "",
-          success: false,
-          error: reason,
-          usage: snapshotUsage(usage),
-        });
-      }, config.stopDrainMs ?? STOP_DRAIN_MS);
+      startDrain();
+    };
+    const softStop = () => {
+      if (finished || stopReason !== undefined) return;
+      timedOut = true;
+      if (step.inFlight) {
+        step.onStepEnd = softStop;
+        return;
+      }
+      if (!output.result) interrupt();
+      startDrain();
     };
     const checkBudget = (startingNewStep = false) => {
       if (
@@ -729,16 +733,23 @@ export function createSdkSpawner(
     budgetSignal?.addEventListener("abort", budgetAbort, { once: true });
     const abort = () => stop("Workflow subagent interrupted");
     signal.addEventListener("abort", abort, { once: true });
-    const timeoutMs = options.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS;
-    const timeout = setTimeout(
-      () => stop(`Workflow subagent timed out after ${timeoutMs}ms`),
-      timeoutMs,
-    );
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const scheduleTimeout = (remaining: number) => {
+      timeout =
+        remaining > MAX_TIMER_MS
+          ? setTimeout(
+              () => scheduleTimeout(remaining - MAX_TIMER_MS),
+              MAX_TIMER_MS,
+            )
+          : setTimeout(softStop, Math.ceil(remaining));
+    };
+    if (timeoutMs !== undefined) scheduleTimeout(timeoutMs);
 
     try {
-      const turn = await Promise.race([
+      await Promise.race([
         drainTurn(
           query,
+          output,
           usage,
           step,
           stop,
@@ -761,24 +772,11 @@ export function createSdkSpawner(
           Boolean(options.schema),
           checkBudget,
         ),
-        stopped,
-      ]).then((drained): DrainedTurn => {
-        if (
-          stopReason === undefined &&
-          (!stoppedForBudget ||
-            (drained.success && drained.structuredOutput !== undefined))
-        ) {
-          return drained;
-        }
-        return {
-          finalText: "",
-          success: false,
-          error: stopReason ?? String(budgetSignal?.reason),
-          usage: drained.usage,
-        };
-      });
+        stopped.promise,
+      ]);
+      const { result } = output;
       if (
-        !finished &&
+        (!finished || result !== undefined) &&
         stopReason === undefined &&
         !stoppedForBudget &&
         query.conversationId
@@ -792,48 +790,57 @@ export function createSdkSpawner(
       }
       const stats = {
         durationMs: Date.now() - startedAt,
-        ...turn.usage,
+        ...snapshotUsage(usage),
         ...(query.conversationId
           ? { conversationId: query.conversationId }
           : {}),
       };
-      if (!turn.success) {
-        const outcome = {
-          value: null,
-          failed: true,
-          error: turn.error ?? "subagent turn failed",
-          ...stats,
-        };
-        return outcome;
+      const failure = (error: string) => ({
+        value: null,
+        failed: true,
+        error,
+        ...stats,
+      });
+      if (stopReason !== undefined) return failure(stopReason);
+      if (
+        stoppedForBudget &&
+        !(result?.success && result.structuredOutput !== undefined)
+      ) {
+        return failure(String(budgetSignal?.reason));
       }
+      const error = result?.errorDetail ?? result?.error ?? result?.errorCode;
+      if (
+        !result?.success &&
+        (!timedOut || (result?.errorCode && result.errorCode !== "interrupted"))
+      ) {
+        return failure(error ?? "subagent turn failed");
+      }
+      const timeoutError = `Workflow subagent timed out after ${timeoutMs}ms`;
       if (options.schema) {
-        const outcome = {
-          value: turn.structuredOutput,
-          failed: false,
-          ...stats,
-        };
-        return outcome;
+        if (result?.structuredOutput === undefined) {
+          return failure(
+            timedOut
+              ? timeoutError
+              : "Subagent did not return structured output",
+          );
+        }
+        return { value: result.structuredOutput, failed: false, ...stats };
       }
+      let finalText = result?.result?.trim();
+      if (finalText === undefined || (timedOut && !finalText)) {
+        finalText = output.assistantText.trim();
+      }
+      if (timedOut && !finalText) return failure(timeoutError);
       if (options.json) {
         try {
-          const outcome = {
-            value: parseJsonReply(turn.finalText),
-            failed: false,
-            ...stats,
-          };
-          return outcome;
+          return { value: parseJsonReply(finalText), failed: false, ...stats };
         } catch {
-          const outcome = {
-            value: null,
-            failed: true,
-            error: `Subagent reply was not valid JSON: ${turn.finalText.slice(0, 200)}`,
-            ...stats,
-          };
-          return outcome;
+          return failure(
+            `Subagent reply was not valid JSON: ${finalText.slice(0, 200)}`,
+          );
         }
       }
-      const outcome = { value: turn.finalText, failed: false, ...stats };
-      return outcome;
+      return { value: finalText, failed: false, ...stats };
     } catch (error) {
       const outcome = {
         value: null,

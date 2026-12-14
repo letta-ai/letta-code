@@ -82,6 +82,15 @@ function defaultLabel(prompt: string): string {
   return oneLine.length <= 48 ? oneLine : `${oneLine.slice(0, 45)}...`;
 }
 
+export function validateAgentTimeout(timeoutMs: number | undefined): void {
+  if (
+    timeoutMs !== undefined &&
+    (!Number.isFinite(timeoutMs) || timeoutMs <= 0)
+  ) {
+    throw new Error("agent() timeoutMs must be a positive finite number.");
+  }
+}
+
 export async function executeWorkflow(
   spawner: SubagentSpawner,
   options: RunWorkflowOptions,
@@ -443,6 +452,7 @@ async function executeScript(
         "agent() conversationId must be a conv-... or local-conv-... ID.",
       );
     }
+    validateAgentTimeout(opts.timeoutMs);
     if (
       opts.maxToolCalls !== undefined &&
       (!Number.isSafeInteger(opts.maxToolCalls) || opts.maxToolCalls <= 0)
