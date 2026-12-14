@@ -184,6 +184,33 @@ describe("Codex app-server lifecycle", () => {
     await expect(result).rejects.toBe(controller.signal.reason);
   });
 
+  test("a waiting message resumes on a fresh transport after turn/start is cancelled", async () => {
+    const first = new FakeCodexTransport();
+    const replacement = new FakeCodexTransport();
+    const waiting = pauseReply(first, "turn/start");
+    const controller = new AbortController();
+    const cancelled = resume(first, controller.signal);
+    await waiting;
+    const remaining = resume(replacement);
+    await Promise.resolve();
+    expect(replacement.requests).toHaveLength(0);
+
+    controller.abort(new Error("first cancelled"));
+    await expect(cancelled).rejects.toBe(controller.signal.reason);
+    expect(first.killed).toBe(true);
+    const receipt = await remaining;
+    expect(receipt.mode).toBe("new_turn");
+    expect(
+      replacement.requests.find(({ method }) => method === "thread/resume")
+        ?.params,
+    ).toMatchObject({ threadId: "thread-1" });
+    replacement.complete("second done");
+    expect(await receipt.completion).toMatchObject({
+      success: true,
+      report: "second done",
+    });
+  });
+
   test("cancelling as a resumed turn starts interrupts it once", async () => {
     const fake = new FakeCodexTransport();
     const controller = new AbortController();

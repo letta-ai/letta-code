@@ -852,50 +852,61 @@ export async function startCodexTurn(
   }
 }
 
+type MessageOptions = Omit<CodexTurnOptions, "resumeThreadId"> & {
+  threadId: string;
+};
+
 async function resumeSession(
-  threadId: string,
-  options: Omit<CodexTurnOptions, "prompt" | "resumeThreadId">,
+  options: MessageOptions,
   deps: CodexAppServerDependencies,
 ): Promise<CodexSession> {
+  const { threadId, signal: caller } = options;
   const loaded = sessions.get(threadId);
   if (loaded) {
     clearIdleSessionCleanup(loaded);
     return loaded;
   }
-  return sessionCreations.getOrCreate(threadId, options.signal, (signal) =>
-    createSession(
-      { ...options, signal, prompt: "", resumeThreadId: threadId },
-      deps,
-    ),
-  );
+  try {
+    return await sessionCreations.getOrCreate(threadId, caller, (signal) =>
+      createSession({ ...options, signal, resumeThreadId: threadId }, deps),
+    );
+  } catch (error) {
+    new CodexTurnLifecycle(options, threadId).fail(error, caller?.aborted);
+    throw error;
+  }
 }
 
 export async function sendCodexMessage(
-  options: Omit<CodexTurnOptions, "resumeThreadId"> & { threadId: string },
+  options: MessageOptions,
   deps: CodexAppServerDependencies = {},
 ): Promise<CodexMessageReceipt> {
-  let session: CodexSession;
+  return sendMessage(options, deps, true);
+}
+
+async function sendMessage(
+  options: MessageOptions,
+  deps: CodexAppServerDependencies,
+  canRetry: boolean,
+): Promise<CodexMessageReceipt> {
+  const session = await resumeSession(options, deps);
+  const { threadId } = session;
+  const { signal } = options;
   try {
-    session = await resumeSession(options.threadId, options, deps);
-  } catch (error) {
-    new CodexTurnLifecycle(options, options.threadId).fail(
-      error,
-      options.signal?.aborted,
-    );
-    throw error;
-  }
-  try {
-    return await withCodexSteerReceipt<CodexMessageReceipt>((delivery) => {
+    const receipt = await withCodexSteerReceipt<
+      CodexMessageReceipt | undefined
+    >((delivery) => {
       const initialTurnId = session.activeTurnId;
       const queuedReceipt = (turnId: string): CodexMessageReceipt => ({
         mode: "steered",
-        threadId: session.threadId,
+        threadId,
         turnId,
         queued: true,
       });
       if (initialTurnId) delivery.startWaiting(queuedReceipt(initialTurnId));
       return withSessionLock(session, async () => {
-        options.signal?.throwIfAborted();
+        signal?.throwIfAborted();
+        if (canRetry && !delivery.queued && session.client.closeError)
+          return undefined;
         const activeTurnId = session.activeTurnId;
         if (delivery.queued && activeTurnId !== initialTurnId)
           throw new Error("Turn ended before queued message could steer it");
@@ -903,18 +914,14 @@ export async function sendCodexMessage(
           delivery.startWaiting(queuedReceipt(activeTurnId));
           try {
             await session.client.request("turn/steer", {
-              threadId: session.threadId,
+              threadId,
               expectedTurnId: activeTurnId,
               input: textInput(options.prompt, options.imagePaths),
             });
             if (session.activeWaiter?.turnId === activeTurnId) {
               session.activeWaiter.steered = true;
             }
-            return {
-              mode: "steered",
-              threadId: session.threadId,
-              turnId: activeTurnId,
-            };
+            return { mode: "steered", threadId, turnId: activeTurnId };
           } catch (error) {
             if (delivery.queued) throw error;
             delivery.stopWaiting();
@@ -922,25 +929,19 @@ export async function sendCodexMessage(
           }
         }
         delivery.stopWaiting();
-        options.signal?.throwIfAborted();
+        signal?.throwIfAborted();
         if (!session.execution?.lifecycle.waiting)
-          updateExternalTraceTask(session.threadId, options.traceContext);
-        const { handle, execution, continued } = await startExecutionTurn(
-          session,
-          options,
-          options.signal,
-        );
-        options.signal?.throwIfAborted();
+          updateExternalTraceTask(threadId, options.traceContext);
+        const turn = await startExecutionTurn(session, options, signal);
+        signal?.throwIfAborted();
         return {
-          mode: continued ? "continued" : "new_turn",
-          lifecycle: execution.lifecycle,
-          threadId: handle.threadId,
-          turnId: handle.turnId,
-          completion: handle.completion,
-          interrupt: handle.interrupt,
+          mode: turn.continued ? "continued" : "new_turn",
+          lifecycle: turn.execution.lifecycle,
+          ...turn.handle,
         };
       });
     });
+    return receipt ?? sendMessage(options, deps, false);
   } catch (error) {
     if (!session.execution && sessions.get(session.threadId) === session) {
       scheduleIdleSessionCleanup(session);
