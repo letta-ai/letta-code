@@ -72,7 +72,6 @@ async function retrieveWorkerConversation(
   return getBackend().retrieveConversation(id) as Promise<WorkerConversation>;
 }
 
-export const DEFAULT_SUBAGENT_TIMEOUT_MS = 10 * 60 * 1000;
 export const DEFAULT_MAX_SUBAGENT_TOOL_CALLS = 1000;
 export const STOP_DRAIN_MS = 5_000;
 export const MAX_IDENTICAL_TOOL_CALLS = 3;
@@ -729,11 +728,6 @@ export function createSdkSpawner(
     budgetSignal?.addEventListener("abort", budgetAbort, { once: true });
     const abort = () => stop("Workflow subagent interrupted");
     signal.addEventListener("abort", abort, { once: true });
-    const timeoutMs = options.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS;
-    const timeout = setTimeout(
-      () => stop(`Workflow subagent timed out after ${timeoutMs}ms`),
-      timeoutMs,
-    );
 
     try {
       const turn = await Promise.race([
@@ -847,7 +841,6 @@ export function createSdkSpawner(
       return outcome;
     } finally {
       finished = true;
-      clearTimeout(timeout);
       clearTimeout(drainTimer);
       signal.removeEventListener("abort", abort);
       budgetSignal?.removeEventListener("abort", budgetAbort);

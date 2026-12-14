@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, jest, test } from "bun:test";
 import { resolveModel } from "@/agent/model-catalog";
 import { buildModelSettings } from "@/agent/modify";
 import { setupRuntimeModelCatalogFixture } from "@/test-utils/runtime-model-catalog";
@@ -452,35 +452,41 @@ describe("createSdkSpawner", () => {
     expect(stopped.totalTokens).toBe(700);
   });
 
-  test("times out and honors abort while streaming", async () => {
-    let closed = 0;
-    const hanging = (): SdkClient => ({
-      query: () => ({
-        conversationId: "conv-hang",
-        agentId: null,
-        async *[Symbol.asyncIterator]() {
-          await new Promise(() => {});
+  test("long-running workers can finish or be aborted while streaming", async () => {
+    jest.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const spawn = createSdkSpawner(
+        {
+          query: () => ({
+            ...completedQuery([]),
+            async *[Symbol.asyncIterator]() {
+              for (let step = 0; step < 11; step++) {
+                jest.advanceTimersByTime(60_000);
+                yield usage(100);
+              }
+              yield { type: "result", success: true, result: "finished" };
+            },
+          }),
         },
-        async interrupt() {},
-        close() {
-          closed++;
-        },
-      }),
-    });
-    const timedOut = await createSdkSpawner(hanging(), {
-      ...CONFIG,
-      stopDrainMs: 20,
-    })(request({ timeoutMs: 20 }), new AbortController().signal);
-    expect(timedOut.error).toContain("timed out after 20ms");
-    expect(closed).toBeGreaterThan(0);
-
-    const controller = new AbortController();
-    const pending = createSdkSpawner(hanging(), { ...CONFIG, stopDrainMs: 20 })(
-      request(),
-      controller.signal,
-    );
-    controller.abort();
-    expect((await pending).error).toBe("Workflow subagent interrupted");
+        CONFIG,
+      );
+      expect(await spawn(request(), controller.signal)).toMatchObject({
+        failed: false,
+        value: "finished",
+        totalTokens: 1_100,
+      });
+      const aborted = await spawn(request(), controller.signal, {
+        onUsage: () => controller.abort(),
+      });
+      expect(aborted).toMatchObject({
+        failed: true,
+        error: "Workflow subagent interrupted",
+        totalTokens: 100,
+      });
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("does not treat a valid interior JSON delta as the complete arguments", async () => {
