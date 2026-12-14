@@ -7,7 +7,9 @@ description: Reference for writing a Workflow tool script (script API, gotchas, 
 
 Scout inline first (list files, scope the diff) to find the work list, then pass
 it to the script via `args`. Scripts are plain JavaScript, NOT TypeScript, and
-run in an async context: use `await` and `return` the final result.
+run in an async context: use `await` and `return` the final result. Write
+multi-worker, quote-heavy, or reusable scripts to a file and pass `scriptPath`
+instead of inline `script`.
 
 ## API
 
@@ -18,11 +20,14 @@ export const meta = { name: 'kebab-name', description: 'One line', phases: [{ ti
 
 - `agent(prompt, opts?)` → final text, or a validated object with `schema`.
   Opts: `label`, `phase`, `schema`, `json`, `model`, `effort`, `allowedTools`,
-  `systemPrompt`, `skills`, `timeoutMs` (default 10 min), `maxToolCalls`,
-  `conversationId`. Default to plain text (or files written via `Write`) for
-  prose, reports, or synthesis; pass `schema` (prefer over `json: true`) only
-  when your JS script needs typed fields to branch or filter on. Failures reject
-  with the cause, `callIndex`, and `conversationId` when available.
+  `systemPrompt`, `skills`, `timeoutMs`, `maxToolCalls`, `conversationId`.
+  Workers have no deadline unless you pass `timeoutMs`; then the worker stops
+  after its current model step and returns its output so far, rejecting only if
+  it has no text or required `schema`/`json` output. Default to plain text (or
+  files written via `Write`) for prose, reports, or synthesis; pass `schema`
+  (prefer over `json: true`) only when your JS script needs typed fields to
+  branch or filter on. Failures reject with the cause, `callIndex`, and
+  `conversationId` when available.
 - `pipeline(items, stage1, stage2, ...)` → each item moves through the stages
   independently; stages receive `(prevResult, originalItem, index)`. A thrown
   stage skips that item's remaining stages; siblings finish, then it rejects.
