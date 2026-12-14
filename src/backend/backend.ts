@@ -17,6 +17,7 @@ import {
 } from "@/providers/chatgpt-usage-service";
 import type { getClient } from "./api/client";
 import type {
+  ConversationForkContextOptions,
   ForkConversationOptions,
   forkConversation as forkConversationRequest,
 } from "./api/conversations";
@@ -376,6 +377,11 @@ export interface Backend {
     body: RunMessageStreamBody,
     options?: RunMessageStreamOptions,
   ): Promise<Awaited<ReturnType<APIClient["runs"]["messages"]["stream"]>>>;
+
+  getConversationForkContext(
+    conversationId: string,
+    options: ConversationForkContextOptions,
+  ): Promise<string | null>;
 
   forkConversation(
     conversationId: string,
@@ -783,6 +789,20 @@ export class APIBackend implements Backend {
       );
     });
     return stream;
+  }
+
+  async getConversationForkContext(
+    conversationId: string,
+    options: ConversationForkContextOptions,
+  ) {
+    const { getConversationForkContext } = await import(
+      "@/backend/api/conversations"
+    );
+    return getConversationForkContext(
+      await this.getClient(),
+      conversationId,
+      options,
+    );
   }
 
   async forkConversation(

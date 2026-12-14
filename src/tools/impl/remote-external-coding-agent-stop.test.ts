@@ -122,8 +122,7 @@ afterEach(async () => {
 describe("remote fork context", () => {
   test("stops before contacting the destination if the source cannot read history", async () => {
     const backend = getBackend();
-    spyOn(backend, "retrieveConversation").mockRejectedValue(new Error("403"));
-    spyOn(backend, "listConversationMessages").mockRejectedValue(
+    spyOn(backend, "getConversationForkContext").mockRejectedValue(
       new Error("403"),
     );
     const connect = mock(async () => new DroppableComputer().asClient());
@@ -163,18 +162,9 @@ describe("remote fork context", () => {
     "does not resend source history after resolving %s, %s, %s",
     async (connectionId, id, deviceId) => {
       const backend = getBackend();
-      spyOn(backend, "retrieveConversation").mockRejectedValue(
-        new Error("No context IDs"),
+      spyOn(backend, "getConversationForkContext").mockResolvedValue(
+        '<parent_history>\n{"type":"message","role":"user","text":"Source-only context"}\n</parent_history>',
       );
-      spyOn(backend, "listConversationMessages").mockResolvedValue({
-        getPaginatedItems: () => [
-          {
-            id: "message-1",
-            message_type: "user_message",
-            content: "Source-only context",
-          },
-        ],
-      } as Awaited<ReturnType<typeof backend.listConversationMessages>>);
       const selected = new DroppableComputer(
         new Error("App-server socket closed"),
       );
