@@ -145,6 +145,17 @@ function workerKind(): "agent" | "subagent" {
   return process.env.LETTA_PARENT_AGENT_ID ? "subagent" : "agent";
 }
 
+function diskSandboxContext() {
+  const scope = process.env.LETTA_SANDBOX_SCOPE;
+  return {
+    sandbox_id: safeId(process.env.LETTA_SANDBOX_ID),
+    sandbox_scope:
+      scope === "shared" || scope === "agent" || scope === "conversation"
+        ? scope
+        : undefined,
+  };
+}
+
 export function reportDiskCleanupIneffective(options: {
   usedFraction: number;
   agentId?: string | null;
@@ -162,6 +173,7 @@ export function reportDiskCleanupIneffective(options: {
         tool_name: "disk_cleanup",
         worker_kind: workerKind(),
         agent_id: safeId(options.agentId),
+        ...diskSandboxContext(),
         ...size,
         disk_used_percent: Math.round(options.usedFraction * 100),
       }),
@@ -227,6 +239,7 @@ export function reportDiskFullIfDetected(options: {
         worker_kind: workerKind(),
         agent_id: safeId(options.agentId),
         conversation_id: conversationId,
+        ...diskSandboxContext(),
         ...size,
       }),
       { omitDebugLogTail: true },

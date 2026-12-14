@@ -66,7 +66,23 @@ describe("sandbox failure reporting", () => {
 
   test("reports disk-full errors in the managed cloud runtime", () => {
     process.env.LETTA_MANAGED_CLOUD_RUNTIME = "1";
-    reportDiskFullErrors();
+    const previous = process.env;
+    try {
+      process.env = {
+        ...previous,
+        LETTA_SANDBOX_ID: "sandbox-123",
+        LETTA_SANDBOX_SCOPE: "shared",
+      };
+      reportDiskFullErrors();
+    } finally {
+      process.env = previous;
+    }
+    for (const call of [0, 1, 2]) {
+      expect(reportedContext(call)).toMatchObject({
+        sandbox_id: "sandbox-123",
+        sandbox_scope: "shared",
+      });
+    }
     expect(trackError.mock.calls.map(([type]) => type)).toEqual([
       "sandbox_disk_full",
       "sandbox_disk_full",
