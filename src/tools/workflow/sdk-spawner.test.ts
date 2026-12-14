@@ -1,4 +1,4 @@
-import { describe, expect, jest, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { resolveModel } from "@/agent/model-catalog";
 import { buildModelSettings } from "@/agent/modify";
 import { setupRuntimeModelCatalogFixture } from "@/test-utils/runtime-model-catalog";
@@ -452,41 +452,48 @@ describe("createSdkSpawner", () => {
     expect(stopped.totalTokens).toBe(700);
   });
 
-  test("long-running workers can finish or be aborted while streaming", async () => {
-    jest.useFakeTimers();
-    try {
-      const controller = new AbortController();
-      const spawn = createSdkSpawner(
-        {
-          query: () => ({
+  test("workers stream without a deadline and stop on abort", async () => {
+    const controller = new AbortController();
+    const spawn = createSdkSpawner(
+      {
+        query() {
+          let interrupted = false;
+          return {
             ...completedQuery([]),
+            async interrupt() {
+              interrupted = true;
+            },
             async *[Symbol.asyncIterator]() {
-              for (let step = 0; step < 11; step++) {
-                jest.advanceTimersByTime(60_000);
-                yield usage(100);
-              }
+              yield usage(100);
+              if (interrupted) return;
+              yield usage(200);
               yield { type: "result", success: true, result: "finished" };
             },
-          }),
+          };
         },
-        CONFIG,
-      );
+      },
+      CONFIG,
+    );
+    const timer = spyOn(globalThis, "setTimeout");
+    try {
       expect(await spawn(request(), controller.signal)).toMatchObject({
         failed: false,
         value: "finished",
-        totalTokens: 1_100,
+        totalTokens: 300,
       });
-      const aborted = await spawn(request(), controller.signal, {
-        onUsage: () => controller.abort(),
-      });
-      expect(aborted).toMatchObject({
-        failed: true,
-        error: "Workflow subagent interrupted",
-        totalTokens: 100,
-      });
+      expect(timer).not.toHaveBeenCalled();
     } finally {
-      jest.useRealTimers();
+      timer.mockRestore();
     }
+
+    const aborted = await spawn(request(), controller.signal, {
+      onUsage: () => controller.abort(),
+    });
+    expect(aborted).toMatchObject({
+      failed: true,
+      error: "Workflow subagent interrupted",
+      totalTokens: 100,
+    });
   });
 
   test("does not treat a valid interior JSON delta as the complete arguments", async () => {
