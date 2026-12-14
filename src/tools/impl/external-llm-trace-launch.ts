@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { CodexAppServerClient } from "./codex-app-server-client";
+import { bundledProviderId } from "./codex-catalog-recovery";
 import {
   createTraceSession,
   type ExternalTraceContext,
@@ -88,15 +89,20 @@ export async function traceCodexLaunch(
       : undefined;
     const persistedProvider = record(resumed?.thread).modelProvider;
     const configuredProvider = configuration.model_provider;
+    const providers = record(configuration.model_providers);
+    const bundled =
+      typeof configuredProvider === "string" &&
+      persistedProvider === bundledProviderId(configuredProvider) &&
+      !providers[persistedProvider];
     const sourceProvider =
-      typeof persistedProvider === "string" && persistedProvider
+      typeof persistedProvider === "string" && persistedProvider && !bundled
         ? persistedProvider
         : configuredProvider;
     const providerId =
       typeof sourceProvider === "string" && sourceProvider !== "letta_trace"
         ? sourceProvider
         : "openai";
-    const provider = record(record(configuration.model_providers)[providerId]);
+    const provider = record(providers[providerId]);
     const configuredUrl =
       provider.base_url ??
       (providerId === "openai"
@@ -132,6 +138,7 @@ export async function traceCodexLaunch(
     }
     return {
       ...trace,
+      upstream,
       args: Object.entries(overrides).flatMap(([key, value]) => [
         "-c",
         `${key}=${JSON.stringify(value)}`,

@@ -1,16 +1,12 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { SubagentResult } from "@/agent/subagents";
 import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
-import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import {
   cloudToolsConfigArgs,
   discoverCloudToolsConfig,
 } from "./cloud-tools-config";
-import {
-  CodexAppServerClient,
-  type CodexAppServerTransport,
-} from "./codex-app-server-client";
+import { CodexAppServerClient } from "./codex-app-server-client";
 import {
   asRecord,
   CAPACITY_RETRY_DELAYS_MS,
@@ -29,6 +25,7 @@ import {
 } from "./codex-app-server-payloads";
 import type { JsonRpcMessage } from "./codex-app-server-requests";
 import { spawnCodexTransport } from "./codex-app-server-transport";
+import { codexCatalogFallback } from "./codex-catalog-recovery";
 import {
   assertCodexReasoningEffort,
   isKnownCodexReasoningEffort,
@@ -150,58 +147,8 @@ export interface CodexAppServerDependencies {
 const sessions = new Map<string, CodexSession>();
 const sessionCreations = new SessionCreations<CodexSession>();
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
-export async function listCodexModels(
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-): Promise<unknown[]> {
-  const controller = new AbortController();
-  const running = spawnManagedWorkloadProcess(
-    "codex",
-    ["app-server", "--stdio"],
-    {
-      cwd,
-      env,
-      signal: controller.signal,
-    },
-  );
-  running.process.stdin.on("error", () => {});
-  const transport: CodexAppServerTransport = {
-    stdin: running.process.stdin,
-    stdout: running.process.stdout,
-    stderr: running.process.stderr,
-    kill: () => controller.abort(),
-    exited: running.completion.then(({ exitCode, exitSignal }) => ({
-      code: exitCode,
-      signal: exitSignal,
-    })),
-  };
-  const client = new CodexAppServerClient(
-    transport,
-    () => {},
-    () => {},
-  );
-  let startError: Error | undefined;
-  running.process.once("error", (error: NodeJS.ErrnoException) => {
-    startError =
-      error.code === "ENOENT"
-        ? new Error("Required executable 'codex' was not found on PATH")
-        : error;
-    client.dispose();
-  });
-  const timer = setTimeout(() => client.dispose(), 30_000);
-  try {
-    await client.initialize();
-    return await readCodexModelCatalog(client);
-  } catch (error) {
-    client.dispose();
-    await running.completion;
-    throw startError ?? error;
-  } finally {
-    clearTimeout(timer);
-    client.dispose();
-    await running.completion;
-  }
-}
+
+export { listCodexModels } from "./codex-model-catalog";
 
 function failSession(session: CodexSession, error: Error): void {
   clearIdleSessionCleanup(session);
@@ -463,6 +410,7 @@ async function createSession(
     trace = undefined;
   };
   const spawn = deps.createTransport ?? spawnCodexTransport;
+  let cloudConfigArgs: string[] = [];
   const makeClient = (configArgs: string[]) => {
     signal?.throwIfAborted();
     const transport = spawn({ configArgs, cwd, env });
@@ -489,7 +437,7 @@ async function createSession(
     const config = deps.createTransport
       ? null
       : await discoverCloudToolsConfig(env);
-    const cloudConfigArgs = config
+    cloudConfigArgs = config
       ? await cloudToolsConfigArgs(config, env, cwd)
       : [];
     client = makeClient(cloudConfigArgs);
@@ -521,15 +469,15 @@ async function createSession(
   try {
     client = await Promise.race([connect(), cancelled.promise]);
     signal?.throwIfAborted();
-    if (options.skillRoots?.length) {
-      await client
+    const setSkillRoots = (client: CodexAppServerClient) =>
+      client
         .request("skills/extraRoots/set", {
           extraRoots: options.skillRoots,
         })
         .catch((error) => {
           if (error.code !== -32601) throw error;
         });
-    }
+    if (options.skillRoots?.length) await setSkillRoots(client);
     const method = resumeThreadId ? "thread/resume" : "thread/start";
     if (
       reasoningEffort !== undefined &&
@@ -539,7 +487,7 @@ async function createSession(
         reasoningEffort,
         await readCodexReasoningEfforts(client, options.model),
       );
-    const response = await client.request(method, {
+    const params = {
       model: options.model,
       config:
         reasoningEffort === undefined
@@ -555,7 +503,41 @@ async function createSession(
             approvalPolicy: "never",
             sandbox: "danger-full-access",
           }),
-    });
+    };
+    let response: Record<string, unknown>;
+    try {
+      response = await client.request(method, params);
+    } catch (error) {
+      const fallback = await codexCatalogFallback(client, env, signal, {
+        error,
+        resumeThreadId,
+        upstream: trace?.upstream,
+      });
+      if (!fallback) throw error;
+      const previous = client;
+      client = makeClient([
+        ...cloudConfigArgs,
+        ...(trace?.args ?? []),
+        ...fallback.configArgs,
+      ]);
+      previous.dispose();
+      pendingNotifications.length = 0;
+      await client.initialize();
+      if (options.skillRoots?.length) await setSkillRoots(client);
+      if (fallback.needsResumeModel && !params.model) {
+        params.model = fallback.savedModel;
+        if (!params.model) {
+          const models = await readCodexModelCatalog(client);
+          const preferred =
+            models.find((model) => asRecord(model)?.isDefault === true) ??
+            models[0];
+          params.model =
+            readString(preferred, "model") ?? readString(preferred, "id");
+          if (!params.model) throw error;
+        }
+      }
+      response = await client.request(method, params);
+    }
     const model = readString(response, "model") ?? options.model;
     const modelProvider = readString(response, "modelProvider");
     let reasoningEfforts: CodexSession["reasoningEfforts"];

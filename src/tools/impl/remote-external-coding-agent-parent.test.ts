@@ -3,7 +3,10 @@ import type { AppServerClient } from "@/app-server-client";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import { launchRemoteExternalCodingAgent } from "./remote-external-coding-agent";
-import { formatOutdatedComputerError } from "./remote-external-startup-errors";
+import {
+  formatOutdatedComputerError,
+  formatRemoteStartupError,
+} from "./remote-external-startup-errors";
 
 const originalApiKey = process.env.LETTA_API_KEY;
 const originalBaseUrl = process.env.LETTA_BASE_URL;
@@ -511,3 +514,15 @@ test.each([
     ]);
   },
 );
+
+test("Codex cloud selectors share the cloud sign-in guidance", () => {
+  const cloud = formatRemoteStartupError("codex", "cloud", "not_signed_in");
+  for (const selector of ["cloud-sandbox", "Cloud"]) {
+    expect(formatRemoteStartupError("codex", selector, "not_signed_in")).toBe(
+      cloud,
+    );
+  }
+  expect(formatRemoteStartupError("codex", "laptop", "not_signed_in")).not.toBe(
+    cloud,
+  );
+});

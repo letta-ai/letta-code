@@ -69,7 +69,7 @@ export class CodexAppServerClient {
         pending.reject(
           Object.assign(
             new Error(message.error.message ?? "Codex request failed"),
-            { code: message.error.code },
+            { code: message.error.code, data: message.error.data },
           ),
         );
       } else {
