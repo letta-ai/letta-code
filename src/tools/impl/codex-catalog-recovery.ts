@@ -51,7 +51,7 @@ export async function codexCatalogFallback(
   client: CodexAppServerClient,
   env: NodeJS.ProcessEnv,
   signal?: AbortSignal,
-  failure?: { error: unknown; resuming: boolean; upstream?: string },
+  failure?: { error: unknown; resumeThreadId?: string; upstream?: string },
 ) {
   const upstream = failure?.upstream;
   let restoreProvider: string | undefined;
@@ -60,7 +60,7 @@ export async function codexCatalogFallback(
     !errorMessage(failure.error).includes("No models are available")
   ) {
     const data = asRecord(asRecord(failure.error)?.data);
-    if (!failure.resuming || data?.type !== "modelProviderNotConfigured")
+    if (!failure.resumeThreadId || data?.type !== "modelProviderNotConfigured")
       return;
     restoreProvider = readString(data, "modelProvider");
     if (!restoreProvider?.startsWith(BUNDLED_PREFIX)) return;
@@ -69,7 +69,16 @@ export async function codexCatalogFallback(
     includeLayers: false,
   });
   const config = asRecord(result?.config);
-  const id = readString(config, "model_provider");
+  const resumed =
+    config && failure?.resumeThreadId && !restoreProvider
+      ? await client.requestOptional("thread/read", {
+          threadId: failure.resumeThreadId,
+          includeTurns: false,
+        })
+      : undefined;
+  const id =
+    readString(resumed?.thread, "modelProvider") ??
+    readString(config, "model_provider");
   if (!id || !/^[\w-]+$/.test(id)) return;
   const providers = asRecord(config?.model_providers);
   const provider = asRecord(providers?.[id]);
@@ -104,32 +113,6 @@ export async function codexCatalogFallback(
   const headers = new Headers();
   const key = readString(provider, "env_key");
   if (key && env[key]) headers.set("Authorization", `Bearer ${env[key]}`);
-  const fallbackEnv = { ...env };
-  const headerKeys = new Map<string, string>();
-  for (const [name, value] of Object.entries(
-    asRecord(provider.http_headers) ?? {},
-  )) {
-    if (typeof value !== "string") continue;
-    headers.set(name, value);
-    let variable = `LETTA_CODEX_HEADER_${headerKeys.size}`;
-    while (variable in fallbackEnv) variable += "_";
-    fallbackEnv[variable] = value;
-    headerKeys.set(name, variable);
-  }
-  for (const [name, variable] of Object.entries(
-    asRecord(provider.env_http_headers) ?? {},
-  )) {
-    if (typeof variable !== "string") continue;
-    const value = env[variable];
-    if (value) headers.set(name, value);
-    headerKeys.set(name, variable);
-  }
-  if (
-    !restoreProvider &&
-    !(await shouldUseBundledCatalog(url, headers, signal))
-  )
-    return;
-
   const prefix = `model_providers.${selected}`;
   const configArgs = [
     "-c",
@@ -137,6 +120,25 @@ export async function codexCatalogFallback(
     "-c",
     `${prefix}={}`,
   ];
+  for (const field of ["http_headers", "env_http_headers"]) {
+    const entries: string[] = [];
+    for (const [name, value] of Object.entries(
+      asRecord(provider[field]) ?? {},
+    )) {
+      if (typeof value !== "string") continue;
+      const resolved = field === "http_headers" ? value : env[value];
+      if (resolved !== undefined) headers.set(name, resolved);
+      entries.push(`${JSON.stringify(name)}=${JSON.stringify(value)}`);
+    }
+    if (entries.length)
+      configArgs.push("-c", `${prefix}.${field}={${entries.join(",")}}`);
+  }
+  if (
+    !restoreProvider &&
+    !(await shouldUseBundledCatalog(url, headers, signal))
+  )
+    return;
+
   for (const [field, value] of Object.entries({
     name: provider.name ?? id,
     base_url: base,
@@ -148,13 +150,10 @@ export async function codexCatalogFallback(
     if (typeof value === "string" || typeof value === "boolean")
       configArgs.push("-c", `${prefix}.${field}=${JSON.stringify(value)}`);
   }
-  if (headerKeys.size) {
-    const entries = Array.from(
-      headerKeys,
-      ([name, variable]) =>
-        `${JSON.stringify(name)}=${JSON.stringify(variable)}`,
-    );
-    configArgs.push("-c", `${prefix}.env_http_headers={${entries.join(",")}}`);
-  }
-  return { configArgs, env: fallbackEnv, modelProvider: selected };
+  return {
+    configArgs,
+    savedModel: readString(resumed?.thread, "model"),
+    needsResumeModel:
+      !!failure?.resumeThreadId && selected !== id && !restoreProvider,
+  };
 }

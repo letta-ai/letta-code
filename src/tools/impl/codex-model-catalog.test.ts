@@ -141,7 +141,7 @@ test("retries a traced launch with the bundled catalog and keeps the proxy alive
   let closed = false;
   let sessionId: string | undefined;
   let args: string[] = [];
-  let header: string | undefined;
+  const addedHeaders: string[] = [];
   const turn = await startCodexTurn(
     {
       ...options,
@@ -156,7 +156,11 @@ test("retries a traced launch with the bundled catalog and keeps the proxy alive
       env: { TEST_KEY: "test" },
       createTransport: ({ configArgs, env }) => {
         args = configArgs ?? [];
-        header = env.LETTA_CODEX_HEADER_0;
+        addedHeaders.push(
+          ...Object.keys(env).filter((key) =>
+            key.startsWith("LETTA_CODEX_HEADER_"),
+          ),
+        );
         const next = transports.shift();
         if (!next) throw new Error("unexpected retry");
         return next.transport();
@@ -181,8 +185,10 @@ test("retries a traced launch with the bundled catalog and keeps the proxy alive
   expect(args).toContain('model_providers.example.wire_api="responses"');
   expect(args).toContain("model_providers.example.supports_websockets=false");
   expect(args.join(" ")).not.toContain("model_catalog_url");
-  expect(args.join(" ")).not.toContain("test-team");
-  expect(header).toBe("test-team");
+  expect(addedHeaders).toEqual([]);
+  expect(args).toContain(
+    'model_providers.example.http_headers={"X-Team"="test-team"}',
+  );
   expect(traced.killed).toBe(true);
   expect(closed).toBe(false);
   expect(sessionId).toBe(turn.threadId);
@@ -261,6 +267,7 @@ test("a cold resume restores only the bundled provider for the configured accoun
     },
   };
   const retry = new FakeCodexTransport();
+  retry.savedProvider = "letta_bundled_example";
   const turn = await startCodexTurn(
     { ...options, resumeThreadId: "existing" },
     {
@@ -313,3 +320,34 @@ test("a rejected fallback propagates the second failure without another probe", 
   expect(server.requests).toHaveLength(1);
   expect(first.killed && retry.killed).toBe(true);
 });
+
+test.each(["saved", "default"])(
+  "file-backed cold resume keeps the provider and uses the %s model",
+  async (source) => {
+    using server = catalogServer("unavailable", 503);
+    const first = unavailable(server.url);
+    if (first.configRead) delete first.configRead.origins;
+    const retry = new FakeCodexTransport();
+    first.savedProvider = retry.savedProvider = "example";
+    first.resumedModel = retry.resumedModel =
+      source === "saved" ? "gpt-5.3" : undefined;
+    retry.models = [model];
+    const turn = await startCodexTurn(
+      { ...options, resumeThreadId: "existing" },
+      {
+        createTransport: ({ configArgs }) =>
+          configArgs?.length ? retry.transport() : first.transport(),
+      },
+    );
+    expect(turn.threadId).toBe("existing");
+    expect(
+      retry.requests.find((r) => r.method === "thread/resume")?.params,
+    ).toEqual({
+      threadId: "existing",
+      model: retry.resumedModel ?? model.model,
+    });
+    expect(server.requests).toHaveLength(1);
+    retry.complete();
+    expect((await turn.completion).success).toBe(true);
+  },
+);

@@ -1,3 +1,4 @@
+import { isCloudEnvironmentSelector } from "@/headless-environment-response";
 import type { SubagentStartupErrorCode } from "@/types/subagent-protocol";
 import { CODEX_CONNECTION_ERROR } from "./codex-catalog-recovery";
 import type { ExternalCodingAgentType } from "./external-coding-agent";
@@ -31,7 +32,8 @@ export function formatRemoteStartupError(
     }
     return `The Letta process on ${computer} couldn't find or start ${name} (\`${executable}\`). Check the CLI installation and PATH on that computer. If you just installed the CLI, restart the Letta listener.`;
   }
-  if (type === "codex" && computer === "cloud") return CODEX_CONNECTION_ERROR;
+  if (type === "codex" && isCloudEnvironmentSelector(computer))
+    return CODEX_CONNECTION_ERROR;
   return `${name} is installed on ${computer} but not signed in. Ask the user to sign in there or choose another supported harness on that computer.`;
 }
 

@@ -28,6 +28,7 @@ export class FakeCodexTransport {
   onTurnStarted?: () => void;
   startedModel?: string;
   resumedModel?: string;
+  savedProvider?: string;
   models: Array<Record<string, unknown>> = [];
   modelPageSize = 100;
   private failedTurns = 0;
@@ -104,6 +105,10 @@ export class FakeCodexTransport {
     }
     if (method === "config/read" && this.configRead)
       this.reply(request.id, this.configRead);
+    if (method === "thread/read")
+      this.reply(request.id, {
+        thread: { modelProvider: this.savedProvider, model: this.resumedModel },
+      });
     if (method === "skills/extraRoots/set") this.reply(request.id, {});
     if (method === "model/list") {
       const params = request.params as Record<string, unknown>;
@@ -116,6 +121,20 @@ export class FakeCodexTransport {
     }
     if (method === "thread/start" || method === "thread/resume") {
       const params = request.params as Record<string, unknown>;
+      if (
+        method === "thread/resume" &&
+        this.savedProvider &&
+        params.modelProvider !== undefined &&
+        params.modelProvider !== this.savedProvider
+      ) {
+        this.send({
+          id: request.id,
+          error: {
+            message: "Cannot change this thread's model provider on resume.",
+          },
+        });
+        return;
+      }
       if (this.threadError) {
         this.send({ id: request.id, error: this.threadError });
         return;

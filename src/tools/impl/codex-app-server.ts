@@ -29,6 +29,7 @@ import { codexCatalogFallback } from "./codex-catalog-recovery";
 import {
   assertCodexReasoningEffort,
   isKnownCodexReasoningEffort,
+  readCodexModelCatalog,
   readCodexReasoningEfforts,
 } from "./codex-model-catalog";
 import { SessionCreations } from "./codex-session-creation";
@@ -410,9 +411,9 @@ async function createSession(
   };
   const spawn = deps.createTransport ?? spawnCodexTransport;
   let cloudConfigArgs: string[] = [];
-  const makeClient = (configArgs: string[], launchEnv = env) => {
+  const makeClient = (configArgs: string[]) => {
     signal?.throwIfAborted();
-    const transport = spawn({ configArgs, cwd, env: launchEnv });
+    const transport = spawn({ configArgs, cwd, env });
     const owner = new CodexAppServerClient(
       transport,
       (message) => {
@@ -509,23 +510,33 @@ async function createSession(
     } catch (error) {
       const fallback = await codexCatalogFallback(client, env, signal, {
         error,
-        resuming: !!resumeThreadId,
+        resumeThreadId,
         upstream: trace?.upstream,
       });
       if (!fallback) throw error;
       const previous = client;
-      client = makeClient(
-        [...cloudConfigArgs, ...fallback.configArgs],
-        fallback.env,
-      );
+      client = makeClient([
+        ...cloudConfigArgs,
+        ...(trace?.args ?? []),
+        ...fallback.configArgs,
+      ]);
       previous.dispose();
       pendingNotifications.length = 0;
       await client.initialize();
       if (options.skillRoots?.length) await setSkillRoots(client);
-      response = await client.request(method, {
-        ...params,
-        modelProvider: fallback.modelProvider,
-      });
+      if (fallback.needsResumeModel && !params.model) {
+        params.model = fallback.savedModel;
+        if (!params.model) {
+          const models = await readCodexModelCatalog(client);
+          const preferred =
+            models.find((model) => asRecord(model)?.isDefault === true) ??
+            models[0];
+          params.model =
+            readString(preferred, "model") ?? readString(preferred, "id");
+          if (!params.model) throw error;
+        }
+      }
+      response = await client.request(method, params);
     }
     const model = readString(response, "model") ?? options.model;
     const modelProvider = readString(response, "modelProvider");

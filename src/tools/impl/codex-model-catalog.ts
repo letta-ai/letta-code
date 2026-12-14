@@ -99,7 +99,7 @@ export async function listCodexModels(
     const transport = spawn(
       {
         cwd,
-        env: fallback?.env ?? env,
+        env,
         configArgs: fallback?.configArgs,
       },
       (error) => {
