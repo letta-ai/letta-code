@@ -35,6 +35,7 @@ import {
   readCodexModelCatalog,
   readCodexReasoningEfforts,
 } from "./codex-model-catalog";
+import { SessionCreations } from "./codex-session-creation";
 import {
   waitForRejectedCodexSteer,
   withCodexSteerReceipt,
@@ -139,17 +140,15 @@ export interface CodexMessageReceipt {
 }
 
 export interface CodexAppServerDependencies {
-  createTransport?: (options: {
-    cwd: string;
-    env: NodeJS.ProcessEnv;
-  }) => CodexAppServerTransport;
+  createTransport?: typeof spawnCodexTransport;
+  createTrace?: typeof import("./external-llm-trace-session").createTraceSession;
   env?: NodeJS.ProcessEnv;
   idleTimeoutMs?: number;
   sleep?: (ms: number) => Promise<unknown>;
 }
 
 const sessions = new Map<string, CodexSession>();
-const sessionCreations = new Map<string, Promise<CodexSession>>();
+const sessionCreations = new SessionCreations<CodexSession>();
 const DEFAULT_IDLE_TIMEOUT_MS = 5 * 60_000;
 export async function listCodexModels(
   cwd: string,
@@ -435,94 +434,93 @@ export const CODEX_NOT_SIGNED_IN_ERROR =
   "Codex is not signed in. Run `codex login` on this computer.";
 
 async function assertCodexSignedIn(client: CodexAppServerClient) {
-  const timeout = Promise.withResolvers<null>();
-  const timer = setTimeout(() => timeout.resolve(null), 10_000);
-  try {
-    const account = await Promise.race([
-      client.request("account/read", { refreshToken: false }),
-      timeout.promise,
-    ]);
-    if (account?.account == null && account?.requiresOpenaiAuth === true)
-      throw new Error(CODEX_NOT_SIGNED_IN_ERROR);
-  } catch (error) {
-    if (error instanceof Error && error.message === CODEX_NOT_SIGNED_IN_ERROR)
-      throw error;
-  } finally {
-    clearTimeout(timer);
-  }
+  const result = await client.requestOptional("account/read", {
+    refreshToken: false,
+  });
+  if (result?.account == null && result?.requiresOpenaiAuth === true)
+    throw new Error(CODEX_NOT_SIGNED_IN_ERROR);
+  return result;
 }
 
 async function createSession(
   options: CodexTurnOptions,
   deps: CodexAppServerDependencies,
 ): Promise<CodexSession> {
+  const { signal, reasoningEffort, threadName, cwd, resumeThreadId } = options;
+  signal?.throwIfAborted();
   const env = withNativeCliPath({
     ...(deps.env ?? process.env),
     AGENT_ID: options.parentAgentId,
     LETTA_AGENT_ID: options.parentAgentId,
-    LETTA_SESSION_ID: options.resumeThreadId,
-  });
-  const cloudConfigArgs = deps.createTransport
-    ? []
-    : await cloudToolsConfigArgs(
-        await discoverCloudToolsConfig(env),
-        env,
-        options.cwd,
-      );
-  let transport = (deps.createTransport ?? spawnCodexTransport)({
-    configArgs: cloudConfigArgs,
-    cwd: options.cwd,
-    env,
+    LETTA_SESSION_ID: resumeThreadId,
   });
   let session: CodexSession | undefined;
   const pendingNotifications: JsonRpcMessage[] = [];
-  const makeClient = () => {
+  let client: CodexAppServerClient | undefined;
+  let trace: Awaited<ReturnType<typeof traceCodexLaunch>>;
+  const closeTrace = () => {
+    void trace?.close().catch(() => undefined);
+    trace = undefined;
+  };
+  const spawn = deps.createTransport ?? spawnCodexTransport;
+  const makeClient = (configArgs: string[]) => {
+    signal?.throwIfAborted();
+    const transport = spawn({ configArgs, cwd, env });
     const owner = new CodexAppServerClient(
       transport,
       (message) => {
         if (!session) pendingNotifications.push(message);
-        else if (!handleNotification(session, message)) {
+        else if (!handleNotification(session, message))
           session.pendingNotifications.push(message);
-        }
       },
       (error) => {
+        if (client === owner) closeTrace();
         if (session?.client === owner) failSession(session, error);
       },
     );
     return owner;
   };
-  let client = makeClient();
-  let trace: Awaited<ReturnType<typeof traceCodexLaunch>>;
-  let response: Record<string, unknown>;
-  let model: string | undefined;
-  let modelProvider: string | undefined;
-  let reasoningEfforts: CodexSession["reasoningEfforts"];
-  const { reasoningEffort } = options;
-  try {
+  const cancelled = Promise.withResolvers<never>();
+  const abort = () => {
+    cancelled.reject(signal?.reason);
+    client?.dispose();
+  };
+  const connect = async () => {
+    const config = deps.createTransport
+      ? null
+      : await discoverCloudToolsConfig(env);
+    const cloudConfigArgs = config
+      ? await cloudToolsConfigArgs(config, env, cwd)
+      : [];
+    client = makeClient(cloudConfigArgs);
     await client.initialize();
-    await assertCodexSignedIn(client);
-    trace = deps.createTransport
-      ? undefined
-      : await traceCodexLaunch(
-          options.traceContext,
-          env,
-          client,
-          options.resumeThreadId,
-        );
-    if (trace) {
+    signal?.throwIfAborted();
+    const launched = await traceCodexLaunch(
+      deps.createTransport && !deps.createTrace
+        ? undefined
+        : options.traceContext,
+      env,
+      client,
+      assertCodexSignedIn(client),
+      resumeThreadId,
+      deps.createTrace,
+    );
+    if (launched) {
       client.dispose();
-      transport = spawnCodexTransport({
-        cwd: options.cwd,
-        env,
-        configArgs: [...cloudConfigArgs, ...trace.args],
-      });
-      client = makeClient();
+      trace = launched;
+      if (signal?.aborted) {
+        closeTrace();
+        return client;
+      }
+      client = makeClient([...cloudConfigArgs, ...launched.args]);
       await client.initialize();
     }
-    if (trace)
-      void transport.exited
-        ?.finally(() => trace?.close())
-        .catch(() => undefined);
+    return client;
+  };
+  signal?.addEventListener("abort", abort, { once: true });
+  try {
+    client = await Promise.race([connect(), cancelled.promise]);
+    signal?.throwIfAborted();
     if (options.skillRoots?.length) {
       await client
         .request("skills/extraRoots/set", {
@@ -532,7 +530,7 @@ async function createSession(
           if (error.code !== -32601) throw error;
         });
     }
-    const method = options.resumeThreadId ? "thread/resume" : "thread/start";
+    const method = resumeThreadId ? "thread/resume" : "thread/start";
     if (
       reasoningEffort !== undefined &&
       !isKnownCodexReasoningEffort(reasoningEffort)
@@ -541,25 +539,26 @@ async function createSession(
         reasoningEffort,
         await readCodexReasoningEfforts(client, options.model),
       );
-    response = await client.request(method, {
+    const response = await client.request(method, {
       model: options.model,
       config:
         reasoningEffort === undefined
           ? undefined
           : { model_reasoning_effort: reasoningEffort },
-      developerInstructions: options.resumeThreadId
+      developerInstructions: resumeThreadId
         ? options.mcpReminder || undefined
         : options.mcpReminder,
-      ...(options.resumeThreadId
-        ? { threadId: options.resumeThreadId }
+      ...(resumeThreadId
+        ? { threadId: resumeThreadId }
         : {
-            cwd: options.cwd,
+            cwd,
             approvalPolicy: "never",
             sandbox: "danger-full-access",
           }),
     });
-    model = readString(response, "model") ?? options.model;
-    modelProvider = readString(response, "modelProvider");
+    const model = readString(response, "model") ?? options.model;
+    const modelProvider = readString(response, "modelProvider");
+    let reasoningEfforts: CodexSession["reasoningEfforts"];
     if (reasoningEffort !== undefined) {
       reasoningEfforts = await readCodexReasoningEfforts(
         client,
@@ -568,38 +567,41 @@ async function createSession(
       );
       assertCodexReasoningEffort(reasoningEffort, reasoningEfforts);
     }
+    signal?.throwIfAborted();
+    const thread = asRecord(response.thread);
+    const threadId = readString(thread, "id");
+    if (!threadId)
+      throw new Error("Codex app-server returned no native thread ID");
+    trace?.setSessionId(threadId);
+    if (threadName && !resumeThreadId)
+      void client.requestOptional("thread/name/set", {
+        threadId,
+        name: threadName,
+      });
+    session = {
+      threadId,
+      client,
+      cwd: readString(thread, "cwd") ?? cwd,
+      parentAgentId: options.parentAgentId,
+      model,
+      modelProvider,
+      reasoningEfforts,
+      startLock: Promise.resolve(),
+      pendingNotifications,
+      finishedTurns: new Set(),
+      idleTimeoutMs: deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
+      sleep: deps.sleep ?? sleep,
+    };
+    sessions.set(threadId, session);
+    return session;
   } catch (error) {
-    void trace?.close();
-    client.dispose();
+    client?.dispose();
+    closeTrace();
+    signal?.throwIfAborted();
     throw error;
+  } finally {
+    signal?.removeEventListener("abort", abort);
   }
-  const thread = asRecord(response.thread);
-  const threadId = readString(thread, "id");
-  if (!threadId) {
-    client.dispose();
-    throw new Error("Codex app-server returned no native thread ID");
-  }
-  trace?.setSessionId(threadId);
-  if (options.threadName && !options.resumeThreadId)
-    await client
-      .request("thread/name/set", { threadId, name: options.threadName })
-      .catch(() => undefined);
-  session = {
-    threadId,
-    client,
-    cwd: readString(thread, "cwd") ?? options.cwd,
-    parentAgentId: options.parentAgentId,
-    model,
-    modelProvider,
-    reasoningEfforts,
-    startLock: Promise.resolve(),
-    pendingNotifications,
-    finishedTurns: new Set(),
-    idleTimeoutMs: deps.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS,
-    sleep: deps.sleep ?? sleep,
-  };
-  sessions.set(threadId, session);
-  return session;
 }
 
 interface TurnAttempt {
@@ -679,13 +681,16 @@ async function startTurnUnlocked(
     ...options,
     reportedText: { itemIds: new Set(), texts: new Set() },
   };
+  const abortStartup = () => session.client.dispose();
+  signal?.addEventListener("abort", abortStartup, { once: true });
   const first = await startTurnAttempt(
     session,
     prompt,
     startedAt,
     listeners,
     execution,
-  );
+  ).finally(() => signal?.removeEventListener("abort", abortStartup));
+  signal?.throwIfAborted();
   let lastTurnId = first.turnId;
   let interrupted = false;
   onStarted?.(session.threadId, first.turnId);
@@ -809,9 +814,10 @@ async function startExecutionTurn(
     );
     return { handle, execution, continued: execution === previous };
   } catch (error) {
+    const failure = signal?.aborted ? signal.reason : error;
     if (execution !== previous || !execution.lifecycle.waiting)
-      execution.fail(error, options.signal?.aborted);
-    throw error;
+      execution.fail(failure, signal?.aborted);
+    throw failure;
   }
 }
 
@@ -846,52 +852,61 @@ export async function startCodexTurn(
   }
 }
 
+type MessageOptions = Omit<CodexTurnOptions, "resumeThreadId"> & {
+  threadId: string;
+};
+
 async function resumeSession(
-  threadId: string,
-  options: Omit<CodexTurnOptions, "prompt" | "resumeThreadId">,
+  options: MessageOptions,
   deps: CodexAppServerDependencies,
 ): Promise<CodexSession> {
+  const { threadId, signal: caller } = options;
   const loaded = sessions.get(threadId);
   if (loaded) {
     clearIdleSessionCleanup(loaded);
     return loaded;
   }
-  const pending = sessionCreations.get(threadId);
-  if (pending) return pending;
-  const creation = createSession(
-    { ...options, prompt: "", resumeThreadId: threadId },
-    deps,
-  ).finally(() => sessionCreations.delete(threadId));
-  sessionCreations.set(threadId, creation);
-  return creation;
+  try {
+    return await sessionCreations.getOrCreate(threadId, caller, (signal) =>
+      createSession({ ...options, signal, resumeThreadId: threadId }, deps),
+    );
+  } catch (error) {
+    new CodexTurnLifecycle(options, threadId).fail(error, caller?.aborted);
+    throw error;
+  }
 }
 
 export async function sendCodexMessage(
-  options: Omit<CodexTurnOptions, "resumeThreadId"> & { threadId: string },
+  options: MessageOptions,
   deps: CodexAppServerDependencies = {},
 ): Promise<CodexMessageReceipt> {
-  let session: CodexSession;
+  return sendMessage(options, deps, true);
+}
+
+async function sendMessage(
+  options: MessageOptions,
+  deps: CodexAppServerDependencies,
+  canRetry: boolean,
+): Promise<CodexMessageReceipt> {
+  const session = await resumeSession(options, deps);
+  const { threadId } = session;
+  const { signal } = options;
   try {
-    session = await resumeSession(options.threadId, options, deps);
-  } catch (error) {
-    new CodexTurnLifecycle(options, options.threadId).fail(
-      error,
-      options.signal?.aborted,
-    );
-    throw error;
-  }
-  try {
-    return await withCodexSteerReceipt<CodexMessageReceipt>((delivery) => {
+    const receipt = await withCodexSteerReceipt<
+      CodexMessageReceipt | undefined
+    >((delivery) => {
       const initialTurnId = session.activeTurnId;
       const queuedReceipt = (turnId: string): CodexMessageReceipt => ({
         mode: "steered",
-        threadId: session.threadId,
+        threadId,
         turnId,
         queued: true,
       });
       if (initialTurnId) delivery.startWaiting(queuedReceipt(initialTurnId));
       return withSessionLock(session, async () => {
-        options.signal?.throwIfAborted();
+        signal?.throwIfAborted();
+        if (canRetry && !delivery.queued && session.client.closeError)
+          return undefined;
         const activeTurnId = session.activeTurnId;
         if (delivery.queued && activeTurnId !== initialTurnId)
           throw new Error("Turn ended before queued message could steer it");
@@ -899,18 +914,14 @@ export async function sendCodexMessage(
           delivery.startWaiting(queuedReceipt(activeTurnId));
           try {
             await session.client.request("turn/steer", {
-              threadId: session.threadId,
+              threadId,
               expectedTurnId: activeTurnId,
               input: textInput(options.prompt, options.imagePaths),
             });
             if (session.activeWaiter?.turnId === activeTurnId) {
               session.activeWaiter.steered = true;
             }
-            return {
-              mode: "steered",
-              threadId: session.threadId,
-              turnId: activeTurnId,
-            };
+            return { mode: "steered", threadId, turnId: activeTurnId };
           } catch (error) {
             if (delivery.queued) throw error;
             delivery.stopWaiting();
@@ -918,27 +929,19 @@ export async function sendCodexMessage(
           }
         }
         delivery.stopWaiting();
-        options.signal?.throwIfAborted();
+        signal?.throwIfAborted();
         if (!session.execution?.lifecycle.waiting)
-          updateExternalTraceTask(session.threadId, options.traceContext);
-        const { handle, execution, continued } = await startExecutionTurn(
-          session,
-          options,
-        );
-        if (options.signal?.aborted) {
-          await handle.interrupt();
-          options.signal.throwIfAborted();
-        }
+          updateExternalTraceTask(threadId, options.traceContext);
+        const turn = await startExecutionTurn(session, options, signal);
+        signal?.throwIfAborted();
         return {
-          mode: continued ? "continued" : "new_turn",
-          lifecycle: execution.lifecycle,
-          threadId: handle.threadId,
-          turnId: handle.turnId,
-          completion: handle.completion,
-          interrupt: handle.interrupt,
+          mode: turn.continued ? "continued" : "new_turn",
+          lifecycle: turn.execution.lifecycle,
+          ...turn.handle,
         };
       });
     });
+    return receipt ?? sendMessage(options, deps, false);
   } catch (error) {
     if (!session.execution && sessions.get(session.threadId) === session) {
       scheduleIdleSessionCleanup(session);
