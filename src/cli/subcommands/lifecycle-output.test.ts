@@ -50,7 +50,7 @@ describe("server lifecycle output", () => {
     output.emitListenerStatus("receiving");
     output.emitListenerStatus("processing");
     output.emit("reconnecting");
-    output.emit("error");
+    output.emit("error", "CLIENT_UPDATE_REQUIRED");
 
     expect(lines.map((line) => JSON.parse(line))).toEqual([
       { lettaLifecycleProtocol: 1, state: "reconnecting" },
@@ -58,7 +58,11 @@ describe("server lifecycle output", () => {
       { lettaLifecycleProtocol: 1, state: "idle" },
       { lettaLifecycleProtocol: 1, state: "working" },
       { lettaLifecycleProtocol: 1, state: "reconnecting" },
-      { lettaLifecycleProtocol: 1, state: "error" },
+      {
+        lettaLifecycleProtocol: 1,
+        state: "error",
+        errorCode: "CLIENT_UPDATE_REQUIRED",
+      },
     ]);
     expect(lines.join("\n")).not.toContain("connectionId");
     expect(lines.join("\n")).not.toContain("message");

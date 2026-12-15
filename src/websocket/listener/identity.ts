@@ -4,12 +4,27 @@ export const LISTENER_INSTANCE_ID_ENV = "LETTA_LISTENER_INSTANCE_ID";
 
 const INSTANCE_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9:._-]{0,127}$/;
 
+const CLIENT_APP_VERSION_PATTERN =
+  /^[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?(?:\+[A-Za-z0-9.-]+)?$/;
+
 export function isValidListenerInstanceId(value: string): boolean {
   return INSTANCE_ID_PATTERN.test(value);
 }
 
 let cachedSpawnerListenerInstanceId: string | null | undefined;
 let cachedSpawnerDeviceId: string | null | undefined;
+let cachedClientAppVersion: string | null | undefined;
+
+export function getClientAppVersion(): string | null {
+  if (cachedClientAppVersion !== undefined) return cachedClientAppVersion;
+  const value = process.env.LETTA_CLIENT_APP_VERSION?.trim();
+  delete process.env.LETTA_CLIENT_APP_VERSION;
+  cachedClientAppVersion =
+    value && value.length <= 64 && CLIENT_APP_VERSION_PATTERN.test(value)
+      ? value
+      : null;
+  return cachedClientAppVersion;
+}
 
 export function getSpawnerDeviceId(): string | null {
   if (cachedSpawnerDeviceId !== undefined) return cachedSpawnerDeviceId;
@@ -43,5 +58,6 @@ export const __listenerIdentityTestUtils = {
   resetCachedSpawnerIdentity() {
     cachedSpawnerListenerInstanceId = undefined;
     cachedSpawnerDeviceId = undefined;
+    cachedClientAppVersion = undefined;
   },
 };
