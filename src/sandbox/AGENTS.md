@@ -1,8 +1,9 @@
 # Filesystem Sandbox
 
-OS-level filesystem sandboxing prevents accidental or confused agents and basic
-prompt injection from reading or modifying another agent's memory or writing
-outside their intended scope on Linux and macOS.
+OS-level filesystem sandboxing on Linux and macOS is best-effort containment
+that keeps accidental or confused agents from reading or modifying another
+agent's memory or writing outside their intended scope. It is not a security
+boundary against prompt injection or adversarial agents; see `SECURITY.md`.
 
 ## Layer Boundary
 
