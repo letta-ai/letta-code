@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runGit } from "@/tools/impl/worktree-git";
 import { executeWorkflow } from "@/tools/workflow/workflow-engine";
+import { addWorkflowRunCost, runSpend } from "@/usage/run-budget";
 import { createMultiHarnessSpawner, ReplSession } from "./multi-harness";
 
 test("steer a mixed team, recover its sessions and enforce cumulative cost", async () => {
@@ -56,6 +57,7 @@ test("steer a mixed team, recover its sessions and enforce cumulative cost", asy
         },
       }),
     });
+  const initialSpend = runSpend();
   try {
     const session = open();
     await session.ready;
@@ -111,6 +113,7 @@ test("steer a mixed team, recover its sessions and enforce cumulative cost", asy
     expect(reset.budget.spent).toBe(0);
     await reset.close();
   } finally {
+    addWorkflowRunCost(initialSpend - runSpend());
     if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
     else process.env.LETTA_CONFIG_DIR = previous;
     await rm(dir, { recursive: true, force: true });
