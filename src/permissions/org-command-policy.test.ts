@@ -176,7 +176,12 @@ test.skipIf(process.platform === "win32")(
     const binary = join(dir, "gcloud");
     await writeFile(target, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     await symlink(target, binary);
-    const env = { PATH: `${dir}:/usr/bin:/bin` };
+    const otherBin = join(dir, "bin");
+    await mkdir(otherBin);
+    await writeFile(join(otherBin, "gcloud"), "#!/bin/sh\nexit 0\n", {
+      mode: 0o755,
+    });
+    const env = { PATH: `${otherBin}:${dir}:/usr/bin:/bin` };
     const launcher = ["/bin/sh", binary];
     const wrap = (backend: "seatbelt" | "bwrap" | null) =>
       applyShellSandbox(launcher, dir, env, {
@@ -185,11 +190,14 @@ test.skipIf(process.platform === "win32")(
     const mac = (await wrap("seatbelt")).launcher;
     expect(mac[2]).toContain('(deny process-exec* (regex #"/gcloud$"))');
     expect(mac[2]).not.toContain("/git$");
-    expect(mac[2]).toContain(
-      '(deny file-read* (literal (param "DENY_EXEC_PATH_0")))',
+    const definitions = mac.map((arg) =>
+      /^-D(DENY_EXEC_PATH_\d+)=(.*)$/.exec(arg),
     );
-    expect(mac).toContain(`-DDENY_EXEC_PATH_0=${binary}`);
-    expect(mac).toContain(`-DDENY_EXEC_PATH_1=${target}`);
+    for (const path of [binary, target]) {
+      const name = definitions.find((match) => match?.[2] === path)?.[1];
+      expect(name).toBeDefined();
+      expect(mac[2]).toContain(`(deny file-read* (literal (param "${name}")))`);
+    }
     const linux = (await wrap("bwrap")).launcher;
     const at = linux.indexOf(target);
     expect(linux[at - 2]).toBe("--ro-bind");

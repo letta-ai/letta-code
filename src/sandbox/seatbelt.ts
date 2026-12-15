@@ -84,7 +84,7 @@ export function buildSeatbeltProfile(spec: SandboxSpec): {
   for (const exe of spec.deniedExecutables ?? []) {
     if (!/^[a-z0-9_][a-z0-9_.+-]*$/i.test(exe))
       throw new Error("Invalid executable name");
-    const escaped = exe.replace(/[.+]/g, "\\$&");
+    const escaped = exe.replace(/[\\.+]/g, "\\$&");
     lines.push(`(deny process-exec* (regex #"/${escaped}$"))`);
   }
   const paths = new Set(
