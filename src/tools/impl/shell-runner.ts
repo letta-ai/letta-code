@@ -353,7 +353,6 @@ function spawnNativePtyProcess(
     throw new ShellExecutionError("Executable is required");
   }
 
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const pty = require("node-pty") as NodePtyModule;
   const ptyProcess = pty.spawn(executable, args, {
     name: "xterm-256color",

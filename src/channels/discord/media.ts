@@ -121,7 +121,7 @@ export async function resolveDiscordInboundAttachments(params: {
 
       if (kind === "audio" && params.transcribeVoice) {
         const { isTranscriptionConfigured, transcribeAudioFile } = await import(
-          "../transcription/index"
+          "@/channels/transcription/index"
         );
         if (isTranscriptionConfigured()) {
           const result = await transcribeAudioFile(localPath);

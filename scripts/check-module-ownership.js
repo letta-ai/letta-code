@@ -1,19 +1,31 @@
 #!/usr/bin/env node
 
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import ts from "typescript";
 
-const RULES = [
-  {
-    module: "src/channels/slack/adapter.ts",
-    allowedImporters: new Set([
-      "src/channels/slack/adapter-test-harness.ts",
-      "src/channels/slack/plugin.ts",
-    ]),
-    forbidForwardingExports: true,
-  },
-];
+const CHANNEL_ADAPTER_IMPORTERS = ["adapter-test-harness.ts", "plugin.ts"];
+
+function channelAdapterRules(channelsDir) {
+  return readdirSync(channelsDir, { withFileTypes: true })
+    .filter(
+      (entry) =>
+        entry.isDirectory() &&
+        existsSync(path.join(channelsDir, entry.name, "adapter.ts")),
+    )
+    .map((entry) => {
+      const dir = `${channelsDir}/${entry.name}`;
+      return {
+        module: `${dir}/adapter.ts`,
+        allowedImporters: new Set(
+          CHANNEL_ADAPTER_IMPORTERS.map((file) => `${dir}/${file}`),
+        ),
+        forbidForwardingExports: true,
+      };
+    });
+}
+
+const RULES = channelAdapterRules("src/channels");
 
 function findTypeScriptFiles(dir) {
   const files = [];
@@ -95,7 +107,11 @@ for (const importer of files) {
     const module = resolveModule(importer, specifier);
     if (!module) continue;
     const rule = rulesByModule.get(module);
-    if (importer !== module && !rule.allowedImporters.has(importer)) {
+    if (
+      importer !== module &&
+      !rule.allowedImporters.has(importer) &&
+      !/\.test\.tsx?$/.test(importer)
+    ) {
       failures.push(
         `${importer}: import ${specifier} from its owning module instead of ${module}`,
       );
