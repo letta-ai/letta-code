@@ -62,10 +62,20 @@ export async function runListenerTurnCleanup(params: {
         const delivery = emitStatusDelta(transport, runtime, {
           message,
           level: "warning",
+          resyncOnOverflow: false,
           agentId,
           conversationId,
         });
-        return delivery.receipts.length > 0;
+        const accepted = delivery.receipts.filter(
+          (receipt) => receipt.accepted,
+        );
+        if (!accepted.length) return false;
+        if (accepted.some((receipt) => receipt.sent)) return true;
+        return {
+          delivered: Promise.all(
+            accepted.map((receipt) => receipt.settlement),
+          ).then((results) => results.includes("sent")),
+        };
       },
       onMemoryPushed: () => {
         const transport = runtime.listener.transport ?? runtime.listener.socket;

@@ -11,13 +11,21 @@ import { removeTestDirWithLockRetry } from "@/test-utils/test-fs";
 import * as task from "@/tools/impl/task";
 import type { StreamDeltaMessage } from "@/types/protocol_v2";
 import {
+  getOrCreateProcessTransport,
   markListenerConnectionInitialized,
   openListenerConnection,
   subscribeListenerConnection,
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime } from "./lifecycle";
+import {
+  closeOutboundTransportQueue,
+  enqueueOutboundFrame,
+  getOutboundQueueStats,
+  OUTBOUND_QUEUE_LIMITS,
+} from "./outbound-wire";
 import { runListenerTurnCleanup } from "./turn-cleanup";
+import { wireScopeKey } from "./wire-payload";
 
 const root = mkdtempSync(join(tmpdir(), "memory-update-e2e-"));
 const originalEnv = {
@@ -87,9 +95,10 @@ function setupAgent(isOpen = () => true) {
 
   const updates: { message: Record<string, unknown>; remoteSha: string }[] = [];
   const warnings: StreamDeltaMessage[] = [];
+  const loopErrors: StreamDeltaMessage[] = [];
   const listener = createRuntime();
-  listener.transport = {
-    kind: "runtime",
+  const transport = {
+    kind: "runtime" as const,
     bufferedAmount: 0,
     isOpen,
     send: (payload: string) => {
@@ -101,6 +110,12 @@ function setupAgent(isOpen = () => true) {
       ) {
         warnings.push(message);
       }
+      if (
+        message.type === "stream_delta" &&
+        message.delta.message_type === "loop_error"
+      ) {
+        loopErrors.push(message);
+      }
       if (message.type === "memory_updated") {
         updates.push({
           message,
@@ -109,6 +124,7 @@ function setupAgent(isOpen = () => true) {
       }
     },
   };
+  listener.transport = transport;
   const runtime = getOrCreateScopedRuntime(listener, agentId, "conv-picture");
   const cleanup = (finalized = true) =>
     runListenerTurnCleanup({
@@ -130,6 +146,8 @@ function setupAgent(isOpen = () => true) {
     agentId,
     updates,
     warnings,
+    loopErrors,
+    transport,
     cleanup,
     commitPicture,
     listener,
@@ -212,23 +230,17 @@ test("diverged non-overlapping remote commits integrate in a worktree and emit m
   expect(updates).toHaveLength(1);
 });
 
-test("branch warnings wait for a connected subscriber and reset on clean sync", async () => {
-  let open = false;
-  const { agentId, listener, memoryDir, cleanup, warnings } = setupAgent(
-    () => open,
-  );
-  git(memoryDir, ["checkout", "-b", "pending"]);
-  await cleanup();
-  expect(warnings).toHaveLength(0);
-
-  open = true;
-  if (!listener.transport) throw new Error("Missing listener transport");
+function connectClient(
+  listener: ReturnType<typeof createRuntime>,
+  connectionId: string,
+  transport: ReturnType<typeof setupAgent>["transport"],
+) {
   openListenerConnection({
     runtime: listener,
-    connectionId: "client",
-    writer: listener.transport,
+    connectionId,
+    writer: transport,
     options: {
-      connectionId: "client",
+      connectionId,
       wsUrl: "ws://localhost",
       deviceId: "device",
       connectionName: "client",
@@ -237,7 +249,19 @@ test("branch warnings wait for a connected subscriber and reset on clean sync", 
       onError: () => {},
     },
   });
-  markListenerConnectionInitialized(listener, "client");
+  markListenerConnectionInitialized(listener, connectionId);
+}
+
+test("branch warnings wait for a connected subscriber and reset on clean sync", async () => {
+  let open = false;
+  const { agentId, listener, transport, memoryDir, cleanup, warnings } =
+    setupAgent(() => open);
+  git(memoryDir, ["checkout", "-b", "pending"]);
+  await cleanup();
+  expect(warnings).toHaveLength(0);
+
+  open = true;
+  connectClient(listener, "client", transport);
   subscribeListenerConnection(listener, "client", {
     agent_id: agentId,
     conversation_id: "conv-other",
@@ -294,8 +318,9 @@ test("diverged memory with an overlapping unstaged edit warns once and preserves
   expect(git(remote, ["rev-parse", "main"])).toBe(remoteSha);
 });
 
-test("unresolved background repair warns immediately and the next turn suppresses the same conflict", async () => {
-  const { remote, memoryDir, cleanup, warnings } = setupAgent();
+async function startConflictedRepair() {
+  const fixture = setupAgent();
+  const { remote, memoryDir, cleanup, warnings } = fixture;
   pushRemoteEdit(remote);
   const file = join(memoryDir, "MEMORY.md");
   writeFileSync(file, "local edit\n");
@@ -310,15 +335,121 @@ test("unresolved background repair warns immediately and the next turn suppresse
   try {
     await cleanup();
     expect(warnings).toHaveLength(0);
-    await spawn.mock.calls[0]?.[0].onComplete?.({ success: true });
-    expect(warnings).toHaveLength(1);
-    expect(warnings[0]?.delta).toMatchObject({
-      message: expect.stringContaining("repair_gave_up"),
-    });
-    await cleanup();
-    expect(warnings).toHaveLength(1);
-    expect(readFileSync(file, "utf8")).toBe("pending edit\n");
+    const complete = spawn.mock.calls[0]?.[0].onComplete;
+    if (!complete) throw new Error("Expected a background repair");
+    return { ...fixture, file, complete };
   } finally {
     spawn.mockRestore();
   }
+}
+
+test("unresolved background repair warns immediately and the next turn suppresses the same conflict", async () => {
+  const { cleanup, warnings, file, complete } = await startConflictedRepair();
+  await complete({ success: true });
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]?.delta).toMatchObject({
+    message: expect.stringContaining("repair_gave_up"),
+  });
+  await cleanup();
+  expect(warnings).toHaveLength(1);
+  expect(readFileSync(file, "utf8")).toBe("pending edit\n");
+});
+
+function holdQueue(
+  { transport, agentId, runtime }: ReturnType<typeof setupAgent>,
+  bytes = 1,
+) {
+  return enqueueOutboundFrame(transport, {
+    typeLabel: "stream_delta",
+    frameClass: "critical",
+    scope: wireScopeKey({
+      agent_id: agentId,
+      conversation_id: runtime.conversationId,
+    }),
+    bytes,
+    ready: new Promise<boolean>(() => {}),
+    build: () => null,
+  });
+}
+
+test("a late repair warning rejected at capacity leaves the next turn active and retries on sync", async () => {
+  const fixture = await startConflictedRepair();
+  const { runtime, complete, cleanup, loopErrors, warnings } = fixture;
+  const lease = runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: root,
+  });
+  const blocker = holdQueue(fixture, OUTBOUND_QUEUE_LIMITS.SCOPE_BYTES);
+  expect(blocker.accepted).toBe(true);
+  await complete({ success: true });
+  blocker.cancel();
+  expect(loopErrors).toEqual([]);
+  expect(lease.signal.aborted).toBe(false);
+  expect(runtime.turnLifecycle.kind).toBe("active");
+  expect(warnings).toHaveLength(0);
+  runtime.turnLifecycle.finish(lease, "end_turn");
+  await cleanup();
+  expect(warnings).toHaveLength(1);
+  expect(warnings[0]?.delta).toMatchObject({
+    message: expect.stringContaining("repair_gave_up"),
+  });
+});
+
+test("a buffered warning dropped on disconnect is retried on the next sync", async () => {
+  const fixture = setupAgent();
+  const { memoryDir, listener, transport, cleanup, warnings } = fixture;
+  git(memoryDir, ["checkout", "-b", "pending"]);
+  holdQueue(fixture);
+  await cleanup();
+  expect(getOutboundQueueStats(transport).queuedFrames).toBeGreaterThan(1);
+  expect(warnings).toHaveLength(0);
+  closeOutboundTransportQueue(transport);
+  listener.transport = { ...transport };
+  await cleanup();
+  expect(warnings).toHaveLength(1);
+});
+
+test("a late drop cannot clear a recurring branch warning delivered after recovery", async () => {
+  const fixture = setupAgent();
+  const { memoryDir, listener, transport, cleanup, warnings } = fixture;
+  git(memoryDir, ["checkout", "-b", "pending"]);
+  holdQueue(fixture);
+  await cleanup();
+  listener.transport = { ...transport };
+  git(memoryDir, ["checkout", "main"]);
+  await cleanup();
+  git(memoryDir, ["checkout", "pending"]);
+  await cleanup();
+  expect(warnings).toHaveLength(1);
+  closeOutboundTransportQueue(transport);
+  await cleanup();
+  expect(warnings).toHaveLength(1);
+});
+
+test("a warning sent to one subscriber stays suppressed when another drops it", async () => {
+  const fixture = setupAgent();
+  const { agentId, listener, memoryDir, transport, cleanup, warnings } =
+    fixture;
+  git(memoryDir, ["checkout", "-b", "pending"]);
+  const peer = { ...transport };
+  getOrCreateProcessTransport(listener);
+  for (const [id, writer] of [
+    ["first", transport],
+    ["second", peer],
+  ] as const) {
+    connectClient(listener, id, writer);
+    subscribeListenerConnection(listener, id, {
+      agent_id: agentId,
+      conversation_id: "conv-picture",
+    });
+  }
+  holdQueue(fixture);
+  const blocker = holdQueue({ ...fixture, transport: peer });
+  await cleanup();
+  expect(warnings).toHaveLength(0);
+  closeOutboundTransportQueue(transport);
+  blocker.cancel();
+  expect(warnings).toHaveLength(1);
+  await cleanup();
+  expect(warnings).toHaveLength(1);
 });
