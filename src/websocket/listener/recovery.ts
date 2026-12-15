@@ -11,6 +11,10 @@ import { prepareToolExecutionContextForScope } from "@/tools/toolset";
 import type { StreamDelta } from "@/types/protocol_v2";
 import { debugWarn } from "@/utils/debug";
 import { runJournalExecutor } from "@/websocket/listener/state/journal-executors";
+import {
+  publishChannelRuntimeToolsForTurn,
+  releaseChannelRuntimeToolsForTurn,
+} from "./channel-runtime-tools";
 import { normalizeCloudRetryWireMessage } from "./cloud-retry-message";
 import {
   findListenerConnectionByTransport,
@@ -361,7 +365,8 @@ async function runRecoveredApprovalContinuation(
   return true;
 }
 
-async function executeRecoveredApprovalContinuation(params: {
+export async function executeRecoveredApprovalContinuation(params: {
+  recorded?: { requestOtid: string };
   recoveryClaim: RecoveryClaim | null;
   runtime: ConversationRuntime;
   socket: ListenerTransport;
@@ -376,6 +381,7 @@ async function executeRecoveredApprovalContinuation(params: {
   onSideEffectStarted: () => void;
 }): Promise<void> {
   const {
+    recorded,
     recoveryClaim,
     runtime,
     socket,
@@ -439,6 +445,14 @@ async function executeRecoveredApprovalContinuation(params: {
     dependencies?.mergeSettledRecoveryResult,
     dependencies?.recoveryAuthorityStore !== undefined,
   );
+  const canStartTool = () =>
+    hasRecoveryOwnership() &&
+    (!recorded ||
+      recoveryAuthorityStore.readRecoverySnapshot(
+        recovered.agentId,
+        recovered.conversationId,
+        recoveryLineageId,
+      )?.revisionToken === evidence.revision);
   const interruptedTerminalRevision = () =>
     recovered.recoveryUsesIndependentSuccessor
       ? recovered.interruptedRevision
@@ -528,7 +542,7 @@ async function executeRecoveredApprovalContinuation(params: {
   };
   let continuationFinalized = false;
   let sideEffectStarted = false;
-  let recoveredContinuationOtid: string | null = null;
+  const continuationOtid = recorded?.requestOtid ?? crypto.randomUUID();
   let claimSettled = false;
   try {
     if (!hasRecoveryOwnership()) return;
@@ -566,6 +580,7 @@ async function executeRecoveredApprovalContinuation(params: {
         shouldEmit: hasRecoveryOwnership,
       },
     );
+    let transientTools = false;
     let approvalResults: Awaited<ReturnType<typeof executeApprovalBatch>>;
     try {
       await ensureSecretsHydrated(runtime.listener, recovered.agentId);
@@ -578,6 +593,13 @@ async function executeRecoveredApprovalContinuation(params: {
       );
       if (!hasRecoveryOwnership()) {
         return;
+      }
+      if (recorded) {
+        transientTools = await publishChannelRuntimeToolsForTurn(
+          runtime.listener,
+          scope,
+        );
+        if (!hasRecoveryOwnership()) return;
       }
       const preparedToolContext = await prepareToolExecutionContext({
         ...resolveRuntimeToolContextOptions(
@@ -620,7 +642,6 @@ async function executeRecoveredApprovalContinuation(params: {
       runtime.currentLoadedTools =
         preparedToolContext.preparedToolContext.loadedToolNames;
       if (!hasRecoveryOwnership()) return;
-      const continuationOtid = crypto.randomUUID();
       const effectBoundary = createRecoveredApprovalEffectBoundary({
         decisions,
         ownsClaim: hasRecoveryOwnership,
@@ -630,9 +651,7 @@ async function executeRecoveredApprovalContinuation(params: {
             phase === "before"
               ? "before_tool_execution"
               : "after_tool_execution",
-            phase === "before"
-              ? { shouldContinue: hasRecoveryOwnership }
-              : undefined,
+            phase === "before" ? { shouldContinue: canStartTool } : undefined,
           ),
         onCrossed: () => {
           sideEffectStarted = true;
@@ -641,37 +660,39 @@ async function executeRecoveredApprovalContinuation(params: {
         checkpointExactResult: (result) =>
           evidence.checkpointSettledResult(result),
       });
-      await evidence.write(
-        {
-          toolCallIds: decisions.map(({ approval }) => approval.toolCallId),
-          results: effectBoundary.initialResults,
-          unstartedToolCallIds: effectBoundary.initialUnstartedToolCallIds,
-          requestOtid: continuationOtid,
-          recoveryClaimCompletion: {
-            lineageId: recoveryLineageId,
-            state: "running",
-            effectToolCallIds: decisions.map(
-              ({ approval }) => approval.toolCallId,
-            ),
-            effectRunId: runtime.activeRunId,
-            effectRequestOtid: continuationOtid,
-            effectWorkingDirectory: workingDirectory,
-            effectActingUserId: recovered.actingUserId ?? null,
-            effectResults: effectBoundary.initialResults,
-            effectUnstartedToolCallIds:
-              effectBoundary.initialUnstartedToolCallIds,
-            effectInputIdentities: [
-              ...(recovered.durableInputIdentities ?? []),
-            ],
-            effectTerminalConsumerIds: [
-              ...(recovered.terminalConsumerIds ?? []),
-            ],
-            effectTeleport: undefined,
+      if (!recorded) {
+        await evidence.write(
+          {
+            toolCallIds: decisions.map(({ approval }) => approval.toolCallId),
+            results: effectBoundary.initialResults,
+            unstartedToolCallIds: effectBoundary.initialUnstartedToolCallIds,
+            requestOtid: continuationOtid,
+            recoveryClaimCompletion: {
+              lineageId: recoveryLineageId,
+              state: "running",
+              effectToolCallIds: decisions.map(
+                ({ approval }) => approval.toolCallId,
+              ),
+              effectRunId: runtime.activeRunId,
+              effectRequestOtid: continuationOtid,
+              effectWorkingDirectory: workingDirectory,
+              effectActingUserId: recovered.actingUserId ?? null,
+              effectResults: effectBoundary.initialResults,
+              effectUnstartedToolCallIds:
+                effectBoundary.initialUnstartedToolCallIds,
+              effectInputIdentities: [
+                ...(recovered.durableInputIdentities ?? []),
+              ],
+              effectTerminalConsumerIds: [
+                ...(recovered.terminalConsumerIds ?? []),
+              ],
+              effectTeleport: undefined,
+            },
           },
-        },
-        "before_tool_execution",
-        { shouldContinue: hasRecoveryOwnership },
-      );
+          "before_tool_execution",
+          { shouldContinue: hasRecoveryOwnership },
+        );
+      }
       if (!hasRecoveryOwnership()) return;
       try {
         approvalResults = await executeApprovals(decisions, undefined, {
@@ -692,6 +713,7 @@ async function executeRecoveredApprovalContinuation(params: {
         });
       } catch (error) {
         if (effectBoundary.claimLost) return;
+        if (recorded) throw error;
         await evidence.write(
           {
             unstartedToolCallIds: effectBoundary.unstartedToolCallIds,
@@ -716,7 +738,6 @@ async function executeRecoveredApprovalContinuation(params: {
         },
         "after_tool_execution",
       );
-      recoveredContinuationOtid = continuationOtid;
     } catch (error) {
       emitToolExecutionOutput.flush();
       if (hasRecoveryOwnership()) {
@@ -735,12 +756,12 @@ async function executeRecoveredApprovalContinuation(params: {
       throw error;
     } finally {
       emitToolExecutionOutput.flush();
+      if (transientTools)
+        await releaseChannelRuntimeToolsForTurn(runtime.listener, scope);
     }
     if (!hasRecoveryOwnership()) {
       return;
     }
-
-    const continuationOtid = recoveredContinuationOtid ?? crypto.randomUUID();
 
     const terminalDeliveries = emitToolExecutionFinishedEvents(
       socket,
@@ -837,15 +858,18 @@ async function executeRecoveredApprovalContinuation(params: {
       recoveryLease,
       continuationCorrelation,
       hasRecoveryOwnership,
-      true,
-      interruptedTerminalRevision(),
+      !recorded,
+      evidence.revision,
       recoveryClaim !== null,
       recoveryLineageId,
-      undefined,
+      recovered.recoveryUsesIndependentSuccessor
+        ? recovered.interruptedRevision
+        : undefined,
       recoveryAuthorityStore,
       recordWork,
     );
 
+    if (recorded) return;
     if (runtime.turnLifecycle.isCurrent(recoveryLease)) {
       throw new Error("Recovered continuation returned without finalizing");
     }
@@ -929,7 +953,7 @@ async function executeRecoveredApprovalContinuation(params: {
     );
     return;
   } catch (error) {
-    if (continuationFinalized) {
+    if (recorded || continuationFinalized) {
       throw error;
     }
     if (!hasRecoveryOwnership()) {
@@ -952,7 +976,7 @@ async function executeRecoveredApprovalContinuation(params: {
     });
     throw error;
   } finally {
-    if (recoveryClaim && !claimSettled) {
+    if (!recorded && recoveryClaim && !claimSettled) {
       if (sideEffectStarted) recoveryClaim.abandon();
       else await recoveryClaim.release();
     }

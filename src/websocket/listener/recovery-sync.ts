@@ -149,12 +149,6 @@ export async function recoverApprovalStateForSync(
         )
       : null;
   const recorded = recoverySnapshot?.record ?? rawRecorded;
-  const recordedResults = new Map(
-    (recorded ? allRecordedResults(recorded) : []).map((result) => [
-      result.tool_call_id,
-      result,
-    ]),
-  );
   if (
     recorded?.recoveryClaimCompletion?.independentSuccessor &&
     pendingApprovals.some(
@@ -166,47 +160,9 @@ export async function recoverApprovalStateForSync(
     );
     if (pendingApprovals.length === 0) return "deferred";
   }
-  const staleDenialDecisions: ApprovalDecision[] = pendingApprovals.map(
-    (approval) => {
-      const saved = recordedResults.get(approval.toolCallId);
-      if (recorded?.toolCallIds.includes(approval.toolCallId)) {
-        if (
-          !saved &&
-          recorded.unstartedToolCallIds?.includes(approval.toolCallId)
-        ) {
-          return { type: "approve" as const, approval };
-        }
-        if (!saved) {
-          return {
-            type: "deny" as const,
-            approval,
-            reason: STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
-          };
-        }
-        if (!("tool_return" in saved)) {
-          return {
-            type: "deny" as const,
-            approval,
-            reason: saved.reason ?? STALE_APPROVAL_RECOVERY_DENIAL_REASON,
-          };
-        }
-        return {
-          type: "approve" as const,
-          approval,
-          precomputedResult: {
-            toolReturn: saved.tool_return,
-            status: saved.status,
-            stdout: saved.stdout ?? undefined,
-            stderr: saved.stderr ?? undefined,
-          },
-        };
-      }
-      return {
-        type: "deny" as const,
-        approval,
-        reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
-      };
-    },
+  const staleDenialDecisions = recoveredApprovalDecisions(
+    recorded,
+    pendingApprovals,
   );
 
   if (!opts.resumeInterruptedTurn) {
@@ -248,4 +204,56 @@ export async function recoverApprovalStateForSync(
   };
   clearObserverCache();
   return undefined;
+}
+
+export function recoveredApprovalDecisions(
+  recorded: ReturnType<typeof readInterruptedTurn>,
+  pendingApprovals: ResumeData["pendingApprovals"],
+): ApprovalDecision[] {
+  const recordedResults = new Map(
+    (recorded ? allRecordedResults(recorded) : []).map((result) => [
+      result.tool_call_id,
+      result,
+    ]),
+  );
+  return pendingApprovals.map((approval) => {
+    const saved = recordedResults.get(approval.toolCallId);
+    if (recorded?.toolCallIds.includes(approval.toolCallId)) {
+      if (
+        !saved &&
+        recorded.unstartedToolCallIds?.includes(approval.toolCallId)
+      ) {
+        return { type: "approve" as const, approval };
+      }
+      if (!saved) {
+        return {
+          type: "deny" as const,
+          approval,
+          reason: STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
+        };
+      }
+      if (!("tool_return" in saved)) {
+        return {
+          type: "deny" as const,
+          approval,
+          reason: saved.reason ?? STALE_APPROVAL_RECOVERY_DENIAL_REASON,
+        };
+      }
+      return {
+        type: "approve" as const,
+        approval,
+        precomputedResult: {
+          toolReturn: saved.tool_return,
+          status: saved.status,
+          stdout: saved.stdout ?? undefined,
+          stderr: saved.stderr ?? undefined,
+        },
+      };
+    }
+    return {
+      type: "deny" as const,
+      approval,
+      reason: STALE_APPROVAL_RECOVERY_DENIAL_REASON,
+    };
+  });
 }
