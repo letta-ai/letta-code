@@ -1,7 +1,15 @@
 import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
-import type { ApprovalCreate } from "@letta-ai/letta-client/resources/agents/messages";
+import type {
+  ApprovalCreate,
+  ToolReturn,
+} from "@letta-ai/letta-client/resources/agents/messages";
 import { INTERRUPTED_BY_USER } from "@/constants";
-import type { ToolReturnContent } from "@/tools/manager";
+import {
+  asSdkToolReturn,
+  type ToolReturnContent,
+} from "@/tools/tool-return-content";
+import { isAudioOrVideoContent } from "@/utils/audio-media";
+import { isRecord } from "@/utils/type-guards";
 import type { ApprovalResult } from "./approval-execution";
 
 type OutgoingMessage = MessageCreate | ApprovalCreate;
@@ -47,35 +55,29 @@ function isToolReturnContent(value: unknown): value is ToolReturnContent {
   if (typeof value === "string") return true;
   if (!Array.isArray(value)) return false;
 
-  return value.every(
-    (part) =>
-      !!part &&
-      typeof part === "object" &&
-      "type" in part &&
-      (((part as { type?: unknown }).type === "text" &&
-        "text" in part &&
-        typeof (part as { text?: unknown }).text === "string") ||
-        ((part as { type?: unknown }).type === "image" &&
-          "source" in part &&
-          !!(part as { source?: unknown }).source &&
-          typeof (part as { source?: unknown }).source === "object" &&
-          (part as { source: { type?: unknown } }).source.type === "base64" &&
-          typeof (part as { source: { data?: unknown } }).source.data ===
-            "string" &&
-          typeof (part as { source: { media_type?: unknown } }).source
-            .media_type === "string")),
-  );
+  return value.every((part) => {
+    if (!isRecord(part)) return false;
+    if (part.type === "text") return typeof part.text === "string";
+    if (isAudioOrVideoContent(part)) return true;
+    return (
+      part.type === "image" &&
+      isRecord(part.source) &&
+      part.source.type === "base64" &&
+      typeof part.source.data === "string" &&
+      typeof part.source.media_type === "string"
+    );
+  });
 }
 
-function coerceToolReturnContent(value: unknown): ToolReturnContent {
-  if (isToolReturnContent(value)) return value;
+function coerceToolReturnContent(value: unknown): ToolReturn["tool_return"] {
+  if (isToolReturnContent(value)) return asSdkToolReturn(value);
   return normalizeToolReturnText(value);
 }
 
 function prependApprovalComment(
   toolReturn: unknown,
   reason: string | undefined,
-): ToolReturnContent {
+): ToolReturn["tool_return"] {
   const normalizedToolReturn = coerceToolReturnContent(toolReturn);
   const trimmedReason = reason?.trim();
   if (!trimmedReason) {

@@ -22,7 +22,6 @@ import {
   loadTerminalHistory,
   splitParallelToolMessages,
 } from "@/cli/app/history-tool-messages";
-import { queuedDraft } from "@/cli/app/queued-draft";
 import { sessionConversations } from "@/cli/app/session-conversations";
 import { manageSessionHooks } from "@/cli/app/session-hooks";
 import {
@@ -53,6 +52,7 @@ import {
   targetPickerKind,
   terminalStatusCommand,
 } from "@/cli/app/terminal-commands";
+import { queuedDraft } from "@/cli/app/terminal-draft";
 import {
   projectTranscript,
   streamActivity,

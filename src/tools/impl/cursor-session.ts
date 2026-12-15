@@ -14,10 +14,7 @@ import {
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
-import {
-  discoverCloudToolsConfig,
-  nativeCloudToolsConfig,
-} from "./cloud-tools-config";
+import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
 import type { CursorWorkerEvent, CursorWorkerStart } from "./cursor-worker";
 import {
   type ExternalToolCallListener,
@@ -292,7 +289,7 @@ export async function runCursorTurn(
       cloudSkillRepositories: options.cloudSkillRepositories,
       model: options.model,
       reasoningEffort: options.reasoningEffort,
-      mcpServers: nativeCloudToolsConfig(await discoverCloudToolsConfig(env)),
+      mcpServers: nativeMcpServers(await discoverMcpServers(env), "cursor"),
       reminder: options.mcpReminder,
       prompt: options.resumeSessionId
         ? options.prompt

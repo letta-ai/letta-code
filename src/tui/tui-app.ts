@@ -153,6 +153,7 @@ export class TuiApp {
     this.host = { session, render, draft, openUrl, rows, tui: this.tui };
     const search = (query: string) => session.searchFiles(query);
     this.editor = this.slot = new ComposerEditor(this.tui, search);
+    this.editor.onPasteError = (message) => this.addNotice(message);
     this.editor.onSubmitText = (text) => void this.submit(text);
     const live = lines(() => {
       const agents = session.snapshot().subagents ?? [];

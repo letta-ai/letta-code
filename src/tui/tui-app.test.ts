@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   isKittyProtocolActive,
   setKittyProtocolActive,
@@ -6,6 +9,7 @@ import {
 } from "@earendil-works/pi-tui";
 import type { TranscriptRow } from "@letta-ai/letta-agent-sdk";
 import type { Snapshot } from "@/cli/app/terminal-snapshot";
+import { submissionIntent } from "@/cli/app/terminal-view-model";
 import { FakeTuiSession } from "@/test-utils/tui-fake-session";
 import { TuiVirtualTerminal } from "@/test-utils/tui-virtual-terminal";
 import { TuiApp } from "@/tui/tui-app";
@@ -202,6 +206,30 @@ test("a failed send restores the draft, and an offline submit never clears it", 
   await Bun.sleep(0);
   expect(offline.session.sent).toEqual([]);
   expect(offline.app.editor.getText()).toBe("still here");
+});
+
+test("bracketed file pastes preserve image, text and audio order on submit", async () => {
+  const ui = mount(80, 24);
+  const dir = await mkdtemp(join(tmpdir(), "tui-paste-"));
+  try {
+    const audio = join(dir, "voice note.mp3");
+    await writeFile(audio, Buffer.from([0xff, 0xfb, 0]));
+    ui.terminal.send("\x1b[200~data:image/png;base64,YQ==\x1b[201~");
+    ui.type("listen");
+    ui.terminal.send(`\x1b[200~"${audio}"\x1b[201~`);
+    expect(
+      submissionIntent(ui.app.editor.getExpandedText(), false),
+    ).toMatchObject({
+      type: "send",
+      content: [
+        { type: "image", source: { data: "YQ==" } },
+        { type: "text", text: "listen" },
+        { type: "audio", source: { filename: "voice note.mp3", data: "//sA" } },
+      ],
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("a large paste survives a dialog taking and returning the dock", async () => {

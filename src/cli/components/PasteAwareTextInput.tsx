@@ -215,7 +215,10 @@ export function PasteAwareTextInput({
         lastPasteDetectedAtRef.current = Date.now();
 
         const payload = typeof input === "string" ? input : "";
-        const translated = translatePasteForImages(payload);
+        const translated = translatePasteForImages(
+          payload,
+          onPasteErrorRef.current,
+        );
 
         const insertTranslated = (text: string) => {
           const at = Math.max(
@@ -546,7 +549,10 @@ export function PasteAwareTextInput({
         lcs++;
       const inserted = b.slice(lcp, b.length - lcs);
 
-      const translated = translatePasteForImages(inserted);
+      const translated = translatePasteForImages(
+        inserted,
+        onPasteErrorRef.current,
+      );
       const translatedLines = countLines(translated);
       const translatedChars = translated.length;
 

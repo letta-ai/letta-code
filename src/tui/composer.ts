@@ -9,8 +9,11 @@ import {
   setKeybindings,
   type TUI,
 } from "@earendil-works/pi-tui";
+import { translatePasteForImages } from "@/cli/helpers/clipboard";
 import { sanitizeLine } from "@/tui/sanitize";
 
+const PASTE_START = "\x1b[200~";
+const PASTE_END = "\x1b[201~";
 const FILE_TOKEN = /(?:^|\s)@((?:(?!\s@)[^\n])*)$/;
 
 class SessionAutocomplete extends CombinedAutocompleteProvider {
@@ -46,6 +49,7 @@ class SessionAutocomplete extends CombinedAutocompleteProvider {
 }
 
 export class ComposerEditor extends CustomEditor {
+  onPasteError?: (message: string) => void;
   onSubmitText?: (text: string) => void;
   private readonly commands: SlashCommand[] = [];
 
@@ -70,8 +74,16 @@ export class ComposerEditor extends CustomEditor {
   }
 
   override handleInput(data: string): void {
+    if (data.startsWith(PASTE_START) && data.endsWith(PASTE_END)) {
+      const paste = translatePasteForImages(
+        data.slice(PASTE_START.length, -PASTE_END.length),
+        this.onPasteError,
+      );
+      super.handleInput(`${PASTE_START}${paste}${PASTE_END}`);
+      return;
+    }
     const submit =
-      !data.includes("\x1b[200~") &&
+      !data.includes(PASTE_START) &&
       getKeybindings().matches(data, "tui.input.submit");
     const { line, col } = this.getCursor();
     if (!submit) super.handleInput(data);

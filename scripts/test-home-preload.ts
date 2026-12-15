@@ -54,7 +54,9 @@ process.env.LETTA_CODE_TELEM ??= "0";
 os.homedir = () => testHome;
 
 const routes = await import("@/channels/routing");
+const { __resetRunBudgetForTests } = await import("@/usage/run-budget");
 afterEach(() => {
+  __resetRunBudgetForTests();
   routes.clearAllRoutes();
   routes.__testOverrideLoadRoutes(null);
   routes.__testOverrideSaveRoutes(null);

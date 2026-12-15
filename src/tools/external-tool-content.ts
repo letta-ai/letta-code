@@ -1,19 +1,21 @@
-import type {
-  ImageContent,
-  TextContent,
-} from "@letta-ai/letta-client/resources/agents/messages";
-
-interface ExternalToolResultContent {
-  type: string;
-  text?: string;
-  data?: string;
-  mimeType?: string;
-}
+import type { TextContent } from "@letta-ai/letta-client/resources/agents/messages";
+import type { ExternalToolCallResultContent } from "@/types/external-tool-protocol";
+import {
+  type AudioContent,
+  isAudioOrVideoContent,
+  type VideoContent,
+} from "@/utils/audio-media";
+import type { ToolReturnContent, ToolReturnPart } from "./tool-return-content";
 
 export function normalizeExternalToolResultContent(
-  content: readonly ExternalToolResultContent[],
-): string | Array<TextContent | ImageContent> {
-  const normalized = content.flatMap<TextContent | ImageContent>((part) => {
+  content: readonly (
+    | ExternalToolCallResultContent
+    | AudioContent
+    | VideoContent
+  )[],
+): ToolReturnContent {
+  const normalized = content.flatMap<ToolReturnPart>((part) => {
+    if (isAudioOrVideoContent(part)) return [part];
     if (part.type === "text" && typeof part.text === "string") {
       return [{ type: "text", text: part.text }];
     }
@@ -36,7 +38,7 @@ export function normalizeExternalToolResultContent(
     return [];
   });
 
-  if (normalized.some((part) => part.type === "image")) {
+  if (normalized.some((part) => part.type !== "text")) {
     return normalized;
   }
 

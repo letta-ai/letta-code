@@ -1,18 +1,30 @@
+import { isAudioOrVideoContent } from "@/utils/audio-media";
 import { isRecord } from "@/utils/type-guards";
-import type { LocalImageContent } from "./local-message";
+import type { LocalImageContent, LocalInputPart } from "./local-message";
 
 export function textContent(text: string) {
   return [{ type: "text" as const, text }];
 }
 
-export function normalizeContent(content: unknown): unknown {
-  if (typeof content === "string") {
-    return textContent(content);
+export function localInputParts(value: unknown): LocalInputPart[] {
+  const parts: LocalInputPart[] = [];
+  if (Array.isArray(value)) {
+    for (const part of value) {
+      if (!isRecord(part)) continue;
+      if (part.type === "text" && typeof part.text === "string") {
+        parts.push({ type: "text", text: part.text });
+      } else if (isAudioOrVideoContent(part)) {
+        parts.push(part);
+      } else {
+        const image = localImageContentFromLegacyImage(part);
+        if (image) parts.push(image);
+      }
+    }
   }
-  return content;
+  return parts.length > 0 ? parts : textContent(textFromContent(value));
 }
 
-export function localImageContentFromLegacyImage(
+function localImageContentFromLegacyImage(
   part: Record<string, unknown>,
 ): LocalImageContent | null {
   if (part.type !== "image" || !isRecord(part.source)) return null;

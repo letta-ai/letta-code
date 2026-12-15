@@ -138,7 +138,7 @@ export async function resolveVariableEnvFromCommand(
 
 const MIN_AMBIENT_SECRET_LENGTH = 8;
 
-const MIN_VAULT_SECRET_LENGTH = 8;
+export const MIN_VAULT_SECRET_LENGTH = 8;
 
 interface AmbientSecretValue {
   name: string;

@@ -1,21 +1,34 @@
 import { randomUUID } from "node:crypto";
+import type { ResumeData } from "@/agent/check-approval";
 import {
   allRecordedResults,
   type createInterruptedTurnStore,
   type InterruptedTurnRecord,
   recordedToolResults,
 } from "./interrupted-turn-record";
+import { recoveredApprovalDecisions } from "./recovery-sync";
 
 export function prepareRecordedContinuation(
   store: Pick<ReturnType<typeof createInterruptedTurnStore>, "write">,
   record: InterruptedTurnRecord,
   recoveryRecord: InterruptedTurnRecord,
-  owned: readonly { toolCallId: string }[],
+  owned: ResumeData["pendingApprovals"],
 ) {
   const runningCompletion = record.recoveryClaimCompletion;
+  const decisions = recoveryRecord.unstartedToolCallIds?.length
+    ? recoveredApprovalDecisions(recoveryRecord, owned)
+    : [];
+  const unstarted = new Set(
+    decisions.flatMap((decision) =>
+      decision.type === "approve" && !decision.precomputedResult
+        ? [decision.approval.toolCallId]
+        : [],
+    ),
+  );
+  const toolCallIds = owned.map((approval) => approval.toolCallId);
   const approvals = recordedToolResults(
     recoveryRecord,
-    owned.map((approval) => approval.toolCallId),
+    toolCallIds.filter((id) => !unstarted.has(id)),
   );
   const continuation = owned.every((approval) =>
     recoveryRecord.toolCallIds.includes(approval.toolCallId),
@@ -23,7 +36,7 @@ export function prepareRecordedContinuation(
     ? recoveryRecord
     : {
         ...recoveryRecord,
-        toolCallIds: owned.map((approval) => approval.toolCallId),
+        toolCallIds,
         results: approvals,
         requestOtid: randomUUID(),
       };
@@ -54,5 +67,11 @@ export function prepareRecordedContinuation(
         },
         record.revision ?? null,
       );
-  return { approvals, continuation, recoveryLineageId, persistedContinuation };
+  return {
+    decisions: unstarted.size ? decisions : undefined,
+    approvals,
+    continuation,
+    recoveryLineageId,
+    persistedContinuation,
+  };
 }

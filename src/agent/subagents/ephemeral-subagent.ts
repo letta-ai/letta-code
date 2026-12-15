@@ -14,6 +14,7 @@ export const EPHEMERAL_SUBAGENTS_ENV = "LETTA_CODE_EPHEMERAL_SUBAGENTS";
 
 export function shouldRunSubagentEphemerally(params: {
   backendMode?: BackendMode;
+  subagentType: string;
   existingAgentId?: string;
   existingConversationId?: string;
   environment?: string;
@@ -23,7 +24,9 @@ export function shouldRunSubagentEphemerally(params: {
     ?.trim()
     .toLowerCase();
   return (
-    params.backendMode === "api" &&
+    (params.backendMode === "api" ||
+      (params.backendMode === "local" &&
+        params.subagentType === "reflection")) &&
     !params.existingAgentId &&
     !params.existingConversationId &&
     !params.environment &&

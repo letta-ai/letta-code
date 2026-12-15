@@ -2,10 +2,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { SubagentResult } from "@/agent/subagents";
 import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { withNativeCliPath } from "@/utils/native-cli-env";
-import {
-  cloudToolsConfigArgs,
-  discoverCloudToolsConfig,
-} from "./cloud-tools-config";
+import { discoverBrowserBridgeConfig } from "./browser-bridge-config";
+import { codexMcpConfigArgs, discoverMcpServers } from "./cloud-tools-config";
 import { CodexAppServerClient } from "./codex-app-server-client";
 import {
   asRecord,
@@ -83,6 +81,7 @@ interface ReportedText {
 }
 
 interface CodexSession {
+  browserConfig?: string;
   threadId: string;
   client: CodexAppServerClient;
   cwd: string;
@@ -410,7 +409,8 @@ async function createSession(
     trace = undefined;
   };
   const spawn = deps.createTransport ?? spawnCodexTransport;
-  let cloudConfigArgs: string[] = [];
+  let mcpConfigArgs: string[] = [];
+  let browserConfig: string | undefined;
   const makeClient = (configArgs: string[]) => {
     signal?.throwIfAborted();
     const transport = spawn({ configArgs, cwd, env });
@@ -434,13 +434,13 @@ async function createSession(
     client?.dispose();
   };
   const connect = async () => {
-    const config = deps.createTransport
-      ? null
-      : await discoverCloudToolsConfig(env);
-    cloudConfigArgs = config
-      ? await cloudToolsConfigArgs(config, env, cwd)
-      : [];
-    client = makeClient(cloudConfigArgs);
+    if (!deps.createTransport) {
+      const servers = await discoverMcpServers(env);
+      browserConfig = JSON.stringify(servers.browser);
+      Object.assign(env, servers.browser?.env);
+      mcpConfigArgs = await codexMcpConfigArgs(servers, env, cwd);
+    }
+    client = makeClient(mcpConfigArgs);
     await client.initialize();
     signal?.throwIfAborted();
     const launched = await traceCodexLaunch(
@@ -460,7 +460,7 @@ async function createSession(
         closeTrace();
         return client;
       }
-      client = makeClient([...cloudConfigArgs, ...launched.args]);
+      client = makeClient([...mcpConfigArgs, ...launched.args]);
       await client.initialize();
     }
     return client;
@@ -516,7 +516,7 @@ async function createSession(
       if (!fallback) throw error;
       const previous = client;
       client = makeClient([
-        ...cloudConfigArgs,
+        ...mcpConfigArgs,
         ...(trace?.args ?? []),
         ...fallback.configArgs,
       ]);
@@ -561,6 +561,7 @@ async function createSession(
         name: threadName,
       });
     session = {
+      browserConfig,
       threadId,
       client,
       cwd: readString(thread, "cwd") ?? cwd,
@@ -846,7 +847,12 @@ async function resumeSession(
   const loaded = sessions.get(threadId);
   if (loaded) {
     clearIdleSessionCleanup(loaded);
-    return loaded;
+    if (loaded.execution || !loaded.browserConfig) return loaded;
+    const config = await discoverBrowserBridgeConfig(deps.env);
+    if (sessions.get(threadId) !== loaded) return resumeSession(options, deps);
+    if (loaded.execution || loaded.browserConfig === JSON.stringify(config))
+      return loaded;
+    disposeSession(loaded);
   }
   try {
     return await sessionCreations.getOrCreate(threadId, caller, (signal) =>

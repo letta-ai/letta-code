@@ -113,6 +113,12 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
     case "steps":
       return runStepsSubcommand(rest);
     case "mcp":
+      if (rest[0] === "serve-browser") {
+        const { runMcpServeBrowserSubcommand } = await import(
+          "./mcp-serve-browser"
+        );
+        return runMcpServeBrowserSubcommand();
+      }
       if (rest[0] === "serve") {
         const { runMcpServeSubcommand } = await import("./mcp-serve");
         return runMcpServeSubcommand();
