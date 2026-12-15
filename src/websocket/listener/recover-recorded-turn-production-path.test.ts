@@ -103,6 +103,7 @@ async function setupRecovery() {
   const conversationId = "default";
   process.env.HOME = directory.path;
   await settingsManager.reset();
+  await settingsManager.initialize();
 
   const backend = new FakeHeadlessBackend(agentId, undefined, {
     storageDir: directory.createDir("backend"),
@@ -184,7 +185,6 @@ test("real recovered turns retire an ACKed predecessor before processing its ind
     conversation_id: conversationId,
   });
   try {
-    await settingsManager.initialize();
     const runtime = getOrCreateScopedRuntime(listener, agentId, conversationId);
     runtime.skillSources = [];
     const predecessorIdentity = ordinaryInputIdentity("input-predecessor");
@@ -413,7 +413,6 @@ test.each(["absent", "disconnected"] as const)(
     } = await setupRecovery();
     const path = directory.createFile("example.txt", "recovered contents");
     try {
-      await settingsManager.initialize();
       settingsManager.setToolsetPreference(agentId, "default");
       const runtime = getOrCreateScopedRuntime(
         listener,
@@ -563,7 +562,6 @@ test.each(["unstarted", "settled during setup"] as const)(
       defaultTurnFinishedDirectory(),
     );
     try {
-      await settingsManager.initialize();
       settingsManager.setToolsetPreference(agentId, "default");
       await JournalInputLedger.attach(
         state,
