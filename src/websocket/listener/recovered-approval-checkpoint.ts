@@ -2,6 +2,7 @@ import type {
   ApprovalDecision,
   ApprovalResult,
 } from "@/agent/approval-execution";
+import { asSdkToolReturn } from "@/tools/tool-return-content";
 
 export const RECOVERED_APPROVAL_OUTCOME_UNKNOWN =
   "Tool execution may have completed, but the listener stopped before recording its result";
@@ -33,7 +34,7 @@ function savedResult(
   return {
     type: "tool",
     tool_call_id: decision.approval.toolCallId,
-    tool_return: decision.precomputedResult.toolReturn,
+    tool_return: asSdkToolReturn(decision.precomputedResult.toolReturn),
     status: decision.precomputedResult.status,
     stdout: decision.precomputedResult.stdout,
     stderr: decision.precomputedResult.stderr,

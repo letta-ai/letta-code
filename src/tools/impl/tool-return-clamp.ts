@@ -1,11 +1,6 @@
-import type {
-  ImageContent,
-  TextContent,
-} from "@letta-ai/letta-client/resources/agents/messages";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
+import type { ToolReturnContent } from "@/tools/tool-return-content";
 import { LIMITS, truncateByChars } from "./truncation.js";
-
-type ClampableToolReturn = string | Array<TextContent | ImageContent>;
 
 export function clampToolReturnText(text: string, toolName: string): string {
   if (text.length <= LIMITS.TOOL_RETURN_MAX_CHARS) {
@@ -35,9 +30,9 @@ export function clampRawToolReturn(
 }
 
 export function clampToolReturnContent(
-  content: ClampableToolReturn,
+  content: ToolReturnContent,
   toolName: string,
-): ClampableToolReturn {
+): ToolReturnContent {
   if (typeof content === "string") {
     return clampToolReturnText(content, toolName);
   }

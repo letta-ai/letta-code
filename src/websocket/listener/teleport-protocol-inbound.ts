@@ -4,6 +4,7 @@ import type {
   TeleportProtocolCommand,
 } from "@/types/teleport-protocol";
 import { isTerminalConsumerId } from "@/types/turn-finished-protocol";
+import { isAudioOrVideoContent } from "@/utils/audio-media";
 import { isObjectRecord, isRuntimeScope } from "./protocol-validation";
 
 function isOptionalStringOrNull(value: unknown): boolean {
@@ -27,6 +28,7 @@ function isToolReturnContentPart(value: unknown): boolean {
   ) {
     return true;
   }
+  if (isAudioOrVideoContent(value)) return true;
   if (value.type !== undefined && value.type !== "image") {
     return false;
   }

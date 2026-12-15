@@ -1,16 +1,15 @@
-import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import { autoBackgroundExternalTool } from "@/tools/external-tool-background";
 import {
   EXTERNAL_TOOL_FOREGROUND_INTERRUPTED,
   type ExternalToolDefinition,
 } from "@/tools/external-tool-types";
-
 import { retainToolContext } from "@/tools/tool-context-retention";
+import type { ToolReturnContent } from "./tool-return-content";
 
 type Options = Parameters<typeof autoBackgroundExternalTool>[3];
 type Result = {
   status: "success" | "error";
-  toolReturn: MessageCreate["content"];
+  toolReturn: ToolReturnContent;
   cancellation?: "cancelled" | "timeout";
 };
 
