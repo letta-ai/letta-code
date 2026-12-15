@@ -12,6 +12,7 @@ import { experimentManager } from "@/experiments/manager";
 import { getMcpScopeAgentId, type ParentAgentLookup } from "@/mcp-scope";
 import { permissionMode } from "@/permissions/mode";
 import { settingsManager } from "@/settings-manager";
+import { discoverBrowserBridgeConfig } from "@/tools/impl/browser-bridge-config";
 import { debugLog } from "@/utils/debug";
 import type { ShellContext } from "@/utils/shell-context";
 import {
@@ -237,6 +238,8 @@ export async function listMcpServersForAgent(
     toolCount: null,
   }));
   if (!deps.getLocalServerNames) {
+    const browser = await discoverBrowserBridgeConfig();
+    if (browser) entries.push({ name: browser.name, toolCount: null });
     try {
       const catalog = await listCloudTools(await getCloudToolsClient());
       if (catalog.tools.length)

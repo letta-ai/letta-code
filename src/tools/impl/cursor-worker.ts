@@ -104,7 +104,9 @@ async function start(command: CursorWorkerStart): Promise<void> {
     mcpServers: Object.fromEntries(
       Object.entries(command.mcpServers ?? {}).map(([name, config]) => [
         name,
-        { ...config, env: getMcpRelayEnv(process.env) },
+        "command" in config
+          ? { ...config, env: getMcpRelayEnv(process.env, config.env) }
+          : config,
       ]),
     ),
     apiKey: process.env.CURSOR_API_KEY,

@@ -89,6 +89,7 @@ export async function printMcpUsage(stdout: McpOutput): Promise<void> {
     `
 Usage:
   letta mcp serve (stdio relay for caller-scoped tools)
+  letta mcp serve-browser (stdio server for the local browser bridge)
   letta mcp list [--agent <id>]
   letta mcp get <server> [--agent <id>]
   letta mcp tools [server] [--full] [--agent <id>]
