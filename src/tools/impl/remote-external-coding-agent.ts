@@ -451,7 +451,6 @@ export async function launchRemoteExternalCodingAgent(
       parentAgentId: parentScope.agentId,
       parentConversationId: parentScope.conversationId,
       signal: params.signal,
-      allowOversizedSummary: false,
     });
     if ("error" in prepared) return fail("launch_request", prepared.error);
     launchPrompt = prepared.prompt;
