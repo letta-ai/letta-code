@@ -39,8 +39,7 @@ test("the spend file asks the agent to wrap up only from 85% of the budget", () 
   const file = join(tmpdir(), `run-budget-wrap-${process.pid}.json`);
   process.env.LETTA_RUN_MAX_COST_USD = "100";
   process.env.LETTA_RUN_SPEND_FILE = file;
-  setAgentRunCost(0);
-  addWorkflowRunCost(-runSpend() + 84);
+  addWorkflowRunCost(84);
   expect(JSON.parse(readFileSync(file, "utf8")).wrap_up).toBeUndefined();
   addWorkflowRunCost(1);
   expect(JSON.parse(readFileSync(file, "utf8")).wrap_up).toContain("85%");

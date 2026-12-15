@@ -3,6 +3,11 @@ import { writeFileSync } from "node:fs";
 let agentUsd = 0;
 let workflowUsd = 0;
 
+export function __resetRunBudgetForTests(): void {
+  agentUsd = 0;
+  workflowUsd = 0;
+}
+
 export function runBudgetLimit(): number | undefined {
   const limit = Number(process.env.LETTA_RUN_MAX_COST_USD);
   return Number.isFinite(limit) && limit > 0 ? limit : undefined;
