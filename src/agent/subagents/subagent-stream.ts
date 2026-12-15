@@ -21,6 +21,7 @@ export interface ExecutionState {
   conversationId: string | null;
   finalResult: string | null;
   finalError: string | null;
+  partialResult?: SubagentResult;
   enqueueReceipt: EnqueueReceipt | null;
   resultStats: {
     durationMs: number;
@@ -373,7 +374,20 @@ export function processStreamEvent(
 
       case "error":
         flushPendingProgressText(state, subagentId);
-        state.finalError = event.error || event.message || "Unknown error";
+        if (
+          event.stop_reason === "max_steps" &&
+          typeof event.partial_result === "string"
+        ) {
+          state.partialResult = {
+            success: true,
+            partial: true,
+            report: event.partial_result,
+            agentId: state.agentId ?? "",
+            conversationId: state.conversationId ?? undefined,
+          };
+        } else {
+          state.finalError = event.error || event.message || "Unknown error";
+        }
         break;
     }
   } catch {}

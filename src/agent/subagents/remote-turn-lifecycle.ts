@@ -110,6 +110,10 @@ export async function waitForRemoteTurn(
     await timedOutCleanup;
   }
   if (!lifecycle) return reply;
-  lifecycle.settle({ success: true, report: reply.text });
+  lifecycle.settle({
+    success: true,
+    partial: reply.stopReason === "max_steps",
+    report: reply.text,
+  });
   return { ...reply, text: lifecycle.assembledReport() };
 }
