@@ -1,11 +1,14 @@
 import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
 import type { CodexAppServerTransport } from "./codex-app-server-client";
 
-export function spawnCodexTransport(options: {
-  configArgs?: string[];
-  cwd: string;
-  env: NodeJS.ProcessEnv;
-}): CodexAppServerTransport {
+export function spawnCodexTransport(
+  options: {
+    configArgs?: string[];
+    cwd: string;
+    env: NodeJS.ProcessEnv;
+  },
+  onStartError?: (error: NodeJS.ErrnoException) => void,
+): CodexAppServerTransport {
   const controller = new AbortController();
   const { process: child, completion } = spawnManagedWorkloadProcess(
     "codex",
@@ -15,6 +18,10 @@ export function spawnCodexTransport(options: {
       signal: controller.signal,
     },
   );
+  if (onStartError) {
+    child.stdin.on("error", () => {});
+    child.once("error", onStartError);
+  }
   return {
     stdin: child.stdin,
     stdout: child.stdout,

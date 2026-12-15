@@ -1,3 +1,4 @@
+import type { Letta } from "@letta-ai/letta-client";
 import { apiRequest } from "./request";
 
 export interface ForkConversationOptions {
@@ -21,6 +22,40 @@ export type SummarizeConversationBody = Record<string, unknown> & {
   }>;
   model?: string;
 };
+
+export interface ConversationForkContextOptions {
+  agentId: string;
+  conversationOnly: boolean;
+  maxTotalChars: number;
+  signal?: AbortSignal;
+}
+
+export async function getConversationForkContext(
+  client: Letta,
+  conversationId: string,
+  options: ConversationForkContextOptions,
+): Promise<string | null> {
+  const context = await client.get<{
+    payload: string;
+    has_summary: boolean;
+    included_message_count: number;
+    omitted_message_count: number;
+  }>(`/v1/conversations/${encodeURIComponent(conversationId)}/fork-context`, {
+    query: {
+      agent_id: options.agentId,
+      conversation_only: options.conversationOnly,
+      max_total_chars: options.maxTotalChars,
+    },
+    signal: options.signal,
+  });
+  if (
+    !context.has_summary &&
+    context.included_message_count === 0 &&
+    context.omitted_message_count === 0
+  )
+    return null;
+  return context.payload;
+}
 
 export async function forkConversation(
   conversationId: string,

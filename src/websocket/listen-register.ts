@@ -80,13 +80,24 @@ function parseRetryAfterMs(value: string | null): number | undefined {
   return undefined;
 }
 
+const REGISTER_ATTEMPT_TIMEOUT_MS = 15_000;
+
 export async function registerWithCloud(
   opts: RegisterOptions,
   fetchImpl: FetchImpl = fetch,
+  attemptTimeoutMs = REGISTER_ATTEMPT_TIMEOUT_MS,
 ): Promise<RegisterResult> {
   const registerUrl = `${opts.serverUrl}/v1/environments/register`;
 
+  const signal = AbortSignal.timeout(attemptTimeoutMs);
+  const timeoutError = () =>
+    new RegistrationError(
+      `Registration timed out after ${attemptTimeoutMs}ms`,
+      0,
+    );
+
   const response = await fetchImpl(registerUrl, {
+    signal,
     method: "POST",
     headers: {
       "Content-Type": "application/json",
@@ -122,6 +133,7 @@ export async function registerWithCloud(
       },
     }),
   }).catch((fetchError: unknown) => {
+    if (signal.aborted) throw timeoutError();
     const msg =
       fetchError instanceof Error ? fetchError.message : String(fetchError);
     throw new RegistrationError(`Network error: ${msg}`, 0);
@@ -159,6 +171,7 @@ export async function registerWithCloud(
   try {
     body = await response.json();
   } catch {
+    if (signal.aborted) throw timeoutError();
     throw new RegistrationError(
       "Server returned non-JSON response — is the server running?",
       response.status,
@@ -213,6 +226,7 @@ const REGISTER_JITTER_RATIO = 0.25;
 export interface RegisterRetryCallbacks {
   onRetry?: (attempt: number, delayMs: number, error: Error) => void;
   maxDurationMs?: number;
+  attemptTimeoutMs?: number;
   sleep?: (delayMs: number) => Promise<void>;
   fetchImpl?: FetchImpl;
   random?: () => number;
@@ -222,8 +236,10 @@ export async function registerWithCloudRetry(
   opts: RegisterOptions,
   callbacks?: RegisterRetryCallbacks,
 ): Promise<RegisterResult> {
-  const startTime = Date.now();
-  const maxDurationMs = callbacks?.maxDurationMs ?? REGISTER_MAX_DURATION_MS;
+  const deadline =
+    Date.now() + (callbacks?.maxDurationMs ?? REGISTER_MAX_DURATION_MS);
+  const attemptTimeoutMs =
+    callbacks?.attemptTimeoutMs ?? REGISTER_ATTEMPT_TIMEOUT_MS;
   const sleep =
     callbacks?.sleep ??
     ((delayMs: number) =>
@@ -232,11 +248,13 @@ export async function registerWithCloudRetry(
 
   for (;;) {
     try {
-      return await registerWithCloud(opts, callbacks?.fetchImpl);
+      return await registerWithCloud(
+        opts,
+        callbacks?.fetchImpl,
+        Math.min(attemptTimeoutMs, Math.max(0, deadline - Date.now())),
+      );
     } catch (error) {
-      const elapsed = Date.now() - startTime;
-
-      if (!isTransientRegistrationError(error) || elapsed >= maxDurationMs) {
+      if (!isTransientRegistrationError(error)) {
         throw error;
       }
 
@@ -258,12 +276,14 @@ export async function registerWithCloudRetry(
           ? Math.floor((callbacks?.random ?? Math.random)() * jitterWindow)
           : 0;
       const retryDelay = delay + jitter;
+      if (Date.now() + retryDelay >= deadline) throw error;
 
       if (error instanceof Error) {
         callbacks?.onRetry?.(attempt, retryDelay, error);
       }
 
       await sleep(retryDelay);
+      if (Date.now() >= deadline) throw error;
     }
   }
 }

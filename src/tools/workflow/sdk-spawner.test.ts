@@ -1,5 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
+import { resolveModel } from "@/agent/model-catalog";
 import { buildModelSettings } from "@/agent/modify";
+import { setupRuntimeModelCatalogFixture } from "@/test-utils/runtime-model-catalog";
 import {
   createSdkSpawner,
   parseJsonReply,
@@ -11,6 +13,7 @@ import type {
   SdkStreamMessage,
   SubagentRequest,
 } from "./types.ts";
+import { executeWorkflow } from "./workflow-engine.ts";
 
 const CONFIG: SdkSpawnerConfig = {
   parentAgentId: "agent-parent",
@@ -120,6 +123,8 @@ describe("parseJsonReply", () => {
 });
 
 describe("createSdkSpawner", () => {
+  setupRuntimeModelCatalogFixture();
+
   test("inherits parent write tools and honors workflow, per-call, and empty allowlists", async () => {
     const client = fakeClient([
       { type: "result", success: true, result: "done" },
@@ -168,7 +173,7 @@ describe("createSdkSpawner", () => {
       parentContextWindowLimit: 240_000,
       parentToolNames: ["Read", "Workflow"],
       defaultWorkerTools: ["Bash", "Read", "Write", "Edit"],
-      resolveModel: (id) => id,
+      resolveModel,
     });
     const signal = new AbortController().signal;
     await spawner(request(), signal);
@@ -187,6 +192,38 @@ describe("createSdkSpawner", () => {
     expect(client.calls[2]?.options.contextWindowLimit).toBeUndefined();
     expect(client.calls[2]?.options.modelSettings).toBeUndefined();
     expect(client.calls[2]?.options.allowedTools).toEqual(["Read"]);
+
+    const model = "anthropic/claude-opus-4-8";
+    const spawn = async (identifier: string, effort?: string) => {
+      await spawner(request({ model: identifier, effort }), signal);
+      const options = client.calls.at(-1)?.options;
+      expect(options).toMatchObject({
+        model,
+        contextWindowLimit: 200_000,
+        modelSettings: { max_output_tokens: 128_000 },
+      });
+      return options?.modelSettings;
+    };
+    expect(await spawn(model)).toMatchObject({ effort: "high" });
+    const preset = "opus-4.8-low";
+    const thinking = { type: "enabled", budget_tokens: 4_000 };
+    expect(await spawn(preset)).toMatchObject({ effort: "low", thinking });
+    expect(await spawn(preset, "medium")).toMatchObject({
+      effort: "medium",
+      thinking,
+    });
+    expect(await spawn(model, "none")).toHaveProperty("thinking", {
+      type: "disabled",
+    });
+
+    await spawner(
+      request({ model: "google_ai/gemini-3.5-flash", effort: "none" }),
+      signal,
+    );
+    expect(client.calls.at(-1)?.options).toMatchObject({
+      contextWindowLimit: 1_048_576,
+      modelSettings: { thinking_config: { thinking_level: "NONE" } },
+    });
   });
 
   test("rejects an agent-scoped parent tool unavailable to workers", async () => {
@@ -416,35 +453,48 @@ describe("createSdkSpawner", () => {
     expect(stopped.totalTokens).toBe(700);
   });
 
-  test("times out and honors abort while streaming", async () => {
-    let closed = 0;
-    const hanging = (): SdkClient => ({
-      query: () => ({
-        conversationId: "conv-hang",
-        agentId: null,
-        async *[Symbol.asyncIterator]() {
-          await new Promise(() => {});
-        },
-        async interrupt() {},
-        close() {
-          closed++;
-        },
-      }),
-    });
-    const timedOut = await createSdkSpawner(hanging(), {
-      ...CONFIG,
-      stopDrainMs: 20,
-    })(request({ timeoutMs: 20 }), new AbortController().signal);
-    expect(timedOut.error).toContain("timed out after 20ms");
-    expect(closed).toBeGreaterThan(0);
-
+  test("workers stream without a deadline and stop on abort", async () => {
     const controller = new AbortController();
-    const pending = createSdkSpawner(hanging(), { ...CONFIG, stopDrainMs: 20 })(
-      request(),
-      controller.signal,
+    const spawn = createSdkSpawner(
+      {
+        query() {
+          let interrupted = false;
+          return {
+            ...completedQuery([]),
+            async interrupt() {
+              interrupted = true;
+            },
+            async *[Symbol.asyncIterator]() {
+              yield usage(100);
+              if (interrupted) return;
+              yield usage(200);
+              yield { type: "result", success: true, result: "finished" };
+            },
+          };
+        },
+      },
+      CONFIG,
     );
-    controller.abort();
-    expect((await pending).error).toBe("Workflow subagent interrupted");
+    const timer = spyOn(globalThis, "setTimeout");
+    try {
+      expect(await spawn(request(), controller.signal)).toMatchObject({
+        failed: false,
+        value: "finished",
+        totalTokens: 300,
+      });
+      expect(timer).not.toHaveBeenCalled();
+    } finally {
+      timer.mockRestore();
+    }
+
+    const aborted = await spawn(request(), controller.signal, {
+      onUsage: () => controller.abort(),
+    });
+    expect(aborted).toMatchObject({
+      failed: true,
+      error: "Workflow subagent interrupted",
+      totalTokens: 100,
+    });
   });
 
   test("does not treat a valid interior JSON delta as the complete arguments", async () => {
@@ -489,19 +539,33 @@ describe("createSdkSpawner", () => {
     expect(outcome.error).toContain("identical Bash call 3 times");
   });
 
-  test("counts streamed fragments as one call for the tool-call budget", async () => {
-    const messages: SdkStreamMessage[] = [];
-    for (let i = 0; i < 30; i++) {
-      const id = `call_${i}`;
-      messages.push(...streamedToolCall(id, "Bash", bashArgs(4400 + i)));
-      messages.push({ type: "tool_result", toolCallId: id });
+  test("counts distinct streamed calls against the internal worker cap", async () => {
+    const messages = streamedToolCall("first", "Bash", bashArgs(4400));
+    for (let i = 1; i < 1000; i++) {
+      messages.push({
+        type: "tool_call",
+        toolCallId: String(i),
+        toolName: "Read",
+      });
     }
-    messages.push({ type: "result", success: true, result: "done" });
+    const spawner = createSdkSpawner(
+      fakeClient([
+        ...messages,
+        { type: "result", success: true, result: "done" },
+      ]),
+      CONFIG,
+    );
+    const run = await executeWorkflow(spawner, {
+      script: `export const meta = { name: "cap", description: "Check worker cap" }
+return await agent("inspect", { maxToolCalls: 1 })`,
+    });
+    expect(run.result).toBe("done");
 
-    const outcome = await createSdkSpawner(fakeClient(messages), CONFIG)(
+    messages.push({ type: "tool_call", toolCallId: "extra", toolName: "Read" });
+    const stopped = await createSdkSpawner(fakeClient(messages), CONFIG)(
       request(),
       new AbortController().signal,
     );
-    expect(outcome).toMatchObject({ value: "done", failed: false });
+    expect(stopped.error).toContain("exceeded 1000 tool calls");
   });
 });

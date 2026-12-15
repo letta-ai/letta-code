@@ -262,8 +262,9 @@ function redactValues(
 async function listUnifiedServers(
   deps: McpSubcommandDependencies,
   agentId: string,
+  localServers?: McpServerConfig[],
 ): Promise<ServerTarget[]> {
-  const local = (await getLocalServers(deps, agentId)).map(
+  const local = (localServers ?? (await getLocalServers(deps, agentId))).map(
     (config): ServerTarget => ({ kind: "client", config }),
   );
   if (!serverMcpAvailable(deps)) return local;
@@ -357,10 +358,13 @@ async function buildToolCatalog(
     toolName?: string;
     targetKind?: ServerTarget["kind"];
     servers?: ServerTarget[];
+    localServers?: McpServerConfig[];
     serverAliasGroup?: string;
   } = {},
 ): Promise<ToolCatalog> {
-  const servers = options.servers ?? (await listUnifiedServers(deps, agentId));
+  const servers =
+    options.servers ??
+    (await listUnifiedServers(deps, agentId, options.localServers));
   const aliases = assignMcpServerAliases(
     servers.map((target) => ({
       key: serverKey(target),
@@ -599,8 +603,7 @@ async function runSearch(
   stdout: McpOutput,
 ): Promise<number> {
   const serverSearchAvailable = serverMcpAvailable(deps);
-  const hasClientLocalServers =
-    (await getLocalServers(deps, agentId)).length > 0;
+  const localServers = await getLocalServers(deps, agentId);
   return runMcpSearch({
     query: parsed.target,
     mode: stringValue(parsed.values.mode),
@@ -611,7 +614,7 @@ async function runSearch(
         if (request.searchMode === "vector") {
           return searchLocalMcpTools({ tools: [], ...request });
         }
-        const catalog = await buildToolCatalog(deps, agentId);
+        const catalog = await buildToolCatalog(deps, agentId, { localServers });
         try {
           return searchLocalMcpTools({
             tools: catalog.tools.map((tool) => tool.schema),
@@ -623,13 +626,14 @@ async function runSearch(
       }
 
       const includeLocal =
-        hasClientLocalServers && request.searchMode !== "vector";
+        localServers.length > 0 && request.searchMode !== "vector";
       const searchPromise = searchUnifiedMcpTools({
         client: await getServerClient(deps),
         agentId,
         ...request,
       });
       const catalogPromise = buildToolCatalog(deps, agentId, {
+        localServers,
         ...(includeLocal ? {} : { targetKind: "server" }),
       });
       let catalog: ToolCatalog | undefined;

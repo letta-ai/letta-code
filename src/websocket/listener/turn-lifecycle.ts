@@ -90,6 +90,7 @@ const IDLE_STATE: IdleTurnState = {
 };
 
 export class TurnLifecycle {
+  readonly #interruptedRecoveries = new WeakSet<TurnLease>();
   readonly #toolContextIds = new Set<string>();
   readonly #createId: () => string;
   #state: TurnState = IDLE_STATE;
@@ -288,6 +289,17 @@ export class TurnLifecycle {
     return true;
   }
 
+  isTransportInterruptedRecovery(lease: TurnLease): boolean {
+    const state = this.#state;
+    return (
+      this.#interruptedRecoveries.has(lease) ||
+      ((state.kind === "active" || state.kind === "cancelling") &&
+        state.lease === lease &&
+        state.origin === "approval_recovery" &&
+        state.interruptionCause === "transport")
+    );
+  }
+
   getInterruptionCause(lease: TurnLease): TurnInterruptionCause | null {
     if (
       (this.#state.kind !== "active" && this.#state.kind !== "cancelling") ||
@@ -388,6 +400,9 @@ export class TurnLifecycle {
       };
     }
 
+    if (this.isTransportInterruptedRecovery(lease)) {
+      this.#interruptedRecoveries.add(lease);
+    }
     this.#releaseToolContexts();
     this.#lastStopReason = stopReason;
     if (state.kind === "cancelling" && state.externalSettlementPending) {

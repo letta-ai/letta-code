@@ -13,20 +13,27 @@ on:
         type: boolean
         default: false
 
+env:
+  CONTAINER_IMAGES: ghcr.io/${{ github.repository }},letta/letta
+
 jobs:
   publish:
     runs-on: ubuntu-latest
     if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
     outputs:
       should_publish: ${{ steps.detect.outputs.should_publish }}
+      version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
+      previous_tag: ${{ steps.version.outputs.previous_tag }}
       is_prerelease: ${{ steps.version.outputs.is_prerelease }}
+      container_tags: ${{ steps.container.outputs.tag-names }}
+      container_labels: ${{ steps.container.outputs.labels }}
       pypi_release: ${{ steps.version.outputs.pypi_release }}
       pypi_published: ${{ steps.version.outputs.pypi_published }}
     environment: npm-publish
     permissions:
       contents: write
       id-token: write
-      packages: write
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -201,83 +208,163 @@ jobs:
           printf '%s\n' "$OUTPUT"
           exit 1
 
-      - name: Set up QEMU
+      - name: Set container image metadata
         if: steps.detect.outputs.should_publish == 'true'
-        uses: docker/setup-qemu-action@v3
+        id: container
+        uses: docker/metadata-action@v5
+        with:
+          tags: |
+            type=raw,value=${{ steps.version.outputs.version }}
+            type=raw,value=latest,enable=${{ steps.version.outputs.is_prerelease == 'false' }}
+
+      - name: Upload GitHub Release bundle
+        if: steps.detect.outputs.should_publish == 'true' && steps.version.outputs.is_prerelease == 'false'
+        uses: actions/upload-artifact@v7
+        with:
+          name: release-bundle
+          path: letta.js
+          if-no-files-found: error
+          retention-days: 1
+
+  build-container-image:
+    needs: publish
+    if: needs.publish.outputs.should_publish == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-24.04
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
+    environment: npm-publish
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v6
 
       - name: Set up Docker Buildx
-        if: steps.detect.outputs.should_publish == 'true'
         uses: docker/setup-buildx-action@v3
 
-      - name: Log in to GitHub Container Registry
-        if: steps.detect.outputs.should_publish == 'true'
+      - &login-ghcr
+        name: Log in to GitHub Container Registry
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Log in to Docker Hub
-        if: steps.detect.outputs.should_publish == 'true'
+      - &login-dockerhub
+        name: Log in to Docker Hub
         uses: docker/login-action@v3
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      - name: Set container image tags
-        if: steps.detect.outputs.should_publish == 'true'
-        id: container
-        uses: docker/metadata-action@v5
-        with:
-          images: |
-            ghcr.io/${{ github.repository }}
-            letta/letta
-          tags: |
-            type=raw,value=${{ steps.version.outputs.version }}
-            type=raw,value=latest,enable=${{ steps.version.outputs.is_prerelease == 'false' }}
-
-      - name: Build and publish container image
-        if: steps.detect.outputs.should_publish == 'true'
+      - name: Build and push by digest
+        id: build
         uses: docker/build-push-action@v6
         with:
           context: .
           file: docker/Dockerfile
-          platforms: linux/amd64,linux/arm64
-          push: true
+          platforms: linux/${{ matrix.arch }}
           build-args: |
-            LETTA_CODE_VERSION=${{ steps.version.outputs.version }}
-          tags: ${{ steps.container.outputs.tags }}
-          labels: ${{ steps.container.outputs.labels }}
+            LETTA_CODE_VERSION=${{ needs.publish.outputs.version }}
+          labels: ${{ needs.publish.outputs.container_labels }}
+          outputs: type=image,"name=${{ env.CONTAINER_IMAGES }}",push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha,scope=container-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=container-${{ matrix.arch }}
+
+      - name: Export digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "$DIGEST" > "$RUNNER_TEMP/${{ matrix.arch }}"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: container-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/${{ matrix.arch }}
+          if-no-files-found: error
+          retention-days: 1
+
+  merge-container-image:
+    needs: [publish, build-container-image]
+    runs-on: ubuntu-24.04
+    environment: npm-publish
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: container-digest-*
+          path: ${{ runner.temp }}/digests
+          merge-multiple: true
+
+      - *login-ghcr
+      - *login-dockerhub
+
+      - name: Publish multi-platform manifests
+        working-directory: ${{ runner.temp }}/digests
+        env:
+          TAGS: ${{ needs.publish.outputs.container_tags }}
+        run: |
+          set -euo pipefail
+          amd64=$(<amd64)
+          arm64=$(<arm64)
+          IFS=, read -ra images <<< "$CONTAINER_IMAGES"
+          for image in "${images[@]}"; do
+            args=()
+            while read -r tag; do
+              args+=(--tag "$image:$tag")
+            done <<< "$TAGS"
+            docker buildx imagetools create "${args[@]}" "$image@$amd64" "$image@$arm64"
+          done
+
+  github-release:
+    needs: publish
+    if: needs.publish.outputs.should_publish == 'true' && needs.publish.outputs.is_prerelease == 'false'
+    runs-on: ubuntu-latest
+    environment: npm-publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: release-bundle
 
       - name: Create GitHub Release
-        if: steps.detect.outputs.should_publish == 'true' && steps.version.outputs.is_prerelease == 'false' && steps.version.outputs.previous_tag != ''
+        if: needs.publish.outputs.previous_tag != ''
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
+          tag_name: ${{ needs.publish.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Release ${{ steps.version.outputs.tag }}
-          previous_tag: ${{ steps.version.outputs.previous_tag }}
+          name: Release ${{ needs.publish.outputs.tag }}
+          previous_tag: ${{ needs.publish.outputs.previous_tag }}
           generate_release_notes: true
           files: letta.js
           fail_on_unmatched_files: true
 
       - name: Create GitHub Release (no previous tag)
-        if: steps.detect.outputs.should_publish == 'true' && steps.version.outputs.is_prerelease == 'false' && steps.version.outputs.previous_tag == ''
+        if: needs.publish.outputs.previous_tag == ''
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.version.outputs.tag }}
+          tag_name: ${{ needs.publish.outputs.tag }}
           target_commitish: ${{ github.sha }}
-          name: Release ${{ steps.version.outputs.tag }}
+          name: Release ${{ needs.publish.outputs.tag }}
           generate_release_notes: true
           files: letta.js
           fail_on_unmatched_files: true
 
       - name: Dispatch downstream CLI bump
-        if: steps.detect.outputs.should_publish == 'true' && steps.version.outputs.is_prerelease == 'false'
         continue-on-error: true
         env:
           GH_TOKEN: ${{ secrets.AMELIA_GITHUB_TOKEN }}
-          TARGET_VERSION: ${{ steps.version.outputs.version }}
+          TARGET_VERSION: ${{ needs.publish.outputs.version }}
         run: |
           sleep 60
           gh workflow run bump-code-desktop-letta-code.yml \
@@ -285,10 +372,9 @@ jobs:
             -f letta_code_version="$TARGET_VERSION"
 
       - name: Dispatch dependent package release cascade
-        if: steps.detect.outputs.should_publish == 'true' && steps.version.outputs.is_prerelease == 'false'
         env:
           GH_TOKEN: ${{ secrets.AMELIA_GITHUB_TOKEN }}
-          TARGET_VERSION: ${{ steps.version.outputs.version }}
+          TARGET_VERSION: ${{ needs.publish.outputs.version }}
         run: |
           gh workflow run release-cascade.yml \
             --repo "$GITHUB_REPOSITORY" \

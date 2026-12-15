@@ -1,8 +1,10 @@
 import { afterEach, beforeAll, describe, expect, jest, test } from "bun:test";
 import { PassThrough } from "node:stream";
+import { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import { settingsManager } from "@/settings-manager";
 import {
   __resetCodexSessionsForTests,
+  CODEX_NOT_SIGNED_IN_ERROR,
   sendCodexMessage,
   startCodexTurn,
 } from "./codex-app-server";
@@ -12,6 +14,17 @@ import { FakeCodexTransport } from "./codex-test-transport";
 
 beforeAll(() => settingsManager.initialize());
 afterEach(() => __resetCodexSessionsForTests());
+
+function pauseReply(fake: FakeCodexTransport, method: string) {
+  const waiting = Promise.withResolvers<void>();
+  fake.stdin.prependListener("data", (line: string) => {
+    if (JSON.parse(line).method !== method) return;
+    fake.stdout.pause();
+    waiting.resolve();
+  });
+  return waiting.promise;
+}
+
 describe("Codex app-server lifecycle", () => {
   test("starts a native thread and turn, then resolves completion", async () => {
     const fake = new FakeCodexTransport();
@@ -54,6 +67,293 @@ describe("Codex app-server lifecycle", () => {
       report: "finished",
       success: true,
     });
+  });
+
+  test("skips spawning an already cancelled session", async () => {
+    const fake = new FakeCodexTransport();
+    await expect(
+      startCodexTurn(
+        {
+          prompt: "work",
+          parentAgentId: "parent",
+          cwd: "/repo",
+          signal: AbortSignal.abort(new Error("cancelled")),
+        },
+        { createTransport: () => fake.transport() },
+      ),
+    ).rejects.toThrow("cancelled");
+    expect(fake.requests).toHaveLength(0);
+  });
+
+  test.each(["initialize", "thread/start", "turn/start"])(
+    "aborting an unanswered %s immediately kills the transport",
+    async (method) => {
+      const controller = new AbortController();
+      const fake = new FakeCodexTransport();
+      const waiting = pauseReply(fake, method);
+      const lifecycle = new SubagentLifecycle({
+        taskId: "task-1",
+        description: "Work",
+      });
+      let started = false;
+      const result = startCodexTurn(
+        {
+          lifecycle,
+          prompt: "work",
+          parentAgentId: "parent",
+          cwd: "/repo",
+          signal: controller.signal,
+          onStarted: () => {
+            started = true;
+          },
+        },
+        { createTransport: () => fake.transport() },
+      ).catch((error: unknown) => error);
+      await waiting;
+      controller.abort(new Error("launch timed out"));
+      expect(fake.killed).toBe(true);
+      expect(await result).toEqual(controller.signal.reason);
+      expect(lifecycle.outcome).toMatchObject({
+        status: "stopped",
+        error: "launch timed out",
+      });
+      expect(started).toBe(false);
+      expect(fake.requests.at(-1)?.method).toBe(method);
+    },
+  );
+
+  function resume(
+    fake: FakeCodexTransport,
+    signal?: AbortSignal,
+    onStarted?: () => void,
+  ) {
+    return sendCodexMessage(
+      {
+        threadId: "thread-1",
+        prompt: "Continue",
+        parentAgentId: "parent",
+        cwd: "/repo",
+        signal,
+        onStarted,
+      },
+      { createTransport: () => fake.transport() },
+    );
+  }
+
+  test.each(["continue", "cancel"])(
+    "cancelling the first resume lets the second caller %s independently",
+    async (action) => {
+      const fake = new FakeCodexTransport();
+      const waiting = pauseReply(fake, "thread/resume");
+      const first = new AbortController();
+      const second = new AbortController();
+      const cancelled = resume(fake, first.signal);
+      await waiting;
+      const remaining = resume(
+        fake,
+        action === "cancel" ? second.signal : undefined,
+      );
+      first.abort(new Error("first cancelled"));
+      await expect(cancelled).rejects.toBe(first.signal.reason);
+      expect(fake.killed).toBe(false);
+      if (action === "cancel") {
+        second.abort(new Error("second cancelled"));
+        expect(fake.killed).toBe(true);
+        await expect(remaining).rejects.toBe(second.signal.reason);
+      } else {
+        fake.stdout.resume();
+        const receipt = await remaining;
+        expect(receipt.mode).toBe("new_turn");
+        fake.complete();
+        expect((await receipt.completion)?.success).toBe(true);
+      }
+      expect(
+        fake.requests.filter(({ method }) => method === "thread/resume"),
+      ).toHaveLength(1);
+    },
+  );
+
+  test("aborting an unanswered resumed turn/start kills the transport", async () => {
+    const fake = new FakeCodexTransport();
+    const waiting = pauseReply(fake, "turn/start");
+    const controller = new AbortController();
+    const result = resume(fake, controller.signal);
+    await waiting;
+    controller.abort(new Error("resume cancelled"));
+    expect(fake.killed).toBe(true);
+    await expect(result).rejects.toBe(controller.signal.reason);
+  });
+
+  test("a waiting message resumes on a fresh transport after turn/start is cancelled", async () => {
+    const first = new FakeCodexTransport();
+    const replacement = new FakeCodexTransport();
+    const waiting = pauseReply(first, "turn/start");
+    const controller = new AbortController();
+    const cancelled = resume(first, controller.signal);
+    await waiting;
+    const remaining = resume(replacement);
+    await Promise.resolve();
+    expect(replacement.requests).toHaveLength(0);
+
+    controller.abort(new Error("first cancelled"));
+    await expect(cancelled).rejects.toBe(controller.signal.reason);
+    expect(first.killed).toBe(true);
+    const receipt = await remaining;
+    expect(receipt.mode).toBe("new_turn");
+    expect(
+      replacement.requests.find(({ method }) => method === "thread/resume")
+        ?.params,
+    ).toMatchObject({ threadId: "thread-1" });
+    replacement.complete("second done");
+    expect(await receipt.completion).toMatchObject({
+      success: true,
+      report: "second done",
+    });
+  });
+
+  test("cancelling as a resumed turn starts interrupts it once", async () => {
+    const fake = new FakeCodexTransport();
+    const controller = new AbortController();
+    const result = resume(fake, controller.signal, () =>
+      controller.abort(new Error("cancelled after start")),
+    );
+    await expect(result).rejects.toThrow("cancelled after start");
+    expect(fake.killed).toBe(false);
+    expect(
+      fake.requests.filter(({ method }) => method === "turn/interrupt"),
+    ).toHaveLength(1);
+  });
+
+  test("rejects a signed-out account before a pending trace config read", async () => {
+    const fake = new FakeCodexTransport();
+    fake.account = { account: null, requiresOpenaiAuth: true };
+    await expect(
+      startCodexTurn(
+        {
+          prompt: "work",
+          parentAgentId: "parent",
+          cwd: "/repo",
+          traceContext: {
+            parent_agent_id: "parent",
+            parent_conversation_id: "conversation",
+            task_id: "task",
+          },
+        },
+        {
+          env: {},
+          createTransport: () => fake.transport(),
+          createTrace: async () => undefined,
+        },
+      ),
+    ).rejects.toThrow(CODEX_NOT_SIGNED_IN_ERROR);
+    expect(fake.killed).toBe(true);
+    expect(fake.requests.map(({ method }) => method)).not.toContain(
+      "thread/start",
+    );
+  });
+
+  test.each(["proxy", "replacement"])(
+    "aborts traced startup during %s initialization",
+    async (phase) => {
+      const controller = new AbortController();
+      const probe = new FakeCodexTransport();
+      const replacement = new FakeCodexTransport();
+      const ready = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const closed = Promise.withResolvers<void>();
+      let upstream: string | undefined;
+      probe.stdin.on("data", (line: string) => {
+        const { method, id } = JSON.parse(line);
+        if (method === "initialized") probe.stdout.pause();
+        if (method === "config/read") {
+          probe.send({ id, result: { config: {} } });
+          probe.stdout.resume();
+        }
+      });
+      replacement.onInitialize = () => {
+        replacement.stdout.pause();
+        ready.resolve();
+      };
+      const result = startCodexTurn(
+        {
+          prompt: "work",
+          parentAgentId: "parent",
+          cwd: "/repo",
+          signal: controller.signal,
+          traceContext: {
+            parent_agent_id: "parent",
+            parent_conversation_id: "conversation",
+            task_id: "task",
+          },
+        },
+        {
+          env: {},
+          createTransport: ({ configArgs }) =>
+            configArgs?.length ? replacement.transport() : probe.transport(),
+          createTrace: async (_harness, _context, _env, url) => {
+            upstream = url;
+            if (phase === "proxy") {
+              ready.resolve();
+              await release.promise;
+            }
+            return {
+              url: "http://localhost:1234",
+              baseUrl: "https://example.com",
+              setSessionId: () => {},
+              close: async () => closed.resolve(),
+            };
+          },
+        },
+      ).catch((error: unknown) => error);
+      await ready.promise;
+      controller.abort(new Error("launch timed out"));
+      expect(probe.killed).toBe(true);
+      expect(replacement.killed).toBe(phase === "replacement");
+      expect(await result).toEqual(controller.signal.reason);
+      release.resolve();
+      await closed.promise;
+      expect(upstream).toBe("https://chatgpt.com/backend-api/codex");
+      expect(
+        probe.requests.filter(({ method }) => method === "account/read"),
+      ).toHaveLength(1);
+      expect(replacement.requests.map(({ method }) => method)).toEqual(
+        phase === "replacement" ? ["initialize"] : [],
+      );
+    },
+  );
+
+  test("an unanswered thread name cannot block or terminate the turn", async () => {
+    const fake = new FakeCodexTransport();
+    const controller = new AbortController();
+    let started = false;
+    jest.useFakeTimers();
+    try {
+      const handle = await startCodexTurn(
+        {
+          prompt: "work",
+          parentAgentId: "parent",
+          cwd: "/repo",
+          threadName: "work",
+          signal: controller.signal,
+          onStarted: () => {
+            started = true;
+          },
+        },
+        { createTransport: () => fake.transport() },
+      );
+      expect(started).toBe(true);
+      expect(fake.requests.map(({ method }) => method)).toContain(
+        "thread/name/set",
+      );
+      jest.advanceTimersByTime(30_000);
+      expect(fake.killed).toBe(false);
+      fake.complete();
+      expect(await handle.completion).toMatchObject({ success: true });
+      controller.abort();
+      expect(fake.killed).toBe(false);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   test("emits each tool-like item once as a tool call", async () => {

@@ -3,15 +3,17 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import ts from "typescript";
 
+const upstreamLintDirective = /^eslint-(?:disable|enable)\b/u;
 const directive =
-  /^(?:@ts-(?:check|nocheck|expect-error|ignore)\b|biome-ignore(?:-all|-start|-end)?\s|(?:eslint|oxlint)-(?:disable|enable)\b|prettier-ignore\b|(?:istanbul|c8|v8) ignore\b|[#@]\s*source(?:Mapping)?URL=)/u;
+  /^(?:@ts-(?:check|nocheck|expect-error|ignore)\b|biome-ignore(?:-all|-start|-end)?\s|prettier-ignore\b|(?:istanbul|c8|v8) ignore\b|[#@]\s*source(?:Mapping)?URL=)/u;
 
-function isDirective(comment, checkedJs) {
+function isDirective(comment, checkedJs, vendored) {
   const body = comment
     .slice(2, comment.startsWith("/*") ? -2 : undefined)
     .trim();
   return (
     directive.test(body) ||
+    (vendored && upstreamLintDirective.test(body)) ||
     /^\/\/\/\s*<(?:reference|amd-module|amd-dependency)\s/u.test(comment) ||
     /^\/\*\*?\s*(?:@jsx(?:Frag|Runtime|ImportSource)?\s|[@#]__PURE__\s*\*\/)/u.test(
       comment,
@@ -49,7 +51,7 @@ function checkFile(file, source, checkJs) {
       )
         continue;
       const comment = scanner.getTokenText();
-      if (isDirective(comment, checkedJs)) continue;
+      if (isDirective(comment, checkedJs, file.startsWith("vendor/"))) continue;
       if (
         header &&
         /(?:\bcopyright\b|@license\b|SPDX-License-Identifier:)/iu.test(comment)

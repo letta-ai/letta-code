@@ -15,6 +15,7 @@ function parseFileCount(output) {
 const checks = [
   { name: "circular dependencies", script: ["check:cycles", "--no-spinner"] },
   { name: "layer boundaries", script: ["check:boundaries"] },
+  { name: "parent imports", script: ["check:parent-imports"] },
   { name: "exported function style", script: ["check:exported-functions"] },
   { name: "code comments", script: ["check:comments"] },
   { name: "filename casing", script: ["check:filename-casing"] },
@@ -26,6 +27,7 @@ const checks = [
   { name: "test coverage", script: ["check:test-coverage"] },
   { name: "skill frontmatter", script: ["check:skill-frontmatter"] },
   { name: "bundled skill scripts", script: ["check:bundled-skill-scripts"] },
+  { name: "agent guide paths", script: ["check:agent-guide-paths"] },
   { name: "runtime dependency graph", script: ["runtime-graph:verify"] },
   { name: "biome", script: ["lint"] },
   { name: "typescript", script: ["typecheck"] },

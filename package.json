@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.99",
+  "version": "0.34.100",
   "lettaStartupLogProtocol": 1,
   "lettaConfigDirProtocol": 1,
   "description": "Letta Code is a CLI tool for interacting with stateful Letta agents from the terminal.",
@@ -201,6 +201,8 @@
     "check:sync-io": "node scripts/check-sync-io.js && bun test scripts/check-sync-io.test.js",
     "test:shared-listener": "bun test scripts/bench",
     "check:module-ownership": "node scripts/check-module-ownership.js",
+    "check:parent-imports": "node scripts/check-parent-imports.js",
+    "check:agent-guide-paths": "node scripts/check-agent-guide-paths.js",
     "check:test-mock-isolation": "bun run scripts/check-test-mock-isolation.js",
     "check:test-coverage": "node scripts/check-test-coverage.cjs",
     "check:skill-frontmatter": "node scripts/check-skill-frontmatter.js",
@@ -264,7 +266,7 @@
   },
   "lettaLifecycleProtocol": 1,
   "lettaRuntimeGraphProtocol": 1,
-  "lettaRuntimeGraphSha512": "sha512-hY8n3d0KVz63H3FUt495U0Aq6ULJsf9TpR0fap3khM9ptHZjXpfJ8vDVFgsY7xaFwJKun5DbWgPIqhI6SEg8GQ==",
+  "lettaRuntimeGraphSha512": "sha512-6VYPolJ+jdVryqIbkrlRRe0hoepN0ip3ukZw6VJ3wYABVNtD/O5zVde21bNJLC5nUlsIL7w1jLO5G8U6HPKGUw==",
   "patchedDependencies": {
     "@letta-ai/letta-agent-sdk@0.8.91": "patches/@letta-ai%2Fletta-agent-sdk@0.8.91.patch",
     "@earendil-works/pi-coding-agent@1.7.0": "patches/@earendil-works%2Fpi-coding-agent@1.7.0.patch"

@@ -6,7 +6,7 @@ Scripts that call `agent()` or `decide()` spend money on subagents and model cal
 
 Every `agent()` call spawns a full model session and multiplies cost, so do single lookups, small edits, and sequential work inline. Keep spawns proportional to the independent work that genuinely needs separate context, and add no extra solvers, checkers, voters, critics, or auditors that redo or grade the same answer unless the user asks.
 
-Pass `maxCostUsd` when the user gives a spending limit. Reaching it stops the run and the failure reports what was spent; in-flight model steps finish first, and completed results are saved to the journal. Scripts can read `budget.spent`, `budget.limit`, and `budget.remaining` (USD; limit and remaining are null without a budget, and spent and remaining are null once any usage had no cost estimate) to scale back before the limit.
+Pass `maxCostUsd` when the user gives a spending limit. Reaching it rejects new calls with `code: "budget_exceeded"` and fails the run with what was spent, unless the script catches that rejection and returns partial results; in-flight model steps finish first, and completed results are saved to the journal. Scripts can read `budget.spent`, `budget.limit`, and `budget.remaining` (USD; limit and remaining are null without a budget, and spent and remaining are null once any usage had no cost estimate) to scale back before the limit.
 
 Scripts can call tools directly: `await tools.<name>(args)` for this turn's built-in tools and `await tools.mcp__server__tool(args)` for the agent's MCP tools, subject to the user's permission rules. `await listTools()` returns `[{ name, description }]`; `await describeTool(name)` returns `{ name, description, inputSchema }`, or `undefined` for an unknown tool.
 

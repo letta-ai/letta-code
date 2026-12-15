@@ -354,26 +354,17 @@ test.skipIf(process.platform === "win32")(
       agentId: runtime.agent_id,
       conversationId: runtime.conversation_id,
     };
-    const history = Array.from({ length: 12 }, (_, index) => ({
-      id: `parent-message-${index}`,
-      message_type: "user_message",
-      content: `Source-only history ${index} ${"界".repeat(3_900)}`,
-    }));
-    const listMessages = spyOn(
+    const history =
+      '<parent_history>\n{"type":"message","role":"user","text":"Source-only history"}\n</parent_history>';
+    const forkContext = spyOn(
       backend,
-      "listConversationMessages",
-    ).mockResolvedValueOnce({
-      getPaginatedItems: () => history,
-    } as Awaited<ReturnType<typeof backend.listConversationMessages>>);
-    const retrieveConversation = spyOn(
-      backend,
-      "retrieveConversation",
-    ).mockRejectedValueOnce(new Error("No context IDs"));
+      "getConversationForkContext",
+    ).mockResolvedValueOnce(history);
     const launched = await launchRemoteExternalCodingAgent(
       {
         type: "claude-code",
         computer: "test computer",
-        prompt: "initial assignment",
+        prompt: `initial assignment ${"界".repeat(45_000)}`,
         forkContext: true,
         description: "remote fake Claude",
         toolCallId: "launch-call",
@@ -425,11 +416,9 @@ test.skipIf(process.platform === "win32")(
       return records.find((entry) => entry.event === "prompt")?.prompt;
     }, "initial worker prompt");
     expect(initialPrompt).toContain("initial assignment");
-    expect(initialPrompt).toContain(history[0]?.content as string);
+    expect(initialPrompt?.split(history)).toHaveLength(2);
     expect(Buffer.byteLength(initialPrompt)).toBeGreaterThan(128 * 1024);
-    expect(listMessages).toHaveBeenCalledTimes(1);
-    listMessages.mockRestore();
-    retrieveConversation.mockRestore();
+    forkContext.mockRestore();
 
     const steered = await client.sendSubagentMessage({
       runtime,

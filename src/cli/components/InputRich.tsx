@@ -964,7 +964,6 @@ export function Input({
       const growthDelta =
         computedFooterRightColumnWidth - footerRightColumnWidth;
       if (debugFlicker && growthDelta >= FOOTER_WIDTH_STREAMING_DELTA) {
-        // eslint-disable-next-line no-console
         console.error(
           `[debug:flicker:footer-width] defer growth ${footerRightColumnWidth} -> ${computedFooterRightColumnWidth} (delta=${growthDelta})`,
         );
@@ -975,7 +974,6 @@ export function Input({
     const shrinkDelta = footerRightColumnWidth - computedFooterRightColumnWidth;
     if (shrinkDelta < FOOTER_WIDTH_STREAMING_DELTA) {
       if (debugFlicker && shrinkDelta > 0) {
-        // eslint-disable-next-line no-console
         console.error(
           `[debug:flicker:footer-width] ignore minor shrink ${footerRightColumnWidth} -> ${computedFooterRightColumnWidth} (delta=${shrinkDelta})`,
         );
@@ -984,7 +982,6 @@ export function Input({
     }
 
     if (debugFlicker) {
-      // eslint-disable-next-line no-console
       console.error(
         `[debug:flicker:footer-width] shrink ${footerRightColumnWidth} -> ${computedFooterRightColumnWidth} (delta=${shrinkDelta})`,
       );
@@ -1198,7 +1195,6 @@ export function Input({
   useInput((_input, key) => {
     if (!interactionEnabled) return;
     if (process.env.LETTA_DEBUG_KEYS === "1" && key.escape) {
-      // eslint-disable-next-line no-console
       console.error(
         `[debug:InputRich:escape] escape=${key.escape} visible=${visible} onEscapeCancel=${!!onEscapeCancel} streaming=${streaming}`,
       );
@@ -1293,7 +1289,6 @@ export function Input({
     }
 
     if (process.env.LETTA_DEBUG_KEYS === "1" && (key.shift || key.tab)) {
-      // eslint-disable-next-line no-console
       console.error(
         `[debug:InputRich] shift=${key.shift} tab=${key.tab} visible=${visible}`,
       );
