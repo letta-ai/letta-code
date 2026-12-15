@@ -228,7 +228,7 @@ export async function runListenSubcommand(
         "error",
         error instanceof RegistrationError ? error.errorCode : undefined,
       );
-    } else console.error(message);
+    } else reportError(message);
   };
 
   const startupPermissionMode = await applyStartupPermissionMode({});
