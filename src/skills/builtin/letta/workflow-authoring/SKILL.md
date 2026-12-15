@@ -20,11 +20,14 @@ export const meta = { name: 'kebab-name', description: 'One line', phases: [{ ti
 
 - `agent(prompt, opts?)` → final text, or a validated object with `schema`.
   Opts: `label`, `phase`, `schema`, `json`, `model`, `effort`, `allowedTools`,
-  `systemPrompt`, `skills`, `maxToolCalls`, `conversationId`. Default to plain
+  `systemPrompt`, `skills`, `conversationId`. Default to plain
   text (or files written via `Write`) for prose, reports, or synthesis; pass
   `schema` (prefer over `json: true`) only when your JS script needs typed
   fields to branch or filter on. Failures reject with the cause, `callIndex`,
   and `conversationId` when available.
+- `agent(opts)` → a reusable worker: `const w = agent(opts); await w(prompt,
+  turnOpts?)` continues the same conversation each turn (turns on one worker
+  run in order); `w.conversationId` reads its current id.
 - `pipeline(items, stage1, stage2, ...)` → each item moves through the stages
   independently; stages receive `(prevResult, originalItem, index)`. A thrown
   stage skips that item's remaining stages; siblings finish, then it rejects.
@@ -35,6 +38,9 @@ export const meta = { name: 'kebab-name', description: 'One line', phases: [{ ti
   would need approval throws. Built-ins resolve to text; MCP tools resolve to
   `structuredContent`, else text (parsed if JSON), else the raw `content` array.
   Agent, Workflow, AskUserQuestion, and SendAgentMessage are not exposed.
+- `sleep(ms)` pauses the script. When a shell is available, `await sh(command)`
+  (or a tagged template) returns the command's output, with the exit code on a
+  non-zero status.
 - `listTools()` → `[{ name, description }]`; `describeTool(name)` →
   `{ name, description, inputSchema }` or `undefined`.
 - `decide(state, questions, opts?)` → calibrated answers about `state` (not a
@@ -56,7 +62,8 @@ export const meta = { name: 'kebab-name', description: 'One line', phases: [{ ti
 - Workers inherit the invoking session's tools and model unless `allowedTools`
   or `model` is set. An unknown `model` handle rejects the call.
 - `agent()` and `decide()` share one concurrency pool (default 16); extra calls
-  queue. One `parallel()` or `pipeline()` call accepts at most 4096 items.
+  queue; `tools.*()` and `sh()` run outside it. One `parallel()` or
+  `pipeline()` call accepts at most 4096 items.
 - Each run writes its script, args, and `journal.jsonl` (one line per completed
   call with its outcome and conversation id) under
   `${LETTA_CONFIG_DIR:-$HOME/.letta}/workflows/executions/<id>/`. Read the
