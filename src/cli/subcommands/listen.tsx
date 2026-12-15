@@ -217,7 +217,12 @@ export async function runListenSubcommand(
     return 0;
   }
 
-  const reportError = (message: string, error?: unknown): void => {
+  const reportError = (...args: unknown[]): void => {
+    if (lifecycleOutput) lifecycleOutput.emit("error");
+    else console.error(...args);
+  };
+
+  const reportRegistrationError = (message: string, error: unknown): void => {
     if (lifecycleOutput) {
       lifecycleOutput.emit(
         "error",
@@ -436,7 +441,8 @@ export async function runListenSubcommand(
         }
 
         reportError(
-          `OAuth login failed: ${authErr instanceof Error ? authErr.message : String(authErr)}`,
+          "OAuth login failed:",
+          authErr instanceof Error ? authErr.message : String(authErr),
         );
         await flushListenerTelemetryEnd("listener_oauth_failed");
         return 1;
@@ -833,7 +839,7 @@ export async function runListenSubcommand(
               const msg =
                 error instanceof Error ? error.message : String(error);
               sessionLog.log(`Re-registration failed: ${msg}`);
-              reportError(
+              reportRegistrationError(
                 `[${formatTimestamp()}] Re-registration failed: ${msg}`,
                 error,
               );
@@ -973,7 +979,7 @@ export async function runListenSubcommand(
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     sessionLog.log(`FATAL: ${msg}`);
-    reportError(`Failed to start listener: ${msg}`, error);
+    reportRegistrationError(`Failed to start listener: ${msg}`, error);
     await flushRemoteSettingsWrites();
     await releaseManualListenerLock();
     await flushListenerTelemetryEnd("listener_start_failed");
