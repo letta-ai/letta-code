@@ -31,6 +31,10 @@ import {
 } from "./matcher";
 import { isOwnMemoryWrite } from "./memory-write-allowance";
 import { permissionMode } from "./mode";
+import {
+  formatBlockedCommandMessage,
+  matchCommandInput,
+} from "./org-command-policy";
 import { isMemoryDirCommand, isReadOnlyShellCommand } from "./read-only-shell";
 import { sessionPermissions } from "./session";
 import type {
@@ -252,6 +256,15 @@ function checkPermissionForEngine(
         matchAllShellSegments,
       ));
   const trace = createTrace(engine, toolName, canonicalTool, query);
+  if (canonicalTool === "Bash") {
+    const match =
+      matchCommandInput(toolArgs.command) ?? matchCommandInput(toolArgs.cmd);
+    if (match) {
+      const reason = formatBlockedCommandMessage(match);
+      traceEvent(trace, "organization-command-policy", reason);
+      return { result: { decision: "deny", reason }, trace };
+    }
+  }
   const sessionRules = sessionPermissions.getRules();
 
   const workspaceGuardResult = evaluateWorkspaceSandboxGuard(

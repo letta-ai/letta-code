@@ -1,6 +1,9 @@
 import { CodexAppServerClient } from "./codex-app-server-client";
 import { asRecord, readString } from "./codex-app-server-payloads";
-import { spawnCodexTransport } from "./codex-app-server-transport";
+import {
+  type CodexTransportFactory,
+  spawnCodexTransport,
+} from "./codex-app-server-transport";
 import { codexCatalogFallback } from "./codex-catalog-recovery";
 
 export async function readCodexModelCatalog(
@@ -89,14 +92,14 @@ export function assertCodexReasoningEffort(
 export async function listCodexModels(
   cwd: string,
   env: NodeJS.ProcessEnv,
-  spawn = spawnCodexTransport,
+  spawn: CodexTransportFactory = spawnCodexTransport,
 ): Promise<unknown[]> {
   const deadline = AbortSignal.timeout(30_000);
   let fallback: Awaited<ReturnType<typeof codexCatalogFallback>>;
   for (;;) {
     deadline.throwIfAborted();
     let startError: Error | undefined;
-    const transport = spawn(
+    const transport = await spawn(
       {
         cwd,
         env,

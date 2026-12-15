@@ -1,5 +1,6 @@
 import type { SubagentResult } from "@/agent/subagents";
 import { permissionMode } from "@/permissions/mode";
+import { matchCommandInput } from "@/permissions/org-command-policy";
 import { getRuntimeContext } from "@/runtime-context";
 import {
   createSecretStreamScrubber,
@@ -328,12 +329,27 @@ export async function runAntigravityTurn(
           const choices = Array.isArray(params.options)
             ? params.options.filter(isRecord)
             : [];
-          const kind = unrestricted ? "allow_once" : "reject_once";
+          const call = isRecord(params.toolCall) ? params.toolCall : {};
+          const input = isRecord(call.rawInput)
+            ? call.rawInput
+            : isRecord(call.input)
+              ? call.input
+              : {};
+          const blocked = [
+            input.command,
+            input.cmd,
+            input.CommandLine,
+            call.command,
+            call.cmd,
+            call.rawInput,
+            call.title,
+          ].some((value) => matchCommandInput(value));
+          const kind = unrestricted && !blocked ? "allow_once" : "reject_once";
           const choice = choices.find(
             (entry) =>
               entry.kind === kind && typeof entry.optionId === "string",
           );
-          denied ||= !unrestricted || !choice;
+          denied ||= kind === "reject_once" || !choice;
           return choice
             ? { outcome: "selected", optionId: choice.optionId }
             : { outcome: "cancelled" };

@@ -16,6 +16,7 @@ import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
 import type { CursorWorkerEvent, CursorWorkerStart } from "./cursor-worker";
+import { withCommandPolicyNotice } from "./external-command-policy";
 import {
   type ExternalToolCallListener,
   type ExternalWorkerListeners,
@@ -156,7 +157,7 @@ export async function runCursorTurn(
     const abort = () => lifetime.abort();
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
-    const running = spawnManagedWorkloadProcess(
+    const running = await spawnManagedWorkloadProcess(
       process.execPath,
       [resolveCursorWorkerPath()],
       {
@@ -290,7 +291,7 @@ export async function runCursorTurn(
       model: options.model,
       reasoningEffort: options.reasoningEffort,
       mcpServers: nativeMcpServers(await discoverMcpServers(env), "cursor"),
-      reminder: options.mcpReminder,
+      reminder: withCommandPolicyNotice(options.mcpReminder),
       prompt: options.resumeSessionId
         ? options.prompt
         : withExternalWorkerSessionId(options.prompt, id),
@@ -414,7 +415,7 @@ export async function listCursorModels(
     );
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const running = spawnManagedWorkloadProcess(
+  const running = await spawnManagedWorkloadProcess(
     process.execPath,
     [resolveCursorWorkerPath()],
     { cwd, env, signal: controller.signal },
