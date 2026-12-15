@@ -1,9 +1,12 @@
 import { beforeEach, describe, expect, it, mock, spyOn } from "bun:test";
+import { once } from "node:events";
 import {
   RegistrationError,
   registerWithCloud,
   registerWithCloudRetry,
 } from "@/websocket/listen-register";
+import { createListenerSocket } from "./listener/handshake-deadline";
+import { __listenerIdentityTestUtils } from "./listener/identity";
 
 const defaultOpts = {
   serverUrl: "https://api.example.com",
@@ -21,6 +24,79 @@ beforeEach(() => {
 });
 
 describe("registerWithCloud", () => {
+  it.each([
+    { value: " 1.2.3-beta.1+build.42 ", expected: "1.2.3-beta.1+build.42" },
+    { value: "invalid", expected: null },
+    { value: undefined, expected: null },
+  ])(
+    "uses the same client app version for registration and upgrade ($value)",
+    async ({ value, expected }) => {
+      const original = process.env.LETTA_CLIENT_APP_VERSION;
+      const versions: (string | null)[] = [];
+      let body: unknown;
+      const server = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        async fetch(request, server) {
+          versions.push(request.headers.get("X-Letta-Client-App-Version"));
+          if (server.upgrade(request)) return;
+          body = await request.json();
+          return Response.json({
+            connectionId: "conn-1",
+            wsUrl: `ws://127.0.0.1:${server.port}`,
+          });
+        },
+        websocket: { message() {} },
+      });
+      __listenerIdentityTestUtils.resetCachedSpawnerIdentity();
+      if (value === undefined) delete process.env.LETTA_CLIENT_APP_VERSION;
+      else process.env.LETTA_CLIENT_APP_VERSION = value;
+      try {
+        const { wsUrl } = await registerWithCloud({
+          ...defaultOpts,
+          serverUrl: server.url.origin,
+        });
+        expect(process.env.LETTA_CLIENT_APP_VERSION).toBeUndefined();
+        if (expected)
+          expect(body).toHaveProperty("metadata.clientAppVersion", expected);
+        else expect(body).not.toHaveProperty("metadata.clientAppVersion");
+        const socket = createListenerSocket(new URL(wsUrl), defaultOpts.apiKey);
+        await once(socket, "open");
+        socket.close();
+        expect(versions).toEqual([expected, expected]);
+      } finally {
+        server.stop(true);
+        __listenerIdentityTestUtils.resetCachedSpawnerIdentity();
+        if (original === undefined) delete process.env.LETTA_CLIENT_APP_VERSION;
+        else process.env.LETTA_CLIENT_APP_VERSION = original;
+      }
+    },
+  );
+
+  it("preserves an update requirement without retrying registration", async () => {
+    mockFetch.mockResolvedValueOnce(
+      Response.json(
+        {
+          message: "Please update",
+          errorCode: "CLIENT_UPDATE_REQUIRED",
+        },
+        { status: 403 },
+      ),
+    );
+    await expect(
+      registerWithCloudRetry(defaultOpts, {
+        fetchImpl: mockFetch as unknown as typeof fetch,
+        sleep: async () => {
+          throw new Error("Unexpected retry");
+        },
+      }),
+    ).rejects.toMatchObject({
+      statusCode: 403,
+      errorCode: "CLIENT_UPDATE_REQUIRED",
+      message: expect.stringContaining("CLIENT_UPDATE_REQUIRED"),
+    });
+  });
+
   it.each([
     { phase: "fetch", attemptTimeoutMs: undefined },
     { phase: "json", attemptTimeoutMs: 4_000 },
