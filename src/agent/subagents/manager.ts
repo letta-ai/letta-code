@@ -299,6 +299,7 @@ async function executeSubagent(
 
     const ephemeral = shouldRunSubagentEphemerally({
       backendMode,
+      subagentType: type,
       existingAgentId,
       existingConversationId,
       environment,
