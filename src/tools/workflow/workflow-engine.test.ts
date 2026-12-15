@@ -101,10 +101,12 @@ describe("executeWorkflow", () => {
           script: `${META}
 const workers = [agent('cap'), agent('sibling', { schema: { type: 'object' } }), agent('tool')]
 await args.trip
-const outcomes = await Promise.allSettled([agent('late'), decide({}, {})])
+const outcomes = await Promise.allSettled([agent('late'), decide({}, {}), tools.Read()])
 log(...outcomes.map(outcome => outcome.reason?.code))
-await Promise.allSettled(workers)`,
+await Promise.all(workers)`,
           args: { trip: trip.promise },
+          builtinToolNames: ["Read"],
+          callTool: async () => ({ content: [] }),
           journalPath,
           ...(runWide ? { signal: controller.signal } : { maxCostUsd: 0.3 }),
           onProgress(event) {
@@ -123,7 +125,8 @@ await Promise.allSettled(workers)`,
             }
             if (
               event.kind === "log" &&
-              event.message === "budget_exceeded budget_exceeded"
+              event.message ===
+                "budget_exceeded budget_exceeded budget_exceeded"
             )
               observed.resolve();
           },
@@ -171,6 +174,25 @@ await Promise.allSettled(workers)`,
       }
     },
   );
+
+  test("pipeline validates all stages before starting any work", async () => {
+    const run = await executeWorkflow(echoSpawner(), {
+      script: `${META}
+const stage = x => agent(x)
+const attempts = await Promise.allSettled([
+  pipeline(["a"], [stage, stage]),
+  pipeline(["b"], stage, null),
+  pipeline([], false),
+])
+return attempts.map(({reason}) => [reason?.name, reason?.message])`,
+    });
+    expect(run.agentsSpawned).toBe(0);
+    expect(run.result).toEqual([
+      ["TypeError", expect.stringContaining("pipeline(items, stage1, stage2)")],
+      ["TypeError", expect.stringContaining("stage 2")],
+      ["TypeError", expect.stringContaining("stage 1")],
+    ]);
+  });
 
   test("pipeline has no barrier between stages", async () => {
     const order: string[] = [];
@@ -253,6 +275,57 @@ return { done: done.length, capped }`,
       done: 6,
       capped: "Lifetime agent cap of 6 reached.",
     });
+  });
+
+  test.each(["Bash", "exec_command"])(
+    "tools and sh can release a busy worker through %s within the tool cap",
+    async (shell) => {
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const run = await executeWorkflow(
+        async () => {
+          started.resolve();
+          await release.promise;
+          return { failed: false, value: "done" };
+        },
+        {
+          script: `${META}
+const worker = agent("wait")
+await args.started
+const command = await tools.Read()
+const result = await sh(command)
+const capped = await tools.Read().catch(e => e.message)
+return [await worker, result, capped]`,
+          args: { started: started.promise },
+          maxConcurrent: 1,
+          maxTotalToolCalls: 2,
+          builtinToolNames: ["Read", shell],
+          async callTool(name, args) {
+            if (name === shell) release.resolve();
+            const text =
+              name === "Read"
+                ? "release"
+                : args[shell === "Bash" ? "command" : "cmd"];
+            return { content: [{ type: "text", text }] };
+          },
+        },
+      );
+      expect(run.result).toEqual([
+        "done",
+        "release",
+        "Lifetime tool call cap of 2 reached.",
+      ]);
+    },
+  );
+
+  test("a workflow without shell access cancels outstanding sleeps on exit", async () => {
+    const run = await executeWorkflow(echoSpawner(), {
+      script: `${META}
+if (typeof sh !== "undefined") throw new Error("unexpected shell access")
+return { pending: sleep(60_000).catch(error => error.name) }`,
+    });
+    const result = run.result as { pending: Promise<string> };
+    expect(await result.pending).toBe("AbortError");
   });
 
   test("caps decisions independently without calling the provider", async () => {

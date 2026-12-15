@@ -80,7 +80,11 @@ test("opt-out never resolves credentials or starts an upload", async () => {
 test("splits batches when the encoded upload would exceed 8 MiB", async () => {
   const previous = process.env.LETTA_CODE_TELEM;
   process.env.LETTA_CODE_TELEM = "1";
-  const payload = JSON.stringify({ text: '"'.repeat(700000) });
+  const text = '"'.repeat(700000);
+  const payload = JSON.stringify({
+    text,
+    note: "within thinking vault-value-from-arbitrary-name env-value-123",
+  });
   const upstream = createServer(async (req, res) => {
     for await (const _chunk of req) {
     }
@@ -93,8 +97,8 @@ test("splits batches when the encoded upload would exceed 8 MiB", async () => {
   const batches: ExternalTraceRow[][] = [];
   const trace = await createTraceSession(
     "codex",
-    context,
-    {},
+    { ...context, secretValues: ["hi", ...context.secretValues] },
+    { SHORT_TOKEN: "in", LONG_API_KEY: "env-value-123" },
     `http://127.0.0.1:${address.port}`,
     "session-test",
     {
@@ -129,8 +133,12 @@ test("splits batches when the encoded upload would exceed 8 MiB", async () => {
       );
       const row = rows[0];
       expect(row?.capture_status).toBe("complete");
-      expect(row?.request_json.length).toBe(payload.length);
-      expect(row?.response_json.length).toBe(payload.length);
+      const expected = {
+        text,
+        note: "within thinking [REDACTED] [REDACTED]",
+      };
+      expect(JSON.parse(row?.request_json ?? "")).toEqual(expected);
+      expect(JSON.parse(row?.response_json ?? "")).toEqual(expected);
       expect(Buffer.byteLength(row?.request_json ?? "")).toBeLessThanOrEqual(
         payloadLimit,
       );
@@ -340,3 +348,85 @@ test("uploads a Gemini delta referencing a base before an auxiliary row", async 
     upstream.close();
   }
 });
+
+test.each([
+  [401, 0],
+  [403, 0],
+  [400, 2],
+  [413, 2],
+  [422, 2],
+  [408, 12],
+  [429, 12],
+  [503, 12],
+  ["network", 12],
+] as const)(
+  "after %p, uploads %i rows and forwards all 12 model calls",
+  async (failure, expectedRows) => {
+    const previous = process.env.LETTA_CODE_TELEM;
+    process.env.LETTA_CODE_TELEM = "1";
+    const upstream = createServer(async (req, res) => {
+      for await (const _chunk of req) {
+      }
+      res.end("{}");
+    }).listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    const address = upstream.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing address");
+    const firstUpload = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<void>();
+    const received: ExternalTraceRow[] = [];
+    let attempts = 0;
+    let warnings = 0;
+    const trace = await createTraceSession(
+      "claude_code",
+      context,
+      {},
+      `http://127.0.0.1:${address.port}`,
+      "session-test",
+      {
+        getConfig: async () => ({
+          baseUrl: "https://api.letta.com",
+          apiKey: "upload-credential",
+        }),
+        upload: async (rows) => {
+          if (++attempts === 1) return firstUpload.promise;
+          received.push(...rows);
+          settled.resolve();
+        },
+        warn: () => {
+          warnings++;
+          settled.resolve();
+        },
+      },
+    );
+    try {
+      if (!trace) throw new Error("Missing trace session");
+      const send = async () => {
+        const response = await fetch(`${trace.url}/messages`, {
+          method: "POST",
+          body: "{}",
+        });
+        expect(await response.text()).toBe("{}");
+      };
+      for (let i = 0; i < 11; i++) await send();
+      expect(attempts).toBe(1);
+      firstUpload.reject(
+        failure === "network"
+          ? new TypeError("fetch failed")
+          : new ApiRequestError("Rejected", failure, ""),
+      );
+      await settled.promise;
+      await send();
+      await trace.close();
+      expect(received).toHaveLength(expectedRows);
+      expect(warnings).toBe(expectedRows === 12 ? 0 : 1);
+    } finally {
+      firstUpload.resolve();
+      await trace?.close();
+      if (previous === undefined) delete process.env.LETTA_CODE_TELEM;
+      else process.env.LETTA_CODE_TELEM = previous;
+      upstream.close();
+    }
+  },
+);

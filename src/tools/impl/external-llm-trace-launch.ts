@@ -41,15 +41,18 @@ export async function traceAntigravityLaunch(
   sessionId?: string,
   createTrace: typeof createTraceSession = createTraceSession,
 ) {
-  if (!env.GEMINI_API_KEY) return undefined;
+  const key = env.GEMINI_API_KEY ? "GOOGLE_GEMINI_BASE_URL" : "CLOUD_CODE_URL";
   const trace = await createTrace(
     "antigravity",
     context,
     env,
-    env.GOOGLE_GEMINI_BASE_URL ?? "https://generativelanguage.googleapis.com",
+    env[key] ??
+      (env.GEMINI_API_KEY
+        ? "https://generativelanguage.googleapis.com"
+        : "https://daily-cloudcode-pa.googleapis.com"),
     sessionId ?? randomUUID(),
   );
-  if (trace) env.GOOGLE_GEMINI_BASE_URL = trace.url;
+  if (trace) env[key] = trace.url;
   return trace;
 }
 

@@ -65,7 +65,7 @@ export interface ScriptToolBindings {
 export interface ToolHooksConfig {
   bindings: () => ScriptToolBindings;
   signal: () => AbortSignal;
-  semaphore: Semaphore;
+  semaphore?: Semaphore;
   maxTotalToolCalls: number;
   track: <T>(pending: Promise<T>) => Promise<T>;
   journalPath?: string;
@@ -132,7 +132,7 @@ export function createToolHooks(config: ToolHooksConfig): ToolHooks {
       );
     }
     toolCallCounter++;
-    await config.semaphore.acquire();
+    if (config.semaphore) await config.semaphore.acquire();
     const startedAt = Date.now();
     const journal = (isError: boolean, error?: string) => {
       if (!config.journalPath) return;
@@ -152,7 +152,7 @@ export function createToolHooks(config: ToolHooksConfig): ToolHooks {
       journal(true, error instanceof Error ? error.message : String(error));
       throw error;
     } finally {
-      config.semaphore.release();
+      config.semaphore?.release();
     }
     if (result.isError) {
       const message = mcpErrorText(result);
@@ -233,8 +233,17 @@ export async function pipeline(
       `pipeline() accepts at most ${MAX_ITEMS_PER_HELPER} items, got ${items.length}.`,
     );
   }
-  type StageFn = (prev: unknown, item: unknown, index: number) => unknown;
-  const stageFns = stages.filter((s): s is StageFn => typeof s === "function");
+  const stageFns = stages.map((stage, index) => {
+    if (typeof stage !== "function") {
+      const hint = Array.isArray(stage)
+        ? " Pass stages separately as pipeline(items, stage1, stage2)."
+        : "";
+      throw new TypeError(
+        `pipeline() stage ${index + 1} must be a function.${hint}`,
+      );
+    }
+    return stage;
+  });
   return collectResults(
     items.map(async (item, index) => {
       let value: unknown = item;

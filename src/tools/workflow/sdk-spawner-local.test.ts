@@ -6,6 +6,7 @@ import type {
   SdkStreamMessage,
   SubagentRequest,
 } from "./types";
+import { executeWorkflow } from "./workflow-engine";
 
 const CONFIG: SdkSpawnerConfig = {
   parentAgentId: "agent-local-parent",
@@ -44,6 +45,50 @@ function fakeClient(messages: SdkStreamMessage[]): SdkClient {
 }
 
 describe("createSdkSpawner local continuation", () => {
+  test.each([true, false])(
+    "a handle serializes turns with per-turn options (first turn fails=%s)",
+    async (failFirst) => {
+      const spawner = createSdkSpawner(
+        {
+          query({ prompt, options }) {
+            const id = String(options.conversationId ?? `conv-${prompt}`);
+            return completedQuery(
+              [
+                {
+                  type: "result",
+                  success: true,
+                  result:
+                    failFirst && prompt === "first" ? "invalid json" : "42",
+                },
+              ],
+              id,
+            );
+          },
+        },
+        CONFIG,
+      );
+      const run = await executeWorkflow(spawner, {
+        script: `export const meta = { name: "resume", description: "Resume a worker" }
+const worker = agent({ systemPrompt: "Analyze data", json: true })
+const initial = worker.conversationId
+const results = await Promise.all([
+  worker("first").catch(e => e.conversationId),
+  worker("second", { json: false }),
+  worker("third"),
+])
+const writable = Reflect.set(worker, "conversationId", "conv-other")
+return [initial, results, writable, worker.conversationId]`,
+      });
+      expect(run.agentsSpawned).toBe(3);
+      expect(run.result).toEqual([
+        undefined,
+        [failFirst ? "conv-first" : 42, "42", 42],
+        false,
+        "conv-first",
+      ]);
+    },
+  );
+
   test("fails closed without observed local completion", async () => {
     const spawner = createSdkSpawner(fakeClient([]), CONFIG);
     await expect(

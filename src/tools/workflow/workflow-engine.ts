@@ -19,6 +19,7 @@ import {
   Semaphore,
 } from "./script-hooks.ts";
 import type {
+  AgentCallOptions,
   RunWorkflowOptions,
   SubagentSpawner,
   WorkflowExecutionResult,
@@ -80,7 +81,10 @@ async function executeScript(
   const workerSignal = workerController.signal;
   const signal = AbortSignal.any([workerSignal, budgetController.signal]);
   const maxCostUsd = options.maxCostUsd;
+  const abortRun = Promise.withResolvers<never>();
+  void abortRun.promise.catch(() => {});
   let budgetError: Error | undefined;
+  let budgetRejectionDelivered = false;
   let workflowBudgetReached = false;
   const abortError = () => budgetError ?? new Error("Workflow aborted.");
   let settled = false;
@@ -109,6 +113,7 @@ async function executeScript(
     if (budgetError) return;
     budgetError = Object.assign(new Error(message), { code });
     budgetController.abort(budgetError);
+    if (!spawner || code !== "budget_exceeded") abortRun.reject(budgetError);
   }
 
   function chargeCost(deltaUsd: number): void {
@@ -173,15 +178,47 @@ async function executeScript(
     },
   });
 
-  function trackCall<T>(pending: Promise<T>): Promise<T> {
-    void pending.catch(() => {});
-    inFlight.add(pending);
-    void pending.finally(() => inFlight.delete(pending)).catch(() => {});
-    return pending;
+  class WorkflowCall<T> extends Promise<T> {
+    // biome-ignore lint/suspicious/noThenProperty: Only script rejection handlers count as observing a budget stop.
+    override then<R = T, E = never>(
+      fulfilled?: ((value: T) => R | PromiseLike<R>) | null,
+      rejected?: ((reason: unknown) => E | PromiseLike<E>) | null,
+    ): Promise<R | E> {
+      if (typeof rejected !== "function") return super.then(fulfilled);
+      return super.then(fulfilled, (error) => {
+        if (budgetError && error === budgetError)
+          budgetRejectionDelivered = true;
+        return rejected(error);
+      });
+    }
   }
 
-  function agent(prompt: unknown, callOptions?: unknown): Promise<unknown> {
-    return trackCall(callAgent(prompt, callOptions));
+  function trackCall<T>(pending: Promise<T>): Promise<T> {
+    inFlight.add(pending);
+    void pending.finally(() => inFlight.delete(pending)).catch(() => {});
+    if (!spawner) return pending;
+    const call = new WorkflowCall<T>((resolve, reject) => {
+      void pending.then(resolve, reject);
+    });
+    void Promise.prototype.then.call(call, undefined, () => {});
+    return call;
+  }
+
+  function agent(prompt: unknown, callOptions?: unknown) {
+    if (!isRecord(prompt) || callOptions !== undefined) {
+      return trackCall(callAgent(prompt, callOptions));
+    }
+
+    const defaults: AgentCallOptions = { ...prompt };
+    let previous: Promise<unknown> | undefined;
+    function turn(turnPrompt: string, turnOptions?: AgentCallOptions) {
+      const run = () => callAgent(turnPrompt, turnOptions, defaults);
+      previous = previous ? previous.then(run, run) : run();
+      return trackCall(previous);
+    }
+    return Object.defineProperty(turn, "conversationId", {
+      get: () => defaults.conversationId,
+    });
   }
 
   function decide(
@@ -195,7 +232,6 @@ async function executeScript(
   const toolHooks = createToolHooks({
     bindings: () => options,
     signal: () => signal,
-    semaphore,
     maxTotalToolCalls,
     track: trackCall,
     journalPath: options.journalPath,
@@ -248,7 +284,7 @@ async function executeScript(
     await semaphore.acquire();
     try {
       if (signal.aborted) throw abortError();
-      return await submitWorkflowDecision(
+      const decision = await submitWorkflowDecision(
         {
           ...(callOptions as Record<string, unknown> | undefined),
           state,
@@ -271,6 +307,10 @@ async function executeScript(
           }
         },
       );
+      if (signal.aborted) throw abortError();
+      return decision;
+    } catch (error) {
+      throw budgetError ?? error;
     } finally {
       semaphore.release();
     }
@@ -279,6 +319,7 @@ async function executeScript(
   async function callAgent(
     prompt: unknown,
     callOptions?: unknown,
+    defaults?: AgentCallOptions,
   ): Promise<unknown> {
     if (signal.aborted) throw abortError();
     if (typeof prompt !== "string" || !prompt.trim()) {
@@ -287,7 +328,12 @@ async function executeScript(
     if (callCounter >= maxTotalAgents) {
       throw new Error(`Lifetime agent cap of ${maxTotalAgents} reached.`);
     }
-    const opts = validateAgentOptions(callOptions);
+    if (callOptions !== undefined && !isRecord(callOptions)) {
+      throw new Error("agent() options must be an object.");
+    }
+    const mergedOptions: AgentCallOptions = { ...defaults, ...callOptions };
+    delete mergedOptions.maxToolCalls;
+    const opts = validateAgentOptions(mergedOptions);
     const callIndex = callCounter++;
     const label = opts.label ?? defaultLabel(prompt);
     const phase = opts.phase ?? currentPhase;
@@ -328,6 +374,10 @@ async function executeScript(
           },
         },
       );
+      if (defaults && outcome.conversationId) {
+        defaults.conversationId = outcome.conversationId;
+        delete defaults.systemPrompt;
+      }
       totalTokens += outcome.totalTokens ?? 0;
       meterCost(outcome.costUsd);
       if (options.journalPath) {
@@ -386,15 +436,11 @@ async function executeScript(
     listTools: toolHooks.listTools,
     describeTool: toolHooks.describeTool,
     decide,
-    ...(spawner
-      ? { agent, parallel, pipeline, phase, log, budget }
-      : {
-          ...(builtinToolNames.has("Bash") ||
-          builtinToolNames.has("exec_command")
-            ? { sh }
-            : {}),
-          sleep,
-        }),
+    sleep,
+    ...(builtinToolNames.has("Bash") || builtinToolNames.has("exec_command")
+      ? { sh }
+      : {}),
+    ...(spawner ? { agent, parallel, pipeline, phase, log, budget } : {}),
     args: options.args,
     console: { log, warn: log, error: log, info: log },
     process: Object.freeze({ env: Object.freeze({ ...options.env }) }),
@@ -423,6 +469,7 @@ async function executeScript(
       );
     } else {
       workerController.abort(reason);
+      abortRun.reject(new Error("Workflow aborted."));
     }
   };
   if (options.signal?.aborted) abortFromCaller();
@@ -440,21 +487,15 @@ async function executeScript(
     throw error;
   }
 
-  const abortRun = new Promise<never>((_resolve, reject) => {
-    if (signal.aborted) reject(abortError());
-    signal.addEventListener("abort", () => reject(abortError()), {
-      once: true,
-    });
-  });
-  void abortRun.catch(() => {});
   const drain = async () => {
     while (inFlight.size > 0) await Promise.allSettled([...inFlight]);
   };
   const runCost = () => (costUnavailable ? null : totalCostUsd);
   try {
-    const result = await Promise.race([pending, abortRun]);
+    const result = await Promise.race([pending, abortRun.promise]);
+    const recovered = budgetRejectionDelivered;
     await drain();
-    if (budgetError) throw budgetError;
+    if (budgetError && !recovered) throw budgetError;
     return {
       meta,
       result,

@@ -31,7 +31,7 @@ export function buildTaskResultHeader(
     SubagentResult,
     "agentId" | "conversationId" | "runtimeSessionId"
   >,
-  status?: "success" | "error",
+  status?: "success" | "error" | "partial",
 ): string {
   return [
     `subagent_type=${subagentType}`,

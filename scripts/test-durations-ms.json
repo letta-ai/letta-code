@@ -40,7 +40,6 @@
   "src/agent/send-message-stream-secret-scrub.test.ts": 11,
   "src/agent/subagents/lifecycle.test.ts": 167,
   "src/agent/subagents/listener-subagent-launch.test.ts": 15,
-  "src/agent/subagents/parent-transcript.test.ts": 5,
   "src/agent/subagents/remote-turn-wait.test.ts": 11,
   "src/agent/subagents/sandbox.test.ts": 75,
   "src/agent/subagents/subagent-depth.test.ts": 3,

@@ -1,16 +1,9 @@
 #!/usr/bin/env sh
 
-STAGED_TS=$(git diff --cached --name-only | grep -E '\.(ts|tsx)$' || true)
-if [ -n "$STAGED_TS" ]; then
-  VIOLATIONS=$(echo "$STAGED_TS" | xargs grep -lE '^(import|export).*from "\.\.' 2>/dev/null | xargs grep -E '^(import|export).*from "\.\.' 2>/dev/null | grep -v 'package\.json' || true)
-  if [ -n "$VIOLATIONS" ]; then
-    echo ""
-    echo "❌ Relative parent imports found — use @/ instead of ../:"
-    echo "$VIOLATIONS"
-    echo ""
-    echo "Fix: change 'from \"../foo\"' to 'from \"@/foo\"'"
-    exit 1
-  fi
+if ! node scripts/check-parent-imports.js 2>/dev/null; then
+  echo ""
+  echo "❌ Relative parent imports found — run 'bun run check:parent-imports' for details."
+  exit 1
 fi
 
 if ! bun run check:cycles --no-spinner 2>/dev/null; then

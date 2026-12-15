@@ -216,6 +216,7 @@ export class SubagentLifecycle {
 
   settle(result: {
     success: boolean;
+    partial?: boolean;
     report: string;
     error?: string;
     errorCode?: string;
@@ -224,6 +225,10 @@ export class SubagentLifecycle {
   }): SubagentOutcome {
     if (this.outcome) return this.outcome;
     if (!this.hasTurns) this.recordTurn(result.report);
+    if (result.partial) {
+      this.note =
+        "[Partial result. Maximum turns reached. Resume with SendAgentMessage using the conversation ID.]";
+    }
     return this.finish({
       status: result.timedOut
         ? "timed_out"

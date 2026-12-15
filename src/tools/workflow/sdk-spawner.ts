@@ -73,7 +73,7 @@ async function retrieveWorkerConversation(
 }
 
 const STOP_SETTLE_TIMEOUT_MS = 15_000;
-export const DEFAULT_MAX_SUBAGENT_TOOL_CALLS = 1000;
+const DEFAULT_MAX_SUBAGENT_TOOL_CALLS = 1000;
 export const STOP_DRAIN_MS = 5_000;
 export const MAX_IDENTICAL_TOOL_CALLS = 3;
 

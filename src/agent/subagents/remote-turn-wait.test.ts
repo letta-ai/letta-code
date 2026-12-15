@@ -15,6 +15,7 @@ import type {
 import * as enqueueApi from "@/backend/api/conversation-enqueue";
 import { backgroundTasks } from "@/tools/impl/process_manager";
 import { registerLocalSubagentStop } from "@/tools/impl/subagent-stop-bridge";
+import { spawnBackgroundSubagentTask } from "@/tools/impl/task";
 import { task_stop } from "@/tools/impl/task-stop";
 import {
   clearPendingMessages,
@@ -512,5 +513,54 @@ test("remote turn wait timeout stops the listener conversation", async () => {
     unregister();
     dequeueSpy.mockRestore();
     backgroundTasks.delete(SUBAGENT);
+  }
+});
+
+test("a listener max_steps result reaches the parent once with a resumable partial report", async () => {
+  const queued: QueuedMessage[] = [];
+  const task = spawnBackgroundSubagentTask({
+    subagentType: "general-purpose",
+    description: "Check build",
+    prompt: "Check build",
+    publishResult: true,
+    deps: {
+      addToMessageQueueImpl: (message) => queued.push(message),
+      copyGitHubPullRequestTagsImpl: async () => undefined,
+      spawnSubagentImpl: async (_type, _prompt, _model, id, signal) =>
+        collectRemoteTurnResult(
+          {
+            status: "queued",
+            agent_id: "agent-child",
+            conversation_id: "conv-child",
+            super_run_id: "sr-1",
+            client_message_id: "msg-child",
+            workflow_id: "workflow-child",
+          },
+          { displayedToolCalls: new Set() } as ExecutionState,
+          id,
+          signal,
+          {
+            exact: async () => superRun(["run-1"], true),
+            run: async (id) =>
+              ({ id, status: "completed", stop_reason: "max_steps" }) as Run,
+            listMessages: async (id) => [say(id, 1, "Build started.")],
+          },
+        ),
+    },
+  });
+  try {
+    await backgroundTasks.get(task.taskId)?.completion;
+    expect(queued).toHaveLength(1);
+    const text = queued[0]?.text;
+    expect(text).toContain("subagent_status=partial");
+    expect(text).toContain("agent_id=agent-child conversation_id=conv-child");
+    expect(text?.match(/Build started\./g)).toHaveLength(1);
+    expect(text).toContain("SendAgentMessage");
+    expect(
+      getSubagents().find((agent) => agent.id === task.subagentId)?.result,
+    ).toContain("Partial result");
+  } finally {
+    backgroundTasks.delete(task.taskId);
+    clearSubagentsByIds([task.subagentId]);
   }
 });

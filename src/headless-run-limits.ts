@@ -4,7 +4,11 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { DrainStreamHook } from "@/cli/helpers/stream";
 import { getScopedMemoryFilesystemRoot } from "./agent/memory-filesystem";
-import type { Buffers } from "./cli/helpers/accumulator";
+import {
+  type Buffers,
+  findLastAssistantText,
+  toLines,
+} from "./cli/helpers/accumulator";
 import { writeWireMessageAsync } from "./stream-json-writer";
 import type { ErrorMessage } from "./types/protocol";
 import { priceUsageEvent } from "./usage/cost";
@@ -32,6 +36,9 @@ export function createHeadlessRunLimits(options: RunLimitOptions) {
         type: "error",
         message,
         stop_reason: "max_steps",
+        ...(id === "max-turns" && {
+          partial_result: findLastAssistantText(toLines(buffers)) ?? "",
+        }),
         session_id: options.sessionId,
         uuid: `error-${id}-${randomUUID()}`,
       };

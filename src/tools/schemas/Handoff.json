@@ -14,7 +14,7 @@
     },
     "prompt": {
       "type": "string",
-      "description": "Specify the task to complete. Provide context from your memory, and specify any required paths, links, and IDs to read."
+      "description": "When forking, the worker already has this conversation: omit to use the title as the task, or give only the ask and anything it cannot see, such as context from your memory. Required when fork_context is false: give the full task with any required paths, links, and IDs to read."
     },
     "harness": {
       "type": "string",
@@ -94,7 +94,7 @@
       "additionalProperties": false
     }
   },
-  "required": ["description", "prompt", "harness"],
+  "required": ["description", "harness"],
   "additionalProperties": false,
   "$schema": "http://json-schema.org/draft-07/schema#"
 }

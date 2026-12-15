@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { resolveModel } from "@/agent/model-catalog";
 import { buildModelSettings } from "@/agent/modify";
 import { setupRuntimeModelCatalogFixture } from "@/test-utils/runtime-model-catalog";
@@ -13,6 +13,7 @@ import type {
   SdkStreamMessage,
   SubagentRequest,
 } from "./types.ts";
+import { executeWorkflow } from "./workflow-engine.ts";
 
 const CONFIG: SdkSpawnerConfig = {
   parentAgentId: "agent-parent",
@@ -452,7 +453,7 @@ describe("createSdkSpawner", () => {
     expect(stopped.totalTokens).toBe(700);
   });
 
-  test("streaming workers finish or stop at the interrupted step", async () => {
+  test("workers stream without a deadline and stop on abort", async () => {
     const controller = new AbortController();
     const spawn = createSdkSpawner(
       {
@@ -460,26 +461,32 @@ describe("createSdkSpawner", () => {
           let interrupted = false;
           return {
             ...completedQuery([]),
-            async *[Symbol.asyncIterator]() {
-              for (let step = 0; step < 11; step++) {
-                yield usage(100);
-                if (interrupted) return;
-              }
-              yield { type: "result", success: true, result: "finished" };
-            },
             async interrupt() {
               interrupted = true;
+            },
+            async *[Symbol.asyncIterator]() {
+              yield usage(100);
+              if (interrupted) return;
+              yield usage(200);
+              yield { type: "result", success: true, result: "finished" };
             },
           };
         },
       },
       CONFIG,
     );
-    expect(await spawn(request(), controller.signal)).toMatchObject({
-      failed: false,
-      value: "finished",
-      totalTokens: 1_100,
-    });
+    const timer = spyOn(globalThis, "setTimeout");
+    try {
+      expect(await spawn(request(), controller.signal)).toMatchObject({
+        failed: false,
+        value: "finished",
+        totalTokens: 300,
+      });
+      expect(timer).not.toHaveBeenCalled();
+    } finally {
+      timer.mockRestore();
+    }
+
     const aborted = await spawn(request(), controller.signal, {
       onUsage: () => controller.abort(),
     });
@@ -532,19 +539,33 @@ describe("createSdkSpawner", () => {
     expect(outcome.error).toContain("identical Bash call 3 times");
   });
 
-  test("counts streamed fragments as one call for the tool-call budget", async () => {
-    const messages: SdkStreamMessage[] = [];
-    for (let i = 0; i < 30; i++) {
-      const id = `call_${i}`;
-      messages.push(...streamedToolCall(id, "Bash", bashArgs(4400 + i)));
-      messages.push({ type: "tool_result", toolCallId: id });
+  test("counts distinct streamed calls against the internal worker cap", async () => {
+    const messages = streamedToolCall("first", "Bash", bashArgs(4400));
+    for (let i = 1; i < 1000; i++) {
+      messages.push({
+        type: "tool_call",
+        toolCallId: String(i),
+        toolName: "Read",
+      });
     }
-    messages.push({ type: "result", success: true, result: "done" });
+    const spawner = createSdkSpawner(
+      fakeClient([
+        ...messages,
+        { type: "result", success: true, result: "done" },
+      ]),
+      CONFIG,
+    );
+    const run = await executeWorkflow(spawner, {
+      script: `export const meta = { name: "cap", description: "Check worker cap" }
+return await agent("inspect", { maxToolCalls: 1 })`,
+    });
+    expect(run.result).toBe("done");
 
-    const outcome = await createSdkSpawner(fakeClient(messages), CONFIG)(
+    messages.push({ type: "tool_call", toolCallId: "extra", toolName: "Read" });
+    const stopped = await createSdkSpawner(fakeClient(messages), CONFIG)(
       request(),
       new AbortController().signal,
     );
-    expect(outcome).toMatchObject({ value: "done", failed: false });
+    expect(stopped.error).toContain("exceeded 1000 tool calls");
   });
 });
