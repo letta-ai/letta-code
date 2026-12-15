@@ -20,7 +20,6 @@ export interface AgentCallOptions {
   allowedTools?: string[];
   systemPrompt?: string;
   skills?: string[];
-  maxToolCalls?: number;
 }
 
 export interface SubagentRequest {

@@ -112,6 +112,30 @@ describe("Workflow tool cost budget", () => {
     );
   });
 
+  test.each([true, false])(
+    "returns partial work and final usage after a caught budget stop (wait=%s)",
+    async (wait) => {
+      installSpawner(0.1);
+      const result = await workflow({
+        script: `${META}
+const first = await agent("first")
+try { await agent("second") }
+catch (err) {
+  if (err.code !== "budget_exceeded") throw err
+  return { partial: first }
+}`,
+        maxCostUsd: 0.2,
+        wait,
+      });
+      expect(result.status).toBe("success");
+      if (!wait) await waitFor(() => queued.length > 0);
+      const output = wait ? result.toolReturn : queued[0]?.text;
+      expect(output).toContain('"partial": "first"');
+      expect(output).toContain('"totalCostUsd": 0.2');
+      expect(output).toContain('"totalTokens": 200');
+    },
+  );
+
   test("a completed background run carries its cost in the notification", async () => {
     installSpawner(0.1);
     const launched = await workflow({
