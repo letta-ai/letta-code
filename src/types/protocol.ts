@@ -139,6 +139,7 @@ export interface ErrorMessage extends MessageEnvelope {
   message: string;
   stop_reason: StopReasonType;
   run_id?: string;
+  partial_result?: string;
   api_error?: LettaStreamingResponse.LettaErrorMessage;
 }
 

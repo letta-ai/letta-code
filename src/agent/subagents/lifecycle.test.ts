@@ -126,6 +126,8 @@ describe("subagent lifecycle", () => {
     expect(notifications).toHaveLength(3);
     expect(notifications[2]).toContain("<status>timed_out</status>");
     expect(notifications[2]).toContain("<result>one\n\ntwo\n\n[Timed out");
-    expect(notifications[2]).toContain("The jobs were left running");
+    expect(notifications[2]).toContain(
+      "The background jobs and pending wakes were stopped",
+    );
   });
 });

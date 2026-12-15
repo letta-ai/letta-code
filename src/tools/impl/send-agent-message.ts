@@ -59,6 +59,8 @@ import { bufferExternalWorkerProgress } from "./task-transcript";
 
 const QUEUED_NOTE =
   "The worker is in a long tool call and hasn't stopped yet. Your message is queued and will be handled when it does; don't resend it.";
+const BACKGROUND_NOTE =
+  "A <task-notification> will be delivered automatically when the turn finishes. No need to poll the output file.";
 
 interface SendAgentMessageArgs {
   file_paths?: string[];
@@ -229,7 +231,12 @@ export async function send_agent_message(
                 : receipt.delivery === "steered"
                   ? "remote/steer"
                   : "remote/resume",
-            ...(receipt.delivery === "queued" ? { note: QUEUED_NOTE } : {}),
+            note:
+              receipt.delivery === "queued"
+                ? QUEUED_NOTE
+                : receipt.taskId
+                  ? BACKGROUND_NOTE
+                  : undefined,
             ...(receipt.taskId ? { task_id: receipt.taskId } : {}),
             ...(receipt.outputFile ? { output_file: receipt.outputFile } : {}),
           }),
@@ -324,6 +331,7 @@ export async function send_agent_message(
           turn_id: receipt.turnId,
           task_id: output?.taskId,
           output_file: output?.outputFile,
+          note: output?.taskId ? BACKGROUND_NOTE : undefined,
         });
       }
       try {
@@ -346,6 +354,7 @@ export async function send_agent_message(
         const output = {
           task_id: tracked.taskId,
           output_file: tracked.outputFile,
+          note: BACKGROUND_NOTE,
         };
         return type === "codex"
           ? accepted("turn/start", { turn_id: receipt.turnId, ...output })

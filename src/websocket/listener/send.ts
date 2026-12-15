@@ -566,7 +566,6 @@ export async function sendMessageStreamWithRetry(
   const MAX_CONVERSATION_BUSY_RETRIES = 3;
   const retriedAfterBlockingRunSettled = new Set<string>();
 
-  // eslint-disable-next-line no-constant-condition
   while (true) {
     if (retryOptions.authorityGuard?.() === false) {
       throw new Error("Recovery ownership lost");
@@ -787,7 +786,6 @@ export async function sendApprovalContinuationWithRetry(
   const MAX_CONVERSATION_BUSY_RETRIES = 3;
   const retriedAfterBlockingRunSettled = new Set<string>();
 
-  // eslint-disable-next-line no-constant-condition
   while (true) {
     if (retryOptions.authorityGuard?.() === false) {
       throw new Error("Recovery ownership lost");

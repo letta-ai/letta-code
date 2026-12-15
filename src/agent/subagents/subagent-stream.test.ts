@@ -1,7 +1,10 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createBuffers, onChunk } from "@/cli/helpers/accumulator";
+import { createHeadlessRunLimits } from "@/headless-run-limits";
+import * as wire from "@/stream-json-writer";
 import {
   closeTaskProgressLog,
   openTaskProgressLog,
@@ -227,4 +230,72 @@ describe("task progress log", () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
+});
+
+test("a max-turn exit returns only the last assistant message with its resume IDs", async () => {
+  const state = createState();
+  processEvent(state, {
+    type: "init",
+    agent_id: "agent-child",
+    conversation_id: "conv-child",
+  });
+  const buffers = createBuffers("agent-child");
+  const date = new Date(0).toISOString();
+  for (const content of ["Partial ", "finding"]) {
+    onChunk(buffers, {
+      message_type: "assistant_message",
+      id: "msg-1",
+      date,
+      content,
+    });
+  }
+  onChunk(buffers, {
+    message_type: "reasoning_message",
+    id: "msg-2",
+    date,
+    reasoning: "internal",
+  });
+  buffers.usage.stepCount = 1;
+  const writer = spyOn(wire, "writeWireMessageAsync").mockImplementation(
+    async (message) => {
+      processStreamEvent(JSON.stringify(message), state, "subagent-1");
+      return true;
+    },
+  );
+  try {
+    const limits = createHeadlessRunLimits({
+      buffers,
+      maxTurns: 1,
+      outputFormat: "stream-json",
+      sessionId: "agent-child",
+      model: undefined,
+      exit: async (_code, reason) => {
+        throw new Error(reason);
+      },
+    });
+    await expect(limits.checkMaxTurns()).rejects.toThrow(
+      "headless_max_steps_reached",
+    );
+    expect(state.partialResult).toEqual({
+      success: true,
+      partial: true,
+      agentId: "agent-child",
+      conversationId: "conv-child",
+      report: "Partial finding",
+    });
+    expect(state.finalError).toBeNull();
+  } finally {
+    writer.mockRestore();
+  }
+});
+
+test("a spend limit with the same stop reason remains an error", () => {
+  const state = createState();
+  processEvent(state, {
+    type: "error",
+    stop_reason: "max_steps",
+    message: "Run cost budget reached",
+  });
+  expect(state.finalError).toBe("Run cost budget reached");
+  expect(state.partialResult).toBeUndefined();
 });

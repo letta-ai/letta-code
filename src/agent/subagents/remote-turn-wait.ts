@@ -147,6 +147,7 @@ export async function collectRemoteTurnResult(
       agentId: receipt.agent_id ?? "",
       conversationId: receipt.conversation_id,
       report: reply.text,
+      ...(reply.stopReason === "max_steps" && { partial: true }),
       success: true,
       durationMs: Date.now() - startedAt,
     };

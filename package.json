@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.99",
+  "version": "0.34.100",
   "lettaStartupLogProtocol": 1,
   "lettaConfigDirProtocol": 1,
   "description": "Letta Code is a CLI tool for interacting with stateful Letta agents from the terminal.",
@@ -198,6 +198,8 @@
     "check:sync-io": "node scripts/check-sync-io.js && bun test scripts/check-sync-io.test.js",
     "test:shared-listener": "bun test scripts/bench",
     "check:module-ownership": "node scripts/check-module-ownership.js",
+    "check:parent-imports": "node scripts/check-parent-imports.js",
+    "check:agent-guide-paths": "node scripts/check-agent-guide-paths.js",
     "check:test-mock-isolation": "bun run scripts/check-test-mock-isolation.js",
     "check:test-coverage": "node scripts/check-test-coverage.cjs",
     "check:skill-frontmatter": "node scripts/check-skill-frontmatter.js",
@@ -261,5 +263,5 @@
   },
   "lettaLifecycleProtocol": 1,
   "lettaRuntimeGraphProtocol": 1,
-  "lettaRuntimeGraphSha512": "sha512-MLEXuCTyaF+SQH76Xew+TnfOcQmUZmSWNUDmelD6jGlEUX5ZtLV4DaVrsZfaPp6yiydUWM35M8fJP5tCaBq9bA=="
+  "lettaRuntimeGraphSha512": "sha512-380CjtxgDM2gGAD0GyrDjclN3jOsckuiJUZZIXKsZ5M4Vmzsrd2ommnNshwk3JLX8mO0nxOU+NcZrh+aULxkzA=="
 }

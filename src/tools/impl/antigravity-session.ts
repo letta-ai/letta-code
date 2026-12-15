@@ -13,6 +13,10 @@ import {
   openAntigravitySession,
   withAntigravityAcp,
 } from "./antigravity-acp";
+import {
+  antigravityTurnError,
+  snapshotAntigravityTurn,
+} from "./antigravity-turn-outcome";
 import { traceAntigravityLaunch } from "./external-llm-trace-launch";
 import type { ExternalTraceContext } from "./external-llm-trace-session";
 import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
@@ -358,6 +362,8 @@ export async function runAntigravityTurn(
           let steering:
             | Promise<Record<string, unknown> | undefined>
             | undefined;
+          const snapshot = await snapshotAntigravityTurn(launchEnv, id);
+          signal?.throwIfAborted();
           const turn = prompt(next);
           state.steer = (value) => {
             if (!supportsSteering || steering || state.queue.length)
@@ -398,6 +404,13 @@ export async function runAntigravityTurn(
           )
             throw new Error("Antigravity turn cancelled");
           report = progress.finish();
+          const turnError = await antigravityTurnError(
+            snapshot,
+            steered?.stopReason ?? result.stopReason,
+            report,
+          );
+          signal?.throwIfAborted();
+          if (turnError) throw new Error(turnError);
           if (!report.trim() && denied)
             throw new Error("Antigravity tool permission denied");
           const queued = state.queue.shift();

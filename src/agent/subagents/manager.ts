@@ -587,6 +587,9 @@ async function executeSubagent(
       });
     }
 
+    if (state.partialResult && !state.finalError)
+      return withModel(state.partialResult);
+
     const stderr = Buffer.concat(stderrChunks).toString("utf-8").trim();
 
     if (exitCode !== 0) {

@@ -25,6 +25,7 @@ type ExternalResult = {
   status: "success" | "error";
   toolReturn: MessageCreate["content"];
   cancellation?: "cancelled" | "timeout";
+  launchReceipt?: boolean;
 };
 export type InterruptedExternalResult = {
   status: "error";
@@ -253,7 +254,7 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
         "Tool execution error:",
       );
     }
-    appendToOutputFile(
+    const outputSaved = appendToOutputFile(
       outputFile,
       richContent
         ? `${richContent
@@ -273,6 +274,7 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
     notifyBackgroundProcessStateChanged(scope);
     if (
       entry.completionNotificationSuppressed ||
+      (status === "completed" && result?.launchReceipt && outputSaved) ||
       (await options?.shouldEnqueue?.()) === false
     )
       return;

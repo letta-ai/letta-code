@@ -1,4 +1,6 @@
 import { expect, mock, spyOn, test } from "bun:test";
+import { Stream } from "@letta-ai/letta-client/core/streaming";
+import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import WebSocket from "ws";
 import { __testSetBackend } from "@/backend";
 import { FakeHeadlessBackend } from "@/backend/dev/fake-headless-backend";
@@ -18,6 +20,7 @@ import {
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import { createRuntime } from "./lifecycle";
 import { recoverRecordedTurns } from "./recover-recorded-turn";
+import { acquireRecoveryClaim } from "./recovery-ownership";
 import { setActiveRuntime } from "./runtime";
 import { handleIncomingMessage } from "./turn";
 import { createTurnFinishedStore } from "./turn-finished-replay";
@@ -81,7 +84,7 @@ async function settleTurns(
   }
 }
 
-test("real recovered turns retire an ACKed predecessor before processing its independent successor", async () => {
+async function setupRecovery() {
   const directory = new TestDirectory();
   const originalHome = process.env.HOME;
   const agentId = "agent-production-recovery";
@@ -121,13 +124,53 @@ test("real recovered turns retire an ACKed predecessor before processing its ind
     writer: socket as never,
     options: connectionOptions(),
   });
+  markListenerConnectionInitialized(listener, "conn-owner");
+  setActiveRuntime(listener);
+
+  async function cleanup() {
+    listener.intentionallyClosed = true;
+    setActiveRuntime(null);
+    try {
+      await settleTurns(recoveredTurns);
+    } finally {
+      __listenerWarmupTestUtils.resetWarmupDepsForTests();
+      __testSetBackend(null);
+      await settingsManager.reset();
+      process.env.HOME = originalHome;
+      directory.cleanup();
+    }
+  }
+
+  return {
+    directory,
+    agentId,
+    conversationId,
+    listener,
+    socket,
+    streamSpy,
+    retrieveAgentSpy,
+    recoveryBackend,
+    processTurn,
+    cleanup,
+  };
+}
+
+test("real recovered turns retire an ACKed predecessor before processing its independent successor", async () => {
+  const {
+    directory,
+    agentId,
+    conversationId,
+    listener,
+    streamSpy,
+    retrieveAgentSpy,
+    recoveryBackend,
+    processTurn,
+    cleanup,
+  } = await setupRecovery();
   subscribeListenerConnection(listener, "conn-owner", {
     agent_id: agentId,
     conversation_id: conversationId,
   });
-  markListenerConnectionInitialized(listener, "conn-owner");
-  setActiveRuntime(listener);
-
   try {
     await settingsManager.initialize();
     const runtime = getOrCreateScopedRuntime(listener, agentId, conversationId);
@@ -338,16 +381,149 @@ test("real recovered turns retire an ACKed predecessor before processing its ind
     expect(acquireClaim).toHaveBeenCalledTimes(2);
     expect(retrieveAgentSpy).toHaveBeenCalled();
   } finally {
-    listener.intentionallyClosed = true;
-    setActiveRuntime(null);
-    try {
-      await settleTurns(recoveredTurns);
-    } finally {
-      __listenerWarmupTestUtils.resetWarmupDepsForTests();
-      __testSetBackend(null);
-      await settingsManager.reset();
-      process.env.HOME = originalHome;
-      directory.cleanup();
-    }
+    await cleanup();
   }
 }, 15_000);
+
+test.each(["absent", "disconnected"] as const)(
+  "recorded recovery preserves the next tool result when the subscriber is %s",
+  async (subscriber) => {
+    const {
+      directory,
+      agentId,
+      conversationId,
+      listener,
+      socket,
+      streamSpy,
+      recoveryBackend,
+      processTurn,
+      cleanup,
+    } = await setupRecovery();
+    const path = directory.createFile("example.txt", "recovered contents");
+    try {
+      await settingsManager.initialize();
+      settingsManager.setToolsetPreference(agentId, "default");
+      const runtime = getOrCreateScopedRuntime(
+        listener,
+        agentId,
+        conversationId,
+      );
+      runtime.skillSources = [];
+      const store = createInterruptedTurnStore();
+      const pendingApproval = {
+        toolCallId: "call-first",
+        toolName: "Read",
+        toolArgs: "{}",
+      };
+      store.write({
+        agentId,
+        conversationId,
+        runId: "run-first",
+        toolCallIds: [pendingApproval.toolCallId],
+        results: [
+          {
+            tool_call_id: pendingApproval.toolCallId,
+            status: "success",
+            tool_return: "first result",
+          },
+        ],
+        requestOtid: "request-first",
+        workingDirectory: directory.path,
+      });
+      if (subscriber === "disconnected") {
+        subscribeListenerConnection(listener, "conn-owner", {
+          agent_id: agentId,
+          conversation_id: conversationId,
+        });
+        socket.send = (data) => {
+          if (JSON.parse(data).delta?.message_type === "client_tool_end") {
+            runtime.turnLifecycle.requestCancellation({ cause: "transport" });
+          }
+        };
+      }
+      streamSpy.mockResolvedValueOnce(
+        new Stream<LettaStreamingResponse>(async function* () {
+          yield {
+            message_type: "approval_request_message",
+            id: "message-read",
+            date: "2026-01-01T00:00:00Z",
+            run_id: "run-read",
+            tool_call: {
+              tool_call_id: "call-read",
+              name: "Read",
+              arguments: JSON.stringify({ file_path: path }),
+            },
+          };
+          yield {
+            message_type: "stop_reason",
+            stop_reason: "requires_approval",
+            run_id: "run-read",
+          };
+        }, new AbortController()),
+      );
+      const settlement = Promise.withResolvers<string>();
+      await recoverRecordedTurns(listener, {
+        store,
+        backend: recoveryBackend,
+        processTurn,
+        resume: async () => ({
+          pendingApproval,
+          pendingApprovals: [pendingApproval],
+          messageHistory: [],
+        }),
+        canRecover: async () => true,
+        acquireClaim: (owner, lost) =>
+          acquireRecoveryClaim(owner, lost, {
+            request: async (_, { action }) => {
+              if (action === "complete" || action === "release")
+                settlement.resolve(action);
+              return {
+                token: "token",
+                fence: 1,
+                expires_at: Date.now() + 15_000,
+                completed: true,
+              };
+            },
+          }),
+        setCwd: () => {},
+      });
+      const action = await settlement.promise;
+      if (subscriber === "disconnected") {
+        expect(action).toBe("release");
+        expect(
+          createTurnFinishedStore().read(agentId, conversationId),
+        ).toBeNull();
+        expect(store.read(agentId, conversationId)).toMatchObject({
+          recoveryClaimCompletion: { state: "running" },
+          results: [
+            {
+              tool_call_id: "call-read",
+              status: "success",
+              tool_return: expect.stringContaining("recovered contents"),
+            },
+          ],
+        });
+        return;
+      }
+      expect(action).toBe("complete");
+      expect(streamSpy.mock.calls[1]?.[1]).toMatchObject({
+        messages: [
+          {
+            type: "approval",
+            approvals: [
+              {
+                tool_call_id: "call-read",
+                status: "success",
+                tool_return: expect.stringContaining("recovered contents"),
+              },
+            ],
+          },
+        ],
+      });
+      expect(runtime.pendingInterruptedResults).toBeNull();
+    } finally {
+      await cleanup();
+    }
+  },
+  15_000,
+);

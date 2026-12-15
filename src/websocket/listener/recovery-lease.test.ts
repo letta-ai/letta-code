@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import WebSocket from "ws";
 import { STALE_APPROVAL_RECOVERY_DENIAL_REASON } from "@/agent/turn-recovery-policy";
+import { turnRuleDirectory } from "@/test-utils/listener-journal";
+import { TestDirectory } from "@/test-utils/test-fs";
 import {
   getOrCreateProcessTransport,
   markListenerConnectionInitialized,
@@ -10,10 +12,13 @@ import {
 import { cleanupListenerConnection } from "./connection-lifecycle";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { enqueueInboundUserMessage } from "./inbound-queue";
+import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import { consumeInterruptQueue } from "./interrupts";
 import { createRuntime } from "./lifecycle";
 import { getOutboundQueueStats, OUTBOUND_QUEUE_LIMITS } from "./outbound-wire";
 import { startRecoveredApprovalContinuation } from "./recovery";
+import { createStoreBoundRecoveryEvidenceWriter } from "./recovery-evidence";
+import { acquireRecoveryClaim } from "./recovery-ownership";
 import { clearConversationRuntimeState, setActiveRuntime } from "./runtime";
 import type { ListenerTransport } from "./transport";
 import { finishListenerTurn } from "./turn-terminal";
@@ -252,6 +257,7 @@ describe("recovered approval lease boundaries", () => {
         _batchId,
         turnLease,
       ) => {
+        expect(message.processOwnedTurn).not.toBe(true);
         continuedConnectionIds.push(connectionId);
         continuedMessageConnectionIds.push(message.connectionId);
         continuedConsumers.push(message.terminalConsumerIds);
@@ -318,6 +324,98 @@ describe("recovered approval lease boundaries", () => {
     expect(recordedOtids).toHaveLength(1);
     expect(recordedOtids).toEqual(submittedOtids);
   });
+
+  test.each(["transport", "explicit_user"] as const)(
+    "recovery claim settlement honors the final interruption cause (%s)",
+    async (cause) => {
+      const listener = createRuntime();
+      listener.connectionId = "conn-owner";
+      listener.connectionGeneration = "generation-owner";
+      const runtime = getOrCreateScopedRuntime(listener, "agent-1", "conv-1");
+      runtime.recoveredApprovalState = createRecoveredState();
+      const directory = new TestDirectory();
+      const store = createInterruptedTurnStore(
+        turnRuleDirectory(directory.path),
+      );
+      const actions: string[] = [];
+      listener.scheduleRecordedRecovery = () => {
+        actions.push("retry");
+      };
+      const sent: string[] = [];
+      try {
+        await startRecoveredApprovalContinuation(
+          runtime,
+          createTransport(sent),
+          async (
+            _message,
+            socket,
+            owner,
+            _status,
+            _connection,
+            batch,
+            lease,
+          ) => {
+            if (!lease) throw new Error("missing recovery lease");
+            owner.turnLifecycle.markTransportInterruption(lease);
+            if (cause === "explicit_user")
+              owner.turnLifecycle.requestCancellation({ cause });
+            finishListenerTurn(owner, lease, {
+              socket,
+              turnId: batch,
+              stopReason: "cancelled",
+              conversationId: owner.conversationId,
+              forgetWork: () => {},
+              readInterruptedRevision: () =>
+                store.read("agent-1", "conv-1")?.revision,
+            });
+          },
+          {
+            dependencies: {
+              canRecover: async () => true,
+              ensureSecretsHydrated: async () => {},
+              ensureModAdapters: async () => [],
+              prepareToolExecutionContext: async () =>
+                createPreparedToolContext(),
+              executeApprovalBatch: async () => createDenialResults(),
+              recoveryAuthorityStore: store,
+              recordListenerWork: createStoreBoundRecoveryEvidenceWriter(
+                store,
+                () => true,
+              ),
+              acquireRecoveryClaim: (owner, lost) =>
+                acquireRecoveryClaim(owner, lost, {
+                  request: async (_, { action }) => {
+                    actions.push(action);
+                    return {
+                      token: "token",
+                      fence: 1,
+                      expires_at: Date.now() + 15_000,
+                      completed: true,
+                    };
+                  },
+                }),
+            },
+          },
+        );
+        expect(runtime.turnLifecycle.kind).toBe("idle");
+        expect(runtime.recoveredApprovalState).toBeNull();
+        expect(actions).toEqual(
+          cause === "transport"
+            ? ["acquire", "release", "retry"]
+            : ["acquire", "complete"],
+        );
+        expect(
+          sent.some((payload) => JSON.parse(payload).type === "turn_finished"),
+        ).toBe(cause === "explicit_user");
+        const record = store.read("agent-1", "conv-1");
+        if (cause === "transport")
+          expect(record?.recoveryClaimCompletion?.state).toBe("running");
+        else expect(record).toBeNull();
+      } finally {
+        directory.cleanup();
+      }
+    },
+  );
 
   test("a dropped direct recovery terminal releases its lease", async () => {
     const runtime = getOrCreateScopedRuntime(
@@ -413,6 +511,7 @@ describe("recovered approval lease boundaries", () => {
               batch,
             });
             if (processed.length === 1) {
+              expect(message.processOwnedTurn).toBe(true);
               expect(owner.queueRuntime.length).toBe(1);
               expect(message.durableInputIdentities).not.toContainEqual({
                 domain: "input",

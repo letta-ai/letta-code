@@ -41,16 +41,49 @@ describe("executeWorkflow cost budget", () => {
     expect(spawned).toEqual(["a", "b", "c"]);
   });
 
-  test("a script that catches the budget error still ends as a budget stop", async () => {
+  test("a caught budget stop preserves partial results and blocks new calls", async () => {
     const spawned: string[] = [];
-    const run = executeWorkflow(pricedSpawner(1, spawned), {
+    const run = await executeWorkflow(pricedSpawner(1, spawned), {
       script: `${META}
-for (const p of ['a', 'b']) { try { await agent(p) } catch {} }
-return 'finished anyway'`,
-      maxCostUsd: 1,
+const results = []
+try {
+  for (const p of ['a', 'b', 'c']) results.push(await agent(p))
+} catch (err) {
+  if (err.code !== "budget_exceeded") throw err
+  const late = await Promise.allSettled([agent("late"), decide({}, {})])
+  return { results, remaining: budget.remaining, codes: late.map(x => x.reason.code) }
+}`,
+      maxCostUsd: 2,
     });
-    await expect(run).rejects.toMatchObject({ code: "budget_exceeded" });
-    expect(spawned).toEqual(["a"]);
+    expect(run.result).toEqual({
+      results: ["a"],
+      remaining: 0,
+      codes: ["budget_exceeded", "budget_exceeded"],
+    });
+    expect(run.totalCostUsd).toBe(2);
+    expect(spawned).toEqual(["a", "b"]);
+  });
+
+  test.each([
+    "try { await agent('a') } catch (err) { throw err }",
+    "agent('a'); return 'unobserved'",
+    "agent('a'); await args.finished; return 'unobserved'",
+  ])("a budget stop still fails without recovery: %s", async (script) => {
+    const finished = Promise.withResolvers<void>();
+    await expect(
+      executeWorkflow(pricedSpawner(1), {
+        script: META + script,
+        maxCostUsd: 1,
+        args: { finished: finished.promise },
+        onProgress(event) {
+          if (event.kind === "agent" && event.status === "done")
+            finished.resolve();
+        },
+      }),
+    ).rejects.toMatchObject({
+      code: "budget_exceeded",
+      message: expect.stringContaining("$1.00 spent of $1.00"),
+    });
   });
 
   test("signals a budget stop separately from cancellation and counts final spend", async () => {

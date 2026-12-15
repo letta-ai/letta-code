@@ -470,6 +470,15 @@ class PersistentMcpOAuthProvider implements OAuthClientProvider {
         "MCP authentication requires user authorization. Open /mcp and press R to sign in.",
       );
     }
+    const { protocol, hostname, username, password } = authorizationUrl;
+    const localHttp =
+      protocol === "http:" &&
+      ["localhost", "127.0.0.1", "[::1]"].includes(hostname);
+    if (username || password || (protocol !== "https:" && !localHttp)) {
+      throw new Error(
+        "MCP authorization requires HTTPS or loopback HTTP without embedded credentials.",
+      );
+    }
     this.onStatus?.(
       `Opening browser to authorize MCP server.\nIf it does not open, visit:\n${authorizationUrl.toString()}`,
     );

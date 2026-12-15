@@ -87,6 +87,7 @@ export function createChannelInboundRouter(deps: {
     if (await deps.controls.tryHandleInbound(adapter, msg)) {
       return;
     }
+    if (!config) return;
 
     const getStatusRoute = () => loadRouteForInboundMessage(msg, accountId);
 
@@ -94,8 +95,8 @@ export function createChannelInboundRouter(deps: {
       await tryHandleChannelSlashCommand(adapter, msg, {
         statusContext: {
           adapterRunning: adapter.isRunning(),
-          accountConfigured: !!config,
-          accountEnabled: config?.enabled,
+          accountConfigured: true,
+          accountEnabled: config.enabled,
           route: getStatusRoute(),
         },
         handlers: {
@@ -119,15 +120,14 @@ export function createChannelInboundRouter(deps: {
             deps.commands.handlePauseResumeSlashCommand("resume", msg),
         },
         enableBangCommands: msg.channel === "slack" && msg.isMention === true,
-        commandGate: config
-          ? senderAccess === "pair"
+        commandGate:
+          senderAccess === "pair"
             ? floorOnlyChannelCommandGate()
             : resolveChannelCommandGate({
                 account: config,
                 channelId: msg.channel,
                 senderId: msg.senderId,
-              })
-          : undefined,
+              }),
       })
     ) {
       return;
@@ -138,8 +138,6 @@ export function createChannelInboundRouter(deps: {
     ) {
       return;
     }
-
-    if (!config) return;
 
     if (msg.channel === "slack" && isSlackChannelAccount(config)) {
       const slackResult = await deps.routes.ensureSlackRoute(

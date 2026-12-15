@@ -451,7 +451,6 @@ export async function launchRemoteExternalCodingAgent(
       parentAgentId: parentScope.agentId,
       parentConversationId: parentScope.conversationId,
       signal: params.signal,
-      allowOversizedSummary: false,
     });
     if ("error" in prepared) return fail("launch_request", prepared.error);
     launchPrompt = prepared.prompt;
@@ -483,42 +482,69 @@ export async function launchRemoteExternalCodingAgent(
   let follower = createFollower();
   follower.attach(client);
   const { githubRepositories, sandboxSize } = params.cloudOptions ?? {};
-  const launch = (requestId = `launch-subagent-${randomUUID()}`) =>
-    client.launchSubagent({
-      request_id: requestId,
-      runtime: toWorkerRuntimeScope(parentScope),
-      args: {
-        ...(usesHarnessField
-          ? { harness: type, fork_context: false }
-          : { subagent_type: type }),
-        ...input,
-        description: params.description,
-        ...(params.model ? { model: params.model } : {}),
-        ...(supportsReasoningEffort && params.reasoningEffort
-          ? { reasoning_effort: params.reasoningEffort }
-          : {}),
-        ...(params.mcp ? { mcp: params.mcp } : {}),
-        ...((type === "claude-code" ||
-          type === "codex" ||
-          type === "opencode") &&
-          githubRepositories?.length && {
+  const runtime = toWorkerRuntimeScope(parentScope);
+  const sendLaunch = (requestId: string) =>
+    client.launchSubagent(
+      {
+        request_id: requestId,
+        runtime,
+        args: {
+          ...(usesHarnessField
+            ? { harness: type, fork_context: false }
+            : { subagent_type: type }),
+          ...input,
+          description: params.description,
+          ...(params.model ? { model: params.model } : {}),
+          ...(supportsReasoningEffort && params.reasoningEffort
+            ? { reasoning_effort: params.reasoningEffort }
+            : {}),
+          ...(params.mcp ? { mcp: params.mcp } : {}),
+          ...(githubRepositories?.length && {
             cloud_skill_repositories: githubRepositories.map(
               ({ repo }) => repo,
             ),
           }),
-      },
-      tool_call_id: toolCallId,
-      notify: "caller",
-      ...(requestWorkerPersistence && {
-        worker_persists_status: true as const,
-        ...((githubRepositories?.length || sandboxSize) && {
-          cloud_persistence: {
-            repositories: formatTaskCloudRepositories(githubRepositories),
-            sandbox_size: sandboxSize,
-          },
+        },
+        tool_call_id: toolCallId,
+        notify: "caller",
+        ...(requestWorkerPersistence && {
+          worker_persists_status: true as const,
+          ...((githubRepositories?.length || sandboxSize) && {
+            cloud_persistence: {
+              repositories: formatTaskCloudRepositories(githubRepositories),
+              sandbox_size: sandboxSize,
+            },
+          }),
         }),
-      }),
-    });
+      },
+      githubRepositories?.length ? { timeoutMs: 330_000 } : undefined,
+    );
+  const launch = async (requestId = `launch-subagent-${randomUUID()}`) => {
+    const { signal } = params;
+    signal?.throwIfAborted();
+    if (!signal || !githubRepositories?.length) return sendLaunch(requestId);
+    const cancelled = Promise.withResolvers<never>();
+    const stop = (agent_id: string) =>
+      client
+        .stopSubagent({ runtime, agent_id }, { timeoutMs: 5_000 })
+        .catch(() => {});
+    const abort = () => {
+      void stop(requestId).then(() => cancelled.reject(signal.reason));
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    try {
+      const result = await Promise.race([
+        sendLaunch(requestId),
+        cancelled.promise,
+      ]);
+      if (signal.aborted && result.success && result.agent_id)
+        await stop(result.agent_id);
+      signal.throwIfAborted();
+      return result;
+    } finally {
+      signal.removeEventListener("abort", abort);
+    }
+  };
   const requestId = `launch-subagent-${randomUUID()}`;
   let launched:
     | Awaited<ReturnType<AppServerClient["launchSubagent"]>>
@@ -527,6 +553,7 @@ export async function launchRemoteExternalCodingAgent(
     try {
       launched = await launch(requestId);
     } catch (error) {
+      params.signal?.throwIfAborted();
       follower.disconnect();
       let resolved: Awaited<ReturnType<typeof resolveComputer>>;
       try {
@@ -590,6 +617,7 @@ export async function launchRemoteExternalCodingAgent(
     }
   } catch (error) {
     follower.close();
+    params.signal?.throwIfAborted();
     const message = errorMessage(error);
     const errorCode =
       error instanceof AppServerRequestTimeoutError

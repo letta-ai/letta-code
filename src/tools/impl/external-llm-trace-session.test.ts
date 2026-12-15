@@ -340,3 +340,85 @@ test("uploads a Gemini delta referencing a base before an auxiliary row", async 
     upstream.close();
   }
 });
+
+test.each([
+  [401, 0],
+  [403, 0],
+  [400, 2],
+  [413, 2],
+  [422, 2],
+  [408, 12],
+  [429, 12],
+  [503, 12],
+  ["network", 12],
+] as const)(
+  "after %p, uploads %i rows and forwards all 12 model calls",
+  async (failure, expectedRows) => {
+    const previous = process.env.LETTA_CODE_TELEM;
+    process.env.LETTA_CODE_TELEM = "1";
+    const upstream = createServer(async (req, res) => {
+      for await (const _chunk of req) {
+      }
+      res.end("{}");
+    }).listen(0, "127.0.0.1");
+    await once(upstream, "listening");
+    const address = upstream.address();
+    if (!address || typeof address === "string")
+      throw new Error("Missing address");
+    const firstUpload = Promise.withResolvers<void>();
+    const settled = Promise.withResolvers<void>();
+    const received: ExternalTraceRow[] = [];
+    let attempts = 0;
+    let warnings = 0;
+    const trace = await createTraceSession(
+      "claude_code",
+      context,
+      {},
+      `http://127.0.0.1:${address.port}`,
+      "session-test",
+      {
+        getConfig: async () => ({
+          baseUrl: "https://api.letta.com",
+          apiKey: "upload-credential",
+        }),
+        upload: async (rows) => {
+          if (++attempts === 1) return firstUpload.promise;
+          received.push(...rows);
+          settled.resolve();
+        },
+        warn: () => {
+          warnings++;
+          settled.resolve();
+        },
+      },
+    );
+    try {
+      if (!trace) throw new Error("Missing trace session");
+      const send = async () => {
+        const response = await fetch(`${trace.url}/messages`, {
+          method: "POST",
+          body: "{}",
+        });
+        expect(await response.text()).toBe("{}");
+      };
+      for (let i = 0; i < 11; i++) await send();
+      expect(attempts).toBe(1);
+      firstUpload.reject(
+        failure === "network"
+          ? new TypeError("fetch failed")
+          : new ApiRequestError("Rejected", failure, ""),
+      );
+      await settled.promise;
+      await send();
+      await trace.close();
+      expect(received).toHaveLength(expectedRows);
+      expect(warnings).toBe(expectedRows === 12 ? 0 : 1);
+    } finally {
+      firstUpload.resolve();
+      await trace?.close();
+      if (previous === undefined) delete process.env.LETTA_CODE_TELEM;
+      else process.env.LETTA_CODE_TELEM = previous;
+      upstream.close();
+    }
+  },
+);

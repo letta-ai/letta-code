@@ -30,7 +30,10 @@ function normalizeExecutableToken(token: string): string {
   return executable.toLowerCase();
 }
 
-function tokenizeShell(input: string): string[] {
+export function tokenizeShell(
+  input: string,
+  preserveWindowsPaths = false,
+): string[] {
   const tokens: string[] = [];
   let current = "";
   let quote: "single" | "double" | null = null;
@@ -56,6 +59,14 @@ function tokenizeShell(input: string): string[] {
     }
 
     if (ch === "\\" && quote !== "single") {
+      if (
+        preserveWindowsPaths &&
+        ((quote === "double" && input[i + 1] !== '"') ||
+          /^(?:[a-z]:|\\|\$env:|%|\.{1,2}\\)/i.test(current + ch))
+      ) {
+        current += ch;
+        continue;
+      }
       escaping = true;
       continue;
     }

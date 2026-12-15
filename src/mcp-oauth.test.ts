@@ -34,6 +34,48 @@ afterEach(async () => {
 });
 
 describe("storage-injected MCP OAuth", () => {
+  test("only displays and opens HTTPS or loopback HTTP URLs without credentials", async () => {
+    const opened: string[] = [];
+    const statuses: string[] = [];
+    const oauth = await createMcpOAuthSessionWithStorage({
+      credentialKey: "browser-redirect",
+      storage: memoryStorage(),
+      interactive: true,
+      onStatus: (message) => statuses.push(message),
+      openBrowser: async (url) => {
+        opened.push(url);
+      },
+    });
+    if (!oauth) throw new Error("OAuth session was not created");
+    try {
+      for (const url of [
+        "file:///authorize",
+        "custom:authorize",
+        "http://example.com/authorize",
+        "https://user@example.com/authorize",
+        "http://:password@localhost/authorize",
+      ]) {
+        await expect(
+          oauth.authProvider.redirectToAuthorization(new URL(url)),
+        ).rejects.toThrow();
+      }
+      expect(opened).toEqual([]);
+      expect(statuses).toEqual([]);
+      const allowed = [
+        "https://example.com/authorize",
+        "http://localhost:3000/authorize",
+        "http://127.0.0.1/authorize",
+        "http://[::1]/authorize",
+      ];
+      for (const url of allowed) {
+        await oauth.authProvider.redirectToAuthorization(new URL(url));
+      }
+      expect(opened).toEqual(allowed);
+    } finally {
+      await oauth.close();
+    }
+  });
+
   test("persists and exports credentials under only the opaque credential key", async () => {
     const values = new Map<string, string>();
     const touchedKeys: string[] = [];

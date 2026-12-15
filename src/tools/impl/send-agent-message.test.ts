@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { SubagentLifecycle } from "@/agent/subagents/lifecycle";
 import type { Backend } from "@/backend";
 import { ApiRequestError } from "@/backend/api/request";
 import { runWithRuntimeContext } from "@/runtime-context";
@@ -11,6 +12,68 @@ import { send_agent_message } from "./send-agent-message";
 
 const CLAUDE_SESSION_ID = "11111111-1111-4111-8111-111111111111";
 const CLAUDE_AGENT_ID = `claude_${CLAUDE_SESSION_ID}`;
+
+test.each([
+  [CLAUDE_AGENT_ID, "resume/start"],
+  [`${CLAUDE_AGENT_ID}@device-1`, "remote/resume"],
+  ["codex_22222222-2222-4222-8222-222222222222", "turn/start"],
+])(
+  "%s returns automatic completion guidance for %s",
+  async (agentId, delivery) => {
+    const task = { taskId: "task-1", outputFile: "/tmp/task-1.log" };
+    const result = await runWithRuntimeContext(caller, () =>
+      send_agent_message(
+        { agent_id: agentId, message: "Continue" },
+        {
+          ...fixture(),
+          sendRemoteExternalMessage: async () => ({
+            delivery: "resumed",
+            ...task,
+          }),
+          sendClaudeMessage: async () => ({
+            mode: "resumed",
+            sessionId: CLAUDE_SESSION_ID,
+            completion: new Promise(() => undefined),
+            interrupt: async () => {},
+          }),
+          trackExternalFollowup: () => ({ ...task, subagentId: "worker-1" }),
+          sendCodexMessage: async ({ threadId }) => ({
+            mode: "continued",
+            threadId,
+            turnId: "turn-1",
+            lifecycle: new SubagentLifecycle({
+              ...task,
+              description: "Continue",
+            }),
+            completion: new Promise(() => undefined),
+            interrupt: async () => {},
+          }),
+        },
+      ),
+    );
+    expect(JSON.parse(result.content)).toMatchObject({
+      delivery,
+      task_id: task.taskId,
+      output_file: task.outputFile,
+      note: expect.stringMatching(
+        /<task-notification>.*automatically.*no need to poll the output file/i,
+      ),
+    });
+  },
+);
+
+test("queued remote messages keep the no-resend guidance", async () => {
+  const result = await runWithRuntimeContext(caller, () =>
+    send_agent_message(
+      { agent_id: `${CLAUDE_AGENT_ID}@device-1`, message: "Continue" },
+      { sendRemoteExternalMessage: async () => ({ delivery: "queued" }) },
+    ),
+  );
+  expect(JSON.parse(result.content)).toMatchObject({
+    delivery: "remote/queued",
+    note: expect.stringContaining("don't resend it"),
+  });
+});
 
 test("rejects an explicit computer with a qualified external ID", async () => {
   const result = await runWithRuntimeContext(caller, () =>

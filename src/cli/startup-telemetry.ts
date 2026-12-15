@@ -2,7 +2,20 @@ import { parseArgs } from "node:util";
 import { CLI_OPTIONS, preprocessCliArgs } from "@/cli/args";
 import { getTerminalTelemetrySurface, telemetry } from "@/telemetry";
 
-const REDACTED_FLAG_VALUES = new Set<string>(["system-custom"]);
+const RETAINED_FLAG_VALUES = new Set<string>([
+  "agent",
+  "backend",
+  "input-format",
+  "max-turns",
+  "memfs-startup",
+  "model",
+  "output-format",
+  "permission-mode",
+  "reflection-step-count",
+  "reflection-trigger",
+  "sandbox",
+  "toolset",
+] satisfies (keyof typeof CLI_OPTIONS)[]);
 
 export function formatStartupCommandForTelemetry(args: string[]): string {
   const { tokens } = parseArgs({
@@ -13,9 +26,13 @@ export function formatStartupCommandForTelemetry(args: string[]): string {
     tokens: true,
   });
   const parts: string[] = [];
+  let skipRestOfArg = -1;
   for (const token of tokens) {
-    if (token.kind !== "option") continue;
-    if (token.value === undefined || REDACTED_FLAG_VALUES.has(token.name)) {
+    if (token.kind !== "option" || token.index === skipRestOfArg) continue;
+    if (token.name === "prompt" || !Object.hasOwn(CLI_OPTIONS, token.name)) {
+      skipRestOfArg = token.index;
+    }
+    if (token.value === undefined || !RETAINED_FLAG_VALUES.has(token.name)) {
       parts.push(token.rawName);
     } else if (token.inlineValue) {
       parts.push(`${token.rawName}=${token.value}`);
