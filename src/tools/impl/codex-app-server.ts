@@ -1,6 +1,7 @@
 import { setTimeout as sleep } from "node:timers/promises";
 import type { SubagentResult } from "@/agent/subagents";
 import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
+import { getBlockedCommands } from "@/permissions/org-command-policy";
 import { withNativeCliPath } from "@/utils/native-cli-env";
 import { discoverBrowserBridgeConfig } from "./browser-bridge-config";
 import { codexMcpConfigArgs, discoverMcpServers } from "./cloud-tools-config";
@@ -22,7 +23,10 @@ import {
   turnReport,
 } from "./codex-app-server-payloads";
 import type { JsonRpcMessage } from "./codex-app-server-requests";
-import { spawnCodexTransport } from "./codex-app-server-transport";
+import {
+  type CodexTransportFactory,
+  spawnCodexTransport,
+} from "./codex-app-server-transport";
 import { codexCatalogFallback } from "./codex-catalog-recovery";
 import {
   assertCodexReasoningEffort,
@@ -40,6 +44,10 @@ import {
   CodexTurnLifecycle,
   type CodexTurnLifecycleOptions,
 } from "./codex-turn-lifecycle";
+import {
+  prepareCodexPolicyHome,
+  withCommandPolicyNotice,
+} from "./external-command-policy";
 import { traceCodexLaunch } from "./external-llm-trace-launch";
 import { updateExternalTraceTask } from "./external-llm-trace-session";
 import {
@@ -136,7 +144,7 @@ export interface CodexMessageReceipt {
 }
 
 export interface CodexAppServerDependencies {
-  createTransport?: typeof spawnCodexTransport;
+  createTransport?: CodexTransportFactory;
   createTrace?: typeof import("./external-llm-trace-session").createTraceSession;
   env?: NodeJS.ProcessEnv;
   idleTimeoutMs?: number;
@@ -400,6 +408,7 @@ async function createSession(
     LETTA_AGENT_ID: options.parentAgentId,
     LETTA_SESSION_ID: resumeThreadId,
   });
+  if (getBlockedCommands().length) await prepareCodexPolicyHome(env);
   let session: CodexSession | undefined;
   const pendingNotifications: JsonRpcMessage[] = [];
   let client: CodexAppServerClient | undefined;
@@ -411,9 +420,14 @@ async function createSession(
   const spawn = deps.createTransport ?? spawnCodexTransport;
   let mcpConfigArgs: string[] = [];
   let browserConfig: string | undefined;
-  const makeClient = (configArgs: string[]) => {
+  const makeClient = async (configArgs: string[]) => {
     signal?.throwIfAborted();
-    const transport = spawn({ configArgs, cwd, env });
+    const created = spawn({ configArgs, cwd, env });
+    const transport = created instanceof Promise ? await created : created;
+    if (signal?.aborted) {
+      transport.kill?.();
+      signal.throwIfAborted();
+    }
     const owner = new CodexAppServerClient(
       transport,
       (message) => {
@@ -440,7 +454,7 @@ async function createSession(
       Object.assign(env, servers.browser?.env);
       mcpConfigArgs = await codexMcpConfigArgs(servers, env, cwd);
     }
-    client = makeClient(mcpConfigArgs);
+    client = await makeClient(mcpConfigArgs);
     await client.initialize();
     signal?.throwIfAborted();
     const launched = await traceCodexLaunch(
@@ -460,7 +474,7 @@ async function createSession(
         closeTrace();
         return client;
       }
-      client = makeClient([...mcpConfigArgs, ...launched.args]);
+      client = await makeClient([...mcpConfigArgs, ...launched.args]);
       await client.initialize();
     }
     return client;
@@ -493,9 +507,8 @@ async function createSession(
         reasoningEffort === undefined
           ? undefined
           : { model_reasoning_effort: reasoningEffort },
-      developerInstructions: resumeThreadId
-        ? options.mcpReminder || undefined
-        : options.mcpReminder,
+      developerInstructions:
+        withCommandPolicyNotice(options.mcpReminder) || undefined,
       ...(resumeThreadId
         ? { threadId: resumeThreadId }
         : {
@@ -515,7 +528,7 @@ async function createSession(
       });
       if (!fallback) throw error;
       const previous = client;
-      client = makeClient([
+      client = await makeClient([
         ...mcpConfigArgs,
         ...(trace?.args ?? []),
         ...fallback.configArgs,

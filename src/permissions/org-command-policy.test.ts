@@ -1,0 +1,290 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
+import { detectSandboxBackend } from "@/sandbox/availability";
+import { buildClaudeStreamArgs } from "@/tools/impl/claude-stream-session";
+import { buildExternalWorkerLaunchEnv } from "@/tools/impl/external-coding-agent";
+import {
+  prepareCodexPolicyHome,
+  withOpenCodePolicy,
+} from "@/tools/impl/external-command-policy";
+import { getShellEnv } from "@/tools/impl/shell-env";
+import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
+import { checkPermission } from "./checker";
+import {
+  getBlockedCommands,
+  matchBlockedArgv,
+  matchBlockedCommand,
+  updateCommandPolicy,
+} from "./org-command-policy";
+
+const entries = [
+  { command: "gcloud", description: "Use the team's console $(exit 1)" },
+  { command: "git push", description: null },
+  { command: "git remote add", description: null },
+  { command: "kubectl delete", description: null },
+];
+let original: string | undefined;
+let dir: string;
+beforeEach(async () => {
+  original = process.env.LETTA_CONFIG_DIR;
+  dir = await realpath(await mkdtemp(join(tmpdir(), "command-policy-")));
+  process.env.LETTA_CONFIG_DIR = dir;
+  await updateCommandPolicy(entries);
+});
+afterEach(async () => {
+  if (original === undefined) delete process.env.LETTA_CONFIG_DIR;
+  else process.env.LETTA_CONFIG_DIR = original;
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("blocks command positions and subcommand prefixes, preserving sibling commands", () => {
+  for (const command of [
+    "gcloud",
+    "env VAR=1 /opt/homebrew/bin/gcloud auth list",
+    "true; gcloud",
+    "true && gcloud",
+    "true || gcloud",
+    "true | gcloud",
+    'echo "$(gcloud)"',
+    "echo `gcloud`",
+    "bash -c 'git status; gcloud'",
+    "sudo -u user gcloud",
+    "gcloud>log",
+    "C:\\bin\\gcloud.exe version",
+  ])
+    expect(matchBlockedCommand(command, entries)?.command, command).toBe(
+      "gcloud",
+    );
+  for (const command of [
+    "git push",
+    "/usr/bin/git -C foo push origin",
+    "git -c k=v push",
+    "git -C '' push",
+    "sudo bash -c 'git -C foo push'",
+    "git --git-dir repo push",
+    "git --work-tree=repo push",
+    "env VAR=1 git -C 'repo dir' push",
+    "bash -lc 'git -C repo push origin main'",
+  ])
+    expect(matchBlockedCommand(command, entries)?.command, command).toBe(
+      "git push",
+    );
+  expect(
+    matchBlockedArgv(["kubectl", "--context", "dev", "delete", "pod"], entries)
+      ?.command,
+  ).toBe("kubectl delete");
+  for (const command of [
+    "gcloud-helper",
+    "echo gcloud",
+    "git status",
+    "git pushy",
+    "git remote show",
+    "git log --grep push",
+    "echo 'git push'",
+  ])
+    expect(matchBlockedCommand(command, entries), command).toBeUndefined();
+});
+
+test("enforces normalized cached rules ahead of unrestricted permissions and clears them explicitly", async () => {
+  await updateCommandPolicy([
+    { command: "  GIT   Push  ", description: "protected" },
+  ]);
+  process.env.LETTA_CONFIG_DIR = join(dir, "other");
+  expect(getBlockedCommands()).toEqual([]);
+  process.env.LETTA_CONFIG_DIR = dir;
+  for (const [tool, args] of [
+    ["Bash", { command: "git push" }],
+    ["Monitor", { command: "git -C foo push" }],
+    ["exec_command", { cmd: "git push origin" }],
+    ["shell", { command: ["bash", "-c", "git push"] }],
+  ] as const) {
+    expect(
+      checkPermission(tool, args, { allow: ["Bash"] }, dir, {
+        mode: "unrestricted",
+      }),
+    ).toMatchObject({
+      decision: "deny",
+      reason: 'Blocked by organization command policy: "git push" (protected)',
+    });
+  }
+  await updateCommandPolicy([]);
+  expect(
+    checkPermission("Bash", { command: "git push" }, {}, dir, {
+      mode: "unrestricted",
+    }).decision,
+  ).toBe("allow");
+  expect(
+    JSON.parse(await readFile(join(dir, "command-policy.json"), "utf8")),
+  ).toEqual([]);
+});
+
+test.skipIf(process.platform === "win32")(
+  "native and external PATH wrappers block with 126 and forward original argv",
+  async () => {
+    const worker = await buildExternalWorkerLaunchEnv(
+      { parentAgentId: "parent" },
+      { env: { PATH: process.env.PATH }, resolveSecretEnv: async () => ({}) },
+    );
+    const native = await getShellEnv();
+    const git = join(dir, "git");
+    await writeFile(git, '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+    for (const env of [worker.env, native]) {
+      const shim = env.PATH?.split(":")[0];
+      expect(shim).toBeTruthy();
+      const run = (command: string) =>
+        spawnSync("/bin/sh", ["-c", command], {
+          env: { ...env, PATH: `${shim}:${dir}:/usr/bin:/bin` },
+          encoding: "utf8",
+        });
+      for (const command of [
+        "gcloud",
+        "git push",
+        "git -C foo -c a=b push origin",
+        "git --git-dir=repo push",
+        "git remote add upstream repo",
+      ]) {
+        const result = run(command);
+        expect(result.status, command).toBe(126);
+        expect(result.stderr).toContain(
+          "Blocked by organization command policy",
+        );
+      }
+      expect(run("gcloud").stderr).toContain("team's console $(exit 1)");
+      expect(run("git -C 'repo dir' status").stdout).toBe(
+        "-C\nrepo dir\nstatus\n",
+      );
+    }
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "kernel rules cover whole executables and script targets while preserving prefix-only binaries",
+  async () => {
+    const target = join(dir, "script");
+    const binary = join(dir, "gcloud");
+    await writeFile(target, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await symlink(target, binary);
+    const otherBin = join(dir, "bin");
+    await mkdir(otherBin);
+    await writeFile(join(otherBin, "gcloud"), "#!/bin/sh\nexit 0\n", {
+      mode: 0o755,
+    });
+    const env = { PATH: `${otherBin}:${dir}:/usr/bin:/bin` };
+    const launcher = ["/bin/sh", binary];
+    const wrap = (backend: "seatbelt" | "bwrap" | null) =>
+      applyShellSandbox(launcher, dir, env, {
+        availability: { backend, reason: "test" },
+      });
+    const mac = (await wrap("seatbelt")).launcher;
+    expect(mac[2]).toContain('(deny process-exec* (regex #"/gcloud$"))');
+    expect(mac[2]).not.toContain("/git$");
+    const definitions = mac.map((arg) =>
+      /^-D(DENY_EXEC_PATH_\d+)=(.*)$/.exec(arg),
+    );
+    for (const path of [binary, target]) {
+      const name = definitions.find((match) => match?.[2] === path)?.[1];
+      expect(name).toBeDefined();
+      expect(mac[2]).toContain(`(deny file-read* (literal (param "${name}")))`);
+    }
+    const linux = (await wrap("bwrap")).launcher;
+    const at = linux.indexOf(target);
+    expect(linux[at - 2]).toBe("--ro-bind");
+    expect(linux[at - 1]).toEndWith("/gcloud");
+    expect(linux).not.toContain("/usr/bin/git");
+    expect((await wrap(null)).launcher).toEqual(launcher);
+    const backend = (await detectSandboxBackend()).backend;
+    if (backend) {
+      const actual = await applyShellSandbox(launcher, dir, env);
+      const [file, ...args] = actual.launcher;
+      if (!file) throw new Error("Missing launcher");
+      const result = spawnSync(file, args, { env: actual.env });
+      if (backend === "bwrap") expect(result.status).toBe(126);
+      else expect(result.status).toBeGreaterThan(0);
+      const worker = await spawnManagedWorkloadProcess(
+        "/bin/sh",
+        ["-c", 'echo ready; /bin/sh "$1"', "sh", target],
+        { cwd: dir, env },
+      );
+      let stdout = "";
+      worker.process.stdout.on("data", (chunk) => {
+        stdout += chunk;
+      });
+      const { exitCode } = await worker.completion;
+      expect(stdout.trim()).toBe("ready");
+      expect(exitCode).toBeGreaterThan(0);
+    }
+  },
+);
+
+test("Claude and OpenCode deny the configured prefixes without dropping other permissions", () => {
+  const args = buildClaudeStreamArgs({ mcpReminder: "existing" });
+  expect(args).toContain("--disallowedTools");
+  expect(args).toContain("Bash(gcloud *)");
+  expect(args).toContain("Bash(git push *)");
+  expect(args[args.indexOf("--append-system-prompt") + 1]).toContain(
+    "existing",
+  );
+  const config = withOpenCodePolicy(
+    JSON.stringify({
+      model: "custom",
+      permission: {
+        edit: "ask",
+        bash: { "*": "ask", "git push *": "allow", "ls *": "allow" },
+      },
+    }),
+  );
+  expect(JSON.parse(config ?? "{}")).toMatchObject({
+    model: "custom",
+    permission: {
+      edit: "ask",
+      bash: {
+        "*": "ask",
+        "git push *": "deny",
+        "gcloud *": "deny",
+        "ls *": "allow",
+      },
+    },
+  });
+});
+
+test.skipIf(process.platform === "win32")(
+  "Codex merges linked user state and forbidden rules outside the original home",
+  async () => {
+    const source = join(dir, ".codex");
+    await mkdir(join(source, "rules"), { recursive: true });
+    await mkdir(join(source, "sessions"));
+    await writeFile(join(source, "config.toml"), "");
+    await writeFile(join(source, "rules", "user.rules"), "");
+    const env: NodeJS.ProcessEnv = { HOME: dir };
+    await prepareCodexPolicyHome(env);
+    const home = env.CODEX_HOME ?? "";
+    expect(home).toStartWith(join(dir, "codex-policy-home"));
+    for (const file of ["config.toml", "sessions", "rules/user.rules"])
+      expect(await realpath(join(home, file))).toBe(join(source, file));
+    const rules = await readFile(
+      join(home, "rules", "org-command-policy.rules"),
+      "utf8",
+    );
+    expect(rules).toContain(
+      'prefix_rule(pattern=["git","push"], decision="forbidden"',
+    );
+    expect(rules).toContain('pattern=["gcloud"]');
+    expect(
+      await Bun.file(
+        join(source, "rules", "org-command-policy.rules"),
+      ).exists(),
+    ).toBe(false);
+  },
+);

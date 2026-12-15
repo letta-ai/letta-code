@@ -11,6 +11,7 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { getSharedBuiltinSkillsDir } from "@/agent/skills";
+import { updateCommandPolicy } from "@/permissions/org-command-policy";
 import { runWithRuntimeContext } from "@/runtime-context";
 import {
   runAntigravityTurn,
@@ -152,6 +153,7 @@ lines.on("line", (line) => {
       } else {
         active = id;
         send({id: "permission", method: "session/request_permission", params: {
+          toolCall: {kind:"execute",rawInput:{command:"uname -s"}},
           sessionId, options: [{optionId: "allow", kind: "allow_once"}, {optionId: "deny", kind: "reject_once"}]
         }});
       }
@@ -305,6 +307,13 @@ test.skipIf(process.platform === "win32")(
       );
       expect(allowed.success).toBe(true);
       expect(allowed.report).toBe("Linux");
+      await updateCommandPolicy([{ command: "uname", description: null }]);
+      const blocked = await runWithRuntimeContext(
+        { permissionMode: "unrestricted" },
+        run,
+      );
+      expect(blocked.success).toBe(false);
+      expect(blocked.error).toContain("permission denied");
     }),
 );
 

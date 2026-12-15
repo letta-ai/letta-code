@@ -72,6 +72,13 @@ export function buildBwrapArgs(
     }
   }
 
+  const mounted = new Set<string>();
+  for (const { target, blocker } of spec.deniedExecutablePaths ?? []) {
+    if (mounted.has(target)) continue;
+    args.push("--ro-bind", blocker, target);
+    mounted.add(target);
+  }
+
   for (const root of maskedRoots) {
     args.push("--remount-ro", root);
   }

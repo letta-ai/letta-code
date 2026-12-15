@@ -1,4 +1,9 @@
 import type WebSocket from "ws";
+import {
+  type BlockedCommand,
+  parseBlockedCommands,
+} from "@/permissions/org-command-policy";
+import { isRecord } from "@/utils/type-guards";
 
 export const MAX_INBOUND_FRAME_BYTES = 24 * 1024 * 1024;
 
@@ -36,13 +41,19 @@ export interface ListenerReadyMessage {
   connection_attempt: number;
 }
 
-export type ServerLifecycleMessage = { type: "pong" };
+export type ServerLifecycleMessage =
+  | { type: "pong" }
+  | { type: "command_policy_update"; blocked_commands: BlockedCommand[] };
 
 export function readListenerLifecycle(
   value: unknown,
 ): ListenerReadyMessage | ServerLifecycleMessage | null {
   if ((value as { type?: unknown } | null)?.type === "pong")
     return { type: "pong" };
+  if (isRecord(value) && value.type === "command_policy_update") {
+    const blocked_commands = parseBlockedCommands(value.blocked_commands);
+    return blocked_commands ? { type: value.type, blocked_commands } : null;
+  }
   const frame = value as Partial<ListenerReadyMessage> | null;
   return frame?.type === "listener_ready" &&
     typeof frame.connection_generation === "string" &&

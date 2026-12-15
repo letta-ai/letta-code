@@ -23,7 +23,7 @@ function trimMatchingQuotes(value: string): string {
   return trimmed;
 }
 
-function normalizeExecutableToken(token: string): string {
+export function normalizeExecutableToken(token: string): string {
   const normalized = trimMatchingQuotes(token).replace(/\\/g, "/");
   const parts = normalized.split("/").filter(Boolean);
   const executable = parts[parts.length - 1] ?? normalized;
@@ -38,9 +38,11 @@ export function tokenizeShell(
   let current = "";
   let quote: "single" | "double" | null = null;
   let escaping = false;
+  let quoted = false;
 
   const flush = () => {
-    if (current.length > 0) {
+    if (current.length > 0 || quoted) {
+      quoted = false;
       tokens.push(current);
       current = "";
     }
@@ -90,11 +92,13 @@ export function tokenizeShell(
     }
 
     if (ch === "'") {
+      quoted = true;
       quote = "single";
       continue;
     }
 
     if (ch === '"') {
+      quoted = true;
       quote = "double";
       continue;
     }
@@ -338,4 +342,49 @@ function normalizeGitCommandPrefix(command: string): string {
   }
 
   return normalizedTokens.join(" ");
+}
+
+export function executableName(word: string): string {
+  return normalizeExecutableToken(word).replace(/\.(exe|com)$/, "");
+}
+
+export function innerScript(name: string, args: string[]): string | undefined {
+  if (/^(bash|sh|zsh|dash|ksh)$/.test(name)) {
+    const flag = args.findIndex((arg) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg));
+    if (flag >= 0) return args[flag + 1];
+  }
+  if (/^(pwsh|powershell|cmd)$/.test(name)) {
+    const flag = args.findIndex((arg) => /^(?:-c(?:ommand)?|\/c)$/i.test(arg));
+    if (flag >= 0) return args.slice(flag + 1).join(" ");
+  }
+  return undefined;
+}
+
+export function unwrapCommandWords(words: string[]): string[] {
+  let index = 0;
+  while (index < words.length) {
+    const word = words[index] ?? "";
+    if (
+      /^(?:\w+=|(?:if|then|elif|else|while|until|do|!|time|\{)$)/.test(word)
+    ) {
+      index++;
+      continue;
+    }
+    const name = executableName(word);
+    if (!/^(sudo|env|command|exec|nohup)$/.test(name)) break;
+    index++;
+    while (words[index]?.startsWith("-")) {
+      const option = words[index++] ?? "";
+      if (option === "--") break;
+      if (
+        (name === "sudo" &&
+          /^(-[ugChpRTDrt]|--user|--group|--host|--chdir|--chroot)$/.test(
+            option,
+          )) ||
+        (name === "env" && /^(-[uC]|--unset|--chdir)$/.test(option))
+      )
+        index++;
+    }
+  }
+  return words.slice(index);
 }
