@@ -57,8 +57,11 @@ export async function handoff(args: LaunchArgs) {
       error: `Handoff requires ${externalOnly ? "an external" : "a supported"} harness. Use one of: ${choices.join(", ")}`,
     });
   }
-  if (typeof args.prompt !== "string" || !args.prompt.trim()) {
-    return formatTaskLaunch({ success: false, error: "prompt is required" });
+  if (args.prompt !== undefined && typeof args.prompt !== "string") {
+    return formatTaskLaunch({
+      success: false,
+      error: "prompt must be a string",
+    });
   }
   return formatTaskLaunch(
     await launchSubagent({ ...args, harness }, undefined, { handoff: true }),

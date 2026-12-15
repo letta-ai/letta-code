@@ -48,7 +48,7 @@ test("validates the local Agent and Handoff schema boundaries", () => {
   expect(validateHandoff(assignment)).toBe(false);
   expect(
     validateHandoff({ description: assignment.description, harness: "codex" }),
-  ).toBe(false);
+  ).toBe(true);
   expect(
     validateHandoff({ ...assignment, harness: "letta", computer: "local" }),
   ).toBe(true);
@@ -75,9 +75,11 @@ test("rejects cross-tool arguments at execution even with the legacy flag set", 
       status: "error",
       content: expect.stringContaining("prompt is required unless"),
     });
-    expect(await handoff({ ...assignment, harness: "codex" })).toMatchObject({
+    expect(
+      await handoff({ ...assignment, harness: "codex", fork_context: false }),
+    ).toMatchObject({
       status: "error",
-      content: expect.stringContaining("prompt is required"),
+      content: expect.stringContaining("prompt is required unless"),
     });
     expect(
       await handoff({ ...assignment, prompt: "Search", harness: "letta" }),
