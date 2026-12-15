@@ -319,12 +319,13 @@ async function executeSubagent(
       settings.env?.LETTA_API_KEY;
     const inheritedBaseUrl =
       process.env.LETTA_BASE_URL || settings.env?.LETTA_BASE_URL;
+    const runtimeEnv = getRuntimeExecutionEnv(
+      process.env,
+      getRuntimeContext()?.executionSettings,
+    );
     const inheritedMemoryRoots = resolveAllowedMemoryRoots({
       currentAgentId: parentAgentId ?? null,
-      env: getRuntimeExecutionEnv(
-        process.env,
-        getRuntimeContext()?.executionSettings,
-      ),
+      env: runtimeEnv,
     });
     const effectiveLaunchProfile = memoryScope
       ? "memory-subagent"
@@ -351,10 +352,7 @@ async function executeSubagent(
       },
     );
     const parentProcessEnv: NodeJS.ProcessEnv = {
-      ...getRuntimeExecutionEnv(
-        process.env,
-        getRuntimeContext()?.executionSettings,
-      ),
+      ...runtimeEnv,
       USER_CWD: subagentWorkingDirectory,
     };
     const resuming = existingAgentId || existingConversationId;
