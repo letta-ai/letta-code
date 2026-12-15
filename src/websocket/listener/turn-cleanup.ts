@@ -10,6 +10,7 @@ import {
 import {
   emitDeviceStatusIfOpen,
   emitProtocolV2Message,
+  emitStatusDelta,
 } from "./protocol-outbound";
 import { isListenerTransportOpen } from "./transport";
 import type { ConversationRuntime } from "./types";
@@ -54,6 +55,18 @@ export async function runListenerTurnCleanup(params: {
       isEnabled: (id) =>
         !isMemoryUnavailable(id) && settingsManager.isMemfsEnabled(id),
       debugLabel: "Post-turn listener memory sync",
+      includeBlockedWarnings: true,
+      emitWarning: (message) => {
+        const transport = runtime.listener.transport ?? runtime.listener.socket;
+        if (!transport || !isListenerTransportOpen(transport)) return false;
+        const delivery = emitStatusDelta(transport, runtime, {
+          message,
+          level: "warning",
+          agentId,
+          conversationId,
+        });
+        return delivery.receipts.length > 0;
+      },
       onMemoryPushed: () => {
         const transport = runtime.listener.transport ?? runtime.listener.socket;
         if (!transport || !isListenerTransportOpen(transport)) return;

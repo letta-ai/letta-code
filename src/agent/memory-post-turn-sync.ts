@@ -70,7 +70,7 @@ export interface RunPostTurnMemorySyncParams {
   conversationId?: string | null;
   actingUserId?: string | null;
   isEnabled?: (agentId: string) => boolean;
-  emitWarning?: (text: string) => void | Promise<void>;
+  emitWarning?: (text: string) => boolean | void | Promise<void>;
   includeBlockedWarnings?: boolean;
   noticeTracker?: MemorySyncNoticeTracker;
   onMemoryPushed?: () => void;
@@ -194,7 +194,7 @@ async function reportSyncResult(
   agentId: string,
   result: MemorySyncResult,
   options: {
-    emitWarning?: (text: string) => void | Promise<void>;
+    emitWarning?: RunPostTurnMemorySyncParams["emitWarning"];
     includeBlockedWarnings?: boolean;
     tracker: MemorySyncNoticeTracker;
   },
@@ -216,9 +216,13 @@ async function reportSyncResult(
   const warning = options.tracker.evaluate(agentId, result, {
     includeBlocked: options.includeBlockedWarnings,
   });
-  if (warning) {
-    await options.emitWarning(warning);
+  if (!warning) return;
+  const emitted = options.emitWarning(warning);
+  if (emitted === false) {
+    options.tracker.clear(getMemorySyncRepoKey(agentId, result));
+    return;
   }
+  await emitted;
 }
 
 export async function syncAttachedRepositoriesAfterTurn(

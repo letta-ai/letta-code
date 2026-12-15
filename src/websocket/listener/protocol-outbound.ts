@@ -737,13 +737,13 @@ export function emitStatusDelta(
     agentId?: string | null;
     conversationId?: string | null;
   },
-): void {
+): OutboundMessageDelivery {
   const delta: StatusMessage = {
     ...createLifecycleMessageBase("status", params.runId),
     message: params.message,
     level: params.level,
   };
-  emitCanonicalMessageDelta(socket, runtime, delta, {
+  return emitCanonicalMessageDelta(socket, runtime, delta, {
     agent_id: params.agentId,
     conversation_id: params.conversationId,
   });
