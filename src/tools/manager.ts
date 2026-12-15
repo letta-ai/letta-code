@@ -309,12 +309,10 @@ import type { ToolsetName } from "./toolset-types";
 
 type ToolArgs = Record<string, unknown>;
 
-import type {
-  ImageContent,
-  TextContent,
-} from "@letta-ai/letta-client/resources/agents/messages";
+import { isAudioOrVideoContent } from "@/utils/audio-media";
+import type { ToolReturnContent, ToolReturnPart } from "./tool-return-content";
 
-export type ToolReturnContent = string | Array<TextContent | ImageContent>;
+export type { ToolReturnContent };
 
 export type ToolExecutionResult = {
   toolReturn: ToolReturnContent;
@@ -1164,11 +1162,13 @@ function isStringArray(value: unknown): value is string[] {
   );
 }
 
-function isMultimodalContent(
-  arr: unknown[],
-): arr is Array<TextContent | ImageContent> {
+function isMultimodalContent(arr: unknown[]): arr is ToolReturnPart[] {
   return arr.every(
-    (item) => isRecord(item) && (item.type === "text" || item.type === "image"),
+    (item) =>
+      isRecord(item) &&
+      (item.type === "text" ||
+        item.type === "image" ||
+        isAudioOrVideoContent(item)),
   );
 }
 

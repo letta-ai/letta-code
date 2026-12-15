@@ -6,10 +6,20 @@ import {
   expect,
   test,
 } from "bun:test";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  rmSync,
+  truncateSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Letta from "@letta-ai/letta-client";
+import { buildCompanionResults } from "@/agent/approval-execution";
+import { normalizeOutgoingApprovalMessages } from "@/agent/approval-result-normalization";
 import { __testSetBackend, type Backend } from "@/backend";
+import { __testOverrideGetClient } from "@/backend/api/client";
 import {
   clearModPermissions,
   registerModPermission,
@@ -18,6 +28,7 @@ import { clearModTools, registerModTool } from "@/mods/tool-registry";
 import type { ModDiagnostic, ModToolStartEvent } from "@/mods/types";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { toolFilter } from "@/tools/filter";
+import { read } from "@/tools/impl/read";
 import {
   captureToolExecutionContext,
   clearCapturedToolExecutionContexts,
@@ -30,6 +41,11 @@ import {
   prepareToolExecutionContextForModel,
   registerExternalTools,
 } from "@/tools/manager";
+import {
+  MAX_INLINE_AUDIO_BYTES,
+  MAX_UPLOAD_AUDIO_BYTES,
+} from "@/utils/audio-media";
+import { normalizeMessageImageParts } from "@/utils/message-image-normalization";
 import {
   __testOverrideSecretsBackend,
   clearSecretsCache,
@@ -115,6 +131,103 @@ describe("tool execution context snapshot", () => {
       { toolContextId: contextId },
     );
     expect(withContext.status).toBe("success");
+  });
+
+  test("keeps binary Read data intact through clamping and approval normalization", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "audio-read-"));
+    try {
+      const file = join(dir, "sample.WAV");
+      const bytes = Buffer.alloc(48_000, 0);
+      writeFileSync(file, bytes);
+      await loadSpecificTools(["Read"]);
+      const result = await executeTool("Read", { file_path: file });
+      expect(result.status).toBe("success");
+      const approvals = buildCompanionResults(
+        [{ toolCallId: "read", result }],
+        [],
+      );
+      const messages = await normalizeMessageImageParts(
+        normalizeOutgoingApprovalMessages([{ type: "approval", approvals }]),
+      );
+      expect(messages[0]).toMatchObject({
+        approvals: [
+          {
+            tool_return: [
+              { type: "text" },
+              {
+                type: "audio",
+                source: {
+                  type: "base64",
+                  media_type: "audio/wav",
+                  filename: "sample.WAV",
+                  data: bytes.toString("base64"),
+                },
+              },
+            ],
+          },
+        ],
+      });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("Read switches from inline audio to a scoped multipart upload at the byte limit", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "audio-upload-"));
+    const file_path = join(dir, "take.m4a");
+    const media = { message_media_key: "media-1", media_type: "audio/mp4" };
+    const client = new Letta({
+      apiKey: "test",
+      fetch: async (url, init) => {
+        if (
+          new URL(String(url)).pathname !==
+          "/v1/conversations/conv-1/message-media"
+        ) {
+          return Response.json({}, { status: 404 });
+        }
+        if (!(init?.body instanceof FormData))
+          return Response.json({}, { status: 400 });
+        const request = new Request(String(url), {
+          method: init.method,
+          body: init.body,
+        });
+        const file = (await request.formData()).get("file");
+        expect(request.method).toBe("POST");
+        expect(file).toMatchObject({
+          name: "take.m4a",
+          size: MAX_INLINE_AUDIO_BYTES + 1,
+        });
+        return Response.json(media);
+      },
+    });
+    __testOverrideGetClient(async () => client);
+    try {
+      writeFileSync(file_path, "");
+      truncateSync(file_path, MAX_INLINE_AUDIO_BYTES);
+      const { content } = await read({ file_path });
+      if (!Array.isArray(content) || content[1]?.type !== "audio")
+        throw new Error("Expected inline audio");
+      expect(content[1].source.data?.length).toBe(20 * 1024 * 1024);
+      truncateSync(file_path, MAX_INLINE_AUDIO_BYTES + 1);
+      await expect(read({ file_path })).rejects.toThrow("Cloud conversation");
+      const scopedRead = (conversationId: string) =>
+        runWithRuntimeContext({ conversationId }, () => read({ file_path }));
+      expect(await scopedRead("conv-1")).toMatchObject({
+        content: [
+          { type: "text" },
+          {
+            type: "audio",
+            source: { type: "letta", filename: "take.m4a", ...media },
+          },
+        ],
+      });
+      await expect(scopedRead("unavailable")).rejects.toThrow("15 MiB");
+      truncateSync(file_path, MAX_UPLOAD_AUDIO_BYTES + 1);
+      await expect(scopedRead("conv-1")).rejects.toThrow("50 MiB");
+    } finally {
+      __testOverrideGetClient(null);
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("rechecks mod permission overlays after tool_start arg transforms", async () => {

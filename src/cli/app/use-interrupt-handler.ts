@@ -5,7 +5,10 @@ import {
   useCallback,
   useRef,
 } from "react";
-import type { ApprovalResult } from "@/agent/approval-execution";
+import {
+  type ApprovalResult,
+  buildCompanionResults,
+} from "@/agent/approval-execution";
 import {
   getSubagents,
   interruptActiveSubagents,
@@ -356,20 +359,7 @@ export function useInterruptHandler(ctx: InterruptHandlerContext) {
       const autoHandledSnapshot = [...autoHandledResults];
       const autoDeniedSnapshot = [...autoDeniedApprovals];
       const queuedResults: ApprovalResult[] = [
-        ...autoHandledSnapshot.map((ar) => ({
-          type: "tool" as const,
-          tool_call_id: ar.toolCallId,
-          tool_return: ar.result.toolReturn,
-          status: ar.result.status,
-          stdout: ar.result.stdout,
-          stderr: ar.result.stderr,
-        })),
-        ...autoDeniedSnapshot.map((ad) => ({
-          type: "approval" as const,
-          tool_call_id: ad.approval.toolCallId,
-          approve: false,
-          reason: ad.reason,
-        })),
+        ...buildCompanionResults(autoHandledSnapshot, autoDeniedSnapshot),
         ...denialResults,
       ];
       if (queuedResults.length > 0) {

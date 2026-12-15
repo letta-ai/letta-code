@@ -9,6 +9,10 @@ import type { QueuedMessage } from "@/utils/message-queue-bridge";
 import { extractTaskNotificationsForDisplay } from "@/utils/task-notifications";
 import { buildMessageContentFromDisplay } from "./paste-registry";
 
+function queuedDisplayContent(text: string): MessageCreate["content"] {
+  return buildMessageContentFromDisplay(text) as MessageCreate["content"];
+}
+
 export function getQueuedNotificationSummaries(
   queued: QueuedMessage[],
 ): string[] {
@@ -35,7 +39,7 @@ export function buildQueuedContentParts(
   );
 
   const merged = mergeQueuedTurnInput(queueInput, {
-    normalizeUserContent: buildMessageContentFromDisplay,
+    normalizeUserContent: queuedDisplayContent,
   });
 
   if (merged === null) {
@@ -96,9 +100,7 @@ export function buildContentFromQueueBatch(
 
   const merged = mergeQueuedTurnInput(queueInput, {
     normalizeUserContent: (content) =>
-      typeof content === "string"
-        ? buildMessageContentFromDisplay(content)
-        : content,
+      typeof content === "string" ? queuedDisplayContent(content) : content,
   });
 
   if (merged === null) {

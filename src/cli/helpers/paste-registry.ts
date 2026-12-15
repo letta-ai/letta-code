@@ -1,3 +1,5 @@
+import type { AudioContent, Base64AudioSource } from "@/utils/audio-media";
+
 export interface ImageEntry {
   data: string;
   mediaType: string;
@@ -7,8 +9,16 @@ export interface ImageEntry {
 const textRegistry = new Map<number, string>();
 
 const imageRegistry = new Map<number, ImageEntry>();
+const audioRegistry = new Map<number, Base64AudioSource>();
+const mediaPlaceholder = /\[(Image|Audio) #(\d+)\]/g;
 
 let nextId = 1;
+
+export function allocateAudio(source: Base64AudioSource): number {
+  const id = nextId++;
+  audioRegistry.set(id, source);
+  return id;
+}
 
 export function allocatePaste(content: string): number {
   const id = nextId++;
@@ -83,12 +93,7 @@ export function hasAnyImagePlaceholders(text: string): boolean {
 }
 
 export function clearPlaceholdersInText(text: string): void {
-  for (const id of extractTextPlaceholderIds(text)) {
-    if (textRegistry.has(id)) textRegistry.delete(id);
-  }
-  for (const id of extractImagePlaceholderIds(text)) {
-    if (imageRegistry.has(id)) imageRegistry.delete(id);
-  }
+  releaseDiscardedPlaceholders(text);
 }
 
 export function releaseDiscardedPlaceholders(
@@ -96,28 +101,29 @@ export function releaseDiscardedPlaceholders(
   keepTexts: ReadonlyArray<string | null | undefined> = [],
 ): void {
   if (!discardedText) return;
-  const textIds = extractTextPlaceholderIds(discardedText);
-  const imageIds = extractImagePlaceholderIds(discardedText);
-  if (textIds.length === 0 && imageIds.length === 0) return;
-
   const keptTextIds = new Set<number>();
-  const keptImageIds = new Set<number>();
-  for (const keepText of keepTexts) {
-    if (!keepText) continue;
-    for (const id of extractTextPlaceholderIds(keepText)) keptTextIds.add(id);
-    for (const id of extractImagePlaceholderIds(keepText)) keptImageIds.add(id);
+  const keptMedia = new Set<string>();
+  for (const text of keepTexts) {
+    if (!text) continue;
+    for (const id of extractTextPlaceholderIds(text)) keptTextIds.add(id);
+    for (const placeholder of text.match(mediaPlaceholder) ?? [])
+      keptMedia.add(placeholder);
   }
-
-  for (const id of textIds) {
+  for (const id of extractTextPlaceholderIds(discardedText)) {
     if (!keptTextIds.has(id)) textRegistry.delete(id);
   }
-  for (const id of imageIds) {
-    if (!keptImageIds.has(id)) imageRegistry.delete(id);
+  for (const [placeholder, kind, id] of discardedText.matchAll(
+    mediaPlaceholder,
+  )) {
+    if (keptMedia.has(placeholder)) continue;
+    const registry = kind === "Audio" ? audioRegistry : imageRegistry;
+    registry.delete(Number(id));
   }
 }
 
 type Base64ImageSource = { type: "base64"; media_type: string; data: string };
 type ContentPart =
+  | AudioContent
   | { type: "text"; text: string }
   | { type: "image"; source: Base64ImageSource };
 
@@ -125,9 +131,7 @@ export function buildMessageContentFromDisplay(text: string): ContentPart[] {
   const parts: ContentPart[] = [];
   if (!text) return [{ type: "text", text: "" }];
 
-  const re = /\[Image #(\d+)\]/g;
   let lastIdx = 0;
-  let match: RegExpExecArray | null;
 
   const pushText = (s: string) => {
     if (!s) return;
@@ -141,15 +145,15 @@ export function buildMessageContentFromDisplay(text: string): ContentPart[] {
     }
   };
 
-  // biome-ignore lint/suspicious/noAssignInExpressions: Standard pattern for regex matching
-  while ((match = re.exec(text)) !== null) {
-    const start = match.index;
-    const end = start + match[0].length;
-    const before = text.slice(lastIdx, start);
-    pushText(before);
-    const id = Number(match[1]);
-    const img = getImage(id);
-    if (img?.data) {
+  for (const match of text.matchAll(mediaPlaceholder)) {
+    const [placeholder, kind, rawId] = match;
+    pushText(text.slice(lastIdx, match.index));
+    const id = Number(rawId);
+    const audio = kind === "Audio" ? audioRegistry.get(id) : undefined;
+    const img = kind === "Image" ? getImage(id) : undefined;
+    if (audio) {
+      parts.push({ type: "audio", source: audio });
+    } else if (img?.data) {
       parts.push({
         type: "image",
         source: {
@@ -159,9 +163,9 @@ export function buildMessageContentFromDisplay(text: string): ContentPart[] {
         },
       });
     } else {
-      pushText(match[0]);
+      pushText(placeholder);
     }
-    lastIdx = end;
+    lastIdx = match.index + placeholder.length;
   }
   pushText(text.slice(lastIdx));
 

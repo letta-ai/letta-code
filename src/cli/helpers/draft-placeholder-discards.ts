@@ -1,7 +1,7 @@
 import { releaseDiscardedPlaceholders } from "@/cli/helpers/paste-registry";
 
 const DRAFT_PLACEHOLDER_PATTERN =
-  /\[(?:Pasted text #\d+ \+\d+ lines|Image #\d+)\]/g;
+  /\[(?:Pasted text #\d+ \+\d+ lines|(?:Image|Audio) #\d+)\]/g;
 
 export type DraftPlaceholderDiscards = {
   noteEdit: (previous: string, next: string) => void;

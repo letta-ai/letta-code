@@ -1,4 +1,3 @@
-import type { MessageCreate } from "@letta-ai/letta-client/resources/agents/agents";
 import type { ModEvents } from "@/mods/event-emitter";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { autoBackgroundExternalTool } from "@/tools/external-tool-background";
@@ -9,6 +8,7 @@ import {
   getInternalToolName,
   getServerToolName,
 } from "@/tools/tool-name-mapping";
+import type { ToolReturnContent } from "./tool-return-content";
 
 const FOREGROUND_TOOLS = new Set([
   "Edit",
@@ -76,7 +76,7 @@ type BackgroundOptions = NonNullable<
 export function autoBackgroundClientTool<
   T extends {
     status: "success" | "error";
-    toolReturn: MessageCreate["content"];
+    toolReturn: ToolReturnContent;
   },
 >(
   name: string,

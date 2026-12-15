@@ -20,10 +20,11 @@ import {
   formatTaskNotification,
   type NotificationScope,
 } from "@/utils/task-notifications";
+import type { ToolReturnContent } from "./tool-return-content";
 
 type ExternalResult = {
   status: "success" | "error";
-  toolReturn: MessageCreate["content"];
+  toolReturn: ToolReturnContent;
   cancellation?: "cancelled" | "timeout";
   launchReceipt?: boolean;
 };
@@ -299,7 +300,7 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
         ? {
             content: formatMultimodalTaskNotification(
               notification,
-              richContent,
+              richContent as Exclude<MessageCreate["content"], string>,
             ),
           }
         : {}),

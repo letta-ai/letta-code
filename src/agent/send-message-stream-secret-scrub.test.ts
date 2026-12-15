@@ -89,10 +89,33 @@ describe("sendMessageStream user-message secret scrubbing", () => {
     __testSeedSecretsCache(AGENT_ID, { [SECRET_KEY]: SECRET_VALUE });
     const bodies: unknown[] = [];
 
+    const media = [
+      {
+        type: "audio",
+        source: {
+          type: "base64",
+          media_type: "audio/pcm",
+          data: "AAE=",
+          sample_rate: 16000,
+        },
+      },
+      {
+        type: "video",
+        source: {
+          type: "letta",
+          media_type: "video/mp4",
+          message_media_key: "clip",
+        },
+      },
+    ];
     await sendUserMessage(makeRecordingBackend(bodies), [
       { type: "text", text: `pasted: ${SECRET_VALUE}` },
+      ...media,
     ]);
 
+    expect(bodies[0]).toMatchObject({
+      messages: [{ content: [{ type: "text" }, ...media] }],
+    });
     const serialized = JSON.stringify(bodies);
     expect(serialized).not.toContain(SECRET_VALUE);
     expect(serialized).toContain(`${SECRET_KEY}=<REDACTED>`);
