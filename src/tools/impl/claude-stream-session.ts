@@ -32,10 +32,7 @@ import type {
   ClaudeSessionTransport,
   ClaudeTurnOptions,
 } from "./claude-stream-session-types";
-import {
-  discoverCloudToolsConfig,
-  nativeCloudToolsConfig,
-} from "./cloud-tools-config";
+import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
 import { traceClaudeLaunch } from "./external-llm-trace-launch";
 import {
   emitProgress,
@@ -488,7 +485,7 @@ async function launchSession(
       args: buildClaudeStreamArgs({
         mcpServers: deps.createTransport
           ? undefined
-          : nativeCloudToolsConfig(await discoverCloudToolsConfig(env)),
+          : nativeMcpServers(await discoverMcpServers(env), "claude-code"),
         model: options.model,
         reasoningEffort: options.reasoningEffort,
         mcpReminder: options.resumeSessionId

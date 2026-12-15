@@ -7,6 +7,7 @@ import type {
   ConversationMessageCreateBody,
   ConversationMessageListBody,
 } from "@/backend";
+import { toPiMessages } from "@/backend/dev/pi-messages";
 import {
   emptyLocalUsage,
   type LocalAssistantMessage,
@@ -16,6 +17,8 @@ import {
   attachLocalMessage,
   markLocalStateChunkOnly,
 } from "@/backend/local/local-stream-chunks";
+import { asSdkToolReturn } from "@/tools/tool-return-content";
+import type { AudioContent } from "@/utils/audio-media";
 
 const temporaryDirectories: string[] = [];
 
@@ -66,6 +69,73 @@ describe("local segment identity", () => {
 });
 
 describe("local user message correlation", () => {
+  test("preserves audio in user and tool history across restart and omits it only for pi", async () => {
+    const storageDir = await createStorageDirectory();
+    const agentId = "agent-local-audio";
+    const store = new LocalStore(agentId, { storageDir });
+    const audio: AudioContent = {
+      type: "audio",
+      source: {
+        type: "base64",
+        media_type: "audio/pcm",
+        data: "AAE=",
+        sample_rate: 16000,
+      },
+    };
+    const content = asSdkToolReturn([audio]);
+    store.appendTurnInput("default", {
+      agent_id: agentId,
+      messages: [{ role: "user", content }],
+    } as ConversationMessageCreateBody);
+    store.appendStreamChunk("default", agentId, {
+      message_type: "approval_request_message",
+      tool_call: { tool_call_id: "read-audio", name: "Read", arguments: "{}" },
+    } as LettaStreamingResponse);
+    store.appendStreamChunk("default", agentId, {
+      message_type: "stop_reason",
+      stop_reason: "requires_approval",
+    });
+    store.appendTurnInput("default", {
+      agent_id: agentId,
+      messages: [
+        {
+          type: "approval",
+          approvals: [
+            {
+              type: "tool",
+              status: "success",
+              tool_call_id: "read-audio",
+              tool_return: content,
+            },
+          ],
+        },
+      ],
+    } as ConversationMessageCreateBody);
+    const reloaded = new LocalStore(agentId, { storageDir });
+    const messages = reloaded.listLocalMessages("default", agentId);
+    const projected = toPiMessages(messages);
+    for (const role of ["user", "toolResult"]) {
+      expect(
+        projected.find((message) => message.role === role)?.content,
+      ).toEqual([
+        { type: "text", text: expect.stringContaining("Audio omitted") },
+      ]);
+      expect(
+        messages.find((message) => message.role === role)?.content,
+      ).toEqual([audio]);
+    }
+    expect(
+      reloaded.listConversationMessages("default", {
+        agent_id: agentId,
+        order: "asc",
+      }),
+    ).toMatchObject([
+      { message_type: "user_message", content: [audio] },
+      { message_type: "approval_request_message" },
+      { message_type: "tool_return_message", tool_return: [audio] },
+    ]);
+  });
+
   test("preserves the inbound otid through projection and transcript reload", async () => {
     const storageDir = await createStorageDirectory();
     const agentId = "agent-local-correlation";

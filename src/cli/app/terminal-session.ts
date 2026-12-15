@@ -18,7 +18,6 @@ import {
 } from "@/ask-user-question";
 import { INTERRUPT_MESSAGE } from "@/cli/app/constants";
 import { splitParallelToolMessages } from "@/cli/app/history-tool-messages";
-import { queuedDraft } from "@/cli/app/queued-draft";
 import { sessionConversations } from "@/cli/app/session-conversations";
 import { SessionModelCatalog } from "@/cli/app/session-model-catalog";
 import {
@@ -32,6 +31,7 @@ import {
   isSessionSkillCommand,
   projectAvailableSkills,
 } from "@/cli/app/terminal-commands";
+import { queuedDraft } from "@/cli/app/terminal-draft";
 import {
   projectTranscript,
   streamBytes,
@@ -325,7 +325,7 @@ export class TerminalSession {
     first.resolve(response);
   }
 
-  private notice(text: string, input?: string) {
+  notice(text: string, input?: string) {
     this.update({
       notices: [
         ...this.state.notices,

@@ -13,6 +13,7 @@ import type {
   Usage,
   UserMessage,
 } from "@earendil-works/pi-ai";
+import type { AudioContent, VideoContent } from "@/utils/audio-media";
 
 export interface LocalMessageProviderMetadata {
   provider_id?: string;
@@ -60,11 +61,17 @@ export type LocalTextContent = TextContent;
 export type LocalThinkingContent = ThinkingContent;
 export type LocalImageContent = ImageContent;
 export type LocalToolCall = ToolCall;
+export type LocalInputPart =
+  | LocalTextContent
+  | LocalImageContent
+  | AudioContent
+  | VideoContent;
 
 export interface LocalUserMessage
-  extends Omit<UserMessage, "timestamp">,
+  extends Omit<UserMessage, "timestamp" | "content">,
     LocalMessageBase {
   role: "user";
+  content: string | LocalInputPart[];
   otid?: string;
   timestamp: number;
 }
@@ -82,10 +89,10 @@ export interface LocalAssistantMessage
 }
 
 export interface LocalToolResultMessage
-  extends Omit<ToolResultMessage, "timestamp">,
+  extends Omit<ToolResultMessage, "timestamp" | "content">,
     LocalMessageBase {
   role: "toolResult";
-  content: (LocalTextContent | LocalImageContent)[];
+  content: LocalInputPart[];
   timestamp: number;
 }
 

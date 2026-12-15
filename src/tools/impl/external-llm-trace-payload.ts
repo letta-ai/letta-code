@@ -38,7 +38,9 @@ export function sanitizeTraceJson(raw: string, secrets: string[]): string {
 
 export function isAntigravityTitleRequest(raw: string): boolean {
   try {
-    const instruction = JSON.parse(raw)?.systemInstruction;
+    const parsed = JSON.parse(raw);
+    const instruction =
+      parsed?.request?.systemInstruction ?? parsed?.systemInstruction;
     return (
       Array.isArray(instruction?.parts) &&
       instruction.parts.some(
@@ -104,6 +106,13 @@ function assembleGeminiEvent(
   }
 }
 
+function geminiResponse(event: JsonObject): JsonObject {
+  const inner = event.response;
+  return inner && typeof inner === "object" && !Array.isArray(inner)
+    ? inner
+    : event;
+}
+
 function assembleResponse(
   raw: string,
   streaming: boolean,
@@ -114,7 +123,11 @@ function assembleResponse(
       const response = JSON.parse(raw);
       if (!response || typeof response !== "object" || Array.isArray(response))
         return { response: {}, events: [], complete: false };
-      return { response, events: [], complete: true };
+      return {
+        response: gemini ? geminiResponse(response) : response,
+        events: [],
+        complete: true,
+      };
     } catch {
       return { response: {}, events: [], complete: false };
     }
@@ -138,6 +151,7 @@ function assembleResponse(
       continue;
     }
     if (!event || typeof event !== "object" || Array.isArray(event)) continue;
+    if (gemini) event = geminiResponse(event);
     events.push(event);
     if (gemini) {
       assembleGeminiEvent(response, event, candidates);

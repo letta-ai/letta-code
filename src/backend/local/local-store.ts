@@ -55,17 +55,13 @@ import {
   emptyLocalUsage,
   type LocalAssistantMessage,
   type LocalCompactionStats,
-  type LocalImageContent,
   type LocalMessage,
-  type LocalTextContent,
   type LocalToolCall,
   type LocalToolResultMessage,
-  type LocalUserMessage,
   localToolArgumentsFromUnknown,
 } from "./local-message";
 import {
-  localImageContentFromLegacyImage,
-  normalizeContent,
+  localInputParts,
   textContent,
   textFromContent,
 } from "./local-message-content";
@@ -216,7 +212,6 @@ export class LocalBackendNotFoundError extends Error {
   }
 }
 
-type LocalContentPart = LocalTextContent | LocalImageContent;
 type LocalToolCallContent = LocalToolCall;
 
 function encodePathSegment(value: string): string {
@@ -1183,9 +1178,7 @@ export class LocalStore {
         agent_id: agentId,
         conversation_id: conversation.id,
       },
-      content: this.localContentFromInputContent(
-        normalizeContent(message.content),
-      ),
+      content: localInputParts(message.content),
       timestamp: timestampFromIso(date),
     };
     this.pushLocalMessage(conversation.id, agentId, localMessage);
@@ -1375,25 +1368,6 @@ export class LocalStore {
     this.touchLocalMessage(message, storedChunk);
   }
 
-  private toolResultContentFromUnknown(
-    value: unknown,
-  ): LocalToolResultMessage["content"] {
-    if (Array.isArray(value)) {
-      const content: LocalToolResultMessage["content"] = [];
-      for (const part of value) {
-        if (!isRecord(part)) continue;
-        if (part.type === "text" && typeof part.text === "string") {
-          content.push({ type: "text", text: part.text });
-          continue;
-        }
-        const image = localImageContentFromLegacyImage(part);
-        if (image) content.push(image);
-      }
-      if (content.length > 0) return content;
-    }
-    return [{ type: "text", text: textFromContent(value) }];
-  }
-
   private findToolResult(
     conversationId: string,
     agentId: string,
@@ -1485,7 +1459,7 @@ export class LocalStore {
         conversationId,
         agentId,
         toolCall: match.content,
-        content: this.toolResultContentFromUnknown(approval.tool_return),
+        content: localInputParts(approval.tool_return),
         isError: false,
       });
     }
@@ -2411,26 +2385,6 @@ export class LocalStore {
         conversation_id: conversationId,
       },
     };
-  }
-
-  private localContentFromInputContent(
-    content: unknown,
-  ): LocalUserMessage["content"] {
-    if (typeof content === "string") return [{ type: "text", text: content }];
-    if (!Array.isArray(content)) return textContent(textFromContent(content));
-    const parts: LocalContentPart[] = [];
-    for (const part of content) {
-      if (!isRecord(part)) continue;
-      if (part.type === "text" && typeof part.text === "string") {
-        parts.push({ type: "text", text: part.text });
-        continue;
-      }
-      const imagePart = localImageContentFromLegacyImage(part);
-      if (imagePart) {
-        parts.push(imagePart);
-      }
-    }
-    return parts.length > 0 ? parts : textContent(textFromContent(content));
   }
 
   private nextLocalMessageId(): string {

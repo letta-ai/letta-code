@@ -9,11 +9,6 @@ import {
   commitMemoryAtBudgetStop,
   createHeadlessRunLimits,
 } from "@/headless-run-limits";
-import {
-  addWorkflowRunCost,
-  runSpend,
-  setAgentRunCost,
-} from "@/usage/run-budget";
 
 const git = (dir: string, ...args: string[]) =>
   execFileSync("git", ["-C", dir, ...args], { encoding: "utf8" });
@@ -39,13 +34,9 @@ const originalSpendFile = process.env.LETTA_RUN_SPEND_FILE;
 beforeEach(() => {
   budgetDir = mkdtempSync(join(tmpdir(), "headless-budget-"));
   process.env.LETTA_RUN_SPEND_FILE = join(budgetDir, "spend.json");
-  setAgentRunCost(0);
-  addWorkflowRunCost(-runSpend());
 });
 
 afterEach(() => {
-  setAgentRunCost(0);
-  addWorkflowRunCost(-runSpend());
   if (originalLimit === undefined) delete process.env.LETTA_RUN_MAX_COST_USD;
   else process.env.LETTA_RUN_MAX_COST_USD = originalLimit;
   if (originalSpendFile === undefined) delete process.env.LETTA_RUN_SPEND_FILE;

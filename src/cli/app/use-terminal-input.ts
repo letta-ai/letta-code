@@ -1,12 +1,9 @@
-import type { MessageContentItem } from "@letta-ai/letta-agent-sdk";
 import { useApp } from "ink";
 import { useMemo } from "react";
 import { sessionDisplayEffort } from "@/cli/app/session-model-selection";
+import { terminalDraftContent } from "@/cli/app/terminal-draft";
 import type { Input } from "@/cli/components/InputRich";
-import {
-  buildMessageContentFromDisplay,
-  resolvePlaceholders,
-} from "@/cli/helpers/paste-registry";
+import { resolvePlaceholders } from "@/cli/helpers/paste-registry";
 import { getRandomThinkingVerb } from "@/cli/helpers/thinking-messages";
 import { useTerminalWidth } from "@/cli/hooks/use-terminal-width";
 import { buildModInvocationContext } from "@/mods/context";
@@ -118,6 +115,7 @@ export function useTerminalInput({
     permissionMode: state.device?.permissionMode ?? "standard",
     onPermissionModeChange: (mode) => void store.setPermissionMode(mode),
     onInterrupt: () => void store.interrupt(),
+    onPasteError: (message) => store.notice(message),
     onExit: exit,
     onSubmit: async (value) => {
       const text = resolvePlaceholders(value ?? "").trimEnd();
@@ -130,27 +128,7 @@ export function useTerminalInput({
       }
       if (text === "/exit") exit();
       else {
-        const parts: MessageContentItem[] = buildMessageContentFromDisplay(
-          value ?? "",
-        ).map((part) => {
-          if (part.type === "text") return part;
-          const { media_type, data } = part.source;
-          if (
-            media_type !== "image/jpeg" &&
-            media_type !== "image/png" &&
-            media_type !== "image/webp" &&
-            media_type !== "image/gif"
-          )
-            throw new Error("Unsupported image type");
-          return {
-            type: "image",
-            source: { type: "base64", media_type, data },
-          };
-        });
-        await store.send(
-          text,
-          parts.some((part) => part.type === "image") ? parts : undefined,
-        );
+        await store.send(text, terminalDraftContent(value ?? ""));
       }
       return { submitted: true };
     },

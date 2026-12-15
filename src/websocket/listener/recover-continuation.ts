@@ -16,7 +16,10 @@ import {
   markRecoveryClaimCompletionPending,
   retireAcknowledgedRecoveryClaim,
 } from "@/websocket/listener/recovery-claim-completion";
-import { createStoreBoundRecoveryEvidenceWriter } from "@/websocket/listener/recovery-evidence";
+import {
+  createStoreBoundRecoveryEvidenceWriter,
+  mergeSettledRecoveryResultRetriably,
+} from "@/websocket/listener/recovery-evidence";
 import {
   acquireRecoveryClaim,
   resolveRecoveryEligibility,
@@ -24,6 +27,8 @@ import {
 import { holdJournalExecutor } from "@/websocket/listener/state/journal-executors";
 import { handleIncomingMessage } from "@/websocket/listener/turn";
 import type { TurnLease } from "@/websocket/listener/turn-lifecycle";
+import { fenceLostRecoveryClaim } from "./recovered-approval-retry";
+import { executeRecoveredApprovalContinuation } from "./recovery";
 export async function recoverContinuation(
   context: RecordedRecovery,
   backend: ReturnType<typeof getBackend>,
@@ -91,30 +96,29 @@ export async function recoverContinuation(
   if (!unchanged()) {
     return true;
   }
+  let sideEffectStarted = false;
   attempt.claim = await (deps.acquireClaim ?? acquireRecoveryClaim)(
     runtime,
     () => {
+      fenceLostRecoveryClaim(runtime, continuationLease, sideEffectStarted);
       retry();
     },
   );
   if (listener.connectionId?.startsWith("conn-") && !attempt.claim) {
     return true;
   }
-  if (!unchanged()) {
+  if (attempt.claim?.owned === false || !unchanged()) {
     await attempt.claim?.release();
     attempt.claim = undefined;
     return true;
   }
-  const hasProvablyUnstartedApproval = owned.some((approval) =>
-    recoveryRecord.unstartedToolCallIds?.includes(approval.toolCallId),
-  );
-  if (hasProvablyUnstartedApproval) {
-    await attempt.claim?.release();
-    attempt.claim = undefined;
-    return true;
-  }
-  const { approvals, continuation, recoveryLineageId, persistedContinuation } =
-    prepareRecordedContinuation(store, record, recoveryRecord, owned);
+  const {
+    decisions,
+    approvals,
+    continuation,
+    recoveryLineageId,
+    persistedContinuation,
+  } = prepareRecordedContinuation(store, record, recoveryRecord, owned);
   runtime.pendingInterruptedResults = null;
   runtime.pendingInterruptedContext = null;
   runtime.pendingInterruptedToolCallIds = null;
@@ -127,6 +131,7 @@ export async function recoverContinuation(
   continuationLease = runtime.turnLifecycle.begin({
     origin: "approval_recovery",
     workingDirectory: recoveryRecord.workingDirectory,
+    initialStatus: decisions ? "EXECUTING_CLIENT_SIDE_TOOL" : undefined,
   });
   const activeContinuationLease = continuationLease;
   const hasRecoveryOwnership = () => !attempt.claim || attempt.claim.owned;
@@ -136,41 +141,93 @@ export async function recoverContinuation(
       runtime.turnLifecycle.isCurrent(activeContinuationLease) &&
       hasRecoveryOwnership(),
   );
-  const connectionId = getSubscribedListenerConnections(listener, {
+  const connection = getSubscribedListenerConnections(listener, {
     agent_id: recoveryRecord.agentId,
     conversation_id: recoveryRecord.conversationId,
-  })[0]?.id;
-  const continuationPromise = (deps.processTurn ?? handleIncomingMessage)(
-    {
-      type: "message",
-      agentId: recoveryRecord.agentId,
-      conversationId: recoveryRecord.conversationId,
-      actingUserId: recoveryRecord.actingUserId,
-      suppressActingUserFallback: recoveryRecord.actingUserId === undefined,
-      connectionId,
-      processOwnedTurn: !connectionId,
-      durableInputIdentities: recoveryRecord.durableInputIdentities,
-      terminalConsumerIds: recoveryRecord.terminalConsumerIds,
-      messages: [
-        { type: "approval", approvals, otid: continuation.requestOtid },
-      ],
-    },
-    getOrCreateProcessTransport(listener),
-    runtime,
-    undefined,
-    undefined,
-    undefined,
-    continuationLease,
-    undefined,
-    hasRecoveryOwnership,
-    false,
-    recoverySnapshot?.revisionToken ?? persistedContinuation.revision,
-    attempt.claim !== null && attempt.claim !== undefined,
-    recoveryLineageId,
-    recoveryRecord.revision,
-    store,
-    recoveryEvidenceWriter,
-  );
+  })[0];
+  const connectionId = connection?.id;
+  const processTurn = deps.processTurn ?? handleIncomingMessage;
+  const socket = getOrCreateProcessTransport(listener);
+  const revision =
+    recoverySnapshot?.revisionToken ?? persistedContinuation.revision;
+  const continuationPromise = decisions
+    ? executeRecoveredApprovalContinuation({
+        recorded: continuation,
+        recoveryClaim: attempt.claim,
+        runtime,
+        socket,
+        decisions,
+        recovered: {
+          agentId: recoveryRecord.agentId,
+          conversationId: recoveryRecord.conversationId,
+          actingUserId: recoveryRecord.actingUserId,
+          durableInputIdentities: recoveryRecord.durableInputIdentities,
+          terminalConsumerIds: recoveryRecord.terminalConsumerIds,
+          interruptedRevision: recoveryRecord.revision,
+          recoveryLineageId,
+          recoveryRevisionToken: revision,
+          recoveryUsesIndependentSuccessor: !!recoverySnapshot,
+        },
+        recoveryLease: continuationLease,
+        workingDirectory: recoveryRecord.workingDirectory,
+        turnId: `batch-recovered-startup-${crypto.randomUUID()}`,
+        processTurn,
+        opts: {
+          connectionId,
+          dependencies: {
+            recordListenerWork: recoveryEvidenceWriter,
+            recoveryAuthorityStore: store,
+            mergeSettledRecoveryResult: (_, lineageId, result) =>
+              mergeSettledRecoveryResultRetriably(store, {
+                agentId: recoveryRecord.agentId,
+                conversationId: recoveryRecord.conversationId,
+                lineageId,
+                result,
+              }),
+          },
+        },
+        deliveryOrigin: connection
+          ? {
+              connectionId: connection.id,
+              connectionIdCanResume:
+                connection.options.connectionIdCanResume !== false,
+            }
+          : null,
+        onSideEffectStarted: () => {
+          sideEffectStarted = true;
+        },
+      })
+    : processTurn(
+        {
+          type: "message",
+          agentId: recoveryRecord.agentId,
+          conversationId: recoveryRecord.conversationId,
+          actingUserId: recoveryRecord.actingUserId,
+          suppressActingUserFallback: recoveryRecord.actingUserId === undefined,
+          connectionId,
+          processOwnedTurn: !connectionId,
+          durableInputIdentities: recoveryRecord.durableInputIdentities,
+          terminalConsumerIds: recoveryRecord.terminalConsumerIds,
+          messages: [
+            { type: "approval", approvals, otid: continuation.requestOtid },
+          ],
+        },
+        socket,
+        runtime,
+        undefined,
+        undefined,
+        undefined,
+        continuationLease,
+        undefined,
+        hasRecoveryOwnership,
+        false,
+        revision,
+        attempt.claim !== null && attempt.claim !== undefined,
+        recoveryLineageId,
+        recoveryRecord.revision,
+        store,
+        recoveryEvidenceWriter,
+      );
   attempt.detached = true;
   const releaseContinuation = holdJournalExecutor(listener);
   void continuationPromise
@@ -182,6 +239,7 @@ export async function recoverContinuation(
       );
       const completed = completedSnapshot?.record;
       if (
+        attempt.claim?.owned === false ||
         runtime.turnLifecycle.isTransportInterruptedRecovery(
           activeContinuationLease,
         ) ||
@@ -229,6 +287,8 @@ export async function recoverContinuation(
         : "failed";
       if (retirement === "failed" || retirement === "preserved") {
         retry();
+      } else if (retirement === "removed") {
+        listener.scheduleRestoredQueuePumps?.(runtime.key);
       }
     })
     .catch(async (error) => {
@@ -250,8 +310,7 @@ export async function recoverContinuation(
     .finally(() => {
       releaseContinuation?.();
       if (
-        attempt.claim &&
-        !attempt.claim.owned &&
+        (!attempt.claim || !attempt.claim.owned) &&
         continuationLease &&
         runtime.turnLifecycle.isCurrent(continuationLease)
       ) {
