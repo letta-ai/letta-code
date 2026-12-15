@@ -103,7 +103,7 @@ const workers = [agent('cap'), agent('sibling', { schema: { type: 'object' } }),
 await args.trip
 const outcomes = await Promise.allSettled([agent('late'), decide({}, {}), tools.Read()])
 log(...outcomes.map(outcome => outcome.reason?.code))
-await Promise.allSettled(workers)`,
+await Promise.all(workers)`,
           args: { trip: trip.promise },
           builtinToolNames: ["Read"],
           callTool: async () => ({ content: [] }),
@@ -174,6 +174,25 @@ await Promise.allSettled(workers)`,
       }
     },
   );
+
+  test("pipeline validates all stages before starting any work", async () => {
+    const run = await executeWorkflow(echoSpawner(), {
+      script: `${META}
+const stage = x => agent(x)
+const attempts = await Promise.allSettled([
+  pipeline(["a"], [stage, stage]),
+  pipeline(["b"], stage, null),
+  pipeline([], false),
+])
+return attempts.map(({reason}) => [reason?.name, reason?.message])`,
+    });
+    expect(run.agentsSpawned).toBe(0);
+    expect(run.result).toEqual([
+      ["TypeError", expect.stringContaining("pipeline(items, stage1, stage2)")],
+      ["TypeError", expect.stringContaining("stage 2")],
+      ["TypeError", expect.stringContaining("stage 1")],
+    ]);
+  });
 
   test("pipeline has no barrier between stages", async () => {
     const order: string[] = [];
