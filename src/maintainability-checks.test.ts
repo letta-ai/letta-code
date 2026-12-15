@@ -149,6 +149,78 @@ test("module ownership checker rejects forwarding adapter exports", async () => 
   expect(result.output).toContain("forwarding exports hide module ownership");
 });
 
+test("module ownership checker guards every channel adapter", async () => {
+  createFixtureRoot("module-ownership-channels-");
+  setOwnershipFixture("export function createSlackAdapter(): void {}\n");
+  writeFixtureFile(
+    "src/channels/discord/adapter.ts",
+    "export function createDiscordAdapter(): void {}\n",
+  );
+  writeFixtureFile(
+    "src/channels/discord/adapter.test.ts",
+    'import { createDiscordAdapter } from "./adapter";\nvoid createDiscordAdapter;\n',
+  );
+  writeFixtureFile(
+    "src/channels/service.ts",
+    'import { createDiscordAdapter } from "@/channels/discord/adapter";\nvoid createDiscordAdapter;\n',
+  );
+
+  const result = await runChecker("check-module-ownership.js");
+
+  expect(result.exitCode).toBe(1);
+  expect(result.output.trim().split("\n").slice(2)).toEqual([
+    "  src/channels/service.ts: import @/channels/discord/adapter from its owning module instead of src/channels/discord/adapter.ts",
+  ]);
+});
+
+test("parent import checker rejects ../ specifiers except package.json", async () => {
+  createFixtureRoot("parent-imports-");
+  writeFixtureFile(
+    "src/feature/view.ts",
+    [
+      'import packageJson from "../../package.json";',
+      'import { local } from "./local";',
+      "const lazy = await import(",
+      '  "../shared/lazy"',
+      ");",
+      'export { helper } from "../shared/helper";',
+      "void packageJson; void local; void lazy;",
+    ].join("\n"),
+  );
+
+  const result = await runChecker("check-parent-imports.js");
+
+  expect(result.exitCode).toBe(1);
+  expect(result.output).toContain("src/feature/view.ts:4: ../shared/lazy");
+  expect(result.output).toContain("src/feature/view.ts:6: ../shared/helper");
+  expect(result.output).not.toContain("package.json");
+});
+
+test("agent guide path checker rejects missing repo paths", async () => {
+  createFixtureRoot("agent-guide-paths-");
+  if (!fixtureRoot) throw new Error("fixture root not initialized");
+  expect(
+    Bun.spawnSync(["git", "init", "--quiet"], { cwd: fixtureRoot }).exitCode,
+  ).toBe(0);
+  writeFixtureFile("src/tools/run.ts", "export {};\n");
+  writeFixtureFile("scripts/check.js", "export {};\n");
+  writeFixtureFile(
+    "src/tools/AGENTS.md",
+    "See `run.ts`, `src/tools/run.ts:1`, `impl/gone.ts`, and `~/.letta/mods/`.\n",
+  );
+  writeFixtureFile(
+    "AGENTS.md",
+    "Use `src/tools/run.ts`, `scripts/missing.js`, `/reload`, and `owner/repo`.\n",
+  );
+
+  const result = await runChecker("check-agent-guide-paths.js");
+
+  expect(result.exitCode).toBe(1);
+  expect(result.output.trim().split("\n").slice(2)).toEqual([
+    "  AGENTS.md:1: scripts/missing.js does not exist",
+  ]);
+});
+
 test("comment checker distinguishes source comments from JSX text, literals, and directives", async () => {
   createFixtureRoot("code-comments-");
   if (!fixtureRoot) throw new Error("fixture root not initialized");
@@ -174,11 +246,16 @@ test("comment checker distinguishes source comments from JSX text, literals, and
   );
   writeFixtureFile(
     "vendor/example.js",
-    "/*! Copyright 2026 Example */\nexport const value = 1;\n",
+    "/*! Copyright 2026 Example */\n// eslint-disable-next-line no-console\nexport const value = 1;\n",
+  );
+  writeFixtureFile(
+    "src/lint.ts",
+    "// eslint-disable-next-line no-console\nexport const value = 1;\n",
   );
   const result = await runChecker("check-code-comments.js");
   expect(result.exitCode).toBe(1);
-  expect(result.output.trim().split("\n")).toEqual(
-    [5, 6, 8].map((line) => `src/view.tsx:${line}: remove prose comment`),
-  );
+  expect(result.output.trim().split("\n")).toEqual([
+    "src/lint.ts:1: remove prose comment",
+    ...[5, 6, 8].map((line) => `src/view.tsx:${line}: remove prose comment`),
+  ]);
 });

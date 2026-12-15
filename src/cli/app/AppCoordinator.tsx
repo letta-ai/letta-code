@@ -1595,7 +1595,6 @@ export function App({
       }
 
       if (debugFlicker) {
-        // eslint-disable-next-line no-console
         console.error(
           `[debug:flicker:resize-immediate-clear] next=${nextColumns}x${nextRows} prev=${prevColumns}x${prevRows} streaming=${streamingRef.current}`,
         );
@@ -1661,7 +1660,6 @@ export function App({
   const clearAndRemount = useCallback(
     (targetColumns: number) => {
       if (debugFlicker) {
-        // eslint-disable-next-line no-console
         console.error(
           `[debug:flicker:clear-remount] target=${targetColumns} previousCleared=${lastClearedColumnsRef.current} raw=${prevColumnsRef.current}`,
         );
@@ -1700,7 +1698,6 @@ export function App({
           : MIN_CLEAR_INTERVAL_MS - elapsedSinceClear;
       const delay = Math.max(RESIZE_SETTLE_MS, rateLimitDelay);
       if (debugFlicker) {
-        // eslint-disable-next-line no-console
         console.error(
           `[debug:flicker:resize-schedule] target=${targetColumns} delay=${delay}ms elapsedSinceClear=${elapsedSinceClear}ms`,
         );
@@ -1711,7 +1708,6 @@ export function App({
 
         if (prevColumnsRef.current !== targetColumns) {
           if (debugFlicker) {
-            // eslint-disable-next-line no-console
             console.error(
               `[debug:flicker:resize-skip] stale target=${targetColumns} currentRaw=${prevColumnsRef.current}`,
             );
@@ -1721,7 +1717,6 @@ export function App({
 
         if (targetColumns === lastClearedColumnsRef.current) {
           if (debugFlicker) {
-            // eslint-disable-next-line no-console
             console.error(
               `[debug:flicker:resize-skip] already-cleared target=${targetColumns}`,
             );
@@ -1730,7 +1725,6 @@ export function App({
         }
 
         if (debugFlicker) {
-          // eslint-disable-next-line no-console
           console.error(
             `[debug:flicker:resize-fire] clear target=${targetColumns}`,
           );
