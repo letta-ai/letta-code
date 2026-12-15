@@ -5,6 +5,7 @@ import {
   getApiRequestConfig,
 } from "@/backend/api/request";
 import { resolveBackendMode } from "@/backend/backend-mode";
+import { MIN_VAULT_SECRET_LENGTH } from "@/tools/secret-substitution";
 import { debugWarn } from "@/utils/debug";
 import {
   compactTracePayload,
@@ -100,8 +101,11 @@ function describeUploadError(error: unknown, secrets: string[]): string {
     const field = parsed.detail ?? parsed.message ?? parsed.error;
     detail = typeof field === "string" ? field : JSON.stringify(field ?? "");
   } catch {}
-  for (const secret of secrets)
-    if (secret.length >= 4) detail = detail.split(secret).join("[redacted]");
+  const forms = secrets
+    .filter((secret) => secret.length >= MIN_VAULT_SECRET_LENGTH)
+    .flatMap((secret) => [secret, JSON.stringify(secret).slice(1, -1)])
+    .sort((left, right) => right.length - left.length);
+  for (const secret of forms) detail = detail.split(secret).join("[redacted]");
   detail = detail.replace(/\s+/g, " ").trim();
   if (detail.length > 200) detail = `${detail.slice(0, 200)}…`;
   return detail
