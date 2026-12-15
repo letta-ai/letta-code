@@ -219,9 +219,13 @@ test.each(["claude_code", "codex"] as const)(
   },
 );
 
-test.each([true, false])(
-  "captures Gemini history deltas with primary request fields present: %s",
-  async (primary) => {
+test.each([
+  [true, false],
+  [false, false],
+  [true, true],
+])(
+  "captures Gemini history deltas (primary %s, Cloud Code %s)",
+  async (primary, cloudCode) => {
     const upstream = createServer(async (req, res) => {
       for await (const _chunk of req) {
       }
@@ -262,14 +266,34 @@ test.each([true, false])(
           ? [{ contents: [{ parts: [{ text: "Rate this." }] }] }]
           : []),
         { ...fields, contents: [base, appended] },
+        ...(cloudCode
+          ? [
+              {
+                ...fields,
+                contents: [appended, base, { parts: [{ text: "latest" }] }],
+              },
+            ]
+          : []),
       ]) {
         const reply = await fetch(
-          `${proxy.url}/v1beta/models/test:generateContent`,
-          { method: "POST", body: JSON.stringify(payload) },
+          cloudCode
+            ? `${proxy.url}/v1internal:generateContent`
+            : `${proxy.url}/v1beta/models/test:generateContent`,
+          {
+            method: "POST",
+            body: JSON.stringify(cloudCode ? { request: payload } : payload),
+          },
         );
         await reply.text();
       }
       await proxy.close();
+      if (cloudCode) {
+        const compacted = rows.pop();
+        expect(compacted?.capture_status).toBe("size_limit");
+        expect(
+          JSON.parse(compacted?.request_json ?? "{}").contents.at(-1),
+        ).toEqual({ parts: [{ text: "latest" }] });
+      }
       expect(rows.map((row) => row.capture_status)).toEqual(
         primary ? ["complete", "complete", "delta"] : ["complete", "delta"],
       );
@@ -284,3 +308,96 @@ test.each([true, false])(
     }
   },
 );
+
+test("Cloud Code forwards envelopes and records only sanitized Gemini turns", async () => {
+  const title = {
+    systemInstruction: {
+      parts: [
+        {
+          text: "You are a conversation title generator. The message provided is a transcript of a USER's request",
+        },
+      ],
+    },
+  };
+  const request = {
+    contents: [{ role: "user", parts: [{ text: "Bearer synthetic-token" }] }],
+  };
+  const response = {
+    modelVersion: "fallback",
+    candidates: [
+      {
+        content: { parts: [{ text: "synthetic-token" }] },
+        finishReason: "STOP",
+      },
+    ],
+    usageMetadata: { promptTokenCount: 12 },
+  };
+  const json = JSON.stringify({ response });
+  const sse =
+    'data: {"response":{"candidates":[{"content":{"parts":[{"text":"Hello "}]}}]}}\n\ndata: ' +
+    json +
+    "\n\n";
+  const received: string[] = [];
+  const upstream = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    received.push(body);
+    expect(req.headers.authorization).toBe("Bearer synthetic-token");
+    res.end(req.url?.includes("streamGenerateContent") ? sse : json);
+  }).listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const address = upstream.address();
+  if (!address || typeof address === "string")
+    throw new Error("Missing address");
+  const rows: ExternalTraceRow[] = [];
+  const proxy = await startTraceProxy({
+    upstream: `http://127.0.0.1:${address.port}`,
+    harness: "antigravity",
+    scope: {
+      parent_agent_id: "a",
+      parent_conversation_id: "c",
+      task_id: "t",
+      worker_session_id: "s",
+    },
+    secrets: [],
+    emit: (row) => rows.push(row),
+  });
+  try {
+    for (const [method, payload, expected] of [
+      ["generateContent", { request: title }, json],
+      ["streamGenerateContent?alt=sse", { model: "selected", request }, sse],
+      ["generateContent", { request }, json],
+      ["countTokens", { request }, json],
+    ] as const) {
+      const body = JSON.stringify(payload);
+      const reply = await fetch(`${proxy.url}/v1internal:${method}`, {
+        method: "POST",
+        headers: { authorization: "Bearer synthetic-token" },
+        body,
+      });
+      expect(await reply.text()).toBe(expected);
+      expect(received.at(-1)).toBe(body);
+    }
+    await proxy.close();
+    expect(rows.map((row) => row.model)).toEqual(["selected", "fallback"]);
+    expect(JSON.stringify(rows)).not.toContain("synthetic-token");
+    for (const row of rows) {
+      expect(row.capture_status).toBe("complete");
+      expect(row.prompt_tokens).toBe(12);
+      expect(JSON.parse(row.request_json)).toEqual({
+        contents: [{ role: "user", parts: [{ text: "[REDACTED]" }] }],
+      });
+    }
+    const stream = JSON.parse(rows[0]?.response_json ?? "{}");
+    expect(stream.response.candidates[0].content.parts).toEqual([
+      { text: "Hello [REDACTED]" },
+    ]);
+    expect(stream.events[1].modelVersion).toBe("fallback");
+    expect(
+      JSON.parse(rows[1]?.response_json ?? "{}").candidates[0].content.parts,
+    ).toEqual([{ text: "[REDACTED]" }]);
+  } finally {
+    await proxy.close();
+    upstream.close();
+  }
+});
