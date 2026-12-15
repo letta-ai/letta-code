@@ -72,7 +72,7 @@ async function retrieveWorkerConversation(
   return getBackend().retrieveConversation(id) as Promise<WorkerConversation>;
 }
 
-export const DEFAULT_MAX_SUBAGENT_TOOL_CALLS = 1000;
+const DEFAULT_MAX_SUBAGENT_TOOL_CALLS = 1000;
 export const STOP_DRAIN_MS = 5_000;
 export const MAX_IDENTICAL_TOOL_CALLS = 3;
 
@@ -144,7 +144,7 @@ function recordArgumentFragment(
   }
 }
 
-function createToolCallGuard(maxToolCalls: number): {
+function createToolCallGuard(): {
   onCall(
     id: string,
     name: string,
@@ -168,8 +168,8 @@ function createToolCallGuard(maxToolCalls: number): {
       if (name && name !== "?") call.name = name;
       call.lastInput = input;
       recordArgumentFragment(call, input, rawArguments);
-      if (first && calls.size > maxToolCalls) {
-        return `subagent exceeded ${maxToolCalls} tool calls`;
+      if (first && calls.size > DEFAULT_MAX_SUBAGENT_TOOL_CALLS) {
+        return `subagent exceeded ${DEFAULT_MAX_SUBAGENT_TOOL_CALLS} tool calls`;
       }
       return null;
     },
@@ -265,7 +265,6 @@ async function drainTurn(
   usage: RunningUsage,
   step: StepState,
   stop: (reason: string) => void,
-  maxToolCalls: number,
   onUsage: SubagentSpawnHooks["onUsage"],
   onStarted: SubagentSpawnHooks["onStarted"],
   model: string,
@@ -278,7 +277,7 @@ async function drainTurn(
   let error: string | undefined;
   let structuredOutput: unknown;
   let startedNotified = false;
-  const guard = createToolCallGuard(maxToolCalls);
+  const guard = createToolCallGuard();
   for await (const message of query) {
     const id = query.conversationId ?? message.conversationId;
     if (!startedNotified && id) {
@@ -736,7 +735,6 @@ export function createSdkSpawner(
           usage,
           step,
           stop,
-          options.maxToolCalls ?? DEFAULT_MAX_SUBAGENT_TOOL_CALLS,
           (totalTokens, costUsd) => {
             if (!finished) hooks?.onUsage?.(totalTokens, costUsd);
           },
