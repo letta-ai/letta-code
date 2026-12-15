@@ -6,10 +6,16 @@ export const MCP_RELAY_ENV_NAMES = [
   "LETTA_MCP_SUBPROCESS_BROKER_SOCKET",
 ];
 
-export function getMcpRelayEnv(env: NodeJS.ProcessEnv): Record<string, string> {
-  return Object.fromEntries(
-    MCP_RELAY_ENV_NAMES.flatMap((name) =>
-      env[name] ? [[name, env[name] as string]] : [],
+export function getMcpRelayEnv(
+  env: NodeJS.ProcessEnv,
+  overrides?: Record<string, string>,
+): Record<string, string> {
+  return {
+    ...Object.fromEntries(
+      MCP_RELAY_ENV_NAMES.flatMap((name) =>
+        env[name] ? [[name, env[name] as string]] : [],
+      ),
     ),
-  );
+    ...overrides,
+  };
 }
