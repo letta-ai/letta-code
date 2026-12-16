@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { shutdownMonitors } from "@/tools/impl/monitor";
 import {
   type AppServerListeningInfo,
   startAppServer,
@@ -143,7 +144,10 @@ export async function runAppServerSubcommand(argv: string[]): Promise<number> {
       },
     });
 
-    return await waitForShutdown(handle.close);
+    return await waitForShutdown(async () => {
+      await handle.close();
+      await shutdownMonitors();
+    });
   } catch (error) {
     console.error(error instanceof Error ? `Error: ${error.message}` : error);
     return 1;
