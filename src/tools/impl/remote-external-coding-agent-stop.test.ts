@@ -14,8 +14,12 @@ import type {
   AppServerMessageHandler,
 } from "@/app-server-client";
 import { getBackend } from "@/backend";
-import type { EnvironmentConnection } from "@/backend/api/environments";
+import {
+  type EnvironmentConnection,
+  resolveEnvironmentConnectionId,
+} from "@/backend/api/environments";
 import { settingsManager } from "@/settings-manager";
+import { telemetry } from "@/telemetry";
 import type { LaunchSubagentCommand } from "@/types/subagent-protocol";
 import { backgroundTasks } from "./process_manager";
 import {
@@ -68,6 +72,10 @@ class DroppableComputer {
       agent_id: "claude_11111111-1111-4111-8111-111111111111",
       conversation_id: null,
     };
+  }
+
+  async sync() {
+    return { success: true };
   }
 
   close() {}
@@ -197,6 +205,86 @@ describe("remote fork context", () => {
       expect(connect).toHaveBeenCalledTimes(1);
     },
   );
+});
+
+describe("remote launch during a listener reconnect", () => {
+  function launch(
+    lookup: () => EnvironmentConnection,
+    launchError = "App-server socket closed",
+    signal?: AbortSignal,
+  ) {
+    spyOn(telemetry, "trackError").mockImplementation(() => {});
+    spyOn(telemetry, "flush").mockResolvedValue(undefined);
+    const first = new DroppableComputer(new Error(launchError));
+    const replacement = new DroppableComputer();
+    const result = launchRemoteExternalCodingAgent(
+      {
+        type: "claude-code",
+        computer: "build-box",
+        prompt: "Continue the task",
+        description: "Continue the task",
+        parentScope: scope,
+        signal,
+      },
+      {
+        spawn,
+        reconnectDelayMs: signal ? 60_000 : 0,
+        resolveComputer: (selector) =>
+          resolveEnvironmentConnectionId(selector, async () => ({
+            connections: [first.lastLaunch ? lookup() : environment],
+            hasNextPage: false,
+          })),
+        connect: async () =>
+          (first.lastLaunch ? replacement : first).asClient(),
+      },
+    );
+    return { result, first, replacement };
+  }
+
+  const offline = { ...environment, connectionId: null };
+
+  test("reuses the request when the same connection returns after going offline", async () => {
+    let offlineLookups = 2;
+    const { result, first, replacement } = launch(() =>
+      offlineLookups-- > 0 ? offline : environment,
+    );
+    expect(await result).toMatchObject({ success: true });
+    expect(replacement.lastLaunch?.request_id).toBe(
+      first.lastLaunch?.request_id,
+    );
+  });
+
+  test("stops after two retries when the computer stays offline", async () => {
+    const lookup = mock(() => offline);
+    const { result, replacement } = launch(lookup);
+    expect(await result).toMatchObject({
+      success: false,
+      error: expect.stringContaining(
+        'build-box disconnected during the launch: Computer "build-box" is offline',
+      ),
+    });
+    expect(lookup).toHaveBeenCalledTimes(3);
+    expect(replacement.lastLaunch).toBeUndefined();
+  });
+
+  test("does not wait for an offline computer after another launch error", async () => {
+    const lookup = mock(() => offline);
+    const { result } = launch(lookup, "Launch failed");
+    expect(await result).toMatchObject({ success: false });
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
+
+  test("cancels the offline backoff before another lookup", async () => {
+    const controller = new AbortController();
+    const reason = new Error("Cancelled");
+    const lookup = mock(() => {
+      setImmediate(() => controller.abort(reason));
+      return offline;
+    });
+    const { result } = launch(lookup, undefined, controller.signal);
+    await expect(result).rejects.toBe(reason);
+    expect(lookup).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("TaskStop while a remote follower is reconnecting", () => {

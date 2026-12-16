@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { getClient } from "@/backend/api/client";
 import {
   type AgentSandboxOptions,
@@ -10,6 +11,7 @@ import {
 } from "@/backend/api/environments";
 import { ApiRequestError } from "@/backend/api/request";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
+import { getErrorMessage } from "@/utils/error";
 
 export async function resolveExternalWorkerComputer(
   computer: string,
@@ -60,6 +62,56 @@ export async function resolveExternalWorkerComputer(
     ...cloudOptions,
     conversationId,
   });
+}
+
+export async function resolveRemoteLaunchWithRetry({
+  computer,
+  deviceId,
+  resolveNamed,
+  launchError,
+  signal,
+  delayMs,
+}: {
+  computer: string;
+  deviceId: string;
+  resolveNamed: () => ReturnType<typeof resolveExternalWorkerComputer>;
+  launchError: unknown;
+  signal?: AbortSignal;
+  delayMs?: number;
+}) {
+  const backoffs =
+    getErrorMessage(launchError) === "App-server socket closed"
+      ? [250, 750]
+      : [];
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      if (!isCloudEnvironmentSelector(computer)) return await resolveNamed();
+      const environment = await getEnvironmentConnection(deviceId);
+      if (environment.status === "paused") throw launchError;
+      if (!isEnvironmentOnline(environment) || !environment.connectionId)
+        throw new ComputerResolutionError(
+          "computer_offline",
+          `Computer "${deviceId}" is offline`,
+        );
+      return { connectionId: environment.connectionId, environment };
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (
+        !(
+          error instanceof ComputerResolutionError &&
+          error.code === "computer_offline"
+        )
+      )
+        throw launchError;
+      const backoff = backoffs[attempt];
+      if (backoff === undefined)
+        throw new Error(
+          `${computer} disconnected during the launch: ${error.message}`,
+        );
+      await delay(delayMs ?? backoff, undefined, { signal });
+    }
+  }
 }
 
 export async function resolveQualifiedComputer(
