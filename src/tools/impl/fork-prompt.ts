@@ -1,9 +1,9 @@
-export const FORK_PROMPT_CHARACTER_LIMIT = 2_000;
+export const FORK_PROMPT_CHARACTER_LIMIT = 1_500;
 
 export function validateForkPrompt(
   prompt: string,
   forked: boolean,
 ): string | undefined {
   if (!forked || prompt.length <= FORK_PROMPT_CHARACTER_LIMIT) return;
-  return `Forked prompt is ${prompt.length} characters; the limit is ${FORK_PROMPT_CHARACTER_LIMIT}. The agent already has the conversation. Send only the go, what done looks like, and what to read.`;
+  return `Forked task is ${prompt.length} characters; the limit is ${FORK_PROMPT_CHARACTER_LIMIT}. The worker already has this conversation and compact summaries of your tool calls. Keep forking and shorten the task to the specific ask, how the work is split, and anything the worker can't see.`;
 }

@@ -8,13 +8,14 @@
       "items": { "type": "string", "minLength": 1 },
       "description": "Local files to send with this turn. Relative paths resolve in the caller’s working directory. Up to 32 MiB total."
     },
-    "description": {
+    "title": {
       "type": "string",
-      "description": "Short title shown to the user."
+      "maxLength": 100,
+      "description": "Short task title shown to the user, 100 characters max."
     },
-    "prompt": {
+    "task": {
       "type": "string",
-      "description": "Instructions for the parallel work. When forking, omit to use the title as the assignment."
+      "description": "A forked worker already has this conversation and compact summaries of your tool calls. Omit this to use the title as the task, or give only the specific ask, how the work is split, and anything the worker can't see, such as context from your memory. Don't restate the conversation. Required when fork_context is false: give the full task with any paths, links, and IDs it needs."
     },
     "subagent_type": {
       "type": "string",
@@ -23,7 +24,7 @@
     "fork_context": {
       "type": "boolean",
       "default": true,
-      "description": "Set false for a fresh worker. Presets decide whether to fork. Omit when targeting an existing agent or conversation."
+      "description": "Defaults to true. Keep true when the task continues this conversation. Set false only for an unrelated task. Presets decide whether to fork. Omit when targeting an existing agent or conversation."
     },
     "model": {
       "type": "string",
@@ -42,7 +43,7 @@
       "description": "Resume an existing conversation by ID."
     }
   },
-  "required": ["description"],
+  "required": ["title"],
   "additionalProperties": false,
   "$schema": "http://json-schema.org/draft-07/schema#"
 }

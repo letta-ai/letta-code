@@ -62,6 +62,7 @@ test.each(["default", "conv-project"])(
     expect(Object.fromEntries(url.searchParams)).toEqual({
       agent_id: parent.parentAgentId,
       conversation_only: "true",
+      include_tool_summaries: "true",
       max_total_chars: "20000",
     });
     expect(result.prompt.split("<parent_history>")).toHaveLength(2);
