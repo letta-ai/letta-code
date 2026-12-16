@@ -144,7 +144,9 @@
     "listAgentRecordIds fs.readdirSync(join(storageDir, \"agents\"))",
     "quarantineUnreadableAgentRecord fs.renameSync(filePath, quarantinePath)",
     "readAgentRecordFiles fs.readdirSync(agentsDir)",
-    "readAgentRecordFiles fs.statSync(filePath)"
+    "readAgentRecordFiles fs.statSync(filePath)",
+    "writeFileAtomic fs.rmSync(temporaryPath, { force: true })",
+    "writeFileAtomic fs.writeFileSync(temporaryPath, contents, { flag: \"wx\" })"
   ],
   "src/backend/local/local-provider-auth-store.ts": [
     "readAuthFile fs.existsSync(path)",
@@ -175,12 +177,10 @@
     "loadFromStorage fs.existsSync(this.storageDir)",
     "nextConversationId fs.existsSync(conversationDir)",
     "persistAgent fs.mkdirSync(agentsDir, { recursive: true })",
-    "persistAgent fs.writeFileSync(join(agentsDir, `${encodePathSegment(agentId)}.json`), `${JSON.stringify(agent, null, 2)}\\n`)",
     "persistCompiledSystemPrompt fs.mkdirSync(conversationDir, { recursive: true })",
     "persistCompiledSystemPrompt fs.writeFileSync(join(conversationDir, \"system-prompt.json\"), `${JSON.stringify(prompt, null, 2)}\\n`)",
     "persistConversationState fs.existsSync(manifestPath)",
     "persistConversationState fs.mkdirSync(conversationDir, { recursive: true })",
-    "persistConversationState fs.writeFileSync(join(conversationDir, \"conversation.json\"), recordJson)",
     "persistConversationTranscript fs.existsSync(messagesPath)",
     "persistConversationTranscript fs.existsSync(messagesPath)",
     "refreshConversationRecordFromStorage fs.readFileSync(join(conversationDir, \"conversation.json\"), \"utf8\")",

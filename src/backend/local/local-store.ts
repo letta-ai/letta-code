@@ -40,6 +40,7 @@ import {
 import {
   listAgentRecordIds,
   readAgentRecordFiles,
+  writeFileAtomic,
 } from "./local-agent-record-file";
 import { selectLocalMessagesForFork } from "./local-conversation-fork";
 import { localConversationKey } from "./local-conversation-key";
@@ -2617,10 +2618,8 @@ export class LocalStore {
     if (!agent) return;
     const agentsDir = join(this.storageDir, "agents");
     mkdirSync(agentsDir, { recursive: true });
-    writeFileSync(
-      join(agentsDir, `${encodePathSegment(agentId)}.json`),
-      `${JSON.stringify(agent, null, 2)}\n`,
-    );
+    const recordPath = join(agentsDir, `${encodePathSegment(agentId)}.json`);
+    writeFileAtomic(recordPath, `${JSON.stringify(agent, null, 2)}\n`);
     this.recordAgentRecordMtime(agentId);
   }
 
@@ -2702,7 +2701,7 @@ export class LocalStore {
       ? { ...conversation, agent_id: null }
       : conversation;
     const recordJson = `${JSON.stringify(persistedConversation, null, 2)}\n`;
-    writeFileSync(join(conversationDir, "conversation.json"), recordJson);
+    writeFileAtomic(join(conversationDir, "conversation.json"), recordJson);
     this.conversationRecordJsonByKey.set(key, recordJson);
     const messagesPath = transcriptMessagesPath(conversationDir);
     let metadata = this.transcriptMetadataRecord(key, conversationDir);
