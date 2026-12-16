@@ -500,9 +500,7 @@ async function executeSubagent(
       cwd: subagentWorkingDirectory,
       env: childEnv,
     });
-    const spawnLauncher = sandbox
-      ? { command: sandbox.command, args: sandbox.args }
-      : launcher;
+    const spawnLauncher = sandbox ?? launcher;
     const spawnEnv = {
       ...childEnv,
       ...sandbox?.sandboxEnv,
