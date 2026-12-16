@@ -8,12 +8,16 @@ export type ServerLifecycleState =
 export type ServerLifecycleEvent = {
   lettaLifecycleProtocol: 1;
   state: ServerLifecycleState;
+  errorCode?: "CLIENT_UPDATE_REQUIRED";
 };
 
 type LifecycleWriter = (line: string) => void;
 
 export type ServerLifecycleOutput = {
-  emit: (state: ServerLifecycleState) => void;
+  emit: (
+    state: ServerLifecycleState,
+    errorCode?: ServerLifecycleEvent["errorCode"],
+  ) => void;
   emitListenerStatus: (status: "idle" | "receiving" | "processing") => void;
 };
 
@@ -49,12 +53,13 @@ export function createServerLifecycleOutput(
   write: LifecycleWriter = (line) => process.stdout.write(`${line}\n`),
 ): ServerLifecycleOutput {
   let previous: ServerLifecycleState | null = null;
-  const emit = (state: ServerLifecycleState): void => {
+  const emit: ServerLifecycleOutput["emit"] = (state, errorCode) => {
     if (state === previous) return;
     previous = state;
     const event: ServerLifecycleEvent = {
       lettaLifecycleProtocol: 1,
       state,
+      errorCode,
     };
     write(JSON.stringify(event));
   };

@@ -7,7 +7,9 @@ import {
 import { createMcpSubprocessBroker } from "@/backend/api/mcp-subprocess-broker";
 import { MCP_SUBPROCESS_BROKER_SOCKET_ENV } from "@/backend/api/mcp-subprocess-client";
 import { getMcpScopeAgentId } from "@/mcp-scope";
+import { getBlockedCommands } from "@/permissions/org-command-policy";
 import { getRuntimeContext } from "@/runtime-context";
+import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
 import { getCommandProcessFactory } from "@/utils/package-manager-spawn";
 import { isProcessGroupAlive } from "@/utils/process-liveness";
 import { wrapManagedWorkloadLauncher } from "@/utils/systemd-workload-scope";
@@ -201,12 +203,17 @@ export function spawnSubagentProcess(
   };
 }
 
-export function spawnManagedWorkloadProcess(
+export async function spawnManagedWorkloadProcess(
   command: string,
   args: string[],
   options: SpawnSubagentProcessOptions,
-): RunningSubagentProcess {
+): Promise<RunningSubagentProcess> {
+  const { launcher, env } = getBlockedCommands().length
+    ? await applyShellSandbox([command, ...args], options.cwd, options.env, {
+        skipProcessIsolation: true,
+      })
+    : { launcher: [command, ...args], env: options.env };
   const [managedCommand = command, ...managedArgs] =
-    wrapManagedWorkloadLauncher([command, ...args], { env: options.env });
-  return spawnSubagentProcess(managedCommand, managedArgs, options);
+    wrapManagedWorkloadLauncher(launcher, { env });
+  return spawnSubagentProcess(managedCommand, managedArgs, { ...options, env });
 }

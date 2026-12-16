@@ -148,10 +148,17 @@ function getTaskInfo(approval: ApprovalRequest): TaskInfo | null {
       subagentType:
         typeof requestedType === "string" ? requestedType : "unknown",
       description:
-        typeof args.description === "string"
-          ? args.description
-          : "(no description)",
-      prompt: typeof args.prompt === "string" ? args.prompt : "(no prompt)",
+        typeof args.title === "string"
+          ? args.title
+          : typeof args.description === "string"
+            ? args.description
+            : "(no title)",
+      prompt:
+        typeof args.task === "string"
+          ? args.task
+          : typeof args.prompt === "string"
+            ? args.prompt
+            : "(no task)",
       model: typeof args.model === "string" ? args.model : undefined,
       isBackground: true,
     };

@@ -7,6 +7,7 @@ import {
   recordRemoteTaskEvent,
   recordTaskProgressRemoteText,
   recordTaskProgressToolCall,
+  stopTaskProgressNotifications,
 } from "./task-transcript";
 
 export function followRemoteSubagentEvents(
@@ -82,6 +83,7 @@ export function followRemoteSubagentEvents(
       requested = cursor;
     },
     async finish(final: SubagentSnapshot): Promise<void> {
+      stopTaskProgressNotifications(subagentId);
       recordSnapshot(final);
       await draining;
       if (cursor < (final.event_seq ?? 0)) recordFallback(final);

@@ -2,7 +2,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
+import {
+  type RunningSubagentProcess,
+  spawnManagedWorkloadProcess,
+} from "@/agent/subagents/subagent-process";
 import { isRecord } from "@/utils/type-guards";
 import { stageExternalSkillWorkspaces } from "./external-skill-workspaces";
 
@@ -49,7 +52,7 @@ export async function withAntigravityAcp<T>(
   );
   const temp = await mkdtemp(join(tmpdir(), "letta-agy-acp-"));
   try {
-    const client = new AntigravityAcp(
+    const client = await AntigravityAcp.start(
       workspace.cwd,
       {
         ...env,
@@ -69,8 +72,6 @@ export async function withAntigravityAcp<T>(
 }
 
 class AntigravityAcp {
-  private readonly controller = new AbortController();
-  private readonly running;
   private readonly lines;
   private readonly pending = new Map<
     number,
@@ -82,20 +83,28 @@ class AntigravityAcp {
   onUpdate?: (params: RecordValue) => void;
   onPermission?: (params: RecordValue) => RecordValue;
 
-  constructor(
+  static async start(
     cwd: string,
     env: NodeJS.ProcessEnv,
     directories: readonly string[],
   ) {
-    this.running = spawnManagedWorkloadProcess(
+    const controller = new AbortController();
+    const running = await spawnManagedWorkloadProcess(
       "agy",
       ["acp", ...directories.flatMap((dir) => ["--add-dir", dir])],
       {
         cwd,
         env,
-        signal: this.controller.signal,
+        signal: controller.signal,
       },
     );
+    return new AntigravityAcp(controller, running);
+  }
+
+  private constructor(
+    private readonly controller: AbortController,
+    private readonly running: RunningSubagentProcess,
+  ) {
     const child = this.running.process;
     child.on("error", (error: NodeJS.ErrnoException) => {
       this.fail(

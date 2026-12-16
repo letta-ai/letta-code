@@ -21,7 +21,7 @@ async function listClaudeModels(
   env: NodeJS.ProcessEnv,
 ): Promise<unknown[]> {
   const controller = new AbortController();
-  const running = spawnManagedWorkloadProcess(
+  const running = await spawnManagedWorkloadProcess(
     "claude",
     [
       "--print",
@@ -136,7 +136,7 @@ export async function listExternalWorkerModels(
   const models: WorkerModel[] = [];
   try {
     if (worker === "opencode") {
-      const server = new OpenCodeServer(cwd, env);
+      const server = await OpenCodeServer.start(cwd, env);
       try {
         await server.connect();
         const catalog = await server.request<{

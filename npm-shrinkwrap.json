@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.101",
+  "version": "0.34.102",
   "lockfileVersion": 3,
   "packages": {
     "node_modules/@alcalzone/ansi-tokenize": {
@@ -407,9 +407,9 @@
       }
     },
     "node_modules/@babel/runtime": {
-      "version": "7.29.19",
-      "resolved": "https://registry.npmjs.org/@babel/runtime/-/runtime-7.29.19.tgz",
-      "integrity": "sha512-+JezpAGYSxs8/Yd+4fNxF/LkLzqd/YXn6RGpTsU4peX1EhXkUUYJ/A4fgEDh74BRCaznV/1jaN7ovUS+xN/Hbg==",
+      "version": "7.29.20",
+      "resolved": "https://registry.npmjs.org/@babel/runtime/-/runtime-7.29.20.tgz",
+      "integrity": "sha512-Q7uQeXR2XfuvErVZpkPQR71QDIuQ7jNCDgERD8JWLWyREcNj3MGHnt8DMstJPlCnwx5SwNcDsg7ZB/5GqcW+LQ==",
       "license": "MIT",
       "engines": {
         "node": ">=6.9.0"
@@ -636,9 +636,9 @@
       }
     },
     "node_modules/@hono/node-server": {
-      "version": "2.1.12",
-      "resolved": "https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.12.tgz",
-      "integrity": "sha512-OgjlUO5pFUPNRYfymDdtefyUZyzD8cEf5PspbyL/zypoJpQnJVpkllrVA52JUhIM4te4f7atommq9hqij4MqHQ==",
+      "version": "2.1.13",
+      "resolved": "https://registry.npmjs.org/@hono/node-server/-/node-server-2.1.13.tgz",
+      "integrity": "sha512-/GunSCimhJKMmv3jREzs5qk1DlWxjETtyxlqsQBSEsG7LUUeVpD2VEwrDsCqU4jdedRodnhJpOHW/64iugnQiw==",
       "license": "MIT",
       "engines": {
         "node": ">=20"
@@ -1637,9 +1637,9 @@
       "license": "MIT"
     },
     "node_modules/@smithy/core": {
-      "version": "3.43.0",
-      "resolved": "https://registry.npmjs.org/@smithy/core/-/core-3.43.0.tgz",
-      "integrity": "sha512-J6IP+h0UeQw5N1Owpm0dONIrJYpEJA0MbWGrjOdx7V16U+x7z5iFKLDlqZurKFf6g7eOxl6kyPN7LmvDSbsjZA==",
+      "version": "3.43.1",
+      "resolved": "https://registry.npmjs.org/@smithy/core/-/core-3.43.1.tgz",
+      "integrity": "sha512-+nMffLRXiUz+LBS4GpzNJs77RsxPdrLIy7YP02+egIDg7Xjqxi8DcVmkeINg58Ew0yvD5VFdLuX3vx0R6IE8UA==",
       "license": "Apache-2.0",
       "dependencies": {
         "@smithy/types": "^4.21.0",
@@ -5122,7 +5122,7 @@
     },
     "": {
       "name": "@letta-ai/letta-code",
-      "version": "0.34.101",
+      "version": "0.34.102",
       "dependencies": {
         "@cursor/sdk": "1.1.0",
         "@earendil-works/pi-ai": "^1.6.0",

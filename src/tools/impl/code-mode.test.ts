@@ -19,6 +19,7 @@ import {
   clearModPermissions,
   registerModPermission,
 } from "@/mods/permission-registry";
+import { updateCommandPolicy } from "@/permissions/org-command-policy";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
 import {
@@ -228,6 +229,27 @@ return [output, direct[0].status, direct[0].reason?.message];
   expect(output).toBe("Exit code: 1\nstdout\nstderr");
   expect(status).toBe("rejected");
   expect(message).toContain("Exit code: 1");
+});
+
+test("unrestricted sh still checks the organization command policy", async () => {
+  const previous = process.env.LETTA_CONFIG_DIR;
+  process.env.LETTA_CONFIG_DIR = join(home, ".letta");
+  try {
+    await updateCommandPolicy([{ command: "printf", description: null }]);
+    const result = await run(
+      'return await sh("printf unexpected");',
+      "unrestricted",
+      undefined,
+      "default",
+      {},
+      ["Bash"],
+    );
+    expect(result.status).toBe("error");
+    expect(result.toolReturn).toContain("denied");
+  } finally {
+    if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = previous;
+  }
 });
 
 test("sh preserves Bash permission errors", async () => {

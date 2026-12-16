@@ -13,8 +13,6 @@ import {
   type AgentSandboxOptions,
   CloudSandboxAccessDeniedError,
   ComputerResolutionError,
-  getEnvironmentConnection,
-  isEnvironmentOnline,
   type ResolvedSandboxEnvironment,
   WorkerSandboxExpiredError,
 } from "@/backend/api/environments";
@@ -50,6 +48,7 @@ import {
 import {
   resolveExternalWorkerComputer,
   resolveQualifiedComputer,
+  resolveRemoteLaunchWithRetry,
 } from "./remote-external-worker-computer";
 import {
   classifyRemoteExternalWorkerControlError,
@@ -555,26 +554,18 @@ export async function launchRemoteExternalCodingAgent(
     } catch (error) {
       params.signal?.throwIfAborted();
       follower.disconnect();
-      let resolved: Awaited<ReturnType<typeof resolveComputer>>;
-      try {
-        if (isCloudEnvironmentSelector(computer)) {
-          const environment = await getEnvironmentConnection(deviceId);
-          if (!isEnvironmentOnline(environment) || !environment.connectionId)
-            throw new Error(`Computer "${deviceId}" is offline`);
-          resolved = { connectionId: environment.connectionId, environment };
-        } else {
-          resolved = await resolveComputer(
+      const resolved = await resolveRemoteLaunchWithRetry({
+        computer,
+        deviceId,
+        resolveNamed: () =>
+          resolveComputer(
             params.forkContext ? deviceId : computer,
             parentScope,
-          );
-        }
-      } catch (resolveError) {
-        if (/\boffline\b/i.test(errorMessage(resolveError)))
-          throw new Error(
-            `${computer} disconnected during the launch: ${errorMessage(resolveError)}`,
-          );
-        throw error;
-      }
+          ),
+        launchError: error,
+        signal: params.signal,
+        delayMs: deps.reconnectDelayMs,
+      });
       if (
         (params.forkContext || params.files?.length) &&
         (resolved.environment.deviceId !== deviceId ||
@@ -620,11 +611,13 @@ export async function launchRemoteExternalCodingAgent(
     params.signal?.throwIfAborted();
     const message = errorMessage(error);
     const errorCode =
-      error instanceof AppServerRequestTimeoutError
-        ? "launch_timeout"
-        : message === "App-server socket closed"
-          ? "socket_closed"
-          : undefined;
+      error instanceof ComputerResolutionError
+        ? error.code
+        : error instanceof AppServerRequestTimeoutError
+          ? "launch_timeout"
+          : message === "App-server socket closed"
+            ? "socket_closed"
+            : undefined;
     return fail(
       "launch_request",
       `Couldn't launch ${type} on ${computer}: ${message}`,

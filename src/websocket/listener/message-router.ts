@@ -3,6 +3,7 @@ import {
   estimateActiveMemorySystemPromptTokens,
   setSystemPromptDoctorState,
 } from "@/cli/helpers/system-prompt-warning";
+import { updateCommandPolicy } from "@/permissions/org-command-policy";
 import { settingsManager } from "@/settings-manager";
 import { registerLocalSubagentStop } from "@/tools/impl/subagent-stop-bridge";
 import type { ConversationRuntimeScope } from "@/types/runtime-scope";
@@ -179,6 +180,8 @@ export function createListenerMessageHandler(
       if (lifecycleMessage) {
         if (lifecycleMessage.type === "pong") {
           runtime.lastPongAt = Date.now();
+        } else if (lifecycleMessage.type === "command_policy_update") {
+          await updateCommandPolicy(lifecycleMessage.blocked_commands);
         }
         safeEmitWsEvent("recv", "lifecycle", lifecycleMessage);
         return;
