@@ -26,6 +26,7 @@ export type SummarizeConversationBody = Record<string, unknown> & {
 export interface ConversationForkContextOptions {
   agentId: string;
   conversationOnly: boolean;
+  includeToolSummaries?: boolean;
   maxTotalChars: number;
   signal?: AbortSignal;
 }
@@ -44,6 +45,7 @@ export async function getConversationForkContext(
     query: {
       agent_id: options.agentId,
       conversation_only: options.conversationOnly,
+      ...(options.includeToolSummaries && { include_tool_summaries: true }),
       max_total_chars: options.maxTotalChars,
     },
     signal: options.signal,

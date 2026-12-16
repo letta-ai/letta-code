@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import { MANAGED_CLOUD_RUNTIME_ENV } from "@/managed-cloud-runtime";
 import {
   __listenerIdentityTestUtils,
+  getClientAppVersion,
   getSpawnerDeviceId,
   getSpawnerListenerInstanceId,
   isValidListenerInstanceId,
@@ -10,10 +11,12 @@ import {
 } from "./identity";
 
 const originalEnv = process.env[LISTENER_INSTANCE_ID_ENV];
+const originalClientAppVersion = process.env.LETTA_CLIENT_APP_VERSION;
 const originalDeviceId = process.env.LETTA_LISTENER_DEVICE_ID;
 const originalManagedCloudRuntime = process.env[MANAGED_CLOUD_RUNTIME_ENV];
 
 beforeEach(() => {
+  delete process.env.LETTA_CLIENT_APP_VERSION;
   __listenerIdentityTestUtils.resetCachedSpawnerIdentity();
   delete process.env[LISTENER_INSTANCE_ID_ENV];
   delete process.env.LETTA_LISTENER_DEVICE_ID;
@@ -21,6 +24,9 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  if (originalClientAppVersion === undefined)
+    delete process.env.LETTA_CLIENT_APP_VERSION;
+  else process.env.LETTA_CLIENT_APP_VERSION = originalClientAppVersion;
   if (originalDeviceId === undefined)
     delete process.env.LETTA_LISTENER_DEVICE_ID;
   else process.env.LETTA_LISTENER_DEVICE_ID = originalDeviceId;
@@ -35,6 +41,36 @@ afterEach(() => {
   } else {
     process.env[MANAGED_CLOUD_RUNTIME_ENV] = originalManagedCloudRuntime;
   }
+});
+
+describe("getClientAppVersion", () => {
+  test("consumes and caches a trimmed version up to 64 characters", () => {
+    const version = `1.2.3-${"a".repeat(58)}`;
+    process.env.LETTA_CLIENT_APP_VERSION = ` ${version} `;
+    expect(getClientAppVersion()).toBe(version);
+    expect(process.env.LETTA_CLIENT_APP_VERSION).toBeUndefined();
+    expect(getClientAppVersion()).toBe(version);
+  });
+
+  test("caches an absent version", () => {
+    expect(getClientAppVersion()).toBeNull();
+    process.env.LETTA_CLIENT_APP_VERSION = "1.2.3";
+    expect(getClientAppVersion()).toBeNull();
+  });
+
+  test.each([
+    " ",
+    "v1.2.3",
+    "1.2",
+    "1.2.3\r\nX-Test: injected",
+    `1.2.3-${"a".repeat(59)}`,
+  ])("discards unsafe or invalid version %j", (value) => {
+    process.env.LETTA_CLIENT_APP_VERSION = value;
+    expect(getClientAppVersion()).toBeNull();
+    expect(process.env.LETTA_CLIENT_APP_VERSION).toBeUndefined();
+    process.env.LETTA_CLIENT_APP_VERSION = "1.2.3";
+    expect(getClientAppVersion()).toBeNull();
+  });
 });
 
 describe("getSpawnerListenerInstanceId", () => {

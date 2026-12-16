@@ -1,11 +1,19 @@
 import { createHash } from "node:crypto";
 import { getDesktopAccessToken } from "@/auth/desktop-credentials";
+import {
+  type BlockedCommand,
+  parseBlockedCommands,
+  updateCommandPolicy,
+} from "@/permissions/org-command-policy";
 import { getSelfUpdateStatus } from "@/updater/auto-update";
 import { getMachineMetadata } from "@/utils/machine-metadata";
+import { isRecord } from "@/utils/type-guards";
 import { getVersion } from "@/version.ts";
+import { getClientAppVersion } from "./listener/identity";
 import { SUPPORTED_REMOTE_COMMANDS } from "./listener/listener-constants";
 
 export interface RegisterResult {
+  commandPolicy?: { blockedCommands: BlockedCommand[] };
   connectionId: string;
   wsUrl: string;
   supportsSplitStatusChannels: boolean;
@@ -43,11 +51,18 @@ type FetchImpl = typeof fetch;
 export class RegistrationError extends Error {
   readonly statusCode: number;
   readonly retryAfterMs?: number;
-  constructor(message: string, statusCode: number, retryAfterMs?: number) {
+  readonly errorCode?: "CLIENT_UPDATE_REQUIRED";
+  constructor(
+    message: string,
+    statusCode: number,
+    retryAfterMs?: number,
+    errorCode?: RegistrationError["errorCode"],
+  ) {
     super(message);
     this.name = "RegistrationError";
     this.statusCode = statusCode;
     this.retryAfterMs = retryAfterMs;
+    this.errorCode = errorCode;
   }
 }
 
@@ -87,6 +102,7 @@ export async function registerWithCloud(
   fetchImpl: FetchImpl = fetch,
   attemptTimeoutMs = REGISTER_ATTEMPT_TIMEOUT_MS,
 ): Promise<RegisterResult> {
+  const clientAppVersion = getClientAppVersion();
   const registerUrl = `${opts.serverUrl}/v1/environments/register`;
 
   const signal = AbortSignal.timeout(attemptTimeoutMs);
@@ -103,6 +119,9 @@ export async function registerWithCloud(
       "Content-Type": "application/json",
       Authorization: `Bearer ${getDesktopAccessToken() ?? opts.apiKey}`,
       "X-Letta-Source": "letta-code",
+      ...(clientAppVersion && {
+        "X-Letta-Client-App-Version": clientAppVersion,
+      }),
     },
     body: JSON.stringify({
       deviceId: opts.deviceId,
@@ -113,6 +132,7 @@ export async function registerWithCloud(
       metadata: {
         registrationSource: opts.registrationSource,
         lettaCodeVersion: getVersion(),
+        ...(clientAppVersion && { clientAppVersion }),
         os: process.platform,
         nodeVersion: process.version,
         machine: await getMachineMetadata(),
@@ -140,6 +160,7 @@ export async function registerWithCloud(
   });
 
   if (!response.ok) {
+    let errorCode: RegistrationError["errorCode"];
     let detail = `HTTP ${response.status}`;
     const retryAfterMs = parseRetryAfterMs(response.headers.get("Retry-After"));
     const text = await response.text().catch(() => "");
@@ -148,9 +169,16 @@ export async function registerWithCloud(
         const parsed = JSON.parse(text) as {
           error?: string;
           errorCode?: string;
+          code?: string;
           message?: string;
         };
-        if (parsed.message) {
+        const code = parsed.errorCode ?? parsed.code ?? parsed.error;
+        if (response.status === 403 && code === "CLIENT_UPDATE_REQUIRED") {
+          errorCode = code;
+          detail += `: ${code}`;
+          const message = parsed.message ?? parsed.error;
+          if (message && message !== code) detail += `: ${message}`;
+        } else if (parsed.message) {
           detail = parsed.message;
         } else if (parsed.error) {
           detail = `HTTP ${response.status}: ${parsed.error}`;
@@ -164,7 +192,12 @@ export async function registerWithCloud(
         detail += `: ${text.slice(0, 200)}`;
       }
     }
-    throw new RegistrationError(detail, response.status, retryAfterMs);
+    throw new RegistrationError(
+      detail,
+      response.status,
+      retryAfterMs,
+      errorCode,
+    );
   }
 
   let body: unknown;
@@ -208,7 +241,22 @@ export async function registerWithCloud(
     });
   }
 
+  let commandPolicy: RegisterResult["commandPolicy"];
+  if (result.commandPolicy !== undefined) {
+    const entries =
+      isRecord(result.commandPolicy) &&
+      parseBlockedCommands(result.commandPolicy.blockedCommands);
+    if (!entries)
+      throw new RegistrationError(
+        "Invalid organization command policy",
+        response.status,
+      );
+    await updateCommandPolicy(entries);
+    commandPolicy = { blockedCommands: entries };
+  }
+
   return {
+    ...(commandPolicy && { commandPolicy }),
     connectionId: result.connectionId,
     wsUrl: result.wsUrl,
     supportsSplitStatusChannels: result.supportsSplitStatusChannels === true,

@@ -32,6 +32,8 @@ export interface SandboxProcessSpec {
 }
 
 export interface SandboxSpec {
+  deniedExecutables?: string[];
+  deniedExecutablePaths?: { path: string; target: string; blocker: string }[];
   enforcement: SandboxEnforcement;
   filesystem: SandboxFilesystemSpec;
   process: SandboxProcessSpec;
@@ -53,6 +55,7 @@ interface BuildSandboxProcessOptions {
 }
 
 interface BuildSandboxSpecOptions {
+  deniedExecutables?: string[];
   enforcement?: SandboxEnforcement;
   filesystem?: BuildSandboxFilesystemOptions;
   process?: BuildSandboxProcessOptions;
@@ -115,6 +118,9 @@ export function buildSandboxSpec(
   const fsOptions = options.filesystem ?? {};
   const processOptions = options.process ?? {};
   return {
+    ...(options.deniedExecutables?.length && {
+      deniedExecutables: options.deniedExecutables,
+    }),
     enforcement: options.enforcement ?? "fail-closed",
     filesystem: {
       defaultWrite: fsOptions.defaultWrite ?? "deny",

@@ -570,7 +570,7 @@
     "exists fs.existsSync(path)",
     "mkdir fs.chmodSync(path, options.mode)",
     "mkdir fs.mkdirSync(path, options)",
-    "readFile fs.readFileSync(path, { encoding: \"utf-8\" })",
+    "readFileSync fs.readFileSync(path, { encoding: \"utf-8\" })",
     "writeFile fs.chmodSync(dir, options.directoryMode)",
     "writeFile fs.chmodSync(path, options.mode)",
     "writeFile fs.existsSync(dir)",

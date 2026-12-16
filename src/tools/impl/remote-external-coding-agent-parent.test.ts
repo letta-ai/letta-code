@@ -256,9 +256,13 @@ test.each(cloudResolutionCases)(
   },
 );
 
-test.each([200, 404])(
-  "cloud launch retry looks up the same sandbox by device ID (HTTP %i)",
-  async (status) => {
+test.each([
+  { status: 200, offlineFirst: false },
+  { status: 200, offlineFirst: true },
+  { status: 404, offlineFirst: false },
+])(
+  "cloud launch retry looks up the same sandbox by device ID (%j)",
+  async ({ status, offlineFirst }) => {
     await settingsManager.initialize();
     process.env.LETTA_API_KEY = "test-key";
     process.env.LETTA_BASE_URL = "https://api.example.test";
@@ -280,11 +284,20 @@ test.each([200, 404])(
         lettaCodeVersion: "0.34.84",
       },
     };
+    const launchError =
+      offlineFirst || status === 404
+        ? "App-server socket closed"
+        : "Launch socket closed";
+    let offline = offlineFirst;
     const fetch = spyOn(globalThis, "fetch").mockImplementation((async (
       input,
     ) => {
       const url = new URL(input instanceof Request ? input.url : input);
       if (url.pathname === "/v1/environments/sandbox-worker") {
+        if (offline) {
+          offline = false;
+          return Response.json({ ...environment, connectionId: null });
+        }
         return status === 200
           ? Response.json({ ...environment, connectionId: "conn-new" })
           : Response.json({ detail: "Sandbox not found" }, { status });
@@ -300,7 +313,7 @@ test.each([200, 404])(
         task_id: "remote-task",
         output_file: "/remote/output",
       }),
-    ).mockRejectedValueOnce(new Error("Launch socket closed"));
+    ).mockRejectedValueOnce(new Error(launchError));
     const client = {
       onMessage: () => () => {},
       onDisconnect: () => () => {},
@@ -318,6 +331,7 @@ test.each([200, 404])(
         parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
       },
       {
+        reconnectDelayMs: 0,
         resolveComputer: async (selector) => {
           if (selector !== "cloud") throw new Error("Computer not found");
           return { connectionId: environment.connectionId, environment };
@@ -347,12 +361,12 @@ test.each([200, 404])(
     } else {
       expect(result).toEqual({
         success: false,
-        error: "Couldn't launch codex on cloud: Launch socket closed",
+        error: `Couldn't launch codex on cloud: ${launchError}`,
       });
       expect(launchSubagent).toHaveBeenCalledTimes(1);
       expect(connect).toHaveBeenCalledTimes(1);
     }
-    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(fetch).toHaveBeenCalledTimes(offlineFirst ? 2 : 1);
     expect(String(fetch.mock.calls[0]?.[0])).toBe(
       "https://api.example.test/v1/environments/sandbox-worker",
     );

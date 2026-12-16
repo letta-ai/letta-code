@@ -8,6 +8,10 @@ import {
 import { dirname } from "node:path";
 
 export async function readFile(path: string): Promise<string> {
+  return readFileSync(path);
+}
+
+export function readFileSync(path: string): string {
   return fsReadFileSync(path, { encoding: "utf-8" });
 }
 

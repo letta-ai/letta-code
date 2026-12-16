@@ -1865,7 +1865,7 @@ export function parseServerLifecycleMessage(
   data: WebSocket.RawData,
 ): ServerLifecycleMessage | null {
   const frame = readListenerLifecycle(decodeWireJson(data));
-  return frame?.type === "pong" ? frame : null;
+  return frame?.type === "listener_ready" ? null : frame;
 }
 
 export function parseServerMessage(

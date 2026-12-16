@@ -1,7 +1,12 @@
 import { homedir } from "node:os";
 import { posix } from "node:path";
 import { splitShellDenyCandidates } from "./shell-analysis";
-import { tokenizeShell } from "./shell-command-normalization";
+import {
+  executableName,
+  innerScript,
+  tokenizeShell,
+  unwrapCommandWords,
+} from "./shell-command-normalization";
 
 function portablePath(path: string): string {
   return path.replaceAll("\\", "/").replace(/^(?:\/\/\?\/)?[a-z]:\//i, "/");
@@ -44,42 +49,6 @@ function criticalTarget(
   );
 }
 
-function executable(word: string): string {
-  return posix
-    .basename(word.replaceAll("\\", "/"))
-    .toLowerCase()
-    .replace(/\.(exe|com)$/, "");
-}
-
-function unwrap(words: string[]): string[] {
-  let index = 0;
-  while (index < words.length) {
-    const word = words[index] ?? "";
-    if (
-      /^(?:\w+=|(?:if|then|elif|else|while|until|do|!|time|\{)$)/.test(word)
-    ) {
-      index++;
-      continue;
-    }
-    const name = executable(word);
-    if (!/^(sudo|env|command|exec|nohup)$/.test(name)) break;
-    index++;
-    while (words[index]?.startsWith("-")) {
-      const option = words[index++] ?? "";
-      if (option === "--") break;
-      if (
-        (name === "sudo" &&
-          /^(-[ugChpRTDrt]|--user|--group|--host|--chdir|--chroot)$/.test(
-            option,
-          )) ||
-        (name === "env" && /^(-[uC]|--unset|--chdir)$/.test(option))
-      )
-        index++;
-    }
-  }
-  return words.slice(index);
-}
-
 function diskHazard(name: string, args: string[]): string | undefined {
   if (
     /^mkfs/.test(name) ||
@@ -106,18 +75,6 @@ function diskHazard(name: string, args: string[]): string | undefined {
   return undefined;
 }
 
-function innerScript(name: string, args: string[]): string | undefined {
-  if (/^(bash|sh|zsh|dash|ksh)$/.test(name)) {
-    const flag = args.findIndex((arg) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg));
-    if (flag >= 0) return args[flag + 1];
-  }
-  if (/^(pwsh|powershell|cmd)$/.test(name)) {
-    const flag = args.findIndex((arg) => /^(?:-c(?:ommand)?|\/c)$/i.test(arg));
-    if (flag >= 0) return args.slice(flag + 1).join(" ");
-  }
-  return undefined;
-}
-
 export function destructiveCommandHazard(
   command: string | string[],
   workingDirectory: string,
@@ -135,9 +92,9 @@ export function destructiveCommandHazard(
         typeof segment === "string"
           ? tokenizeShell(segment, true)
           : segment.filter((word) => typeof word === "string");
-      const [program, ...args] = unwrap(words);
+      const [program, ...args] = unwrapCommandWords(words);
       if (!program) continue;
-      const name = executable(program);
+      const name = executableName(program);
       const inner = innerScript(name, args);
       if (inner && !seen.has(inner)) {
         seen.add(inner);

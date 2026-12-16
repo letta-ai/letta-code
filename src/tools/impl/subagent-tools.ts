@@ -7,9 +7,15 @@ import { launchSubagent } from "./task";
 import { TASK_HARNESSES } from "./task-agent-selection";
 
 type LaunchArgs = Parameters<typeof launchSubagent>[0];
+type SubagentToolArgs = Omit<LaunchArgs, "description" | "prompt"> & {
+  title?: unknown;
+  task?: unknown;
+};
+
+export const SUBAGENT_TITLE_CHARACTER_LIMIT = 100;
 
 function invalidArgument(
-  args: LaunchArgs,
+  args: SubagentToolArgs,
   properties: Record<string, unknown>,
 ): string | undefined {
   return Object.keys(args).find(
@@ -21,7 +27,26 @@ function invalidArgument(
   );
 }
 
-export async function agent(args: LaunchArgs) {
+function toLaunchArgs(
+  args: SubagentToolArgs,
+): { args: LaunchArgs } | { error: string } {
+  const { title, task, ...rest } = args;
+  if (typeof title !== "string" || !title.trim()) {
+    return { error: "title is required" };
+  }
+  const trimmedTitle = title.trim();
+  if (trimmedTitle.length > SUBAGENT_TITLE_CHARACTER_LIMIT) {
+    return {
+      error: `title is ${trimmedTitle.length} characters; the limit is ${SUBAGENT_TITLE_CHARACTER_LIMIT}. Use a short task title and put details in task.`,
+    };
+  }
+  if (task !== undefined && typeof task !== "string") {
+    return { error: "task must be a string" };
+  }
+  return { args: { ...rest, description: trimmedTitle, prompt: task } };
+}
+
+export async function agent(args: SubagentToolArgs) {
   const invalid = invalidArgument(args, AgentSchema.properties);
   if (invalid) {
     return formatTaskLaunch({
@@ -29,18 +54,16 @@ export async function agent(args: LaunchArgs) {
       error: `Unsupported Agent argument: ${invalid}`,
     });
   }
-  if (args.prompt !== undefined && typeof args.prompt !== "string") {
-    return formatTaskLaunch({
-      success: false,
-      error: "prompt must be a string",
-    });
+  const launch = toLaunchArgs(args);
+  if ("error" in launch) {
+    return formatTaskLaunch({ success: false, error: launch.error });
   }
   return formatTaskLaunch(
-    await launchSubagent(args, undefined, { localAgent: true }),
+    await launchSubagent(launch.args, undefined, { localAgent: true }),
   );
 }
 
-export async function handoff(args: LaunchArgs) {
+export async function handoff(args: SubagentToolArgs) {
   const invalid = invalidArgument(args, HandoffSchema.properties);
   if (invalid) {
     return formatTaskLaunch({
@@ -57,13 +80,13 @@ export async function handoff(args: LaunchArgs) {
       error: `Handoff requires ${externalOnly ? "an external" : "a supported"} harness. Use one of: ${choices.join(", ")}`,
     });
   }
-  if (args.prompt !== undefined && typeof args.prompt !== "string") {
-    return formatTaskLaunch({
-      success: false,
-      error: "prompt must be a string",
-    });
+  const launch = toLaunchArgs(args);
+  if ("error" in launch) {
+    return formatTaskLaunch({ success: false, error: launch.error });
   }
   return formatTaskLaunch(
-    await launchSubagent({ ...args, harness }, undefined, { handoff: true }),
+    await launchSubagent({ ...launch.args, harness }, undefined, {
+      handoff: true,
+    }),
   );
 }

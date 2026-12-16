@@ -75,6 +75,7 @@ import {
 import { launchRemoteExternalCodingAgent } from "./remote-external-coding-agent";
 import { resolveLaunchComputer } from "./subagent-computer";
 import { createLaunchSubagentPersistence } from "./subagent-persistence";
+import { startProgressNotifications } from "./subagent-progress-notifications";
 import {
   buildBackgroundTaskAbortHook,
   waitForExternalWorkerStartup,
@@ -196,7 +197,7 @@ export function spawnBackgroundSubagentTask(
     forkedContext,
     parentScope,
     actingUserId: explicitActingUserId,
-    silentCompletion: requestedSilentCompletion,
+    silentCompletion,
     emitCompletionNotification,
     publishResult,
     claimsParentRuntime,
@@ -207,7 +208,6 @@ export function spawnBackgroundSubagentTask(
     environment,
     deps,
   } = args;
-  const silentCompletion = requestedSilentCompletion;
   const shouldEmitCompletionNotification =
     emitCompletionNotification ?? !silentCompletion;
 
@@ -221,8 +221,6 @@ export function spawnBackgroundSubagentTask(
   const copyGitHubPullRequestTagsFn =
     deps?.copyGitHubPullRequestTagsImpl ?? copyGitHubPullRequestTags;
   const addToMessageQueueFn = deps?.addToMessageQueueImpl ?? addToMessageQueue;
-  const formatTaskNotificationFn =
-    deps?.formatTaskNotificationImpl ?? formatTaskNotification;
   const runSubagentStopHooksFn =
     deps?.runSubagentStopHooksImpl ?? runSubagentStopHooks;
   const generateSubagentIdFn =
@@ -281,16 +279,14 @@ export function spawnBackgroundSubagentTask(
     label,
     onActive: () => updateSubagent(subagentId, { hasModelOutput: true }),
     outputFile,
-    format: formatTaskNotificationFn,
+    format: deps?.formatTaskNotificationImpl ?? formatTaskNotification,
     deliver: shouldEmitCompletionNotification
       ? (notification: string) =>
           addToMessageQueueFn({
             kind: "task_notification",
             ...taskNotificationMessage(notification),
-            agentId: resolvedParentScope?.agentId,
-            conversationId: resolvedParentScope?.conversationId,
+            ...resolvedParentScope,
             actingUserId: bgTask.actingUserId,
-            clientMessageIds: resolvedParentScope?.clientMessageIds,
           })
       : undefined,
   });
@@ -303,6 +299,10 @@ export function spawnBackgroundSubagentTask(
   );
   writeTaskTranscriptStart(outputFile, description, subagentType);
   openTaskProgressLog(subagentId, outputFile, resolvedParentScope?.agentId, {
+    stopProgress:
+      shouldEmitCompletionNotification && label !== "Dispatch"
+        ? startProgressNotifications(bgTask, lifecycle, abortController.signal)
+        : undefined,
     onModelOutput: () => lifecycle.handle({ type: "model_output" }),
   });
   if (publishResult) serveTaskEvents(subagentId);
