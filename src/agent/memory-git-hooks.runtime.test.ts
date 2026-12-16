@@ -1,6 +1,7 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import {
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -8,14 +9,168 @@ import {
   rmSync,
   writeFileSync,
 } from "node:fs";
+import { chmod, readdir, rename, rm, stat, utimes } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import {
   buildPreCommitHookScript,
+  installHookFile,
+  installMemoryGitHooks,
   installPostCommitHook,
   installPreCommitHook,
 } from "./memory-git-hooks";
+
+describe("MemFS hook installation", () => {
+  const windows = { platform: "win32", delay: async () => {} } as const;
+  let repo: string;
+  let path: string;
+
+  function fileError(code: string) {
+    return Object.assign(new Error(code), { code });
+  }
+
+  beforeEach(() => {
+    repo = mkdtempSync(join(tmpdir(), "memfs-hooks-"));
+    path = join(repo, "hook");
+  });
+
+  afterEach(() => {
+    rmSync(repo, { recursive: true, force: true });
+  });
+
+  test("reinstalling unchanged hooks preserves both files", async () => {
+    await installMemoryGitHooks(repo);
+    const hooks = ["pre-commit", "post-commit"].map((name) =>
+      join(repo, ".git", "hooks", name),
+    );
+    for (const path of hooks) await utimes(path, 1, 1);
+
+    await installMemoryGitHooks(repo);
+
+    for (const path of hooks) expect((await stat(path)).mtimeMs).toBe(1000);
+  });
+
+  test.skipIf(process.platform === "win32")(
+    "restores a missing executable bit even when content matches",
+    async () => {
+      const path = join(repo, ".git", "hooks", "post-commit");
+      await installPostCommitHook(repo);
+      await chmod(path, 0o644);
+      await installPostCommitHook(repo);
+      expect((await stat(path)).mode & 0o100).toBe(0o100);
+    },
+  );
+
+  test.skipIf(process.platform === "win32")(
+    "replaces a matching owner-executable hook the current user cannot execute",
+    async () => {
+      writeFileSync(path, "new");
+      await chmod(path, 0o744);
+      await installHookFile(path, "new", true, {
+        async accessFile(_, mode) {
+          if (mode === constants.X_OK) throw fileError("EACCES");
+        },
+      });
+      expect((await stat(path)).mode & 0o777).toBe(0o755);
+    },
+  );
+
+  test("backs off on Windows sharing errors and skips cleanup after rename", async () => {
+    const failures = ["EPERM", "EBUSY", "EACCES"];
+    const delays: number[] = [];
+    await installHookFile(path, "updated", true, {
+      platform: "win32",
+      async renameFile(from, to) {
+        const code = failures.shift();
+        if (code) throw fileError(code);
+        await rename(from, to);
+      },
+      async removeFile() {
+        throw fileError("EBUSY");
+      },
+      async delay(ms) {
+        delays.push(ms);
+      },
+    });
+    expect(delays).toEqual([10, 20, 40]);
+    expect(readFileSync(path, "utf8")).toBe("updated");
+  });
+
+  test.each([
+    ["linux", "EPERM"],
+    ["win32", "EIO"],
+  ] as const)(
+    "propagates %s rename failure %s immediately",
+    async (platform, code) => {
+      const failure = fileError(code);
+      await expect(
+        installHookFile(path, "new", true, {
+          platform,
+          async renameFile() {
+            throw failure;
+          },
+          async delay() {
+            throw new Error("unexpected retry");
+          },
+        }),
+      ).rejects.toBe(failure);
+      expect(await readdir(repo)).toEqual([]);
+    },
+  );
+
+  test("accepts a concurrent Windows install and retries cleanup of the losing file", async () => {
+    let attempts = 0;
+    let busy = true;
+    await installHookFile(path, "new", true, {
+      ...windows,
+      async renameFile() {
+        if (++attempts === 8) writeFileSync(path, "new");
+        throw fileError("EACCES");
+      },
+      async removeFile(temporary, options) {
+        if (busy) {
+          busy = false;
+          throw fileError("EBUSY");
+        }
+        await rm(temporary, options);
+      },
+    });
+    expect(attempts).toBe(8);
+    expect(await readdir(repo)).toEqual(["hook"]);
+  });
+
+  test("preserves the rename failure when content differs and cleanup fails", async () => {
+    writeFileSync(path, "old");
+    const failure = fileError("EPERM");
+    await expect(
+      installHookFile(path, "new", true, {
+        ...windows,
+        async renameFile() {
+          throw failure;
+        },
+        async removeFile() {
+          throw fileError("EBUSY");
+        },
+      }),
+    ).rejects.toBe(failure);
+    expect(readFileSync(path, "utf8")).toBe("old");
+  });
+
+  test("cleanup errors cannot undo a successful concurrent install", async () => {
+    await installHookFile(path, "new", true, {
+      ...windows,
+      async renameFile() {
+        writeFileSync(path, "new");
+        throw fileError("EPERM");
+      },
+      async removeFile() {
+        throw fileError("EBUSY");
+      },
+    });
+    expect(readFileSync(path, "utf8")).toBe("new");
+  });
+});
 
 describe("MemFS hook runtime", () => {
   test("validates and commits with the installed runtime when node on PATH fails", async () => {
