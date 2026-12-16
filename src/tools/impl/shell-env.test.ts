@@ -298,6 +298,22 @@ describe("getShellEnv MemFS git authentication", () => {
   });
 });
 
+test("the Windows shim scopes Node mode to the Electron executable", async () => {
+  const runtime = "C:\\Program Files\\Electron.exe";
+  const invocation = { command: runtime.toLowerCase(), args: ["letta.js"] };
+  const dir = await ensureLettaShimDir(invocation, runtime, "win32");
+  if (!dir) throw new Error("Missing shim directory");
+  const content = await readFile(join(dir, "letta.cmd"), "utf8");
+  expect(content).toContain(
+    `setlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n"${invocation.command}" "letta.js" %*`,
+  );
+  const other = await ensureLettaShimDir(invocation, "C:\\other.exe", "win32");
+  if (!other) throw new Error("Missing shim directory");
+  expect(await readFile(join(other, "letta.cmd"), "utf8")).not.toContain(
+    "ELECTRON_RUN_AS_NODE",
+  );
+});
+
 test("concurrent shim preparation preserves its arguments, reuses the file, and repairs an external replacement", async () => {
   const dir = mkdtempSync(join(tmpdir(), "shell-shim-"));
   const config = process.env.LETTA_CONFIG_DIR;

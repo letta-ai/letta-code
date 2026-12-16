@@ -1,6 +1,9 @@
 import { resolve } from "node:path";
 import type { StdioMcpServerConfig } from "@/mcp-client";
-import { resolveLettaInvocation } from "@/utils/letta-cli-launcher";
+import {
+  electronRunAsNodeEnv,
+  resolveLettaInvocation,
+} from "@/utils/letta-cli-launcher";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { openBrowserBridge } from "./browser-bridge";
 
@@ -32,6 +35,7 @@ export async function discoverBrowserBridgeConfig(
       command: invocation.command,
       args: [...invocation.args, "mcp", "serve-browser"],
       env: {
+        ...electronRunAsNodeEnv(invocation.command),
         LETTA_CONFIG_DIR: resolveGlobalConfigDir(env),
         ...(env.LETTA_BROWSER_BRIDGE_CONFIG && {
           LETTA_BROWSER_BRIDGE_CONFIG: resolve(env.LETTA_BROWSER_BRIDGE_CONFIG),

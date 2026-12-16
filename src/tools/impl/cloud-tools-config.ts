@@ -9,7 +9,10 @@ import {
 import type { UnifiedMcpClient } from "@/backend/api/unified-mcp";
 import type { StdioMcpServerConfig } from "@/mcp-client";
 import { debugLog } from "@/utils/debug";
-import { resolveLettaInvocation } from "@/utils/letta-cli-launcher";
+import {
+  electronRunAsNodeEnv,
+  resolveLettaInvocation,
+} from "@/utils/letta-cli-launcher";
 import { getMcpRelayEnv, MCP_RELAY_ENV_NAMES } from "@/utils/mcp-relay-env";
 import { discoverBrowserBridgeConfig } from "./browser-bridge-config";
 
@@ -39,7 +42,7 @@ export async function discoverCloudToolsConfig(
       transport: "stdio",
       command: invocation.command,
       args: [...invocation.args, "mcp", "serve"],
-      env: getMcpRelayEnv(env),
+      env: getMcpRelayEnv(env, electronRunAsNodeEnv(invocation.command)),
     };
   } catch {
     debugLog("mcp", "Cloud tool discovery unavailable");
@@ -68,11 +71,13 @@ export function nativeMcpServers(
       [cloud.name]: {
         command: cloud.command,
         args: cloud.args,
-        ...(harness === "claude-code" && {
-          env: Object.fromEntries(
-            MCP_RELAY_ENV_NAMES.map((name) => [name, `${"${"}${name}:-}`]),
-          ),
-        }),
+        env: {
+          ...(harness === "claude-code" &&
+            Object.fromEntries(
+              MCP_RELAY_ENV_NAMES.map((name) => [name, `${"${"}${name}:-}`]),
+            )),
+          ...electronRunAsNodeEnv(cloud.command),
+        },
       },
     }),
     ...(browser && {
@@ -160,7 +165,11 @@ export async function codexMcpConfigArgs(
     existingNames.add(name);
     const prefix = `mcp_servers.${name}`;
     const envNames =
-      config === browser ? Object.keys(config.env ?? {}) : MCP_RELAY_ENV_NAMES;
+      config === browser
+        ? Object.keys(config.env ?? {}).filter(
+            (name) => name !== "ELECTRON_RUN_AS_NODE",
+          )
+        : MCP_RELAY_ENV_NAMES;
     return [
       "-c",
       `${prefix}.command=${JSON.stringify(config.command)}`,
@@ -168,6 +177,9 @@ export async function codexMcpConfigArgs(
       `${prefix}.args=${JSON.stringify(config.args ?? [])}`,
       "-c",
       `${prefix}.env_vars=${JSON.stringify(envNames)}`,
+      ...(config.env?.ELECTRON_RUN_AS_NODE
+        ? ["-c", `${prefix}.env.ELECTRON_RUN_AS_NODE="1"`]
+        : []),
     ];
   });
 }

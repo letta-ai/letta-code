@@ -31,6 +31,7 @@ import {
 import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
 import {
+  electronRunAsNodeEnv,
   LETTA_BIN_ARGS_ENV,
   type LettaInvocation,
   resolveLettaInvocation,
@@ -71,25 +72,31 @@ export function getLettaShimDir(): string {
 
 export async function ensureLettaShimDir(
   invocation: LettaInvocation,
-  electronExecPath: string | undefined = process.versions.electron
-    ? process.execPath
-    : undefined,
+  electronExecPath?: string,
+  platform: NodeJS.Platform = process.platform,
 ): Promise<string | null> {
   if (!invocation.command) return null;
 
-  const win = process.platform === "win32";
+  const win = platform === "win32";
+  const { ELECTRON_RUN_AS_NODE } = electronRunAsNodeEnv(
+    invocation.command,
+    electronExecPath,
+    platform,
+  );
   let content: string;
   if (win) {
     const quote = (arg: string) => `"${arg.replaceAll('"', '""')}"`;
-    content = `@echo off\r\n${quote(invocation.command)} ${invocation.args.map(quote).join(" ")} %*\r\n`;
+    const electronEnv = ELECTRON_RUN_AS_NODE
+      ? 'setlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n'
+      : "";
+    content = `@echo off\r\n${electronEnv}${quote(invocation.command)} ${invocation.args.map(quote).join(" ")} %*\r\n`;
   } else {
     const command = [invocation.command, ...invocation.args]
       .map(shellEscape)
       .join(" ");
-    const electronEnv =
-      invocation.command === electronExecPath
-        ? "export ELECTRON_RUN_AS_NODE=1\n"
-        : "";
+    const electronEnv = ELECTRON_RUN_AS_NODE
+      ? "export ELECTRON_RUN_AS_NODE=1\n"
+      : "";
     content = `#!/bin/sh\n${electronEnv}exec ${command} "$@"\n`;
   }
   const digest = createHash("sha256").update(content).digest("hex");

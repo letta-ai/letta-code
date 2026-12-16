@@ -30,7 +30,10 @@ import {
   type RuntimeExecutionSettings,
 } from "@/runtime-execution-settings";
 import { debugLog } from "@/utils/debug";
-import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
+import {
+  electronRunAsNodeEnv,
+  resolveLettaCliLauncher,
+} from "@/utils/letta-cli-launcher";
 import { readSubagentDepth } from "@/utils/subagent-depth-env";
 import {
   agentFileContent,
@@ -118,6 +121,7 @@ function spawnDetached(
         process.env,
         getRuntimeContext()?.executionSettings,
       ),
+      ...electronRunAsNodeEnv(command),
       [SUBAGENT_FILE_PATHS_ENV]: filePaths
         ? JSON.stringify(filePaths)
         : undefined,

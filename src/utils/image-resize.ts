@@ -6,6 +6,7 @@ import {
   MAX_IMAGE_BYTES,
   type ResizeResult,
 } from "./image-resize.shared";
+import { electronRunAsNodeEnv } from "./letta-cli-launcher";
 
 export type { ResizeResult } from "./image-resize.shared";
 export {
@@ -63,7 +64,7 @@ async function resizeWithSharpWorker(
     process.execPath,
     [await resolveImageWorkerPath(), inputMediaType],
     {
-      env: { ...process.env, ELECTRON_RUN_AS_NODE: "1" },
+      env: { ...process.env, ...electronRunAsNodeEnv(process.execPath) },
       timeoutMs: 30_000,
       maxBuffer: MAX_IMAGE_BYTES + 64 * 1024,
       input: buffer,
