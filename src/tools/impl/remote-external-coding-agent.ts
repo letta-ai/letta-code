@@ -611,11 +611,13 @@ export async function launchRemoteExternalCodingAgent(
     params.signal?.throwIfAborted();
     const message = errorMessage(error);
     const errorCode =
-      error instanceof AppServerRequestTimeoutError
-        ? "launch_timeout"
-        : message === "App-server socket closed"
-          ? "socket_closed"
-          : undefined;
+      error instanceof ComputerResolutionError
+        ? error.code
+        : error instanceof AppServerRequestTimeoutError
+          ? "launch_timeout"
+          : message === "App-server socket closed"
+            ? "socket_closed"
+            : undefined;
     return fail(
       "launch_request",
       `Couldn't launch ${type} on ${computer}: ${message}`,

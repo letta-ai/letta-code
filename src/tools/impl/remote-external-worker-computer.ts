@@ -64,6 +64,8 @@ export async function resolveExternalWorkerComputer(
   });
 }
 
+export const REMOTE_LAUNCH_OFFLINE_BACKOFFS_MS = [250, 1_000, 3_000] as const;
+
 export async function resolveRemoteLaunchWithRetry({
   computer,
   deviceId,
@@ -81,7 +83,7 @@ export async function resolveRemoteLaunchWithRetry({
 }) {
   const backoffs =
     getErrorMessage(launchError) === "App-server socket closed"
-      ? [250, 750]
+      ? REMOTE_LAUNCH_OFFLINE_BACKOFFS_MS
       : [];
   for (let attempt = 0; ; attempt++) {
     signal?.throwIfAborted();
@@ -106,8 +108,10 @@ export async function resolveRemoteLaunchWithRetry({
         throw launchError;
       const backoff = backoffs[attempt];
       if (backoff === undefined)
-        throw new Error(
+        throw new ComputerResolutionError(
+          "computer_offline",
           `${computer} disconnected during the launch: ${error.message}`,
+          error,
         );
       await delay(delayMs ?? backoff, undefined, { signal });
     }

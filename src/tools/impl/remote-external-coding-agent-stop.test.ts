@@ -26,6 +26,7 @@ import {
   launchRemoteExternalCodingAgent,
   type SpawnRemoteFollowTask,
 } from "./remote-external-coding-agent";
+import { REMOTE_LAUNCH_OFFLINE_BACKOFFS_MS } from "./remote-external-worker-computer";
 import { spawnBackgroundSubagentTask } from "./task";
 import { task_stop } from "./task-stop";
 
@@ -213,7 +214,9 @@ describe("remote launch during a listener reconnect", () => {
     launchError = "App-server socket closed",
     signal?: AbortSignal,
   ) {
-    spyOn(telemetry, "trackError").mockImplementation(() => {});
+    const trackError = spyOn(telemetry, "trackError").mockImplementation(
+      () => {},
+    );
     spyOn(telemetry, "flush").mockResolvedValue(undefined);
     const first = new DroppableComputer(new Error(launchError));
     const replacement = new DroppableComputer();
@@ -238,13 +241,13 @@ describe("remote launch during a listener reconnect", () => {
           (first.lastLaunch ? replacement : first).asClient(),
       },
     );
-    return { result, first, replacement };
+    return { result, first, replacement, trackError };
   }
 
   const offline = { ...environment, connectionId: null };
 
   test("reuses the request when the same connection returns after going offline", async () => {
-    let offlineLookups = 2;
+    let offlineLookups = 3;
     const { result, first, replacement } = launch(() =>
       offlineLookups-- > 0 ? offline : environment,
     );
@@ -254,16 +257,21 @@ describe("remote launch during a listener reconnect", () => {
     );
   });
 
-  test("stops after two retries when the computer stays offline", async () => {
+  test("reports the offline computer after three failed retries", async () => {
     const lookup = mock(() => offline);
-    const { result, replacement } = launch(lookup);
+    const { result, replacement, trackError } = launch(lookup);
     expect(await result).toMatchObject({
       success: false,
       error: expect.stringContaining(
         'build-box disconnected during the launch: Computer "build-box" is offline',
       ),
     });
-    expect(lookup).toHaveBeenCalledTimes(3);
+    expect(JSON.parse(trackError.mock.calls[0]?.[2] ?? "{}")).toMatchObject({
+      stage: "launch_request",
+      error_code: "computer_offline",
+    });
+    expect(REMOTE_LAUNCH_OFFLINE_BACKOFFS_MS).toEqual([250, 1_000, 3_000]);
+    expect(lookup).toHaveBeenCalledTimes(4);
     expect(replacement.lastLaunch).toBeUndefined();
   });
 
