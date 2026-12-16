@@ -20,7 +20,7 @@ Status: bounded upstream-compatible contract slice; not provider capability acce
 5. provider-owned compensation and rollback read-back;
 6. schema-version fencing.
 
-`ProviderTransactionCoordinator` validates every request and receipt, refuses a non-prepared CAS, verifies durable status after commit, and compensates after commit failure. It has no filesystem, local ledger, local key, or local lock and therefore cannot falsely claim provider authority.
+`ProviderTransactionCoordinator` validates every request and receipt, including content-digest and schema/identity bindings, refuses a non-prepared CAS, accepts only an exact durable idempotent replay, verifies durable status after commit, and compensates after commit failure. It has no filesystem, local ledger, local key, or local lock and therefore cannot falsely claim provider authority.
 
 The tests exercise all six contract requirements against a provider-shaped test double. They are contract tests, not proof that the current Letta provider implements the seam.
 
@@ -29,7 +29,7 @@ The tests exercise all six contract requirements against a provider-shaped test 
 The current Letta App Server/Letta backend must add and expose a provider implementation of `ProviderTransactionProvider` (or equivalent wire contract) that:
 
 - authenticates the caller's writer identity using provider-issued credentials and verifies signature/key lifecycle;
-- binds that identity, `target_id`, canonical path, operation ID, content digest, and schema version in a provider-authenticated receipt;
+- binds that identity, `target_id`, canonical path, operation ID, expected version, content digest, and schema version in a provider-authenticated receipt;
 - performs CAS and writer exclusion atomically against the canonical memory target, including writers that do not share a local checkout or lock;
 - durably persists transaction state before returning and supports status read-back after process/provider restart;
 - defines crash semantics between prepare/commit/status and idempotent replay behavior;
