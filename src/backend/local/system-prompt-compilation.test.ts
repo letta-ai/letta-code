@@ -48,6 +48,36 @@ test("a prompt reads one committed revision while its memory checkout advances",
   }
 });
 
+test("core memory containing replacement patterns enters the prompt verbatim", async () => {
+  const repo = createTempGitRepo();
+  try {
+    await writeFile(
+      join(repo.dir, "MEMORY.md"),
+      "Price: $$ and $& with $` and $'\n",
+    );
+    repo.git("add", ".");
+    repo.git("commit", "-qm", "memory");
+    const compiled = await compileLocalSystemPrompt({
+      memoryDir: repo.dir,
+      conversationId: "conversation",
+      agent: {
+        id: "agent",
+        name: "test",
+        system: "Before {CORE_MEMORY} middle {CORE_MEMORY} after",
+        tags: [],
+        model: "",
+        model_settings: {},
+      },
+    });
+    expect(compiled.coreMemory).toContain("Price: $$ and $& with $` and $'");
+    expect(compiled.content).toBe(
+      `Before ${compiled.coreMemory} middle ${compiled.coreMemory} after`,
+    );
+  } finally {
+    repo.cleanup();
+  }
+});
+
 test("a timed-out memfs probe reuses a matching compilation and retries on the next turn", async () => {
   const repo = createTempGitRepo();
   const storageDir = await mkdtemp(join(tmpdir(), "prompt-timeout-"));
