@@ -23,8 +23,10 @@ export function electronRunAsNodeEnv(
   if (!electronExecPath) return {};
   const matches =
     platform === "win32"
-      ? command.toLowerCase() === electronExecPath.toLowerCase()
-      : command === electronExecPath;
+      ? path.win32.normalize(command).toLowerCase() ===
+        path.win32.normalize(electronExecPath).toLowerCase()
+      : path.posix.normalize(command) ===
+        path.posix.normalize(electronExecPath);
   return matches ? { ELECTRON_RUN_AS_NODE: "1" } : {};
 }
 
