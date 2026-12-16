@@ -15,6 +15,19 @@ interface ResolveLettaCliLauncherOptions {
 
 export const LETTA_BIN_ARGS_ENV = "LETTA_CODE_BIN_ARGS_JSON";
 
+export function electronRunAsNodeEnv(
+  command: string,
+  electronExecPath = process.versions.electron ? process.execPath : undefined,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  if (!electronExecPath) return {};
+  const matches =
+    platform === "win32"
+      ? command.toLowerCase() === electronExecPath.toLowerCase()
+      : command === electronExecPath;
+  return matches ? { ELECTRON_RUN_AS_NODE: "1" } : {};
+}
+
 function normalizeInvocationCommand(raw: string | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();

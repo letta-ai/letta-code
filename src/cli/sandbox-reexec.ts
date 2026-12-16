@@ -49,7 +49,10 @@ import {
 import type { SandboxBackend, SandboxSpec } from "@/sandbox/spec";
 import { wrapLauncher } from "@/sandbox/wrap";
 import { settingsManager } from "@/settings-manager";
-import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
+import {
+  electronRunAsNodeEnv,
+  resolveLettaCliLauncher,
+} from "@/utils/letta-cli-launcher";
 import { getLocalBackendStorageDir } from "@/utils/local-backend-paths";
 import {
   hasGlobalConfigDirOverride,
@@ -368,6 +371,7 @@ export async function planHeadlessSandboxReexec(
   const [command, ...args] = wrapped;
   const childEnv: NodeJS.ProcessEnv = {
     ...env,
+    ...electronRunAsNodeEnv(baseLauncher.command),
     ...buildSandboxChildEnv({
       backend: availability.backend,
       scratchDir,

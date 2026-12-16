@@ -4,12 +4,33 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  electronRunAsNodeEnv,
   LETTA_BIN_ARGS_ENV,
   resolveLettaCliLauncher,
   resolveLettaInvocation,
 } from "./letta-cli-launcher";
 
 describe("letta-cli-launcher", () => {
+  test("only the Electron executable gets Node mode when relaunching the CLI", () => {
+    const runtime = "/opt/Electron";
+    const launcher = resolveLettaCliLauncher([], {
+      argv: [runtime, "/app/letta.js"],
+      env: {},
+      execPath: runtime,
+    });
+    expect(electronRunAsNodeEnv(launcher.command, runtime, "linux")).toEqual({
+      ELECTRON_RUN_AS_NODE: "1",
+    });
+    const external = resolveLettaCliLauncher([], {
+      env: { LETTA_CODE_BIN: "/opt/electron" },
+      execPath: runtime,
+    });
+    expect(electronRunAsNodeEnv(external.command, runtime, "linux")).toEqual(
+      {},
+    );
+    expect(electronRunAsNodeEnv(process.execPath)).toEqual({});
+  });
+
   test("ignores malformed LETTA_CODE_BIN_ARGS_JSON safely", () => {
     const invocation = resolveLettaInvocation(
       {

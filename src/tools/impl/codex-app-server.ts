@@ -451,7 +451,9 @@ async function createSession(
     if (!deps.createTransport) {
       const servers = await discoverMcpServers(env);
       browserConfig = JSON.stringify(servers.browser);
-      Object.assign(env, servers.browser?.env);
+      const { ELECTRON_RUN_AS_NODE: _, ...browserEnv } =
+        servers.browser?.env ?? {};
+      Object.assign(env, browserEnv);
       mcpConfigArgs = await codexMcpConfigArgs(servers, env, cwd);
     }
     client = await makeClient(mcpConfigArgs);
