@@ -11,6 +11,7 @@ test("sandbox transfers honor explicit Cloud targets instead of ambient sessions
   const conversationId = `conv-${randomUUID()}`;
   const sandboxes = new Map<string, Map<string, File>>();
   let transferRequests = 0;
+  let conversationUploads = 0;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -41,6 +42,21 @@ test("sandbox transfers honor explicit Cloud targets instead of ambient sessions
         return Response.json({
           sandboxId,
           conversationId: body.conversationId ?? null,
+        });
+      }
+      if (
+        pathname === `/v1/conversations/${conversationId}/files` &&
+        request.method === "POST" &&
+        searchParams.get("computer") === "cloud"
+      ) {
+        const file = (await request.formData()).get("file");
+        if (!(file instanceof File)) return new Response(null, { status: 400 });
+        const path = `/root/downloads/${file.name}`;
+        sandboxes.set(conversationId, new Map([[path, file]]));
+        conversationUploads++;
+        return Response.json({
+          device_id: "cloud-device",
+          files: [{ path, name: file.name }],
         });
       }
       const sandboxId = /^\/v1\/sandboxes\/([^/]+)\/files$/.exec(pathname)?.[1];
@@ -138,12 +154,14 @@ test("sandbox transfers honor explicit Cloud targets instead of ambient sessions
       const upload = await cli(["upload", uploadPath, ...flags]);
       expect(upload.code, upload.stderr).toBe(0);
       const output = JSON.parse(upload.stdout);
-      expect(output).toMatchObject({ agentId, conversationId: target });
+      expect(output.conversationId).toBe(target);
+      if (target === "default") expect(output.agentId).toBe(agentId);
       expect(output.files).toHaveLength(1);
       expect(output.files[0].size).toBe(payload.length);
       expect(output.files[0].path).toStartWith("/root/downloads/");
       scenario.remotePath = output.files[0].path;
     }
+    expect(conversationUploads).toBe(1);
     expect([...sandboxes.keys()].sort()).toEqual([conversationId, "default"]);
     for (const { target, payload, remotePath, flags } of scenarios) {
       const destination = join(home, `download-${target}.bin`);
