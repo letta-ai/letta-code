@@ -152,13 +152,14 @@ for (const runtime of [process.execPath, "node"]) {
         pid: child.pid,
       });
       response = nextMessage(child);
-      child.send({ type: "spawn_subagent", computer: "cloud" });
+      child.send({ type: "spawn_subagent", computer: "cloud", electron: true });
       const renewedSubagent = await response;
       expect(renewedSubagent.success).toBe(true);
       expect(JSON.parse(String(renewedSubagent.report))).toEqual({
         apiKey: "renewed",
         hasIpcMarker: false,
         computer: true,
+        runAsNode: "1",
       });
       const exited = new Promise((resolve) => child.once("exit", resolve));
       child.disconnect();

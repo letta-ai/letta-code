@@ -1,6 +1,17 @@
 import { randomUUID } from "node:crypto";
-import { access, chmod, mkdir, rename, rm, writeFile } from "node:fs/promises";
+import { constants } from "node:fs";
+import {
+  access,
+  chmod,
+  lstat,
+  mkdir,
+  readFile,
+  rename,
+  rm,
+  writeFile,
+} from "node:fs/promises";
 import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
 import { validateMemoryFileFrontmatter } from "@/memory-frontmatter";
 import { execBounded } from "@/utils/bounded-process";
 import { debugLog } from "@/utils/debug";
@@ -184,18 +195,72 @@ validate_memory_constraints
 
 export const PRE_COMMIT_HOOK_SCRIPT = buildPreCommitHookScript();
 
-async function installHookFile(
+export async function installHookFile(
   path: string,
   content: string,
   executable = false,
+  {
+    platform = process.platform,
+    accessFile = access,
+    renameFile = rename,
+    removeFile = rm,
+    delay = (ms: number) => sleep(ms),
+  } = {},
 ): Promise<void> {
+  const expected = Buffer.from(content);
+
+  async function matches(): Promise<boolean> {
+    try {
+      const info = await lstat(path);
+      if (!info.isFile() || info.size !== expected.length) return false;
+      if (executable && platform !== "win32") {
+        await accessFile(path, constants.X_OK);
+      }
+      return (await readFile(path)).equals(expected);
+    } catch {
+      return false;
+    }
+  }
+
+  if (await matches()) return;
+
+  function isWindowsLockError(error: unknown): boolean {
+    return (
+      platform === "win32" &&
+      ["EPERM", "EBUSY", "EACCES"].includes(
+        (error as NodeJS.ErrnoException)?.code ?? "",
+      )
+    );
+  }
+
+  async function retryWindowsFileOperation(operation: () => Promise<void>) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await operation();
+      } catch (error) {
+        if (attempt >= 7 || !isWindowsLockError(error)) throw error;
+        await delay(10 * 2 ** attempt);
+      }
+    }
+  }
+
   const temporary = `${path}.${randomUUID()}.tmp`;
+  let renamed = false;
   try {
-    await writeFile(temporary, content, { flag: "wx" });
+    await writeFile(temporary, expected, { flag: "wx" });
     if (executable) await chmod(temporary, 0o755);
-    await rename(temporary, path);
+    try {
+      await retryWindowsFileOperation(() => renameFile(temporary, path));
+      renamed = true;
+    } catch (error) {
+      if (!isWindowsLockError(error) || !(await matches())) throw error;
+    }
   } finally {
-    await rm(temporary, { force: true });
+    if (!renamed) {
+      await retryWindowsFileOperation(() =>
+        removeFile(temporary, { force: true }),
+      ).catch(() => {});
+    }
   }
 }
 

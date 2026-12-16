@@ -40,6 +40,7 @@ writeFileSync(
   probe,
   `console.log(JSON.stringify({type: "result", result: JSON.stringify({
     apiKey: process.env.LETTA_API_KEY,
+    runAsNode: process.env.ELECTRON_RUN_AS_NODE,
     hasIpcMarker: Boolean(process.env.LETTA_DESKTOP_CREDENTIALS_IPC),
     computer: process.argv.includes("--computer")
   })}));`,
@@ -53,6 +54,9 @@ process.on("message", async (message) => {
   ) {
     process.env.LETTA_CODE_BIN = process.execPath;
     process.env.LETTA_CODE_BIN_ARGS_JSON = JSON.stringify([probe]);
+    delete process.env.ELECTRON_RUN_AS_NODE;
+    if ("electron" in message)
+      Object.assign(process.versions, { electron: "32.0.0" });
     if ("missing" in message) {
       delete process.env.LETTA_API_KEY;
       settingsManager.updateSettings({ env: { LETTA_API_KEY: "" } });
