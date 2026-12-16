@@ -1,13 +1,13 @@
 import { relative } from "node:path";
 import { Box } from "ink";
 import { CLI_GLYPHS } from "@/cli/helpers/glyphs";
-import { useTerminalWidth } from "@/cli/hooks/use-terminal-width";
-import { colors } from "./colors";
 import {
   highlightCode,
   languageFromPath,
   type StyledSpan,
-} from "./SyntaxHighlightedCommand";
+} from "@/cli/helpers/syntax-highlight";
+import { useTerminalWidth } from "@/cli/hooks/use-terminal-width";
+import { colors } from "./colors";
 import { Text } from "./Text";
 
 function formatDisplayPath(filePath: string): string {

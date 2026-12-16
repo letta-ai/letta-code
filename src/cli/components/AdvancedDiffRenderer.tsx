@@ -8,14 +8,14 @@ import {
   computeAdvancedDiff,
 } from "@/cli/helpers/diff";
 import { CLI_GLYPHS } from "@/cli/helpers/glyphs";
-import { useTerminalWidth } from "@/cli/hooks/use-terminal-width";
-import { colors } from "./colors";
-import { EditRenderer, WriteRenderer } from "./DiffRenderer";
 import {
   highlightCode,
   languageFromPath,
   type StyledSpan,
-} from "./SyntaxHighlightedCommand";
+} from "@/cli/helpers/syntax-highlight";
+import { useTerminalWidth } from "@/cli/hooks/use-terminal-width";
+import { colors } from "./colors";
+import { EditRenderer, WriteRenderer } from "./DiffRenderer";
 import { Text } from "./Text";
 
 const TAB_WIDTH = 4;

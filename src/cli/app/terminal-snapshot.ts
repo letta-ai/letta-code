@@ -2,6 +2,7 @@ import type {
   CanUseToolContext,
   CanUseToolResponse,
   LettaCodeModelEntry,
+  LettaCodeSession,
   SDKQueueItem,
   SessionDeviceStatus,
   TranscriptRow,
@@ -10,7 +11,16 @@ import type { ModelReasoningSelection } from "@/agent/model";
 import type { AskUserQuestionReceipt } from "@/ask-user-question";
 import type { SessionModelConfiguration } from "@/cli/app/session-model-selection";
 import type { sessionSubagents } from "@/cli/app/session-subagents";
-import type { MemoryFileEntry } from "@/types/protocol_v2";
+import type {
+  CommandSearchResult,
+  ConnectProviderEntry,
+  MemoryFileEntry,
+} from "@/types/protocol_v2";
+import type {
+  HookSettingsView,
+  StatuslinePanels,
+} from "@/types/terminal-customizations";
+
 export type Approval = {
   name: string;
   input: Record<string, unknown>;
@@ -27,6 +37,32 @@ export type Skill = {
   fixed?: boolean;
 };
 
+export type WireMessage<T> = { [K in keyof T]: T[K] };
+
+export type SessionDialog =
+  | { kind: "toolset" }
+  | { kind: "feedback" }
+  | {
+      kind: "hooks";
+      event?: HookSettingsView["events"][number]["event"];
+      settings?: HookSettingsView;
+      busy?: boolean;
+      error?: string;
+    }
+  | {
+      kind: "search";
+      query: string;
+      loading?: boolean;
+      results?: CommandSearchResult[];
+    }
+  | {
+      kind: "connect";
+      provider?: string;
+      providers?: ConnectProviderEntry[];
+      busy?: string;
+      error?: string;
+    };
+
 export type Snapshot = {
   rows: readonly TranscriptRow[];
   committed: number;
@@ -36,10 +72,12 @@ export type Snapshot = {
     group?: import("@/cli/helpers/subagent-aggregation").SubagentGroupItem;
     toolCallIds?: string[];
     input?: string;
+    level?: "warning";
     text: string;
   }[];
   turnBytes: number;
   turnActive: boolean;
+  executionPhase?: import("@/cli/helpers/phase-visuals").ExecutionPhase;
   epoch: number;
   queue: readonly SDKQueueItem[];
   pausedQueueIds?: readonly string[];
@@ -48,6 +86,7 @@ export type Snapshot = {
   status: "connecting" | "online" | "offline";
   error?: string;
   commandOutput?: string;
+  exitMessage?: string;
   device?: SessionDeviceStatus;
   question?: AskUserQuestionReceipt;
   login?: boolean;
@@ -61,6 +100,7 @@ export type Snapshot = {
   agentName?: string;
   subagents?: ReturnType<typeof sessionSubagents>;
   tokens?: number;
+  lastTurnTokens?: number;
   picker?: {
     kind: "agents" | "resume" | "model";
     loading?: boolean;
@@ -76,4 +116,15 @@ export type Snapshot = {
     entries: MemoryFileEntry[];
   };
   activity?: string;
+  statuslinePanels?: StatuslinePanels;
+  dialog?: SessionDialog;
+};
+
+export type SessionCommandHost = {
+  session: LettaCodeSession;
+  live: () => boolean;
+  state: () => Snapshot;
+  update: (patch: Partial<Snapshot>) => void;
+  switchTarget: (target: string) => void;
+  refreshModels: () => void;
 };

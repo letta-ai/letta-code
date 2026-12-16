@@ -155,10 +155,26 @@ export function projectTranscript(
   };
 }
 
-export function streamBytes(message: SDKMessage) {
-  if (message.type === "assistant" || message.type === "reasoning")
-    return Buffer.byteLength(message.content);
-  if (message.type === "tool_call")
-    return Buffer.byteLength(message.rawArguments ?? "");
+export function streamActivity(
+  message: SDKMessage,
+  previousBytes: number,
+): Pick<Snapshot, "turnActive" | "executionPhase" | "turnBytes"> | undefined {
+  switch (message.type) {
+    case "assistant":
+    case "reasoning":
+      return {
+        turnActive: true,
+        executionPhase:
+          message.type === "assistant" ? "responding" : "thinking",
+        turnBytes: previousBytes + Buffer.byteLength(message.content),
+      };
+    case "tool_call":
+      return {
+        turnActive: true,
+        executionPhase: "toolUse",
+        turnBytes:
+          previousBytes + Buffer.byteLength(message.rawArguments ?? ""),
+      };
+  }
   return undefined;
 }
