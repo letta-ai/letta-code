@@ -62,6 +62,7 @@ export async function list_agents({
           agent_id,
           conversation_id,
           worker_session_id,
+          url,
           created_at,
           updated_at,
         }) => ({
@@ -73,6 +74,7 @@ export async function list_agents({
           agent_id: worker_session_id ?? agent_id,
           conversation_id,
           worker_session_id,
+          url: url ?? null,
           created_at,
           updated_at,
         }),
