@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import {
+  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -61,7 +62,21 @@ describe("MemFS hook installation", () => {
     },
   );
 
-  test("retries Windows sharing errors with exponential backoff", async () => {
+  test.skipIf(process.platform === "win32")(
+    "replaces a matching owner-executable hook the current user cannot execute",
+    async () => {
+      writeFileSync(path, "new");
+      await chmod(path, 0o744);
+      await installHookFile(path, "new", true, {
+        async accessFile(_, mode) {
+          if (mode === constants.X_OK) throw fileError("EACCES");
+        },
+      });
+      expect((await stat(path)).mode & 0o777).toBe(0o755);
+    },
+  );
+
+  test("backs off on Windows sharing errors and skips cleanup after rename", async () => {
     const failures = ["EPERM", "EBUSY", "EACCES"];
     const delays: number[] = [];
     await installHookFile(path, "updated", true, {
@@ -70,6 +85,9 @@ describe("MemFS hook installation", () => {
         const code = failures.shift();
         if (code) throw fileError(code);
         await rename(from, to);
+      },
+      async removeFile() {
+        throw fileError("EBUSY");
       },
       async delay(ms) {
         delays.push(ms);
@@ -139,9 +157,13 @@ describe("MemFS hook installation", () => {
     expect(readFileSync(path, "utf8")).toBe("old");
   });
 
-  test("cleanup errors cannot undo a successful install", async () => {
+  test("cleanup errors cannot undo a successful concurrent install", async () => {
     await installHookFile(path, "new", true, {
       ...windows,
+      async renameFile() {
+        writeFileSync(path, "new");
+        throw fileError("EPERM");
+      },
       async removeFile() {
         throw fileError("EBUSY");
       },

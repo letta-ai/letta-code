@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { constants } from "node:fs";
 import {
   access,
   chmod,
@@ -200,6 +201,7 @@ export async function installHookFile(
   executable = false,
   {
     platform = process.platform,
+    accessFile = access,
     renameFile = rename,
     removeFile = rm,
     delay = (ms: number) => sleep(ms),
@@ -211,8 +213,9 @@ export async function installHookFile(
     try {
       const info = await lstat(path);
       if (!info.isFile() || info.size !== expected.length) return false;
-      if (executable && platform !== "win32" && !(info.mode & 0o100))
-        return false;
+      if (executable && platform !== "win32") {
+        await accessFile(path, constants.X_OK);
+      }
       return (await readFile(path)).equals(expected);
     } catch {
       return false;
@@ -242,18 +245,22 @@ export async function installHookFile(
   }
 
   const temporary = `${path}.${randomUUID()}.tmp`;
+  let renamed = false;
   try {
     await writeFile(temporary, expected, { flag: "wx" });
     if (executable) await chmod(temporary, 0o755);
     try {
       await retryWindowsFileOperation(() => renameFile(temporary, path));
+      renamed = true;
     } catch (error) {
       if (!isWindowsLockError(error) || !(await matches())) throw error;
     }
   } finally {
-    await retryWindowsFileOperation(() =>
-      removeFile(temporary, { force: true }),
-    ).catch(() => {});
+    if (!renamed) {
+      await retryWindowsFileOperation(() =>
+        removeFile(temporary, { force: true }),
+      ).catch(() => {});
+    }
   }
 }
 
