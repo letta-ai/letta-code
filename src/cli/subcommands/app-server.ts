@@ -1,4 +1,5 @@
 import { parseArgs } from "node:util";
+import { shutdownMonitors } from "@/tools/impl/monitor";
 import {
   type AppServerListeningInfo,
   startAppServer,
@@ -35,23 +36,12 @@ Examples:
   );
 }
 
-async function waitForShutdown(close: () => Promise<void>): Promise<number> {
-  return await new Promise<number>((resolve) => {
-    let shuttingDown = false;
+function waitForShutdown(): Promise<NodeJS.Signals> {
+  return new Promise((resolve) => {
     const shutdown = (signal: NodeJS.Signals) => {
-      if (shuttingDown) return;
-      shuttingDown = true;
-      void close()
-        .then(() => {
-          console.log(`\nStopped App Server (${signal}).`);
-          resolve(0);
-        })
-        .catch((error) => {
-          console.error(
-            error instanceof Error ? `Error: ${error.message}` : String(error),
-          );
-          resolve(1);
-        });
+      process.off("SIGINT", shutdown);
+      process.off("SIGTERM", shutdown);
+      resolve(signal);
     };
 
     process.once("SIGINT", shutdown);
@@ -143,7 +133,14 @@ export async function runAppServerSubcommand(argv: string[]): Promise<number> {
       },
     });
 
-    return await waitForShutdown(handle.close);
+    const signal = await waitForShutdown();
+    try {
+      await handle.close();
+    } finally {
+      await shutdownMonitors();
+    }
+    console.log(`\nStopped App Server (${signal}).`);
+    return 0;
   } catch (error) {
     console.error(error instanceof Error ? `Error: ${error.message}` : error);
     return 1;
