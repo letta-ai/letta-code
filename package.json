@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.103",
+  "version": "0.34.104",
   "lettaStartupLogProtocol": 1,
   "lettaConfigDirProtocol": 1,
   "description": "Letta Code is a CLI tool for interacting with stateful Letta agents from the terminal.",
@@ -263,5 +263,5 @@
   },
   "lettaLifecycleProtocol": 1,
   "lettaRuntimeGraphProtocol": 1,
-  "lettaRuntimeGraphSha512": "sha512-WQFRKmhglbI8VElciwZy/+QGY2+jOkohKM8Y6wsZv0uVaCZanW9wo0Rk7CPLstVTureIrPERfkQXMvQiJf2B1A=="
+  "lettaRuntimeGraphSha512": "sha512-LQarBqR4uyTWTHFNBF5KRMKkH/gTfCXZ0193Q3etoSMzLpNAjGpflFZcwPGxuPz54DkAOMMz3eOoGwDOtsG9uQ=="
 }
