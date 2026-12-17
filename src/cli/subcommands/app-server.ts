@@ -145,8 +145,11 @@ export async function runAppServerSubcommand(argv: string[]): Promise<number> {
     });
 
     return await waitForShutdown(async () => {
-      await handle.close();
-      await shutdownMonitors();
+      try {
+        await handle.close();
+      } finally {
+        await shutdownMonitors();
+      }
     });
   } catch (error) {
     console.error(error instanceof Error ? `Error: ${error.message}` : error);
