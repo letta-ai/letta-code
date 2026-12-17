@@ -11,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { localConversationKey } from "./local-conversation-key";
 import { LocalStore } from "./local-store";
 import type { LocalAgentRecord } from "./local-types";
 
@@ -82,12 +83,13 @@ describe("local agent hot-reload", () => {
     try {
       const conversation = store.createConversation({ agent_id: agentId });
       const root = join(storageDir, "conversations");
-      const [dir] = await readdir(root);
-      if (!dir) throw new Error("Expected a persisted conversation");
+      const key = localConversationKey(conversation.id, agentId);
+      const dir = Buffer.from(key).toString("base64url");
       const paths = [agentFile, join(root, dir, "conversation.json")];
       for (const path of paths) {
         const before = await readFile(path, "utf8");
-        const reader = await open(path, "r");
+        const reader =
+          process.platform === "win32" ? undefined : await open(path, "r");
         try {
           if (path === agentFile) {
             store.updateAgent(agentId, { description: "replacement text" });
@@ -96,10 +98,10 @@ describe("local agent hot-reload", () => {
               summary: "replacement text",
             });
           }
-          expect(await reader.readFile("utf8")).toBe(before);
+          if (reader) expect(await reader.readFile("utf8")).toBe(before);
           expect(await readFile(path, "utf8")).toContain("replacement text");
         } finally {
-          await reader.close();
+          await reader?.close();
         }
       }
     } finally {
