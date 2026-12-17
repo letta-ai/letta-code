@@ -151,9 +151,21 @@ describe("pre-stream recovery lease boundaries", () => {
       queuedUser: undefined,
       expectedActor: null,
     },
+    {
+      name: "unpinned conversation-owned",
+      agentId: null,
+      queuedUser: undefined,
+      expectedActor: null,
+      model: null,
+    },
   ])(
     "an $name queued user's work waits for a new turn after pre-stream approval recovery",
-    async ({ queuedUser, expectedActor, agentId }) => {
+    async ({
+      queuedUser,
+      expectedActor,
+      agentId,
+      model = "openai/gpt-5.6-luna",
+    }) => {
       const runtime = getOrCreateScopedRuntime(
         createRuntime(),
         agentId,
@@ -200,7 +212,7 @@ describe("pre-stream recovery lease boundaries", () => {
             ({
               id: "conv-1",
               agent_id: null,
-              model: "openai/gpt-5.6-luna",
+              model,
             }) as never,
           getResumeData: async () => ({
             pendingApproval: approval,

@@ -274,6 +274,68 @@ describe("Workflow tool (background launch)", () => {
     }
   });
 
+  test("lets the server inherit the parent model when the parent has none", async () => {
+    const originalMode = resolveBackendMode();
+    setConfiguredBackendMode("api");
+    const backend = getBackend();
+    const agent = spyOn(backend, "retrieveAgent").mockResolvedValue({
+      id: "agent-parent",
+      model: null,
+    } as never);
+    const conversation = spyOn(
+      backend,
+      "retrieveConversation",
+    ).mockResolvedValue({ id: "conv-parent", model: null } as never);
+    const query = spyOn(LettaAgentClient.prototype, "query").mockImplementation(
+      () =>
+        Object.assign(
+          (async function* () {
+            yield {
+              type: "result",
+              success: true,
+              result: "done",
+              durationMs: 0,
+              conversationId: "conv-worker",
+            } as const;
+          })(),
+          {
+            conversationId: "conv-worker",
+            agentId: null,
+            close() {},
+            async interrupt() {},
+          },
+        ),
+    );
+    const parentScope = {
+      agentId: "agent-parent",
+      conversationId: "conv-parent",
+    };
+    try {
+      const handle = await createSdkSpawnerHandle({ wait: true, parentScope });
+      try {
+        await handle.spawner(
+          { prompt: "work", callIndex: 0, options: {} },
+          new AbortController().signal,
+        );
+      } finally {
+        await handle.cleanup();
+      }
+      expect(query.mock.calls[0]?.[0].options).toMatchObject({
+        model: "inherit",
+        parentAgentId: "agent-parent",
+      });
+      agent.mockRejectedValue(new Error("unavailable"));
+      await expect(
+        createSdkSpawnerHandle({ wait: true, parentScope }),
+      ).rejects.toThrow("Could not resolve the invoking conversation's model");
+    } finally {
+      query.mockRestore();
+      conversation.mockRestore();
+      agent.mockRestore();
+      setConfiguredBackendMode(originalMode);
+    }
+  });
+
   test("passes limits from an unpinned parent conversation and falls back only to the same model", async () => {
     const { backend, query, restore } = setupLocalWorker();
     try {
