@@ -162,7 +162,7 @@ export function isEmptyResponseError(detail: unknown): boolean {
 export function isProviderStreamTimeoutDetail(detail: unknown): boolean {
   return (
     typeof detail === "string" &&
-    /\bstream sent no output within|\bstream(?:ing)? (?:timed out|timeout)\b/i.test(
+    /\bstream sent no output within|\bstream sent no events for\b|\bstream(?:ing)? (?:timed out|timeout)\b/i.test(
       detail,
     )
   );
