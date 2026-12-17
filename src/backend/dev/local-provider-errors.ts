@@ -1,5 +1,6 @@
 import {
   getRetryDelayMs,
+  isNonRetryableProviderErrorDetail,
   isQuotaLimitErrorDetail,
   parseRetryAfterHeaderMs,
   shouldRetryPreStreamTransientError,
@@ -103,36 +104,37 @@ export function localProviderErrorDetail(error: unknown): string {
   return [...new Set(parts.filter(Boolean))].join("\n");
 }
 
-function parseRetryableJSONRecord(
-  value: string,
-): Record<string, unknown> | null {
-  const trimmed = value.trim();
-  if (!trimmed) return null;
-  const candidates = [trimmed];
-  const jsonStart = trimmed.indexOf("{");
-  if (jsonStart > 0) candidates.push(trimmed.slice(jsonStart));
-
+function* providerErrorRecords(
+  detail: string,
+): Generator<Record<string, unknown>> {
+  const candidates = detail.includes("\n")
+    ? [detail, ...detail.split("\n")]
+    : [detail];
   for (const candidate of candidates) {
+    const start = candidate.indexOf("{");
+    if (start < 0) continue;
     try {
-      const parsed = JSON.parse(candidate);
-      if (isRecord(parsed)) return parsed;
+      const parsed: unknown = JSON.parse(candidate.slice(start));
+      if (isRecord(parsed)) yield parsed;
     } catch {}
   }
-  return null;
 }
 
 function isRetryableRateLimitJSONDetail(detail: string): boolean {
-  const candidates = [detail, ...detail.split("\n")];
-  for (const candidate of candidates) {
-    const parsed = parseRetryableJSONRecord(candidate);
-    if (!parsed) continue;
-
+  for (const parsed of providerErrorRecords(detail)) {
     const type = stringValue(parsed.type)?.toLowerCase();
     const topLevelCode = stringValue(parsed.code)?.toLowerCase();
     const nestedError = isRecord(parsed.error) ? parsed.error : undefined;
     const nestedType = stringValue(nestedError?.type)?.toLowerCase();
     const nestedCode = stringValue(nestedError?.code)?.toLowerCase();
 
+    if (
+      parsed.code === 429 ||
+      nestedError?.code === 429 ||
+      topLevelCode === "429" ||
+      nestedCode === "429"
+    )
+      return true;
     if (type === "error" && nestedType === "too_many_requests") return true;
     if (
       typeof topLevelCode === "string" &&
@@ -166,11 +168,21 @@ export function isRetryableLocalProviderError(error: unknown): boolean {
 
   const detail = localProviderErrorDetail(error);
   const status = statusCode(error);
-  if (isQuotaLimitErrorDetail(detail)) return false;
+  if (
+    isQuotaLimitErrorDetail(detail) ||
+    isNonRetryableProviderErrorDetail(detail)
+  ) {
+    return false;
+  }
   if (isRecord(error) && error.isRetryable === true) return true;
   if (status !== undefined && status >= 500) return true;
-  if (status === undefined && isRetryableRateLimitJSONDetail(detail))
+  if (
+    status === undefined &&
+    (/^\s*(?:HTTP\s+)?429(?:[:\s]|$)/i.test(detail) ||
+      isRetryableRateLimitJSONDetail(detail))
+  ) {
     return true;
+  }
   if (hasRetryableLocalProviderDetail(detail)) return true;
   return shouldRetryPreStreamTransientError({ status, detail });
 }
@@ -206,6 +218,21 @@ export function normalizeLocalProviderError(
   };
 }
 
+function metadataRetryAfterMs(detail: string): number | null {
+  for (const parsed of providerErrorRecords(detail)) {
+    const nestedError = isRecord(parsed.error) ? parsed.error : undefined;
+    const metadata = parsed.metadata ?? nestedError?.metadata;
+    if (!isRecord(metadata) || !isRecord(metadata.headers)) continue;
+    for (const [name, value] of Object.entries(metadata.headers)) {
+      if (name.toLowerCase() !== "retry-after") continue;
+      if (typeof value !== "string" && typeof value !== "number") continue;
+      const delay = parseRetryAfterHeaderMs(String(value));
+      if (delay !== null) return delay;
+    }
+  }
+  return null;
+}
+
 export function localProviderRetryDelayMs(
   error: unknown,
   attempt: number,
@@ -217,7 +244,7 @@ export function localProviderRetryDelayMs(
       .map((line) => line.match(/retry-after(?:-ms)?:\s*([^\s]+)/i)?.[1])
       .filter((value): value is string => Boolean(value))
       .map(parseRetryAfterHeaderMs)
-      .find((value) => value !== null) ?? null;
+      .find((value) => value !== null) ?? metadataRetryAfterMs(detail);
   return Math.min(
     getRetryDelayMs({
       category: "transient_provider",
