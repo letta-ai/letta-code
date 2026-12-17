@@ -51,6 +51,7 @@ import {
   parsePersistedLocalConversation,
   updateLocalConversationRecord,
 } from "./local-conversation-record";
+import { writeLocalJson } from "./local-json";
 import {
   emptyLocalUsage,
   type LocalAssistantMessage,
@@ -2617,9 +2618,9 @@ export class LocalStore {
     if (!agent) return;
     const agentsDir = join(this.storageDir, "agents");
     mkdirSync(agentsDir, { recursive: true });
-    writeFileSync(
+    writeLocalJson(
       join(agentsDir, `${encodePathSegment(agentId)}.json`),
-      `${JSON.stringify(agent, null, 2)}\n`,
+      agent,
     );
     this.recordAgentRecordMtime(agentId);
   }
@@ -2701,8 +2702,10 @@ export class LocalStore {
     const persistedConversation = conversation.agent_free
       ? { ...conversation, agent_id: null }
       : conversation;
-    const recordJson = `${JSON.stringify(persistedConversation, null, 2)}\n`;
-    writeFileSync(join(conversationDir, "conversation.json"), recordJson);
+    const recordJson = writeLocalJson(
+      join(conversationDir, "conversation.json"),
+      persistedConversation,
+    );
     this.conversationRecordJsonByKey.set(key, recordJson);
     const messagesPath = transcriptMessagesPath(conversationDir);
     let metadata = this.transcriptMetadataRecord(key, conversationDir);
@@ -2996,10 +2999,7 @@ export class LocalStore {
       encodePathSegment(key),
     );
     mkdirSync(conversationDir, { recursive: true });
-    writeFileSync(
-      join(conversationDir, "system-prompt.json"),
-      `${JSON.stringify(prompt, null, 2)}\n`,
-    );
+    writeLocalJson(join(conversationDir, "system-prompt.json"), prompt);
   }
 
   private ensureConversation(
