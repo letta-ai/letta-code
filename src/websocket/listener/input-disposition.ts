@@ -713,20 +713,13 @@ export function forgetQueuedInputDispositions(
       return durableTransaction(
         ledger,
         (store) => {
+          let changed = false;
           for (const key of keys) {
             const entry = store.entries[key];
             if (
-              entry &&
-              entry.disposition !== "queued" &&
-              !(entry.disposition === "started" && entry.queuedInput)
+              entry?.disposition === "queued" ||
+              (entry?.disposition === "started" && entry.queuedInput)
             ) {
-              syncMemoryFromDurable(ledger, store);
-              return { result: false, changed: false };
-            }
-          }
-          let changed = false;
-          for (const key of keys) {
-            if (store.entries[key]) {
               delete store.entries[key];
               changed = true;
             }
@@ -906,6 +899,30 @@ export function loadDurableQueuedInputEntries(
         result: collect(Object.values(store.entries)),
         changed: false,
       };
+    },
+    scope,
+  );
+}
+
+export function loadFinalizedInputDispositionKeys(
+  listener: ListenerRuntime,
+  scope?: string,
+): Set<string> {
+  const ledger = getLedger(listener);
+  const collect = (
+    entries: Iterable<[string, AcceptedInputDispositionEntry]>,
+  ) =>
+    new Set(
+      [...entries].flatMap(([key, entry]) =>
+        entry.disposition === "started" && entry.replayCompleted ? [key] : [],
+      ),
+    );
+  if (!ledger.persistentPath) return collect(ledger.entries.entries());
+  return durableTransaction(
+    ledger,
+    (store) => {
+      syncMemoryFromDurable(ledger, store);
+      return { result: collect(Object.entries(store.entries)), changed: false };
     },
     scope,
   );

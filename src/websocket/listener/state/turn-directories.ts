@@ -1,7 +1,11 @@
-import { createHash } from "node:crypto";
 import { join } from "node:path";
-import { getServerUrl } from "@/backend/api/server-url";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
+import {
+  listenerStateScope,
+  listenerStateServerUrl,
+  scopedStateHash,
+  scopedStateName,
+} from "@/websocket/listener/state/listener-state-scope";
 import type { ListenerRuntime } from "@/websocket/listener/types";
 
 export function usesDurableTurns(runtime: ListenerRuntime): boolean {
@@ -11,34 +15,22 @@ export function usesDurableTurns(runtime: ListenerRuntime): boolean {
   );
 }
 
-function listenerServerUrl(): string {
-  let serverUrl: string;
-  try {
-    serverUrl = getServerUrl();
-  } catch {
-    serverUrl = process.env.LETTA_BASE_URL ?? "uninitialized";
-  }
-  return serverUrl;
-}
-
 export function defaultInterruptedTurnDirectory(
-  serverUrl = listenerServerUrl(),
+  serverUrl = listenerStateServerUrl(),
   configRoot = resolveGlobalConfigDir(),
+  scope = listenerStateScope(),
 ): string {
-  return join(
-    configRoot,
-    "listener-state",
-    createHash("sha256").update(serverUrl).digest("hex").slice(0, 24),
-  );
+  return join(configRoot, "listener-state", scopedStateHash(serverUrl, scope));
 }
 
 export function defaultTurnFinishedDirectory(
-  serverUrl = listenerServerUrl(),
+  serverUrl = listenerStateServerUrl(),
   configRoot = resolveGlobalConfigDir(),
+  scope = listenerStateScope(),
 ): string {
   return join(
     configRoot,
     "listener-terminal-state",
-    Buffer.from(serverUrl).toString("base64url"),
+    scopedStateName(serverUrl, scope),
   );
 }

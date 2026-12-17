@@ -4,7 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { createBackend } from "./backend.js";
 import { prepareDisk } from "./disk.js";
 import { DurableScopes } from "./durable-scopes.js";
-import { verifyStorage } from "./journal-evidence.js";
+import { benchListenerScope, verifyStorage } from "./journal-evidence.js";
 import {
   canTrace,
   describeArm,
@@ -20,6 +20,7 @@ import { Workload } from "./workload.js";
 
 export async function runTrial(options) {
   const { seed, scenario, duration, drain, disk, scratch } = options;
+  const stateScope = benchListenerScope(seed);
   await mkdir(scratch, { recursive: true });
   const root = await mkdtemp(join(scratch, "trial-"));
   const floor = scenario === "no-io-floor";
@@ -143,6 +144,7 @@ export async function runTrial(options) {
         root,
         relay.baseUrl,
         options.journal,
+        stateScope,
       );
     }
     if (storm) {
@@ -179,6 +181,7 @@ export async function runTrial(options) {
             work.firstKeys,
             relay.generation,
             options.journal,
+            stateScope,
           );
           return (
             result.durableScopes.length === scopes.length &&
@@ -250,6 +253,7 @@ export async function runTrial(options) {
             root,
             relay.baseUrl,
             options.journal,
+            stateScope,
           );
           return (
             rows.length === scopes.length &&
@@ -306,8 +310,14 @@ export async function runTrial(options) {
       }, "all required terminal consumers");
       await wait(
         async () =>
-          (await readPendingTerminals(root, relay.baseUrl, options.journal))
-            .length === 0,
+          (
+            await readPendingTerminals(
+              root,
+              relay.baseUrl,
+              options.journal,
+              stateScope,
+            )
+          ).length === 0,
         "final ACK retirement",
       );
       if (crash) {
