@@ -265,10 +265,11 @@ async function renderDirectory(
 
   const indexPath = join(fullPath, INDEX);
   const open = `<memory_content path="${escapeXmlText(relPath).replace(/"/g, "&quot;")}">`;
-  const close = "</memory_content>";
+  let close = "</memory_content>";
   let head: string;
   try {
     const { content, clipped } = await readPreview(root, indexPath);
+    close += MEMORY_STALENESS_REMINDER;
     const budget = Math.max(
       2_000,
       LIMITS.READ_OUTPUT_CHARS -
