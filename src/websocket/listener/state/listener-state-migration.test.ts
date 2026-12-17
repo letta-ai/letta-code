@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { TestDirectory } from "@/test-utils/test-fs";
@@ -12,6 +12,7 @@ import {
 } from "@/websocket/listener/input-disposition";
 import { inputDispositionPersistentPath } from "@/websocket/listener/input-disposition-path";
 import { createRuntime } from "@/websocket/listener/lifecycle";
+import * as formatFiles from "@/websocket/listener/state/listener-format";
 import {
   listenerNamespace,
   pathInfo,
@@ -155,4 +156,63 @@ test("an interrupted adoption resumes for the same listener only", async () => {
   expect(await readFile(join(primary.turns, "turn.json"), "utf8")).toBe(
     "legacy-turn",
   );
+});
+
+test("desktop local-backend listeners never claim unscoped state", async () => {
+  const root = configRoot();
+  await seedUnscopedState(root);
+
+  await adoptListenerStateScope("desktop-local-backend:device", SERVER, root);
+  expect(listenerStateScope()).toBe("desktop-local-backend:device");
+  const secondary = listenerNamespace(root, SERVER);
+  setListenerStateScope(null);
+  const legacy = listenerNamespace(root, SERVER);
+  expect(await readFile(legacy.ledger, "utf8")).toBe("legacy-ledger");
+  expect(await pathInfo(secondary.ledger)).toBeUndefined();
+
+  await adoptListenerStateScope("desktop-primary:device", SERVER, root);
+  const primary = listenerNamespace(root, SERVER);
+  expect(await readFile(primary.ledger, "utf8")).toBe("legacy-ledger");
+  expect(await readFile(join(primary.turns, "turn.json"), "utf8")).toBe(
+    "legacy-turn",
+  );
+});
+
+test("adoption proceeds when a locked legacy directory cannot be moved", async () => {
+  const codes = ["EPERM", "EBUSY", "EACCES", "ENOENT", "EEXIST", "ENOTEMPTY"];
+  for (const code of codes) {
+    const root = configRoot();
+    await seedUnscopedState(root);
+    const fault = spyOn(formatFiles, "moveEntry").mockImplementation(
+      async () => {
+        throw Object.assign(new Error("locked"), { code });
+      },
+    );
+    try {
+      await adoptListenerStateScope("desktop-primary:device", SERVER, root);
+      expect(listenerStateScope()).toBe("desktop-primary:device");
+      const scoped = listenerNamespace(root, SERVER);
+      setListenerStateScope(null);
+      const legacy = listenerNamespace(root, SERVER);
+      expect(await readFile(legacy.ledger, "utf8")).toBe("legacy-ledger");
+      expect(await pathInfo(scoped.ledger)).toBeUndefined();
+    } finally {
+      fault.mockRestore();
+      setListenerStateScope(null);
+    }
+  }
+
+  const root = configRoot();
+  await seedUnscopedState(root);
+  const fault = spyOn(formatFiles, "moveEntry").mockImplementation(async () => {
+    throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+  });
+  try {
+    await expect(
+      adoptListenerStateScope("desktop-primary:device", SERVER, root),
+    ).rejects.toMatchObject({ code: "ENOSPC" });
+    expect(listenerStateScope()).toBeNull();
+  } finally {
+    fault.mockRestore();
+  }
 });

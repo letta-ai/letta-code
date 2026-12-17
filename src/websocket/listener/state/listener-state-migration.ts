@@ -21,7 +21,10 @@ import {
   defaultTurnFinishedDirectory,
 } from "@/websocket/listener/state/turn-directories";
 
-const SECONDARY_LISTENER_PREFIXES = ["desktop-direct-cloud:"];
+const SECONDARY_LISTENER_PREFIXES = [
+  "desktop-direct-cloud:",
+  "desktop-local-backend:",
+];
 
 function stateMoves(
   configRoot: string,
@@ -76,8 +79,23 @@ export async function migrateUnscopedListenerState(
   if (pending.length === 0) return;
   if (!(await claimUnscopedState(configRoot, serverUrl, scope))) return;
   for (const [from, to] of pending) {
-    if ((await pathInfo(from)) && !(await pathInfo(to)))
-      await moveEntry(from, to);
+    if ((await pathInfo(from)) && !(await pathInfo(to))) {
+      try {
+        await moveEntry(from, to);
+      } catch (error) {
+        if (
+          ![
+            "EPERM",
+            "EBUSY",
+            "EACCES",
+            "ENOENT",
+            "EEXIST",
+            "ENOTEMPTY",
+          ].includes((error as NodeJS.ErrnoException)?.code ?? "")
+        )
+          throw error;
+      }
+    }
   }
 }
 
