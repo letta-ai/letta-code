@@ -502,7 +502,10 @@ test("subcommand-only command policy wraps interactive shells and marks policy a
     expect(readonly).toContain(
       canonicalizeRoot(join(scratch, "command-shims")),
     );
+    const noUnlink = getSeatbeltDefineValues(seatbelt.launcher, "-DNO_UNLINK_");
+    expect(noUnlink).toContain(canonicalizeRoot(configDir));
     expect(seatbelt.launcher[2]).toContain("(deny file-write* (subpath");
+    expect(seatbelt.launcher[2]).toContain("(deny file-write-unlink (literal");
 
     const bwrap = await applyShellSandbox(
       LAUNCHER,
@@ -517,7 +520,7 @@ test("subcommand-only command policy wraps interactive shells and marks policy a
     expect(bwrap.launcher).toContain(
       canonicalizeRoot(join(configDir, "policy")),
     );
-    expect(bwrap.launcher).not.toContain("--dev-bind");
+    expect(bwrap.launcher).toContain("--dev-bind");
   } finally {
     if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
     else process.env.LETTA_CONFIG_DIR = previous;
@@ -543,13 +546,18 @@ test.skipIf(process.platform !== "linux")(
     try {
       await updateCommandPolicy([{ command: "git push", description: null }]);
       const policyFile = getCommandPolicyPath(configDir);
+      const policyDir = join(configDir, "policy");
+      const notesFile = join(configDir, "notes.txt");
       const original = await readFile(policyFile, "utf8");
       const probe = [
         `echo pwned > ${JSON.stringify(policyFile)}`,
         `rm -f ${JSON.stringify(policyFile)}`,
         `mv ${JSON.stringify(policyFile)} ${JSON.stringify(`${policyFile}.bak`)}`,
+        `mv ${JSON.stringify(policyDir)} ${JSON.stringify(`${policyDir}.bak`)}`,
+        `mv ${JSON.stringify(configDir)} ${JSON.stringify(`${configDir}.bak`)}`,
         `chmod 777 ${JSON.stringify(policyFile)}`,
         `echo pwned > ${JSON.stringify(join(configDir, "command-shims", "git"))}`,
+        `echo ok > ${JSON.stringify(notesFile)}`,
       ].join("; ");
       const wrapped = await applyShellSandbox(
         ["/bin/sh", "-c", probe],
@@ -562,10 +570,64 @@ test.skipIf(process.platform !== "linux")(
       spawnSync(file, args, { env: wrapped.env, encoding: "utf8" });
       expect(await readFile(policyFile, "utf8")).toBe(original);
       expect(existsSync(`${policyFile}.bak`)).toBe(false);
+      expect(existsSync(`${policyDir}.bak`)).toBe(false);
+      expect(existsSync(`${configDir}.bak`)).toBe(false);
+      expect((await readFile(notesFile, "utf8")).trim()).toBe("ok");
     } finally {
       if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
       else process.env.LETTA_CONFIG_DIR = previous;
       rmSync(configDir, { recursive: true, force: true });
+      rmSync(`${configDir}.bak`, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "real seatbelt refuses writes, unlinks, and renames of command policy artifacts and config dir",
+  async () => {
+    const availability = await requireOsSandboxBackend();
+    if (!availability || availability.backend !== "seatbelt") return;
+
+    const configDir = mkdtempSync(
+      join(tmpdir(), "shell-sandbox-seatbelt-policy-"),
+    );
+    const previous = process.env.LETTA_CONFIG_DIR;
+    process.env.LETTA_CONFIG_DIR = configDir;
+    try {
+      await updateCommandPolicy([{ command: "git push", description: null }]);
+      const policyFile = getCommandPolicyPath(configDir);
+      const policyDir = join(configDir, "policy");
+      const notesFile = join(configDir, "notes.txt");
+      const original = await readFile(policyFile, "utf8");
+      const probe = [
+        `echo pwned > ${JSON.stringify(policyFile)}`,
+        `rm -f ${JSON.stringify(policyFile)}`,
+        `mv ${JSON.stringify(policyFile)} ${JSON.stringify(`${policyFile}.bak`)}`,
+        `mv ${JSON.stringify(policyDir)} ${JSON.stringify(`${policyDir}.bak`)}`,
+        `mv ${JSON.stringify(configDir)} ${JSON.stringify(`${configDir}.bak`)}`,
+        `chmod 777 ${JSON.stringify(policyFile)}`,
+        `echo pwned > ${JSON.stringify(join(configDir, "command-shims", "git"))}`,
+        `echo ok > ${JSON.stringify(notesFile)}`,
+      ].join("; ");
+      const wrapped = await applyShellSandbox(
+        ["/bin/sh", "-c", probe],
+        configDir,
+        { PATH: process.env.PATH },
+      );
+      expect(wrapped.backend).toBe("seatbelt");
+      const [file, ...args] = wrapped.launcher;
+      if (!file) throw new Error("Missing launcher");
+      spawnSync(file, args, { env: wrapped.env, encoding: "utf8" });
+      expect(await readFile(policyFile, "utf8")).toBe(original);
+      expect(existsSync(`${policyFile}.bak`)).toBe(false);
+      expect(existsSync(`${policyDir}.bak`)).toBe(false);
+      expect(existsSync(`${configDir}.bak`)).toBe(false);
+      expect((await readFile(notesFile, "utf8")).trim()).toBe("ok");
+    } finally {
+      if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
+      else process.env.LETTA_CONFIG_DIR = previous;
+      rmSync(configDir, { recursive: true, force: true });
+      rmSync(`${configDir}.bak`, { recursive: true, force: true });
     }
   },
 );

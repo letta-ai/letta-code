@@ -1,6 +1,8 @@
+import { mkdir } from "node:fs/promises";
 import { applyCommandShims } from "@/permissions/command-shims";
 import {
   getBlockedCommands,
+  getCommandPolicyConfigDir,
   getCommandPolicyDirectoryRoots,
   getCommandPolicyReadonlyRoots,
   isCommandPolicyProtectionActive,
@@ -33,25 +35,31 @@ export interface ShellSandboxResult {
   backend: SandboxBackend | null;
 }
 
-function applyCommandPolicyReadonlyRoots(
+async function applyCommandPolicyReadonlyRoots(
   spec: SandboxSpec,
   env: NodeJS.ProcessEnv,
-): void {
+  backend: SandboxBackend | null,
+): Promise<void> {
   const readonlyRoots = getCommandPolicyReadonlyRoots(env).map((root) =>
     canonicalizeRoot(root),
   );
-  const directoryRoots = getCommandPolicyDirectoryRoots(env).map((root) =>
-    canonicalizeRoot(root),
-  );
+  const configDir = canonicalizeRoot(getCommandPolicyConfigDir(env));
   spec.filesystem.readonlyRoots = [
     ...new Set([...spec.filesystem.readonlyRoots, ...readonlyRoots]),
   ];
-  spec.filesystem.ensureWritableRoots = [
-    ...new Set([
-      ...(spec.filesystem.ensureWritableRoots ?? []),
-      ...directoryRoots,
-    ]),
+  spec.filesystem.noUnlinkLiterals = [
+    ...new Set([...(spec.filesystem.noUnlinkLiterals ?? []), configDir]),
   ];
+  if (backend === "bwrap") {
+    const directoryRoots = getCommandPolicyDirectoryRoots(env).map((root) =>
+      canonicalizeRoot(root),
+    );
+    await Promise.all(
+      directoryRoots.map((root) =>
+        mkdir(root, { recursive: true, mode: 0o700 }).catch(() => {}),
+      ),
+    );
+  }
 }
 
 export async function applyShellSandbox(
@@ -106,7 +114,8 @@ export async function applyShellSandbox(
       isolationRoot: workspaceSandbox.isolationRoot,
       env,
     });
-    if (protectPolicy) applyCommandPolicyReadonlyRoots(spec, env);
+    if (protectPolicy)
+      await applyCommandPolicyReadonlyRoots(spec, env, available.backend);
     const wrapped = wrapLauncher(launcher, { ...spec, ...deny }, available, {
       context: "workspace sandbox",
       chdir: cwd.trim() || undefined,
@@ -126,7 +135,8 @@ export async function applyShellSandbox(
     enforcement: "best-effort",
   });
   spec.process.isolatePid = isolatePid;
-  if (protectPolicy) applyCommandPolicyReadonlyRoots(spec, env);
+  if (protectPolicy)
+    await applyCommandPolicyReadonlyRoots(spec, env, available.backend);
   const wrapped = wrapLauncher(launcher, { ...spec, ...deny }, available, {
     context:
       isolatePid && !protectPolicy

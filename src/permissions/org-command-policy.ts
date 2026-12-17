@@ -54,18 +54,27 @@ export function getLegacyCommandPolicyPath(
   return join(dir, "command-policy.json");
 }
 
+function effectivePolicyEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  return env === process.env ? env : { ...process.env, ...env };
+}
+
+export function getCommandPolicyConfigDir(
+  env: NodeJS.ProcessEnv = process.env,
+): string {
+  return resolveGlobalConfigDir(effectivePolicyEnv(env));
+}
+
 export function getCommandPolicyDirectoryRoots(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
-  const dir = resolveGlobalConfigDir();
+  const effectiveEnv = effectivePolicyEnv(env);
+  const dir = resolveGlobalConfigDir(effectiveEnv);
   const roots = [
     join(dir, "policy"),
     join(dir, "command-shims"),
     join(dir, "codex-policy-home"),
   ];
-  const scratch =
-    env[SANDBOX_SCRATCH_DIR_ENV]?.trim() ||
-    process.env[SANDBOX_SCRATCH_DIR_ENV]?.trim();
+  const scratch = effectiveEnv[SANDBOX_SCRATCH_DIR_ENV]?.trim();
   if (scratch) roots.push(join(scratch, "command-shims"));
   return roots;
 }
@@ -73,7 +82,11 @@ export function getCommandPolicyDirectoryRoots(
 export function getCommandPolicyReadonlyRoots(
   env: NodeJS.ProcessEnv = process.env,
 ): string[] {
-  return [...getCommandPolicyDirectoryRoots(env), getLegacyCommandPolicyPath()];
+  const dir = getCommandPolicyConfigDir(env);
+  return [
+    ...getCommandPolicyDirectoryRoots(env),
+    getLegacyCommandPolicyPath(dir),
+  ];
 }
 
 function readPolicyFile(file: string): BlockedCommand[] | undefined {

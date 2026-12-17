@@ -24,6 +24,7 @@ export interface SandboxFilesystemSpec {
   readonlyRoots: string[];
   writableRoots: string[];
   ensureWritableRoots?: string[];
+  noUnlinkLiterals?: string[];
 }
 
 export interface SandboxProcessSpec {
@@ -47,6 +48,7 @@ interface BuildSandboxFilesystemOptions {
   readonlyRoots?: string[];
   writableRoots?: string[];
   ensureWritableRoots?: string[];
+  noUnlinkLiterals?: string[];
 }
 
 interface BuildSandboxProcessOptions {
@@ -130,6 +132,9 @@ export function buildSandboxSpec(
       readonlyRoots: canonicalizeRoots(fsOptions.readonlyRoots),
       writableRoots: canonicalizeRoots(fsOptions.writableRoots),
       ensureWritableRoots: canonicalizeRoots(fsOptions.ensureWritableRoots),
+      ...(fsOptions.noUnlinkLiterals?.length
+        ? { noUnlinkLiterals: canonicalizeRoots(fsOptions.noUnlinkLiterals) }
+        : {}),
     },
     process: {
       isolatePid: processOptions.isolatePid ?? false,

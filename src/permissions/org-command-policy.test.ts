@@ -25,6 +25,7 @@ import { checkPermission } from "./checker";
 import {
   getBlockedCommands,
   getCommandPolicyPath,
+  getCommandPolicyReadonlyRoots,
   getLegacyCommandPolicyPath,
   matchBlockedArgv,
   matchBlockedCommand,
@@ -210,6 +211,18 @@ test("denies native writes to command policy artifacts even in unrestricted mode
       mode: "unrestricted",
     }).decision,
   ).toBe("allow");
+  const customDir = join(dir, "custom-config");
+  expect(
+    getCommandPolicyReadonlyRoots({
+      LETTA_CONFIG_DIR: customDir,
+      LETTA_SANDBOX_SCRATCH_DIR: "",
+    }),
+  ).toEqual([
+    join(customDir, "policy"),
+    join(customDir, "command-shims"),
+    join(customDir, "codex-policy-home"),
+    join(customDir, "command-policy.json"),
+  ]);
 });
 
 test.skipIf(process.platform === "win32")(
