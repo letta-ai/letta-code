@@ -16,6 +16,7 @@ import {
   scheduleRetiredAuthorityCleanup,
 } from "@/websocket/listener/terminal-promotion-retry";
 import { cancelCronQueueItems, releaseCronQueueItem } from "./cron-queue";
+import { evictFinalizedQueuedInputs } from "./finalized-queue-eviction";
 import { enqueueInboundUserMessage } from "./inbound-queue";
 import {
   forgetQueuedInputDispositions,
@@ -266,6 +267,7 @@ export function restoreDurableQueuedInputs(
       options.scope.agentId,
       options.scope.conversationId,
     );
+  evictFinalizedQueuedInputs(listener, scopeKey);
   let restored = 0;
   const interruptedOwnership = providedInterruptedRecords
     ? providedInterruptedRecords.map((record) => ({

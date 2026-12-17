@@ -53,10 +53,17 @@ export class DurableScopes {
     );
   }
 
-  async readTurnRecords(root, baseUrl, firstKeys, generation, journal = false) {
-    const namespace = stateNamespace(baseUrl);
+  async readTurnRecords(
+    root,
+    baseUrl,
+    firstKeys,
+    generation,
+    journal = false,
+    scope,
+  ) {
+    const namespace = stateNamespace(baseUrl, scope);
     const turns = journal
-      ? await journalEvidence(root, baseUrl, "turns")
+      ? await journalEvidence(root, baseUrl, "turns", scope)
       : null;
     const directory = join(root, "config", "listener-state", namespace);
     const found = [];
