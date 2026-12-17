@@ -4,11 +4,13 @@ import { parseArgs } from "node:util";
 import { isLocalAgentId } from "@/agent/agent-id";
 import { isLettaCloud } from "@/agent/memory-filesystem";
 import { getClient } from "@/backend/api/client";
+import { ApiRequestError } from "@/backend/api/request";
 import {
   createSandboxDesktopSession,
   createSandboxExposure,
   downloadFileFromSandbox,
   ensureConversationSandbox,
+  uploadAgentFiles,
   uploadFileToSandbox,
 } from "@/backend/api/sandbox-files";
 import { buildDesktopViewerUrl } from "@/cli/helpers/app-urls";
@@ -27,6 +29,7 @@ interface SandboxSubcommandDeps {
   retrieveConversation?: (id: string) => Promise<{ agent_id: string | null }>;
   readLocalFile?: (path: string) => Promise<Buffer>;
   statLocalPath?: (path: string) => Promise<{ isFile(): boolean }>;
+  uploadConversation?: typeof uploadAgentFiles;
   uploadFile?: typeof uploadFileToSandbox;
   writeLocalFile?: (path: string, data: Uint8Array) => Promise<void>;
 }
@@ -190,6 +193,18 @@ export async function resolveSandboxTarget(
   return { agentId: conversation.agent_id, conversationId };
 }
 
+function missingConversationUploadRoute(error: unknown): boolean {
+  if (!(error instanceof ApiRequestError)) return false;
+  if (error.status === 405 || error.status === 501) return true;
+  if (error.status !== 404) return false;
+  const text = error.responseText.trim();
+  return (
+    !text ||
+    /^not found$/i.test(text) ||
+    text.includes("Cannot POST /v1/conversations/")
+  );
+}
+
 async function initializeSandboxSettings(): Promise<void> {
   await settingsManager.initialize();
   await settingsManager.loadLocalProjectSettings();
@@ -324,19 +339,61 @@ export async function runSandboxSubcommand(
       console.log(JSON.stringify(exposure, null, 2));
       return 0;
     }
-    const session = await resolveSandboxTarget(
-      parsed.values,
-      () =>
-        resolveSandboxSession(
-          process.env,
-          (
-            deps.getLastSession ??
-            (() => settingsManager.getEffectiveLastSession())
-          )(),
-        ),
-      deps.retrieveConversation ??
-        (async (id) => (await getClient()).conversations.retrieve(id)),
-    );
+    const resolveTarget = () =>
+      resolveSandboxTarget(
+        parsed.values,
+        () =>
+          resolveSandboxSession(
+            process.env,
+            (
+              deps.getLastSession ??
+              (() => settingsManager.getEffectiveLastSession())
+            )(),
+          ),
+        deps.retrieveConversation ??
+          (async (id) => (await getClient()).conversations.retrieve(id)),
+      );
+    const conversationId = parsed.values.conversation?.trim();
+    const scopedUpload =
+      action === "upload" &&
+      conversationId &&
+      conversationId !== "default" &&
+      conversationId !== "new";
+    const verifiedTarget =
+      scopedUpload && parsed.values.agent === undefined
+        ? undefined
+        : await resolveTarget();
+    let file: { blob: Blob; name: string } | undefined;
+    if (action === "upload" && path !== undefined) {
+      const localPath = resolve(path);
+      const fileStat = await (deps.statLocalPath ?? stat)(localPath);
+      if (!fileStat.isFile()) throw new Error(`${localPath} is not a file`);
+      const data = await (deps.readLocalFile ?? readFile)(localPath);
+      file = { blob: new Blob([data]), name: basename(localPath) };
+      if (scopedUpload) {
+        const form = new FormData();
+        form.append("file", file.blob, file.name);
+        try {
+          const result = await (deps.uploadConversation ?? uploadAgentFiles)(
+            { conversationId, computer: "cloud" },
+            form,
+          );
+          const size = file.blob.size;
+          const files = result.files.map((entry) => ({ ...entry, size }));
+          console.log(
+            JSON.stringify(
+              { files, conversationId, ...verifiedTarget },
+              null,
+              2,
+            ),
+          );
+          return 0;
+        } catch (error) {
+          if (!missingConversationUploadRoute(error)) throw error;
+        }
+      }
+    }
+    const session = verifiedTarget ?? (await resolveTarget());
     const explicitTarget =
       parsed.values.conversation !== undefined ||
       parsed.values.agent !== undefined;
@@ -383,15 +440,11 @@ export async function runSandboxSubcommand(
     }
 
     if (path === undefined) throw new Error("Missing file path");
-    if (action === "upload") {
-      const localPath = resolve(path);
-      const fileStat = await (deps.statLocalPath ?? stat)(localPath);
-      if (!fileStat.isFile()) throw new Error(`${localPath} is not a file`);
-      const data = await (deps.readLocalFile ?? readFile)(localPath);
+    if (file) {
       const sandbox = await ensureSandbox();
       const result = await (deps.uploadFile ?? uploadFileToSandbox)(
         sandbox.sandboxId,
-        { blob: new Blob([data]), name: basename(localPath) },
+        file,
       );
       console.log(JSON.stringify({ ...result, ...targetOutput }, null, 2));
       return 0;
