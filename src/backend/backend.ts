@@ -32,6 +32,7 @@ import {
   type ReflectionRunRequest,
 } from "./api/reflection-runs";
 import { isCloudServerUrl } from "./api/server-url";
+import { withStreamHeadersTimeout } from "./api/stream-headers-timeout";
 import { conversationCostModel, withClientUsageCost } from "./api/usage-cost";
 import {
   type BackendMode,
@@ -696,7 +697,11 @@ export class APIBackend implements Backend {
   ) {
     const client = await this.getClient();
     const { data: stream, response } = await client.conversations.messages
-      .create(conversationId, body, options)
+      .create(
+        conversationId,
+        body,
+        body.streaming === false ? options : withStreamHeadersTimeout(options),
+      )
       .withResponse();
     const contentType = response.headers.get("content-type") ?? "";
     if (

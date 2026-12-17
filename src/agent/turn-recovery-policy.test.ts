@@ -140,18 +140,42 @@ describe("provider detail retry helpers", () => {
 });
 
 describe("getRetryDelayMs", () => {
-  test("uses Retry-After delay when provided for transient retries", () => {
-    const detail =
-      "521 <!DOCTYPE html><html><head><title>api.letta.com | 521: Web server is down</title></head><body>Cloudflare Ray ID: 9d431b5f6f656c08</body></html>";
+  const cloudflare521 =
+    "521 <!DOCTYPE html><html><head><title>api.letta.com | 521: Web server is down</title></head><body>Cloudflare Ray ID: 9d431b5f6f656c08</body></html>";
 
+  test("backs off Cloudflare 52x retries instead of obeying Retry-After", () => {
     expect(
-      getRetryDelayMs({
-        category: "transient_provider",
-        attempt: 3,
-        detail,
-        retryAfterMs: 7000,
+      [1, 2, 3].map((attempt) =>
+        getRetryDelayMs({
+          category: "transient_provider",
+          attempt,
+          detail: cloudflare521,
+          retryAfterMs: 60_000,
+        }),
+      ),
+    ).toEqual([5000, 10000, 20000]);
+  });
+
+  test("keeps Retry-After for rate limits and other transient errors", () => {
+    for (const detail of [
+      "Error code: 429 - rate limit exceeded",
+      JSON.stringify({
+        cloudflare_error: true,
+        error_code: 1015,
+        error_category: "rate_limit",
+        retryable: true,
       }),
-    ).toBe(7000);
+      "Connection error",
+    ]) {
+      expect(
+        getRetryDelayMs({
+          category: "transient_provider",
+          attempt: 3,
+          detail,
+          retryAfterMs: 7000,
+        }),
+      ).toBe(7000);
+    }
   });
 });
 

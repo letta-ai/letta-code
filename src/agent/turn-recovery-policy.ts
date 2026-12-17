@@ -6,6 +6,7 @@ import type { StopReasonType } from "@/types/protocol_v2";
 import {
   findCloudflareJsonError,
   getCloudflareEdgeRetryability,
+  isCloudflareRateLimitError,
 } from "@/utils/cloudflare-edge-error";
 
 const INVALID_TOOL_CALL_IDS_FRAGMENT = "invalid tool call ids";
@@ -302,11 +303,19 @@ export function getRetryDelayMs(opts: {
   const { category, attempt, detail, retryAfterMs = null } = opts;
 
   if (category === "transient_provider") {
+    const cloudflareEdgeRetry =
+      getCloudflareEdgeRetryability(detail) === true &&
+      !isCloudflareRateLimitError(detail) &&
+      !(typeof detail === "string" && RETRYABLE_429_PATTERN.test(detail));
+    if (cloudflareEdgeRetry) {
+      const backoffMs =
+        CLOUDFLARE_EDGE_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1);
+      return retryAfterMs === null
+        ? backoffMs
+        : Math.min(retryAfterMs, backoffMs);
+    }
     if (retryAfterMs !== null) return retryAfterMs;
-    const baseDelayMs = getCloudflareEdgeRetryability(detail)
-      ? CLOUDFLARE_EDGE_RETRY_BASE_DELAY_MS
-      : DEFAULT_TRANSIENT_RETRY_BASE_DELAY_MS;
-    return baseDelayMs * 2 ** (attempt - 1);
+    return DEFAULT_TRANSIENT_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1);
   }
 
   if (category === "conversation_busy") {
