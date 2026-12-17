@@ -17,6 +17,7 @@ import {
   canonicalizeRoot,
   SANDBOX_ENV_VAR,
   SANDBOX_READONLY_CONFIG_ENV,
+  SANDBOX_READONLY_MEMORY_ENV,
   SANDBOX_SCRATCH_DIR_ENV,
 } from "@/sandbox/spec";
 import {
@@ -274,6 +275,7 @@ describe("createSandboxLauncherWithAvailability", () => {
       [],
     );
     expect(ephemeral.env[SANDBOX_READONLY_CONFIG_ENV]).toBe("1");
+    expect(ephemeral.env[SANDBOX_READONLY_MEMORY_ENV]).toBe("1");
     ephemeral.cleanup?.();
     expect(existsSync(ephemeral.scratchDir as string)).toBe(false);
 

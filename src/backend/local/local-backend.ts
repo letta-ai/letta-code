@@ -4,6 +4,7 @@ import {
 } from "@/agent/agent-tags";
 import { stampRootMemoryOnCreateBody } from "@/agent/memory-filesystem";
 import {
+  hasMemoryHead,
   type InitializeLocalMemoryRepoFile,
   initializeLocalMemoryRepo,
 } from "@/agent/memory-git";
@@ -35,6 +36,7 @@ import {
   type LlmStartInfo,
   type ProviderTurnInput,
 } from "@/backend/dev/provider-turn-executor";
+import { SANDBOX_READONLY_MEMORY_ENV } from "@/sandbox/spec";
 import { settingsManager } from "@/settings-manager";
 import { isRecord } from "@/utils/type-guards";
 import {
@@ -861,7 +863,14 @@ export class LocalBackend extends HeadlessBackend {
   ): Promise<LocalCompiledSystemPrompt> {
     const agent = this.store.retrieveAgentRecord(agentId);
     const memfsEnabled = this.isMemfsEnabledForAgent(agentId);
-    if (memfsEnabled) {
+    const memoryDir = memfsEnabled
+      ? this.memoryDirForAgent(agentId)
+      : undefined;
+    if (
+      memoryDir &&
+      (process.env[SANDBOX_READONLY_MEMORY_ENV] !== "1" ||
+        !(await hasMemoryHead(memoryDir)))
+    ) {
       await this.ensureLocalMemoryRepo(agentId, [], agent.name);
     }
     const compiled = await compileLocalSystemPrompt({
@@ -869,7 +878,7 @@ export class LocalBackend extends HeadlessBackend {
       conversationId,
       previousMessageCount: () =>
         this.store.countMessagesOutsideContext(conversationId, agentId),
-      memoryDir: memfsEnabled ? this.memoryDirForAgent(agentId) : undefined,
+      memoryDir,
       includeMemfs: memfsEnabled,
     });
     if (!options.dryRun) {

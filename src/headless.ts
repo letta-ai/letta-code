@@ -10,6 +10,10 @@ import type {
 } from "@letta-ai/letta-client/resources/agents/messages";
 import type { StopReasonType } from "@letta-ai/letta-client/resources/runs/runs";
 import { resolveActingUserId } from "@/agent/acting-user";
+import {
+  isMemfsOptOutCreateTags,
+  isStatelessSubagentTags,
+} from "@/agent/agent-tags";
 import { loadPreloadedSkills } from "@/agent/preloaded-skills";
 import { shouldLaunchThroughListener } from "@/agent/subagents/subagent-launcher";
 import { disableLocalBackendMemfsForProcess } from "@/backend/local/paths";
@@ -726,16 +730,13 @@ export async function handleHeadlessCommand(
   const memfsFlag = values.memfs;
   const statelessFlag = values.stateless;
   const isSubagent = process.env.LETTA_CODE_AGENT_ROLE === "subagent";
-  const memfsPolicyFor = (agentTags?: string[] | null) =>
-    resolveHeadlessMemfsPolicy({
-      statelessRequested: Boolean(statelessFlag),
-      isSubagentRole: isSubagent,
-      newAgentRequested: Boolean(forceNew),
-      agentTags,
-    });
-  const memfsPolicy = memfsPolicyFor();
-  let isStatelessSession =
-    Boolean(ephemeralFlag) || memfsPolicy.isStatelessSession;
+  const { localMemfs, remoteMemfs } = backend.capabilities;
+  const memfsPolicy = resolveHeadlessMemfsPolicy(
+    values,
+    isSubagent,
+    localMemfs,
+  );
+  let { isStatelessSession } = memfsPolicy;
   if (isStatelessSession && backend.capabilities.localMemfs)
     disableLocalBackendMemfsForProcess();
   const memfsStartupRaw = values["memfs-startup"];
@@ -743,7 +744,6 @@ export async function handleHeadlessCommand(
     memfsStartupRaw === "background" || memfsStartupRaw === "skip"
       ? memfsStartupRaw
       : "blocking";
-  const { localMemfs, remoteMemfs } = backend.capabilities;
   if (memfsFlag && !remoteMemfs && !localMemfs) {
     trackHeadlessBoundaryError(
       "headless_memfs_unsupported_backend",
@@ -769,7 +769,6 @@ export async function handleHeadlessCommand(
     }
   })();
   const maxTurnsRaw = values["max-turns"];
-  const tagsRaw = values.tags;
   const resolvedSkillSources = (() => {
     if (skillSourcesOverride) {
       return skillSourcesOverride;
@@ -789,7 +788,7 @@ export async function handleHeadlessCommand(
     }
   })();
 
-  const tags = parseCsvListFlag(tagsRaw);
+  const { tags } = memfsPolicy;
 
   let maxTurns: number | undefined;
   try {
@@ -1163,7 +1162,7 @@ export async function handleHeadlessCommand(
   let conversationId: string;
   let effectiveReflectionSettings: ReflectionSettings;
 
-  isStatelessSession ||= memfsPolicyFor(agent.tags).isStatelessSession;
+  isStatelessSession ||= isStatelessSubagentTags(agent.tags);
   if (isStatelessSession && backend.capabilities.localMemfs)
     disableLocalBackendMemfsForProcess();
   let startupMemfsFlag: boolean | undefined = autoEnableMemfsForFreshAgent
@@ -1191,9 +1190,10 @@ export async function handleHeadlessCommand(
 
   if (isStatelessSession || isDetached) {
     settingsManager.setMemfsEnabled(agent.id, false);
-  } else if (!backend.capabilities.remoteMemfs) {
-    if (backend.capabilities.localMemfs) {
-      settingsManager.setMemfsEnabled(agent.id, true);
+  } else if (!remoteMemfs) {
+    if (localMemfs) {
+      const enabled = !isMemfsOptOutCreateTags(agent.tags);
+      settingsManager.setMemfsEnabled(agent.id, enabled);
     }
   } else if (memfsStartupPolicy === "skip") {
     try {

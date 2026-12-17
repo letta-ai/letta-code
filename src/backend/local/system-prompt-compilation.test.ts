@@ -1,8 +1,9 @@
 import { expect, jest, spyOn, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DeterministicPongExecutor } from "@/backend/dev/headless-turn-executor";
+import { SANDBOX_READONLY_MEMORY_ENV } from "@/sandbox/spec";
 import { createTempGitRepo } from "@/test-utils/temp-git-repo";
 import * as processRunner from "@/utils/bounded-process";
 import { LocalBackend } from "./local-backend";
@@ -143,6 +144,61 @@ test("a timed-out memfs probe reuses a matching compilation and retries on the n
   } finally {
     probe.mockRestore();
     dispatch.mockRestore();
+    repo.cleanup();
+    await rm(storageDir, { recursive: true, force: true });
+  }
+});
+
+test("read-only conversations compile committed memory without repairing hooks or Git config", async () => {
+  const repo = createTempGitRepo();
+  const storageDir = await mkdtemp(join(tmpdir(), "readonly-prompt-"));
+  const previous = process.env[SANDBOX_READONLY_MEMORY_ENV];
+  try {
+    const file = join(repo.dir, "MEMORY.md");
+    await writeFile(file, "# Committed index");
+    repo.git("add", ".");
+    repo.git("commit", "-qm", "original");
+    const backend = new LocalBackend({
+      storageDir,
+      memoryDir: repo.dir,
+      memfsEnabled: true,
+    });
+    const agent = await backend.createAgent({
+      name: "Reader",
+      system: "Instructions\n{CORE_MEMORY}",
+    });
+    const hook = join(repo.dir, ".git", "hooks", "pre-commit");
+    const validator = join(
+      repo.dir,
+      ".git",
+      "hooks",
+      "letta-memory-constraints.cjs",
+    );
+    await rm(hook);
+    await writeFile(validator, "stale");
+    await writeFile(file, "# Uncommitted edit");
+    repo.git("config", "user.name", "Original author");
+    process.env[SANDBOX_READONLY_MEMORY_ENV] = "1";
+    const conversation = await backend.createConversation({
+      agent_id: agent.id,
+    });
+    const prompt = await backend.recompileConversation(conversation.id, {
+      agent_id: agent.id,
+    });
+    expect(prompt).toContain("Committed index");
+    expect(prompt).not.toContain("Uncommitted edit");
+    expect(await readFile(validator, "utf8")).toBe("stale");
+    await expect(readFile(hook)).rejects.toMatchObject({ code: "ENOENT" });
+    expect(repo.git("config", "user.name")).toBe("Original author");
+    delete process.env[SANDBOX_READONLY_MEMORY_ENV];
+    await backend.recompileConversation(conversation.id, {
+      agent_id: agent.id,
+    });
+    expect(await readFile(validator, "utf8")).not.toBe("stale");
+    expect(repo.git("config", "user.name")).toBe("Reader");
+  } finally {
+    if (previous === undefined) delete process.env[SANDBOX_READONLY_MEMORY_ENV];
+    else process.env[SANDBOX_READONLY_MEMORY_ENV] = previous;
     repo.cleanup();
     await rm(storageDir, { recursive: true, force: true });
   }
