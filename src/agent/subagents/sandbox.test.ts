@@ -30,6 +30,7 @@ import {
   canonicalizeRoot,
   SANDBOX_ENV_VAR,
   SANDBOX_READONLY_CONFIG_ENV,
+  SANDBOX_READONLY_MEMORY_ENV,
   SANDBOX_SCRATCH_DIR_ENV,
 } from "@/sandbox/spec";
 import {
@@ -230,6 +231,7 @@ test("wraps standalone read-only subagent without writable roots and allows empt
     canonicalizeRoot(join(env.LETTA_CONFIG_DIR, "transcripts", "parent")),
   );
   expect(result?.sandboxEnv[SANDBOX_READONLY_CONFIG_ENV]).toBe("1");
+  expect(result?.sandboxEnv[SANDBOX_READONLY_MEMORY_ENV]).toBe("1");
   expect(result?.sandboxEnv[SANDBOX_SCRATCH_DIR_ENV]).toBe(result?.scratchDir);
 });
 

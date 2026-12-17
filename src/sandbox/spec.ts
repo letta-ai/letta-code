@@ -15,6 +15,7 @@ export type SandboxEnforcement = "fail-closed" | "best-effort";
 export const SANDBOX_ENV_VAR = "LETTA_SANDBOX";
 export const SANDBOX_SCRATCH_DIR_ENV = "LETTA_SANDBOX_SCRATCH_DIR";
 export const SANDBOX_READONLY_CONFIG_ENV = "LETTA_SANDBOX_READONLY_CONFIG";
+export const SANDBOX_READONLY_MEMORY_ENV = "LETTA_SANDBOX_READONLY_MEMORY";
 
 export interface SandboxFilesystemSpec {
   defaultWrite: "allow" | "deny";

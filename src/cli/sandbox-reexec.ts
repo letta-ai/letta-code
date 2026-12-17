@@ -32,6 +32,7 @@ import {
   parseDreamOptions,
 } from "@/cli/subcommands/dream-args";
 import { NON_DREAM_SUBCOMMANDS } from "@/cli/subcommands/names";
+import { resolveHeadlessMemfsPolicy } from "@/headless-memfs-policy";
 import {
   expandMemoryPath,
   expandMemoryRootsWithWorktrees,
@@ -288,6 +289,19 @@ export async function planHeadlessSandboxReexec(
     homeDir,
     env,
   });
+  if (
+    activeProfile === "read-only" &&
+    rawCliArgs[0] !== "dream" &&
+    resolveHeadlessMemfsPolicy(
+      values,
+      env.LETTA_CODE_AGENT_ROLE === "subagent",
+      backendMode === "local",
+    ).createsLocalMemory
+  ) {
+    throw new Error(
+      "Local --new-agent requires writable memory. With --sandbox read-only, use --agent <id>, add --no-memfs, or replace --new-agent with --ephemeral.",
+    );
+  }
   const localBackendStorageDir = getLocalBackendStorageDir(homeDir, env);
   const trimmedAgentId = specifiedAgentId?.trim();
   const memoryRoots = expandMemoryRootsWithWorktrees(
@@ -376,6 +390,7 @@ export async function planHeadlessSandboxReexec(
       backend: availability.backend,
       scratchDir,
       existingScratchpad: rawScratchpad,
+      readonlyMemory: activeProfile === "read-only",
       readonlyConfig:
         activeProfile === "memory-write" || activeProfile === "read-only",
     }),

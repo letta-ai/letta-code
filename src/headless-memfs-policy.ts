@@ -1,27 +1,33 @@
-import { isStatelessSubagentTags } from "@/agent/agent-tags";
-
-interface HeadlessMemfsPolicyOptions {
-  statelessRequested: boolean;
-  isSubagentRole: boolean;
-  newAgentRequested: boolean;
-  agentTags?: readonly string[] | null;
-}
-
-interface HeadlessMemfsPolicy {
-  isFreshStatelessSubagent: boolean;
-  isStatelessSession: boolean;
-}
+import {
+  isMemfsOptOutCreateTags,
+  MEMFS_DISABLED_TAG,
+} from "@/agent/agent-tags";
+import type { CliParsedValues } from "@/cli/args";
+import { parseCsvListFlag } from "@/cli/flag-utils";
 
 export function resolveHeadlessMemfsPolicy(
-  options: HeadlessMemfsPolicyOptions,
-): HeadlessMemfsPolicy {
-  const isFreshStatelessSubagent =
-    options.isSubagentRole && options.newAgentRequested;
+  values: CliParsedValues,
+  isSubagent: boolean,
+  localMemfs: boolean,
+) {
+  const isFreshStatelessSubagent = isSubagent && Boolean(values["new-agent"]);
+  const requestedTags = parseCsvListFlag(values.tags);
+  const tags =
+    localMemfs && values["new-agent"] && values["no-memfs"]
+      ? [...(requestedTags ?? []), MEMFS_DISABLED_TAG]
+      : requestedTags;
+  const isStatelessSession = Boolean(
+    values.stateless || values.ephemeral || isFreshStatelessSubagent,
+  );
   return {
+    tags,
     isFreshStatelessSubagent,
-    isStatelessSession:
-      options.statelessRequested ||
-      isFreshStatelessSubagent ||
-      isStatelessSubagentTags(options.agentTags),
+    isStatelessSession,
+    createsLocalMemory: Boolean(
+      localMemfs &&
+        values["new-agent"] &&
+        !isStatelessSession &&
+        !isMemfsOptOutCreateTags(tags),
+    ),
   };
 }
