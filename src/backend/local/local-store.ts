@@ -40,7 +40,6 @@ import {
 import {
   listAgentRecordIds,
   readAgentRecordFiles,
-  writeFileAtomic,
 } from "./local-agent-record-file";
 import { selectLocalMessagesForFork } from "./local-conversation-fork";
 import { localConversationKey } from "./local-conversation-key";
@@ -146,6 +145,7 @@ import type {
   StoredMessage,
 } from "./local-types";
 import type { LocalCompiledSystemPrompt } from "./system-prompt-compilation";
+import { writeFileAtomic } from "./write-file-atomic";
 export type { LocalAgentRecord, StoredMessage };
 
 const RESIDENT_WINDOW_LIMIT = 24;

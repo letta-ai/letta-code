@@ -144,9 +144,7 @@
     "listAgentRecordIds fs.readdirSync(join(storageDir, \"agents\"))",
     "quarantineUnreadableAgentRecord fs.renameSync(filePath, quarantinePath)",
     "readAgentRecordFiles fs.readdirSync(agentsDir)",
-    "readAgentRecordFiles fs.statSync(filePath)",
-    "writeFileAtomic fs.rmSync(temporaryPath, { force: true })",
-    "writeFileAtomic fs.writeFileSync(temporaryPath, contents, { flag: \"wx\" })"
+    "readAgentRecordFiles fs.statSync(filePath)"
   ],
   "src/backend/local/local-provider-auth-store.ts": [
     "readAuthFile fs.existsSync(path)",
@@ -209,6 +207,10 @@
     "validateUnreadTranscriptHead fs.openSync(messagesPath, \"r\")",
     "validateUnreadTranscriptHead fs.readSync(fd, buffer, 0, headBytes, 0)",
     "writeLocalTranscriptManifest fs.writeFileSync(transcriptManifestPath(conversationDir), `${JSON.stringify(manifest, null, 2)}\\n`)"
+  ],
+  "src/backend/local/write-file-atomic.ts": [
+    "writeFileAtomic fs.rmSync(temporaryPath, { force: true })",
+    "writeFileAtomic fs.writeFileSync(temporaryPath, contents, { flag: \"wx\" })"
   ],
   "src/channels/accounts.ts": [
     "loadChannelAccounts fs.existsSync(path)",

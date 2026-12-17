@@ -1,25 +1,6 @@
-import { randomUUID } from "node:crypto";
-import {
-  readdirSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from "node:fs";
+import { readdirSync, renameSync, statSync } from "node:fs";
 import { join } from "node:path";
-import { renameSyncWithRetry } from "@/utils/rename-sync-with-retry";
 import { readJsonFile } from "./local-transcript";
-
-export function writeFileAtomic(path: string, contents: string): void {
-  const temporaryPath = `${path}.${randomUUID()}.tmp`;
-  try {
-    writeFileSync(temporaryPath, contents, { flag: "wx" });
-    renameSyncWithRetry(temporaryPath, path);
-  } catch (error) {
-    rmSync(temporaryPath, { force: true });
-    throw error;
-  }
-}
 
 export function readAgentRecordFiles(
   agentsDir: string,
