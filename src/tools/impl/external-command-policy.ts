@@ -9,13 +9,93 @@ import {
   writeFile,
 } from "node:fs/promises";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
+import { COMMAND_POLICY_HOOK_SUBCOMMAND } from "@/permissions/command-policy-hook";
 import {
   formatBlockedCommandMessage,
   getBlockedCommands,
 } from "@/permissions/org-command-policy";
+import { resolveDeniedExecutables } from "@/sandbox/executable-paths";
+import { SANDBOX_SCRATCH_DIR_ENV } from "@/sandbox/spec";
+import {
+  electronRunAsNodeEnv,
+  resolveLettaCliLauncher,
+} from "@/utils/letta-cli-launcher";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { isRecord } from "@/utils/type-guards";
+
+function quoteShellArg(arg: string, platform = process.platform): string {
+  if (platform === "win32") {
+    return `"${arg.replaceAll('"', '\\"')}"`;
+  }
+  return `'${arg.replaceAll("'", "'\\''")}'`;
+}
+
+export function buildClaudePolicyHookCommand(
+  options: Parameters<typeof resolveLettaCliLauncher>[1] = {},
+): string {
+  const platform = options.platform ?? process.platform;
+  const launcher = resolveLettaCliLauncher(
+    [COMMAND_POLICY_HOOK_SUBCOMMAND],
+    options,
+  );
+  const parts = [launcher.command, ...launcher.args].map((part) =>
+    quoteShellArg(part, platform),
+  );
+  const electronEnv = electronRunAsNodeEnv(
+    launcher.command,
+    undefined,
+    platform,
+  );
+  const prefix =
+    platform !== "win32" && electronEnv.ELECTRON_RUN_AS_NODE
+      ? "ELECTRON_RUN_AS_NODE=1 "
+      : "";
+  return `${prefix}${parts.join(" ")}`;
+}
+
+export async function resolveBlockedExecutableMap(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string = process.cwd(),
+): Promise<Map<string, string[]>> {
+  const entries = getBlockedCommands();
+  const names = [
+    ...new Set(
+      entries.map((entry) => entry.command.split(" ")[0] ?? "").filter(Boolean),
+    ),
+  ];
+  const map = new Map<string, string[]>();
+  if (!names.length) return map;
+  const shimRoot = join(
+    process.env[SANDBOX_SCRATCH_DIR_ENV] || resolveGlobalConfigDir(),
+    "command-shims",
+  );
+  const pathKey =
+    Object.keys(env).find((k) => k.toUpperCase() === "PATH") ?? "PATH";
+  const rawPath = env[pathKey] ?? process.env.PATH ?? "";
+  const filteredPath = rawPath
+    .split(delimiter)
+    .filter((dir) => dir && dirname(dir) !== shimRoot)
+    .join(delimiter);
+  const cleanEnv = { ...env, [pathKey]: filteredPath };
+  const { deniedExecutablePaths = [] } = await resolveDeniedExecutables(
+    names,
+    cleanEnv,
+    cwd,
+    shimRoot,
+  );
+  for (const name of names) {
+    const paths = new Set<string>();
+    for (const item of deniedExecutablePaths) {
+      if (basename(item.path) === name) {
+        paths.add(item.path);
+        paths.add(item.target);
+      }
+    }
+    if (paths.size) map.set(name, [...paths].sort());
+  }
+  return map;
+}
 
 export function withCommandPolicyNotice(reminder?: string): string | undefined {
   const entries = getBlockedCommands();
@@ -29,20 +109,57 @@ export function withCommandPolicyNotice(reminder?: string): string | undefined {
     .join("\n\n");
 }
 
-export function appendClaudePolicy(args: string[], reminder?: string): void {
+export function appendClaudePolicy(
+  args: string[],
+  reminder?: string,
+  options?: {
+    resolvedExecutables?: ReadonlyMap<string, readonly string[]>;
+  },
+): void {
   const entries = getBlockedCommands();
-  if (entries.length)
+  if (entries.length) {
+    const disallowed = new Set<string>();
+    for (const entry of entries) {
+      const [exe = "", ...rest] = entry.command.split(" ");
+      disallowed.add(`Bash(${entry.command})`);
+      disallowed.add(`Bash(${entry.command} *)`);
+      for (const resolvedPath of options?.resolvedExecutables?.get(exe) ?? []) {
+        const full = rest.length
+          ? `${resolvedPath} ${rest.join(" ")}`
+          : resolvedPath;
+        disallowed.add(`Bash(${full})`);
+        disallowed.add(`Bash(${full} *)`);
+      }
+    }
+    args.push("--disallowedTools", ...disallowed);
     args.push(
-      "--disallowedTools",
-      ...entries.map((entry) => `Bash(${entry.command} *)`),
+      "--settings",
+      JSON.stringify({
+        hooks: {
+          PreToolUse: [
+            {
+              matcher: "Bash",
+              hooks: [
+                {
+                  type: "command",
+                  command: buildClaudePolicyHookCommand(),
+                },
+              ],
+            },
+          ],
+        },
+      }),
     );
+  }
   const prompt = withCommandPolicyNotice(reminder);
   if (prompt) args.push("--append-system-prompt", prompt);
 }
 
-export function withOpenCodePolicy(
+export async function withOpenCodePolicy(
   config: string | undefined,
-): string | undefined {
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string = process.cwd(),
+): Promise<string | undefined> {
   const entries = getBlockedCommands();
   if (!entries.length) return config;
   const parsed: unknown = JSON.parse(config || "{}");
@@ -57,8 +174,20 @@ export function withOpenCodePolicy(
     "*": typeof existing === "string" ? existing : (permission["*"] ?? "allow"),
     ...(isRecord(existing) ? existing : {}),
   };
+  const resolved = await resolveBlockedExecutableMap(env, cwd);
   for (const { command } of entries) {
-    for (const pattern of [command, `${command} *`]) {
+    const [exe = "", ...rest] = command.split(" ");
+    const resolvedPatterns = (resolved.get(exe) ?? []).flatMap((path) => {
+      const full = rest.length ? `${path} ${rest.join(" ")}` : path;
+      return [full, `${full} *`];
+    });
+    for (const pattern of [
+      command,
+      `${command} *`,
+      `*/${command}`,
+      `*/${command} *`,
+      ...resolvedPatterns,
+    ]) {
       delete bash[pattern];
       bash[pattern] = "deny";
     }
@@ -110,17 +239,23 @@ async function linkEntries(from: string, to: string, userRules = false) {
 
 export async function prepareCodexPolicyHome(
   env: NodeJS.ProcessEnv,
+  cwd: string = process.cwd(),
 ): Promise<void> {
   const entries = getBlockedCommands();
   if (!entries.length) return;
   const source = resolve(
     env.CODEX_HOME || join(env.HOME || homedir(), ".codex"),
   );
+  const resolved = await resolveBlockedExecutableMap(env, cwd);
   const rules = entries
-    .map((entry) => {
-      const pattern = JSON.stringify(entry.command.split(" "));
+    .flatMap((entry) => {
+      const [exe = "", ...rest] = entry.command.split(" ");
       const justification = JSON.stringify(formatBlockedCommandMessage(entry));
-      return `prefix_rule(pattern=${pattern}, decision="forbidden", justification=${justification})\n`;
+      const prefixes = [exe, ...(resolved.get(exe) ?? [])];
+      return prefixes.map((prefix) => {
+        const pattern = JSON.stringify([prefix, ...rest]);
+        return `prefix_rule(pattern=${pattern}, decision="forbidden", justification=${justification})\n`;
+      });
     })
     .join("");
   const digest = createHash("sha256")

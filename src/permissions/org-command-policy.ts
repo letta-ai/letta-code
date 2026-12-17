@@ -219,8 +219,7 @@ function matchCommands(
           : candidate;
       const command = unwrapCommandWords(words);
       const match =
-        matchPrefix(words, entries) ??
-        (command.length !== words.length && matchPrefix(command, entries));
+        matchPrefix(words, entries) ?? matchPrefix(command, entries);
       if (match) return match;
       const [name, ...args] = command;
       const nested = name && innerScript(executableName(name), args);
