@@ -8,6 +8,39 @@ import * as processRunner from "@/utils/bounded-process";
 import { LocalBackend } from "./local-backend";
 import { compileLocalSystemPrompt } from "./system-prompt-compilation";
 
+test.each(["Start {CORE_MEMORY} middle {CORE_MEMORY} end", "Start"])(
+  "preserves literal memory when compiling %s",
+  async (system) => {
+    const repo = createTempGitRepo();
+    try {
+      const memory = "Patterns $$ $& $` $'";
+      await writeFile(join(repo.dir, "MEMORY.md"), memory);
+      repo.git("add", "MEMORY.md");
+      repo.git("commit", "-qm", "add memory");
+      const { content, coreMemory } = await compileLocalSystemPrompt({
+        memoryDir: repo.dir,
+        conversationId: "conversation",
+        agent: {
+          id: "agent",
+          name: "test",
+          system,
+          tags: [],
+          model: "",
+          model_settings: {},
+        },
+      });
+      expect(coreMemory).toContain(memory);
+      expect(content).toBe(
+        system === "Start"
+          ? `Start\n\n${coreMemory}`
+          : `Start ${coreMemory} middle ${coreMemory} end`,
+      );
+    } finally {
+      repo.cleanup();
+    }
+  },
+);
+
 test("a prompt reads one committed revision while its memory checkout advances", async () => {
   const repo = createTempGitRepo();
   const file = join(repo.dir, "MEMORY.md");
