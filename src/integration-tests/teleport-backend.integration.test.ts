@@ -580,7 +580,7 @@ testWithAPI.each([
       }
       const cleanup = async (label: string, remove: () => Promise<unknown>) => {
         try {
-          await deleteCloudFixture(remove);
+          await deleteCloudFixture(() => createCloudFixture(remove));
         } catch (error) {
           const status =
             error instanceof Letta.APIError ||
