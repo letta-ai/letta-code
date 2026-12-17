@@ -68,7 +68,7 @@ describe("external worker session credentials", () => {
   });
 
   test.each([undefined, "MCP reminder"])(
-    "warns against environment dumps at launch and resume only when secrets are injected (MCP: %p)",
+    "sends missing-credential guidance at launch and resume, and warns against environment dumps only when secrets are injected (MCP: %p)",
     async (mcpReminder) => {
       const build = async (secrets: Record<string, string>) => {
         const secretDeps = { env: {}, resolveSecretEnv: async () => secrets };
@@ -83,13 +83,23 @@ describe("external worker session credentials", () => {
         return [launch.mcpReminder, resume.mcpReminder];
       };
 
-      for (const reminder of await build({ SERVICE_KEY: "secret-value" })) {
-        expect(reminder).toContain("printenv");
-        expect(reminder).not.toContain("SERVICE_KEY");
-        expect(reminder).not.toContain("secret-value");
-        if (mcpReminder) expect(reminder).toContain(mcpReminder);
+      for (const hasSecrets of [false, true]) {
+        const [launch, resume] = await build(
+          hasSecrets ? { SERVICE_KEY: "secret-value" } : {},
+        );
+        expect(resume).toBe(launch);
+        expect(launch?.includes("printenv")).toBe(hasSecrets);
+        expect(launch?.match(/missing or rejected/g)).toHaveLength(1);
+        expect(launch?.match(/<system-reminder>/g)).toHaveLength(1);
+        expect(launch).toContain(".env");
+        expect(launch).not.toContain("SERVICE_KEY");
+        expect(launch).not.toContain("secret-value");
+        expect(launch).toEndWith(
+          mcpReminder
+            ? `</system-reminder>\n\n${mcpReminder}`
+            : "</system-reminder>",
+        );
       }
-      expect(await build({})).toEqual([mcpReminder, mcpReminder]);
     },
   );
 
