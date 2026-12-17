@@ -7,6 +7,7 @@ import {
   isApprovalPendingError,
   isConversationBusyError,
   isNonRetryableProviderErrorDetail,
+  isProviderStreamTimeoutDetail,
   rebuildInputWithFreshDenials,
   refreshInputOtidsForNewRequest,
   shouldRetryPostStreamRunError,
@@ -136,6 +137,25 @@ describe("provider detail retry helpers", () => {
     expect(shouldRetryPreStreamTransientError({ status: 429, detail })).toBe(
       false,
     );
+  });
+
+  test("detects mid-stream idle timeout details alongside initial stream timeouts", () => {
+    for (const detail of [
+      "Google Vertex API error: Gemini stream sent no events for 180s",
+      "Cortex stream sent no events for 60s",
+      "Provider stream sent no output within 120s",
+      "Stream timed out waiting for provider response",
+    ]) {
+      expect(isProviderStreamTimeoutDetail(detail)).toBe(true);
+      expect(shouldRetryRunMetadataError("error", detail)).toBe(true);
+    }
+
+    expect(
+      isProviderStreamTimeoutDetail("Google Vertex API error: server error"),
+    ).toBe(false);
+    expect(
+      isProviderStreamTimeoutDetail("stream sent no events formatting error"),
+    ).toBe(false);
   });
 });
 
