@@ -17,6 +17,7 @@ import {
   buildExternalWorkerResumeEnv,
   classifyExternalCodingAgentStartupError,
   EXTERNAL_CODING_AGENT_TYPES,
+  EXTERNAL_WORKER_CREDENTIALS_REMINDER,
   runExternalCodingAgent,
   scrubWorkerListeners,
 } from "./external-coding-agent";
@@ -65,6 +66,17 @@ describe("external worker session credentials", () => {
     expect(env.LETTA_API_KEY).toBe(token);
     expect(env.LETTA_BASE_URL).toBe(baseUrl);
     expect(secretEnv.LETTA_API_KEY).toBe(token);
+  });
+
+  test("delivers the credentials reminder at launch and resume without MCP servers", async () => {
+    const launch = await buildExternalWorkerLaunchEnv(worker, deps);
+    const resume = await buildExternalWorkerResumeEnv(worker, {
+      ...deps,
+      resolveMcpReminder: async () => undefined,
+    });
+
+    expect(launch.mcpReminder).toContain(EXTERNAL_WORKER_CREDENTIALS_REMINDER);
+    expect(resume.mcpReminder).toContain(EXTERNAL_WORKER_CREDENTIALS_REMINDER);
   });
 
   test("redacts the launched key from progress and results after the session key rotates", async () => {
