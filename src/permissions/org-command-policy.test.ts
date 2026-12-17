@@ -24,6 +24,8 @@ import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
 import { checkPermission } from "./checker";
 import {
   getBlockedCommands,
+  getCommandPolicyPath,
+  getLegacyCommandPolicyPath,
   matchBlockedArgv,
   matchBlockedCommand,
   updateCommandPolicy,
@@ -125,9 +127,89 @@ test("enforces normalized cached rules ahead of unrestricted permissions and cle
       mode: "unrestricted",
     }).decision,
   ).toBe("allow");
+  expect(JSON.parse(await readFile(getCommandPolicyPath(dir), "utf8"))).toEqual(
+    [],
+  );
+});
+
+test("reads a legacy command-policy.json and migrates it on the next write", async () => {
+  const legacyDir = await realpath(
+    await mkdtemp(join(tmpdir(), "command-policy-legacy-")),
+  );
+  const previous = process.env.LETTA_CONFIG_DIR;
+  process.env.LETTA_CONFIG_DIR = legacyDir;
+  try {
+    await writeFile(
+      getLegacyCommandPolicyPath(legacyDir),
+      JSON.stringify([{ command: "gcloud", description: null }]),
+    );
+    expect(getBlockedCommands()).toEqual([
+      { command: "gcloud", description: null },
+    ]);
+    await updateCommandPolicy([{ command: "git push", description: null }]);
+    expect(
+      JSON.parse(await readFile(getCommandPolicyPath(legacyDir), "utf8")),
+    ).toEqual([{ command: "git push", description: null }]);
+    expect(await Bun.file(getLegacyCommandPolicyPath(legacyDir)).exists()).toBe(
+      false,
+    );
+    expect(getBlockedCommands()).toEqual([
+      { command: "git push", description: null },
+    ]);
+  } finally {
+    if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = previous;
+    await rm(legacyDir, { recursive: true, force: true });
+  }
+});
+
+test("denies native writes to command policy artifacts even in unrestricted mode", () => {
+  const blocked = {
+    decision: "deny",
+    reason: "Blocked write to organization command policy artifacts",
+  };
+  const policyFile = getCommandPolicyPath(dir);
+  for (const [tool, args] of [
+    ["Write", { file_path: policyFile, content: "[]" }],
+    ["Edit", { file_path: policyFile, old_string: "gcloud", new_string: "" }],
+    [
+      "ApplyPatch",
+      {
+        input: `*** Begin Patch\n*** Update File: ${policyFile}\n*** End Patch`,
+      },
+    ],
+    [
+      "apply_patch",
+      {
+        input: `*** Begin Patch\n*** Delete File: ${join(dir, "command-shims", "git")}\n*** End Patch`,
+      },
+    ],
+    ["Write", { file_path: getLegacyCommandPolicyPath(dir), content: "[]" }],
+    [
+      "Write",
+      { file_path: join(dir, "codex-policy-home", "rules"), content: "" },
+    ],
+  ] as const) {
+    expect(
+      checkPermission(tool, args, { allow: ["Write", "Edit"] }, dir, {
+        mode: "unrestricted",
+      }),
+    ).toMatchObject(blocked);
+  }
   expect(
-    JSON.parse(await readFile(join(dir, "command-policy.json"), "utf8")),
-  ).toEqual([]);
+    checkPermission(
+      "Write",
+      { file_path: join(dir, "notes.txt"), content: "ok" },
+      {},
+      dir,
+      { mode: "unrestricted" },
+    ).decision,
+  ).toBe("allow");
+  expect(
+    checkPermission("Read", { file_path: policyFile }, {}, dir, {
+      mode: "unrestricted",
+    }).decision,
+  ).toBe("allow");
 });
 
 test.skipIf(process.platform === "win32")(
