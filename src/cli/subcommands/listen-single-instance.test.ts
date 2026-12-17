@@ -20,6 +20,7 @@ import {
   acquireManualListenerLock,
   ManualListenerAlreadyRunningError,
 } from "@/websocket/listener/manual-instance-lock";
+import { deriveOrgDeviceId } from "@/websocket/listener/org-credentials";
 
 describe("standalone listener single-instance wiring", () => {
   const originalInitialize = settingsManager.initialize;
@@ -130,6 +131,15 @@ describe("standalone listener single-instance wiring", () => {
       listenerInstanceId: deriveListenerInstanceId("server", "ci-env"),
     };
   }
+
+  test("--org sets the runtime device ID without a spawner", async () => {
+    delete process.env.LETTA_RUNTIME_ENVIRONMENT_DEVICE_ID;
+    await runListenSubcommand(["--env-name", "ci-env", "--org", "org-test"]);
+
+    expect(process.env.LETTA_RUNTIME_ENVIRONMENT_DEVICE_ID).toBe(
+      deriveOrgDeviceId("device-test", "org-test"),
+    );
+  });
 
   test("rejects a duplicate before channel adapters or Cloud registration start", async () => {
     const incumbent = await acquireManualListenerLock(scope(), {

@@ -390,7 +390,7 @@ export async function runListenSubcommand(
     const deviceId = organizationId
       ? deriveOrgDeviceId(baseDeviceId, organizationId)
       : baseDeviceId;
-    if (spawnerDeviceId)
+    if (spawnerDeviceId || organizationId)
       process.env.LETTA_RUNTIME_ENVIRONMENT_DEVICE_ID = deviceId;
     const startupMode = await resolveListenerStartupMode(
       channelNames,
