@@ -15,7 +15,7 @@
     },
     "task": {
       "type": "string",
-      "description": "The task you are handing off. Include references to specific files or skills, or relevant memory excerpts if needed. Do NOT include redundant information to what's already included in context for the current conversation when the worker is forked (the default). Omit to use the title as the task. Provide a concise, precisely scoped ask. Trust the worker to discover or ask for additional context as needed, unless there are instructions you have in memory which you believe need to be forwarded."
+      "description": "Forked workers (the default) already receive this entire conversation history and tool-call summaries in their starting context. Do not restate anything already above. Keep this to a few short sentences: only the specific ask, work split, or file, skill, or memory pointers the worker cannot already see. Omit to use the title as the task. Trust the worker to discover or ask for anything else."
     },
     "subagent_type": {
       "type": "string",
