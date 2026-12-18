@@ -50,6 +50,7 @@ export interface CronTurnStart {
 }
 
 export interface StartListenerOptions {
+  keepRuntimeOnDisconnect?: boolean;
   originatorIntentLog?: OriginatorIntentLog;
   cronOccurrenceLog?: CronOccurrenceLog<CronTurnStart>;
   connectionId: string;

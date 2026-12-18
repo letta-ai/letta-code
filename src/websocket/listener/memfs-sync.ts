@@ -1,5 +1,6 @@
 import { lstat, realpath, rm, stat } from "node:fs/promises";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
+import { redactGitAuthInText } from "@/agent/memory-git";
 import { claimMemoryOperation } from "@/agent/memory-operation";
 import { isLocalBackendEnvEnabled } from "@/backend/local/paths";
 import { execBounded } from "@/utils/bounded-process";
@@ -10,6 +11,7 @@ import {
   markMemoryUnavailable,
 } from "@/utils/memory-access";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
+import { listenerMemorySyncNotices } from "./memory-sync-notices";
 import type { ListenerRuntime } from "./types";
 
 async function removeRefusedCheckout(
@@ -145,6 +147,7 @@ async function syncMemfsForAgent(agentId: string): Promise<void> {
 export async function ensureMemfsSyncedForAgent(
   listener: ListenerRuntime,
   agentId: string,
+  emitWarning?: (message: string) => void,
 ): Promise<boolean> {
   if (isMemoryUnavailable(agentId)) return false;
   const existing = listener.memfsSyncedAgents.get(agentId);
@@ -153,17 +156,29 @@ export async function ensureMemfsSyncedForAgent(
   }
 
   const promise = syncMemfsForAgent(agentId).then(
-    () => true,
+    () => {
+      listenerMemorySyncNotices(listener).recoveredWarmup(agentId);
+      return true;
+    },
     async (err) => {
+      const detail = err instanceof Error ? err.message : String(err);
       debugWarn(
         "memfs-sync",
-        `Failed to sync memfs for agent ${agentId}: ${err instanceof Error ? err.message : String(err)}`,
+        `Failed to sync memfs for agent ${agentId}: ${redactGitAuthInText(detail)}`,
       );
-      if (isMemoryAccessRefusal(err)) {
+      const refused = isMemoryAccessRefusal(err);
+      if (refused) {
         await removeRefusedCheckout(agentId, err);
         markMemoryUnavailable(agentId);
       } else {
         listener.memfsSyncedAgents.delete(agentId);
+      }
+      if (emitWarning) {
+        const warning = listenerMemorySyncNotices(listener).failedWarmup(
+          agentId,
+          detail,
+        );
+        if (warning) emitWarning(warning);
       }
       return false;
     },

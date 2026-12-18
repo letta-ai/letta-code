@@ -733,6 +733,7 @@ export function emitStatusDelta(
   params: {
     message: string;
     level: StatusMessage["level"];
+    kind?: StatusMessage["kind"];
     runId?: string | null;
     agentId?: string | null;
     conversationId?: string | null;
@@ -742,10 +743,29 @@ export function emitStatusDelta(
     ...createLifecycleMessageBase("status", params.runId),
     message: params.message,
     level: params.level,
+    ...(params.kind ? { kind: params.kind } : {}),
   };
   emitCanonicalMessageDelta(socket, runtime, delta, {
     agent_id: params.agentId,
     conversation_id: params.conversationId,
+  });
+}
+
+export function emitMemorySyncWarning(
+  runtime: RuntimeCarrier,
+  agentId: string,
+  conversationId: string,
+  message: string,
+): void {
+  const listener = getListenerRuntime(runtime);
+  const transport = listener?.transport ?? listener?.socket;
+  if (!transport || !isListenerTransportOpen(transport)) return;
+  emitStatusDelta(transport, runtime, {
+    message,
+    level: "warning",
+    kind: "memory_sync_warning",
+    agentId,
+    conversationId,
   });
 }
 
