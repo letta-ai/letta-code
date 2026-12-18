@@ -99,7 +99,17 @@ export function resolveLettaInvocation(
   }
 
   const scriptPath = argv[1] || "";
-  if (argv[0] === execPath && /(?:^|[/\\])letta\.js$/.test(scriptPath)) {
+  if (
+    scriptPath.startsWith("/$bunfs/") ||
+    /^[a-zA-Z]:[/\\]~BUN[/\\]/i.test(scriptPath)
+  ) {
+    return { command: execPath, args: [] };
+  }
+
+  if (
+    argv[0] === execPath &&
+    /(?:(?:^|[/\\])letta\.js|[/\\]letta)$/i.test(scriptPath)
+  ) {
     return {
       command: execPath,
       args: [resolveEntryScriptPath(scriptPath, cwd)],

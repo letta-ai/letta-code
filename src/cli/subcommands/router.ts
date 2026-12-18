@@ -1,3 +1,4 @@
+import { COMMAND_POLICY_HOOK_SUBCOMMAND } from "@/permissions/command-policy-hook";
 import { runAgentsSubcommand } from "./agents";
 import { runBackendSubcommand } from "./backend";
 import { runChannelsSubcommand } from "./channels";
@@ -80,6 +81,13 @@ export function subcommandNeedsEarlyBackendMode(
 
 export async function runSubcommand(argv: string[]): Promise<number | null> {
   const [command, ...rest] = argv;
+
+  if (command === COMMAND_POLICY_HOOK_SUBCOMMAND) {
+    const { runCommandPolicyHook } = await import(
+      "@/permissions/command-policy-hook"
+    );
+    return runCommandPolicyHook();
+  }
 
   if (!isRouterSubcommand(command)) {
     return null;

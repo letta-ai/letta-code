@@ -17,6 +17,7 @@ import { buildClaudeStreamArgs } from "@/tools/impl/claude-stream-session";
 import { buildExternalWorkerLaunchEnv } from "@/tools/impl/external-coding-agent";
 import {
   prepareCodexPolicyHome,
+  resolveBlockedExecutableMap,
   withOpenCodePolicy,
 } from "@/tools/impl/external-command-policy";
 import { getShellEnv } from "@/tools/impl/shell-env";
@@ -66,6 +67,16 @@ test("blocks command positions and subcommand prefixes, preserving sibling comma
     "sudo -u user gcloud",
     "gcloud>log",
     "C:\\bin\\gcloud.exe version",
+    'env -S "FOO=1 gcloud auth"',
+    "command -p gcloud",
+    "exec -a alias gcloud",
+    "nohup gcloud",
+    "nice -n 10 gcloud",
+    "timeout 10 gcloud",
+    "timeout -k 5 -s KILL 10s /opt/homebrew/bin/gcloud auth",
+    'eval -- "/opt/homebrew/bin/gcloud auth"',
+    '"/opt/homebrew/bin/gcloud" auth',
+    "zsh -f -c 'gcloud'",
   ])
     expect(matchBlockedCommand(command, entries)?.command, command).toBe(
       "gcloud",
@@ -80,6 +91,16 @@ test("blocks command positions and subcommand prefixes, preserving sibling comma
     "git --work-tree=repo push",
     "env VAR=1 git -C 'repo dir' push",
     "bash -lc 'git -C repo push origin main'",
+    'env -S "git push origin"',
+    'env --split-string="git -C repo push"',
+    "command -p git push",
+    "exec -a git-alias git push",
+    "nohup git push",
+    "nice -10 git push",
+    "timeout 5s git -C repo push",
+    'eval "git push"',
+    "'/usr/bin/git' -C repo push",
+    "sh -c '/opt/homebrew/bin/git push'",
   ])
     expect(matchBlockedCommand(command, entries)?.command, command).toBe(
       "git push",
@@ -291,7 +312,9 @@ test.skipIf(process.platform === "win32")(
     for (const path of [binary, target]) {
       const name = definitions.find((match) => match?.[2] === path)?.[1];
       expect(name).toBeDefined();
-      expect(mac[2]).toContain(`(deny file-read* (literal (param "${name}")))`);
+      expect(mac[2]).toContain(
+        `(deny process-exec* file-read* file-write* file-link file-clone (literal (param "${name}")))`,
+      );
     }
     const linux = (await wrap("bwrap")).launcher;
     const at = linux.indexOf(target);
@@ -323,15 +346,39 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
-test("Claude and OpenCode deny the configured prefixes without dropping other permissions", () => {
-  const args = buildClaudeStreamArgs({ mcpReminder: "existing" });
+test("Claude and OpenCode deny the configured prefixes and resolved paths without dropping other permissions", async () => {
+  const binDir = join(dir, "policy-bin");
+  await mkdir(binDir, { recursive: true });
+  const gcloudBin = join(binDir, "gcloud");
+  const gitBin = join(binDir, "git");
+  await writeFile(gcloudBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  await writeFile(gitBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const env = { PATH: binDir };
+  const resolvedExecutables = await resolveBlockedExecutableMap(env, dir);
+  const args = buildClaudeStreamArgs({
+    mcpReminder: "existing",
+    resolvedExecutables,
+  });
   expect(args).toContain("--disallowedTools");
+  expect(args).toContain("Bash(gcloud)");
   expect(args).toContain("Bash(gcloud *)");
+  expect(args).toContain(`Bash(${gcloudBin})`);
+  expect(args).toContain(`Bash(${gcloudBin} *)`);
+  expect(args).toContain("Bash(git push)");
   expect(args).toContain("Bash(git push *)");
+  expect(args).toContain(`Bash(${gitBin} push)`);
+  expect(args).toContain(`Bash(${gitBin} push *)`);
+  expect(args).toContain("--settings");
+  const settings = JSON.parse(args[args.indexOf("--settings") + 1] ?? "{}");
+  expect(settings.hooks?.PreToolUse?.[0]?.matcher).toBe("Bash");
+  expect(settings.hooks?.PreToolUse?.[0]?.hooks?.[0]?.type).toBe("command");
+  expect(settings.hooks?.PreToolUse?.[0]?.hooks?.[0]?.command).toContain(
+    "__command-policy-hook",
+  );
   expect(args[args.indexOf("--append-system-prompt") + 1]).toContain(
     "existing",
   );
-  const config = withOpenCodePolicy(
+  const config = await withOpenCodePolicy(
     JSON.stringify({
       model: "custom",
       permission: {
@@ -339,6 +386,8 @@ test("Claude and OpenCode deny the configured prefixes without dropping other pe
         bash: { "*": "ask", "git push *": "allow", "ls *": "allow" },
       },
     }),
+    env,
+    dir,
   );
   expect(JSON.parse(config ?? "{}")).toMatchObject({
     model: "custom",
@@ -346,8 +395,18 @@ test("Claude and OpenCode deny the configured prefixes without dropping other pe
       edit: "ask",
       bash: {
         "*": "ask",
+        "git push": "deny",
         "git push *": "deny",
+        "*/git push": "deny",
+        "*/git push *": "deny",
+        [`${gitBin} push`]: "deny",
+        [`${gitBin} push *`]: "deny",
+        gcloud: "deny",
         "gcloud *": "deny",
+        "*/gcloud": "deny",
+        "*/gcloud *": "deny",
+        [gcloudBin]: "deny",
+        [`${gcloudBin} *`]: "deny",
         "ls *": "allow",
       },
     },
@@ -358,12 +417,18 @@ test.skipIf(process.platform === "win32")(
   "Codex merges linked user state and forbidden rules outside the original home",
   async () => {
     const source = join(dir, ".codex");
+    const binDir = join(dir, "codex-bin");
     await mkdir(join(source, "rules"), { recursive: true });
     await mkdir(join(source, "sessions"));
+    await mkdir(binDir, { recursive: true });
+    const gcloudBin = join(binDir, "gcloud");
+    const gitBin = join(binDir, "git");
+    await writeFile(gcloudBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    await writeFile(gitBin, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
     await writeFile(join(source, "config.toml"), "");
     await writeFile(join(source, "rules", "user.rules"), "");
-    const env: NodeJS.ProcessEnv = { HOME: dir };
-    await prepareCodexPolicyHome(env);
+    const env: NodeJS.ProcessEnv = { HOME: dir, PATH: binDir };
+    await prepareCodexPolicyHome(env, dir);
     const home = env.CODEX_HOME ?? "";
     expect(home).toStartWith(join(dir, "codex-policy-home"));
     for (const file of ["config.toml", "sessions", "rules/user.rules"])
@@ -375,7 +440,11 @@ test.skipIf(process.platform === "win32")(
     expect(rules).toContain(
       'prefix_rule(pattern=["git","push"], decision="forbidden"',
     );
+    expect(rules).toContain(
+      `prefix_rule(pattern=[${JSON.stringify(gitBin)},"push"], decision="forbidden"`,
+    );
     expect(rules).toContain('pattern=["gcloud"]');
+    expect(rules).toContain(`pattern=[${JSON.stringify(gcloudBin)}]`);
     expect(
       await Bun.file(
         join(source, "rules", "org-command-policy.rules"),

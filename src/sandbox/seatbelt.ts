@@ -100,7 +100,9 @@ export function buildSeatbeltProfile(spec: SandboxSpec): {
   for (const value of paths) {
     const name = `DENY_EXEC_PATH_${index++}`;
     defines.push({ name, value });
-    lines.push(`(deny file-read* (literal (param "${name}")))`);
+    lines.push(
+      `(deny process-exec* file-read* file-write* file-link file-clone (literal (param "${name}")))`,
+    );
   }
 
   if (spec.process.isolatePid) {
