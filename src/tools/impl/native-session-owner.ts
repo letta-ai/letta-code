@@ -15,6 +15,7 @@ export interface NativeSessionOwner {
   conversationId: string;
   actingUserId?: string | null;
   cloudSkillRepositories?: string[];
+  forwardedSkillsId?: string;
   cwd?: string;
   model?: string;
   reasoningEffort?: string;
@@ -39,6 +40,11 @@ export function readNativeSessionOwner(
     if (
       typeof owner.agentId === "string" &&
       typeof owner.conversationId === "string" &&
+      (owner.forwardedSkillsId === undefined ||
+        (typeof owner.forwardedSkillsId === "string" &&
+          /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(
+            owner.forwardedSkillsId,
+          ))) &&
       (owner.cloudSkillRepositories === undefined ||
         isCloudRepositoryNames(owner.cloudSkillRepositories))
     )

@@ -38,6 +38,7 @@ import type {
   SubagentLaunchResult,
 } from "@/types/subagent-protocol";
 import { getErrorMessage } from "@/utils/error";
+import type { ForwardedSkillFile } from "@/utils/forwarded-skill-files";
 import { addToMessageQueue } from "@/utils/message-queue-bridge.js";
 import {
   formatTaskNotification,
@@ -106,6 +107,7 @@ import { clampToolReturnText } from "./tool-return-clamp";
 
 interface TaskArgs extends Partial<SubagentLaunchArgs> {
   cloud?: unknown;
+  forwardedSkills?: ForwardedSkillFile[];
   toolCallId?: string;
   signal?: AbortSignal;
   parentScope?: { agentId: string; conversationId: string };
@@ -125,6 +127,7 @@ type TaskCompletion = Partial<SubagentResult> & { success: boolean };
 export interface SpawnBackgroundSubagentTaskArgs {
   lifecycle?: SubagentLifecycle;
   filePaths?: string[];
+  forwardedSkills?: ForwardedSkillFile[];
   openPersistence?: (subagentId: string) => OpenSubagentStatusWriter;
   taskId?: string;
   subagentType: string;
@@ -331,6 +334,7 @@ export function spawnBackgroundSubagentTask(
       onSpawn,
       args.reasoningEffort,
       args.filePaths,
+      args.forwardedSkills,
     );
   const subagentExecution =
     args.timeoutMs === undefined
@@ -659,16 +663,11 @@ async function startSubagent(
     subagentType: configName,
     config,
   });
-  if (localAgent && (resolvedComputer.computer || resolvedComputer.error)) {
-    return {
-      success: false,
-      error: "Agent requires local subagent launches to be allowed.",
-    };
-  }
-  if (resolvedComputer.error) {
-    return { success: false, error: resolvedComputer.error };
-  }
-
+  const computerError =
+    localAgent && (resolvedComputer.computer || resolvedComputer.error)
+      ? "Agent requires local subagent launches to be allowed."
+      : resolvedComputer.error;
+  if (computerError) return { success: false, error: computerError };
   const cloud = parseTaskCloudOptions(resolvedComputer.computer, args.cloud);
   if ("error" in cloud) return { success: false, error: cloud.error };
   const launchTool = localAgent ? "dispatch" : undefined;
@@ -732,6 +731,7 @@ async function startSubagent(
             model,
             reasoningEffort: reasoning_effort,
             mcp: args.mcp,
+            forwardedSkills: args.forwardedSkills,
             cloudOptions: cloud.options,
             toolCallId,
             parentScope: {
@@ -823,6 +823,7 @@ async function startSubagent(
               actingUserId: resolvedParentScope?.actingUserId,
               cwd: getCurrentWorkingDirectory(),
               cloudSkillRepositories,
+              forwardedSkills: args.forwardedSkills,
               mcpReminder,
               signal: childSignal,
               lifecycle: entry?.[1].lifecycle,
@@ -942,6 +943,7 @@ async function startSubagent(
     config,
     prompt: inputPrompt,
     filePaths: files.length ? files.map((file) => file.source) : undefined,
+    forwardedSkills: args.forwardedSkills,
     description,
     model,
     reasoningEffort: config.fork ? undefined : (reasoning_effort ?? null),
@@ -957,7 +959,6 @@ async function startSubagent(
     environment: resolvedComputer.computer,
     cloudOptions: cloud.options,
   });
-
   const abortStartup = () =>
     backgroundTasks.get(taskId)?.abortController?.abort(signal?.reason);
   signal?.addEventListener("abort", abortStartup, { once: true });

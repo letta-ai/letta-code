@@ -1,6 +1,7 @@
 import { isSkillSourceArray } from "@/agent/skill-sources";
 import { isRuntimeExecutionSettings } from "@/runtime-execution-settings";
 import type { RuntimeStartCommand } from "@/types/runtime-start-protocol";
+import { isForwardedSkillFiles } from "@/utils/forwarded-skill-files";
 import {
   isRuntimeStartExternalToolsGroup,
   isRuntimeToolPolicy,
@@ -39,6 +40,8 @@ export function isRuntimeStartCommand(
       typeof c.mode_is_default === "boolean") &&
     (c.execution_settings === undefined ||
       isRuntimeExecutionSettings(c.execution_settings)) &&
+    (c.forwarded_skills === undefined ||
+      isForwardedSkillFiles(c.forwarded_skills)) &&
     (c.workspace_sandbox === undefined ||
       isRuntimeStartWorkspaceSandbox(c.workspace_sandbox)) &&
     (c.skill_sources === undefined || isSkillSourceArray(c.skill_sources)) &&

@@ -26,6 +26,7 @@ import type {
   TurnFinishedMessage,
 } from "@/types/protocol_v2";
 import type { SubagentStopCommand } from "@/types/subagent-protocol";
+import type { ForwardedSkillFile } from "@/utils/forwarded-skill-files";
 import {
   type ListenerLaunchResult,
   resolveEnvironmentMaxWaitMs,
@@ -214,6 +215,7 @@ export async function launchListenerConversation(
     cwd?: string;
     mode: RuntimeStartCommand["mode"];
     skillSources?: RuntimeStartCommand["skill_sources"];
+    forwardedSkills?: ForwardedSkillFile[];
     onMessage?: (message: MessageDelta) => void;
     signal?: AbortSignal;
     noWait?: boolean;
@@ -331,6 +333,9 @@ export async function launchListenerConversation(
       cwd: params.cwd,
       mode: params.mode,
       execution_settings: params.settings,
+      ...(params.forwardedSkills?.length && {
+        forwarded_skills: params.forwardedSkills,
+      }),
       ...(params.skillSources !== undefined
         ? { skill_sources: params.skillSources }
         : { preserve_skill_sources: true }),
@@ -339,7 +344,10 @@ export async function launchListenerConversation(
     });
     if (!runtime.success)
       throw new Error(runtime.error ?? "Listener rejected launch settings");
-    if (!runtime.execution_settings)
+    if (
+      !runtime.execution_settings ||
+      (params.forwardedSkills?.length && !runtime.forwarded_skills_initialized)
+    )
       throw new Error(
         "This listener does not support scoped CLI launch settings; upgrade it before launching children",
       );

@@ -4,6 +4,7 @@ import { dirname, join } from "node:path";
 import type { AttachedAgentRepository } from "@/agent/attached-repositories";
 import { getCloudProjectSkillDirectories } from "@/agent/client-skills";
 import {
+  getConversationId,
   getCurrentAgentId,
   getSkillSources,
   getSkillsDirectory,
@@ -28,6 +29,7 @@ import {
   getCurrentWorkingDirectory,
   getRuntimeContext,
 } from "@/runtime-context";
+import { getConversationForwardedSkillRoot } from "@/utils/conversation-forwarded-skills";
 import { parseFrontmatter } from "@/utils/frontmatter";
 import {
   queueSkillContent,
@@ -46,6 +48,7 @@ interface SkillResult {
 }
 
 export interface ReadSkillContentOptions {
+  conversationId?: string;
   attachedRepositories?: readonly AttachedAgentRepository[];
 }
 
@@ -150,6 +153,15 @@ export async function readSkillContent(
   agentId?: string,
   options: ReadSkillContentOptions = {},
 ): Promise<{ content: string; path: string }> {
+  const forwarded = await getConversationForwardedSkillRoot(
+    options.conversationId ?? getConversationId(),
+    agentId,
+  );
+  if (forwarded) {
+    const result = await readSkillFromRoot(forwarded, skillId);
+    if (result) return result;
+  }
+
   const projectSkillsDirs = new Set<string>([
     join(getCurrentWorkingDirectory(), PROJECT_SKILLS_DIR),
     skillsDir,
@@ -359,6 +371,8 @@ export async function skill(
 
     const fullContent = await loadRenderedSkillContent(skillName, {
       ...dependencies,
+      conversationId:
+        args.parentScope?.conversationId ?? dependencies.conversationId,
       agentId,
       skillsDir,
     });
