@@ -168,6 +168,27 @@ export function isProviderStreamTimeoutDetail(detail: unknown): boolean {
   );
 }
 
+export function isProviderTimeoutDetail(detail: unknown): boolean {
+  return (
+    isProviderStreamTimeoutDetail(detail) ||
+    (typeof detail === "string" && /\bmodel request timed out\b/i.test(detail))
+  );
+}
+
+export function isProviderTimeoutError(
+  errorInfo:
+    | { error_type?: unknown; detail?: unknown; message?: unknown }
+    | null
+    | undefined,
+): boolean {
+  if (!errorInfo) return false;
+  return (
+    errorInfo.error_type === "llm_timeout" ||
+    isProviderTimeoutDetail(errorInfo.detail) ||
+    isProviderTimeoutDetail(errorInfo.message)
+  );
+}
+
 export function isRetryableProviderErrorDetail(detail: unknown): boolean {
   const cloudflareRetryable = getCloudflareEdgeRetryability(detail);
   if (cloudflareRetryable !== undefined) return cloudflareRetryable;

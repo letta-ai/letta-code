@@ -17,7 +17,7 @@ type StopReason = "llm_api_error" | "requires_approval" | "end_turn";
 type TurnOutcome =
   | StopReason
   | APIError
-  | { stopReason: StopReason; errorDetail: string };
+  | { stopReason: StopReason; errorDetail: string; errorType?: string };
 
 async function runTurn(outcomes: TurnOutcome[]) {
   const storageDir = await mkdtemp(join(tmpdir(), "listener-provider-retry-"));
@@ -44,6 +44,9 @@ async function runTurn(outcomes: TurnOutcome[]) {
       typeof outcome === "string" ? outcome : outcome.stopReason;
     const errorDetail =
       typeof outcome === "string" ? undefined : outcome.errorDetail;
+    const errorType =
+      (typeof outcome === "string" ? undefined : outcome.errorType) ??
+      "llm_error";
     const runId = `run-${attempt}`;
     return {
       controller: new AbortController(),
@@ -53,7 +56,7 @@ async function runTurn(outcomes: TurnOutcome[]) {
             run_id: runId,
             seq_id: 1,
             message_type: "error_message",
-            error_type: "llm_error",
+            error_type: errorType,
             detail: errorDetail,
           };
         }
@@ -186,5 +189,24 @@ test("mid-stream idle timeouts cap listener retries at one", async () => {
         { stopReason: "llm_api_error", errorDetail },
       ]),
     ).toEqual({ stopReason: "llm_api_error", attempts: 2 });
+  }
+}, 30_000);
+
+test("sanitized llm_timeout errors cap listener retries at one", async () => {
+  for (const outcome of [
+    {
+      stopReason: "llm_api_error" as const,
+      errorType: "llm_timeout",
+      errorDetail: "Provider request failed",
+    },
+    {
+      stopReason: "llm_api_error" as const,
+      errorDetail: "The model request timed out. Please retry.",
+    },
+  ]) {
+    expect(await runTurn([outcome, outcome, outcome, outcome])).toEqual({
+      stopReason: "llm_api_error",
+      attempts: 2,
+    });
   }
 }, 30_000);
