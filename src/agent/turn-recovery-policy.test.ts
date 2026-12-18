@@ -8,6 +8,8 @@ import {
   isConversationBusyError,
   isNonRetryableProviderErrorDetail,
   isProviderStreamTimeoutDetail,
+  isProviderTimeoutDetail,
+  isProviderTimeoutError,
   rebuildInputWithFreshDenials,
   refreshInputOtidsForNewRequest,
   shouldRetryPostStreamRunError,
@@ -156,6 +158,31 @@ describe("provider detail retry helpers", () => {
     expect(
       isProviderStreamTimeoutDetail("stream sent no events formatting error"),
     ).toBe(false);
+  });
+
+  test("treats structured llm_timeout and generic timeout text as provider timeouts", () => {
+    const generic = "The model request timed out. Please retry.";
+    expect(isProviderTimeoutDetail(generic)).toBe(true);
+    expect(
+      isProviderTimeoutDetail(
+        "Google Vertex API error: Gemini stream sent no events for 180s",
+      ),
+    ).toBe(true);
+    expect(
+      isProviderTimeoutDetail("Google Vertex API error: server error"),
+    ).toBe(false);
+
+    expect(isProviderTimeoutError({ error_type: "llm_timeout" })).toBe(true);
+    expect(
+      isProviderTimeoutError({ error_type: "llm_error", message: generic }),
+    ).toBe(true);
+    expect(
+      isProviderTimeoutError({
+        error_type: "llm_error",
+        detail: "server error",
+      }),
+    ).toBe(false);
+    expect(isProviderTimeoutError(null)).toBe(false);
   });
 });
 
