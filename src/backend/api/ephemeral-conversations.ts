@@ -1,5 +1,7 @@
 import { apiRequest } from "./request";
 
+export const INHERIT_PARENT_MODEL = "inherit";
+
 export interface EphemeralConversationCreateBody {
   [key: string]: unknown;
   model: string;
@@ -16,16 +18,17 @@ export interface EphemeralConversationCreateBody {
 export interface EphemeralConversation {
   id: string;
   agent_id: null;
-  model: string;
+  model?: string | null;
   context_window_limit: number | null;
 }
 
 export async function createEphemeralConversation(
   body: EphemeralConversationCreateBody,
 ): Promise<EphemeralConversation> {
+  const { model, ...rest } = body;
   return apiRequest<EphemeralConversation>(
     "POST",
     "/v1/conversations/ephemeral",
-    body,
+    model === INHERIT_PARENT_MODEL && body.parent_agent_id ? rest : body,
   );
 }
