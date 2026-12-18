@@ -61,12 +61,12 @@ import {
   shouldRunSubagentEphemerally,
 } from "./ephemeral-subagent";
 import {
+  applyWorkerChildEnv,
   buildDispatchPrompt,
   createFreshWorkerConversation,
 } from "./fresh-worker-conversation";
 import { launchSameComputerListenerSubagent } from "./listener-subagent-launch";
 import { allocateSubagentName } from "./names";
-import { SUBAGENT_REASONING_EFFORT_ENV } from "./reasoning-effort";
 import { collectRemoteTurnResult } from "./remote-turn-wait";
 import { NO_BASE_TOOL_SUBAGENT_TYPES } from "./subagent-conversation";
 import { resolveSubagentHarnessTools } from "./subagent-depth";
@@ -133,9 +133,7 @@ export function buildSubagentArgs(
     existingAgentId || existingConversationId,
   );
 
-  if (options.backendMode) {
-    args.push("--backend", options.backendMode);
-  }
+  if (options.backendMode) args.push("--backend", options.backendMode);
 
   if (options.clientMessageId !== undefined)
     args.push("--client-message-id", options.clientMessageId);
@@ -167,9 +165,7 @@ export function buildSubagentArgs(
       }
       args.push("--tags", subagentTags.join(","));
     }
-    if (model) {
-      args.push("--model", model);
-    }
+    if (model) args.push("--model", model);
 
     if (type === "reflection" && runtimePlatform !== "win32") {
       args.push("--no-system-info-reminder");
@@ -286,9 +282,7 @@ async function executeSubagent(
     });
   }
 
-  if (model) {
-    updateSubagent(subagentId, { model });
-  }
+  if (model) updateSubagent(subagentId, { model });
 
   try {
     const activeBackend = getBackend();
@@ -390,19 +384,10 @@ async function executeSubagent(
     ) {
       childEnv[RUNTIME_ALLOWED_TOOLS_ENV] = config.allowedTools.join(",");
     }
-    if (config.dispatchWorker) childEnv[DISPATCH_WORKER_ENV] = "1";
-    else delete childEnv[DISPATCH_WORKER_ENV];
-    if (config.detachedWorker) {
-      delete childEnv.MEMORY_DIR;
-      delete childEnv.LETTA_MEMORY_DIR;
-    }
+    applyWorkerChildEnv(childEnv, config, reasoningEffort);
     delete childEnv[SUBAGENT_CLOUD_OPTIONS_ENV];
     if (cloudOptions)
       childEnv[SUBAGENT_CLOUD_OPTIONS_ENV] = JSON.stringify(cloudOptions);
-
-    delete childEnv[SUBAGENT_REASONING_EFFORT_ENV];
-    if (reasoningEffort !== undefined && !config.detachedWorker)
-      childEnv[SUBAGENT_REASONING_EFFORT_ENV] = reasoningEffort;
 
     delete childEnv[SUBAGENT_FILE_PATHS_ENV];
     if (filePaths)

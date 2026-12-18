@@ -8,6 +8,7 @@ import { DISPATCH_CONVERSATION_TAG } from "@/utils/subagent-launch-marker";
 import {
   createDetachedWorkerConversation,
   createDispatchConversation,
+  createFreshWorkerConversation,
 } from "./fresh-worker-conversation";
 
 setupRuntimeModelCatalogFixture();
@@ -93,4 +94,36 @@ test("API Letta worker creates a hidden detached conversation linked to the pare
   );
   expect(create.mock.calls[0]?.[0]).not.toHaveProperty("memory_blocks");
   expect(create.mock.calls[0]?.[0]).not.toHaveProperty("agent_id");
+});
+
+test("fresh workers leave an inherited model to the server", async () => {
+  const createConversation = mock(async (_body: object) => ({
+    id: "conv-dispatch",
+    agent_id: "agent-parent",
+  }));
+  const createEphemeralConversation = mock(async (_body: object) => ({
+    id: "conv-worker",
+    agent_id: null,
+  }));
+  const backend = {
+    capabilities: { localModelCatalog: false },
+    createConversation,
+    createEphemeralConversation,
+  } as unknown as Backend;
+  const options = {
+    parentAgentId: "agent-parent",
+    type: "general-purpose",
+    model: "inherit",
+    systemPromptOverride: "Work independently.",
+  };
+  await createFreshWorkerConversation(backend, options);
+  await createFreshWorkerConversation(backend, { ...options, dispatch: true });
+  expect(createEphemeralConversation.mock.calls[0]?.[0]).toEqual({
+    model: "inherit",
+    system: "Work independently.",
+    parent_agent_id: "agent-parent",
+    is_subagent: true,
+    hidden: true,
+  });
+  expect(createConversation.mock.calls[0]?.[0]).not.toHaveProperty("model");
 });

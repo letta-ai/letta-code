@@ -42,7 +42,7 @@ export async function buildEphemeralConversationCreateBody(
         options.memoryPromptMode ?? "standard",
       );
   const link = resolveEphemeralSubagentLink(env);
-  if (options.model === INHERIT_PARENT_MODEL && link) {
+  if (options.model === INHERIT_PARENT_MODEL) {
     return { model: INHERIT_PARENT_MODEL, system, ...link };
   }
   await ensureModelCatalogLoaded();
