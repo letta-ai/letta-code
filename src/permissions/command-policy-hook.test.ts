@@ -96,6 +96,16 @@ test("resolves hook command without relying on letta on PATH across Node CLI and
     `'/usr/local/bin/node' '/opt/letta/dist/letta.js' '${COMMAND_POLICY_HOOK_SUBCOMMAND}'`,
   );
 
+  const npmSymlink = buildClaudePolicyHookCommand({
+    env: {},
+    argv: ["/usr/local/bin/node", "/opt/custom/bin/letta"],
+    execPath: "/usr/local/bin/node",
+    platform: "linux",
+  });
+  expect(npmSymlink).toBe(
+    `'/usr/local/bin/node' '/opt/custom/bin/letta' '${COMMAND_POLICY_HOOK_SUBCOMMAND}'`,
+  );
+
   const bunCompiled = buildClaudePolicyHookCommand({
     env: {},
     argv: ["bun", "/$bunfs/root/letta"],

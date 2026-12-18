@@ -106,7 +106,10 @@ export function resolveLettaInvocation(
     return { command: execPath, args: [] };
   }
 
-  if (argv[0] === execPath && /(?:^|[/\\])letta\.js$/.test(scriptPath)) {
+  if (
+    argv[0] === execPath &&
+    /(?:(?:^|[/\\])letta\.js|[/\\]letta)$/i.test(scriptPath)
+  ) {
     return {
       command: execPath,
       args: [resolveEntryScriptPath(scriptPath, cwd)],
