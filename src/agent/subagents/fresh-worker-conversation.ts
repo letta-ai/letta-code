@@ -1,14 +1,36 @@
 import { buildEphemeralConversationCreateBody } from "@/agent/ephemeral-conversation";
 import { getModelUpdateArgs, resolveModel } from "@/agent/model";
 import type { Backend } from "@/backend";
-import { createEphemeralConversation } from "@/backend/api/ephemeral-conversations";
-
+import {
+  createEphemeralConversation,
+  INHERIT_PARENT_MODEL,
+} from "@/backend/api/ephemeral-conversations";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
-import { DISPATCH_CONVERSATION_TAG } from "@/utils/subagent-launch-marker";
+import {
+  DISPATCH_CONVERSATION_TAG,
+  DISPATCH_WORKER_ENV,
+} from "@/utils/subagent-launch-marker";
+import { SUBAGENT_REASONING_EFFORT_ENV } from "./reasoning-effort";
 import {
   type ParentModelLimits,
   resolveSameModelLimits,
 } from "./subagent-model";
+
+export function applyWorkerChildEnv(
+  env: NodeJS.ProcessEnv,
+  config: { dispatchWorker?: boolean; detachedWorker?: boolean },
+  reasoningEffort: string | undefined,
+): void {
+  if (config.dispatchWorker) env[DISPATCH_WORKER_ENV] = "1";
+  else delete env[DISPATCH_WORKER_ENV];
+  if (config.detachedWorker) {
+    delete env.MEMORY_DIR;
+    delete env.LETTA_MEMORY_DIR;
+  }
+  delete env[SUBAGENT_REASONING_EFFORT_ENV];
+  if (reasoningEffort !== undefined && !config.detachedWorker)
+    env[SUBAGENT_REASONING_EFFORT_ENV] = reasoningEffort;
+}
 
 export function buildDispatchPrompt(
   prompt: string,
@@ -126,7 +148,7 @@ export async function createFreshWorkerConversation(
     const conversationId = await createDispatchConversation(
       backend,
       agentId,
-      model,
+      model === INHERIT_PARENT_MODEL ? null : model,
       signal,
       options.parentModelLimits,
       backend.capabilities.localModelCatalog,
