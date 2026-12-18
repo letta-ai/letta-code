@@ -515,6 +515,12 @@ export async function resolveExternalCodingAgentSecretEnv(
   return { ...inherited, ...loadSecrets(parentAgentId) };
 }
 
+export const EXTERNAL_WORKER_CREDENTIALS_REMINDER = `${SYSTEM_REMINDER_OPEN}
+Credentials: the parent agent's secrets are already set as environment variables in this process, and connected services are available as MCP tools through \`letta mcp\`.
+If a credential you need is missing or rejected (for example a 401 or 403), stop and report which one back to the parent agent so the user can add a secret or connect an MCP server.
+Do not look for substitutes in local \`.env\` files, shell profiles, or CLI credential stores (such as \`gcloud secrets\` or a keychain) unless the task explicitly asks you to.
+${SYSTEM_REMINDER_CLOSE}`;
+
 export interface ExternalWorkerLaunchEnv {
   env: NodeJS.ProcessEnv;
   secretEnv: Record<string, string>;
@@ -529,15 +535,15 @@ export async function buildExternalWorkerLaunchEnv(
   deps: Pick<ExternalCodingAgentDependencies, "env" | "resolveSecretEnv"> = {},
 ): Promise<ExternalWorkerLaunchEnv> {
   const parentMemoryNote = buildParentMemoryNote(options.parentAgentId);
-  const mcpReminder =
-    [
-      parentMemoryNote
-        ? `${SYSTEM_REMINDER_OPEN}\n${parentMemoryNote}\n${SYSTEM_REMINDER_CLOSE}`
-        : undefined,
-      options.mcpReminder,
-    ]
-      .filter(Boolean)
-      .join("\n\n") || undefined;
+  const mcpReminder = [
+    parentMemoryNote
+      ? `${SYSTEM_REMINDER_OPEN}\n${parentMemoryNote}\n${SYSTEM_REMINDER_CLOSE}`
+      : undefined,
+    EXTERNAL_WORKER_CREDENTIALS_REMINDER,
+    options.mcpReminder,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   const secretEnv = {
     ...(await (deps.resolveSecretEnv ?? resolveExternalCodingAgentSecretEnv)(
       options.parentAgentId,
