@@ -20,7 +20,7 @@
   "src/mods/mod-engine.ts": 1831,
   "src/mods/package-installer.ts": 1201,
   "src/mods/package-registry.ts": 1033,
-  "src/permissions/read-only-shell.ts": 1858,
+  "src/permissions/read-only-shell.ts": 1855,
   "src/settings-manager.ts": 1711,
   "src/tools/manager.ts": 2284,
   "src/types/protocol_v2.ts": 2128,
