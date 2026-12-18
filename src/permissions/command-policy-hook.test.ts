@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { buildClaudePolicyHookCommand } from "@/tools/impl/external-command-policy";
 import {
   COMMAND_POLICY_HOOK_SUBCOMMAND,
   evaluateCommandPolicyHook,
 } from "./command-policy-hook";
-import { updateCommandPolicy } from "./org-command-policy";
+import {
+  getCommandPolicyPath,
+  updateCommandPolicy,
+} from "./org-command-policy";
 
 let originalConfigDir: string | undefined;
 let dir: string;
@@ -68,7 +71,9 @@ test("fails closed on invalid policy file or malformed stdin JSON", async () => 
     await mkdtemp(join(tmpdir(), "command-policy-corrupt-")),
   );
   try {
-    await writeFile(join(corruptDir, "command-policy.json"), "{invalid");
+    const policyPath = getCommandPolicyPath(corruptDir);
+    await mkdir(dirname(policyPath), { recursive: true });
+    await writeFile(policyPath, "{invalid");
     process.env.LETTA_CONFIG_DIR = corruptDir;
     const decision = evaluateCommandPolicyHook(
       JSON.stringify({
