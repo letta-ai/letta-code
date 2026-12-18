@@ -72,6 +72,7 @@ async function retrieveWorkerConversation(
   return getBackend().retrieveConversation(id) as Promise<WorkerConversation>;
 }
 
+const STOP_SETTLE_TIMEOUT_MS = 15_000;
 const DEFAULT_MAX_SUBAGENT_TOOL_CALLS = 1000;
 export const STOP_DRAIN_MS = 5_000;
 export const MAX_IDENTICAL_TOOL_CALLS = 3;
@@ -80,7 +81,7 @@ const SUBAGENT_PREAMBLE = `You are a subagent inside a deterministic workflow. \
 You are not talking to a human: your final output is consumed by a script. \
 Return raw data with no preamble, no markdown framing, and no questions.`;
 
-const JSON_PREAMBLE = `Your final message must be a single JSON value and \
+export const JSON_PREAMBLE = `Your final message must be a single JSON value and \
 nothing else: no prose, no markdown code fence.`;
 
 export function parseJsonReply(text: string): unknown {
@@ -144,7 +145,7 @@ function recordArgumentFragment(
   }
 }
 
-function createToolCallGuard(): {
+function createToolCallGuard(maxToolCalls: number): {
   onCall(
     id: string,
     name: string,
@@ -168,8 +169,8 @@ function createToolCallGuard(): {
       if (name && name !== "?") call.name = name;
       call.lastInput = input;
       recordArgumentFragment(call, input, rawArguments);
-      if (first && calls.size > DEFAULT_MAX_SUBAGENT_TOOL_CALLS) {
-        return `subagent exceeded ${DEFAULT_MAX_SUBAGENT_TOOL_CALLS} tool calls`;
+      if (first && calls.size > maxToolCalls) {
+        return `subagent exceeded ${maxToolCalls} tool calls`;
       }
       return null;
     },
@@ -265,6 +266,7 @@ async function drainTurn(
   usage: RunningUsage,
   step: StepState,
   stop: (reason: string) => void,
+  maxToolCalls: number,
   onUsage: SubagentSpawnHooks["onUsage"],
   onStarted: SubagentSpawnHooks["onStarted"],
   model: string,
@@ -277,7 +279,7 @@ async function drainTurn(
   let error: string | undefined;
   let structuredOutput: unknown;
   let startedNotified = false;
-  const guard = createToolCallGuard();
+  const guard = createToolCallGuard(maxToolCalls);
   for await (const message of query) {
     const id = query.conversationId ?? message.conversationId;
     if (!startedNotified && id) {
@@ -525,7 +527,8 @@ function buildQueryOptions(
         }
       : {}),
     skillSources: [],
-    ...(config.cwd ? { cwd: config.cwd } : {}),
+    ...(options.cwd || config.cwd ? { cwd: options.cwd ?? config.cwd } : {}),
+    ...(options.env ? { env: options.env } : {}),
     disableMemoryGuard: true,
   };
 }
@@ -536,6 +539,22 @@ export function createSdkSpawner(
 ): SubagentSpawner {
   const activeResumeIds = new Set<string>();
   const locallyCompletedIds = new Set<string>();
+  const settlingStops = new Map<string, Promise<void>>();
+  const trackStop = (id: string, interrupted: Promise<boolean>) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timedOut = new Promise<boolean>((resolve) => {
+      timer = setTimeout(() => resolve(false), STOP_SETTLE_TIMEOUT_MS);
+      timer.unref?.();
+    });
+    const settled: Promise<void> = Promise.race([interrupted, timedOut]).then(
+      (acknowledged) => {
+        clearTimeout(timer);
+        if (acknowledged) locallyCompletedIds.add(id);
+        if (settlingStops.get(id) === settled) settlingStops.delete(id);
+      },
+    );
+    settlingStops.set(id, settled);
+  };
   return async (
     request: SubagentRequest,
     signal: AbortSignal,
@@ -551,6 +570,7 @@ export function createSdkSpawner(
         "agent() conversationId must be a conv-... or local-conv-... ID.",
       );
     }
+    if (resumeId) await settlingStops.get(resumeId);
     if (resumeId && !config.supportsAgentFreeResume) {
       throw new Error(
         "Workflow worker continuation requires an Agent SDK release with agent-free query() resume support.",
@@ -626,7 +646,7 @@ export function createSdkSpawner(
     const { content: loadedSkills, missingIds: missingSkills } =
       await loadPreloadedSkills(options.skills ?? [], {
         agentId: config.parentAgentId,
-        ...(config.cwd ? { workingDirectory: config.cwd } : {}),
+        workingDirectory: options.cwd ?? config.cwd,
       });
     if (missingSkills.length) {
       return {
@@ -695,7 +715,12 @@ export function createSdkSpawner(
       step.onStepEnd = undefined;
       if (interrupted) return;
       interrupted = true;
-      void query.interrupt().catch(() => undefined);
+      const acknowledged = query.interrupt().then(
+        () => true,
+        () => false,
+      );
+      const stoppedId = activeId ?? query.conversationId;
+      if (stoppedId) trackStop(stoppedId, acknowledged);
     };
     const stop = (reason: string) => {
       if (finished || stopReason !== undefined) return;
@@ -735,6 +760,7 @@ export function createSdkSpawner(
           usage,
           step,
           stop,
+          options.maxToolCalls ?? DEFAULT_MAX_SUBAGENT_TOOL_CALLS,
           (totalTokens, costUsd) => {
             if (!finished) hooks?.onUsage?.(totalTokens, costUsd);
           },

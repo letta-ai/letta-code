@@ -56,6 +56,7 @@ export interface SubagentMemoryScope {
 }
 
 export interface SubagentResult {
+  costUsd?: number | null;
   partial?: true;
   agentId: string;
   conversationId?: string;

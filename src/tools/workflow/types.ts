@@ -1,3 +1,7 @@
+import type { ExternalCodingAgentType } from "@/tools/impl/external-coding-agent";
+
+export type Harness = "letta" | ExternalCodingAgentType;
+
 export interface WorkflowPhaseMeta {
   title: string;
   detail?: string;
@@ -10,6 +14,10 @@ export interface WorkflowMeta {
 }
 
 export interface AgentCallOptions {
+  harness?: Harness;
+  cwd?: string;
+  env?: Record<string, string>;
+  worktree?: boolean | string;
   conversationId?: string;
   label?: string;
   phase?: string;
@@ -20,6 +28,7 @@ export interface AgentCallOptions {
   allowedTools?: string[];
   systemPrompt?: string;
   skills?: string[];
+  maxToolCalls?: number;
 }
 
 export interface SubagentRequest {
@@ -39,6 +48,7 @@ export interface SubagentUsage {
 }
 
 export interface SubagentOutcome extends SubagentUsage {
+  text?: string;
   conversationId?: string;
   value: unknown;
   failed: boolean;
@@ -47,6 +57,7 @@ export interface SubagentOutcome extends SubagentUsage {
 }
 
 export interface SubagentSpawnHooks {
+  onWorkspace?: (cwd: string, temporary: boolean) => void;
   budgetSignal?: AbortSignal;
   onStarted?: (conversationId: string) => void;
   onUsage?: (totalTokens: number, costUsd?: number | null) => void;
