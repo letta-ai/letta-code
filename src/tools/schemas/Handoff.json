@@ -15,7 +15,7 @@
     },
     "task": {
       "type": "string",
-      "description": "Keep it concise (under ~1,000 chars) when forking. A forked worker already has this conversation and compact summaries of your tool calls, so give only the specific ask, how the work is split, and anything the worker can't see, such as context from your memory. Don't restate the conversation. Omit this to use the title as the task. When fork_context is false, task is required and must include the paths, links, and IDs the worker needs."
+      "description": "The task you are handing off. Include references to specific files or skills, or relevant memory excerpts if needed. Do NOT include redundant information to what's already included in context for the current conversation when the worker is forked (the default). Omit to use the title as the task. Provide a concise, precisely scoped ask. Trust the worker to discover or ask for additional context as needed, unless there are instructions you have in memory which you believe need to be forwarded."
     },
     "harness": {
       "type": "string",
