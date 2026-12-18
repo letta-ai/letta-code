@@ -100,6 +100,35 @@ afterEach(() => {
 });
 
 describe("post-turn memory sync failure surfacing", () => {
+  test("a failed warning callback leaves the failure eligible for another turn", async () => {
+    const noticeTracker = createMemorySyncNoticeTracker();
+    const warnings: string[] = [];
+    const run = (emitWarning: (text: string) => void | Promise<void>) =>
+      runPostTurnMemorySync(
+        { agentId: "agent-retry", noticeTracker, emitWarning },
+        {
+          syncRepo: async () => ({
+            status: "push_failed",
+            summary: "rejected",
+            repoDir: "memory",
+            localOnly: false,
+          }),
+          listRepositories: async () => [],
+        },
+      );
+
+    await run(() => {
+      throw new Error("send failed");
+    });
+    await run(async () => {
+      throw new Error("send rejected");
+    });
+    await run((text) => {
+      warnings.push(text);
+    });
+    expect(warnings).toHaveLength(1);
+  });
+
   test("tracks primary and multiple attached shared repositories independently including rejected shared syncs", async () => {
     __testSetBackend({
       capabilities: { remoteMemfs: true, localMemfs: false },
