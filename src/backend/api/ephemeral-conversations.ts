@@ -8,11 +8,12 @@ export interface EphemeralConversationCreateBody {
   system: string;
   model_settings?: Record<string, unknown>;
   context_window_limit?: number | null;
-  parent_agent_id?: string;
+  parent_agent_id?: string | null;
   is_subagent?: boolean;
   name?: string;
   summary?: string;
   tags?: string[];
+  hidden?: boolean;
 }
 
 export interface EphemeralConversation {
@@ -24,11 +25,13 @@ export interface EphemeralConversation {
 
 export async function createEphemeralConversation(
   body: EphemeralConversationCreateBody,
+  options?: { signal?: AbortSignal; actingUserId?: string | null },
 ): Promise<EphemeralConversation> {
   const { model, ...rest } = body;
   return apiRequest<EphemeralConversation>(
     "POST",
     "/v1/conversations/ephemeral",
     model === INHERIT_PARENT_MODEL && body.parent_agent_id ? rest : body,
+    options,
   );
 }
