@@ -6,6 +6,7 @@ import {
   isFileToolName,
   toolNameForPermissionCheck,
 } from "./canonical";
+import { shellPermissionCommand } from "./exec-shell-permissions";
 import {
   isReadOnlyShellCommand,
   SAFE_GH_COMMANDS,
@@ -127,14 +128,27 @@ export function analyzeApprovalContext(
       return analyzeEditApproval(resolveFilePath(), workingDirectory);
 
     case "Bash":
+      if (toolName === "write_stdin") {
+        return {
+          recommendedRule: "Bash(write_stdin)",
+          ruleDescription: "terminal input",
+          approveAlwaysText: "Yes, allow terminal input during this session",
+          defaultScope: "session",
+          allowPersistence: true,
+          safetyLevel: "moderate",
+        };
+      }
       return analyzeBashApproval(
-        typeof toolArgs.cmd === "string"
-          ? toolArgs.cmd
-          : typeof toolArgs.command === "string"
-            ? toolArgs.command
-            : Array.isArray(toolArgs.command)
-              ? toolArgs.command.join(" ")
-              : "",
+        shellPermissionCommand(
+          typeof toolArgs.cmd === "string"
+            ? toolArgs.cmd
+            : typeof toolArgs.command === "string"
+              ? toolArgs.command
+              : Array.isArray(toolArgs.command)
+                ? toolArgs.command.join(" ")
+                : "",
+          toolArgs,
+        ),
         workingDirectory,
       );
 

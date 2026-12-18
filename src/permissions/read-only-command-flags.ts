@@ -59,6 +59,12 @@ export function hasUnsafeSafeListCommandFlags(
   if (command === "tree") return hasDeniedOption(args, "oR", []);
   if (command === "yq") return hasDeniedOption(args, "i", ["--inplace"]);
   if (command === "xxd") return hasUnsafeXxdArgs(args);
+  if (command === "less") {
+    return (
+      hasDeniedOption(args, "oO", ["--log-file", "--LOG-FILE"]) ||
+      args.some((arg) => arg.startsWith("+"))
+    );
+  }
   return false;
 }
 
