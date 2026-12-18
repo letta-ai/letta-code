@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.106",
+  "version": "0.34.107",
   "lockfileVersion": 3,
   "packages": {
     "node_modules/@alcalzone/ansi-tokenize": {
@@ -225,9 +225,9 @@
       }
     },
     "node_modules/@aws-sdk/credential-provider-sso/node_modules/@aws-sdk/token-providers": {
-      "version": "3.1193.0",
-      "resolved": "https://registry.npmjs.org/@aws-sdk/token-providers/-/token-providers-3.1193.0.tgz",
-      "integrity": "sha512-xjuJcr0OiV1GXtFFLB595VEYqtyFGwU/oSfJVXyKYYGRZd3rpnw+yj5NOl6JdfJFq0eOvPu3TdDnzC75Qn3L8w==",
+      "version": "3.1194.0",
+      "resolved": "https://registry.npmjs.org/@aws-sdk/token-providers/-/token-providers-3.1194.0.tgz",
+      "integrity": "sha512-Ic9ioN5UamzY7EfT8tK5RnVfKYFDcYcE0ttMZ6Y9CqYOKZGA+993d+8J34tVEEfqK2Ag7uFpkfTnlYp8UnsGmQ==",
       "license": "Apache-2.0",
       "dependencies": {
         "@aws-sdk/core": "^3.982.2",
@@ -3452,9 +3452,9 @@
       "license": "MIT"
     },
     "node_modules/lru-cache": {
-      "version": "11.6.1",
-      "resolved": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.1.tgz",
-      "integrity": "sha512-Y8aY6rCY5PVtk+OPDvsxeyA4nqVFMi/QvTGcjZZFRolbLa0KO4VpSnSF/Ioi3Ew4JjLUXhCYNiStIZYgyOmFSQ==",
+      "version": "11.6.2",
+      "resolved": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.2.tgz",
+      "integrity": "sha512-dc+TJW5SVJQK/tHLKO5WjtqdXQi0VJkBrBHAqC14pcPGlVO1XT5XXv7YhXJfJD+vz6ZLtALz4DHgoj7CfSkLBw==",
       "license": "BlueOak-1.0.0",
       "engines": {
         "node": "20 || >=22"
@@ -5084,7 +5084,7 @@
     },
     "": {
       "name": "@letta-ai/letta-code",
-      "version": "0.34.106",
+      "version": "0.34.107",
       "dependencies": {
         "@cursor/sdk": "1.1.0",
         "@earendil-works/pi-ai": "^1.6.0",
