@@ -397,10 +397,11 @@ export async function runSandboxSubcommand(
     const explicitTarget =
       parsed.values.conversation !== undefined ||
       parsed.values.agent !== undefined;
-    const ensureSandbox = async () => {
+    const ensureSandbox = async (options: { resumeOnly?: boolean } = {}) => {
       const sandbox = await (deps.ensureSandbox ?? ensureConversationSandbox)(
         session.agentId,
         session.conversationId,
+        options,
       );
       if (
         explicitTarget &&
@@ -450,7 +451,7 @@ export async function runSandboxSubcommand(
       return 0;
     }
 
-    const sandbox = await ensureSandbox();
+    const sandbox = await ensureSandbox({ resumeOnly: true });
     const data = await (deps.downloadFile ?? downloadFileFromSandbox)(
       sandbox.sandboxId,
       path,

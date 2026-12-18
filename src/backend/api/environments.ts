@@ -159,7 +159,7 @@ function getSandboxAccessDeniedError(
   return undefined;
 }
 
-function isSandboxExpiredResponse(error: unknown): boolean {
+export function isSandboxExpiredResponse(error: unknown): boolean {
   if (!(error instanceof ApiRequestError)) return false;
   if (error.status === 410) return true;
   try {

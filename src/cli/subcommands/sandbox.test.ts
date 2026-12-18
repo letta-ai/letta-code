@@ -1,5 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
-import { uploadAgentFiles } from "@/backend/api/sandbox-files";
+import {
+  ensureConversationSandbox,
+  uploadAgentFiles,
+} from "@/backend/api/sandbox-files";
 import { runSandboxSubcommand } from "./sandbox";
 
 async function upload(response: Response) {
@@ -99,3 +102,86 @@ test.each([403, 404, 409])(
     expect(requests).toEqual([route]);
   },
 );
+
+async function download(response: () => Response) {
+  const requests: string[] = [];
+  const bodies: unknown[] = [];
+  const writes: string[] = [];
+  const output = spyOn(console, "log").mockImplementation(() => {});
+  const errors = spyOn(console, "error").mockImplementation(() => {});
+  try {
+    const code = await runSandboxSubcommand(
+      ["download", "/root/downloads/a.bin", "--agent", "agent-target"],
+      {
+        initializeSettings: async () => {},
+        isCloud: async () => true,
+        ensureSandbox: (agentId, conversationId, options) =>
+          ensureConversationSandbox(agentId, conversationId, options, {
+            getConfig: async () => ({
+              baseUrl: "https://example.com",
+              apiKey: "test",
+            }),
+            fetch: async (input, init) => {
+              const request = new Request(String(input), init);
+              requests.push(
+                `${request.method} ${new URL(request.url).pathname}`,
+              );
+              bodies.push(await request.json());
+              return response();
+            },
+          }),
+        downloadFile: async (id) => {
+          requests.push(`download ${id}`);
+          return new Uint8Array([1]);
+        },
+        writeLocalFile: async (path) => {
+          writes.push(path);
+        },
+      },
+    );
+    return { code, requests, bodies, writes };
+  } finally {
+    output.mockRestore();
+    errors.mockRestore();
+  }
+}
+
+test("download resumes an existing sandbox without provisioning one", async () => {
+  const { code, requests, bodies, writes } = await download(() =>
+    Response.json({
+      sandboxId: "sandbox-target",
+      deviceId: "device",
+      connectionName: "cloud",
+      resumed: true,
+    }),
+  );
+  expect(code).toBe(0);
+  expect(bodies).toEqual([{ resumeOnly: true }]);
+  expect(requests).toEqual([
+    "POST /v1/agents/agent-target/sandboxes",
+    "download sandbox-target",
+  ]);
+  expect(writes).toHaveLength(1);
+});
+
+test.each([
+  [
+    "an expired sandbox",
+    () => Response.json({ code: "SANDBOX_EXPIRED" }, { status: 410 }),
+  ],
+  [
+    "a sandbox that was not resumed",
+    () =>
+      Response.json({
+        sandboxId: "sandbox-new",
+        deviceId: "device",
+        connectionName: "cloud",
+        resumed: false,
+      }),
+  ],
+])("download stops cleanly for %s", async (_label, response) => {
+  const { code, requests, writes } = await download(response);
+  expect(code).toBe(1);
+  expect(requests).toEqual(["POST /v1/agents/agent-target/sandboxes"]);
+  expect(writes).toEqual([]);
+});
