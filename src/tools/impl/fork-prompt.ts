@@ -1,4 +1,4 @@
-export const FORK_PROMPT_CHARACTER_LIMIT = 2_500;
+export const FORK_PROMPT_CHARACTER_LIMIT = 5_000;
 export const FORK_PROMPT_TARGET_CHARACTERS = 1_000;
 
 export function validateForkPrompt(
