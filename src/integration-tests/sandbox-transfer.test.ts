@@ -9,6 +9,7 @@ test("sandbox transfers honor explicit Cloud targets instead of ambient sessions
   const home = await mkdtemp(join(tmpdir(), "letta-sandbox-transfer-"));
   const agentId = `agent-${randomUUID()}`;
   const conversationId = `conv-${randomUUID()}`;
+  const expiredConversationId = `conv-${randomUUID()}`;
   const sandboxes = new Map<string, Map<string, File>>();
   let transferRequests = 0;
   let conversationUploads = 0;
@@ -24,20 +25,33 @@ test("sandbox transfers honor explicit Cloud targets instead of ambient sessions
         return Response.json({ id: conversationId, agent_id: agentId });
       }
       if (
+        pathname === `/v1/conversations/${expiredConversationId}` &&
+        request.method === "GET"
+      ) {
+        return Response.json({ id: expiredConversationId, agent_id: agentId });
+      }
+      if (
         /^\/v1\/agents\/[^/]+\/sandboxes$/.test(pathname) &&
         request.method === "POST"
       ) {
         if (pathname !== `/v1/agents/${agentId}/sandboxes`)
           return new Response(null, { status: 404 });
         transferRequests++;
-        const body = (await request.json()) as { conversationId?: string };
+        const body = (await request.json()) as {
+          conversationId?: string;
+          resumeOnly?: boolean;
+        };
+        const sandboxId = body.conversationId ?? "default";
+        if (body.resumeOnly && !sandboxes.has(sandboxId)) {
+          return Response.json({ code: "SANDBOX_EXPIRED" }, { status: 410 });
+        }
         if (
           body.conversationId !== undefined &&
-          body.conversationId !== conversationId
+          body.conversationId !== conversationId &&
+          body.conversationId !== expiredConversationId
         ) {
           return new Response(null, { status: 404 });
         }
-        const sandboxId = body.conversationId ?? "default";
         if (!sandboxes.has(sandboxId)) sandboxes.set(sandboxId, new Map());
         return Response.json({
           sandboxId,
@@ -179,6 +193,19 @@ test("sandbox transfers honor explicit Cloud targets instead of ambient sessions
       });
       expect(await readFile(destination)).toEqual(payload);
     }
+    const expiredDestination = join(home, "download-expired.bin");
+    const expired = await cli([
+      "download",
+      "/root/downloads/payload.bin",
+      "--to",
+      expiredDestination,
+      "--conversation",
+      expiredConversationId,
+    ]);
+    expect(expired.code, expired.stdout).toBe(1);
+    expect(expired.stdout.trim()).toBe("");
+    expect(await Bun.file(expiredDestination).exists()).toBe(false);
+    expect([...sandboxes.keys()].sort()).toEqual([conversationId, "default"]);
     const ambient = {
       LETTA_AGENT_ID: agentId,
       LETTA_CONVERSATION_ID: conversationId,
