@@ -20,6 +20,7 @@ import {
   toolNameForPermissionCheck,
 } from "./canonical";
 import { cliPermissions } from "./cli-permissions-instance";
+import { evaluateCommandPolicyWriteGuard } from "./command-policy-write-guard";
 import { evaluateCrossAgentGuard, extractFilePath } from "./cross-agent-guard";
 import { destructiveCommandHazard } from "./destructive-command";
 import { expandPathArgs } from "./file-path-args";
@@ -264,6 +265,22 @@ function checkPermissionForEngine(
       traceEvent(trace, "organization-command-policy", reason);
       return { result: { decision: "deny", reason }, trace };
     }
+  }
+  const policyWriteGuard = evaluateCommandPolicyWriteGuard(
+    permissionToolName,
+    toolArgs,
+    workingDirectory,
+  );
+  if (policyWriteGuard) {
+    traceEvent(trace, "organization-command-policy", policyWriteGuard.reason);
+    return {
+      result: {
+        decision: "deny",
+        matchedRule: policyWriteGuard.matchedRule,
+        reason: policyWriteGuard.reason,
+      },
+      trace,
+    };
   }
   const sessionRules = sessionPermissions.getRules();
 

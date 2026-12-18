@@ -81,6 +81,12 @@ export function buildSeatbeltProfile(spec: SandboxSpec): {
     lines.push(`(allow file-read-metadata (literal (param "${name}")))`);
   });
 
+  (spec.filesystem.noUnlinkLiterals ?? []).forEach((root, i) => {
+    const name = `NO_UNLINK_${i}`;
+    defines.push({ name, value: root });
+    lines.push(`(deny file-write-unlink (literal (param "${name}")))`);
+  });
+
   for (const exe of spec.deniedExecutables ?? []) {
     if (!/^[a-z0-9_][a-z0-9_.+-]*$/i.test(exe))
       throw new Error("Invalid executable name");

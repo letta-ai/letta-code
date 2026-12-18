@@ -1,5 +1,12 @@
+import { mkdir } from "node:fs/promises";
 import { applyCommandShims } from "@/permissions/command-shims";
-import { getBlockedCommands } from "@/permissions/org-command-policy";
+import {
+  getBlockedCommands,
+  getCommandPolicyConfigDir,
+  getCommandPolicyDirectoryRoots,
+  getCommandPolicyReadonlyRoots,
+  isCommandPolicyProtectionActive,
+} from "@/permissions/org-command-policy";
 import { buildSandboxProfileSpec } from "@/permissions/sandbox-profiles";
 import { resolveWorkspaceSandbox } from "@/permissions/workspace-sandbox";
 import { getRuntimeContext, getRuntimeSessionSource } from "@/runtime-context";
@@ -9,7 +16,12 @@ import {
   type SandboxAvailability,
 } from "@/sandbox/availability";
 import { resolveDeniedExecutables } from "@/sandbox/executable-paths";
-import { SANDBOX_ENV_VAR, type SandboxBackend } from "@/sandbox/spec";
+import {
+  canonicalizeRoot,
+  SANDBOX_ENV_VAR,
+  type SandboxBackend,
+  type SandboxSpec,
+} from "@/sandbox/spec";
 import { wrapLauncher } from "@/sandbox/wrap";
 
 interface ApplyShellSandboxOptions {
@@ -23,6 +35,33 @@ export interface ShellSandboxResult {
   backend: SandboxBackend | null;
 }
 
+async function applyCommandPolicyReadonlyRoots(
+  spec: SandboxSpec,
+  env: NodeJS.ProcessEnv,
+  backend: SandboxBackend | null,
+): Promise<void> {
+  const readonlyRoots = getCommandPolicyReadonlyRoots(env).map((root) =>
+    canonicalizeRoot(root),
+  );
+  const configDir = canonicalizeRoot(getCommandPolicyConfigDir(env));
+  spec.filesystem.readonlyRoots = [
+    ...new Set([...spec.filesystem.readonlyRoots, ...readonlyRoots]),
+  ];
+  spec.filesystem.noUnlinkLiterals = [
+    ...new Set([...(spec.filesystem.noUnlinkLiterals ?? []), configDir]),
+  ];
+  if (backend === "bwrap") {
+    const directoryRoots = getCommandPolicyDirectoryRoots(env).map((root) =>
+      canonicalizeRoot(root),
+    );
+    await Promise.all(
+      directoryRoots.map((root) =>
+        mkdir(root, { recursive: true, mode: 0o700 }).catch(() => {}),
+      ),
+    );
+  }
+}
+
 export async function applyShellSandbox(
   launcher: string[],
   cwd: string,
@@ -30,6 +69,7 @@ export async function applyShellSandbox(
   options: ApplyShellSandboxOptions = {},
 ): Promise<ShellSandboxResult> {
   const entries = getBlockedCommands();
+  const protectPolicy = isCommandPolicyProtectionActive();
   const names = entries
     .filter((e) => !e.command.includes(" "))
     .map((e) => e.command);
@@ -52,7 +92,7 @@ export async function applyShellSandbox(
     !options.skipProcessIsolation &&
     getRuntimeSessionSource() === "headless" &&
     isShellPidIsolationEnabled(env);
-  if (!requestedWorkspaceSandbox && !isolatePid && !names.length)
+  if (!requestedWorkspaceSandbox && !isolatePid && !protectPolicy)
     return unchanged;
   const available = options.availability ?? (await detectSandboxBackend());
   if (!requestedWorkspaceSandbox && !available.backend) return unchanged;
@@ -74,6 +114,8 @@ export async function applyShellSandbox(
       isolationRoot: workspaceSandbox.isolationRoot,
       env,
     });
+    if (protectPolicy)
+      await applyCommandPolicyReadonlyRoots(spec, env, available.backend);
     const wrapped = wrapLauncher(launcher, { ...spec, ...deny }, available, {
       context: "workspace sandbox",
       chdir: cwd.trim() || undefined,
@@ -93,10 +135,13 @@ export async function applyShellSandbox(
     enforcement: "best-effort",
   });
   spec.process.isolatePid = isolatePid;
+  if (protectPolicy)
+    await applyCommandPolicyReadonlyRoots(spec, env, available.backend);
   const wrapped = wrapLauncher(launcher, { ...spec, ...deny }, available, {
-    context: isolatePid
-      ? "headless shell PID isolation"
-      : "organization command policy",
+    context:
+      isolatePid && !protectPolicy
+        ? "headless shell PID isolation"
+        : "organization command policy",
     chdir: cwd.trim() || undefined,
   });
   if (!wrapped || wrapped.length === 0) {
