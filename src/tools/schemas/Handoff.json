@@ -15,7 +15,7 @@
     },
     "task": {
       "type": "string",
-      "description": "A forked worker already has this conversation and compact summaries of your tool calls. Omit this to use the title as the task, or give only the specific ask, how the work is split, and anything the worker can't see, such as context from your memory. Don't restate the conversation. Required when fork_context is false: give the full task with any paths, links, and IDs it needs."
+      "description": "The task you are handing off. Include references to specific files or skills, or relevant memory excerpts if needed. Do NOT include redundant information to what's already included in context for the current conversation when the worker is forked (the default). Omit to use the title as the task. Provide a concise, precisely scoped ask. Trust the worker to discover or ask for additional context as needed, unless there are instructions you have in memory which you believe need to be forwarded."
     },
     "harness": {
       "type": "string",
@@ -31,7 +31,7 @@
     },
     "fork_context": {
       "type": "boolean",
-      "description": "Defaults to true. Keep true when the task continues this conversation. Set false only for an unrelated task."
+      "description": "Defaults to true. Fork for almost all work, including follow-ups, parallel splits, and anything that builds on this conversation. A cloud or remote worker runs on a separate machine and filesystem but still gets this conversation's history when forked, so a fresh machine is not a reason to set false. Set false only when the worker must not see this conversation: an independent review, keeping this conversation out of a public repository, or a genuinely unrelated task."
     },
     "model": {
       "type": "string",
