@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import { render } from "ink";
+import { prefetchModelCatalog } from "@/agent/remote-model-catalog";
 import { configureBackendMode } from "@/backend";
 import { isLocalBackendEnvEnabled } from "@/backend/local/paths";
 import type { ChannelGatewaySupervisor } from "@/channels/gateway-supervisor";
@@ -704,6 +705,7 @@ export async function runListenSubcommand(
       console.log("");
     }
 
+    prefetchModelCatalog();
     const { startListenerClient } = await import("@/websocket/listen-client");
 
     const reregister = async (): Promise<RegisterResult> => {

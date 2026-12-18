@@ -2,6 +2,7 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getConversationId } from "@/agent/context";
 import { resolveModel } from "@/agent/model-catalog";
+import { ensureModelCatalogLoaded } from "@/agent/remote-model-catalog";
 import { getPrimaryAgentModelHandle } from "@/agent/subagents/subagent-model";
 import { INHERIT_PARENT_MODEL } from "@/backend/api/ephemeral-conversations";
 import { resolveBackendMode } from "@/backend/backend-mode";
@@ -125,6 +126,7 @@ export async function createSdkSpawnerHandle(
   const orchestratorModel = () => Promise.resolve(parent.handle);
   const backendMode = resolveBackendMode();
   let model: string | null;
+  await ensureModelCatalogLoaded();
   if (args.model) {
     model = resolveModel(args.model);
     if (!model) {

@@ -2,6 +2,10 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import type { Backend } from "@/backend";
 import { __testSetBackend } from "@/backend";
 import { FakeHeadlessBackend } from "@/backend/dev/fake-headless-backend";
+import {
+  type ForbiddenModelsCloud,
+  installForbiddenModelsCloud,
+} from "@/test-utils/forbidden-models-cloud";
 
 type FakeModel = {
   display_name?: string;
@@ -27,6 +31,7 @@ const {
   clearAvailableModelsCache,
   getAvailableModelHandles,
   getCachedModelHandles,
+  getModelContextWindow,
 } = await import("@/agent/available-models");
 
 function deferred<T>() {
@@ -96,5 +101,67 @@ describe("available-models cache semantics", () => {
     expect([...(getCachedModelHandles() ?? [])]).toEqual([
       "anthropic/claude-sonnet-4-5",
     ]);
+  });
+});
+
+describe("available-models when GET /v1/models is forbidden", () => {
+  let cloud: ForbiddenModelsCloud | null = null;
+
+  afterEach(async () => {
+    await cloud?.restore();
+    cloud = null;
+  });
+
+  test("falls back to the hosted catalog on Letta Cloud and caches it", async () => {
+    cloud = await installForbiddenModelsCloud();
+
+    const first = await getAvailableModelHandles();
+    expect(first.handles.has("anthropic/claude-haiku-4-5")).toBe(true);
+    expect(
+      first.models.find((m) => m.handle === "anthropic/claude-haiku-4-5"),
+    ).toMatchObject({
+      providerCategory: "base",
+      maxContextWindow: 180_000,
+      maxOutputTokens: 64_000,
+    });
+    expect(await getModelContextWindow("anthropic/claude-opus-4-8")).toBe(
+      950_000,
+    );
+
+    const second = await getAvailableModelHandles();
+    expect(second.source).toBe("cache");
+    expect(cloud.requests.filter((p) => p === "/v1/models")).toHaveLength(1);
+    expect(
+      cloud.requests.filter((p) => p === "/v1/models/catalog"),
+    ).toHaveLength(1);
+  });
+
+  test("rethrows the 403 on a self-hosted server without requesting a catalog", async () => {
+    cloud = await installForbiddenModelsCloud("https://letta.example.test");
+
+    await expect(getAvailableModelHandles()).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(cloud.requests).not.toContain("/v1/models/catalog");
+    expect(getCachedModelHandles()).toBeNull();
+  });
+
+  test("rethrows the 403 on a backend with a local model catalog", async () => {
+    cloud = await installForbiddenModelsCloud();
+    class LocalCatalogBackend extends FakeHeadlessBackend {
+      override readonly capabilities = {
+        ...new FakeHeadlessBackend().capabilities,
+        localModelCatalog: true,
+      };
+      override async listModels(): ReturnType<Backend["listModels"]> {
+        throw Object.assign(new Error("Forbidden"), { status: 403 });
+      }
+    }
+    __testSetBackend(new LocalCatalogBackend());
+
+    await expect(getAvailableModelHandles()).rejects.toMatchObject({
+      status: 403,
+    });
+    expect(cloud.requests).not.toContain("/v1/models/catalog");
   });
 });

@@ -3,6 +3,7 @@ import { getModelContextWindow } from "@/agent/available-models";
 import { buildCreateAgentRequest } from "@/agent/create-agent-request";
 import { getModelUpdateArgs } from "@/agent/model";
 import type { MemoryPromptMode } from "@/agent/prompt-assets";
+import { ensureModelCatalogLoaded } from "@/agent/remote-model-catalog";
 import { resolveEphemeralSubagentLink } from "@/agent/subagents/ephemeral-subagent";
 import {
   mergeSubagentReasoningEffort,
@@ -39,6 +40,7 @@ export async function buildEphemeralConversationCreateBody(
   if (options.model === INHERIT_PARENT_MODEL && link) {
     return { model: INHERIT_PARENT_MODEL, system, ...link };
   }
+  await ensureModelCatalogLoaded();
   const request = await buildCreateAgentRequest({
     model: options.model,
     system,
