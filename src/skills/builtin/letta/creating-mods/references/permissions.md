@@ -60,6 +60,7 @@ Return one of:
 ```ts
 { decision: "allow", reason?: string }
 { decision: "ask", reason?: string }
+{ decision: "alwaysAsk", reason?: string }
 { decision: "deny", reason?: string }
 undefined // no opinion
 ```
@@ -67,17 +68,18 @@ undefined // no opinion
 Composition rules across overlays:
 
 - `deny` wins
+- then `alwaysAsk`
 - then `ask`
 - then `allow`
 - `undefined` means no opinion
 
-User/configured hard denials still win before mod overlays. Mod overlays can override normal auto-allow/default approval behavior, including unrestricted/yolo mode.
+User/configured hard denials still win before mod overlays. An existing `alwaysAsk` requirement can only be overridden by a mod denial. Mod overlays can override normal auto-allow/default approval behavior, including unrestricted/yolo mode. Use `alwaysAsk` for a mandatory human gate; ordinary `ask` can be resolved by permission hooks.
 
 ## Two phases
 
 Permission overlays run during approval classification (`phase: "approval"`) and again immediately before execution (`phase: "execution"`) after any `tool_start` argument transforms.
 
-During execution, `ask` cannot reopen approval yet, so use `deny` for execution-time blocking behavior.
+During execution, `ask` and `alwaysAsk` cannot reopen approval and block execution, so use `deny` for execution-time blocking behavior.
 
 ## Rules
 

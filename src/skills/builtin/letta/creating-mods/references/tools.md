@@ -90,7 +90,7 @@ export default function activate(letta) {
       try {
         const { stdout } = await execFileAsync(
           "rg",
-          ["--line-number", "--max-count", "20", query, "notes"],
+          ["--line-number", "--max-count", "20", "--", query, "notes"],
           { cwd: ctx.cwd },
         );
         return stdout.trim() || "No matches.";

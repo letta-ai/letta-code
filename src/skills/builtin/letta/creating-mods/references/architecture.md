@@ -67,7 +67,7 @@ export default function activate(letta) {
 
 ### Command + panel + background conversation
 
-Use this for side questions, long local work, or busy-safe commands. For commands with `runWhenBusy: true`, return `{ type: "handled" }` quickly and update a panel/status asynchronously. If model output is needed while the main agent is busy, fork first:
+Use this for side questions, long local work, or busy-safe commands. For commands with `runWhenBusy: true`, return `{ type: "handled" }` quickly and update a panel asynchronously. If model output is needed while the main agent is busy, fork first:
 
 ```ts
 const forked = await ctx.conversation.fork({ hidden: true });
@@ -139,9 +139,9 @@ ctx.conversation.updateLlmConfig(opts) // change model / reasoning effort / cont
 
 A forked handle keeps the same agent/backend defaults and targets the forked conversation. Use forked handles for background model work. Use `getHistory({ limit, order, includeErrors })` when local logic needs conversation context.
 
-`updateLlmConfig({ model?, reasoningEffort?, contextWindow?, scope? })` changes the model, reasoning effort, and/or context window, and works across local and Letta Cloud backends. Only the fields you pass change; the rest are preserved, so `updateLlmConfig({ contextWindow })` adjusts just the context window without touching the model or reasoning effort. `scope` defaults to `"conversation"` (a conversation-scoped override that leaves the agent's default untouched); pass `scope: "agent"` to change the agent default. Changing reasoning effort without a model resolves the current model to rebuild provider-specific settings. The change takes effect on the next turn (the model is resolved per provider request).
+`updateLlmConfig({ model?, reasoningEffort?, contextWindow?, scope? })` changes the model, reasoning effort, and/or context window, and works across local and Letta Cloud backends. A context-window-only update preserves the model and reasoning settings. Changing the model or reasoning effort rebuilds provider-specific settings; pass the desired reasoning effort explicitly when switching models. On Letta Cloud, switching models also derives a new context window unless you pass one. `scope` defaults to `"conversation"` (a conversation-scoped override that leaves the agent's default untouched); pass `scope: "agent"` to change the agent default. Changing reasoning effort without a model resolves the current model to rebuild provider-specific settings. The change takes effect on the next turn (the model is resolved per provider request).
 
-Tools currently receive `ctx.conversation.getHistory()` but not fork/send helpers. If a tool needs model-side follow-up, return information for the model to act on instead of starting a hidden run from the tool.
+Tools receive the same conversation handle, including fork/send helpers. Prefer returning information for the model to act on instead of starting a hidden run from a tool; if independent model work is required, fork rather than sending to the active conversation.
 
 ## Error handling
 
