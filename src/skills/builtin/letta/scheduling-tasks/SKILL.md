@@ -16,7 +16,13 @@ For ordinary one-shot or recurring work in the current conversation, use Wake in
 - You need run history, replacement, or broader schedule inspection
 - Wake cannot see or manage the schedule you need
 
-`--computer <deviceId>` runs the scheduled work on another connected computer (get the ID from `letta computers list`). If that computer is offline at fire time, the occurrence fails (`TARGET_DEVICE_UNAVAILABLE`).
+## Where Schedules Run
+
+- From a managed Cloud sandbox, schedules are stored in Letta Cloud and run in the Cloud sandbox.
+- From a computer connected with `letta server`, schedules are stored in Letta Cloud and run on that computer.
+- From an interactive CLI or Desktop session, the local backend, or a self-hosted server without schedule support, schedules are local and fire only while a Letta Code session is running on that computer.
+
+For Cloud schedules, `--computer <deviceId>` runs the scheduled work on another connected computer (get the ID from `letta computers list`). Local schedules reject `--computer`. If the target computer is offline at fire time, the occurrence fails (`TARGET_DEVICE_UNAVAILABLE`), without falling back to the Cloud sandbox. A failed Cloud schedule creation does not fall back to a local schedule.
 
 ## CLI Usage
 
@@ -50,7 +56,7 @@ letta cron add --name <short-name> --description <text> --prompt <text> <schedul
 |------|-------------|
 | `--agent <id>` | Agent ID (defaults to `LETTA_AGENT_ID` from the current shell/session) |
 | `--conversation <id>` | Conversation target: omit or pass `new` for a fresh conversation per fire; pass `self` for the current conversation; pass `default` for the agent default; or pass a concrete ID |
-| `--computer <id>` | Execute on another connected computer |
+| `--computer <id>` | Cloud schedules only: execute on another connected computer |
 | `--once` | Mark `--at` as one-shot (already the default for `--at`) |
 
 ### Listing Tasks
