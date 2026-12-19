@@ -39,7 +39,7 @@ URLs relative to `${LETTA_BASE_URL%/}` and do not hardcode
 `https://api.letta.com`. If either variable is missing, the user needs to
 authenticate with Letta Cloud; do not ask for an ElevenLabs key.
 
-Generation takes a while (roughly 10-30 seconds per minute of music). Prefer
+Generation can take a while. Prefer
 `/v1/audio/music/stream`: it sends audio as it is generated, so long songs do
 not sit on an idle connection. `/v1/audio/music` takes the same request and
 returns the same file, but may send nothing until the whole song is done, so
@@ -68,7 +68,10 @@ replies unless the user asks about cost.
 |----------|----------|
 | `music_v2_5` | **Default.** Most advanced: best audio quality and prompt adherence. Chunk-based composition plans. |
 | `music_v2` | Previous generation. Chunk-based composition plans. |
-| `music_v1` | Oldest. Section-based composition plans. Use only when explicitly requested. |
+| `music_v1` | Deprecated, scheduled for removal January 31, 2027. Section-based composition plans. Use only when explicitly requested, and warn about its removal. |
+
+See ElevenLabs' [model notice](https://elevenlabs.io/docs/overview/capabilities/music)
+for the `music_v1` retirement schedule; use `music_v2_5` for continued service.
 
 ## Prompting
 
@@ -146,9 +149,10 @@ Name the file to match the format.
 
 - Cannot reference specific artists, bands, or copyrighted lyrics. Describe the style instead
   ("1960s British invasion rock" rather than a band name).
-- A rejected prompt returns 400 with ElevenLabs' `bad_prompt` detail, which includes a
-  `prompt_suggestion` with alternative phrasing. A rejected plan returns `bad_composition_plan`
-  with a `composition_plan_suggestion`. Retry with the suggestion.
+- Copyright-related rejections return 400 with ElevenLabs' `bad_prompt` or
+  `bad_composition_plan` detail. Retry with `prompt_suggestion` or
+  `composition_plan_suggestion` only when one is provided. Harmful-content rejections
+  provide no suggestion; report the rejection rather than retrying the blocked request.
 
 ## Error Handling
 
