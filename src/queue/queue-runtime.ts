@@ -312,10 +312,14 @@ export class QueueRuntime {
     return removed;
   }
 
-  pause(): number {
+  pause(options: { taskNotifications?: boolean } = {}): number {
     let changed = 0;
     for (const item of this.store) {
-      if (item.kind === "message" && item.source === "user" && !item.paused) {
+      if (
+        !item.paused &&
+        ((item.kind === "message" && item.source === "user") ||
+          (options.taskNotifications && item.kind === "task_notification"))
+      ) {
         item.paused = true;
         changed += 1;
       }

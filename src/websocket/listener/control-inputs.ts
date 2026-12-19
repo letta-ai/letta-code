@@ -470,14 +470,17 @@ export async function handleAbortMessageInput(
   }
 
   if (!hasCurrentTurn && !hasPendingApprovals) {
-    return false;
+    if (scopedRuntime.queueRuntime.pause({ taskNotifications: true }) === 0)
+      return false;
+    resolvedDeps.emitRuntimeStateUpdates(scopedRuntime, scope);
+    return true;
   }
 
   const cancellation = scopedRuntime.turnLifecycle.requestCancellation({
     cause: "explicit_user",
     waitForExternalSettlement: hasCurrentTurn,
   });
-  scopedRuntime.queueRuntime.pause();
+  scopedRuntime.queueRuntime.pause({ taskNotifications: true });
   const interruptedRunId = cancellation.runId;
   const pendingRequestsSnapshot = hasPendingApprovals
     ? resolvedDeps.getPendingControlRequests(listener, scope)

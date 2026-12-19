@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { trackChild } from "./child-process.js";
-import { journalEvidence } from "./journal-evidence.js";
+import { journalEvidence, terminalNamespace } from "./journal-evidence.js";
 
 const probePath = fileURLToPath(new URL("./loop-probe.js", import.meta.url));
 
@@ -233,14 +233,21 @@ export function fileSystem(root) {
   }
 }
 
-export async function readPendingTerminals(root, baseUrl, journal = false) {
+export async function readPendingTerminals(
+  root,
+  baseUrl,
+  journal = false,
+  scope,
+) {
   if (journal)
-    return [...(await journalEvidence(root, baseUrl, "terminals")).values()];
+    return [
+      ...(await journalEvidence(root, baseUrl, "terminals", scope)).values(),
+    ];
   const dir = join(
     root,
     "config",
     "listener-terminal-state",
-    Buffer.from(baseUrl).toString("base64url"),
+    terminalNamespace(baseUrl, scope),
   );
   const files = await readdir(dir).catch((error) => {
     if (error.code === "ENOENT") return [];

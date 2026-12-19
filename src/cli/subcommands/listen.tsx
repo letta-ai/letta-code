@@ -65,6 +65,7 @@ import {
 } from "@/websocket/listener/manual-instance-lock";
 import { deriveOrgDeviceId } from "@/websocket/listener/org-credentials";
 import { flushRemoteSettingsWrites } from "@/websocket/listener/remote-settings";
+import { adoptListenerStateScope } from "@/websocket/listener/state/listener-state-migration";
 import type {
   ListenerClientReplacement,
   ListenerRuntime,
@@ -489,6 +490,7 @@ export async function runListenSubcommand(
           throw lockError;
         }
       }
+      await adoptListenerStateScope(registerOptions.listenerInstanceId);
     }
     const readiness = createListenerReadinessController(
       channelNames.length > 0 || restoreEnabledChannels,
