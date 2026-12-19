@@ -23,16 +23,18 @@ Your memory is projected to a filesystem at `$MEMORY_DIR`, so you can restructur
 
 ## Harness Constraints
 
-Validation enforces these; the rest of the layout is your judgment.
+Validation enforces the indexed layout and configured memory limits.
 
 - Root `MEMORY.md` must exist, and no `MEMORY.md` may have YAML frontmatter.
 - **Every directory on the path to a memory file needs its own frontmatter-free `MEMORY.md`.** `orchard/tooling/testing.md` requires *both* `orchard/MEMORY.md` and `orchard/tooling/MEMORY.md`. A directory without one is not memory.
 - Every other memory file must have exactly `name` and `description` frontmatter — those two keys, no others. The `description` states **purpose and category**, not contents: you read it to decide whether to load the file.
-- No file and directory sharing a stem (`human.md` beside `human/`). Skills live at `skills/{skill_name}/SKILL.md` and stay out of memory indexes.
+- Memory Markdown must be regular files. Skills live at `skills/{skill_name}/SKILL.md` and stay out of memory indexes.
 
-Nothing else is mandated — no filenames, no file count, no minimum depth. Root `persona.md` is unvalidated but your system prompt points at it as the core of your identity: keep it, and write it once you have an identity worth stating.
+Read `$MEMORY_DIR/.memfs.config.json`, if present, before restructuring. The root-first defaults are maximum directory depth 2 (root is 0), 20,000 characters per memory file, and 65,536 characters across root memory files, including frontmatter. Policy can also set per-path limits and protect files from changes. Do not change policy or raise limits without explicit user approval.
 
-**Budget**: keep root under ~10% of your context window (~15-20k tokens). When it crowds that, move detail into an indexed child directory and leave a link — don't delete it.
+Choose filenames and depth within those limits; there is no required file count or minimum depth. Root `persona.md` is optional but your system prompt points at it as the core of your identity: keep it, and write it once you have an identity worth stating.
+
+**Budget**: keep root under ~10% of your context window and within the configured core-memory limit. When it crowds either, move detail into an indexed child directory and leave a link, don't delete it.
 
 ## Structure
 
@@ -118,9 +120,9 @@ Read the README, agent docs (`AGENTS.md`, `CLAUDE.md`, nested ones), the package
 Running `/init` with this skill **authorizes one Workflow run** for read-only analysis of the approved cohorts and code gaps, plus one follow-up run for unread cohorts (Step 8). Nothing else: workflow subagents never write memory, create worktrees, or edit the repository.
 
 Load the `workflow-authoring` skill and design the script. Whatever shape you choose, it must:
-- **Stay read-only** — leave subagent tools at the default (Read/Grep/Glob).
+- **Stay read-only**: set the Workflow tool's `allowedTools` to `["Read", "Grep", "Glob"]` and never broaden it in an `agent()` call. Workers otherwise inherit the parent's tools and permission mode, including write tools.
 - **Give each subagent complete context** — they have no memory, skills, or view of this conversation. Pass `historyCohorts` from `cohorts.json` and your code areas through `args`; put the user's identity, the repository path, and absolute file paths in every prompt.
-- **Validate each result** with `agent(prompt, {schema})`, never `json: true`: an invalid result becomes `null` with its error in the journal, instead of a silently empty finding list.
+- **Validate each result** with `agent(prompt, {schema})`, never `json: true`: a failed call rejects after recording its error in the journal. Catch failures per cohort or area so other analysis can finish; never replace failure with an empty finding list.
 - **Check authorship before inferring preferences.** In Claude Code or Codex worker sessions, `user` turns can be prompts written by a parent agent, and harness-injected `<system-reminder>` text is not human speech. Corroborate from the originating conversation, or classify them as worker instructions.
 - **Ask for evidence-backed specifics** — identity, hard rules, corrections (what the agent did, what the human said, what resolved it, how often it repeated), conventions, gotchas, each with session ids and excerpts. Never copy secrets.
 - **Ask code areas for the delta, not the documentation.** Name the repo docs covering each area and say those facts are available; the agent reports what they omit, contradict, or leave stale.
@@ -144,13 +146,13 @@ const historySchema = cohort => {
 }
 const codeSchema = {type: 'object', additionalProperties: false, required: ['area', 'findings'],
   properties: {area: {type: 'string'}, findings: findings('paths', {type: 'string'})}}
-const history = await agent(historyPrompt, {label: `history:${cohort.id}`, schema: historySchema(cohort)})
-const code = await agent(codePrompt, {label: `code:${area.name}`, schema: codeSchema})
+const history = await agent(historyPrompt, {label: `history:${cohort.id}`, schema: historySchema(cohort)}).catch(() => null)
+const code = await agent(codePrompt, {label: `code:${area.name}`, schema: codeSchema}).catch(() => null)
 ```
 
 `sessionsRead` must contain only sessions the agent actually finished, even if a finding cites others — Step 8 counts coverage from that field alone, and never from a code-area result.
 
-If the Workflow tool is unavailable (not in your toolset, or it reports that workflow subagents require the API backend), do the same analysis yourself, cohort by cohort and area by area, accounting for coverage by hand. Do not substitute subagent types that write memory. The Workflow runs in the background: keep reading code while you wait, and never assume results before the task notification arrives.
+If the Workflow tool is unavailable, do the same analysis yourself, cohort by cohort and area by area, accounting for coverage by hand. Do not substitute subagent types that write memory. Workflow supports both Cloud and local backends. It normally runs in the background; `wait: true` returns the result directly, and headless runs without a notification bridge wait by default. For background runs, keep reading code while you wait and never assume results before the task notification arrives.
 
 ### 8. Curate the results into memory
 You — not the subagents — decide what becomes memory, and you write it. Synthesize on your current model or `letta/auto`, never the fan-out model.
@@ -195,7 +197,7 @@ git status                        # Your memory changes should no longer be list
 git ls-tree -r --name-only HEAD   # What your future self will actually load
 ```
 
-Do **not** run `git push`. The harness pushes clean committed memory automatically after the turn, so pushing by hand races it. The commit is the finish line.
+Do **not** run `git push`. For cloud-backed agents, the harness pushes clean committed memory automatically after the turn, so pushing by hand races it. Local-only memory stays on this computer and needs a separate backup. The commit is the finish line.
 
 Only once the commit is verified, tell the user what you built and whether coverage was complete, then ask whether they want refinement — which means another commit, so repeat this step.
 
