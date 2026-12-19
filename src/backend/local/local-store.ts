@@ -142,6 +142,7 @@ import {
 } from "./local-transcript-history";
 import type {
   LocalAgentRecord,
+  LocalForkConversationOptions,
   StoredConversation,
   StoredMessage,
 } from "./local-types";
@@ -793,7 +794,7 @@ export class LocalStore {
 
   forkConversation(
     conversationId: string,
-    options: { agentId?: string; hidden?: boolean; messageId?: string } = {},
+    options: LocalForkConversationOptions = {},
   ): { id: string } {
     const source = this.findConversation(
       conversationId,
@@ -825,9 +826,8 @@ export class LocalStore {
         model: source.model,
         model_settings: source.model_settings,
         context_window_limit: source.context_window_limit,
-        ...(typeof options.hidden === "boolean"
-          ? { hidden: options.hidden }
-          : {}),
+        hidden: options.hidden,
+        is_subagent: options.isSubagent,
       } as Partial<ConversationCreateBody>,
     );
     const forkedMessages = sourceMessages.map((message) =>
