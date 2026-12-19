@@ -474,7 +474,7 @@ async function loadSecretsFromServer(
 }
 
 export function initSecretsFromServer(agentId: string): Promise<void> {
-  return loadSecretsFromServer(agentId, true);
+  return loadSecretsFromServer(agentId, true, SECRETS_REFRESH_TIMEOUT_MS);
 }
 
 const VAULT_LINKS_KEY = Symbol.for("@letta/secretsVaultLinks");
