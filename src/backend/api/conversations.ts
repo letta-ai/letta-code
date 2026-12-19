@@ -5,6 +5,7 @@ export interface ForkConversationOptions {
   agentId?: string;
   hidden?: boolean;
   tags?: string[];
+  isSubagent?: boolean;
   messageId?: string;
   headers?: Record<string, string>;
   signal?: AbortSignal;
@@ -69,10 +70,15 @@ export async function forkConversation(
     ...(options.messageId ? { message_id: options.messageId } : {}),
   };
 
+  const body = {
+    ...(options.tags ? { tags: options.tags } : {}),
+    ...(options.isSubagent ? { is_subagent: true } : {}),
+  };
+
   return apiRequest<{ id: string }>(
     "POST",
     `/v1/conversations/${encodeURIComponent(conversationId)}/fork`,
-    options.tags ? { tags: options.tags } : undefined,
+    Object.keys(body).length > 0 ? body : undefined,
     {
       query,
       ...(options.headers ? { headers: options.headers } : {}),
