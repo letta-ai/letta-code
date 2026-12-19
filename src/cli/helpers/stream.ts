@@ -42,6 +42,10 @@ import {
 import { chunkLog } from "./chunk-log";
 import type { ContextTracker } from "./context-tracker";
 import {
+  pruneDiscardedApprovals,
+  type RefusalRetryDiscard,
+} from "./refusal-retry";
+import {
   abortStreamController,
   summarizeChunkForDebug,
   summarizeStreamForDebug,
@@ -113,6 +117,7 @@ export type DrainResult = {
   errorInfo?: ErrorInfo;
   terminalEofGuardFired?: boolean;
   stallReconcilerFired?: boolean;
+  refusalRetryDiscards?: RefusalRetryDiscard[];
 };
 
 export async function drainStream(
@@ -483,6 +488,7 @@ export async function drainStream(
     errorInfo: streamProcessor.lastErrorInfo,
     terminalEofGuardFired: terminalEofGuard.fired(),
     stallReconcilerFired: stallReconciler.fired(),
+    refusalRetryDiscards: streamProcessor.refusalRetryDiscards,
   };
 }
 
@@ -720,6 +726,11 @@ export async function drainStreamWithResume(
             true,
             streamRequestContext?.actingUserId,
           );
+          originalApprovals = pruneDiscardedApprovals(
+            originalApprovals,
+            candidate.refusalRetryDiscards,
+          );
+          originalApproval = originalApprovals[0] ?? null;
           candidate.lastRunId ??= runIdToResume;
           candidate.lastSeqId ??= nextSeqId;
           runIdToResume = candidate.lastRunId ?? runIdToResume;
