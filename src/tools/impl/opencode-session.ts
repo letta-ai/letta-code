@@ -217,7 +217,7 @@ async function createSession(
   env: NodeJS.ProcessEnv,
 ): Promise<Session> {
   const model = parseOpenCodeModel(options.model);
-  const server = new OpenCodeServer(options.cwd, {
+  const server = await OpenCodeServer.start(options.cwd, {
     ...env,
     ...(options.skillRoots?.length
       ? {

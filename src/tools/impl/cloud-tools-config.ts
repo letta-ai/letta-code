@@ -9,8 +9,12 @@ import {
 import type { UnifiedMcpClient } from "@/backend/api/unified-mcp";
 import type { StdioMcpServerConfig } from "@/mcp-client";
 import { debugLog } from "@/utils/debug";
-import { resolveLettaInvocation } from "@/utils/letta-cli-launcher";
+import {
+  electronRunAsNodeEnv,
+  resolveLettaInvocation,
+} from "@/utils/letta-cli-launcher";
 import { getMcpRelayEnv, MCP_RELAY_ENV_NAMES } from "@/utils/mcp-relay-env";
+import { discoverBrowserBridgeConfig } from "./browser-bridge-config";
 
 export async function discoverCloudToolsConfig(
   env: NodeJS.ProcessEnv = process.env,
@@ -38,7 +42,7 @@ export async function discoverCloudToolsConfig(
       transport: "stdio",
       command: invocation.command,
       args: [...invocation.args, "mcp", "serve"],
-      env: getMcpRelayEnv(env),
+      env: getMcpRelayEnv(env, electronRunAsNodeEnv(invocation.command)),
     };
   } catch {
     debugLog("mcp", "Cloud tool discovery unavailable");
@@ -48,18 +52,42 @@ export async function discoverCloudToolsConfig(
   }
 }
 
-export function nativeCloudToolsConfig(config: StdioMcpServerConfig | null) {
-  return config
-    ? {
-        [config.name]: {
-          command: config.command,
-          args: config.args,
-          env: Object.fromEntries(
-            MCP_RELAY_ENV_NAMES.map((name) => [name, `${"${"}${name}:-}`]),
-          ),
+export async function discoverMcpServers(env: NodeJS.ProcessEnv) {
+  const [cloud, browser] = await Promise.all([
+    discoverCloudToolsConfig(env),
+    discoverBrowserBridgeConfig(env),
+  ]);
+  return { cloud, browser };
+}
+
+type Servers = Awaited<ReturnType<typeof discoverMcpServers>>;
+
+export function nativeMcpServers(
+  { cloud, browser }: Servers,
+  harness: "claude-code" | "cursor",
+) {
+  return {
+    ...(cloud && {
+      [cloud.name]: {
+        command: cloud.command,
+        args: cloud.args,
+        env: {
+          ...(harness === "claude-code" &&
+            Object.fromEntries(
+              MCP_RELAY_ENV_NAMES.map((name) => [name, `${"${"}${name}:-}`]),
+            )),
+          ...electronRunAsNodeEnv(cloud.command),
         },
-      }
-    : {};
+      },
+    }),
+    ...(browser && {
+      [browser.name]: {
+        command: browser.command,
+        args: browser.args,
+        env: browser.env,
+      },
+    }),
+  };
 }
 
 const tomlKey = /[A-Za-z0-9_-]+|"(?:\\.|[^"\\])*"|'[^']*'/g;
@@ -115,29 +143,43 @@ async function readCodexMcpServerNames(path: string): Promise<Set<string>> {
   }
 }
 
-export async function cloudToolsConfigArgs(
-  config: StdioMcpServerConfig | null,
-  env: NodeJS.ProcessEnv = process.env,
-  cwd = process.cwd(),
+export async function codexMcpConfigArgs(
+  { cloud, browser }: Servers,
+  env: NodeJS.ProcessEnv,
+  cwd: string,
 ): Promise<string[]> {
-  if (!config || !cloudToolServerNameSchema.safeParse(config.name).success)
-    return [];
+  if (!cloud && !browser) return [];
   const codexHome = env.CODEX_HOME || join(env.HOME || homedir(), ".codex");
   const existingNames = await readCodexMcpServerNames(
     resolve(cwd, codexHome, "config.toml"),
   );
-  let name = config.name;
-  for (let attempt = 1; existingNames.has(name); attempt++) {
-    const suffix = attempt === 1 ? "-subagent" : `-subagent-${attempt}`;
-    name = config.name.slice(0, 64 - suffix.length) + suffix;
-  }
-  const prefix = `mcp_servers.${name}`;
-  return [
-    "-c",
-    `${prefix}.command=${JSON.stringify(config.command)}`,
-    "-c",
-    `${prefix}.args=${JSON.stringify(config.args ?? [])}`,
-    "-c",
-    `${prefix}.env_vars=${JSON.stringify(MCP_RELAY_ENV_NAMES)}`,
-  ];
+  return [browser, cloud].flatMap((config) => {
+    if (!config || !cloudToolServerNameSchema.safeParse(config.name).success)
+      return [];
+    const base = config === browser ? "browser_bridge" : config.name;
+    let name = base;
+    for (let attempt = 1; existingNames.has(name); attempt++) {
+      const suffix = attempt === 1 ? "-subagent" : `-subagent-${attempt}`;
+      name = base.slice(0, 64 - suffix.length) + suffix;
+    }
+    existingNames.add(name);
+    const prefix = `mcp_servers.${name}`;
+    const envNames =
+      config === browser
+        ? Object.keys(config.env ?? {}).filter(
+            (name) => name !== "ELECTRON_RUN_AS_NODE",
+          )
+        : MCP_RELAY_ENV_NAMES;
+    return [
+      "-c",
+      `${prefix}.command=${JSON.stringify(config.command)}`,
+      "-c",
+      `${prefix}.args=${JSON.stringify(config.args ?? [])}`,
+      "-c",
+      `${prefix}.env_vars=${JSON.stringify(envNames)}`,
+      ...(config.env?.ELECTRON_RUN_AS_NODE
+        ? ["-c", `${prefix}.env.ELECTRON_RUN_AS_NODE="1"`]
+        : []),
+    ];
+  });
 }

@@ -1,3 +1,4 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { getClient } from "@/backend/api/client";
 import {
   type AgentSandboxOptions,
@@ -10,6 +11,7 @@ import {
 } from "@/backend/api/environments";
 import { ApiRequestError } from "@/backend/api/request";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
+import { getErrorMessage } from "@/utils/error";
 
 export async function resolveExternalWorkerComputer(
   computer: string,
@@ -59,8 +61,61 @@ export async function resolveExternalWorkerComputer(
   return resolveAgentSandboxConnectionId(scope.agentId, {
     ...cloudOptions,
     conversationId,
-    waitForClones: true,
   });
+}
+
+export const REMOTE_LAUNCH_OFFLINE_BACKOFFS_MS = [250, 1_000, 3_000] as const;
+
+export async function resolveRemoteLaunchWithRetry({
+  computer,
+  deviceId,
+  resolveNamed,
+  launchError,
+  signal,
+  delayMs,
+}: {
+  computer: string;
+  deviceId: string;
+  resolveNamed: () => ReturnType<typeof resolveExternalWorkerComputer>;
+  launchError: unknown;
+  signal?: AbortSignal;
+  delayMs?: number;
+}) {
+  const backoffs =
+    getErrorMessage(launchError) === "App-server socket closed"
+      ? REMOTE_LAUNCH_OFFLINE_BACKOFFS_MS
+      : [];
+  for (let attempt = 0; ; attempt++) {
+    signal?.throwIfAborted();
+    try {
+      if (!isCloudEnvironmentSelector(computer)) return await resolveNamed();
+      const environment = await getEnvironmentConnection(deviceId);
+      if (environment.status === "paused") throw launchError;
+      if (!isEnvironmentOnline(environment) || !environment.connectionId)
+        throw new ComputerResolutionError(
+          "computer_offline",
+          `Computer "${deviceId}" is offline`,
+        );
+      return { connectionId: environment.connectionId, environment };
+    } catch (error) {
+      signal?.throwIfAborted();
+      if (
+        !(
+          error instanceof ComputerResolutionError &&
+          error.code === "computer_offline"
+        )
+      )
+        throw launchError;
+      const backoff = backoffs[attempt];
+      if (backoff === undefined)
+        throw new ComputerResolutionError(
+          "computer_offline",
+          `${computer} disconnected during the launch: ${error.message}`,
+          error,
+        );
+      await delay(delayMs ?? backoff, undefined, { signal });
+    }
+  }
 }
 
 export async function resolveQualifiedComputer(

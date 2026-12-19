@@ -77,7 +77,7 @@ test.skipIf(process.platform !== "win32")(
     );
     writeFileSync(shim, `@echo off\r\n"${process.execPath}" "${launcher}"\r\n`);
     const controller = new AbortController();
-    const running = spawnManagedWorkloadProcess(shim, [], {
+    const running = await spawnManagedWorkloadProcess(shim, [], {
       cwd: dir,
       env: process.env,
       signal: controller.signal,

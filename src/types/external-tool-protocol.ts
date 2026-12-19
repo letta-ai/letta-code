@@ -9,6 +9,7 @@ export interface ExternalToolDefinitionPayload {
   timeout_ms?: number;
   auto_background?: boolean;
   foreground_yield_ms?: number;
+  parallel_safe?: boolean;
 }
 
 export interface RuntimeStartExternalToolsGroup {

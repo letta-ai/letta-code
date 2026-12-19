@@ -3,6 +3,7 @@ import type {
   AssistantMessage,
   AssistantMessageEvent,
 } from "@earendil-works/pi-ai";
+import { normalizeLocalProviderError } from "@/backend/dev/local-provider-errors";
 import {
   PiStreamAdapter,
   type PiStreamFunction,
@@ -78,6 +79,46 @@ async function collect(events: AsyncIterable<ProviderStreamEvent>) {
 }
 
 describe("PiStreamAdapter retry output boundary", () => {
+  test.each([
+    [
+      '429: {"message":"OpenRouter could not verify available credits for this request in time. Retry shortly.","code":429,"metadata":{"limit_source":"openrouter_admission_control","headers":{"Retry-After":"10"}}}',
+      10_000,
+    ],
+    [
+      '{"error":{"code":429,"metadata":{"headers":{"rEtRy-AfTeR":"90"}}}}',
+      60_000,
+    ],
+    ["429: Slow down", 1_000],
+    ['{"code":429,"message":"Slow down"}', 1_000],
+    ["Error code: 429", 1_000],
+  ])("schedules a retry for %s", async (message, delayMs) => {
+    const error = { ...errorMessage(), errorMessage: message };
+    const stream: PiStreamFunction = () =>
+      streamFromEvents([{ type: "error", reason: "error", error }], error);
+    for await (const event of new PiStreamAdapter({ stream }).stream(input())) {
+      expect(event).toMatchObject({
+        type: "letta-chunk",
+        chunk: { event_type: "retry", event_data: { delay_ms: delayMs } },
+      });
+      return;
+    }
+    throw new Error("Expected a retry event");
+  });
+
+  test("does not retry permanent failures wrapped in a 429", () => {
+    for (const message of [
+      '429: {"message":"Out of credits","code":429}',
+      '429: {"error":{"code":"insufficient_credits"}}',
+      '429: {"code":1302,"message":"Rate limit reached"}',
+      '429: {"error":{"type":"insufficient_quota","code":429}}',
+      '429: {"message":"Invalid API key","code":429}',
+    ]) {
+      expect(normalizeLocalProviderError(new Error(message)).retryable).toBe(
+        false,
+      );
+    }
+  });
+
   test("retries retryable transport errors before model output", async () => {
     let calls = 0;
     const stream: PiStreamFunction = () => {

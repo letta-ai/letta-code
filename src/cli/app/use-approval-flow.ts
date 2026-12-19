@@ -850,20 +850,7 @@ export function useApprovalFlow(ctx: ApprovalFlowContext) {
             );
 
             const allResults = [
-              ...autoHandledSnapshot.map((ar) => ({
-                type: "tool" as const,
-                tool_call_id: ar.toolCallId,
-                tool_return: ar.result.toolReturn,
-                status: ar.result.status,
-                stdout: ar.result.stdout,
-                stderr: ar.result.stderr,
-              })),
-              ...autoDeniedSnapshot.map((ad) => ({
-                type: "approval" as const,
-                tool_call_id: ad.approval.toolCallId,
-                approve: false,
-                reason: ad.reason,
-              })),
+              ...buildCompanionResults(autoHandledSnapshot, autoDeniedSnapshot),
               ...executedResults,
             ];
 

@@ -134,6 +134,23 @@ function setup(
   };
 }
 
+test("stopping a yielded call does not cancel a concurrent call to the same tool", async () => {
+  const bridge = setup(true);
+  const yielding = bridge.start();
+  const pending = bridge.start(undefined, 10_000);
+  const [first, second] = bridge.frames;
+  if (!first || !second) throw new Error("Expected two pending requests");
+  const receipt = await yielding;
+  const taskId = String(receipt.toolReturn).match(/task ID: (\S+)/)?.[1];
+  if (!taskId) throw new Error("Expected a background task");
+  expect((await task_stop({ task_id: taskId })).killed).toBe(true);
+  expect(bridge.frames[2]?.request_id).toBe(first.request_id);
+  expect(bridge.runtime.pendingExternalToolCalls.size).toBe(1);
+  bridge.respond(second.request_id, false);
+  expect((await pending).toolReturn).toBe("receipt-123");
+  expect(bridge.runtime.pendingExternalToolCalls.size).toBe(0);
+});
+
 for (const answer of ["cancelled", "result", "silent"] as const) {
   test(`TaskStop waits for controller ${answer}`, async () => {
     const f = setup(true, answer);
@@ -202,6 +219,15 @@ test("turn abort after backgrounding still waits for controller confirmation", a
   await Bun.sleep(0);
   expect(f.runtime.pendingExternalToolCalls.size).toBe(0);
   expect(f.notifications).toHaveLength(1);
+});
+
+test("registration rejects non-boolean parallel safety", () => {
+  const tool = { name: "lookup", description: "lookup", parameters: {} };
+  expect(
+    isRuntimeStartExternalToolsGroup({
+      tools: [{ ...tool, parallel_safe: "false" }],
+    }),
+  ).toBe(false);
 });
 
 test("registration and update validate cancellation capability", () => {

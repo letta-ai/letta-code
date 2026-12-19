@@ -13,6 +13,7 @@ import {
   __testOverrideLoadRoutes,
   __testOverrideSaveRoutes,
   addRoute,
+  getRouteForInboundMessage,
 } from "@/channels/routing";
 import type {
   ChannelAdapter,
@@ -134,6 +135,7 @@ describe("pending channel control requests", () => {
       kind: "ask_user_question",
       source: {
         channel: "slack",
+        senderId: "U123",
         accountId: "acct-slack",
         chatId: "C123",
         chatType: "channel",
@@ -165,6 +167,35 @@ describe("pending channel control requests", () => {
       ...overrides,
     };
   }
+
+  test("a missing account prevents /pause from disabling a route", async () => {
+    __testOverrideLoadChannelAccounts(() => []);
+    const registry = new ChannelRegistry();
+    const adapter = createAdapter([]);
+    registry.registerAdapter(adapter);
+    const msg = createInboundMessage("/pause");
+    addRoute("slack", {
+      ...createPendingControlRequestEvent().source,
+      enabled: true,
+      createdAt: new Date().toISOString(),
+    });
+    await adapter.onMessage?.(msg);
+    expect(getRouteForInboundMessage(msg, msg.accountId)?.enabled).toBe(true);
+  });
+
+  test("text replies cannot resolve a request without an initiating sender", async () => {
+    const registry = new ChannelRegistry();
+    const adapter = createAdapter([]);
+    registry.registerAdapter(adapter);
+    registry.setApprovalResponseHandler(async () => true);
+    const event = createPendingControlRequestEvent();
+    await registry.registerPendingControlRequest({
+      ...event,
+      source: { ...event.source, senderId: undefined },
+    });
+    await adapter.onMessage?.(createInboundMessage("2"));
+    expect(registry.hasPendingControlRequest(event.requestId)).toBe(true);
+  });
 
   test("text control replies from other senders never resolve the prompt", async () => {
     __testOverrideLoadChannelAccounts(() => []);
@@ -330,6 +361,7 @@ describe("pending channel control requests", () => {
       kind: "ask_user_question",
       source: {
         channel: "slack",
+        senderId: "U123",
         accountId: "acct-slack",
         chatId: "C123",
         chatType: "channel",

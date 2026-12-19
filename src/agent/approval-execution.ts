@@ -16,11 +16,14 @@ import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { normalizeCodeModeInput } from "@/tools/code-mode-input";
 import {
   executeTool,
-  isModToolParallelSafeForContext,
   prepareCurrentToolExecutionContext,
+  registeredToolParallelSafety,
   type ToolExecutionResult,
-  type ToolReturnContent,
 } from "@/tools/manager";
+import {
+  asSdkToolReturn,
+  type ToolReturnContent,
+} from "@/tools/tool-return-content";
 
 export const ABORT_GRACE_MS = 500;
 
@@ -67,7 +70,7 @@ export function buildCompanionResults(
     ...autoHandled.map((ar) => ({
       type: "tool" as const,
       tool_call_id: ar.toolCallId,
-      tool_return: ar.result.toolReturn,
+      tool_return: asSdkToolReturn(ar.result.toolReturn),
       status: ar.result.status,
       stdout: ar.result.stdout,
       stderr: ar.result.stderr,
@@ -112,8 +115,8 @@ const PARALLEL_SAFE_TOOLS = new Set([
 
 function isParallelSafe(toolName: string, toolContextId?: string): boolean {
   return (
-    PARALLEL_SAFE_TOOLS.has(toolName) ||
-    isModToolParallelSafeForContext(toolName, toolContextId)
+    registeredToolParallelSafety(toolName, toolContextId) ??
+    PARALLEL_SAFE_TOOLS.has(toolName)
   );
 }
 
@@ -212,7 +215,7 @@ async function executeSingleDecision(
       return {
         type: "tool",
         tool_call_id: decision.approval.toolCallId,
-        tool_return: decision.precomputedResult.toolReturn,
+        tool_return: asSdkToolReturn(decision.precomputedResult.toolReturn),
         status: decision.precomputedResult.status,
         stdout: decision.precomputedResult.stdout,
         stderr: decision.precomputedResult.stderr,
@@ -275,7 +278,7 @@ async function executeSingleDecision(
       return {
         type: "tool",
         tool_call_id: decision.approval.toolCallId,
-        tool_return: toolResult.toolReturn,
+        tool_return: asSdkToolReturn(toolResult.toolReturn),
         status: toolResult.status,
         stdout: toolResult.stdout,
         stderr: toolResult.stderr,

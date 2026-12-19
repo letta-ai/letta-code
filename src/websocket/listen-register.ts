@@ -1,11 +1,19 @@
 import { createHash } from "node:crypto";
 import { getDesktopAccessToken } from "@/auth/desktop-credentials";
+import {
+  type BlockedCommand,
+  parseBlockedCommands,
+  updateCommandPolicy,
+} from "@/permissions/org-command-policy";
 import { getSelfUpdateStatus } from "@/updater/auto-update";
 import { getMachineMetadata } from "@/utils/machine-metadata";
+import { isRecord } from "@/utils/type-guards";
 import { getVersion } from "@/version.ts";
+import { getClientAppVersion } from "./listener/identity";
 import { SUPPORTED_REMOTE_COMMANDS } from "./listener/listener-constants";
 
 export interface RegisterResult {
+  commandPolicy?: { blockedCommands: BlockedCommand[] };
   connectionId: string;
   wsUrl: string;
   supportsSplitStatusChannels: boolean;
@@ -42,11 +50,18 @@ type FetchImpl = typeof fetch;
 export class RegistrationError extends Error {
   readonly statusCode: number;
   readonly retryAfterMs?: number;
-  constructor(message: string, statusCode: number, retryAfterMs?: number) {
+  readonly errorCode?: "CLIENT_UPDATE_REQUIRED";
+  constructor(
+    message: string,
+    statusCode: number,
+    retryAfterMs?: number,
+    errorCode?: RegistrationError["errorCode"],
+  ) {
     super(message);
     this.name = "RegistrationError";
     this.statusCode = statusCode;
     this.retryAfterMs = retryAfterMs;
+    this.errorCode = errorCode;
   }
 }
 
@@ -79,18 +94,33 @@ function parseRetryAfterMs(value: string | null): number | undefined {
   return undefined;
 }
 
+const REGISTER_ATTEMPT_TIMEOUT_MS = 15_000;
+
 export async function registerWithCloud(
   opts: RegisterOptions,
   fetchImpl: FetchImpl = fetch,
+  attemptTimeoutMs = REGISTER_ATTEMPT_TIMEOUT_MS,
 ): Promise<RegisterResult> {
+  const clientAppVersion = getClientAppVersion();
   const registerUrl = `${opts.serverUrl}/v1/environments/register`;
 
+  const signal = AbortSignal.timeout(attemptTimeoutMs);
+  const timeoutError = () =>
+    new RegistrationError(
+      `Registration timed out after ${attemptTimeoutMs}ms`,
+      0,
+    );
+
   const response = await fetchImpl(registerUrl, {
+    signal,
     method: "POST",
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${getDesktopAccessToken() ?? opts.apiKey}`,
       "X-Letta-Source": "letta-code",
+      ...(clientAppVersion && {
+        "X-Letta-Client-App-Version": clientAppVersion,
+      }),
     },
     body: JSON.stringify({
       deviceId: opts.deviceId,
@@ -100,6 +130,7 @@ export async function registerWithCloud(
       connectionName: opts.connectionName,
       metadata: {
         lettaCodeVersion: getVersion(),
+        ...(clientAppVersion && { clientAppVersion }),
         os: process.platform,
         nodeVersion: process.version,
         machine: await getMachineMetadata(),
@@ -120,12 +151,14 @@ export async function registerWithCloud(
       },
     }),
   }).catch((fetchError: unknown) => {
+    if (signal.aborted) throw timeoutError();
     const msg =
       fetchError instanceof Error ? fetchError.message : String(fetchError);
     throw new RegistrationError(`Network error: ${msg}`, 0);
   });
 
   if (!response.ok) {
+    let errorCode: RegistrationError["errorCode"];
     let detail = `HTTP ${response.status}`;
     const retryAfterMs = parseRetryAfterMs(response.headers.get("Retry-After"));
     const text = await response.text().catch(() => "");
@@ -134,9 +167,16 @@ export async function registerWithCloud(
         const parsed = JSON.parse(text) as {
           error?: string;
           errorCode?: string;
+          code?: string;
           message?: string;
         };
-        if (parsed.message) {
+        const code = parsed.errorCode ?? parsed.code ?? parsed.error;
+        if (response.status === 403 && code === "CLIENT_UPDATE_REQUIRED") {
+          errorCode = code;
+          detail += `: ${code}`;
+          const message = parsed.message ?? parsed.error;
+          if (message && message !== code) detail += `: ${message}`;
+        } else if (parsed.message) {
           detail = parsed.message;
         } else if (parsed.error) {
           detail = `HTTP ${response.status}: ${parsed.error}`;
@@ -150,13 +190,19 @@ export async function registerWithCloud(
         detail += `: ${text.slice(0, 200)}`;
       }
     }
-    throw new RegistrationError(detail, response.status, retryAfterMs);
+    throw new RegistrationError(
+      detail,
+      response.status,
+      retryAfterMs,
+      errorCode,
+    );
   }
 
   let body: unknown;
   try {
     body = await response.json();
   } catch {
+    if (signal.aborted) throw timeoutError();
     throw new RegistrationError(
       "Server returned non-JSON response — is the server running?",
       response.status,
@@ -193,7 +239,22 @@ export async function registerWithCloud(
     });
   }
 
+  let commandPolicy: RegisterResult["commandPolicy"];
+  if (result.commandPolicy !== undefined) {
+    const entries =
+      isRecord(result.commandPolicy) &&
+      parseBlockedCommands(result.commandPolicy.blockedCommands);
+    if (!entries)
+      throw new RegistrationError(
+        "Invalid organization command policy",
+        response.status,
+      );
+    await updateCommandPolicy(entries);
+    commandPolicy = { blockedCommands: entries };
+  }
+
   return {
+    ...(commandPolicy && { commandPolicy }),
     connectionId: result.connectionId,
     wsUrl: result.wsUrl,
     supportsSplitStatusChannels: result.supportsSplitStatusChannels === true,
@@ -211,6 +272,7 @@ const REGISTER_JITTER_RATIO = 0.25;
 export interface RegisterRetryCallbacks {
   onRetry?: (attempt: number, delayMs: number, error: Error) => void;
   maxDurationMs?: number;
+  attemptTimeoutMs?: number;
   sleep?: (delayMs: number) => Promise<void>;
   fetchImpl?: FetchImpl;
   random?: () => number;
@@ -220,8 +282,10 @@ export async function registerWithCloudRetry(
   opts: RegisterOptions,
   callbacks?: RegisterRetryCallbacks,
 ): Promise<RegisterResult> {
-  const startTime = Date.now();
-  const maxDurationMs = callbacks?.maxDurationMs ?? REGISTER_MAX_DURATION_MS;
+  const deadline =
+    Date.now() + (callbacks?.maxDurationMs ?? REGISTER_MAX_DURATION_MS);
+  const attemptTimeoutMs =
+    callbacks?.attemptTimeoutMs ?? REGISTER_ATTEMPT_TIMEOUT_MS;
   const sleep =
     callbacks?.sleep ??
     ((delayMs: number) =>
@@ -230,11 +294,13 @@ export async function registerWithCloudRetry(
 
   for (;;) {
     try {
-      return await registerWithCloud(opts, callbacks?.fetchImpl);
+      return await registerWithCloud(
+        opts,
+        callbacks?.fetchImpl,
+        Math.min(attemptTimeoutMs, Math.max(0, deadline - Date.now())),
+      );
     } catch (error) {
-      const elapsed = Date.now() - startTime;
-
-      if (!isTransientRegistrationError(error) || elapsed >= maxDurationMs) {
+      if (!isTransientRegistrationError(error)) {
         throw error;
       }
 
@@ -256,12 +322,14 @@ export async function registerWithCloudRetry(
           ? Math.floor((callbacks?.random ?? Math.random)() * jitterWindow)
           : 0;
       const retryDelay = delay + jitter;
+      if (Date.now() + retryDelay >= deadline) throw error;
 
       if (error instanceof Error) {
         callbacks?.onRetry?.(attempt, retryDelay, error);
       }
 
       await sleep(retryDelay);
+      if (Date.now() >= deadline) throw error;
     }
   }
 }

@@ -17,8 +17,15 @@ import {
   backgroundTasks,
   scheduleBackgroundTaskCleanup,
 } from "@/tools/impl/process_manager";
-import { sendRemoteExternalCodingAgentMessage } from "@/tools/impl/remote-external-coding-agent";
-import type { SubagentMessageCommand } from "@/types/subagent-protocol";
+import {
+  launchRemoteExternalCodingAgent,
+  sendRemoteExternalCodingAgentMessage,
+} from "@/tools/impl/remote-external-coding-agent";
+import type {
+  LaunchSubagentCommand,
+  SubagentMessageCommand,
+  SubagentStopCommand,
+} from "@/types/subagent-protocol";
 import { createRuntime } from "@/websocket/listener/lifecycle";
 import { createConversationRuntime } from "@/websocket/listener/runtime";
 import {
@@ -26,6 +33,7 @@ import {
   handleSubagentMessageCommand,
   handleSubagentStopCommand,
 } from "./subagent-control";
+import { handleLaunchSubagentCommand } from "./subagents";
 
 const nativeId = "claude_11111111-1111-4111-8111-111111111111";
 const runtime = { agent_id: "agent-a", conversation_id: "conv-a" };
@@ -97,6 +105,68 @@ function evictedFixture() {
 }
 
 describe("remote external subagent control", () => {
+  test("caller cancellation reaches a pending repository launch before a native session exists", async () => {
+    const { parent } = fixture();
+    const caller = new AbortController();
+    const waiting = Promise.withResolvers<AbortSignal>();
+    const client = {
+      onMessage: () => () => {},
+      onDisconnect: () => () => {},
+      close: () => {},
+      launchSubagent: (command: LaunchSubagentCommand) =>
+        handleLaunchSubagentCommand(
+          command,
+          parent,
+          undefined,
+          async ({ signal }) => {
+            if (!signal) throw new Error("Missing launch signal");
+            waiting.resolve(signal);
+            return new Promise<never>((_, reject) => {
+              signal.addEventListener("abort", () => reject(signal.reason), {
+                once: true,
+              });
+            });
+          },
+        ),
+      stopSubagent: (command: SubagentStopCommand) =>
+        handleSubagentStopCommand(command, parent),
+    } as unknown as AppServerClient;
+    const launched = launchRemoteExternalCodingAgent(
+      {
+        type: "codex",
+        computer: "cloud",
+        parentScope: {
+          agentId: runtime.agent_id,
+          conversationId: runtime.conversation_id,
+        },
+        cloudOptions: {
+          githubRepositories: [{ owner: "example", repo: "project" }],
+        },
+        description: "Review the project",
+        prompt: "Review the project",
+        signal: caller.signal,
+      },
+      {
+        resolveComputer: async () => ({
+          connectionId: "conn-test",
+          environment: {
+            ...remoteEnvironment(),
+            metadata: { launch_subagent_notify_caller: true },
+          },
+        }),
+        connect: async () => client,
+        spawn: () => {
+          throw new Error("Unexpected follower");
+        },
+      },
+    );
+    const worker = await waiting.promise;
+    const reason = new Error("Handoff cancelled");
+    caller.abort(reason);
+    await expect(launched).rejects.toBe(reason);
+    expect(worker.aborted).toBe(true);
+  });
+
   test("rejects a subagent owned by another runtime", async () => {
     const { parent } = fixture();
     const response = await handleSubagentMessageCommand(

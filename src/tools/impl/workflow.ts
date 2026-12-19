@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getConversationId } from "@/agent/context";
 import { resolveModel } from "@/agent/model-catalog";
+import { ensureModelCatalogLoaded } from "@/agent/remote-model-catalog";
 import { getPrimaryAgentModelHandle } from "@/agent/subagents/subagent-model";
+import { INHERIT_PARENT_MODEL } from "@/backend/api/ephemeral-conversations";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { permissionMode } from "@/permissions/mode";
 import {
@@ -122,7 +124,9 @@ export async function createSdkSpawnerHandle(
     conversationId: args.parentScope?.conversationId ?? getConversationId(),
   });
   const orchestratorModel = () => Promise.resolve(parent.handle);
+  const backendMode = resolveBackendMode();
   let model: string | null;
+  await ensureModelCatalogLoaded();
   if (args.model) {
     model = resolveModel(args.model);
     if (!model) {
@@ -132,6 +136,9 @@ export async function createSdkSpawnerHandle(
     }
   } else {
     model = await orchestratorModel();
+    if (!model && parent.agent && backendMode === "api") {
+      model = INHERIT_PARENT_MODEL;
+    }
     if (!model) {
       throw new Error(
         "Could not resolve the invoking conversation's model; pass `model` explicitly.",
@@ -143,8 +150,7 @@ export async function createSdkSpawnerHandle(
     orchestratorModel,
     resolveModel,
   );
-  assertWorkflowModelAllowed(model, allowedModels, args.model);
-  const backendMode = resolveBackendMode();
+  if (args.model) assertWorkflowModelAllowed(model, allowedModels, args.model);
   const { contextWindowLimit, maxOutputTokens } = parent.modelLimits ?? {};
   const parentModelSettings =
     maxOutputTokens === undefined
@@ -169,6 +175,7 @@ export async function createSdkSpawnerHandle(
     spawner = createSdkSpawner(client, {
       parentAgentId,
       model,
+      modelIdentifier: args.model,
       resolveModel,
       ...(allowedModels ? { allowedModels } : {}),
       allowedTools: args.allowedTools,

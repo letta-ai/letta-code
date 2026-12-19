@@ -1,4 +1,6 @@
 import { expect, mock, spyOn, test } from "bun:test";
+import { Stream } from "@letta-ai/letta-client/core/streaming";
+import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import WebSocket from "ws";
 import { __testSetBackend } from "@/backend";
 import { FakeHeadlessBackend } from "@/backend/dev/fake-headless-backend";
@@ -10,18 +12,31 @@ import {
   subscribeListenerConnection,
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import { enqueueInboundUserMessage } from "./inbound-queue";
 import {
+  commitAdmittedInput,
   commitInputDisposition,
   ordinaryInputIdentity,
   reserveInputDisposition,
 } from "./input-disposition";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import { createRuntime } from "./lifecycle";
+import { prepareCommittedQueuedTurn } from "./queue";
 import { recoverRecordedTurns } from "./recover-recorded-turn";
+import { acquireRecoveryClaim } from "./recovery-ownership";
+import { createRestoredQueuePumpWake } from "./restored-queue-pump";
 import { setActiveRuntime } from "./runtime";
+import { drainJournalExecutors } from "./state/journal-executors";
+import { JournalInputLedger } from "./state/journal-input-ledger";
+import { bindTurnJournal } from "./state/journal-turn-store";
+import { ListenerStateStore } from "./state/listener-state-store";
+import {
+  defaultInterruptedTurnDirectory,
+  defaultTurnFinishedDirectory,
+} from "./state/turn-directories";
 import { handleIncomingMessage } from "./turn";
 import { createTurnFinishedStore } from "./turn-finished-replay";
-import type { StartListenerOptions } from "./types";
+import type { IncomingMessage, StartListenerOptions } from "./types";
 import { __listenerWarmupTestUtils } from "./warmup";
 
 class OpenSocket {
@@ -81,13 +96,14 @@ async function settleTurns(
   }
 }
 
-test("real recovered turns retire an ACKed predecessor before processing its independent successor", async () => {
+async function setupRecovery() {
   const directory = new TestDirectory();
   const originalHome = process.env.HOME;
   const agentId = "agent-production-recovery";
   const conversationId = "default";
   process.env.HOME = directory.path;
   await settingsManager.reset();
+  await settingsManager.initialize();
 
   const backend = new FakeHeadlessBackend(agentId, undefined, {
     storageDir: directory.createDir("backend"),
@@ -121,15 +137,54 @@ test("real recovered turns retire an ACKed predecessor before processing its ind
     writer: socket as never,
     options: connectionOptions(),
   });
+  markListenerConnectionInitialized(listener, "conn-owner");
+  setActiveRuntime(listener);
+
+  async function cleanup() {
+    listener.intentionallyClosed = true;
+    setActiveRuntime(null);
+    try {
+      await settleTurns(recoveredTurns);
+    } finally {
+      __listenerWarmupTestUtils.resetWarmupDepsForTests();
+      __testSetBackend(null);
+      await settingsManager.reset();
+      process.env.HOME = originalHome;
+      directory.cleanup();
+    }
+  }
+
+  return {
+    directory,
+    agentId,
+    conversationId,
+    listener,
+    socket,
+    streamSpy,
+    retrieveAgentSpy,
+    recoveryBackend,
+    processTurn,
+    cleanup,
+  };
+}
+
+test("real recovered turns retire an ACKed predecessor before processing its independent successor", async () => {
+  const {
+    directory,
+    agentId,
+    conversationId,
+    listener,
+    streamSpy,
+    retrieveAgentSpy,
+    recoveryBackend,
+    processTurn,
+    cleanup,
+  } = await setupRecovery();
   subscribeListenerConnection(listener, "conn-owner", {
     agent_id: agentId,
     conversation_id: conversationId,
   });
-  markListenerConnectionInitialized(listener, "conn-owner");
-  setActiveRuntime(listener);
-
   try {
-    await settingsManager.initialize();
     const runtime = getOrCreateScopedRuntime(listener, agentId, conversationId);
     runtime.skillSources = [];
     const predecessorIdentity = ordinaryInputIdentity("input-predecessor");
@@ -338,16 +393,339 @@ test("real recovered turns retire an ACKed predecessor before processing its ind
     expect(acquireClaim).toHaveBeenCalledTimes(2);
     expect(retrieveAgentSpy).toHaveBeenCalled();
   } finally {
-    listener.intentionallyClosed = true;
-    setActiveRuntime(null);
-    try {
-      await settleTurns(recoveredTurns);
-    } finally {
-      __listenerWarmupTestUtils.resetWarmupDepsForTests();
-      __testSetBackend(null);
-      await settingsManager.reset();
-      process.env.HOME = originalHome;
-      directory.cleanup();
-    }
+    await cleanup();
   }
 }, 15_000);
+
+test.each(["absent", "disconnected"] as const)(
+  "recorded recovery preserves the next tool result when the subscriber is %s",
+  async (subscriber) => {
+    const {
+      directory,
+      agentId,
+      conversationId,
+      listener,
+      socket,
+      streamSpy,
+      recoveryBackend,
+      processTurn,
+      cleanup,
+    } = await setupRecovery();
+    const path = directory.createFile("example.txt", "recovered contents");
+    try {
+      settingsManager.setToolsetPreference(agentId, "default");
+      const runtime = getOrCreateScopedRuntime(
+        listener,
+        agentId,
+        conversationId,
+      );
+      runtime.skillSources = [];
+      const store = createInterruptedTurnStore();
+      const pendingApproval = {
+        toolCallId: "call-first",
+        toolName: "Read",
+        toolArgs: "{}",
+      };
+      store.write({
+        agentId,
+        conversationId,
+        runId: "run-first",
+        toolCallIds: [pendingApproval.toolCallId],
+        results: [
+          {
+            tool_call_id: pendingApproval.toolCallId,
+            status: "success",
+            tool_return: "first result",
+          },
+        ],
+        requestOtid: "request-first",
+        workingDirectory: directory.path,
+      });
+      if (subscriber === "disconnected") {
+        subscribeListenerConnection(listener, "conn-owner", {
+          agent_id: agentId,
+          conversation_id: conversationId,
+        });
+        socket.send = (data) => {
+          if (JSON.parse(data).delta?.message_type === "client_tool_end") {
+            runtime.turnLifecycle.requestCancellation({ cause: "transport" });
+          }
+        };
+      }
+      streamSpy.mockResolvedValueOnce(
+        new Stream<LettaStreamingResponse>(async function* () {
+          yield {
+            message_type: "approval_request_message",
+            id: "message-read",
+            date: "2026-01-01T00:00:00Z",
+            run_id: "run-read",
+            tool_call: {
+              tool_call_id: "call-read",
+              name: "Read",
+              arguments: JSON.stringify({ file_path: path }),
+            },
+          };
+          yield {
+            message_type: "stop_reason",
+            stop_reason: "requires_approval",
+            run_id: "run-read",
+          };
+        }, new AbortController()),
+      );
+      const settlement = Promise.withResolvers<string>();
+      await recoverRecordedTurns(listener, {
+        store,
+        backend: recoveryBackend,
+        processTurn,
+        resume: async () => ({
+          pendingApproval,
+          pendingApprovals: [pendingApproval],
+          messageHistory: [],
+        }),
+        canRecover: async () => true,
+        acquireClaim: (owner, lost) =>
+          acquireRecoveryClaim(owner, lost, {
+            request: async (_, { action }) => {
+              if (action === "complete" || action === "release")
+                settlement.resolve(action);
+              return {
+                token: "token",
+                fence: 1,
+                expires_at: Date.now() + 15_000,
+                completed: true,
+              };
+            },
+          }),
+        setCwd: () => {},
+      });
+      const action = await settlement.promise;
+      if (subscriber === "disconnected") {
+        expect(action).toBe("release");
+        expect(
+          createTurnFinishedStore().read(agentId, conversationId),
+        ).toBeNull();
+        expect(store.read(agentId, conversationId)).toMatchObject({
+          recoveryClaimCompletion: { state: "running" },
+          results: [
+            {
+              tool_call_id: "call-read",
+              status: "success",
+              tool_return: expect.stringContaining("recovered contents"),
+            },
+          ],
+        });
+        return;
+      }
+      expect(action).toBe("complete");
+      expect(streamSpy.mock.calls[1]?.[1]).toMatchObject({
+        messages: [
+          {
+            type: "approval",
+            approvals: [
+              {
+                tool_call_id: "call-read",
+                status: "success",
+                tool_return: expect.stringContaining("recovered contents"),
+              },
+            ],
+          },
+        ],
+      });
+      expect(runtime.pendingInterruptedResults).toBeNull();
+    } finally {
+      await cleanup();
+    }
+  },
+  15_000,
+);
+
+test.each(["unstarted", "settled during setup"] as const)(
+  "restart without sync preserves %s work and wakes blocked journal input",
+  async (scenario) => {
+    const {
+      directory,
+      agentId,
+      conversationId,
+      listener,
+      streamSpy,
+      recoveryBackend,
+      processTurn,
+      cleanup,
+    } = await setupRecovery();
+    const state = await ListenerStateStore.open({
+      configRoot: directory.path,
+      serverUrl: "test",
+    });
+    const unbind = bindTurnJournal(
+      state,
+      defaultInterruptedTurnDirectory(),
+      defaultTurnFinishedDirectory(),
+    );
+    try {
+      settingsManager.setToolsetPreference(agentId, "default");
+      await JournalInputLedger.attach(
+        state,
+        listener.acceptedInputDispositionLedger,
+      );
+      const runtime = getOrCreateScopedRuntime(
+        listener,
+        agentId,
+        conversationId,
+      );
+      runtime.skillSources = [];
+      const store = createInterruptedTurnStore();
+      const path = directory.createFile("pending.txt", "new contents");
+      const pendingApprovals = ["saved", "unstarted", "started"].map(
+        (toolCallId) => ({
+          toolCallId,
+          toolName: "Read",
+          toolArgs: JSON.stringify({ file_path: path }),
+        }),
+      );
+      store.write({
+        agentId,
+        conversationId,
+        runId: "run-first",
+        workingDirectory: directory.path,
+        requestOtid: "request-first",
+        toolCallIds: pendingApprovals.map((a) => a.toolCallId),
+        unstartedToolCallIds: ["unstarted"],
+        results: [
+          {
+            type: "tool",
+            tool_call_id: "saved",
+            status: "success",
+            tool_return: "original contents",
+          },
+        ],
+      });
+      const identity = { domain: "input" as const, id: "later" };
+      const incoming: IncomingMessage = {
+        type: "message",
+        agentId,
+        conversationId,
+        noCoalesce: true,
+        processOwnedTurn: true,
+        durableInputIdentities: [identity],
+        messages: [
+          {
+            role: "user",
+            content: "next",
+            client_message_id: identity.id,
+            otid: identity.id,
+          },
+        ],
+      };
+      const admission = reserveInputDisposition(runtime, identity);
+      if (admission.kind !== "reserved")
+        throw new Error("Expected reservation");
+      expect(
+        await commitAdmittedInput(runtime, admission.reservation, "queued", {
+          incoming,
+        }),
+      ).toBe(true);
+      expect(enqueueInboundUserMessage(runtime, incoming)).toBe(true);
+      expect((await prepareCommittedQueuedTurn(runtime))()).toBeNull();
+      const order: string[] = [];
+      listener.scheduleRestoredQueuePumps = createRestoredQueuePumpWake(
+        listener,
+        connectionOptions(),
+        async (queued) => {
+          order.push(queued.messages[0]?.otid ?? "missing");
+        },
+      );
+      let checkpoint: ReturnType<typeof store.read> = null;
+      let replaced = false;
+      if (scenario === "settled during setup") {
+        listener.serviceCommandHandler = async () => {
+          const lineageId = store.read(agentId, conversationId)
+            ?.recoveryClaimCompletion?.lineageId;
+          if (lineageId && !replaced) {
+            store.mergeSettledRecoveryResult({
+              agentId,
+              conversationId,
+              lineageId,
+              result: {
+                type: "tool",
+                tool_call_id: "unstarted",
+                status: "success",
+                tool_return: "already settled",
+              },
+            });
+            replaced = true;
+          }
+          return { kind: "runtime_tools_published", transient: false };
+        };
+      }
+      const recover = () =>
+        recoverRecordedTurns(listener, {
+          store,
+          backend: recoveryBackend,
+          processTurn: (...args) => {
+            checkpoint = store.read(agentId, conversationId);
+            return processTurn(...args);
+          },
+          resume: async () => ({
+            pendingApproval: pendingApprovals[0] ?? null,
+            pendingApprovals,
+            messageHistory: [],
+          }),
+          canRecover: async () => true,
+          acquireClaim: (owner, lost) =>
+            acquireRecoveryClaim(owner, lost, {
+              request: async (_, { action }) => {
+                if (action !== "renew") order.push(action);
+                return {
+                  token: "token",
+                  fence: 1,
+                  expires_at: Date.now() + 15000,
+                  completed: true,
+                };
+              },
+            }),
+        });
+      await recover();
+      await drainJournalExecutors(listener);
+      if (scenario === "settled during setup") {
+        expect(order).toEqual(["acquire", "release"]);
+        expect(streamSpy).not.toHaveBeenCalled();
+        expect(runtime.turnLifecycle.kind).toBe("idle");
+        order.length = 0;
+        await recover();
+        await drainJournalExecutors(listener);
+      }
+      await runtime.messageQueue;
+      expect(order).toEqual(["acquire", "complete", "later"]);
+      const exact = {
+        tool_call_id: "unstarted",
+        status: "success",
+        tool_return:
+          scenario === "unstarted"
+            ? expect.stringContaining("new contents")
+            : "already settled",
+      };
+      expect(checkpoint).toMatchObject({
+        unstartedToolCallIds: [],
+        settledRecoveryEffects: [{ result: exact }],
+      });
+      expect(streamSpy.mock.calls[0]?.[1]).toMatchObject({
+        messages: [
+          {
+            type: "approval",
+            otid: "request-first",
+            approvals: [
+              { tool_call_id: "saved", tool_return: "original contents" },
+              exact,
+              { tool_call_id: "started", approve: false },
+            ],
+          },
+        ],
+      });
+      expect(runtime.queueRuntime.isEmpty).toBe(true);
+    } finally {
+      unbind();
+      await state.close();
+      await cleanup();
+    }
+  },
+);

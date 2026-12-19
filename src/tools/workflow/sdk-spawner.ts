@@ -1,4 +1,8 @@
-import { getModelProviderType } from "@/agent/available-models";
+import {
+  getCachedModelProviderType,
+  getModelProviderType,
+} from "@/agent/available-models";
+import { getModelUpdateArgs } from "@/agent/model";
 import { buildModelSettings } from "@/agent/modify";
 import { loadPreloadedSkills } from "@/agent/preloaded-skills";
 import { getBackend } from "@/backend";
@@ -23,6 +27,7 @@ import type {
 export interface SdkSpawnerConfig {
   parentAgentId: string;
   model: string;
+  modelIdentifier?: string;
   resolveModel?: (identifier: string) => string | null;
   allowedModels?: readonly string[];
   allowedTools?: string[];
@@ -67,8 +72,7 @@ async function retrieveWorkerConversation(
   return getBackend().retrieveConversation(id) as Promise<WorkerConversation>;
 }
 
-export const DEFAULT_SUBAGENT_TIMEOUT_MS = 10 * 60 * 1000;
-export const DEFAULT_MAX_SUBAGENT_TOOL_CALLS = 1000;
+const DEFAULT_MAX_SUBAGENT_TOOL_CALLS = 1000;
 export const STOP_DRAIN_MS = 5_000;
 export const MAX_IDENTICAL_TOOL_CALLS = 3;
 
@@ -140,7 +144,7 @@ function recordArgumentFragment(
   }
 }
 
-function createToolCallGuard(maxToolCalls: number): {
+function createToolCallGuard(): {
   onCall(
     id: string,
     name: string,
@@ -164,8 +168,8 @@ function createToolCallGuard(maxToolCalls: number): {
       if (name && name !== "?") call.name = name;
       call.lastInput = input;
       recordArgumentFragment(call, input, rawArguments);
-      if (first && calls.size > maxToolCalls) {
-        return `subagent exceeded ${maxToolCalls} tool calls`;
+      if (first && calls.size > DEFAULT_MAX_SUBAGENT_TOOL_CALLS) {
+        return `subagent exceeded ${DEFAULT_MAX_SUBAGENT_TOOL_CALLS} tool calls`;
       }
       return null;
     },
@@ -261,7 +265,6 @@ async function drainTurn(
   usage: RunningUsage,
   step: StepState,
   stop: (reason: string) => void,
-  maxToolCalls: number,
   onUsage: SubagentSpawnHooks["onUsage"],
   onStarted: SubagentSpawnHooks["onStarted"],
   model: string,
@@ -274,7 +277,7 @@ async function drainTurn(
   let error: string | undefined;
   let structuredOutput: unknown;
   let startedNotified = false;
-  const guard = createToolCallGuard(maxToolCalls);
+  const guard = createToolCallGuard();
   for await (const message of query) {
     const id = query.conversationId ?? message.conversationId;
     if (!startedNotified && id) {
@@ -333,21 +336,96 @@ async function drainTurn(
   };
 }
 
-async function buildWorkerModelSettings(
+async function buildWorkerModelOptions(
   options: AgentCallOptions,
   model: string,
   config: SdkSpawnerConfig,
 ): Promise<Record<string, unknown>> {
-  const inherited =
-    model === (config.parentModel ?? config.model)
-      ? config.parentModelSettings
-      : undefined;
-  if (!options.effort) return inherited ?? {};
+  const sameModel = model === (config.parentModel ?? config.model);
+  const preset =
+    sameModel || options.conversationId
+      ? undefined
+      : (getModelUpdateArgs(options.model ?? config.modelIdentifier) ??
+        getModelUpdateArgs(model));
+  if (preset) {
+    const updateArgs = { ...preset };
+    if (options.effort) {
+      updateArgs.reasoning_effort = options.effort;
+      updateArgs.enable_reasoner = options.effort !== "none";
+      if (typeof updateArgs.thinking_budget === "number") {
+        if (options.effort === "none") updateArgs.thinking_budget = 0;
+        else delete updateArgs.thinking_budget;
+      }
+    }
+    const resolveProvider =
+      !config.localModelCatalog &&
+      updateArgs.provider_type === undefined &&
+      !model.startsWith("openai/");
+    if (resolveProvider) {
+      updateArgs.provider_type = getCachedModelProviderType(model);
+    }
+    let modelSettings = buildModelSettings(
+      model,
+      updateArgs,
+      config.localModelCatalog,
+    );
+    if (resolveProvider && modelSettings.provider_type === "openai") {
+      const providerType = await getModelProviderType(model).catch(
+        () => undefined,
+      );
+      if (providerType) {
+        modelSettings = buildModelSettings(model, {
+          ...updateArgs,
+          provider_type: providerType,
+        });
+      }
+    }
+    if (
+      config.localModelCatalog &&
+      typeof preset.max_output_tokens === "number"
+    ) {
+      modelSettings = {
+        ...modelSettings,
+        max_tokens: preset.max_output_tokens,
+      };
+    }
+    return {
+      modelSettings,
+      ...(typeof preset.context_window === "number"
+        ? { contextWindowLimit: preset.context_window }
+        : {}),
+    };
+  }
 
-  if (config.localModelCatalog) {
+  const inherited = sameModel ? config.parentModelSettings : undefined;
+  const modelSettings = options.effort
+    ? await applyWorkerEffort(
+        model,
+        options.effort,
+        inherited,
+        config.localModelCatalog,
+      )
+    : inherited;
+  return {
+    ...(modelSettings && Object.keys(modelSettings).length > 0
+      ? { modelSettings }
+      : {}),
+    ...(sameModel && config.parentContextWindowLimit !== undefined
+      ? { contextWindowLimit: config.parentContextWindowLimit }
+      : {}),
+  };
+}
+
+async function applyWorkerEffort(
+  model: string,
+  effort: string,
+  inherited: Record<string, unknown> | undefined,
+  localModelCatalog = false,
+): Promise<Record<string, unknown>> {
+  if (localModelCatalog) {
     const settings: Record<string, unknown> = {
       ...inherited,
-      reasoning_effort: options.effort,
+      reasoning_effort: effort,
     };
     delete settings.effort;
     if (isRecord(settings.reasoning)) {
@@ -369,10 +447,10 @@ async function buildWorkerModelSettings(
     ...inherited,
     ...buildModelSettings(model, {
       provider_type: providerType,
-      reasoning_effort: options.effort,
-      enable_reasoner: options.effort === "none" ? undefined : true,
+      reasoning_effort: effort,
+      enable_reasoner: effort === "none" ? undefined : true,
       max_reasoning_tokens:
-        options.effort !== "none" && isRecord(inherited?.thinking)
+        effort !== "none" && isRecord(inherited?.thinking)
           ? inherited.thinking.budget_tokens
           : undefined,
     }),
@@ -384,7 +462,6 @@ function buildQueryOptions(
   model: string,
   config: SdkSpawnerConfig,
   callIndex: number,
-  modelSettings: Record<string, unknown>,
 ): Record<string, unknown> {
   const system = [
     SUBAGENT_PREAMBLE,
@@ -450,11 +527,6 @@ function buildQueryOptions(
     skillSources: [],
     ...(config.cwd ? { cwd: config.cwd } : {}),
     disableMemoryGuard: true,
-    ...(Object.keys(modelSettings).length > 0 ? { modelSettings } : {}),
-    ...(model === (config.parentModel ?? config.model) &&
-    config.parentContextWindowLimit !== undefined
-      ? { contextWindowLimit: config.parentContextWindowLimit }
-      : {}),
   };
 }
 
@@ -563,11 +635,7 @@ export function createSdkSpawner(
         error: `Unknown skill(s): ${missingSkills.join(", ")}.`,
       };
     }
-    const modelSettings = await buildWorkerModelSettings(
-      options,
-      model,
-      config,
-    );
+    const modelOptions = await buildWorkerModelOptions(options, model, config);
     const budgetSignal = hooks?.budgetSignal;
     if (signal.aborted || budgetSignal?.aborted) {
       return {
@@ -593,13 +661,8 @@ export function createSdkSpawner(
       query = client.query({
         prompt: loadedSkills ? `${loadedSkills}\n\n${prompt}` : prompt,
         options: {
-          ...buildQueryOptions(
-            options,
-            model,
-            config,
-            request.callIndex,
-            modelSettings,
-          ),
+          ...buildQueryOptions(options, model, config, request.callIndex),
+          ...modelOptions,
           ...(resumeId ? { conversationId: resumeId } : {}),
         },
       });
@@ -664,11 +727,6 @@ export function createSdkSpawner(
     budgetSignal?.addEventListener("abort", budgetAbort, { once: true });
     const abort = () => stop("Workflow subagent interrupted");
     signal.addEventListener("abort", abort, { once: true });
-    const timeoutMs = options.timeoutMs ?? DEFAULT_SUBAGENT_TIMEOUT_MS;
-    const timeout = setTimeout(
-      () => stop(`Workflow subagent timed out after ${timeoutMs}ms`),
-      timeoutMs,
-    );
 
     try {
       const turn = await Promise.race([
@@ -677,7 +735,6 @@ export function createSdkSpawner(
           usage,
           step,
           stop,
-          options.maxToolCalls ?? DEFAULT_MAX_SUBAGENT_TOOL_CALLS,
           (totalTokens, costUsd) => {
             if (!finished) hooks?.onUsage?.(totalTokens, costUsd);
           },
@@ -782,7 +839,6 @@ export function createSdkSpawner(
       return outcome;
     } finally {
       finished = true;
-      clearTimeout(timeout);
       clearTimeout(drainTimer);
       signal.removeEventListener("abort", abort);
       budgetSignal?.removeEventListener("abort", budgetAbort);

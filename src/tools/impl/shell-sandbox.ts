@@ -1,3 +1,12 @@
+import { mkdir } from "node:fs/promises";
+import { applyCommandShims } from "@/permissions/command-shims";
+import {
+  getBlockedCommands,
+  getCommandPolicyConfigDir,
+  getCommandPolicyDirectoryRoots,
+  getCommandPolicyReadonlyRoots,
+  isCommandPolicyProtectionActive,
+} from "@/permissions/org-command-policy";
 import { buildSandboxProfileSpec } from "@/permissions/sandbox-profiles";
 import { resolveWorkspaceSandbox } from "@/permissions/workspace-sandbox";
 import { getRuntimeContext, getRuntimeSessionSource } from "@/runtime-context";
@@ -6,7 +15,13 @@ import {
   isShellPidIsolationEnabled,
   type SandboxAvailability,
 } from "@/sandbox/availability";
-import { SANDBOX_ENV_VAR, type SandboxBackend } from "@/sandbox/spec";
+import { resolveDeniedExecutables } from "@/sandbox/executable-paths";
+import {
+  canonicalizeRoot,
+  SANDBOX_ENV_VAR,
+  type SandboxBackend,
+  type SandboxSpec,
+} from "@/sandbox/spec";
 import { wrapLauncher } from "@/sandbox/wrap";
 
 interface ApplyShellSandboxOptions {
@@ -20,16 +35,73 @@ export interface ShellSandboxResult {
   backend: SandboxBackend | null;
 }
 
+async function applyCommandPolicyReadonlyRoots(
+  spec: SandboxSpec,
+  env: NodeJS.ProcessEnv,
+  backend: SandboxBackend | null,
+): Promise<void> {
+  const readonlyRoots = getCommandPolicyReadonlyRoots(env).map((root) =>
+    canonicalizeRoot(root),
+  );
+  const configDir = canonicalizeRoot(getCommandPolicyConfigDir(env));
+  spec.filesystem.readonlyRoots = [
+    ...new Set([...spec.filesystem.readonlyRoots, ...readonlyRoots]),
+  ];
+  spec.filesystem.noUnlinkLiterals = [
+    ...new Set([...(spec.filesystem.noUnlinkLiterals ?? []), configDir]),
+  ];
+  if (backend === "bwrap") {
+    const directoryRoots = getCommandPolicyDirectoryRoots(env).map((root) =>
+      canonicalizeRoot(root),
+    );
+    await Promise.all(
+      directoryRoots.map((root) =>
+        mkdir(root, { recursive: true, mode: 0o700 }).catch(() => {}),
+      ),
+    );
+  }
+}
+
 export async function applyShellSandbox(
   launcher: string[],
   cwd: string,
   env: NodeJS.ProcessEnv,
   options: ApplyShellSandboxOptions = {},
 ): Promise<ShellSandboxResult> {
+  const entries = getBlockedCommands();
+  const protectPolicy = isCommandPolicyProtectionActive();
+  const names = entries
+    .filter((e) => !e.command.includes(" "))
+    .map((e) => e.command);
+  if (entries.length) env = { ...env };
+  const shimDir = await applyCommandShims(env, entries);
+  if (
+    shimDir &&
+    launcher.at(-2) === "-lc" &&
+    /(?:^|\/)(?:bash|zsh)$/.test(launcher.at(-3) ?? "")
+  ) {
+    const escaped = shimDir.replaceAll("'", "'\\''");
+    launcher = [
+      ...launcher.slice(0, -1),
+      `export PATH='${escaped}':"$PATH"\n${launcher.at(-1)}`,
+    ];
+  }
   const unchanged: ShellSandboxResult = { launcher, env, backend: null };
   const requestedWorkspaceSandbox = getRuntimeContext()?.workspaceSandbox;
+  const isolatePid =
+    !options.skipProcessIsolation &&
+    getRuntimeSessionSource() === "headless" &&
+    isShellPidIsolationEnabled(env);
+  if (!requestedWorkspaceSandbox && !isolatePid && !protectPolicy)
+    return unchanged;
+  const available = options.availability ?? (await detectSandboxBackend());
+  if (!requestedWorkspaceSandbox && !available.backend) return unchanged;
+
+  const deny =
+    names.length && shimDir && available.backend
+      ? await resolveDeniedExecutables(names, env, cwd, shimDir)
+      : {};
   if (requestedWorkspaceSandbox) {
-    const available = options.availability ?? (await detectSandboxBackend());
     const workspaceSandbox = resolveWorkspaceSandbox(
       requestedWorkspaceSandbox,
       {
@@ -42,7 +114,9 @@ export async function applyShellSandbox(
       isolationRoot: workspaceSandbox.isolationRoot,
       env,
     });
-    const wrapped = wrapLauncher(launcher, spec, available, {
+    if (protectPolicy)
+      await applyCommandPolicyReadonlyRoots(spec, env, available.backend);
+    const wrapped = wrapLauncher(launcher, { ...spec, ...deny }, available, {
       context: "workspace sandbox",
       chdir: cwd.trim() || undefined,
     });
@@ -56,25 +130,18 @@ export async function applyShellSandbox(
     };
   }
 
-  if (
-    options.skipProcessIsolation ||
-    getRuntimeSessionSource() !== "headless" ||
-    !isShellPidIsolationEnabled(env)
-  ) {
-    return unchanged;
-  }
-
-  const available = options.availability ?? (await detectSandboxBackend());
-  if (!available.backend) {
-    return unchanged;
-  }
-
   const spec = buildSandboxProfileSpec({
     profile: "process-only",
     enforcement: "best-effort",
   });
-  const wrapped = wrapLauncher(launcher, spec, available, {
-    context: "headless shell PID isolation",
+  spec.process.isolatePid = isolatePid;
+  if (protectPolicy)
+    await applyCommandPolicyReadonlyRoots(spec, env, available.backend);
+  const wrapped = wrapLauncher(launcher, { ...spec, ...deny }, available, {
+    context:
+      isolatePid && !protectPolicy
+        ? "headless shell PID isolation"
+        : "organization command policy",
     chdir: cwd.trim() || undefined,
   });
   if (!wrapped || wrapped.length === 0) {

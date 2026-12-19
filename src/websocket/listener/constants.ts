@@ -1,3 +1,5 @@
+import { getClientAppVersion } from "./identity";
+
 export const CLOUD_ENVIRONMENT_NOT_FOUND_CLOSE_REASON = "Environment not found";
 
 export const MAX_RETRY_DURATION_MS = 5 * 60 * 1000;
@@ -14,9 +16,15 @@ export function getListenerSocketOptions(apiKey: string): {
   headers: Record<string, string>;
   handshakeTimeout: number;
 } {
+  const clientAppVersion = getClientAppVersion();
   const configured = Number(process.env.LETTA_LISTENER_HANDSHAKE_TIMEOUT_MS);
   return {
-    headers: { Authorization: `Bearer ${apiKey}` },
+    headers: {
+      Authorization: `Bearer ${apiKey}`,
+      ...(clientAppVersion && {
+        "X-Letta-Client-App-Version": clientAppVersion,
+      }),
+    },
     handshakeTimeout:
       Number.isFinite(configured) && configured > 0
         ? configured

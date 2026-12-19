@@ -11,7 +11,6 @@ import {
 } from "@/cli/helpers/paste-registry";
 
 declare global {
-  // eslint-disable-next-line no-var
   var __lettaForwardDeleteTimestamp: number | undefined;
 }
 
@@ -216,7 +215,10 @@ export function PasteAwareTextInput({
         lastPasteDetectedAtRef.current = Date.now();
 
         const payload = typeof input === "string" ? input : "";
-        const translated = translatePasteForImages(payload);
+        const translated = translatePasteForImages(
+          payload,
+          onPasteErrorRef.current,
+        );
 
         const insertTranslated = (text: string) => {
           const at = Math.max(
@@ -433,7 +435,6 @@ export function PasteAwareTextInput({
         const debugHex = [...sequence]
           .map((c) => `0x${c.charCodeAt(0).toString(16).padStart(2, "0")}`)
           .join(" ");
-        // eslint-disable-next-line no-console
         console.error(
           `[debug:raw-input] len=${sequence.length} hex: ${debugHex}`,
         );
@@ -548,7 +549,10 @@ export function PasteAwareTextInput({
         lcs++;
       const inserted = b.slice(lcp, b.length - lcs);
 
-      const translated = translatePasteForImages(inserted);
+      const translated = translatePasteForImages(
+        inserted,
+        onPasteErrorRef.current,
+      );
       const translatedLines = countLines(translated);
       const translatedChars = translated.length;
 

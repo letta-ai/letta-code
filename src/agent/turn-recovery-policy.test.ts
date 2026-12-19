@@ -7,6 +7,9 @@ import {
   isApprovalPendingError,
   isConversationBusyError,
   isNonRetryableProviderErrorDetail,
+  isProviderStreamTimeoutDetail,
+  isProviderTimeoutDetail,
+  isProviderTimeoutError,
   rebuildInputWithFreshDenials,
   refreshInputOtidsForNewRequest,
   shouldRetryPostStreamRunError,
@@ -137,21 +140,89 @@ describe("provider detail retry helpers", () => {
       false,
     );
   });
+
+  test("detects mid-stream idle timeout details alongside initial stream timeouts", () => {
+    for (const detail of [
+      "Google Vertex API error: Gemini stream sent no events for 180s",
+      "Cortex stream sent no events for 60s",
+      "Provider stream sent no output within 120s",
+      "Stream timed out waiting for provider response",
+    ]) {
+      expect(isProviderStreamTimeoutDetail(detail)).toBe(true);
+      expect(shouldRetryRunMetadataError("error", detail)).toBe(true);
+    }
+
+    expect(
+      isProviderStreamTimeoutDetail("Google Vertex API error: server error"),
+    ).toBe(false);
+    expect(
+      isProviderStreamTimeoutDetail("stream sent no events formatting error"),
+    ).toBe(false);
+  });
+
+  test("treats structured llm_timeout and generic timeout text as provider timeouts", () => {
+    const generic = "The model request timed out. Please retry.";
+    expect(isProviderTimeoutDetail(generic)).toBe(true);
+    expect(
+      isProviderTimeoutDetail(
+        "Google Vertex API error: Gemini stream sent no events for 180s",
+      ),
+    ).toBe(true);
+    expect(
+      isProviderTimeoutDetail("Google Vertex API error: server error"),
+    ).toBe(false);
+
+    expect(isProviderTimeoutError({ error_type: "llm_timeout" })).toBe(true);
+    expect(
+      isProviderTimeoutError({ error_type: "llm_error", message: generic }),
+    ).toBe(true);
+    expect(
+      isProviderTimeoutError({
+        error_type: "llm_error",
+        detail: "server error",
+      }),
+    ).toBe(false);
+    expect(isProviderTimeoutError(null)).toBe(false);
+  });
 });
 
 describe("getRetryDelayMs", () => {
-  test("uses Retry-After delay when provided for transient retries", () => {
-    const detail =
-      "521 <!DOCTYPE html><html><head><title>api.letta.com | 521: Web server is down</title></head><body>Cloudflare Ray ID: 9d431b5f6f656c08</body></html>";
+  const cloudflare521 =
+    "521 <!DOCTYPE html><html><head><title>api.letta.com | 521: Web server is down</title></head><body>Cloudflare Ray ID: 9d431b5f6f656c08</body></html>";
 
+  test("backs off Cloudflare 52x retries instead of obeying Retry-After", () => {
     expect(
-      getRetryDelayMs({
-        category: "transient_provider",
-        attempt: 3,
-        detail,
-        retryAfterMs: 7000,
+      [1, 2, 3].map((attempt) =>
+        getRetryDelayMs({
+          category: "transient_provider",
+          attempt,
+          detail: cloudflare521,
+          retryAfterMs: 60_000,
+        }),
+      ),
+    ).toEqual([5000, 10000, 20000]);
+  });
+
+  test("keeps Retry-After for rate limits and other transient errors", () => {
+    for (const detail of [
+      "Error code: 429 - rate limit exceeded",
+      JSON.stringify({
+        cloudflare_error: true,
+        error_code: 1015,
+        error_category: "rate_limit",
+        retryable: true,
       }),
-    ).toBe(7000);
+      "Connection error",
+    ]) {
+      expect(
+        getRetryDelayMs({
+          category: "transient_provider",
+          attempt: 3,
+          detail,
+          retryAfterMs: 7000,
+        }),
+      ).toBe(7000);
+    }
   });
 });
 

@@ -20,7 +20,7 @@ imports. The local adapter owns grammY long polling.
 
 ## Adapters are orchestration entrypoints
 
-Only a channel's `plugin.ts` and test harness may import its `adapter.ts`
+Only a channel's `plugin.ts`, test harness, and tests may import its `adapter.ts`
 (enforced by `scripts/check-module-ownership.js`). Import helpers from the
 module that defines them, and add new pure logic in its own module rather than
 growing the adapter.
@@ -29,7 +29,7 @@ growing the adapter.
 
 Never post raw internal errors to a channel: stop reasons ("Unexpected stop
 reason: error"), backend CONFLICT/approval JSON, or terminal-only formatting
-such as OSC8 hyperlinks from `src/cli/helpers/errorFormatter.ts`. Route
+such as OSC8 hyperlinks from `src/cli/helpers/error-formatter.ts`. Route
 user-visible failure text through `formatChannelLifecycleErrorMessage` in
 `lifecycle-error.ts` and normalize new raw payload shapes there, not in one
 adapter.

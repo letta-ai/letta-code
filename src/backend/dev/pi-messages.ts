@@ -1,4 +1,9 @@
-import type { Message, Tool } from "@earendil-works/pi-ai";
+import type {
+  Message,
+  Tool,
+  ToolResultMessage,
+  UserMessage,
+} from "@earendil-works/pi-ai";
 import type { LocalMessage } from "@/backend/local/local-message";
 import { removeOrphanLocalToolResults } from "@/backend/local/local-message-projection";
 import type { ClientTool } from "@/tools/manager";
@@ -50,13 +55,28 @@ function dropEmptyTextBlocks<T extends { type: string; text?: unknown }>(
   return content.filter((block) => !isEmptyTextBlock(block));
 }
 
+function toPiInputParts(
+  content: LocalToolResultContent,
+): ToolResultMessage["content"] {
+  return dropEmptyTextBlocks(content).map((part) => {
+    if (part.type === "audio" || part.type === "video") {
+      const label = part.type === "audio" ? "Audio" : "Video";
+      return {
+        type: "text",
+        text: `[${label} omitted: local backend provider does not yet support native ${part.type}]`,
+      };
+    }
+    return part;
+  });
+}
+
 function normalizeUserContent(
   content: LocalUserContent,
-): LocalUserContent | undefined {
+): UserMessage["content"] | undefined {
   if (typeof content === "string") {
     return content.trim().length > 0 ? content : undefined;
   }
-  const normalized = dropEmptyTextBlocks(content);
+  const normalized = toPiInputParts(content);
   return normalized.length > 0 ? normalized : undefined;
 }
 
@@ -69,8 +89,8 @@ function normalizeAssistantContent(
 
 function normalizeToolResultContent(
   content: LocalToolResultContent,
-): LocalToolResultContent {
-  const normalized = dropEmptyTextBlocks(content);
+): ToolResultMessage["content"] {
+  const normalized = toPiInputParts(content);
   return normalized.length > 0
     ? normalized
     : [{ type: "text", text: EMPTY_TOOL_RESULT_PLACEHOLDER }];

@@ -12,13 +12,12 @@ import {
   getRuntimeContext,
 } from "@/runtime-context";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
+import { electronRunAsNodeEnv } from "@/utils/letta-cli-launcher";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
-import {
-  discoverCloudToolsConfig,
-  nativeCloudToolsConfig,
-} from "./cloud-tools-config";
+import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
 import type { CursorWorkerEvent, CursorWorkerStart } from "./cursor-worker";
+import { withCommandPolicyNotice } from "./external-command-policy";
 import {
   type ExternalToolCallListener,
   type ExternalWorkerListeners,
@@ -159,13 +158,14 @@ export async function runCursorTurn(
     const abort = () => lifetime.abort();
     options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();
-    const running = spawnManagedWorkloadProcess(
+    const running = await spawnManagedWorkloadProcess(
       process.execPath,
       [resolveCursorWorkerPath()],
       {
         cwd: options.cwd,
         env: {
           ...workerEnv,
+          ...electronRunAsNodeEnv(process.execPath),
           AGENT_ID: options.parentAgentId,
           LETTA_AGENT_ID: options.parentAgentId,
           LETTA_PARENT_AGENT_ID: options.parentAgentId,
@@ -292,8 +292,8 @@ export async function runCursorTurn(
       cloudSkillRepositories: options.cloudSkillRepositories,
       model: options.model,
       reasoningEffort: options.reasoningEffort,
-      mcpServers: nativeCloudToolsConfig(await discoverCloudToolsConfig(env)),
-      reminder: options.mcpReminder,
+      mcpServers: nativeMcpServers(await discoverMcpServers(env), "cursor"),
+      reminder: withCommandPolicyNotice(options.mcpReminder),
       prompt: options.resumeSessionId
         ? options.prompt
         : withExternalWorkerSessionId(options.prompt, id),
@@ -417,10 +417,14 @@ export async function listCursorModels(
     );
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
-  const running = spawnManagedWorkloadProcess(
+  const running = await spawnManagedWorkloadProcess(
     process.execPath,
     [resolveCursorWorkerPath()],
-    { cwd, env, signal: controller.signal },
+    {
+      cwd,
+      env: { ...env, ...electronRunAsNodeEnv(process.execPath) },
+      signal: controller.signal,
+    },
   );
   let event: CursorWorkerEvent | undefined;
   let stderr = "";

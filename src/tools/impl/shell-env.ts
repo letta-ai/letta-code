@@ -1,14 +1,4 @@
-import { createHash, randomUUID } from "node:crypto";
-import { constants } from "node:fs";
-import {
-  access,
-  mkdir,
-  readFile,
-  rename,
-  rm,
-  stat,
-  writeFile,
-} from "node:fs/promises";
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
@@ -31,6 +21,7 @@ import { resolveDetachedSubagentEnvAgentId } from "@/agent/subagents/ephemeral-s
 import { peekSessionAccessToken } from "@/auth/org-credentials-session";
 import { getServerUrl } from "@/backend/api/server-url";
 import { isLocalBackendMemfsDisabledForProcess } from "@/backend/local/paths";
+import { applyCommandShims } from "@/permissions/command-shims";
 import {
   getCurrentWorkingDirectory,
   getRuntimeActingUserId,
@@ -40,11 +31,13 @@ import {
 import { getRuntimeExecutionEnv } from "@/runtime-execution-settings";
 import { settingsManager } from "@/settings-manager";
 import {
+  electronRunAsNodeEnv,
   LETTA_BIN_ARGS_ENV,
   type LettaInvocation,
   resolveLettaInvocation,
 } from "@/utils/letta-cli-launcher";
-import { singleFlight, waitWithSignal } from "@/utils/single-flight";
+import { ensureShim } from "@/utils/publish-shim";
+import { waitWithSignal } from "@/utils/single-flight";
 import { LISTENER_CONNECTION_ENV } from "@/utils/subagent-launch-marker";
 import { applyMemoryGitIdentityEnv } from "./memory-git-identity";
 import { getRipgrepBinDir } from "./ripgrep-manager.js";
@@ -77,83 +70,39 @@ export function getLettaShimDir(): string {
   return path.join(tmpdir(), SHELL_SHIM_DIR_NAME);
 }
 
-const pendingShims = new Map<string, Promise<string>>();
-let installedShim: { file: string; stamp: string } | undefined;
-
-async function shimStamp(file: string): Promise<string> {
-  if (process.platform !== "win32") await access(file, constants.X_OK);
-  const info = await stat(file, { bigint: true });
-  return [
-    info.dev,
-    info.ino,
-    info.mode,
-    info.mtimeNs,
-    info.ctimeNs,
-    info.size,
-  ].join(":");
-}
-
-async function publishShim(
-  shimDir: string,
-  file: string,
-  content: string,
-  signal: AbortSignal,
-): Promise<string> {
-  const stamp = await shimStamp(file).catch(() => "");
-  if (installedShim?.file === file && installedShim.stamp === stamp)
-    return shimDir;
-  if (
-    stamp &&
-    (await readFile(file, { encoding: "utf8", signal }).catch(() => null)) ===
-      content
-  ) {
-    installedShim = { file, stamp };
-    return shimDir;
-  }
-  await mkdir(shimDir, { recursive: true });
-  const temporary = `${file}.${randomUUID()}.tmp`;
-  try {
-    await writeFile(temporary, content, { flag: "wx", mode: 0o755, signal });
-    const newStamp = await shimStamp(temporary);
-    signal.throwIfAborted();
-    await rename(temporary, file);
-    installedShim = { file, stamp: newStamp };
-    return shimDir;
-  } finally {
-    await rm(temporary, { force: true });
-  }
-}
-
 export async function ensureLettaShimDir(
   invocation: LettaInvocation,
-  electronExecPath: string | undefined = process.versions.electron
-    ? process.execPath
-    : undefined,
+  electronExecPath?: string,
+  platform: NodeJS.Platform = process.platform,
 ): Promise<string | null> {
   if (!invocation.command) return null;
 
-  const win = process.platform === "win32";
+  const win = platform === "win32";
+  const { ELECTRON_RUN_AS_NODE } = electronRunAsNodeEnv(
+    invocation.command,
+    electronExecPath,
+    platform,
+  );
   let content: string;
   if (win) {
     const quote = (arg: string) => `"${arg.replaceAll('"', '""')}"`;
-    content = `@echo off\r\n${quote(invocation.command)} ${invocation.args.map(quote).join(" ")} %*\r\n`;
+    const electronEnv = ELECTRON_RUN_AS_NODE
+      ? 'setlocal\r\nset "ELECTRON_RUN_AS_NODE=1"\r\n'
+      : "";
+    content = `@echo off\r\n${electronEnv}${quote(invocation.command)} ${invocation.args.map(quote).join(" ")} %*\r\n`;
   } else {
     const command = [invocation.command, ...invocation.args]
       .map(shellEscape)
       .join(" ");
-    const electronEnv =
-      invocation.command === electronExecPath
-        ? "export ELECTRON_RUN_AS_NODE=1\n"
-        : "";
+    const electronEnv = ELECTRON_RUN_AS_NODE
+      ? "export ELECTRON_RUN_AS_NODE=1\n"
+      : "";
     content = `#!/bin/sh\n${electronEnv}exec ${command} "$@"\n`;
   }
   const digest = createHash("sha256").update(content).digest("hex");
   const shimDir = path.join(getLettaShimDir(), digest);
   const file = path.join(shimDir, win ? "letta.cmd" : "letta");
-  return singleFlight(pendingShims, file, () => {
-    const signal = AbortSignal.timeout(5000);
-    return waitWithSignal(publishShim(shimDir, file, content, signal), signal);
-  });
+  return ensureShim(shimDir, file, content);
 }
 
 const LETTA_CLOUD_MEMFS_GIT_BASE_URL = "https://api.letta.com";
@@ -521,5 +470,6 @@ export async function getShellEnv(
   }
   applyHostedMemfsGitHeaderEnv(env);
 
+  await applyCommandShims(env);
   return env;
 }

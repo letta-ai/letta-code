@@ -1,5 +1,6 @@
 import type { SubagentResult } from "@/agent/subagents";
 import { permissionMode } from "@/permissions/mode";
+import { matchCommandInput } from "@/permissions/org-command-policy";
 import { getRuntimeContext } from "@/runtime-context";
 import {
   createSecretStreamScrubber,
@@ -13,6 +14,10 @@ import {
   openAntigravitySession,
   withAntigravityAcp,
 } from "./antigravity-acp";
+import {
+  antigravityTurnError,
+  snapshotAntigravityTurn,
+} from "./antigravity-turn-outcome";
 import { traceAntigravityLaunch } from "./external-llm-trace-launch";
 import type { ExternalTraceContext } from "./external-llm-trace-session";
 import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
@@ -165,6 +170,7 @@ export async function runAntigravityTurn(
         env,
       ),
     };
+    const authMethod = env.GEMINI_API_KEY ? "gemini-api-key" : "oauth-personal";
     return await withAntigravityAcp(workspace, launchEnv, async (client) => {
       const { setup, liveSteering, canClose } = await openAntigravitySession(
         client,
@@ -231,9 +237,9 @@ export async function runAntigravityTurn(
         const mode = antigravityConfig(setup, "mode");
         if (
           !unrestricted &&
-          Array.isArray(mode?.options) &&
-          mode.options.some(
-            (entry) => isRecord(entry) && entry.value === "accept-edits",
+          mode &&
+          flattenAntigravityOptions(mode?.options).some(
+            (entry) => entry.value === "accept-edits",
           )
         ) {
           await client.request("session/set_config_option", {
@@ -244,32 +250,51 @@ export async function runAntigravityTurn(
         }
         if (options.model) {
           const model = antigravityConfig(setup, "model");
+          const offeredConfigModels = flattenAntigravityOptions(model?.options)
+            .map((entry) => entry.value)
+            .filter(
+              (value): value is string =>
+                typeof value === "string" && value.length > 0,
+            );
           const legacyModels = isRecord(setup.models)
             ? setup.models.availableModels
             : undefined;
+          const offeredLegacyModels = Array.isArray(legacyModels)
+            ? legacyModels
+                .filter(isRecord)
+                .map((entry) => entry.modelId)
+                .filter(
+                  (value): value is string =>
+                    typeof value === "string" && value.length > 0,
+                )
+            : [];
           const useLegacy =
             !model ||
-            (Array.isArray(legacyModels) &&
-              legacyModels.some(
-                (entry) => isRecord(entry) && entry.modelId === options.model,
-              ) &&
-              !(
-                Array.isArray(model.options) &&
-                model.options.some(
-                  (entry) => isRecord(entry) && entry.value === options.model,
-                )
-              ));
-          if (useLegacy) {
-            await client.request("session/set_model", {
-              sessionId: id,
-              modelId: options.model,
-            });
-          } else {
-            await client.request("session/set_config_option", {
-              sessionId: id,
-              configId: model.id,
-              value: options.model,
-            });
+            (offeredLegacyModels.includes(options.model) &&
+              !offeredConfigModels.includes(options.model));
+          try {
+            if (useLegacy) {
+              await client.request("session/set_model", {
+                sessionId: id,
+                modelId: options.model,
+              });
+            } else {
+              await client.request("session/set_config_option", {
+                sessionId: id,
+                configId: model.id,
+                value: options.model,
+              });
+            }
+          } catch (error) {
+            if (!(error instanceof AntigravityRpcError)) throw error;
+            const available =
+              offeredConfigModels.length > 0
+                ? offeredConfigModels
+                : offeredLegacyModels;
+            throw new AntigravityRpcError(
+              `Antigravity rejected model "${options.model}" (auth: ${authMethod}; available models: ${available.length > 0 ? available.join(", ") : "none"}): ${error.message}`,
+              error.code,
+            );
           }
         }
         if (options.reasoningEffort !== undefined) {
@@ -304,12 +329,27 @@ export async function runAntigravityTurn(
           const choices = Array.isArray(params.options)
             ? params.options.filter(isRecord)
             : [];
-          const kind = unrestricted ? "allow_once" : "reject_once";
+          const call = isRecord(params.toolCall) ? params.toolCall : {};
+          const input = isRecord(call.rawInput)
+            ? call.rawInput
+            : isRecord(call.input)
+              ? call.input
+              : {};
+          const blocked = [
+            input.command,
+            input.cmd,
+            input.CommandLine,
+            call.command,
+            call.cmd,
+            call.rawInput,
+            call.title,
+          ].some((value) => matchCommandInput(value));
+          const kind = unrestricted && !blocked ? "allow_once" : "reject_once";
           const choice = choices.find(
             (entry) =>
               entry.kind === kind && typeof entry.optionId === "string",
           );
-          denied ||= !unrestricted || !choice;
+          denied ||= kind === "reject_once" || !choice;
           return choice
             ? { outcome: "selected", optionId: choice.optionId }
             : { outcome: "cancelled" };
@@ -338,6 +378,8 @@ export async function runAntigravityTurn(
           let steering:
             | Promise<Record<string, unknown> | undefined>
             | undefined;
+          const snapshot = await snapshotAntigravityTurn(launchEnv, id);
+          signal?.throwIfAborted();
           const turn = prompt(next);
           state.steer = (value) => {
             if (!supportsSteering || steering || state.queue.length)
@@ -378,6 +420,13 @@ export async function runAntigravityTurn(
           )
             throw new Error("Antigravity turn cancelled");
           report = progress.finish();
+          const turnError = await antigravityTurnError(
+            snapshot,
+            steered?.stopReason ?? result.stopReason,
+            report,
+          );
+          signal?.throwIfAborted();
+          if (turnError) throw new Error(turnError);
           if (!report.trim() && denied)
             throw new Error("Antigravity tool permission denied");
           const queued = state.queue.shift();

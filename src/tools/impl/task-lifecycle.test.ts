@@ -1,5 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
-import { clearAllSubagents } from "@/agent/subagent-state";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import {
+  clearAllSubagents,
+  getSubagentById,
+  updateSubagent,
+} from "@/agent/subagent-state";
+import * as manager from "@/agent/subagents/manager";
 import type { QueuedMessage } from "@/utils/message-queue-bridge";
 import {
   __resetClaudeSessionsForTests,
@@ -14,7 +19,8 @@ import {
   trackedFixture,
 } from "./claude-stream-session.test-helpers";
 import { backgroundTasks } from "./process_manager";
-import { spawnBackgroundSubagentTask } from "./task";
+import { agent, handoff } from "./subagent-tools";
+import { launchSubagent, spawnBackgroundSubagentTask } from "./task";
 
 afterEach(() => {
   teardownOpenFixtures();
@@ -163,4 +169,79 @@ test("a rejected terminal write still delivers the completed task", async () => 
   expect(queued.map(({ text }) => text)).toEqual([
     expect.stringContaining("<status>completed</status>"),
   ]);
+});
+
+test("Agent and Handoff share launch slots through startup and release them at completion", async () => {
+  const previous = process.env.LETTA_MAX_CONCURRENT_SUBAGENTS;
+  process.env.LETTA_MAX_CONCURRENT_SUBAGENTS = "1";
+  const done = Promise.withResolvers<void>();
+  const spawn = spyOn(manager, "spawnSubagent").mockImplementation(
+    async (_type, _prompt, _model, id) => {
+      const child = { agentId: "agent-child", conversationId: "conv-child" };
+      updateSubagent(id, child);
+      await done.promise;
+      return { ...child, success: true, report: "done" };
+    },
+  );
+  const args = {
+    parentScope: { agentId: "agent-parent", conversationId: "default" },
+    description: "Search",
+    prompt: "Search",
+    agent_id: "agent-child",
+    fork_context: false,
+  };
+  const { description: title, prompt: task, ...shared } = args;
+  const toolArgs = { ...shared, title, task };
+  const launch = (agentId = "agent-parent") =>
+    launchSubagent({
+      ...args,
+      parentScope: { ...args.parentScope, agentId },
+      notifyCaller: true,
+    });
+  const blocked = {
+    status: "error",
+    content: expect.stringContaining(
+      "Concurrent subagent limit reached (1/1 active)",
+    ),
+  };
+  try {
+    await expect(
+      launchSubagent({
+        ...args,
+        signal: AbortSignal.abort(new Error("cancelled before spawn")),
+      }),
+    ).rejects.toThrow("cancelled before spawn");
+    const [first, concurrent] = await Promise.all([
+      launch(),
+      handoff({ ...toolArgs, harness: "letta" }),
+    ]);
+    expect(concurrent).toMatchObject(blocked);
+    if (!first.success) throw new Error(first.error);
+    const task = backgroundTasks.get(first.task_id);
+    if (!task?.subagentId) throw new Error("Missing child");
+    expect(getSubagentById(task.subagentId)?.status).toBe("pending");
+    expect(await agent(toolArgs)).toMatchObject(blocked);
+    updateSubagent(task.subagentId, { status: "running" });
+    expect(await handoff({ ...toolArgs, harness: "letta" })).toMatchObject(
+      blocked,
+    );
+    expect((await launch("agent-other")).success).toBe(true);
+    process.env.LETTA_MAX_CONCURRENT_SUBAGENTS = "0";
+    expect((await launch()).success).toBe(true);
+    process.env.LETTA_MAX_CONCURRENT_SUBAGENTS = "1";
+    done.resolve();
+    await Promise.all(
+      [...backgroundTasks.values()].map((task) => task.completion),
+    );
+    expect((await launch()).success).toBe(true);
+  } finally {
+    done.resolve();
+    await Promise.all(
+      [...backgroundTasks.values()].map((task) => task.completion),
+    );
+    spawn.mockRestore();
+    if (previous === undefined)
+      delete process.env.LETTA_MAX_CONCURRENT_SUBAGENTS;
+    else process.env.LETTA_MAX_CONCURRENT_SUBAGENTS = previous;
+  }
 });

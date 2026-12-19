@@ -23,21 +23,26 @@ function trimMatchingQuotes(value: string): string {
   return trimmed;
 }
 
-function normalizeExecutableToken(token: string): string {
+export function normalizeExecutableToken(token: string): string {
   const normalized = trimMatchingQuotes(token).replace(/\\/g, "/");
   const parts = normalized.split("/").filter(Boolean);
   const executable = parts[parts.length - 1] ?? normalized;
   return executable.toLowerCase();
 }
 
-function tokenizeShell(input: string): string[] {
+export function tokenizeShell(
+  input: string,
+  preserveWindowsPaths = false,
+): string[] {
   const tokens: string[] = [];
   let current = "";
   let quote: "single" | "double" | null = null;
   let escaping = false;
+  let quoted = false;
 
   const flush = () => {
-    if (current.length > 0) {
+    if (current.length > 0 || quoted) {
+      quoted = false;
       tokens.push(current);
       current = "";
     }
@@ -56,6 +61,14 @@ function tokenizeShell(input: string): string[] {
     }
 
     if (ch === "\\" && quote !== "single") {
+      if (
+        preserveWindowsPaths &&
+        ((quote === "double" && input[i + 1] !== '"') ||
+          /^(?:[a-z]:|\\|\$env:|%|\.{1,2}\\)/i.test(current + ch))
+      ) {
+        current += ch;
+        continue;
+      }
       escaping = true;
       continue;
     }
@@ -79,11 +92,13 @@ function tokenizeShell(input: string): string[] {
     }
 
     if (ch === "'") {
+      quoted = true;
       quote = "single";
       continue;
     }
 
     if (ch === '"') {
+      quoted = true;
       quote = "double";
       continue;
     }
@@ -327,4 +342,84 @@ function normalizeGitCommandPrefix(command: string): string {
   }
 
   return normalizedTokens.join(" ");
+}
+
+export function executableName(word: string): string {
+  return normalizeExecutableToken(word).replace(/\.(exe|com)$/, "");
+}
+
+export function innerScript(name: string, args: string[]): string | undefined {
+  if (name === "eval") {
+    const rest = args[0] === "--" ? args.slice(1) : args;
+    return rest.length ? rest.join(" ") : undefined;
+  }
+  if (/^(bash|sh|zsh|dash|ksh)$/.test(name)) {
+    const flag = args.findIndex((arg) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg));
+    if (flag >= 0) return args[flag + 1];
+  }
+  if (/^(pwsh|powershell|cmd)$/.test(name)) {
+    const flag = args.findIndex((arg) => /^(?:-c(?:ommand)?|\/c)$/i.test(arg));
+    if (flag >= 0) return args.slice(flag + 1).join(" ");
+  }
+  return undefined;
+}
+
+export function unwrapCommandWords(words: string[]): string[] {
+  let current = words;
+  let index = 0;
+  let splitDepth = 0;
+  while (index < current.length) {
+    const word = current[index] ?? "";
+    if (
+      /^(?:\w+=|(?:if|then|elif|else|while|until|do|!|time|\{)$)/.test(word)
+    ) {
+      index++;
+      continue;
+    }
+    const name = executableName(word);
+    if (!/^(sudo|env|command|exec|nohup|nice|timeout)$/.test(name)) break;
+    index++;
+    let splitArg: string | undefined;
+    while (current[index]?.startsWith("-")) {
+      const option = current[index++] ?? "";
+      if (option === "--") break;
+      if (name === "env") {
+        if (option === "--split-string" || /^-[a-zA-Z]*S$/.test(option)) {
+          splitArg = current[index++];
+          break;
+        }
+        if (option.startsWith("--split-string=")) {
+          splitArg = option.slice("--split-string=".length);
+          break;
+        }
+        const shortSplit = /^-[a-zA-Z]*S(.+)$/.exec(option);
+        if (shortSplit) {
+          splitArg = shortSplit[1];
+          break;
+        }
+      }
+      if (
+        (name === "sudo" &&
+          /^(-[ugChpRTDrt]|--user|--group|--host|--chdir|--chroot)$/.test(
+            option,
+          )) ||
+        (name === "env" &&
+          /^(-[uCPa]|--unset|--chdir|--argv0)$/.test(option)) ||
+        (name === "exec" && /^-[cl]*a$/.test(option)) ||
+        (name === "nice" && /^(-n|--adjustment)$/.test(option)) ||
+        (name === "timeout" && /^(-[ks]|--kill-after|--signal)$/.test(option))
+      )
+        index++;
+    }
+    if (splitArg !== undefined && splitDepth < 16) {
+      current = [...tokenizeShell(splitArg, true), ...current.slice(index)];
+      index = 0;
+      splitDepth++;
+      continue;
+    }
+    if (name === "timeout" && index < current.length) {
+      index++;
+    }
+  }
+  return current.slice(index);
 }

@@ -29,13 +29,12 @@ export function buildBwrapArgs(
     args.push("--die-with-parent");
   }
 
-  const isProcessOnly =
+  const preserveHostDev =
     spec.filesystem.defaultWrite === "allow" &&
     spec.filesystem.baseWritableRoots.length === 0 &&
     spec.filesystem.deniedRoots.length === 0 &&
-    spec.filesystem.readonlyRoots.length === 0 &&
     spec.filesystem.writableRoots.length === 0;
-  if (isProcessOnly) {
+  if (preserveHostDev) {
     args.push("--dev-bind", "/", "/");
   } else {
     args.push(
@@ -49,6 +48,12 @@ export function buildBwrapArgs(
 
   for (const root of spec.filesystem.baseWritableRoots) {
     args.push("--bind-try", root, root);
+  }
+
+  if (spec.filesystem.defaultWrite === "allow") {
+    for (const root of spec.filesystem.noUnlinkLiterals ?? []) {
+      args.push("--bind-try", root, root);
+    }
   }
 
   const maskedRoots: string[] = [];
@@ -70,6 +75,13 @@ export function buildBwrapArgs(
         args.push("--bind-try", rule.root, rule.root);
         break;
     }
+  }
+
+  const mounted = new Set<string>();
+  for (const { target, blocker } of spec.deniedExecutablePaths ?? []) {
+    if (mounted.has(target)) continue;
+    args.push("--ro-bind", blocker, target);
+    mounted.add(target);
   }
 
   for (const root of maskedRoots) {

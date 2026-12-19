@@ -19,10 +19,10 @@ AppCoordinator
   render/use them.
 
 Key files:
-- `src/extensions/extension-adapter.ts` , types, `hasExtensionSources`, `createExtensionAdapter`
-- `src/extensions/extension-engine.ts` , engine, loads extensions, maintains registry
-- `src/extensions/conversation-handle.ts` , scoped conversation handle (`fork`, `getHistory`, `sendMessageStream`)
-- `src/extensions/disabled-extension-adapter.ts` , null-object adapter when extensions disabled
+- `src/mods/mod-adapter.ts` , types, `hasModSources`, `createModAdapter`
+- `src/mods/mod-engine.ts` , engine, loads mods, maintains registry
+- `src/mods/conversation-handle.ts` , scoped conversation handle (`fork`, `getHistory`, `sendMessageStream`)
+- `src/mods/disabled-mod-adapter.ts` , null-object adapter when mods are disabled
 
 ## Kill Switch
 

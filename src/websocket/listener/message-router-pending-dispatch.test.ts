@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import WebSocket from "ws";
+import { getBlockedCommands } from "@/permissions/org-command-policy";
+import { registerWithCloud } from "@/websocket/listen-register";
 import {
   markListenerConnectionInitialized,
   openListenerConnection,
@@ -128,6 +133,56 @@ function contentOf(incoming: IncomingMessage): string[] {
 
 afterEach(() => {
   setActiveRuntime(null);
+});
+
+test("registration and live updates replace the policy only on a valid list", async () => {
+  const previous = process.env.LETTA_CONFIG_DIR;
+  const dir = await mkdtemp(join(tmpdir(), "listener-policy-"));
+  process.env.LETTA_CONFIG_DIR = dir;
+  try {
+    const { handleMessage } = setUpRouter({
+      processIncomingMessage: async () => {},
+      processQueuedTurn: async () => {},
+    });
+    const register = (commandPolicy?: unknown) =>
+      registerWithCloud(
+        {
+          serverUrl: "https://example.test",
+          apiKey: "test",
+          deviceId: "device-test",
+          connectionName: "listener-test",
+        },
+        (async () =>
+          Response.json({
+            connectionId: "conn-test",
+            wsUrl: "wss://example.test/ws",
+            commandPolicy,
+          })) as unknown as typeof fetch,
+      );
+    await register({
+      blockedCommands: [{ command: " Git   PUSH ", description: null }],
+    });
+    await register();
+    expect(getBlockedCommands()).toEqual([
+      { command: "git push", description: null },
+    ]);
+    const update = (blocked_commands: unknown) =>
+      handleMessage(
+        Buffer.from(
+          JSON.stringify({ type: "command_policy_update", blocked_commands }),
+        ),
+      );
+    const replacement = [{ command: "gcloud", description: null }];
+    await update(replacement);
+    await update([{ command: "../unsafe", description: null }]);
+    expect(getBlockedCommands()).toEqual(replacement);
+    await update([]);
+    expect(getBlockedCommands()).toEqual([]);
+  } finally {
+    if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = previous;
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 describe("inputs that arrive while a queued turn is pending", () => {

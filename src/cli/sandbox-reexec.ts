@@ -32,6 +32,7 @@ import {
   parseDreamOptions,
 } from "@/cli/subcommands/dream-args";
 import { NON_DREAM_SUBCOMMANDS } from "@/cli/subcommands/names";
+import { resolveHeadlessMemfsPolicy } from "@/headless-memfs-policy";
 import {
   expandMemoryPath,
   expandMemoryRootsWithWorktrees,
@@ -49,7 +50,10 @@ import {
 import type { SandboxBackend, SandboxSpec } from "@/sandbox/spec";
 import { wrapLauncher } from "@/sandbox/wrap";
 import { settingsManager } from "@/settings-manager";
-import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
+import {
+  electronRunAsNodeEnv,
+  resolveLettaCliLauncher,
+} from "@/utils/letta-cli-launcher";
 import { getLocalBackendStorageDir } from "@/utils/local-backend-paths";
 import {
   hasGlobalConfigDirOverride,
@@ -285,6 +289,19 @@ export async function planHeadlessSandboxReexec(
     homeDir,
     env,
   });
+  if (
+    activeProfile === "read-only" &&
+    rawCliArgs[0] !== "dream" &&
+    resolveHeadlessMemfsPolicy(
+      values,
+      env.LETTA_CODE_AGENT_ROLE === "subagent",
+      backendMode === "local",
+    ).createsLocalMemory
+  ) {
+    throw new Error(
+      "Local --new-agent requires writable memory. With --sandbox read-only, use --agent <id>, add --no-memfs, or replace --new-agent with --ephemeral.",
+    );
+  }
   const localBackendStorageDir = getLocalBackendStorageDir(homeDir, env);
   const trimmedAgentId = specifiedAgentId?.trim();
   const memoryRoots = expandMemoryRootsWithWorktrees(
@@ -368,10 +385,12 @@ export async function planHeadlessSandboxReexec(
   const [command, ...args] = wrapped;
   const childEnv: NodeJS.ProcessEnv = {
     ...env,
+    ...electronRunAsNodeEnv(baseLauncher.command),
     ...buildSandboxChildEnv({
       backend: availability.backend,
       scratchDir,
       existingScratchpad: rawScratchpad,
+      readonlyMemory: activeProfile === "read-only",
       readonlyConfig:
         activeProfile === "memory-write" || activeProfile === "read-only",
     }),

@@ -309,12 +309,10 @@ import type { ToolsetName } from "./toolset-types";
 
 type ToolArgs = Record<string, unknown>;
 
-import type {
-  ImageContent,
-  TextContent,
-} from "@letta-ai/letta-client/resources/agents/messages";
+import { isAudioOrVideoContent } from "@/utils/audio-media";
+import type { ToolReturnContent, ToolReturnPart } from "./tool-return-content";
 
-export type ToolReturnContent = string | Array<TextContent | ImageContent>;
+export type { ToolReturnContent };
 
 export type ToolExecutionResult = {
   toolReturn: ToolReturnContent;
@@ -815,15 +813,13 @@ export async function prepareToolExecutionContextForModel(
   );
 }
 
-export function isModToolParallelSafeForContext(
-  toolName: string,
-  contextId?: string,
-): boolean {
+export function registeredToolParallelSafety(name: string, contextId?: string) {
   const context = contextId ? getExecutionContextById(contextId) : undefined;
-  return isModToolParallelSafe(
-    toolName,
-    context?.modTools ?? getAvailableModToolsRegistry(),
-  );
+  const mods = context?.modTools ?? getAvailableModToolsRegistry();
+  if (mods.has(name)) return isModToolParallelSafe(name, mods);
+  const tools = context?.externalTools ?? getExternalToolsRegistry();
+  const external = tools.get(name);
+  return external && external.parallelSafe === true;
 }
 
 async function checkModPermissionForContext(options: {
@@ -1166,11 +1162,13 @@ function isStringArray(value: unknown): value is string[] {
   );
 }
 
-function isMultimodalContent(
-  arr: unknown[],
-): arr is Array<TextContent | ImageContent> {
+function isMultimodalContent(arr: unknown[]): arr is ToolReturnPart[] {
   return arr.every(
-    (item) => isRecord(item) && (item.type === "text" || item.type === "image"),
+    (item) =>
+      isRecord(item) &&
+      (item.type === "text" ||
+        item.type === "image" ||
+        isAudioOrVideoContent(item)),
   );
 }
 
@@ -2094,14 +2092,14 @@ async function executeToolInner(
           errorType: "tool_error",
         },
       );
-      const finalToolReturn = appendHookFeedbackToToolReturn(
-        flattenedResponse,
-        hookFeedback,
-      );
-
+      const launchReceipt = recordResult?.launchReceipt === true;
       return {
-        toolReturn: finalToolReturn,
+        toolReturn: appendHookFeedbackToToolReturn(
+          flattenedResponse,
+          hookFeedback,
+        ),
         status: toolStatus,
+        ...(launchReceipt && !hookFeedback.length && { launchReceipt }),
         ...(stdout && { stdout }),
         ...(stderr && { stderr }),
       };

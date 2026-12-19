@@ -22,6 +22,7 @@ import { createEphemeralConversation } from "@/backend/api/ephemeral-conversatio
 import { apiRequest } from "@/backend/api/request";
 import { waitForAcceptedSuperRun } from "@/headless-super-run-wait";
 import { settingsManager } from "@/settings-manager";
+import { createCloudFixture } from "@/test-utils/cloud-fixture-retry";
 import {
   createAuthenticatedCliTestEnv,
   createIsolatedCliTestEnv,
@@ -339,29 +340,29 @@ describe("Startup Flow - Integration", () => {
             });
           });
           ({ connectionId } = await resolveEnvironmentConnectionId(name));
-          const parent = await apiRequest<{ id: string }>(
-            "POST",
-            "/v1/agents/",
-            {
+          const parent = await createCloudFixture(() =>
+            apiRequest<{ id: string }>("POST", "/v1/agents/", {
               name,
               model: "openai/gpt-5.6-luna",
               system: "Test parent agent.",
               memory_blocks: [],
               include_base_tools: false,
               hidden: true,
-            },
+            }),
           );
           parentId = parent.id;
         }
         const workerSystem =
           "You are a worker helping with a history resume test.";
-        const conversation = await createEphemeralConversation({
-          model: "openai/gpt-5.6-luna",
-          system: workerSystem,
-          ...(parentId ? { parent_agent_id: parentId } : {}),
-          is_subagent: true,
-          name,
-        });
+        const conversation = await createCloudFixture(() =>
+          createEphemeralConversation({
+            model: "openai/gpt-5.6-luna",
+            system: workerSystem,
+            ...(parentId ? { parent_agent_id: parentId } : {}),
+            is_subagent: true,
+            name,
+          }),
+        );
         conversationId = conversation.id;
         const runTurn = (prompt: string, connection?: string) =>
           runCliJson(
@@ -505,9 +506,18 @@ describe("Startup Flow - Integration", () => {
             listener.once("exit", () => resolve()),
           );
         }
-        if (conversationId)
-          await apiRequest("DELETE", `/v1/conversations/${conversationId}`);
-        if (parentId) await apiRequest("DELETE", `/v1/agents/${parentId}`);
+        if (conversationId) {
+          const id = conversationId;
+          await createCloudFixture(() =>
+            apiRequest("DELETE", `/v1/conversations/${id}`),
+          );
+        }
+        if (parentId) {
+          const id = parentId;
+          await createCloudFixture(() =>
+            apiRequest("DELETE", `/v1/agents/${id}`),
+          );
+        }
         await rm(homeDir, { recursive: true, force: true });
       }
     },

@@ -4,6 +4,7 @@ import { request as httpsRequest } from "node:https";
 import { Writable } from "node:stream";
 import { isDeepStrictEqual } from "node:util";
 import { brotliDecompressSync, gunzipSync, inflateSync } from "node:zlib";
+import { MIN_VAULT_SECRET_LENGTH } from "@/tools/secret-substitution";
 import {
   assembleTraceResponse,
   compactTracePayload,
@@ -102,7 +103,9 @@ export async function startTraceProxy(options: {
     const queryStart = path.indexOf("?");
     const pathname = queryStart < 0 ? path : path.slice(0, queryStart);
     const geminiCall = gemini
-      ? /\/models\/([^/?]+?):(?:streamG|g)enerateContent$/.exec(pathname)
+      ? /\/(?:models\/([^/?]+?)|v1internal):(?:streamG|g)enerateContent$/.exec(
+          pathname,
+        )
       : null;
     const capture =
       req.method === "POST" &&
@@ -122,7 +125,9 @@ export async function startTraceProxy(options: {
     let status = 0,
       streaming = false,
       finished = false;
-    const credentials = [...options.secrets];
+    const credentials = options.secrets.filter(
+      (secret) => secret.length >= MIN_VAULT_SECRET_LENGTH,
+    );
     if (geminiCall && queryStart >= 0) {
       const query = path.slice(queryStart + 1);
       for (const parameter of query.split("&")) {
@@ -149,7 +154,7 @@ export async function startTraceProxy(options: {
           credentials.push(header.replace(/^Bearer\s+/i, ""));
       }
     }
-    if (gemini) credentials.sort((left, right) => right.length - left.length);
+    credentials.sort((left, right) => right.length - left.length);
     const finish = (transportError = false) => {
       if (finished) return;
       finished = true;
@@ -212,7 +217,13 @@ export async function startTraceProxy(options: {
       let requestJson = requestBuffered
         ? sanitizeTraceJson(requestText, credentials)
         : TRUNCATED_TRACE_JSON;
-      const request = JSON.parse(requestJson) as Record<string, unknown> | null;
+      const parsed = JSON.parse(requestJson) as Record<string, unknown> | null;
+      const inner = gemini ? parsed?.request : undefined;
+      const request =
+        inner && typeof inner === "object" && !Array.isArray(inner)
+          ? (inner as Record<string, unknown>)
+          : parsed;
+      if (request !== parsed) requestJson = JSON.stringify(request);
       const items = request?.[historyKey];
       const primary =
         gemini &&
@@ -315,7 +326,13 @@ export async function startTraceProxy(options: {
             sanitizeTraceJson(
               JSON.stringify(
                 String(
-                  geminiCall?.[1] ?? response.model ?? request?.model ?? "",
+                  gemini
+                    ? (geminiCall?.[1] ??
+                        parsed?.model ??
+                        response.modelVersion ??
+                        response.model ??
+                        "")
+                    : (response.model ?? request?.model ?? ""),
                 ),
               ),
               credentials,

@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import { render } from "ink";
+import { prefetchModelCatalog } from "@/agent/remote-model-catalog";
 import { configureBackendMode } from "@/backend";
 import { isLocalBackendEnvEnabled } from "@/backend/local/paths";
 import type { ChannelGatewaySupervisor } from "@/channels/gateway-supervisor";
@@ -41,6 +42,7 @@ import { formatTimestamp, RemoteSessionLog } from "@/websocket/listen-log";
 import {
   type RegisterOptions,
   type RegisterResult,
+  RegistrationError,
   registerWithCloudRetry,
 } from "@/websocket/listen-register";
 import {
@@ -50,6 +52,7 @@ import {
   resolveListenerRegistrationOptions,
 } from "@/websocket/listener/auth";
 import {
+  getClientAppVersion,
   getSpawnerDeviceId,
   getSpawnerListenerInstanceId,
 } from "@/websocket/listener/identity";
@@ -169,6 +172,7 @@ export async function runListenSubcommand(
   appServer?: AppServerCliOptions,
 ): Promise<number> {
   process.env.LETTA_RUNTIME_SESSION_SOURCE = "listen";
+  getClientAppVersion();
   const lifecycleRequested = hasJsonlLifecycleIntent(argv);
   if (lifecycleRequested) suppressStartupLogMarker();
   let values: ReturnType<
@@ -217,6 +221,15 @@ export async function runListenSubcommand(
   const reportError = (...args: unknown[]): void => {
     if (lifecycleOutput) lifecycleOutput.emit("error");
     else console.error(...args);
+  };
+
+  const reportRegistrationError = (message: string, error: unknown): void => {
+    if (lifecycleOutput) {
+      lifecycleOutput.emit(
+        "error",
+        error instanceof RegistrationError ? error.errorCode : undefined,
+      );
+    } else reportError(message);
   };
 
   const startupPermissionMode = await applyStartupPermissionMode({});
@@ -692,6 +705,7 @@ export async function runListenSubcommand(
       console.log("");
     }
 
+    prefetchModelCatalog();
     const { startListenerClient } = await import("@/websocket/listen-client");
 
     const reregister = async (): Promise<RegisterResult> => {
@@ -827,8 +841,9 @@ export async function runListenSubcommand(
               const msg =
                 error instanceof Error ? error.message : String(error);
               sessionLog.log(`Re-registration failed: ${msg}`);
-              reportError(
+              reportRegistrationError(
                 `[${formatTimestamp()}] Re-registration failed: ${msg}`,
+                error,
               );
               await exitWithTelemetry(1, "listener_reregister_failed");
             }
@@ -966,7 +981,7 @@ export async function runListenSubcommand(
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     sessionLog.log(`FATAL: ${msg}`);
-    reportError(`Failed to start listener: ${msg}`);
+    reportRegistrationError(`Failed to start listener: ${msg}`, error);
     await flushRemoteSettingsWrites();
     await releaseManualListenerLock();
     await flushListenerTelemetryEnd("listener_start_failed");

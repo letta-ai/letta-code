@@ -20,7 +20,10 @@ test("Antigravity writes a file and resumes native conversation history", async 
       onToolCall: (tool) => tools.push(tool.name),
     });
     expect(first.success, first.error).toBe(true);
-    expect(tools.length).toBeGreaterThan(0);
+    expect(
+      tools.length,
+      `No tool calls from ${first.model ?? "default model"}. Report: ${first.report.slice(-500)}`,
+    ).toBeGreaterThan(0);
     expect((await readFile(join(cwd, "proof.txt"), "utf8")).trim()).toBe(
       "ready",
     );

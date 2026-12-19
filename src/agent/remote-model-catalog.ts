@@ -433,6 +433,21 @@ export function requireModelCatalog(baseUrl = LETTA_CLOUD_API_URL): void {
   }
 }
 
+export async function ensureModelCatalogLoaded(): Promise<void> {
+  if (models.length > 0) return;
+  await loadCloudCatalogModels().catch(() => []);
+}
+
+export async function loadCloudCatalogModels(): Promise<CatalogModel[]> {
+  if (resolveBackendMode() !== "api") return [];
+  const { baseUrl } = await getApiRequestConfig();
+  if (!isCloudCatalogSource(baseUrl)) return [];
+  await refreshModelCatalog();
+  return activeCatalogSource === normalizeCatalogSource(baseUrl)
+    ? [...models]
+    : [];
+}
+
 export function prefetchModelCatalog(): void {
   void refreshModelCatalog().catch(() => {});
 }

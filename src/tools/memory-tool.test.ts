@@ -10,6 +10,7 @@ import { execFileSync } from "node:child_process";
 import { mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { getMemoryFilesystemRoot } from "@/agent/memory-filesystem";
+import { summarizeMemoryRead } from "@/cli/helpers/memory-read-summary";
 import { settingsManager } from "@/settings-manager";
 import { MEMORY_STALENESS_REMINDER } from "@/tools/impl/memory";
 import {
@@ -122,6 +123,29 @@ describe("Memory tool", () => {
     expect(text).toContain('<memory_content path="reference/new.md"');
     expect(text).toContain("new");
     expect(text).toEndWith(`</memory_content>${MEMORY_STALENESS_REMINDER}`);
+  });
+
+  test("directory reads add the stale reminder only with an index", async () => {
+    const indexed = await callMemory("reference");
+    expect(indexed.status).toBe("success");
+    expect(indexed.text).toEndWith(
+      `</memory_content>${MEMORY_STALENESS_REMINDER}`,
+    );
+    expect(summarizeMemoryRead(indexed.text)).toEqual({
+      kind: "directory",
+      hasIndex: true,
+      files: 2,
+      dirs: 1,
+    });
+
+    const bare = await callMemory("bulk");
+    expect(bare.status).toBe("success");
+    expect(bare.text).toEndWith("</memory_content>");
+    expect(bare.text).not.toContain(MEMORY_STALENESS_REMINDER);
+    expect(summarizeMemoryRead(bare.text)).toMatchObject({
+      kind: "directory",
+      hasIndex: false,
+    });
   });
 
   test.skipIf(process.platform === "win32")(

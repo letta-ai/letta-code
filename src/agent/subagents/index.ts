@@ -56,6 +56,7 @@ export interface SubagentMemoryScope {
 }
 
 export interface SubagentResult {
+  partial?: true;
   agentId: string;
   conversationId?: string;
   runtimeSessionId?: string;

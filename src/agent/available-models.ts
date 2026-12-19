@@ -1,6 +1,8 @@
-import { getBackend } from "@/backend";
+import type { CatalogModel } from "@/agent/model-catalog";
+import { type Backend, getBackend } from "@/backend";
 import { refreshByokProviders } from "@/backend/api/providers";
 import { isOpenAICompatibleProxyEndpoint } from "@/utils/openai-endpoint";
+import { isRecord } from "@/utils/type-guards";
 import type { ModelReasoningEffort } from "./model";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
@@ -115,7 +117,86 @@ export function getCachedAvailableModels(): AvailableModel[] | null {
 }
 
 async function fetchFromNetwork(): Promise<CacheEntry> {
-  const modelsList = await getBackend().listModels();
+  const backend = getBackend();
+  try {
+    return entryFromModelList(await backend.listModels());
+  } catch (error) {
+    if (
+      !isRecord(error) ||
+      error.status !== 403 ||
+      backend.capabilities.localModelCatalog
+    ) {
+      throw error;
+    }
+    const { loadCloudCatalogModels } = await import(
+      "@/agent/remote-model-catalog"
+    );
+    const catalog = await loadCloudCatalogModels().catch(() => []);
+    if (catalog.length === 0) throw error;
+    return entryFromCatalog(catalog);
+  }
+}
+
+function positiveNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
+}
+
+function entryFromCatalog(catalog: readonly CatalogModel[]): CacheEntry {
+  const contextWindows = new Map<string, number>();
+  const providerTypes = new Map<string, string>();
+  const modelsByHandle = new Map<string, AvailableModel>();
+  for (const entry of catalog) {
+    const args = entry.updateArgs ?? {};
+    const contextWindow = positiveNumber(args.context_window);
+    const maxOutputTokens = positiveNumber(args.max_output_tokens);
+    const providerType =
+      typeof args.provider_type === "string" ? args.provider_type : undefined;
+    const existing = modelsByHandle.get(entry.handle);
+    const maxContextWindow = Math.max(
+      existing?.maxContextWindow ?? 0,
+      contextWindow ?? 0,
+    );
+    const outputTokens = Math.max(
+      existing?.maxOutputTokens ?? 0,
+      maxOutputTokens ?? 0,
+    );
+    const supportsStructuredOutputs =
+      existing?.supportsStructuredOutputs ?? entry.supportsStructuredOutputs;
+    const resolvedProviderType = existing?.providerType ?? providerType;
+    if (maxContextWindow > 0) {
+      contextWindows.set(entry.handle, maxContextWindow);
+    }
+    if (resolvedProviderType) {
+      providerTypes.set(entry.handle, resolvedProviderType);
+    }
+    modelsByHandle.set(entry.handle, {
+      handle: entry.handle,
+      label: existing?.label ?? entry.label,
+      providerCategory: "base",
+      ...(maxContextWindow > 0 ? { maxContextWindow } : {}),
+      ...(outputTokens > 0 ? { maxOutputTokens: outputTokens } : {}),
+      ...(resolvedProviderType ? { providerType: resolvedProviderType } : {}),
+      ...(typeof supportsStructuredOutputs === "boolean"
+        ? { supportsStructuredOutputs }
+        : {}),
+    });
+  }
+  return {
+    handles: new Set(modelsByHandle.keys()),
+    contextWindows,
+    providerTypes,
+    reasoningCapabilities: new Map(),
+    openAICompatibleProxyHandles: new Set(),
+    models: [...modelsByHandle.values()],
+    fetchedAt: Date.now(),
+  };
+}
+
+function entryFromModelList(
+  modelsList: Awaited<ReturnType<Backend["listModels"]>>,
+): CacheEntry {
   const handles = new Set(
     modelsList.map((m) => m.handle).filter((h): h is string => !!h),
   );

@@ -33,6 +33,7 @@ import type {
   StreamDelta,
 } from "@/types/protocol_v2";
 import { debugLog } from "@/utils/debug";
+import { electronRunAsNodeEnv } from "@/utils/letta-cli-launcher";
 import { markSecretsReminderRefreshPending } from "./commands/secrets";
 import { getConversationWorkingDirectory } from "./cwd";
 import {
@@ -429,7 +430,7 @@ function scheduleRemoteRestart(
       {
         cwd: process.cwd(),
         detached: true,
-        env: process.env,
+        env: { ...process.env, ...electronRunAsNodeEnv(process.execPath) },
         stdio: "ignore",
         windowsHide: true,
       },

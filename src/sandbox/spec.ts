@@ -15,6 +15,7 @@ export type SandboxEnforcement = "fail-closed" | "best-effort";
 export const SANDBOX_ENV_VAR = "LETTA_SANDBOX";
 export const SANDBOX_SCRATCH_DIR_ENV = "LETTA_SANDBOX_SCRATCH_DIR";
 export const SANDBOX_READONLY_CONFIG_ENV = "LETTA_SANDBOX_READONLY_CONFIG";
+export const SANDBOX_READONLY_MEMORY_ENV = "LETTA_SANDBOX_READONLY_MEMORY";
 
 export interface SandboxFilesystemSpec {
   defaultWrite: "allow" | "deny";
@@ -23,6 +24,7 @@ export interface SandboxFilesystemSpec {
   readonlyRoots: string[];
   writableRoots: string[];
   ensureWritableRoots?: string[];
+  noUnlinkLiterals?: string[];
 }
 
 export interface SandboxProcessSpec {
@@ -32,6 +34,8 @@ export interface SandboxProcessSpec {
 }
 
 export interface SandboxSpec {
+  deniedExecutables?: string[];
+  deniedExecutablePaths?: { path: string; target: string; blocker: string }[];
   enforcement: SandboxEnforcement;
   filesystem: SandboxFilesystemSpec;
   process: SandboxProcessSpec;
@@ -44,6 +48,7 @@ interface BuildSandboxFilesystemOptions {
   readonlyRoots?: string[];
   writableRoots?: string[];
   ensureWritableRoots?: string[];
+  noUnlinkLiterals?: string[];
 }
 
 interface BuildSandboxProcessOptions {
@@ -53,6 +58,7 @@ interface BuildSandboxProcessOptions {
 }
 
 interface BuildSandboxSpecOptions {
+  deniedExecutables?: string[];
   enforcement?: SandboxEnforcement;
   filesystem?: BuildSandboxFilesystemOptions;
   process?: BuildSandboxProcessOptions;
@@ -115,6 +121,9 @@ export function buildSandboxSpec(
   const fsOptions = options.filesystem ?? {};
   const processOptions = options.process ?? {};
   return {
+    ...(options.deniedExecutables?.length && {
+      deniedExecutables: options.deniedExecutables,
+    }),
     enforcement: options.enforcement ?? "fail-closed",
     filesystem: {
       defaultWrite: fsOptions.defaultWrite ?? "deny",
@@ -123,6 +132,9 @@ export function buildSandboxSpec(
       readonlyRoots: canonicalizeRoots(fsOptions.readonlyRoots),
       writableRoots: canonicalizeRoots(fsOptions.writableRoots),
       ensureWritableRoots: canonicalizeRoots(fsOptions.ensureWritableRoots),
+      ...(fsOptions.noUnlinkLiterals?.length
+        ? { noUnlinkLiterals: canonicalizeRoots(fsOptions.noUnlinkLiterals) }
+        : {}),
     },
     process: {
       isolatePid: processOptions.isolatePid ?? false,

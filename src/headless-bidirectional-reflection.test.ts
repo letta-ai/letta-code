@@ -100,10 +100,46 @@ describe("headless bidirectional auto-reflection", () => {
       summary.state?.reflected_through_message_id,
       formatSummary(summary),
     ).toBe("ui-msg-6");
+
+    const store = join(summary.tmpRoot, "local-backend");
+    expect(readAgents(store).map((agent) => agent.id)).toEqual([
+      summary.agentId,
+    ]);
+    const conversations = join(store, "conversations");
+    const ids = readdirSync(conversations).map((dir) => {
+      const record = JSON.parse(
+        readFileSync(join(conversations, dir, "conversation.json"), "utf8"),
+      );
+      expect(record.agent_id).toBe(summary.agentId);
+      return record.id;
+    });
+    expect(ids.sort()).toEqual(["default", summary.conversationId].sort());
+  }, 60_000);
+
+  test("opting out preserves local reflection workers", async () => {
+    const summary = await runBidirectionalReflectionScenario("0");
+    expect(summary.code, formatSummary(summary)).toBe(0);
+    expect(
+      summary.state?.reflected_completed_steps,
+      formatSummary(summary),
+    ).toBe(3);
+    const workers = readAgents(join(summary.tmpRoot, "local-backend")).filter(
+      (agent) => agent.hidden && agent.tags.includes("type:reflection"),
+    );
+    expect(workers).toHaveLength(3);
   }, 60_000);
 });
 
-async function runBidirectionalReflectionScenario(): Promise<BidirectionalReflectionSummary> {
+function readAgents(store: string) {
+  const agents = join(store, "agents");
+  return readdirSync(agents)
+    .filter((name) => name.endsWith(".json"))
+    .map((name) => JSON.parse(readFileSync(join(agents, name), "utf8")));
+}
+
+async function runBidirectionalReflectionScenario(
+  ephemeral?: "0",
+): Promise<BidirectionalReflectionSummary> {
   const tmpRoot = await mkdtemp(join(tmpdir(), "letta-bidir-reflection-test-"));
   tempRoots.push(tmpRoot);
   const homeDir = join(tmpRoot, "home");
@@ -159,6 +195,7 @@ async function runBidirectionalReflectionScenario(): Promise<BidirectionalReflec
         LETTA_ENABLE_WINDOWS_AUTO_REFLECTION: "1",
         LETTA_TRANSCRIPT_ROOT: transcriptRoot,
         LETTA_FS_SANDBOX: "0",
+        LETTA_CODE_EPHEMERAL_SUBAGENTS: ephemeral,
         USER_CWD: projectDir,
         LETTA_DEBUG: "1",
         NO_COLOR: "1",

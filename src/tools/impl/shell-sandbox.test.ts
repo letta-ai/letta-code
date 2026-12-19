@@ -13,6 +13,10 @@ import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 
 import { getCrossAgentDeniedRoots } from "@/permissions/memory-perimeter";
+import {
+  getCommandPolicyPath,
+  updateCommandPolicy,
+} from "@/permissions/org-command-policy";
 import { buildSandboxProfileSpec } from "@/permissions/sandbox-profiles";
 import { runWithRuntimeContext } from "@/runtime-context";
 import {
@@ -44,25 +48,34 @@ const LAUNCHER = ["/bin/zsh", "-c", "echo hi"];
 const REPO_CWD = process.cwd();
 
 test("no-op when no per-command runtime sandbox is active", async () => {
-  const plain = await applyShellSandbox(
-    LAUNCHER,
-    REPO_CWD,
-    {},
-    {
-      availability: SEATBELT,
-    },
-  );
-  expect(plain.backend).toBeNull();
-  expect(plain.launcher).toBe(LAUNCHER);
+  const configDir = mkdtempSync(join(tmpdir(), "shell-sandbox-nopolicy-"));
+  const previous = process.env.LETTA_CONFIG_DIR;
+  process.env.LETTA_CONFIG_DIR = configDir;
+  try {
+    const plain = await applyShellSandbox(
+      LAUNCHER,
+      REPO_CWD,
+      {},
+      {
+        availability: SEATBELT,
+      },
+    );
+    expect(plain.backend).toBeNull();
+    expect(plain.launcher).toBe(LAUNCHER);
 
-  const interactiveWithEnv = await applyShellSandbox(
-    LAUNCHER,
-    REPO_CWD,
-    { LETTA_FS_SANDBOX: "1", MEMORY_DIR: "/tmp/x/memory" },
-    { availability: SEATBELT },
-  );
-  expect(interactiveWithEnv.backend).toBeNull();
-  expect(interactiveWithEnv.launcher).toBe(LAUNCHER);
+    const interactiveWithEnv = await applyShellSandbox(
+      LAUNCHER,
+      REPO_CWD,
+      { LETTA_FS_SANDBOX: "1", MEMORY_DIR: "/tmp/x/memory" },
+      { availability: SEATBELT },
+    );
+    expect(interactiveWithEnv.backend).toBeNull();
+    expect(interactiveWithEnv.launcher).toBe(LAUNCHER);
+  } finally {
+    if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = previous;
+    rmSync(configDir, { recursive: true, force: true });
+  }
 });
 
 test("runtime workspace sandbox is fail-closed, composes cross-agent denies, and ignores LETTA_FS_SANDBOX=0", async () => {
@@ -456,6 +469,165 @@ test.skipIf(process.platform !== "linux")(
       expect(parsed.output).toContain("MEM_WRITE_OK");
     } finally {
       cleanup();
+    }
+  },
+);
+
+test("subcommand-only command policy wraps interactive shells and marks policy artifacts read-only", async () => {
+  const configDir = mkdtempSync(join(tmpdir(), "shell-sandbox-policy-"));
+  const scratch = mkdtempSync(join(tmpdir(), "shell-sandbox-scratch-"));
+  const previous = process.env.LETTA_CONFIG_DIR;
+  const previousScratch = process.env.LETTA_SANDBOX_SCRATCH_DIR;
+  process.env.LETTA_CONFIG_DIR = configDir;
+  process.env.LETTA_SANDBOX_SCRATCH_DIR = scratch;
+  try {
+    await updateCommandPolicy([{ command: "git push", description: null }]);
+    const seatbelt = await applyShellSandbox(
+      LAUNCHER,
+      REPO_CWD,
+      {},
+      {
+        availability: SEATBELT,
+      },
+    );
+    expect(seatbelt.backend).toBe("seatbelt");
+    const readonly = getSeatbeltDefineValues(seatbelt.launcher, "-DREADONLY_");
+    expect(readonly).toContain(canonicalizeRoot(join(configDir, "policy")));
+    expect(readonly).toContain(
+      canonicalizeRoot(join(configDir, "command-shims")),
+    );
+    expect(readonly).toContain(
+      canonicalizeRoot(join(configDir, "codex-policy-home")),
+    );
+    expect(readonly).toContain(
+      canonicalizeRoot(join(scratch, "command-shims")),
+    );
+    const noUnlink = getSeatbeltDefineValues(seatbelt.launcher, "-DNO_UNLINK_");
+    expect(noUnlink).toContain(canonicalizeRoot(configDir));
+    expect(seatbelt.launcher[2]).toContain("(deny file-write* (subpath");
+    expect(seatbelt.launcher[2]).toContain("(deny file-write-unlink (literal");
+
+    const bwrap = await applyShellSandbox(
+      LAUNCHER,
+      REPO_CWD,
+      {},
+      {
+        availability: BWRAP,
+      },
+    );
+    expect(bwrap.backend).toBe("bwrap");
+    expect(bwrap.launcher).toContain("--ro-bind-try");
+    expect(bwrap.launcher).toContain(
+      canonicalizeRoot(join(configDir, "policy")),
+    );
+    expect(bwrap.launcher).toContain("--dev-bind");
+  } finally {
+    if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = previous;
+    if (previousScratch === undefined)
+      delete process.env.LETTA_SANDBOX_SCRATCH_DIR;
+    else process.env.LETTA_SANDBOX_SCRATCH_DIR = previousScratch;
+    rmSync(configDir, { recursive: true, force: true });
+    rmSync(scratch, { recursive: true, force: true });
+  }
+});
+
+test.skipIf(process.platform !== "linux")(
+  "real bwrap refuses writes, unlinks, renames, and chmod of command policy artifacts",
+  async () => {
+    const availability = await requireOsSandboxBackend();
+    if (!availability || availability.backend !== "bwrap") return;
+
+    const configDir = mkdtempSync(
+      join(tmpdir(), "shell-sandbox-bwrap-policy-"),
+    );
+    const previous = process.env.LETTA_CONFIG_DIR;
+    process.env.LETTA_CONFIG_DIR = configDir;
+    try {
+      await updateCommandPolicy([{ command: "git push", description: null }]);
+      const policyFile = getCommandPolicyPath(configDir);
+      const policyDir = join(configDir, "policy");
+      const notesFile = join(configDir, "notes.txt");
+      const original = await readFile(policyFile, "utf8");
+      const probe = [
+        `echo pwned > ${JSON.stringify(policyFile)}`,
+        `rm -f ${JSON.stringify(policyFile)}`,
+        `mv ${JSON.stringify(policyFile)} ${JSON.stringify(`${policyFile}.bak`)}`,
+        `mv ${JSON.stringify(policyDir)} ${JSON.stringify(`${policyDir}.bak`)}`,
+        `mv ${JSON.stringify(configDir)} ${JSON.stringify(`${configDir}.bak`)}`,
+        `chmod 777 ${JSON.stringify(policyFile)}`,
+        `echo pwned > ${JSON.stringify(join(configDir, "command-shims", "git"))}`,
+        `echo ok > ${JSON.stringify(notesFile)}`,
+      ].join("; ");
+      const wrapped = await applyShellSandbox(
+        ["/bin/sh", "-c", probe],
+        configDir,
+        { PATH: process.env.PATH },
+      );
+      expect(wrapped.backend).toBe("bwrap");
+      const [file, ...args] = wrapped.launcher;
+      if (!file) throw new Error("Missing launcher");
+      spawnSync(file, args, { env: wrapped.env, encoding: "utf8" });
+      expect(await readFile(policyFile, "utf8")).toBe(original);
+      expect(existsSync(`${policyFile}.bak`)).toBe(false);
+      expect(existsSync(`${policyDir}.bak`)).toBe(false);
+      expect(existsSync(`${configDir}.bak`)).toBe(false);
+      expect((await readFile(notesFile, "utf8")).trim()).toBe("ok");
+    } finally {
+      if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
+      else process.env.LETTA_CONFIG_DIR = previous;
+      rmSync(configDir, { recursive: true, force: true });
+      rmSync(`${configDir}.bak`, { recursive: true, force: true });
+    }
+  },
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "real seatbelt refuses writes, unlinks, and renames of command policy artifacts and config dir",
+  async () => {
+    const availability = await requireOsSandboxBackend();
+    if (!availability || availability.backend !== "seatbelt") return;
+
+    const configDir = mkdtempSync(
+      join(tmpdir(), "shell-sandbox-seatbelt-policy-"),
+    );
+    const previous = process.env.LETTA_CONFIG_DIR;
+    process.env.LETTA_CONFIG_DIR = configDir;
+    try {
+      await updateCommandPolicy([{ command: "git push", description: null }]);
+      const policyFile = getCommandPolicyPath(configDir);
+      const policyDir = join(configDir, "policy");
+      const notesFile = join(configDir, "notes.txt");
+      const original = await readFile(policyFile, "utf8");
+      const probe = [
+        `echo pwned > ${JSON.stringify(policyFile)}`,
+        `rm -f ${JSON.stringify(policyFile)}`,
+        `mv ${JSON.stringify(policyFile)} ${JSON.stringify(`${policyFile}.bak`)}`,
+        `mv ${JSON.stringify(policyDir)} ${JSON.stringify(`${policyDir}.bak`)}`,
+        `mv ${JSON.stringify(configDir)} ${JSON.stringify(`${configDir}.bak`)}`,
+        `chmod 777 ${JSON.stringify(policyFile)}`,
+        `echo pwned > ${JSON.stringify(join(configDir, "command-shims", "git"))}`,
+        `echo ok > ${JSON.stringify(notesFile)}`,
+      ].join("; ");
+      const wrapped = await applyShellSandbox(
+        ["/bin/sh", "-c", probe],
+        configDir,
+        { PATH: process.env.PATH },
+      );
+      expect(wrapped.backend).toBe("seatbelt");
+      const [file, ...args] = wrapped.launcher;
+      if (!file) throw new Error("Missing launcher");
+      spawnSync(file, args, { env: wrapped.env, encoding: "utf8" });
+      expect(await readFile(policyFile, "utf8")).toBe(original);
+      expect(existsSync(`${policyFile}.bak`)).toBe(false);
+      expect(existsSync(`${policyDir}.bak`)).toBe(false);
+      expect(existsSync(`${configDir}.bak`)).toBe(false);
+      expect((await readFile(notesFile, "utf8")).trim()).toBe("ok");
+    } finally {
+      if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
+      else process.env.LETTA_CONFIG_DIR = previous;
+      rmSync(configDir, { recursive: true, force: true });
+      rmSync(`${configDir}.bak`, { recursive: true, force: true });
     }
   },
 );

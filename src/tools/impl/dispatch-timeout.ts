@@ -8,10 +8,11 @@ import {
 import { createInterface } from "node:readline";
 import { getSubagents, interruptActiveSubagents } from "@/agent/subagent-state";
 import { getBackend } from "@/backend";
-import { backgroundTasks } from "./process_manager";
+import { type BackgroundTask, backgroundTasks } from "./process_manager";
 import { stopConversationBackground } from "./stop-conversation-background";
 import { taskEventsFileFor } from "./task-transcript";
 import { LIMITS } from "./truncation";
+import { cancelConversationWakes } from "./wake";
 
 export class DispatchTimeout extends Error {
   constructor(timeoutMs: number) {
@@ -48,10 +49,33 @@ export async function runWithDispatchTimeout<T>(
   }
 }
 
-function stopDispatchChildren(subagentId: string, reason: string): void {
+export function bindLocalSubagentTimeout(
+  task: Pick<
+    BackgroundTask,
+    "lifecycle" | "abortController" | "remote" | "subagentId"
+  >,
+  agentId?: string,
+  conversationId?: string,
+): void {
+  task.lifecycle?.onTerminal((outcome) => {
+    if (outcome.status !== "timed_out" || outcome.exited || task.remote) return;
+    task.abortController?.abort(new Error("Subagent wait timed out"));
+    stopDispatchChildren(task.subagentId, "Subagent wait timed out", {
+      agentId,
+      conversationId,
+    });
+  });
+}
+
+function stopDispatchChildren(
+  subagentId: string,
+  reason: string,
+  fallbackScope?: { agentId?: string; conversationId?: string },
+): void {
   const root = getSubagents().find((agent) => agent.id === subagentId);
-  const agentId = root?.agentId ?? root?.parentAgentId;
-  const conversationId = root?.conversationId;
+  const agentId =
+    root?.agentId ?? root?.parentAgentId ?? fallbackScope?.agentId;
+  const conversationId = root?.conversationId ?? fallbackScope?.conversationId;
   if (agentId && conversationId) {
     void stopDispatchScope({ agentId, conversationId }, reason);
   }
@@ -92,6 +116,7 @@ export async function stopDispatchScope(
     }
     interruptActiveSubagents(reason, { ...scope, exactConversation: true });
     stopping.push(stopConversationBackground(scope));
+    stopping.push(cancelConversationWakes(scope));
     stopping.push(
       Promise.resolve().then(() => getBackend().cancelConversation(target)),
     );

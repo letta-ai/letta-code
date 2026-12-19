@@ -114,6 +114,17 @@ export function finishListenerTurn(
   if (options.canCommit && !options.canCommit()) {
     return rejectedCommit();
   }
+  if (runtime.turnLifecycle.isTransportInterruptedRecovery(lease)) {
+    const transition = runtime.turnLifecycle.finish(lease, options.stopReason);
+    runtime.activeConnectionId = null;
+    if (transition.previousKind === "active") {
+      emitRuntimeStateUpdates(runtime, {
+        agent_id: options.agentId ?? null,
+        conversation_id: options.conversationId,
+      });
+    }
+    return transition;
+  }
   const turnFinishedMessage: ReplayableTurnFinished | null =
     options.socket && options.turnId
       ? {

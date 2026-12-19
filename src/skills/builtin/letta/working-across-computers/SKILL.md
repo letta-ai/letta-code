@@ -25,7 +25,7 @@ The current filesystem is not the full set of computers you can use. When a requ
 
 Conversation history and agent memory follow the conversation. Files, working directories, installed tools, credentials, and running services belong to each computer; teleporting does not copy the workspace.
 
-Use `Handoff` with `computer` for remote work. Give the external harness the paths and conversation IDs it needs in the prompt. Use `SendAgentMessage` with the launch receipt’s Agent ID for follow-ups.
+Use `Handoff` with `computer` for remote work. Give the external harness the paths and conversation IDs it needs in `task`. Use `SendAgentMessage` with the launch receipt’s Agent ID for follow-ups.
 
 If the user wants to connect a new computer, `letta teleport list` has no suitable target, or the requested local machine is missing or unreachable, read [Connect a computer for remote access](references/connect-a-computer-for-remote-access.md).
 

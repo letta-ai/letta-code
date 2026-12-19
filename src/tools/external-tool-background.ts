@@ -20,11 +20,13 @@ import {
   formatTaskNotification,
   type NotificationScope,
 } from "@/utils/task-notifications";
+import type { ToolReturnContent } from "./tool-return-content";
 
 type ExternalResult = {
   status: "success" | "error";
-  toolReturn: MessageCreate["content"];
+  toolReturn: ToolReturnContent;
   cancellation?: "cancelled" | "timeout";
+  launchReceipt?: boolean;
 };
 export type InterruptedExternalResult = {
   status: "error";
@@ -253,7 +255,7 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
         "Tool execution error:",
       );
     }
-    appendToOutputFile(
+    const outputSaved = appendToOutputFile(
       outputFile,
       richContent
         ? `${richContent
@@ -273,6 +275,7 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
     notifyBackgroundProcessStateChanged(scope);
     if (
       entry.completionNotificationSuppressed ||
+      (status === "completed" && result?.launchReceipt && outputSaved) ||
       (await options?.shouldEnqueue?.()) === false
     )
       return;
@@ -297,7 +300,7 @@ export async function autoBackgroundExternalTool<T extends ExternalResult>(
         ? {
             content: formatMultimodalTaskNotification(
               notification,
-              richContent,
+              richContent as Exclude<MessageCreate["content"], string>,
             ),
           }
         : {}),

@@ -64,7 +64,7 @@ system prompt or explicit user-supplied provider/API message roles.
 
 Development and distribution use different runtimes. `bun run dev` runs the
 TypeScript source with Bun, while the published package exposes a Node-targeted
-`letta.js` bundle and requires Node ^22.23.4, ^24.22.1, or ^26.12.1. When behavior depends on the
+`letta.js` bundle and requires Node ^22.23.4, ^24.22.1, or ^26.15.1. When behavior depends on the
 runtime, test both the Bun source path and the built Node artifact.
 
 The interactive TUI, headless mode, and websocket listener also have separate
@@ -81,7 +81,7 @@ These are the rules enforced by CI and the pre-commit hook, with the reasoning b
 
 ### No `../` parent imports — use `@/`
 
-**Rule:** All cross-directory imports must use the `@/` alias (`@/` maps to `src/`). Relative parent paths (`../`) are banned and blocked by pre-commit.
+**Rule:** All cross-directory imports must use the `@/` alias (`@/` maps to `src/`). Relative parent paths (`../`) are banned and enforced by `scripts/check-parent-imports.js` in `bun run check`.
 
 **Why:** Agents navigate codebases by searching. `import { getBackend } from "@/backend"` is immediately grep-discoverable anywhere in the repo. `import { getBackend } from "../../backend"` requires resolving the path from the current file's location — fragile to moves and opaque to search. Consistent absolute paths also make codemods reliable: a rename script can find all import sites with a simple grep.
 
@@ -90,11 +90,11 @@ These are the rules enforced by CI and the pre-commit hook, with the reasoning b
 import { getBackend } from "@/backend";
 import { isDebugEnabled } from "@/utils/debug";
 
-// wrong — blocked by pre-commit hook
+// wrong — rejected by check-parent-imports.js
 import { getBackend } from "../../backend";
 ```
 
-**Four files are exempt** (they legitimately live above `src/`): `src/version.ts`, `src/index.ts`, `src/cli/cli.ts`, `src/cli/app/App.tsx`. Same-directory `./` imports are always fine.
+**Only `package.json` is exempt** because it lives above `src/` (for example in `src/version.ts`). Same-directory `./` imports are always fine.
 
 ---
 
@@ -216,7 +216,10 @@ Practical rules:
 - Prefer dependency injection or object-level stubbing over module-level mocking.
 - Don't mock broad shared modules (`settings-manager`, telemetry, etc.).
 - If a test file must use `mock.module()`, register it with a reason in `scripts/isolated-unit-tests.json`; `scripts/run-unit-tests.cjs` will run it in a standalone Bun process, and the mock-isolation check rejects unregistered top-level mocks.
+- Save real implementations before mocking and restore them in `afterAll`.
 - If a test passes alone but fails in `bun test src/`, suspect mock leakage first.
+- **Review signal:** any test using `mock.module()` without `afterAll`
+  restoration, especially if the mocked module is consumed by other test files.
 
 ---
 
@@ -278,24 +281,28 @@ Test files live **next to their source** (`local-store.test.ts` next to `local-s
 | Dev mode | `bun run dev` (sets `LETTA_DEBUG=1` by default) |
 
 `bun run fix` only auto-fixes biome violations (format + lint autofixes). The
-architectural checks and TypeScript errors need manual fixes. The pre-commit hook
-also rejects staged parent-relative imports (`../`); use the `@/` alias.
+architectural checks and TypeScript errors need manual fixes.
 
 ### Check Suite (what each check does)
 
-1. **cycles** — `madge --circular src/`; must be exactly 0
-2. **boundaries** — `scripts/check-layer-boundaries.js`; checks import direction per layer
-3. **exported-functions** — `scripts/check-exported-functions.js`; flags `export const fn =`
-4. **filename-casing** — `scripts/check-filename-casing.js`; enforces source naming conventions
-5. **source-file-size** — `scripts/check-source-file-size.js`; enforces the 1,000-line ceiling and ratchet
-6. **module-ownership** — `scripts/check-module-ownership.js`; protects orchestration modules from barrel imports/exports
-7. **test-mock-isolation** — `scripts/check-test-mock-isolation.js`; flags unsafe `mock.module` patterns
-8. **test-coverage** — `scripts/check-test-coverage.cjs`; checks source/test coverage policy
-9. **skill-frontmatter** — checks every `SKILL.md` has a non-empty `name:` header
-10. **bundled-skill-scripts** — validates scripts shipped with bundled skills
-11. **biome** — format + lint across source files
-12. **code-comments** — scans source trivia for prose comments
-13. **typescript** — full `tsc --noEmit`
+1. **circular dependencies** — `madge --circular src/`; must be exactly 0
+2. **layer boundaries** — `scripts/check-layer-boundaries.js`; checks import direction per layer
+3. **parent imports** — `scripts/check-parent-imports.js`; rejects `../` imports in `src/` except `package.json`
+4. **exported function style** — `scripts/check-exported-functions.js`; flags `export const fn =`
+5. **code comments** — `scripts/check-code-comments.js`; scans source trivia for prose comments
+6. **filename casing** — `scripts/check-filename-casing.js`; enforces source naming conventions
+7. **source file size** — `scripts/check-source-file-size.js`; enforces the 1,000-line ceiling and ratchet
+8. **synchronous runtime I/O** — `scripts/check-sync-io.js`; flags blocking I/O on runtime paths
+9. **shared listener smoke** — `bun test scripts/bench`
+10. **module ownership** — `scripts/check-module-ownership.js`; only a channel's `plugin.ts`, test harness, and tests may import `src/channels/*/adapter.ts`, and adapters may not forward exports
+11. **test mock isolation** — `scripts/check-test-mock-isolation.js`; flags unsafe `mock.module` patterns
+12. **test coverage** — `scripts/check-test-coverage.cjs`; checks source/test coverage policy
+13. **skill frontmatter** — checks every `SKILL.md` has a non-empty `name:` header
+14. **bundled skill scripts** — validates scripts shipped with bundled skills
+15. **agent guide paths** — `scripts/check-agent-guide-paths.js`; every repo path in an `AGENTS.md` must exist
+16. **runtime dependency graph** — `runtime-graph:verify`
+17. **biome** — format + lint across source files
+18. **typescript** — full `tsc --noEmit`
 
 ### Environment Variables
 
@@ -321,7 +328,7 @@ directory first. Otherwise the run reads and mutates your real
 - **`new URL("./path.ts", import.meta.url)` in tests** is not a static import and is not caught by the `@/` import codemod. Scan for `new URL(` manually when moving source files.
 - **grep exits 1 on no matches** — pre-commit hooks use `|| true` on grep pipes to prevent false failures on clean commits.
 - **macOS case-insensitive FS** — `existsSync("bash.ts")` returns `true` when `Bash.ts` exists. Rename scripts that use `existsSync` to check kebab-case targets will silently skip single-word PascalCase files. Use `git mv` for renames.
-- **Native modules can behave differently under Bun and Node.** The published package runs the bundled `letta.js` under Node (^22.23.4, ^24.22.1, or ^26.12.1), while `bun run dev` runs the source under Bun. Example: `node-pty` is loaded directly under Node but through a Node bridge process under Bun, because its native handles do not integrate reliably with Bun's event loop (`src/tools/impl/shell-runner.ts`). Test runtime-sensitive code on both paths.
+- **Native modules can behave differently under Bun and Node.** The published package runs the bundled `letta.js` under Node (^22.23.4, ^24.22.1, or ^26.15.1), while `bun run dev` runs the source under Bun. Example: `node-pty` is loaded directly under Node but through a Node bridge process under Bun, because its native handles do not integrate reliably with Bun's event loop (`src/tools/impl/shell-runner.ts`). Test runtime-sensitive code on both paths.
 - **`setTimeout(fn, 0)` fires on the next tick, not never.** For "no timeout" behavior, check the timeout value before scheduling the timer instead of passing 0.
 - **Extend `@letta-ai/letta-client` types instead of redeclaring them.** Use the SDK's `ToolCall`, `StopReasonType`, and similar wire types directly; do not duplicate wire shapes or cast with `as any`.
 - **Package subpath entrypoints use relative imports and dedicated entry files.** Library entries (`src/agent-presets.ts`, `src/channels-*.ts`, `src/app-server-client.ts`) are bundled separately and their emitted `.d.ts` files go through an alias rewrite in `build.js`; anything reachable from a browser-targeted entry must stay free of node builtins and backend/provider imports. Consumers on `moduleResolution: "node"` resolve subpath types through `typesVersions` in `package.json`, so new subpaths need entries there too.
@@ -332,9 +339,6 @@ directory first. Otherwise the run reads and mutates your real
   streaming/approval logic, check if headless.ts needs matching changes.
 - **`protocol_v2.ts` changes propagate to consumers.** Used by the desktop app.
   Changes likely need to propagate upstream.
-- **Agent loop naming is confusing.** `letta_agent_v1` is the agent_type name
-  but runs on `letta_agent_v3.py`. `letta_agent_v2.py` is summarization retry
-  wrapper. Don't mix up naming in code review.
 - **Token counting differs by provider.** Anthropic: `input_tokens` excludes
   cached (total = input + cache_creation + cache_read). Gemini:
   `prompt_token_count` already includes cached. Getting this wrong breaks
@@ -352,16 +356,6 @@ directory first. Otherwise the run reads and mutates your real
   tests. Tests that use it must call `await settingsManager.reset()` and
   `await settingsManager.initialize()` before running. Redirect `HOME` to a
   temp dir before `initialize()` to avoid reading the user's actual settings.
-- **Prettier version mismatch.** Local `bunx prettier` may resolve to a newer
-  version than CI uses. Always format with the pinned version from
-  `package.json`.
-- **`bun.lock` churn.** Running `bun install` in a worktree may add
-  `"configVersion": 0` due to a newer Bun version. Scrub with `git checkout
-  main -- bun.lock` when the PR has no real package.json change.
-- **Desktop setup: never bare `npm install`.** Running bare `npm install` in the
-  letta-code workspace can prune `nx-electron` (installed `--no-save` at repo
-  root), breaking the electron IPC bridge. Always use the desktop workspace's
-  canonical setup steps.
 - **Remote log rotation.** `~/.letta/logs/remote/` grows unbounded. Long
   desktop sessions can produce 50GB+ in a single log file. Not yet fixed.
 - **TUI-specific gotchas** (`*Rich.tsx` naming, the glyph registry, threading
@@ -440,18 +434,6 @@ When a change touches a dependency's domain:
    `toPiMessage` boundary and must be capability-independent.
 4. Tests that use `as never` / `as any` to inject message shapes are proof no
    typed producer emits those shapes, they pin fiction.
-
-### Leaked Module Mocks in Tests
-
-`mock.module()` is applied to the global module registry of the Bun worker
-process, not scoped to the current test file. A mock set in `foo.test.ts` can
-silently affect `bar.test.ts` if they share a worker.
-
-- If a test file must use `mock.module()`, register it in
-  `scripts/isolated-unit-tests.json` so it runs in a standalone Bun process.
-- Save real implementations before mocking, restore in `afterAll`.
-- **Review signal:** any test using `mock.module()` without `afterAll`
-  restoration, especially if the mocked module is consumed by other test files.
 
 ### Don't Rename Existing Test Fixtures
 
@@ -586,17 +568,6 @@ fs.symlink(target, dest, process.platform === "win32" ? "junction" : "dir")
 - Worktree path length: use shorter dirname (`"wt"` vs `"worktree"`) on Windows.
 - `process.kill(pid, 0)` for stale lock detection works but behavior differs
   slightly.
-
-### Turbopack Symlinked node_modules
-
-In worktree setups where `node_modules` is symlinked, Turbopack rejects
-symlinks pointing outside the project root. Replace with hard links:
-`rm node_modules && cp -al <source_dir> ./node_modules`.
-
-### next-env.d.ts Regeneration
-
-`next-env.d.ts` gets regenerated during `next dev` with `.next/dev/types/`
-paths. Revert before committing: `git restore next-env.d.ts`.
 
 ---
 

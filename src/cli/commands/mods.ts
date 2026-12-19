@@ -12,7 +12,10 @@ import type {
 } from "@/mods/learning-harness";
 import { readModLearningEnv, runModLearning } from "@/mods/learning-harness";
 import { settingsManager } from "@/settings-manager";
-import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
+import {
+  electronRunAsNodeEnv,
+  resolveLettaCliLauncher,
+} from "@/utils/letta-cli-launcher";
 
 const DEFAULT_TARGET = "memory-citations";
 const DEFAULT_OPTIMIZATION_ITERATIONS = 5;
@@ -781,7 +784,7 @@ async function runLearnCommand(
       cliArgsPrefix: launcher.args,
       cliCommand: launcher.command,
       commandRunner: ctx.learningCommandRunner,
-      env: headlessEnv,
+      env: { ...headlessEnv, ...electronRunAsNodeEnv(launcher.command) },
       evalModel: learn.options.evalModel ?? model,
       generationModel: learn.options.generationModel ?? model,
       repoRoot: ctx.cwd,

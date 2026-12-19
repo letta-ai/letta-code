@@ -15,7 +15,6 @@ export async function detectAndEnableKittyProtocol(): Promise<void> {
 
   if (DISABLED) {
     if (DEBUG) {
-      // eslint-disable-next-line no-console
       console.error("[kitty] protocol disabled via LETTA_DISABLE_KITTY=1");
     }
     detectionComplete = true;
@@ -52,7 +51,6 @@ export async function detectAndEnableKittyProtocol(): Promise<void> {
 
       if (process.stdout.isTTY) {
         if (DEBUG) {
-          // eslint-disable-next-line no-console
           console.error("[kitty] enabling protocol");
         }
 
@@ -61,7 +59,6 @@ export async function detectAndEnableKittyProtocol(): Promise<void> {
         process.on("SIGTERM", disableKittyKeyboardProtocol);
         process.on("SIGINT", disableKittyKeyboardProtocol);
       } else if (DEBUG && !kittySupported) {
-        // eslint-disable-next-line no-console
         console.error(
           "[kitty] protocol query unsupported; enabled anyway (best-effort)",
         );
@@ -78,7 +75,6 @@ export async function detectAndEnableKittyProtocol(): Promise<void> {
       responseBuffer += data.toString();
 
       if (DEBUG) {
-        // eslint-disable-next-line no-console
         console.error("[kitty] rx:", JSON.stringify(data.toString()));
       }
 
@@ -98,7 +94,6 @@ export async function detectAndEnableKittyProtocol(): Promise<void> {
     process.stdin.on("data", handleData);
 
     if (DEBUG) {
-      // eslint-disable-next-line no-console
       console.error("[kitty] querying support");
     }
     fs.writeSync(process.stdout.fd, "\x1b[?u\x1b[c");

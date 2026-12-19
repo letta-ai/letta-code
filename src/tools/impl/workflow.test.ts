@@ -11,6 +11,10 @@ import {
 import { LocalBackend } from "@/backend/local/local-backend";
 import { runWithRuntimeContext } from "@/runtime-context";
 import {
+  clearRuntimeModelCatalogFixture,
+  installRuntimeModelCatalogFixture,
+} from "@/test-utils/runtime-model-catalog";
+import {
   clearCapturedToolExecutionContexts,
   getExecutionContextById,
 } from "@/tools/manager";
@@ -19,6 +23,7 @@ import {
   __resetWorkflowExecutionsForTests,
   listWorkflowExecutions,
 } from "@/tools/workflow/execution-registry";
+import { WORKFLOW_ALLOWED_MODELS_ENV } from "@/tools/workflow/model-allowlist";
 import type { SubagentSpawner } from "@/tools/workflow/types";
 import {
   clearPendingMessages,
@@ -186,7 +191,7 @@ describe("Workflow tool (background launch)", () => {
     }
   });
 
-  test("passes limits from an unpinned parent conversation and falls back only to the same model", async () => {
+  function setupLocalWorker() {
     const originalBackend = getBackend();
     const originalMode = resolveBackendMode();
     const backend = new LocalBackend({
@@ -215,7 +220,126 @@ describe("Workflow tool (background launch)", () => {
           },
         ),
     );
+    return {
+      backend,
+      query,
+      restore() {
+        query.mockRestore();
+        setConfiguredBackendMode(originalMode);
+        __testSetBackend(originalBackend);
+      },
+    };
+  }
+
+  test("a worker-only allowlist checks explicit workflow defaults and every effective agent model", async () => {
+    const { backend, query, restore } = setupLocalWorker();
+    const previous = process.env[WORKFLOW_ALLOWED_MODELS_ENV];
+    const orchestrator = "openai/gpt-4.1-mini";
+    const worker = "llama-cpp/worker";
+    process.env[WORKFLOW_ALLOWED_MODELS_ENV] = worker;
     try {
+      const parent = await backend.createAgent({ model: orchestrator });
+      const conversation = await backend.createConversation({
+        agent_id: parent.id,
+      });
+      const args = {
+        wait: true,
+        parentScope: { agentId: parent.id, conversationId: conversation.id },
+      };
+      const denied = `Worker model "${orchestrator}" is not allowed`;
+      await expect(
+        createSdkSpawnerHandle({ ...args, model: orchestrator }),
+      ).rejects.toThrow(denied);
+      const handle = await createSdkSpawnerHandle(args);
+      try {
+        const spawn = (model?: string) =>
+          handle.spawner(
+            { prompt: "work", callIndex: 0, options: { model } },
+            new AbortController().signal,
+          );
+        expect((await spawn(worker)).value).toBe("done");
+        await expect(spawn()).rejects.toThrow(denied);
+        await expect(spawn(orchestrator)).rejects.toThrow(denied);
+        expect(query.mock.calls.map(([call]) => call.options.model)).toEqual([
+          worker,
+        ]);
+      } finally {
+        await handle.cleanup();
+      }
+    } finally {
+      if (previous === undefined)
+        delete process.env[WORKFLOW_ALLOWED_MODELS_ENV];
+      else process.env[WORKFLOW_ALLOWED_MODELS_ENV] = previous;
+      restore();
+    }
+  });
+
+  test("lets the server inherit the parent model when the parent has none", async () => {
+    const originalMode = resolveBackendMode();
+    setConfiguredBackendMode("api");
+    const backend = getBackend();
+    const agent = spyOn(backend, "retrieveAgent").mockResolvedValue({
+      id: "agent-parent",
+      model: null,
+    } as never);
+    const conversation = spyOn(
+      backend,
+      "retrieveConversation",
+    ).mockResolvedValue({ id: "conv-parent", model: null } as never);
+    const query = spyOn(LettaAgentClient.prototype, "query").mockImplementation(
+      () =>
+        Object.assign(
+          (async function* () {
+            yield {
+              type: "result",
+              success: true,
+              result: "done",
+              durationMs: 0,
+              conversationId: "conv-worker",
+            } as const;
+          })(),
+          {
+            conversationId: "conv-worker",
+            agentId: null,
+            close() {},
+            async interrupt() {},
+          },
+        ),
+    );
+    const parentScope = {
+      agentId: "agent-parent",
+      conversationId: "conv-parent",
+    };
+    try {
+      const handle = await createSdkSpawnerHandle({ wait: true, parentScope });
+      try {
+        await handle.spawner(
+          { prompt: "work", callIndex: 0, options: {} },
+          new AbortController().signal,
+        );
+      } finally {
+        await handle.cleanup();
+      }
+      expect(query.mock.calls[0]?.[0].options).toMatchObject({
+        model: "inherit",
+        parentAgentId: "agent-parent",
+      });
+      agent.mockRejectedValue(new Error("unavailable"));
+      await expect(
+        createSdkSpawnerHandle({ wait: true, parentScope }),
+      ).rejects.toThrow("Could not resolve the invoking conversation's model");
+    } finally {
+      query.mockRestore();
+      conversation.mockRestore();
+      agent.mockRestore();
+      setConfiguredBackendMode(originalMode);
+    }
+  });
+
+  test("passes limits from an unpinned parent conversation and falls back only to the same model", async () => {
+    const { backend, query, restore } = setupLocalWorker();
+    try {
+      installRuntimeModelCatalogFixture();
       const parent = await backend.createAgent({
         model: "openai/gpt-5.6-luna",
         max_tokens: 6_001,
@@ -229,9 +353,14 @@ describe("Workflow tool (background launch)", () => {
         model: "example/custom-worker",
         context_window_limit: 62_000,
       });
-      for (const source of [conversation, differentModel]) {
+      for (const [source, preset] of [
+        [conversation],
+        [differentModel],
+        [conversation, "opus-4.8-1m"],
+      ] as const) {
         const handle = await createSdkSpawnerHandle({
           wait: true,
+          model: preset,
           parentScope: { agentId: parent.id, conversationId: source.id },
         });
         try {
@@ -239,7 +368,9 @@ describe("Workflow tool (background launch)", () => {
             {
               prompt: "work",
               callIndex: 0,
-              options: { model: source.model ?? parent.model ?? undefined },
+              options: preset
+                ? {}
+                : { model: source.model ?? parent.model ?? undefined },
             },
             new AbortController().signal,
           );
@@ -259,10 +390,18 @@ describe("Workflow tool (background launch)", () => {
       expect(
         query.mock.calls[1]?.[0].options.modelSettings?.max_tokens,
       ).toBeUndefined();
+      expect(query.mock.calls[2]?.[0].options).toMatchObject({
+        model: "anthropic/claude-opus-4-8",
+        contextWindowLimit: 950_000,
+        modelSettings: {
+          max_output_tokens: 128_000,
+          max_tokens: 128_000,
+          reasoning_effort: "high",
+        },
+      });
     } finally {
-      query.mockRestore();
-      setConfiguredBackendMode(originalMode);
-      __testSetBackend(originalBackend);
+      clearRuntimeModelCatalogFixture();
+      restore();
     }
   });
 

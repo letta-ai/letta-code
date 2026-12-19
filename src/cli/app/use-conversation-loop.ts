@@ -15,6 +15,7 @@ import {
 import {
   type ApprovalResult,
   appendAbortPartials,
+  buildCompanionResults,
   buildDeniedResults,
   executeAutoAllowedTools,
   isUserAbortError,
@@ -1786,17 +1787,10 @@ export function useConversationLoop(ctx: ConversationLoopContext) {
                 });
               }
 
-              const allResults = [
-                ...autoAllowedResults.map((ar) => ({
-                  type: "tool" as const,
-                  tool_call_id: ar.toolCallId,
-                  tool_return: ar.result.toolReturn,
-                  status: ar.result.status,
-                  stdout: ar.result.stdout,
-                  stderr: ar.result.stderr,
-                })),
-                ...prebuiltDeniedApprovalResults,
-              ];
+              const allResults = buildCompanionResults(
+                autoAllowedResults,
+                autoDeniedResults,
+              );
 
               if (autoAllowedExecutionRef.current) {
                 autoAllowedExecutionRef.current.results = allResults;

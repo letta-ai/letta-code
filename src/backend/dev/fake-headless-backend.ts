@@ -505,6 +505,10 @@ export class HeadlessBackend implements Backend {
     return createReplayStream(chunks) as never;
   }
 
+  async getConversationForkContext(): Promise<string | null> {
+    return null;
+  }
+
   async forkConversation(...args: Parameters<Backend["forkConversation"]>) {
     const [conversationId, options] = args;
     return this.store.forkConversation(conversationId, options);

@@ -51,21 +51,18 @@ import {
   parsePersistedLocalConversation,
   updateLocalConversationRecord,
 } from "./local-conversation-record";
+import { writeLocalJson } from "./local-json";
 import {
   emptyLocalUsage,
   type LocalAssistantMessage,
   type LocalCompactionStats,
-  type LocalImageContent,
   type LocalMessage,
-  type LocalTextContent,
   type LocalToolCall,
   type LocalToolResultMessage,
-  type LocalUserMessage,
   localToolArgumentsFromUnknown,
 } from "./local-message";
 import {
-  localImageContentFromLegacyImage,
-  normalizeContent,
+  localInputParts,
   textContent,
   textFromContent,
 } from "./local-message-content";
@@ -145,6 +142,7 @@ import {
 } from "./local-transcript-history";
 import type {
   LocalAgentRecord,
+  LocalForkConversationOptions,
   StoredConversation,
   StoredMessage,
 } from "./local-types";
@@ -216,7 +214,6 @@ export class LocalBackendNotFoundError extends Error {
   }
 }
 
-type LocalContentPart = LocalTextContent | LocalImageContent;
 type LocalToolCallContent = LocalToolCall;
 
 function encodePathSegment(value: string): string {
@@ -797,7 +794,7 @@ export class LocalStore {
 
   forkConversation(
     conversationId: string,
-    options: { agentId?: string; hidden?: boolean; messageId?: string } = {},
+    options: LocalForkConversationOptions = {},
   ): { id: string } {
     const source = this.findConversation(
       conversationId,
@@ -829,9 +826,8 @@ export class LocalStore {
         model: source.model,
         model_settings: source.model_settings,
         context_window_limit: source.context_window_limit,
-        ...(typeof options.hidden === "boolean"
-          ? { hidden: options.hidden }
-          : {}),
+        hidden: options.hidden,
+        is_subagent: options.isSubagent,
       } as Partial<ConversationCreateBody>,
     );
     const forkedMessages = sourceMessages.map((message) =>
@@ -1183,9 +1179,7 @@ export class LocalStore {
         agent_id: agentId,
         conversation_id: conversation.id,
       },
-      content: this.localContentFromInputContent(
-        normalizeContent(message.content),
-      ),
+      content: localInputParts(message.content),
       timestamp: timestampFromIso(date),
     };
     this.pushLocalMessage(conversation.id, agentId, localMessage);
@@ -1375,25 +1369,6 @@ export class LocalStore {
     this.touchLocalMessage(message, storedChunk);
   }
 
-  private toolResultContentFromUnknown(
-    value: unknown,
-  ): LocalToolResultMessage["content"] {
-    if (Array.isArray(value)) {
-      const content: LocalToolResultMessage["content"] = [];
-      for (const part of value) {
-        if (!isRecord(part)) continue;
-        if (part.type === "text" && typeof part.text === "string") {
-          content.push({ type: "text", text: part.text });
-          continue;
-        }
-        const image = localImageContentFromLegacyImage(part);
-        if (image) content.push(image);
-      }
-      if (content.length > 0) return content;
-    }
-    return [{ type: "text", text: textFromContent(value) }];
-  }
-
   private findToolResult(
     conversationId: string,
     agentId: string,
@@ -1485,7 +1460,7 @@ export class LocalStore {
         conversationId,
         agentId,
         toolCall: match.content,
-        content: this.toolResultContentFromUnknown(approval.tool_return),
+        content: localInputParts(approval.tool_return),
         isError: false,
       });
     }
@@ -2413,26 +2388,6 @@ export class LocalStore {
     };
   }
 
-  private localContentFromInputContent(
-    content: unknown,
-  ): LocalUserMessage["content"] {
-    if (typeof content === "string") return [{ type: "text", text: content }];
-    if (!Array.isArray(content)) return textContent(textFromContent(content));
-    const parts: LocalContentPart[] = [];
-    for (const part of content) {
-      if (!isRecord(part)) continue;
-      if (part.type === "text" && typeof part.text === "string") {
-        parts.push({ type: "text", text: part.text });
-        continue;
-      }
-      const imagePart = localImageContentFromLegacyImage(part);
-      if (imagePart) {
-        parts.push(imagePart);
-      }
-    }
-    return parts.length > 0 ? parts : textContent(textFromContent(content));
-  }
-
   private nextLocalMessageId(): string {
     this.localMessageSeq += 1;
     return `${this.localMessageIdPrefix}${this.localMessageSeq}`;
@@ -2663,9 +2618,9 @@ export class LocalStore {
     if (!agent) return;
     const agentsDir = join(this.storageDir, "agents");
     mkdirSync(agentsDir, { recursive: true });
-    writeFileSync(
+    writeLocalJson(
       join(agentsDir, `${encodePathSegment(agentId)}.json`),
-      `${JSON.stringify(agent, null, 2)}\n`,
+      agent,
     );
     this.recordAgentRecordMtime(agentId);
   }
@@ -2747,8 +2702,10 @@ export class LocalStore {
     const persistedConversation = conversation.agent_free
       ? { ...conversation, agent_id: null }
       : conversation;
-    const recordJson = `${JSON.stringify(persistedConversation, null, 2)}\n`;
-    writeFileSync(join(conversationDir, "conversation.json"), recordJson);
+    const recordJson = writeLocalJson(
+      join(conversationDir, "conversation.json"),
+      persistedConversation,
+    );
     this.conversationRecordJsonByKey.set(key, recordJson);
     const messagesPath = transcriptMessagesPath(conversationDir);
     let metadata = this.transcriptMetadataRecord(key, conversationDir);
@@ -3042,10 +2999,7 @@ export class LocalStore {
       encodePathSegment(key),
     );
     mkdirSync(conversationDir, { recursive: true });
-    writeFileSync(
-      join(conversationDir, "system-prompt.json"),
-      `${JSON.stringify(prompt, null, 2)}\n`,
-    );
+    writeLocalJson(join(conversationDir, "system-prompt.json"), prompt);
   }
 
   private ensureConversation(

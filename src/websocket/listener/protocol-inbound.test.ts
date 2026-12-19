@@ -1,4 +1,7 @@
 import { describe, expect, test } from "bun:test";
+import { buildCompanionResults } from "@/agent/approval-execution";
+import { normalizeApprovalResultsForPersistence } from "@/agent/approval-result-normalization";
+import { executeExternalTool } from "@/tools/manager";
 import {
   isCronPauseCommand,
   isCronResumeCommand,
@@ -81,7 +84,72 @@ describe("input protocol-inbound validators", () => {
     expect(parsed?.type).toBe("__invalid_input");
   });
 
+  test("accepts stored audio and inline video in a teleport continuation", async () => {
+    const media = [
+      {
+        type: "audio",
+        source: {
+          type: "letta",
+          media_type: "audio/ogg",
+          message_media_key: "clip",
+        },
+      },
+      {
+        type: "video",
+        source: { type: "base64", media_type: "video/mp4", data: "AA==" },
+      },
+    ];
+    const result = await executeExternalTool(
+      "call-1",
+      "media",
+      {},
+      async () => ({ isError: false, content: media }),
+    );
+    const approvals = buildCompanionResults(
+      [{ toolCallId: "call-1", result }],
+      [],
+    );
+    const continuation = {
+      approvals: normalizeApprovalResultsForPersistence(approvals),
+    };
+    const parsed = parseServerMessage(
+      Buffer.from(
+        JSON.stringify({
+          type: "input",
+          runtime: { agent_id: "agent-1", conversation_id: "conv-1" },
+          payload: {
+            kind: "teleport_continue",
+            teleport_id: "teleport-1",
+            source: { device_id: "source", connection_name: "Source" },
+            continuation,
+          },
+        }),
+      ),
+    );
+    expect(parsed).toMatchObject({
+      type: "input",
+      payload: { continuation: { approvals: [{ tool_return: media }] } },
+    });
+  });
+
   test.each([
+    {
+      name: "audio missing base64 data",
+      continuation: {
+        approvals: [
+          {
+            tool_call_id: "call-1",
+            status: "success",
+            tool_return: [
+              {
+                type: "audio",
+                source: { type: "base64", media_type: "audio/wav" },
+              },
+            ],
+          },
+        ],
+      },
+    },
     { name: "missing approvals", continuation: {} },
     { name: "non-array approvals", continuation: { approvals: {} } },
     {

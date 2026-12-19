@@ -284,8 +284,8 @@ function startMockProvider(): {
                           function: {
                             name: agentToolName,
                             arguments: JSON.stringify({
-                              description: "run test subagent",
-                              prompt: "produce the test report",
+                              title: "run test subagent",
+                              task: "produce the test report",
                             }),
                           },
                         },

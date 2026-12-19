@@ -17,6 +17,7 @@ import {
 import { getServerUrl } from "@/backend/api/server-url";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { getMcpScopeAgentId, type ParentAgentLookup } from "@/mcp-scope";
+import { applyCommandShims } from "@/permissions/command-shims";
 import {
   buildMcpServersReminderText,
   listMcpServersForAgent,
@@ -43,8 +44,14 @@ import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 import { SYSTEMD_MISSING_EXECUTABLE_PATTERN } from "@/utils/systemd-workload-scope";
 import { runAntigravityTurn } from "./antigravity-session";
 import { runClaudeTurn } from "./claude-stream-session";
+import { waitForCloudRepositoryClones } from "./cloud-repository-wait";
 import { CODEX_NOT_SIGNED_IN_ERROR, runCodexTurn } from "./codex-app-server";
+import { CODEX_CONNECTION_ERROR } from "./codex-catalog-recovery";
 import { runCursorTurn } from "./cursor-session";
+import {
+  appendClaudePolicy,
+  resolveBlockedExecutableMap,
+} from "./external-command-policy";
 import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
 import {
   type ExternalWorkerListeners,
@@ -131,6 +138,7 @@ export interface ExternalCodingAgentProcessResult {
 }
 
 export interface ExternalCodingAgentDependencies {
+  waitForCloudRepositoryClones?: typeof waitForCloudRepositoryClones;
   runCodexTurn?: typeof runCodexTurn;
   runProcess?: (
     command: ExternalCodingAgentCommand,
@@ -285,7 +293,9 @@ export function buildExternalCodingAgentCommand(
     | "resumeSessionId"
     | "cwd"
     | "mcpReminder"
-  >,
+  > & {
+    resolvedExecutables?: ReadonlyMap<string, readonly string[]>;
+  },
 ): ExternalCodingAgentCommand {
   if (options.type === "opencode") {
     return {
@@ -312,9 +322,9 @@ export function buildExternalCodingAgentCommand(
     if (options.resumeSessionId) {
       args.push("--resume", options.resumeSessionId);
     }
-    if (options.mcpReminder) {
-      args.push("--append-system-prompt", options.mcpReminder);
-    }
+    appendClaudePolicy(args, options.mcpReminder, {
+      resolvedExecutables: options.resolvedExecutables,
+    });
     return { executable: "claude", args, stdin: options.prompt };
   }
 
@@ -329,7 +339,7 @@ async function runProcess(
   command: ExternalCodingAgentCommand,
   options: { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal },
 ): Promise<ExternalCodingAgentProcessResult> {
-  const running = spawnManagedWorkloadProcess(
+  const running = await spawnManagedWorkloadProcess(
     command.executable,
     command.args,
     options,
@@ -407,6 +417,7 @@ export function classifyExternalCodingAgentStartupError(
   if (
     error.startsWith(CLAUDE_NOT_SIGNED_IN_PREFIX) ||
     error.startsWith(CODEX_NOT_SIGNED_IN_ERROR) ||
+    error.startsWith(CODEX_CONNECTION_ERROR) ||
     error.startsWith("Cursor is not signed in:") ||
     error.startsWith("Antigravity is not signed in:")
   )
@@ -573,6 +584,7 @@ export async function buildExternalWorkerLaunchEnv(
   ) {
     delete env[ACTING_USER_ID_ENV];
   }
+  await applyCommandShims(env);
   return { env, secretEnv, mcpReminder };
 }
 
@@ -670,6 +682,26 @@ export async function runExternalCodingAgent(
         task_description: options.description,
       }
     : undefined;
+  try {
+    options.signal?.throwIfAborted();
+    if (options.cloudSkillRepositories?.length) {
+      const waitForClones =
+        deps.waitForCloudRepositoryClones ?? waitForCloudRepositoryClones;
+      await waitForClones(options.cloudSkillRepositories, {
+        signal: options.signal,
+      });
+      options.signal?.throwIfAborted();
+    }
+  } catch (error) {
+    return {
+      agentId: options.parentAgentId,
+      model: options.model,
+      report: "",
+      success: false,
+      error: scrubSecretsFromString(normalizeError(error), secretEnv),
+      durationMs: Date.now() - startedAt,
+    };
+  }
   if (options.type === "antigravity")
     return runAntigravityTurn(
       { ...options, cwd, traceContext },
@@ -720,18 +752,6 @@ export async function runExternalCodingAgent(
     }
     return result;
   };
-  try {
-    options.signal?.throwIfAborted();
-  } catch (error) {
-    return {
-      agentId: options.parentAgentId,
-      model: options.model,
-      report: "",
-      success: false,
-      error: scrubSecretsFromString(normalizeError(error), secretEnv),
-      durationMs: Date.now() - startedAt,
-    };
-  }
   const skillRoots = resolveExternalCodingAgentSkillRoots(
     cwd,
     options.parentAgentId,
@@ -778,6 +798,7 @@ export async function runExternalCodingAgent(
         env,
         options.signal,
       );
+      options.signal?.throwIfAborted();
       assertPreflightReady("codex", preflight);
       if (scope && options.resumeSessionId) {
         await reserveCapture(options.resumeSessionId);
@@ -835,12 +856,14 @@ export async function runExternalCodingAgent(
       env,
       options.signal,
     );
+    options.signal?.throwIfAborted();
     assertPreflightReady(options.type, preflight);
     if (options.type === "claude-code" && !deps.runProcess) {
       const sessionId = options.resumeSessionId ?? randomUUID();
       if (scope && !options.resumeSessionId)
         rememberNativeSession("claude_code", sessionId, scope);
       if (scope) await reserveCapture(sessionId);
+      options.signal?.throwIfAborted();
       options.onStarted?.(
         formatExternalCodingAgentId("claude-code", sessionId),
       );
@@ -871,8 +894,12 @@ export async function runExternalCodingAgent(
         ),
       );
     }
+    const resolvedExecutables =
+      options.type === "claude-code"
+        ? await resolveBlockedExecutableMap(env, cwd)
+        : undefined;
     const result = await (deps.runProcess ?? runProcess)(
-      buildExternalCodingAgentCommand({ ...options, cwd }),
+      buildExternalCodingAgentCommand({ ...options, cwd, resolvedExecutables }),
       { cwd, env, signal: options.signal },
     );
     if (result.exitCode !== 0) {

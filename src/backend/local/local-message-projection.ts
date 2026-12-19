@@ -81,12 +81,13 @@ function offsetIsoTimestamp(value: string, offsetMs: number): string {
   return new Date(parsed + offsetMs).toISOString();
 }
 
-function userContentToStoredContent(
+function inputContentToStoredContent(
   content: LocalUserMessage["content"],
 ): unknown {
   if (typeof content === "string") return [{ type: "text", text: content }];
   return content.map((part) => {
     if (part.type === "text") return { type: "text", text: part.text };
+    if (part.type !== "image") return part;
     return {
       type: "image",
       source: {
@@ -104,17 +105,7 @@ function toolResultToStoredReturnValue(
   if (message.content.length === 1 && message.content[0]?.type === "text") {
     return message.content[0].text;
   }
-  return message.content.map((part) => {
-    if (part.type === "text") return { type: "text", text: part.text };
-    return {
-      type: "image",
-      source: {
-        type: "base64",
-        media_type: part.mimeType,
-        data: part.data,
-      },
-    };
-  });
+  return inputContentToStoredContent(message.content);
 }
 
 function projectThinkingContent(
@@ -218,7 +209,7 @@ export function projectLocalMessageToStoredMessages(
         conversation_id: conversationId,
         message_type: "user_message",
         role: "user",
-        content: userContentToStoredContent(message.content),
+        content: inputContentToStoredContent(message.content),
         ...(message.otid ? { otid: message.otid } : {}),
       } as StoredMessage,
     ];

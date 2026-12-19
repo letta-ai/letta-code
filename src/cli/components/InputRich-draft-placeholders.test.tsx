@@ -1,18 +1,21 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { render } from "ink";
 import { useState } from "react";
+import { translatePasteForImages } from "@/cli/helpers/clipboard";
 import {
   allocateImage,
   buildMessageContentFromDisplay,
   getImage,
+  releaseDiscardedPlaceholders,
 } from "@/cli/helpers/paste-registry";
 import type { LocalModAdapter } from "@/cli/mods/use-local-mod-adapter";
 import { buildModInvocationContext } from "@/mods/context";
 import { settingsManager } from "@/settings-manager";
+import { MAX_INLINE_AUDIO_BYTES } from "@/utils/audio-media";
 import { Input } from "./InputRich";
 
 const CTRL_A = "\u0001";
@@ -122,6 +125,59 @@ afterAll(async () => {
 });
 
 describe("Input draft placeholders", () => {
+  test("resolves pasted audio paths in order and releases discarded attachments", () => {
+    const file = join(tempHome, "voice note.mp3");
+    const bytes = Buffer.from([0xff, 0xfb, 0]);
+    writeFileSync(file, bytes);
+    const audio = translatePasteForImages(`"${file}"`);
+    expect(audio).toMatch(/^\[Audio #\d+\]$/);
+    const image = `[Image #${allocateImage({ data: "YQ==", mediaType: "image/png" })}]`;
+    releaseDiscardedPlaceholders(audio, [audio]);
+    expect(
+      buildMessageContentFromDisplay(`${image}listen${audio}`),
+    ).toMatchObject([
+      { type: "image" },
+      { type: "text", text: "listen" },
+      {
+        type: "audio",
+        source: {
+          type: "base64",
+          filename: "voice note.mp3",
+          media_type: "audio/mpeg",
+          data: bytes.toString("base64"),
+        },
+      },
+    ]);
+    releaseDiscardedPlaceholders(image + audio);
+    expect(buildMessageContentFromDisplay(audio)).toEqual([
+      { type: "text", text: audio },
+    ]);
+    truncateSync(file, MAX_INLINE_AUDIO_BYTES + 1);
+    const errors: string[] = [];
+    expect(translatePasteForImages(file, (error) => errors.push(error))).toBe(
+      file,
+    );
+    expect(errors).toHaveLength(1);
+  });
+
+  test("preserves WAV timing when resolving a pasted path", () => {
+    const file = join(tempHome, "voice.wav");
+    const data =
+      "UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQgAAAAAAAAAAAAAAA==";
+    writeFileSync(file, Buffer.from(data, "base64"));
+    const audio = translatePasteForImages(file);
+    try {
+      expect(buildMessageContentFromDisplay(audio)).toMatchObject([
+        {
+          type: "audio",
+          source: { data, duration_seconds: 0.001, sample_rate: 8_000 },
+        },
+      ]);
+    } finally {
+      releaseDiscardedPlaceholders(audio);
+    }
+  });
+
   test("Ctrl+K then Ctrl+Y sends the yanked image, not a dangling placeholder", async () => {
     const id = allocateImage({ data: "iVBORw0KGgo=", mediaType: "image/png" });
     const composer = mountComposer();

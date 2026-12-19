@@ -4,10 +4,15 @@ import { tmpdir } from "node:os";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
 import {
+  AUDIO_MEDIA_TYPES,
+  MAX_INLINE_AUDIO_BYTES,
+  wavSourceMetadata,
+} from "@/utils/audio-media";
+import {
   ImageWorkerMissingError,
   resizeImageIfNeeded,
 } from "@/utils/image-resize";
-import { allocateImage } from "./paste-registry";
+import { allocateAudio, allocateImage } from "./paste-registry";
 
 export type ClipboardImageResult =
   | { placeholder: string; resized: boolean; width: number; height: number }
@@ -65,7 +70,10 @@ function countLines(text: string): number {
   return (text.match(/\r\n|\r|\n/g) || []).length + 1;
 }
 
-export function translatePasteForImages(paste: string): string {
+export function translatePasteForImages(
+  paste: string,
+  onError?: (message: string) => void,
+): string {
   let s = paste || "";
 
   try {
@@ -117,6 +125,27 @@ export function translatePasteForImages(paste: string): string {
       }
       if (!isAbsolute(filePath)) filePath = resolve(process.cwd(), filePath);
       const ext = extname(filePath || "").toLowerCase();
+      const audioType = AUDIO_MEDIA_TYPES[ext];
+      if (audioType) {
+        const stat = statSync(filePath);
+        if (!stat.isFile() || !stat.size) return paste;
+        const bytes =
+          stat.size <= MAX_INLINE_AUDIO_BYTES ? readFileSync(filePath) : null;
+        if (!bytes || bytes.length > MAX_INLINE_AUDIO_BYTES) {
+          onError?.(
+            "Audio paste exceeds 15 MiB. Use Read on Cloud for files up to 50 MiB.",
+          );
+          return paste;
+        }
+        const id = allocateAudio({
+          type: "base64",
+          data: bytes.toString("base64"),
+          media_type: audioType,
+          ...(audioType === "audio/wav" && wavSourceMetadata(bytes)),
+          filename: basename(filePath),
+        });
+        return `[Audio #${id}]`;
+      }
       if (IMAGE_EXTS.has(ext)) {
         let buf: Buffer | null = null;
         try {

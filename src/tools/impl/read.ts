@@ -1,12 +1,22 @@
-import { promises as fs } from "node:fs";
+import { Blob as NodeBlob } from "node:buffer";
+import { promises as fs, openAsBlob } from "node:fs";
 import * as path from "node:path";
 import type {
   ImageContent,
   TextContent,
 } from "@letta-ai/letta-client/resources/agents/messages";
+import { uploadMessageAudio } from "@/backend/api/message-media";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
+import type { ToolReturnContent } from "@/tools/tool-return-content";
+import {
+  AUDIO_MEDIA_TYPES,
+  type AudioContent,
+  MAX_INLINE_AUDIO_BYTES,
+  MAX_UPLOAD_AUDIO_BYTES,
+  wavSourceMetadata,
+} from "@/utils/audio-media";
 import { debugLog } from "@/utils/debug.js";
 import { expandFilePath } from "@/utils/file-path";
 import {
@@ -25,7 +35,7 @@ interface ReadArgs {
   signal?: AbortSignal;
 }
 
-export type ToolReturnContent = string | Array<TextContent | ImageContent>;
+export type { ToolReturnContent };
 
 interface ReadResult {
   content: ToolReturnContent;
@@ -99,6 +109,61 @@ async function readImageFile(
       },
     },
   ];
+}
+
+async function readUploadedWavMetadata(file: Blob, signal?: AbortSignal) {
+  if (!(file instanceof NodeBlob)) return;
+  for (let length = 64 * 1024; ; length *= 2) {
+    signal?.throwIfAborted();
+    const bytes = Buffer.from(await file.slice(0, length).arrayBuffer());
+    const metadata = wavSourceMetadata(bytes, file.size);
+    if (metadata || length >= file.size) return metadata;
+  }
+}
+
+async function readAudioFile(
+  filePath: string,
+  mediaType: string,
+  signal?: AbortSignal,
+): Promise<ReadResult> {
+  signal?.throwIfAborted();
+  const filename = path.basename(filePath);
+  const file = await openAsBlob(filePath, { type: mediaType });
+  if (file.size > MAX_UPLOAD_AUDIO_BYTES) {
+    throw new Error(
+      "Audio file too large. Trim or compress the file to 50 MiB or less for Cloud upload.",
+    );
+  }
+  let source: AudioContent["source"];
+  if (file.size <= MAX_INLINE_AUDIO_BYTES) {
+    const bytes = Buffer.from(await file.arrayBuffer());
+    source = {
+      type: "base64",
+      media_type: mediaType,
+      data: bytes.toString("base64"),
+      filename,
+      ...(mediaType === "audio/wav" && wavSourceMetadata(bytes)),
+    };
+  } else {
+    const metadata =
+      mediaType === "audio/wav"
+        ? await readUploadedWavMetadata(file, signal)
+        : undefined;
+    source = {
+      ...(await uploadMessageAudio(file, filename, signal)),
+      ...metadata,
+    };
+  }
+  signal?.throwIfAborted();
+  return {
+    content: [
+      {
+        type: "text",
+        text: `[Audio: ${filename} (${file.size} bytes, ${source.media_type})]`,
+      },
+      { type: "audio", source },
+    ],
+  };
 }
 
 async function isBinaryFile(filePath: string): Promise<boolean> {
@@ -227,6 +292,12 @@ export async function read(args: ReadArgs): Promise<ReadResult> {
     const stats = await fs.stat(resolvedPath);
     if (stats.isDirectory())
       throw new Error(`Path is a directory, not a file: ${resolvedPath}`);
+
+    const mediaType =
+      AUDIO_MEDIA_TYPES[path.extname(resolvedPath).toLowerCase()];
+    if (mediaType && stats.isFile()) {
+      return await readAudioFile(resolvedPath, mediaType, args.signal);
+    }
 
     if (isImageFile(resolvedPath)) {
       const maxImageSize = 20 * 1024 * 1024;

@@ -1,9 +1,11 @@
+import type { Letta } from "@letta-ai/letta-client";
 import { apiRequest } from "./request";
 
 export interface ForkConversationOptions {
   agentId?: string;
   hidden?: boolean;
   tags?: string[];
+  isSubagent?: boolean;
   messageId?: string;
   headers?: Record<string, string>;
   signal?: AbortSignal;
@@ -22,6 +24,42 @@ export type SummarizeConversationBody = Record<string, unknown> & {
   model?: string;
 };
 
+export interface ConversationForkContextOptions {
+  agentId: string;
+  conversationOnly: boolean;
+  includeToolSummaries?: boolean;
+  maxTotalChars: number;
+  signal?: AbortSignal;
+}
+
+export async function getConversationForkContext(
+  client: Letta,
+  conversationId: string,
+  options: ConversationForkContextOptions,
+): Promise<string | null> {
+  const context = await client.get<{
+    payload: string;
+    has_summary: boolean;
+    included_message_count: number;
+    omitted_message_count: number;
+  }>(`/v1/conversations/${encodeURIComponent(conversationId)}/fork-context`, {
+    query: {
+      agent_id: options.agentId,
+      conversation_only: options.conversationOnly,
+      ...(options.includeToolSummaries && { include_tool_summaries: true }),
+      max_total_chars: options.maxTotalChars,
+    },
+    signal: options.signal,
+  });
+  if (
+    !context.has_summary &&
+    context.included_message_count === 0 &&
+    context.omitted_message_count === 0
+  )
+    return null;
+  return context.payload;
+}
+
 export async function forkConversation(
   conversationId: string,
   options: ForkConversationOptions = {},
@@ -32,10 +70,15 @@ export async function forkConversation(
     ...(options.messageId ? { message_id: options.messageId } : {}),
   };
 
+  const body = {
+    ...(options.tags ? { tags: options.tags } : {}),
+    ...(options.isSubagent ? { is_subagent: true } : {}),
+  };
+
   return apiRequest<{ id: string }>(
     "POST",
     `/v1/conversations/${encodeURIComponent(conversationId)}/fork`,
-    options.tags ? { tags: options.tags } : undefined,
+    Object.keys(body).length > 0 ? body : undefined,
     {
       query,
       ...(options.headers ? { headers: options.headers } : {}),

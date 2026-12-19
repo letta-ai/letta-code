@@ -195,7 +195,6 @@ function spawnNodePty(
   socket: WebSocket,
 ): TerminalSession {
   const terminalKey = getTerminalKey(connectionId, terminal_id);
-  // eslint-disable-next-line @typescript-eslint/no-require-imports
   const pty = require("node-pty") as NodePtyModule;
 
   const handleData = makeOutputBatcher((data) =>

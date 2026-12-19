@@ -8,7 +8,7 @@ This works for any computer, including a personal laptop, a terminal-only machin
 
 ## Start the CLI server
 
-Ask the user to install [Node.js ^22.23.4, ^24.22.1, or ^26.12.1](https://nodejs.org/en/download), then run these commands in a terminal **on the target computer**:
+Ask the user to install [Node.js ^22.23.4, ^24.22.1, or ^26.15.1](https://nodejs.org/en/download), then run these commands in a terminal **on the target computer**:
 
 ```bash
 npm install -g @letta-ai/letta-code

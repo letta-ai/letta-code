@@ -1,3 +1,4 @@
+import { COMMAND_POLICY_HOOK_SUBCOMMAND } from "@/permissions/command-policy-hook";
 import { runAgentsSubcommand } from "./agents";
 import { runBackendSubcommand } from "./backend";
 import { runChannelsSubcommand } from "./channels";
@@ -81,6 +82,13 @@ export function subcommandNeedsEarlyBackendMode(
 export async function runSubcommand(argv: string[]): Promise<number | null> {
   const [command, ...rest] = argv;
 
+  if (command === COMMAND_POLICY_HOOK_SUBCOMMAND) {
+    const { runCommandPolicyHook } = await import(
+      "@/permissions/command-policy-hook"
+    );
+    return runCommandPolicyHook();
+  }
+
   if (!isRouterSubcommand(command)) {
     return null;
   }
@@ -113,6 +121,12 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
     case "steps":
       return runStepsSubcommand(rest);
     case "mcp":
+      if (rest[0] === "serve-browser") {
+        const { runMcpServeBrowserSubcommand } = await import(
+          "./mcp-serve-browser"
+        );
+        return runMcpServeBrowserSubcommand();
+      }
       if (rest[0] === "serve") {
         const { runMcpServeSubcommand } = await import("./mcp-serve");
         return runMcpServeSubcommand();

@@ -31,6 +31,8 @@ function isExternalToolDefinitionPayload(value: unknown): boolean {
     isRecord(value.parameters) &&
     (value.auto_background === undefined ||
       typeof value.auto_background === "boolean") &&
+    (value.parallel_safe === undefined ||
+      typeof value.parallel_safe === "boolean") &&
     (value.foreground_yield_ms === undefined ||
       (typeof value.foreground_yield_ms === "number" &&
         Number.isFinite(value.foreground_yield_ms) &&

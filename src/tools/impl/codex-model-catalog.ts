@@ -1,5 +1,10 @@
-import type { CodexAppServerClient } from "./codex-app-server-client";
+import { CodexAppServerClient } from "./codex-app-server-client";
 import { asRecord, readString } from "./codex-app-server-payloads";
+import {
+  type CodexTransportFactory,
+  spawnCodexTransport,
+} from "./codex-app-server-transport";
+import { codexCatalogFallback } from "./codex-catalog-recovery";
 
 export async function readCodexModelCatalog(
   client: CodexAppServerClient,
@@ -82,4 +87,51 @@ export function assertCodexReasoningEffort(
     throw new Error(
       `Codex model ${model} does not support reasoning_effort ${JSON.stringify(effort)}. Supported values are ${supported.join(", ") || "(none)"}.`,
     );
+}
+
+export async function listCodexModels(
+  cwd: string,
+  env: NodeJS.ProcessEnv,
+  spawn: CodexTransportFactory = spawnCodexTransport,
+): Promise<unknown[]> {
+  const deadline = AbortSignal.timeout(30_000);
+  let fallback: Awaited<ReturnType<typeof codexCatalogFallback>>;
+  for (;;) {
+    deadline.throwIfAborted();
+    let startError: Error | undefined;
+    const transport = await spawn(
+      {
+        cwd,
+        env,
+        configArgs: fallback?.configArgs,
+      },
+      (error) => {
+        startError =
+          error.code === "ENOENT"
+            ? new Error("Required executable 'codex' was not found on PATH")
+            : error;
+        client.dispose();
+      },
+    );
+    const client = new CodexAppServerClient(
+      transport,
+      () => {},
+      () => {},
+    );
+    const dispose = () => client.dispose();
+    deadline.addEventListener("abort", dispose, { once: true });
+    try {
+      await client.initialize();
+      const models = await readCodexModelCatalog(client);
+      if (models.length || fallback) return models;
+      fallback = await codexCatalogFallback(client, env, deadline);
+      if (!fallback) return models;
+    } catch (error) {
+      throw startError ?? error;
+    } finally {
+      deadline.removeEventListener("abort", dispose);
+      client.dispose();
+      await transport.exited;
+    }
+  }
 }

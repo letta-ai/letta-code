@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { actingUserRequestOptions } from "@/agent/acting-user";
 import {
   resolveChildSubagent,
   trackChildSend,
@@ -33,8 +34,12 @@ import {
   getRuntimeExecutionEnv,
   type RuntimeExecutionSettings,
 } from "@/runtime-execution-settings";
+import { isExternalAgentHarnessOnly } from "@/tools/subagent-tool-policy";
 import { debugLog } from "@/utils/debug";
-import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
+import {
+  electronRunAsNodeEnv,
+  resolveLettaCliLauncher,
+} from "@/utils/letta-cli-launcher";
 import { readSubagentDepth } from "@/utils/subagent-depth-env";
 import {
   agentFileContent,
@@ -63,6 +68,8 @@ import { bufferExternalWorkerProgress } from "./task-transcript";
 
 const QUEUED_NOTE =
   "The worker is in a long tool call and hasn't stopped yet. Your message is queued and will be handled when it does; don't resend it.";
+const BACKGROUND_NOTE =
+  "A <task-notification> will be delivered automatically when the turn finishes. No need to poll the output file.";
 
 interface SendAgentMessageArgs {
   file_paths?: string[];
@@ -120,6 +127,7 @@ function spawnDetached(
         process.env,
         getRuntimeContext()?.executionSettings,
       ),
+      ...electronRunAsNodeEnv(command),
       [SUBAGENT_FILE_PATHS_ENV]: filePaths
         ? JSON.stringify(filePaths)
         : undefined,
@@ -247,7 +255,12 @@ export async function send_agent_message(
                 : receipt.delivery === "steered"
                   ? "remote/steer"
                   : "remote/resume",
-            ...(receipt.delivery === "queued" ? { note: QUEUED_NOTE } : {}),
+            note:
+              receipt.delivery === "queued"
+                ? QUEUED_NOTE
+                : receipt.taskId
+                  ? BACKGROUND_NOTE
+                  : undefined,
             ...(receipt.taskId ? { task_id: receipt.taskId } : {}),
             ...(receipt.outputFile ? { output_file: receipt.outputFile } : {}),
           }),
@@ -342,6 +355,7 @@ export async function send_agent_message(
           turn_id: receipt.turnId,
           task_id: output?.taskId,
           output_file: output?.outputFile,
+          note: output?.taskId ? BACKGROUND_NOTE : undefined,
         });
       }
       try {
@@ -364,6 +378,7 @@ export async function send_agent_message(
         const output = {
           task_id: tracked.taskId,
           output_file: tracked.outputFile,
+          note: BACKGROUND_NOTE,
         };
         return type === "codex"
           ? accepted("turn/start", { turn_id: receipt.turnId, ...output })
@@ -412,10 +427,22 @@ export async function send_agent_message(
         "Cannot recover the parent conversation for this ephemeral subagent. Supply conversation_id explicitly; the parent agent ID alone does not identify the launching conversation.",
       );
     }
+    const agentId = parent?.agentId ?? args.agent_id;
+    const conversationId = parent?.conversationId ?? args.conversation_id;
+    const externalOnly = isExternalAgentHarnessOnly();
+    if (
+      externalOnly &&
+      agentId === sender.agentId &&
+      (!conversationId || conversationId === "default")
+    ) {
+      throw new Error(
+        "SendAgentMessage cannot start a new conversation of your own agent or send to its default conversation in external-only mode. Use Handoff with an external harness.",
+      );
+    }
     destination = await resolveAgentMessageDestination(
       {
-        agentId: parent?.agentId ?? args.agent_id,
-        conversationId: parent?.conversationId ?? args.conversation_id,
+        agentId,
+        conversationId,
         senderAgentId: sender.agentId,
         actingUserId,
         currentConversation: sender,
@@ -423,6 +450,23 @@ export async function send_agent_message(
       backend,
       signal,
     );
+    if (
+      externalOnly &&
+      computer &&
+      backend.capabilities.environmentRouting &&
+      conversationId &&
+      conversationId !== "default"
+    ) {
+      const target = await backend.retrieveConversation(conversationId, {
+        signal,
+        ...actingUserRequestOptions(actingUserId),
+      });
+      if (target.agent_id === sender.agentId) {
+        throw new Error(
+          "SendAgentMessage cannot select a computer for an existing conversation of your own agent in external-only mode. Omit computer to message the existing conversation, or use Handoff with an external harness to run work on another computer.",
+        );
+      }
+    }
     signal.throwIfAborted();
     if (!backend.capabilities.environmentRouting) {
       const launcher = resolveLettaCliLauncher(
