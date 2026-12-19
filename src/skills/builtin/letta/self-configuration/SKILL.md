@@ -365,11 +365,11 @@ letta variable list                     # names and values
 letta variable unset X_USERNAME
 ```
 
-Use `--agent <agent-id>` to target another agent. `set` also supports `--env SOURCE_VAR` and `--stdin`. Cloud agents store variables server-side; local agents store them as plain JSON. Running sessions refresh variables within a minute.
+Use `--agent <agent-id>` to target another agent. `set` also supports `--env SOURCE_VAR` and `--stdin`. Cloud agents store variables server-side; local agents store them as plain JSON. Shell commands that reference variables refresh their cache on use once it is at least a minute old.
 
 ## Agent secrets
 
-Agent-scoped secrets hold credential values that are referenced as `$NAME` in shell commands. Cloud agents store them server-side on the agent; local agents use OS secure storage. The harness substitutes `$NAME` at exec time and scrubs values from tool output, so values never enter agent context. Because a secret's value is redacted wherever it appears, store only credentials as secrets; keep harmless identifiers like usernames in variables.
+Agent-scoped secrets hold credential values that are referenced as `$NAME` in shell commands. Cloud agents store them server-side on the agent; local agents use OS secure storage. The harness loads referenced secrets into the child shell's environment, the shell expands `$NAME`, and the harness scrubs values from tool output. It does not rewrite the command text or scan script contents; reference the secret in the launcher, for example `API_KEY="$API_KEY" python3 script.py`. Because a secret's value is redacted wherever it appears, store only credentials as secrets; keep harmless identifiers like usernames in variables.
 
 ```bash
 letta secret list                                   # names only, never values
@@ -380,10 +380,10 @@ letta secret unset GITHUB_TOKEN                     # aliases: delete | remove |
 
 Rules:
 
-- Pass the source variable *name* to `--env`, not `$NAME`. `--env $GITHUB_TOKEN` triggers harness substitution and places the resolved value in process arguments; `--env GITHUB_TOKEN` reads it from the CLI process environment without exposure.
+- Pass the source variable *name* to `--env`, not `$NAME`. `--env "$GITHUB_TOKEN"` expands the secret into process arguments; `--env GITHUB_TOKEN` reads it from the CLI process environment without exposure.
 - Never echo secret values into tool output. Pipe generated credentials straight into `--stdin`.
 - Inside a session, `AGENT_ID`/`LETTA_AGENT_ID` resolves the target automatically; pass `--agent <agent-id>` otherwise.
-- A running session loads its secret cache at startup; CLI-side changes apply to new sessions. The `/secret` slash command manages the same store interactively and refreshes the live cache.
+- Sessions load their secret cache at startup. Listeners also refresh stale caches before turns, with a one-minute freshness window. The `/secret` slash command manages the same store interactively and refreshes the live cache.
 
 ## Channels
 
@@ -404,7 +404,7 @@ Channel state lives under `${LETTA_CONFIG_DIR:-$HOME/.letta}/channels/<channel>/
 
 `letta channels configure <channel>` is an interactive TTY wizard. Do not launch it as unattended work or claim setup succeeded while it is waiting for input; hand the authorization/setup step to the user.
 
-Changing the credential-store mode does not migrate existing tokens. A file/keyring mismatch can make an otherwise configured listener fail with `invalid_auth`; verify where credentials are stored before changing the mode.
+Keyring mode migrates existing plaintext tokens when accounts are hydrated. File mode does not hydrate keyring references, so switching back can leave unusable token placeholders; verify where credentials are stored before changing the mode.
 
 ## Schedules
 
@@ -417,7 +417,7 @@ letta cron list
 letta cron add --name "weekly-review" --description "Weekly project review" --prompt "Ask the user for the weekly project review." --cron "0 9 * * 1" --agent "$AGENT_ID" --conversation "$CONVERSATION_ID"
 ```
 
-Scheduled tasks fire only while a Letta session/listener is running. Cron bindings can target other agents/conversations visible to the account; verify agent and conversation IDs explicitly when exact routing matters.
+Local schedules fire only while a Letta session is running on their computer. Managed Cloud sandboxes and registered API-backed `letta server` computers with schedule support use durable Cloud schedules; a computer-targeted occurrence fails if that computer is offline, without falling back to Cloud execution. Cron bindings can target other agents/conversations visible to the account; verify agent and conversation IDs explicitly when exact routing matters.
 
 ## CLI startup flags
 

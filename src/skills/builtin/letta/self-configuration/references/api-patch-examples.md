@@ -93,11 +93,11 @@ const client = new Letta({
 
 await client.agents.update(process.env.AGENT_ID!, {
   model: "openai/gpt-5.2",
-  contextWindowLimit: 64000,
-  modelSettings: {
-    providerType: "openai",
-    parallelToolCalls: true,
-    reasoning: { reasoningEffort: "medium" },
+  context_window_limit: 64000,
+  model_settings: {
+    provider_type: "openai",
+    parallel_tool_calls: true,
+    reasoning: { reasoning_effort: "medium" },
   },
 });
 ```
