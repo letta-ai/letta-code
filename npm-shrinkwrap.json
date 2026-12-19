@@ -1,6 +1,6 @@
 {
   "name": "@letta-ai/letta-code",
-  "version": "0.34.108",
+  "version": "0.34.109",
   "lockfileVersion": 3,
   "packages": {
     "node_modules/@alcalzone/ansi-tokenize": {
@@ -3452,9 +3452,9 @@
       "license": "MIT"
     },
     "node_modules/lru-cache": {
-      "version": "11.6.2",
-      "resolved": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.2.tgz",
-      "integrity": "sha512-dc+TJW5SVJQK/tHLKO5WjtqdXQi0VJkBrBHAqC14pcPGlVO1XT5XXv7YhXJfJD+vz6ZLtALz4DHgoj7CfSkLBw==",
+      "version": "11.6.3",
+      "resolved": "https://registry.npmjs.org/lru-cache/-/lru-cache-11.6.3.tgz",
+      "integrity": "sha512-bRx0MIfLd1NVOLmgnbTRw81pAj6UkXquFg2M3n6e2f8Bsw2C3Woh0gNMIgYdeZ8pbiPCEGAMBC1iy1FOjVLosg==",
       "license": "BlueOak-1.0.0",
       "engines": {
         "node": "20 || >=22"
@@ -3648,9 +3648,9 @@
       }
     },
     "node_modules/minimatch": {
-      "version": "11.0.18",
-      "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.18.tgz",
-      "integrity": "sha512-sL8R+gWZvASkF/qbV/71se5RXpyx5SkNvOZbJUVQX5fHHVnuMKJ5nm3l+pAyr+nlaYuKdRJLikWQDD4w324DvA==",
+      "version": "11.0.19",
+      "resolved": "https://registry.npmjs.org/minimatch/-/minimatch-11.0.19.tgz",
+      "integrity": "sha512-k74Kq8GIMPEh/ygepGxIYNv/AMT1lf98ckFRB9HnSAkGdEjyXih2Y+kb/jGLU8myZtadZa2ldDunKROH4rEn6Q==",
       "license": "BlueOak-1.0.0",
       "dependencies": {
         "@isaacs/nonrecursive-glob-match": "^1.1.8",
@@ -5084,7 +5084,7 @@
     },
     "": {
       "name": "@letta-ai/letta-code",
-      "version": "0.34.108",
+      "version": "0.34.109",
       "dependencies": {
         "@cursor/sdk": "1.1.0",
         "@earendil-works/pi-ai": "^1.6.0",
