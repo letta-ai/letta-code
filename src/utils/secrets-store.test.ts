@@ -132,3 +132,30 @@ test("a cold vault read rejects at the deadline and handles a later backend reje
     process.off("unhandledRejection", onUnhandled);
   }
 });
+
+test("initial vault load is bounded without retries and keeps cached secrets on timeout", async () => {
+  jest.useFakeTimers();
+  const cached = { SECRET: "previously-cached" };
+  __testSeedSecretsCache(AGENT_ID, cached);
+  const requests: unknown[] = [];
+  const stalled =
+    Promise.withResolvers<Array<{ key: string; value: string }>>();
+  __testOverrideSecretsBackend({
+    capabilities: { serverSecrets: true },
+    listAgentSecrets: (_agentId, options) => {
+      requests.push(options);
+      return stalled.promise;
+    },
+    updateAgent: async () => ({}),
+  });
+
+  const load = initSecretsFromServer(AGENT_ID);
+  expect(requests).toEqual([{ timeoutMs: 5_000, maxRetries: 0 }]);
+  expect(jest.getTimerCount()).toBe(1);
+  jest.advanceTimersByTime(5_000);
+  await expect(load).rejects.toThrow(
+    "Loading agent secrets timed out after 5000ms",
+  );
+  expect(loadSecrets(AGENT_ID)).toEqual(cached);
+  stalled.resolve([]);
+});

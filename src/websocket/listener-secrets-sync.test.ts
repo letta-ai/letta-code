@@ -1,6 +1,15 @@
-import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  mock,
+  test,
+} from "bun:test";
 import {
   __testOverrideSecretsBackend,
+  __testSeedSecretsCache,
   clearSecretsCache,
   loadSecrets,
 } from "@/utils/secrets-store";
@@ -30,6 +39,7 @@ describe("listener secrets sync", () => {
   });
 
   afterEach(() => {
+    jest.useRealTimers();
     __testOverrideSecretsBackend(null);
     __testSetFreshnessMs(null);
     clearSecretsCache("agent-listener-secret");
@@ -128,5 +138,33 @@ describe("listener secrets sync", () => {
     expect(loadSecrets("agent-listener-secret")).toEqual({
       WS_SECRET_TOKEN: "preflight",
     });
+  });
+
+  test("a hung vault refresh releases the turn at the deadline with cached secrets", async () => {
+    const cached = { WS_SECRET_TOKEN: "cached" };
+    __testSeedSecretsCache("agent-listener-secret", cached);
+    const stalled = Promise.withResolvers<{
+      secrets: Array<{ key: string; value: string }>;
+    }>();
+    retrieveMock.mockImplementationOnce(() => stalled.promise);
+    const listener = __listenClientTestUtils.createListenerRuntime();
+
+    jest.useFakeTimers();
+    const hydration = ensureSecretsHydratedForAgent(
+      listener,
+      "agent-listener-secret",
+    );
+    for (let i = 0; i < 10 && jest.getTimerCount() === 0; i += 1) {
+      await Promise.resolve();
+    }
+    expect(jest.getTimerCount()).toBe(1);
+    jest.advanceTimersByTime(5_000);
+    await hydration;
+
+    expect(loadSecrets("agent-listener-secret")).toEqual(cached);
+    expect(
+      listener.secretsHydrationFreshnessByAgent.has("agent-listener-secret"),
+    ).toBe(false);
+    stalled.resolve({ secrets: [] });
   });
 });
