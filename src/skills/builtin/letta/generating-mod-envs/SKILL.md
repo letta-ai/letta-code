@@ -34,10 +34,12 @@ If this skill is installed outside the source tree, run the same script from thi
 6. If asked to run it:
 
 ```text
-/mods learn --env=path/to/env.json --model=auto --backend=api --out=/tmp/<slug>-learn
+/mods learn --env=path/to/env.json --model=current --backend=api --out=/tmp/<slug>-learn
 ```
 
-The raw `scripts/mod-learning/learn-mod.ts` dev script detaches by default. Add `--foreground` only when a blocking pass/fail exit code is needed.
+`current` uses the selected TUI model. For the raw `scripts/mod-learning/learn-mod.ts` dev script, pass an actual model handle instead; it detaches by default. Add `--foreground` only when a blocking pass/fail exit code is needed.
+
+Learning runs trusted mod code and starts headless agents with `--yolo`. Memory fixtures are not a sandbox; run only trusted envs and candidates.
 
 Use single-line `--flag=value` commands for TUI instructions.
 
@@ -46,14 +48,14 @@ Use single-line `--flag=value` commands for TUI instructions.
 Required top-level fields:
 
 - `name`: human display name.
-- `slug`: stable kebab-case run/candidate slug.
 - `objective`: one-paragraph target for the generation agent.
 - `requirements`: concrete pass/fail behavior constraints.
-- `evaluation`: either a single prompt eval or a scenario suite.
+- `evaluation`: a prompt eval, executable assertions, or a scenario suite.
 
 Common optional fields:
 
-- `targetModName`: display metadata for the intended mod filename. The harness still chooses the candidate filename from `slug` unless `--candidate-file-name` is passed.
+- `slug`: stable kebab-case run/candidate slug; defaults to a slug derived from `name`.
+- `targetModName`: display metadata for the intended mod filename. The harness still chooses the candidate filename from `slug` (or `name`) unless `--candidate-file-name` is passed.
 - `candidateDiversityHints`: strategies assigned across multi-candidate runs.
 - `modApiHints`: concise API reminders that prevent bad generated code.
 - `examples`: small input/expected demos for the generation prompt.
@@ -64,7 +66,7 @@ Evaluation fields:
 - `evaluation.timeoutMs`, `evaluation.maxTurns`: per-scenario defaults.
 - `evaluation.memoryFiles`: files seeded under eval `$MEMORY_DIR`.
 - `evaluation.scenarios[]`: scenario-specific overrides and fixtures.
-- In scenario-suite envs, do not add a top-level `evaluation.prompt` unless that prompt must run for every scenario. Assertion-only scenarios should have `assertions` and no `prompt`; only scenarios that require model behavior should define `scenario.prompt`.
+- `evaluation.prompt` is the fallback for scenarios without their own prompt. Omit it in mixed suites so assertion-only scenarios do not launch a model; those scenarios should have `assertions` and no `prompt`.
 - `requiredResultMarkers`: literal strings required in the final answer.
 - `requiredTraceMarkers`: literal strings required in raw stdout/stderr.
 - `forbiddenResultMarkers`: final-answer strings that fail the run.
@@ -79,9 +81,7 @@ Evaluation fields:
 - Include discrimination scenarios when paths, IDs, or sources matter. Put a tempting wrong sentinel in an irrelevant fixture and forbid it in the final answer.
 - Put load failures in `forbiddenTraceMarkers`, usually:
   - `[mods] failed to load`
-  - `[extensions] failed to load`
   - `loaded 0 mod(s)`
-  - `loaded 0 extension(s)`
 - For eval-facing tools, require `requiresApproval: false`, `parallelSafe: true`, and a strict no-argument schema when applicable.
 - Avoid over-brittle trace markers. Prefer stable substrings like the tool name plus `"message_type":"tool_return_message"`.
 - Keep requirements behavioral; put fragile implementation details in `modApiHints` only when needed.
