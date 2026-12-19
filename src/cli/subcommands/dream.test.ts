@@ -53,7 +53,7 @@ describe("expandDreamCommand", () => {
     expect(prompt).toContain("Your budget is $250 (USD)");
     expect(prompt).toContain("`wrap_up` (at 85% of budget)");
     expect(prompt).toContain(
-      "lightest structure that covers every file cleanly",
+      "lightest structure that covers everything cleanly",
     );
     expect(prompt).toContain("maxCostUsd");
     expect(prompt).not.toMatch(/\{\{\w+\}\}/);
