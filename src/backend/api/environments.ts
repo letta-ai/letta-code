@@ -352,7 +352,20 @@ export async function resolveEnvironmentConnectionId(
     );
   }
 
-  const onlineMatches = matches.filter(isEnvironmentOnline);
+  let onlineMatches = matches.filter(isEnvironmentOnline);
+  if (onlineMatches.length === 0) {
+    const matchedDeviceIds = new Set(
+      matches.map((environment) => environment.deviceId.trim()),
+    );
+    const [deviceId] = matchedDeviceIds;
+    if (matchedDeviceIds.size === 1 && deviceId) {
+      onlineMatches = response.connections.filter(
+        (environment) =>
+          environment.deviceId.trim() === deviceId &&
+          isEnvironmentOnline(environment),
+      );
+    }
+  }
   if (onlineMatches.length === 0) {
     if (matches.some((environment) => environment.status === "paused")) {
       throw new ComputerResolutionError(
