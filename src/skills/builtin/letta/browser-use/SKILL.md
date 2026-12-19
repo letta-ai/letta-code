@@ -45,7 +45,8 @@ open after the task. Do not kill or close it before replying.
    user's normal profile unless explicitly asked.
 3. Discover targets via `/json/list`; pick the `"page"` target by URL or title.
 4. Connect to its `webSocketDebuggerUrl` and enable only the domains you need
-   (usually `Page`, `Runtime`, `DOM`, `Input`; add `Network`, `Log` when debugging).
+   (usually `Page`, `Runtime`, `DOM`; add `Network`, `Log` when debugging).
+   `Input` commands need no enable call; `Input.enable` does not exist.
 5. Inspect before acting: find elements by accessible name, label, text, role,
    stable ID, or placeholder — not generated classes or child indexes.
 6. Act through `Input.*` for user-like interactions; use `Runtime.evaluate` for
@@ -143,6 +144,8 @@ await new Promise((resolve, reject) => {
 
 let nextId = 0;
 const pending = new Map();
+function handleEvent(_msg: any) {}
+
 ws.onmessage = (event) => {
   const msg = JSON.parse(String(event.data));
   if (!msg.id) return handleEvent(msg); // Page.loadEventFired, Log.entryAdded, ...
@@ -183,7 +186,7 @@ const result = await send("Runtime.evaluate", {
     })).filter((x) => x.text || x.aria || x.title),
     inputs: [...document.querySelectorAll('input, textarea, [contenteditable=true]')].map((el) => ({
       tag: el.tagName, type: el.type, placeholder: el.placeholder,
-      aria: el.getAttribute('aria-label'), value: el.value
+      aria: el.getAttribute('aria-label')
     }))
   })`,
   returnByValue: true,
@@ -195,8 +198,9 @@ page requires user activation. Treat `exceptionDetails` in the result as an
 error even though the CDP command itself succeeded.
 
 `document.querySelector` does not cross shadow boundaries — traverse open
-shadow roots explicitly; for closed shadow roots or remote-object work use the
-`DOM` domain (`DOM.getDocument`, `DOM.querySelector`, `DOM.getBoxModel`).
+shadow roots explicitly. For closed shadow roots, request
+`DOM.getDocument` with `{ depth: -1, pierce: true }`, locate the shadow root's
+node ID, and use `DOM.querySelector` on that root and `DOM.getBoxModel`.
 
 ## Clicking and typing
 
@@ -238,8 +242,9 @@ Use `Input.insertText` for text and Unicode; use paired `Input.dispatchKeyEvent`
 (`keyDown` + `keyUp` with `key`, `code`, `windowsVirtualKeyCode`) for Enter,
 Escape, arrows, Tab, and shortcuts. Modifier bits: Alt=1, Ctrl=2, Meta=4, Shift=8.
 
-Native `<select>` and framework-controlled inputs may need the prototype setter
-plus bubbling events:
+Framework-controlled inputs may need the prototype setter plus bubbling
+events. This example is for `<input>`; use `HTMLSelectElement.prototype` for
+`<select>` or `HTMLTextAreaElement.prototype` for `<textarea>`:
 
 ```ts
 const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set;
@@ -270,9 +275,10 @@ async function waitFor(expr: string, timeoutMs = 30_000) {
 await waitFor(`document.body.innerText.includes('Saved')`);
 ```
 
-For navigation, wait on `Page.loadEventFired` or a lifecycle `networkIdle`
-event — but SPA route changes may emit neither, so prefer the UI condition
-that actually matters.
+For navigation, wait on `Page.loadEventFired` or enable lifecycle events with
+`send("Page.setLifecycleEventsEnabled", { enabled: true })` and wait for
+`Page.lifecycleEvent` with `name: "networkIdle"`. SPA route changes may emit
+neither, so prefer the UI condition that actually matters.
 
 ## Screenshots, PDF, and video
 
