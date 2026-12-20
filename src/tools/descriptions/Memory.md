@@ -6,7 +6,7 @@ Your root memory files are already in your system prompt. Everything else is def
 - Memory("projects/code") opens a subdirectory the same way.
 - Memory("projects/example.md") returns that file.
 
-Entries are listed most recently edited first, up to 10 per directory.
+Entries are listed most recently edited first, up to 10 per directory. To see how a memory file changed over time, run `git log -p -- <path>` in your memory directory when shell tools are available.
 
 Paths are relative to your memory directory. Before acting on a person, project, channel, or topic that your memory index points to, open the matching memory rather than working from assumptions. Open one level at a time and only what the task needs.
 

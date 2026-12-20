@@ -2,8 +2,10 @@ import {
   afterAll,
   afterEach,
   beforeAll,
+  beforeEach,
   describe,
   expect,
+  setSystemTime,
   test,
 } from "bun:test";
 import { execFileSync } from "node:child_process";
@@ -19,6 +21,7 @@ import { getMemoryFilesystemRoot } from "@/agent/memory-filesystem";
 import { summarizeMemoryRead } from "@/cli/helpers/memory-read-summary";
 import { settingsManager } from "@/settings-manager";
 import { MEMORY_STALENESS_REMINDER } from "@/tools/impl/memory";
+import { LIMITS } from "@/tools/impl/truncation";
 import {
   clearCapturedToolExecutionContexts,
   executeTool,
@@ -97,7 +100,7 @@ describe("Memory tool", () => {
       "history/log.md",
       "---\ndescription: Log\n---\nfirst\nsecond\n\nlast\n",
     );
-    commit(v2, "old", "2026-01-01T00:00:00Z");
+    commit(v2, "old", "2026-04-26T00:00:00Z");
     write(
       v2,
       "reference/area/MEMORY.md",
@@ -115,6 +118,7 @@ describe("Memory tool", () => {
       "---\ndescription: Log\n---\nfirst\nsecond\n\nadded\n\nmore\nlast\n",
     );
     write(v2, "history/draft.md", "original\n");
+    write(v2, "history/wide.md", "x".repeat(LIMITS.READ_MAX_CHARS_PER_LINE));
     write(v2, "history/long.md", "line\n".repeat(2100));
     commit(v2, "new", "2026-06-01T00:00:00Z");
     for (let i = 0; i < 11; i++) write(v2, `bulk/f${i}.md`, `${i}\n`);
@@ -129,7 +133,14 @@ describe("Memory tool", () => {
     write(memoryDir(MEMFS_OFF_AGENT), "MEMORY.md", "# Memory\n");
   });
 
-  afterEach(() => clearCapturedToolExecutionContexts());
+  beforeEach(() => {
+    setSystemTime(new Date("2026-06-01T20:01:00-04:00"));
+  });
+
+  afterEach(() => {
+    setSystemTime();
+    clearCapturedToolExecutionContexts();
+  });
 
   afterAll(() => {
     for (const agentId of [LOCAL_AGENT, V2_AGENT, V1_AGENT, MEMFS_OFF_AGENT]) {
@@ -141,7 +152,7 @@ describe("Memory tool", () => {
     const { status, text } = await callMemory("reference/new.md");
     expect(status).toBe("success");
     expect(text).toContain(
-      '<memory_content path="reference/new.md" last_edited="2026-06-01"',
+      '<memory_content path="reference/new.md" last_edited="2026-06-01 (1d ago)"',
     );
     expect(text).toContain(
       "older summaries often lag newer entries or recent activity",
@@ -156,10 +167,10 @@ describe("Memory tool", () => {
   test("directory reads add the stale reminder only with an index", async () => {
     const indexed = await callMemory("reference");
     expect(indexed.text).toContain(
-      '<file last_edited="2026-01-01" description="Committed first.">reference/old.md</file>',
+      '<file last_edited="2026-04-26 (37d ago)" description="Committed first.">reference/old.md</file>',
     );
     expect(indexed.text).toContain(
-      '<directory last_edited="2026-06-01" description="Area summary paragraph.">reference/area</directory>',
+      '<directory last_edited="2026-06-01 (1d ago)" description="Area summary paragraph.">reference/area</directory>',
     );
     expect(indexed.status).toBe("success");
     expect(indexed.text).toEndWith(
@@ -185,21 +196,31 @@ describe("Memory tool", () => {
   test("dates Markdown only when the content date changes and keeps source line counts", async () => {
     const { text } = await callMemory("history/log.md");
     expect(text).toContain(
-      "\n---\ndescription: Log\n---\n[2026-01-01] first\nsecond\n\n[2026-06-01] added\n\nmore\n[2026-01-01] last\n</memory_content>",
+      "\n---\ndescription: Log\n---\n[2026-04-26, 37d ago] first\nsecond\n\n[2026-06-01, 1d ago] added\n\nmore\n[2026-04-26, 37d ago] last\n</memory_content>",
     );
     const long = await callMemory("history/long.md");
-    expect(long.text).toContain("[2026-06-01] line\nline");
+    expect(long.text).toContain("[2026-06-01, 1d ago] line\nline");
     expect(long.text).toContain("showing lines 1-2000 of 2100 total lines");
   });
 
-  test("uses the file modification date for uncommitted lines", async () => {
+  test("counts today's blame marker toward the line limit", async () => {
+    setSystemTime(new Date("2026-06-01T23:59:59Z"));
+    const { text } = await callMemory("history/wide.md");
+    const prefix = "[2026-06-01, today] ";
+    expect(text).toContain('last_edited="2026-06-01 (today)"');
+    expect(text).toContain(
+      `${prefix}${"x".repeat(LIMITS.READ_MAX_CHARS_PER_LINE - prefix.length)}... [line truncated]`,
+    );
+  });
+
+  test("clamps future modification dates on uncommitted lines to today", async () => {
     const root = memoryDir(V2_AGENT);
     write(root, "history/draft.md", "original\nnew line\n");
     const date = new Date("2026-07-01T12:00:00Z");
     utimesSync(join(root, "history/draft.md"), date, date);
     const { text } = await callMemory("history/draft.md");
     expect(text).toContain(
-      'last_edited="2026-07-01">\n[2026-06-01] original\n[2026-07-01] new line',
+      'last_edited="2026-07-01 (today)">\n[2026-06-01, 1d ago] original\n[2026-07-01, today] new line',
     );
   });
 
@@ -212,11 +233,11 @@ describe("Memory tool", () => {
       mkdirSync(join(root, "local/empty"), { recursive: true });
       const file = await callMemory("local/note.md", agent);
       expect(file.text).toContain(
-        'last_edited="2025-03-02">\nplain\n</memory_content>',
+        'last_edited="2025-03-02 (457d ago)">\nplain\n</memory_content>',
       );
       const listing = await callMemory("local", agent);
       expect(listing.text).toContain(
-        '<file last_edited="2025-03-02">local/note.md</file>',
+        '<file last_edited="2025-03-02 (457d ago)">local/note.md</file>',
       );
       expect(listing.text).toContain("<directory>local/empty</directory>");
     }

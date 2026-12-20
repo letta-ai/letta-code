@@ -145,9 +145,19 @@ function descriptionAttr(description: string | undefined): string {
     : "";
 }
 
-function lastEditedAttr(time: number): string {
+function memoryAge(date: string, now = new Date()): string {
+  const today = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate(),
+  );
+  const diffDays = (today - Date.parse(date)) / 86_400_000;
+  return diffDays <= 0 ? "today" : `${diffDays}d ago`;
+}
+
+function lastEditedAttr(time: number, now: Date): string {
   const date = memoryEditDate(time);
-  return date ? ` last_edited="${date}"` : "";
+  return date ? ` last_edited="${date} (${memoryAge(date, now)})"` : "";
 }
 
 function clampContent(
@@ -156,6 +166,7 @@ function clampContent(
   maxChars: number,
   clipped: boolean,
   dates: string[] = [],
+  now = new Date(),
 ): string {
   const lines = content.trimEnd().split("\n");
   const shown = lines.slice(0, LIMITS.READ_MAX_LINES);
@@ -170,7 +181,7 @@ function clampContent(
       const date = dates[index];
       const mark =
         date && index > frontmatterEnd && line.trim() && date !== previousDate;
-      const prefix = mark ? `[${date}] ` : "";
+      const prefix = mark ? `[${date}, ${memoryAge(date, now)}] ` : "";
       if (mark) previousDate = date;
       const limit = LIMITS.READ_MAX_CHARS_PER_LINE - prefix.length;
       if (line.length <= limit) return prefix + line;
@@ -247,6 +258,7 @@ async function renderDirectory(
     if (shown.length > LIMITS.MEMORY_MAX_ENTRIES) shown.pop();
   }
 
+  const now = new Date();
   const fileLines: string[] = [];
   const dirLines: string[] = [];
   for (const { entry, time } of shown) {
@@ -263,7 +275,7 @@ async function renderDirectory(
     }
     const tag = directory ? "directory" : "file";
     (directory ? dirLines : fileLines).push(
-      `  <${tag}${lastEditedAttr(time)}${descriptionAttr(summary)}>${escapeXmlText(`${relPath}/${entry.name}`)}</${tag}>`,
+      `  <${tag}${lastEditedAttr(time, now)}${descriptionAttr(summary)}>${escapeXmlText(`${relPath}/${entry.name}`)}</${tag}>`,
     );
   }
 
@@ -326,10 +338,11 @@ async function renderFile(
       ? memoryLineDates(root, relPath, mtime, LIMITS.READ_MAX_LINES, signal)
       : [],
   ]);
+  const now = new Date();
   const time = edited?.get(name) ?? mtime;
-  const open = `<memory_content path="${escapeXmlText(relPath).replace(/"/g, "&quot;")}"${lastEditedAttr(time)}${descriptionAttr(description(content))}>`;
+  const open = `<memory_content path="${escapeXmlText(relPath).replace(/"/g, "&quot;")}"${lastEditedAttr(time, now)}${descriptionAttr(description(content))}>`;
   const close = `</memory_content>${MEMORY_STALENESS_REMINDER}`;
-  return `${open}\n${clampContent(content, fullPath, LIMITS.READ_OUTPUT_CHARS - open.length - close.length - 2, clipped, dates)}\n${close}`;
+  return `${open}\n${clampContent(content, fullPath, LIMITS.READ_OUTPUT_CHARS - open.length - close.length - 2, clipped, dates, now)}\n${close}`;
 }
 
 export async function memory(args: MemoryArgs): Promise<{ content: string }> {
