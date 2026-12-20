@@ -220,6 +220,30 @@ test(
 );
 
 test(
+  "show_config reads UTF-8 settings under an ASCII locale",
+  async () => {
+    const root = makeTempDir("self-config-show-config-utf8-");
+    const homeDir = join(root, "home");
+    const cwd = join(root, "project");
+    const rule = "Read(資料/**)";
+    writeJson(join(cwd, ".letta", "settings.json"), {
+      permissions: { allow: [rule] },
+    });
+
+    const result = await runShowConfig(
+      ["--cwd", cwd, "--section", "permissions", "--json"],
+      { HOME: homeDir, LC_ALL: "C", PYTHONUTF8: "0", PYTHONCOERCECLOCALE: "0" },
+    );
+
+    expect(result.exitCode).toBe(0);
+    expect(parseJsonOutput(result.stdout).permissions).toEqual({
+      allow: [{ rule, scope: "project" }],
+    });
+  },
+  TEST_TIMEOUT_MS,
+);
+
+test(
   "show_config json agents omit arbitrary agent entry fields",
   async () => {
     const root = makeTempDir("self-config-show-config-agents-");
