@@ -25,6 +25,10 @@ import {
 } from "./external-tools";
 import { createRuntime, stopRuntime } from "./lifecycle";
 import { getConversationPermissionModeState } from "./permission-mode";
+import {
+  __testSetFreshnessMs,
+  ensureSecretsHydratedForAgent,
+} from "./secrets-sync";
 import { prepareListenerTurn } from "./turn-setup";
 
 test("a detached listener child uses its persisted parent for vaults, MCP, and shell identity", async () => {
@@ -263,3 +267,94 @@ test.each([
     }
   },
 );
+
+test("detached listener turn does not block on a stale parent secrets refresh", async () => {
+  const agentId = "agent-detached-stale-parent";
+  const conversationId = "conv-detached-stale-child";
+  const backend = getBackend();
+  const conversation = spyOn(backend, "retrieveConversation").mockResolvedValue(
+    {
+      id: conversationId,
+      agent_id: null,
+      parent_agent_id: agentId,
+      is_subagent: true,
+      model: "openai/gpt-4.1",
+    } as unknown as Awaited<ReturnType<typeof backend.retrieveConversation>>,
+  );
+  const parent = spyOn(backend, "retrieveAgent").mockResolvedValue({
+    id: agentId,
+    tags: [],
+    variables: [],
+  } as unknown as Awaited<ReturnType<typeof backend.retrieveAgent>>);
+
+  const stalled =
+    Promise.withResolvers<Array<{ key: string; value: string }>>();
+  let secretFetches = 0;
+  __testOverrideSecretsBackend({
+    capabilities: { serverSecrets: true },
+    listAgentSecrets: async () => {
+      secretFetches += 1;
+      if (secretFetches === 1) {
+        return [{ key: "PARENT_SECRET", value: "cached" }];
+      }
+      return stalled.promise;
+    },
+    updateAgent: async () => ({}),
+  });
+
+  const listener = createRuntime();
+  const runtime = getOrCreateScopedRuntime(listener, null, conversationId);
+  runtime.executionSettings = {
+    agent_role: "subagent",
+    allowed_tools: [],
+    disallowed_tools: [],
+    disable_memory_guard: false,
+  };
+  await ensureSecretsHydratedForAgent(listener, agentId);
+  __testSetFreshnessMs(0);
+
+  const workingDirectory = process.cwd();
+  const turnLease = runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory,
+  });
+  let contextId: string | undefined;
+  try {
+    const setup = await runWithRuntimeContext({}, () =>
+      prepareListenerTurn({
+        msg: {
+          type: "message",
+          messages: [{ role: "user", content: "Continue work" }],
+        },
+        runtime,
+        agentId: null,
+        conversationId,
+        workingDirectory,
+        permissionModeState: getConversationPermissionModeState(
+          listener,
+          null,
+          conversationId,
+        ),
+        turnLease,
+      }),
+    );
+    expect(setup.kind).toBe("ready");
+    if (setup.kind !== "ready") throw new Error("Expected a prepared turn");
+    contextId = setup.preparedToolContext.preparedToolContext.contextId;
+    expect(loadSecrets(conversationId)).toEqual({ PARENT_SECRET: "cached" });
+    expect(secretFetches).toBe(2);
+    expect(listener.secretsHydrationByAgent.has(agentId)).toBe(true);
+
+    stalled.resolve([{ key: "PARENT_SECRET", value: "refreshed" }]);
+    await listener.secretsHydrationByAgent.get(agentId);
+    expect(loadSecrets(conversationId)).toEqual({ PARENT_SECRET: "refreshed" });
+  } finally {
+    stalled.resolve([]);
+    if (contextId) releaseToolExecutionContext(contextId);
+    __testSetFreshnessMs(null);
+    __testOverrideSecretsBackend(null);
+    clearSecretsCache(agentId);
+    conversation.mockRestore();
+    parent.mockRestore();
+  }
+});

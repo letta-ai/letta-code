@@ -434,7 +434,9 @@ export async function prepareListenerTurn(params: {
   if (parentAgentId) {
     linkSecretsVault(conversationId, parentAgentId);
     linkVariablesVault(conversationId, parentAgentId);
-    await ensureSecretsHydratedForAgent(runtime.listener, parentAgentId);
+    await ensureSecretsHydratedForAgent(runtime.listener, parentAgentId, {
+      backgroundIfCached: true,
+    });
     if (isInterrupted()) return { kind: "interrupted" };
   }
   const preparedToolContext = await prepareToolExecutionContextForScope({

@@ -98,7 +98,7 @@ export async function listAvailableSecretNames(
       lookupParent,
     );
     if (scopeAgentId !== agentId) {
-      await ensureSecretsLoaded(scopeAgentId);
+      await ensureSecretsLoaded(scopeAgentId, { backgroundIfCached: true });
       for (const name of listSecretNames(scopeAgentId)) names.add(name);
     }
   } catch {}
