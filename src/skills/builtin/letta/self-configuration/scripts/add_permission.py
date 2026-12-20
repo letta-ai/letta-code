@@ -115,7 +115,7 @@ def ensure_local_gitignored(working_directory: str) -> None:
         if gitignore_path.exists():
             content = gitignore_path.read_text()
 
-        if pattern not in content:
+        if pattern not in content.splitlines():
             with open(gitignore_path, "a", encoding="utf-8") as f:
                 if content and not content.endswith("\n"):
                     f.write("\n")

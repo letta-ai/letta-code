@@ -183,3 +183,36 @@ test(
   },
   TEST_TIMEOUT_MS,
 );
+
+test(
+  "local permissions add an active ignore rule when a comment mentions the path",
+  async () => {
+    const cwd = makeTempDir("self-config-add-permission-local-");
+    const gitignore = join(cwd, ".gitignore");
+    const pattern = ".letta/settings.local.json";
+    const comment = "# Ignore .letta/settings.local.json";
+    writeFileSync(gitignore, comment, "utf8");
+
+    for (const rule of ["Read(src/**)", "Read(docs/**)"]) {
+      const result = await runAddPermission([
+        "--rule",
+        rule,
+        "--type",
+        "allow",
+        "--scope",
+        "local",
+        "--cwd",
+        cwd,
+      ]);
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr).toBe("");
+    }
+
+    expect(readFileSync(gitignore, "utf8").split(/\r?\n/)).toEqual([
+      comment,
+      pattern,
+      "",
+    ]);
+  },
+  TEST_TIMEOUT_MS,
+);
