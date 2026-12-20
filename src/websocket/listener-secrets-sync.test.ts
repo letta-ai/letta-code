@@ -19,6 +19,11 @@ import {
   ensureSecretsHydratedForAgent,
   invalidateSecretsCacheForAgent,
 } from "@/websocket/listener/secrets-sync";
+import {
+  __listenerWarmupTestUtils,
+  ensureListenerWarmStateForTurn,
+  scheduleListenerWarmupsAfterSync,
+} from "@/websocket/listener/warmup";
 
 const retrieveMock = mock((_agentId: string) =>
   Promise.resolve({ secrets: [] as Array<{ key: string; value: string }> }),
@@ -40,6 +45,7 @@ describe("listener secrets sync", () => {
 
   afterEach(() => {
     jest.useRealTimers();
+    __listenerWarmupTestUtils.resetWarmupDepsForTests();
     __testOverrideSecretsBackend(null);
     __testSetFreshnessMs(null);
     clearSecretsCache("agent-listener-secret");
@@ -166,5 +172,148 @@ describe("listener secrets sync", () => {
       listener.secretsHydrationFreshnessByAgent.has("agent-listener-secret"),
     ).toBe(false);
     stalled.resolve({ secrets: [] });
+  });
+
+  test("turn warmup refreshes stale cached secrets in the background without blocking", async () => {
+    retrieveMock.mockResolvedValueOnce({
+      secrets: [{ key: "WS_SECRET_TOKEN", value: "initial" }],
+    });
+    const listener = __listenClientTestUtils.createListenerRuntime();
+    await ensureSecretsHydratedForAgent(listener, "agent-listener-secret");
+
+    __testSetFreshnessMs(0);
+    const stalled = Promise.withResolvers<{
+      secrets: Array<{ key: string; value: string }>;
+    }>();
+    retrieveMock.mockImplementationOnce(() => stalled.promise);
+
+    __listenerWarmupTestUtils.setWarmupDepsForTests({
+      ensureMemfsSyncedForAgent: async () => false,
+      fetchListenerAgentMetadata: async () => ({
+        name: "Test Agent",
+        description: null,
+        lastRunAt: null,
+      }),
+    });
+
+    const metadata = await ensureListenerWarmStateForTurn(listener, {
+      agentId: "agent-listener-secret",
+      conversationId: "conv-1",
+    });
+
+    expect(metadata).toEqual({
+      name: "Test Agent",
+      description: null,
+      lastRunAt: null,
+    });
+    expect(loadSecrets("agent-listener-secret")).toEqual({
+      WS_SECRET_TOKEN: "initial",
+    });
+    expect(retrieveMock).toHaveBeenCalledTimes(2);
+    expect(listener.secretsHydrationByAgent.has("agent-listener-secret")).toBe(
+      true,
+    );
+
+    await ensureListenerWarmStateForTurn(listener, {
+      agentId: "agent-listener-secret",
+      conversationId: "conv-2",
+    });
+    expect(retrieveMock).toHaveBeenCalledTimes(2);
+
+    const blocking = ensureSecretsHydratedForAgent(
+      listener,
+      "agent-listener-secret",
+    );
+    let blockingSettled = false;
+    void blocking.then(() => {
+      blockingSettled = true;
+    });
+    await Promise.resolve();
+    expect(blockingSettled).toBe(false);
+
+    stalled.resolve({
+      secrets: [{ key: "WS_SECRET_TOKEN", value: "refreshed" }],
+    });
+    await blocking;
+
+    expect(retrieveMock).toHaveBeenCalledTimes(2);
+    expect(loadSecrets("agent-listener-secret")).toEqual({
+      WS_SECRET_TOKEN: "refreshed",
+    });
+  });
+
+  test("scheduleListenerWarmupsAfterSync pre-warms agent secrets", async () => {
+    const hydrated: string[] = [];
+    __listenerWarmupTestUtils.setWarmupDepsForTests({
+      ensureSecretsHydratedForAgent: async (_listener, agentId) => {
+        hydrated.push(agentId);
+      },
+      fetchListenerAgentMetadata: async () => ({
+        name: "Test Agent",
+        description: null,
+        lastRunAt: null,
+      }),
+    });
+    const listener = __listenClientTestUtils.createListenerRuntime();
+
+    scheduleListenerWarmupsAfterSync(listener, {
+      agentId: "agent-listener-secret",
+      conversationId: "conv-1",
+    });
+
+    expect(hydrated).toEqual(["agent-listener-secret"]);
+  });
+
+  test("backgroundIfCached still awaits on a cold cache or dirty invalidation", async () => {
+    const coldDeferred = Promise.withResolvers<{
+      secrets: Array<{ key: string; value: string }>;
+    }>();
+    const dirtyDeferred = Promise.withResolvers<{
+      secrets: Array<{ key: string; value: string }>;
+    }>();
+    retrieveMock
+      .mockImplementationOnce(() => coldDeferred.promise)
+      .mockImplementationOnce(() => dirtyDeferred.promise);
+    const listener = __listenClientTestUtils.createListenerRuntime();
+
+    let coldSettled = false;
+    const coldLoad = ensureSecretsHydratedForAgent(
+      listener,
+      "agent-listener-secret",
+      { backgroundIfCached: true },
+    ).then(() => {
+      coldSettled = true;
+    });
+    await Promise.resolve();
+    expect(coldSettled).toBe(false);
+
+    coldDeferred.resolve({
+      secrets: [{ key: "WS_SECRET_TOKEN", value: "cold" }],
+    });
+    await coldLoad;
+    expect(loadSecrets("agent-listener-secret")).toEqual({
+      WS_SECRET_TOKEN: "cold",
+    });
+
+    invalidateSecretsCacheForAgent(listener, "agent-listener-secret");
+    let dirtySettled = false;
+    const dirtyLoad = ensureSecretsHydratedForAgent(
+      listener,
+      "agent-listener-secret",
+      { backgroundIfCached: true },
+    ).then(() => {
+      dirtySettled = true;
+    });
+    await Promise.resolve();
+    expect(dirtySettled).toBe(false);
+
+    dirtyDeferred.resolve({
+      secrets: [{ key: "WS_SECRET_TOKEN", value: "rotated" }],
+    });
+    await dirtyLoad;
+    expect(retrieveMock).toHaveBeenCalledTimes(2);
+    expect(loadSecrets("agent-listener-secret")).toEqual({
+      WS_SECRET_TOKEN: "rotated",
+    });
   });
 });

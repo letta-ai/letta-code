@@ -1,14 +1,19 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { __testSetBackend, type Backend } from "@/backend";
+import { listAvailableSecretNames } from "@/reminders/engine";
+import { createSharedReminderState } from "@/reminders/state";
+import { buildVariablesInfoReminder } from "@/reminders/variables";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { resolveSecretEnvFromCommand } from "@/tools/secret-substitution";
 import {
   __testOverrideSecretsBackend,
+  __testSeedSecretsCache,
   __testSetSecretsMaxAgeMs,
   clearSecretsCache,
   ensureSecretsLoaded,
   loadSecrets,
 } from "@/utils/secrets-store";
+import { __testOverrideVariablesBackend } from "@/utils/variables-store";
 
 const CHILD = "agent-secret-refresh-child";
 const PARENT = "agent-secret-refresh-parent";
@@ -42,6 +47,7 @@ describe("inherited secrets refresh", () => {
 
   afterEach(() => {
     __testOverrideSecretsBackend(null);
+    __testOverrideVariablesBackend(null);
     __testSetBackend(null);
     __testSetSecretsMaxAgeMs(null);
     clearSecretsCache(CHILD);
@@ -105,5 +111,70 @@ describe("inherited secrets refresh", () => {
       ensureSecretsLoaded(PARENT),
     ]);
     expect(fetches).toEqual([PARENT]);
+  });
+
+  test("listAvailableSecretNames does not block on a stale parent secrets refresh", async () => {
+    __testSeedSecretsCache(CHILD, { CHILD_SECRET: "child-value" });
+    __testSeedSecretsCache(PARENT, { OLD_SECRET: "old-secret-value" });
+    __testSetSecretsMaxAgeMs(0);
+
+    const stalled =
+      Promise.withResolvers<Array<{ key: string; value: string }>>();
+    let secretFetches = 0;
+    __testOverrideSecretsBackend({
+      capabilities: { serverSecrets: true },
+      listAgentSecrets: () => {
+        secretFetches += 1;
+        return stalled.promise;
+      },
+      updateAgent: async () => ({}),
+    });
+
+    const names = await asSubagent(() => listAvailableSecretNames(CHILD));
+    expect(names).toEqual(["CHILD_SECRET", "OLD_SECRET"]);
+    expect(secretFetches).toBe(1);
+
+    const blocking = ensureSecretsLoaded(PARENT);
+    stalled.resolve([
+      { key: "OLD_SECRET", value: "old-secret-value" },
+      { key: "ROTATED_SECRET", value: "rotated-value" },
+    ]);
+    await blocking;
+    expect(secretFetches).toBe(1);
+    expect(loadSecrets(PARENT)).toEqual({
+      OLD_SECRET: "old-secret-value",
+      ROTATED_SECRET: "rotated-value",
+    });
+  });
+
+  test("buildVariablesInfoReminder does not block on a stale parent secrets refresh", async () => {
+    __testSeedSecretsCache(PARENT, { OLD_SECRET: "old-secret-value" });
+    __testSetSecretsMaxAgeMs(0);
+
+    const stalled =
+      Promise.withResolvers<Array<{ key: string; value: string }>>();
+    __testOverrideSecretsBackend({
+      capabilities: { serverSecrets: true },
+      listAgentSecrets: () => stalled.promise,
+      updateAgent: async () => ({}),
+    });
+    __testOverrideVariablesBackend({
+      retrieveAgent: async (agentId) =>
+        agentId === CHILD
+          ? {
+              variables: [{ key: "PUBLIC_URL", value: "https://example.test" }],
+            }
+          : { variables: [{ key: "OLD_SECRET", value: "shadowed" }] },
+    });
+
+    const reminder = await asSubagent(() =>
+      buildVariablesInfoReminder({
+        agent: { id: CHILD },
+        state: createSharedReminderState(),
+      }),
+    );
+    expect(reminder).toContain("PUBLIC_URL");
+    expect(reminder).not.toContain("OLD_SECRET");
+    stalled.resolve([{ key: "OLD_SECRET", value: "refreshed" }]);
   });
 });

@@ -503,7 +503,14 @@ export function loadSecrets(agentId?: string): Record<string, string> {
   return { ...(getCache().get(readVaultId(resolvedAgentId)) ?? {}) };
 }
 
-export async function ensureSecretsLoaded(agentId: string): Promise<void> {
+export type EnsureSecretsLoadedOptions = {
+  backgroundIfCached?: boolean;
+};
+
+export async function ensureSecretsLoaded(
+  agentId: string,
+  options?: EnsureSecretsLoadedOptions,
+): Promise<void> {
   const vaultId = readVaultId(agentId);
   if (!getCache().has(vaultId)) {
     await loadSecretsFromServer(vaultId, true, SECRETS_REFRESH_TIMEOUT_MS);
@@ -516,9 +523,14 @@ export async function ensureSecretsLoaded(agentId: string): Promise<void> {
   if (!refresh) {
     refresh = loadSecretsFromServer(vaultId, true, SECRETS_REFRESH_TIMEOUT_MS)
       .catch(() => undefined)
-      .finally(() => staleRefreshes.delete(vaultId));
+      .finally(() => {
+        if (staleRefreshes.get(vaultId) === refresh) {
+          staleRefreshes.delete(vaultId);
+        }
+      });
     staleRefreshes.set(vaultId, refresh);
   }
+  if (options?.backgroundIfCached) return;
   await refresh;
 }
 
@@ -676,14 +688,18 @@ export function clearSecretsCache(agentId?: string | null): void {
   if (agentId === null) {
     getCache().clear();
     getLoadedAt().clear();
+    staleRefreshes.clear();
     return;
   }
   const resolvedAgentId = resolveSecretsAgentId(agentId);
   if (resolvedAgentId) {
     getCache().delete(resolvedAgentId);
     getLoadedAt().delete(resolvedAgentId);
+    staleRefreshes.delete(readVaultId(resolvedAgentId));
+    staleRefreshes.delete(resolvedAgentId);
     return;
   }
   getCache().clear();
   getLoadedAt().clear();
+  staleRefreshes.clear();
 }
