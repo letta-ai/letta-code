@@ -1,9 +1,19 @@
-import { afterEach, beforeEach, describe, expect, spyOn, test } from "bun:test";
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  jest,
+  spyOn,
+  test,
+} from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setImmediate } from "node:timers/promises";
 import { LettaAgentClient } from "@letta-ai/letta-agent-sdk";
 import { __testSetBackend, getBackend } from "@/backend";
+import * as request from "@/backend/api/request";
 import {
   resolveBackendMode,
   setConfiguredBackendMode,
@@ -31,6 +41,7 @@ import {
   setMessageQueueAdder,
 } from "@/utils/message-queue-bridge";
 import { backgroundProcesses } from "./process_manager";
+import { task_stop } from "./task-stop";
 import {
   __setWorkflowSpawnerFactoryForTests,
   __setWorkflowStartupTimeoutForTests,
@@ -403,6 +414,176 @@ describe("Workflow tool (background launch)", () => {
       clearRuntimeModelCatalogFixture();
       restore();
     }
+  });
+
+  describe("parent prompt cache", () => {
+    const parentScope = {
+      agentId: "agent-parent",
+      conversationId: "conv-parent",
+    };
+    const launch = () => workflow({ script: SCRIPT, parentScope, wait: false });
+    const intercept = () =>
+      spyOn(request, "apiFetch").mockImplementation(async () =>
+        Response.json({ warmed: true }),
+      );
+    let api: ReturnType<typeof intercept>;
+    let previousMode: ReturnType<typeof resolveBackendMode>;
+
+    beforeEach(() => {
+      previousMode = resolveBackendMode();
+      setConfiguredBackendMode("api");
+      installSpawner(gatedSpawner());
+      jest.useFakeTimers();
+      api = intercept();
+    });
+
+    afterEach(() => {
+      api.mockRestore();
+      jest.useRealTimers();
+      setConfiguredBackendMode(previousMode);
+    });
+
+    async function advance(ms: number) {
+      jest.advanceTimersByTime(ms);
+      await setImmediate();
+    }
+
+    test("background runs follow bounded server delays until completion", async () => {
+      api
+        .mockResolvedValueOnce(
+          Response.json({ warmed: true, next_warm_after_ms: 1 }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({ warmed: false, next_warm_after_ms: 90_000 }),
+        )
+        .mockResolvedValueOnce(
+          Response.json({ warmed: true, next_warm_after_ms: 4_000_000 }),
+        );
+      await runWithRuntimeContext({ actingUserId: "user-a" }, launch);
+      for (const [index, ms] of [
+        240_000, 30_000, 90_000, 3_300_000, 240_000,
+      ].entries()) {
+        await advance(ms - 1);
+        expect(api).toHaveBeenCalledTimes(index);
+        await advance(1);
+        expect(api).toHaveBeenCalledTimes(index + 1);
+      }
+      expect(api.mock.calls[0]).toMatchObject([
+        "/v1/conversations/conv-parent/warm-cache",
+        { method: "POST", body: {}, actingUserId: "user-a" },
+      ]);
+      releaseAgents?.();
+      await setImmediate();
+      expect(cleanupCalls).toBe(1);
+      await advance(3_300_000);
+      expect(api).toHaveBeenCalledTimes(5);
+    });
+
+    test.each([
+      [401, ""],
+      [403, ""],
+      [404, ""],
+      [405, ""],
+      [400, "unsupported_provider"],
+      [400, "unsupported_thinking"],
+      [400, "disabled"],
+    ] as const)(
+      "stops on %i %s without stopping workers",
+      async (status, code) => {
+        api.mockResolvedValueOnce(
+          Response.json({ detail: { code } }, { status }),
+        );
+        await launch();
+        await advance(240_000);
+        await advance(3_300_000);
+        expect(api).toHaveBeenCalledTimes(1);
+        expect(cleanupCalls).toBe(0);
+        releaseAgents?.();
+        await setImmediate();
+        expect(queuedMessages[0]?.text).toContain("<status>completed</status>");
+      },
+    );
+
+    test("retries busy, network and server failures on the next interval", async () => {
+      api
+        .mockResolvedValueOnce(new Response(null, { status: 409 }))
+        .mockRejectedValueOnce(new TypeError("offline"))
+        .mockResolvedValueOnce(new Response(null, { status: 503 }))
+        .mockResolvedValueOnce(
+          Response.json({ detail: "busy" }, { status: 400 }),
+        );
+      await launch();
+      for (let count = 1; count <= 5; count++) {
+        await advance(240_000);
+        expect(api).toHaveBeenCalledTimes(count);
+      }
+      releaseAgents?.();
+      await setImmediate();
+      expect(cleanupCalls).toBe(1);
+    });
+
+    test("TaskStop cancels an in-flight request and ignores its late response", async () => {
+      const pending = Promise.withResolvers<Response>();
+      api.mockReturnValueOnce(pending.promise);
+      const result = await launch();
+      await advance(240_000);
+      await advance(240_000);
+      expect(api).toHaveBeenCalledTimes(1);
+      const stopped = await task_stop({ task_id: taskIdOf(result.toolReturn) });
+      expect(stopped.killed).toBe(true);
+      expect(api.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+      pending.resolve(Response.json({ warmed: true }));
+      await setImmediate();
+      await advance(240_000);
+      expect(api).toHaveBeenCalledTimes(1);
+      expect(cleanupCalls).toBe(1);
+    });
+
+    test.each(["complete", "fail", "abort"])(
+      "cleans up a waiting workflow on %s",
+      async (outcome) => {
+        const controller = new AbortController();
+        const result = runWithRuntimeContext(
+          { conversationId: "conv-parent" },
+          () =>
+            workflow({
+              script: `export const meta = { name: "wait", description: "Wait for a worker" }
+await agent("work")
+if (args.fail) throw new Error("Script failed")`,
+              args: { fail: outcome === "fail" },
+              wait: true,
+              signal: controller.signal,
+            }),
+        );
+        await setImmediate();
+        await advance(240_000);
+        expect(api).toHaveBeenCalledTimes(1);
+        if (outcome === "abort") controller.abort();
+        else releaseAgents?.();
+        expect((await result).status).toBe(
+          outcome === "complete" ? "success" : "error",
+        );
+        await advance(240_000);
+        expect(api).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    test("skips missing, default and non-server conversations", async () => {
+      for (const conversationId of [
+        null,
+        "default",
+        "local-conv-parent",
+        "conv-",
+      ]) {
+        await runWithRuntimeContext({ conversationId }, () =>
+          workflow({ script: SCRIPT }),
+        );
+      }
+      await advance(240_000);
+      expect(api).not.toHaveBeenCalled();
+      releaseAgents?.();
+      await setImmediate();
+    });
   });
 
   test("retains launch-time acting user through delayed completion", async () => {

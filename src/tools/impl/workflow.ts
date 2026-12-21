@@ -16,6 +16,7 @@ import {
   resolveScriptParentAgentId,
 } from "@/tools/script-tool-scope";
 import { retainToolContext } from "@/tools/tool-context-retention";
+import { startWorkflowCacheWarmer } from "@/tools/workflow/cache-warmer";
 import {
   finishWorkflowExecution,
   getWorkflowExecution,
@@ -464,9 +465,16 @@ export async function workflow(
     scriptArgs,
   );
 
-  if (args.wait) {
+  const runScript = async (
+    signal: AbortSignal | undefined,
+    onProgress?: (event: WorkflowProgressEvent) => void,
+  ) => {
+    const stopWarming = startWorkflowCacheWarmer(
+      args.parentScope?.conversationId ?? getConversationId(),
+      signal,
+    );
     try {
-      const run = await executeWorkflow(handle.spawner, {
+      return await executeWorkflow(handle.spawner, {
         script,
         args: scriptArgs,
         maxConcurrent: args.maxConcurrent ?? DEFAULT_MAX_CONCURRENT,
@@ -474,9 +482,18 @@ export async function workflow(
           ? { maxCostUsd: args.maxCostUsd }
           : {}),
         journalPath,
-        ...(args.signal ? { signal: args.signal } : {}),
+        signal,
+        onProgress,
         ...toolOptions(handle),
       });
+    } finally {
+      stopWarming();
+    }
+  };
+
+  if (args.wait) {
+    try {
+      const run = await runScript(args.signal);
       return {
         toolReturn: truncateResult(formatCompletionResult(run, executionDir)),
         status: "success",
@@ -596,27 +613,18 @@ export async function workflow(
     });
   };
 
-  void executeWorkflow(handle.spawner, {
-    script,
-    args: scriptArgs,
-    maxConcurrent: args.maxConcurrent ?? DEFAULT_MAX_CONCURRENT,
-    ...(args.maxCostUsd !== undefined ? { maxCostUsd: args.maxCostUsd } : {}),
-    journalPath,
-    signal: abortController.signal,
-    ...toolOptions(handle),
-    onProgress: (event) => {
-      recordWorkflowProgress(taskId, event);
-      if (event.kind !== "log") publishProgress();
-      if (
-        event.kind === "agent" &&
-        event.status === "running" &&
-        event.totalTokens !== undefined
-      )
-        return;
-      const line = formatWorkflowProgressLine(event);
-      if (!line) return;
-      appendToOutputFile(outputFile, `${line}\n`);
-    },
+  void runScript(abortController.signal, (event) => {
+    recordWorkflowProgress(taskId, event);
+    if (event.kind !== "log") publishProgress();
+    if (
+      event.kind === "agent" &&
+      event.status === "running" &&
+      event.totalTokens !== undefined
+    )
+      return;
+    const line = formatWorkflowProgressLine(event);
+    if (!line) return;
+    appendToOutputFile(outputFile, `${line}\n`);
   })
     .finally(retainToolContext(getRuntimeContext()?.toolContextId))
     .then(
