@@ -339,7 +339,9 @@ describe("Startup Flow - Integration", () => {
               }
             });
           });
-          ({ connectionId } = await resolveEnvironmentConnectionId(name));
+          ({ connectionId } = await createCloudFixture(() =>
+            resolveEnvironmentConnectionId(name),
+          ));
           const parent = await createCloudFixture(() =>
             apiRequest<{ id: string }>("POST", "/v1/agents/", {
               name,
