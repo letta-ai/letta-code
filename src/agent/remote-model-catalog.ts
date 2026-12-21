@@ -267,6 +267,18 @@ function reasoningEffortForThinkingLevel(level: string): string {
   return level === "off" ? "none" : level;
 }
 
+const effortNames = new Map([
+  ["none", "no"],
+  ["medium", "med"],
+  ["xhigh", "extra-high"],
+]);
+
+function variantDescription(entry: AvailableModel, effort: string): string {
+  const slash = entry.handle.indexOf("/");
+  const provider = slash > 0 ? ` via ${entry.handle.slice(0, slash)}` : "";
+  return `${entry.label} (${effortNames.get(effort) ?? effort} reasoning)${provider}`;
+}
+
 export function toRuntimeCatalogModels(
   entries: readonly AvailableModel[],
 ): CatalogModel[] {
@@ -298,7 +310,7 @@ export function toRuntimeCatalogModels(
         id: effort ? `${baseId}-${effort}` : baseId,
         handle: entry.handle,
         label: entry.label,
-        description: "",
+        description: effort ? variantDescription(entry, effort) : "",
         ...(typeof entry.supportsStructuredOutputs === "boolean"
           ? { supportsStructuredOutputs: entry.supportsStructuredOutputs }
           : {}),
