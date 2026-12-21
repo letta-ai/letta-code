@@ -154,7 +154,9 @@ function matchesLength(length: number, operator: string, limit: number) {
 }
 
 export function subagentResultReminder(resultChars = 0): string {
-  const template = process.env.LETTA_SUBAGENT_RESULT_REMINDER;
+  const template =
+    process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE ||
+    process.env.LETTA_SUBAGENT_RESULT_REMINDER;
   if (!template) return "";
 
   const reminder = template
