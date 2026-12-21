@@ -189,3 +189,41 @@ test.skipIf(!process.env.LETTA_API_KEY)(
   () => verifyCloudModelCli(true),
   180000,
 );
+
+test("local model list distinguishes each selectable reasoning effort", async () => {
+  const home = await mkdtemp(join(tmpdir(), "letta-local-model-list-"));
+  try {
+    const rows: {
+      handle: string;
+      description: string;
+      reasoning_effort: string | null;
+      reasoning_levels: string[];
+    }[] =
+      await Bun.$`${process.execPath} src/index.ts --backend local model list`
+        .cwd(resolve(import.meta.dir, "../.."))
+        .env({
+          PATH: process.env.PATH,
+          HOME: home,
+          USERPROFILE: home,
+          LETTA_CONFIG_DIR: join(home, "config"),
+          LETTA_LOCAL_BACKEND_DIR: join(home, "backend"),
+          LETTA_DISABLE_MODS: "1",
+          OPENAI_API_KEY: "fixture",
+        })
+        .json();
+    const model = rows.find((row) => row.reasoning_levels.length > 1);
+    if (!model) throw new Error("No local reasoning variants found");
+    const variants = rows.filter((row) => row.handle === model.handle);
+    expect(variants.map((row) => row.reasoning_effort)).toEqual(
+      model.reasoning_levels,
+    );
+    expect(new Set(variants.map((row) => row.description)).size).toBe(
+      variants.length,
+    );
+    expect(
+      rows.find((row) => row.reasoning_levels.length <= 1)?.reasoning_effort,
+    ).toBeNull();
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
