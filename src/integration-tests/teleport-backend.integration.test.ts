@@ -88,7 +88,11 @@ async function poll<T>(label: string, probe: () => Promise<T | undefined>) {
   throw new Error(`${label} timed out`);
 }
 
-async function request<T>(
+function request<T>(...args: Parameters<typeof requestOnce>): Promise<T> {
+  return createCloudFixture(() => requestOnce<T>(...args));
+}
+
+async function requestOnce<T>(
   path: string,
   body?: object,
   method = body ? "POST" : "GET",
@@ -114,6 +118,7 @@ async function request<T>(
         response.status,
         error.errorCode,
         error.message,
+        response.headers,
       );
     }
     if (method === "DELETE") return undefined as T;
@@ -604,7 +609,7 @@ testWithAPI.each([
       }
       for (const id of environmentIds) {
         await cleanup(`environment deletion: ${id}`, () =>
-          request(
+          requestOnce(
             `/v1/environments/${encodeURIComponent(id)}`,
             undefined,
             "DELETE",
