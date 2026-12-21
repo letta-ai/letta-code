@@ -14,7 +14,10 @@ import {
   type QueuedMessage,
   setMessageQueueAdder,
 } from "@/utils/message-queue-bridge";
-import { backgroundProcesses } from "./process_manager";
+import {
+  backgroundProcesses,
+  clearBackgroundProcessCleanup,
+} from "./process_manager";
 import { __setWorkflowSpawnerFactoryForTests, workflow } from "./workflow";
 
 const META = `export const meta = { name: 'budget-tool', description: 'Budget tool test' }\n`;
@@ -63,6 +66,8 @@ describe("Workflow tool cost budget", () => {
   });
 
   afterEach(() => {
+    for (const id of backgroundProcesses.keys())
+      clearBackgroundProcessCleanup(id);
     backgroundProcesses.clear();
     __resetWorkflowExecutionsForTests();
     __setWorkflowSpawnerFactoryForTests(null);
