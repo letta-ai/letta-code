@@ -128,15 +128,33 @@ const task = { taskId: "a", status: "completed", summary: "done" } as const;
 
 function withReminder(template: string, run: () => void) {
   const previous = process.env.LETTA_SUBAGENT_RESULT_REMINDER;
+  const previousTemplate = process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE;
   try {
+    delete process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE;
     process.env.LETTA_SUBAGENT_RESULT_REMINDER = template;
     run();
   } finally {
+    if (previousTemplate === undefined)
+      delete process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE;
+    else process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE = previousTemplate;
     if (previous === undefined)
       delete process.env.LETTA_SUBAGENT_RESULT_REMINDER;
     else process.env.LETTA_SUBAGENT_RESULT_REMINDER = previous;
   }
 }
+
+test("a nonempty reminder template takes precedence over the fallback", () => {
+  withReminder("fallback {{result_chars}}", () => {
+    expect(subagentResultReminder(4321)).toContain("fallback 4321");
+    process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE =
+      "preferred {{result_chars_formatted}}";
+    expect(subagentResultReminder(4321)).toBe(
+      "\n\n<system-reminder>\npreferred 4,321\n</system-reminder>",
+    );
+    process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE = "";
+    expect(subagentResultReminder(4321)).toContain("fallback 4321");
+  });
+});
 
 test("queued reminders use the original string length before XML escaping", () => {
   const result = `<&>😀${"a".repeat(6209)}`;
