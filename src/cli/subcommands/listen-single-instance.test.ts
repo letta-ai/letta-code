@@ -20,6 +20,7 @@ import {
   acquireManualListenerLock,
   ManualListenerAlreadyRunningError,
 } from "@/websocket/listener/manual-instance-lock";
+import { setListenerStateScope } from "@/websocket/listener/state/listener-state-scope";
 
 describe("standalone listener single-instance wiring", () => {
   const originalInitialize = settingsManager.initialize;
@@ -82,6 +83,7 @@ describe("standalone listener single-instance wiring", () => {
   });
 
   afterEach(async () => {
+    setListenerStateScope(null);
     registrationFetch.mockRestore();
     __listenerIdentityTestUtils.resetCachedSpawnerIdentity();
     if (originalSpawnerDevice === undefined)
