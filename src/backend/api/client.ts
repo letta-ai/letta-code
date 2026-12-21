@@ -266,7 +266,10 @@ export async function getClient() {
       const oldest = messageCache.keys().next().value;
       if (oldest !== undefined) messageCache.delete(oldest);
     }
-    promise.catch(() => messageCache.delete(messageId));
+    promise.catch(() => {
+      if (messageCache.get(messageId) === promise)
+        messageCache.delete(messageId);
+    });
     return promise;
   }) as typeof client.messages.retrieve;
 
