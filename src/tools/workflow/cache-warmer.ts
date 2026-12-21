@@ -7,9 +7,24 @@ const DEFAULT_DELAY_MS = 240_000;
 const TERMINAL_REASON =
   /\b(?:unsupported_provider|unsupported_thinking|disabled)\b/;
 
+function scheduleTimer(run: () => void | Promise<void>, delay: number) {
+  const timer = setTimeout(run, delay);
+  timer.unref();
+  return () => clearTimeout(timer);
+}
+
+export interface WorkflowCacheWarmerOptions {
+  schedule?: typeof scheduleTimer;
+  request?: typeof apiFetch;
+}
+
 export function startWorkflowCacheWarmer(
   parentConversationId: string | null | undefined,
   signal?: AbortSignal,
+  {
+    schedule = scheduleTimer,
+    request = apiFetch,
+  }: WorkflowCacheWarmerOptions = {},
 ): () => void {
   if (
     !parentConversationId ||
@@ -23,31 +38,24 @@ export function startWorkflowCacheWarmer(
   const path = `/v1/conversations/${parentConversationId}/warm-cache`;
   const actingUserId = getRuntimeActingUserAttribution();
   const controller = new AbortController();
-  let timer: ReturnType<typeof setTimeout>;
+  let cancel = schedule(warm, DEFAULT_DELAY_MS);
 
   function stop() {
     signal?.removeEventListener("abort", stop);
-    clearTimeout(timer);
+    cancel();
     controller.abort();
   }
 
-  function schedule(delay: number) {
-    if (controller.signal.aborted) return;
-    timer = setTimeout(warm, delay);
-    timer.unref();
-  }
-
   async function warm() {
+    const timeout = new AbortController();
+    cancel = schedule(() => timeout.abort(), 30_000);
     let delay = DEFAULT_DELAY_MS;
     try {
-      const response = await apiFetch(path, {
+      const response = await request(path, {
         method: "POST",
         body: {},
         actingUserId,
-        signal: AbortSignal.any([
-          controller.signal,
-          AbortSignal.timeout(30_000),
-        ]),
+        signal: AbortSignal.any([controller.signal, timeout.signal]),
       });
       if (
         [401, 403, 404, 405].includes(response.status) ||
@@ -68,10 +76,11 @@ export function startWorkflowCacheWarmer(
         await response.body?.cancel();
       }
     } catch {}
-    schedule(delay);
+    if (controller.signal.aborted) return;
+    cancel();
+    cancel = schedule(warm, delay);
   }
 
   signal?.addEventListener("abort", stop, { once: true });
-  schedule(DEFAULT_DELAY_MS);
   return stop;
 }

@@ -16,7 +16,10 @@ import {
   resolveScriptParentAgentId,
 } from "@/tools/script-tool-scope";
 import { retainToolContext } from "@/tools/tool-context-retention";
-import { startWorkflowCacheWarmer } from "@/tools/workflow/cache-warmer";
+import {
+  startWorkflowCacheWarmer,
+  type WorkflowCacheWarmerOptions,
+} from "@/tools/workflow/cache-warmer";
 import {
   finishWorkflowExecution,
   getWorkflowExecution,
@@ -329,6 +332,7 @@ function formatCompletionResult(
 
 export async function workflow(
   requestedArgs: WorkflowArgs,
+  cacheWarmer?: WorkflowCacheWarmerOptions,
 ): Promise<WorkflowResult> {
   if (requestedArgs.wait === false && !isQueueBridgeConnected()) {
     return {
@@ -472,6 +476,7 @@ export async function workflow(
     const stopWarming = startWorkflowCacheWarmer(
       args.parentScope?.conversationId ?? getConversationId(),
       signal,
+      cacheWarmer,
     );
     try {
       return await executeWorkflow(handle.spawner, {

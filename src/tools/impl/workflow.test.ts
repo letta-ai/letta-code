@@ -3,17 +3,16 @@ import {
   beforeEach,
   describe,
   expect,
-  jest,
+  mock,
   spyOn,
   test,
 } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setImmediate } from "node:timers/promises";
 import { LettaAgentClient } from "@letta-ai/letta-agent-sdk";
 import { __testSetBackend, getBackend } from "@/backend";
-import * as request from "@/backend/api/request";
+import type { apiFetch } from "@/backend/api/request";
 import {
   resolveBackendMode,
   setConfiguredBackendMode,
@@ -40,7 +39,10 @@ import {
   type QueuedMessage,
   setMessageQueueAdder,
 } from "@/utils/message-queue-bridge";
-import { backgroundProcesses } from "./process_manager";
+import {
+  backgroundProcesses,
+  clearBackgroundProcessCleanup,
+} from "./process_manager";
 import { task_stop } from "./task-stop";
 import {
   __setWorkflowSpawnerFactoryForTests,
@@ -105,23 +107,30 @@ describe("Workflow tool (background launch)", () => {
   let queuedMessages: QueuedMessage[];
   let releaseAgents: (() => void) | null;
   let cleanupCalls: number;
+  let cleanups: Promise<void>[];
 
   function installSpawner(spawner: SubagentSpawner) {
-    __setWorkflowSpawnerFactoryForTests(async () => ({
-      spawner,
-      cleanup: async () => {
-        cleanupCalls += 1;
-      },
-    }));
+    __setWorkflowSpawnerFactoryForTests(async () => {
+      const cleanup = Promise.withResolvers<void>();
+      cleanups.push(cleanup.promise);
+      return {
+        spawner,
+        cleanup: async () => {
+          cleanupCalls += 1;
+          cleanup.resolve();
+        },
+      };
+    });
   }
 
-  function gatedSpawner(): SubagentSpawner {
+  function gatedSpawner(onStart?: () => void): SubagentSpawner {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
       release = resolve;
     });
     releaseAgents = release;
     return async (request, signal) => {
+      onStart?.();
       await Promise.race([
         gate,
         new Promise<void>((resolve) =>
@@ -153,18 +162,23 @@ describe("Workflow tool (background launch)", () => {
     queuedMessages = [];
     releaseAgents = null;
     cleanupCalls = 0;
+    cleanups = [];
     clearPendingMessages();
     setMessageQueueAdder((message) => queuedMessages.push(message));
   });
 
-  afterEach(() => {
+  afterEach(async () => {
     releaseAgents?.();
     for (const processState of backgroundProcesses.values()) {
+      if (processState.status !== "running") continue;
       processState.completionNotificationSuppressed = true;
       try {
         processState.process.kill("SIGKILL");
       } catch {}
     }
+    await Promise.all(cleanups);
+    for (const id of backgroundProcesses.keys())
+      clearBackgroundProcessCleanup(id);
     backgroundProcesses.clear();
     __resetWorkflowExecutionsForTests();
     __setWorkflowSpawnerFactoryForTests(null);
@@ -421,35 +435,58 @@ describe("Workflow tool (background launch)", () => {
       agentId: "agent-parent",
       conversationId: "conv-parent",
     };
-    const launch = () => workflow({ script: SCRIPT, parentScope, wait: false });
-    const intercept = () =>
-      spyOn(request, "apiFetch").mockImplementation(async () =>
-        Response.json({ warmed: true }),
-      );
-    let api: ReturnType<typeof intercept>;
+    function createClock() {
+      let timer: { run: () => void | Promise<void>; delay: number } | undefined;
+      return {
+        request: mock<typeof apiFetch>(async () =>
+          Response.json({ warmed: true }),
+        ),
+        schedule(run: () => void | Promise<void>, delay: number) {
+          expect(timer).toBeUndefined();
+          const scheduled = { run, delay };
+          timer = scheduled;
+          return () => {
+            if (timer === scheduled) timer = undefined;
+          };
+        },
+        pending: () => timer?.delay,
+        fire(delay: number) {
+          expect(timer?.delay).toBe(delay);
+          const current = timer;
+          timer = undefined;
+          return current?.run();
+        },
+      };
+    }
+
+    let clock: ReturnType<typeof createClock>;
+    let started: PromiseWithResolvers<void>;
     let previousMode: ReturnType<typeof resolveBackendMode>;
 
     beforeEach(() => {
       previousMode = resolveBackendMode();
       setConfiguredBackendMode("api");
-      installSpawner(gatedSpawner());
-      jest.useFakeTimers();
-      api = intercept();
+      clock = createClock();
+      started = Promise.withResolvers<void>();
+      installSpawner(gatedSpawner(started.resolve));
     });
 
     afterEach(() => {
-      api.mockRestore();
-      jest.useRealTimers();
       setConfiguredBackendMode(previousMode);
     });
 
-    async function advance(ms: number) {
-      jest.advanceTimersByTime(ms);
-      await setImmediate();
+    function launch() {
+      return workflow({ script: SCRIPT, parentScope, wait: false }, clock);
+    }
+
+    async function complete() {
+      releaseAgents?.();
+      await Promise.all(cleanups);
+      expect(clock.pending()).toBeUndefined();
     }
 
     test("background runs follow bounded server delays until completion", async () => {
-      api
+      clock.request
         .mockResolvedValueOnce(
           Response.json({ warmed: true, next_warm_after_ms: 1 }),
         )
@@ -460,23 +497,16 @@ describe("Workflow tool (background launch)", () => {
           Response.json({ warmed: true, next_warm_after_ms: 4_000_000 }),
         );
       await runWithRuntimeContext({ actingUserId: "user-a" }, launch);
-      for (const [index, ms] of [
-        240_000, 30_000, 90_000, 3_300_000, 240_000,
-      ].entries()) {
-        await advance(ms - 1);
-        expect(api).toHaveBeenCalledTimes(index);
-        await advance(1);
-        expect(api).toHaveBeenCalledTimes(index + 1);
+      expect(clock.request).not.toHaveBeenCalled();
+      for (const delay of [240_000, 30_000, 90_000, 3_300_000, 240_000]) {
+        await clock.fire(delay);
       }
-      expect(api.mock.calls[0]).toMatchObject([
+      expect(clock.request.mock.calls[0]).toMatchObject([
         "/v1/conversations/conv-parent/warm-cache",
         { method: "POST", body: {}, actingUserId: "user-a" },
       ]);
-      releaseAgents?.();
-      await setImmediate();
-      expect(cleanupCalls).toBe(1);
-      await advance(3_300_000);
-      expect(api).toHaveBeenCalledTimes(5);
+      expect(clock.pending()).toBe(240_000);
+      await complete();
     });
 
     test.each([
@@ -490,22 +520,20 @@ describe("Workflow tool (background launch)", () => {
     ] as const)(
       "stops on %i %s without stopping workers",
       async (status, code) => {
-        api.mockResolvedValueOnce(
+        clock.request.mockResolvedValueOnce(
           Response.json({ detail: { code } }, { status }),
         );
         await launch();
-        await advance(240_000);
-        await advance(3_300_000);
-        expect(api).toHaveBeenCalledTimes(1);
+        await clock.fire(240_000);
+        expect(clock.pending()).toBeUndefined();
         expect(cleanupCalls).toBe(0);
-        releaseAgents?.();
-        await setImmediate();
+        await complete();
         expect(queuedMessages[0]?.text).toContain("<status>completed</status>");
       },
     );
 
     test("retries busy, network and server failures on the next interval", async () => {
-      api
+      clock.request
         .mockResolvedValueOnce(new Response(null, { status: 409 }))
         .mockRejectedValueOnce(new TypeError("offline"))
         .mockResolvedValueOnce(new Response(null, { status: 503 }))
@@ -514,29 +542,49 @@ describe("Workflow tool (background launch)", () => {
         );
       await launch();
       for (let count = 1; count <= 5; count++) {
-        await advance(240_000);
-        expect(api).toHaveBeenCalledTimes(count);
+        await clock.fire(240_000);
+        expect(clock.request).toHaveBeenCalledTimes(count);
       }
-      releaseAgents?.();
-      await setImmediate();
-      expect(cleanupCalls).toBe(1);
+      await complete();
+    });
+
+    test("times out a stalled request before scheduling the next refresh", async () => {
+      clock.request.mockImplementationOnce(
+        (_, options) =>
+          new Promise<Response>((_, reject) => {
+            options?.signal?.addEventListener(
+              "abort",
+              () => reject(new Error("timeout")),
+              { once: true },
+            );
+          }),
+      );
+      await launch();
+      const warming = clock.fire(240_000);
+      await clock.fire(30_000);
+      await warming;
+      expect(clock.pending()).toBe(240_000);
+      expect(clock.request).toHaveBeenCalledTimes(1);
+      await complete();
     });
 
     test("TaskStop cancels an in-flight request and ignores its late response", async () => {
       const pending = Promise.withResolvers<Response>();
-      api.mockReturnValueOnce(pending.promise);
+      clock.request.mockReturnValueOnce(pending.promise);
       const result = await launch();
-      await advance(240_000);
-      await advance(240_000);
-      expect(api).toHaveBeenCalledTimes(1);
-      const stopped = await task_stop({ task_id: taskIdOf(result.toolReturn) });
-      expect(stopped.killed).toBe(true);
-      expect(api.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
-      pending.resolve(Response.json({ warmed: true }));
-      await setImmediate();
-      await advance(240_000);
-      expect(api).toHaveBeenCalledTimes(1);
-      expect(cleanupCalls).toBe(1);
+      const warming = clock.fire(240_000);
+      try {
+        const stopped = await task_stop({
+          task_id: taskIdOf(result.toolReturn),
+        });
+        expect(stopped.killed).toBe(true);
+        expect(clock.request.mock.calls[0]?.[1]?.signal?.aborted).toBe(true);
+        expect(clock.pending()).toBeUndefined();
+      } finally {
+        pending.resolve(Response.json({ warmed: true }));
+        await warming;
+      }
+      await complete();
     });
 
     test.each(["complete", "fail", "abort"])(
@@ -546,25 +594,27 @@ describe("Workflow tool (background launch)", () => {
         const result = runWithRuntimeContext(
           { conversationId: "conv-parent" },
           () =>
-            workflow({
-              script: `export const meta = { name: "wait", description: "Wait for a worker" }
+            workflow(
+              {
+                script: `export const meta = { name: "wait", description: "Wait for a worker" }
 await agent("work")
 if (args.fail) throw new Error("Script failed")`,
-              args: { fail: outcome === "fail" },
-              wait: true,
-              signal: controller.signal,
-            }),
+                args: { fail: outcome === "fail" },
+                wait: true,
+                signal: controller.signal,
+              },
+              clock,
+            ),
         );
-        await setImmediate();
-        await advance(240_000);
-        expect(api).toHaveBeenCalledTimes(1);
+        await started.promise;
+        await clock.fire(240_000);
+        expect(clock.pending()).toBe(240_000);
         if (outcome === "abort") controller.abort();
         else releaseAgents?.();
         expect((await result).status).toBe(
           outcome === "complete" ? "success" : "error",
         );
-        await advance(240_000);
-        expect(api).toHaveBeenCalledTimes(1);
+        expect(clock.pending()).toBeUndefined();
       },
     );
 
@@ -575,14 +625,13 @@ if (args.fail) throw new Error("Script failed")`,
         "local-conv-parent",
         "conv-",
       ]) {
-        await runWithRuntimeContext({ conversationId }, () =>
-          workflow({ script: SCRIPT }),
+        const result = await runWithRuntimeContext({ conversationId }, () =>
+          workflow({ script: SCRIPT }, clock),
         );
+        expect(result.status).toBe("success");
+        expect(clock.pending()).toBeUndefined();
       }
-      await advance(240_000);
-      expect(api).not.toHaveBeenCalled();
-      releaseAgents?.();
-      await setImmediate();
+      await complete();
     });
   });
 
@@ -606,7 +655,7 @@ if (args.fail) throw new Error("Script failed")`,
     runWithRuntimeContext({ actingUserId: "cloud-user-b" }, () =>
       releaseAgents?.(),
     );
-    await waitFor(() => cleanupCalls === 1);
+    await Promise.all(cleanups);
     expect(queuedMessages).toHaveLength(1);
     expect(queuedMessages[0]).toMatchObject({
       actingUserId: "cloud-user-a",
@@ -710,14 +759,15 @@ if (args.fail) throw new Error("Script failed")`,
   });
 
   test("wait: true aborts the run when the tool call is interrupted", async () => {
-    installSpawner(gatedSpawner());
+    const started = Promise.withResolvers<void>();
+    installSpawner(gatedSpawner(started.resolve));
     const controller = new AbortController();
     const pending = workflow({
       script: SCRIPT,
       wait: true,
       signal: controller.signal,
     });
-    await Bun.sleep(20);
+    await started.promise;
     controller.abort();
     const result = await pending;
     expect(result.status).toBe("error");
@@ -733,7 +783,7 @@ if (args.fail) throw new Error("Script failed")`,
       args: value,
     });
     const taskId = taskIdOf(launched.toolReturn);
-    await waitFor(() => cleanupCalls === 1);
+    await Promise.all(cleanups);
     const outputFile = backgroundProcesses.get(taskId)?.outputFile as string;
     expect(readFileSync(outputFile, "utf8")).toContain(value);
     expect(queuedMessages[0]?.text).toContain("Workflow result truncated");
@@ -750,32 +800,24 @@ self.me = self
 return self`,
     });
     expect(result.status).toBe("success");
-    await waitFor(() => queuedMessages.length === 1);
+    await Promise.all(cleanups);
+    expect(queuedMessages).toHaveLength(1);
     expect(queuedMessages[0]?.text).toContain("<status>completed</status>");
     expect(queuedMessages[0]?.text).toContain("[object Object]");
   });
 
   test("rejects wait: false when no notification queue is connected while allowing inline wait", async () => {
-    let factoryCalls = 0;
-    __setWorkflowSpawnerFactoryForTests(async () => {
-      factoryCalls += 1;
-      return {
-        spawner: async (request) => ({
-          value: `done:${request.prompt}`,
-          failed: false,
-          durationMs: 1,
-        }),
-        cleanup: async () => {
-          cleanupCalls += 1;
-        },
-      };
-    });
+    installSpawner(async (request) => ({
+      value: `done:${request.prompt}`,
+      failed: false,
+      durationMs: 1,
+    }));
 
     setMessageQueueAdder(null);
     const rejected = await workflow({ script: SCRIPT, wait: false });
     expect(rejected.status).toBe("error");
     expect(rejected.toolReturn).toContain("wait: true");
-    expect(factoryCalls).toBe(0);
+    expect(cleanups).toHaveLength(0);
     expect(backgroundProcesses.size).toBe(0);
 
     const omittedWait = await workflow({ script: SCRIPT });
@@ -794,6 +836,7 @@ return self`,
     const background = await workflow({ script: SCRIPT, wait: false });
     expect(background.status).toBe("success");
     expect(background.toolReturn).toContain("Task ID");
-    await waitFor(() => queuedMessages.length === 1);
+    await Promise.all(cleanups);
+    expect(queuedMessages).toHaveLength(1);
   });
 });
