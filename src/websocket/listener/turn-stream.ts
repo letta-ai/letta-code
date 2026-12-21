@@ -10,6 +10,7 @@ import { debugLog } from "@/utils/debug";
 import { pendingTurnCommit } from "@/websocket/listener/state/turn-scope";
 import { normalizeCloudRetryWireMessage } from "./cloud-retry-message";
 import { LISTENER_STREAM_RESUME_POLICY } from "./constants";
+import { boundedDisplayContent } from "./dequeued-display-content";
 import { listenerWorkBudget } from "./fifo-time-slice";
 import { readInterruptedTurn } from "./interrupted-turn-read";
 import {
@@ -229,6 +230,9 @@ export async function drainTurnStreamWithEmission(
             runtime,
             {
               ...normalizedChunk,
+              ...(chunk.message_type === "user_message"
+                ? { content: boundedDisplayContent(chunk.content) }
+                : {}),
               type: "message",
             } as StreamDelta,
             {
