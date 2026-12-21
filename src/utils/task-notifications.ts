@@ -78,7 +78,7 @@ export function resolveNotificationScope(parentScope?: {
 }
 
 function taskNotificationEnvelope(
-  notification: Omit<TaskNotification, "result">,
+  notification: Omit<TaskNotification, "result"> & { result?: string },
 ) {
   const escapedSummary = escapeXml(notification.summary);
 
@@ -91,6 +91,9 @@ function taskNotificationEnvelope(
   }
   if (notification.usage?.durationMs !== undefined) {
     usageLines.push(`duration_ms: ${notification.usage.durationMs}`);
+  }
+  if (notification.result) {
+    usageLines.push(`result_chars: ${notification.result.length}`);
   }
   const usageBlock = usageLines.length
     ? `\n<usage>${usageLines.join("\n")}</usage>`
@@ -131,8 +134,44 @@ export function formatMultimodalTaskNotification(
   ];
 }
 
-export function subagentResultReminder(): string {
-  const reminder = process.env.LETTA_SUBAGENT_RESULT_REMINDER;
+function matchesLength(length: number, operator: string, limit: number) {
+  switch (operator) {
+    case ">":
+      return length > limit;
+    case ">=":
+      return length >= limit;
+    case "<":
+      return length < limit;
+    case "<=":
+      return length <= limit;
+    case "==":
+      return length === limit;
+    case "!=":
+      return length !== limit;
+    default:
+      return false;
+  }
+}
+
+export function subagentResultReminder(resultChars = 0): string {
+  const template = process.env.LETTA_SUBAGENT_RESULT_REMINDER;
+  if (!template) return "";
+
+  const reminder = template
+    .replace(
+      /(?:(^[ \t]*)|){%\s*if\s+result_chars\s*(>=?|<=?|==|!=)\s*(\d+)\s*%}([\s\S]*?){%\s*endif\s*%}([ \t]*\r?\n)?/gm,
+      (_, indent, operator, limit, body: string, newline = "") => {
+        const keep = matchesLength(resultChars, operator, Number(limit));
+        if (indent === undefined) return (keep ? body : "") + newline;
+        if (!keep) return "";
+        const content = body.replace(/^[ \t]*\r?\n/, "");
+        const line = content === body ? indent + body : content;
+        return newline ? line.replace(/\r?\n[ \t]*$/, "") + newline : line;
+      },
+    )
+    .replace(/{{\s*result_chars(_formatted)?\s*}}/g, (_, formatted) =>
+      formatted ? resultChars.toLocaleString("en-US") : String(resultChars),
+    );
   return reminder
     ? `\n\n${SYSTEM_REMINDER_OPEN}\n${reminder}\n${SYSTEM_REMINDER_CLOSE}`
     : "";
@@ -142,7 +181,8 @@ export function taskNotificationMessage(
   text: string,
 ): Pick<QueuedMessage, "text" | "content"> {
   const parts = [{ type: "text" as const, text }];
-  const reminder = subagentResultReminder();
+  const count = text.match(/(?:<usage>|\n)result_chars: (\d+)<\/usage>/);
+  const reminder = subagentResultReminder(Number(count?.[1] ?? 0));
   if (reminder) parts.push({ type: "text", text: reminder.trimStart() });
   return { text, content: parts };
 }

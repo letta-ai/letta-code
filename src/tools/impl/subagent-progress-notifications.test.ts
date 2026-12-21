@@ -87,7 +87,7 @@ test("flushes only new excerpts at 90s, then 3m, then every 5m with shared seque
     expect(xml).toContain(`<seq>${index + 1}</seq>\n<status>running</status>`);
     expect(xml).toContain(`<result>${index || "first\nsecond"}</result>`);
     expect(xml).toContain(
-      `<usage>tool_uses: 1\nduration_ms: ${deadline}</usage>`,
+      `<usage>tool_uses: 1\nduration_ms: ${deadline}\nresult_chars: ${String(index || "first\nsecond").length}</usage>`,
     );
     expect(xml).toContain("<transcript>task.log</transcript>");
     expect(extractTaskNotificationsForDisplay(xml).cleanedText).toBe("");
