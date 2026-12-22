@@ -500,6 +500,10 @@ class TelemetryManager {
     }
   }
 
+  getSurface(): TelemetrySurface {
+    return this.surface;
+  }
+
   setSurface(surface: TelemetrySurface) {
     this.surface = surface;
   }

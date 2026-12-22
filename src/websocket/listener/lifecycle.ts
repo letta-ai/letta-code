@@ -6,11 +6,7 @@ import {
 import { startScheduler as startCronScheduler } from "@/cron/scheduler";
 import { createSharedReminderState } from "@/reminders/state";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
-import {
-  getListenerTelemetrySurface,
-  getTerminalTelemetrySurface,
-  telemetry,
-} from "@/telemetry";
+import { getListenerTelemetrySurface, telemetry } from "@/telemetry";
 import { loadTools } from "@/tools/manager";
 import { isDebugEnabled } from "@/utils/debug";
 import { GroupedMap } from "@/utils/grouped-map";
@@ -452,6 +448,12 @@ export async function attachOpenListenerSocket(
   );
 }
 
+export function initListenerTelemetry(runtime: ListenerRuntime): void {
+  runtime.previousTelemetrySurface ??= telemetry.getSurface();
+  telemetry.setSurface(getListenerTelemetrySurface());
+  telemetry.init();
+}
+
 export async function startListenerClient(
   opts: StartListenerOptions,
 ): Promise<void> {
@@ -471,8 +473,7 @@ export async function startListenerClient(
   runtime.connectionId = opts.connectionId;
   runtime.connectionName = opts.connectionName;
   setActiveRuntime(runtime);
-  telemetry.setSurface(getListenerTelemetrySurface());
-  telemetry.init();
+  initListenerTelemetry(runtime);
   setExplicitOrganizationId(opts.organizationId);
 
   if (!resumedRuntime) await reloadListenerModAdapter(runtime);
@@ -503,8 +504,7 @@ export async function startLocalChannelListener(
   runtime.connectionId = opts.connectionId;
   runtime.connectionName = opts.connectionName;
   setActiveRuntime(runtime);
-  telemetry.setSurface(getListenerTelemetrySurface());
-  telemetry.init();
+  initListenerTelemetry(runtime);
 
   try {
     await reloadListenerModAdapter(runtime);
@@ -911,6 +911,5 @@ export function stopListenerClient(): void {
     return;
   }
   setActiveRuntime(null);
-  telemetry.setSurface(getTerminalTelemetrySurface(!process.stdin.isTTY));
   stopRuntime(runtime, true);
 }

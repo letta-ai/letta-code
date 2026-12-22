@@ -5,7 +5,6 @@ import type { Duplex } from "node:stream";
 import WebSocket, { WebSocketServer } from "ws";
 import { loadPermissions } from "@/permissions/loader";
 import { settingsManager } from "@/settings-manager";
-import { getListenerTelemetrySurface, telemetry } from "@/telemetry";
 import { loadTools } from "@/tools/manager";
 import {
   type AppServerWebsocketAuthSettings,
@@ -24,6 +23,7 @@ import { createMissedPongWatchdog } from "@/websocket/listener/heartbeat";
 import {
   attachOpenListenerSocket,
   createRuntime,
+  initListenerTelemetry,
   stopRuntime,
 } from "@/websocket/listener/lifecycle";
 import { reloadListenerModAdapter } from "@/websocket/listener/mod-adapter";
@@ -407,10 +407,7 @@ export async function startAppServer(
     }
     throw error;
   }
-  if (ownsRuntime) {
-    telemetry.setSurface(getListenerTelemetrySurface());
-    telemetry.init();
-  }
+  if (ownsRuntime) initListenerTelemetry(runtime);
 
   const address = getRequiredAddressInfo(server);
   const baseUrl = `ws://${listen.host}:${address.port}`;

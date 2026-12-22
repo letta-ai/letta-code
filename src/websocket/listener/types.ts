@@ -21,6 +21,7 @@ import type {
 import type { SharedReminderState } from "@/reminders/state";
 import type { RuntimeWorkspaceSandbox } from "@/runtime-context";
 import type { RuntimeExecutionSettings } from "@/runtime-execution-settings";
+import type { TelemetrySurface } from "@/telemetry";
 import type { ToolsetName, ToolsetPreference } from "@/tools/toolset";
 import type { AppServerProtocolCommand } from "@/types/app-server-protocol";
 import type { UsageStatistics } from "@/types/protocol";
@@ -435,6 +436,7 @@ export type ListenerConnectionState = {
 };
 
 export type ListenerRuntime = {
+  previousTelemetrySurface?: TelemetrySurface;
   journalCronOccurrences?: CronOccurrenceLog<CronTurnStart>;
   waitForCronProjection?: (ids: readonly string[]) => Promise<void>;
   cronOccurrences?: {
