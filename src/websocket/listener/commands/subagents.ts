@@ -8,6 +8,7 @@ import type {
   LaunchSubagentCommand,
   LaunchSubagentResponse,
 } from "@/types/subagent-protocol";
+import { getErrorMessage } from "@/utils/error";
 import { getConversationWorkingDirectory } from "@/websocket/listener/cwd";
 import { toSubagentLaunchArgs } from "@/websocket/listener/subagent-protocol-inbound";
 import type { ConversationRuntime } from "@/websocket/listener/types";
@@ -91,22 +92,28 @@ export async function handleLaunchSubagentCommand(
     launch,
     startupTimeoutMs,
     connectionSignal,
+    key,
     response,
-  ).then((result) => {
-    if (
-      !result.success &&
-      result.error !== LAUNCH_TIMEOUT_ERROR &&
-      connectionSignal?.aborted
-    ) {
+  )
+    .then((result) => {
+      if (
+        !result.success &&
+        result.error !== LAUNCH_TIMEOUT_ERROR &&
+        connectionSignal?.aborted
+      ) {
+        launchResponses.delete(key);
+      } else {
+        setTimeout(
+          () => launchResponses.delete(key),
+          LAUNCH_DEDUPE_TTL_MS,
+        ).unref();
+      }
+      return result;
+    })
+    .catch((error): LaunchSubagentResponse => {
       launchResponses.delete(key);
-    } else {
-      setTimeout(
-        () => launchResponses.delete(key),
-        LAUNCH_DEDUPE_TTL_MS,
-      ).unref();
-    }
-    return result;
-  });
+      return { ...response, success: false, error: getErrorMessage(error) };
+    });
   launchResponses.set(key, pending);
   return pending;
 }
@@ -118,42 +125,46 @@ async function runLaunch(
   launch: typeof launchSubagent,
   startupTimeoutMs: number,
   connectionSignal: AbortSignal | undefined,
+  key: string,
   response: Pick<LaunchSubagentResponse, "type" | "request_id" | "runtime">,
 ): Promise<LaunchSubagentResponse> {
-  const workerDevice = connectionId
-    ? parent.listener.connections.get(connectionId)?.options.deviceId
-    : undefined;
-  const persistenceWorkerDevice = command.worker_persists_status
-    ? workerDevice
-    : undefined;
-  const persistenceCloud = parseTaskCloudOptions(
-    "cloud",
-    persistenceWorkerDevice ? command.cloud_persistence : undefined,
-  );
-  if ("error" in persistenceCloud) {
-    return { ...response, success: false, error: persistenceCloud.error };
-  }
-  const controller = new AbortController();
-  const signal = connectionSignal
-    ? AbortSignal.any([controller.signal, connectionSignal])
-    : controller.signal;
-  const key = launchKey(parent, command.request_id);
-  if (
-    command.notify === "caller" &&
-    command.args.cloud_skill_repositories?.length &&
-    command.request_id.startsWith("launch-subagent-")
-  )
-    pendingRepositoryLaunches.set(key, controller);
-  const timedOut = Promise.withResolvers<never>();
-  const timeout = setTimeout(() => {
-    const error = new Error(LAUNCH_TIMEOUT_ERROR);
-    controller.abort(error);
-    timedOut.reject(error);
-  }, startupTimeoutMs);
+  let timeout: ReturnType<typeof setTimeout> | undefined;
   try {
+    const workerDevice = connectionId
+      ? parent.listener.connections.get(connectionId)?.options.deviceId
+      : undefined;
+    const persistenceWorkerDevice = command.worker_persists_status
+      ? workerDevice
+      : undefined;
+    const persistenceCloud = parseTaskCloudOptions(
+      "cloud",
+      persistenceWorkerDevice ? command.cloud_persistence : undefined,
+    );
+    if ("error" in persistenceCloud) {
+      return { ...response, success: false, error: persistenceCloud.error };
+    }
+    const controller = new AbortController();
+    const signal = connectionSignal
+      ? AbortSignal.any([controller.signal, connectionSignal])
+      : controller.signal;
+    if (
+      command.notify === "caller" &&
+      command.args.cloud_skill_repositories?.length &&
+      command.request_id.startsWith("launch-subagent-")
+    )
+      pendingRepositoryLaunches.set(key, controller);
     signal.throwIfAborted();
+    let rejectTimeout!: (error: Error) => void;
+    const timedOut = new Promise<never>((_, reject) => {
+      rejectTimeout = reject;
+    });
+    timeout = setTimeout(() => {
+      const error = new Error(LAUNCH_TIMEOUT_ERROR);
+      controller.abort(error);
+      rejectTimeout(error);
+    }, startupTimeoutMs);
     const result = await Promise.race([
-      timedOut.promise,
+      timedOut,
       runOutsideRuntimeContext(() =>
         runWithRuntimeContext(
           {
@@ -198,7 +209,7 @@ async function runLaunch(
     return {
       ...response,
       success: false,
-      error: error instanceof Error ? error.message : String(error),
+      error: getErrorMessage(error),
     };
   } finally {
     pendingRepositoryLaunches.delete(key);
