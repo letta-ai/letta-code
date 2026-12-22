@@ -31,6 +31,7 @@ import {
   skipsShellAutoAllow,
 } from "./exec-shell-permissions";
 import { expandPathArgs } from "./file-path-args";
+import { evaluateFilePolicyGuard } from "./file-policy-guard";
 import {
   isWholeShellGrant,
   type MatcherOptions,
@@ -112,6 +113,8 @@ export function checkPermission(
   agentId?: string,
   modTools: Map<string, ModToolDefinition> = getAvailableModToolsRegistry(),
 ): PermissionCheckResult {
+  const blocked = evaluateFilePolicyGuard(toolName, toolArgs, workingDirectory);
+  if (blocked) return blocked;
   if (toolName === "TrustWorkspace") return { decision: "ask" };
   toolArgs = expandPathArgs(toolName, toolArgs, workingDirectory);
   const engine: PermissionEngine = isPermissionsV2Enabled() ? "v2" : "v1";
@@ -298,11 +301,7 @@ function checkPermissionForEngine(
   if (policyWriteGuard) {
     traceEvent(trace, "organization-command-policy", policyWriteGuard.reason);
     return {
-      result: {
-        decision: "deny",
-        matchedRule: policyWriteGuard.matchedRule,
-        reason: policyWriteGuard.reason,
-      },
+      result: { decision: "deny", ...policyWriteGuard },
       trace,
     };
   }
@@ -924,7 +923,6 @@ export async function checkPermissionWithHooks(
   modTools: Map<string, ModToolDefinition> = getAvailableModToolsRegistry(),
   modPermissionOptions: ModPermissionCheckOptions = {},
 ): Promise<PermissionCheckResult> {
-  if (toolName === "TrustWorkspace") return { decision: "ask" };
   toolArgs = expandPathArgs(toolName, toolArgs, workingDirectory);
   let result = checkPermission(
     toolName,
@@ -936,6 +934,7 @@ export async function checkPermissionWithHooks(
     modTools,
   );
 
+  if (toolName === "TrustWorkspace") return result;
   if (result.decision !== "deny") {
     const modDecision = await checkModPermissions(
       {

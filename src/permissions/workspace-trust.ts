@@ -1,12 +1,15 @@
 import { readFile, stat } from "node:fs/promises";
 import { settingsManager } from "@/settings-manager";
-import {
-  projectSettingsPath,
-  resolveGlobalSettingsPath,
-} from "@/utils/settings-path";
+import { resolveGlobalSettingsPath } from "@/utils/settings-path";
 import { isRecord } from "@/utils/type-guards";
 import { trustedWorkspacePaths, workspaceKey } from "@/utils/workspace-trust";
 import { parseSettings } from "./loader";
+import {
+  allowedProjectSettingsPath,
+  assertPathAllowed,
+  FILE_POLICY_DENIAL,
+  isPathBlocked,
+} from "./org-file-policy";
 
 export const TRUST_REQUIRES_APPROVAL =
   "TrustWorkspace requires human approval. Review the project and run `letta trust` in that directory.";
@@ -20,6 +23,8 @@ function quoted(value: unknown): string {
 
 export async function workspaceTrustPreview(workingDirectory: string) {
   const directory = workspaceKey(workingDirectory);
+  if (isPathBlocked(workingDirectory))
+    return { directory, status: "error", description: FILE_POLICY_DENIAL };
   if (settingsManager.isWorkspaceTrusted(directory)) {
     return {
       directory,
@@ -30,7 +35,7 @@ export async function workspaceTrustPreview(workingDirectory: string) {
 
   const lines: string[] = [];
   for (const scope of ["project", "local"] as const) {
-    const file = projectSettingsPath(directory, scope);
+    const file = allowedProjectSettingsPath(directory, scope);
     if (!file) continue;
     try {
       if (!(await stat(file)).isFile()) throw new Error();
@@ -78,6 +83,7 @@ export async function saveWorkspaceTrust(
   directory: string,
   trusted: boolean,
 ): Promise<void> {
+  if (trusted) assertPathAllowed(directory);
   const paths = trustedWorkspacePaths(
     settingsManager.getSettings().trustedWorkspaces,
   );

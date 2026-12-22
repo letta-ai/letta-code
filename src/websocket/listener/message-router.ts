@@ -4,6 +4,7 @@ import {
   setSystemPromptDoctorState,
 } from "@/cli/helpers/system-prompt-warning";
 import { updateCommandPolicy } from "@/permissions/org-command-policy";
+import { updateFilePolicy } from "@/permissions/org-file-policy";
 import { settingsManager } from "@/settings-manager";
 import { registerLocalSubagentStop } from "@/tools/impl/subagent-stop-bridge";
 import type { ConversationRuntimeScope } from "@/types/runtime-scope";
@@ -182,6 +183,8 @@ export function createListenerMessageHandler(
           runtime.lastPongAt = Date.now();
         } else if (lifecycleMessage.type === "command_policy_update") {
           await updateCommandPolicy(lifecycleMessage.blocked_commands);
+        } else if (lifecycleMessage.type === "file_policy_update") {
+          await updateFilePolicy(lifecycleMessage.blocked_paths);
         }
         safeEmitWsEvent("recv", "lifecycle", lifecycleMessage);
         return;
