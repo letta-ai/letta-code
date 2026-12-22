@@ -74,3 +74,24 @@ export function detectShellContext(
 
   return detectWindowsShell(env);
 }
+
+const EXEC_SHELLS = new Set([
+  "bash",
+  "zsh",
+  "sh",
+  "dash",
+  "pwsh",
+  "powershell",
+  "cmd",
+]);
+
+export function execShellName(shell: unknown): string | undefined {
+  if (typeof shell !== "string") return undefined;
+  const name = shell
+    .trim()
+    .split(/[\\/]/)
+    .pop()
+    ?.toLowerCase()
+    .replace(/\.exe$/, "");
+  return name && EXEC_SHELLS.has(name) ? name : undefined;
+}

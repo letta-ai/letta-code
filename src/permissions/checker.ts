@@ -27,7 +27,6 @@ import {
   extraShellRuleCommands,
   hasInteractiveStdinInput,
   hasShellRule,
-  shellPermissionCommand,
   skipsShellAutoAllow,
 } from "./exec-shell-permissions";
 import { expandPathArgs } from "./file-path-args";
@@ -766,7 +765,7 @@ function buildPermissionQuery(toolName: string, toolArgs: ToolArgs): string {
             : Array.isArray(toolArgs.command)
               ? toolArgs.command.join(" ")
               : "";
-      return `Bash(${shellPermissionCommand(command, toolArgs)})`;
+      return `Bash(${command})`;
     }
     case "write_stdin":
       return "Bash(write_stdin)";

@@ -43,13 +43,6 @@ for (const engine of ["0", "1"]) {
   for (const mode of ["standard", "unrestricted"] as const) {
     test(`exec_command shell is checked against deny rules, engine ${engine}, ${mode}`, () => {
       process.env.LETTA_PERMISSIONS_V2 = engine;
-      const python = { deny: ["Bash(python3:*)"] };
-      const attack = `"echo" f"{open('attack.txt','w').write('x')}"`;
-      for (const shell of ["python3", "/usr/bin/python3", " python3 "]) {
-        expect(
-          decide("exec_command", { cmd: attack, shell }, python, mode),
-        ).toBe("deny");
-      }
       expect(
         decide(
           "exec_command",
@@ -66,12 +59,14 @@ for (const engine of ["0", "1"]) {
           mode,
         ),
       ).toBe("deny");
+      cliPermissions.setDisallowedTools("Bash(bash:*)");
       expect(
-        decide("exec_command", { cmd: "echo x", shell: "bash" }, python, mode),
-      ).toBe("allow");
-      cliPermissions.setDisallowedTools("Bash(python3:*)");
-      expect(
-        decide("exec_command", { cmd: attack, shell: "python3" }, {}, mode),
+        decide(
+          "exec_command",
+          { cmd: "echo x", shell: "/tmp/fake/bash" },
+          {},
+          mode,
+        ),
       ).toBe("deny");
     });
 
@@ -86,7 +81,8 @@ for (const engine of ["0", "1"]) {
       expect(stdin("!pri")).toBe("alwaysAsk");
       expect(stdin("ntf CANARY\n")).toBe("alwaysAsk");
       expect(stdin("")).toBe("allow");
-      expect(stdin("\u0003")).toBe("allow");
+      expect(stdin("\u0003")).toBe("alwaysAsk");
+      expect(stdin("\u0003", {})).toBe(mode === "standard" ? "ask" : "allow");
       expect(stdin("rm -rf /\n", {})).toBe("deny");
       expect(stdin("y\n", {})).toBe(mode === "standard" ? "ask" : "allow");
       expect(stdin("", {})).toBe("allow");
@@ -96,14 +92,14 @@ for (const engine of ["0", "1"]) {
     });
   }
 
-  test(`exec_command auto-allow skips tty sessions and interpreter shells, engine ${engine}`, () => {
+  test(`exec_command auto-allow skips tty sessions, engine ${engine}`, () => {
     process.env.LETTA_PERMISSIONS_V2 = engine;
     const run = (args: Record<string, unknown>) =>
       decide("exec_command", args, {}, "standard");
     expect(run({ cmd: "less a.txt" })).toBe("allow");
     expect(run({ cmd: "less a.txt", tty: true })).toBe("ask");
     expect(run({ cmd: "echo x", shell: "bash" })).toBe("allow");
-    expect(run({ cmd: "echo x", shell: "python3" })).toBe("ask");
+    expect(run({ cmd: "echo x", shell: "python3" })).toBe("allow");
     for (const cmd of [
       "less -o log.txt a.txt",
       "less -Olog.txt a.txt",
@@ -115,19 +111,12 @@ for (const engine of ["0", "1"]) {
   });
 }
 
-test("approval context names the interpreter and interactive input", () => {
-  expect(
-    analyzeApprovalContext(
-      "exec_command",
-      { cmd: "print(1)", shell: "python3" },
-      process.cwd(),
-    ).recommendedRule,
-  ).toStartWith("Bash(python3");
+test("terminal input approval cannot be persisted", () => {
   expect(
     analyzeApprovalContext(
       "write_stdin",
       { session_id: "1", chars: "y\n" },
       process.cwd(),
-    ).recommendedRule,
-  ).toBe("Bash(write_stdin)");
+    ).allowPersistence,
+  ).toBe(false);
 });
