@@ -1,7 +1,6 @@
-import { readFile } from "node:fs/promises";
+import { saveWorkspaceTrust } from "@/permissions/workspace-trust";
 import { settingsManager } from "@/settings-manager";
-import { resolveGlobalSettingsPath } from "@/utils/settings-path";
-import { trustedWorkspacePaths, workspaceKey } from "@/utils/workspace-trust";
+import { workspaceKey } from "@/utils/workspace-trust";
 
 export async function runTrustSubcommand(args: string[]): Promise<number> {
   const remove = args[0] === "--remove";
@@ -18,19 +17,9 @@ Use --remove to revoke the current directory's trust entry.`);
 
   const directory = workspaceKey(process.cwd());
   await settingsManager.initialize();
-  const paths = trustedWorkspacePaths(
-    settingsManager.getSettings().trustedWorkspaces,
-  );
-  const trustedWorkspaces = paths.filter((path) => path !== directory);
-  if (!remove) trustedWorkspaces.push(directory);
-  settingsManager.updateSettings({ trustedWorkspaces });
-  await settingsManager.flush();
-
-  const saved = JSON.parse(await readFile(resolveGlobalSettingsPath(), "utf8"));
-  if (
-    trustedWorkspacePaths(saved.trustedWorkspaces).includes(directory) ===
-    remove
-  ) {
+  try {
+    await saveWorkspaceTrust(directory, !remove);
+  } catch {
     console.error("Could not save workspace trust in user settings.");
     return 1;
   }

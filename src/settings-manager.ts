@@ -636,15 +636,15 @@ class SettingsManager {
 
   async loadProjectSettings(
     workingDirectory: string = process.cwd(),
+    refresh = false,
   ): Promise<ProjectSettings> {
     workingDirectory = canonicalize(workingDirectory);
     const cached = this.projectSettings.get(workingDirectory);
-    if (cached) {
+    if (cached && !refresh) {
       return projectView(cached, this.isWorkspaceTrusted(workingDirectory));
     }
 
     const settingsPath = projectSettingsPath(workingDirectory, "project");
-
     try {
       if (!settingsPath || !exists(settingsPath)) {
         this.projectSettings.set(workingDirectory, {});
@@ -810,15 +810,15 @@ class SettingsManager {
 
   async loadLocalProjectSettings(
     workingDirectory: string = process.cwd(),
+    refresh = false,
   ): Promise<LocalProjectSettings> {
     workingDirectory = canonicalize(workingDirectory);
     const cached = this.localProjectSettings.get(workingDirectory);
-    if (cached) {
+    if (cached && !refresh) {
       return projectView(cached, this.isWorkspaceTrusted(workingDirectory));
     }
 
     const settingsPath = projectSettingsPath(workingDirectory, "local");
-
     try {
       if (!settingsPath || !exists(settingsPath)) {
         const defaults = { lastAgent: null };

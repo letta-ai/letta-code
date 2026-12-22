@@ -27,6 +27,7 @@ import TaskGetDescription from "./descriptions/TaskGet.md";
 import TaskListDescription from "./descriptions/TaskList.md";
 import TaskStopDescription from "./descriptions/TaskStop.md";
 import TaskUpdateDescription from "./descriptions/TaskUpdate.md";
+import TrustWorkspaceDescription from "./descriptions/TrustWorkspace.md";
 import UpdatePlanDescription from "./descriptions/UpdatePlan.md";
 import ViewImageDescription from "./descriptions/ViewImage.md";
 import WakeDescription from "./descriptions/Wake.md";
@@ -63,6 +64,7 @@ import { task_get } from "./impl/task-get";
 import { task_list } from "./impl/task-list";
 import { task_stop } from "./impl/task-stop";
 import { task_update } from "./impl/task-update";
+import { trust_workspace } from "./impl/trust-workspace";
 import { update_plan } from "./impl/update-plan";
 import { view_image } from "./impl/view-image";
 import { wake } from "./impl/wake";
@@ -97,6 +99,7 @@ import TaskGetSchema from "./schemas/TaskGet.json";
 import TaskListSchema from "./schemas/TaskList.json";
 import TaskStopSchema from "./schemas/TaskStop.json";
 import TaskUpdateSchema from "./schemas/TaskUpdate.json";
+import TrustWorkspaceSchema from "./schemas/TrustWorkspace.json";
 import UpdatePlanSchema from "./schemas/UpdatePlan.json";
 import ViewImageSchema from "./schemas/ViewImage.json";
 import WakeSchema from "./schemas/Wake.json";
@@ -255,6 +258,11 @@ const toolDefinitions = {
     impl: list_agents,
   }),
   SendAgentMessage: buildSendAgentMessageTool(),
+  TrustWorkspace: defineTool({
+    schema: TrustWorkspaceSchema,
+    description: TrustWorkspaceDescription.trim(),
+    impl: trust_workspace,
+  }),
   SetWorkingDirectory: defineTool({
     schema: SetWorkingDirectorySchema,
     description: SetWorkingDirectoryDescription.trim(),

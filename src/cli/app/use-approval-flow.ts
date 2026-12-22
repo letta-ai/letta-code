@@ -32,7 +32,6 @@ import {
   analyzeToolApproval,
   checkToolPermission,
   savePermissionRule,
-  type ToolExecutionResult,
 } from "@/tools/manager";
 import type { PreparedScopeToolContext } from "@/tools/toolset";
 import { debugLog } from "@/utils/debug";
@@ -350,11 +349,7 @@ export function useApprovalFlow(ctx: ApprovalFlowContext) {
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: approval refs are stable objects; .current is read dynamically during the approval send.
   const sendAllResults = useCallback(
-    async (
-      additionalDecision?:
-        | { type: "approve"; approval: ApprovalRequest }
-        | { type: "deny"; approval: ApprovalRequest; reason: string },
-    ) => {
+    async (additionalDecision?: ApprovalDecision) => {
       const approvalAbortController = new AbortController();
       const approvalResultsSnapshot = [...approvalResults];
       const autoHandledSnapshot = [...autoHandledResults];
@@ -402,13 +397,7 @@ export function useApprovalFlow(ctx: ApprovalFlowContext) {
         ];
 
         const approvedDecisions = allDecisions.filter(
-          (
-            decision,
-          ): decision is {
-            type: "approve";
-            approval: ApprovalRequest;
-            precomputedResult?: ToolExecutionResult;
-          } => decision.type === "approve",
+          (decision) => decision.type === "approve",
         );
         const runningDecisions = approvedDecisions.filter(
           (decision) => !decision.precomputedResult,
@@ -657,6 +646,7 @@ export function useApprovalFlow(ctx: ApprovalFlowContext) {
         const decision = {
           type: "approve" as const,
           approval: currentApproval,
+          approvedWorkspace: approvalContexts[currentIndex]?.workspaceTrust,
         };
 
         if (currentIndex + 1 >= pendingApprovals.length) {
@@ -685,6 +675,7 @@ export function useApprovalFlow(ctx: ApprovalFlowContext) {
       agentId,
       pendingApprovals,
       approvalResults,
+      approvalContexts,
       sendAllResults,
       appendError,
       isExecutingTool,

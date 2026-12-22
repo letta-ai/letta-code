@@ -168,7 +168,6 @@ type AppViewProps = {
   queueMode: "immediate" | "defer";
   deferModeSupported: boolean;
   handleCtrlD: () => void;
-
   feedbackPrefill: string;
   footerUpdateText: string | null;
   showInspirationalPromptHints: boolean;
@@ -496,6 +495,7 @@ export function AppView(props: AppViewProps) {
   const approvalView = activeApproval && (
     <ApprovalSwitch
       approval={activeApproval}
+      workspaceTrust={currentApprovalContext?.workspaceTrust}
       onApprove={
         scriptApproval
           ? () => scriptApproval.answer({ decision: "allow" })

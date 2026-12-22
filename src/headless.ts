@@ -60,7 +60,10 @@ import {
 } from "@/utils/subagent-launch-marker";
 import { reportSubagentStdoutLoss } from "@/utils/subagent-stdout-failure";
 import { isAgentIdCompatibleWithBackend } from "./agent/agent-id";
-import type { ApprovalResult } from "./agent/approval-execution";
+import type {
+  ApprovalDecision,
+  ApprovalResult,
+} from "./agent/approval-execution";
 import {
   CONVERSATION_BUSY_WAIT_TIMEOUT_MS as BUSY_WAIT_MS,
   buildFreshDenialApprovals,
@@ -192,6 +195,7 @@ import { getTurnStartCancel } from "./mods/turn-start-cancel";
 import type { ModContext } from "./mods/types";
 import { formatPermissionDenial } from "./permissions/format-denial";
 import { applyStartupPermissionMode } from "./permissions/startup";
+import { TRUST_REQUIRES_APPROVAL } from "./permissions/workspace-trust";
 import { QueueRuntime } from "./queue/queue-runtime";
 import {
   mergeQueuedTurnInput,
@@ -209,6 +213,7 @@ import { writeWireMessage, writeWireMessageAsync } from "./stream-json-writer";
 import { shutdownBackgroundMemoryTasks } from "./tools/impl/memory-task-lifecycle";
 import { shutdownMonitors } from "./tools/impl/monitor";
 import {
+  analyzeToolApproval,
   type ExternalToolDefinition,
   registerExternalTools,
   setExternalToolExecutor,
@@ -2311,44 +2316,18 @@ export async function handleHeadlessCommand(
           await exitHeadless(1, "headless_requires_approval_empty");
         }
 
-        type Decision =
-          | {
-              type: "approve";
-              approval: {
-                toolCallId: string;
-                toolName: string;
-                toolArgs: string;
-              };
-            }
-          | {
-              type: "deny";
-              approval: {
-                toolCallId: string;
-                toolName: string;
-                toolArgs: string;
-              };
-              reason: string;
-            };
+        const { autoAllowed, autoDenied } = await classifyApprovals(approvals, {
+          treatAskAsDeny: true,
+          requireArgsForAutoApprove: true,
+          missingNameReason: "Tool call incomplete - missing name",
+          toolContextId: turnToolContextId ?? undefined,
+        });
 
-        const { autoAllowed, autoDenied, needsUserInput } =
-          await classifyApprovals(approvals, {
-            requireArgsForAutoApprove: true,
-            missingNameReason: "Tool call incomplete - missing name",
-            toolContextId: turnToolContextId ?? undefined,
-          });
-
-        const decisions: Decision[] = [
+        const decisions: ApprovalDecision[] = [
           ...autoAllowed.map((ac) => ({
             type: "approve" as const,
             approval: ac.approval,
           })),
-          ...needsUserInput.map((ac) => {
-            return {
-              type: "deny" as const,
-              approval: ac.approval,
-              reason: "Tool requires approval (headless mode)",
-            };
-          }),
           ...autoDenied.map((ac) => ({
             type: "deny" as const,
             approval: ac.approval,
@@ -2383,7 +2362,11 @@ export async function handleHeadlessCommand(
 
         currentInput = responseState.prepare(
           executedResults,
-          needsUserInput.length === 0,
+          !autoDenied.some(
+            ({ permission }) =>
+              permission.decision === "ask" ||
+              permission.decision === "alwaysAsk",
+          ),
         );
         continue;
       }
@@ -4069,41 +4052,21 @@ async function runBidirectionalMode(
               break;
             }
 
-            type Decision =
-              | {
-                  type: "approve";
-                  approval: {
-                    toolCallId: string;
-                    toolName: string;
-                    toolArgs: string;
-                  };
-                  matchedRule: string;
-                }
-              | {
-                  type: "deny";
-                  approval: {
-                    toolCallId: string;
-                    toolName: string;
-                    toolArgs: string;
-                  };
-                  reason: string;
-                };
-
             const { autoAllowed, autoDenied, needsUserInput } =
               await classifyApprovals(approvals, {
+                getContext: async (name, args, cwd) =>
+                  name === "TrustWorkspace"
+                    ? analyzeToolApproval(name, args, cwd)
+                    : null,
                 requireArgsForAutoApprove: true,
                 missingNameReason: "Tool call incomplete - missing name",
                 toolContextId: turnToolContextId ?? undefined,
               });
 
-            const decisions: Decision[] = [
+            const decisions: ApprovalDecision[] = [
               ...autoAllowed.map((ac) => ({
                 type: "approve" as const,
                 approval: ac.approval,
-                matchedRule:
-                  "matchedRule" in ac.permission && ac.permission.matchedRule
-                    ? ac.permission.matchedRule
-                    : "auto-approved",
               })),
               ...autoDenied.map((ac) => ({
                 type: "deny" as const,
@@ -4113,10 +4076,11 @@ async function runBidirectionalMode(
             ];
 
             for (const ac of needsUserInput) {
+              const preview = ac.context?.workspaceTrust;
               const permResponse = await requestPermission(
                 ac.approval.toolCallId,
                 ac.approval.toolName,
-                ac.parsedArgs,
+                preview ? { description: preview } : ac.parsedArgs,
               );
 
               if (permResponse.interrupted) {
@@ -4124,23 +4088,26 @@ async function runBidirectionalMode(
               }
 
               if (permResponse.decision === "allow") {
-                const finalApproval = permResponse.updatedInput
-                  ? {
-                      ...ac.approval,
-                      toolArgs: JSON.stringify(permResponse.updatedInput),
-                    }
-                  : ac.approval;
+                const finalApproval =
+                  !preview && permResponse.updatedInput
+                    ? {
+                        ...ac.approval,
+                        toolArgs: JSON.stringify(permResponse.updatedInput),
+                      }
+                    : ac.approval;
 
                 decisions.push({
                   type: "approve",
                   approval: finalApproval,
-                  matchedRule: "SDK callback approved",
+                  approvedWorkspace: preview,
                 });
               } else {
                 decisions.push({
                   type: "deny",
                   approval: ac.approval,
-                  reason: permResponse.reason || "Denied by SDK callback",
+                  reason: preview
+                    ? TRUST_REQUIRES_APPROVAL
+                    : permResponse.reason || "Denied by SDK callback",
                 });
               }
             }

@@ -65,9 +65,9 @@ Run `/connect` to configure your own LLM API keys (OpenAI / ChatGPT, Anthropic, 
 
 ### Workspace trust
 
-Letta Code ignores hooks and permissions in `.letta/settings.json` and `.letta/settings.local.json` until you run `letta trust` in the working directory. Review both files first. Hooks can execute shell commands and permission rules can allow tools without approval. Trusting a Git root also covers directories in that repository.
+Letta Code skips hooks and permissions in `.letta/settings.json` and `.letta/settings.local.json` until you trust the workspace. User hooks and permissions still apply. When the agent calls `TrustWorkspace`, review the directory, hook commands, and permission rules in the approval prompt. Approval takes effect immediately and persists across sessions. Even `--yolo` requires approval for this tool.
 
-Trust entries live in `trustedWorkspaces` in your user settings (by default `~/.letta/settings.json`). Run `letta trust --remove` in the same directory to revoke its entry. Restart running sessions and listeners after changing trust. User hooks and permissions apply in every workspace.
+You can also run `letta trust` in the directory after reviewing both files. Trusting a Git root covers directories in that repository. Trust entries live in `trustedWorkspaces` in your user settings (by default `~/.letta/settings.json`). Run `letta trust --remove` in the same directory to revoke its entry. Restart other sessions and listeners to pick up command-line changes.
 
 ## Letta Cloud
 

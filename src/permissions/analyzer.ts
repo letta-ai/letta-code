@@ -24,6 +24,7 @@ import {
 const SAFE_GIT_COMMANDS: readonly string[] = SAFE_GIT_SUBCOMMAND_LIST;
 
 export interface ApprovalContext {
+  workspaceTrust?: string;
   recommendedRule: string;
 
   ruleDescription: string;
@@ -108,6 +109,16 @@ export function analyzeApprovalContext(
   toolArgs: ToolArgs,
   workingDirectory: string,
 ): ApprovalContext {
+  if (toolName === "TrustWorkspace") {
+    return {
+      recommendedRule: "",
+      ruleDescription: "Trust this workspace",
+      approveAlwaysText: "",
+      defaultScope: "user",
+      allowPersistence: false,
+      safetyLevel: "dangerous",
+    };
+  }
   const context = suggestApproval(toolName, toolArgs, workingDirectory);
   if (
     context.defaultScope === "project" &&

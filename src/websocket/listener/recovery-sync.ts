@@ -9,6 +9,7 @@ import {
   STARTED_TOOL_CALL_RECOVERY_DENIAL_REASON,
 } from "@/agent/turn-recovery-policy";
 import { getBackend } from "@/backend";
+import { TRUST_REQUIRES_APPROVAL } from "@/permissions/workspace-trust";
 import { prepareScopeRead } from "@/websocket/listener/state/scoped-journal-read";
 import { readInterruptedTurn } from "./interrupted-turn-read";
 import {
@@ -223,6 +224,12 @@ export function recoveredApprovalDecisions(
         !saved &&
         recorded.unstartedToolCallIds?.includes(approval.toolCallId)
       ) {
+        if (approval.toolName === "TrustWorkspace")
+          return {
+            type: "deny" as const,
+            approval,
+            reason: TRUST_REQUIRES_APPROVAL,
+          };
         return { type: "approve" as const, approval };
       }
       if (!saved) {

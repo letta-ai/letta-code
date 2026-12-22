@@ -1,4 +1,5 @@
 import type { ApprovalResult } from "@/agent/approval-execution";
+import { TRUST_REQUIRES_APPROVAL } from "@/permissions/workspace-trust";
 import type { ApprovalResponseBody, ControlRequest } from "@/types/protocol_v2";
 import { isDebugEnabled } from "@/utils/debug";
 import {
@@ -424,7 +425,10 @@ export function requestApprovalOverWS(
       request_id: requestId,
       decision: {
         behavior: "deny",
-        message: "Tool requires approval (headless mode)",
+        message:
+          controlRequest.request.tool_name === "TrustWorkspace"
+            ? TRUST_REQUIRES_APPROVAL
+            : "Tool requires approval (headless mode)",
       },
     });
   }

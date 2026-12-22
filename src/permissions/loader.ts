@@ -92,7 +92,7 @@ function readSettings(path: string): string | undefined {
   }
 }
 
-function parseSettings(content: string, path: string): SettingsFile {
+export function parseSettings(content: string, path: string): SettingsFile {
   try {
     let settings: unknown;
     try {

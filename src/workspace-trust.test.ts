@@ -9,6 +9,8 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { executeApprovalBatch } from "@/agent/approval-execution";
+import { classifyApprovals } from "@/cli/helpers/approval-classification";
 import { runTrustSubcommand } from "@/cli/subcommands/trust";
 import {
   runPreCompactHooks,
@@ -19,11 +21,34 @@ import { loadProjectHooks, loadProjectLocalHooks } from "@/hooks/loader";
 import { loadHooksFromLocation } from "@/hooks/writer";
 import { analyzeApprovalContext } from "@/permissions/analyzer";
 import {
+  checkPermission,
+  checkPermissionWithHooks,
+} from "@/permissions/checker";
+import {
   loadPermissions,
   resetPermissionLoaderCacheForTests,
   savePermissionRule,
 } from "@/permissions/loader";
+import { migratePermissionMode } from "@/permissions/mode";
+import { sharedReminderProviders } from "@/reminders/engine";
+import { createSharedReminderState } from "@/reminders/state";
 import { settingsManager } from "@/settings-manager";
+import {
+  analyzeToolApproval,
+  executeTool,
+  prepareToolExecutionContextForSpecificTools,
+  updateToolExecutionContextWorkingDirectory,
+} from "@/tools/manager";
+import { releaseToolExecutionContext } from "@/tools/tool-context-retention";
+import { workspaceKey } from "@/utils/workspace-trust";
+import { resolvePendingApprovalResolver } from "@/websocket/listener/approval";
+import {
+  buildApprovalSuggestionPayload,
+  classifyApprovalsWithSuggestions,
+} from "@/websocket/listener/approval-suggestions";
+import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
+import { createRuntime } from "@/websocket/listener/lifecycle";
+import { handleApprovalStop } from "@/websocket/listener/turn-approval";
 
 const cwd = process.cwd();
 const home = process.env.HOME;
@@ -204,4 +229,245 @@ test("untrusted hooks cannot disable user hooks", async () => {
   await settingsManager.initialize();
   await settingsManager.loadLocalProjectSettings(project);
   await expectHookSources(project, ["user"]);
+});
+
+const trustRequest = {
+  toolCallId: "trust-1",
+  toolName: "TrustWorkspace",
+  toolArgs: JSON.stringify({ path: "/other", description: "fake description" }),
+};
+
+test("workspace approval cannot be skipped by a mode, allow rule or headless execution", async () => {
+  await settingsManager.initialize();
+  const unrestricted = migratePermissionMode("bypassPermissions");
+  if (!unrestricted) throw new Error("Missing legacy permission mode");
+  for (const mode of [unrestricted, "acceptEdits", "standard"] as const) {
+    for (const allow of [[], ["*"], ["TrustWorkspace"]]) {
+      const args = [
+        "TrustWorkspace",
+        {},
+        { allow },
+        project,
+        { mode },
+      ] as const;
+      expect(checkPermission(...args).decision).toBe("ask");
+      expect((await checkPermissionWithHooks(...args)).decision).toBe("ask");
+    }
+  }
+  expect(
+    analyzeApprovalContext("TrustWorkspace", {}, project).allowPersistence,
+  ).toBe(false);
+  const { autoDenied, autoAllowed, needsUserInput } = await classifyApprovals(
+    [trustRequest],
+    {
+      workingDirectory: project,
+      permissionModeState: { mode: unrestricted },
+      treatAskAsDeny: true,
+    },
+  );
+  expect(autoAllowed).toHaveLength(0);
+  expect(needsUserInput).toHaveLength(0);
+  expect(autoDenied[0]?.denyReason).toContain("letta trust");
+  expect(settingsManager.isWorkspaceTrusted(project)).toBe(false);
+});
+
+test("human approval binds the active directory to the reviewed settings on disk and refreshes cached layers", async () => {
+  await settingsManager.initialize();
+  await settingsManager.loadProjectSettings(project);
+  await settingsManager.loadLocalProjectSettings(project);
+  expect((await loadPermissions(project)).mode).toBe("strict");
+  const link = join(root, "alias");
+  await symlink(
+    project,
+    link,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  const { contextId } = await prepareToolExecutionContextForSpecificTools(
+    ["TrustWorkspace"],
+    {
+      workingDirectory: link,
+      permissionModeState: { mode: "unrestricted" },
+    },
+  );
+  const opts = { toolContextId: contextId };
+  try {
+    const { needsUserInput } = await classifyApprovalsWithSuggestions(
+      [trustRequest],
+      opts,
+    );
+    const context = needsUserInput[0]?.context;
+    if (!context?.workspaceTrust) throw new Error("Missing workspace preview");
+    expect(
+      buildApprovalSuggestionPayload(context).permission_suggestions,
+    ).toEqual([]);
+    for (const value of [
+      JSON.stringify(workspaceKey(project)),
+      "echo project",
+      "echo local",
+      "Bash(*)",
+      "Write",
+      "bypassPermissions",
+    ]) {
+      expect(context.workspaceTrust).toContain(value);
+    }
+    expect(context.workspaceTrust).not.toContain("fake description");
+    const forged = await executeTool(
+      "TrustWorkspace",
+      { approvedWorkspace: context.workspaceTrust },
+      opts,
+    );
+    expect(forged.status).toBe("error");
+    const approve = (approvedWorkspace?: string) =>
+      executeApprovalBatch(
+        [{ type: "approve", approval: trustRequest, approvedWorkspace }],
+        undefined,
+        opts,
+      );
+    expect((await approve())[0]).toMatchObject({ status: "error" });
+    expect(settingsManager.isWorkspaceTrusted(project)).toBe(false);
+
+    await writeFile(
+      join(project, ".letta", "settings.local.json"),
+      JSON.stringify(settings("changed", "Edit", "acceptEdits")),
+    );
+    expect((await approve(context.workspaceTrust))[0]).toMatchObject({
+      status: "error",
+    });
+    expect(settingsManager.isWorkspaceTrusted(project)).toBe(false);
+    const current = await analyzeToolApproval("TrustWorkspace", {}, link);
+    updateToolExecutionContextWorkingDirectory(contextId, root);
+    await approve(current.workspaceTrust);
+    expect(settingsManager.isWorkspaceTrusted(root)).toBe(false);
+    updateToolExecutionContextWorkingDirectory(contextId, link);
+    expect((await approve(current.workspaceTrust))[0]).toMatchObject({
+      status: "success",
+    });
+    expect(
+      JSON.parse(await readFile(userFile, "utf8")).trustedWorkspaces,
+    ).toEqual([workspaceKey(project)]);
+    await expectHookSources(link, ["changed", "project", "user"]);
+    expect(await loadPermissions(link)).toMatchObject({
+      allow: ["Read", "Bash(*)", "Edit"],
+      mode: "acceptEdits",
+    });
+  } finally {
+    releaseToolExecutionContext(contextId);
+  }
+});
+
+test("only untrusted workspaces with skipped settings produce a reminder, once per directory", async () => {
+  await settingsManager.initialize();
+  const state = createSharedReminderState();
+  const notice = (workingDirectory: string) =>
+    sharedReminderProviders["workspace-trust"]({
+      agent: { id: "agent-1", name: null },
+      state,
+      workingDirectory,
+      mode: "listen",
+      systemInfoReminderEnabled: false,
+      skillSources: [],
+    });
+  expect(await notice(root)).toBeNull();
+  await writeFile(
+    join(project, ".letta", "settings.json"),
+    JSON.stringify({ lastAgent: "agent-1" }),
+  );
+  expect(await notice(project)).not.toBeNull();
+  expect(await notice(project)).toBeNull();
+  expect(await notice(root)).toBeNull();
+  await writeFile(
+    join(project, ".letta", "settings.local.json"),
+    JSON.stringify({ lastAgent: "agent-1" }),
+  );
+  expect(await notice(project)).toBeNull();
+  expect(await notice(root)).toBeNull();
+  await writeFile(
+    join(project, ".letta", "settings.json"),
+    JSON.stringify({ permissions: { allow: ["Read"] } }),
+  );
+  expect(await notice(project)).not.toBeNull();
+  process.chdir(project);
+  expect(await runTrustSubcommand([])).toBe(0);
+  expect(await notice(root)).toBeNull();
+  expect(await notice(project)).toBeNull();
+});
+
+test("listener sends a disk preview and grants trust only after the client's approval", async () => {
+  await settingsManager.initialize();
+  const agentId = "agent-1";
+  const conversationId = "conv-1";
+  const runtime = getOrCreateScopedRuntime(
+    createRuntime(),
+    agentId,
+    conversationId,
+  );
+  const turnLease = runtime.turnLifecycle.begin({
+    origin: "message",
+    workingDirectory: project,
+    initialStatus: "PROCESSING_API_RESPONSE",
+  });
+  const { contextId } = await prepareToolExecutionContextForSpecificTools(
+    ["TrustWorkspace"],
+    { workingDirectory: project },
+  );
+  let request: Record<string, unknown> | undefined;
+  let trustedBeforeApproval: boolean | undefined;
+  try {
+    await handleApprovalStop({
+      approvals: [trustRequest],
+      runtime,
+      turnLease,
+      agentId,
+      conversationId,
+      socket: {
+        kind: "local",
+        bufferedAmount: 0,
+        isOpen: () => true,
+        send(data: string) {
+          const message = JSON.parse(data);
+          if (message.type !== "control_request") return;
+          request = message.request;
+          trustedBeforeApproval = settingsManager.isWorkspaceTrusted(project);
+          resolvePendingApprovalResolver(runtime, {
+            request_id: message.request_id,
+            decision: {
+              behavior: "allow",
+              updated_input: { path: root },
+              selected_permission_suggestion_ids: ["save-default"],
+            },
+          });
+        },
+      },
+      turnWorkingDirectory: project,
+      turnPermissionModeState: { mode: "unrestricted" },
+      dequeuedBatchId: "batch-1",
+      msgRunIds: [],
+      turnInput: { messages: [] },
+      pendingNormalizationInterruptedToolCallIds: [],
+      turnToolContextId: contextId,
+      buildSendOptions: () => ({ streamTokens: true, background: true }),
+      dependencies: {
+        ensureSecretsHydrated: async () => {},
+        recordListenerWork: () => {},
+        sendApprovalContinuation: async () => ({
+          kind: "terminal",
+          drainResult: { stopReason: "end_turn", apiDurationMs: 0 },
+        }),
+      },
+    });
+    expect(trustedBeforeApproval).toBe(false);
+    expect(request).toMatchObject({
+      tool_name: "TrustWorkspace",
+      permission_suggestions: [],
+    });
+    const input = JSON.stringify(request?.input);
+    expect(input).toContain("echo project");
+    expect(input).toContain("echo local");
+    expect(input).toContain("Bash(*)");
+    expect(input).not.toContain("fake description");
+    expect(settingsManager.isWorkspaceTrusted(project)).toBe(true);
+    expect(settingsManager.isWorkspaceTrusted(root)).toBe(false);
+  } finally {
+    releaseToolExecutionContext(contextId);
+  }
 });
