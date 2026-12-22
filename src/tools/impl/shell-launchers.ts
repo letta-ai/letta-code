@@ -1,7 +1,7 @@
-import { lstat, stat } from "node:fs/promises";
+import { access, constants, lstat, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import { resolveExecutableSearch } from "@/utils/package-manager-spawn";
-import { getPreferredUnixShell } from "@/utils/shell-context";
+import { execShellName, getPreferredUnixShell } from "@/utils/shell-context";
 import { singleFlight, waitWithSignal } from "@/utils/single-flight";
 
 const SEP = "\u0000";
@@ -40,6 +40,43 @@ const POWERSHELL_ENV_ALIASES = [
 const WINDOWS_PWSH_FALLBACK_PATH = "C:\\Program Files\\PowerShell\\7\\pwsh.exe";
 const WINDOWS_POWERSHELL_FALLBACK_PATH =
   "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+function systemShellPaths(name: string): string[] {
+  if (process.platform === "win32") {
+    switch (name) {
+      case "cmd":
+        return ["C:\\Windows\\System32\\cmd.exe"];
+      case "powershell":
+        return [WINDOWS_POWERSHELL_FALLBACK_PATH, WINDOWS_PWSH_FALLBACK_PATH];
+      case "pwsh":
+        return [WINDOWS_PWSH_FALLBACK_PATH, WINDOWS_POWERSHELL_FALLBACK_PATH];
+      default:
+        return [
+          join("C:\\Program Files\\Git\\bin", `${name}.exe`),
+          join("C:\\Program Files\\Git\\usr\\bin", `${name}.exe`),
+        ];
+    }
+  }
+  if (name === "cmd") return [];
+  const binary = name === "powershell" ? "pwsh" : name;
+  return ["/bin", "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"].map(
+    (dir) => join(dir, binary),
+  );
+}
+
+export async function resolveExecShell(
+  shell?: string,
+): Promise<string | undefined> {
+  const name = execShellName(shell);
+  if (!name) return undefined;
+  for (const candidate of systemShellPaths(name)) {
+    try {
+      await access(candidate, constants.X_OK);
+      return candidate;
+    } catch {}
+  }
+  return undefined;
+}
 
 function isValidEnvAlias(name: string): boolean {
   return /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
