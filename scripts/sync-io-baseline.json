@@ -124,7 +124,7 @@
   ],
   "src/agent/skills.ts": ["discoverSkillsFromDir fs.existsSync(skillsPath)"],
   "src/agent/subagents/index.ts": [
-    "discoverSubagentsFromDir fs.existsSync(agentsDir)"
+    "hasSubagentOverride fs.readdirSync(agentsDir, { withFileTypes: true })"
   ],
   "src/agent/system-prompt-size.ts": [
     "estimateSystemPromptSize fs.existsSync(memoryDir)",

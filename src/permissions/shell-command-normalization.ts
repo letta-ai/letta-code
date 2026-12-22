@@ -239,6 +239,13 @@ function extractInnerShellCommand(tokens: string[]): string | null {
   return null;
 }
 
+export function unwrapShellLauncherSegment(segment: string): string {
+  const tokens = tokenizeShell(segment);
+  let index = 0;
+  while (ENV_ASSIGNMENT_PATTERN.test(tokens[index] ?? "")) index++;
+  return extractInnerShellCommand(tokens.slice(index))?.trim() ?? segment;
+}
+
 export function unwrapShellLauncherCommand(command: string): string {
   let current = command.trim();
   for (let depth = 0; depth < 5; depth += 1) {
