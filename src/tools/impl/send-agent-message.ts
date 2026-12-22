@@ -59,6 +59,7 @@ import {
 import { readNativeSessionOwner } from "./native-session-owner";
 import { getNextTaskId } from "./process_manager";
 import { sendRemoteExternalCodingAgentMessage } from "./remote-external-coding-agent";
+import { RemoteFollowUpUnconfirmedError } from "./remote-follow-up-retry";
 import { openExternalResumePersistence } from "./subagent-persistence";
 import { bufferExternalWorkerProgress } from "./task-transcript";
 
@@ -557,13 +558,14 @@ export async function send_agent_message(
     };
   } catch (error) {
     const unknown =
-      submissionAttempted &&
-      !(
-        error instanceof ApiRequestError &&
-        error.status >= 400 &&
-        error.status < 500
-      ) &&
-      !isProvenCloudApiShutdownRejection(error);
+      error instanceof RemoteFollowUpUnconfirmedError ||
+      (submissionAttempted &&
+        !(
+          error instanceof ApiRequestError &&
+          error.status >= 400 &&
+          error.status < 500
+        ) &&
+        !isProvenCloudApiShutdownRejection(error));
     return {
       content: JSON.stringify({
         status: unknown ? "acceptance_unknown" : "submission_failed",

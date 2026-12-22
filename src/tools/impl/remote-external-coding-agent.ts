@@ -56,7 +56,10 @@ import {
   classifyRemoteExternalWorkerControlError,
   OutdatedRemoteWorkerError,
 } from "./remote-external-worker-control-errors";
-import { sendRemoteFollowUpWithReconnect } from "./remote-follow-up-retry";
+import {
+  RemoteFollowUpUnconfirmedError,
+  sendRemoteFollowUpWithReconnect,
+} from "./remote-follow-up-retry";
 import { formatTaskCloudRepositories } from "./task-cloud-options";
 
 export {
@@ -719,6 +722,7 @@ export interface RemoteExternalCodingAgentControl {
 }
 
 export interface RemoteExternalCodingAgentControlDeps {
+  reconnectDelayMs?: number;
   resolveComputer?: (deviceId: string) => Promise<{
     connectionId: string;
     environment: ResolvedSandboxEnvironment;
@@ -799,12 +803,16 @@ export async function sendRemoteExternalCodingAgentMessage(
 }> {
   try {
     return await deliverRemoteExternalCodingAgentMessage(params, deps);
-  } catch (error) {
+  } catch (failure) {
+    const error =
+      failure instanceof RemoteFollowUpUnconfirmedError
+        ? (failure.cause ?? failure)
+        : failure;
     if (
       error instanceof WorkerSandboxExpiredError ||
       error instanceof CloudSandboxAccessDeniedError
     )
-      throw error;
+      throw failure;
     const target = parseExternalCodingAgentId(params.agentId);
     reportExternalWorkerLaunchFailure({
       stage:
@@ -819,7 +827,7 @@ export async function sendRemoteExternalCodingAgentMessage(
       conversationId: params.parentScope.conversationId,
       toolCallId: params.toolCallId,
     });
-    throw error;
+    throw failure;
   }
 }
 
@@ -846,6 +854,7 @@ async function deliverRemoteExternalCodingAgentMessage(
       params.parentScope,
       true,
     );
+    params.signal?.throwIfAborted();
     if (
       params.files?.length &&
       (resolved.environment.id !== environment.id ||
@@ -891,6 +900,8 @@ async function deliverRemoteExternalCodingAgentMessage(
       connect,
       (reconnected) => follower.attach(reconnected),
       target.computer as string,
+      params.signal,
+      deps.reconnectDelayMs,
     );
   } catch (error) {
     follower.close();
