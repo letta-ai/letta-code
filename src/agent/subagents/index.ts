@@ -10,6 +10,7 @@ import {
   parseCommaSeparatedList,
   parseFrontmatter,
 } from "@/utils/frontmatter";
+import { exists } from "@/utils/fs";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import forkAgentMd from "./builtin/fork.md";
 import generalPurposeAgentMd from "./builtin/general-purpose.md";
@@ -495,11 +496,32 @@ export async function discoverSubagents(
   return { subagents, errors };
 }
 
+export function isBuiltinSubagent(
+  name: string,
+  workingDirectory: string,
+): boolean {
+  const localMemfs = usesLocalMemfsBuiltinPrompts();
+  const builtin = getBuiltinSubagents(localMemfs)[name];
+  if (!builtin) return false;
+  if (
+    cache.configs &&
+    cache.workingDir === workingDirectory &&
+    cache.localMemfs === localMemfs
+  ) {
+    return cache.configs[name] === builtin;
+  }
+  return (
+    !exists(getGlobalAgentsDir()) && !exists(join(workingDirectory, AGENTS_DIR))
+  );
+}
+
 export async function getAllSubagentConfigs(
   workingDirectory: string = process.cwd(),
+  options: { refresh?: boolean } = {},
 ): Promise<Record<string, SubagentConfig>> {
   const localMemfs = usesLocalMemfsBuiltinPrompts();
   if (
+    !options.refresh &&
     cache.configs &&
     cache.workingDir === workingDirectory &&
     cache.localMemfs === localMemfs

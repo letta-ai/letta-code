@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { checkPermission } from "./checker";
 import { cliPermissions } from "./cli-permissions-instance";
 import { isReadOnlyShellCommand } from "./read-only-shell";
+import { sessionPermissions } from "./session";
 
 test.each([
   ["pwd & pwd", true],
@@ -87,3 +88,43 @@ for (const engine of ["0", "1"]) {
     }
   }
 }
+
+test("a prefix grant covers only independently approved shell segments", () => {
+  const check = (command: string) =>
+    checkPermission(
+      "Bash",
+      { command },
+      { allow: ["Bash(build:*)"] },
+      process.cwd(),
+      { mode: "standard" },
+    ).decision;
+  for (const command of [
+    "build; publish",
+    "build | publish",
+    "build && publish",
+    "build $(publish)",
+    'build "`publish`"',
+    "build > output",
+    "bash -lc 'build; publish'",
+    "X=1 bash -lc 'build; publish'",
+    "env X=1 bash -lc 'build $(publish)'",
+    "bash -lc 'build' && publish",
+    "cd src && build && publish",
+  ]) {
+    expect(check(command)).toBe("ask");
+  }
+  expect(check("build 'a;b' 2>/dev/null")).toBe("allow");
+  expect(check("cd src && build")).toBe("allow");
+  expect(check("build one && build two")).toBe("allow");
+  const original = cliPermissions.getAllowedTools();
+  try {
+    cliPermissions.setAllowedTools("Bash(prepare:*)");
+    sessionPermissions.addRule("Bash(publish:*)", "allow");
+    expect(check("prepare && publish && unknown")).toBe("ask");
+    expect(check("publish && unknown")).toBe("ask");
+    expect(check("prepare && build && publish")).toBe("allow");
+  } finally {
+    cliPermissions.setAllowedTools(original.join(","));
+    sessionPermissions.clear();
+  }
+});

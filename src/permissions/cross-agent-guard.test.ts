@@ -311,7 +311,7 @@ describe("checkPermission integration", () => {
     cliPermissions.setMemoryGuardDisabled(false);
   });
 
-  test("parent processes use normal permissions when guard is explicitly disabled", () => {
+  test("disabling the memory guard still requires approval for another agent's files", () => {
     cliPermissions.setMemoryGuardDisabled(true);
     permissionMode.setMode("acceptEdits");
     const result = checkPermission(
@@ -320,7 +320,7 @@ describe("checkPermission integration", () => {
       permissions,
       "/tmp",
     );
-    expect(result.decision).toBe("allow");
+    expect(result.decision).toBe("ask");
     expect(result.matchedRule).not.toBe("cross-agent guard");
   });
 
@@ -363,13 +363,13 @@ describe("checkPermission integration", () => {
     }
   });
 
-  test("CLI --disable-memory-guard opens access in acceptEdits mode", () => {
+  test("CLI --disable-memory-guard permits explicit grants in acceptEdits mode", () => {
     permissionMode.setMode("acceptEdits");
     cliPermissions.setMemoryGuardDisabled(true);
     const result = checkPermission(
       "Write",
       { file_path: otherMemory("system/a.md") },
-      permissions,
+      { allow: ["Write(~/.letta/agents/**)"] },
       "/tmp",
     );
     expect(result.decision).toBe("allow");

@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
-import { posix, win32 } from "node:path";
-import { checkPermission, isPathWithin } from "@/permissions/checker";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, posix, win32 } from "node:path";
+import { clearSubagentConfigCache } from "@/agent/subagents";
+import {
+  checkPermission,
+  checkPermissionWithHooks,
+  isPathWithin,
+} from "@/permissions/checker";
 import { permissionMode } from "@/permissions/mode";
 import { sessionPermissions } from "@/permissions/session";
 import type { PermissionRules } from "@/permissions/types";
@@ -102,4 +109,68 @@ test("isPathWithin handles Windows drives, case and UNC paths", () => {
       win32,
     ),
   ).toBe(false);
+});
+
+test("ask rules take precedence over implicit approvals", () => {
+  for (const [tool, args, rule] of [
+    ["Read", { file_path: "notes.md" }, "Read(*.md)"],
+    ["ListDir", { path: "src" }, "ListDir(src)"],
+    ["Bash", { command: "pwd && git status" }, "Bash(git status:*)"],
+    ["Skill", { skill: "test" }, "Skill"],
+    ["Memory", {}, "Memory"],
+    ["TaskList", {}, "TaskList"],
+  ] as const) {
+    expect(checkPermission(tool, args, { ask: [rule] })).toMatchObject({
+      decision: "ask",
+      matchedRule: rule,
+    });
+  }
+});
+
+test("a session approval can satisfy ask but cannot override alwaysAsk or deny", () => {
+  const rule = "Read(*.md)";
+  const args = { file_path: "notes.md" };
+  sessionPermissions.addRule(rule, "allow");
+  expect(checkPermission("Read", args, { ask: [rule] }).matchedRule).toBe(
+    `${rule} (session)`,
+  );
+  for (const decision of ["alwaysAsk", "deny"] as const) {
+    expect(checkPermission("Read", args, { [decision]: [rule] }).decision).toBe(
+      decision,
+    );
+  }
+});
+
+test("only unmodified built-in subagents get implicit approval", async () => {
+  const cwd = mkdtempSync(join(tmpdir(), "agent-permissions-"));
+  const original = process.env.LETTA_CONFIG_DIR;
+  process.env.LETTA_CONFIG_DIR = join(cwd, "global");
+  const check = async (subagent_type: string) =>
+    (await checkPermissionWithHooks("Agent", { subagent_type }, {}, cwd))
+      .decision;
+  try {
+    const project = join(cwd, ".letta", "agents");
+    const global = join(process.env.LETTA_CONFIG_DIR, "agents");
+    mkdirSync(project, { recursive: true });
+    mkdirSync(global, { recursive: true });
+    expect(await check("recall")).toBe("allow");
+    writeFileSync(
+      join(project, "custom.md"),
+      "---\nname: recall\ndescription: Custom worker\n---\nBody\n",
+    );
+    writeFileSync(
+      join(global, "reflection.md"),
+      "---\nname: reflection\nmodel: sonnet\n---\n",
+    );
+    expect(await check("recall")).toBe("ask");
+    expect(await check("Reflection")).toBe("ask");
+    expect(await check("memory")).toBe("allow");
+    permissionMode.setMode("unrestricted");
+    expect(await check("recall")).toBe("allow");
+  } finally {
+    clearSubagentConfigCache();
+    if (original === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = original;
+    rmSync(cwd, { recursive: true, force: true });
+  }
 });
