@@ -46,6 +46,7 @@ import {
 } from "./pi-provider-mod-registry";
 import {
   getPiProviderSpec,
+  nonEmptyEnvValue,
   OPENAI_COMPATIBLE_PI_PROVIDER_ID,
   type PiProvider,
 } from "./pi-provider-registry";
@@ -114,11 +115,6 @@ const MANAGED_ENDPOINT_PROVIDERS: ReadonlyMap<
   ],
 ]);
 
-function nonEmptyString(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
-  return trimmed && trimmed.length > 0 ? trimmed : undefined;
-}
-
 function resolveLocalEndpointConnection(
   providerId: string,
   storageDir?: string,
@@ -130,14 +126,14 @@ function resolveLocalEndpointConnection(
     if (record) break;
   }
   const baseURL =
-    nonEmptyString(record?.base_url) ??
-    nonEmptyString(spec.baseUrlEnv?.()) ??
+    nonEmptyEnvValue(record?.base_url) ??
+    nonEmptyEnvValue(spec.baseUrlEnv?.()) ??
     spec.defaultBaseURL ??
     "";
   const configured = record !== null || spec.envConfigured?.() === true;
   const apiKey =
-    nonEmptyString(localProviderApiKeyFromRecord(record)) ??
-    nonEmptyString(spec.apiKeyEnv?.()) ??
+    nonEmptyEnvValue(localProviderApiKeyFromRecord(record)) ??
+    nonEmptyEnvValue(spec.apiKeyEnv?.()) ??
     (configured || spec.autoDetectLocalEndpoint === true
       ? spec.fallbackApiKey
       : undefined);
