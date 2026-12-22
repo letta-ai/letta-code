@@ -7,6 +7,8 @@ import { telemetry } from "./index";
 import { shouldReportFailure } from "./sandbox-failure-reporting";
 
 const EVENT = "sandbox_workload_livelock";
+const MAX_EVENT_THRESHOLD = 50;
+const SLOW_PROBE_MS = 1_000;
 const PROBE_TIMEOUT_MS = 5_000;
 
 function probeSlice(slice: string): Promise<number> {
@@ -91,16 +93,16 @@ export function createWorkloadCheck(
       const maxDelta = sample.max - baseline.max;
       const kills = sample.kills - baseline.kills;
       if (highDelta < 0 || maxDelta < 0 || kills < 0) return;
-      const reclaim = (highDelta > 0 || maxDelta > 0) && kills === 0;
+      const reclaim =
+        (highDelta > 0 || maxDelta >= MAX_EVENT_THRESHOLD) && kills === 0;
       if (!reclaim && highLimit === null) return;
       const elapsed = await probe(slice).catch(() => null);
       if (elapsed === null || !Number.isFinite(elapsed)) return;
-      const reason =
-        elapsed >= PROBE_TIMEOUT_MS
-          ? "slice_stall"
-          : reclaim
-            ? "memory_livelock"
-            : "memory_high_set";
+      let reason: "slice_stall" | "memory_livelock" | "memory_high_set";
+      if (elapsed >= PROBE_TIMEOUT_MS) reason = "slice_stall";
+      else if (reclaim && elapsed >= SLOW_PROBE_MS) reason = "memory_livelock";
+      else if (highLimit !== null) reason = "memory_high_set";
+      else return;
       if (!shouldReportFailure(`${EVENT}:${reason}`)) return;
       telemetry.trackError(
         EVENT,
