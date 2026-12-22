@@ -4,6 +4,7 @@ import {
   type LocalEndpointDiscover,
   type LocalEndpointModelMetadata,
   modelIdsFromOpenAICompatibleList,
+  positiveFiniteNumber,
 } from "./pi-local-endpoint-provider";
 
 export const LMSTUDIO_PI_PROVIDER_ID = "lmstudio";
@@ -40,16 +41,10 @@ function parseLmStudioModels(data: unknown): LocalEndpointModelMetadata[] {
     if (record.type === "embeddings") continue;
     const capabilities = stringArray(record.capabilities);
     const loadedContextLength =
-      record.state === "loaded" &&
-      typeof record.loaded_context_length === "number" &&
-      record.loaded_context_length > 0
-        ? record.loaded_context_length
+      record.state === "loaded"
+        ? positiveFiniteNumber(record.loaded_context_length)
         : undefined;
-    const maxContextLength =
-      typeof record.max_context_length === "number" &&
-      record.max_context_length > 0
-        ? record.max_context_length
-        : undefined;
+    const maxContextLength = positiveFiniteNumber(record.max_context_length);
     models.push({
       id: record.id,
       vision: record.type === "vlm" || capabilities.includes("vision"),

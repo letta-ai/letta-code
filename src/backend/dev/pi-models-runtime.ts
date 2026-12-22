@@ -114,6 +114,11 @@ const MANAGED_ENDPOINT_PROVIDERS: ReadonlyMap<
   ],
 ]);
 
+function nonEmptyString(value: string | undefined): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
 function resolveLocalEndpointConnection(
   providerId: string,
   storageDir?: string,
@@ -125,11 +130,14 @@ function resolveLocalEndpointConnection(
     if (record) break;
   }
   const baseURL =
-    record?.base_url ?? spec.baseUrlEnv?.() ?? spec.defaultBaseURL ?? "";
+    nonEmptyString(record?.base_url) ??
+    nonEmptyString(spec.baseUrlEnv?.()) ??
+    spec.defaultBaseURL ??
+    "";
   const configured = record !== null || spec.envConfigured?.() === true;
   const apiKey =
-    localProviderApiKeyFromRecord(record) ??
-    spec.apiKeyEnv?.() ??
+    nonEmptyString(localProviderApiKeyFromRecord(record)) ??
+    nonEmptyString(spec.apiKeyEnv?.()) ??
     (configured || spec.autoDetectLocalEndpoint === true
       ? spec.fallbackApiKey
       : undefined);

@@ -3,6 +3,7 @@ import {
   createLocalEndpointPiProvider,
   type LocalEndpointDiscover,
   type LocalEndpointModelMetadata,
+  positiveFiniteNumber,
 } from "./pi-local-endpoint-provider";
 import { OPENAI_COMPATIBLE_PI_PROVIDER_ID } from "./pi-provider-registry";
 
@@ -11,12 +12,6 @@ export interface OpenAICompatiblePiProviderOptions {
   apiKey?: string;
   fetchImpl?: typeof fetch;
   discoveryTimeoutMs?: number;
-}
-
-function positiveFiniteNumber(value: unknown): number | undefined {
-  return typeof value === "number" && Number.isFinite(value) && value > 0
-    ? value
-    : undefined;
 }
 
 function parseOpenAICompatibleModels(
@@ -65,9 +60,7 @@ function parseOpenAICompatibleModels(
 
 const openAICompatibleDiscover: LocalEndpointDiscover = async (context) => {
   const list = await context.fetchJson(`${context.openAIBaseURL}/models`);
-  return parseOpenAICompatibleModels(list).map((metadata) =>
-    context.buildModel(metadata),
-  );
+  return parseOpenAICompatibleModels(list).map(context.buildModel);
 };
 
 export function createOpenAICompatiblePiProvider(

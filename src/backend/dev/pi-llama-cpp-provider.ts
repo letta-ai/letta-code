@@ -5,6 +5,7 @@ import {
   type LocalEndpointDiscover,
   type LocalEndpointModelMetadata,
   modelIdsFromOpenAICompatibleList,
+  positiveFiniteNumber,
 } from "./pi-local-endpoint-provider";
 
 export const LLAMA_CPP_PI_PROVIDER_ID = "llama-cpp";
@@ -36,14 +37,12 @@ function parseLlamaCppProps(data: unknown): LlamaCppServerProps {
     typeof record.default_generation_settings === "object"
       ? (record.default_generation_settings as { n_ctx?: unknown })
       : undefined;
-  const contextLength = generationSettings?.n_ctx;
+  const contextLength = positiveFiniteNumber(generationSettings?.n_ctx);
   return {
     ...(typeof modalities?.vision === "boolean"
       ? { vision: modalities.vision }
       : {}),
-    ...(typeof contextLength === "number" && contextLength > 0
-      ? { contextLength }
-      : {}),
+    ...(contextLength !== undefined ? { contextLength } : {}),
   };
 }
 
@@ -90,14 +89,8 @@ function parseLlamaCppNativeModels(
       record.meta && typeof record.meta === "object"
         ? (record.meta as { n_ctx?: unknown; n_ctx_train?: unknown })
         : undefined;
-    const nCtx =
-      typeof meta?.n_ctx === "number" && meta.n_ctx > 0
-        ? meta.n_ctx
-        : undefined;
-    const nCtxTrain =
-      typeof meta?.n_ctx_train === "number" && meta.n_ctx_train > 0
-        ? meta.n_ctx_train
-        : undefined;
+    const nCtx = positiveFiniteNumber(meta?.n_ctx);
+    const nCtxTrain = positiveFiniteNumber(meta?.n_ctx_train);
     if (
       status !== undefined ||
       modalities !== undefined ||
@@ -174,7 +167,7 @@ const llamaCppDiscover: LocalEndpointDiscover = async (context) => {
         return context.buildModel(
           llamaCppModelMetadata(modelId, {
             ...(props.vision !== undefined ? { vision: props.vision } : {}),
-            ...(props.contextLength
+            ...(props.contextLength !== undefined
               ? { servedContextLength: props.contextLength }
               : {}),
           }),

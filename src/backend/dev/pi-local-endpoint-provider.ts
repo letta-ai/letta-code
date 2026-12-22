@@ -55,6 +55,12 @@ export function localEndpointOpenAIBaseURL(baseURL: string): string {
   return trimmed.endsWith("/v1") ? trimmed : `${trimmed}/v1`;
 }
 
+export function positiveFiniteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
+}
+
 export function modelIdsFromOpenAICompatibleList(data: unknown): string[] {
   if (!data || typeof data !== "object") return [];
   const records = (data as { data?: unknown }).data;
@@ -110,15 +116,20 @@ export function createLocalEndpointPiProvider(
   function buildModel(
     metadata: LocalEndpointModelMetadata,
   ): LocalEndpointModel {
+    const servedContextLength = positiveFiniteNumber(
+      metadata.servedContextLength,
+    );
+    const contextLength = positiveFiniteNumber(metadata.contextLength);
+    const maxTokensMetadata = positiveFiniteNumber(metadata.maxTokens);
     const contextWindow =
-      metadata.servedContextLength !== undefined
-        ? metadata.servedContextLength
+      servedContextLength !== undefined
+        ? servedContextLength
         : Math.min(
-            metadata.contextLength ?? LOCAL_ENDPOINT_DEFAULT_CONTEXT_WINDOW,
+            contextLength ?? LOCAL_ENDPOINT_DEFAULT_CONTEXT_WINDOW,
             LOCAL_ENDPOINT_DEFAULT_CONTEXT_WINDOW,
           );
     const maxTokens = Math.min(
-      metadata.maxTokens ?? LOCAL_ENDPOINT_DEFAULT_MAX_TOKENS,
+      maxTokensMetadata ?? LOCAL_ENDPOINT_DEFAULT_MAX_TOKENS,
       contextWindow,
     );
     return {
