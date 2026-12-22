@@ -17,6 +17,7 @@ import {
   WorkerSandboxExpiredError,
 } from "@/backend/api/environments";
 import { isCloudEnvironmentSelector } from "@/headless-environment-response";
+import { isUnsupportedNodeVersion } from "@/runtime-version";
 import {
   type ExternalWorkerFailureStage,
   reportExternalWorkerLaunchFailure,
@@ -42,6 +43,7 @@ import {
 } from "./remote-connect-retry";
 import {
   formatOutdatedComputerError,
+  formatOutdatedNodeError,
   formatOutdatedSteeringError,
   formatRemoteStartupError,
 } from "./remote-external-startup-errors";
@@ -391,37 +393,30 @@ export async function launchRemoteExternalCodingAgent(
     connectionId: string;
     environment: ResolvedSandboxEnvironment;
   }): string | undefined {
-    if (resolved.environment.metadata?.launch_subagent_notify_caller !== true)
+    const { metadata } = resolved.environment;
+    if (metadata?.nodeVersion && isUnsupportedNodeVersion(metadata.nodeVersion))
+      return formatOutdatedNodeError(computer, metadata.nodeVersion);
+    if (metadata?.launch_subagent_notify_caller !== true)
       return formatOutdatedComputerError(type, computer);
     if (
       type === "antigravity" &&
-      (compareSemver(
-        resolved.environment.metadata?.lettaCodeVersion ?? "",
-        "0.34.71",
-      ) ?? -1) < 0
+      (compareSemver(metadata?.lettaCodeVersion ?? "", "0.34.71") ?? -1) < 0
     )
       return formatOutdatedComputerError(type, computer);
     requestWorkerPersistence =
       deps.requestWorkerPersistence === true &&
-      resolved.environment.metadata?.worker_persists_status === true;
+      metadata?.worker_persists_status === true;
     usesHarnessField =
-      resolved.environment.metadata?.external_fork_context === true ||
-      (compareSemver(
-        resolved.environment.metadata?.lettaCodeVersion ?? "",
-        "0.34.40",
-      ) ?? -1) >= 0;
+      metadata?.external_fork_context === true ||
+      (compareSemver(metadata?.lettaCodeVersion ?? "", "0.34.40") ?? -1) >= 0;
     supportsReasoningEffort =
-      resolved.environment.metadata?.launch_subagent_reasoning_effort ===
-        true ||
-      (compareSemver(
-        resolved.environment.metadata?.lettaCodeVersion ?? "",
-        "0.34.84",
-      ) ?? -1) >= 0;
+      metadata?.launch_subagent_reasoning_effort === true ||
+      (compareSemver(metadata?.lettaCodeVersion ?? "", "0.34.84") ?? -1) >= 0;
     selected = resolved.environment;
     connectionId = resolved.connectionId;
     deviceId = resolved.environment.deviceId;
     environmentId = resolved.environment.id;
-    supportsSteering = resolved.environment.metadata?.subagent_message === true;
+    supportsSteering = metadata?.subagent_message === true;
     return undefined;
   }
   try {
@@ -598,7 +593,7 @@ export async function launchRemoteExternalCodingAgent(
       } else {
         follower.close();
         const outdated = configureComputer(resolved);
-        if (outdated) throw new Error(outdated);
+        if (outdated) return fail("outdated_computer", outdated);
         params.signal?.throwIfAborted();
         client = await connect();
         follower = createFollower();

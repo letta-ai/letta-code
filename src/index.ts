@@ -81,7 +81,7 @@ import {
 } from "./cli/subcommands/router";
 import { disableModsForProcess, shouldDisableMods } from "./mods/disable";
 import { applyStartupPermissionMode } from "./permissions/startup";
-import { assertSupportedBunRuntime } from "./runtime-version";
+import { assertSupportedRuntime } from "./runtime-version";
 import {
   type Settings,
   settingsManager,
@@ -2302,6 +2302,6 @@ async function main(): Promise<void> {
     },
   );
 }
-assertSupportedBunRuntime();
+assertSupportedRuntime();
 void startBrowserDiscoveryServer().ready.catch(() => undefined);
 main();
