@@ -120,7 +120,36 @@ interface McpAddArgs {
   authTokenEnv: string | null;
 }
 
-function parseMcpAddArgs(parts: string[]): McpAddArgs | null {
+export type McpAddParseResult =
+  | { ok: true; args: McpAddArgs }
+  | { ok: false; error: string };
+
+const MCP_ADD_VALUE_FLAGS = new Map<string, string>([
+  ["--transport", "--transport"],
+  ["-t", "--transport"],
+  ["--cwd", "--cwd"],
+  ["--env", "--env"],
+  ["-e", "--env"],
+  ["--header", "--header"],
+  ["-h", "--header"],
+  ["--auth-env", "--auth-env"],
+]);
+
+function parseHeader(value: string): [string, string] | null {
+  const colon = value.indexOf(":");
+  const equals = value.indexOf("=");
+  const separator =
+    colon > 0 && (equals < 0 || colon < equals) ? colon : equals;
+  if (separator <= 0) return null;
+  const name = value.slice(0, separator).trim();
+  const headerValue = value.slice(separator + 1).trim();
+  if (!/^[!#$%&'*+.^_`|~0-9A-Za-z-]+$/.test(name) || !headerValue) {
+    return null;
+  }
+  return [name, headerValue];
+}
+
+export function parseMcpAddArgs(parts: string[]): McpAddParseResult {
   let transport: "http" | "sse" | "stdio" | null = null;
   let name: string | null = null;
   let url: string | null = null;
@@ -131,89 +160,115 @@ function parseMcpAddArgs(parts: string[]): McpAddArgs | null {
   const headers: Record<string, string> = {};
   let authTokenEnv: string | null = null;
 
-  let i = 0;
-  while (i < parts.length) {
-    const part = parts[i];
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i] ?? "";
+    const inStdioArgs = transport === "stdio" && command !== null;
+    const equalsIndex = part.startsWith("--") ? part.indexOf("=") : -1;
+    const rawFlag = equalsIndex > 0 ? part.slice(0, equalsIndex) : part;
+    const flag = MCP_ADD_VALUE_FLAGS.get(rawFlag);
 
-    if (part === "--transport" || part === "-t") {
-      i++;
-      const transportValue = parts[i]?.toLowerCase();
-      if (transportValue === "http" || transportValue === "streamable_http") {
-        transport = "http";
-      } else if (transportValue === "sse") {
-        transport = "sse";
-      } else if (transportValue === "stdio") {
-        transport = "stdio";
+    if (flag && !(inStdioArgs && flag !== "--env" && flag !== "--cwd")) {
+      let value: string | undefined;
+      if (equalsIndex > 0) {
+        value = part.slice(equalsIndex + 1);
+      } else {
+        i++;
+        value = parts[i];
       }
-      i++;
-    } else if (part === "--cwd") {
-      i++;
-      cwd = parts[i] || null;
-      i++;
-    } else if (part === "--env" || part === "-e") {
-      i++;
-      const envValue = parts[i];
-      const separator = envValue?.indexOf("=") ?? -1;
-      if (envValue && separator > 0) {
-        env[envValue.slice(0, separator)] = envValue.slice(separator + 1);
+      if (value === undefined || value === "") {
+        return { ok: false, error: `Missing value for ${flag}` };
       }
-      i++;
-    } else if (part === "--header" || part === "-h") {
-      i++;
-      const headerValue = parts[i];
-      if (headerValue) {
-        const colonMatch = headerValue.match(/^([^:]+):\s*(.+)$/);
-        const equalsMatch = headerValue.match(/^([^=]+)=(.+)$/);
-        if (colonMatch?.[1] && colonMatch[2]) {
-          headers[colonMatch[1].trim()] = colonMatch[2].trim();
-        } else if (equalsMatch?.[1] && equalsMatch[2]) {
-          headers[equalsMatch[1].trim()] = equalsMatch[2].trim();
+
+      if (flag === "--transport") {
+        const normalized = value.toLowerCase();
+        if (normalized === "http" || normalized === "streamable_http") {
+          transport = "http";
+        } else if (normalized === "sse" || normalized === "stdio") {
+          transport = normalized;
+        } else {
+          return {
+            ok: false,
+            error: `Invalid --transport "${value}" (expected http, sse, or stdio)`,
+          };
         }
+      } else if (flag === "--cwd") {
+        cwd = value;
+      } else if (flag === "--env") {
+        const separator = value.indexOf("=");
+        if (separator <= 0) {
+          return {
+            ok: false,
+            error: `Invalid --env "${value}" (expected KEY=VALUE)`,
+          };
+        }
+        env[value.slice(0, separator)] = value.slice(separator + 1);
+      } else if (flag === "--header") {
+        const header = parseHeader(value);
+        if (!header) {
+          return {
+            ok: false,
+            error: `Invalid --header "${value}" (expected "Name: value")`,
+          };
+        }
+        headers[header[0]] = header[1];
+      } else {
+        authTokenEnv = value;
       }
-      i++;
-    } else if (part === "--auth-env") {
-      i++;
-      authTokenEnv = parts[i] || null;
-      i++;
-    } else if (!name) {
-      name = part || null;
-      i++;
-    } else if (!url && transport !== "stdio") {
-      url = part || null;
-      i++;
-    } else if (!command && transport === "stdio") {
-      command = part || null;
-      i++;
-    } else if (transport === "stdio" && part) {
+      continue;
+    }
+
+    if (inStdioArgs) {
       args.push(part);
-      i++;
+      continue;
+    }
+
+    if (part.startsWith("-")) {
+      return { ok: false, error: `Unknown option: ${rawFlag}` };
+    }
+
+    if (!name) {
+      name = part;
+    } else if (transport === "stdio") {
+      command = part;
+    } else if (!url) {
+      url = part;
     } else {
-      i++;
+      return { ok: false, error: `Unexpected argument: ${part}` };
     }
   }
 
-  if (!transport || !name) {
-    return null;
+  if (!transport) {
+    return { ok: false, error: "Missing --transport <http|sse|stdio>" };
   }
-
+  if (!name) {
+    return { ok: false, error: "Missing server name" };
+  }
   if (transport !== "stdio" && !url) {
-    return null;
+    return { ok: false, error: "Missing server URL" };
   }
-
   if (transport === "stdio" && !command) {
-    return null;
+    return { ok: false, error: "Missing stdio command" };
+  }
+  if (transport === "stdio" && Object.keys(headers).length > 0) {
+    return { ok: false, error: "--header is only supported for http and sse" };
+  }
+  if (transport !== "stdio" && (cwd || Object.keys(env).length > 0)) {
+    return { ok: false, error: "--cwd and --env are only supported for stdio" };
   }
 
   return {
-    transport,
-    name,
-    url: url || null,
-    command: command || null,
-    args,
-    cwd,
-    env,
-    headers,
-    authTokenEnv: authTokenEnv || null,
+    ok: true,
+    args: {
+      transport,
+      name,
+      url,
+      command,
+      args,
+      cwd,
+      env,
+      headers,
+      authTokenEnv,
+    },
   };
 }
 
@@ -223,18 +278,20 @@ export async function handleMcpAdd(
   commandStr: string,
 ): Promise<void> {
   const parts = parseCommandArgs(commandStr);
-  const args = parseMcpAddArgs(parts);
+  const parsed = parseMcpAddArgs(parts);
 
-  if (!args) {
+  if (!parsed.ok) {
     addCommandResult(
       ctx.buffersRef,
       ctx.refreshDerived,
       msg,
-      'Usage: /mcp add --transport <http|sse|stdio> <name> <url|command> [--header "key: value"] [--auth-env TOKEN_ENV_VAR]\n\nExamples:\n  /mcp add --transport http notion https://mcp.notion.com/mcp\n  /mcp add --transport http secure-api https://api.example.com/mcp --auth-env MCP_API_TOKEN',
+      `${parsed.error}\n\n` +
+        'Usage: /mcp add --transport <http|sse|stdio> <name> <url|command> [--header "key: value"] [--auth-env TOKEN_ENV_VAR]\n\nExamples:\n  /mcp add --transport http notion https://mcp.notion.com/mcp\n  /mcp add --transport http secure-api https://api.example.com/mcp --auth-env MCP_API_TOKEN',
       false,
     );
     return;
   }
+  const args = parsed.args;
 
   const cmdId = addCommandResult(
     ctx.buffersRef,
@@ -246,9 +303,11 @@ export async function handleMcpAdd(
   );
 
   ctx.setCommandRunning(true);
+  let existing: McpServerConfig[] = [];
+  let runtimeReplaced = false;
 
   try {
-    const existing = settingsManager.getMcpServers(ctx.agentId);
+    existing = settingsManager.getMcpServers(ctx.agentId);
     if (existing.some((server) => server.name === args.name)) {
       throw new Error(`MCP server "${args.name}" already exists`);
     }
@@ -286,8 +345,7 @@ export async function handleMcpAdd(
     }
 
     const configs = [...existing, config];
-    settingsManager.setMcpServers(ctx.agentId, configs);
-    await settingsManager.flush();
+    runtimeReplaced = true;
     const states = await replaceClientMcpServers(ctx.agentId, configs, {
       interactiveOAuth: true,
       onStatus: (status) =>
@@ -307,6 +365,8 @@ export async function handleMcpAdd(
     if (!state || state.status === "failed") {
       throw new Error(state?.error ?? "MCP server failed to connect");
     }
+    settingsManager.setMcpServers(ctx.agentId, configs);
+    await settingsManager.flush();
 
     updateCommandResult(
       ctx.buffersRef,
@@ -317,6 +377,9 @@ export async function handleMcpAdd(
       true,
     );
   } catch (error) {
+    if (runtimeReplaced) {
+      await replaceClientMcpServers(ctx.agentId, existing).catch(() => {});
+    }
     const errorDetails = formatErrorDetails(error, "");
     updateCommandResult(
       ctx.buffersRef,

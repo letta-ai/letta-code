@@ -56,6 +56,7 @@ import {
 import {
   buildProtocolWirePayload,
   createWireResyncNotice,
+  encodeProtocolWireBody,
   type OutboundProtocolMessage,
 } from "./protocol-wire-payload";
 import {
@@ -391,9 +392,13 @@ export function emitProtocolV2Message(
     streamMessage: isStreamChannelMessage(message.type),
   });
   const receipts: OutboundMessageDelivery["receipts"] = [];
-  let body: string;
+  let encoded: ReturnType<typeof encodeProtocolWireBody>;
   try {
-    body = encodeWireJson({ ...message, runtime: runtimeScope }).slice(0, -1);
+    encoded = encodeProtocolWireBody(
+      message,
+      runtimeScope,
+      envelope?.idempotencyKey,
+    );
   } catch (error) {
     debugWarn("Listen V2", `Cannot encode ${message.type}`, error);
     for (const { connection } of targets) {
@@ -407,11 +412,12 @@ export function emitProtocolV2Message(
     }
     return delivery(receipts);
   }
+  if (!encoded) {
+    debugWarn("Listen V2", "Stream warning exceeds the wire byte budget");
+    return delivery([]);
+  }
   const scopeKey = wireScopeKey(runtimeScope);
-  const bytes =
-    Buffer.byteLength(body) +
-    160 +
-    Buffer.byteLength(envelope?.idempotencyKey ?? "");
+  const { message: wireMessage, body, bytes } = encoded;
   for (const { connection, transport: targetSocket } of targets) {
     if (!isListenerTransportOpen(targetSocket)) continue;
     const receipt = enqueueOutboundFrame(targetSocket, {
@@ -439,7 +445,7 @@ export function emitProtocolV2Message(
         if (envelope?.claim && !envelope.claim()) return null;
         observe();
         return buildProtocolWirePayload(
-          message,
+          wireMessage,
           runtimeScope,
           listener,
           targetSocket,

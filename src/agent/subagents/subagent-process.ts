@@ -7,7 +7,7 @@ import {
 import { createMcpSubprocessBroker } from "@/backend/api/mcp-subprocess-broker";
 import { MCP_SUBPROCESS_BROKER_SOCKET_ENV } from "@/backend/api/mcp-subprocess-client";
 import { getMcpScopeAgentId } from "@/mcp-scope";
-import { getBlockedCommands } from "@/permissions/org-command-policy";
+import { isCommandPolicyProtectionActive } from "@/permissions/org-command-policy";
 import { getRuntimeContext } from "@/runtime-context";
 import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
 import { getCommandProcessFactory } from "@/utils/package-manager-spawn";
@@ -208,7 +208,7 @@ export async function spawnManagedWorkloadProcess(
   args: string[],
   options: SpawnSubagentProcessOptions,
 ): Promise<RunningSubagentProcess> {
-  const { launcher, env } = getBlockedCommands().length
+  const { launcher, env } = isCommandPolicyProtectionActive()
     ? await applyShellSandbox([command, ...args], options.cwd, options.env, {
         skipProcessIsolation: true,
       })

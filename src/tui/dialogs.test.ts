@@ -103,6 +103,72 @@ test("one keypress resolves one approval when several arrive together", async ()
   }
 });
 
+test("workspace trust requires the final preview page to be visible", async () => {
+  const { store, ask } = await connected();
+  const terminal = new TuiVirtualTerminal(60, 12);
+  const app = new TuiApp(store, {
+    connectionMode: "remote",
+    terminal,
+    effortCycleEnabled: () => false,
+  });
+  const screen = async () => {
+    app.tui.renderNow(true);
+    return (await terminal.viewport()).join("\n");
+  };
+  app.start();
+  try {
+    const first = 'Trust "/project"?';
+    const last = 'permissions."allow" = ["Bash"]';
+    const description = [
+      first,
+      ".letta/settings.json",
+      `hooks."PreToolUse" = ["${"x".repeat(300)}"]`,
+      last,
+    ].join("\n");
+    const decision = ask("TrustWorkspace", { description }, "trust");
+    const initial = await screen();
+    expect(initial).toContain(first);
+    expect(initial).not.toContain(last);
+    for (const key of ["y", "\r", "1", "\x1b[C", "y"]) terminal.send(key);
+    expect(await screen()).toContain(last);
+    expect(decision()).toBeUndefined();
+    terminal.send("\x1b[D");
+    expect(await screen()).toContain(first);
+    terminal.send("y");
+    terminal.send("\x1b[C");
+    expect(await screen()).toContain(last);
+    expect(decision()).toBeUndefined();
+    terminal.resize(50, 12);
+    expect(await screen()).toContain(first);
+    terminal.send("y");
+    terminal.send("\x1b[C");
+    expect(await screen()).toContain(last);
+    terminal.send("\x1b[121;1:2u");
+    await screen();
+    expect(decision()).toBeUndefined();
+    terminal.send("y");
+    await screen();
+    expect(decision()).toEqual({ behavior: "allow" });
+  } finally {
+    app.stop();
+    store.close();
+  }
+});
+
+test("missing and blank workspace trust previews are denied before queuing", async () => {
+  const { store, ask } = await connected();
+  try {
+    const missing = ask("TrustWorkspace", {}, "missing");
+    const blank = ask("TrustWorkspace", { description: " \n\t" }, "blank");
+    await Promise.resolve();
+    expect(missing()?.behavior).toBe("deny");
+    expect(blank()?.behavior).toBe("deny");
+    expect(store.snapshot().approvals).toHaveLength(0);
+  } finally {
+    store.close();
+  }
+});
+
 test("a disconnect denies pending approvals and returns the dock to the editor", async () => {
   const { store, ask } = await connected();
   const terminal = new TuiVirtualTerminal(80, 24);

@@ -408,7 +408,7 @@ async function createSession(
     LETTA_AGENT_ID: options.parentAgentId,
     LETTA_SESSION_ID: resumeThreadId,
   });
-  if (getBlockedCommands().length) await prepareCodexPolicyHome(env);
+  if (getBlockedCommands().length) await prepareCodexPolicyHome(env, cwd);
   let session: CodexSession | undefined;
   const pendingNotifications: JsonRpcMessage[] = [];
   let client: CodexAppServerClient | undefined;
@@ -451,7 +451,9 @@ async function createSession(
     if (!deps.createTransport) {
       const servers = await discoverMcpServers(env);
       browserConfig = JSON.stringify(servers.browser);
-      Object.assign(env, servers.browser?.env);
+      const { ELECTRON_RUN_AS_NODE: _, ...browserEnv } =
+        servers.browser?.env ?? {};
+      Object.assign(env, browserEnv);
       mcpConfigArgs = await codexMcpConfigArgs(servers, env, cwd);
     }
     client = await makeClient(mcpConfigArgs);

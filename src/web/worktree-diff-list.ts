@@ -1,8 +1,6 @@
-import { execFile as execFileCb } from "node:child_process";
 import { basename } from "node:path";
-import { promisify } from "node:util";
+import { execGitProbe } from "@/utils/git-probe";
 
-const execFile = promisify(execFileCb);
 const GIT_TIMEOUT_MS = 60_000;
 const GIT_MAX_BUFFER = 10 * 1024 * 1024;
 
@@ -24,12 +22,12 @@ type GitExecError = Error & {
 
 async function runGit(cwd: string, args: string[]): Promise<string> {
   try {
-    const { stdout } = await execFile("git", args, {
+    const { stdout } = await execGitProbe(args, {
       cwd,
       maxBuffer: GIT_MAX_BUFFER,
-      timeout: GIT_TIMEOUT_MS,
+      timeoutMs: GIT_TIMEOUT_MS,
     });
-    return stdout?.toString() ?? "";
+    return stdout;
   } catch (error) {
     const gitError = error as GitExecError;
     const stderr = gitError.stderr?.toString().trim();
@@ -135,7 +133,12 @@ async function getDiffBase(cwd: string): Promise<string> {
   ).trim();
   const baseRef = upstream || defaultBranch || "HEAD";
   const mergeBase = (
-    await runGitOptional(cwd, ["merge-base", baseRef, "HEAD"])
+    await runGitOptional(cwd, [
+      "merge-base",
+      "--end-of-options",
+      baseRef,
+      "HEAD",
+    ])
   ).trim();
   return mergeBase || baseRef;
 }
@@ -144,9 +147,10 @@ async function summarizeWorktree(
   worktree: WorktreeDiffOption,
 ): Promise<WorktreeDiffOption> {
   const diffBase = await getDiffBase(worktree.path);
+  const revision = ["--end-of-options", diffBase, "--"];
   const [names, numstat, untracked] = await Promise.all([
-    runGitOptional(worktree.path, ["diff", "--name-only", diffBase]),
-    runGitOptional(worktree.path, ["diff", "--numstat", diffBase]),
+    runGitOptional(worktree.path, ["diff", "--name-only", ...revision]),
+    runGitOptional(worktree.path, ["diff", "--numstat", ...revision]),
     runGitOptional(worktree.path, [
       "ls-files",
       "--others",

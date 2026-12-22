@@ -1,6 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import type { Letta } from "@letta-ai/letta-client";
 import {
   APIConnectionError,
   NotFoundError,
@@ -32,6 +33,7 @@ import {
   type ReflectionRunRequest,
 } from "./api/reflection-runs";
 import { isCloudServerUrl } from "./api/server-url";
+import { withStreamHeadersTimeout } from "./api/stream-headers-timeout";
 import { conversationCostModel, withClientUsageCost } from "./api/usage-cost";
 import {
   type BackendMode,
@@ -396,6 +398,24 @@ interface APIBackendDeps {
   forkConversation?: ForkConversation;
 }
 
+function withMetadataTimeout(
+  client: APIClient,
+  options?: Letta.RequestOptions,
+) {
+  const override = Number(
+    process.env.LETTA_METADATA_TIMEOUT_MS?.trim() || undefined,
+  );
+  if (override === 0) return options;
+  const limit =
+    Number.isSafeInteger(override) && override > 0 ? override : 10_000;
+  const timeout = options?.timeout ?? client.timeout;
+  return {
+    ...options,
+    timeout: timeout > 0 ? Math.min(timeout, limit) : limit,
+    maxRetries: options?.maxRetries ?? 1,
+  };
+}
+
 export class APIBackend implements Backend {
   get capabilities(): BackendCapabilities {
     return {
@@ -437,30 +457,24 @@ export class APIBackend implements Backend {
     requestOptions?: AgentRetrieveParams[2],
   ) {
     const client = await this.getClient();
-    if (requestOptions)
-      return client.agents.retrieve(agentId, options, requestOptions);
-    if (options !== undefined) {
-      return client.agents.retrieve(agentId, options);
-    }
+    const retrieve = () =>
+      client.agents.retrieve(
+        agentId,
+        options,
+        withMetadataTimeout(client, requestOptions),
+      );
+    if (requestOptions || options !== undefined) return retrieve();
 
     const inflight = this.retrieveAgentInflightByKey.get(agentId);
     if (inflight) return inflight;
 
-    const request = client.agents.retrieve(agentId, undefined);
+    const request = retrieve();
     this.retrieveAgentInflightByKey.set(agentId, request);
-    request.then(
-      () => {
-        if (this.retrieveAgentInflightByKey.get(agentId) === request) {
-          this.retrieveAgentInflightByKey.delete(agentId);
-        }
-      },
-      () => {
-        if (this.retrieveAgentInflightByKey.get(agentId) === request) {
-          this.retrieveAgentInflightByKey.delete(agentId);
-        }
-      },
-    );
-    return request;
+    try {
+      return await request;
+    } finally {
+      this.retrieveAgentInflightByKey.delete(agentId);
+    }
   }
 
   async retrieveReflectionConfig(
@@ -559,7 +573,10 @@ export class APIBackend implements Backend {
     options?: ConversationRetrieveOptions,
   ) {
     const client = await this.getClient();
-    return client.conversations.retrieve(conversationId, options);
+    return client.conversations.retrieve(
+      conversationId,
+      withMetadataTimeout(client, options),
+    );
   }
 
   async listConversations(body?: ConversationListBody) {
@@ -586,7 +603,11 @@ export class APIBackend implements Backend {
     options?: ConversationUpdateOptions,
   ) {
     const client = await this.getClient();
-    return client.conversations.update(conversationId, body, options);
+    return client.conversations.update(
+      conversationId,
+      body,
+      withMetadataTimeout(client, options),
+    );
   }
 
   async recompileConversation(
@@ -641,7 +662,10 @@ export class APIBackend implements Backend {
 
   async retrieveMessage(messageId: string, options?: MessageRetrieveOptions) {
     const client = await this.getClient();
-    return client.messages.retrieve(messageId, options);
+    return client.messages.retrieve(
+      messageId,
+      withMetadataTimeout(client, options),
+    );
   }
 
   async getConversationResumeTail(
@@ -696,7 +720,11 @@ export class APIBackend implements Backend {
   ) {
     const client = await this.getClient();
     const { data: stream, response } = await client.conversations.messages
-      .create(conversationId, body, options)
+      .create(
+        conversationId,
+        body,
+        body.streaming === false ? options : withStreamHeadersTimeout(options),
+      )
       .withResponse();
     const contentType = response.headers.get("content-type") ?? "";
     if (

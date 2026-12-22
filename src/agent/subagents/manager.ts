@@ -36,7 +36,10 @@ import { settingsManager } from "@/settings-manager";
 import { SUBAGENT_FILE_PATHS_ENV } from "@/tools/impl/agent-files";
 import { debugLog, debugWarn } from "@/utils/debug";
 import { getErrorMessage } from "@/utils/error";
-import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
+import {
+  electronRunAsNodeEnv,
+  resolveLettaCliLauncher,
+} from "@/utils/letta-cli-launcher";
 import {
   DISPATCH_WORKER_ENV,
   LISTENER_CONNECTION_ENV,
@@ -492,9 +495,11 @@ async function executeSubagent(
     const spawnLauncher = sandbox
       ? { command: sandbox.command, args: sandbox.args }
       : launcher;
-    const spawnEnv = sandbox
-      ? { ...childEnv, ...sandbox.sandboxEnv }
-      : childEnv;
+    const spawnEnv = {
+      ...childEnv,
+      ...sandbox?.sandboxEnv,
+      ...electronRunAsNodeEnv(launcher.command),
+    };
     if (sandbox) {
       debugLog(
         "subagent",
@@ -886,6 +891,15 @@ async function spawnSubagentInContext(
         billingTier,
         subagentType: type,
         backendMode,
+        serverInheritsParentModel:
+          parentAgent !== null &&
+          shouldRunSubagentEphemerally({
+            backendMode,
+            subagentType: type,
+            existingAgentId,
+            existingConversationId,
+            environment,
+          }),
       });
   let finalPrompt = prompt;
   if (

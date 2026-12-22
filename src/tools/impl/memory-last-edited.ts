@@ -122,3 +122,39 @@ export async function memoryEditTimes(
     return null;
   }
 }
+
+export function memoryEditDate(time: number): string {
+  return time > 0 ? new Date(time).toISOString().slice(0, 10) : "";
+}
+
+export async function memoryLineDates(
+  root: string,
+  relPath: string,
+  mtime: number,
+  maxLines: number,
+  signal: AbortSignal,
+): Promise<string[]> {
+  try {
+    const { stdout } = await execBounded(
+      "git",
+      ["blame", "--line-porcelain", "-L", `1,${maxLines}`, "--", relPath],
+      { cwd: root, signal, timeoutMs: 2500, maxBuffer: 4 * 1024 ** 2 },
+    );
+    const dates: string[] = [];
+    let uncommitted = false;
+    for (const line of stdout.split("\n")) {
+      if (/^0{40,} /.test(line)) uncommitted = true;
+      if (line.startsWith("committer-time ")) {
+        const time = uncommitted
+          ? mtime
+          : Number(line.slice("committer-time ".length)) * 1000;
+        dates.push(memoryEditDate(time));
+        uncommitted = false;
+      }
+    }
+    return dates;
+  } catch {
+    signal.throwIfAborted();
+    return [];
+  }
+}

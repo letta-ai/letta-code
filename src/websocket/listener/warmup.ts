@@ -91,7 +91,9 @@ export async function ensureListenerWarmStateForTurn(
       emitMemorySyncWarning(listener, agentId, scope.conversationId, message),
     );
     await Promise.all([
-      warmupDeps.ensureSecretsHydratedForAgent(listener, agentId),
+      warmupDeps.ensureSecretsHydratedForAgent(listener, agentId, {
+        backgroundIfCached: true,
+      }),
       agentMetadataPromise,
     ]);
     const agentModAdapter = await ensureListenerAgentModAdapter(
@@ -142,6 +144,7 @@ export function scheduleListenerWarmupsAfterSync(
     );
   }
   void ensureAgentMetadata(listener, agentId);
+  void warmupDeps.ensureSecretsHydratedForAgent(listener, agentId);
 }
 
 export function clearListenerWarmState(listener: ListenerRuntime): void {

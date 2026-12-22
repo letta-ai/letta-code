@@ -28,6 +28,7 @@ import {
   setHooksDisabled,
 } from "@/hooks/writer";
 import { settingsManager } from "@/settings-manager";
+import { getErrorMessage } from "@/utils/error";
 import { colors } from "./colors";
 import { PasteAwareTextInput } from "./PasteAwareTextInput";
 import { Text } from "./Text";
@@ -179,6 +180,7 @@ export const HooksManager = memo(function HooksManager({
   const [newMatcher, setNewMatcher] = useState("");
   const [newCommand, setNewCommand] = useState("");
   const [selectedLocation, setSelectedLocation] = useState(0);
+  const [saveError, setSaveError] = useState("");
 
   const [deleteHookIndex, setDeleteHookIndex] = useState(-1);
   const [deleteConfirmIndex, setDeleteConfirmIndex] = useState(1);
@@ -357,6 +359,7 @@ export const HooksManager = memo(function HooksManager({
         }
       }
     } else if (screen === "save-location") {
+      setSaveError("");
       if (key.upArrow) {
         setSelectedLocation((prev) => Math.max(0, prev - 1));
       } else if (key.downArrow) {
@@ -364,7 +367,7 @@ export const HooksManager = memo(function HooksManager({
           Math.min(SAVE_LOCATIONS.length - 1, prev + 1),
         );
       } else if (key.return) {
-        handleAddHook();
+        handleAddHook().catch((error) => setSaveError(getErrorMessage(error)));
       } else if (key.escape) {
         setScreen("add-command");
       }
@@ -639,6 +642,7 @@ export const HooksManager = memo(function HooksManager({
         })}
 
         <Text> </Text>
+        {saveError && <Text color="red">{saveError}</Text>}
         <Text dimColor>Enter to confirm · esc to go back</Text>
       </Box>
     );

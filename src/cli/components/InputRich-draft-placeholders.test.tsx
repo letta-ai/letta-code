@@ -166,6 +166,24 @@ describe("Input draft placeholders", () => {
     expect(errors).toHaveLength(1);
   });
 
+  test("preserves WAV timing when resolving a pasted path", () => {
+    const file = join(tempHome, "voice.wav");
+    const data =
+      "UklGRiwAAABXQVZFZm10IBAAAAABAAEAQB8AAEAfAAABAAgAZGF0YQgAAAAAAAAAAAAAAA==";
+    writeFileSync(file, Buffer.from(data, "base64"));
+    const audio = translatePasteForImages(file);
+    try {
+      expect(buildMessageContentFromDisplay(audio)).toMatchObject([
+        {
+          type: "audio",
+          source: { data, duration_seconds: 0.001, sample_rate: 8_000 },
+        },
+      ]);
+    } finally {
+      releaseDiscardedPlaceholders(audio);
+    }
+  });
+
   test("Ctrl+K then Ctrl+Y sends the yanked image, not a dangling placeholder", async () => {
     const id = allocateImage({ data: "iVBORw0KGgo=", mediaType: "image/png" });
     const composer = mountComposer();

@@ -48,7 +48,10 @@ import { waitForCloudRepositoryClones } from "./cloud-repository-wait";
 import { CODEX_NOT_SIGNED_IN_ERROR, runCodexTurn } from "./codex-app-server";
 import { CODEX_CONNECTION_ERROR } from "./codex-catalog-recovery";
 import { runCursorTurn } from "./cursor-session";
-import { appendClaudePolicy } from "./external-command-policy";
+import {
+  appendClaudePolicy,
+  resolveBlockedExecutableMap,
+} from "./external-command-policy";
 import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
 import {
   type ExternalWorkerListeners,
@@ -290,7 +293,9 @@ export function buildExternalCodingAgentCommand(
     | "resumeSessionId"
     | "cwd"
     | "mcpReminder"
-  >,
+  > & {
+    resolvedExecutables?: ReadonlyMap<string, readonly string[]>;
+  },
 ): ExternalCodingAgentCommand {
   if (options.type === "opencode") {
     return {
@@ -317,7 +322,9 @@ export function buildExternalCodingAgentCommand(
     if (options.resumeSessionId) {
       args.push("--resume", options.resumeSessionId);
     }
-    appendClaudePolicy(args, options.mcpReminder);
+    appendClaudePolicy(args, options.mcpReminder, {
+      resolvedExecutables: options.resolvedExecutables,
+    });
     return { executable: "claude", args, stdin: options.prompt };
   }
 
@@ -887,8 +894,12 @@ export async function runExternalCodingAgent(
         ),
       );
     }
+    const resolvedExecutables =
+      options.type === "claude-code"
+        ? await resolveBlockedExecutableMap(env, cwd)
+        : undefined;
     const result = await (deps.runProcess ?? runProcess)(
-      buildExternalCodingAgentCommand({ ...options, cwd }),
+      buildExternalCodingAgentCommand({ ...options, cwd, resolvedExecutables }),
       { cwd, env, signal: options.signal },
     );
     if (result.exitCode !== 0) {

@@ -12,6 +12,7 @@ import {
   getRuntimeContext,
 } from "@/runtime-context";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
+import { electronRunAsNodeEnv } from "@/utils/letta-cli-launcher";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
 import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
@@ -164,6 +165,7 @@ export async function runCursorTurn(
         cwd: options.cwd,
         env: {
           ...workerEnv,
+          ...electronRunAsNodeEnv(process.execPath),
           AGENT_ID: options.parentAgentId,
           LETTA_AGENT_ID: options.parentAgentId,
           LETTA_PARENT_AGENT_ID: options.parentAgentId,
@@ -418,7 +420,11 @@ export async function listCursorModels(
   const running = await spawnManagedWorkloadProcess(
     process.execPath,
     [resolveCursorWorkerPath()],
-    { cwd, env, signal: controller.signal },
+    {
+      cwd,
+      env: { ...env, ...electronRunAsNodeEnv(process.execPath) },
+      signal: controller.signal,
+    },
   );
   let event: CursorWorkerEvent | undefined;
   let stderr = "";

@@ -21,6 +21,7 @@ import {
   getReflectionTranscriptState,
 } from "@/cli/helpers/reflection-transcript";
 import { installLocalManagedModPackage } from "@/mods/package-installer";
+import { saveWorkspaceTrust } from "@/permissions/workspace-trust";
 import { settingsManager } from "@/settings-manager";
 import { waitFor } from "@/test-utils/listener-auth-fixture";
 import { removeTestDir } from "@/test-utils/test-fs";
@@ -28,6 +29,7 @@ import { TuiVirtualTerminal } from "@/test-utils/tui-virtual-terminal";
 import { loadTools } from "@/tools/manager";
 import { TuiApp } from "@/tui/tui-app";
 import { __testOverrideLocalSecretStorage } from "@/utils/secrets-store";
+import { workspaceKey } from "@/utils/workspace-trust";
 import { startAppServer } from "@/websocket/app-server";
 import { reloadListenerModAdapter } from "@/websocket/listener/mod-adapter";
 
@@ -421,6 +423,7 @@ test("the real terminal adds, disables and removes hooks in the listener workspa
   const ui = virtualTerminal();
   const projectConfig = join(app.project, ".letta", "settings.json");
   try {
+    await saveWorkspaceTrust(workspaceKey(app.project), true);
     await ui.tui.submit("/hooks");
     await hookSettings(
       (dialog) => !!dialog.settings && !dialog.settings.disabled,
@@ -465,6 +468,7 @@ test("the real terminal adds, disables and removes hooks in the listener workspa
   } finally {
     app.store.closeDialog();
     ui.tui.stop();
+    await saveWorkspaceTrust(workspaceKey(app.project), false);
   }
 }, 30_000);
 

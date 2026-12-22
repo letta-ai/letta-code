@@ -12,6 +12,7 @@ import { openBrowserBridge } from "@/tools/impl/browser-bridge";
 import { discoverBrowserBridgeConfig } from "@/tools/impl/browser-bridge-config";
 import {
   codexMcpConfigArgs,
+  discoverCloudToolsConfig,
   nativeMcpServers,
 } from "@/tools/impl/cloud-tools-config";
 import { getMcpRelayEnv } from "@/utils/mcp-relay-env";
@@ -117,6 +118,47 @@ test("only a connected browser reaches harness configs and survives Cursor relay
   );
   expect(args).toContain('mcp_servers.remote.args=["mcp","serve"]');
   expect(args.join(" ")).not.toContain("fixture");
+});
+
+test("stdio servers preserve Electron Node mode through native harness configuration", async () => {
+  await using fixture = await host(() => ({ connectedBrowsers: [{}] }));
+  await fixture.publish();
+  const { dir, env } = fixture;
+  const runtimeEnv = { ...env, LETTA_CODE_BIN: process.execPath };
+  const client = {
+    get: async () => null,
+    post: async () => ({
+      serverName: "remote",
+      instructions: "",
+      tools: [{ name: "lookup", inputSchema: { type: "object" } }],
+    }),
+  };
+  const previous = process.versions.electron;
+  Object.assign(process.versions, { electron: "32.0.0" });
+  try {
+    const browser = await discoverBrowserBridgeConfig(runtimeEnv);
+    const cloud = await discoverCloudToolsConfig(runtimeEnv, client);
+    expect(browser?.env?.ELECTRON_RUN_AS_NODE).toBe("1");
+    expect(cloud?.env?.ELECTRON_RUN_AS_NODE).toBe("1");
+    const servers = { browser, cloud };
+    for (const harness of ["cursor", "claude-code"] as const) {
+      const configs = nativeMcpServers(servers, harness);
+      expect(configs.remote?.env?.ELECTRON_RUN_AS_NODE).toBe("1");
+      expect(configs["browser-bridge"]?.env?.ELECTRON_RUN_AS_NODE).toBe("1");
+    }
+    const args = await codexMcpConfigArgs(servers, runtimeEnv, dir);
+    for (const name of ["remote", "browser_bridge"]) {
+      expect(args).toContain(
+        `mcp_servers.${name}.env.ELECTRON_RUN_AS_NODE="1"`,
+      );
+    }
+    const external = await discoverCloudToolsConfig(env, client);
+    expect(external?.env).toEqual({});
+  } finally {
+    if (previous === undefined)
+      Reflect.deleteProperty(process.versions, "electron");
+    else Object.assign(process.versions, { electron: previous });
+  }
 });
 
 test("MCP refs route trusted input to the originating tab and browser over NDJSON", async () => {

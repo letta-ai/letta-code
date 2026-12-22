@@ -132,6 +132,7 @@ export async function createScriptToolScope(
   parentAgentId: string | null,
   signal?: AbortSignal,
   options?: {
+    parentScope?: ScriptScopeArgs["parentScope"];
     disableAutoBackground?: boolean;
     requestApproval?: import("./script-approval").RequestScriptApproval;
   },
@@ -203,6 +204,8 @@ export async function createScriptToolScope(
     },
     callTool: async (toolName, toolArgs) => {
       signal?.throwIfAborted();
+      if (toolName === "TrustWorkspace")
+        throw new Error("Call TrustWorkspace directly for human approval.");
       const serverTool = serverTools.get(toolName);
       const toolCallId = `script-${randomUUID()}`;
       const check = (input: Record<string, unknown>) =>
@@ -253,6 +256,7 @@ export async function createScriptToolScope(
       if (builtins.has(toolName)) {
         const result = await manager.executeTool(toolName, input, {
           toolCallId,
+          parentScope: options?.parentScope,
           disableAutoBackground: options?.disableAutoBackground,
           ...(toolContextId ? { toolContextId } : {}),
           ...(signal ? { signal } : {}),

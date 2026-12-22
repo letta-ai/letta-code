@@ -4,12 +4,55 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  electronRunAsNodeEnv,
   LETTA_BIN_ARGS_ENV,
   resolveLettaCliLauncher,
   resolveLettaInvocation,
 } from "./letta-cli-launcher";
 
 describe("letta-cli-launcher", () => {
+  test("only the Electron executable gets Node mode when relaunching the CLI", () => {
+    const runtime = "/opt/Electron";
+    const launcher = resolveLettaCliLauncher([], {
+      argv: [runtime, "/app/letta.js"],
+      env: {},
+      execPath: runtime,
+    });
+    expect(electronRunAsNodeEnv(launcher.command, runtime, "linux")).toEqual({
+      ELECTRON_RUN_AS_NODE: "1",
+    });
+    expect(
+      electronRunAsNodeEnv("/opt/bin/../Electron", "/opt/./Electron", "linux"),
+    ).toEqual({ ELECTRON_RUN_AS_NODE: "1" });
+    const external = resolveLettaCliLauncher([], {
+      env: { LETTA_CODE_BIN: "/opt/electron" },
+      execPath: runtime,
+    });
+    expect(electronRunAsNodeEnv(external.command, runtime, "linux")).toEqual(
+      {},
+    );
+    expect(electronRunAsNodeEnv(process.execPath)).toEqual({});
+  });
+
+  test("matches Windows CLI overrides by normalized Electron executable path", () => {
+    const runtime = "C:\\Program Files\\Letta\\Letta.exe";
+    const launcher = resolveLettaCliLauncher([], {
+      env: { LETTA_CODE_BIN: "c:/PROGRAM FILES/Letta/bin/../letta.EXE" },
+      execPath: runtime,
+      platform: "win32",
+    });
+    expect(electronRunAsNodeEnv(launcher.command, runtime, "win32")).toEqual({
+      ELECTRON_RUN_AS_NODE: "1",
+    });
+    expect(
+      electronRunAsNodeEnv(
+        "C:/Program Files/Letta/../Other/Letta.exe",
+        runtime,
+        "win32",
+      ),
+    ).toEqual({});
+  });
+
   test("ignores malformed LETTA_CODE_BIN_ARGS_JSON safely", () => {
     const invocation = resolveLettaInvocation(
       {

@@ -176,6 +176,7 @@ export async function wrapSubagentLauncher(
     ...buildSandboxChildEnv({
       backend: availability.backend,
       scratchDir,
+      readonlyMemory: profile === "read-only",
       readonlyConfig: spec.filesystem.defaultWrite === "deny",
       existingScratchpad,
     }),

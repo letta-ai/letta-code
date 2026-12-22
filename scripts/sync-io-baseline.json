@@ -124,7 +124,7 @@
   ],
   "src/agent/skills.ts": ["discoverSkillsFromDir fs.existsSync(skillsPath)"],
   "src/agent/subagents/index.ts": [
-    "discoverSubagentsFromDir fs.existsSync(agentsDir)"
+    "hasSubagentOverride fs.readdirSync(agentsDir, { withFileTypes: true })"
   ],
   "src/agent/system-prompt-size.ts": [
     "estimateSystemPromptSize fs.existsSync(memoryDir)",
@@ -145,6 +145,10 @@
     "quarantineUnreadableAgentRecord fs.renameSync(filePath, quarantinePath)",
     "readAgentRecordFiles fs.readdirSync(agentsDir)",
     "readAgentRecordFiles fs.statSync(filePath)"
+  ],
+  "src/backend/local/local-json.ts": [
+    "writeLocalJson fs.rmSync(temporary, { force: true })",
+    "writeLocalJson fs.writeFileSync(temporary, json, { flag: \"wx\", mode: 0o600 })"
   ],
   "src/backend/local/local-provider-auth-store.ts": [
     "readAuthFile fs.existsSync(path)",
@@ -175,12 +179,9 @@
     "loadFromStorage fs.existsSync(this.storageDir)",
     "nextConversationId fs.existsSync(conversationDir)",
     "persistAgent fs.mkdirSync(agentsDir, { recursive: true })",
-    "persistAgent fs.writeFileSync(join(agentsDir, `${encodePathSegment(agentId)}.json`), `${JSON.stringify(agent, null, 2)}\\n`)",
     "persistCompiledSystemPrompt fs.mkdirSync(conversationDir, { recursive: true })",
-    "persistCompiledSystemPrompt fs.writeFileSync(join(conversationDir, \"system-prompt.json\"), `${JSON.stringify(prompt, null, 2)}\\n`)",
     "persistConversationState fs.existsSync(manifestPath)",
     "persistConversationState fs.mkdirSync(conversationDir, { recursive: true })",
-    "persistConversationState fs.writeFileSync(join(conversationDir, \"conversation.json\"), recordJson)",
     "persistConversationTranscript fs.existsSync(messagesPath)",
     "persistConversationTranscript fs.existsSync(messagesPath)",
     "refreshConversationRecordFromStorage fs.readFileSync(join(conversationDir, \"conversation.json\"), \"utf8\")",
@@ -207,8 +208,7 @@
     "transcriptTimingForConversationDir fs.statSync(messagesPath)",
     "validateUnreadTranscriptHead fs.closeSync(fd)",
     "validateUnreadTranscriptHead fs.openSync(messagesPath, \"r\")",
-    "validateUnreadTranscriptHead fs.readSync(fd, buffer, 0, headBytes, 0)",
-    "writeLocalTranscriptManifest fs.writeFileSync(transcriptManifestPath(conversationDir), `${JSON.stringify(manifest, null, 2)}\\n`)"
+    "validateUnreadTranscriptHead fs.readSync(fd, buffer, 0, headBytes, 0)"
   ],
   "src/channels/accounts.ts": [
     "loadChannelAccounts fs.existsSync(path)",

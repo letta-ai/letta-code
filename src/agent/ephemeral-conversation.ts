@@ -3,6 +3,7 @@ import { getModelContextWindow } from "@/agent/available-models";
 import { buildCreateAgentRequest } from "@/agent/create-agent-request";
 import { getModelUpdateArgs } from "@/agent/model";
 import type { MemoryPromptMode } from "@/agent/prompt-assets";
+import { ensureModelCatalogLoaded } from "@/agent/remote-model-catalog";
 import { resolveEphemeralSubagentLink } from "@/agent/subagents/ephemeral-subagent";
 import {
   mergeSubagentReasoningEffort,
@@ -14,6 +15,7 @@ import { type Backend, getBackend } from "@/backend";
 import {
   createEphemeralConversation as createEphemeralConversationRequest,
   type EphemeralConversationCreateBody,
+  INHERIT_PARENT_MODEL,
 } from "@/backend/api/ephemeral-conversations";
 
 export interface CreateEphemeralConversationOptions {
@@ -34,6 +36,11 @@ export async function buildEphemeralConversationCreateBody(
         options.systemPromptPreset,
         options.memoryPromptMode ?? "standard",
       );
+  const link = resolveEphemeralSubagentLink(env);
+  if (options.model === INHERIT_PARENT_MODEL && link) {
+    return { model: INHERIT_PARENT_MODEL, system, ...link };
+  }
+  await ensureModelCatalogLoaded();
   const request = await buildCreateAgentRequest({
     model: options.model,
     system,
@@ -74,7 +81,7 @@ export async function buildEphemeralConversationCreateBody(
     system: request.system ?? system,
     ...(modelSettings ? { model_settings: modelSettings } : {}),
     ...(contextWindow ? { context_window_limit: contextWindow } : {}),
-    ...resolveEphemeralSubagentLink(env),
+    ...link,
   };
 }
 
@@ -85,9 +92,7 @@ export function projectConversationState(conversation: {
   model_settings?: unknown;
   context_window_limit?: number | null;
 }): AgentState {
-  if (!conversation.model) {
-    throw new Error("Cannot resume a conversation without a persisted model.");
-  }
+  const model = conversation.model || undefined;
   return {
     id: conversation.id,
     name: "Ephemeral conversation",
@@ -95,8 +100,8 @@ export function projectConversationState(conversation: {
     tools: [],
     memory: { blocks: [] },
     llm_config: {
-      handle: conversation.model,
-      model: conversation.model,
+      handle: model,
+      model,
       context_window: conversation.context_window_limit ?? undefined,
       model_settings: conversation.model_settings ?? {},
     },
@@ -116,7 +121,12 @@ export async function createEphemeralConversation(
   const body = await buildEphemeralConversationCreateBody(options, env);
   const conversation = await createEphemeralConversationRequest(body);
   return {
-    agent: projectConversationState({ ...body, id: conversation.id }),
+    agent: projectConversationState({
+      ...body,
+      id: conversation.id,
+      model:
+        body.model === INHERIT_PARENT_MODEL ? conversation.model : body.model,
+    }),
     conversationId: conversation.id,
     parentAgentId: body.parent_agent_id ?? null,
   };

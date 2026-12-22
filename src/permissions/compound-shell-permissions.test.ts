@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { checkPermission } from "./checker";
 import { cliPermissions } from "./cli-permissions-instance";
 import { isReadOnlyShellCommand } from "./read-only-shell";
+import { sessionPermissions } from "./session";
 
 test.each([
   ["pwd & pwd", true],
@@ -87,3 +88,128 @@ for (const engine of ["0", "1"]) {
     }
   }
 }
+
+test("a prefix grant covers only independently approved shell segments", () => {
+  const check = (command: string) =>
+    checkPermission(
+      "Bash",
+      { command },
+      { allow: ["Bash(build:*)"] },
+      process.cwd(),
+      { mode: "standard" },
+    ).decision;
+  for (const command of [
+    "build; publish",
+    "build | publish",
+    "build && publish",
+    "build $(publish)",
+    'build "`publish`"',
+    "build > output",
+    "bash -lc 'build; publish'",
+    "X=1 bash -lc 'build; publish'",
+    "env X=1 bash -lc 'build $(publish)'",
+    "bash -lc 'build' && publish",
+    "cd src && build && publish",
+  ]) {
+    expect(check(command)).toBe("ask");
+  }
+  expect(check("build 'a;b' 2>/dev/null")).toBe("allow");
+  expect(check("cd src && build")).toBe("allow");
+  expect(check("build one && build two")).toBe("allow");
+  const original = cliPermissions.getAllowedTools();
+  try {
+    cliPermissions.setAllowedTools("Bash(prepare:*)");
+    sessionPermissions.addRule("Bash(publish:*)", "allow");
+    expect(check("prepare && publish && unknown")).toBe("ask");
+    expect(check("publish && unknown")).toBe("ask");
+    expect(check("prepare && build && publish")).toBe("allow");
+  } finally {
+    cliPermissions.setAllowedTools(original.join(","));
+    sessionPermissions.clear();
+  }
+});
+
+test("whole-shell grants cover commands that cannot use a prefix grant", () => {
+  const check = (command: string, allow: string[]) =>
+    checkPermission("Bash", { command }, { allow }, process.cwd(), {
+      mode: "standard",
+    }).decision;
+  const commands = [
+    "echo hi > out.txt",
+    "echo $(date)",
+    "cat <<EOF\nhi\nEOF",
+    "",
+  ];
+  const original = cliPermissions.getAllowedTools();
+  try {
+    for (const rule of ["Bash", "*", "Bash()", "Bash(:*)"]) {
+      for (const command of commands)
+        expect(check(command, [rule])).toBe("allow");
+    }
+    for (const command of ["git status > out.txt", "git status $(id)"]) {
+      expect(check(command, ["Bash(git status:*)"])).toBe("ask");
+    }
+    for (const tool of ["Bash", "exec_command"]) {
+      cliPermissions.setAllowedTools(tool);
+      for (const command of commands) expect(check(command, [])).toBe("allow");
+    }
+  } finally {
+    cliPermissions.setAllowedTools(original.join(","));
+  }
+});
+
+test("shell ask rules override saved grants but honor CLI and session approvals", () => {
+  const check = () =>
+    checkPermission(
+      "Bash",
+      { command: "git push origin main" },
+      { allow: ["Bash(git:*)"], ask: ["Bash(git push:*)"] },
+      process.cwd(),
+      { mode: "standard" },
+    );
+  const original = cliPermissions.getAllowedTools();
+  try {
+    expect(check()).toMatchObject({
+      decision: "ask",
+      matchedRule: "Bash(git push:*)",
+    });
+    cliPermissions.setAllowedTools("Bash");
+    expect(check().decision).toBe("allow");
+    cliPermissions.setAllowedTools("");
+    sessionPermissions.addRule("Bash(git push:*)", "allow");
+    expect(check().decision).toBe("allow");
+  } finally {
+    cliPermissions.setAllowedTools(original.join(","));
+    sessionPermissions.clear();
+  }
+});
+
+test("whole-shell grants respect the engine's shell aliases", () => {
+  const original = process.env.LETTA_PERMISSIONS_V2;
+  const check = (tool: string, rule: string) =>
+    checkPermission(
+      tool,
+      { command: "echo hi > out.txt" },
+      { allow: [rule] },
+      process.cwd(),
+      { mode: "standard" },
+    ).decision;
+  try {
+    process.env.LETTA_PERMISSIONS_V2 = "1";
+    for (const rule of [
+      "exec_command",
+      "Shell",
+      "run_shell_command(:*)",
+      "Shell( :* )",
+    ]) {
+      expect(check("Bash", rule)).toBe("allow");
+    }
+    expect(check("Bash", "Shell(echo:*)")).toBe("ask");
+    process.env.LETTA_PERMISSIONS_V2 = "0";
+    expect(check("Bash", "Shell")).toBe("ask");
+    expect(check("Shell", "Shell")).toBe("allow");
+  } finally {
+    if (original === undefined) delete process.env.LETTA_PERMISSIONS_V2;
+    else process.env.LETTA_PERMISSIONS_V2 = original;
+  }
+});

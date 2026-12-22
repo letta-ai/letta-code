@@ -239,6 +239,13 @@ function extractInnerShellCommand(tokens: string[]): string | null {
   return null;
 }
 
+export function unwrapShellLauncherSegment(segment: string): string {
+  const tokens = tokenizeShell(segment);
+  let index = 0;
+  while (ENV_ASSIGNMENT_PATTERN.test(tokens[index] ?? "")) index++;
+  return extractInnerShellCommand(tokens.slice(index))?.trim() ?? segment;
+}
+
 export function unwrapShellLauncherCommand(command: string): string {
   let current = command.trim();
   for (let depth = 0; depth < 5; depth += 1) {
@@ -349,6 +356,10 @@ export function executableName(word: string): string {
 }
 
 export function innerScript(name: string, args: string[]): string | undefined {
+  if (name === "eval") {
+    const rest = args[0] === "--" ? args.slice(1) : args;
+    return rest.length ? rest.join(" ") : undefined;
+  }
   if (/^(bash|sh|zsh|dash|ksh)$/.test(name)) {
     const flag = args.findIndex((arg) => /^-[a-zA-Z]*c[a-zA-Z]*$/.test(arg));
     if (flag >= 0) return args[flag + 1];
@@ -361,9 +372,11 @@ export function innerScript(name: string, args: string[]): string | undefined {
 }
 
 export function unwrapCommandWords(words: string[]): string[] {
+  let current = words;
   let index = 0;
-  while (index < words.length) {
-    const word = words[index] ?? "";
+  let splitDepth = 0;
+  while (index < current.length) {
+    const word = current[index] ?? "";
     if (
       /^(?:\w+=|(?:if|then|elif|else|while|until|do|!|time|\{)$)/.test(word)
     ) {
@@ -371,20 +384,49 @@ export function unwrapCommandWords(words: string[]): string[] {
       continue;
     }
     const name = executableName(word);
-    if (!/^(sudo|env|command|exec|nohup)$/.test(name)) break;
+    if (!/^(sudo|env|command|exec|nohup|nice|timeout)$/.test(name)) break;
     index++;
-    while (words[index]?.startsWith("-")) {
-      const option = words[index++] ?? "";
+    let splitArg: string | undefined;
+    while (current[index]?.startsWith("-")) {
+      const option = current[index++] ?? "";
       if (option === "--") break;
+      if (name === "env") {
+        if (option === "--split-string" || /^-[a-zA-Z]*S$/.test(option)) {
+          splitArg = current[index++];
+          break;
+        }
+        if (option.startsWith("--split-string=")) {
+          splitArg = option.slice("--split-string=".length);
+          break;
+        }
+        const shortSplit = /^-[a-zA-Z]*S(.+)$/.exec(option);
+        if (shortSplit) {
+          splitArg = shortSplit[1];
+          break;
+        }
+      }
       if (
         (name === "sudo" &&
           /^(-[ugChpRTDrt]|--user|--group|--host|--chdir|--chroot)$/.test(
             option,
           )) ||
-        (name === "env" && /^(-[uC]|--unset|--chdir)$/.test(option))
+        (name === "env" &&
+          /^(-[uCPa]|--unset|--chdir|--argv0)$/.test(option)) ||
+        (name === "exec" && /^-[cl]*a$/.test(option)) ||
+        (name === "nice" && /^(-n|--adjustment)$/.test(option)) ||
+        (name === "timeout" && /^(-[ks]|--kill-after|--signal)$/.test(option))
       )
         index++;
     }
+    if (splitArg !== undefined && splitDepth < 16) {
+      current = [...tokenizeShell(splitArg, true), ...current.slice(index)];
+      index = 0;
+      splitDepth++;
+      continue;
+    }
+    if (name === "timeout" && index < current.length) {
+      index++;
+    }
   }
-  return words.slice(index);
+  return current.slice(index);
 }

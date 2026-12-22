@@ -2,7 +2,9 @@ import { getAvailableModelHandles } from "@/agent/available-models";
 import { getCurrentAgentId } from "@/agent/context";
 import { getDefaultModelForTier, resolveModel } from "@/agent/model";
 import { resolveCatalogModel } from "@/agent/model-catalog";
+import { ensureModelCatalogLoaded } from "@/agent/remote-model-catalog";
 import { type Backend, type BackendMode, getBackend } from "@/backend";
+import { INHERIT_PARENT_MODEL } from "@/backend/api/ephemeral-conversations";
 import { getBillingTier } from "@/backend/api/metadata";
 
 import { isRecord } from "@/utils/type-guards";
@@ -218,6 +220,7 @@ export async function resolveForkModelOverride(options: {
         : undefined;
   if (!requestedModel || isInheritModel(requestedModel)) return null;
 
+  await ensureModelCatalogLoaded();
   const catalogModel = resolveCatalogModel(requestedModel);
   const resolvedHandle = catalogModel?.handle ?? resolveModel(requestedModel);
   if (!resolvedHandle) {
@@ -278,6 +281,7 @@ export async function resolveSubagentModel(options: {
   availableHandles?: Set<string>;
   subagentType?: string;
   backendMode?: BackendMode;
+  serverInheritsParentModel?: boolean;
 }): Promise<string | null> {
   const { userModel, recommendedModel, parentModelHandle, billingTier } =
     options;
@@ -296,6 +300,9 @@ export async function resolveSubagentModel(options: {
   };
 
   if (userModel && !userRequestedInheritance) return userModel;
+  if (effectiveRecommendedModel && !isInheritModel(effectiveRecommendedModel)) {
+    await ensureModelCatalogLoaded();
+  }
 
   if (
     options.recommendedModelSource === "user" &&
@@ -328,6 +335,12 @@ export async function resolveSubagentModel(options: {
 
   if (isInheritModel(effectiveRecommendedModel) && parentModelHandle) {
     return parentModelHandle;
+  }
+  if (
+    isInheritModel(effectiveRecommendedModel) &&
+    options.serverInheritsParentModel
+  ) {
+    return INHERIT_PARENT_MODEL;
   }
 
   let recommendedHandle: string | null = null;

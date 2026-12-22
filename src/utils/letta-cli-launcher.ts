@@ -15,6 +15,21 @@ interface ResolveLettaCliLauncherOptions {
 
 export const LETTA_BIN_ARGS_ENV = "LETTA_CODE_BIN_ARGS_JSON";
 
+export function electronRunAsNodeEnv(
+  command: string,
+  electronExecPath = process.versions.electron ? process.execPath : undefined,
+  platform: NodeJS.Platform = process.platform,
+): Record<string, string> {
+  if (!electronExecPath) return {};
+  const matches =
+    platform === "win32"
+      ? path.win32.normalize(command).toLowerCase() ===
+        path.win32.normalize(electronExecPath).toLowerCase()
+      : path.posix.normalize(command) ===
+        path.posix.normalize(electronExecPath);
+  return matches ? { ELECTRON_RUN_AS_NODE: "1" } : {};
+}
+
 function normalizeInvocationCommand(raw: string | undefined): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
@@ -84,7 +99,17 @@ export function resolveLettaInvocation(
   }
 
   const scriptPath = argv[1] || "";
-  if (argv[0] === execPath && /(?:^|[/\\])letta\.js$/.test(scriptPath)) {
+  if (
+    scriptPath.startsWith("/$bunfs/") ||
+    /^[a-zA-Z]:[/\\]~BUN[/\\]/i.test(scriptPath)
+  ) {
+    return { command: execPath, args: [] };
+  }
+
+  if (
+    argv[0] === execPath &&
+    /(?:(?:^|[/\\])letta\.js|[/\\]letta)$/i.test(scriptPath)
+  ) {
     return {
       command: execPath,
       args: [resolveEntryScriptPath(scriptPath, cwd)],

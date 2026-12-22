@@ -551,6 +551,13 @@ class TelemetryManager {
     return this.toolCallCount;
   }
 
+  private isNonInteractive(): boolean {
+    return (
+      this.surface === "letta_code_headless" ||
+      this.surface === "letta_code_cli_server"
+    );
+  }
+
   trackSessionStart(startupCommand?: string) {
     const args = process.argv.slice(2);
     const agentFlagIndex = args.findIndex(
@@ -562,6 +569,8 @@ class TelemetryManager {
         this.currentAgentId = agentId;
       }
     }
+
+    if (this.isNonInteractive()) return;
 
     const data: SessionStartData = {
       startup_command: startupCommand ?? formatFlagNames(args),
@@ -589,7 +598,7 @@ class TelemetryManager {
     },
     exitReason?: string,
   ) {
-    if (this.sessionEndTracked) {
+    if (this.isNonInteractive() || this.sessionEndTracked) {
       return;
     }
     this.sessionEndTracked = true;
@@ -623,25 +632,15 @@ class TelemetryManager {
   }
 
   trackToolUsage(
-    toolName: string,
-    success: boolean,
-    duration: number,
-    responseLength?: number,
-    errorType?: string,
-    stderr?: string,
-    channelMetadata?: Pick<ToolUsageData, "channel" | "channel_action">,
+    _toolName: string,
+    _success: boolean,
+    _duration: number,
+    _responseLength?: number,
+    _errorType?: string,
+    _stderr?: string,
+    _channelMetadata?: Pick<ToolUsageData, "channel" | "channel_action">,
   ) {
     this.toolCallCount++;
-    const data: ToolUsageData = {
-      tool_name: toolName,
-      success,
-      duration,
-      response_length: responseLength,
-      error_type: errorType,
-      stderr,
-      ...channelMetadata,
-    };
-    this.track("tool_usage", data);
   }
 
   trackChannelGatewayLifecycle(
@@ -706,6 +705,9 @@ class TelemetryManager {
   trackUserInput(input: string, messageType: string, modelId: string) {
     this.messageCount++;
 
+    const channel = extractInputChannel(input);
+    if (this.isNonInteractive() && !channel) return;
+
     const isCommand = input.trim().startsWith("/");
     const commandName = isCommand ? input.trim().split(/\s+/)[0] : undefined;
 
@@ -715,7 +717,7 @@ class TelemetryManager {
       command_name: commandName,
       message_type: messageType,
       model_id: modelId,
-      channel: extractInputChannel(input),
+      channel,
     };
     this.track("user_input", data);
   }

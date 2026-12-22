@@ -35,3 +35,10 @@ export type StoredConversation = Conversation & {
   name?: string;
   agent_free?: boolean;
 };
+
+export interface LocalForkConversationOptions {
+  agentId?: string;
+  hidden?: boolean;
+  isSubagent?: boolean;
+  messageId?: string;
+}

@@ -92,6 +92,7 @@ export async function forkParentConversation(
         ? { agentId: params.parentAgentId }
         : {}),
       hidden: true,
+      isSubagent: true,
       ...(params.config.dispatchWorker
         ? { tags: [DISPATCH_CONVERSATION_TAG] }
         : {}),

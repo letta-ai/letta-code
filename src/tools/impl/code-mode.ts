@@ -124,6 +124,7 @@ export async function code_mode(input: CodeModeArgs | string) {
       await resolveScriptParentAgentId(args),
       controller.signal,
       {
+        parentScope: args.parentScope,
         disableAutoBackground: true,
         requestApproval:
           requestApproval &&

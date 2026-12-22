@@ -243,3 +243,62 @@ test("conversation-scoped run cancellation cannot select another conversation's 
     directory.cleanup();
   }
 });
+
+test("abort parks a stale ready queue when no turn or approval is pending", async () => {
+  const listener = createRuntime();
+  setActiveRuntime(listener);
+  try {
+    const runtime = getOrCreateScopedRuntime(
+      listener,
+      "agent-stale-queue",
+      "conversation-stale-queue",
+    );
+    const scope = {
+      agentId: "agent-stale-queue",
+      conversationId: "conversation-stale-queue",
+    };
+    runtime.queueRuntime.enqueue({
+      kind: "task_notification",
+      source: "task_notification",
+      text: "<task-notification>done</task-notification>",
+      ...scope,
+    });
+    runtime.queueRuntime.enqueue({
+      kind: "message",
+      source: "user",
+      content: "queued",
+      ...scope,
+    });
+    expect(runtime.turnLifecycle.kind).toBe("idle");
+    const backendCancellations: string[] = [];
+
+    expect(
+      await handleAbortMessageInput(
+        listener,
+        {
+          command: {
+            type: "abort_message",
+            runtime: {
+              agent_id: scope.agentId,
+              conversation_id: scope.conversationId,
+            },
+          },
+          socket,
+          opts: {} as StartListenerOptions,
+          processQueuedTurn: async () => {},
+        },
+        {
+          cancelConversation: async (_agentId, conversationId) => {
+            backendCancellations.push(conversationId);
+          },
+        },
+      ),
+    ).toBe(true);
+    expect(runtime.queueRuntime.readyLength).toBe(0);
+    expect(runtime.queueRuntime.pausedCount).toBe(2);
+    expect(runtime.turnLifecycle.kind).toBe("idle");
+    expect(backendCancellations).toEqual([]);
+  } finally {
+    setActiveRuntime(null);
+  }
+});

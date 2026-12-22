@@ -9,6 +9,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { workspaceKey } from "@/utils/workspace-trust";
 
 const projectRoot = process.cwd();
 
@@ -33,6 +34,10 @@ function setupTestEnv(): TestEnv {
   mkdirSync(join(projectDir, ".letta"), { recursive: true });
   mkdirSync(join(fakeHome, ".letta"), { recursive: true });
 
+  writeFileSync(
+    join(fakeHome, ".letta", "settings.json"),
+    JSON.stringify({ trustedWorkspaces: [workspaceKey(projectDir)] }),
+  );
   return { baseDir, projectDir, fakeHome, markerFile };
 }
 
@@ -62,6 +67,7 @@ async function runCli(
       env: {
         ...process.env,
         HOME: env.fakeHome,
+        LETTA_CONFIG_DIR: join(env.fakeHome, ".letta"),
         LETTA_CODE_AGENT_ROLE: "subagent",
         LETTA_SKIP_KEYCHAIN_CHECK: "1",
       },

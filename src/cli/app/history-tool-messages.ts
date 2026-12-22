@@ -71,12 +71,12 @@ export async function loadTerminalHistory(
   session: LettaCodeSession,
   before?: string,
 ) {
-  if (session.conversationId !== "default")
-    return session.listMessages({
-      ...(before && { before }),
-      limit: 50,
-      order: "desc",
-    });
+  const query = {
+    ...(before && { before }),
+    limit: 50,
+    order: "desc" as const,
+  };
+  if (session.conversationId !== "default") return session.listMessages(query);
   const page = await session.sendCommand<{
     type: "conversation_messages_list_response";
     success: boolean;
@@ -86,12 +86,7 @@ export async function loadTerminalHistory(
     {
       type: "conversation_messages_list",
       conversation_id: "default",
-      query: {
-        agent_id: session.agentId,
-        ...(before && { before }),
-        limit: 50,
-        order: "desc",
-      },
+      query: { ...query, agent_id: session.agentId },
     },
     { responseType: "conversation_messages_list_response" },
   );

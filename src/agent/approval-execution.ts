@@ -160,6 +160,7 @@ export type ApprovalDecision =
       type: "approve";
       approval: ApprovalRequest;
       reason?: string;
+      approvedWorkspace?: string;
       precomputedResult?: ToolExecutionResult;
     }
   | { type: "deny"; approval: ApprovalRequest; reason: string };
@@ -247,6 +248,7 @@ async function executeSingleDecision(
         parsedArgs,
         {
           signal: options?.abortSignal,
+          approvedWorkspace: decision.approvedWorkspace,
           toolCallId: decision.approval.toolCallId,
           toolContextId: options?.toolContextId,
           parentScope: options?.parentScope,

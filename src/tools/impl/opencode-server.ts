@@ -80,8 +80,10 @@ export class OpenCodeServer {
         cwd,
         env: {
           ...env,
-          OPENCODE_CONFIG_CONTENT: withOpenCodePolicy(
+          OPENCODE_CONFIG_CONTENT: await withOpenCodePolicy(
             env.OPENCODE_CONFIG_CONTENT,
+            env,
+            cwd,
           ),
           OPENCODE_SERVER_USERNAME: "opencode",
           OPENCODE_SERVER_PASSWORD: password,

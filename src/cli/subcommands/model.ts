@@ -226,6 +226,11 @@ export async function runModelSubcommand(argv: string[]): Promise<number> {
         id: entry.id,
         handle: entry.handle,
         label: entry.label,
+        description: entry.description,
+        reasoning_effort:
+          typeof entry.updateArgs?.reasoning_effort === "string"
+            ? entry.updateArgs.reasoning_effort
+            : null,
         context_window_limit: entry.updateArgs?.context_window ?? null,
         reasoning_levels: reasoningLevels(
           entry.handle,

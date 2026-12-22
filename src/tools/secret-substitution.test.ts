@@ -39,6 +39,7 @@ import {
   __testSeedSecretsCache,
   clearSecretsCache,
 } from "@/utils/secrets-store";
+import { workspaceKey } from "@/utils/workspace-trust";
 import { createTempRuntimeScriptCommand } from "./runtime-script";
 
 const SHELL_TIMEOUT_MS = process.platform === "win32" ? 15_000 : 5_000;
@@ -680,6 +681,9 @@ describe("ambient runtime credential redaction", () => {
       await settingsManager.reset();
       process.env.HOME = fakeHome;
       await settingsManager.initialize();
+      settingsManager.updateSettings({
+        trustedWorkspaces: [workspaceKey(projectDir)],
+      });
 
       let prepared:
         | Awaited<
@@ -746,6 +750,9 @@ describe("ambient runtime credential redaction", () => {
       await settingsManager.reset();
       process.env.HOME = fakeHome;
       await settingsManager.initialize();
+      settingsManager.updateSettings({
+        trustedWorkspaces: [workspaceKey(projectDir)],
+      });
 
       let prepared:
         | Awaited<

@@ -5,6 +5,8 @@ import { theme as piTheme } from "@earendil-works/pi-coding-agent/dist/modes/int
 import {
   type Focusable,
   getKeybindings,
+  isKeyRepeat,
+  matchesKey,
   type SelectItem,
   SettingsList,
   Text,
@@ -37,10 +39,54 @@ const reason = (error: unknown) =>
 const mark = (current: boolean, label: unknown) =>
   (current ? "✓ " : "  ") + sanitizeLine(label);
 
+function workspaceTrustDialog(
+  preview: string | undefined,
+  decide: (response: CanUseToolResponse) => void,
+) {
+  const body = new Text(sanitizeText(preview), 0, 0);
+  let columns = 0;
+  let rows = 1;
+  let page = 0;
+  let displayed = -1;
+  let last = -1;
+  const denyKeys = ["n", "escape", "ctrl+c"] as const;
+  return {
+    invalidate: () => body.invalidate(),
+    setMaxRows(max: number) {
+      const size = Math.max(1, max - 2);
+      if (size !== rows) page = 0;
+      rows = size;
+    },
+    handleInput(data: string) {
+      if (denyKeys.some((key) => matchesKey(data, key)))
+        return decide({ behavior: "deny", message: DENIED_BY_USER });
+      if (displayed !== page || isKeyRepeat(data)) return;
+      if (matchesKey(data, "left") && page > 0) page--;
+      else if (matchesKey(data, "right") && page < last) page++;
+      else if (matchesKey(data, "y") && page === last)
+        decide({ behavior: "allow" });
+    },
+    render(width: number) {
+      if (columns !== width) page = 0;
+      columns = width;
+      const lines = body.render(width);
+      last = Math.ceil(lines.length / rows) - 1;
+      displayed = page;
+      const pageHint = last > 0 ? `←/→ ${page + 1}/${last + 1} · ` : "";
+      const approve = page === last ? "y approve · " : "";
+      return [
+        rule("TrustWorkspace", width, theme.accentBold),
+        ...lines.slice(page * rows, (page + 1) * rows),
+        rule(`${pageHint}${approve}n deny · esc cancel`, width),
+      ];
+    },
+  };
+}
+
 export function approvalDialog(
   request: Approval,
   session: Pick<TuiSession, "snapshot" | "decide">,
-): Picker {
+) {
   const { name, input, context } = request;
   let decided = false;
   const decide = (response: CanUseToolResponse) => {
@@ -48,6 +94,8 @@ export function approvalDialog(
     decided = true;
     session.decide(request, response);
   };
+  if (name === "TrustWorkspace")
+    return workspaceTrustDialog(request.workspaceTrust, decide);
   if (name === "AskUserQuestion" && isAskUserQuestions(input.questions))
     return questionDialog(input.questions, (answers) => {
       const message = "Question dismissed";

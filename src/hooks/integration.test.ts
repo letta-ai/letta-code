@@ -11,6 +11,7 @@ import {
 } from "@/hooks";
 import { permissionMode } from "@/permissions/mode";
 import { settingsManager } from "@/settings-manager";
+import { workspaceKey } from "@/utils/workspace-trust";
 
 const isWindows = process.platform === "win32";
 
@@ -35,6 +36,9 @@ describe.skipIf(isWindows)("Hooks Integration Tests", () => {
     process.env.HOME = fakeHome;
 
     await settingsManager.initialize();
+    settingsManager.updateSettings({
+      trustedWorkspaces: [workspaceKey(tempDir)],
+    });
   });
 
   afterEach(async () => {

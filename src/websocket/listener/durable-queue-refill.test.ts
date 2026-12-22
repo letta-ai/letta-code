@@ -14,10 +14,12 @@ import {
   commitInputDisposition,
   createAcceptedInputDispositionLedger,
   loadDurableQueuedInputEntries,
+  markQueuedInputDispositionsStarted,
   ordinaryInputIdentity,
   reserveInputDisposition,
   teleportInputIdentity,
 } from "./input-disposition";
+import { completeInputReplay } from "./input-terminal-journal";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
 import {
   createRuntime,
@@ -522,5 +524,36 @@ test("lifecycle refill drains a full queue's overflow without duplicates or forg
   } finally {
     stopRuntime(runtime.listener, true);
     setActiveRuntime(null);
+  }
+});
+
+test("queued inputs finalized through the shared ledger are removable and evicted on restore", () => {
+  const root = mkdtempSync(join(tmpdir(), "letta-finalized-queue-"));
+  try {
+    const path = join(root, "state.json");
+    const owner = createDurableRuntime(path);
+    admitQueuedInputs(owner, 3, "shared");
+    const observer = createDurableRuntime(path);
+    expect(restoreDurableQueuedInputs(observer.listener, undefined, [])).toBe(
+      3,
+    );
+    const finalized = ["shared-0", "shared-1"].flatMap(
+      (id) => ordinaryInputIdentity(id) ?? [],
+    );
+    expect(markQueuedInputDispositionsStarted(owner, finalized)).toBe(true);
+    expect(completeInputReplay(owner, finalized)).toBe(true);
+
+    const [removed, evicted] = observer.queueRuntime.items;
+    if (!removed || !evicted) throw new Error("expected restored items");
+    expect(observer.queueRuntime.removeItem(removed.id)?.id).toBe(removed.id);
+    expect(restoreDurableQueuedInputs(observer.listener, undefined, [])).toBe(
+      0,
+    );
+    expect(
+      observer.queueRuntime.items.map((item) => item.clientMessageId),
+    ).toEqual(["shared-2"]);
+    expect(observer.queuedMessagesByItemId.has(evicted.id)).toBe(false);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
   }
 });

@@ -26,6 +26,7 @@ import { promotePreparedInputTerminals } from "./conversation-runtime";
 import { getConversationWorkingDirectory } from "./cwd";
 import {
   captureNotificationWait,
+  isRemoteExternalTool,
   resolveRuntimeToolContextOptions,
 } from "./external-tools";
 import { createInterruptedTurnStore } from "./interrupted-turn-record";
@@ -583,10 +584,6 @@ export async function executeRecoveredApprovalContinuation(params: {
     let transientTools = false;
     let approvalResults: Awaited<ReturnType<typeof executeApprovalBatch>>;
     try {
-      await ensureSecretsHydrated(runtime.listener, recovered.agentId);
-      if (!hasRecoveryOwnership()) {
-        return;
-      }
       const modAdapters = await ensureModAdapters(
         runtime.listener,
         recovered.agentId,
@@ -630,9 +627,10 @@ export async function executeRecoveredApprovalContinuation(params: {
         ),
         modEvents: createListenerModEvents(modAdapters),
       });
+      const toolContextId = preparedToolContext.preparedToolContext.contextId;
       runtime.turnLifecycle.ownToolExecutionContext(
         recoveryLease,
-        preparedToolContext.preparedToolContext.contextId,
+        toolContextId,
       );
       if (!hasRecoveryOwnership()) {
         return;
@@ -641,7 +639,16 @@ export async function executeRecoveredApprovalContinuation(params: {
       runtime.currentToolsetPreference = preparedToolContext.toolsetPreference;
       runtime.currentLoadedTools =
         preparedToolContext.preparedToolContext.loadedToolNames;
-      if (!hasRecoveryOwnership()) return;
+      if (
+        recovered.agentId &&
+        approvedDecisions.some(
+          ({ approval }) =>
+            !isRemoteExternalTool(approval.toolName, toolContextId),
+        )
+      ) {
+        await ensureSecretsHydrated(runtime.listener, recovered.agentId);
+        if (!hasRecoveryOwnership()) return;
+      }
       const effectBoundary = createRecoveredApprovalEffectBoundary({
         decisions,
         ownsClaim: hasRecoveryOwnership,

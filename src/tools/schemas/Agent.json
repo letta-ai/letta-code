@@ -15,7 +15,7 @@
     },
     "task": {
       "type": "string",
-      "description": "A forked worker already has this conversation and compact summaries of your tool calls. Omit this to use the title as the task, or give only the specific ask, how the work is split, and anything the worker can't see, such as context from your memory. Don't restate the conversation. Required when fork_context is false: give the full task with any paths, links, and IDs it needs."
+      "description": "Forked workers (the default) already receive this entire conversation history and tool-call summaries in their starting context. Do not restate anything already above. Keep this to a few short sentences: only the specific ask, work split, or file, skill, or memory pointers the worker cannot already see. Omit to use the title as the task. Trust the worker to discover or ask for anything else."
     },
     "subagent_type": {
       "type": "string",
@@ -24,7 +24,7 @@
     "fork_context": {
       "type": "boolean",
       "default": true,
-      "description": "Defaults to true. Keep true when the task continues this conversation. Set false only for an unrelated task. Presets decide whether to fork. Omit when targeting an existing agent or conversation."
+      "description": "Defaults to true. Fork for almost all work, including follow-ups, parallel splits, and anything that builds on this conversation. Set false only when the worker must not see this conversation: an independent review, keeping this conversation out of a public repository, or a genuinely unrelated task. Presets decide whether to fork. Omit when targeting an existing agent or conversation."
     },
     "model": {
       "type": "string",

@@ -58,6 +58,7 @@ import {
   streamActivity,
   TerminalRowLifecycle,
 } from "@/cli/app/terminal-row-lifecycle";
+import { isTerminalEvent } from "@/cli/app/terminal-runtime-events";
 import type {
   Approval,
   SessionCommandHost,
@@ -220,12 +221,24 @@ export class TerminalSession {
         new Promise((resolve) => {
           if (session !== this.session)
             return resolve({ behavior: "deny", message: "Disconnected" });
-          if (context?.toolCallId)
+          let workspaceTrust: string | undefined;
+          if (name === "TrustWorkspace") {
+            if (
+              typeof input.description !== "string" ||
+              !input.description.trim()
+            )
+              return resolve({
+                behavior: "deny",
+                message: "Missing workspace trust preview",
+              });
+            workspaceTrust = input.description;
+          }
+          if (context?.toolCallId && !workspaceTrust)
             this.approvedArguments.set(context.toolCallId, input);
           this.update({
             approvals: [
               ...this.state.approvals,
-              { name, input, context, resolve },
+              { name, input, context, workspaceTrust, resolve },
             ],
           });
         }),
@@ -593,15 +606,13 @@ export class TerminalSession {
       typeof event.event_seq !== "number"
     )
       return;
-    if (
-      type !== "update_subagent_state" &&
-      type !== "turn_finished" &&
-      type !== "update_queue" &&
-      type !== "memory_sync_warning"
-    )
-      return;
+    if (!isTerminalEvent(type)) return;
     if (event.event_seq <= (this.eventSeq.get(type) ?? -1)) return;
     this.eventSeq.set(type, event.event_seq);
+    if (type === "refusal_retry") {
+      this.rowLifecycle.discardAttempt(event.delta, this.state.rows);
+      this.project(this.transcript.rows());
+    }
     if (type === "memory_sync_warning" && typeof event.message === "string")
       this.notice({ text: event.message, level: "warning" });
     if (type === "update_queue" && Array.isArray(event.queue))

@@ -235,6 +235,7 @@ function createLauncherInternal(
   const childEnv = buildSandboxChildEnv({
     backend: availability.backend,
     scratchDir,
+    readonlyMemory: input.profile === "read-only",
     readonlyConfig: needsScratchDir,
     existingScratchpad: input.env.LETTA_SCRATCHPAD,
   });
