@@ -142,6 +142,16 @@ test("file restrictions take precedence over cached workspace trust and reposito
   ]);
   expect(await loadProjectHooks(project)).toEqual({});
   expect((await loadPermissions(project)).allow).toEqual(["Read", "Write"]);
+  const alias = join(root, "alias");
+  await symlink(
+    project,
+    alias,
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  await updateFilePolicy([
+    { path: "**/alias/.letta/settings.json", description: null },
+  ]);
+  expect((await loadPermissions(alias)).allow).toEqual(["Read", "Write"]);
   await updateFilePolicy([{ path: project, description: null }]);
   expect((await loadPermissions(project)).allow).toEqual(["Read"]);
   expect(await settingsManager.loadLocalProjectSettings(project)).toEqual({

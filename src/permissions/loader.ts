@@ -74,7 +74,6 @@ function getPermissionSourcePaths(workingDirectory: string): string[] {
     (path): path is string => Boolean(path),
   );
   if (!settingsManager.isWorkspaceTrusted(workingDirectory)) return sources;
-  workingDirectory = canonicalize(workingDirectory);
   for (const scope of ["project", "local"] as const) {
     const path = allowedProjectSettingsPath(workingDirectory, scope);
     if (path) sources.push(path);

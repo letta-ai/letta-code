@@ -1,16 +1,22 @@
 import { lstat, mkdir, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve, sep } from "node:path";
+import { isAbsolute, join, resolve, win32 } from "node:path";
 import {
   canonicalizeRoot,
   type SandboxBackend,
   type SandboxSpec,
 } from "@/sandbox/spec";
 import {
+  canonicalize,
   projectSettingsPath,
   resolveGlobalConfigDir,
 } from "@/utils/settings-path";
 import { isRecord } from "@/utils/type-guards";
+import {
+  canonicalizeWindowsAbsolutePath,
+  isWindowsAbsolutePath,
+  isWindowsContext,
+} from "./matcher";
 import { persistPolicy, readPolicy } from "./policy-store";
 
 export interface BlockedPath {
@@ -79,8 +85,19 @@ export async function updateFilePolicy(value: BlockedPath[]): Promise<void> {
   await persistPolicy(getFilePolicyPath(dir), entries);
 }
 
-function forward(path: string): string {
-  return sep === "\\" ? path.replaceAll("\\", "/") : path;
+function policyPath(path: string, windows: boolean): string {
+  if (!windows) return resolve(path);
+  const absolute = win32.resolve(canonicalizeWindowsAbsolutePath(path));
+  return canonicalizeWindowsAbsolutePath(absolute).replace(/\/$/, "");
+}
+
+function realPolicyPath(path: string, windows: boolean): string {
+  if (!windows) return canonicalizeRoot(path);
+  if (process.platform !== "win32") return path;
+  const native = canonicalize(path);
+  if (native !== resolve(path) || path.startsWith("//"))
+    return policyPath(native, true);
+  return policyPath(canonicalizeRoot(path), true);
 }
 
 function pathExpression(pattern: string, absolute: boolean): string {
@@ -111,42 +128,47 @@ export interface FilePolicyRule {
   matcher: RegExp;
 }
 
-export function filePolicyRules(): FilePolicyRule[] {
+export function filePolicyRules(
+  windows = process.platform === "win32",
+): FilePolicyRule[] {
   const patterns = new Set<string>();
   for (const entry of getBlockedPaths()) {
     const path = entry.path.replace(/(\/\*\*)+\/?$|\/+$/g, "") || "/";
     const expanded = entry.path.startsWith("~/")
-      ? join(process.env.HOME || homedir(), path.slice(1))
+      ? join(windows ? homedir() : process.env.HOME || homedir(), path.slice(1))
       : path;
-    if (!isAbsolute(expanded)) {
+    const windowsAbsolute = isWindowsAbsolutePath(expanded);
+    if (!windows && windowsAbsolute) continue;
+    if (!isAbsolute(expanded) && !windowsAbsolute) {
       patterns.add(expanded);
       continue;
     }
-    const absolute = forward(resolve(expanded));
+    const absolute = policyPath(expanded, windows);
     patterns.add(absolute);
-    patterns.add(canonicalizeRoot(absolute));
+    patterns.add(realPolicyPath(absolute, windows));
   }
   return [...patterns].map((pattern) => {
-    const absolute = isAbsolute(pattern);
+    const absolute = isAbsolute(pattern) || isWindowsAbsolutePath(pattern);
     const source = pathExpression(pattern, absolute);
     return {
       pattern,
       absolute,
       concrete: absolute && !/[?*]/.test(pattern),
       source,
-      matcher: new RegExp(source, process.platform === "win32" ? "i" : ""),
+      matcher: new RegExp(source, windows ? "i" : ""),
     };
   });
 }
 
 export function isPathBlocked(
   path: string,
-  rules = filePolicyRules(),
+  rules = filePolicyRules(isWindowsContext(path)),
 ): boolean {
   if (!rules.length) return false;
-  const lexical = forward(resolve(path));
+  const windows = isWindowsContext(path);
+  const lexical = policyPath(path, windows);
   if (rules.some(({ matcher }) => matcher.test(lexical))) return true;
-  const real = canonicalizeRoot(lexical);
+  const real = realPolicyPath(lexical, windows);
   return real !== lexical && rules.some(({ matcher }) => matcher.test(real));
 }
 
@@ -172,7 +194,10 @@ export function allowedProjectSettingsPath(
   scope: "project" | "local",
 ) {
   if (blockedProjectSettings(directory, scope)) return undefined;
-  return projectSettingsPath(directory, scope);
+  const real = canonicalize(directory);
+  if (real !== directory && blockedProjectSettings(real, scope))
+    return undefined;
+  return projectSettingsPath(real, scope);
 }
 
 async function ensureFileBlocker(): Promise<string> {

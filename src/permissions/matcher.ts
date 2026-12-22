@@ -43,7 +43,7 @@ function isWindowsExtendedUncPath(p: string): boolean {
   return /^\/\/\?\/UNC\/[^/]+\/[^/]+/i.test(p);
 }
 
-function isWindowsContext(workingDirectory: string): boolean {
+export function isWindowsContext(workingDirectory: string): boolean {
   const normalizedWorkingDir = normalizePath(workingDirectory);
   return (
     process.platform === "win32" ||
@@ -52,7 +52,7 @@ function isWindowsContext(workingDirectory: string): boolean {
   );
 }
 
-function canonicalizeWindowsAbsolutePath(path: string): string {
+export function canonicalizeWindowsAbsolutePath(path: string): string {
   let normalized = normalizePath(path);
 
   if (isWindowsExtendedUncPath(normalized)) {
@@ -72,7 +72,7 @@ function canonicalizeWindowsAbsolutePath(path: string): string {
   return normalized;
 }
 
-function isWindowsAbsolutePath(path: string): boolean {
+export function isWindowsAbsolutePath(path: string): boolean {
   const canonicalPath = canonicalizeWindowsAbsolutePath(path);
   return isWindowsDrivePath(canonicalPath) || isWindowsUncPath(canonicalPath);
 }

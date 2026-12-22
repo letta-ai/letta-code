@@ -1,9 +1,10 @@
-import { resolve } from "node:path";
+import { resolve, win32 } from "node:path";
 import { expandFilePath } from "@/utils/file-path";
 import { canonicalToolName, isFileToolName } from "./canonical";
 import { evaluateCommandPolicyWriteGuard } from "./command-policy-write-guard";
 import { extractApplyPatchPaths } from "./cross-agent-guard";
 import { expandPathArgs } from "./file-path-args";
+import { isWindowsContext } from "./matcher";
 import {
   FILE_POLICY_DENIAL,
   filePolicyRules,
@@ -83,11 +84,12 @@ export function evaluateFilePolicyGuard(
   if (!getBlockedPaths().length) return null;
   const paths = targets(canonicalToolName(toolName), args, cwd);
   if (!paths.length) return null;
-  const rules = filePolicyRules();
+  const windows = isWindowsContext(cwd);
+  const rules = filePolicyRules(windows);
 
   for (const path of paths) {
     if (typeof path !== "string") continue;
-    const resolved = resolve(cwd, path);
+    const resolved = windows ? win32.resolve(cwd, path) : resolve(cwd, path);
     const expanded = expandFilePath(path, cwd);
     if (
       isPathBlocked(resolved, rules) ||

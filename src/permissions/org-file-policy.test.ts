@@ -10,7 +10,7 @@ import {
   symlink,
   writeFile,
 } from "node:fs/promises";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
 import { runWithRuntimeContext } from "@/runtime-context";
@@ -33,6 +33,7 @@ import { evaluateCommandPolicyHook } from "./command-policy-hook";
 import {
   getBlockedPaths,
   getFilePolicyPath,
+  isPathBlocked,
   updateFilePolicy,
 } from "./org-file-policy";
 
@@ -88,6 +89,7 @@ afterEach(async () => {
 });
 
 test("enforces persisted paths, linked parents and patch destinations before unrestricted mode", async () => {
+  expect(isPathBlocked(join(homedir(), ".ssh", "key"))).toBe(true);
   const policy = getFilePolicyPath();
   const config = process.env.LETTA_CONFIG_DIR;
   process.env.LETTA_CONFIG_DIR = dir;
@@ -147,6 +149,49 @@ test("enforces persisted paths, linked parents and patch destinations before unr
     ).decision,
   ).toBe("allow");
 });
+
+test("Windows drive rules cover mixed separators, case and extended paths", async () => {
+  await updateFilePolicy(
+    entries("C:\\Users\\Alice\\Repo\\.letta\\settings.json", "D:/Private/Keys"),
+  );
+  for (const path of [
+    "c:/users/ALICE/repo/.letta/SETTINGS.json",
+    "\\\\?\\C:\\Users\\Alice\\Repo\\.letta\\settings.json",
+    "d:\\private\\keys\\cert",
+  ])
+    expect(isPathBlocked(path), path).toBe(true);
+  for (const path of [
+    "C:/Users/Alice/Repo/.letta/settings.local.json",
+    "C:/Private/Keys/cert",
+    "D:/Private/Keys-old/cert",
+  ])
+    expect(isPathBlocked(path), path).toBe(false);
+  expect(
+    checkPermission(
+      "Read",
+      { file_path: ".letta\\settings.json" },
+      {},
+      "c:/USERS/alice/repo",
+      { mode: "unrestricted" },
+    ).decision,
+  ).toBe("deny");
+});
+
+test.skipIf(process.platform === "win32")(
+  "UNC policy matching works off-host without connecting to a network share",
+  async () => {
+    await updateFilePolicy(
+      entries("\\\\Server\\Share\\Credentials", "//server/archive/*.pem"),
+    );
+    for (const path of [
+      "//SERVER/share/credentials/token",
+      "\\\\?\\UNC\\SERVER\\Share\\Credentials\\token",
+      "\\\\SERVER\\archive\\key.PEM",
+    ])
+      expect(isPathBlocked(path), path).toBe(true);
+    expect(isPathBlocked("//server/other/credentials/token")).toBe(false);
+  },
+);
 
 test("a policy pushed after approval prevents execution", async () => {
   const { contextId } = await prepareToolExecutionContextForSpecificTools(
