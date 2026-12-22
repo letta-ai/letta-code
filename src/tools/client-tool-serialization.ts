@@ -12,6 +12,7 @@ const CODE_MODE_TOP_LEVEL = new Set([
   "Agent",
   "Handoff",
   "Workflow",
+  "Repl",
   "SendAgentMessage",
   "ListAgents",
   "Monitor",
@@ -22,6 +23,7 @@ const CODE_MODE_TOP_LEVEL = new Set([
 ]);
 
 export const SCRIPT_EXCLUDED_TOOLS = new Set([
+  "Repl",
   "CodeModeWait",
   "AskUserQuestion",
   "Workflow",

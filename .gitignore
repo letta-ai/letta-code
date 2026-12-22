@@ -18,6 +18,8 @@ package-lock.json
 bin/
 letta.js
 letta.js.map
+multi-harness.js
+multi-harness.js.map
 image-resize-worker.js
 image-resize-worker.js.map
 image-resize.js

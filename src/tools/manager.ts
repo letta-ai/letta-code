@@ -137,12 +137,6 @@ const STREAMING_SHELL_TOOLS = new Set([
   "Monitor",
   "Workflow",
 ]);
-const SCOPED_BACKGROUND_TOOLS = new Set([
-  "Monitor",
-  "Workflow",
-  "CodeMode",
-  "Agent",
-]);
 const TOOL_CALL_ID_TOOLS = new Set([
   "Handoff",
   "Agent",
@@ -304,7 +298,11 @@ function filterModToolsByClientAllowlist(
 }
 
 import { resolveMemoryToolDirectory } from "./impl/memory";
-import { TOOLSET_CATALOG, WORKTREE_TOOL_NAMES } from "./toolset-catalog";
+import {
+  SCOPED_BACKGROUND_TOOLS,
+  TOOLSET_CATALOG,
+  WORKTREE_TOOL_NAMES,
+} from "./toolset-catalog";
 import type { ToolsetName } from "./toolset-types";
 
 type ToolArgs = Record<string, unknown>;
@@ -1996,7 +1994,8 @@ async function executeToolInner(
       if (
         parentScope &&
         (STREAMING_SHELL_TOOLS.has(internalName) ||
-          ["Handoff", "Agent", "Skill", "CodeMode"].includes(internalName))
+          SCOPED_BACKGROUND_TOOLS.has(internalName) ||
+          ["Handoff", "Skill"].includes(internalName))
       ) {
         enhancedArgs = { ...enhancedArgs, parentScope };
       }
