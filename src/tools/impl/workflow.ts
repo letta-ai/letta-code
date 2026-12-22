@@ -211,6 +211,7 @@ export async function createSdkSpawnerHandle(
   const toolScope = await createScriptToolScope(
     parentAgentId,
     args.wait ? args.signal : backgroundStopController?.signal,
+    { parentScope: args.parentScope },
   );
   return {
     spawner,
