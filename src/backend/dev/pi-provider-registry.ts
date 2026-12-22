@@ -317,8 +317,11 @@ const LOCAL_ENDPOINT_PROVIDER_SPECS: readonly PiProviderSpec[] = [
       OPENAI_COMPATIBLE_PI_PROVIDER_ID,
       LOCAL_OPENAI_COMPATIBLE_PROVIDER_NAME,
     ],
+    apiKeyEnv: () => process.env.OPENAI_COMPATIBLE_API_KEY,
+    baseUrlEnv: () => process.env.OPENAI_COMPATIBLE_BASE_URL,
     fallbackApiKey: "not-needed",
     localModelDiscovery: "openai-compatible",
+    envConfigured: () => hasEnvValue(process.env.OPENAI_COMPATIBLE_BASE_URL),
     createCustomModel: true,
   },
   {

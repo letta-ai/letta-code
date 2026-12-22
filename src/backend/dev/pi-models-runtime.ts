@@ -126,16 +126,17 @@ function resolveLocalEndpointConnection(
   }
   const baseURL =
     record?.base_url ?? spec.baseUrlEnv?.() ?? spec.defaultBaseURL ?? "";
+  const configured = record !== null || spec.envConfigured?.() === true;
   const apiKey =
     localProviderApiKeyFromRecord(record) ??
     spec.apiKeyEnv?.() ??
-    (record !== null || spec.autoDetectLocalEndpoint === true
+    (configured || spec.autoDetectLocalEndpoint === true
       ? spec.fallbackApiKey
       : undefined);
   return {
     baseURL,
     apiKey,
-    configured: record !== null || spec.envConfigured?.() === true,
+    configured,
   };
 }
 

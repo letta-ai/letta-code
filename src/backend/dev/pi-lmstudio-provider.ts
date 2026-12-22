@@ -50,14 +50,15 @@ function parseLmStudioModels(data: unknown): LocalEndpointModelMetadata[] {
       record.max_context_length > 0
         ? record.max_context_length
         : undefined;
-    const contextLength = loadedContextLength ?? maxContextLength;
     models.push({
       id: record.id,
       vision: record.type === "vlm" || capabilities.includes("vision"),
       thinking: capabilities.includes("reasoning"),
-      ...(typeof contextLength === "number" && contextLength > 0
-        ? { contextLength }
-        : {}),
+      ...(loadedContextLength !== undefined
+        ? { servedContextLength: loadedContextLength }
+        : maxContextLength !== undefined
+          ? { contextLength: maxContextLength }
+          : {}),
     });
   }
   return models;

@@ -16,6 +16,7 @@ export interface LocalEndpointModelMetadata {
   id: string;
   vision?: boolean;
   thinking?: boolean;
+  servedContextLength?: number;
   contextLength?: number;
   maxTokens?: number;
 }
@@ -109,10 +110,13 @@ export function createLocalEndpointPiProvider(
   function buildModel(
     metadata: LocalEndpointModelMetadata,
   ): LocalEndpointModel {
-    const contextWindow = Math.min(
-      metadata.contextLength ?? LOCAL_ENDPOINT_DEFAULT_CONTEXT_WINDOW,
-      LOCAL_ENDPOINT_DEFAULT_CONTEXT_WINDOW,
-    );
+    const contextWindow =
+      metadata.servedContextLength !== undefined
+        ? metadata.servedContextLength
+        : Math.min(
+            metadata.contextLength ?? LOCAL_ENDPOINT_DEFAULT_CONTEXT_WINDOW,
+            LOCAL_ENDPOINT_DEFAULT_CONTEXT_WINDOW,
+          );
     const maxTokens = Math.min(
       metadata.maxTokens ?? LOCAL_ENDPOINT_DEFAULT_MAX_TOKENS,
       contextWindow,
@@ -134,6 +138,7 @@ export function createLocalEndpointPiProvider(
   async function fetchModels(
     context: RefreshModelsContext,
   ): Promise<readonly LocalEndpointModel[]> {
+    if (!options.baseURL.trim()) return [];
     const stored = context.stored?.models ?? [];
     const lastKnown = new Map(
       stored

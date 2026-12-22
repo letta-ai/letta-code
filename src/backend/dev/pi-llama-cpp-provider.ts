@@ -98,11 +98,11 @@ function parseLlamaCppNativeModels(
       typeof meta?.n_ctx_train === "number" && meta.n_ctx_train > 0
         ? meta.n_ctx_train
         : undefined;
-    const contextLength = nCtx ?? nCtxTrain;
     if (
       status !== undefined ||
       modalities !== undefined ||
-      contextLength !== undefined
+      nCtx !== undefined ||
+      nCtxTrain !== undefined
     ) {
       sawMetadata = true;
     }
@@ -117,7 +117,11 @@ function parseLlamaCppNativeModels(
         ...(modalities !== undefined
           ? { vision: modalities.includes("image") }
           : {}),
-        ...(contextLength !== undefined ? { contextLength } : {}),
+        ...(nCtx !== undefined
+          ? { servedContextLength: nCtx }
+          : nCtxTrain !== undefined
+            ? { contextLength: nCtxTrain }
+            : {}),
       }),
     );
   }
@@ -126,15 +130,26 @@ function parseLlamaCppNativeModels(
 
 function llamaCppModelMetadata(
   id: string,
-  input: { vision?: boolean; contextLength?: number },
+  input: {
+    vision?: boolean;
+    servedContextLength?: number;
+    contextLength?: number;
+  },
 ): LocalEndpointModelMetadata {
-  const contextLength =
-    input.contextLength ?? LOCAL_ENDPOINT_DEFAULT_CONTEXT_WINDOW;
+  const maxTokens =
+    input.servedContextLength ??
+    input.contextLength ??
+    LOCAL_ENDPOINT_DEFAULT_CONTEXT_WINDOW;
   return {
     id,
     ...(input.vision !== undefined ? { vision: input.vision } : {}),
-    contextLength,
-    maxTokens: contextLength,
+    ...(input.servedContextLength !== undefined
+      ? { servedContextLength: input.servedContextLength }
+      : {}),
+    ...(input.contextLength !== undefined
+      ? { contextLength: input.contextLength }
+      : {}),
+    maxTokens,
   };
 }
 
@@ -160,7 +175,7 @@ const llamaCppDiscover: LocalEndpointDiscover = async (context) => {
           llamaCppModelMetadata(modelId, {
             ...(props.vision !== undefined ? { vision: props.vision } : {}),
             ...(props.contextLength
-              ? { contextLength: props.contextLength }
+              ? { servedContextLength: props.contextLength }
               : {}),
           }),
         );

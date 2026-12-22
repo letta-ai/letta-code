@@ -463,4 +463,250 @@ describe("LocalPiModelsRuntime + Ollama provider", () => {
     expect(result.stopReason).toBe("stop");
     expect(authorizations).toEqual([null, null]);
   });
+
+  test("env-configured OpenAI-compatible discovery preserves advertised context and output limits with bearer auth", async () => {
+    const authorizations: Array<string | null> = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        authorizations.push(request.headers.get("authorization"));
+        const url = new URL(request.url);
+        if (url.pathname === "/v1/models") {
+          return Response.json({
+            data: [
+              {
+                id: "policy",
+                context_length: 262136,
+                max_output_tokens: 32768,
+                reasoning: { default_enabled: true },
+              },
+              {
+                id: "vllm-model",
+                max_model_len: 196608,
+                reasoning: true,
+              },
+              {
+                id: "minimal-model",
+              },
+            ],
+          });
+        }
+        if (url.pathname === "/v1/chat/completions") {
+          return sseChatResponse("policy");
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    servers.push({ url: "", chatBodies: [], stop: () => server.stop(true) });
+    const storageDir = await mkdtemp(
+      join(tmpdir(), "pi-openai-compatible-env-"),
+    );
+    storageDirs.push(storageDir);
+    const prevBase = process.env.OPENAI_COMPATIBLE_BASE_URL;
+    const prevKey = process.env.OPENAI_COMPATIBLE_API_KEY;
+    process.env.OPENAI_COMPATIBLE_BASE_URL = `http://127.0.0.1:${server.port}/v1`;
+    process.env.OPENAI_COMPATIBLE_API_KEY = "proxy-secret";
+    try {
+      const runtime = new LocalPiModelsRuntime({ storageDir });
+      const resolved = await resolvePiModelForAgent(
+        "openai-compatible/policy",
+        {},
+        { localProviderAuthStorageDir: storageDir, modelsRuntime: runtime },
+      );
+      expect(resolved.model.contextWindow).toBe(262136);
+      expect(resolved.model.maxTokens).toBe(32768);
+      expect(resolved.model.reasoning).toBe(true);
+      expect(runtime.getModel("openai-compatible", "vllm-model")).toMatchObject(
+        {
+          contextWindow: 196608,
+          maxTokens: 32000,
+          reasoning: true,
+        },
+      );
+      expect(
+        runtime.getModel("openai-compatible", "minimal-model"),
+      ).toMatchObject({
+        contextWindow: 128000,
+        maxTokens: 32000,
+        reasoning: false,
+      });
+
+      const listed = await listLocalModels(storageDir, {
+        modelsRuntime: runtime,
+      });
+      expect(listed).toContainEqual(
+        expect.objectContaining({
+          handle: "openai-compatible/policy",
+          max_context_window: 262136,
+          max_tokens: 32768,
+        }),
+      );
+
+      const result = await runtime
+        .streamSimple(
+          resolved.model,
+          {
+            messages: [
+              { role: "user", content: "hello", timestamp: Date.now() },
+            ],
+          },
+          { apiKey: resolved.apiKey, maxRetries: 0 },
+        )
+        .result();
+      expect(result.stopReason).toBe("stop");
+      expect(authorizations).toContain("Bearer proxy-secret");
+      expect(authorizations.every((h) => h === "Bearer proxy-secret")).toBe(
+        true,
+      );
+    } finally {
+      if (prevBase === undefined) delete process.env.OPENAI_COMPATIBLE_BASE_URL;
+      else process.env.OPENAI_COMPATIBLE_BASE_URL = prevBase;
+      if (prevKey === undefined) delete process.env.OPENAI_COMPATIBLE_API_KEY;
+      else process.env.OPENAI_COMPATIBLE_API_KEY = prevKey;
+    }
+  });
+
+  test("env-configured keyless OpenAI-compatible omits auth and api-key-only never probes relative paths", async () => {
+    const authorizations: Array<string | null> = [];
+    const server = Bun.serve({
+      port: 0,
+      fetch(request) {
+        authorizations.push(request.headers.get("authorization"));
+        if (new URL(request.url).pathname === "/v1/models") {
+          return Response.json({
+            data: [{ id: "keyless", context_length: 200000 }],
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    servers.push({ url: "", chatBodies: [], stop: () => server.stop(true) });
+    const storageDir = await mkdtemp(
+      join(tmpdir(), "pi-openai-compatible-keyless-env-"),
+    );
+    storageDirs.push(storageDir);
+    const prevBase = process.env.OPENAI_COMPATIBLE_BASE_URL;
+    const prevKey = process.env.OPENAI_COMPATIBLE_API_KEY;
+    delete process.env.OPENAI_COMPATIBLE_BASE_URL;
+    process.env.OPENAI_COMPATIBLE_API_KEY = "orphan-key";
+    try {
+      const requested: string[] = [];
+      const recordingFetch = (async (input: string | URL | Request) => {
+        requested.push(String(input));
+        throw new Error("no endpoint");
+      }) as unknown as typeof fetch;
+      const idleRuntime = new LocalPiModelsRuntime({
+        storageDir,
+        fetchImpl: recordingFetch,
+      });
+      await idleRuntime.refreshAll();
+      expect(requested).not.toContain("/v1/models");
+
+      delete process.env.OPENAI_COMPATIBLE_API_KEY;
+      process.env.OPENAI_COMPATIBLE_BASE_URL = `http://127.0.0.1:${server.port}/v1`;
+      const runtime = new LocalPiModelsRuntime({ storageDir });
+      const resolved = await resolvePiModelForAgent(
+        "openai-compatible/keyless",
+        {},
+        { localProviderAuthStorageDir: storageDir, modelsRuntime: runtime },
+      );
+      expect(resolved.model.contextWindow).toBe(200000);
+      expect(resolved.apiKey).toBeUndefined();
+      expect(authorizations).toEqual([null]);
+    } finally {
+      if (prevBase === undefined) delete process.env.OPENAI_COMPATIBLE_BASE_URL;
+      else process.env.OPENAI_COMPATIBLE_BASE_URL = prevBase;
+      if (prevKey === undefined) delete process.env.OPENAI_COMPATIBLE_API_KEY;
+      else process.env.OPENAI_COMPATIBLE_API_KEY = prevKey;
+    }
+  });
+
+  test("llama.cpp and LM Studio keep live runtime context above 128k while capping architectural maxima", async () => {
+    const llamaServer = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/models") {
+          return Response.json({
+            data: [
+              {
+                id: "loaded-256k",
+                status: { value: "loaded" },
+                meta: { n_ctx: 262136 },
+              },
+              {
+                id: "train-only-256k",
+                status: { value: "unloaded" },
+                meta: { n_ctx_train: 262144 },
+              },
+            ],
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    const lmStudioServer = Bun.serve({
+      port: 0,
+      fetch(request) {
+        const path = new URL(request.url).pathname;
+        if (path === "/api/v0/models") {
+          return Response.json({
+            data: [
+              {
+                id: "loaded-lms",
+                type: "llm",
+                state: "loaded",
+                loaded_context_length: 262144,
+                max_context_length: 262144,
+              },
+              {
+                id: "unloaded-lms",
+                type: "llm",
+                state: "not-loaded",
+                loaded_context_length: 262144,
+                max_context_length: 262144,
+              },
+            ],
+          });
+        }
+        return new Response("not found", { status: 404 });
+      },
+    });
+    servers.push(
+      { url: "", chatBodies: [], stop: () => llamaServer.stop(true) },
+      { url: "", chatBodies: [], stop: () => lmStudioServer.stop(true) },
+    );
+    const storageDir = await mkdtemp(join(tmpdir(), "pi-served-ctx-"));
+    storageDirs.push(storageDir);
+    await createOrUpdateLocalProvider({
+      providerType: "llama_cpp",
+      providerName: "llama-cpp",
+      apiKey: "not-needed",
+      baseURL: `http://127.0.0.1:${llamaServer.port}/v1`,
+      storageDir,
+    });
+    await createOrUpdateLocalProvider({
+      providerType: "lmstudio_openai",
+      providerName: "lmstudio",
+      apiKey: "not-needed",
+      baseURL: `http://127.0.0.1:${lmStudioServer.port}/v1`,
+      storageDir,
+    });
+    const runtime = new LocalPiModelsRuntime({ storageDir });
+    await runtime.refresh("llama-cpp");
+    await runtime.refresh("lmstudio");
+
+    expect(runtime.getModel("llama-cpp", "loaded-256k")?.contextWindow).toBe(
+      262136,
+    );
+    expect(
+      runtime.getModel("llama-cpp", "train-only-256k")?.contextWindow,
+    ).toBe(128000);
+    expect(runtime.getModel("lmstudio", "loaded-lms")?.contextWindow).toBe(
+      262144,
+    );
+    expect(runtime.getModel("lmstudio", "unloaded-lms")?.contextWindow).toBe(
+      128000,
+    );
+  });
 });
