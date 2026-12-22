@@ -518,7 +518,9 @@ function checkPermissionForEngine(
         for (const pattern of rules ?? []) {
           const matched =
             candidate === undefined
-              ? isWholeShellGrant(pattern)
+              ? isWholeShellGrant(pattern, permissionToolName, {
+                  canonicalizeToolNames: engine === "v2",
+                })
               : matchesPattern(
                   canonicalTool === "Bash" ? "Bash" : permissionToolName,
                   candidate,

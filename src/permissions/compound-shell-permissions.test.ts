@@ -149,8 +149,10 @@ test("whole-shell grants cover commands that cannot use a prefix grant", () => {
     for (const command of ["git status > out.txt", "git status $(id)"]) {
       expect(check(command, ["Bash(git status:*)"])).toBe("ask");
     }
-    cliPermissions.setAllowedTools("Bash");
-    for (const command of commands) expect(check(command, [])).toBe("allow");
+    for (const tool of ["Bash", "exec_command"]) {
+      cliPermissions.setAllowedTools(tool);
+      for (const command of commands) expect(check(command, [])).toBe("allow");
+    }
   } finally {
     cliPermissions.setAllowedTools(original.join(","));
   }
@@ -179,5 +181,35 @@ test("shell ask rules override saved grants but honor CLI and session approvals"
   } finally {
     cliPermissions.setAllowedTools(original.join(","));
     sessionPermissions.clear();
+  }
+});
+
+test("whole-shell grants respect the engine's shell aliases", () => {
+  const original = process.env.LETTA_PERMISSIONS_V2;
+  const check = (tool: string, rule: string) =>
+    checkPermission(
+      tool,
+      { command: "echo hi > out.txt" },
+      { allow: [rule] },
+      process.cwd(),
+      { mode: "standard" },
+    ).decision;
+  try {
+    process.env.LETTA_PERMISSIONS_V2 = "1";
+    for (const rule of [
+      "exec_command",
+      "Shell",
+      "run_shell_command(:*)",
+      "Shell( :* )",
+    ]) {
+      expect(check("Bash", rule)).toBe("allow");
+    }
+    expect(check("Bash", "Shell(echo:*)")).toBe("ask");
+    process.env.LETTA_PERMISSIONS_V2 = "0";
+    expect(check("Bash", "Shell")).toBe("ask");
+    expect(check("Shell", "Shell")).toBe("allow");
+  } finally {
+    if (original === undefined) delete process.env.LETTA_PERMISSIONS_V2;
+    else process.env.LETTA_PERMISSIONS_V2 = original;
   }
 });

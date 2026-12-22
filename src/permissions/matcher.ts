@@ -202,12 +202,16 @@ function shellAllowSegments(command: string, depth = 0): string[] | null {
   return commands;
 }
 
-export function isWholeShellGrant(pattern: string): boolean {
+export function isWholeShellGrant(
+  pattern: string,
+  toolName: string,
+  options?: MatcherOptions,
+): boolean {
+  if (pattern === "*") return true;
+  const match = /^([^(]+)(?:\(\s*(?::\*)?\s*\))?$/.exec(pattern);
   return (
-    pattern === "*" ||
-    pattern === "Bash" ||
-    pattern === "Bash()" ||
-    pattern === "Bash(:*)"
+    !!match?.[1] &&
+    toolForMatch(match[1].trim(), options) === toolForMatch(toolName, options)
   );
 }
 
