@@ -42,6 +42,7 @@ import {
   clearSecretsCache,
 } from "@/utils/secrets-store";
 import { workspaceKey } from "@/utils/workspace-trust";
+import { backgroundProcesses } from "./process_manager";
 
 const originalHome = process.env.HOME;
 const originalLocalDir = process.env.LETTA_LOCAL_BACKEND_DIR;
@@ -194,6 +195,47 @@ test.each([
     expect(result.toolReturn).toContain("tagged-ok");
   },
 );
+
+test("nested shells count only the calling conversation toward its process limit", async () => {
+  const ids: string[] = [];
+  function seed(conversationId: string, count: number) {
+    for (let i = 0; i < count; i++) {
+      const id = `code-mode-capacity-${conversationId}-${i}`;
+      ids.push(id);
+      backgroundProcesses.set(id, {
+        process: { kill: () => true },
+        command: "sleep",
+        status: "running",
+        exitCode: null,
+        runtimeScope: { agentId, conversationId },
+      });
+    }
+  }
+
+  const runShell = () =>
+    run(
+      'return [await sh("printf first"), await tools.Bash({ command: "printf second" })];',
+      "unrestricted",
+      undefined,
+      "caller",
+      {},
+      ["Bash"],
+    );
+  try {
+    seed("other", 32);
+    const allowed = await runShell();
+    expect(allowed.toolReturn).toContain("first");
+    expect(allowed.toolReturn).toContain("second");
+    expect(allowed.status).toBe("success");
+
+    seed("caller", 31);
+    const blocked = await runShell();
+    expect(blocked.status).toBe("error");
+    expect(blocked.toolReturn).toContain("(32/32)");
+  } finally {
+    for (const id of ids) backgroundProcesses.delete(id);
+  }
+});
 
 test("a successful Bash call returns its text directly to the script", async () => {
   const result = await run(
