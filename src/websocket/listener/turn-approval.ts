@@ -353,7 +353,9 @@ export async function handleApprovalStop(params: {
         return interruptTermination();
       }
 
-      const requestId = `perm-${ac.approval.toolCallId}`;
+      const requestId = ac.context?.workspaceTrust
+        ? `trust-${crypto.randomUUID()}`
+        : `perm-${ac.approval.toolCallId}`;
       const diffs = await computeDiffPreviews(
         ac.approval.toolName,
         ac.parsedArgs,
@@ -368,7 +370,9 @@ export async function handleApprovalStop(params: {
         request: {
           subtype: "can_use_tool",
           tool_name: ac.approval.toolName,
-          input: ac.parsedArgs,
+          input: ac.context?.workspaceTrust
+            ? { description: ac.context.workspaceTrust }
+            : ac.parsedArgs,
           tool_call_id: ac.approval.toolCallId,
           ...buildApprovalSuggestionPayload(ac.context),
           blocked_path: null,
@@ -408,15 +412,17 @@ export async function handleApprovalStop(params: {
             workingDirectory: turnWorkingDirectory,
           });
           if (shouldInterrupt()) return interruptTermination();
-          const finalApproval = response.updated_input
-            ? {
-                ...ac.approval,
-                toolArgs: JSON.stringify(response.updated_input),
-              }
-            : ac.approval;
+          const finalApproval =
+            !ac.context?.workspaceTrust && response.updated_input
+              ? {
+                  ...ac.approval,
+                  toolArgs: JSON.stringify(response.updated_input),
+                }
+              : ac.approval;
           decisions.push({
             type: "approve",
             approval: finalApproval,
+            approvedWorkspace: ac.context?.workspaceTrust,
             reason: response.message,
           });
 

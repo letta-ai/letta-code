@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   mkdtemp,
+  open,
   readdir,
   readFile,
   rm,
@@ -10,6 +11,7 @@ import {
 } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { localConversationKey } from "./local-conversation-key";
 import { LocalStore } from "./local-store";
 import type { LocalAgentRecord } from "./local-types";
 
@@ -75,6 +77,38 @@ async function patchAgentFile(
 }
 
 describe("local agent hot-reload", () => {
+  test("open readers retain complete records across agent and conversation updates", async () => {
+    const { agentId, agentFile, storageDir, store } =
+      await createAgentFixture();
+    try {
+      const conversation = store.createConversation({ agent_id: agentId });
+      const root = join(storageDir, "conversations");
+      const key = localConversationKey(conversation.id, agentId);
+      const dir = Buffer.from(key).toString("base64url");
+      const paths = [agentFile, join(root, dir, "conversation.json")];
+      for (const path of paths) {
+        const before = await readFile(path, "utf8");
+        const reader =
+          process.platform === "win32" ? undefined : await open(path, "r");
+        try {
+          if (path === agentFile) {
+            store.updateAgent(agentId, { description: "replacement text" });
+          } else {
+            store.updateConversation(conversation.id, {
+              summary: "replacement text",
+            });
+          }
+          if (reader) expect(await reader.readFile("utf8")).toBe(before);
+          expect(await readFile(path, "utf8")).toContain("replacement text");
+        } finally {
+          await reader?.close();
+        }
+      }
+    } finally {
+      await rm(storageDir, { recursive: true, force: true });
+    }
+  });
+
   test("refreshes the agent record used to start turns", async () => {
     const fixture = await createAgentFixture();
     try {

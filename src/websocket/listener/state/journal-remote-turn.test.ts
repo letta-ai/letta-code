@@ -6,8 +6,10 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import type { ApprovalToolResult } from "@/agent/approval-execution";
+import { deriveListenerInstanceId } from "@/websocket/listen-register";
 import { getConversationRuntimeKey } from "@/websocket/listener/scope";
 import { journalTurns } from "@/websocket/listener/state/journal-turn-store";
+import { setListenerStateScope } from "@/websocket/listener/state/listener-state-scope";
 import { ListenerStateStore } from "@/websocket/listener/state/listener-state-store";
 
 const agent = "agent-test";
@@ -231,10 +233,11 @@ for (const boundary of ["tool", "terminal"] as const) {
       const exact = requests[1]?.[0]?.approvals?.[0];
       expect(exact?.status).toBe("success");
       expect(exact?.tool_return).toContain(marker);
+      setListenerStateScope(deriveListenerInstanceId("server", "journal-test"));
       const store = await ListenerStateStore.open({
         configRoot,
         serverUrl: baseUrl,
-      });
+      }).finally(() => setListenerStateScope(null));
       try {
         expect(store.lease.owner.epoch).toBe(2);
         const turn = journalTurns(store);

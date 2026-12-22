@@ -19,11 +19,13 @@ const CODE_MODE_TOP_LEVEL = new Set([
   "WatchThread",
   "Wake",
   "AskUserQuestion",
+  "TrustWorkspace",
 ]);
 
 export const SCRIPT_EXCLUDED_TOOLS = new Set([
   "CodeModeWait",
   "AskUserQuestion",
+  "TrustWorkspace",
   "Workflow",
   "CodeMode",
   "Monitor",

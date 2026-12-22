@@ -6,10 +6,10 @@ import {
   readFileSync,
   readSync,
   statSync,
-  writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
 import { isRecord } from "@/utils/type-guards";
+import { writeLocalJson } from "./local-json";
 import type { LocalCompactionStats, LocalMessage } from "./local-message";
 import { removeOrphanLocalToolResults } from "./local-message-projection";
 import type { StoredConversation } from "./local-types";
@@ -480,10 +480,7 @@ export function writeLocalTranscriptManifest(
   conversationDir: string,
   manifest = createLocalTranscriptManifest(),
 ): void {
-  writeFileSync(
-    transcriptManifestPath(conversationDir),
-    `${JSON.stringify(manifest, null, 2)}\n`,
-  );
+  writeLocalJson(transcriptManifestPath(conversationDir), manifest);
 }
 
 function parseIsoTimestamp(value: string | null | undefined): number | null {

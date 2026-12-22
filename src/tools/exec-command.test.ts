@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
+import { checkPermission } from "@/permissions/checker";
 import {
   __clearExecSessionsForTests,
   exec_command,
@@ -24,7 +25,51 @@ function deleteOverflowFiles(output: string): void {
   }
 }
 
+function interruptDecision(sessionId: number) {
+  return checkPermission(
+    "write_stdin",
+    { session_id: sessionId, chars: "\u0003" },
+    {},
+    process.cwd(),
+    { mode: "standard" },
+  ).decision;
+}
+
+test.skipIf(!isWindows)(
+  "exec_command resolves Windows shell paths by name",
+  async () => {
+    for (const [shell, cmd] of [
+      ["C:\\fake\\CMD.EXE", "echo %OS%"],
+      ["C:\\fake\\powershell.exe", "Write-Output $env:OS"],
+      ["pwsh", "Write-Output $env:OS"],
+    ] as const) {
+      const result = await exec_command({ shell, cmd, yield_time_ms: 5000 });
+      expect(result.output).toContain("Windows_NT");
+    }
+  },
+  20000,
+);
+
 describe.skipIf(isWindows)("Codex unified exec tools", () => {
+  test("exec_command resolves shell hints to system shells", async () => {
+    for (const shell of [
+      "python3",
+      "/tmp/fake/bash",
+      "C:\\fake\\BASH.EXE",
+      "sh",
+    ]) {
+      const result = await exec_command({
+        shell,
+        cmd: shell.toLowerCase().includes("bash")
+          ? 'test -n "$BASH_VERSION" && printf resolved'
+          : "printf resolved",
+        login: false,
+        yield_time_ms: 5000,
+      });
+      expect(result.output).toContain("Output:\nresolved");
+    }
+  });
+
   beforeEach(() => {
     __resetBackgroundRetentionConfigForTests();
     clearPendingMessages();
@@ -175,6 +220,8 @@ describe.skipIf(isWindows)("Codex unified exec tools", () => {
     const match = first.output.match(/Process running with session ID (\d+)/);
     expect(match?.[1]).toBeDefined();
 
+    expect(interruptDecision(Number(match?.[1]))).toBe("ask");
+
     const second = await write_stdin({
       session_id: Number(match?.[1]),
       chars: "hello\n",
@@ -235,6 +282,8 @@ describe.skipIf(isWindows)("Codex unified exec tools", () => {
 
     const match = first.output.match(/Process running with session ID (\d+)/);
     expect(match?.[1]).toBeDefined();
+
+    expect(interruptDecision(Number(match?.[1]))).toBe("allow");
 
     const second = await write_stdin({
       session_id: Number(match?.[1]),

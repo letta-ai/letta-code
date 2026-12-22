@@ -7,11 +7,35 @@ import {
 } from "@/ask-user-question";
 import { stripSystemReminders } from "@/cli/app/system-reminders";
 import type { Snapshot } from "@/cli/app/terminal-snapshot";
+import { readRefusalRetryDiscard } from "@/cli/helpers/refusal-retry";
 
 export class TerminalRowLifecycle {
   private reasoningStart = new Map<string, number>();
   readonly finished = new Set<string>();
   readonly durations = new Map<string, number>();
+
+  private discarded = new Set<string>();
+
+  discardAttempt(delta: unknown, rows: readonly TranscriptRow[]) {
+    const discard = readRefusalRetryDiscard(delta);
+    if (!discard) return;
+    if (discard.messageIds.length) {
+      for (const id of discard.messageIds) this.discarded.add(id);
+      return;
+    }
+    for (const row of rows)
+      if (row.kind !== "user" && row.uuid && !this.finished.has(row.key))
+        this.discarded.add(row.uuid);
+  }
+
+  visibleRows(rows: readonly TranscriptRow[]) {
+    return this.discarded.size
+      ? rows.filter(
+          (row) =>
+            row.kind === "user" || !row.uuid || !this.discarded.has(row.uuid),
+        )
+      : rows;
+  }
 
   project(
     rows: readonly TranscriptRow[],
@@ -87,7 +111,7 @@ export function projectTranscript(
     if (row.kind === "user" && row.otid) echoes.delete(row.otid);
   }
 
-  const projected = [...rows];
+  const projected = [...lifecycle.visibleRows(rows)];
   for (const [otid, { anchor, text }] of echoes) {
     const index = projected.findIndex(
       (row) =>

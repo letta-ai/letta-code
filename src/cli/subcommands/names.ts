@@ -9,6 +9,7 @@ const ROUTER_SUBCOMMANDS = [
   "models",
   "usage",
   "permissions",
+  "trust",
   "app-server",
   "messages",
   "steps",

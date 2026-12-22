@@ -13,6 +13,7 @@ import { InlineBashApproval } from "./InlineBashApproval";
 import { InlineFileEditApproval } from "./InlineFileEditApproval";
 import { InlineGenericApproval } from "./InlineGenericApproval";
 import { InlineTaskApproval } from "./InlineTaskApproval";
+import { InlineTrustApproval } from "./InlineTrustApproval";
 
 type BashInfo = {
   toolName: string;
@@ -42,6 +43,7 @@ type TaskInfo = {
 
 type Props = {
   approval: ApprovalRequest;
+  workspaceTrust?: string;
 
   onApprove: (diffs?: Map<string, AdvancedDiffSuccess>) => void;
   onApproveAlways: (
@@ -175,6 +177,7 @@ function getTaskInfo(approval: ApprovalRequest): TaskInfo | null {
 export const ApprovalSwitch = memo(
   ({
     approval,
+    workspaceTrust,
     onApprove,
     onApproveAlways,
     onDeny,
@@ -190,6 +193,18 @@ export const ApprovalSwitch = memo(
     defaultScope = "project",
   }: Props) => {
     const toolName = approval.toolName;
+    if (toolName === "TrustWorkspace") {
+      return (
+        <InlineTrustApproval
+          key={approval.toolCallId}
+          preview={workspaceTrust}
+          isFocused={isFocused}
+          onApprove={() => onApprove()}
+          onDeny={onDeny}
+          onCancel={onCancel}
+        />
+      );
+    }
 
     if (
       isFileEditTool(toolName) ||

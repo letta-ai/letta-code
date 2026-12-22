@@ -220,6 +220,46 @@ test("launches a fresh ephemeral child directly with its detached scope", async 
   );
 });
 
+test("lets the server inherit the parent model for an ephemeral child", async () => {
+  const { options, launch } = fixture();
+  const fetchMock = spyOn(globalThis, "fetch").mockResolvedValueOnce(
+    Response.json({ id: conversationId, agent_id: null }),
+  );
+  const settingsMock = spyOn(
+    settingsManager,
+    "getSettingsWithSecureTokens",
+  ).mockResolvedValue({ env: {} } as Settings);
+  try {
+    await launchSameComputerListenerSubagent(
+      {
+        ...options,
+        ephemeral: true,
+        existingConversationId: undefined,
+        model: "inherit",
+        systemPromptOverride: "Inspect the fixtures.",
+      },
+      launch,
+    );
+    const body = JSON.parse(String(fetchMock.mock.calls[0]?.[1]?.body));
+    expect(body).not.toHaveProperty("model");
+    expect(body).toMatchObject({
+      parent_agent_id: "agent-parent",
+      is_subagent: true,
+    });
+  } finally {
+    fetchMock.mockRestore();
+    settingsMock.mockRestore();
+  }
+  expect(launch).toHaveBeenCalledWith(
+    expect.objectContaining({
+      scope: expect.objectContaining({
+        agent_id: null,
+        conversation_id: conversationId,
+      }),
+    }),
+  );
+});
+
 test("rejects an explicit computer for an ephemeral launch", () => {
   expect(() =>
     shouldLaunchThroughListener({

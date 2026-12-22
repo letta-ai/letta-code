@@ -268,3 +268,31 @@ test(
   },
   TEST_TIMEOUT_MS,
 );
+
+test(
+  "show_config reads UTF-8 permission rules under the C locale",
+  async () => {
+    const cwd = makeTempDir("self-config-show-config-utf8-");
+    const rule = "Read(café/**)";
+    writeJson(join(cwd, ".letta", "settings.json"), {
+      permissions: { allow: [rule] },
+    });
+
+    const result = await runShowConfig(
+      ["--cwd", cwd, "--section", "permissions", "--json"],
+      {
+        HOME: join(cwd, "home"),
+        LC_ALL: "C",
+        PYTHONCOERCECLOCALE: "0",
+        PYTHONUTF8: "0",
+      },
+    );
+
+    expect(result.stderr).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(parseJsonOutput(result.stdout).permissions).toEqual({
+      allow: [{ rule, scope: "project" }],
+    });
+  },
+  TEST_TIMEOUT_MS,
+);

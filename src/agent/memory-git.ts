@@ -1081,7 +1081,7 @@ export interface InitializeLocalMemoryRepoParams {
   files: InitializeLocalMemoryRepoFile[];
 }
 
-async function hasMemoryHead(memoryDir: string): Promise<boolean> {
+export async function hasMemoryHead(memoryDir: string): Promise<boolean> {
   try {
     await runGit(memoryDir, ["rev-parse", "--verify", "HEAD"]);
     return true;

@@ -1,3 +1,4 @@
+import { Blob as NodeBlob } from "node:buffer";
 import { promises as fs, openAsBlob } from "node:fs";
 import * as path from "node:path";
 import type {
@@ -14,6 +15,7 @@ import {
   type AudioContent,
   MAX_INLINE_AUDIO_BYTES,
   MAX_UPLOAD_AUDIO_BYTES,
+  wavSourceMetadata,
 } from "@/utils/audio-media";
 import { debugLog } from "@/utils/debug.js";
 import { expandFilePath } from "@/utils/file-path";
@@ -109,6 +111,16 @@ async function readImageFile(
   ];
 }
 
+async function readUploadedWavMetadata(file: Blob, signal?: AbortSignal) {
+  if (!(file instanceof NodeBlob)) return;
+  for (let length = 64 * 1024; ; length *= 2) {
+    signal?.throwIfAborted();
+    const bytes = Buffer.from(await file.slice(0, length).arrayBuffer());
+    const metadata = wavSourceMetadata(bytes, file.size);
+    if (metadata || length >= file.size) return metadata;
+  }
+}
+
 async function readAudioFile(
   filePath: string,
   mediaType: string,
@@ -122,15 +134,26 @@ async function readAudioFile(
       "Audio file too large. Trim or compress the file to 50 MiB or less for Cloud upload.",
     );
   }
-  const source: AudioContent["source"] =
-    file.size <= MAX_INLINE_AUDIO_BYTES
-      ? {
-          type: "base64",
-          media_type: mediaType,
-          data: Buffer.from(await file.arrayBuffer()).toString("base64"),
-          filename,
-        }
-      : await uploadMessageAudio(file, filename, signal);
+  let source: AudioContent["source"];
+  if (file.size <= MAX_INLINE_AUDIO_BYTES) {
+    const bytes = Buffer.from(await file.arrayBuffer());
+    source = {
+      type: "base64",
+      media_type: mediaType,
+      data: bytes.toString("base64"),
+      filename,
+      ...(mediaType === "audio/wav" && wavSourceMetadata(bytes)),
+    };
+  } else {
+    const metadata =
+      mediaType === "audio/wav"
+        ? await readUploadedWavMetadata(file, signal)
+        : undefined;
+    source = {
+      ...(await uploadMessageAudio(file, filename, signal)),
+      ...metadata,
+    };
+  }
   signal?.throwIfAborted();
   return {
     content: [

@@ -27,6 +27,7 @@ import TaskGetDescription from "./descriptions/TaskGet.md";
 import TaskListDescription from "./descriptions/TaskList.md";
 import TaskStopDescription from "./descriptions/TaskStop.md";
 import TaskUpdateDescription from "./descriptions/TaskUpdate.md";
+import TrustWorkspaceDescription from "./descriptions/TrustWorkspace.md";
 import UpdatePlanDescription from "./descriptions/UpdatePlan.md";
 import ViewImageDescription from "./descriptions/ViewImage.md";
 import WakeDescription from "./descriptions/Wake.md";
@@ -63,6 +64,7 @@ import { task_get } from "./impl/task-get";
 import { task_list } from "./impl/task-list";
 import { task_stop } from "./impl/task-stop";
 import { task_update } from "./impl/task-update";
+import { trust_workspace } from "./impl/trust-workspace";
 import { update_plan } from "./impl/update-plan";
 import { view_image } from "./impl/view-image";
 import { wake } from "./impl/wake";
@@ -97,6 +99,7 @@ import TaskGetSchema from "./schemas/TaskGet.json";
 import TaskListSchema from "./schemas/TaskList.json";
 import TaskStopSchema from "./schemas/TaskStop.json";
 import TaskUpdateSchema from "./schemas/TaskUpdate.json";
+import TrustWorkspaceSchema from "./schemas/TrustWorkspace.json";
 import UpdatePlanSchema from "./schemas/UpdatePlan.json";
 import ViewImageSchema from "./schemas/ViewImage.json";
 import WakeSchema from "./schemas/Wake.json";
@@ -105,6 +108,7 @@ import WorkflowSchema from "./schemas/Workflow.json";
 import WriteSchema from "./schemas/Write.json";
 import WriteArtifactFileSchema from "./schemas/WriteArtifactFile.json";
 import WriteStdinSchema from "./schemas/WriteStdin.json";
+import { isExternalAgentHarnessOnly } from "./subagent-tool-policy";
 
 const WINDOWS_UNIFIED_EXEC_GUIDANCE = `Windows safety rules:
 - Do not compose destructive filesystem commands across shells. Do not enumerate paths in PowerShell and then pass them to \`cmd /c\`, batch builtins, or another shell for deletion or moving. Use one shell end-to-end, prefer native PowerShell cmdlets such as \`Remove-Item\` / \`Move-Item\` with \`-LiteralPath\`, and avoid string-built shell commands for file operations.
@@ -124,6 +128,38 @@ export function buildBashDescriptionForPlatform(
   return platform === "win32"
     ? `${baseDescription}\n\n${WINDOWS_BASH_EXECUTION_GUIDANCE}`
     : baseDescription;
+}
+
+export function buildSendAgentMessageTool(
+  env: NodeJS.ProcessEnv = process.env,
+) {
+  const externalOnly = isExternalAgentHarnessOnly(env);
+  const description = SendAgentMessageDescription.trim();
+  return defineTool({
+    schema: externalOnly
+      ? {
+          ...SendAgentMessageSchema,
+          properties: {
+            ...SendAgentMessageSchema.properties,
+            agent_id: {
+              ...SendAgentMessageSchema.properties.agent_id,
+              description:
+                SendAgentMessageSchema.properties.agent_id.description.replace(
+                  "The agent to start a new conversation with.",
+                  "The other agent to start a new conversation with.",
+                ),
+            },
+          },
+        }
+      : SendAgentMessageSchema,
+    description: externalOnly
+      ? description.replace(
+          /^- Supply `conversation_id`[^\n]*/m,
+          '- Supply a full `conversation_id` to message an existing thread. For another agent, supply `agent_id` alone to start a hidden thread, or add `conversation_id: "default"` to message its default thread. For your own agent, use an existing thread ID and omit `computer`. To delegate new work, use Handoff with an external harness.',
+        )
+      : description,
+    impl: send_agent_message,
+  });
 }
 
 function execCommandDescription(): string {
@@ -221,10 +257,11 @@ const toolDefinitions = {
     description: ListAgentsDescription.trim(),
     impl: list_agents,
   }),
-  SendAgentMessage: defineTool({
-    schema: SendAgentMessageSchema,
-    description: SendAgentMessageDescription.trim(),
-    impl: send_agent_message,
+  SendAgentMessage: buildSendAgentMessageTool(),
+  TrustWorkspace: defineTool({
+    schema: TrustWorkspaceSchema,
+    description: TrustWorkspaceDescription.trim(),
+    impl: trust_workspace,
   }),
   SetWorkingDirectory: defineTool({
     schema: SetWorkingDirectorySchema,

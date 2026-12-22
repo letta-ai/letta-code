@@ -89,6 +89,153 @@ test.each([
   },
 );
 
+function connection(
+  overrides: Partial<EnvironmentConnection>,
+): EnvironmentConnection {
+  return {
+    id: "env-test",
+    deviceId: "device-test",
+    connectionName: "workstation",
+    connectionId: null,
+    organizationId: "org-test",
+    podId: null,
+    connectedAt: null,
+    lastHeartbeat: null,
+    lastSeenAt: 0,
+    firstSeenAt: 0,
+    status: "offline",
+    ...overrides,
+  };
+}
+
+function listing(
+  connections: EnvironmentConnection[],
+): typeof listEnvironments {
+  return async () => ({ connections, hasNextPage: false });
+}
+
+test("stale connection name resolves to the newest online connection on the same device", async () => {
+  const now = Date.now();
+  const connections = [
+    connection({ id: "env-old", connectionName: "workstation-1" }),
+    connection({
+      id: "env-older",
+      connectionName: "workstation-2",
+      connectionId: "conn-older",
+      lastHeartbeat: now - 30_000,
+      status: "online",
+    }),
+    connection({
+      id: "env-new",
+      connectionName: "workstation-3",
+      connectionId: "conn-new",
+      lastHeartbeat: now - 1_000,
+      status: "online",
+    }),
+    connection({
+      id: "env-other",
+      deviceId: "device-other",
+      connectionName: "laptop",
+      connectionId: "conn-other",
+      lastHeartbeat: now,
+      status: "online",
+    }),
+  ];
+
+  const resolved = await resolveEnvironmentConnectionId(
+    "workstation-1",
+    listing(connections),
+  );
+
+  expect(resolved.connectionId).toBe("conn-new");
+  expect(resolved.environment.id).toBe("env-new");
+});
+
+test.each([
+  {
+    name: "multiple devices",
+    matches: [
+      connection({ id: "env-a", deviceId: "device-a" }),
+      connection({ id: "env-b", deviceId: "device-b" }),
+    ],
+  },
+  {
+    name: "an empty device id",
+    matches: [connection({ id: "env-a", deviceId: " " })],
+  },
+])(
+  "offline matches spanning $name do not fall back to another connection",
+  async ({ matches }) => {
+    const online = [
+      connection({
+        id: "env-online-a",
+        deviceId: "device-a",
+        connectionName: "other-a",
+        connectionId: "conn-a",
+        lastHeartbeat: Date.now(),
+        status: "online",
+      }),
+      connection({
+        id: "env-online-empty",
+        deviceId: "",
+        connectionName: "other-empty",
+        connectionId: "conn-empty",
+        lastHeartbeat: Date.now(),
+        status: "online",
+      }),
+    ];
+
+    await expect(
+      resolveEnvironmentConnectionId(
+        "workstation",
+        listing([...matches, ...online]),
+      ),
+    ).rejects.toMatchObject({
+      constructor: ComputerResolutionError,
+      code: "computer_offline",
+    });
+  },
+);
+
+test.each([
+  { status: "offline", code: "computer_offline" },
+  { status: "paused", code: "computer_paused" },
+] as const)(
+  "$status match with no online connection on its device stays $code",
+  async ({ status, code }) => {
+    const connections = [
+      connection({
+        connectionName: "workstation-1",
+        connectionId: status === "paused" ? "conn-paused" : null,
+        lastHeartbeat: status === "paused" ? Date.now() : null,
+        status,
+      }),
+      connection({
+        id: "env-stale",
+        connectionName: "workstation-2",
+        connectionId: "conn-stale",
+        lastHeartbeat: Date.now() - 600_000,
+        status: "online",
+      }),
+      connection({
+        id: "env-other",
+        deviceId: "device-other",
+        connectionName: "laptop",
+        connectionId: "conn-other",
+        lastHeartbeat: Date.now(),
+        status: "online",
+      }),
+    ];
+
+    await expect(
+      resolveEnvironmentConnectionId("workstation-1", listing(connections)),
+    ).rejects.toMatchObject({
+      constructor: ComputerResolutionError,
+      code,
+    });
+  },
+);
+
 test.each([
   [
     "errorCode",

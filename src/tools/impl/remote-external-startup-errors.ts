@@ -47,3 +47,10 @@ export function formatOutdatedComputerError(
 export function formatOutdatedSteeringError(computer: string): string {
   return `${computer} is running an older Letta Code that can't steer Claude Code subagents remotely. Update Letta Code on ${computer}.`;
 }
+
+export function formatOutdatedNodeError(
+  computer: string,
+  version: string,
+): string {
+  return `${computer} is running Node.js ${version}. Upgrade to Node.js 22 or newer on ${computer} and restart the Letta listener.`;
+}

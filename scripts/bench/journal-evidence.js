@@ -3,16 +3,27 @@ import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 
 const hash = (bytes) => createHash("sha256").update(bytes).digest();
-export function stateNamespace(baseUrl) {
-  return hash(baseUrl).toString("hex").slice(0, 24);
+export function benchListenerScope(seed) {
+  return `server-${hash(`bench-${seed}`).toString("hex").slice(0, 16)}`;
 }
 
-export async function verifyStorage(root, baseUrl, journal) {
+export function stateNamespace(baseUrl, scope) {
+  return hash(scope ? `${baseUrl}\0${scope}` : baseUrl)
+    .toString("hex")
+    .slice(0, 24);
+}
+
+export function terminalNamespace(baseUrl, scope) {
+  const base = Buffer.from(baseUrl).toString("base64url");
+  return scope ? `${base}.${hash(scope).toString("hex").slice(0, 24)}` : base;
+}
+
+export async function verifyStorage(root, baseUrl, journal, scope) {
   const path = join(
     root,
     "config",
     "state",
-    stateNamespace(baseUrl),
+    stateNamespace(baseUrl, scope),
     "listener-format",
   );
   const raw = await readFile(path, "utf8").catch((error) => {
@@ -95,12 +106,12 @@ function* committed(bytes, { base = 0, id, end, lsn: sealedCut } = {}) {
     throw Error("Incomplete sealed journal evidence");
 }
 
-export async function journalEvidence(root, baseUrl, table) {
+export async function journalEvidence(root, baseUrl, table, scope) {
   const dir = join(
     root,
     "config",
     "state",
-    stateNamespace(baseUrl),
+    stateNamespace(baseUrl, scope),
     "listener-journal",
   );
   const manifest = () => readFile(join(dir, "manifest"));

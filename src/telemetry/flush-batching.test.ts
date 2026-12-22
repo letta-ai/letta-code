@@ -6,6 +6,7 @@ import { MAX_QUEUED_EVENTS } from "./event-queue";
 type TelemetryTestState = {
   events: unknown[];
   messageCount: number;
+  toolCallCount: number;
   currentAgentId: string | null;
   surface: TelemetrySurface;
   sessionEndTracked: boolean;
@@ -25,6 +26,7 @@ function deleteEnvVarCaseInsensitive(name: string): void {
 }
 
 describe("telemetry flush batching", () => {
+  const originalTelemetry = process.env.LETTA_CODE_TELEM;
   const originalFetch = globalThis.fetch;
   const originalGetSettingsWithSecureTokens =
     settingsManager.getSettingsWithSecureTokens;
@@ -34,12 +36,13 @@ describe("telemetry flush batching", () => {
     telemetry.cleanup();
     telemetryState.events = [];
     telemetryState.messageCount = 0;
+    telemetryState.toolCallCount = 0;
     telemetryState.currentAgentId = null;
     telemetryState.surface = "letta_code_tui";
     telemetryState.sessionEndTracked = false;
     telemetryState.inflightFlush = null;
     deleteEnvVarCaseInsensitive("LETTA_API_KEY");
-    deleteEnvVarCaseInsensitive("LETTA_TELEMETRY_DISABLED");
+    process.env.LETTA_CODE_TELEM = "1";
     deleteEnvVarCaseInsensitive("LETTA_BASE_URL");
     settingsManager.getSettings = mock(() => ({
       env: {},
@@ -50,11 +53,51 @@ describe("telemetry flush batching", () => {
   });
 
   afterEach(() => {
+    if (originalTelemetry === undefined) delete process.env.LETTA_CODE_TELEM;
+    else process.env.LETTA_CODE_TELEM = originalTelemetry;
     globalThis.fetch = originalFetch;
     settingsManager.getSettingsWithSecureTokens =
       originalGetSettingsWithSecureTokens;
     settingsManager.getSettings = originalGetSettings;
   });
+
+  for (const surface of [
+    "letta_code_headless",
+    "letta_code_cli_server",
+  ] as const) {
+    test(`${surface} queues only channel input during a session`, () => {
+      telemetry.setSurface(surface);
+      telemetry.trackSessionStart();
+      telemetry.trackUserInput("hello", "user", "model");
+      telemetry.trackUserInput(
+        '<channel-notification source="slack">hello</channel-notification>',
+        "user",
+        "model",
+      );
+      telemetry.trackSessionEnd();
+
+      expect(telemetryState.events).toMatchObject([
+        { type: "user_input", data: { channel: "slack", surface } },
+      ]);
+      expect(telemetry.getMessageCount()).toBe(2);
+    });
+  }
+
+  for (const surface of ["letta_code_tui", "letta_code_desktop"] as const) {
+    test(`${surface} reports tool calls in the session total`, () => {
+      telemetry.setSurface(surface);
+      telemetry.trackSessionStart();
+      telemetry.trackUserInput("hello", "user", "model");
+      telemetry.trackToolUsage("Read", true, 1);
+      telemetry.trackSessionEnd();
+
+      expect(telemetryState.events).toMatchObject([
+        { type: "session_start" },
+        { type: "user_input" },
+        { type: "session_end", data: { tool_call_count: 1 } },
+      ]);
+    });
+  }
 
   test("concurrent flush() callers share one in-flight POST", async () => {
     const deferred: { resolve: (value: Response) => void } = {
@@ -144,7 +187,7 @@ describe("telemetry flush batching", () => {
     telemetryState.events = Array.from(
       { length: MAX_QUEUED_EVENTS + overflow },
       (_, i) => ({
-        type: "tool_usage",
+        type: "user_input",
         timestamp: new Date().toISOString(),
         data: { seq: i },
       }),

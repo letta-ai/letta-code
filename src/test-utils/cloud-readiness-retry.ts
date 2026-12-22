@@ -3,6 +3,7 @@ export class CloudReadinessError extends Error {
     readonly status: number,
     readonly errorCode?: string,
     message?: string,
+    readonly headers?: Headers,
   ) {
     super(
       `Cloud request failed: HTTP ${status}: ${errorCode ?? ""} ${message ?? ""}`,

@@ -3,6 +3,11 @@ import { resolve } from "node:path";
 import { getAllowedMemoryPrefixes } from "./agent-memory-prefixes";
 
 import { isPathWithinRoots, normalizeMemoryPath } from "./memory-paths";
+import {
+  hasUnsafeSafeListCommandFlags,
+  hasUnsafeSedArgs,
+  hasUnsafeSortArgs,
+} from "./read-only-command-flags";
 import { isReadOnlyLettaCommand } from "./read-only-letta";
 import {
   extractDashCArgument,
@@ -982,6 +987,9 @@ function isSafeSegment(
   }
 
   if (ALWAYS_SAFE_COMMANDS.has(command)) {
+    if (hasUnsafeSafeListCommandFlags(command, tokens.slice(1))) {
+      return false;
+    }
     if (command === "cd") {
       if (options.allowExternalPaths) {
         return true;
@@ -1003,23 +1011,15 @@ function isSafeSegment(
     return true;
   }
 
-  if (command === "sed") {
-    const usesInPlace = tokens.some(
-      (token) =>
-        token === "-i" || token.startsWith("-i") || token === "--in-place",
+  if (command === "sed" || command === "sort") {
+    const args = tokens.slice(1);
+    if (command === "sed" ? hasUnsafeSedArgs(args) : hasUnsafeSortArgs(args)) {
+      return false;
+    }
+    return (
+      options.allowExternalPaths ||
+      !args.some((t) => hasDisallowedPathArg(t, options))
     );
-    if (usesInPlace) {
-      return false;
-    }
-
-    const hasExternalPath =
-      !options.allowExternalPaths &&
-      tokens.slice(1).some((t) => hasDisallowedPathArg(t, options));
-
-    if (hasExternalPath) {
-      return false;
-    }
-    return true;
   }
 
   if (command === "git") {
@@ -1079,9 +1079,6 @@ function isSafeSegment(
 
   if (command === "find") {
     return isSafeFindInvocation(tokens);
-  }
-  if (command === "sort") {
-    return !/\s-o\b/.test(segment);
   }
   return false;
 }
@@ -1772,7 +1769,7 @@ function isAllowedMemorySegment(
     return { nextCwd: cwd, safe: false };
   }
 
-  if (command === "sort" && /\s-o\b/.test(segment)) {
+  if (command === "sort" && hasUnsafeSortArgs(tokens.slice(1))) {
     return { nextCwd: cwd, safe: false };
   }
 

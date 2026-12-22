@@ -1,6 +1,11 @@
 import type { ApprovalContext } from "@/permissions/analyzer";
+import { TRUST_REQUIRES_APPROVAL } from "@/permissions/workspace-trust";
 import { normalizeCodeModeInput } from "@/tools/code-mode-input";
-import { checkToolPermission, getToolSchema } from "@/tools/manager";
+import {
+  checkToolPermission,
+  getExecutionContextById,
+  getToolSchema,
+} from "@/tools/manager";
 import type { PermissionModeState } from "@/tools/permission-mode-state";
 import { debugWarn } from "@/utils/debug";
 import { safeJsonParseOr } from "./safe-json-parse";
@@ -214,8 +219,13 @@ export async function classifyApprovals<TContext = ApprovalContext | null>(
       opts.toolContextId,
       approval.toolCallId,
     );
+    const workingDirectory =
+      opts.workingDirectory ??
+      (opts.toolContextId
+        ? getExecutionContextById(opts.toolContextId)?.workingDirectory
+        : undefined);
     const context = opts.getContext
-      ? await opts.getContext(toolName, parsedArgs, opts.workingDirectory)
+      ? await opts.getContext(toolName, parsedArgs, workingDirectory)
       : null;
     const decision = permission.decision;
 
@@ -227,7 +237,10 @@ export async function classifyApprovals<TContext = ApprovalContext | null>(
         permission,
         context,
         parsedArgs,
-        denyReason: denyReasonForAsk,
+        denyReason:
+          toolName === "TrustWorkspace"
+            ? TRUST_REQUIRES_APPROVAL
+            : denyReasonForAsk,
       });
       continue;
     }

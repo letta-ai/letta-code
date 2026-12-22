@@ -15,6 +15,7 @@ export type Approval = {
   name: string;
   input: Record<string, unknown>;
   context?: CanUseToolContext;
+  workspaceTrust?: string;
   resolve: (answer: CanUseToolResponse) => void;
 };
 

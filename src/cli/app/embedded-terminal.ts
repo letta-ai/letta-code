@@ -17,6 +17,7 @@ import {
 } from "@/websocket/listen-register";
 import { resolveListenerRegistrationOptions } from "@/websocket/listener/auth";
 import { getActiveRuntime } from "@/websocket/listener/runtime";
+import { adoptListenerStateScope } from "@/websocket/listener/state/listener-state-migration";
 import type { ListenerClientReplacement } from "@/websocket/listener/types";
 import { terminalSocket } from "./terminal-runtime-events";
 import { TerminalSession } from "./terminal-session";
@@ -30,6 +31,8 @@ export async function openEmbeddedTerminal(
 ) {
   const connectionName = `${hostname()} (Letta TUI)`;
   let runtime = getActiveRuntime();
+  const listenerInstanceId = deriveListenerInstanceId("listen", connectionName);
+  if (!runtime) await adoptListenerStateScope(listenerInstanceId);
   let ownsListener = false;
   const stopListener = () => {
     if (ownsListener && runtime && getActiveRuntime() === runtime)
@@ -50,10 +53,7 @@ export async function openEmbeddedTerminal(
         const registration = await registerWithCloud({
           ...options,
           registrationSource: "embedded-terminal",
-          listenerInstanceId: deriveListenerInstanceId(
-            "listen",
-            connectionName,
-          ),
+          listenerInstanceId,
         });
         signal.throwIfAborted();
         const starting = startListenerClient({
@@ -118,13 +118,14 @@ export async function openEmbeddedTerminal(
       activeStore?.receiveRuntimeEvent(event),
     ),
   });
+  const mode = permissionMode.getMode();
   const store = new TerminalSession(
     (canUseTool, target) =>
       client.resumeSession(
         target ?? (conversationId === "default" ? agentId : conversationId),
         {
           canUseTool,
-          permissionMode: permissionMode.getMode(),
+          permissionMode: mode === "unrestricted" ? "standard" : mode,
           cwd: process.cwd(),
         },
       ),
@@ -137,6 +138,8 @@ export async function openEmbeddedTerminal(
       stopListener();
       return buildLogoutSuccessMessage(Boolean(process.env.LETTA_API_KEY));
     },
+    undefined,
+    mode === "unrestricted" ? mode : undefined,
   );
   activeStore = store;
   return {

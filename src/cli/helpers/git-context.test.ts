@@ -1,12 +1,21 @@
 import { expect, spyOn, test } from "bun:test";
 import { execFileSync } from "node:child_process";
-import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
+import { existsSync } from "node:fs";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  rm,
+  utimes,
+  writeFile,
+} from "node:fs/promises";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { holdProcessDeadline } from "@/test-utils/process-deadline";
+import { createTempGitRepo } from "@/test-utils/temp-git-repo";
 import * as processRunner from "@/utils/bounded-process";
-import { gatherGitContextSnapshot } from "./git-context";
+import { gatherGitContextSnapshot, getGitContextAsync } from "./git-context";
 
 test("shared Git snapshots reap a stuck process tree while another checkout returns its context", async () => {
   const root = await mkdtemp(join(tmpdir(), "git-context-"));
@@ -72,3 +81,35 @@ test("shared Git snapshots reap a stuck process tree while another checkout retu
     await rm(root, { recursive: true, force: true });
   }
 }, 30_000);
+
+test("project snapshots read changes without running repository commands", async () => {
+  const { dir, git, cleanup } = createTempGitRepo();
+  try {
+    await writeFile(join(dir, "tracked"), "before\n");
+    git("add", "tracked");
+    git("commit", "-qm", "initial");
+    git("branch", "other");
+    await writeFile(join(dir, "tracked"), "after!\n");
+    await utimes(join(dir, "tracked"), 1, 1);
+    await writeFile(
+      join(dir, ".git", "info", "attributes"),
+      "tracked filter=custom\n",
+    );
+    git("config", "core.fsmonitor", "echo ran >.git/monitor-ran; :");
+    git("config", "filter.custom.clean", "echo ran >.git/filter-ran; cat");
+
+    const snapshot = await gatherGitContextSnapshot({ cwd: dir });
+    expect(snapshot.branch).toBe("main");
+    expect(snapshot.status).toContain("M tracked");
+    expect(snapshot.recentCommits).toContain("initial");
+    expect(snapshot.gitUser).toContain("Letta Test");
+    expect(await getGitContextAsync(dir)).toEqual({
+      branch: "main",
+      recent_branches: ["other"],
+    });
+    expect(existsSync(join(dir, ".git", "monitor-ran"))).toBe(false);
+    expect(existsSync(join(dir, ".git", "filter-ran"))).toBe(false);
+  } finally {
+    cleanup();
+  }
+});

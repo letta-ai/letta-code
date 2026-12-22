@@ -891,6 +891,15 @@ async function spawnSubagentInContext(
         billingTier,
         subagentType: type,
         backendMode,
+        serverInheritsParentModel:
+          parentAgent !== null &&
+          shouldRunSubagentEphemerally({
+            backendMode,
+            subagentType: type,
+            existingAgentId,
+            existingConversationId,
+            environment,
+          }),
       });
   let finalPrompt = prompt;
   if (

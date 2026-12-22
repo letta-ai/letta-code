@@ -7,6 +7,7 @@ export type SharedReminderMode =
 
 export type SharedReminderId =
   | "session-context"
+  | "workspace-trust"
   | "conversation-bootstrap"
   | "agent-info"
   | "variables-info"
@@ -28,6 +29,16 @@ export const SHARED_REMINDER_CATALOG: ReadonlyArray<SharedReminderDefinition> =
     {
       id: "session-context",
       description: "First-turn device/git/cwd context",
+      modes: [
+        "interactive",
+        "headless-one-shot",
+        "headless-bidirectional",
+        "listen",
+      ],
+    },
+    {
+      id: "workspace-trust",
+      description: "Skipped project hooks and permissions",
       modes: [
         "interactive",
         "headless-one-shot",

@@ -408,7 +408,7 @@ async function createSession(
     LETTA_AGENT_ID: options.parentAgentId,
     LETTA_SESSION_ID: resumeThreadId,
   });
-  if (getBlockedCommands().length) await prepareCodexPolicyHome(env);
+  if (getBlockedCommands().length) await prepareCodexPolicyHome(env, cwd);
   let session: CodexSession | undefined;
   const pendingNotifications: JsonRpcMessage[] = [];
   let client: CodexAppServerClient | undefined;

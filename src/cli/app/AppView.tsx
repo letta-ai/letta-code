@@ -90,6 +90,7 @@ export function AppView({
           toolName: approval.name,
           toolArgs: JSON.stringify(approval.input),
         }}
+        workspaceTrust={approval.workspaceTrust}
         sessionPreview={
           fileApproval
             ? (
@@ -262,7 +263,7 @@ export function AppView({
                 collapseInputWhenDisabled={!active}
               />
             </Box>
-            {state.help ? (
+            {approval ? null : state.help ? (
               <HelpDialog
                 sessionCommands={input.sessionCompletions.commands}
                 onClose={() => store.closeHelp()}

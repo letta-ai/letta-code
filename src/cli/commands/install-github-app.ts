@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { createMinimalAgent } from "@/backend/api/agents";
 import { buildAgentReference } from "@/cli/helpers/app-urls";
+import { gitMetadataProbe } from "@/utils/git-probe";
 
 const DEFAULT_WORKFLOW_PATH = ".github/workflows/letta.yml";
 const ALTERNATE_WORKFLOW_PATH = ".github/workflows/letta-code.yml";
@@ -20,10 +21,12 @@ function runCommand(
   args: string[],
   cwd?: string,
   input?: string,
+  env?: NodeJS.ProcessEnv,
 ): string {
   try {
     return execFileSync(command, args, {
       cwd,
+      env,
       encoding: "utf8",
       stdio: [input ? "pipe" : "ignore", "pipe", "pipe"],
       ...(input ? { input } : {}),
@@ -129,15 +132,20 @@ export function parseScopesFromGhAuthStatus(rawStatus: string): string[] {
     .filter((scope) => scope.length > 0);
 }
 
+function probeGit(args: string[], cwd: string): string {
+  const probe = gitMetadataProbe(args);
+  return runCommand("git", probe.args, cwd, undefined, probe.env);
+}
+
 function getCurrentRepoSlug(cwd: string): string | null {
   try {
-    runCommand("git", ["rev-parse", "--git-dir"], cwd);
+    probeGit(["rev-parse", "--git-dir"], cwd);
   } catch {
     return null;
   }
 
   try {
-    const remote = runCommand("git", ["remote", "get-url", "origin"], cwd);
+    const remote = probeGit(["remote", "get-url", "origin"], cwd);
     return parseGitHubRepoFromRemote(remote);
   } catch {
     return null;
@@ -377,7 +385,7 @@ function writeWorkflow(
 
 function getDefaultBaseBranch(repoDir: string): string {
   try {
-    const headRef = runGit(
+    const headRef = probeGit(
       ["symbolic-ref", "refs/remotes/origin/HEAD"],
       repoDir,
     );

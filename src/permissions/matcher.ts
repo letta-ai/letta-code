@@ -2,11 +2,13 @@ import { resolve, win32 } from "node:path";
 import { minimatch } from "minimatch";
 import { subagentToolName } from "@/utils/subagent-tool-names";
 import { canonicalToolName } from "./canonical";
+import { splitShellSegments } from "./shell-analysis";
 import {
   extractPrimaryShellCommand,
   extractShellDenyCandidates,
   normalizeBashRulePayload,
   unwrapShellLauncherCommand,
+  unwrapShellLauncherSegment,
 } from "./shell-command-normalization";
 
 export interface MatcherOptions {
@@ -180,6 +182,58 @@ export function matchesFilePattern(
     minimatch(relativeFilePath, globPattern) ||
     minimatch(absoluteFilePath, globPattern)
   );
+}
+
+function shellAllowSegments(command: string, depth = 0): string[] | null {
+  if (depth > 5) return null;
+  const segments = splitShellSegments(command);
+  if (!segments?.length) return null;
+  const commands: string[] = [];
+  for (const segment of segments) {
+    const inner = unwrapShellLauncherSegment(segment);
+    if (inner === segment) {
+      commands.push(segment);
+    } else {
+      const nested = shellAllowSegments(inner, depth + 1);
+      if (!nested) return null;
+      commands.push(...nested);
+    }
+  }
+  return commands;
+}
+
+export function isWholeShellGrant(
+  pattern: string,
+  toolName: string,
+  options?: MatcherOptions,
+): boolean {
+  if (pattern === "*") return true;
+  const match = /^([^(]+)(?:\(\s*(?::\*)?\s*\))?$/.exec(pattern);
+  return (
+    !!match?.[1] &&
+    toolForMatch(match[1].trim(), options) === toolForMatch(toolName, options)
+  );
+}
+
+export function matchBashAllowRules<T>(
+  query: string,
+  match: (candidate?: string) => T | undefined,
+  safeCd: (segment: string) => boolean,
+): T | undefined {
+  const wholeShell = match();
+  if (wholeShell) return wholeShell;
+  const command = /^Bash\(([\s\S]*)\)$/.exec(query)?.[1];
+  if (!command) return undefined;
+  const segments = shellAllowSegments(command);
+  if (!segments) return undefined;
+  let grant: T | undefined;
+  for (const segment of segments) {
+    if (segments.length > 1 && /^cd\s/.test(segment) && safeCd(segment))
+      continue;
+    grant = match(`Bash(${segment})`);
+    if (!grant) return undefined;
+  }
+  return grant;
 }
 
 export function matchesBashPattern(

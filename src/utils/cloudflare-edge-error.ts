@@ -107,6 +107,15 @@ export function isCloudflareJsonErrorRetryable(
   );
 }
 
+export function isCloudflareRateLimitError(error: unknown): boolean {
+  const json = findCloudflareJsonError(error);
+  if (!json) return false;
+  return (
+    json.error_category === "rate_limit" ||
+    /^(429|1015)$/.test(json.error_code ?? json.status ?? "")
+  );
+}
+
 export function getCloudflareEdgeRetryability(
   error: unknown,
 ): boolean | undefined {

@@ -183,3 +183,30 @@ test(
   },
   TEST_TIMEOUT_MS,
 );
+
+test(
+  "add_permission adds the exact local settings ignore rule only once",
+  async () => {
+    const cwd = makeTempDir("self-config-add-permission-ignore-");
+    const gitignore = join(cwd, ".gitignore");
+    const pattern = ".letta/settings.local.json";
+    const original = `# café: ${pattern}\n${pattern}.bak`;
+    writeFileSync(gitignore, original, "utf8");
+
+    for (const rule of ["Read(src/**)", "Read(docs/**)"]) {
+      const result = await runAddPermission(
+        ["--rule", rule, "--type", "allow", "--scope", "local", "--cwd", cwd],
+        { LC_ALL: "C", PYTHONCOERCECLOCALE: "0", PYTHONUTF8: "0" },
+      );
+
+      expect(result.stderr).toBe("");
+      expect(result.exitCode).toBe(0);
+      expect(readFileSync(gitignore, "utf8").split(/\r?\n/)).toEqual([
+        ...original.split("\n"),
+        pattern,
+        "",
+      ]);
+    }
+  },
+  TEST_TIMEOUT_MS,
+);

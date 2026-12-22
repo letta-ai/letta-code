@@ -1,8 +1,12 @@
-import { beforeEach, describe, expect, mock, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, mock, test } from "bun:test";
+import Letta from "@letta-ai/letta-client";
+import { APIConnectionTimeoutError } from "@letta-ai/letta-client/core/error";
 import type { APIClient } from "@/backend";
 
 const retrieveAgentMock = mock(
-  async (_agentId: string, _options?: unknown) => ({ id: "agent-1" }),
+  async (..._args: Parameters<APIClient["agents"]["retrieve"]>) => ({
+    id: "agent-1",
+  }),
 );
 const getMock = mock(async (_path: string, _options?: unknown) => [
   { key: "API_KEY", value: "secret-value" },
@@ -124,7 +128,16 @@ const getClientMock = mock(async () => ({
 import { APIBackend, configureBackendMode } from "@/backend";
 
 describe("APIBackend", () => {
+  const previousTimeout = process.env.LETTA_METADATA_TIMEOUT_MS;
+
+  afterEach(() => {
+    if (previousTimeout === undefined)
+      delete process.env.LETTA_METADATA_TIMEOUT_MS;
+    else process.env.LETTA_METADATA_TIMEOUT_MS = previousTimeout;
+  });
+
   beforeEach(() => {
+    delete process.env.LETTA_METADATA_TIMEOUT_MS;
     configureBackendMode("api");
     getClientMock.mockClear();
     createAgentMock.mockClear();
@@ -201,38 +214,79 @@ describe("APIBackend", () => {
       backend.retrieveAgent("agent-2"),
     ]);
 
-    expect(retrieveAgentMock).toHaveBeenCalledTimes(4);
-    expect(retrieveAgentMock).toHaveBeenNthCalledWith(1, "agent-1", undefined);
-    expect(retrieveAgentMock).toHaveBeenNthCalledWith(2, "agent-1", {
-      include: ["agent.tags"],
-    });
-    expect(retrieveAgentMock).toHaveBeenNthCalledWith(3, "agent-1", {
-      include: ["agent.tags"],
-    });
-    expect(retrieveAgentMock).toHaveBeenNthCalledWith(4, "agent-2", undefined);
+    const defaults = { timeout: 10_000, maxRetries: 1 };
+    expect(retrieveAgentMock.mock.calls).toEqual([
+      ["agent-1", undefined, defaults],
+      ["agent-1", { include: ["agent.tags"] }, defaults],
+      ["agent-1", { include: ["agent.tags"] }, defaults],
+      ["agent-2", undefined, defaults],
+    ]);
   });
 
-  test("removes failed agent retrievals from the in-flight set", async () => {
-    retrieveAgentMock
-      .mockRejectedValueOnce(new Error("network cooked"))
-      .mockResolvedValueOnce({ id: "agent-1" });
-    const backend = new APIBackend({
-      getClient: getClientMock as unknown as () => Promise<APIClient>,
-      forkConversation: forkConversationMock,
+  test("releases shared agent reads after both attempts time out", async () => {
+    process.env.LETTA_METADATA_TIMEOUT_MS = "20";
+    let attempts = 0;
+    const client = new Letta({
+      apiKey: "test-key",
+      baseURL: "https://example.test",
+      fetch: (_url, init) => {
+        if (++attempts > 2)
+          return Promise.resolve(Response.json({ id: "agent-1" }));
+        return new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener("abort", () =>
+            reject(new DOMException("aborted", "AbortError")),
+          );
+        });
+      },
     });
-
-    const first = backend.retrieveAgent("agent-1");
-    const second = backend.retrieveAgent("agent-1");
-    await expect(Promise.allSettled([first, second])).resolves.toEqual([
-      { status: "rejected", reason: expect.any(Error) },
-      { status: "rejected", reason: expect.any(Error) },
+    const backend = new APIBackend({ getClient: async () => client });
+    const results = await Promise.allSettled([
+      backend.retrieveAgent("agent-1"),
+      backend.retrieveAgent("agent-1"),
     ]);
-
+    expect(results).toEqual([
+      { status: "rejected", reason: expect.any(APIConnectionTimeoutError) },
+      { status: "rejected", reason: expect.any(APIConnectionTimeoutError) },
+    ]);
+    expect(attempts).toBe(2);
     await expect(backend.retrieveAgent("agent-1")).resolves.toMatchObject({
       id: "agent-1",
     });
-    expect(retrieveAgentMock).toHaveBeenCalledTimes(2);
+    expect(attempts).toBe(3);
   });
+
+  test.each([
+    [2_000, "2"],
+    [60_000, "10"],
+  ] as const)(
+    "caps a %i ms metadata timeout and keeps retries disabled",
+    async (timeout, expectedSeconds) => {
+      const timeouts: Array<string | null> = [];
+      const client = new Letta({
+        apiKey: "test-key",
+        baseURL: "https://example.test",
+        fetch: async (_url, init) => {
+          timeouts.push(new Headers(init?.headers).get("X-Stainless-Timeout"));
+          return Response.json({}, { status: 503 });
+        },
+      });
+      const backend = new APIBackend({ getClient: async () => client });
+      const options = { timeout, maxRetries: 0 };
+      await expect(
+        backend.retrieveAgent("agent-1", { include: ["agent.tags"] }, options),
+      ).rejects.toMatchObject({ status: 503 });
+      await expect(
+        backend.retrieveConversation("conv-1", options),
+      ).rejects.toMatchObject({ status: 503 });
+      await expect(
+        backend.updateConversation("conv-1", { summary: "New" }, options),
+      ).rejects.toMatchObject({ status: 503 });
+      await expect(
+        backend.retrieveMessage("msg-1", options),
+      ).rejects.toMatchObject({ status: 503 });
+      expect(timeouts).toEqual(Array(4).fill(expectedSeconds));
+    },
+  );
 
   test("rejects exact cancellation for agent_id:null without an API round-trip", async () => {
     const backend = new APIBackend({

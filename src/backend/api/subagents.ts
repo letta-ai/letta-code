@@ -46,6 +46,7 @@ export interface SubagentSpawn extends SubagentLinks {
 interface SubagentRecord extends SubagentUpdate {
   status: PersistedSubagentStatus;
   run_id?: string | null;
+  url?: string | null;
   subagent_id: string;
   description: string;
   harness: string;

@@ -1,6 +1,12 @@
 import { expect, test } from "bun:test";
 import { runWithRuntimeContext } from "@/runtime-context";
-import { resolveNotificationScope } from "./task-notifications";
+import {
+  formatMultimodalTaskNotification,
+  formatTaskNotification,
+  resolveNotificationScope,
+  subagentResultReminder,
+  taskNotificationMessage,
+} from "./task-notifications";
 
 test("notification scope preserves explicit ambient-actor suppression", () => {
   runWithRuntimeContext(
@@ -116,4 +122,133 @@ test("scope switches never replay a failure and never drop a landed correction",
   expect(
     selectStopFailedNotifications([landedRow], seen, scopeA).stops,
   ).toEqual([]);
+});
+
+const task = { taskId: "a", status: "completed", summary: "done" } as const;
+
+function withReminder(template: string, run: () => void) {
+  const previous = process.env.LETTA_SUBAGENT_RESULT_REMINDER;
+  const previousTemplate = process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE;
+  try {
+    delete process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE;
+    process.env.LETTA_SUBAGENT_RESULT_REMINDER = template;
+    run();
+  } finally {
+    if (previousTemplate === undefined)
+      delete process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE;
+    else process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE = previousTemplate;
+    if (previous === undefined)
+      delete process.env.LETTA_SUBAGENT_RESULT_REMINDER;
+    else process.env.LETTA_SUBAGENT_RESULT_REMINDER = previous;
+  }
+}
+
+test("a nonempty reminder template takes precedence over the fallback", () => {
+  withReminder("fallback {{result_chars}}", () => {
+    expect(subagentResultReminder(4321)).toContain("fallback 4321");
+    process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE =
+      "preferred {{result_chars_formatted}}";
+    expect(subagentResultReminder(4321)).toBe(
+      "\n\n<system-reminder>\npreferred 4,321\n</system-reminder>",
+    );
+    process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE = "";
+    expect(subagentResultReminder(4321)).toContain("fallback 4321");
+  });
+});
+
+test("queued reminders use the original string length before XML escaping", () => {
+  const result = `<&>😀${"a".repeat(6209)}`;
+  const text = formatTaskNotification({ ...task, result });
+  expect(text).toContain("<usage>result_chars: 6214</usage>");
+  withReminder("{{result_chars}} ({{ result_chars_formatted }})", () => {
+    expect(taskNotificationMessage(text).content).toEqual([
+      { type: "text", text },
+      {
+        type: "text",
+        text: "<system-reminder>\n6214 (6,214)\n</system-reminder>",
+      },
+    ]);
+  });
+});
+
+test("empty and multimodal notifications preserve existing usage", () => {
+  expect(formatTaskNotification({ ...task, result: "" })).not.toContain(
+    "<usage>",
+  );
+  const usage = { totalTokens: 3 };
+  const parts = formatMultimodalTaskNotification({ ...task, usage }, []);
+  expect(parts.at(-1)).toMatchObject({
+    text: expect.stringContaining("<usage>total_tokens: 3</usage>"),
+  });
+  const text = formatTaskNotification({ ...task, result: "", usage });
+  expect(text).toContain("<usage>total_tokens: 3</usage>");
+  withReminder("{% if result_chars > 0 %}{{result_chars}}{% endif %}", () => {
+    expect(taskNotificationMessage(text).content).toHaveLength(1);
+    expect(subagentResultReminder()).toBe("");
+  });
+});
+
+test("inline blocks preserve punctuation and evaluate comparisons at equality", () => {
+  const text = formatTaskNotification({
+    ...task,
+    result: "abc",
+    usage: { toolUses: 1 },
+  });
+  withReminder(
+    "task{% if result_chars >= 3 %} ({{result_chars}}){% endif %}, " +
+      "{% if result_chars > 3 %}more{% endif %}{% if result_chars < 3 %}less{% endif %}" +
+      "{% if result_chars == 3 %}equal{% endif %}{% if result_chars != 3 %} (different){% endif %}" +
+      "{% if result_chars <= 3 %}.{% endif %}",
+    () => {
+      expect(taskNotificationMessage(text).content?.[1]).toMatchObject({
+        text: "<system-reminder>\ntask (3), equal.\n</system-reminder>",
+      });
+      expect(subagentResultReminder(4)).toContain("task (4), more (different)");
+      expect(subagentResultReminder(2)).toContain("task, less (different).");
+    },
+  );
+});
+
+test("standalone blocks remove control lines and preserve unrelated blank lines", () => {
+  for (const eol of ["\n", "\r\n"]) {
+    const template = [
+      "A",
+      "  {% if result_chars > 1 %}",
+      "B",
+      "C",
+      "  {% endif %}",
+      "{% if result_chars < 2 %}D{% endif %}",
+      "E",
+      "",
+      "F",
+    ].join(eol);
+    withReminder(template, () => {
+      expect(subagentResultReminder(2)).toContain(
+        ["A", "B", "C", "E", "", "F"].join(eol),
+      );
+      expect(subagentResultReminder(1)).toContain(
+        ["A", "D", "E", "", "F"].join(eol),
+      );
+    });
+  }
+});
+
+test("plain text and unsupported expressions pass through verbatim", () => {
+  for (const template of [
+    "  A\n\nB ",
+    "{{other}} {% if result_chars > -1 %}x{% endif %}",
+  ]) {
+    withReminder(template, () => {
+      expect(subagentResultReminder(3)).toBe(
+        `\n\n<system-reminder>\n${template}\n</system-reminder>`,
+      );
+    });
+  }
+});
+
+test("a trailing newline inside a block separates the following text only when included", () => {
+  withReminder("A\n{% if result_chars > 0 %}B\n{% endif %}C", () => {
+    expect(subagentResultReminder(1)).toContain("A\nB\nC");
+    expect(subagentResultReminder(0)).toContain("A\nC");
+  });
 });

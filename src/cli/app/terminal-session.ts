@@ -17,7 +17,10 @@ import {
   prepareAskUserQuestionNotif,
 } from "@/ask-user-question";
 import { INTERRUPT_MESSAGE } from "@/cli/app/constants";
-import { splitParallelToolMessages } from "@/cli/app/history-tool-messages";
+import {
+  sessionHistory,
+  splitParallelToolMessages,
+} from "@/cli/app/history-tool-messages";
 import { sessionConversations } from "@/cli/app/session-conversations";
 import { SessionModelCatalog } from "@/cli/app/session-model-catalog";
 import {
@@ -37,6 +40,7 @@ import {
   streamBytes,
   TerminalRowLifecycle,
 } from "@/cli/app/terminal-row-lifecycle";
+import { isTerminalEvent } from "@/cli/app/terminal-runtime-events";
 import type { Approval, Skill, Snapshot } from "@/cli/app/terminal-snapshot";
 import { createSubagentGroupItem } from "@/cli/helpers/subagent-aggregation";
 import type { PermissionMode } from "@/permissions/mode";
@@ -87,6 +91,7 @@ export class TerminalSession {
     >,
     private readonly logout?: () => Promise<string>,
     private readonly catalog?: LettaCodeModelEntry[],
+    private readonly initialMode?: PermissionMode,
   ) {}
 
   get modelDisplayName() {
@@ -161,36 +166,6 @@ export class TerminalSession {
     this.project(rows, true);
   }
 
-  private async history(session: LettaCodeSession, before?: string) {
-    if (session.conversationId !== "default")
-      return session.listMessages({
-        ...(before && { before }),
-        limit: 50,
-        order: "desc",
-      });
-    const page = await session.sendCommand<{
-      type: "conversation_messages_list_response";
-      success: boolean;
-      error?: string;
-      messages: ListMessagesResult["messages"];
-    }>(
-      {
-        type: "conversation_messages_list",
-        conversation_id: "default",
-        query: {
-          agent_id: session.agentId,
-          ...(before && { before }),
-          limit: 50,
-          order: "desc",
-        },
-      },
-      { responseType: "conversation_messages_list_response" },
-    );
-    if (!page.success)
-      throw new Error(page.error ?? "Could not read conversation history");
-    return page;
-  }
-
   async connect() {
     this.close();
     this.update({
@@ -206,12 +181,24 @@ export class TerminalSession {
         new Promise((resolve) => {
           if (session !== this.session)
             return resolve({ behavior: "deny", message: "Disconnected" });
-          if (context?.toolCallId)
+          let workspaceTrust: string | undefined;
+          if (name === "TrustWorkspace") {
+            if (
+              typeof input.description !== "string" ||
+              !input.description.trim()
+            )
+              return resolve({
+                behavior: "deny",
+                message: "Missing workspace trust preview",
+              });
+            workspaceTrust = input.description;
+          }
+          if (context?.toolCallId && !workspaceTrust)
             this.approvedArguments.set(context.toolCallId, input);
           this.update({
             approvals: [
               ...this.state.approvals,
-              { name, input, context, resolve },
+              { name, input, context, workspaceTrust, resolve },
             ],
           });
         }),
@@ -221,6 +208,10 @@ export class TerminalSession {
     try {
       const ready = await session.ready();
       if (this.session !== session) return;
+      if (this.initialMode) {
+        await session.changeDeviceState({ permissionMode: this.initialMode });
+        if (this.session !== session) return;
+      }
       this.modelCatalog = new SessionModelCatalog(
         session,
         () => (this.session === session ? this.state : undefined),
@@ -243,7 +234,7 @@ export class TerminalSession {
         .catch((error) => {
           if (session === this.session) this.fail(error);
         });
-      const page = await this.history(session);
+      const page = await sessionHistory(session);
       if (this.session !== session) return;
       this.rebase(page);
       this.update({
@@ -279,7 +270,7 @@ export class TerminalSession {
               turnBytes: 0,
             });
             try {
-              const page = await this.history(session);
+              const page = await sessionHistory(session);
               if (session !== this.session) return;
               this.rebase(page);
             } catch (error) {
@@ -547,15 +538,13 @@ export class TerminalSession {
     )
       return;
     const type = event.type;
-    if (
-      type !== "update_subagent_state" &&
-      type !== "turn_finished" &&
-      type !== "update_queue" &&
-      type !== "memory_sync_warning"
-    )
-      return;
+    if (!isTerminalEvent(type)) return;
     if (event.event_seq <= (this.eventSeq.get(type) ?? -1)) return;
     this.eventSeq.set(type, event.event_seq);
+    if (type === "refusal_retry") {
+      this.rowLifecycle.discardAttempt(event.delta, this.state.rows);
+      this.project(this.transcript.rows());
+    }
     if (type === "memory_sync_warning" && typeof event.message === "string")
       this.notice(event.message);
     if (type === "update_queue" && Array.isArray(event.queue))
@@ -787,7 +776,7 @@ export class TerminalSession {
       }
       if (text === "/history") {
         const oldest = this.historyMessages.values().next().value?.id;
-        const page = await this.history(session, oldest);
+        const page = await sessionHistory(session, oldest);
         if (session !== this.session) return;
         this.rebase(page, true);
         this.update({

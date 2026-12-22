@@ -341,6 +341,29 @@ test("turn and subagent frames from another runtime or an older snapshot cannot 
     warning.message,
   ]);
 
+  const discard = {
+    type: "refusal_retry",
+    runtime: event.runtime,
+    event_seq: 19,
+    delta: {
+      message_type: "event_message",
+      event_type: "refusal_retry",
+      event_data: { discard_attempt: true, message_ids: ["refused"] },
+    },
+  };
+  const replacement = new Promise<void>((resolve) => {
+    const unsubscribe = store.subscribe(() => {
+      if (store.snapshot().rows.at(-1)?.uuid !== "replacement") return;
+      unsubscribe();
+      resolve();
+    });
+  });
+  transport.push({ type: "assistant", uuid: "refused", content: "Attempt" });
+  store.receiveRuntimeEvent(discard);
+  transport.push({ type: "assistant", uuid: "replacement", content: "Retry" });
+  await replacement;
+  expect(store.snapshot().rows.map((row) => row.uuid)).toEqual(["replacement"]);
+
   const complete = {
     ...event,
     subagents: event.subagents.map((agent) => ({

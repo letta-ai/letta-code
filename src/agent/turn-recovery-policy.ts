@@ -6,6 +6,7 @@ import type { StopReasonType } from "@/types/protocol_v2";
 import {
   findCloudflareJsonError,
   getCloudflareEdgeRetryability,
+  isCloudflareRateLimitError,
 } from "@/utils/cloudflare-edge-error";
 
 const INVALID_TOOL_CALL_IDS_FRAGMENT = "invalid tool call ids";
@@ -92,9 +93,13 @@ const NON_RETRYABLE_429_REASONS = [
 const NON_RETRYABLE_QUOTA_DETAIL_PATTERNS = [
   "hosted model usage limit",
   "out of credits",
+  "insufficient_quota",
+  "insufficient_credits",
+  "insufficient credits",
   "usage_limit_reached",
 ];
-const NON_RETRYABLE_4XX_PATTERN = /Error code:\s*4(0[0-8]|1\d|2\d|3\d|4\d|51)/i;
+const NON_RETRYABLE_4XX_PATTERN =
+  /Error code:\s*4(0[0-8]|1\d|2[0-8]|3\d|4\d|51)/i;
 const RETRYABLE_429_PATTERN = /Error code:\s*429|rate limit|too many requests/i;
 const DEFAULT_TRANSIENT_RETRY_BASE_DELAY_MS = 1000;
 const CLOUDFLARE_EDGE_RETRY_BASE_DELAY_MS = 5000;
@@ -157,9 +162,30 @@ export function isEmptyResponseError(detail: unknown): boolean {
 export function isProviderStreamTimeoutDetail(detail: unknown): boolean {
   return (
     typeof detail === "string" &&
-    /\bstream sent no output within|\bstream(?:ing)? (?:timed out|timeout)\b/i.test(
+    /\bstream sent no output within|\bstream sent no events for\b|\bstream(?:ing)? (?:timed out|timeout)\b/i.test(
       detail,
     )
+  );
+}
+
+export function isProviderTimeoutDetail(detail: unknown): boolean {
+  return (
+    isProviderStreamTimeoutDetail(detail) ||
+    (typeof detail === "string" && /\bmodel request timed out\b/i.test(detail))
+  );
+}
+
+export function isProviderTimeoutError(
+  errorInfo:
+    | { error_type?: unknown; detail?: unknown; message?: unknown }
+    | null
+    | undefined,
+): boolean {
+  if (!errorInfo) return false;
+  return (
+    errorInfo.error_type === "llm_timeout" ||
+    isProviderTimeoutDetail(errorInfo.detail) ||
+    isProviderTimeoutDetail(errorInfo.message)
   );
 }
 
@@ -298,11 +324,19 @@ export function getRetryDelayMs(opts: {
   const { category, attempt, detail, retryAfterMs = null } = opts;
 
   if (category === "transient_provider") {
+    const cloudflareEdgeRetry =
+      getCloudflareEdgeRetryability(detail) === true &&
+      !isCloudflareRateLimitError(detail) &&
+      !(typeof detail === "string" && RETRYABLE_429_PATTERN.test(detail));
+    if (cloudflareEdgeRetry) {
+      const backoffMs =
+        CLOUDFLARE_EDGE_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1);
+      return retryAfterMs === null
+        ? backoffMs
+        : Math.min(retryAfterMs, backoffMs);
+    }
     if (retryAfterMs !== null) return retryAfterMs;
-    const baseDelayMs = getCloudflareEdgeRetryability(detail)
-      ? CLOUDFLARE_EDGE_RETRY_BASE_DELAY_MS
-      : DEFAULT_TRANSIENT_RETRY_BASE_DELAY_MS;
-    return baseDelayMs * 2 ** (attempt - 1);
+    return DEFAULT_TRANSIENT_RETRY_BASE_DELAY_MS * 2 ** (attempt - 1);
   }
 
   if (category === "conversation_busy") {

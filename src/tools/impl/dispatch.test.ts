@@ -84,10 +84,20 @@ test("rejects cross-tool arguments at execution even with the legacy flag set", 
       content: expect.stringContaining("the limit is 100"),
     });
     expect(
-      await agent({ ...assignment, task: "x".repeat(1_501) }),
+      await agent({ ...assignment, task: "x".repeat(5_001) }),
     ).toMatchObject({
       status: "error",
-      content: expect.stringContaining("the limit is 1500"),
+      content: expect.stringContaining("the limit is 5000"),
+    });
+    expect(
+      await handoff({
+        ...assignment,
+        harness: "codex",
+        task: "x".repeat(5_001),
+      }),
+    ).toMatchObject({
+      status: "error",
+      content: expect.stringContaining("rewrite the task in under 1,000"),
     });
     expect(await agent({ ...assignment, fork_context: false })).toMatchObject({
       status: "error",

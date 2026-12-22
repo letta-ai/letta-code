@@ -66,7 +66,7 @@ def load_settings(path: Path) -> dict[str, Any]:
     if not path.exists():
         return {}
     try:
-        with open(path) as f:
+        with open(path, encoding="utf-8") as f:
             parsed = json.load(f)
             return parsed if isinstance(parsed, dict) else {}
     except (json.JSONDecodeError, OSError):

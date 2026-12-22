@@ -1,6 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { actingUserRequestOptions } from "@/agent/acting-user";
+import { isSandboxExpiredResponse } from "@/backend/api/environments";
 import { getLettaCodeHeaders } from "@/backend/api/http-headers";
 import {
   type ApiRequestConfig,
@@ -76,22 +77,43 @@ async function request(
   return send();
 }
 
+export class ConversationSandboxUnavailableError extends Error {
+  constructor() {
+    super(
+      "The conversation sandbox has expired or does not exist; nothing was downloaded",
+    );
+  }
+}
+
 export async function ensureConversationSandbox(
   agentId: string,
   conversationId: string,
+  options: { resumeOnly?: boolean } = {},
   deps: SandboxFilesApiDeps = defaultDeps,
 ): Promise<ConversationSandbox> {
-  const response = await request(
-    `/v1/agents/${encodeURIComponent(agentId)}/sandboxes`,
-    {
-      method: "POST",
-      body: JSON.stringify(
-        conversationId === "default" ? {} : { conversationId },
-      ),
-    },
-    deps,
-  );
-  return (await response.json()) as ConversationSandbox;
+  const { resumeOnly = false } = options;
+  let sandbox: ConversationSandbox;
+  try {
+    const response = await request(
+      `/v1/agents/${encodeURIComponent(agentId)}/sandboxes`,
+      {
+        method: "POST",
+        body: JSON.stringify({
+          ...(conversationId !== "default" && { conversationId }),
+          ...(resumeOnly && { resumeOnly: true }),
+        }),
+      },
+      deps,
+    );
+    sandbox = (await response.json()) as ConversationSandbox;
+  } catch (error) {
+    if (resumeOnly && isSandboxExpiredResponse(error))
+      throw new ConversationSandboxUnavailableError();
+    throw error;
+  }
+  if (resumeOnly && sandbox.resumed === false)
+    throw new ConversationSandboxUnavailableError();
+  return sandbox;
 }
 
 export async function uploadFileToSandbox(

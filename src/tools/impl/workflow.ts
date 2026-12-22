@@ -2,7 +2,9 @@ import { readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { getConversationId } from "@/agent/context";
 import { resolveModel } from "@/agent/model-catalog";
+import { ensureModelCatalogLoaded } from "@/agent/remote-model-catalog";
 import { getPrimaryAgentModelHandle } from "@/agent/subagents/subagent-model";
+import { INHERIT_PARENT_MODEL } from "@/backend/api/ephemeral-conversations";
 import { resolveBackendMode } from "@/backend/backend-mode";
 import { permissionMode } from "@/permissions/mode";
 import {
@@ -14,6 +16,10 @@ import {
   resolveScriptParentAgentId,
 } from "@/tools/script-tool-scope";
 import { retainToolContext } from "@/tools/tool-context-retention";
+import {
+  startWorkflowCacheWarmer,
+  type WorkflowCacheWarmerOptions,
+} from "@/tools/workflow/cache-warmer";
 import {
   finishWorkflowExecution,
   getWorkflowExecution,
@@ -122,7 +128,9 @@ export async function createSdkSpawnerHandle(
     conversationId: args.parentScope?.conversationId ?? getConversationId(),
   });
   const orchestratorModel = () => Promise.resolve(parent.handle);
+  const backendMode = resolveBackendMode();
   let model: string | null;
+  await ensureModelCatalogLoaded();
   if (args.model) {
     model = resolveModel(args.model);
     if (!model) {
@@ -132,6 +140,9 @@ export async function createSdkSpawnerHandle(
     }
   } else {
     model = await orchestratorModel();
+    if (!model && parent.agent && backendMode === "api") {
+      model = INHERIT_PARENT_MODEL;
+    }
     if (!model) {
       throw new Error(
         "Could not resolve the invoking conversation's model; pass `model` explicitly.",
@@ -144,7 +155,6 @@ export async function createSdkSpawnerHandle(
     resolveModel,
   );
   if (args.model) assertWorkflowModelAllowed(model, allowedModels, args.model);
-  const backendMode = resolveBackendMode();
   const { contextWindowLimit, maxOutputTokens } = parent.modelLimits ?? {};
   const parentModelSettings =
     maxOutputTokens === undefined
@@ -201,6 +211,7 @@ export async function createSdkSpawnerHandle(
   const toolScope = await createScriptToolScope(
     parentAgentId,
     args.wait ? args.signal : backgroundStopController?.signal,
+    { parentScope: args.parentScope },
   );
   return {
     spawner,
@@ -322,6 +333,7 @@ function formatCompletionResult(
 
 export async function workflow(
   requestedArgs: WorkflowArgs,
+  cacheWarmer?: WorkflowCacheWarmerOptions,
 ): Promise<WorkflowResult> {
   if (requestedArgs.wait === false && !isQueueBridgeConnected()) {
     return {
@@ -458,9 +470,17 @@ export async function workflow(
     scriptArgs,
   );
 
-  if (args.wait) {
+  const runScript = async (
+    signal: AbortSignal | undefined,
+    onProgress?: (event: WorkflowProgressEvent) => void,
+  ) => {
+    const stopWarming = startWorkflowCacheWarmer(
+      args.parentScope?.conversationId ?? getConversationId(),
+      signal,
+      cacheWarmer,
+    );
     try {
-      const run = await executeWorkflow(handle.spawner, {
+      return await executeWorkflow(handle.spawner, {
         script,
         args: scriptArgs,
         maxConcurrent: args.maxConcurrent ?? DEFAULT_MAX_CONCURRENT,
@@ -468,9 +488,18 @@ export async function workflow(
           ? { maxCostUsd: args.maxCostUsd }
           : {}),
         journalPath,
-        ...(args.signal ? { signal: args.signal } : {}),
+        signal,
+        onProgress,
         ...toolOptions(handle),
       });
+    } finally {
+      stopWarming();
+    }
+  };
+
+  if (args.wait) {
+    try {
+      const run = await runScript(args.signal);
       return {
         toolReturn: truncateResult(formatCompletionResult(run, executionDir)),
         status: "success",
@@ -590,27 +619,18 @@ export async function workflow(
     });
   };
 
-  void executeWorkflow(handle.spawner, {
-    script,
-    args: scriptArgs,
-    maxConcurrent: args.maxConcurrent ?? DEFAULT_MAX_CONCURRENT,
-    ...(args.maxCostUsd !== undefined ? { maxCostUsd: args.maxCostUsd } : {}),
-    journalPath,
-    signal: abortController.signal,
-    ...toolOptions(handle),
-    onProgress: (event) => {
-      recordWorkflowProgress(taskId, event);
-      if (event.kind !== "log") publishProgress();
-      if (
-        event.kind === "agent" &&
-        event.status === "running" &&
-        event.totalTokens !== undefined
-      )
-        return;
-      const line = formatWorkflowProgressLine(event);
-      if (!line) return;
-      appendToOutputFile(outputFile, `${line}\n`);
-    },
+  void runScript(abortController.signal, (event) => {
+    recordWorkflowProgress(taskId, event);
+    if (event.kind !== "log") publishProgress();
+    if (
+      event.kind === "agent" &&
+      event.status === "running" &&
+      event.totalTokens !== undefined
+    )
+      return;
+    const line = formatWorkflowProgressLine(event);
+    if (!line) return;
+    appendToOutputFile(outputFile, `${line}\n`);
   })
     .finally(retainToolContext(getRuntimeContext()?.toolContextId))
     .then(
