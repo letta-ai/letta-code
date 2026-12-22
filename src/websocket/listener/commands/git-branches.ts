@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type WebSocket from "ws";
+import { execGitProbe } from "@/utils/git-probe";
 import { getBootWorkingDirectory } from "@/websocket/listener/cwd";
 import { deviceGitContextCache } from "@/websocket/listener/device-git-context";
 import {
@@ -29,16 +30,12 @@ export function handleGitBranchCommand(
       try {
         const cwd = parsed.cwd ?? getBootWorkingDirectory(runtime);
         const maxResults = parsed.max_results ?? 20;
-        const execFileAsync = promisify(execFile);
-
-        const { stdout } = await execFileAsync(
-          "git",
+        const { stdout } = await execGitProbe(
           ["branch", "-a", "--format=%(refname:short)\t%(HEAD)"],
           {
             cwd,
-            encoding: "utf-8",
-            timeout: 5000,
-            windowsHide: true,
+            timeoutMs: 5000,
+            maxBuffer: 1024 ** 2,
           },
         );
 

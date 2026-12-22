@@ -96,7 +96,7 @@ async function localBranchExists(
   const result = await runGit(
     ["show-ref", "--verify", "--quiet", `refs/heads/${branchName}`],
     cwd,
-    { allowFailure: true },
+    { probe: true, allowFailure: true },
   );
   return result.exitCode === 0;
 }
@@ -109,6 +109,7 @@ async function assertValidBranchName(
     ["check-ref-format", "--branch", branchName],
     cwd,
     {
+      probe: true,
       allowFailure: true,
     },
   );
@@ -175,7 +176,10 @@ async function refreshBaseRef(
 
   const remote = baseRef.slice(0, slashIndex);
   const branch = baseRef.slice(slashIndex + 1);
-  const remotes = await runGit(["remote"], repoRoot, { allowFailure: true });
+  const remotes = await runGit(["remote"], repoRoot, {
+    probe: true,
+    allowFailure: true,
+  });
   const hasRemote = remotes.stdout
     .split("\n")
     .map((line) => line.trim())
@@ -345,7 +349,7 @@ async function linkGitHooks(
   const result = await runGit(
     ["config", "--get", "core.hooksPath"],
     primaryRoot,
-    { allowFailure: true },
+    { probe: true, allowFailure: true },
   );
   const hooksPath = result.stdout.trim();
   if (result.exitCode !== 0 || !hooksPath || path.isAbsolute(hooksPath)) {

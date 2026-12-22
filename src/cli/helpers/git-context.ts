@@ -1,4 +1,4 @@
-import { execBounded } from "@/utils/bounded-process";
+import { execGitProbe } from "@/utils/git-probe";
 
 export interface GitContextSnapshot {
   isGitRepo: boolean;
@@ -41,7 +41,7 @@ async function readGit(
   timeoutMs = GIT_ASYNC_TIMEOUT_MS,
 ): Promise<string | null> {
   try {
-    const { stdout } = await execBounded("git", args, {
+    const { stdout } = await execGitProbe(args, {
       cwd,
       timeoutMs,
       maxBuffer: 1024 ** 2,
