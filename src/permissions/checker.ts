@@ -1,6 +1,6 @@
 import { posix, resolve, win32 } from "node:path";
 import { getCurrentAgentId } from "@/agent/context";
-import { getAllSubagentConfigs, isBuiltinSubagent } from "@/agent/subagents";
+import { isBuiltinSubagent } from "@/agent/subagents";
 import { runPermissionRequestHooks } from "@/hooks";
 import {
   checkModPermissions,
@@ -32,6 +32,7 @@ import {
 } from "./exec-shell-permissions";
 import { expandPathArgs } from "./file-path-args";
 import {
+  isWholeShellGrant,
   type MatcherOptions,
   matchBashAllowRules,
   matchesBashPattern,
@@ -505,30 +506,36 @@ function checkPermissionForEngine(
     ],
     [permissions.allow, "allow-rule", "", "Matched allow rule"],
   ] as const;
-  const matchAllow = (candidate: string): PermissionCheckResult | undefined => {
-    for (const [rules, stage, suffix, reason] of allowSources) {
-      for (const pattern of rules ?? []) {
-        const matched = matchesPattern(
-          canonicalTool === "Bash" ? "Bash" : permissionToolName,
-          candidate,
-          pattern,
-          workingDirectory,
-          engine,
-          false,
-        );
-        traceEvent(trace, stage, undefined, pattern, matched);
-        if (matched)
-          return { decision: "allow", matchedRule: pattern + suffix, reason };
+  const findGrant = (
+    includeSaved: boolean,
+  ): PermissionCheckResult | undefined => {
+    const sources = includeSaved ? allowSources : allowSources.slice(0, 2);
+    if (!sources.some(([rules]) => rules?.length)) return undefined;
+    const matchAllow = (
+      candidate?: string,
+    ): PermissionCheckResult | undefined => {
+      for (const [rules, stage, suffix, reason] of sources) {
+        for (const pattern of rules ?? []) {
+          const matched =
+            candidate === undefined
+              ? isWholeShellGrant(pattern)
+              : matchesPattern(
+                  canonicalTool === "Bash" ? "Bash" : permissionToolName,
+                  candidate,
+                  pattern,
+                  workingDirectory,
+                  engine,
+                  false,
+                );
+          traceEvent(trace, stage, undefined, pattern, matched);
+          if (matched)
+            return { decision: "allow", matchedRule: pattern + suffix, reason };
+        }
       }
-    }
-    return undefined;
-  };
-
-  if (
-    canonicalTool === "Bash" &&
-    allowSources.some(([rules]) => rules?.length)
-  ) {
-    const grant = matchBashAllowRules(query, matchAllow, (segment) =>
+      return undefined;
+    };
+    if (canonicalTool !== "Bash") return matchAllow(query);
+    return matchBashAllowRules(query, matchAllow, (segment) =>
       isReadOnlyShellCommand(segment, {
         allowedPathRoots: getAllowedShellPathRoots(
           permissions,
@@ -536,13 +543,11 @@ function checkPermissionForEngine(
         ),
       }),
     );
-    if (grant) return { result: grant, trace };
-  } else {
-    const grant = matchAllow(query);
-    if (grant) return { result: grant, trace };
-  }
+  };
 
-  if (permissions.ask) {
+  if (permissions.ask?.length) {
+    const explicit = findGrant(false);
+    if (explicit) return { result: explicit, trace };
     for (const pattern of permissions.ask) {
       const matched = matchesGuardRule(pattern);
       traceEvent(trace, "ask-rule", undefined, pattern, matched);
@@ -558,6 +563,8 @@ function checkPermissionForEngine(
       }
     }
   }
+  const grant = findGrant(true);
+  if (grant) return { result: grant, trace };
 
   const isStrictMode = effectiveMode === "strict";
 
@@ -838,7 +845,10 @@ function autoApproveCandidate(
   args?: ToolArgs,
 ): string | undefined {
   const name = args?.subagent_type;
-  return canonicalToolName(toolName) === "Agent" &&
+  return (canonicalToolName(toolName) === "Agent" ||
+    (toolName === "Task" &&
+      args?.harness === undefined &&
+      args?.computer === undefined)) &&
     args?.agent_id === undefined &&
     args?.conversation_id === undefined &&
     typeof name === "string" &&
@@ -912,12 +922,6 @@ export async function checkPermissionWithHooks(
   modPermissionOptions: ModPermissionCheckOptions = {},
 ): Promise<PermissionCheckResult> {
   toolArgs = expandPathArgs(toolName, toolArgs, workingDirectory);
-  if (
-    autoApproveCandidate(toolName, toolArgs) &&
-    (modeState?.mode ?? permissionMode.getMode()) !== "unrestricted"
-  ) {
-    await getAllSubagentConfigs(workingDirectory, { refresh: true });
-  }
   let result = checkPermission(
     toolName,
     toolArgs,

@@ -202,11 +202,22 @@ function shellAllowSegments(command: string, depth = 0): string[] | null {
   return commands;
 }
 
+export function isWholeShellGrant(pattern: string): boolean {
+  return (
+    pattern === "*" ||
+    pattern === "Bash" ||
+    pattern === "Bash()" ||
+    pattern === "Bash(:*)"
+  );
+}
+
 export function matchBashAllowRules<T>(
   query: string,
-  match: (candidate: string) => T | undefined,
+  match: (candidate?: string) => T | undefined,
   safeCd: (segment: string) => boolean,
 ): T | undefined {
+  const wholeShell = match();
+  if (wholeShell) return wholeShell;
   const command = /^Bash\(([\s\S]*)\)$/.exec(query)?.[1];
   if (!command) return undefined;
   const segments = shellAllowSegments(command);

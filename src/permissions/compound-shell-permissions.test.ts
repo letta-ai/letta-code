@@ -128,3 +128,56 @@ test("a prefix grant covers only independently approved shell segments", () => {
     sessionPermissions.clear();
   }
 });
+
+test("whole-shell grants cover commands that cannot use a prefix grant", () => {
+  const check = (command: string, allow: string[]) =>
+    checkPermission("Bash", { command }, { allow }, process.cwd(), {
+      mode: "standard",
+    }).decision;
+  const commands = [
+    "echo hi > out.txt",
+    "echo $(date)",
+    "cat <<EOF\nhi\nEOF",
+    "",
+  ];
+  const original = cliPermissions.getAllowedTools();
+  try {
+    for (const rule of ["Bash", "*", "Bash()", "Bash(:*)"]) {
+      for (const command of commands)
+        expect(check(command, [rule])).toBe("allow");
+    }
+    for (const command of ["git status > out.txt", "git status $(id)"]) {
+      expect(check(command, ["Bash(git status:*)"])).toBe("ask");
+    }
+    cliPermissions.setAllowedTools("Bash");
+    for (const command of commands) expect(check(command, [])).toBe("allow");
+  } finally {
+    cliPermissions.setAllowedTools(original.join(","));
+  }
+});
+
+test("shell ask rules override saved grants but honor CLI and session approvals", () => {
+  const check = () =>
+    checkPermission(
+      "Bash",
+      { command: "git push origin main" },
+      { allow: ["Bash(git:*)"], ask: ["Bash(git push:*)"] },
+      process.cwd(),
+      { mode: "standard" },
+    );
+  const original = cliPermissions.getAllowedTools();
+  try {
+    expect(check()).toMatchObject({
+      decision: "ask",
+      matchedRule: "Bash(git push:*)",
+    });
+    cliPermissions.setAllowedTools("Bash");
+    expect(check().decision).toBe("allow");
+    cliPermissions.setAllowedTools("");
+    sessionPermissions.addRule("Bash(git push:*)", "allow");
+    expect(check().decision).toBe("allow");
+  } finally {
+    cliPermissions.setAllowedTools(original.join(","));
+    sessionPermissions.clear();
+  }
+});
