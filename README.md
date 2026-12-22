@@ -63,6 +63,12 @@ Letta Cloud is the default. On first launch, choose to sign in with Letta or pro
 
 Run `/connect` to configure your own LLM API keys (OpenAI / ChatGPT, Anthropic, Z.ai coding plan, etc.), and use `/model` to swap models.
 
+### Workspace trust
+
+Letta Code ignores hooks and permissions in `.letta/settings.json` and `.letta/settings.local.json` until you run `letta trust` in the working directory. Review both files first. Hooks can execute shell commands and permission rules can allow tools without approval. Trusting a Git root also covers directories in that repository.
+
+Trust entries live in `trustedWorkspaces` in your user settings (by default `~/.letta/settings.json`). Run `letta trust --remove` in the same directory to revoke its entry. Restart running sessions and listeners after changing trust. User hooks and permissions apply in every workspace.
+
 ## Letta Cloud
 
 Letta Cloud stores agents' memory, identity, and conversations while Letta Code runs on a laptop, [GitHub Actions](https://github.com/letta-ai/letta-code-action), a Cloud sandbox, or a remote computer. Chat with them through [chat.letta.com](https://chat.letta.com/). On resume, bundled default system prompts (including older versions) become Cloud-managed. Custom prompts stay explicit. Set `LETTA_CODE_PRESERVE_CLOUD_SYSTEM_PROMPT=1` to disable automatic prompt updates on Cloud.

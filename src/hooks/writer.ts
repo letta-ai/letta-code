@@ -50,6 +50,12 @@ export async function saveHooksToLocation(
   location: SaveLocation,
   workingDirectory: string = process.cwd(),
 ): Promise<void> {
+  if (
+    location !== "user" &&
+    !settingsManager.isWorkspaceTrusted(workingDirectory)
+  ) {
+    throw new Error("Run `letta trust` before saving project hooks.");
+  }
   switch (location) {
     case "user":
       settingsManager.updateSettings({ hooks });

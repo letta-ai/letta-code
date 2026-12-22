@@ -25,6 +25,7 @@ import { runInstallSubcommand, runSkillsSubcommand } from "./skills";
 import { runStepsSubcommand } from "./steps";
 import { runTeleportSubcommand } from "./teleport";
 import { runTrajectoriesSubcommand } from "./trajectories";
+import { runTrustSubcommand } from "./trust";
 import { runUsageSubcommand } from "./usage";
 import { runVariableSubcommand } from "./variable";
 
@@ -94,6 +95,8 @@ export async function runSubcommand(argv: string[]): Promise<number | null> {
   }
 
   switch (command) {
+    case "trust":
+      return runTrustSubcommand(rest);
     case "version":
       return runVersionSubcommand();
     case "update":

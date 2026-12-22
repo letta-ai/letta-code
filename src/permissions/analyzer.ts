@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { dirname, relative, resolve, win32 } from "node:path";
+import { settingsManager } from "@/settings-manager";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import {
   canonicalToolName,
@@ -103,6 +104,21 @@ function formatDisplayPath(path: string): string {
 }
 
 export function analyzeApprovalContext(
+  toolName: string,
+  toolArgs: ToolArgs,
+  workingDirectory: string,
+): ApprovalContext {
+  const context = suggestApproval(toolName, toolArgs, workingDirectory);
+  if (
+    context.defaultScope === "project" &&
+    !settingsManager.isWorkspaceTrusted(workingDirectory)
+  ) {
+    return { ...context, allowPersistence: false };
+  }
+  return context;
+}
+
+function suggestApproval(
   toolName: string,
   toolArgs: ToolArgs,
   workingDirectory: string,
