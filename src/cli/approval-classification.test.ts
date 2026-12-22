@@ -17,19 +17,28 @@ import {
   savePermissionRule,
 } from "@/permissions/loader";
 import { permissionMode } from "@/permissions/mode";
+import { settingsManager } from "@/settings-manager";
 import {
   loadTools,
   prepareCurrentToolExecutionContext,
   prepareToolExecutionContextForSpecificTools,
 } from "@/tools/manager";
+import { workspaceKey } from "@/utils/workspace-trust";
 
 describe("classifyApprovals", () => {
+  const originalConfigDir = process.env.LETTA_CONFIG_DIR;
   const originalMemoryDir = process.env.MEMORY_DIR;
   const tempDirs: string[] = [];
 
   async function createTempProjectWithAlwaysAskRule(): Promise<string> {
     const projectDir = await mkdtemp(join(tmpdir(), "letta-always-ask-"));
     tempDirs.push(projectDir);
+    await settingsManager.reset();
+    process.env.LETTA_CONFIG_DIR = join(projectDir, "user-config");
+    await settingsManager.initialize();
+    settingsManager.updateSettings({
+      trustedWorkspaces: [workspaceKey(projectDir)],
+    });
     await savePermissionRule(
       "Bash(git push:*)",
       "alwaysAsk",
@@ -68,6 +77,11 @@ describe("classifyApprovals", () => {
   }
 
   afterEach(async () => {
+    if (tempDirs.length) {
+      await settingsManager.reset();
+      if (originalConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
+      else process.env.LETTA_CONFIG_DIR = originalConfigDir;
+    }
     clearModPermissions();
     clearModTools();
     resetPermissionLoaderCacheForTests();

@@ -17,6 +17,7 @@ const FOREGROUND_TOOLS = new Set([
   "ApplyPatch",
   "write_artifact_file",
   "SetWorkingDirectory",
+  "TrustWorkspace",
   "EnterWorktree",
   "ExitWorktree",
   "UpdatePlan",

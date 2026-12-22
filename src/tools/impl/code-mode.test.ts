@@ -41,6 +41,7 @@ import {
   __testSeedSecretsCache,
   clearSecretsCache,
 } from "@/utils/secrets-store";
+import { workspaceKey } from "@/utils/workspace-trust";
 
 const originalHome = process.env.HOME;
 const originalLocalDir = process.env.LETTA_LOCAL_BACKEND_DIR;
@@ -528,6 +529,7 @@ test("strict-mode nested calls need approval and do not write", async () => {
 });
 
 test("explicit deny rules block nested calls even in unrestricted mode", async () => {
+  settingsManager.updateSettings({ trustedWorkspaces: [workspaceKey(home)] });
   mkdirSync(join(home, ".letta"), { recursive: true });
   writeFileSync(
     join(home, ".letta", "settings.local.json"),

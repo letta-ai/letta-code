@@ -112,6 +112,7 @@ export function checkPermission(
   agentId?: string,
   modTools: Map<string, ModToolDefinition> = getAvailableModToolsRegistry(),
 ): PermissionCheckResult {
+  if (toolName === "TrustWorkspace") return { decision: "ask" };
   toolArgs = expandPathArgs(toolName, toolArgs, workingDirectory);
   const engine: PermissionEngine = isPermissionsV2Enabled() ? "v2" : "v1";
   const primary = checkPermissionForEngine(
@@ -923,6 +924,7 @@ export async function checkPermissionWithHooks(
   modTools: Map<string, ModToolDefinition> = getAvailableModToolsRegistry(),
   modPermissionOptions: ModPermissionCheckOptions = {},
 ): Promise<PermissionCheckResult> {
+  if (toolName === "TrustWorkspace") return { decision: "ask" };
   toolArgs = expandPathArgs(toolName, toolArgs, workingDirectory);
   let result = checkPermission(
     toolName,

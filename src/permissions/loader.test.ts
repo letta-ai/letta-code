@@ -2,7 +2,9 @@ import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { settingsManager } from "@/settings-manager";
 import { checkToolPermission } from "@/tools/manager";
+import { canonicalize } from "@/utils/settings-path";
 import {
   loadPermissions,
   resetPermissionLoaderCacheForTests,
@@ -19,11 +21,17 @@ describe("permission settings", () => {
   let previousMode: ReturnType<typeof permissionMode.getMode>;
 
   beforeEach(async () => {
+    await settingsManager.reset();
     root = await mkdtemp(join(tmpdir(), "permission-settings-"));
     project = join(root, "project");
     previousConfigDir = process.env.LETTA_CONFIG_DIR;
     previousMode = permissionMode.getMode();
     process.env.LETTA_CONFIG_DIR = join(root, "config");
+    await mkdir(project);
+    project = canonicalize(project);
+    await settingsManager.initialize();
+    settingsManager.updateSettings({ trustedWorkspaces: [project] });
+    await settingsManager.flush();
     paths = {
       user: join(root, "config", "settings.json"),
       project: join(project, ".letta", "settings.json"),
@@ -32,6 +40,7 @@ describe("permission settings", () => {
   });
 
   afterEach(async () => {
+    await settingsManager.reset();
     if (previousConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
     else process.env.LETTA_CONFIG_DIR = previousConfigDir;
     permissionMode.setMode(previousMode);

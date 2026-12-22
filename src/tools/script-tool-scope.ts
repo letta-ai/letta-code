@@ -203,6 +203,8 @@ export async function createScriptToolScope(
     },
     callTool: async (toolName, toolArgs) => {
       signal?.throwIfAborted();
+      if (toolName === "TrustWorkspace")
+        throw new Error("Call TrustWorkspace directly for human approval.");
       const serverTool = serverTools.get(toolName);
       const toolCallId = `script-${randomUUID()}`;
       const check = (input: Record<string, unknown>) =>
