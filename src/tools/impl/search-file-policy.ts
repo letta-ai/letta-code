@@ -41,7 +41,7 @@ export function searchPolicyFlags(root: string, cwd: string): string[] {
   const flags = ["--no-config", "--no-follow"];
   const flag = process.platform === "linux" ? "--glob" : "--iglob";
   for (const exclude of excludes) {
-    const escaped = exclude.replace(/[[\]{}]/g, "\\$&");
+    const escaped = exclude.replace(/[\\[\]{}]/g, "\\$&");
     flags.push(flag, `!${escaped}`, flag, `!${escaped}/**`);
   }
   return flags;

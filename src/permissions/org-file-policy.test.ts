@@ -177,9 +177,10 @@ test("a policy pushed after approval prevents execution", async () => {
 test("directory listings omit blocked names and symlink aliases before counting", async () => {
   await expect(ls({ path: join(repo, "alias") })).rejects.toThrow();
   const listing = (await ls({ path: repo })).content[0]?.text;
-  expect(listing).toContain("visible");
+  const children = listing?.split("\n").slice(2).join("\n");
+  expect(children).toContain("visible");
   for (const name of ["private", "alias", "hidden", "key.pem", ".env"])
-    expect(listing).not.toContain(name);
+    expect(children).not.toContain(name);
 });
 
 test.skipIf(!Bun.which("rg"))(
@@ -237,7 +238,7 @@ test("Claude and OpenCode apply file-only policy over existing permissions", asy
     ["Bash", { command: "cat .env" }],
     ["Write", { file_path: "key.pem" }],
   ] as const) {
-    expect(new RegExp(hook.matcher).test(tool_name)).toBe(true);
+    expect(hook.matcher.split("|")).toContain(tool_name);
     expect(
       evaluateCommandPolicyHook(
         JSON.stringify({ tool_name, tool_input, cwd: repo }),
