@@ -61,7 +61,7 @@ async function collectUnsavedWork(
   try {
     const baseRef = await resolveDefaultBaseRef(repoRoot);
     const unmerged = await gitStdout(
-      ["log", "--oneline", `${baseRef}..HEAD`],
+      ["log", "--oneline", "--end-of-options", `${baseRef}..HEAD`, "--"],
       worktreePath,
     );
     if (unmerged) {
