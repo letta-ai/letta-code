@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import WebSocket from "ws";
 import { getBlockedCommands } from "@/permissions/org-command-policy";
+import { getBlockedPaths } from "@/permissions/org-file-policy";
 import { registerWithCloud } from "@/websocket/listen-register";
 import {
   markListenerConnectionInitialized,
@@ -144,7 +145,7 @@ test("registration and live updates replace the policy only on a valid list", as
       processIncomingMessage: async () => {},
       processQueuedTurn: async () => {},
     });
-    const register = (commandPolicy?: unknown) =>
+    const register = (commandPolicy?: unknown, filePolicy?: unknown) =>
       registerWithCloud(
         {
           serverUrl: "https://example.test",
@@ -157,12 +158,31 @@ test("registration and live updates replace the policy only on a valid list", as
             connectionId: "conn-test",
             wsUrl: "wss://example.test/ws",
             commandPolicy,
+            filePolicy,
           })) as unknown as typeof fetch,
       );
-    await register({
-      blockedCommands: [{ command: " Git   PUSH ", description: null }],
-    });
+    const blockedPaths = [{ path: "~/.ssh", description: null }];
+    await register(
+      {
+        blockedCommands: [{ command: " Git   PUSH ", description: null }],
+      },
+      { blockedPaths },
+    );
     await register();
+    expect(getBlockedPaths()).toEqual(blockedPaths);
+    await expect(register(undefined, { blockedPaths: [{}] })).rejects.toThrow();
+    const files = (blocked_paths: unknown) =>
+      handleMessage(
+        Buffer.from(
+          JSON.stringify({ type: "file_policy_update", blocked_paths }),
+        ),
+      );
+    const next = [{ path: "*.pem", description: "Private keys" }];
+    await files(next);
+    await files([...next, { path: "", description: null }]);
+    expect(getBlockedPaths()).toEqual(next);
+    await files([]);
+    expect(getBlockedPaths()).toEqual([]);
     expect(getBlockedCommands()).toEqual([
       { command: "git push", description: null },
     ]);

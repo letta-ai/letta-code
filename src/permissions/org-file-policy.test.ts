@@ -1,0 +1,357 @@
+import { afterEach, beforeEach, expect, test } from "bun:test";
+import { spawnSync } from "node:child_process";
+import {
+  mkdir,
+  mkdtemp,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  symlink,
+  writeFile,
+} from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
+import { runWithRuntimeContext } from "@/runtime-context";
+import { requireOsSandboxBackend } from "@/test-utils/sandbox-fixture";
+import {
+  appendClaudePolicy,
+  withOpenCodePolicy,
+} from "@/tools/impl/external-command-policy";
+import { glob } from "@/tools/impl/glob";
+import { grep } from "@/tools/impl/grep";
+import { ls } from "@/tools/impl/ls";
+import { applyShellSandbox } from "@/tools/impl/shell-sandbox";
+import {
+  executeTool,
+  prepareToolExecutionContextForSpecificTools,
+} from "@/tools/manager";
+import { releaseToolExecutionContext } from "@/tools/tool-context-retention";
+import { checkPermission } from "./checker";
+import { evaluateCommandPolicyHook } from "./command-policy-hook";
+import {
+  getBlockedPaths,
+  getFilePolicyPath,
+  updateFilePolicy,
+} from "./org-file-policy";
+
+let dir: string;
+let repo: string;
+let saved: string | undefined;
+const entries = (...paths: string[]) =>
+  paths.map((path) => ({ path, description: null }));
+
+beforeEach(async () => {
+  saved = process.env.LETTA_CONFIG_DIR;
+  dir = await realpath(await mkdtemp(join(tmpdir(), "file-policy-")));
+  process.env.LETTA_CONFIG_DIR = join(dir, "config");
+  repo = join(dir, "project");
+  await mkdir(join(repo, "hidden"), { recursive: true });
+  await mkdir(join(repo, "sub", "secrets"), { recursive: true });
+  for (const name of [
+    "visible",
+    "hidden/credentials",
+    "sub/secrets/token",
+    "key.pem",
+    ".env",
+    ".env.local",
+    "private",
+  ]) {
+    await writeFile(
+      join(repo, name),
+      name === "visible" ? "match allowed" : "match restricted",
+    );
+  }
+  await symlink(
+    join(repo, "hidden"),
+    join(repo, "alias"),
+    process.platform === "win32" ? "junction" : "dir",
+  );
+  await updateFilePolicy(
+    entries(
+      ".env",
+      ".env.*",
+      "*.pem",
+      "**/secrets/**",
+      join(repo, "hidden"),
+      join(repo, "private"),
+      "~/.ssh",
+    ),
+  );
+});
+
+afterEach(async () => {
+  if (saved === undefined) delete process.env.LETTA_CONFIG_DIR;
+  else process.env.LETTA_CONFIG_DIR = saved;
+  await rm(dir, { recursive: true, force: true });
+});
+
+test("enforces persisted paths, linked parents and patch destinations before unrestricted mode", async () => {
+  const policy = getFilePolicyPath();
+  const config = process.env.LETTA_CONFIG_DIR;
+  process.env.LETTA_CONFIG_DIR = dir;
+  expect(getBlockedPaths()).toEqual([]);
+  process.env.LETTA_CONFIG_DIR = config;
+  expect(getBlockedPaths()).toEqual(JSON.parse(await readFile(policy, "utf8")));
+  const denied = [
+    ["Read", { file_path: "alias/credentials" }],
+    ["read_file", { path: "~/.ssh/key" }],
+    ["ReadLSP", { file_path: "alias/new.ts" }],
+    ["Write", { file_path: "sub/../.env" }],
+    ["Write", { file_path: policy }],
+    ["Edit", { file_path: "sub/.env.local" }],
+    ["MultiEdit", { file_path: "key.pem" }],
+    ["NotebookEdit", { notebook_path: "alias/new.ipynb" }],
+    ["ViewImage", { path: "sub/secrets/photo.png" }],
+    ["LS", { path: "hidden" }],
+    ["ListDir", { path: "alias" }],
+    ["SetWorkingDirectory", { path: "sub/secrets" }],
+    ["Glob", { pattern: "**/.env" }],
+    ["Grep", { path: "alias", pattern: "match" }],
+    ...["Agent", "SendAgentMessage", "Handoff"].map(
+      (name) => [name, { file_paths: ["visible", "private"] }] as const,
+    ),
+    ...["ApplyPatch", "apply_patch"].map(
+      (name) =>
+        [
+          name,
+          {
+            input:
+              "*** Begin Patch\n*** Update File: visible\n*** Move to: alias/new.txt\n*** End Patch",
+          },
+        ] as const,
+    ),
+    ["Bash", { command: "cat '.env'" }],
+    ["Bash", { command: "bash -lc 'cat sub/secrets/key'" }],
+    ["Bash", { command: "cat key.pem | head" }],
+    ["exec_command", { cmd: "printf value>.env.local" }],
+    ["Monitor", { command: "tail -f .env" }],
+    ["write_stdin", { chars: "cat *.pem\n" }],
+    ["shell", { command: ["cat", "private"] }],
+  ] as const;
+  for (const [tool, args] of denied)
+    expect(
+      checkPermission(tool, args, { allow: [tool] }, repo, {
+        mode: "unrestricted",
+      }).decision,
+      tool,
+    ).toBe("deny");
+  expect(
+    checkPermission(
+      "Bash",
+      { command: "cat .environment hidden-sibling/file" },
+      {},
+      repo,
+      { mode: "unrestricted" },
+    ).decision,
+  ).toBe("allow");
+});
+
+test("a policy pushed after approval prevents execution", async () => {
+  const { contextId } = await prepareToolExecutionContextForSpecificTools(
+    ["Read"],
+    { workingDirectory: repo, permissionModeState: { mode: "unrestricted" } },
+  );
+  try {
+    const args = { file_path: join(repo, "visible") };
+    expect(
+      checkPermission("Read", args, {}, repo, { mode: "unrestricted" })
+        .decision,
+    ).toBe("allow");
+    await updateFilePolicy(entries("visible"));
+    const result = await executeTool("Read", args, {
+      toolContextId: contextId,
+    });
+    expect(result.status).toBe("error");
+    expect(result.toolReturn).not.toContain("match allowed");
+    await updateFilePolicy([]);
+    expect(
+      (await executeTool("Read", args, { toolContextId: contextId })).status,
+    ).toBe("success");
+  } finally {
+    releaseToolExecutionContext(contextId);
+  }
+});
+
+test("directory listings omit blocked names and symlink aliases before counting", async () => {
+  await expect(ls({ path: join(repo, "alias") })).rejects.toThrow();
+  const listing = (await ls({ path: repo })).content[0]?.text;
+  expect(listing).toContain("visible");
+  for (const name of ["private", "alias", "hidden", "key.pem", ".env"])
+    expect(listing).not.toContain(name);
+});
+
+test.skipIf(!Bun.which("rg"))(
+  "recursive search excludes blocked data before ripgrep returns content or counts",
+  async () => {
+    await runWithRuntimeContext({ workingDirectory: repo }, async () => {
+      expect((await glob({ pattern: "**/*" })).files).toEqual([
+        join(repo, "visible"),
+      ]);
+      for (const output_mode of [
+        "content",
+        "count",
+        "files_with_matches",
+      ] as const) {
+        const result = await grep({
+          pattern: "match",
+          glob: "**/*",
+          output_mode,
+        });
+        expect(result.output).toContain("visible");
+        expect(result.output).not.toContain("restricted");
+        expect(result.files ?? result.matches).toBe(1);
+      }
+      await expect(
+        grep({ pattern: "match", path: "alias/credentials" }),
+      ).rejects.toThrow();
+    });
+  },
+);
+
+test.skipIf(!Bun.which("rg"))(
+  "absolute search exclusions preserve files with the same name elsewhere",
+  async () => {
+    const other = join(repo, "sub", "private");
+    await writeFile(other, "match allowed");
+    for (const workingDirectory of [repo, dir]) {
+      const result = await runWithRuntimeContext({ workingDirectory }, () =>
+        glob({ pattern: "**/private", path: repo }),
+      );
+      expect(result.files).toEqual([other]);
+    }
+  },
+);
+
+test("Claude and OpenCode apply file-only policy over existing permissions", async () => {
+  const args: string[] = [];
+  appendClaudePolicy(args);
+  expect(args).toContain("Read(**/.env)");
+  expect(args).toContain("Edit(**/*.pem)");
+  const hook = JSON.parse(args[args.indexOf("--settings") + 1] ?? "{}").hooks
+    .PreToolUse[0];
+  for (const [tool_name, tool_input] of [
+    ["Read", { file_path: "alias/credentials" }],
+    ["NotebookEdit", { notebook_path: "sub/secrets/private" }],
+    ["Bash", { command: "cat .env" }],
+    ["Write", { file_path: "key.pem" }],
+  ] as const) {
+    expect(new RegExp(hook.matcher).test(tool_name)).toBe(true);
+    expect(
+      evaluateCommandPolicyHook(
+        JSON.stringify({ tool_name, tool_input, cwd: repo }),
+      )?.hookSpecificOutput.permissionDecision,
+    ).toBe("deny");
+  }
+  expect(
+    evaluateCommandPolicyHook(
+      JSON.stringify({
+        tool_name: "Read",
+        tool_input: { file_path: "visible" },
+        cwd: repo,
+      }),
+    ),
+  ).toBeNull();
+  const config = JSON.parse(
+    (await withOpenCodePolicy(
+      JSON.stringify({
+        permission: { read: { "*.pem": "allow", "*": "ask" }, edit: "ask" },
+      }),
+    )) ?? "{}",
+  );
+  for (const tool of ["read", "edit"]) {
+    expect(config.permission[tool]).toMatchObject({
+      "*": "ask",
+      "*.pem": "deny",
+      "*/.env": "deny",
+      "*/secrets/*": "deny",
+    });
+  }
+});
+
+test.skipIf(process.platform === "win32")(
+  "concrete file and directory masks compose with globs on both launchers",
+  async () => {
+    const launcher = ["/bin/sh", "-c", "cat visible"];
+    const wrapped = async (backend: "seatbelt" | "bwrap") =>
+      (
+        await applyShellSandbox(launcher, repo, process.env, {
+          availability: { backend, reason: "test" },
+        })
+      ).launcher;
+    const linux = await wrapped("bwrap");
+    const i = linux.indexOf(join(repo, "private"));
+    expect(linux[i - 2]).toBe("--ro-bind");
+    const blocker = await stat(linux[i - 1] ?? "");
+    expect(blocker.size).toBe(0);
+    expect(blocker.mode & 0o777).toBe(0);
+    const folder = join(repo, "hidden");
+    expect(linux[linux.indexOf(folder) - 1]).toBe("--tmpfs");
+    expect(linux[linux.lastIndexOf(folder) - 1]).toBe("--remount-ro");
+    expect(linux.slice(-3)).toEqual(launcher);
+    const mac = await wrapped("seatbelt");
+    const profile = mac[2] ?? "";
+    expect(profile).toContain(
+      "deny file-read* file-write* file-link file-clone (subpath",
+    );
+    expect(profile).toContain(
+      "deny file-read* file-write* file-link file-clone (regex",
+    );
+    expect(
+      mac.some(
+        (arg) =>
+          arg.startsWith("-DBLOCKED_PATH_") && arg.endsWith(`=${folder}`),
+      ),
+    ).toBe(true);
+  },
+);
+
+test.skipIf(process.platform === "win32")(
+  "the OS sandbox denies reading and replacing a masked file and subtree while keeping siblings accessible",
+  async () => {
+    const availability = await requireOsSandboxBackend();
+    if (!availability) return;
+    const command = [
+      "cat visible",
+      "cat private hidden/credentials",
+      ...(availability.backend === "seatbelt"
+        ? ["cat .env key.pem sub/secrets/token"]
+        : []),
+      "echo changed > private",
+      "echo changed > hidden/credentials",
+    ].join("; ");
+    const { launcher, env } = await applyShellSandbox(
+      ["/bin/sh", "-c", command],
+      repo,
+      process.env,
+      { availability },
+    );
+    const result = spawnSync(launcher[0] ?? "", launcher.slice(1), {
+      cwd: repo,
+      env,
+      encoding: "utf8",
+    });
+    expect(result.stdout, result.stderr).toBe("match allowed");
+    expect(result.status).not.toBe(0);
+    const worker = await spawnManagedWorkloadProcess(
+      "/bin/sh",
+      ["-c", "cat visible; cat private hidden/credentials"],
+      {
+        cwd: repo,
+        env: {
+          PATH: process.env.PATH,
+          LETTA_CONFIG_DIR: process.env.LETTA_CONFIG_DIR,
+        },
+      },
+    );
+    let stdout = "";
+    worker.process.stdout.on("data", (chunk) => {
+      stdout += chunk;
+    });
+    await worker.completion;
+    expect(stdout).toBe("match allowed");
+    for (const path of ["private", "hidden/credentials"])
+      expect(await readFile(join(repo, path), "utf8")).toBe("match restricted");
+  },
+);

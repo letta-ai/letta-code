@@ -1,4 +1,5 @@
 import type { SubagentResult } from "@/agent/subagents";
+import { evaluateFilePolicyGuard } from "@/permissions/file-policy-guard";
 import { permissionMode } from "@/permissions/mode";
 import { matchCommandInput } from "@/permissions/org-command-policy";
 import { getRuntimeContext } from "@/runtime-context";
@@ -18,6 +19,7 @@ import {
   antigravityTurnError,
   snapshotAntigravityTurn,
 } from "./antigravity-turn-outcome";
+import { withCommandPolicyNotice } from "./external-command-policy";
 import { traceAntigravityLaunch } from "./external-llm-trace-launch";
 import type { ExternalTraceContext } from "./external-llm-trace-session";
 import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
@@ -343,7 +345,11 @@ export async function runAntigravityTurn(
             call.cmd,
             call.rawInput,
             call.title,
-          ].some((value) => matchCommandInput(value));
+          ].some(
+            (value) =>
+              matchCommandInput(value) ||
+              evaluateFilePolicyGuard("Bash", { command: value }, options.cwd),
+          );
           const kind = unrestricted && !blocked ? "allow_once" : "reject_once";
           const choice = choices.find(
             (entry) =>
@@ -367,7 +373,7 @@ export async function runAntigravityTurn(
         const initialPrompt = options.resumeSessionId
           ? options.prompt
           : withExternalWorkerSessionId(options.prompt, id);
-        let next = [options.mcpReminder, initialPrompt]
+        let next = [withCommandPolicyNotice(options.mcpReminder), initialPrompt]
           .filter(Boolean)
           .join("\n\n");
         let report = "";

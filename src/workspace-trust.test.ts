@@ -30,6 +30,8 @@ import {
   savePermissionRule,
 } from "@/permissions/loader";
 import { migratePermissionMode } from "@/permissions/mode";
+import { updateFilePolicy } from "@/permissions/org-file-policy";
+import { workspaceTrustPreview } from "@/permissions/workspace-trust";
 import { sharedReminderProviders } from "@/reminders/engine";
 import { createSharedReminderState } from "@/reminders/state";
 import { settingsManager } from "@/settings-manager";
@@ -129,6 +131,33 @@ async function expectHookSources(directory: string, expected: string[]) {
     );
   }
 }
+
+test("file restrictions take precedence over cached workspace trust and repository settings", async () => {
+  process.chdir(project);
+  expect(await runTrustSubcommand([])).toBe(0);
+  expect((await loadProjectHooks(project)).SessionStart).toHaveLength(1);
+  expect((await loadPermissions(project)).allow).toContain("Bash(*)");
+  await updateFilePolicy([
+    { path: join(project, ".letta", "settings.json"), description: null },
+  ]);
+  expect(await loadProjectHooks(project)).toEqual({});
+  expect((await loadPermissions(project)).allow).toEqual(["Read", "Write"]);
+  await updateFilePolicy([{ path: project, description: null }]);
+  expect((await loadPermissions(project)).allow).toEqual(["Read"]);
+  expect(await settingsManager.loadLocalProjectSettings(project)).toEqual({
+    lastAgent: null,
+  });
+  expect(
+    (
+      await checkPermissionWithHooks("TrustWorkspace", {}, {}, project, {
+        mode: "unrestricted",
+      })
+    ).decision,
+  ).toBe("deny");
+  expect((await workspaceTrustPreview(project)).status).toBe("error");
+  await updateFilePolicy([]);
+  expect((await loadPermissions(project)).allow).toContain("Bash(*)");
+});
 
 test("only user settings can enable project and local hooks and permissions", async () => {
   expect(await loadPermissions(project)).toMatchObject({

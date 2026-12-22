@@ -38,7 +38,10 @@ import type {
   ModToolRunContext,
   ModToolStartEvent,
 } from "@/mods/types";
-import { expandPathArgs } from "@/permissions/file-path-args";
+import {
+  checkedPathArgs,
+  evaluateFilePolicyGuard,
+} from "@/permissions/file-policy-guard";
 import type {
   PermissionCheckResult,
   PermissionRuleType,
@@ -869,7 +872,6 @@ export async function checkToolPermission(
   toolContextIdArg?: string | null,
   toolCallIdArg?: string | null,
 ): Promise<PermissionCheckResult & { settingsError?: string }> {
-  if (toolName === "TrustWorkspace") return { decision: "ask" };
   const { checkPermissionWithHooks } = await import("@/permissions/checker");
   const { loadPermissions } = await import("@/permissions/loader");
 
@@ -877,6 +879,10 @@ export async function checkToolPermission(
     ? getExecutionContextById(toolContextIdArg)
     : undefined;
   const cwd = workingDirectory ?? context?.workingDirectory ?? process.cwd();
+  if (toolName === "TrustWorkspace")
+    return (
+      evaluateFilePolicyGuard(toolName, toolArgs, cwd) ?? { decision: "ask" }
+    );
   const effectivePermissionModeState =
     permissionModeStateArg ?? context?.permissionModeState;
   const effectiveAgentId =
@@ -1906,15 +1912,9 @@ async function executeToolInner(
     toolCallId: options?.toolCallId,
     toolName: internalName,
   });
-  if (result) {
-    if (options?.toolEndArgsRef) options.toolEndArgsRef.current = eventArgs;
-    return {
-      toolReturn: result.output,
-      status: result.status,
-    };
-  }
+  if (options?.toolEndArgsRef) options.toolEndArgsRef.current = eventArgs;
+  if (result) return { toolReturn: result.output, status: result.status };
   args = eventArgs;
-  if (options?.toolEndArgsRef) options.toolEndArgsRef.current = args;
   const permissionDecision = await checkModPermissionForContext({
     args,
     context,
@@ -1961,7 +1961,7 @@ async function executeToolInner(
     let outputStreamer: ScrubbedOutputStreamer | null = null;
 
     try {
-      let enhancedArgs = expandPathArgs(internalName, args, workingDirectory);
+      let enhancedArgs = checkedPathArgs(internalName, args, workingDirectory);
 
       enhancedArgs =
         internalName === "TrustWorkspace"

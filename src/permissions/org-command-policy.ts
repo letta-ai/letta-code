@@ -1,10 +1,8 @@
-import { randomUUID } from "node:crypto";
-import { mkdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { SANDBOX_SCRATCH_DIR_ENV } from "@/sandbox/spec";
-import { readFileSync } from "@/utils/fs";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { isRecord } from "@/utils/type-guards";
+import { persistPolicy, readPolicy } from "./policy-store";
 import {
   executableName,
   extractShellDenyCandidates,
@@ -40,7 +38,6 @@ export function parseBlockedCommands(value: unknown): BlockedCommand[] | null {
 let active:
   | { dir: string; entries: BlockedCommand[]; present: boolean }
   | undefined;
-let writes = Promise.resolve();
 
 export function getCommandPolicyPath(
   dir: string = resolveGlobalConfigDir(),
@@ -90,14 +87,7 @@ export function getCommandPolicyReadonlyRoots(
 }
 
 function readPolicyFile(file: string): BlockedCommand[] | undefined {
-  try {
-    const entries = parseBlockedCommands(JSON.parse(readFileSync(file)));
-    if (!entries) throw new Error("Invalid organization command policy");
-    return entries;
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
-    return undefined;
-  }
+  return readPolicy(file, parseBlockedCommands, "command");
 }
 
 function loadCommandPolicy(dir: string): {
@@ -132,24 +122,11 @@ export async function updateCommandPolicy(
   const entries = parseBlockedCommands(value);
   if (!entries) throw new Error("Invalid organization command policy");
   active = { dir, entries, present: true };
-  const file = getCommandPolicyPath(dir);
-  writes = writes
-    .catch(() => {})
-    .then(async () => {
-      await mkdir(join(dir, "policy"), { recursive: true, mode: 0o700 });
-      const temp = `${file}.${randomUUID()}`;
-      try {
-        await writeFile(temp, JSON.stringify(entries), {
-          flag: "wx",
-          mode: 0o600,
-        });
-        await rename(temp, file);
-        await rm(getLegacyCommandPolicyPath(dir), { force: true });
-      } finally {
-        await rm(temp, { force: true });
-      }
-    });
-  await writes;
+  await persistPolicy(
+    getCommandPolicyPath(dir),
+    entries,
+    getLegacyCommandPolicyPath(dir),
+  );
 }
 
 export const globalOptionsWithValue = [
