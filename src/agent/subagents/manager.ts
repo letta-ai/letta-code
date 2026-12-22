@@ -611,6 +611,39 @@ async function executeSubagent(
 
     const stderr = Buffer.concat(stderrChunks).toString("utf-8").trim();
 
+    const retry = (
+      retryModel: string | null,
+      agentId?: string,
+      conversationId?: string,
+    ) =>
+      executeSubagent(
+        type,
+        config,
+        retryModel,
+        userPrompt,
+        subagentId,
+        true,
+        signal,
+        agentId,
+        conversationId,
+        maxTurns,
+        parentAgentIdOverride,
+        transcriptPath,
+        memoryScope,
+        systemPromptOverride,
+        environment,
+        actingUserIdOverride,
+        parentAgentName,
+        parentModelLimits,
+        parentConversationId,
+        clientMessageId,
+        cloudOptions,
+        onSpawn,
+        reasoningEffort,
+        filePaths,
+        forwardedSkills,
+      );
+
     if (exitCode !== 0) {
       if (
         !isRetry &&
@@ -622,33 +655,7 @@ async function executeSubagent(
           agentId: parentAgentIdOverride,
         });
         if (primaryModel) {
-          return executeSubagent(
-            type,
-            config,
-            primaryModel,
-            userPrompt,
-            subagentId,
-            true,
-            signal,
-            undefined,
-            undefined,
-            maxTurns,
-            parentAgentIdOverride,
-            transcriptPath,
-            memoryScope,
-            systemPromptOverride,
-            environment,
-            actingUserIdOverride,
-            parentAgentName,
-            parentModelLimits,
-            parentConversationId,
-            clientMessageId,
-            cloudOptions,
-            onSpawn,
-            reasoningEffort,
-            filePaths,
-            forwardedSkills,
-          );
+          return retry(primaryModel);
         }
       }
 
@@ -657,33 +664,7 @@ async function executeSubagent(
           "subagent",
           `Subagent ${subagentId} lost stdout before its result envelope; retrying once`,
         );
-        return executeSubagent(
-          type,
-          config,
-          model,
-          userPrompt,
-          subagentId,
-          true,
-          signal,
-          existingAgentId,
-          existingConversationId,
-          maxTurns,
-          parentAgentIdOverride,
-          transcriptPath,
-          memoryScope,
-          systemPromptOverride,
-          environment,
-          actingUserIdOverride,
-          parentAgentName,
-          parentModelLimits,
-          parentConversationId,
-          clientMessageId,
-          cloudOptions,
-          onSpawn,
-          reasoningEffort,
-          filePaths,
-          forwardedSkills,
-        );
+        return retry(model, existingAgentId, existingConversationId);
       }
 
       const propagatedError = state.finalError?.trim();
@@ -770,33 +751,7 @@ async function executeSubagent(
           "subagent",
           `Subagent ${subagentId} stdout ends mid-line with no result envelope; retrying once`,
         );
-        return executeSubagent(
-          type,
-          config,
-          model,
-          userPrompt,
-          subagentId,
-          true,
-          signal,
-          existingAgentId,
-          existingConversationId,
-          maxTurns,
-          parentAgentIdOverride,
-          transcriptPath,
-          memoryScope,
-          systemPromptOverride,
-          environment,
-          actingUserIdOverride,
-          parentAgentName,
-          parentModelLimits,
-          parentConversationId,
-          clientMessageId,
-          cloudOptions,
-          onSpawn,
-          reasoningEffort,
-          filePaths,
-          forwardedSkills,
-        );
+        return retry(model, existingAgentId, existingConversationId);
       }
     }
     return withModel(result);
