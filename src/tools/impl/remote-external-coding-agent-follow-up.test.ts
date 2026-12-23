@@ -10,6 +10,7 @@ import { formatExternalCodingAgentId } from "./external-coding-agent";
 import {
   REMOTE_EXTERNAL_WORKER_STOPPED,
   sendRemoteExternalCodingAgentMessage,
+  stopRemoteExternalCodingAgent,
 } from "./remote-external-coding-agent";
 import { resolveQualifiedComputer } from "./remote-external-worker-computer";
 import { classifyRemoteExternalWorkerControlError } from "./remote-external-worker-control-errors";
@@ -78,6 +79,28 @@ test.each([
   expect(classifyRemoteExternalWorkerControlError(error)).toBe(
     "computer_paused",
   );
+});
+
+test("stopping an expired sandbox never requests a replacement", async () => {
+  await settingsManager.initialize();
+  const wakeRequests: unknown[] = [];
+  spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+    const request =
+      input instanceof Request
+        ? new Request(input, init)
+        : new Request(input.toString(), init);
+    if (request.method === "GET")
+      return Response.json({ ...sandbox, connectionId: null });
+    wakeRequests.push(await request.json());
+    return Response.json({}, { status: 410 });
+  }) as typeof globalThis.fetch);
+
+  const result = await stopRemoteExternalCodingAgent({
+    agentId: formatExternalCodingAgentId("claude-code", sessionId, deviceId),
+    parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+  });
+  expect(wakeRequests).toEqual([{ conversationId, resumeOnly: true }]);
+  expect(result).toEqual({ stopped: false });
 });
 
 const wakeResponses = [
