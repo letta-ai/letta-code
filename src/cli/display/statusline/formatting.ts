@@ -4,14 +4,27 @@ import stripAnsi from "strip-ansi";
 const OSC8 = "\x1b]8;;";
 const ST = "\x1b\\";
 
+let segmenter: Intl.Segmenter | undefined;
+
+function graphemes(text: string) {
+  segmenter ??= new Intl.Segmenter(undefined, { granularity: "grapheme" });
+  return segmenter.segment(text);
+}
+
 export function truncateStatuslineText(
   value: string,
   maxChars: number,
 ): string {
   if (maxChars <= 0) return "";
   if (value.length <= maxChars) return value;
-  if (maxChars <= 3) return value.slice(0, maxChars);
-  return `${value.slice(0, maxChars - 3)}...`;
+  const suffix = maxChars <= 3 ? "" : "...";
+  const budget = maxChars - suffix.length;
+  let end = 0;
+  for (const { segment } of graphemes(value)) {
+    if (end + segment.length > budget) break;
+    end += segment.length;
+  }
+  return value.slice(0, end) + suffix;
 }
 
 export function visibleWidth(value: string): number {
@@ -25,7 +38,7 @@ export function truncateToWidth(value: string, width: number): string {
   const budget = width - 1;
   let out = "";
   let used = 0;
-  for (const ch of stripAnsi(value)) {
+  for (const { segment: ch } of graphemes(stripAnsi(value))) {
     const w = stringWidth(ch);
     if (used + w > budget) break;
     out += ch;
