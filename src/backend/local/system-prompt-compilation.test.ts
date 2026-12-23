@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { MEMFS_DISABLED_TAG } from "@/agent/agent-tags";
 import { DeterministicPongExecutor } from "@/backend/dev/headless-turn-executor";
 import { SANDBOX_READONLY_MEMORY_ENV } from "@/sandbox/spec";
+import { settingsManager } from "@/settings-manager";
 import { createTempGitRepo } from "@/test-utils/temp-git-repo";
 import * as processRunner from "@/utils/bounded-process";
 import { LocalBackend } from "./local-backend";
@@ -247,7 +248,11 @@ test("omits memory_metadata when memfs is disabled", async () => {
     memfsEnabled: true,
     executor,
   });
+  const originalConfigDir = process.env.LETTA_CONFIG_DIR;
   try {
+    await settingsManager.reset();
+    process.env.LETTA_CONFIG_DIR = join(storageDir, "config");
+    await settingsManager.initialize();
     const bareSystem =
       "You are a subagent inside a deterministic workflow. Return raw data.";
     const agent = await backend.createAgent({
@@ -279,6 +284,9 @@ test("omits memory_metadata when memfs is disabled", async () => {
     expect(withPlaceholder.coreMemory).toBe("");
     expect(withPlaceholder.content).toBe("Start  end");
   } finally {
+    await settingsManager.reset();
+    if (originalConfigDir === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = originalConfigDir;
     dispatch.mockRestore();
     await rm(storageDir, { recursive: true, force: true });
   }
