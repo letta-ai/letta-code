@@ -381,7 +381,7 @@ export function createSlackAdapter(
     const response = await client.chat.postMessage({
       channel: event.source.chatId,
       text,
-      ...(blocks ? { blocks } : {}),
+      ...(blocks ? { blocks, mrkdwn: false, parse: "none" as const } : {}),
       ...(threadTs ? { thread_ts: threadTs } : {}),
     });
     const outboundThreadId =

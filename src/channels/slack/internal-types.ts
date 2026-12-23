@@ -16,6 +16,8 @@ export type SlackWriteClient = {
       text: string;
       thread_ts?: string;
       blocks?: SlackBlock[];
+      mrkdwn?: boolean;
+      parse?: "none";
     }) => Promise<{ ts?: string }>;
     update: (args: {
       channel: string;

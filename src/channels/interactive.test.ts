@@ -1,5 +1,9 @@
 import { describe, expect, test } from "bun:test";
-import { parseChannelControlRequestResponse } from "@/channels/interactive";
+import {
+  formatChannelControlRequestPrompt,
+  parseChannelControlRequestResponse,
+} from "@/channels/interactive";
+import { formatSlackControlRequestBlocks } from "@/channels/slack/presentation";
 import type { ChannelControlRequestEvent } from "@/channels/types";
 
 function createEvent(
@@ -308,6 +312,45 @@ describe("channel interactive prompts", () => {
         },
       },
     });
+  });
+
+  test("shows literal approval input and accounts for every omitted character", () => {
+    const command = "echo ``` <!channel> & *literal*";
+    const event = createEvent({
+      kind: "generic_tool_approval",
+      toolName: "Bash",
+      input: { command },
+    });
+    const overhead =
+      JSON.stringify(event.input, null, 2).length - command.length;
+    for (const extra of [0, 37]) {
+      const input = {
+        command: command.padEnd(1200 - overhead, "&") + "🌐".repeat(extra),
+      };
+      const request = { ...event, input };
+      const preview = Array.from(JSON.stringify(input, null, 2))
+        .slice(0, 1200)
+        .join("");
+      const sections =
+        formatSlackControlRequestBlocks(request)?.flatMap((block) =>
+          block.type === "section" && block.text.type === "plain_text"
+            ? [block.text.text]
+            : [],
+        ) ?? [];
+      expect(sections.every((text) => text.length <= 3000)).toBe(true);
+      for (const prompt of [
+        sections.join("\n"),
+        formatChannelControlRequestPrompt(request),
+      ]) {
+        expect(prompt).toContain(preview);
+        if (extra) {
+          expect(prompt).toContain("37 of 1237 characters omitted");
+          expect(prompt).toMatch(/approving.*full.*input/i);
+        } else {
+          expect(prompt).not.toContain("characters omitted");
+        }
+      }
+    }
   });
 
   test("treats generic tool approval feedback as a denial message", () => {
