@@ -46,7 +46,7 @@ async function readGit(
       timeoutMs,
       maxBuffer: 1024 ** 2,
     });
-    return stdout.trim();
+    return args[0] === "status" ? stdout.replace(/\r?\n$/, "") : stdout.trim();
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
       throw new Error(`git ${args[0] ?? ""} timed out after ${timeoutMs}ms`);
