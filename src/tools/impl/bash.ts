@@ -52,6 +52,7 @@ import {
   startShellProcess,
 } from "./shell-runner.js";
 import { applyShellSandbox } from "./shell-sandbox.js";
+import { startTaskHeartbeat } from "./task-heartbeat";
 import { LIMITS, truncateByChars } from "./truncation.js";
 import { validateRequiredParams } from "./validation.js";
 import { assertSafeWindowsCommand } from "./windows-command-safety.js";
@@ -452,6 +453,7 @@ export async function bash(args: BashArgs): Promise<BashResult> {
       }
     },
   });
+  const startTime = new Date();
   bgProcess = {
     process: runningProcess.process,
     completion: runningProcess.completion,
@@ -462,7 +464,7 @@ export async function bash(args: BashArgs): Promise<BashResult> {
     stderr: [],
     status: "running",
     exitCode: null,
-    startTime: new Date(),
+    startTime,
     outputFile,
     totalStdoutLines: 0,
     totalStderrLines: 0,
@@ -530,7 +532,43 @@ export async function bash(args: BashArgs): Promise<BashResult> {
   );
 
   const notifyWhenSettled = () => {
+    const startedAt = startTime.getTime();
+    const cancel = startTaskHeartbeat(startedAt, (now) => {
+      if (
+        bgProcess.status !== "running" ||
+        bgProcess.completionNotificationSuppressed
+      ) {
+        stopProgress();
+        return;
+      }
+      const durationMs = now - startedAt;
+      const tail = [bgProcess.stdout, bgProcess.stderr]
+        .map((lines) => lines?.slice(-3).join("\n").slice(-300))
+        .filter(Boolean)
+        .join("\n");
+      addToMessageQueue({
+        kind: "task_notification",
+        text: formatTaskNotification({
+          taskId: bashId,
+          status: "running",
+          summary: `Background command still running (${Math.floor(durationMs / 1000)}s elapsed)`,
+          result: tail,
+          outputFile,
+          usage: { durationMs },
+        }),
+        ...notificationScope,
+      });
+    });
+    function stopProgress() {
+      cancel();
+      signal?.removeEventListener("abort", stopProgress);
+      bgProcess.stopProgress = undefined;
+    }
+    bgProcess.stopProgress = stopProgress;
+    if (signal?.aborted) stopProgress();
+    else signal?.addEventListener("abort", stopProgress, { once: true });
     void settled.then(({ status, detail }) => {
+      stopProgress();
       notifyBackgroundCompletion({
         bashId,
         description,

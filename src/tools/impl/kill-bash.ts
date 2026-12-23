@@ -28,6 +28,7 @@ export function killBackgroundProcess(
       proc.status = "failed";
     }
     proc.process.kill("SIGTERM");
+    proc.stopProgress?.();
     persistMonitorState(proc);
     if (proc.kind === "monitor") void cancelMonitorBackup(shell_id);
     clearBackgroundProcessCleanup(shell_id);

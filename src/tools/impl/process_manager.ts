@@ -29,6 +29,7 @@ export interface BackgroundProcess {
   completion?: Promise<unknown>;
   terminate?: () => void;
   foregroundBash?: boolean;
+  stopProgress?: () => void;
   command: string;
   stdout?: string[];
   stderr?: string[];
