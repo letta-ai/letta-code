@@ -2,7 +2,7 @@ The normal Amelia review has completed for PR #$PR_NUMBER in
 $GITHUB_REPOSITORY. This is a separate expert-escalation pass, not another code
 review.
 
-Before any `gh` command, export `GH_TOKEN="$AMELIA_GITHUB_TOKEN"`.
+Before any `gh` command, export `GH_TOKEN="$GITHUB_TOKEN"`.
 
 1. Read your `reference/review-routing.md` memory file. If it does not exist or
    has no matching area, respond with exactly `NO_ESCALATION`.
