@@ -258,6 +258,21 @@ export class SubagentLifecycle {
       .join("\n\n");
   }
 
+  deliverProgress(
+    result: string,
+    usage: { durationMs: number; toolUses: number },
+    lastEventMs: number,
+  ): void {
+    if (this.outcome || this.waiting) return;
+    const label = this.delivery.label ?? "Agent";
+    this.emit({
+      status: "running",
+      summary: `${label} "${this.options.description}" still running (${Math.floor(usage.durationMs / 1000)}s elapsed, last event ${Math.floor(lastEventMs / 1000)}s ago)`,
+      result,
+      usage,
+    });
+  }
+
   deliverTerminal(delivery: SubagentTerminalDelivery = {}): boolean {
     if (!this.outcome || this.terminalDelivered) return false;
     this.terminalDelivered = true;

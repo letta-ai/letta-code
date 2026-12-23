@@ -21,6 +21,7 @@ import type {
   ForkConversationOptions,
   forkConversation as forkConversationRequest,
 } from "./api/conversations";
+import { withMetadataTimeout } from "./api/metadata-timeout";
 import {
   type CloudReflectionConfig,
   retrieveCloudReflectionConfig,
@@ -32,6 +33,7 @@ import {
   type ReflectionRunRequest,
 } from "./api/reflection-runs";
 import { isCloudServerUrl } from "./api/server-url";
+import { withStreamHeadersTimeout } from "./api/stream-headers-timeout";
 import { conversationCostModel, withClientUsageCost } from "./api/usage-cost";
 import {
   type BackendMode,
@@ -437,30 +439,22 @@ export class APIBackend implements Backend {
     requestOptions?: AgentRetrieveParams[2],
   ) {
     const client = await this.getClient();
-    if (requestOptions)
-      return client.agents.retrieve(agentId, options, requestOptions);
-    if (options !== undefined) {
-      return client.agents.retrieve(agentId, options);
-    }
+    const retrieve = () =>
+      withMetadataTimeout(client, requestOptions, (bounded) =>
+        client.agents.retrieve(agentId, options, bounded),
+      );
+    if (requestOptions || options !== undefined) return retrieve();
 
     const inflight = this.retrieveAgentInflightByKey.get(agentId);
     if (inflight) return inflight;
 
-    const request = client.agents.retrieve(agentId, undefined);
+    const request = retrieve();
     this.retrieveAgentInflightByKey.set(agentId, request);
-    request.then(
-      () => {
-        if (this.retrieveAgentInflightByKey.get(agentId) === request) {
-          this.retrieveAgentInflightByKey.delete(agentId);
-        }
-      },
-      () => {
-        if (this.retrieveAgentInflightByKey.get(agentId) === request) {
-          this.retrieveAgentInflightByKey.delete(agentId);
-        }
-      },
-    );
-    return request;
+    try {
+      return await request;
+    } finally {
+      this.retrieveAgentInflightByKey.delete(agentId);
+    }
   }
 
   async retrieveReflectionConfig(
@@ -559,7 +553,9 @@ export class APIBackend implements Backend {
     options?: ConversationRetrieveOptions,
   ) {
     const client = await this.getClient();
-    return client.conversations.retrieve(conversationId, options);
+    return withMetadataTimeout(client, options, (bounded) =>
+      client.conversations.retrieve(conversationId, bounded),
+    );
   }
 
   async listConversations(body?: ConversationListBody) {
@@ -586,7 +582,9 @@ export class APIBackend implements Backend {
     options?: ConversationUpdateOptions,
   ) {
     const client = await this.getClient();
-    return client.conversations.update(conversationId, body, options);
+    return withMetadataTimeout(client, options, (bounded) =>
+      client.conversations.update(conversationId, body, bounded),
+    );
   }
 
   async recompileConversation(
@@ -641,7 +639,9 @@ export class APIBackend implements Backend {
 
   async retrieveMessage(messageId: string, options?: MessageRetrieveOptions) {
     const client = await this.getClient();
-    return client.messages.retrieve(messageId, options);
+    return withMetadataTimeout(client, options, (bounded) =>
+      client.messages.retrieve(messageId, bounded),
+    );
   }
 
   async getConversationResumeTail(
@@ -696,7 +696,11 @@ export class APIBackend implements Backend {
   ) {
     const client = await this.getClient();
     const { data: stream, response } = await client.conversations.messages
-      .create(conversationId, body, options)
+      .create(
+        conversationId,
+        body,
+        body.streaming === false ? options : withStreamHeadersTimeout(options),
+      )
       .withResponse();
     const contentType = response.headers.get("content-type") ?? "";
     if (

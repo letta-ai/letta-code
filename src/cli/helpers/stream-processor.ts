@@ -1,5 +1,10 @@
 import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
 import type { StopReasonType } from "@letta-ai/letta-client/resources/runs/runs";
+import {
+  isDiscardedByRefusalRetry,
+  type RefusalRetryDiscard,
+  readRefusalRetryDiscard,
+} from "./refusal-retry";
 
 export interface ApprovalRequest {
   toolCallId: string;
@@ -56,6 +61,7 @@ export class StreamProcessor {
   public lastSeqId: number | null = null;
   public stopReason: StopReasonType | null = null;
   public lastErrorInfo: ErrorInfo | undefined;
+  public refusalRetryDiscards: RefusalRetryDiscard[] = [];
 
   constructor(
     private readonly seenSequenceCursor: StreamSequenceCursor | null = null,
@@ -128,6 +134,16 @@ export class StreamProcessor {
       )
     ) {
       return { shouldOutput: false, errorInfo };
+    }
+
+    const discard = readRefusalRetryDiscard(chunk);
+    if (discard) {
+      this.refusalRetryDiscards.push(discard);
+      for (const [toolCallId, approval] of this.pendingApprovals) {
+        if (isDiscardedByRefusalRetry(approval, discard)) {
+          this.pendingApprovals.delete(toolCallId);
+        }
+      }
     }
 
     if (chunk.message_type === "tool_return_message") {

@@ -248,7 +248,9 @@ function formatSubagentProgressDetailsFromArguments(
   parsedArguments: Record<string, unknown>,
 ): string | undefined {
   const preview = firstNonEmptyString(
+    parsedArguments.task,
     parsedArguments.prompt,
+    parsedArguments.title,
     parsedArguments.description,
     parsedArguments.subject,
   );
@@ -263,7 +265,7 @@ function formatFragmentedSubagentProgressDetails(
   summary: ToolCallSummary,
 ): string | undefined {
   const previewMatch = summary.argumentsText?.match(
-    /"(?:prompt|description|subject)"\s*:\s*"([^"]+)"/,
+    /"(?:task|prompt|title|description|subject)"\s*:\s*"([^"]+)"/,
   );
   if (!previewMatch?.[1]) {
     return undefined;

@@ -190,6 +190,8 @@ test("Agent and Handoff share launch slots through startup and release them at c
     agent_id: "agent-child",
     fork_context: false,
   };
+  const { description: title, prompt: task, ...shared } = args;
+  const toolArgs = { ...shared, title, task };
   const launch = (agentId = "agent-parent") =>
     launchSubagent({
       ...args,
@@ -211,16 +213,18 @@ test("Agent and Handoff share launch slots through startup and release them at c
     ).rejects.toThrow("cancelled before spawn");
     const [first, concurrent] = await Promise.all([
       launch(),
-      handoff({ ...args, harness: "letta" }),
+      handoff({ ...toolArgs, harness: "letta" }),
     ]);
     expect(concurrent).toMatchObject(blocked);
     if (!first.success) throw new Error(first.error);
     const task = backgroundTasks.get(first.task_id);
     if (!task?.subagentId) throw new Error("Missing child");
     expect(getSubagentById(task.subagentId)?.status).toBe("pending");
-    expect(await agent(args)).toMatchObject(blocked);
+    expect(await agent(toolArgs)).toMatchObject(blocked);
     updateSubagent(task.subagentId, { status: "running" });
-    expect(await handoff({ ...args, harness: "letta" })).toMatchObject(blocked);
+    expect(await handoff({ ...toolArgs, harness: "letta" })).toMatchObject(
+      blocked,
+    );
     expect((await launch("agent-other")).success).toBe(true);
     process.env.LETTA_MAX_CONCURRENT_SUBAGENTS = "0";
     expect((await launch()).success).toBe(true);

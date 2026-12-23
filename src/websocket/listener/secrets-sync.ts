@@ -41,9 +41,14 @@ function isSecretsCacheFresh(
   return Date.now() - lastHydrated < getFreshnessMs();
 }
 
+export type EnsureSecretsHydratedOptions = {
+  backgroundIfCached?: boolean;
+};
+
 export async function ensureSecretsHydratedForAgent(
   listener: ListenerRuntime,
   agentId: string,
+  options?: EnsureSecretsHydratedOptions,
 ): Promise<void> {
   while (true) {
     if (isSecretsCacheFresh(listener, agentId)) {
@@ -54,8 +59,16 @@ export async function ensureSecretsHydratedForAgent(
       return;
     }
 
+    const canRefreshInBackground =
+      options?.backgroundIfCached === true &&
+      !listener.secretsDirtyAgents.has(agentId) &&
+      listener.secretsHydrationFreshnessByAgent.has(agentId);
+
     const existing = listener.secretsHydrationByAgent.get(agentId);
     if (existing) {
+      if (canRefreshInBackground) {
+        return;
+      }
       await existing;
       if (listener.secretsDirtyAgents.has(agentId)) {
         continue;
@@ -82,6 +95,13 @@ export async function ensureSecretsHydratedForAgent(
       });
 
     listener.secretsHydrationByAgent.set(agentId, promise);
+    if (canRefreshInBackground) {
+      debugLog(
+        "secrets-sync",
+        `Started background secrets refresh for agent ${agentId}`,
+      );
+      return;
+    }
     await promise;
     if (listener.secretsDirtyAgents.has(agentId)) {
       continue;

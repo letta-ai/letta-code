@@ -4,8 +4,12 @@ import {
 } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { type IncomingMessage, request } from "node:http";
-import { spawnManagedWorkloadProcess } from "@/agent/subagents/subagent-process";
+import {
+  type RunningSubagentProcess,
+  spawnManagedWorkloadProcess,
+} from "@/agent/subagents/subagent-process";
 import { SYSTEMD_MISSING_EXECUTABLE_PATTERN } from "@/utils/systemd-workload-scope";
+import { withOpenCodePolicy } from "./external-command-policy";
 
 const MISSING_OPENCODE_EXECUTABLE =
   "Required executable 'opencode' was not found on PATH";
@@ -61,28 +65,41 @@ export interface OpenCodeEvent {
 }
 
 export class OpenCodeServer {
-  private readonly lifetime = new AbortController();
-  private readonly password = randomUUID();
   private url = "";
   private directory: string;
   private readonly ready: Promise<void>;
   private readonly stopped: Promise<void>;
 
-  constructor(cwd: string, env: NodeJS.ProcessEnv) {
-    this.directory = cwd;
-    const running = spawnManagedWorkloadProcess(
+  static async start(cwd: string, env: NodeJS.ProcessEnv) {
+    const password = randomUUID();
+    const lifetime = new AbortController();
+    const running = await spawnManagedWorkloadProcess(
       "opencode",
       ["serve", "--hostname=127.0.0.1", "--port=0"],
       {
         cwd,
         env: {
           ...env,
+          OPENCODE_CONFIG_CONTENT: await withOpenCodePolicy(
+            env.OPENCODE_CONFIG_CONTENT,
+            env,
+            cwd,
+          ),
           OPENCODE_SERVER_USERNAME: "opencode",
-          OPENCODE_SERVER_PASSWORD: this.password,
+          OPENCODE_SERVER_PASSWORD: password,
         },
-        signal: this.lifetime.signal,
+        signal: lifetime.signal,
       },
     );
+    return new OpenCodeServer(cwd, lifetime, password, running);
+  }
+  private constructor(
+    cwd: string,
+    private readonly lifetime: AbortController,
+    private readonly password: string,
+    running: RunningSubagentProcess,
+  ) {
+    this.directory = cwd;
     trackProcess(running.process);
     running.process.stdin.end();
     this.stopped = running.completion.then(() => {

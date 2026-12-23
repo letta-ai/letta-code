@@ -27,28 +27,29 @@ import * as wakeModule from "./wake";
 test("validates the local Agent and Handoff schema boundaries", () => {
   const ajv = new Ajv();
   const validateAgent = ajv.compile(AgentSchema);
-  expect(validateAgent({ description: "Find a number" })).toBe(true);
+  expect(validateAgent({ title: "Find a number" })).toBe(true);
+  expect(validateAgent({ title: "x".repeat(101) })).toBe(false);
   for (const args of [
     { harness: "letta" },
     { computer: "cloud" },
     { cloud: {} },
     { mcp: { inherit: false } },
     { timeout_seconds: 120 },
+    { description: "Find a number" },
+    { prompt: "Find a number" },
   ]) {
-    expect(validateAgent({ description: "Find a number", ...args })).toBe(
-      false,
-    );
+    expect(validateAgent({ title: "Find a number", ...args })).toBe(false);
   }
 
   const validateHandoff = ajv.compile(buildHandoffSchema({}));
   const assignment = {
-    description: "Update docs",
-    prompt: "Update the install instructions and verify the command.",
+    title: "Update docs",
+    task: "Update the install instructions and verify the command.",
   };
   expect(validateHandoff(assignment)).toBe(false);
-  expect(
-    validateHandoff({ description: assignment.description, harness: "codex" }),
-  ).toBe(true);
+  expect(validateHandoff({ title: assignment.title, harness: "codex" })).toBe(
+    true,
+  );
   expect(
     validateHandoff({ ...assignment, harness: "letta", computer: "local" }),
   ).toBe(true);
@@ -60,29 +61,56 @@ test("rejects cross-tool arguments at execution even with the legacy flag set", 
   const before = process.env[flag];
   process.env[flag] = "1";
   try {
-    const assignment = { description: "Search" };
+    const assignment = { title: "Search" };
     for (const args of [
       { computer: "cloud" },
       { harness: "codex" },
       { timeout_seconds: 120 },
+      { prompt: "Search" },
     ]) {
       expect(await agent({ ...assignment, ...args })).toMatchObject({
         status: "error",
         content: expect.stringContaining("Unsupported Agent argument"),
       });
     }
+    expect(await agent({ title: "x".repeat(101) })).toMatchObject({
+      status: "error",
+      content: expect.stringContaining("the limit is 100"),
+    });
+    expect(
+      await handoff({ title: `  ${"x".repeat(101)}  `, harness: "codex" }),
+    ).toMatchObject({
+      status: "error",
+      content: expect.stringContaining("the limit is 100"),
+    });
+    expect(
+      await agent({ ...assignment, task: "x".repeat(5_001) }),
+    ).toMatchObject({
+      status: "error",
+      content: expect.stringContaining("the limit is 5000"),
+    });
+    expect(
+      await handoff({
+        ...assignment,
+        harness: "codex",
+        task: "x".repeat(5_001),
+      }),
+    ).toMatchObject({
+      status: "error",
+      content: expect.stringContaining("rewrite the task in under 1,000"),
+    });
     expect(await agent({ ...assignment, fork_context: false })).toMatchObject({
       status: "error",
-      content: expect.stringContaining("prompt is required unless"),
+      content: expect.stringContaining("task is required"),
     });
     expect(
       await handoff({ ...assignment, harness: "codex", fork_context: false }),
     ).toMatchObject({
       status: "error",
-      content: expect.stringContaining("prompt is required unless"),
+      content: expect.stringContaining("task is required"),
     });
     expect(
-      await handoff({ ...assignment, prompt: "Search", harness: "letta" }),
+      await handoff({ ...assignment, task: "Search", harness: "letta" }),
     ).toMatchObject({
       status: "error",
       content: expect.stringContaining("Handoff requires an external harness"),

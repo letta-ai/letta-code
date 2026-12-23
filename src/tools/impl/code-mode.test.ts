@@ -19,6 +19,7 @@ import {
   clearModPermissions,
   registerModPermission,
 } from "@/mods/permission-registry";
+import { updateCommandPolicy } from "@/permissions/org-command-policy";
 import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
 import {
@@ -40,6 +41,8 @@ import {
   __testSeedSecretsCache,
   clearSecretsCache,
 } from "@/utils/secrets-store";
+import { workspaceKey } from "@/utils/workspace-trust";
+import { backgroundProcesses } from "./process_manager";
 
 const originalHome = process.env.HOME;
 const originalLocalDir = process.env.LETTA_LOCAL_BACKEND_DIR;
@@ -193,6 +196,47 @@ test.each([
   },
 );
 
+test("nested shells count only the calling conversation toward its process limit", async () => {
+  const ids: string[] = [];
+  function seed(conversationId: string, count: number) {
+    for (let i = 0; i < count; i++) {
+      const id = `code-mode-capacity-${conversationId}-${i}`;
+      ids.push(id);
+      backgroundProcesses.set(id, {
+        process: { kill: () => true },
+        command: "sleep",
+        status: "running",
+        exitCode: null,
+        runtimeScope: { agentId, conversationId },
+      });
+    }
+  }
+
+  const runShell = () =>
+    run(
+      'return [await sh("printf first"), await tools.Bash({ command: "printf second" })];',
+      "unrestricted",
+      undefined,
+      "caller",
+      {},
+      ["Bash"],
+    );
+  try {
+    seed("other", 32);
+    const allowed = await runShell();
+    expect(allowed.toolReturn).toContain("first");
+    expect(allowed.toolReturn).toContain("second");
+    expect(allowed.status).toBe("success");
+
+    seed("caller", 31);
+    const blocked = await runShell();
+    expect(blocked.status).toBe("error");
+    expect(blocked.toolReturn).toContain("(32/32)");
+  } finally {
+    for (const id of ids) backgroundProcesses.delete(id);
+  }
+});
+
 test("a successful Bash call returns its text directly to the script", async () => {
   const result = await run(
     'return await tools.Bash({ command: "printf plain-output" });',
@@ -228,6 +272,27 @@ return [output, direct[0].status, direct[0].reason?.message];
   expect(output).toBe("Exit code: 1\nstdout\nstderr");
   expect(status).toBe("rejected");
   expect(message).toContain("Exit code: 1");
+});
+
+test("unrestricted sh still checks the organization command policy", async () => {
+  const previous = process.env.LETTA_CONFIG_DIR;
+  process.env.LETTA_CONFIG_DIR = join(home, ".letta");
+  try {
+    await updateCommandPolicy([{ command: "printf", description: null }]);
+    const result = await run(
+      'return await sh("printf unexpected");',
+      "unrestricted",
+      undefined,
+      "default",
+      {},
+      ["Bash"],
+    );
+    expect(result.status).toBe("error");
+    expect(result.toolReturn).toContain("denied");
+  } finally {
+    if (previous === undefined) delete process.env.LETTA_CONFIG_DIR;
+    else process.env.LETTA_CONFIG_DIR = previous;
+  }
 });
 
 test("sh preserves Bash permission errors", async () => {
@@ -506,6 +571,7 @@ test("strict-mode nested calls need approval and do not write", async () => {
 });
 
 test("explicit deny rules block nested calls even in unrestricted mode", async () => {
+  settingsManager.updateSettings({ trustedWorkspaces: [workspaceKey(home)] });
   mkdirSync(join(home, ".letta"), { recursive: true });
   writeFileSync(
     join(home, ".letta", "settings.local.json"),

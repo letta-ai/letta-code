@@ -12,6 +12,7 @@ import { openBrowserBridge } from "@/tools/impl/browser-bridge";
 import { discoverBrowserBridgeConfig } from "@/tools/impl/browser-bridge-config";
 import {
   codexMcpConfigArgs,
+  discoverCloudToolsConfig,
   nativeMcpServers,
 } from "@/tools/impl/cloud-tools-config";
 import { getMcpRelayEnv } from "@/utils/mcp-relay-env";
@@ -43,7 +44,13 @@ async function host(reply: (request: Request) => unknown) {
       socket.write('{"type":"response","id":"unrelated","ok":true}\n');
       const body =
         response instanceof Error
-          ? { ok: false, error: { code: response.message, message: "blocked" } }
+          ? {
+              ok: false,
+              error: {
+                code: response.message,
+                message: response.cause ?? "blocked",
+              },
+            }
           : { ok: true, result: response };
       socket.write(
         `${JSON.stringify({ type: "response", id: message.id, ...body })}\n`,
@@ -117,6 +124,47 @@ test("only a connected browser reaches harness configs and survives Cursor relay
   );
   expect(args).toContain('mcp_servers.remote.args=["mcp","serve"]');
   expect(args.join(" ")).not.toContain("fixture");
+});
+
+test("stdio servers preserve Electron Node mode through native harness configuration", async () => {
+  await using fixture = await host(() => ({ connectedBrowsers: [{}] }));
+  await fixture.publish();
+  const { dir, env } = fixture;
+  const runtimeEnv = { ...env, LETTA_CODE_BIN: process.execPath };
+  const client = {
+    get: async () => null,
+    post: async () => ({
+      serverName: "remote",
+      instructions: "",
+      tools: [{ name: "lookup", inputSchema: { type: "object" } }],
+    }),
+  };
+  const previous = process.versions.electron;
+  Object.assign(process.versions, { electron: "32.0.0" });
+  try {
+    const browser = await discoverBrowserBridgeConfig(runtimeEnv);
+    const cloud = await discoverCloudToolsConfig(runtimeEnv, client);
+    expect(browser?.env?.ELECTRON_RUN_AS_NODE).toBe("1");
+    expect(cloud?.env?.ELECTRON_RUN_AS_NODE).toBe("1");
+    const servers = { browser, cloud };
+    for (const harness of ["cursor", "claude-code"] as const) {
+      const configs = nativeMcpServers(servers, harness);
+      expect(configs.remote?.env?.ELECTRON_RUN_AS_NODE).toBe("1");
+      expect(configs["browser-bridge"]?.env?.ELECTRON_RUN_AS_NODE).toBe("1");
+    }
+    const args = await codexMcpConfigArgs(servers, runtimeEnv, dir);
+    for (const name of ["remote", "browser_bridge"]) {
+      expect(args).toContain(
+        `mcp_servers.${name}.env.ELECTRON_RUN_AS_NODE="1"`,
+      );
+    }
+    const external = await discoverCloudToolsConfig(env, client);
+    expect(external?.env).toEqual({});
+  } finally {
+    if (previous === undefined)
+      Reflect.deleteProperty(process.versions, "electron");
+    else Object.assign(process.versions, { electron: previous });
+  }
 });
 
 test("MCP refs route trusted input to the originating tab and browser over NDJSON", async () => {
@@ -199,6 +247,48 @@ test("MCP refs route trusted input to the originating tab and browser over NDJSO
     for (const method of ["Page.bringToFront", "Target.activateTarget"]) {
       await expect(bridge.request("cdp.send", { method })).rejects.toThrow();
     }
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("tabs_list forwards filters and reports tab access errors through MCP", async () => {
+  const filters = { dreamOnly: true, urlContains: "example.org" };
+  const liveTab = "Checkout (https://example.org/checkout)";
+  await using fixture = await host(({ action, browserId, params }) => {
+    expect(browserId).toBe("one");
+    if (action === "tabs.list") return params;
+    expect(action).toBe("cdp.send");
+    return params.tabId === 17
+      ? new Error("USER_TAKEN_OVER", { cause: liveTab })
+      : new Error("EXTENSION_IFRAME_BLOCKED");
+  });
+  await fixture.publish();
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const server = await serveBrowser(serverTransport, fixture.env);
+  const client = new Client({ name: "test", version: "1" });
+  try {
+    await client.connect(clientTransport);
+    const call = (name: string, args = {}) =>
+      client.callTool({ name, arguments: { browserId: "one", ...args } });
+    expect((await call("tabs_list")).content).toEqual([
+      { type: "text", text: "{}" },
+    ]);
+    expect((await call("tabs_list", filters)).content).toEqual([
+      { type: "text", text: JSON.stringify(filters) },
+    ]);
+    const takeover = await call("page_snapshot", { tabId: 17 });
+    expect(takeover.isError).toBe(true);
+    expect(JSON.stringify(takeover.content)).toContain(liveTab);
+    expect(JSON.stringify(takeover.content)).toContain("tabs_list");
+    const blocked = await call("page_snapshot", { tabId: 18 });
+    expect(blocked.isError).toBe(true);
+    expect(JSON.stringify(blocked.content)).toContain(
+      "EXTENSION_IFRAME_BLOCKED",
+    );
+    expect(JSON.stringify(blocked.content)).toContain("tabs_list");
   } finally {
     await client.close();
     await server.close();

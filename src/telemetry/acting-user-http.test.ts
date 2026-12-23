@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ACTING_USER_ID_HEADER } from "@/agent/acting-user";
 import {
+  getRuntimeActingUserId,
   runOutsideRuntimeContext,
   runWithRuntimeContext,
   updateRuntimeContext,
@@ -113,7 +114,7 @@ describe("telemetry acting-user HTTP attribution", () => {
         telemetry.trackUserInput("first", "user", "model-a");
         firstCreated.resolve();
         await secondCreated.promise;
-        telemetry.trackToolUsage("Read", true, 1);
+        telemetry.trackUserInput("follow-up", "user", "model-a");
         updateRuntimeContext({ actingUserId: "replacement-turn" });
       }),
       runWithRuntimeContext({ actingUserId: "customer-b" }, async () => {
@@ -140,7 +141,7 @@ describe("telemetry acting-user HTTP attribution", () => {
       );
       expect(request?.body.events.map((event) => event.type)).toEqual(
         actingUserId === "customer-a"
-          ? ["user_input", "tool_usage"]
+          ? ["user_input", "user_input"]
           : ["user_input"],
       );
     }
@@ -184,9 +185,11 @@ describe("telemetry acting-user HTTP attribution", () => {
     const concurrent = telemetry.flush();
     await received.promise;
     runWithRuntimeContext({ actingUserId: "customer-c" }, () =>
-      telemetry.trackToolUsage("Read", true, 1),
+      telemetry.trackUserInput("late", "user", "model-c"),
     );
-    runOutsideRuntimeContext(() => telemetry.trackToolUsage("Write", true, 1));
+    runOutsideRuntimeContext(() =>
+      telemetry.trackUserInput("local", "user", "model-local"),
+    );
     release.resolve();
     await Promise.all([first, concurrent]);
     expect(submissions.map((request) => request.actingUserId).sort()).toEqual([
@@ -249,16 +252,21 @@ describe("telemetry acting-user HTTP attribution", () => {
   });
 
   test("external MessageChannel execution restores the captured turn context", async () => {
+    let actor: string | undefined;
     registerExternalTools([
       {
         name: "MessageChannel",
         description: "HTTP channel transport",
         parameters: { type: "object", properties: {} },
-        executor: async () =>
-          (await (await fetch(new URL("/channel", server.url))).json()) as {
+        executor: async () => {
+          actor = getRuntimeActingUserId();
+          return (await (
+            await fetch(new URL("/channel", server.url))
+          ).json()) as {
             content: { type: string; text: string }[];
             isError: boolean;
-          },
+          };
+        },
       },
     ]);
     const context = runWithRuntimeContext(
@@ -277,11 +285,8 @@ describe("telemetry acting-user HTTP attribution", () => {
       );
       expect(result.status).toBe("success");
       await telemetry.drain();
-      expect(submissions.map((request) => request.actingUserId).sort()).toEqual(
-        ["tool-customer"],
-      );
-      expect(submissions[0]?.body.events).toHaveLength(1);
-      expect(submissions[0]?.body.events[0]?.data.channel).toBe("slack");
+      expect(actor).toBe("tool-customer");
+      expect(submissions).toHaveLength(0);
     } finally {
       releaseToolExecutionContext(context.contextId);
     }

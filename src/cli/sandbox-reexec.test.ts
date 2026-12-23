@@ -23,6 +23,7 @@ import {
   canonicalizeRoot,
   SANDBOX_ENV_VAR,
   SANDBOX_READONLY_CONFIG_ENV,
+  SANDBOX_READONLY_MEMORY_ENV,
   SANDBOX_SCRATCH_DIR_ENV,
 } from "@/sandbox/spec";
 import {
@@ -45,6 +46,8 @@ const STRIPPED_ENV_KEYS = [
   "LETTA_SANDBOX",
   "LETTA_SANDBOX_SCRATCH_DIR",
   "LETTA_SANDBOX_READONLY_CONFIG",
+  "LETTA_SANDBOX_READONLY_MEMORY",
+  "LETTA_CODE_AGENT_ROLE",
   "LETTA_SCRATCHPAD",
   "LETTA_FS_SANDBOX",
   "MEMORY_DIR",
@@ -327,6 +330,7 @@ describe("planHeadlessSandboxReexec", () => {
       ["dream", fx.workspace, "--sandbox", "read-only"],
       makePlanOpts(fx, {
         stdinIsTTY: true,
+        env: { ...fx.env, LETTA_LOCAL_BACKEND_EXPERIMENTAL: "1" },
         argv: ["/usr/bin/bun", "/repo/src/index.ts"],
         execPath: "/usr/bin/bun",
       }),
@@ -368,6 +372,7 @@ describe("planHeadlessSandboxReexec", () => {
       ]);
       expect(pipedNodePlan.env[SANDBOX_ENV_VAR]).toBe("bwrap");
       expect(pipedNodePlan.env[SANDBOX_READONLY_CONFIG_ENV]).toBeUndefined();
+      expect(pipedNodePlan.env[SANDBOX_READONLY_MEMORY_ENV]).toBeUndefined();
       expect(pipedNodePlan.env[SANDBOX_SCRATCH_DIR_ENV]).toBe(
         pipedNodePlan.scratchDir,
       );
@@ -403,6 +408,35 @@ describe("planHeadlessSandboxReexec", () => {
         "run",
         "/repo/src/index.ts",
       ]);
+    }
+  });
+
+  test("read-only local startup rejects new memory before creating storage", async () => {
+    const fx = createSandboxFixture();
+    const options = makePlanOpts(fx, {
+      env: {
+        ...fx.env,
+        LETTA_LOCAL_BACKEND_DIR: fx.freshLocalBackendDir,
+        LETTA_LOCAL_BACKEND_EXPERIMENTAL: "1",
+      },
+    });
+    const args = ["-p", "hi", "--sandbox", "read-only"];
+    await expect(
+      planHeadlessSandboxReexec([...args, "--new-agent"], options),
+    ).rejects.toThrow("--no-memfs");
+    expect(existsSync(fx.freshLocalBackendDir)).toBe(false);
+    for (const flags of [
+      ["--new-agent", "--no-memfs"],
+      ["--ephemeral"],
+      ["--agent", "agent-local-1", "--stateless"],
+    ]) {
+      const plan = await planHeadlessSandboxReexec(
+        [...args, ...flags],
+        options,
+      );
+      expect(plan.kind).toBe("reexec");
+      if (plan.kind === "reexec")
+        expect(plan.env[SANDBOX_READONLY_MEMORY_ENV]).toBe("1");
     }
   });
 
@@ -446,6 +480,7 @@ describe("planHeadlessSandboxReexec", () => {
       );
       expect(fromAgentId.env.LETTA_SCRATCHPAD).toBe(customScratchpad);
       expect(fromAgentId.env[SANDBOX_READONLY_CONFIG_ENV]).toBe("1");
+      expect(fromAgentId.env[SANDBOX_READONLY_MEMORY_ENV]).toBeUndefined();
     }
 
     const expectLocalWritable = async (

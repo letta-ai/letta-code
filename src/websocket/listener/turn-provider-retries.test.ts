@@ -14,8 +14,12 @@ import { createRuntime } from "./lifecycle";
 import { handleIncomingMessage } from "./turn";
 
 type StopReason = "llm_api_error" | "requires_approval" | "end_turn";
+type TurnOutcome =
+  | StopReason
+  | APIError
+  | { stopReason: StopReason; errorDetail: string; errorType?: string };
 
-async function runTurn(outcomes: Array<StopReason | APIError>) {
+async function runTurn(outcomes: TurnOutcome[]) {
   const storageDir = await mkdtemp(join(tmpdir(), "listener-provider-retry-"));
   const path = join(storageDir, "input.txt");
   const backend = new LocalBackend({
@@ -33,13 +37,29 @@ async function runTurn(outcomes: Array<StopReason | APIError>) {
     "createConversationMessageStream",
   ).mockImplementation(async () => {
     const attempt = nextAttempt++;
-    const stopReason = outcomes[attempt];
-    if (stopReason instanceof APIError) throw stopReason;
-    if (!stopReason) throw new Error("Unexpected additional request");
+    const outcome = outcomes[attempt];
+    if (outcome instanceof APIError) throw outcome;
+    if (!outcome) throw new Error("Unexpected additional request");
+    const stopReason =
+      typeof outcome === "string" ? outcome : outcome.stopReason;
+    const errorDetail =
+      typeof outcome === "string" ? undefined : outcome.errorDetail;
+    const errorType =
+      (typeof outcome === "string" ? undefined : outcome.errorType) ??
+      "llm_error";
     const runId = `run-${attempt}`;
     return {
       controller: new AbortController(),
       async *[Symbol.asyncIterator]() {
+        if (errorDetail) {
+          yield {
+            run_id: runId,
+            seq_id: 1,
+            message_type: "error_message",
+            error_type: errorType,
+            detail: errorDetail,
+          };
+        }
         if (stopReason === "requires_approval") {
           yield {
             run_id: runId,
@@ -155,3 +175,38 @@ test("a Cloudflare DNS failure before streaming retries the listener send", asyn
     attempts: 2,
   });
 });
+
+test("mid-stream idle timeouts cap listener retries at one", async () => {
+  for (const errorDetail of [
+    "Google Vertex API error: Gemini stream sent no events for 180s",
+    "Cortex stream sent no events for 60s",
+  ]) {
+    expect(
+      await runTurn([
+        { stopReason: "llm_api_error", errorDetail },
+        { stopReason: "llm_api_error", errorDetail },
+        { stopReason: "llm_api_error", errorDetail },
+        { stopReason: "llm_api_error", errorDetail },
+      ]),
+    ).toEqual({ stopReason: "llm_api_error", attempts: 2 });
+  }
+}, 30_000);
+
+test("sanitized llm_timeout errors cap listener retries at one", async () => {
+  for (const outcome of [
+    {
+      stopReason: "llm_api_error" as const,
+      errorType: "llm_timeout",
+      errorDetail: "Provider request failed",
+    },
+    {
+      stopReason: "llm_api_error" as const,
+      errorDetail: "The model request timed out. Please retry.",
+    },
+  ]) {
+    expect(await runTurn([outcome, outcome, outcome, outcome])).toEqual({
+      stopReason: "llm_api_error",
+      attempts: 2,
+    });
+  }
+}, 30_000);

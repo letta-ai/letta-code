@@ -1,6 +1,8 @@
-import { describe, expect, jest, mock, test } from "bun:test";
+import { describe, expect, jest, mock, spyOn, test } from "bun:test";
 import type { SubagentLaunchResult } from "@/types/subagent-protocol";
 import { handleLaunchSubagentCommand } from "./commands/subagents";
+import { createRuntime } from "./lifecycle";
+import { createConversationRuntime } from "./runtime";
 import {
   isLaunchSubagentCommand,
   isSubagentMessageCommand,
@@ -122,6 +124,97 @@ describe("subagent control protocol", () => {
         ...override,
       }),
     ).toBe(false);
+  });
+});
+
+function launchParent() {
+  return createConversationRuntime(
+    createRuntime(),
+    command.runtime.agent_id,
+    command.runtime.conversation_id,
+  );
+}
+
+test("launch reports the worker error without Promise.withResolvers", async () => {
+  const parent = launchParent();
+  const descriptor = Object.getOwnPropertyDescriptor(Promise, "withResolvers");
+  Reflect.deleteProperty(Promise, "withResolvers");
+  try {
+    const result = await handleLaunchSubagentCommand(
+      { ...command, request_id: "launch-without-resolvers" },
+      parent,
+      undefined,
+      async () => {
+        throw new Error("Worker unavailable");
+      },
+    );
+    expect(result).toMatchObject({
+      type: "launch_subagent_response",
+      request_id: "launch-without-resolvers",
+      success: false,
+      error: "Worker unavailable",
+    });
+  } finally {
+    if (descriptor) Object.defineProperty(Promise, "withResolvers", descriptor);
+  }
+});
+
+function failNextTimer() {
+  const fail = Object.assign(() => {
+    throw new Error("Timer unavailable");
+  }, globalThis.setTimeout);
+  return spyOn(globalThis, "setTimeout").mockImplementationOnce(fail);
+}
+
+test("a launch timer setup error returns a failure before starting the worker", async () => {
+  const parent = launchParent();
+  const input = { ...command, request_id: "launch-setup-error" };
+  let started = false;
+  const timer = failNextTimer();
+  try {
+    const result = await handleLaunchSubagentCommand(
+      input,
+      parent,
+      undefined,
+      async () => {
+        started = true;
+        throw new Error("Worker unavailable");
+      },
+    );
+    expect(result).toMatchObject({
+      type: "launch_subagent_response",
+      request_id: input.request_id,
+      success: false,
+      error: "Timer unavailable",
+    });
+    expect(started).toBe(false);
+  } finally {
+    timer.mockRestore();
+  }
+});
+
+test("a failure to schedule cache expiry leaves the launch request ID retryable", async () => {
+  const input = { ...command, request_id: "launch-cleanup-error" };
+  const parent = launchParent();
+  const launch = async (): Promise<SubagentLaunchResult> => ({
+    success: false,
+    error: "Worker unavailable",
+  });
+  const first = handleLaunchSubagentCommand(input, parent, undefined, launch);
+  const expiry = failNextTimer();
+  try {
+    expect(await first).toMatchObject({
+      success: false,
+      error: "Timer unavailable",
+    });
+  } finally {
+    expiry.mockRestore();
+  }
+  expect(
+    await handleLaunchSubagentCommand(input, parent, undefined, launch),
+  ).toMatchObject({
+    success: false,
+    error: "Worker unavailable",
   });
 });
 

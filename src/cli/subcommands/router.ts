@@ -1,3 +1,4 @@
+import { COMMAND_POLICY_HOOK_SUBCOMMAND } from "@/permissions/command-policy-hook";
 import { runAgentsSubcommand } from "./agents";
 import { runBackendSubcommand } from "./backend";
 import { runChannelsSubcommand } from "./channels";
@@ -24,6 +25,7 @@ import { runInstallSubcommand, runSkillsSubcommand } from "./skills";
 import { runStepsSubcommand } from "./steps";
 import { runTeleportSubcommand } from "./teleport";
 import { runTrajectoriesSubcommand } from "./trajectories";
+import { runTrustSubcommand } from "./trust";
 import { runUsageSubcommand } from "./usage";
 import { runVariableSubcommand } from "./variable";
 
@@ -81,11 +83,20 @@ export function subcommandNeedsEarlyBackendMode(
 export async function runSubcommand(argv: string[]): Promise<number | null> {
   const [command, ...rest] = argv;
 
+  if (command === COMMAND_POLICY_HOOK_SUBCOMMAND) {
+    const { runCommandPolicyHook } = await import(
+      "@/permissions/command-policy-hook"
+    );
+    return runCommandPolicyHook();
+  }
+
   if (!isRouterSubcommand(command)) {
     return null;
   }
 
   switch (command) {
+    case "trust":
+      return runTrustSubcommand(rest);
     case "version":
       return runVersionSubcommand();
     case "update":

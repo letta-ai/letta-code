@@ -1,5 +1,6 @@
 import { homedir } from "node:os";
 import { dirname, relative, resolve, win32 } from "node:path";
+import { settingsManager } from "@/settings-manager";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import {
   canonicalToolName,
@@ -23,6 +24,7 @@ import {
 const SAFE_GIT_COMMANDS: readonly string[] = SAFE_GIT_SUBCOMMAND_LIST;
 
 export interface ApprovalContext {
+  workspaceTrust?: string;
   recommendedRule: string;
 
   ruleDescription: string;
@@ -107,6 +109,31 @@ export function analyzeApprovalContext(
   toolArgs: ToolArgs,
   workingDirectory: string,
 ): ApprovalContext {
+  if (toolName === "TrustWorkspace") {
+    return {
+      recommendedRule: "",
+      ruleDescription: "Trust this workspace",
+      approveAlwaysText: "",
+      defaultScope: "user",
+      allowPersistence: false,
+      safetyLevel: "dangerous",
+    };
+  }
+  const context = suggestApproval(toolName, toolArgs, workingDirectory);
+  if (
+    context.defaultScope === "project" &&
+    !settingsManager.isWorkspaceTrusted(workingDirectory)
+  ) {
+    return { ...context, allowPersistence: false };
+  }
+  return context;
+}
+
+function suggestApproval(
+  toolName: string,
+  toolArgs: ToolArgs,
+  workingDirectory: string,
+): ApprovalContext {
   const canonicalTool = canonicalToolName(
     toolNameForPermissionCheck(toolName, toolArgs),
   );
@@ -127,6 +154,16 @@ export function analyzeApprovalContext(
       return analyzeEditApproval(resolveFilePath(), workingDirectory);
 
     case "Bash":
+      if (toolName === "write_stdin") {
+        return {
+          recommendedRule: "Bash(write_stdin)",
+          ruleDescription: "terminal input",
+          approveAlwaysText: "",
+          defaultScope: "session",
+          allowPersistence: false,
+          safetyLevel: "moderate",
+        };
+      }
       return analyzeBashApproval(
         typeof toolArgs.cmd === "string"
           ? toolArgs.cmd

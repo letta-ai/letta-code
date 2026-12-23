@@ -3,7 +3,11 @@ import { existsSync, readFileSync, statSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, extname, isAbsolute, join, resolve } from "node:path";
 import { trackBoundaryError } from "@/telemetry/error-reporting";
-import { AUDIO_MEDIA_TYPES, MAX_INLINE_AUDIO_BYTES } from "@/utils/audio-media";
+import {
+  AUDIO_MEDIA_TYPES,
+  MAX_INLINE_AUDIO_BYTES,
+  wavSourceMetadata,
+} from "@/utils/audio-media";
 import {
   ImageWorkerMissingError,
   resizeImageIfNeeded,
@@ -137,6 +141,7 @@ export function translatePasteForImages(
           type: "base64",
           data: bytes.toString("base64"),
           media_type: audioType,
+          ...(audioType === "audio/wav" && wavSourceMetadata(bytes)),
           filename: basename(filePath),
         });
         return `[Audio #${id}]`;

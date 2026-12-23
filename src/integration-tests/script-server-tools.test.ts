@@ -1,6 +1,7 @@
 import { expect, test } from "bun:test";
 import Letta from "@letta-ai/letta-client";
 import { settingsManager } from "@/settings-manager";
+import { createCloudFixture } from "@/test-utils/cloud-fixture-retry";
 import { createScriptToolScope } from "@/tools/script-tool-scope";
 import { executeToolScript } from "@/tools/workflow/workflow-engine";
 
@@ -14,15 +15,17 @@ test("CodeMode and Monitor scripts call tools Letta Cloud executes", async () =>
     baseURL: process.env.LETTA_BASE_URL || "https://api.letta.com",
     timeout: 120000,
   });
-  const agent = await client.agents.create({
-    name: "Script server-tool integration",
-    agent_type: "letta_v1_agent",
-    model: "anthropic/claude-sonnet-4-6",
-    include_base_tools: false,
-    include_base_tool_rules: false,
-    tools: ["fetch_webpage"],
-    initial_message_sequence: [],
-  });
+  const agent = await createCloudFixture(() =>
+    client.agents.create({
+      name: "Script server-tool integration",
+      agent_type: "letta_v1_agent",
+      model: "anthropic/claude-sonnet-4-6",
+      include_base_tools: false,
+      include_base_tool_rules: false,
+      tools: ["fetch_webpage"],
+      initial_message_sequence: [],
+    }),
+  );
   try {
     const scope = await createScriptToolScope(agent.id);
     try {
@@ -45,15 +48,19 @@ return { listed, title: page.title, error };`,
     }
 
     const gatedName = `script_gated_${crypto.randomUUID().replaceAll("-", "")}`;
-    const gatedTool = await client.tools.create({
-      source_code: `def ${gatedName}() -> str:
+    const gatedTool = await createCloudFixture(() =>
+      client.tools.create({
+        source_code: `def ${gatedName}() -> str:
     """Returns a fixed string."""
     return "ran"
 `,
-      default_requires_approval: true,
-    });
+        default_requires_approval: true,
+      }),
+    );
     try {
-      await client.agents.tools.attach(gatedTool.id, { agent_id: agent.id });
+      await createCloudFixture(() =>
+        client.agents.tools.attach(gatedTool.id, { agent_id: agent.id }),
+      );
       const gated = await createScriptToolScope(agent.id);
       try {
         await expect(gated.callTool(gatedName, {})).rejects.toThrow(
@@ -63,9 +70,9 @@ return { listed, title: page.title, error };`,
         await gated.cleanup();
       }
     } finally {
-      await client.tools.delete(gatedTool.id);
+      await createCloudFixture(() => client.tools.delete(gatedTool.id));
     }
   } finally {
-    await client.agents.delete(agent.id);
+    await createCloudFixture(() => client.agents.delete(agent.id));
   }
 }, 120000);

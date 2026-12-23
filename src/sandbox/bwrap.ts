@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { statSync } from "node:fs";
 import {
   canonicalizeRoot,
   getOrderedSandboxPathRules,
@@ -29,13 +29,12 @@ export function buildBwrapArgs(
     args.push("--die-with-parent");
   }
 
-  const isProcessOnly =
+  const preserveHostDev =
     spec.filesystem.defaultWrite === "allow" &&
     spec.filesystem.baseWritableRoots.length === 0 &&
     spec.filesystem.deniedRoots.length === 0 &&
-    spec.filesystem.readonlyRoots.length === 0 &&
     spec.filesystem.writableRoots.length === 0;
-  if (isProcessOnly) {
+  if (preserveHostDev) {
     args.push("--dev-bind", "/", "/");
   } else {
     args.push(
@@ -51,16 +50,29 @@ export function buildBwrapArgs(
     args.push("--bind-try", root, root);
   }
 
+  if (spec.filesystem.defaultWrite === "allow") {
+    for (const root of spec.filesystem.noUnlinkLiterals ?? []) {
+      args.push("--bind-try", root, root);
+    }
+  }
+
   const maskedRoots: string[] = [];
+  function mask(root: string) {
+    const stats = options?.pathExists
+      ? undefined
+      : statSync(root, { throwIfNoEntry: false });
+    if (!(options?.pathExists ? options.pathExists(root) : stats)) return;
+    if (stats && !stats.isDirectory()) {
+      args.push("--ro-bind", spec.fileBlocker ?? "/dev/null", root);
+    } else {
+      args.push("--tmpfs", root);
+      maskedRoots.push(root);
+    }
+  }
   for (const rule of getOrderedSandboxPathRules(spec.filesystem)) {
     switch (rule.kind) {
       case "deny": {
-        const exists = options?.pathExists
-          ? options.pathExists(rule.root)
-          : existsSync(rule.root);
-        if (!exists) break;
-        args.push("--tmpfs", rule.root);
-        maskedRoots.push(rule.root);
+        mask(rule.root);
         break;
       }
       case "readonly":
@@ -72,6 +84,14 @@ export function buildBwrapArgs(
     }
   }
 
+  const mounted = new Set<string>();
+  for (const { target, blocker } of spec.deniedExecutablePaths ?? []) {
+    if (mounted.has(target)) continue;
+    args.push("--ro-bind", blocker, target);
+    mounted.add(target);
+  }
+
+  for (const root of spec.blockedPaths ?? []) mask(root);
   for (const root of maskedRoots) {
     args.push("--remount-ro", root);
   }

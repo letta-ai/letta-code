@@ -1,12 +1,25 @@
 import { createHash } from "node:crypto";
 import { getDesktopAccessToken } from "@/auth/desktop-credentials";
+import {
+  type BlockedCommand,
+  parseBlockedCommands,
+  updateCommandPolicy,
+} from "@/permissions/org-command-policy";
+import {
+  type BlockedPath,
+  parseBlockedPaths,
+  updateFilePolicy,
+} from "@/permissions/org-file-policy";
 import { getSelfUpdateStatus } from "@/updater/auto-update";
 import { getMachineMetadata } from "@/utils/machine-metadata";
+import { isRecord } from "@/utils/type-guards";
 import { getVersion } from "@/version.ts";
 import { getClientAppVersion } from "./listener/identity";
 import { SUPPORTED_REMOTE_COMMANDS } from "./listener/listener-constants";
 
 export interface RegisterResult {
+  filePolicy?: { blockedPaths: BlockedPath[] };
+  commandPolicy?: { blockedCommands: BlockedCommand[] };
   connectionId: string;
   wsUrl: string;
   supportsSplitStatusChannels: boolean;
@@ -232,7 +245,37 @@ export async function registerWithCloud(
     });
   }
 
+  let commandPolicy: RegisterResult["commandPolicy"];
+  if (result.commandPolicy !== undefined) {
+    const entries =
+      isRecord(result.commandPolicy) &&
+      parseBlockedCommands(result.commandPolicy.blockedCommands);
+    if (!entries)
+      throw new RegistrationError(
+        "Invalid organization command policy",
+        response.status,
+      );
+    await updateCommandPolicy(entries);
+    commandPolicy = { blockedCommands: entries };
+  }
+
+  let filePolicy: RegisterResult["filePolicy"];
+  if (result.filePolicy !== undefined) {
+    const entries =
+      isRecord(result.filePolicy) &&
+      parseBlockedPaths(result.filePolicy.blockedPaths);
+    if (!entries)
+      throw new RegistrationError(
+        "Invalid organization file policy",
+        response.status,
+      );
+    await updateFilePolicy(entries);
+    filePolicy = { blockedPaths: entries };
+  }
+
   return {
+    ...(filePolicy && { filePolicy }),
+    ...(commandPolicy && { commandPolicy }),
     connectionId: result.connectionId,
     wsUrl: result.wsUrl,
     supportsSplitStatusChannels: result.supportsSplitStatusChannels === true,

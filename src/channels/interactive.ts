@@ -59,17 +59,25 @@ function stripApprovalPrefix(text: string): string {
   );
 }
 
-function summarizeControlRequestInput(
+const INPUT_PREVIEW_LIMIT = 1200;
+
+export function summarizeControlRequestInput(
   input: Record<string, unknown>,
 ): string | null {
   const serialized = JSON.stringify(input, null, 2);
   if (!serialized || serialized === "{}") {
     return null;
   }
-  if (serialized.length <= 1200) {
+  if (serialized.length <= INPUT_PREVIEW_LIMIT) {
     return serialized;
   }
-  return `${serialized.slice(0, 1197).trimEnd()}...`;
+  let total = 0;
+  let end = 0;
+  for (const character of serialized) {
+    if (++total <= INPUT_PREVIEW_LIMIT) end += character.length;
+  }
+  if (total <= INPUT_PREVIEW_LIMIT) return serialized;
+  return `${serialized.slice(0, end)}…\n\n${total - INPUT_PREVIEW_LIMIT} of ${total} characters omitted. Approving runs the full, untruncated input.`;
 }
 
 function buildQuestionPrompt(

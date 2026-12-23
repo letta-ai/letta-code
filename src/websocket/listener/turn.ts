@@ -444,11 +444,8 @@ async function handleIncomingMessageInner(
           break;
         }
         const latestErrorInfo = result.errorInfo;
-        const { errorDetail, retryErrorDetail } = getPostStopErrorDetails(
-          latestErrorInfo,
-          runErrorInfo,
-          fallbackError,
-        );
+        const { errorDetail, retryErrorDetail, providerTimeout } =
+          getPostStopErrorDetails(latestErrorInfo, runErrorInfo, fallbackError);
         const quotaError = latestErrorInfo ?? runErrorInfo ?? errorDetail;
         const deploymentInterrupted =
           isCloudApiDeploymentInterrupted(latestErrorInfo) ||
@@ -693,6 +690,7 @@ async function handleIncomingMessageInner(
           stopReason: (stopReason as StopReasonType) || "error",
           runId: lastRunId,
           errorDetail: retryErrorDetail,
+          providerTimeout,
         });
         if (finishIfInterrupted(lastRunId || runtime.activeRunId)) {
           break;
@@ -704,6 +702,7 @@ async function handleIncomingMessageInner(
             deploymentInterrupted,
             input: turnInput,
             errorDetail: retryErrorDetail,
+            providerTimeout,
             attempt: llmApiErrorRetries,
             socket,
             runtime,

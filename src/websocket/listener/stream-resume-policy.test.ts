@@ -10,6 +10,7 @@ import {
 } from "./connection";
 import { getOrCreateScopedRuntime } from "./conversation-runtime";
 import { createRuntime } from "./lifecycle";
+import { WIRE_LIMITS } from "./outbound-scheduler";
 import type { LocalTransport } from "./transport";
 import { drainTurnStreamWithEmission } from "./turn-stream";
 import type { StartListenerOptions } from "./types";
@@ -87,7 +88,7 @@ function ping(runId: string, seqId: number): LettaStreamingResponse {
 function stop(
   runId: string,
   seqId: number,
-  stopReason: "end_turn" | "error",
+  stopReason: "end_turn" | "error" | "requires_approval",
 ): LettaStreamingResponse {
   return {
     message_type: "stop_reason",
@@ -121,6 +122,137 @@ function backendThatFailsFirstResume(): { startingAfter: number[] } {
 
 afterEach(() => {
   __testSetBackend(null as unknown as Backend);
+});
+
+describe("listener stream display limits", () => {
+  const base = {
+    id: "msg-1",
+    date: new Date(0).toISOString(),
+    run_id: "run-1",
+    seq_id: 1,
+  };
+
+  async function drainThroughApproval(chunk: LettaStreamingResponse) {
+    const transport = new MockTransport();
+    const runtime = createTestRuntime(transport);
+    const turnLease = runtime.turnLifecycle.begin({
+      origin: "message",
+      workingDirectory: process.cwd(),
+    });
+    const approval = {
+      ...base,
+      id: "msg-2",
+      seq_id: 2,
+      message_type: "approval_request_message",
+      tool_call: { tool_call_id: "next", name: "Read", arguments: "{}" },
+    } as const;
+    try {
+      const { result } = await drainTurnStreamWithEmission(
+        stream([chunk, approval, stop("run-1", 3, "requires_approval")]),
+        createBuffers("agent-1"),
+        transport,
+        runtime,
+        {
+          agentId: "agent-1",
+          conversationId: "conversation-1",
+          turnLease,
+          turnCorrelation: {
+            resolveClientMessageIds: () => [],
+            appendDequeuedBatch: () => {},
+            observeRun: () => {},
+          },
+          msgRunIds: [],
+          runId: undefined,
+        },
+      );
+      expect(turnLease.signal.aborted).toBe(false);
+      expect(result.stopReason).toBe("requires_approval");
+      expect(result.approval?.toolCallId).toBe("next");
+      const deltas = transport.sent.flatMap((payload) => {
+        expect(Buffer.byteLength(payload)).toBeLessThanOrEqual(
+          WIRE_LIMITS.SCOPE_BYTES,
+        );
+        const frame = JSON.parse(payload);
+        return frame.type === "stream_delta" ? [frame.delta] : [];
+      });
+      expect(deltas[1]).toMatchObject(approval);
+      expect(deltas[2]?.stop_reason).toBe("requires_approval");
+      return deltas[0];
+    } finally {
+      runtime.turnLifecycle.finish(turnLease, "cancelled");
+    }
+  }
+
+  test("a multi-image user echo keeps its identity and a bounded text preview", async () => {
+    const image = {
+      type: "image",
+      source: {
+        type: "base64",
+        media_type: "image/png",
+        data: "A".repeat(WIRE_LIMITS.SCOPE_BYTES / 2),
+      },
+    } as const;
+    const delta = await drainThroughApproval({
+      ...base,
+      message_type: "user_message",
+      otid: "input-1",
+      content: [{ type: "text", text: "Compare these" }, image, image],
+    });
+    expect(delta).toMatchObject({
+      ...base,
+      message_type: "user_message",
+      otid: "input-1",
+    });
+    expect(
+      Buffer.byteLength(JSON.stringify(delta.content)),
+    ).toBeLessThanOrEqual(WIRE_LIMITS.SCOPE_BYTES / 2);
+    expect(delta.content[0].text).toContain("Compare these");
+  });
+
+  test("an oversized batch of tool returns keeps the call IDs and statuses", async () => {
+    const result = {
+      tool_call_id: "call-0",
+      status: "success" as const,
+      tool_return: "\u0000".repeat(25_000),
+    };
+    const tool_returns = Array.from({ length: 32 }, (_, i) => ({
+      ...result,
+      tool_call_id: `call-${i}`,
+    }));
+    const delta = await drainThroughApproval({
+      ...base,
+      message_type: "tool_return_message",
+      ...result,
+      tool_returns,
+    });
+    expect(delta).toMatchObject({
+      message_type: "tool_return_message",
+      tool_returns: tool_returns.map(({ tool_call_id, status }) => ({
+        tool_call_id,
+        status,
+      })),
+    });
+  });
+
+  test("a delta that only exceeds the limit with its wire stamp warns and continues", async () => {
+    const chunk = {
+      ...base,
+      message_type: "assistant_message",
+      content: "",
+    } as const;
+    const overhead = Buffer.byteLength(
+      JSON.stringify({
+        type: "stream_delta",
+        delta: { ...chunk, type: "message" },
+        runtime: { agent_id: "agent-1", conversation_id: "conversation-1" },
+      }),
+    );
+    const delta = await drainThroughApproval({
+      ...chunk,
+      content: "a".repeat(WIRE_LIMITS.SCOPE_BYTES - overhead),
+    });
+    expect(delta).toMatchObject({ message_type: "status", level: "warning" });
+  });
 });
 
 describe("listener stream resume policy", () => {

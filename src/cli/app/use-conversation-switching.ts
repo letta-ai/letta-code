@@ -49,7 +49,6 @@ import type { ApprovalRequest } from "@/cli/helpers/stream";
 import type { ModConversationCloseReason } from "@/cli/mods/types";
 import type { LocalModAdapter } from "@/cli/mods/use-local-mod-adapter";
 import { runSessionStartHooks } from "@/hooks";
-import { updateProjectSettings } from "@/settings";
 import { settingsManager } from "@/settings-manager";
 import type { PreparedScopeToolContext } from "@/tools/toolset";
 import { debugLog, debugWarn } from "@/utils/debug";
@@ -555,8 +554,6 @@ export function useConversationSwitching(ctx: ConversationSwitchingContext) {
 
         const targetConversationId = opts?.conversationId ?? "default";
 
-        await updateProjectSettings({ lastAgent: targetAgentId });
-
         settingsManager.persistSession(targetAgentId, targetConversationId);
 
         buffersRef.current.byId.clear();
@@ -725,8 +722,6 @@ export function useConversationSwitching(ctx: ConversationSwitchingContext) {
         });
 
         void enableMemfsIfCloud(agent.id);
-
-        await updateProjectSettings({ lastAgent: agent.id });
 
         const targetConversationId = "default";
         settingsManager.persistSession(agent.id, targetConversationId);

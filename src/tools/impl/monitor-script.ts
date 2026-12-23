@@ -123,6 +123,7 @@ export async function startScriptMonitor(
   const toolScope = await createScriptToolScope(
     parentAgentId,
     controller.signal,
+    { parentScope: args.parentScope },
   );
 
   if (args.signal?.aborted) {

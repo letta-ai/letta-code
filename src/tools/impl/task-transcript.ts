@@ -100,6 +100,7 @@ export type TaskEvent =
   | { type: "text" | "reasoning" | "notification"; text: string };
 
 interface TaskProgressLog {
+  lastEventAt?: number;
   outputFile: string;
   eventsFile: string;
   lines: number;
@@ -112,6 +113,7 @@ interface TaskProgressLog {
   redactions: Record<string, string>;
   serve: boolean;
   onModelOutput?: () => void;
+  stopProgress?: () => void;
 }
 
 const progressLogs = new Map<string, TaskProgressLog>();
@@ -181,11 +183,13 @@ export function openTaskProgressLog(
   outputFile: string,
   parentAgentId?: string,
   {
+    stopProgress,
     onModelOutput,
     now = () => new Date(),
     redactions = captureSecretRedactions(parentAgentId),
   }: {
     onModelOutput?: () => void;
+    stopProgress?: () => void;
     now?: () => Date;
     redactions?: Record<string, string>;
   } = {},
@@ -205,8 +209,13 @@ export function openTaskProgressLog(
     now,
     redactions,
     serve: false,
+    stopProgress,
     onModelOutput,
   });
+}
+
+export function getLastTaskEventAt(subagentId: string): number | undefined {
+  return progressLogs.get(subagentId)?.lastEventAt;
 }
 
 export function markTaskModelOutput(subagentId: string): void {
@@ -221,7 +230,12 @@ export function serveTaskEvents(subagentId: string): void {
   updateSubagent(subagentId, { eventSeq: log.seq });
 }
 
+export function stopTaskProgressNotifications(subagentId: string): void {
+  progressLogs.get(subagentId)?.stopProgress?.();
+}
+
 export function closeTaskProgressLog(subagentId: string): void {
+  stopTaskProgressNotifications(subagentId);
   progressLogs.delete(subagentId);
 }
 
@@ -269,8 +283,11 @@ export function recordTaskEvent(
     markTaskModelOutput(subagentId);
   for (const value of keys) log.seen.add(value);
   const at = isoOrUndefined(options.at) ?? log.now().toISOString();
+  log.lastEventAt = Date.parse(at);
   const record = { seq: ++log.seq, at, ...event };
   appendEvent(log, record);
+  if (event.type === "text")
+    addProgressText(subagentId, event.text, () => new Date(at));
   const line = readableLine(event);
   if (line !== null) appendProgress(log, line, at);
   if (log.serve) {
@@ -334,10 +351,7 @@ export function externalWorkerProgressListeners(
       addToolCall(subagentId, call.id, call.name, call.args);
       recordTaskProgressToolCall(subagentId, call);
     },
-    onText: (text) => {
-      addProgressText(subagentId, text);
-      recordTaskProgressText(subagentId, text);
-    },
+    onText: (text) => recordTaskProgressText(subagentId, text),
     onToolResult: (result) =>
       recordTaskEvent(subagentId, {
         type: "tool_result",

@@ -33,6 +33,10 @@ import type {
   ClaudeTurnOptions,
 } from "./claude-stream-session-types";
 import { discoverMcpServers, nativeMcpServers } from "./cloud-tools-config";
+import {
+  appendClaudePolicy,
+  resolveBlockedExecutableMap,
+} from "./external-command-policy";
 import { traceClaudeLaunch } from "./external-llm-trace-launch";
 import {
   emitProgress,
@@ -70,6 +74,7 @@ export function buildClaudeStreamArgs(options: {
   sessionId?: string;
   sessionName?: string;
   skillDirectories?: string[];
+  resolvedExecutables?: ReadonlyMap<string, readonly string[]>;
 }): string[] {
   const args = [
     "--print",
@@ -95,8 +100,9 @@ export function buildClaudeStreamArgs(options: {
   else if (options.sessionId) args.push("--session-id", options.sessionId);
   if (options.sessionName && !options.resumeSessionId)
     args.push("--name", options.sessionName);
-  if (options.mcpReminder)
-    args.push("--append-system-prompt", options.mcpReminder);
+  appendClaudePolicy(args, options.mcpReminder, {
+    resolvedExecutables: options.resolvedExecutables,
+  });
   if (options.skillDirectories?.length)
     args.push("--add-dir", ...options.skillDirectories);
   return args;
@@ -107,7 +113,7 @@ function createTransport(options: {
   cwd: string;
   env: NodeJS.ProcessEnv;
   signal?: AbortSignal;
-}): RunningSubagentProcess {
+}): Promise<RunningSubagentProcess> {
   return spawnManagedWorkloadProcess("claude", options.args, options);
 }
 
@@ -481,7 +487,11 @@ async function launchSession(
   let transport: ClaudeSessionTransport;
   try {
     skills = await stageClaudeRepositorySkills(options.skillRoots ?? []);
-    transport = (deps.createTransport ?? createTransport)({
+    const resolvedExecutables = await resolveBlockedExecutableMap(
+      env,
+      options.cwd,
+    );
+    transport = await (deps.createTransport ?? createTransport)({
       args: buildClaudeStreamArgs({
         mcpServers: deps.createTransport
           ? undefined
@@ -497,6 +507,7 @@ async function launchSession(
         sessionId,
         sessionName: options.sessionName,
         skillDirectories: skills.directories,
+        resolvedExecutables,
       }),
       cwd: options.cwd,
       env,

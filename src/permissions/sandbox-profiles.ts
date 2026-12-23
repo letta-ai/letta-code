@@ -4,6 +4,7 @@ import {
   canonicalizeRoot,
   SANDBOX_ENV_VAR,
   SANDBOX_READONLY_CONFIG_ENV,
+  SANDBOX_READONLY_MEMORY_ENV,
   SANDBOX_SCRATCH_DIR_ENV,
   type SandboxBackend,
   type SandboxEnforcement,
@@ -257,6 +258,7 @@ export function buildSandboxChildEnv(options: {
   backend: SandboxBackend;
   scratchDir?: string;
   readonlyConfig?: boolean;
+  readonlyMemory?: boolean;
   existingScratchpad?: string | null;
 }): Record<string, string> {
   const env: Record<string, string> = {
@@ -273,6 +275,9 @@ export function buildSandboxChildEnv(options: {
   }
   if (options.readonlyConfig) {
     env[SANDBOX_READONLY_CONFIG_ENV] = "1";
+  }
+  if (options.readonlyMemory) {
+    env[SANDBOX_READONLY_MEMORY_ENV] = "1";
   }
   return env;
 }

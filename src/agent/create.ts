@@ -3,6 +3,7 @@ import { type BackendCapabilities, getBackend } from "@/backend";
 import { apiRequest, getApiRequestConfig } from "@/backend/api/request";
 import { settingsManager } from "@/settings-manager";
 import { SUBAGENT_NAME_ENV } from "@/utils/subagent-launch-marker";
+import { isMemfsOptOutCreateTags } from "./agent-tags";
 import { getModelContextWindow } from "./available-models";
 import { buildCreateAgentRequest } from "./create-agent-request";
 import { getDefaultMemoryBlocks } from "./memory";
@@ -254,12 +255,16 @@ export async function createAgent(
           module.isLettaCloud(),
         )
       : false;
-  const memfsConfig = resolveCreatedAgentMemfsConfig({
-    capabilities: backend.capabilities,
-    requestedMemoryPromptMode: options.memoryPromptMode,
-    isLettaCloud,
-    isSubagent,
-  });
+  const localMemfsDisabled =
+    backend.capabilities.localMemfs && isMemfsOptOutCreateTags(options.tags);
+  const memfsConfig = localMemfsDisabled
+    ? { enableMemfs: false, memoryPromptMode: "standard" as const }
+    : resolveCreatedAgentMemfsConfig({
+        capabilities: backend.capabilities,
+        requestedMemoryPromptMode: options.memoryPromptMode,
+        isLettaCloud,
+        isSubagent,
+      });
 
   const toolNames = options.baseTools;
 
@@ -400,7 +405,7 @@ export async function createAgent(
     include: ["agent.tags"],
   });
 
-  if (backend.capabilities.localMemfs) {
+  if (backend.capabilities.localMemfs && !localMemfsDisabled) {
     const { getScopedMemoryFilesystemRoot } = await import(
       "@/agent/memory-filesystem"
     );

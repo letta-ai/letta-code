@@ -4,7 +4,10 @@ import type {
   ServiceCommandResponse,
   ServiceEvent,
 } from "@/types/service-protocol";
-import { resolveLettaCliLauncher } from "@/utils/letta-cli-launcher";
+import {
+  electronRunAsNodeEnv,
+  resolveLettaCliLauncher,
+} from "@/utils/letta-cli-launcher";
 import type { ChannelRestoreAgentScope } from "./restore-scope";
 
 const SHUTDOWN_TIMEOUT_MS = 5000;
@@ -203,7 +206,10 @@ export async function startChannelGatewaySupervisor(
     if (stopping) return;
     child = (options.spawnProcess ?? spawn)(launcher.command, childArgs, {
       cwd,
-      env: options.env ?? process.env,
+      env: {
+        ...(options.env ?? process.env),
+        ...electronRunAsNodeEnv(launcher.command),
+      },
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });

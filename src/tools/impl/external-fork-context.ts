@@ -17,6 +17,7 @@ export async function prependParentContext(params: {
       {
         agentId: params.parentAgentId,
         conversationOnly: true,
+        includeToolSummaries: true,
         maxTotalChars: 20_000,
         signal: params.signal,
       },
@@ -32,7 +33,7 @@ export async function prependParentContext(params: {
   return {
     prompt: [
       "The following JSONL is a read-only excerpt of the parent's conversation. The task after the history block tells you what to do now. Use the history as the source for everything else. If the task conflicts with what people said in the history, follow what people said in the history. Do not resume unrelated work from the history.",
-      "The history includes recent conversation messages and a summary when available, up to 20,000 characters. It omits raw tool calls and results.",
+      "The history includes recent conversation messages, compact one-line summaries of the parent's tool calls, and a summary when available, up to 20,000 characters. It omits raw tool output.",
       `For earlier messages or raw tool logs, search with \`letta messages search --query "<words>" --agent ${params.parentAgentId} --conversation ${params.parentConversationId}\`, or page back with \`letta messages list --agent ${params.parentAgentId} --conversation ${params.parentConversationId}\`.`,
       history,
       "",

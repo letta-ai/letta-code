@@ -1,6 +1,7 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { prepareGitProbe } from "@/utils/git-probe";
 import { getShellEnv } from "./shell-env.js";
 import { spawnWithLauncher } from "./shell-runner.js";
 
@@ -76,15 +77,27 @@ export async function runGit(
   options: {
     timeoutMs?: number;
     allowFailure?: boolean;
+    probe?: boolean;
     signal?: AbortSignal;
   } = {},
 ): Promise<GitResult> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_GIT_TIMEOUT_MS;
   let result: GitResult;
   try {
-    result = await spawnWithLauncher(["git", ...args], {
+    const env = buildNonInteractiveGitEnv(
+      await getShellEnv(options.signal, cwd),
+    );
+    const command = options.probe
+      ? await prepareGitProbe(args, {
+          cwd,
+          env,
+          timeoutMs,
+          signal: options.signal,
+        })
+      : { args, env };
+    result = await spawnWithLauncher(["git", ...command.args], {
       cwd,
-      env: buildNonInteractiveGitEnv(await getShellEnv(options.signal, cwd)),
+      env: command.env,
       signal: options.signal,
       timeoutMs,
     });
@@ -120,14 +133,19 @@ export async function runGit(
 }
 
 export async function gitStdout(args: string[], cwd: string): Promise<string> {
-  const result = await runGit(args, cwd);
+  const result = await runGit(args, cwd, { probe: true });
   return result.stdout.trim();
 }
 
 export async function gitRefExists(cwd: string, ref: string): Promise<boolean> {
-  const result = await runGit(["rev-parse", "--verify", "--quiet", ref], cwd, {
-    allowFailure: true,
-  });
+  const result = await runGit(
+    ["rev-parse", "--verify", "--quiet", "--end-of-options", ref],
+    cwd,
+    {
+      probe: true,
+      allowFailure: true,
+    },
+  );
   return result.exitCode === 0;
 }
 
@@ -147,6 +165,7 @@ async function queryRepoConfig(
   args: string[],
 ): Promise<string | null> {
   const result = await runGit(["config", ...args], cwd, {
+    probe: true,
     allowFailure: true,
   });
   if (result.exitCode === 1 && !result.stdout) {
@@ -288,7 +307,7 @@ export async function resolveDefaultBaseRef(repoRoot: string): Promise<string> {
   const remoteHead = await runGit(
     ["symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"],
     repoRoot,
-    { allowFailure: true },
+    { probe: true, allowFailure: true },
   );
   const remoteHeadRef = remoteHead.stdout.trim();
   if (remoteHead.exitCode === 0 && remoteHeadRef) {
@@ -305,6 +324,7 @@ export async function resolveDefaultBaseRef(repoRoot: string): Promise<string> {
     ["rev-parse", "--abbrev-ref", "HEAD"],
     repoRoot,
     {
+      probe: true,
       allowFailure: true,
     },
   );

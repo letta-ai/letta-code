@@ -17,6 +17,7 @@ import {
 import { getServerUrl } from "@/backend/api/server-url";
 import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { getMcpScopeAgentId, type ParentAgentLookup } from "@/mcp-scope";
+import { applyCommandShims } from "@/permissions/command-shims";
 import {
   buildMcpServersReminderText,
   listMcpServersForAgent,
@@ -47,6 +48,10 @@ import { waitForCloudRepositoryClones } from "./cloud-repository-wait";
 import { CODEX_NOT_SIGNED_IN_ERROR, runCodexTurn } from "./codex-app-server";
 import { CODEX_CONNECTION_ERROR } from "./codex-catalog-recovery";
 import { runCursorTurn } from "./cursor-session";
+import {
+  appendClaudePolicy,
+  resolveBlockedExecutableMap,
+} from "./external-command-policy";
 import { resolveExternalCodingAgentSkillRoots } from "./external-skill-workspaces";
 import {
   type ExternalWorkerListeners,
@@ -288,7 +293,9 @@ export function buildExternalCodingAgentCommand(
     | "resumeSessionId"
     | "cwd"
     | "mcpReminder"
-  >,
+  > & {
+    resolvedExecutables?: ReadonlyMap<string, readonly string[]>;
+  },
 ): ExternalCodingAgentCommand {
   if (options.type === "opencode") {
     return {
@@ -315,9 +322,9 @@ export function buildExternalCodingAgentCommand(
     if (options.resumeSessionId) {
       args.push("--resume", options.resumeSessionId);
     }
-    if (options.mcpReminder) {
-      args.push("--append-system-prompt", options.mcpReminder);
-    }
+    appendClaudePolicy(args, options.mcpReminder, {
+      resolvedExecutables: options.resolvedExecutables,
+    });
     return { executable: "claude", args, stdin: options.prompt };
   }
 
@@ -332,7 +339,7 @@ async function runProcess(
   command: ExternalCodingAgentCommand,
   options: { cwd: string; env: NodeJS.ProcessEnv; signal?: AbortSignal },
 ): Promise<ExternalCodingAgentProcessResult> {
-  const running = spawnManagedWorkloadProcess(
+  const running = await spawnManagedWorkloadProcess(
     command.executable,
     command.args,
     options,
@@ -577,6 +584,7 @@ export async function buildExternalWorkerLaunchEnv(
   ) {
     delete env[ACTING_USER_ID_ENV];
   }
+  await applyCommandShims(env);
   return { env, secretEnv, mcpReminder };
 }
 
@@ -886,8 +894,12 @@ export async function runExternalCodingAgent(
         ),
       );
     }
+    const resolvedExecutables =
+      options.type === "claude-code"
+        ? await resolveBlockedExecutableMap(env, cwd)
+        : undefined;
     const result = await (deps.runProcess ?? runProcess)(
-      buildExternalCodingAgentCommand({ ...options, cwd }),
+      buildExternalCodingAgentCommand({ ...options, cwd, resolvedExecutables }),
       { cwd, env, signal: options.signal },
     );
     if (result.exitCode !== 0) {

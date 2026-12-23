@@ -7,6 +7,7 @@ import type {
   QueueItemSource,
 } from "@/types/protocol";
 import { isDebugEnabled } from "@/utils/debug";
+import { supersededProgressIndex } from "@/utils/message-queue-bridge";
 
 export type { QueueBlockedReason, QueueClearedReason, QueueItemKind };
 
@@ -130,6 +131,17 @@ export class QueueRuntime {
     input: QueueItemInput,
     options: { preserveExisting?: boolean } = {},
   ): QueueItem | null {
+    const index = supersededProgressIndex(this.store, input);
+    const stale = this.store[index];
+    if (stale) {
+      if (!this.mutationAllowed("beforeRemoved", stale)) return null;
+      const item = this.makeItem(input);
+      this.store.splice(index, 1);
+      this.store.push(item);
+      this.safeCallback("onRemoved", stale, this.store.length);
+      this.safeCallback("onEnqueued", item, this.store.length);
+      return item;
+    }
     if (
       options.preserveExisting &&
       (this.store.length >= this.hardMaxItems ||
@@ -300,10 +312,14 @@ export class QueueRuntime {
     return removed;
   }
 
-  pause(): number {
+  pause(options: { taskNotifications?: boolean } = {}): number {
     let changed = 0;
     for (const item of this.store) {
-      if (item.kind === "message" && item.source === "user" && !item.paused) {
+      if (
+        !item.paused &&
+        ((item.kind === "message" && item.source === "user") ||
+          (options.taskNotifications && item.kind === "task_notification"))
+      ) {
         item.paused = true;
         changed += 1;
       }

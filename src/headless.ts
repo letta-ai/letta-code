@@ -10,6 +10,10 @@ import type {
 } from "@letta-ai/letta-client/resources/agents/messages";
 import type { StopReasonType } from "@letta-ai/letta-client/resources/runs/runs";
 import { resolveActingUserId } from "@/agent/acting-user";
+import {
+  isMemfsOptOutCreateTags,
+  isStatelessSubagentTags,
+} from "@/agent/agent-tags";
 import { loadPreloadedSkills } from "@/agent/preloaded-skills";
 import { shouldLaunchThroughListener } from "@/agent/subagents/subagent-launcher";
 import { disableLocalBackendMemfsForProcess } from "@/backend/local/paths";
@@ -29,7 +33,7 @@ import {
   createStartupBackend,
   openHeadlessConversation,
 } from "@/headless-startup-backend";
-import { serializeQueuedMessageAsUserLine } from "@/queue/queued-message-line";
+import { enqueueMessageLine, parseUserLine } from "@/queue/queued-message-line";
 import { getTerminalTelemetrySurface, telemetry } from "@/telemetry";
 import {
   trackBoundaryError,
@@ -44,6 +48,7 @@ import {
 } from "@/tools/impl/agent-files";
 import { installHeadlessStdoutGuard } from "@/utils/headless-stdout-guard";
 import {
+  appendQueuedMessage,
   type QueuedMessage,
   setMessageQueueAdder,
 } from "@/utils/message-queue-bridge";
@@ -55,7 +60,10 @@ import {
 } from "@/utils/subagent-launch-marker";
 import { reportSubagentStdoutLoss } from "@/utils/subagent-stdout-failure";
 import { isAgentIdCompatibleWithBackend } from "./agent/agent-id";
-import type { ApprovalResult } from "./agent/approval-execution";
+import type {
+  ApprovalDecision,
+  ApprovalResult,
+} from "./agent/approval-execution";
 import {
   CONVERSATION_BUSY_WAIT_TIMEOUT_MS as BUSY_WAIT_MS,
   buildFreshDenialApprovals,
@@ -187,6 +195,7 @@ import { getTurnStartCancel } from "./mods/turn-start-cancel";
 import type { ModContext } from "./mods/types";
 import { formatPermissionDenial } from "./permissions/format-denial";
 import { applyStartupPermissionMode } from "./permissions/startup";
+import { TRUST_REQUIRES_APPROVAL } from "./permissions/workspace-trust";
 import { QueueRuntime } from "./queue/queue-runtime";
 import {
   mergeQueuedTurnInput,
@@ -204,6 +213,7 @@ import { writeWireMessage, writeWireMessageAsync } from "./stream-json-writer";
 import { shutdownBackgroundMemoryTasks } from "./tools/impl/memory-task-lifecycle";
 import { shutdownMonitors } from "./tools/impl/monitor";
 import {
+  analyzeToolApproval,
   type ExternalToolDefinition,
   registerExternalTools,
   setExternalToolExecutor,
@@ -725,16 +735,13 @@ export async function handleHeadlessCommand(
   const memfsFlag = values.memfs;
   const statelessFlag = values.stateless;
   const isSubagent = process.env.LETTA_CODE_AGENT_ROLE === "subagent";
-  const memfsPolicyFor = (agentTags?: string[] | null) =>
-    resolveHeadlessMemfsPolicy({
-      statelessRequested: Boolean(statelessFlag),
-      isSubagentRole: isSubagent,
-      newAgentRequested: Boolean(forceNew),
-      agentTags,
-    });
-  const memfsPolicy = memfsPolicyFor();
-  let isStatelessSession =
-    Boolean(ephemeralFlag) || memfsPolicy.isStatelessSession;
+  const { localMemfs, remoteMemfs } = backend.capabilities;
+  const memfsPolicy = resolveHeadlessMemfsPolicy(
+    values,
+    isSubagent,
+    localMemfs,
+  );
+  let { isStatelessSession } = memfsPolicy;
   if (isStatelessSession && backend.capabilities.localMemfs)
     disableLocalBackendMemfsForProcess();
   const memfsStartupRaw = values["memfs-startup"];
@@ -742,7 +749,6 @@ export async function handleHeadlessCommand(
     memfsStartupRaw === "background" || memfsStartupRaw === "skip"
       ? memfsStartupRaw
       : "blocking";
-  const { localMemfs, remoteMemfs } = backend.capabilities;
   if (memfsFlag && !remoteMemfs && !localMemfs) {
     trackHeadlessBoundaryError(
       "headless_memfs_unsupported_backend",
@@ -768,7 +774,6 @@ export async function handleHeadlessCommand(
     }
   })();
   const maxTurnsRaw = values["max-turns"];
-  const tagsRaw = values.tags;
   const resolvedSkillSources = (() => {
     if (skillSourcesOverride) {
       return skillSourcesOverride;
@@ -788,7 +793,7 @@ export async function handleHeadlessCommand(
     }
   })();
 
-  const tags = parseCsvListFlag(tagsRaw);
+  const { tags } = memfsPolicy;
 
   let maxTurns: number | undefined;
   try {
@@ -1162,7 +1167,7 @@ export async function handleHeadlessCommand(
   let conversationId: string;
   let effectiveReflectionSettings: ReflectionSettings;
 
-  isStatelessSession ||= memfsPolicyFor(agent.tags).isStatelessSession;
+  isStatelessSession ||= isStatelessSubagentTags(agent.tags);
   if (isStatelessSession && backend.capabilities.localMemfs)
     disableLocalBackendMemfsForProcess();
   let startupMemfsFlag: boolean | undefined = autoEnableMemfsForFreshAgent
@@ -1190,9 +1195,10 @@ export async function handleHeadlessCommand(
 
   if (isStatelessSession || isDetached) {
     settingsManager.setMemfsEnabled(agent.id, false);
-  } else if (!backend.capabilities.remoteMemfs) {
-    if (backend.capabilities.localMemfs) {
-      settingsManager.setMemfsEnabled(agent.id, true);
+  } else if (!remoteMemfs) {
+    if (localMemfs) {
+      const enabled = !isMemfsOptOutCreateTags(agent.tags);
+      settingsManager.setMemfsEnabled(agent.id, enabled);
     }
   } else if (memfsStartupPolicy === "skip") {
     try {
@@ -2310,44 +2316,18 @@ export async function handleHeadlessCommand(
           await exitHeadless(1, "headless_requires_approval_empty");
         }
 
-        type Decision =
-          | {
-              type: "approve";
-              approval: {
-                toolCallId: string;
-                toolName: string;
-                toolArgs: string;
-              };
-            }
-          | {
-              type: "deny";
-              approval: {
-                toolCallId: string;
-                toolName: string;
-                toolArgs: string;
-              };
-              reason: string;
-            };
+        const { autoAllowed, autoDenied } = await classifyApprovals(approvals, {
+          treatAskAsDeny: true,
+          requireArgsForAutoApprove: true,
+          missingNameReason: "Tool call incomplete - missing name",
+          toolContextId: turnToolContextId ?? undefined,
+        });
 
-        const { autoAllowed, autoDenied, needsUserInput } =
-          await classifyApprovals(approvals, {
-            requireArgsForAutoApprove: true,
-            missingNameReason: "Tool call incomplete - missing name",
-            toolContextId: turnToolContextId ?? undefined,
-          });
-
-        const decisions: Decision[] = [
+        const decisions: ApprovalDecision[] = [
           ...autoAllowed.map((ac) => ({
             type: "approve" as const,
             approval: ac.approval,
           })),
-          ...needsUserInput.map((ac) => {
-            return {
-              type: "deny" as const,
-              approval: ac.approval,
-              reason: "Tool requires approval (headless mode)",
-            };
-          }),
           ...autoDenied.map((ac) => ({
             type: "deny" as const,
             approval: ac.approval,
@@ -2382,7 +2362,11 @@ export async function handleHeadlessCommand(
 
         currentInput = responseState.prepare(
           executedResults,
-          needsUserInput.length === 0,
+          !autoDenied.some(
+            ({ permission }) =>
+              permission.decision === "ask" ||
+              permission.decision === "alwaysAsk",
+          ),
         );
         continue;
       }
@@ -3164,29 +3148,6 @@ async function runBidirectionalMode(
     },
   });
 
-  function parseUserLine(raw: string): {
-    kind: "message" | "task_notification";
-    content: MessageCreate["content"];
-  } | null {
-    if (!raw.trim()) return null;
-    try {
-      const parsed: {
-        type?: string;
-        message?: { content?: MessageCreate["content"] };
-        _queuedKind?: string;
-      } = JSON.parse(raw);
-      if (parsed.type !== "user" || parsed.message?.content === undefined)
-        return null;
-      const kind =
-        parsed._queuedKind === "task_notification"
-          ? "task_notification"
-          : "message";
-      return { kind, content: parsed.message.content };
-    } catch {
-      return null;
-    }
-  }
-
   let blockedEmittedThisTurn = false;
   function maybeNotifyBlocked(raw: string): void {
     if (!turnInProgress || blockedEmittedThisTurn) return;
@@ -3226,10 +3187,10 @@ async function runBidirectionalMode(
   }
 
   setMessageQueueAdder((queuedMessage) => {
-    const syntheticUserLine = serializeQueuedMessageAsUserLine(queuedMessage);
-    maybeNotifyBlocked(syntheticUserLine);
-    if (resolveWaitingLine(syntheticUserLine)) return;
-    lineQueue.push(syntheticUserLine);
+    enqueueMessageLine(lineQueue, queuedMessage, (line) => {
+      maybeNotifyBlocked(line);
+      return resolveWaitingLine(line);
+    });
   });
 
   const scriptApprovals = createHeadlessScriptApprovals();
@@ -3768,7 +3729,7 @@ async function runBidirectionalMode(
               telemetryModelId,
             );
           }
-          queuedInputs.push(queuedInput);
+          appendQueuedMessage(queuedInputs, queuedInput);
           continue;
         }
 
@@ -4091,41 +4052,21 @@ async function runBidirectionalMode(
               break;
             }
 
-            type Decision =
-              | {
-                  type: "approve";
-                  approval: {
-                    toolCallId: string;
-                    toolName: string;
-                    toolArgs: string;
-                  };
-                  matchedRule: string;
-                }
-              | {
-                  type: "deny";
-                  approval: {
-                    toolCallId: string;
-                    toolName: string;
-                    toolArgs: string;
-                  };
-                  reason: string;
-                };
-
             const { autoAllowed, autoDenied, needsUserInput } =
               await classifyApprovals(approvals, {
+                getContext: async (name, args, cwd) =>
+                  name === "TrustWorkspace"
+                    ? analyzeToolApproval(name, args, cwd)
+                    : null,
                 requireArgsForAutoApprove: true,
                 missingNameReason: "Tool call incomplete - missing name",
                 toolContextId: turnToolContextId ?? undefined,
               });
 
-            const decisions: Decision[] = [
+            const decisions: ApprovalDecision[] = [
               ...autoAllowed.map((ac) => ({
                 type: "approve" as const,
                 approval: ac.approval,
-                matchedRule:
-                  "matchedRule" in ac.permission && ac.permission.matchedRule
-                    ? ac.permission.matchedRule
-                    : "auto-approved",
               })),
               ...autoDenied.map((ac) => ({
                 type: "deny" as const,
@@ -4135,10 +4076,11 @@ async function runBidirectionalMode(
             ];
 
             for (const ac of needsUserInput) {
+              const preview = ac.context?.workspaceTrust;
               const permResponse = await requestPermission(
                 ac.approval.toolCallId,
                 ac.approval.toolName,
-                ac.parsedArgs,
+                preview ? { description: preview } : ac.parsedArgs,
               );
 
               if (permResponse.interrupted) {
@@ -4146,23 +4088,26 @@ async function runBidirectionalMode(
               }
 
               if (permResponse.decision === "allow") {
-                const finalApproval = permResponse.updatedInput
-                  ? {
-                      ...ac.approval,
-                      toolArgs: JSON.stringify(permResponse.updatedInput),
-                    }
-                  : ac.approval;
+                const finalApproval =
+                  !preview && permResponse.updatedInput
+                    ? {
+                        ...ac.approval,
+                        toolArgs: JSON.stringify(permResponse.updatedInput),
+                      }
+                    : ac.approval;
 
                 decisions.push({
                   type: "approve",
                   approval: finalApproval,
-                  matchedRule: "SDK callback approved",
+                  approvedWorkspace: preview,
                 });
               } else {
                 decisions.push({
                   type: "deny",
                   approval: ac.approval,
-                  reason: permResponse.reason || "Denied by SDK callback",
+                  reason: preview
+                    ? TRUST_REQUIRES_APPROVAL
+                    : permResponse.reason || "Denied by SDK callback",
                 });
               }
             }

@@ -1,4 +1,4 @@
-import { existsSync } from "node:fs";
+import { type Dirent, readdirSync } from "node:fs";
 import { readdir, readFile } from "node:fs/promises";
 import { join } from "node:path";
 import type { LocalMemoryFormat } from "@/agent/memory-format";
@@ -10,6 +10,7 @@ import {
   parseCommaSeparatedList,
   parseFrontmatter,
 } from "@/utils/frontmatter";
+import { readFileSync } from "@/utils/fs";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import forkAgentMd from "./builtin/fork.md";
 import generalPurposeAgentMd from "./builtin/general-purpose.md";
@@ -422,10 +423,6 @@ async function discoverSubagentsFromDir(
   subagents: SubagentConfig[],
   errors: Array<{ path: string; message: string }>,
 ): Promise<void> {
-  if (!existsSync(agentsDir)) {
-    return;
-  }
-
   try {
     const entries = await readdir(agentsDir, { withFileTypes: true });
 
@@ -461,6 +458,7 @@ async function discoverSubagentsFromDir(
       }
     }
   } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
     errors.push({
       path: agentsDir,
       message: `Failed to read agents directory: ${getErrorMessage(error)}`,
@@ -493,6 +491,47 @@ export async function discoverSubagents(
   );
 
   return { subagents, errors };
+}
+
+function hasSubagentOverride(agentsDir: string, name: string): boolean {
+  let entries: Dirent[];
+  try {
+    entries = readdirSync(agentsDir, { withFileTypes: true });
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== "ENOENT";
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith(".md")) continue;
+    if (entry.name === `${name}.md`) return true;
+    try {
+      const { frontmatter } = parseFrontmatter(
+        readFileSync(join(agentsDir, entry.name)),
+      );
+      if (frontmatter.name === name) return true;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "ENOENT") return true;
+    }
+  }
+  return false;
+}
+
+export function isBuiltinSubagent(
+  name: string,
+  workingDirectory: string,
+): boolean {
+  const builtin = getBuiltinSubagents()[name];
+  if (!builtin) return false;
+  const overridden =
+    hasSubagentOverride(getGlobalAgentsDir(), name) ||
+    hasSubagentOverride(join(workingDirectory, AGENTS_DIR), name);
+  if (
+    cache.workingDir === workingDirectory &&
+    cache.configs &&
+    (overridden || cache.configs[name] !== builtin)
+  ) {
+    cache.configs = null;
+  }
+  return !overridden;
 }
 
 export async function getAllSubagentConfigs(

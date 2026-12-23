@@ -66,14 +66,14 @@ export function parseFrontmatter(content: string): {
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n");
 
-  const frontmatterRegex = /^---\n([\s\S]*?)\n---(?:\n([\s\S]*))?$/;
+  const frontmatterRegex = /^---\n(?:---|([\s\S]*?)\n---)(?:\n([\s\S]*))?$/;
   const match = normalized.match(frontmatterRegex);
 
-  if (!match || match[1] === undefined) {
+  if (!match) {
     return { frontmatter: {}, body: normalized };
   }
 
-  const frontmatterText = match[1];
+  const frontmatterText = match[1] ?? "";
   const body = match[2] ?? "";
   const frontmatter: Record<string, string | string[]> = {};
 

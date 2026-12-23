@@ -5,6 +5,7 @@ export interface ForkConversationOptions {
   agentId?: string;
   hidden?: boolean;
   tags?: string[];
+  isSubagent?: boolean;
   messageId?: string;
   headers?: Record<string, string>;
   signal?: AbortSignal;
@@ -26,6 +27,7 @@ export type SummarizeConversationBody = Record<string, unknown> & {
 export interface ConversationForkContextOptions {
   agentId: string;
   conversationOnly: boolean;
+  includeToolSummaries?: boolean;
   maxTotalChars: number;
   signal?: AbortSignal;
 }
@@ -44,6 +46,7 @@ export async function getConversationForkContext(
     query: {
       agent_id: options.agentId,
       conversation_only: options.conversationOnly,
+      ...(options.includeToolSummaries && { include_tool_summaries: true }),
       max_total_chars: options.maxTotalChars,
     },
     signal: options.signal,
@@ -67,10 +70,15 @@ export async function forkConversation(
     ...(options.messageId ? { message_id: options.messageId } : {}),
   };
 
+  const body = {
+    ...(options.tags ? { tags: options.tags } : {}),
+    ...(options.isSubagent ? { is_subagent: true } : {}),
+  };
+
   return apiRequest<{ id: string }>(
     "POST",
     `/v1/conversations/${encodeURIComponent(conversationId)}/fork`,
-    options.tags ? { tags: options.tags } : undefined,
+    Object.keys(body).length > 0 ? body : undefined,
     {
       query,
       ...(options.headers ? { headers: options.headers } : {}),

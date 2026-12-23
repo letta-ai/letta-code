@@ -264,6 +264,7 @@ export type SendMessageStreamOptions = {
 
 export type SendMessageStreamRequestOptions = {
   maxRetries?: number;
+  timeout?: number;
   signal?: AbortSignal;
   headers?: Record<string, string>;
 };
@@ -493,7 +494,6 @@ export async function sendMessageStreamWithBackend(
       cache_scope: RESPONSE_STATE_CACHE_SCOPE,
       previous_response_id: previousResponseId,
     });
-    responseStateIdsByScope.delete(responseStateScope);
     debugLog(
       "response-state",
       "sending previous_response_id=%s cache_scope=%s conversation_id=%s agent_id=%s",
@@ -571,6 +571,12 @@ export async function sendMessageStreamWithBackend(
           },
         },
       );
+      if (
+        previousResponseId &&
+        responseStateIdsByScope.get(responseStateScope) === previousResponseId
+      ) {
+        responseStateIdsByScope.delete(responseStateScope);
+      }
       const onSkillsCompaction = skillPlan.accept();
       stream = attachResponseStateTracking(stream, {
         scope: responseStateScope,

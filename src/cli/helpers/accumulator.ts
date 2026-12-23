@@ -13,6 +13,7 @@ import type { ContextTracker } from "./context-tracker";
 import { MAX_CONTEXT_HISTORY } from "./context-tracker";
 import { findLastSafeSplitPoint } from "./markdown-split";
 import { trimFinishedReasoningText } from "./reasoning-text";
+import { discardRefusedAttemptLines } from "./refusal-retry";
 import { isShellOutputTool } from "./tool-name-mapping";
 import { extractUnifiedExecRunningSessionId } from "./unified-exec-output";
 
@@ -143,6 +144,7 @@ export type Line =
       kind: "tool_call";
       id: string;
       toolCallId?: string;
+      messageId?: string;
       name?: string;
       argsText?: string;
       unifiedExecCommandDisplay?: string;
@@ -442,13 +444,10 @@ function handleOtidTransition(b: Buffers, newOtid: string | undefined) {
 }
 
 export function markCurrentLineAsFinished(b: Buffers) {
-  if (!b.lastOtid) {
-    return;
-  }
+  if (!b.lastOtid) return;
   const prev = b.byId.get(b.lastOtid);
   if (prev && (prev.kind === "assistant" || prev.kind === "reasoning")) {
     markAsFinished(b, b.lastOtid);
-  } else {
   }
 }
 
@@ -953,13 +952,13 @@ export function onChunk(
         b.toolCallIdToLineId.set(toolCallId, id);
       }
 
-      const desiredPhase = "streaming";
       let line = ensure<ToolCallLine>(b, id, () => ({
         kind: "tool_call",
         id,
         toolCallId,
         name: name ?? undefined,
-        phase: desiredPhase,
+        messageId: chunk.id || undefined,
+        phase: "streaming",
       }));
 
       if ((name && !line.name) || line.toolCallId !== toolCallId) {
@@ -1245,6 +1244,7 @@ export function onChunk(
       }
 
       if (msgType === "event_message") {
+        if (discardRefusedAttemptLines(b, chunk)) break;
         const eventChunk = chunk as LettaStreamingResponse & {
           id?: string;
           otid?: string;

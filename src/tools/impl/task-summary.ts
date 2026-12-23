@@ -23,7 +23,7 @@ export function resolveTaskInput(
 ): { description: string; prompt: string } | { error: string } {
   const { prompt, description } = args;
   if (typeof description !== "string" || !description.trim()) {
-    return { error: "description is required" };
+    return { error: "title is required" };
   }
   if (typeof prompt === "string" && prompt.trim()) {
     return { description, prompt };
@@ -31,7 +31,7 @@ export function resolveTaskInput(
   if (forked) return { description, prompt: description };
   return {
     error:
-      "prompt is required unless the agent forks this conversation (fork_context)",
+      "task is required when the worker does not fork this conversation (fork_context: false or a non-forking preset)",
   };
 }
 

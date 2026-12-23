@@ -33,6 +33,7 @@ import type {
   StreamDelta,
 } from "@/types/protocol_v2";
 import { debugLog } from "@/utils/debug";
+import { electronRunAsNodeEnv } from "@/utils/letta-cli-launcher";
 import { markSecretsReminderRefreshPending } from "./commands/secrets";
 import { getConversationWorkingDirectory } from "./cwd";
 import {
@@ -429,7 +430,7 @@ function scheduleRemoteRestart(
       {
         cwd: process.cwd(),
         detached: true,
-        env: process.env,
+        env: { ...process.env, ...electronRunAsNodeEnv(process.execPath) },
         stdio: "ignore",
         windowsHide: true,
       },
@@ -524,11 +525,17 @@ async function handleCompactCommand(
     throw new Error(`Invalid mode "${modeArg}". Run /compact help for usage.`);
   }
 
+  const workingDirectory = getConversationWorkingDirectory(
+    conversationRuntime.listener,
+    agentId,
+    conversationRuntime.conversationId,
+  );
   const preCompactResult = await runPreCompactHooks(
     undefined,
     undefined,
     agentId,
     conversationRuntime.conversationId,
+    workingDirectory,
   );
   if (preCompactResult.blocked) {
     const feedback = preCompactResult.feedback.join("\n") || "Blocked by hook";
@@ -572,11 +579,7 @@ async function handleCompactCommand(
     try {
       const reflectionSettings = getReflectionSettings(
         agentId,
-        getConversationWorkingDirectory(
-          conversationRuntime.listener,
-          agentId,
-          conversationRuntime.conversationId,
-        ),
+        workingDirectory,
       );
       if (
         reflectionSettings.trigger === "compaction-event" &&

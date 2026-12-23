@@ -38,7 +38,10 @@ import type {
   ModToolRunContext,
   ModToolStartEvent,
 } from "@/mods/types";
-import { expandPathArgs } from "@/permissions/file-path-args";
+import {
+  checkedPathArgs,
+  evaluateFilePolicyGuard,
+} from "@/permissions/file-policy-guard";
 import type {
   PermissionCheckResult,
   PermissionRuleType,
@@ -71,6 +74,7 @@ import * as contextRetention from "@/tools/tool-context-retention";
 import { getToolExecutionError } from "@/tools/tool-execution-policy";
 import { trackToolOutcome } from "@/tools/tool-outcome-telemetry";
 import { dispatch } from "./impl/dispatch";
+import { APPROVED_WORKSPACE } from "./impl/trust-workspace";
 
 export type {
   ClientTool,
@@ -875,6 +879,10 @@ export async function checkToolPermission(
     ? getExecutionContextById(toolContextIdArg)
     : undefined;
   const cwd = workingDirectory ?? context?.workingDirectory ?? process.cwd();
+  if (toolName === "TrustWorkspace")
+    return (
+      evaluateFilePolicyGuard(toolName, toolArgs, cwd) ?? { decision: "ask" }
+    );
   const effectivePermissionModeState =
     permissionModeStateArg ?? context?.permissionModeState;
   const effectiveAgentId =
@@ -936,10 +944,17 @@ export async function savePermissionRule(
 export async function analyzeToolApproval(
   toolName: string,
   toolArgs: ToolArgs,
-  workingDirectory: string = process.cwd(),
+  workingDirectory: string = getCurrentWorkingDirectory(),
 ): Promise<import("@/permissions/analyzer").ApprovalContext> {
   const { analyzeApprovalContext } = await import("@/permissions/analyzer");
-  return analyzeApprovalContext(toolName, toolArgs, workingDirectory);
+  const context = analyzeApprovalContext(toolName, toolArgs, workingDirectory);
+  if (toolName !== "TrustWorkspace") return context;
+  const { workspaceTrustPreview } = await import(
+    "@/permissions/workspace-trust"
+  );
+  const { description: workspaceTrust } =
+    await workspaceTrustPreview(workingDirectory);
+  return { ...context, workspaceTrust, ruleDescription: workspaceTrust };
 }
 
 function replaceRegistry(newTools: ToolRegistry): void {
@@ -1707,6 +1722,7 @@ async function executeToolInner(
     toolContextId?: string;
     parentScope?: { agentId: string; conversationId: string };
     onFileWrite?: (filePath: string, content: string) => void;
+    approvedWorkspace?: string;
     toolEndArgsRef?: { current: ToolArgs };
   },
 ): Promise<ToolExecutionResult> {
@@ -1721,16 +1737,7 @@ async function executeToolInner(
   const activeExternalExecutor =
     context?.externalExecutor ?? getExternalToolExecutor();
   const modEvents = context?.modEvents;
-  const executionScope = context?.runtimeContext
-    ? buildExecutionRuntimeContextSnapshot({
-        workingDirectory: context.runtimeContext.workingDirectory ?? undefined,
-        permissionModeState: context.permissionModeState,
-        runtimeContext: context.runtimeContext,
-      })
-    : buildExecutionRuntimeContextSnapshot({
-        workingDirectory: context?.workingDirectory,
-        permissionModeState: context?.permissionModeState,
-      });
+  const executionScope = buildExecutionRuntimeContextSnapshot(context);
   const backgroundOptions = {
     shouldEnqueue: context?.shouldEnqueueBackground,
     runtimeScope: executionScope,
@@ -1905,15 +1912,9 @@ async function executeToolInner(
     toolCallId: options?.toolCallId,
     toolName: internalName,
   });
-  if (result) {
-    if (options?.toolEndArgsRef) options.toolEndArgsRef.current = eventArgs;
-    return {
-      toolReturn: result.output,
-      status: result.status,
-    };
-  }
+  if (options?.toolEndArgsRef) options.toolEndArgsRef.current = eventArgs;
+  if (result) return { toolReturn: result.output, status: result.status };
   args = eventArgs;
-  if (options?.toolEndArgsRef) options.toolEndArgsRef.current = args;
   const permissionDecision = await checkModPermissionForContext({
     args,
     context,
@@ -1960,9 +1961,12 @@ async function executeToolInner(
     let outputStreamer: ScrubbedOutputStreamer | null = null;
 
     try {
-      let enhancedArgs = expandPathArgs(internalName, args, workingDirectory);
+      let enhancedArgs = checkedPathArgs(internalName, args, workingDirectory);
 
-      enhancedArgs = { ...enhancedArgs, signal };
+      enhancedArgs =
+        internalName === "TrustWorkspace"
+          ? { [APPROVED_WORKSPACE]: options?.approvedWorkspace, signal }
+          : { ...enhancedArgs, signal };
 
       if (STREAMING_SHELL_TOOLS.has(internalName)) {
         const command = enhancedArgs.command ?? enhancedArgs.cmd;
@@ -2184,16 +2188,7 @@ export async function executeTool(
   if (!modEvents || typeof res.toolReturn !== "string") {
     return res;
   }
-  const executionScope = context?.runtimeContext
-    ? buildExecutionRuntimeContextSnapshot({
-        workingDirectory: context.runtimeContext.workingDirectory ?? undefined,
-        permissionModeState: context.permissionModeState,
-        runtimeContext: context.runtimeContext,
-      })
-    : buildExecutionRuntimeContextSnapshot({
-        workingDirectory: context?.workingDirectory,
-        permissionModeState: context?.permissionModeState,
-      });
+  const executionScope = buildExecutionRuntimeContextSnapshot(context);
   const modContext =
     context?.modContext ??
     toolExecutionModContext(executionScope, {

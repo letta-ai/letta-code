@@ -1,0 +1,1 @@
+Request human approval to trust the current working directory and enable its project hooks and permissions. The user sees the settings from disk. Call only when project settings were skipped. Takes no arguments.

@@ -4,14 +4,10 @@ import stripAnsi from "strip-ansi";
 const OSC8 = "\x1b]8;;";
 const ST = "\x1b\\";
 
-export function truncateStatuslineText(
-  value: string,
-  maxChars: number,
-): string {
-  if (maxChars <= 0) return "";
-  if (value.length <= maxChars) return value;
-  if (maxChars <= 3) return value.slice(0, maxChars);
-  return `${value.slice(0, maxChars - 3)}...`;
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+export function truncateStatuslineText(value: string, width: number): string {
+  return truncateWithSuffix(value, width, width > 3 ? "..." : "");
 }
 
 export function visibleWidth(value: string): number {
@@ -19,19 +15,26 @@ export function visibleWidth(value: string): number {
 }
 
 export function truncateToWidth(value: string, width: number): string {
+  return truncateWithSuffix(value, width, "…");
+}
+
+function truncateWithSuffix(
+  value: string,
+  width: number,
+  suffix: string,
+): string {
   if (width <= 0) return "";
   if (visibleWidth(value) <= width) return value;
-  if (width === 1) return "…";
-  const budget = width - 1;
+  const budget = width - visibleWidth(suffix);
   let out = "";
   let used = 0;
-  for (const ch of stripAnsi(value)) {
-    const w = stringWidth(ch);
+  for (const { segment } of graphemes.segment(stripAnsi(value))) {
+    const w = stringWidth(segment);
     if (used + w > budget) break;
-    out += ch;
+    out += segment;
     used += w;
   }
-  return `${out}…`;
+  return out + suffix;
 }
 
 export function row(left: string, right: string, width: number): string {

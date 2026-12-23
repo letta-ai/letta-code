@@ -2,9 +2,11 @@ import type { RuntimeScope, WsProtocolMessage } from "@/types/protocol_v2";
 import { debugLog } from "@/utils/debug";
 import { createLifecycleMessageBase } from "./lifecycle-message";
 import { nextOutboundEventSeq } from "./outbound-order";
+import { WIRE_LIMITS } from "./outbound-scheduler";
 import { getConversationRuntime, safeEmitWsEvent } from "./runtime";
 import type { ListenerTransport } from "./transport";
 import type { ListenerRuntime } from "./types";
+import { encodeWireJson, WireBudgetExceededError } from "./wire-payload";
 
 export type OutboundProtocolMessage = WsProtocolMessage extends infer TMessage
   ? TMessage extends WsProtocolMessage
@@ -23,6 +25,61 @@ function getProtocolPerfKey(
     return `${message.type}:${String(delta.message_type ?? "unknown")}`;
   }
   return message.type;
+}
+
+export function encodeProtocolWireBody(
+  message: OutboundProtocolMessage,
+  runtime: RuntimeScope<string | null>,
+  idempotencyKey?: string,
+) {
+  const stampBytes = 160 + Buffer.byteLength(idempotencyKey ?? "");
+  const maxBytes =
+    message.type === "stream_delta"
+      ? WIRE_LIMITS.SCOPE_BYTES - stampBytes
+      : WIRE_LIMITS.SCOPE_BYTES;
+  function encode(candidate: OutboundProtocolMessage) {
+    try {
+      const json = encodeWireJson({ ...candidate, runtime }, maxBytes);
+      const body = json.slice(0, -1);
+      return {
+        message: candidate,
+        body,
+        bytes: Buffer.byteLength(body) + stampBytes,
+      };
+    } catch (error) {
+      if (
+        candidate.type === "stream_delta" &&
+        error instanceof WireBudgetExceededError
+      )
+        return null;
+      throw error;
+    }
+  }
+
+  const encoded = encode(message);
+  if (encoded || message.type !== "stream_delta") return encoded;
+
+  const { delta } = message;
+  if (
+    delta.message_type === "tool_return_message" &&
+    delta.tool_returns?.length
+  ) {
+    const tool_returns = delta.tool_returns.map(({ tool_call_id, status }) => ({
+      tool_call_id,
+      status,
+      tool_return: "… [display truncated]",
+    }));
+    const compact = encode({ ...message, delta: { ...delta, tool_returns } });
+    if (compact) return compact;
+  }
+  return encode({
+    ...message,
+    delta: {
+      ...createLifecycleMessageBase("status"),
+      level: "warning" as const,
+      message: "A stream update was too large to display.",
+    },
+  });
 }
 
 export function buildProtocolWirePayload(

@@ -1,6 +1,7 @@
 import { hostname } from "node:os";
 import { parseArgs } from "node:util";
 import { render } from "ink";
+import { prefetchModelCatalog } from "@/agent/remote-model-catalog";
 import { configureBackendMode } from "@/backend";
 import { isLocalBackendEnvEnabled } from "@/backend/local/paths";
 import type { ChannelGatewaySupervisor } from "@/channels/gateway-supervisor";
@@ -64,6 +65,7 @@ import {
 } from "@/websocket/listener/manual-instance-lock";
 import { deriveOrgDeviceId } from "@/websocket/listener/org-credentials";
 import { flushRemoteSettingsWrites } from "@/websocket/listener/remote-settings";
+import { adoptListenerStateScope } from "@/websocket/listener/state/listener-state-migration";
 import type {
   ListenerClientReplacement,
   ListenerRuntime,
@@ -390,7 +392,7 @@ export async function runListenSubcommand(
     const deviceId = organizationId
       ? deriveOrgDeviceId(baseDeviceId, organizationId)
       : baseDeviceId;
-    if (spawnerDeviceId)
+    if (spawnerDeviceId || organizationId)
       process.env.LETTA_RUNTIME_ENVIRONMENT_DEVICE_ID = deviceId;
     const startupMode = await resolveListenerStartupMode(
       channelNames,
@@ -488,6 +490,7 @@ export async function runListenSubcommand(
           throw lockError;
         }
       }
+      await adoptListenerStateScope(registerOptions.listenerInstanceId);
     }
     const readiness = createListenerReadinessController(
       channelNames.length > 0 || restoreEnabledChannels,
@@ -704,6 +707,7 @@ export async function runListenSubcommand(
       console.log("");
     }
 
+    prefetchModelCatalog();
     const { startListenerClient } = await import("@/websocket/listen-client");
 
     const reregister = async (): Promise<RegisterResult> => {

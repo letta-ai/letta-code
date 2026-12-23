@@ -1,6 +1,11 @@
 import { readdir, stat } from "node:fs/promises";
 import { isAbsolute, join, resolve } from "node:path";
 import picomatch from "picomatch";
+import {
+  assertPathAllowed,
+  filePolicyRules,
+  isPathBlocked,
+} from "@/permissions/org-file-policy";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import LSSchema from "@/tools/schemas/LS.json";
 import { LIMITS } from "./truncation.js";
@@ -31,9 +36,13 @@ export async function ls(
     ? inputPath
     : resolve(userCwd, inputPath);
   try {
+    assertPathAllowed(dirPath);
     const items = await readdir(dirPath);
+    const rules = filePolicyRules();
     const filteredItems = items.filter(
-      (item) => !ignore.some((pattern) => picomatch.isMatch(item, pattern)),
+      (item) =>
+        !ignore.some((pattern) => picomatch.isMatch(item, pattern)) &&
+        (!rules.length || !isPathBlocked(join(dirPath, item), rules)),
     );
     const fileInfos: FileInfo[] = await Promise.all(
       filteredItems.map(async (item) => {

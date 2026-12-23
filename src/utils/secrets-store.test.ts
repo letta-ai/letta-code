@@ -132,3 +132,77 @@ test("a cold vault read rejects at the deadline and handles a later backend reje
     process.off("unhandledRejection", onUnhandled);
   }
 });
+
+test("initial vault load is bounded without retries and keeps cached secrets on timeout", async () => {
+  jest.useFakeTimers();
+  const cached = { SECRET: "previously-cached" };
+  __testSeedSecretsCache(AGENT_ID, cached);
+  const requests: unknown[] = [];
+  const stalled =
+    Promise.withResolvers<Array<{ key: string; value: string }>>();
+  __testOverrideSecretsBackend({
+    capabilities: { serverSecrets: true },
+    listAgentSecrets: (_agentId, options) => {
+      requests.push(options);
+      return stalled.promise;
+    },
+    updateAgent: async () => ({}),
+  });
+
+  const load = initSecretsFromServer(AGENT_ID);
+  expect(requests).toEqual([{ timeoutMs: 5_000, maxRetries: 0 }]);
+  expect(jest.getTimerCount()).toBe(1);
+  jest.advanceTimersByTime(5_000);
+  await expect(load).rejects.toThrow(
+    "Loading agent secrets timed out after 5000ms",
+  );
+  expect(loadSecrets(AGENT_ID)).toEqual(cached);
+  stalled.resolve([]);
+});
+
+test("backgroundIfCached returns immediately on stale cache, coalesces refreshes, and still awaits when cold", async () => {
+  const coldDeferred =
+    Promise.withResolvers<Array<{ key: string; value: string }>>();
+  let fetches = 0;
+  overrideListSecrets(() => {
+    fetches += 1;
+    return coldDeferred.promise;
+  });
+
+  let coldSettled = false;
+  const coldLoad = ensureSecretsLoaded(AGENT_ID, {
+    backgroundIfCached: true,
+  }).then(() => {
+    coldSettled = true;
+  });
+  await Promise.resolve();
+  expect(coldSettled).toBe(false);
+  coldDeferred.resolve([{ key: "SECRET", value: "initial" }]);
+  await coldLoad;
+  expect(loadSecrets(AGENT_ID)).toEqual({ SECRET: "initial" });
+
+  __testSetSecretsMaxAgeMs(0);
+  const staleDeferred =
+    Promise.withResolvers<Array<{ key: string; value: string }>>();
+  overrideListSecrets(() => {
+    fetches += 1;
+    return staleDeferred.promise;
+  });
+
+  await ensureSecretsLoaded(AGENT_ID, { backgroundIfCached: true });
+  await ensureSecretsLoaded(AGENT_ID, { backgroundIfCached: true });
+  expect(fetches).toBe(2);
+  expect(loadSecrets(AGENT_ID)).toEqual({ SECRET: "initial" });
+
+  let blockingSettled = false;
+  const blocking = ensureSecretsLoaded(AGENT_ID).then(() => {
+    blockingSettled = true;
+  });
+  await Promise.resolve();
+  expect(blockingSettled).toBe(false);
+
+  staleDeferred.resolve([{ key: "SECRET", value: "refreshed" }]);
+  await blocking;
+  expect(fetches).toBe(2);
+  expect(loadSecrets(AGENT_ID)).toEqual({ SECRET: "refreshed" });
+});

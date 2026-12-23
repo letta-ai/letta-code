@@ -13,6 +13,7 @@ import { InlineBashApproval } from "./InlineBashApproval";
 import { InlineFileEditApproval } from "./InlineFileEditApproval";
 import { InlineGenericApproval } from "./InlineGenericApproval";
 import { InlineTaskApproval } from "./InlineTaskApproval";
+import { InlineTrustApproval } from "./InlineTrustApproval";
 
 type BashInfo = {
   toolName: string;
@@ -42,6 +43,7 @@ type TaskInfo = {
 
 type Props = {
   approval: ApprovalRequest;
+  workspaceTrust?: string;
 
   onApprove: (diffs?: Map<string, AdvancedDiffSuccess>) => void;
   onApproveAlways: (
@@ -146,10 +148,17 @@ function getTaskInfo(approval: ApprovalRequest): TaskInfo | null {
       subagentType:
         typeof requestedType === "string" ? requestedType : "unknown",
       description:
-        typeof args.description === "string"
-          ? args.description
-          : "(no description)",
-      prompt: typeof args.prompt === "string" ? args.prompt : "(no prompt)",
+        typeof args.title === "string"
+          ? args.title
+          : typeof args.description === "string"
+            ? args.description
+            : "(no title)",
+      prompt:
+        typeof args.task === "string"
+          ? args.task
+          : typeof args.prompt === "string"
+            ? args.prompt
+            : "(no task)",
       model: typeof args.model === "string" ? args.model : undefined,
       isBackground: true,
     };
@@ -166,6 +175,7 @@ function getTaskInfo(approval: ApprovalRequest): TaskInfo | null {
 export const ApprovalSwitch = memo(
   ({
     approval,
+    workspaceTrust,
     onApprove,
     onApproveAlways,
     onDeny,
@@ -179,6 +189,18 @@ export const ApprovalSwitch = memo(
     defaultScope = "project",
   }: Props) => {
     const toolName = approval.toolName;
+    if (toolName === "TrustWorkspace") {
+      return (
+        <InlineTrustApproval
+          key={approval.toolCallId}
+          preview={workspaceTrust}
+          isFocused={isFocused}
+          onApprove={() => onApprove()}
+          onDeny={onDeny}
+          onCancel={onCancel}
+        />
+      );
+    }
 
     if (
       isFileEditTool(toolName) ||

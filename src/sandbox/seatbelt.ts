@@ -81,6 +81,40 @@ export function buildSeatbeltProfile(spec: SandboxSpec): {
     lines.push(`(allow file-read-metadata (literal (param "${name}")))`);
   });
 
+  (spec.filesystem.noUnlinkLiterals ?? []).forEach((root, i) => {
+    const name = `NO_UNLINK_${i}`;
+    defines.push({ name, value: root });
+    lines.push(`(deny file-write-unlink (literal (param "${name}")))`);
+  });
+
+  for (const exe of spec.deniedExecutables ?? []) {
+    if (!/^[a-z0-9_][a-z0-9_.+-]*$/i.test(exe))
+      throw new Error("Invalid executable name");
+    const escaped = exe.replace(/[\\.+]/g, "\\$&");
+    lines.push(`(deny process-exec* (regex #"/${escaped}$"))`);
+  }
+  const paths = new Set(
+    spec.deniedExecutablePaths?.flatMap(({ path, target }) => [path, target]),
+  );
+  let index = 0;
+  for (const value of paths) {
+    const name = `DENY_EXEC_PATH_${index++}`;
+    defines.push({ name, value });
+    lines.push(
+      `(deny process-exec* file-read* file-write* file-link file-clone (literal (param "${name}")))`,
+    );
+  }
+
+  const denyFiles = "deny file-read* file-write* file-link file-clone";
+  spec.blockedPaths?.forEach((value, i) => {
+    const name = `BLOCKED_PATH_${i}`;
+    defines.push({ name, value });
+    lines.push(`(${denyFiles} (subpath (param "${name}")))`);
+  });
+  for (const regex of spec.blockedPathRegexes ?? []) {
+    lines.push(`(${denyFiles} (regex #"${regex.replaceAll('"', '\\"')}"))`);
+  }
+
   if (spec.process.isolatePid) {
     lines.push("(deny signal)");
     lines.push("(allow signal (target same-sandbox))");
