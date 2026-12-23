@@ -155,7 +155,7 @@ export function createInboundDebouncer<T>(
       defaultDebounceMs > 0 && (params.shouldDebounce?.(item) ?? true);
 
     if (!canDebounce || !key) {
-      if (!key) {
+      if (!key || defaultDebounceMs === 0) {
         await runFlush([item]);
         return;
       }
@@ -172,13 +172,7 @@ export function createInboundDebouncer<T>(
         await reservedTask.task;
         return;
       }
-      if (keyChains.has(key)) {
-        await enqueueKeyTask(key, async () => {
-          await runFlush([item]);
-        });
-        return;
-      }
-      await runFlush([item]);
+      await enqueueKeyTask(key, () => runFlush([item]));
       return;
     }
 
