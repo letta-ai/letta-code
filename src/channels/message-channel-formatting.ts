@@ -72,12 +72,14 @@ function restoreSlackPlaceholders(
 
 function replaceFencedCodeBlocks(text: string, placeholders: string[]): string {
   return text.replace(
-    /```([^\n`]*)\n?([\s\S]*?)```/g,
-    (_match, _lang, code) => {
-      return createTelegramPlaceholder(
+    /(^ {0,3}> ?)?```[^\n`]*\n?([\s\S]*?)```/gm,
+    (_match, quote = "", code: string) => {
+      const body = quote ? code.replace(/^ {0,3}> ?/gm, "") : code;
+      const block = createTelegramPlaceholder(
         placeholders,
-        `<pre>${escapeTelegramHtml(String(code).trimEnd())}</pre>`,
+        `<pre>${escapeTelegramHtml(body.trimEnd())}</pre>`,
       );
+      return quote + block;
     },
   );
 }
@@ -164,11 +166,7 @@ function parseMarkdownLink(
   };
 }
 
-function replaceMarkdownLinks(
-  text: string,
-  placeholders: string[],
-  renderLabel: (label: string) => string,
-): string {
+function replaceMarkdownLinks(text: string, placeholders: string[]): string {
   let result = "";
   let index = 0;
 
@@ -188,7 +186,7 @@ function replaceMarkdownLinks(
 
     result += createTelegramPlaceholder(
       placeholders,
-      `<a href="${escapeTelegramHtmlAttribute(link.url)}">${renderLabel(link.label)}</a>`,
+      `<a href="${escapeTelegramHtmlAttribute(link.url)}">${formatTelegramInline(link.label, placeholders)}</a>`,
     );
     index = link.endIndex;
   }
@@ -234,9 +232,7 @@ function replaceTelegramBlockQuotes(
     formattedLines.push(
       createTelegramPlaceholder(
         placeholders,
-        `<blockquote>${formatTelegramText(quoteLines.join("\n"), {
-          enableBlockQuotes: false,
-        })}</blockquote>`,
+        `<blockquote>${formatTelegramInline(quoteLines.join("\n"), placeholders)}</blockquote>`,
       ),
     );
   }
@@ -244,35 +240,20 @@ function replaceTelegramBlockQuotes(
   return formattedLines.join("\n");
 }
 
-function formatTelegramText(
-  text: string,
-  options?: { enableBlockQuotes?: boolean; enableLinks?: boolean },
-): string {
-  const placeholders: string[] = [];
-  let result = replaceFencedCodeBlocks(text, placeholders);
-  result = replaceInlineCode(result, placeholders);
-
-  if (options?.enableLinks !== false) {
-    result = replaceMarkdownLinks(result, placeholders, (label) =>
-      formatTelegramText(label, {
-        enableBlockQuotes: false,
-        enableLinks: false,
-      }),
-    );
-  }
-
-  if (options?.enableBlockQuotes !== false) {
-    result = replaceTelegramBlockQuotes(result, placeholders);
-  }
-
-  result = escapeTelegramHtml(result);
-  result = applyTelegramInlineFormatting(result);
-
-  return restoreTelegramPlaceholders(result, placeholders);
+function formatTelegramInline(text: string, placeholders: string[]): string {
+  return restoreTelegramPlaceholders(
+    applyTelegramInlineFormatting(escapeTelegramHtml(text)),
+    placeholders,
+  );
 }
 
 export function markdownToTelegramHtml(text: string): string {
-  return formatTelegramText(text);
+  const placeholders: string[] = [];
+  let result = replaceFencedCodeBlocks(text, placeholders);
+  result = replaceInlineCode(result, placeholders);
+  result = replaceMarkdownLinks(result, placeholders);
+  result = replaceTelegramBlockQuotes(result, placeholders);
+  return formatTelegramInline(result, placeholders);
 }
 
 function escapeSlackMrkdwnSegment(text: string): string {
