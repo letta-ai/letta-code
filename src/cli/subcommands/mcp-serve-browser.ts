@@ -107,10 +107,14 @@ export async function serveBrowser(
   );
   tool(
     "tabs_list",
-    "List open tabs with IDs, URLs, titles, active and restricted flags.",
-    browser,
-    async ({ browserId }, bridge) =>
-      text(await bridge.request("tabs.list", {}, browserId)),
+    "List open tabs with IDs, URLs, titles, active and restricted flags. On a managed tab, userTakenOver: true or active: true means the user stepped in.",
+    {
+      ...browser,
+      dreamOnly: z.boolean().optional(),
+      urlContains: z.string().optional(),
+    },
+    async ({ browserId, ...params }, bridge) =>
+      text(await bridge.request("tabs.list", params, browserId)),
   );
   tool(
     "tab_open",
