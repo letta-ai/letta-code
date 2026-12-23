@@ -810,6 +810,7 @@ export async function sendRemoteExternalCodingAgentMessage(
         ? (failure.cause ?? failure)
         : failure;
     if (
+      params.signal?.aborted ||
       error instanceof WorkerSandboxExpiredError ||
       error instanceof CloudSandboxAccessDeniedError
     )
