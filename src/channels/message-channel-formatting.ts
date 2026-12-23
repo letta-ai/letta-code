@@ -234,9 +234,7 @@ function replaceTelegramBlockQuotes(
     formattedLines.push(
       createTelegramPlaceholder(
         placeholders,
-        `<blockquote>${formatTelegramText(quoteLines.join("\n"), {
-          enableBlockQuotes: false,
-        })}</blockquote>`,
+        `<blockquote>${formatTelegramInline(quoteLines.join("\n"), placeholders)}</blockquote>`,
       ),
     );
   }
@@ -244,35 +242,20 @@ function replaceTelegramBlockQuotes(
   return formattedLines.join("\n");
 }
 
-function formatTelegramText(
-  text: string,
-  options?: { enableBlockQuotes?: boolean; enableLinks?: boolean },
-): string {
-  const placeholders: string[] = [];
-  let result = replaceFencedCodeBlocks(text, placeholders);
-  result = replaceInlineCode(result, placeholders);
-
-  if (options?.enableLinks !== false) {
-    result = replaceMarkdownLinks(result, placeholders, (label) =>
-      formatTelegramText(label, {
-        enableBlockQuotes: false,
-        enableLinks: false,
-      }),
-    );
-  }
-
-  if (options?.enableBlockQuotes !== false) {
-    result = replaceTelegramBlockQuotes(result, placeholders);
-  }
-
-  result = escapeTelegramHtml(result);
-  result = applyTelegramInlineFormatting(result);
-
-  return restoreTelegramPlaceholders(result, placeholders);
+function formatTelegramInline(text: string, placeholders: string[]): string {
+  const formatted = applyTelegramInlineFormatting(escapeTelegramHtml(text));
+  return restoreTelegramPlaceholders(formatted, placeholders);
 }
 
 export function markdownToTelegramHtml(text: string): string {
-  return formatTelegramText(text);
+  const placeholders: string[] = [];
+  let result = replaceFencedCodeBlocks(text, placeholders);
+  result = replaceInlineCode(result, placeholders);
+  result = replaceMarkdownLinks(result, placeholders, (label) =>
+    formatTelegramInline(label, placeholders),
+  );
+  result = replaceTelegramBlockQuotes(result, placeholders);
+  return formatTelegramInline(result, placeholders);
 }
 
 function escapeSlackMrkdwnSegment(text: string): string {
