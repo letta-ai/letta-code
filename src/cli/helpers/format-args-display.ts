@@ -36,22 +36,13 @@ export function parsePatchInput(
 ): { kind: "add" | "update" | "delete"; path: string } | null {
   if (!input) return null;
 
-  const addMatch = /\*\*\* Add File:\s*(.+)/.exec(input);
-  if (addMatch?.[1]) {
-    return { kind: "add", path: addMatch[1].trim() };
-  }
+  const match = /^\*\*\* (Add|Update|Delete) File:[ \t]*(.+)$/m.exec(input);
+  const path = match?.[2]?.trim();
+  if (!match || !path) return null;
 
-  const updateMatch = /\*\*\* Update File:\s*(.+)/.exec(input);
-  if (updateMatch?.[1]) {
-    return { kind: "update", path: updateMatch[1].trim() };
-  }
-
-  const deleteMatch = /\*\*\* Delete File:\s*(.+)/.exec(input);
-  if (deleteMatch?.[1]) {
-    return { kind: "delete", path: deleteMatch[1].trim() };
-  }
-
-  return null;
+  const kind =
+    match[1] === "Add" ? "add" : match[1] === "Update" ? "update" : "delete";
+  return { kind, path };
 }
 
 export type PatchOperation =
