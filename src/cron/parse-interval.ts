@@ -137,6 +137,7 @@ export function parseAt(input: string, now?: Date): ParsedAt | null {
   const relMatch = trimmed.match(RELATIVE_RE);
   if (relMatch) {
     const value = Number.parseInt(relMatch[1] ?? "", 10);
+    if (!Number.isSafeInteger(value) || value <= 0) return null;
     const unit = (relMatch[2] ?? "").toLowerCase();
     let ms: number;
     if (unit.startsWith("h")) {
@@ -145,6 +146,7 @@ export function parseAt(input: string, now?: Date): ParsedAt | null {
       ms = value * 60 * 1000;
     }
     const scheduledFor = new Date(currentTime.getTime() + ms);
+    if (!Number.isFinite(scheduledFor.getTime())) return null;
     return {
       scheduledFor,
       cron: dateToCron(scheduledFor),

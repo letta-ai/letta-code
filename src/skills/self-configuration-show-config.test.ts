@@ -270,7 +270,7 @@ test(
 );
 
 test(
-  "show_config reads UTF-8 permission rules under the C locale",
+  "show_config reads UTF-8 permissions once per settings file under the C locale",
   async () => {
     const cwd = makeTempDir("self-config-show-config-utf8-");
     const rule = "Read(café/**)";
@@ -278,21 +278,36 @@ test(
       permissions: { allow: [rule] },
     });
 
-    const result = await runShowConfig(
-      ["--cwd", cwd, "--section", "permissions", "--json"],
-      {
-        HOME: join(cwd, "home"),
-        LC_ALL: "C",
-        PYTHONCOERCECLOCALE: "0",
-        PYTHONUTF8: "0",
-      },
-    );
+    const args = ["--cwd", cwd, "--section", "permissions", "--json"];
+    const locale = { LC_ALL: "C", PYTHONCOERCECLOCALE: "0", PYTHONUTF8: "0" };
+    const result = await runShowConfig(args, {
+      HOME: join(cwd, "home"),
+      ...locale,
+    });
 
     expect(result.stderr).toBe("");
     expect(result.exitCode).toBe(0);
     expect(parseJsonOutput(result.stdout).permissions).toEqual({
       allow: [{ rule, scope: "project" }],
     });
+
+    writeJson(join(cwd, ".letta", "settings.local.json"), {
+      permissions: { allow: ["Read(local/**)"] },
+    });
+    const environments: Record<string, string>[] = [
+      { HOME: cwd },
+      { HOME: join(cwd, "home"), LETTA_CONFIG_DIR: join(cwd, ".letta") },
+    ];
+    for (const env of environments) {
+      const shared = await runShowConfig(args, { ...env, ...locale });
+      expect(shared.exitCode).toBe(0);
+      expect(parseJsonOutput(shared.stdout).permissions).toEqual({
+        allow: [
+          { rule, scope: "user" },
+          { rule: "Read(local/**)", scope: "local" },
+        ],
+      });
+    }
   },
   TEST_TIMEOUT_MS,
 );
