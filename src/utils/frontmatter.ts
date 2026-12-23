@@ -66,7 +66,6 @@ export function parseFrontmatter(content: string): {
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n");
 
-  // Adjacent delimiters close an empty header before any body separators.
   const emptyHeader = normalized.match(/^---\n---(?:\n|$)/);
   if (emptyHeader) {
     return {
