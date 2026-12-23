@@ -1,4 +1,5 @@
 import { isLocalAgentId } from "@/agent/agent-id";
+import { summarizeControlRequestInput } from "@/channels/interactive";
 import { formatChannelLifecycleErrorMessage } from "@/channels/lifecycle-error";
 import type { ChannelControlRequestEvent } from "@/channels/types";
 import type { SlackApprovalActionPayload, SlackBlock } from "./internal-types";
@@ -89,7 +90,8 @@ export function formatSlackControlRequestBlocks(
       formatSlackToolNameForDisplay(event.toolName),
       80,
     ) || "tool";
-  return [
+  const input = summarizeControlRequestInput(event.input);
+  const blocks: SlackBlock[] = [
     {
       type: "section",
       text: {
@@ -97,6 +99,15 @@ export function formatSlackControlRequestBlocks(
         text: `*Approval needed*\nRun \`${toolName}\`?`,
       },
     },
+  ];
+  if (input) {
+    blocks.push({
+      type: "section",
+      text: { type: "plain_text", text: input, emoji: false },
+    });
+  }
+  return [
+    ...blocks,
     {
       type: "actions",
       elements: [
