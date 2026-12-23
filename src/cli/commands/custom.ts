@@ -136,16 +136,10 @@ async function parseCommandFile(
 }
 
 export function substituteArguments(content: string, args: string): string {
-  let result = content;
-
-  result = result.replace(/\$ARGUMENTS/g, args);
-
   const argParts = args.split(/\s+/).filter(Boolean);
-  for (let i = 0; i < 9; i++) {
-    result = result.replace(new RegExp(`\\$${i + 1}`, "g"), argParts[i] || "");
-  }
-
-  return result;
+  return content.replace(/\$ARGUMENTS|\$[1-9]/g, (token) =>
+    token === "$ARGUMENTS" ? args : (argParts[Number(token[1]) - 1] ?? ""),
+  );
 }
 
 export async function expandBashCommands(content: string): Promise<string> {
