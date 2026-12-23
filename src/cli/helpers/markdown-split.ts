@@ -59,7 +59,6 @@ export function findLastSafeSplitPoint(content: string): number {
     content,
     content.length,
   );
-  // Splitting at zero would commit an empty row on every streaming update.
   if (enclosingBlockStart === 0) return content.length;
   if (enclosingBlockStart !== -1) {
     return enclosingBlockStart;
