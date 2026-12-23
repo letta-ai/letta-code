@@ -145,6 +145,7 @@ export function parseAt(input: string, now?: Date): ParsedAt | null {
       ms = value * 60 * 1000;
     }
     const scheduledFor = new Date(currentTime.getTime() + ms);
+    if (!Number.isFinite(scheduledFor.getTime()) || ms <= 0) return null;
     return {
       scheduledFor,
       cron: dateToCron(scheduledFor),

@@ -13,6 +13,19 @@ describe("parseEvery", () => {
 });
 
 describe("parseAt", () => {
+  test("relative times must be in the future", () => {
+    const now = new Date("2026-01-01T00:00:00Z");
+    expect(parseAt("in 0m", now)).toBeNull();
+  });
+
+  test("relative delays outside the date range are rejected", () => {
+    const now = new Date("2026-01-01T00:00:00Z");
+    expect(parseAt("in 999999999999h", now)).toBeNull();
+    expect(parseAt("in 45m", now)?.scheduledFor.toISOString()).toBe(
+      "2026-01-01T00:45:00.000Z",
+    );
+  });
+
   test("RFC 3339 timestamp requires a timezone and a future instant", () => {
     const now = new Date("2026-09-24T05:56:00Z");
     expect(parseAt("2026-09-24T09:00:00", now)).toBeNull();
