@@ -227,7 +227,45 @@ describe("APIBackend", () => {
     ]);
   });
 
-  test.each(["headers", "body", "retry-after"])(
+  test.each([1, 2])(
+    "shares one retry across callers when %i attempt(s) stall before headers",
+    async (stalls) => {
+      process.env.LETTA_METADATA_TIMEOUT_MS = "1000";
+      let attempts = 0;
+      const client = new Letta({
+        apiKey: "test-key",
+        baseURL: "https://example.test",
+        fetch: async (_url, init) => {
+          if (++attempts > stalls) return Response.json({ id: "agent-1" });
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () =>
+              reject(new DOMException("aborted", "AbortError")),
+            );
+          });
+        },
+      });
+      const backend = new APIBackend({ getClient: async () => client });
+      const results = await Promise.allSettled([
+        backend.retrieveAgent("agent-1"),
+        backend.retrieveAgent("agent-1"),
+      ]);
+      expect(attempts).toBe(2);
+      const expected =
+        stalls === 1
+          ? { status: "fulfilled", value: { id: "agent-1" } }
+          : {
+              status: "rejected",
+              reason: expect.any(APIConnectionTimeoutError),
+            };
+      for (const result of results) expect(result).toMatchObject(expected);
+      await expect(backend.retrieveAgent("agent-1")).resolves.toMatchObject({
+        id: "agent-1",
+      });
+      expect(attempts).toBe(3);
+    },
+  );
+
+  test.each(["body", "retry-after"])(
     "releases shared agent reads at the deadline during %s",
     async (phase) => {
       process.env.LETTA_METADATA_TIMEOUT_MS = "20";
@@ -244,15 +282,8 @@ describe("APIBackend", () => {
               headers: { "Retry-After": "1" },
             });
           }
-          if (phase === "body") {
-            return new Response(new ReadableStream(), {
-              headers: { "Content-Type": "application/json" },
-            });
-          }
-          return new Promise<Response>((_resolve, reject) => {
-            init?.signal?.addEventListener("abort", () =>
-              reject(new DOMException("aborted", "AbortError")),
-            );
+          return new Response(new ReadableStream(), {
+            headers: { "Content-Type": "application/json" },
           });
         },
       });

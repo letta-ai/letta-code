@@ -14,6 +14,10 @@ export async function withMetadataTimeout<T>(
     Number.isSafeInteger(override) && override > 0 ? override : 10_000;
   const configured = options?.timeout ?? client.timeout;
   const timeout = configured > 0 ? Math.min(configured, limit) : limit;
+  const maxRetries = options?.maxRetries ?? 1;
+  const overallTimeout =
+    timeout * (maxRetries + 1) +
+    (maxRetries > 0 ? Math.min(1_000, timeout) : 0);
   const controller = new AbortController();
   const signal = options?.signal
     ? AbortSignal.any([options.signal, controller.signal])
@@ -22,14 +26,14 @@ export async function withMetadataTimeout<T>(
   const timer = setTimeout(() => {
     deadline.reject(new APIConnectionTimeoutError());
     controller.abort();
-  }, timeout);
+  }, overallTimeout);
   try {
     return await Promise.race([
       request({
         ...options,
         signal,
         timeout,
-        maxRetries: options?.maxRetries ?? 1,
+        maxRetries,
       }),
       deadline.promise,
     ]);
