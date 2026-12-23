@@ -4,8 +4,11 @@ import {
   subscribe,
 } from "@/agent/subagent-state";
 import type { SubagentLifecycle } from "@/agent/subagents/lifecycle";
+import { getLastTaskEventAt } from "./task-transcript";
 
-const cooldowns = [90_000, 180_000, 300_000] as const;
+const firstTextDelay = 90_000;
+const quietDelay = 180_000;
+const repeatDelay = 300_000;
 
 function schedule(callback: () => void, delay: number) {
   const timer = setTimeout(callback, delay);
@@ -20,8 +23,10 @@ export function startProgressNotifications(
   clock = { now: Date.now, schedule },
 ) {
   const startedAt = startTime.getTime();
-  let nextAt = startedAt + cooldowns[0];
-  let interval = 0;
+  let nextAt = startedAt + quietDelay;
+  let lastEventAt = startedAt;
+  let previous = getSubagentById(subagentId);
+  let sent = false;
   let flushed = 0;
   let cancel: (() => void) | undefined;
   let stopped = false;
@@ -33,6 +38,13 @@ export function startProgressNotifications(
     cancel = undefined;
     unsubscribe();
     signal.removeEventListener("abort", stop);
+  }
+
+  function scheduleCheck(delay: number) {
+    cancel = clock.schedule(() => {
+      cancel = undefined;
+      check();
+    }, delay);
   }
 
   function check() {
@@ -47,25 +59,38 @@ export function startProgressNotifications(
     )
       return stop();
     const count = state.progressTextCount ?? 0;
-    if (cancel || count <= flushed || !state.progressTexts?.length) return;
     const now = clock.now();
-    if (now < nextAt) {
-      cancel = clock.schedule(() => {
-        cancel = undefined;
-        check();
-      }, nextAt - now);
-      return;
+    if (
+      previous?.eventSeq !== state.eventSeq ||
+      previous?.progressTextCount !== state.progressTextCount ||
+      previous?.toolCalls.length !== state.toolCalls.length
+    ) {
+      lastEventAt = now;
     }
-    const entries = state.progressTexts.slice(flushed - count);
+    previous = state;
+    const texts = state.progressTexts ?? [];
+    const hasText = count > flushed && texts.length > 0;
+    if (!sent && hasText && nextAt > startedAt + firstTextDelay) {
+      nextAt = startedAt + firstTextDelay;
+      cancel?.();
+      cancel = undefined;
+    }
+    if (cancel) return;
+    if (now < nextAt) return scheduleCheck(nextAt - now);
+    const entries = hasText ? texts.slice(flushed - count) : [];
     flushed = count;
-    if (lifecycle.waiting) return;
-
-    interval += 1;
-    nextAt = now + (cooldowns[interval] ?? cooldowns[2]);
-    lifecycle.deliverProgress(entries.map((entry) => entry.text).join("\n"), {
-      durationMs: now - startedAt,
-      toolUses: getSubagentToolCount(state),
-    });
+    nextAt = now + (!sent && hasText ? quietDelay : repeatDelay);
+    sent = true;
+    scheduleCheck(nextAt - now);
+    const eventAt = getLastTaskEventAt(subagentId) ?? lastEventAt;
+    lifecycle.deliverProgress(
+      entries.map((entry) => entry.text).join("\n"),
+      {
+        durationMs: now - startedAt,
+        toolUses: getSubagentToolCount(state),
+      },
+      Math.max(0, now - eventAt),
+    );
   }
 
   const unsubscribe = subscribe(check);
