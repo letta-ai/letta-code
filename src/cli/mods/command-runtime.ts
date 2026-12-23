@@ -25,10 +25,12 @@ export function parseModCommandArgv(args: string): string[] {
   let current = "";
   let quote: '"' | "'" | null = null;
   let escaping = false;
+  let hadQuotedPart = false;
 
   const pushCurrent = () => {
-    if (current.length > 0) {
+    if (current.length > 0 || hadQuotedPart) {
       argv.push(current);
+      hadQuotedPart = false;
       current = "";
     }
   };
@@ -47,6 +49,7 @@ export function parseModCommandArgv(args: string): string[] {
 
     if (quote) {
       if (char === quote) {
+        hadQuotedPart = true;
         quote = null;
       } else {
         current += char;
