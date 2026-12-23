@@ -111,7 +111,6 @@ import { createTurnInputState } from "./turn-input-state";
 import type { TurnLease } from "./turn-lifecycle";
 import { setTurnLoopStatus } from "./turn-status";
 
-export { debugLogApprovalResumeState } from "./recovery-debug";
 export { finalizeHandledRecoveryTurn };
 
 import type { ConversationRuntime, StartListenerOptions } from "./types";

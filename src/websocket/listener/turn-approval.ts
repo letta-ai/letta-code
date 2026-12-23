@@ -26,8 +26,6 @@ import {
 } from "@/websocket/listener/turn-checkpoint";
 import {
   clearPendingApprovalBatchIds,
-  collectApprovalResultToolCallIds,
-  collectDecisionToolCallIds,
   rememberPendingApprovalBatchIds,
   requestApprovalOverWS,
   validateApprovalResultIds,
@@ -62,7 +60,6 @@ import {
   emitRuntimeStateUpdates,
 } from "./protocol-outbound";
 import { consumeQueuedTurn, prepareCommittedQueuedTurn } from "./queue";
-import { debugLogApprovalResumeState } from "./recovery";
 import type {
   RecoveryAuthorityStore,
   RecoveryEvidenceWriter,
@@ -921,22 +918,6 @@ export async function handleApprovalStop(params: {
     runtime,
     decisions.map((decision) => decision.approval),
   );
-  if (agentId) {
-    await debugLogApprovalResumeState(runtime, {
-      agentId,
-      conversationId,
-      expectedToolCallIds: collectDecisionToolCallIds(
-        decisions.map((decision) => ({
-          approval: {
-            toolCallId: decision.approval.toolCallId,
-          },
-        })),
-      ),
-      sentToolCallIds: collectApprovalResultToolCallIds(
-        persistedExecutionResults,
-      ),
-    });
-  }
   markAwaitingAcceptedApprovalContinuationRunId(
     runtime,
     turnLease,

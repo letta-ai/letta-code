@@ -1,9 +1,10 @@
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, spyOn, test } from "bun:test";
 import { resetMcpOriginatorAuthority } from "@/agent/mcp-originator-authority";
 import {
   clearMcpOriginatorTokens,
   setMcpOriginatorToken,
 } from "@/agent/mcp-originator-tokens";
+import { getBackend } from "@/backend";
 import type { UnifiedMcpClient } from "@/backend/api/unified-mcp";
 import {
   callAgentMcpTool,
@@ -53,6 +54,7 @@ function input(content: string, superRunId?: string): IncomingMessage {
 async function runToolReturnContinuation(
   original: IncomingMessage,
   queued: IncomingMessage[],
+  stream?: ReadableStream,
 ) {
   for (const [runId, token] of Object.entries(TOKENS)) {
     setMcpOriginatorToken(runId, token);
@@ -131,6 +133,7 @@ async function runToolReturnContinuation(
       ensureSecretsHydrated: async () => {},
       sendApprovalContinuation: async (_id: string, messages: unknown) => {
         modelRequests.push(messages);
+        if (stream) return { kind: "stream", stream };
         return {
           kind: "terminal",
           drainResult: { stopReason: "end_turn", apiDurationMs: 0 },
@@ -138,9 +141,29 @@ async function runToolReturnContinuation(
       },
     } as never,
   });
-  expect(result.kind).toBe("terminal");
+  if (stream) {
+    expect(result).toMatchObject({ kind: "continue", stream });
+  } else {
+    expect(result.kind).toBe("terminal");
+  }
   return { runtime, contextId, modelRequests, frames, lease };
 }
+
+test("debug mode returns the open approval stream without reading agent metadata", async () => {
+  const previous = process.env.LETTA_DEBUG;
+  const retrieve = spyOn(getBackend(), "retrieveAgent").mockRejectedValue(
+    new Error("metadata unavailable"),
+  );
+  try {
+    process.env.LETTA_DEBUG = "1";
+    await runToolReturnContinuation(input("start"), [], new ReadableStream());
+    expect(retrieve).not.toHaveBeenCalled();
+  } finally {
+    retrieve.mockRestore();
+    if (previous === undefined) delete process.env.LETTA_DEBUG;
+    else process.env.LETTA_DEBUG = previous;
+  }
+});
 
 async function nextMcpCallHeaders(contextId: string) {
   const context = getExecutionContextById(contextId);

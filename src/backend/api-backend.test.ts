@@ -214,7 +214,11 @@ describe("APIBackend", () => {
       backend.retrieveAgent("agent-2"),
     ]);
 
-    const defaults = { timeout: 10_000, maxRetries: 1 };
+    const defaults = {
+      timeout: 10_000,
+      maxRetries: 1,
+      signal: expect.any(AbortSignal),
+    };
     expect(retrieveAgentMock.mock.calls).toEqual([
       ["agent-1", undefined, defaults],
       ["agent-1", { include: ["agent.tags"] }, defaults],
@@ -223,37 +227,52 @@ describe("APIBackend", () => {
     ]);
   });
 
-  test("releases shared agent reads after both attempts time out", async () => {
-    process.env.LETTA_METADATA_TIMEOUT_MS = "20";
-    let attempts = 0;
-    const client = new Letta({
-      apiKey: "test-key",
-      baseURL: "https://example.test",
-      fetch: (_url, init) => {
-        if (++attempts > 2)
-          return Promise.resolve(Response.json({ id: "agent-1" }));
-        return new Promise<Response>((_resolve, reject) => {
-          init?.signal?.addEventListener("abort", () =>
-            reject(new DOMException("aborted", "AbortError")),
-          );
-        });
-      },
-    });
-    const backend = new APIBackend({ getClient: async () => client });
-    const results = await Promise.allSettled([
-      backend.retrieveAgent("agent-1"),
-      backend.retrieveAgent("agent-1"),
-    ]);
-    expect(results).toEqual([
-      { status: "rejected", reason: expect.any(APIConnectionTimeoutError) },
-      { status: "rejected", reason: expect.any(APIConnectionTimeoutError) },
-    ]);
-    expect(attempts).toBe(2);
-    await expect(backend.retrieveAgent("agent-1")).resolves.toMatchObject({
-      id: "agent-1",
-    });
-    expect(attempts).toBe(3);
-  });
+  test.each(["headers", "body", "retry-after"])(
+    "releases shared agent reads at the deadline during %s",
+    async (phase) => {
+      process.env.LETTA_METADATA_TIMEOUT_MS = "20";
+      const signals: Array<AbortSignal | null | undefined> = [];
+      const client = new Letta({
+        apiKey: "test-key",
+        baseURL: "https://example.test",
+        fetch: async (_url, init) => {
+          signals.push(init?.signal);
+          if (signals.length > 1) return Response.json({ id: "agent-1" });
+          if (phase === "retry-after") {
+            return new Response(null, {
+              status: 429,
+              headers: { "Retry-After": "1" },
+            });
+          }
+          if (phase === "body") {
+            return new Response(new ReadableStream(), {
+              headers: { "Content-Type": "application/json" },
+            });
+          }
+          return new Promise<Response>((_resolve, reject) => {
+            init?.signal?.addEventListener("abort", () =>
+              reject(new DOMException("aborted", "AbortError")),
+            );
+          });
+        },
+      });
+      const backend = new APIBackend({ getClient: async () => client });
+      const results = await Promise.allSettled([
+        backend.retrieveAgent("agent-1"),
+        backend.retrieveAgent("agent-1"),
+      ]);
+      expect(results).toEqual([
+        { status: "rejected", reason: expect.any(APIConnectionTimeoutError) },
+        { status: "rejected", reason: expect.any(APIConnectionTimeoutError) },
+      ]);
+      expect(signals).toHaveLength(1);
+      expect(signals[0]?.aborted).toBe(true);
+      await expect(backend.retrieveAgent("agent-1")).resolves.toMatchObject({
+        id: "agent-1",
+      });
+      expect(signals).toHaveLength(2);
+    },
+  );
 
   test.each([
     [2_000, "2"],
