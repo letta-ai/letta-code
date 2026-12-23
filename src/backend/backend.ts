@@ -1,7 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Letta } from "@letta-ai/letta-client";
 import {
   APIConnectionError,
   NotFoundError,
@@ -22,6 +21,7 @@ import type {
   ForkConversationOptions,
   forkConversation as forkConversationRequest,
 } from "./api/conversations";
+import { withMetadataTimeout } from "./api/metadata-timeout";
 import {
   type CloudReflectionConfig,
   retrieveCloudReflectionConfig,
@@ -398,24 +398,6 @@ interface APIBackendDeps {
   forkConversation?: ForkConversation;
 }
 
-function withMetadataTimeout(
-  client: APIClient,
-  options?: Letta.RequestOptions,
-) {
-  const override = Number(
-    process.env.LETTA_METADATA_TIMEOUT_MS?.trim() || undefined,
-  );
-  if (override === 0) return options;
-  const limit =
-    Number.isSafeInteger(override) && override > 0 ? override : 10_000;
-  const timeout = options?.timeout ?? client.timeout;
-  return {
-    ...options,
-    timeout: timeout > 0 ? Math.min(timeout, limit) : limit,
-    maxRetries: options?.maxRetries ?? 1,
-  };
-}
-
 export class APIBackend implements Backend {
   get capabilities(): BackendCapabilities {
     return {
@@ -458,10 +440,8 @@ export class APIBackend implements Backend {
   ) {
     const client = await this.getClient();
     const retrieve = () =>
-      client.agents.retrieve(
-        agentId,
-        options,
-        withMetadataTimeout(client, requestOptions),
+      withMetadataTimeout(client, requestOptions, (bounded) =>
+        client.agents.retrieve(agentId, options, bounded),
       );
     if (requestOptions || options !== undefined) return retrieve();
 
@@ -573,9 +553,8 @@ export class APIBackend implements Backend {
     options?: ConversationRetrieveOptions,
   ) {
     const client = await this.getClient();
-    return client.conversations.retrieve(
-      conversationId,
-      withMetadataTimeout(client, options),
+    return withMetadataTimeout(client, options, (bounded) =>
+      client.conversations.retrieve(conversationId, bounded),
     );
   }
 
@@ -603,10 +582,8 @@ export class APIBackend implements Backend {
     options?: ConversationUpdateOptions,
   ) {
     const client = await this.getClient();
-    return client.conversations.update(
-      conversationId,
-      body,
-      withMetadataTimeout(client, options),
+    return withMetadataTimeout(client, options, (bounded) =>
+      client.conversations.update(conversationId, body, bounded),
     );
   }
 
@@ -662,9 +639,8 @@ export class APIBackend implements Backend {
 
   async retrieveMessage(messageId: string, options?: MessageRetrieveOptions) {
     const client = await this.getClient();
-    return client.messages.retrieve(
-      messageId,
-      withMetadataTimeout(client, options),
+    return withMetadataTimeout(client, options, (bounded) =>
+      client.messages.retrieve(messageId, bounded),
     );
   }
 
