@@ -294,7 +294,9 @@ function followUpAcrossDisconnect(
   lookup: (attempt: number) => void,
   { signal, drops = 1 }: { signal?: AbortSignal; drops?: number } = {},
 ) {
-  spyOn(telemetry, "trackError").mockImplementation(() => {});
+  const trackError = spyOn(telemetry, "trackError").mockImplementation(
+    () => {},
+  );
   spyOn(telemetry, "flush").mockResolvedValue(undefined);
   const requests: string[] = [];
   let lookups = 0;
@@ -353,7 +355,7 @@ function followUpAcrossDisconnect(
       },
     ),
   ).then(({ content }) => JSON.parse(content));
-  return { result, requests, lookups: () => lookups };
+  return { result, requests, lookups: () => lookups, trackError };
 }
 
 const offline = new Error('Computer "device-test" is offline');
@@ -403,17 +405,20 @@ test("a second socket close leaves acceptance unknown without another resend", a
 });
 
 test("offline before the first send is a definite submission failure", async () => {
-  const { result, requests, lookups } = followUpAcrossDisconnect(() => {
-    throw offline;
-  });
+  const { result, requests, lookups, trackError } = followUpAcrossDisconnect(
+    () => {
+      throw offline;
+    },
+  );
   expect(await result).toMatchObject({ status: "submission_failed" });
+  expect(trackError.mock.calls[0]?.[0]).toBe("external_worker_launch_failed");
   expect(lookups()).toBe(1);
   expect(requests).toHaveLength(0);
 });
 
 test("aborting offline backoff stops the follow-up before another lookup", async () => {
   const controller = new AbortController();
-  const { result, requests, lookups } = followUpAcrossDisconnect(
+  const { result, requests, lookups, trackError } = followUpAcrossDisconnect(
     (attempt) => {
       if (attempt === 0) return;
       setImmediate(() => controller.abort(new Error("Cancelled")));
@@ -422,6 +427,7 @@ test("aborting offline backoff stops the follow-up before another lookup", async
     { signal: controller.signal },
   );
   expect(await result).toMatchObject({ error: "Cancelled" });
+  expect(trackError).not.toHaveBeenCalled();
   expect(lookups()).toBe(2);
   expect(requests).toHaveLength(1);
 });

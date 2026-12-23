@@ -124,6 +124,8 @@ export function autoBackgroundClientTool<
         abortController: controller,
         onBackground: (file) => {
           outputFile = file;
+          options.signal?.removeEventListener("abort", abort);
+          options.onBackground?.(file);
         },
         canBackground: () =>
           !events || events.hasHandlers?.("tool_end") === false,
