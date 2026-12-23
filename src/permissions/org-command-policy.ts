@@ -6,6 +6,7 @@ import { persistPolicy, readPolicy } from "./policy-store";
 import {
   executableName,
   extractShellDenyCandidates,
+  gitOptionsWithValue,
   innerScript,
   normalizeExecutableToken,
   tokenizeShell,
@@ -130,14 +131,7 @@ export async function updateCommandPolicy(
 }
 
 export const globalOptionsWithValue = [
-  "-C",
-  "-c",
-  "--git-dir",
-  "--work-tree",
-  "--namespace",
-  "--super-prefix",
-  "--config-env",
-  "--exec-path",
+  ...gitOptionsWithValue,
   "--context",
   "--cluster",
   "--kubeconfig",

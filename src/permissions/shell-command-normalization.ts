@@ -278,6 +278,17 @@ export function extractPrimaryShellCommand(command: string): string {
   return unwrapped.trim();
 }
 
+export const gitOptionsWithValue = [
+  "-C",
+  "-c",
+  "--git-dir",
+  "--work-tree",
+  "--namespace",
+  "--super-prefix",
+  "--config-env",
+  "--exec-path",
+];
+
 export function extractShellDenyCandidates(command: string): string[] {
   const candidates = new Set<string>();
   const addScript = (script: string, depth: number) => {
@@ -291,8 +302,29 @@ export function extractShellDenyCandidates(command: string): string[] {
       if (command) candidates.add(command);
       if (normalized) candidates.add(normalized);
       const unwrapped = unwrapShellLauncherCommand(normalized);
-      if (depth < 5 && unwrapped !== normalized)
-        addScript(unwrapped, depth + 1);
+      const words = tokenizeShell(command, true);
+      const argv = unwrapCommandWords(words);
+      for (const tokens of [words, argv]) {
+        const [executable, ...args] = tokens;
+        if (!executable) continue;
+        const name = executableName(executable);
+        candidates.add(tokens.join(" "));
+        candidates.add([name, ...args].join(" "));
+        if (name === "git") {
+          let index = 0;
+          while (args[index]?.startsWith("-")) {
+            const flag = args[index++] ?? "";
+            if (flag === "--") break;
+            if (gitOptionsWithValue.includes(flag)) index++;
+          }
+          if (index) candidates.add([name, ...args.slice(index)].join(" "));
+        }
+      }
+      if (depth >= 5) continue;
+      if (unwrapped !== normalized) addScript(unwrapped, depth + 1);
+      const nested =
+        argv[0] && innerScript(executableName(argv[0]), argv.slice(1));
+      if (nested && nested !== unwrapped) addScript(nested, depth + 1);
     }
   };
   addScript(command, 0);
