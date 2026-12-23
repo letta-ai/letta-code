@@ -66,6 +66,15 @@ export function parseFrontmatter(content: string): {
     .replace(/\r\n/g, "\n")
     .replace(/\r/g, "\n");
 
+  // Adjacent delimiters close an empty header before any body separators.
+  const emptyHeader = normalized.match(/^---\n---(?:\n|$)/);
+  if (emptyHeader) {
+    return {
+      frontmatter: {},
+      body: normalized.slice(emptyHeader[0].length).trim(),
+    };
+  }
+
   const frontmatterRegex = /^---\n([\s\S]*?)\n---(?:\n([\s\S]*))?$/;
   const match = normalized.match(frontmatterRegex);
 

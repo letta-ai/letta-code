@@ -2,6 +2,15 @@ import { describe, expect, test } from "bun:test";
 import { parseFrontmatter } from "@/utils/frontmatter";
 
 describe("parseFrontmatter", () => {
+  test("an empty header does not consume body text up to a later horizontal rule", () => {
+    const body = "Title: keep this line\n\n---\n\nNext section";
+    expect(parseFrontmatter(`---\n---\n${body}`)).toEqual({
+      frontmatter: {},
+      body,
+    });
+    expect(parseFrontmatter("---\r\n---\r\nBody").body).toBe("Body");
+  });
+
   test("parses BOM + CRLF frontmatter", () => {
     const content =
       "\uFEFF---\r\nname: reflection\r\ndescription: custom reflection\r\n---\r\nPrompt body";
