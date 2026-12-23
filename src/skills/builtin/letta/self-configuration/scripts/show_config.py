@@ -51,15 +51,18 @@ def get_user_config_dir() -> Path:
 
 
 def get_settings_paths(working_directory: str) -> list[tuple[str, Path]]:
-    paths = [("user", get_user_config_dir() / "settings.json")]
+    user_settings = get_user_config_dir() / "settings.json"
+    paths = [("user", user_settings)]
     if os.environ.get("LETTA_CONFIG_DIR", "").strip() and (
         Path(working_directory).resolve() == Path.home().resolve()
     ):
         return paths
-    return paths + [
-        ("project", Path(working_directory) / ".letta" / "settings.json"),
-        ("local", Path(working_directory) / ".letta" / "settings.local.json"),
-    ]
+    project_dir = Path(working_directory) / ".letta"
+    project_settings = project_dir / "settings.json"
+    if project_settings.resolve() != user_settings.resolve():
+        paths.append(("project", project_settings))
+    paths.append(("local", project_dir / "settings.local.json"))
+    return paths
 
 
 def load_settings(path: Path) -> dict[str, Any]:

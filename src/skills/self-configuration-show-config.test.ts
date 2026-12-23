@@ -296,3 +296,35 @@ test(
   },
   TEST_TIMEOUT_MS,
 );
+
+test(
+  "show_config reports shared user and project settings once and keeps local settings",
+  async () => {
+    const cwd = makeTempDir("self-config-shared-settings-");
+    const configDir = join(cwd, ".letta");
+    writeJson(join(configDir, "settings.json"), {
+      agents: [{ agentId: "agent-user" }],
+    });
+    writeJson(join(configDir, "settings.local.json"), {
+      agents: [{ agentId: "agent-local" }],
+    });
+
+    const environments: Record<string, string>[] = [
+      { HOME: cwd },
+      { HOME: join(cwd, "home"), LETTA_CONFIG_DIR: configDir },
+    ];
+    for (const env of environments) {
+      const result = await runShowConfig(
+        ["--cwd", cwd, "--section", "agents", "--json"],
+        env,
+      );
+
+      expect(result.exitCode).toBe(0);
+      expect(parseJsonOutput(result.stdout).agents).toEqual([
+        { scope: "user", agentId: "agent-user" },
+        { scope: "local", agentId: "agent-local" },
+      ]);
+    }
+  },
+  TEST_TIMEOUT_MS,
+);
