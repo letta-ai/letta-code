@@ -462,6 +462,26 @@ test.skipIf(process.platform === "win32")(
   },
 );
 
+test.skipIf(process.platform !== "linux")(
+  "bwrap starts with dangling symlinks at blocked leaves and ancestors while masking other missing files",
+  async () => {
+    await symlink("absent/file", join(repo, "leaf"));
+    await symlink("absent/dir", join(repo, "parent"));
+    await updateFilePolicy(
+      entries(
+        join(repo, "leaf"),
+        join(repo, "parent/secret"),
+        join(repo, "missing"),
+      ),
+    );
+    await runPolicyShell([
+      "test -L leaf && test -L parent && test ! -e absent || exit 1",
+      "echo changed > missing && exit 2",
+      "echo ok > sibling",
+    ]);
+  },
+);
+
 test.skipIf(process.platform !== "darwin")(
   "Seatbelt folds case for concrete paths, future directories and resolved glob prefixes",
   async () => {

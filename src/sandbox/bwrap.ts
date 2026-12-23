@@ -1,5 +1,5 @@
 import { statSync } from "node:fs";
-import { access, constants } from "node:fs/promises";
+import { access, constants, lstat } from "node:fs/promises";
 import { posix } from "node:path";
 import {
   canonicalizeRoot,
@@ -28,6 +28,12 @@ export async function canMountBlockedPath(path: string): Promise<boolean> {
       if (code === "EACCES" || code === "EROFS" || code === "ENOTDIR")
         return false;
       if (code !== "ENOENT" || current === posix.dirname(current)) throw error;
+      try {
+        if ((await lstat(current)).isSymbolicLink()) return false;
+      } catch (statError) {
+        if ((statError as NodeJS.ErrnoException).code !== "ENOENT")
+          throw statError;
+      }
       current = posix.dirname(current);
     }
   }
