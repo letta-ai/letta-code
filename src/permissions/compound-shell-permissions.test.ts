@@ -3,6 +3,7 @@ import { checkPermission } from "./checker";
 import { cliPermissions } from "./cli-permissions-instance";
 import { isReadOnlyShellCommand } from "./read-only-shell";
 import { sessionPermissions } from "./session";
+import { extractShellDenyCandidates } from "./shell-command-normalization";
 
 test.each([
   ["pwd & pwd", true],
@@ -236,4 +237,16 @@ test("normalized command words and Git flags apply only to guards", () => {
     expect(check({ deny: [rule] })).toBe("deny");
     expect(check({ allow: [rule] })).toBe("ask");
   }
+});
+
+test("guards recognize a POSIX escape at the start of an argument", () => {
+  expect(extractShellDenyCandidates("git \\push")).toContain("git push");
+  const command = "policy-fixture \\-rf";
+  const rule = "Bash(policy-fixture -rf:*)";
+  const check = (rules: Parameters<typeof checkPermission>[2]) =>
+    checkPermission("Bash", { command }, rules, process.cwd(), {
+      mode: "standard",
+    }).decision;
+  expect(check({ deny: [rule] })).toBe("deny");
+  expect(check({ allow: [rule] })).toBe("ask");
 });

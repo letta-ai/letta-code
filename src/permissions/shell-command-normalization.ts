@@ -291,6 +291,26 @@ export const gitOptionsWithValue = [
 
 export function extractShellDenyCandidates(command: string): string[] {
   const candidates = new Set<string>();
+  const addWords = (words: string[]) => {
+    const argv = unwrapCommandWords(words);
+    for (const tokens of [words, argv]) {
+      const [executable, ...args] = tokens;
+      if (!executable) continue;
+      const name = executableName(executable);
+      candidates.add(tokens.join(" "));
+      candidates.add([name, ...args].join(" "));
+      if (name === "git") {
+        let index = 0;
+        while (args[index]?.startsWith("-")) {
+          const flag = args[index++] ?? "";
+          if (flag === "--") break;
+          if (gitOptionsWithValue.includes(flag)) index++;
+        }
+        if (index) candidates.add([name, ...args.slice(index)].join(" "));
+      }
+    }
+    return argv[0] && innerScript(executableName(argv[0]), argv.slice(1));
+  };
   const addScript = (script: string, depth: number) => {
     for (const segment of splitShellDenyCandidates(script)) {
       const command = segment.replace(
@@ -302,29 +322,14 @@ export function extractShellDenyCandidates(command: string): string[] {
       if (command) candidates.add(command);
       if (normalized) candidates.add(normalized);
       const unwrapped = unwrapShellLauncherCommand(normalized);
-      const words = tokenizeShell(command, true);
-      const argv = unwrapCommandWords(words);
-      for (const tokens of [words, argv]) {
-        const [executable, ...args] = tokens;
-        if (!executable) continue;
-        const name = executableName(executable);
-        candidates.add(tokens.join(" "));
-        candidates.add([name, ...args].join(" "));
-        if (name === "git") {
-          let index = 0;
-          while (args[index]?.startsWith("-")) {
-            const flag = args[index++] ?? "";
-            if (flag === "--") break;
-            if (gitOptionsWithValue.includes(flag)) index++;
-          }
-          if (index) candidates.add([name, ...args.slice(index)].join(" "));
-        }
-      }
+      const nested = new Set([addWords(tokenizeShell(command, true))]);
+      if (command.includes("\\"))
+        nested.add(addWords(tokenizeShell(command, false)));
       if (depth >= 5) continue;
-      if (unwrapped !== normalized) addScript(unwrapped, depth + 1);
-      const nested =
-        argv[0] && innerScript(executableName(argv[0]), argv.slice(1));
-      if (nested && nested !== unwrapped) addScript(nested, depth + 1);
+      if (unwrapped !== normalized) nested.add(unwrapped);
+      for (const child of nested) {
+        if (child && child !== command) addScript(child, depth + 1);
+      }
     }
   };
   addScript(command, 0);
