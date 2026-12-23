@@ -33,20 +33,7 @@ export function parseEvery(input: string): ParsedInterval | null {
   }
 
   if (unit.startsWith("h")) {
-    if (value >= 24) {
-      return { cron: "0 0 * * *", note: `${value}h clamped to daily` };
-    }
-    if (24 % value === 0) {
-      return { cron: `0 */${value} * * *` };
-    }
-    const divisors = [1, 2, 3, 4, 6, 8, 12, 24];
-    const closest = divisors.reduce((prev, curr) =>
-      Math.abs(curr - value) < Math.abs(prev - value) ? curr : prev,
-    );
-    return {
-      cron: `0 */${closest} * * *`,
-      note: `${value}h rounded to every ${closest}h (nearest clean divisor of 24)`,
-    };
+    return hourCron(value);
   }
 
   if (unit.startsWith("d")) {
@@ -60,11 +47,27 @@ export function parseEvery(input: string): ParsedInterval | null {
   return null;
 }
 
+function hourCron(value: number): ParsedInterval {
+  if (value >= 24) {
+    return { cron: "0 0 * * *", note: `${value}h clamped to daily` };
+  }
+  if (24 % value === 0) {
+    return { cron: `0 */${value} * * *` };
+  }
+  const divisors = [1, 2, 3, 4, 6, 8, 12, 24];
+  const closest = divisors.reduce((prev, curr) =>
+    Math.abs(curr - value) < Math.abs(prev - value) ? curr : prev,
+  );
+  return {
+    cron: `0 */${closest} * * *`,
+    note: `${value}h rounded to every ${closest}h (nearest clean divisor of 24)`,
+  };
+}
+
 function minuteCron(mins: number): ParsedInterval {
   if (mins <= 0) return { cron: "*/1 * * * *", note: "Rounded to 1m minimum" };
   if (mins >= 60) {
-    const hours = Math.round(mins / 60);
-    return { cron: `0 */${Math.max(1, hours)} * * *` };
+    return hourCron(Math.round(mins / 60));
   }
 
   if (60 % mins === 0) {

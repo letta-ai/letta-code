@@ -7,6 +7,23 @@ import {
 } from "@/cron/parse-interval";
 
 describe("parseEvery", () => {
+  test("equivalent hourly intervals fire on the same schedule across midnight", () => {
+    const hourly = parseEvery("5h");
+    expect(hourly?.cron).toBe("0 */4 * * *");
+    const minutes = parseEvery("300m");
+    expect(
+      cronMatchesTime(
+        minutes?.cron ?? "",
+        new Date("2026-04-02T04:00:00Z"),
+        "UTC",
+      ),
+    ).toBe(true);
+    expect(minutes).toEqual(hourly);
+    expect(parseEvery("18000s")).toEqual(hourly);
+    expect(parseEvery("120m")).toEqual(parseEvery("2h"));
+    expect(parseEvery("2880m")).toEqual(parseEvery("48h"));
+  });
+
   test("days — rejects steps with no legal day-of-month", () => {
     expect(parseEvery("32d")).toBeNull();
   });
