@@ -77,7 +77,6 @@ beforeEach(async () => {
       "**/secrets/**",
       join(repo, "hidden"),
       join(repo, "private"),
-      "~/.ssh",
     ),
   );
 });
@@ -89,6 +88,7 @@ afterEach(async () => {
 });
 
 test("enforces persisted paths, linked parents and patch destinations before unrestricted mode", async () => {
+  await updateFilePolicy([...getBlockedPaths(), ...entries("~/.ssh")]);
   expect(isPathBlocked(join(homedir(), ".ssh", "key"))).toBe(true);
   const policy = getFilePolicyPath();
   const config = process.env.LETTA_CONFIG_DIR;
@@ -338,18 +338,22 @@ test.skipIf(process.platform === "win32")(
     expect(linux.slice(-3)).toEqual(launcher);
     const mac = await wrapped("seatbelt");
     const profile = mac[2] ?? "";
-    expect(profile).toContain(
-      "deny file-read* file-write* file-link file-clone (subpath",
-    );
-    expect(profile).toContain(
-      "deny file-read* file-write* file-link file-clone (regex",
-    );
-    expect(
-      mac.some(
-        (arg) =>
-          arg.startsWith("-DBLOCKED_PATH_") && arg.endsWith(`=${folder}`),
+    const denies = [
+      ...profile.matchAll(
+        /deny file-read\* file-write\* file-link file-clone \(regex #"([^"]+)"/g,
       ),
-    ).toBe(true);
+    ].map(([, source]) => new RegExp(source ?? ""));
+    for (const path of [
+      folder,
+      `${folder.toUpperCase()}/credentials`,
+      join(repo, "PRIVATE"),
+      join(repo, "KEY.PEM"),
+    ])
+      expect(
+        denies.some((re) => re.test(path)),
+        path,
+      ).toBe(true);
+    expect(denies.some((re) => re.test(`${folder}-sibling`))).toBe(false);
   },
 );
 
@@ -399,5 +403,88 @@ test.skipIf(process.platform === "win32")(
     expect(stdout).toBe("match allowed");
     for (const path of ["private", "hidden/credentials"])
       expect(await readFile(join(repo, path), "utf8")).toBe("match restricted");
+  },
+);
+
+async function runPolicyShell(commands: string[]) {
+  const availability = await requireOsSandboxBackend();
+  if (!availability) return false;
+  const { launcher, env } = await applyShellSandbox(
+    ["/bin/sh", "-c", commands.join("; ")],
+    repo,
+    process.env,
+    { availability },
+  );
+  const result = spawnSync(launcher[0] ?? "", launcher.slice(1), {
+    cwd: repo,
+    env,
+    encoding: "utf8",
+  });
+  expect(result.status, result.stderr).toBe(0);
+  expect(result.stdout).toBe("");
+  return true;
+}
+
+test.skipIf(process.platform === "win32")(
+  "nested masks prevent renaming ancestors and creating blocked paths while siblings remain writable",
+  async () => {
+    await updateFilePolicy(
+      entries(
+        join(repo, "alias/credentials"),
+        join(repo, "sub/secrets/token"),
+        join(repo, "sub/missing"),
+        join(repo, "future/nested/secret"),
+      ),
+    );
+    if (
+      !(await runPolicyShell([
+        "mv ../config ../relocated && exit 10",
+        "mv sub/secrets moved && exit 1",
+        "mv sub moved && exit 2",
+        "mv hidden moved && exit 3",
+        "echo changed > sub/missing && exit 4",
+        "mkdir -p future/nested || exit 5",
+        "echo changed > future/nested/secret && exit 6",
+        "mkdir future/nested/secret && exit 7",
+        "mv future moved && exit 8",
+        "cat alias/credentials sub/secrets/token",
+        "echo allowed > future/nested/sibling || exit 9",
+        "echo ok > sub/secrets/notes && mv sub/secrets/notes sub/secrets/sibling",
+      ]))
+    )
+      return;
+    expect(await readFile(join(repo, "future/nested/sibling"), "utf8")).toBe(
+      "allowed\n",
+    );
+    expect(await readFile(join(repo, "sub/secrets/sibling"), "utf8")).toBe(
+      "ok\n",
+    );
+  },
+);
+
+test.skipIf(process.platform !== "darwin")(
+  "Seatbelt folds case for concrete paths, future directories and resolved glob prefixes",
+  async () => {
+    await updateFilePolicy(
+      entries(
+        join(repo, "SUB/Secrets"),
+        join(repo, "alias/cred*"),
+        join(repo, "Future/Private"),
+      ),
+    );
+    if (
+      !(await runPolicyShell([
+        "cat sub/secrets/token alias/credentials hidden/credentials",
+        "mv sub moved && exit 1",
+        "mv hidden moved && exit 2",
+        "mkdir future || exit 3",
+        "mkdir future/PRIVATE && exit 4",
+        "echo changed > future/private && exit 5",
+        "mv future moved && exit 6",
+        "echo ok > future/private-sibling && mv future/private-sibling future/notes",
+      ]))
+    )
+      return;
+    expect(await readFile(join(repo, "future/notes"), "utf8")).toBe("ok\n");
   },
 );
