@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import {
   getSubagentById,
+  subscribeToSubagentLifecycle,
   subscribeToSubagentOwners,
   subscribeToStreamEvents as subscribeToSubagentStreamEvents,
 } from "@/agent/subagent-state";
@@ -25,6 +26,7 @@ import {
 import { scheduleQueuePump } from "./queue";
 import {
   clearRuntimeTimers,
+  emitListenerStatus,
   evictConversationRuntimeIfIdle,
   getActiveRuntime,
   getConversationRuntime,
@@ -61,10 +63,17 @@ export function installProcessEventRouting(params: {
     }
     emitSubagentStateUpdate(transport, runtime, scope, TO_SUBSCRIBERS, options);
   };
-  runtime._unsubscribeSubagentState = subscribeToSubagentOwners((scope) => {
+  const emitStatus = () =>
+    emitListenerStatus(runtime, opts.onStatusChange, opts.connectionId);
+  const unsubscribeStatus = subscribeToSubagentLifecycle(emitStatus);
+  const unsubscribeOwners = subscribeToSubagentOwners((scope) => {
     emitSubagentState(scope, { onlyIfChanged: true });
   });
 
+  runtime._unsubscribeSubagentState = () => {
+    unsubscribeStatus();
+    unsubscribeOwners();
+  };
   runtime._unsubscribeSubagentStreamEvents?.();
   runtime._unsubscribeSubagentStreamEvents = subscribeToSubagentStreamEvents(
     (subagentId, event) => {
@@ -105,6 +114,7 @@ export function installProcessEventRouting(params: {
   runtime._unsubscribeBackgroundProcessState?.();
   runtime._unsubscribeBackgroundProcessState =
     subscribeToBackgroundProcessState((scope) => {
+      emitStatus();
       if (scope) {
         const agentId =
           scope.agentId === scope.conversationId ? null : scope.agentId;

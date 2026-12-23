@@ -3,6 +3,11 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  clearSubagentsByIds,
+  completeSubagent,
+  registerSubagent,
+} from "@/agent/subagent-state";
+import {
   resolveBackendMode,
   setConfiguredBackendMode,
 } from "@/backend/backend-mode";
@@ -180,6 +185,7 @@ test.each([
       );
 
       expect(listener.conversationRuntimes.get(runtimeKey)).toBe(runtime);
+      expect(listener.lastEmittedStatus).toBe("processing");
 
       const transport = new MockTransport();
       const connection = openListenerConnection({
@@ -212,6 +218,7 @@ test.each([
         () => !listener.conversationRuntimes.has(runtimeKey),
         "conversation eviction",
       );
+      expect(listener.lastEmittedStatus).toBe("idle");
     } finally {
       clearProcessServices(listener);
     }
@@ -340,3 +347,34 @@ test("retiring a listener prevents its finite monitor from enqueueing in a repla
     stopRuntime(replacement, true);
   }
 }, 15_000);
+
+test("listener stays processing until the last background worker finishes without a resident turn", () => {
+  const listener = createRuntime();
+  const statuses: string[] = [];
+  const ids = ["bg-one", "bg-two"];
+  installProcessEventRouting({
+    runtime: listener,
+    processTransport: new MockTransport(),
+    opts: {
+      ...options,
+      onStatusChange: (status) => {
+        statuses.push(status);
+      },
+    },
+    processQueuedTurn: async () => {},
+  });
+  try {
+    for (const id of ids)
+      registerSubagent(id, "Agent", "work", undefined, true, false, {
+        agentId: AGENT_ID,
+        conversationId: CONVERSATION_ID,
+      });
+    completeSubagent("bg-one", { success: true });
+    expect(statuses).toEqual(["processing"]);
+    completeSubagent("bg-two", { success: false });
+    expect(statuses).toEqual(["processing", "idle"]);
+  } finally {
+    clearProcessServices(listener);
+    clearSubagentsByIds(ids);
+  }
+});

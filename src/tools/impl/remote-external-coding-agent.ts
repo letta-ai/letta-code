@@ -460,8 +460,8 @@ export async function launchRemoteExternalCodingAgent(
     selected,
     params.signal,
   );
-  const connect = () =>
-    (deps.connect ?? connectRemoteWorker)(connectionId, parentScope);
+  const connect = (id = connectionId) =>
+    (deps.connect ?? connectRemoteWorker)(id, parentScope);
   const toolCallId = params.toolCallId ?? `remote-${randomUUID()}`;
   let client: AppServerClient;
   try {
@@ -473,7 +473,8 @@ export async function launchRemoteExternalCodingAgent(
     new RemoteSubagentFollower(
       parentScope,
       toolCallId,
-      connect,
+      async () =>
+        connect((await resolveComputer(deviceId, parentScope)).connectionId),
       deps.reconnectDelayMs ?? 2_000,
     );
   let follower = createFollower();

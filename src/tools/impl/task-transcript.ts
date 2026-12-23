@@ -100,6 +100,7 @@ export type TaskEvent =
   | { type: "text" | "reasoning" | "notification"; text: string };
 
 interface TaskProgressLog {
+  lastEventAt?: number;
   outputFile: string;
   eventsFile: string;
   lines: number;
@@ -213,6 +214,10 @@ export function openTaskProgressLog(
   });
 }
 
+export function getLastTaskEventAt(subagentId: string): number | undefined {
+  return progressLogs.get(subagentId)?.lastEventAt;
+}
+
 export function markTaskModelOutput(subagentId: string): void {
   progressLogs.get(subagentId)?.onModelOutput?.();
 }
@@ -278,6 +283,7 @@ export function recordTaskEvent(
     markTaskModelOutput(subagentId);
   for (const value of keys) log.seen.add(value);
   const at = isoOrUndefined(options.at) ?? log.now().toISOString();
+  log.lastEventAt = Date.parse(at);
   const record = { seq: ++log.seq, at, ...event };
   appendEvent(log, record);
   if (event.type === "text")
