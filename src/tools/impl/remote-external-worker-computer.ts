@@ -64,6 +64,29 @@ export async function resolveExternalWorkerComputer(
   });
 }
 
+function checkPaused(
+  environment: EnvironmentConnection | undefined,
+  deviceId: string,
+) {
+  if (environment?.status === "paused") {
+    throw new ComputerResolutionError(
+      "computer_paused",
+      `Computer "${deviceId}" is paused. Choose Connect from its menu bar menu to reconnect.`,
+    );
+  }
+}
+
+export async function resolveCloudWorkerConnection(deviceId: string) {
+  const environment = await getEnvironmentConnection(deviceId);
+  checkPaused(environment, deviceId);
+  if (!isEnvironmentOnline(environment) || !environment.connectionId)
+    throw new ComputerResolutionError(
+      "computer_offline",
+      `Computer "${deviceId}" is offline`,
+    );
+  return { connectionId: environment.connectionId, environment };
+}
+
 export const REMOTE_LAUNCH_OFFLINE_BACKOFFS_MS = [250, 1_000, 3_000] as const;
 
 export async function resolveRemoteLaunchWithRetry({
@@ -89,14 +112,7 @@ export async function resolveRemoteLaunchWithRetry({
     signal?.throwIfAborted();
     try {
       if (!isCloudEnvironmentSelector(computer)) return await resolveNamed();
-      const environment = await getEnvironmentConnection(deviceId);
-      if (environment.status === "paused") throw launchError;
-      if (!isEnvironmentOnline(environment) || !environment.connectionId)
-        throw new ComputerResolutionError(
-          "computer_offline",
-          `Computer "${deviceId}" is offline`,
-        );
-      return { connectionId: environment.connectionId, environment };
+      return await resolveCloudWorkerConnection(deviceId);
     } catch (error) {
       signal?.throwIfAborted();
       if (
@@ -146,12 +162,7 @@ export async function resolveQualifiedComputer(
       return resolveEnvironmentConnectionId(deviceId);
   }
 
-  if (environment?.status === "paused") {
-    throw new ComputerResolutionError(
-      "computer_paused",
-      `Computer "${deviceId}" is paused. Choose Connect from its menu bar menu to reconnect.`,
-    );
-  }
+  checkPaused(environment, deviceId);
 
   if (
     environment &&
