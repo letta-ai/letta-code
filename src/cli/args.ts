@@ -1,6 +1,6 @@
 import { parseArgs } from "node:util";
 import { TOOLSET_OPTIONS } from "@/tools/toolset-catalog";
-import { resolveCompactionMode } from "@/utils/compaction-mode";
+import { resolveWorkerCompactionMode } from "@/utils/compaction-mode";
 
 export type CliFlagMode = "interactive" | "headless" | "both";
 export type CliBackendMode = "api" | "local";
@@ -55,22 +55,13 @@ export const CLI_FLAG_CATALOG = {
     mode: "both",
     help: { description: "Create new conversation (for concurrent sessions)" },
   },
-  "compaction-mode": {
-    parser: { type: "string" },
-    mode: "headless",
-    help: {
-      argLabel: "<mode>",
-      description:
-        "Set self_compact_all or self_compact_sliding_window for new agents and workers (LETTA_COMPACTION_MODE)",
-    },
-  },
   "worker-compaction-mode": {
     parser: { type: "string" },
     mode: "headless",
     help: {
       argLabel: "<mode>",
       description:
-        "Override --compaction-mode for Workflow workers only (LETTA_WORKFLOW_COMPACTION_MODE)",
+        "Set self_compact_all or self_compact_sliding_window for Workflow workers (LETTA_WORKFLOW_COMPACTION_MODE)",
     },
   },
   "base-tools": {
@@ -490,12 +481,9 @@ export function parseCliArgs(args: string[], strict: boolean) {
 
 export function parseStartupCliArgs(args: string[]) {
   const parsed = parseCliArgs(args, true);
-  const mode = resolveCompactionMode("agent", parsed.values["compaction-mode"]);
-  const workerMode = resolveCompactionMode(
-    "worker",
+  const workerMode = resolveWorkerCompactionMode(
     parsed.values["worker-compaction-mode"],
   );
-  if (mode) process.env.LETTA_COMPACTION_MODE = mode;
   if (workerMode) process.env.LETTA_WORKFLOW_COMPACTION_MODE = workerMode;
   return parsed;
 }

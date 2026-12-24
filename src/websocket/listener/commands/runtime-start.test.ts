@@ -127,9 +127,8 @@ test("runtime start pins a late registration across replay even if its writer is
   }
 });
 
-test("Cloud worker creation sends the worker override instead of the parent mode", async () => {
+test("Cloud worker creation sends the requested compaction mode", async () => {
   const restore = isolateAmbientLettaTestEnv({
-    LETTA_COMPACTION_MODE: "self_compact_sliding_window",
     LETTA_WORKFLOW_COMPACTION_MODE: "self_compact_all",
   });
   const settings = spyOn(
