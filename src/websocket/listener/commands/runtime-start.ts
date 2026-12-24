@@ -21,7 +21,11 @@ import { detectSandboxBackend } from "@/sandbox/availability";
 import { canonicalizeRoot } from "@/sandbox/spec";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
-import type { RuntimeScope, RuntimeStartCommand } from "@/types/protocol_v2";
+import type {
+  RuntimeScope,
+  RuntimeStartCommand,
+  RuntimeStartResponseMessage,
+} from "@/types/protocol_v2";
 import { resolveWorkerCompactionMode } from "@/utils/compaction-mode";
 import {
   getOrCreateProcessTransport,
@@ -124,14 +128,7 @@ function buildRuntimeScope(
 function sendRuntimeStartResponse(
   context: RuntimeStartCommandContext,
   parsed: RuntimeStartCommand,
-  response: {
-    success: boolean;
-    runtime: RuntimeStartScope | null;
-    agent: AgentState | null;
-    conversation: Conversation | null;
-    created: CreatedResources;
-    error?: string;
-  },
+  response: Omit<RuntimeStartResponseMessage, "type" | "request_id">,
 ): boolean {
   return context.safeSocketSend(
     context.socket,
@@ -571,13 +568,19 @@ export async function handleRuntimeStartCommand(
     }
     markLocalTurnScope(scopedRuntime);
     subscribeListenerConnection(context.runtime, connectionId, runtimeScope);
-    registerRuntimeExternalTools(
-      context.runtime,
-      connectionId,
-      runtimeScope,
-      parsed.external_tools ?? [],
-      parsed.tool_policy,
-    );
+    const preserveExternalTools =
+      parsed.preserve_external_tools === true &&
+      parsed.external_tools === undefined &&
+      parsed.tool_policy === undefined;
+    if (!preserveExternalTools) {
+      registerRuntimeExternalTools(
+        context.runtime,
+        connectionId,
+        runtimeScope,
+        parsed.external_tools ?? [],
+        parsed.tool_policy,
+      );
+    }
 
     if (parsed.wait_for_replay) {
       await context.replaySyncStateForRuntime(
@@ -595,6 +598,7 @@ export async function handleRuntimeStartCommand(
     startResponseSent = sendRuntimeStartResponse(context, parsed, {
       success: true,
       runtime: runtimeScope,
+      ...(preserveExternalTools ? { preserved_external_tools: true } : {}),
       agent,
       conversation,
       created,
