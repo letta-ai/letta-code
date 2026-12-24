@@ -34,6 +34,7 @@ export type StoredConversation = Conversation & {
   is_subagent?: boolean;
   name?: string;
   agent_free?: boolean;
+  compaction_settings?: Record<string, unknown>;
 };
 
 export interface LocalForkConversationOptions {

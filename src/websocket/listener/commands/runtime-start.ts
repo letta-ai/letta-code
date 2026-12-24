@@ -22,6 +22,7 @@ import { canonicalizeRoot } from "@/sandbox/spec";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import type { RuntimeScope, RuntimeStartCommand } from "@/types/protocol_v2";
+import { resolveWorkerCompactionMode } from "@/utils/compaction-mode";
 import {
   getOrCreateProcessTransport,
   subscribeListenerConnection,
@@ -293,7 +294,10 @@ async function resolveRuntimeStartConversation(
         "Agent-free conversation creation requires body.model and body.system",
       );
     }
-    const conversation = await createEphemeral(body);
+    const mode = body.is_subagent ? resolveWorkerCompactionMode() : undefined;
+    const conversation = await createEphemeral(
+      mode ? { ...body, compaction_settings: { mode } } : body,
+    );
     created.conversation = true;
     return conversation as unknown as Conversation;
   }
