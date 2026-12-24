@@ -1,3 +1,5 @@
+import { StringDecoder } from "node:string_decoder";
+
 export interface GatewayCommandInput {
   close(): void;
 }
@@ -6,9 +8,10 @@ export function listenForGatewayCommands(
   onLine: (line: string) => void,
   input: NodeJS.ReadableStream = process.stdin,
 ): GatewayCommandInput {
+  const decoder = new StringDecoder("utf8");
   let buffer = "";
   const onData = (chunk: string | Buffer): void => {
-    buffer += typeof chunk === "string" ? chunk : chunk.toString("utf8");
+    buffer += typeof chunk === "string" ? chunk : decoder.write(chunk);
     const lines = buffer.split("\n");
     buffer = lines.pop() ?? "";
     for (const rawLine of lines) {
