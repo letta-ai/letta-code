@@ -1,5 +1,5 @@
 import { readdir, stat } from "node:fs/promises";
-import { isAbsolute, join, resolve } from "node:path";
+import { basename, dirname, isAbsolute, join, resolve, sep } from "node:path";
 import picomatch from "picomatch";
 import {
   assertPathAllowed,
@@ -92,17 +92,20 @@ function formatTree(
   truncated: boolean,
   totalEntries: number,
 ): string {
-  if (items.length === 0) return `${basePath}/ (empty directory)`;
+  const directory = join(basePath, sep);
+  if (items.length === 0) return `${directory} (empty directory)`;
   const lines: string[] = [];
-  const pathParts = basePath.split("/");
-  const lastPart = pathParts[pathParts.length - 1] || "/";
-  const parentPath = pathParts.slice(0, -1).join("/") || "/";
-  lines.push(`- ${parentPath}/`);
-  lines.push(`  - ${lastPart}/`);
+  const name = basename(basePath);
+  if (name) {
+    lines.push(`- ${join(dirname(basePath), sep)}`);
+    lines.push(`  - ${name}${sep}`);
+  } else {
+    lines.push(`- ${directory}`);
+  }
   items.forEach((item) => {
-    const prefix = "    ";
+    const prefix = name ? "    " : "  ";
     lines.push(
-      `${prefix}- ${item.name}${item.type === "directory" ? "/" : ""}`,
+      `${prefix}- ${item.name}${item.type === "directory" ? sep : ""}`,
     );
   });
 
