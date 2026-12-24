@@ -100,7 +100,7 @@ test("project snapshots read changes without running repository commands", async
 
     const snapshot = await gatherGitContextSnapshot({ cwd: dir });
     expect(snapshot.branch).toBe("main");
-    expect(snapshot.status).toContain("M tracked");
+    expect(snapshot.status).toBe(" M tracked");
     expect(snapshot.recentCommits).toContain("initial");
     expect(snapshot.gitUser).toContain("Letta Test");
     expect(await getGitContextAsync(dir)).toEqual({
