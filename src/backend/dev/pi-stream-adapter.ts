@@ -5,9 +5,16 @@ import type {
   Model,
   SimpleStreamOptions,
 } from "@earendil-works/pi-ai";
-import { isContextOverflow } from "@earendil-works/pi-ai";
-import { resolveSamplingParams } from "@earendil-works/pi-ai/api/simple-options";
-
+import {
+  isContextOverflow,
+  isRecoverableLength,
+  normalizeContext,
+} from "@earendil-works/pi-ai";
+import {
+  clampMaxTokensToContext,
+  resolveSamplingParams,
+} from "@earendil-works/pi-ai/api/simple-options";
+import { estimateContextTokens } from "@earendil-works/pi-ai/utils/estimate";
 import {
   emptyLocalUsage,
   type LocalAssistantMessage,
@@ -31,6 +38,7 @@ import {
 import { toPiMessages, toPiTools } from "./pi-messages";
 import {
   applyPiEnvOverrides,
+  type ResolvedPiModel,
   reasoningForSettings,
   resolvePiModelForAgent,
   samplingOptionsForSettings,
@@ -47,12 +55,13 @@ import type {
   ProviderTurnInput,
 } from "./provider-turn-executor";
 import {
+  contextCompactionThreshold,
+  contextTokensFromUsage,
   estimateProviderContextTokens,
   estimateProviderPromptFloorTokens,
   providerLettaChunk,
   providerLocalMessage,
   providerStreamPart,
-  shouldCompactForContextPressure,
 } from "./provider-turn-executor";
 
 const LOCAL_PROVIDER_MAX_RETRIES = 3;
@@ -69,8 +78,8 @@ export type PiStreamFunction = (
 };
 
 export interface LocalContextPressure {
-  contextTokens: number;
   contextWindow: number;
+  maxMessageTokens?: number;
 }
 
 export interface LocalTurnCompaction {
@@ -146,6 +155,60 @@ async function sleepWithAbort(
     };
     abortSignal?.addEventListener("abort", onAbort, { once: true });
   });
+}
+
+function providerContext(input: ProviderTurnInput): Context {
+  const tools = toPiTools(input.clientTools);
+  const messages = toPiMessages(input.uiMessages);
+  if (input.midConversationSystemPrompt) {
+    messages.push({
+      role: "system",
+      content: input.midConversationSystemPrompt,
+      timestamp: Date.now(),
+    });
+  }
+  return {
+    systemPrompt: input.systemPrompt ?? input.agent.system,
+    messages,
+    ...(tools ? { tools } : {}),
+  };
+}
+
+function contextPressure(
+  input: ProviderTurnInput,
+  model: Model<string>,
+  context: Context,
+  reportedTokens = 0,
+): LocalContextPressure | null {
+  const { contextWindow } = model;
+  const threshold = contextCompactionThreshold(contextWindow);
+  if (threshold === undefined) return null;
+  const transcript = normalizeContext(context);
+  const contextTokens = Math.max(
+    reportedTokens,
+    estimateProviderContextTokens(input) ?? 0,
+    estimateContextTokens(transcript).tokens,
+  );
+  const reserve = Math.min(model.maxTokens, contextWindow - threshold);
+  const available =
+    model.api === "bedrock-converse-stream"
+      ? reserve
+      : clampMaxTokensToContext(model, transcript, reserve);
+  if (available < reserve) {
+    const floor = normalizeContext({
+      ...context,
+      messages: context.messages.filter((message) => message.role === "system"),
+    });
+    const room = clampMaxTokensToContext(model, floor, contextWindow);
+    const maxMessageTokens = Math.max(
+      room - reserve,
+      contextCompactionThreshold(room) ?? 0,
+    );
+    if (available < room - maxMessageTokens) {
+      return { contextWindow, maxMessageTokens };
+    }
+  }
+  return contextTokens > threshold ? { contextWindow } : null;
 }
 
 function assertPromptFloorFitsContextWindow(
@@ -297,70 +360,28 @@ export class PiStreamAdapter implements ProviderStreamAdapter {
     } as never);
   }
 
-  private async compactBeforeProviderCall(
+  private async resolveModel(
     input: ProviderTurnInput,
-  ): Promise<LocalTurnCompaction | null> {
-    if (!this.onContextPressure) return null;
-
-    const contextTokens = estimateProviderContextTokens(input);
-    if (contextTokens === undefined) return null;
-
+  ): Promise<ResolvedPiModel> {
     const localModel = await resolveAvailableLocalModelForTurn({
       model: input.agent.model,
       modelSettings: input.agent.model_settings,
       storageDir: this.localProviderAuthStorageDir,
       modelsRuntime: this.modelsRuntime,
     });
-    const resolved = await resolvePiModelForAgent(
-      localModel.model,
-      localModel.modelSettings,
-      {
-        localProviderAuthStorageDir: this.localProviderAuthStorageDir,
-        modelsRuntime: this.modelsRuntime,
-        ...(this.abortSignal ? { abortSignal: this.abortSignal } : {}),
-      },
-    );
-    const contextWindow = resolved.model.contextWindow;
-    if (!shouldCompactForContextPressure({ contextTokens, contextWindow })) {
-      return null;
-    }
-
-    return this.onContextPressure(input, { contextTokens, contextWindow });
+    return resolvePiModelForAgent(localModel.model, localModel.modelSettings, {
+      localProviderAuthStorageDir: this.localProviderAuthStorageDir,
+      modelsRuntime: this.modelsRuntime,
+      ...(this.abortSignal ? { abortSignal: this.abortSignal } : {}),
+    });
   }
 
   private async *streamOnce(
     input: ProviderTurnInput,
+    resolved: ResolvedPiModel,
+    context: Context,
   ): AsyncIterable<ProviderStreamEvent> {
-    const tools = toPiTools(input.clientTools);
-    const localModel = await resolveAvailableLocalModelForTurn({
-      model: input.agent.model,
-      modelSettings: input.agent.model_settings,
-      storageDir: this.localProviderAuthStorageDir,
-      modelsRuntime: this.modelsRuntime,
-    });
-    const resolved = await resolvePiModelForAgent(
-      localModel.model,
-      localModel.modelSettings,
-      {
-        localProviderAuthStorageDir: this.localProviderAuthStorageDir,
-        modelsRuntime: this.modelsRuntime,
-        ...(this.abortSignal ? { abortSignal: this.abortSignal } : {}),
-      },
-    );
     assertPromptFloorFitsContextWindow(input, resolved.model);
-    const messages = toPiMessages(input.uiMessages);
-    if (input.midConversationSystemPrompt) {
-      messages.push({
-        role: "system",
-        content: input.midConversationSystemPrompt,
-        timestamp: Date.now(),
-      });
-    }
-    const context: Context = {
-      systemPrompt: input.systemPrompt ?? input.agent.system,
-      messages,
-      ...(tools ? { tools } : {}),
-    };
     const reasoning = reasoningForSettings(
       input.agent.model_settings,
       input.agent.model,
@@ -476,12 +497,7 @@ export class PiStreamAdapter implements ProviderStreamAdapter {
             );
           }
         }
-        if (part.type === "done") {
-          finalMessage = part.message;
-          yield providerLocalMessage(
-            toLocalAssistantMessage(part.message, input),
-          );
-        }
+        if (part.type === "done") finalMessage = part.message;
         yield providerStreamPart(part, resolved.model);
       }
 
@@ -525,13 +541,18 @@ export class PiStreamAdapter implements ProviderStreamAdapter {
   async *stream(input: ProviderTurnInput): AsyncIterable<ProviderStreamEvent> {
     let activeInput = input;
     let preflightCompactionChecked = false;
+    let retriedLength = false;
     let contextOverflowCompactions = 0;
     let transientRetries = 0;
 
     while (true) {
-      if (!preflightCompactionChecked) {
+      const resolved = await this.resolveModel(activeInput);
+      const context = providerContext(activeInput);
+      if (!preflightCompactionChecked && this.onContextPressure) {
         preflightCompactionChecked = true;
-        const compaction = await this.compactBeforeProviderCall(activeInput);
+        const pressure = contextPressure(activeInput, resolved.model, context);
+        const compaction =
+          pressure && (await this.onContextPressure(activeInput, pressure));
         if (compaction) {
           activeInput = inputAfterCompaction(activeInput, compaction);
           yield* this.emitCompactionChunks(compaction, "context_window_limit");
@@ -541,13 +562,34 @@ export class PiStreamAdapter implements ProviderStreamAdapter {
 
       let emittedModelOutput = false;
       let emittedLocalMessage = false;
+      let cutoff: Extract<AssistantMessageEvent, { type: "done" }> | undefined;
       try {
-        for await (const event of this.streamOnce(activeInput)) {
+        for await (const event of this.streamOnce(
+          activeInput,
+          resolved,
+          context,
+        )) {
+          if (event.type === "provider-part" && event.part.type === "done") {
+            if (
+              event.part.reason === "length" &&
+              !emittedModelOutput &&
+              !retriedLength &&
+              this.onContextPressure &&
+              isRecoverableLength(event.part.message, resolved.model.maxTokens)
+            ) {
+              cutoff = event.part;
+              continue;
+            }
+            emittedModelOutput = true;
+            emittedLocalMessage = true;
+            yield providerLocalMessage(
+              toLocalAssistantMessage(event.part.message, activeInput),
+            );
+          }
           if (isPiModelOutputEvent(event)) emittedModelOutput = true;
           if (event.type === "local-message") emittedLocalMessage = true;
           yield event;
         }
-        return;
       } catch (error) {
         if (isOverflowError(error)) {
           if (
@@ -671,7 +713,28 @@ export class PiStreamAdapter implements ProviderStreamAdapter {
           },
         } as never);
         await sleepWithAbort(delayMs, this.abortSignal);
+        continue;
       }
+      if (!cutoff) return;
+      const pressure = contextPressure(
+        activeInput,
+        resolved.model,
+        context,
+        contextTokensFromUsage(cutoff.message.usage),
+      );
+      const compaction =
+        pressure && (await this.onContextPressure?.(activeInput, pressure));
+      if (compaction) {
+        retriedLength = true;
+        activeInput = inputAfterCompaction(activeInput, compaction);
+        yield* this.emitCompactionChunks(compaction, "context_window_limit");
+        continue;
+      }
+      yield providerLocalMessage(
+        toLocalAssistantMessage(cutoff.message, activeInput),
+      );
+      yield providerStreamPart(cutoff, resolved.model);
+      return;
     }
   }
 }
