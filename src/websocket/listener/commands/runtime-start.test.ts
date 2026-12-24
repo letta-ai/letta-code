@@ -4,12 +4,15 @@ import type WebSocket from "ws";
 import { createEphemeralConversation } from "@/backend/api/ephemeral-conversations";
 import { type Settings, settingsManager } from "@/settings-manager";
 import { isolateAmbientLettaTestEnv } from "@/test-utils/test-process-env";
+import type { RuntimeStartCommand } from "@/types/runtime-start-protocol";
 import {
   closeListenerConnection,
   openListenerConnection,
 } from "@/websocket/listener/connection";
 import { getOrCreateScopedRuntime } from "@/websocket/listener/conversation-runtime";
+import { resolveRuntimeToolOwner } from "@/websocket/listener/external-tools";
 import { createRuntime } from "@/websocket/listener/lifecycle";
+import { isRuntimeStartCommand } from "@/websocket/listener/runtime-start-validation";
 import { LocalListenerTransport } from "@/websocket/listener/transport";
 import { handleRuntimeStartCommand } from "./runtime-start";
 
@@ -21,14 +24,16 @@ function startWhileResolving(replay = async () => {}) {
   const lookup = Promise.withResolvers<Conversation>();
   const responses: unknown[] = [];
   const replaySyncStateForRuntime = mock(replay);
-  const work = handleRuntimeStartCommand(
-    {
+  function start(options: Partial<RuntimeStartCommand>) {
+    const command: RuntimeStartCommand = {
       type: "runtime_start",
       request_id: "request",
       conversation_id: conversationId,
       wait_for_replay: true,
-    },
-    {
+      ...options,
+    };
+    expect(isRuntimeStartCommand(command)).toBe(true);
+    return handleRuntimeStartCommand(command, {
       runtime: listener,
       socket: writer as unknown as WebSocket,
       connectionId,
@@ -42,13 +47,14 @@ function startWhileResolving(replay = async () => {}) {
         responses.push(response);
         return true;
       },
-    },
-  );
+    });
+  }
   return {
     listener,
     writer,
     responses,
-    work,
+    work: start({}),
+    start,
     replaySyncStateForRuntime,
     resolve: () => lookup.resolve({ id: conversationId } as Conversation),
     open: (socket = writer) =>
@@ -172,5 +178,62 @@ test("Cloud worker creation sends the requested compaction mode", async () => {
     request.mockRestore();
     settings.mockRestore();
     restore();
+  }
+});
+
+test("runtime starts preserve tools and policy only on request without replacements", async () => {
+  const session = startWhileResolving();
+  const scope = { agent_id: null, conversation_id: "conversation" };
+  const owner = () => resolveRuntimeToolOwner(session.listener, scope);
+  const tools = [
+    {
+      tools: [
+        {
+          name: "Lookup",
+          description: "Look up a record",
+          parameters: { type: "object" },
+        },
+      ],
+    },
+  ];
+  const policy = { foreground_yield_ms: 1000 };
+  const preserve = { preserve_external_tools: true };
+  const registration = { external_tools: tools, tool_policy: policy };
+  try {
+    session.open();
+    session.resolve();
+    await session.work;
+    await session.start(registration);
+    expect(owner()).toEqual({ connectionId: "client", toolPolicy: policy });
+    await session.start(preserve);
+    expect(owner()).toEqual({ connectionId: "client", toolPolicy: policy });
+    expect(session.responses.at(-1)).toMatchObject({
+      success: true,
+      preserved_external_tools: true,
+    });
+
+    await session.start({ ...preserve, external_tools: tools });
+    expect(owner()).toEqual({ connectionId: "client" });
+    expect(session.responses.at(-1)).not.toHaveProperty(
+      "preserved_external_tools",
+    );
+    await session.start(preserve);
+    expect(owner()).toEqual({ connectionId: "client" });
+    await session.start({ ...preserve, tool_policy: policy });
+    expect(owner()).toEqual({ connectionId: "client", toolPolicy: policy });
+    expect(session.responses.at(-1)).not.toHaveProperty(
+      "preserved_external_tools",
+    );
+    await session.start({ ...preserve, external_tools: [] });
+    expect(owner()).toEqual({});
+
+    await session.start(registration);
+    await session.start({});
+    expect(owner()).toEqual({});
+    await session.start(registration);
+    await session.start({ preserve_external_tools: false });
+    expect(owner()).toEqual({});
+  } finally {
+    session.close();
   }
 });
