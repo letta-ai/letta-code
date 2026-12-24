@@ -180,6 +180,8 @@ test("local Dream gives its Workflow worker the parent MemFS", async () => {
         "llama-cpp/policy",
         "--worker-tools",
         "Bash,Read,Write,Edit",
+        "--worker-compaction-mode",
+        "self_compact_all",
         "--reasoning-effort",
         "max",
         "--budget-usd",
@@ -211,6 +213,15 @@ test("local Dream gives its Workflow worker the parent MemFS", async () => {
       storageDir: storeDir,
       seedDefaultAgent: false,
     });
+    expect(
+      store.retrieveAgentRecord(agentId).compaction_settings?.mode,
+    ).toBeUndefined();
+    const worker = store.listConversations().find((c) => c.agent_id === null);
+    if (!worker) throw new Error("Missing Workflow worker");
+    expect(
+      store.retrieveExecutionAgentRecord(worker.id, `agent-free:${worker.id}`)
+        .compaction_settings,
+    ).toEqual({ mode: "self_compact_all" });
     expect(store.listConversations()).toContainEqual(
       expect.objectContaining({
         id: expect.stringMatching(/^local-conv-/),

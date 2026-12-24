@@ -1,4 +1,8 @@
 import type { CreateBlock } from "@letta-ai/letta-client/resources/blocks/blocks";
+import {
+  resolveCompactionMode,
+  type SelfCompactionMode,
+} from "@/utils/compaction-mode";
 import { buildCreatedAgentTags } from "./agent-tags";
 import { getDefaultMemoryBlocks } from "./memory";
 import { getDefaultModel, resolveModel } from "./model-catalog";
@@ -57,7 +61,7 @@ export interface CreateAgentRequest {
   include_base_tool_rules: false;
   initial_message_sequence: never[];
   parallel_tool_calls: boolean;
-  compaction_settings: { model: string };
+  compaction_settings: { model: string; mode?: SelfCompactionMode };
   embedding?: string;
   hidden?: boolean;
 }
@@ -146,6 +150,7 @@ export async function buildCreateAgentRequest(
       : hasSuppliedMemoryBlocks
         ? suppliedMemoryBlocks
         : undefined;
+  const mode = resolveCompactionMode("agent");
   const blockIds = options.isSubagent ? undefined : options.blockIds;
 
   return {
@@ -177,6 +182,7 @@ export async function buildCreateAgentRequest(
     parallel_tool_calls: options.parallelToolCalls ?? true,
     compaction_settings: {
       model: options.compactionModel ?? modelHandle,
+      ...(mode ? { mode } : {}),
     },
     ...(options.embedding !== undefined
       ? { embedding: options.embedding }

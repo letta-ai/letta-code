@@ -1,6 +1,9 @@
-import { expect, mock, test } from "bun:test";
+import { expect, mock, spyOn, test } from "bun:test";
 import type { Conversation } from "@letta-ai/letta-client/resources/conversations/conversations";
 import type WebSocket from "ws";
+import { createEphemeralConversation } from "@/backend/api/ephemeral-conversations";
+import { type Settings, settingsManager } from "@/settings-manager";
+import { isolateAmbientLettaTestEnv } from "@/test-utils/test-process-env";
 import {
   closeListenerConnection,
   openListenerConnection,
@@ -121,5 +124,54 @@ test("runtime start pins a late registration across replay even if its writer is
   } finally {
     resumed.resolve();
     start.close();
+  }
+});
+
+test("Cloud worker creation sends the worker override instead of the parent mode", async () => {
+  const restore = isolateAmbientLettaTestEnv({
+    LETTA_COMPACTION_MODE: "self_compact_sliding_window",
+    LETTA_WORKFLOW_COMPACTION_MODE: "self_compact_all",
+  });
+  const settings = spyOn(
+    settingsManager,
+    "getSettingsWithSecureTokens",
+  ).mockResolvedValue({ env: {} } as Settings);
+  const request = spyOn(globalThis, "fetch").mockResolvedValue(
+    Response.json({ id: "conv-worker", agent_id: null }),
+  );
+  try {
+    await handleRuntimeStartCommand(
+      {
+        type: "runtime_start",
+        request_id: "start-worker",
+        create_conversation: {
+          body: {
+            model: "openai/gpt-4o",
+            system: "worker",
+            is_subagent: true,
+            parent_agent_id: "agent-parent",
+          },
+        },
+      },
+      {
+        runtime: createRuntime(),
+        socket: new LocalListenerTransport() as unknown as WebSocket,
+        connectionId: "client",
+        createEphemeralConversation,
+        getOrCreateScopedRuntime,
+        replaySyncStateForRuntime: async () => {},
+        runDetachedListenerTask: () => {},
+        safeSocketSend: () => true,
+      },
+    );
+    const [url, init] = request.mock.calls[0] ?? [];
+    expect(String(url)).toEndWith("/v1/conversations/ephemeral");
+    expect(JSON.parse(String(init?.body))).toMatchObject({
+      compaction_settings: { mode: "self_compact_all" },
+    });
+  } finally {
+    request.mockRestore();
+    settings.mockRestore();
+    restore();
   }
 });

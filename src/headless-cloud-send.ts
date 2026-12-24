@@ -73,6 +73,8 @@ function validateSendOptions(values: SendValues): void {
     "stateless",
     "personality",
     "base-tools",
+    "compaction-mode",
+    "worker-compaction-mode",
     "no-skills",
     "no-bundled-skills",
     "skill-sources",

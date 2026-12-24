@@ -45,7 +45,7 @@ import { startBrowserDiscoveryServer } from "./browser-discovery-server";
 import {
   extractBackendFlag,
   type ParsedCliArgs,
-  parseCliArgs,
+  parseStartupCliArgs,
   preprocessCliArgs,
   renderCliOptionsHelp,
 } from "./cli/args";
@@ -604,7 +604,7 @@ async function main(): Promise<void> {
   let values: ParsedCliArgs["values"];
   let positionals: ParsedCliArgs["positionals"];
   try {
-    const parsed = parseCliArgs(processedArgs, true);
+    const parsed = parseStartupCliArgs(processedArgs);
     values = parsed.values;
     positionals = parsed.positionals;
   } catch (error) {
