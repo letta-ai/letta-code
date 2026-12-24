@@ -69,9 +69,8 @@ export function truncateByChars(
 
   let truncated: string;
   if (useMiddleTruncation) {
-    const halfMax = Math.floor(shownChars / 2);
-    const beginning = text.slice(0, halfMax);
-    const end = text.slice(-halfMax);
+    const beginning = text.slice(0, Math.ceil(shownChars / 2));
+    const end = text.slice(text.length - Math.floor(shownChars / 2));
     const omittedChars = text.length - shownChars;
     const middleNotice = `\n... [${omittedChars.toLocaleString()} characters omitted] ...\n`;
     truncated = beginning + middleNotice + end;
@@ -113,9 +112,8 @@ export function truncateArray<T>(
 
   let selectedItems: T[];
   if (useMiddleTruncation) {
-    const halfMax = Math.floor(maxItems / 2);
-    const beginning = items.slice(0, halfMax);
-    const end = items.slice(-halfMax);
+    const beginning = items.slice(0, Math.ceil(maxItems / 2));
+    const end = items.slice(items.length - Math.floor(maxItems / 2));
     selectedItems = [...beginning, ...end];
   } else {
     selectedItems = items.slice(0, maxItems);
