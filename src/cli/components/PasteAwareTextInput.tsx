@@ -1,6 +1,6 @@
 import { useInput, useStdin } from "ink";
 import RawTextInput from "ink-text-input";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   translatePasteForImages,
   tryImportClipboardImageMac,
@@ -136,6 +136,7 @@ export function PasteAwareTextInput({
     onSubmit?: (value: string) => void;
     placeholder?: string;
     focus?: boolean;
+    ignoreCtrlWordKeys?: boolean;
     externalCursorOffset?: number;
     onCursorOffsetChange?: (n: number) => void;
   }>;
@@ -158,8 +159,49 @@ export function PasteAwareTextInput({
     }
   }, [value, displayValue]);
 
+  const moveByWord = useCallback((direction: WordDirection) => {
+    const boundary =
+      direction === "left" ? findPreviousWordBoundary : findNextWordBoundary;
+    const next = boundary(displayValueRef.current, caretOffsetRef.current);
+    setNudgeCursorOffset(next);
+    caretOffsetRef.current = next;
+  }, []);
+
+  const deletePreviousWord = useCallback(() => {
+    const text = displayValueRef.current;
+    const cursor = caretOffsetRef.current;
+    const start = findPreviousWordBoundary(text, cursor);
+    if (start === cursor) return;
+
+    const next = text.slice(0, start) + text.slice(cursor);
+    displayValueRef.current = next;
+    setDisplayValue(next);
+    setActualValue(resolvePlaceholders(next));
+    onChangeRef.current(next);
+    setNudgeCursorOffset(start);
+    caretOffsetRef.current = start;
+  }, []);
+
   useInput(
     (input, key) => {
+      if (
+        (key.ctrl && input === "w") ||
+        ((key.ctrl || key.meta) && key.backspace)
+      ) {
+        deletePreviousWord();
+        return;
+      }
+
+      if (key.ctrl && !key.meta && (key.leftArrow || key.rightArrow)) {
+        moveByWord(key.leftArrow ? "left" : "right");
+        return;
+      }
+
+      if (key.meta && !key.ctrl && (input === "b" || input === "f")) {
+        moveByWord(input === "b" ? "left" : "right");
+        return;
+      }
+
       if (key.return && (key.shift || key.meta || key.ctrl)) {
         const at = Math.max(
           0,
@@ -330,44 +372,6 @@ export function PasteAwareTextInput({
   useEffect(() => {
     if (!internal_eventEmitter) return undefined;
 
-    const moveCursorToPreviousWord = () => {
-      const newPos = findPreviousWordBoundary(
-        displayValueRef.current,
-        caretOffsetRef.current,
-      );
-      setNudgeCursorOffset(newPos);
-      caretOffsetRef.current = newPos;
-    };
-
-    const moveCursorToNextWord = () => {
-      const newPos = findNextWordBoundary(
-        displayValueRef.current,
-        caretOffsetRef.current,
-      );
-      setNudgeCursorOffset(newPos);
-      caretOffsetRef.current = newPos;
-    };
-
-    const deletePreviousWord = () => {
-      const curPos = caretOffsetRef.current;
-      const wordStart = findPreviousWordBoundary(
-        displayValueRef.current,
-        curPos,
-      );
-      if (wordStart === curPos) return;
-
-      const newDisplay =
-        displayValueRef.current.slice(0, wordStart) +
-        displayValueRef.current.slice(curPos);
-      const resolvedActual = resolvePlaceholders(newDisplay);
-
-      setDisplayValue(newDisplay);
-      setActualValue(resolvedActual);
-      onChangeRef.current(newDisplay);
-      setNudgeCursorOffset(wordStart);
-      caretOffsetRef.current = wordStart;
-    };
-
     const forwardDeleteAtCursor = (cursorPos: number) => {
       if (cursorPos >= displayValueRef.current.length) return;
 
@@ -475,12 +479,7 @@ export function PasteAwareTextInput({
         return;
       }
 
-      if (
-        sequence === "\x1b\x7f" ||
-        sequence === "\x1b\x08" ||
-        sequence === "\x1b\b" ||
-        sequence === "\x17"
-      ) {
+      if (sequence === "\x1b\x7f") {
         deletePreviousWord();
         return;
       }
@@ -489,12 +488,8 @@ export function PasteAwareTextInput({
         const parts = sequence.split("\u001b");
         for (let i = 1; i < parts.length; i++) {
           const dir = detectOptionWordDirection(`\u001b${parts[i]}`);
-          if (dir === "left") {
-            moveCursorToPreviousWord();
-            return;
-          }
-          if (dir === "right") {
-            moveCursorToNextWord();
+          if (dir) {
+            moveByWord(dir);
             return;
           }
         }
@@ -505,7 +500,7 @@ export function PasteAwareTextInput({
     return () => {
       internal_eventEmitter.removeListener("input", handleRawInput);
     };
-  }, [internal_eventEmitter]);
+  }, [internal_eventEmitter, deletePreviousWord, moveByWord]);
 
   const handleChange = (newValue: string) => {
     if (displayValue === "" && newValue === "!") {
@@ -617,6 +612,7 @@ export function PasteAwareTextInput({
   return (
     <TextInputAny
       value={displayValue}
+      ignoreCtrlWordKeys
       externalCursorOffset={nudgeCursorOffset}
       onCursorOffsetChange={(n: number) => {
         caretOffsetRef.current = n;
