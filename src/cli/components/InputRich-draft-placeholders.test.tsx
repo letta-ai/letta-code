@@ -125,6 +125,25 @@ afterAll(async () => {
 });
 
 describe("Input draft placeholders", () => {
+  test("OSC 1337 image pastes accept BEL and ST terminators", () => {
+    const data =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII=";
+    for (const end of ["\u0007", "\u001b\\"]) {
+      const text = translatePasteForImages(
+        `before\u001b]1337;File=type=image/png;inline=1:${data}${end}after`,
+      );
+      try {
+        expect(buildMessageContentFromDisplay(text)).toMatchObject([
+          { type: "text", text: "before" },
+          { type: "image", source: { media_type: "image/png", data } },
+          { type: "text", text: "after" },
+        ]);
+      } finally {
+        releaseDiscardedPlaceholders(text);
+      }
+    }
+  });
+
   test("resolves pasted audio paths in order and releases discarded attachments", () => {
     const file = join(tempHome, "voice note.mp3");
     const bytes = Buffer.from([0xff, 0xfb, 0]);
