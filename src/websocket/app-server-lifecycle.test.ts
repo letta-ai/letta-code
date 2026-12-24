@@ -7,6 +7,7 @@ import { join } from "node:path";
 import WebSocket from "ws";
 import { __testSetBackend, type AgentCreateBody } from "@/backend";
 import { LocalBackend } from "@/backend/local";
+import { getListenerTelemetrySurface, telemetry } from "@/telemetry";
 import { type AppServerHandle, startAppServer } from "@/websocket/app-server";
 import { createRuntime, stopRuntime } from "@/websocket/listener/lifecycle";
 import {
@@ -109,6 +110,7 @@ describe("app-server startup lifecycle", () => {
   });
 
   test("a bind failure preserves the active runtime and a later start succeeds", async () => {
+    const previousSurface = telemetry.getSurface();
     const occupied = createServer();
     await new Promise<void>((resolve) =>
       occupied.listen(0, "127.0.0.1", resolve),
@@ -124,6 +126,7 @@ describe("app-server startup lifecycle", () => {
       ).rejects.toMatchObject({ code: "EADDRINUSE" });
       expect(getActiveRuntime()).toBe(existingRuntime);
       expect(existingRuntime.intentionallyClosed).toBe(false);
+      expect(telemetry.getSurface()).toBe(previousSurface);
 
       await new Promise<void>((resolve, reject) =>
         occupied.close((error) => (error ? reject(error) : resolve())),
@@ -134,12 +137,14 @@ describe("app-server startup lifecycle", () => {
 
       expect(getActiveRuntime()).not.toBe(existingRuntime);
       expect(existingRuntime.intentionallyClosed).toBe(true);
+      expect(telemetry.getSurface()).toBe(getListenerTelemetrySurface());
     } finally {
       await handle?.close();
       if (occupied.listening) {
         await new Promise<void>((resolve) => occupied.close(() => resolve()));
       }
     }
+    expect(telemetry.getSurface()).toBe(previousSurface);
   });
 
   test("commands received before initialization are dropped after disconnect", async () => {

@@ -54,7 +54,13 @@ export class ComposerEditor extends CustomEditor {
   private readonly commands: SlashCommand[] = [];
 
   constructor(tui: TUI, searchFiles: (query: string) => Promise<string[]>) {
-    const bindings = new KeybindingsManager();
+    const bindings = new KeybindingsManager({
+      "tui.editor.deleteWordBackward": [
+        "ctrl+w",
+        "alt+backspace",
+        "ctrl+backspace",
+      ],
+    });
     setKeybindings(bindings);
     super(tui, getEditorTheme(), bindings, {
       embedWorkingStatus: true,

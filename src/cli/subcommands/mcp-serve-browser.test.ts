@@ -44,7 +44,13 @@ async function host(reply: (request: Request) => unknown) {
       socket.write('{"type":"response","id":"unrelated","ok":true}\n');
       const body =
         response instanceof Error
-          ? { ok: false, error: { code: response.message, message: "blocked" } }
+          ? {
+              ok: false,
+              error: {
+                code: response.message,
+                message: response.cause ?? "blocked",
+              },
+            }
           : { ok: true, result: response };
       socket.write(
         `${JSON.stringify({ type: "response", id: message.id, ...body })}\n`,
@@ -241,6 +247,48 @@ test("MCP refs route trusted input to the originating tab and browser over NDJSO
     for (const method of ["Page.bringToFront", "Target.activateTarget"]) {
       await expect(bridge.request("cdp.send", { method })).rejects.toThrow();
     }
+  } finally {
+    await client.close();
+    await server.close();
+  }
+});
+
+test("tabs_list forwards filters and reports tab access errors through MCP", async () => {
+  const filters = { dreamOnly: true, urlContains: "example.org" };
+  const liveTab = "Checkout (https://example.org/checkout)";
+  await using fixture = await host(({ action, browserId, params }) => {
+    expect(browserId).toBe("one");
+    if (action === "tabs.list") return params;
+    expect(action).toBe("cdp.send");
+    return params.tabId === 17
+      ? new Error("USER_TAKEN_OVER", { cause: liveTab })
+      : new Error("EXTENSION_IFRAME_BLOCKED");
+  });
+  await fixture.publish();
+  const [clientTransport, serverTransport] =
+    InMemoryTransport.createLinkedPair();
+  const server = await serveBrowser(serverTransport, fixture.env);
+  const client = new Client({ name: "test", version: "1" });
+  try {
+    await client.connect(clientTransport);
+    const call = (name: string, args = {}) =>
+      client.callTool({ name, arguments: { browserId: "one", ...args } });
+    expect((await call("tabs_list")).content).toEqual([
+      { type: "text", text: "{}" },
+    ]);
+    expect((await call("tabs_list", filters)).content).toEqual([
+      { type: "text", text: JSON.stringify(filters) },
+    ]);
+    const takeover = await call("page_snapshot", { tabId: 17 });
+    expect(takeover.isError).toBe(true);
+    expect(JSON.stringify(takeover.content)).toContain(liveTab);
+    expect(JSON.stringify(takeover.content)).toContain("tabs_list");
+    const blocked = await call("page_snapshot", { tabId: 18 });
+    expect(blocked.isError).toBe(true);
+    expect(JSON.stringify(blocked.content)).toContain(
+      "EXTENSION_IFRAME_BLOCKED",
+    );
+    expect(JSON.stringify(blocked.content)).toContain("tabs_list");
   } finally {
     await client.close();
     await server.close();

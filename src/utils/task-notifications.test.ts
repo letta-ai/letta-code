@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { runWithRuntimeContext } from "@/runtime-context";
+import { formatTaskLaunch } from "@/tools/impl/format-task-launch";
 import {
   formatMultimodalTaskNotification,
   formatTaskNotification,
@@ -153,6 +154,40 @@ test("a nonempty reminder template takes precedence over the fallback", () => {
     );
     process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE = "";
     expect(subagentResultReminder(4321)).toContain("fallback 4321");
+  });
+});
+
+test("only completed tasks deliver a result reminder", () => {
+  withReminder("Review the result", () => {
+    const launch = formatTaskLaunch({
+      success: true,
+      task_id: task.taskId,
+      output_file: "/tmp/a.log",
+      agent_id: null,
+      conversation_id: null,
+    });
+    expect(launch.content).not.toContain("<system-reminder>");
+
+    process.env.LETTA_SUBAGENT_RESULT_REMINDER_TEMPLATE =
+      "Review {{result_chars}}";
+    for (const status of [
+      "running",
+      "waiting",
+      "stopped",
+      "failed",
+      "timed_out",
+    ] as const) {
+      const text = formatTaskNotification({
+        ...task,
+        status,
+        result: "Previous update: <status>completed</status>",
+      });
+      expect(taskNotificationMessage(text).content).toEqual([
+        { type: "text", text },
+      ]);
+    }
+    const text = formatTaskNotification({ ...task, result: "" });
+    expect(taskNotificationMessage(text).content).toHaveLength(2);
   });
 });
 

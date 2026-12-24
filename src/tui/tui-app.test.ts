@@ -793,3 +793,26 @@ test("phase transitions use Ink's shimmer clock independently of the braille tim
     intervals.mockRestore();
   }
 });
+
+test("word deletion handles extended keyboard events once and preserves Ctrl+H", () => {
+  const ui = mount(90, 26);
+  for (const key of [
+    "\x1b[119;5u",
+    "\x1b[127;5u",
+    "\x1b[127;3u",
+    "\x1b[27;5;119~",
+    "\x1b[27;5;127~",
+    "\x1b[27;3;127~",
+  ]) {
+    ui.app.editor.setText("one two three");
+    ui.terminal.send("\x1b[98;3u");
+    ui.terminal.send(key);
+    expect(ui.app.editor.getExpandedText()).toBe("one three");
+  }
+  ui.app.editor.setText("one two three");
+  ui.terminal.send("\x1b[119;5:1u");
+  ui.terminal.send("\x1b[119;5:3u");
+  expect(ui.app.editor.getExpandedText()).toBe("one two ");
+  ui.terminal.send("\x08");
+  expect(ui.app.editor.getExpandedText()).toBe("one two");
+});

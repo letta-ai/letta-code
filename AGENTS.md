@@ -242,7 +242,7 @@ generic instincts. Read the local guide before changing code there:
   and cross-backend policy.
 - `vendor/AGENTS.md` — vendored Ink patches (red zone).
 - `.github/workflows/AGENTS.md` — upstream release watchers, CI workflow
-  patterns, the review workflow, and the release cascade.
+  patterns and the release cascade.
 
 ---
 

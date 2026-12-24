@@ -33,6 +33,7 @@ const FILE_TOOL_FAMILIES = new Set([
 ]);
 
 export function canonicalToolName(toolName: string): string {
+  if (toolName === "apply_patch") return "ApplyPatch";
   if (SHELL_TOOL_NAMES.has(toolName)) return "Bash";
   if (READ_TOOL_NAMES.has(toolName)) return "Read";
   if (WRITE_TOOL_NAMES.has(toolName)) return "Write";
@@ -47,6 +48,7 @@ export function toolNameForPermissionCheck(
   toolName: string,
   toolArgs: Record<string, unknown>,
 ): string {
+  if (toolName === "apply_patch") return "ApplyPatch";
   return toolName === "Monitor" && typeof toolArgs.command === "string"
     ? "Bash"
     : toolName;

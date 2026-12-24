@@ -180,6 +180,8 @@ test("local Dream gives its Workflow worker the parent MemFS", async () => {
         "llama-cpp/policy",
         "--worker-tools",
         "Bash,Read,Write,Edit",
+        "--worker-compaction-mode",
+        "self_compact_all",
         "--reasoning-effort",
         "max",
         "--budget-usd",
@@ -211,6 +213,15 @@ test("local Dream gives its Workflow worker the parent MemFS", async () => {
       storageDir: storeDir,
       seedDefaultAgent: false,
     });
+    expect(
+      store.retrieveAgentRecord(agentId).compaction_settings?.mode,
+    ).toBeUndefined();
+    const worker = store.listConversations().find((c) => c.agent_id === null);
+    if (!worker) throw new Error("Missing Workflow worker");
+    expect(
+      store.retrieveExecutionAgentRecord(worker.id, `agent-free:${worker.id}`)
+        .compaction_settings,
+    ).toEqual({ mode: "self_compact_all" });
     expect(store.listConversations()).toContainEqual(
       expect.objectContaining({
         id: expect.stringMatching(/^local-conv-/),
@@ -221,6 +232,176 @@ test("local Dream gives its Workflow worker the parent MemFS", async () => {
     );
   } finally {
     server.stop(true);
+    await rm(root, { recursive: true, force: true });
+  }
+}, 40_000);
+
+test("local Dream runs OpenRouter orchestrator alongside openai-compatible worker with separate auth and >128k context", async () => {
+  const root = await mkdtemp(join(tmpdir(), "letta-local-dream-or-compat-"));
+  const configDir = join(root, "config");
+  const storeDir = join(configDir, "lc-local-backend");
+  const corpus = join(root, "corpus");
+  const orchAuth: Array<string | null> = [];
+  const workerAuth: Array<string | null> = [];
+  const WORKER_HANDLE = "openai-compatible/policy";
+  const MIXED_WORKFLOW_SCRIPT = `export const meta = { name: "local-dream-mixed", description: "Write a memory file via openai-compatible worker" };
+return await agent(${JSON.stringify(WORKER_PROMPT)}, { model: ${JSON.stringify(WORKER_HANDLE)} });`;
+
+  const orchServer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      orchAuth.push(request.headers.get("authorization"));
+      if (new URL(request.url).pathname !== "/v1/chat/completions") {
+        return new Response(null, { status: 404 });
+      }
+      const { messages, model } = (await request.json()) as ChatRequest;
+      const results = messages.filter((message) => message.role === "tool");
+      return chatStream(
+        model,
+        results.length
+          ? {
+              content: results[0]?.content.includes("memory written")
+                ? "mixed dream complete"
+                : "workflow failed",
+            }
+          : {
+              name: "Workflow",
+              args: { script: MIXED_WORKFLOW_SCRIPT },
+              id: "call_workflow",
+            },
+      );
+    },
+  });
+
+  const workerServer = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    async fetch(request) {
+      workerAuth.push(request.headers.get("authorization"));
+      const path = new URL(request.url).pathname;
+      if (path === "/v1/models") {
+        return Response.json({
+          data: [
+            {
+              id: "policy",
+              context_length: 262136,
+              max_output_tokens: 32768,
+              reasoning: { default_enabled: true },
+            },
+          ],
+        });
+      }
+      if (path !== "/v1/chat/completions") {
+        return new Response(null, { status: 404 });
+      }
+      const { messages, model } = (await request.json()) as ChatRequest;
+      const results = messages.filter((message) => message.role === "tool");
+      if (results.length === 0) {
+        return chatStream(model, {
+          name: "Bash",
+          args: { command: 'printf "%s" "$MEMORY_DIR"' },
+          id: "call_worker_bash",
+        });
+      }
+      if (results.length === 1) {
+        return chatStream(model, {
+          name: "Write",
+          args: {
+            file_path: join(results[0]?.content.trim() ?? "", MEMORY_FILENAME),
+            content: MEMORY_CONTENT,
+          },
+          id: "call_worker_write",
+        });
+      }
+      return chatStream(model, {
+        content: results[1]?.content.includes("Successfully wrote")
+          ? "memory written"
+          : "write failed",
+      });
+    },
+  });
+
+  try {
+    const cliPath = resolveHeadlessCliInvocation().at(-1);
+    await mkdir(corpus);
+    await writeFile(join(corpus, "trace.json"), "{}");
+    await writeFile(
+      join(root, "bunfig.toml"),
+      '[loader]\n".md" = "text"\n".mdx" = "text"\n".txt" = "text"\n',
+    );
+    const baseEnv = createIsolatedCliTestEnv({
+      HOME: root,
+      LETTA_CONFIG_DIR: configDir,
+      LETTA_CLI_PATH: cliPath,
+      LETTA_SKIP_KEYCHAIN_CHECK: "1",
+      OPENROUTER_BASE_URL: new URL("/v1", orchServer.url).href,
+      OPENROUTER_API_KEY: "or-orch-token",
+      OPENAI_COMPATIBLE_BASE_URL: new URL("/v1", workerServer.url).href,
+      OPENAI_COMPATIBLE_API_KEY: "compat-worker-token",
+      DO_NOT_TRACK: "1",
+    });
+
+    const listed = await runHeadlessCli({
+      cwd: root,
+      env: baseEnv,
+      args: ["model", "list", "--backend", "local"],
+    });
+    expect(listed.code, listed.stdout + listed.stderr).toBe(0);
+    expect(listed.stdout).toContain("openai-compatible/policy");
+    expect(listed.stdout).toContain("262136");
+
+    const { code, stdout, stderr } = await runHeadlessCli({
+      cwd: root,
+      env: baseEnv,
+      args: [
+        "dream",
+        corpus,
+        "--backend",
+        "local",
+        "--model",
+        "openrouter/moonshotai/kimi-k2.7-code",
+        "--allowed-worker-models",
+        WORKER_HANDLE,
+        "--worker-tools",
+        "Bash,Read,Write,Edit",
+        "--output-format",
+        "stream-json",
+      ],
+    });
+    expect(code, stdout + stderr).toBe(0);
+    const events = parseHeadlessStreamJsonEvents(stdout);
+    const init = events.find((event) => event.subtype === "init");
+    const agentId = String(init?.agent_id);
+    expect(
+      events.find((event) => event.type === "result"),
+      stdout + stderr,
+    ).toMatchObject({ result: "mixed dream complete" });
+    const memoryDir = getLocalBackendMemoryFilesystemRoot(agentId, storeDir);
+    expect(await readFile(join(memoryDir, MEMORY_FILENAME), "utf8")).toBe(
+      MEMORY_CONTENT,
+    );
+    expect(orchAuth.length).toBeGreaterThan(0);
+    expect(orchAuth.every((h) => h === "Bearer or-orch-token")).toBe(true);
+    expect(workerAuth.length).toBeGreaterThan(0);
+    expect(workerAuth.every((h) => h === "Bearer compat-worker-token")).toBe(
+      true,
+    );
+    const store = new LocalStore(agentId, {
+      storageDir: storeDir,
+      seedDefaultAgent: false,
+    });
+    expect(store.listConversations()).toContainEqual(
+      expect.objectContaining({
+        id: expect.stringMatching(/^local-conv-/),
+        agent_id: null,
+        parent_agent_id: agentId,
+        model: WORKER_HANDLE,
+      }),
+    );
+  } finally {
+    orchServer.stop(true);
+    workerServer.stop(true);
     await rm(root, { recursive: true, force: true });
   }
 }, 40_000);

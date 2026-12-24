@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import {
   getSubagentById,
+  subscribeToSubagentLifecycle,
   subscribeToSubagentOwners,
   subscribeToStreamEvents as subscribeToSubagentStreamEvents,
 } from "@/agent/subagent-state";
@@ -10,6 +11,7 @@ import {
   watchSandboxDiskSpace,
 } from "@/reminders/disk-space";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
+import { watchSandboxWorkloadLivelock } from "@/telemetry/workload-livelock";
 import { subscribeToBackgroundProcessState } from "@/tools/impl/process_manager";
 import { setMessageQueueAdder } from "@/utils/message-queue-bridge";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
@@ -24,6 +26,7 @@ import {
 import { scheduleQueuePump } from "./queue";
 import {
   clearRuntimeTimers,
+  emitListenerStatus,
   evictConversationRuntimeIfIdle,
   getActiveRuntime,
   getConversationRuntime,
@@ -60,10 +63,17 @@ export function installProcessEventRouting(params: {
     }
     emitSubagentStateUpdate(transport, runtime, scope, TO_SUBSCRIBERS, options);
   };
-  runtime._unsubscribeSubagentState = subscribeToSubagentOwners((scope) => {
+  const emitStatus = () =>
+    emitListenerStatus(runtime, opts.onStatusChange, opts.connectionId);
+  const unsubscribeStatus = subscribeToSubagentLifecycle(emitStatus);
+  const unsubscribeOwners = subscribeToSubagentOwners((scope) => {
     emitSubagentState(scope, { onlyIfChanged: true });
   });
 
+  runtime._unsubscribeSubagentState = () => {
+    unsubscribeStatus();
+    unsubscribeOwners();
+  };
   runtime._unsubscribeSubagentStreamEvents?.();
   runtime._unsubscribeSubagentStreamEvents = subscribeToSubagentStreamEvents(
     (subagentId, event) => {
@@ -104,6 +114,7 @@ export function installProcessEventRouting(params: {
   runtime._unsubscribeBackgroundProcessState?.();
   runtime._unsubscribeBackgroundProcessState =
     subscribeToBackgroundProcessState((scope) => {
+      emitStatus();
       if (scope) {
         const agentId =
           scope.agentId === scope.conversationId ? null : scope.agentId;
@@ -169,6 +180,8 @@ export function installProcessEventRouting(params: {
     (text) => deliverSandboxDiskAlert(runtime, text),
     { reserveDirectory: join(resolveGlobalConfigDir(), "state") },
   );
+  runtime._stopWorkloadWatch?.();
+  runtime._stopWorkloadWatch = watchSandboxWorkloadLivelock();
 }
 
 export function deliverSandboxDiskAlert(
@@ -216,6 +229,8 @@ export function clearProcessServices(runtime: ListenerRuntime): void {
   runtime._unsubscribeBackgroundProcessState = undefined;
   runtime._stopDiskSpaceWatch?.();
   runtime._stopDiskSpaceWatch = undefined;
+  runtime._stopWorkloadWatch?.();
+  runtime._stopWorkloadWatch = undefined;
   setMessageQueueAdder(null);
   stopCronScheduler();
   clearRuntimeTimers(runtime);

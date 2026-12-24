@@ -1,5 +1,5 @@
 import { afterAll, afterEach } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { basename, isAbsolute, join, relative, resolve } from "node:path";
 
@@ -60,6 +60,20 @@ afterEach(() => {
   routes.clearAllRoutes();
   routes.__testOverrideLoadRoutes(null);
   routes.__testOverrideSaveRoutes(null);
+});
+
+const { settingsManager } = await import("@/settings-manager");
+Bun.plugin({
+  name: "reset-settings-after-test-file",
+  setup(build) {
+    build.onLoad({ filter: /\.test\.tsx?$/ }, ({ path }) => {
+      afterAll(() => settingsManager.reset());
+      return {
+        contents: readFileSync(path, "utf8"),
+        loader: path.endsWith(".tsx") ? "tsx" : "ts",
+      };
+    });
+  },
 });
 
 if (!configuredTestHome) {

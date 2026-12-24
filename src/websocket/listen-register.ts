@@ -5,6 +5,11 @@ import {
   parseBlockedCommands,
   updateCommandPolicy,
 } from "@/permissions/org-command-policy";
+import {
+  type BlockedPath,
+  parseBlockedPaths,
+  updateFilePolicy,
+} from "@/permissions/org-file-policy";
 import { getSelfUpdateStatus } from "@/updater/auto-update";
 import { getMachineMetadata } from "@/utils/machine-metadata";
 import { isRecord } from "@/utils/type-guards";
@@ -13,6 +18,7 @@ import { getClientAppVersion } from "./listener/identity";
 import { SUPPORTED_REMOTE_COMMANDS } from "./listener/listener-constants";
 
 export interface RegisterResult {
+  filePolicy?: { blockedPaths: BlockedPath[] };
   commandPolicy?: { blockedCommands: BlockedCommand[] };
   connectionId: string;
   wsUrl: string;
@@ -255,7 +261,22 @@ export async function registerWithCloud(
     commandPolicy = { blockedCommands: entries };
   }
 
+  let filePolicy: RegisterResult["filePolicy"];
+  if (result.filePolicy !== undefined) {
+    const entries =
+      isRecord(result.filePolicy) &&
+      parseBlockedPaths(result.filePolicy.blockedPaths);
+    if (!entries)
+      throw new RegistrationError(
+        "Invalid organization file policy",
+        response.status,
+      );
+    await updateFilePolicy(entries);
+    filePolicy = { blockedPaths: entries };
+  }
+
   return {
+    ...(filePolicy && { filePolicy }),
     ...(commandPolicy && { commandPolicy }),
     connectionId: result.connectionId,
     wsUrl: result.wsUrl,

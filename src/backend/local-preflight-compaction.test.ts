@@ -8,9 +8,12 @@ import type {
   AssistantMessageEvent,
   Context,
   Message,
+  Model,
   ToolCall,
   Usage,
 } from "@earendil-works/pi-ai";
+import { normalizeContext } from "@earendil-works/pi-ai";
+import { clampMaxTokensToContext } from "@earendil-works/pi-ai/api/simple-options";
 import type { PiStreamFunction } from "@/backend/dev/pi-stream-adapter";
 import { LocalBackend } from "@/backend/local/local-backend";
 import {
@@ -25,7 +28,7 @@ const OVER_THRESHOLD: Partial<Usage> = { input: 3_500 };
 
 type ProviderReply =
   | { calls: ToolCall[]; usage?: Partial<Usage> }
-  | { text: string; usage?: Partial<Usage> };
+  | { text: string; usage?: Partial<Usage>; reason?: "stop" | "length" };
 
 function assistant(
   content: AssistantMessage["content"],
@@ -67,10 +70,18 @@ function streamOf(reply: ProviderReply): ReturnType<PiStreamFunction> {
   } else {
     message = assistant(
       [{ type: "text", text: reply.text }],
-      "stop",
+      reply.reason ?? "stop",
       reply.usage,
     );
-    events = [{ type: "done", reason: "stop", message }];
+    events = [];
+    if (reply.text)
+      events.push({
+        type: "text_delta",
+        contentIndex: 0,
+        delta: reply.text,
+        partial: message,
+      });
+    events.push({ type: "done", reason: reply.reason ?? "stop", message });
   }
   async function* iterator() {
     for (const event of events) yield event;
@@ -102,9 +113,10 @@ function requestText(context: Context | undefined): string {
 }
 
 interface HarnessOptions {
-  mode: "all" | "self_compact_all";
+  mode: "all" | "self_compact_all" | "sliding_window";
   replies: ProviderReply[];
   memfs?: boolean;
+  contextWindow?: number;
 }
 
 async function withBackend(
@@ -119,23 +131,38 @@ async function withBackend(
   }
 }
 
+function outputLimit(model: Model<string>, context: Context) {
+  return clampMaxTokensToContext(
+    model,
+    normalizeContext(context),
+    model.maxTokens,
+  );
+}
+
 async function setup(options: HarnessOptions) {
   const storageDir = await mkdtemp(join(tmpdir(), "local-preflight-"));
   const memoryDir = join(storageDir, "memory");
+  const outputLimits: number[] = [];
   const providerRequests: Context[] = [];
   const compactionRequests: Context[] = [];
   const backend = new LocalBackend({
     storageDir,
     memoryDir,
     memfsEnabled: options.memfs === true,
-    stream: (_model, context) => {
+    stream: (model, context) => {
+      outputLimits.push(outputLimit(model, context));
       providerRequests.push(context);
       const reply = options.replies.shift();
       if (!reply) throw new Error("Unexpected provider request");
       return streamOf(reply);
     },
-    complete: async (_model, context) => {
+    complete: async (model, context) => {
       compactionRequests.push(context);
+      if (options.contextWindow && outputLimit(model, context) === 1) {
+        return assistant([{ type: "text", text: "Partial" }], "length", {
+          output: 1,
+        });
+      }
       return assistant(
         [{ type: "text", text: `Summary ${compactionRequests.length}.` }],
         "stop",
@@ -148,7 +175,7 @@ async function setup(options: HarnessOptions) {
     model: "openai/gpt-5.5",
     model_settings: {
       provider_type: "openai",
-      context_window_limit: CONTEXT_WINDOW,
+      context_window_limit: options.contextWindow ?? CONTEXT_WINDOW,
     },
     compaction_settings: {
       mode: options.mode,
@@ -168,6 +195,7 @@ async function setup(options: HarnessOptions) {
   const store = (backend as unknown as { store: LocalStore }).store;
   return {
     storageDir,
+    outputLimits,
     providerRequests,
     compactionRequests,
     async editMemory(content: string) {
@@ -187,13 +215,19 @@ async function setup(options: HarnessOptions) {
       );
     },
     async send(content: string) {
-      await drain(
-        await backend.createConversationMessageStream(conversation.id, {
+      const stream = await backend.createConversationMessageStream(
+        conversation.id,
+        {
           agent_id: agent.id,
           messages: [{ role: "user", content }],
           client_tools: clientTools,
-        } as never),
+        } as never,
       );
+      let reason: string | undefined;
+      for await (const chunk of stream) {
+        if (chunk.message_type === "stop_reason") reason = chunk.stop_reason;
+      }
+      return reason;
     },
     async returnResults(results: Record<string, string>) {
       await drain(
@@ -223,6 +257,81 @@ async function setup(options: HarnessOptions) {
 }
 
 describe("local compaction before a model request", () => {
+  test("compacts before a one-token clamp and discards a truncated summary", async () => {
+    await withBackend(
+      { mode: "all", contextWindow: 8192, replies: [{ text: "Done." }] },
+      async (harness) => {
+        expect(await harness.send("x".repeat(15_000))).toBe("end_turn");
+        expect(harness.outputLimits[0]).toBeGreaterThan(1);
+        expect(requestText(harness.providerRequests[0])).toContain(
+          "Summary 2.",
+        );
+        expect(harness.storedShape()).toEqual(["summary", "assistant"]);
+      },
+    );
+  });
+
+  test("recovers on the next request when a length cutoff reports much more usage than stored text", async () => {
+    await withBackend(
+      {
+        mode: "all",
+        contextWindow: 32_768,
+        replies: [
+          {
+            text: "Partial",
+            reason: "length",
+            usage: { input: 28_671, output: 1 },
+          },
+          { text: "Done." },
+        ],
+      },
+      async (harness) => {
+        expect(await harness.send(REQUEST)).toBe("max_tokens_exceeded");
+        expect(await harness.send("Continue.")).toBe("end_turn");
+        expect(harness.outputLimits[1]).toBeGreaterThan(1);
+        expect(requestText(harness.compactionRequests[0])).toContain(
+          "Continue.",
+        );
+        expect(harness.storedShape()).toEqual(["summary", "assistant"]);
+      },
+    );
+  });
+
+  test("retries a length cutoff once before emitting any output", async () => {
+    const cutoff = {
+      text: "",
+      reason: "length" as const,
+      usage: { input: 28_671, output: 1 },
+    };
+    await withBackend(
+      {
+        mode: "all",
+        contextWindow: 32_768,
+        replies: [cutoff, { text: "Done." }],
+      },
+      async (harness) => {
+        expect(await harness.send(REQUEST)).toBe("end_turn");
+        expect(harness.storedShape()).toEqual(["summary", "assistant"]);
+      },
+    );
+  });
+
+  test("falls back to full compaction when the retained tail would still leave one output token", async () => {
+    await withBackend(
+      {
+        mode: "sliding_window",
+        contextWindow: 8192,
+        replies: [{ text: "One." }, { text: "Two." }, { text: "Done." }],
+      },
+      async (harness) => {
+        await harness.send(REQUEST);
+        await harness.send("Second");
+        expect(await harness.send("x".repeat(15_000))).toBe("end_turn");
+        expect(harness.outputLimits[2]).toBeGreaterThan(1);
+      },
+    );
+  });
+
   test("waits for the tool results before compacting", async () => {
     await withBackend(
       {

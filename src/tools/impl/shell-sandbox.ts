@@ -7,6 +7,10 @@ import {
   getCommandPolicyReadonlyRoots,
   isCommandPolicyProtectionActive,
 } from "@/permissions/org-command-policy";
+import {
+  fileSandboxRules,
+  isFilePolicyProtectionActive,
+} from "@/permissions/org-file-policy";
 import { buildSandboxProfileSpec } from "@/permissions/sandbox-profiles";
 import { resolveWorkspaceSandbox } from "@/permissions/workspace-sandbox";
 import { getRuntimeContext, getRuntimeSessionSource } from "@/runtime-context";
@@ -69,7 +73,8 @@ export async function applyShellSandbox(
   options: ApplyShellSandboxOptions = {},
 ): Promise<ShellSandboxResult> {
   const entries = getBlockedCommands();
-  const protectPolicy = isCommandPolicyProtectionActive();
+  const protectPolicy =
+    isCommandPolicyProtectionActive() || isFilePolicyProtectionActive();
   const names = entries
     .filter((e) => !e.command.includes(" "))
     .map((e) => e.command);
@@ -96,7 +101,7 @@ export async function applyShellSandbox(
     return unchanged;
   const available = options.availability ?? (await detectSandboxBackend());
   if (!requestedWorkspaceSandbox && !available.backend) return unchanged;
-
+  const filePolicy = await fileSandboxRules(available.backend);
   const deny =
     names.length && shimDir && available.backend
       ? await resolveDeniedExecutables(names, env, cwd, shimDir)
@@ -116,10 +121,15 @@ export async function applyShellSandbox(
     });
     if (protectPolicy)
       await applyCommandPolicyReadonlyRoots(spec, env, available.backend);
-    const wrapped = wrapLauncher(launcher, { ...spec, ...deny }, available, {
-      context: "workspace sandbox",
-      chdir: cwd.trim() || undefined,
-    });
+    const wrapped = wrapLauncher(
+      launcher,
+      { ...spec, ...deny, ...filePolicy },
+      available,
+      {
+        context: "workspace sandbox",
+        chdir: cwd.trim() || undefined,
+      },
+    );
     if (!wrapped || wrapped.length === 0 || !available.backend) {
       throw new Error("workspace sandbox failed to wrap shell command");
     }
@@ -137,13 +147,18 @@ export async function applyShellSandbox(
   spec.process.isolatePid = isolatePid;
   if (protectPolicy)
     await applyCommandPolicyReadonlyRoots(spec, env, available.backend);
-  const wrapped = wrapLauncher(launcher, { ...spec, ...deny }, available, {
-    context:
-      isolatePid && !protectPolicy
-        ? "headless shell PID isolation"
-        : "organization command policy",
-    chdir: cwd.trim() || undefined,
-  });
+  const wrapped = wrapLauncher(
+    launcher,
+    { ...spec, ...deny, ...filePolicy },
+    available,
+    {
+      context:
+        isolatePid && !protectPolicy
+          ? "headless shell PID isolation"
+          : "organization command policy",
+      chdir: cwd.trim() || undefined,
+    },
+  );
   if (!wrapped || wrapped.length === 0) {
     return unchanged;
   }

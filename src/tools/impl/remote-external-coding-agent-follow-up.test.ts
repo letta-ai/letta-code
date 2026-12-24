@@ -2,15 +2,20 @@ import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import { EventEmitter } from "node:events";
 import { createAppServerClient } from "@/app-server-client";
 import { ComputerResolutionError } from "@/backend/api/environments";
+import { runWithRuntimeContext } from "@/runtime-context";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
+import { caller } from "@/test-utils/send-agent-message-fixture";
 import { formatExternalCodingAgentId } from "./external-coding-agent";
 import {
   REMOTE_EXTERNAL_WORKER_STOPPED,
   sendRemoteExternalCodingAgentMessage,
+  stopRemoteExternalCodingAgent,
 } from "./remote-external-coding-agent";
 import { resolveQualifiedComputer } from "./remote-external-worker-computer";
 import { classifyRemoteExternalWorkerControlError } from "./remote-external-worker-control-errors";
+import { REMOTE_FOLLOW_UP_OFFLINE_BACKOFFS_MS } from "./remote-follow-up-retry";
+import { send_agent_message } from "./send-agent-message";
 
 const originalBaseUrl = process.env.LETTA_BASE_URL;
 
@@ -24,6 +29,22 @@ const conversationId = "conv-00000000-0000-4000-8000-000000000001";
 const deviceId = `sandbox-agent-parent-${conversationId}-linux-vm`;
 const sessionId = "00000000-0000-4000-8000-000000000002";
 const sandbox = { deviceId, connectionName: "worker" };
+
+const resolvedComputer = {
+  connectionId: "connection",
+  environment: {
+    ...sandbox,
+    id: "environment",
+    connectionId: "connection",
+    organizationId: "org",
+    podId: "pod",
+    connectedAt: 1,
+    lastHeartbeat: 1,
+    lastSeenAt: 1,
+    firstSeenAt: 1,
+    metadata: { subagent_message: true, worker_persists_status: true },
+  },
+};
 
 const pausedComputerMessage =
   'Computer "device-test" is paused. Choose Connect from its menu bar menu to reconnect.';
@@ -58,6 +79,28 @@ test.each([
   expect(classifyRemoteExternalWorkerControlError(error)).toBe(
     "computer_paused",
   );
+});
+
+test("stopping an expired sandbox never requests a replacement", async () => {
+  await settingsManager.initialize();
+  const wakeRequests: unknown[] = [];
+  spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+    const request =
+      input instanceof Request
+        ? new Request(input, init)
+        : new Request(input.toString(), init);
+    if (request.method === "GET")
+      return Response.json({ ...sandbox, connectionId: null });
+    wakeRequests.push(await request.json());
+    return Response.json({}, { status: 410 });
+  }) as typeof globalThis.fetch);
+
+  const result = await stopRemoteExternalCodingAgent({
+    agentId: formatExternalCodingAgentId("claude-code", sessionId, deviceId),
+    parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+  });
+  expect(wakeRequests).toEqual([{ conversationId, resumeOnly: true }]);
+  expect(result).toEqual({ stopped: false });
 });
 
 const wakeResponses = [
@@ -245,21 +288,7 @@ test.each([
         signal: controller.signal,
       },
       {
-        resolveComputer: async () => ({
-          connectionId: "connection",
-          environment: {
-            ...sandbox,
-            id: "environment",
-            connectionId: "connection",
-            organizationId: "org",
-            podId: "pod",
-            connectedAt: 1,
-            lastHeartbeat: 1,
-            lastSeenAt: 1,
-            firstSeenAt: 1,
-            metadata: { subagent_message: true, worker_persists_status: true },
-          },
-        }),
+        resolveComputer: async () => resolvedComputer,
         connect,
         track: (args) => {
           interrupt = args.interrupt;
@@ -283,3 +312,145 @@ test.each([
     await closed.promise;
   },
 );
+
+function followUpAcrossDisconnect(
+  lookup: (attempt: number) => void,
+  { signal, drops = 1 }: { signal?: AbortSignal; drops?: number } = {},
+) {
+  const trackError = spyOn(telemetry, "trackError").mockImplementation(
+    () => {},
+  );
+  spyOn(telemetry, "flush").mockResolvedValue(undefined);
+  const requests: string[] = [];
+  let lookups = 0;
+  class DroppingSocket extends EventEmitter {
+    readyState = 1;
+    constructor(_url: string) {
+      super();
+    }
+    send(data: string) {
+      const command = JSON.parse(data);
+      if (command.type !== "subagent_message") return;
+      requests.push(command.request_id);
+      if (requests.length <= drops) return this.close();
+      this.emit(
+        "message",
+        JSON.stringify({
+          type: "subagent_message_response",
+          request_id: command.request_id,
+          success: true,
+          delivery: "steered",
+        }),
+      );
+    }
+    close() {
+      this.readyState = 3;
+      this.emit("close", { code: 1006 });
+    }
+  }
+  const result = runWithRuntimeContext(caller, () =>
+    send_agent_message(
+      {
+        agent_id: `codex_${sessionId}@device-test`,
+        message: "Continue",
+        signal,
+      },
+      {
+        sendRemoteExternalMessage: (params) =>
+          sendRemoteExternalCodingAgentMessage(params, {
+            reconnectDelayMs: signal ? 60_000 : 0,
+            resolveComputer: async () => {
+              lookup(lookups++);
+              return {
+                ...resolvedComputer,
+                environment: {
+                  ...resolvedComputer.environment,
+                  deviceId: "device-test",
+                },
+              };
+            },
+            connect: async () =>
+              createAppServerClient({
+                url: "ws://worker.example.test",
+                WebSocket: DroppingSocket,
+              }),
+          }),
+      },
+    ),
+  ).then(({ content }) => JSON.parse(content));
+  return { result, requests, lookups: () => lookups, trackError };
+}
+
+const offline = new Error('Computer "device-test" is offline');
+
+test("a follow-up reuses the request when the last offline retry succeeds", async () => {
+  const { result, requests } = followUpAcrossDisconnect((attempt) => {
+    if (attempt === 1)
+      throw new ComputerResolutionError("computer_offline", "Disconnected");
+    if (attempt > 1 && attempt < 5) throw offline;
+  });
+  expect(await result).toMatchObject({
+    status: "accepted",
+    delivery: "remote/steer",
+  });
+  expect(REMOTE_FOLLOW_UP_OFFLINE_BACKOFFS_MS).toEqual([
+    1_000, 2_000, 4_000, 8_000,
+  ]);
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toBe(requests[0]);
+});
+
+test.each([
+  [offline, 6],
+  [new ComputerResolutionError("computer_paused", pausedComputerMessage), 2],
+] as const)(
+  "a failed reconnect leaves acceptance unknown (%s)",
+  async (error, count) => {
+    const { result, requests, lookups } = followUpAcrossDisconnect(
+      (attempt) => {
+        if (attempt > 0) throw error;
+      },
+    );
+    expect(await result).toMatchObject({
+      status: "acceptance_unknown",
+      error: error.message,
+    });
+    expect(lookups()).toBe(count);
+    expect(requests).toHaveLength(1);
+  },
+);
+
+test("a second socket close leaves acceptance unknown without another resend", async () => {
+  const { result, requests } = followUpAcrossDisconnect(() => {}, { drops: 2 });
+  expect(await result).toMatchObject({ status: "acceptance_unknown" });
+  expect(requests).toHaveLength(2);
+  expect(requests[1]).toBe(requests[0]);
+});
+
+test("offline before the first send is a definite submission failure", async () => {
+  const { result, requests, lookups, trackError } = followUpAcrossDisconnect(
+    () => {
+      throw offline;
+    },
+  );
+  expect(await result).toMatchObject({ status: "submission_failed" });
+  expect(trackError.mock.calls[0]?.[0]).toBe("external_worker_launch_failed");
+  expect(lookups()).toBe(1);
+  expect(requests).toHaveLength(0);
+});
+
+test("aborting offline backoff stops the follow-up before another lookup", async () => {
+  const controller = new AbortController();
+  const { result, requests, lookups, trackError } = followUpAcrossDisconnect(
+    (attempt) => {
+      if (attempt === 0) return;
+      setImmediate(() => controller.abort(new Error("Cancelled")));
+      throw offline;
+    },
+    { signal: controller.signal },
+  );
+  expect(await result).toMatchObject({ error: "Cancelled" });
+  expect(trackError).not.toHaveBeenCalled();
+  expect(lookups()).toBe(2);
+  expect(requests).toHaveLength(1);
+});

@@ -16,6 +16,7 @@ export interface LocalEndpointModelMetadata {
   id: string;
   vision?: boolean;
   thinking?: boolean;
+  servedContextLength?: number;
   contextLength?: number;
   maxTokens?: number;
 }
@@ -52,6 +53,12 @@ export function localEndpointNativeBaseURL(baseURL: string): string {
 export function localEndpointOpenAIBaseURL(baseURL: string): string {
   const trimmed = baseURL.replace(/\/+$/, "");
   return trimmed.endsWith("/v1") ? trimmed : `${trimmed}/v1`;
+}
+
+export function positiveFiniteNumber(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value > 0
+    ? value
+    : undefined;
 }
 
 export function modelIdsFromOpenAICompatibleList(data: unknown): string[] {
@@ -109,12 +116,20 @@ export function createLocalEndpointPiProvider(
   function buildModel(
     metadata: LocalEndpointModelMetadata,
   ): LocalEndpointModel {
-    const contextWindow = Math.min(
-      metadata.contextLength ?? LOCAL_ENDPOINT_DEFAULT_CONTEXT_WINDOW,
-      LOCAL_ENDPOINT_DEFAULT_CONTEXT_WINDOW,
+    const servedContextLength = positiveFiniteNumber(
+      metadata.servedContextLength,
     );
+    const contextLength = positiveFiniteNumber(metadata.contextLength);
+    const maxTokensMetadata = positiveFiniteNumber(metadata.maxTokens);
+    const contextWindow =
+      servedContextLength !== undefined
+        ? servedContextLength
+        : Math.min(
+            contextLength ?? LOCAL_ENDPOINT_DEFAULT_CONTEXT_WINDOW,
+            LOCAL_ENDPOINT_DEFAULT_CONTEXT_WINDOW,
+          );
     const maxTokens = Math.min(
-      metadata.maxTokens ?? LOCAL_ENDPOINT_DEFAULT_MAX_TOKENS,
+      maxTokensMetadata ?? LOCAL_ENDPOINT_DEFAULT_MAX_TOKENS,
       contextWindow,
     );
     return {
@@ -134,6 +149,7 @@ export function createLocalEndpointPiProvider(
   async function fetchModels(
     context: RefreshModelsContext,
   ): Promise<readonly LocalEndpointModel[]> {
+    if (!options.baseURL.trim()) return [];
     const stored = context.stored?.models ?? [];
     const lastKnown = new Map(
       stored

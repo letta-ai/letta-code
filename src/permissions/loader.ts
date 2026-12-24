@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { type FSWatcher, readFileSync, watch } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
+import { allowedProjectSettingsPath } from "@/permissions/org-file-policy";
 import { settingsManager } from "@/settings-manager";
 import { getErrorMessage } from "@/utils/error";
 import { exists, readFile, writeFile } from "@/utils/fs.js";
@@ -9,7 +10,6 @@ import {
   canonicalize,
   hasGlobalConfigDirOverride,
   isHomeWorkingDirectory,
-  projectSettingsPath,
   resolveGlobalSettingsPath,
 } from "@/utils/settings-path";
 import { isRecord } from "@/utils/type-guards";
@@ -75,7 +75,7 @@ function getPermissionSourcePaths(workingDirectory: string): string[] {
   );
   if (!settingsManager.isWorkspaceTrusted(workingDirectory)) return sources;
   for (const scope of ["project", "local"] as const) {
-    const path = projectSettingsPath(workingDirectory, scope);
+    const path = allowedProjectSettingsPath(workingDirectory, scope);
     if (path) sources.push(path);
   }
   return sources;
@@ -246,7 +246,7 @@ export async function loadPermissions(
   workingDirectory: string = process.cwd(),
 ): Promise<PermissionRules> {
   const normalizedWorkingDirectory = canonicalize(workingDirectory);
-  const sources = getPermissionSourcePaths(normalizedWorkingDirectory);
+  const sources = getPermissionSourcePaths(workingDirectory);
   const settingsFiles = new Map<string, string>();
   const signatures = new Map<string, string>();
   for (const source of sources) {
@@ -363,7 +363,7 @@ export async function savePermissionRule(
   const settingsPath =
     scope === "user"
       ? getUserSettingsPaths().canonical
-      : projectSettingsPath(normalizedWorkingDirectory, scope);
+      : allowedProjectSettingsPath(normalizedWorkingDirectory, scope);
   if (!settingsPath)
     throw new Error("Cannot save permissions outside the workspace.");
 

@@ -24,6 +24,8 @@ reasoning effort with a catalog ID such as --model opus-5.5-1m-max.
                         contains {{corpus}}.
   --budget-usd <n>     Optional spending limit in USD. The run stops at the
                        limit, and the prompt asks the agent to stay within it.
+  --worker-compaction-mode <mode>  Use self_compact_all or self_compact_sliding_window
+                                   for Workflow workers only.
   --reasoning-effort <level>  Reasoning effort for the new agent, for models
                               whose catalog ID has no effort tier (for example
                               BYOK handles such as lc-openrouter/qwen/qwen4-max).
