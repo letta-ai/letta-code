@@ -1,5 +1,8 @@
 import { parseArgs } from "node:util";
-import { shutdownMonitors } from "@/tools/impl/monitor";
+import {
+  shutdownMonitors,
+  stopMonitorsForProcessExit,
+} from "@/tools/impl/monitor";
 import {
   type AppServerListeningInfo,
   startAppServer,
@@ -39,6 +42,7 @@ Examples:
 function waitForShutdown(): Promise<NodeJS.Signals> {
   return new Promise((resolve) => {
     const shutdown = (signal: NodeJS.Signals) => {
+      stopMonitorsForProcessExit();
       process.off("SIGINT", shutdown);
       process.off("SIGTERM", shutdown);
       resolve(signal);
