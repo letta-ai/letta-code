@@ -26,18 +26,6 @@ and create draft parity PRs when warranted.
   time and caches. Pushing new commits to the action branch doesn't update
   already-triggered runs. Pin to a specific SHA instead of `@main`.
 
-## Review Workflow
-
-- `review.yml` runs on ALL non-draft PRs.
-- Silent by default: only posts inline review comments when flagging issues.
-- Final response: `LGTM` or `Left comments`.
-- Conversation persistence via `summary_search` API lookup.
-- Review prompt (~600 tokens) is re-sent on each run (intentional: compaction
-  can evict old instructions).
-- Compact prompt for re-reviews (existing conversation detected).
-- Background agent gets stuck on complex reviews requiring repo setup + extensive
-  reading. Do those in the foreground.
-
 ## Release Cascade
 
 Automated cross-repository release orchestration publishes Agent SDK and ACP to

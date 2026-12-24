@@ -2,6 +2,11 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import {
+  blockedProjectSettings,
+  isPathBlocked,
+  allowedProjectSettingsPath as projectSettingsPath,
+} from "@/permissions/org-file-policy";
+import {
   type AgentBackendMode,
   isAgentIdCompatibleWithBackend,
   isCloudAgentId,
@@ -45,7 +50,6 @@ import {
 import {
   canonicalize,
   isProjectSettingsPathGlobal,
-  projectSettingsPath,
   resolveGlobalSettingsPath,
   shouldIsolateHomeProjectConfig,
 } from "./utils/settings-path.js";
@@ -629,6 +633,7 @@ class SettingsManager {
   }
 
   isWorkspaceTrusted(workingDirectory: string): boolean {
+    if (isPathBlocked(workingDirectory)) return false;
     const user =
       this.settings ?? this.readJsonObjectSync(resolveGlobalSettingsPath());
     return matchesTrustedWorkspace(workingDirectory, user?.trustedWorkspaces);
@@ -638,11 +643,10 @@ class SettingsManager {
     workingDirectory: string = process.cwd(),
     refresh = false,
   ): Promise<ProjectSettings> {
+    if (blockedProjectSettings(workingDirectory, "project")) return {};
     workingDirectory = canonicalize(workingDirectory);
     const cached = this.projectSettings.get(workingDirectory);
-    if (cached && !refresh) {
-      return projectView(cached, this.isWorkspaceTrusted(workingDirectory));
-    }
+    if (cached && !refresh) return this.getProjectSettings(workingDirectory);
 
     const settingsPath = projectSettingsPath(workingDirectory, "project");
     try {
@@ -671,13 +675,13 @@ class SettingsManager {
   getProjectSettings(
     workingDirectory: string = process.cwd(),
   ): ProjectSettings {
+    if (blockedProjectSettings(workingDirectory, "project")) return {};
     workingDirectory = canonicalize(workingDirectory);
     const cached = this.projectSettings.get(workingDirectory);
-    if (!cached) {
+    if (!cached)
       throw new Error(
         `Project settings for ${workingDirectory} not loaded. Call loadProjectSettings() first.`,
       );
-    }
     return projectView(cached, this.isWorkspaceTrusted(workingDirectory));
   }
 
@@ -783,7 +787,6 @@ class SettingsManager {
 
     const settingsPath = projectSettingsPath(workingDirectory, "project");
     if (!settingsPath) return;
-    const dirPath = join(workingDirectory, ".letta");
 
     try {
       let existingSettings: Record<string, unknown> = {};
@@ -792,9 +795,7 @@ class SettingsManager {
         existingSettings = JSON.parse(content) as Record<string, unknown>;
       }
 
-      if (!exists(dirPath)) {
-        await mkdir(dirPath, { recursive: true });
-      }
+      await mkdir(dirname(settingsPath), { recursive: true });
 
       const newSettings = {
         ...existingSettings,
@@ -812,11 +813,12 @@ class SettingsManager {
     workingDirectory: string = process.cwd(),
     refresh = false,
   ): Promise<LocalProjectSettings> {
+    if (blockedProjectSettings(workingDirectory, "local"))
+      return { lastAgent: null };
     workingDirectory = canonicalize(workingDirectory);
     const cached = this.localProjectSettings.get(workingDirectory);
-    if (cached && !refresh) {
-      return projectView(cached, this.isWorkspaceTrusted(workingDirectory));
-    }
+    if (cached && !refresh)
+      return this.getLocalProjectSettings(workingDirectory);
 
     const settingsPath = projectSettingsPath(workingDirectory, "local");
     try {
@@ -859,13 +861,14 @@ class SettingsManager {
   getLocalProjectSettings(
     workingDirectory: string = process.cwd(),
   ): LocalProjectSettings {
+    if (blockedProjectSettings(workingDirectory, "local"))
+      return { lastAgent: null };
     workingDirectory = canonicalize(workingDirectory);
     const cached = this.localProjectSettings.get(workingDirectory);
-    if (!cached) {
+    if (!cached)
       throw new Error(
         `Local project settings for ${workingDirectory} not loaded. Call loadLocalProjectSettings() first.`,
       );
-    }
     return projectView(cached, this.isWorkspaceTrusted(workingDirectory));
   }
 
@@ -906,12 +909,9 @@ class SettingsManager {
 
     const settingsPath = projectSettingsPath(workingDirectory, "local");
     if (!settingsPath) return;
-    const dirPath = join(workingDirectory, ".letta");
 
     try {
-      if (!exists(dirPath)) {
-        await mkdir(dirPath, { recursive: true });
-      }
+      await mkdir(dirname(settingsPath), { recursive: true });
 
       let existingSettings: Record<string, unknown> = {};
       if (exists(settingsPath)) {
@@ -1485,7 +1485,7 @@ class SettingsManager {
 
   hasLocalLettaDir(workingDirectory: string = process.cwd()): boolean {
     const dirPath = join(workingDirectory, ".letta");
-    return exists(dirPath);
+    return !isPathBlocked(dirPath) && exists(dirPath);
   }
 
   storeOAuthState(

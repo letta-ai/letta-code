@@ -3,6 +3,7 @@ import { checkPermission } from "./checker";
 import { cliPermissions } from "./cli-permissions-instance";
 import { isReadOnlyShellCommand } from "./read-only-shell";
 import { sessionPermissions } from "./session";
+import { extractShellDenyCandidates } from "./shell-command-normalization";
 
 test.each([
   ["pwd & pwd", true],
@@ -46,6 +47,14 @@ for (const engine of ["0", "1"]) {
             ).toBe("deny");
           }
           for (const command of [
+            '"policy-fixture"',
+            "policy-\\fixture",
+            "/usr/bin/policy-fixture",
+            "sudo -u user env -- command exec nohup nice -n 2 timeout 3 policy-fixture",
+            "env -S 'policy-fixture'",
+            "eval 'policy-fixture'",
+            "pwsh -c 'policy-fixture'",
+            "cmd /c policy-fixture",
             "echo fixture > sample.txt; policy-fixture",
             "echo fixture \\ #literal; policy-fixture",
             "echo fixture; policy-fixture>sample.txt",
@@ -212,4 +221,32 @@ test("whole-shell grants respect the engine's shell aliases", () => {
     if (original === undefined) delete process.env.LETTA_PERMISSIONS_V2;
     else process.env.LETTA_PERMISSIONS_V2 = original;
   }
+});
+
+test("normalized command words and Git flags apply only to guards", () => {
+  for (const command of [
+    "sudo /usr/bin/git -c key=value --no-pager -C repo 'push' origin",
+    "git --git-dir repo push origin",
+    "env -S 'sudo git push origin'",
+  ]) {
+    const rule = "Bash(git push:*)";
+    const check = (rules: Parameters<typeof checkPermission>[2]) =>
+      checkPermission("Bash", { command }, rules, process.cwd(), {
+        mode: "standard",
+      }).decision;
+    expect(check({ deny: [rule] })).toBe("deny");
+    expect(check({ allow: [rule] })).toBe("ask");
+  }
+});
+
+test("guards recognize a POSIX escape at the start of an argument", () => {
+  expect(extractShellDenyCandidates("git \\push")).toContain("git push");
+  const command = "policy-fixture \\-rf";
+  const rule = "Bash(policy-fixture -rf:*)";
+  const check = (rules: Parameters<typeof checkPermission>[2]) =>
+    checkPermission("Bash", { command }, rules, process.cwd(), {
+      mode: "standard",
+    }).decision;
+  expect(check({ deny: [rule] })).toBe("deny");
+  expect(check({ allow: [rule] })).toBe("ask");
 });

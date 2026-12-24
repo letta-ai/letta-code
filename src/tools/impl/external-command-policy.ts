@@ -15,6 +15,10 @@ import {
   formatBlockedCommandMessage,
   getBlockedCommands,
 } from "@/permissions/org-command-policy";
+import {
+  filePolicyRules,
+  getBlockedPaths,
+} from "@/permissions/org-file-policy";
 import { resolveDeniedExecutables } from "@/sandbox/executable-paths";
 import { SANDBOX_SCRATCH_DIR_ENV } from "@/sandbox/spec";
 import {
@@ -99,11 +103,15 @@ export async function resolveBlockedExecutableMap(
 
 export function withCommandPolicyNotice(reminder?: string): string | undefined {
   const entries = getBlockedCommands();
-  if (!entries.length) return reminder;
+  const paths = getBlockedPaths().map((entry) => entry.path);
+  if (!entries.length && !paths.length) return reminder;
   const commands = entries.map((entry) => entry.command).join(", ");
   return [
     reminder,
-    `Organization command policy blocks these commands: ${commands}.`,
+    commands &&
+      `Organization command policy blocks these commands: ${commands}.`,
+    paths.length > 0 &&
+      `Organization file policy prohibits reading, writing, listing or searching these paths and their descendants: ${JSON.stringify(paths)}.`,
   ]
     .filter(Boolean)
     .join("\n\n");
@@ -117,8 +125,24 @@ export function appendClaudePolicy(
   },
 ): void {
   const entries = getBlockedCommands();
-  if (entries.length) {
+  const rules = filePolicyRules();
+  if (entries.length || rules.length) {
     const disallowed = new Set<string>();
+    for (const { pattern, absolute } of rules) {
+      const path = absolute
+        ? `/${pattern}`
+        : `**/${pattern.replace(/^\*\*\//, "")}`;
+      for (const tool of [
+        "Read",
+        "Edit",
+        "Write",
+        "MultiEdit",
+        "NotebookEdit",
+      ]) {
+        disallowed.add(`${tool}(${path})`);
+        disallowed.add(`${tool}(${path}/**)`);
+      }
+    }
     for (const entry of entries) {
       const [exe = "", ...rest] = entry.command.split(" ");
       disallowed.add(`Bash(${entry.command})`);
@@ -138,7 +162,9 @@ export function appendClaudePolicy(
         hooks: {
           PreToolUse: [
             {
-              matcher: "Bash",
+              matcher: rules.length
+                ? "Bash|Read|Edit|Write|MultiEdit|NotebookEdit|Glob|Grep|LS"
+                : "Bash",
               hooks: [
                 {
                   type: "command",
@@ -161,7 +187,8 @@ export async function withOpenCodePolicy(
   cwd: string = process.cwd(),
 ): Promise<string | undefined> {
   const entries = getBlockedCommands();
-  if (!entries.length) return config;
+  const rules = filePolicyRules();
+  if (!entries.length && !rules.length) return config;
   const parsed: unknown = JSON.parse(config || "{}");
   if (!isRecord(parsed)) throw new Error("Invalid OpenCode configuration");
   const permission =
@@ -169,6 +196,25 @@ export async function withOpenCodePolicy(
       ? { "*": parsed.permission }
       : (parsed.permission ?? {});
   if (!isRecord(permission)) throw new Error("Invalid OpenCode permissions");
+  for (const tool of rules.length ? ["read", "edit"] : []) {
+    const existing = permission[tool];
+    const deny: Record<string, unknown> = {
+      ...(typeof existing === "string" ? { "*": existing } : {}),
+      ...(isRecord(existing) ? existing : {}),
+    };
+    for (const { pattern, absolute } of rules) {
+      const base = pattern.replace(/^\*\*\//, "");
+      for (const path of absolute ? [pattern] : [base, `*/${base}`]) {
+        for (const key of [path, `${path}/*`]) {
+          delete deny[key];
+          deny[key] = "deny";
+        }
+      }
+    }
+    delete permission[tool];
+    permission[tool] = deny;
+  }
+  if (!entries.length) return JSON.stringify({ ...parsed, permission });
   const existing = permission.bash;
   const bash: Record<string, unknown> = {
     "*": typeof existing === "string" ? existing : (permission["*"] ?? "allow"),

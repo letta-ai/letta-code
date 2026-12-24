@@ -183,6 +183,8 @@ export function taskNotificationMessage(
   text: string,
 ): Pick<QueuedMessage, "text" | "content"> {
   const parts = [{ type: "text" as const, text }];
+  if (!text.includes("<status>completed</status>"))
+    return { text, content: parts };
   const count = text.match(/(?:<usage>|\n)result_chars: (\d+)<\/usage>/);
   const reminder = subagentResultReminder(Number(count?.[1] ?? 0));
   if (reminder) parts.push({ type: "text", text: reminder.trimStart() });

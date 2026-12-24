@@ -2,7 +2,10 @@ import chalk from "chalk";
 import type { ReactNode } from "react";
 import { colors } from "@/cli/components/colors";
 import { Box, Text } from "@/cli/display/DisplayComponents";
-import { truncateStatuslineText } from "@/cli/display/statusline/formatting";
+import {
+  truncateStatuslineText,
+  visibleWidth,
+} from "@/cli/display/statusline/formatting";
 import type { StatuslineUiContext } from "@/cli/display/statusline/types";
 import type { ModContext } from "@/mods/types";
 
@@ -32,25 +35,20 @@ export function buildDefaultStatuslineParts(
     12,
     rightColumnWidth - separatorWidth - indicatorWidth,
   );
-  const maxAgentChars = Math.max(8, Math.floor(availableTextWidth * 0.4));
+  const maxAgentWidth = Math.max(8, Math.floor(availableTextWidth * 0.4));
   const displayAgentName = truncateStatuslineText(
     context.agent.name || "Unnamed",
-    maxAgentChars,
+    maxAgentWidth,
   );
-  const maxModelChars = Math.max(
-    8,
-    availableTextWidth - displayAgentName.length,
-  );
+  const agentWidth = visibleWidth(displayAgentName);
+  const maxModelWidth = Math.max(8, availableTextWidth - agentWidth);
   const displayModel = truncateStatuslineText(
     context.model.displayName ?? "unknown",
-    maxModelChars,
+    maxModelWidth,
   );
 
   const rightWidth =
-    displayAgentName.length +
-    separatorWidth +
-    displayModel.length +
-    indicatorWidth;
+    agentWidth + separatorWidth + visibleWidth(displayModel) + indicatorWidth;
   const rightPrefixSpaces = Math.max(0, rightColumnWidth - rightWidth);
 
   const rightCoreParts: string[] = [];

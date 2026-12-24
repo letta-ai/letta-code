@@ -4,6 +4,8 @@ import {
   matchesFilePattern,
   matchesToolPattern,
 } from "@/permissions/matcher";
+import { checkPermission } from "./checker";
+import { cliPermissions } from "./cli-permissions-instance";
 
 test("File pattern: recursive glob", () => {
   expect(
@@ -291,3 +293,68 @@ test.each([false, true])(
     expect(matchesToolPattern("Handoff", "Agent", options)).toBe(false);
   },
 );
+
+for (const tool of ["ApplyPatch", "apply_patch"]) {
+  test(`${tool} checks the source and destination of a move`, () => {
+    const check = (
+      destination: string,
+      rules: Parameters<typeof checkPermission>[2],
+      mode: "standard" | "acceptEdits" = "standard",
+    ) =>
+      checkPermission(
+        tool,
+        {
+          input: `*** Begin Patch\n*** Update File: src/a\n*** Move to: ${destination}\n@@\n-old\n+new\n*** End Patch`,
+        },
+        rules,
+        process.cwd(),
+        { mode },
+      );
+    const path = "src/../private/b";
+    expect(check(path, { allow: [tool] }).decision).toBe("allow");
+    expect(check(path, { deny: ["ApplyPatch(src/**)"] }).decision).toBe("deny");
+    expect(check(path, { allow: ["ApplyPatch(src/**()"] }).decision).toBe(
+      "ask",
+    );
+    expect(check(path, { deny: ["Write(private/**)"] }).decision).toBe("deny");
+    expect(check(path, { alwaysAsk: ["Edit(private/**)"] }).decision).toBe(
+      "alwaysAsk",
+    );
+    expect(
+      check(path, { ask: ["ApplyPatch(private/**)"], allow: [tool] })
+        .matchedRule,
+    ).toBe("ApplyPatch(private/**)");
+    expect(check(path, { allow: ["ApplyPatch(src/**)"] }).decision).toBe("ask");
+    expect(check(path, { allow: ["Edit(private/**)"] }).decision).toBe("ask");
+    expect(check("src/b", { allow: ["Write(src/**)"] }).decision).toBe("allow");
+    expect(check("src/b", { deny: ["ApplyPatch(private/**)"] }).decision).toBe(
+      "ask",
+    );
+    expect(check("src/b", {}, "acceptEdits").decision).toBe("allow");
+    expect(check(".letta/settings.json", {}, "acceptEdits").decision).toBe(
+      "ask",
+    );
+    const previous = cliPermissions.getDisallowedTools();
+    try {
+      cliPermissions.setDisallowedTools("apply_patch(private/**)");
+      expect(check(path, {}, "acceptEdits").decision).toBe("deny");
+    } finally {
+      cliPermissions.setDisallowedTools(previous.join(","));
+    }
+    for (const input of [
+      "*** Begin Patch\n*** End Patch",
+      "*** Add File: src/a",
+      "*** Begin Patch\n*** Add File: src/a\ninvalid\n*** End Patch",
+    ]) {
+      expect(
+        checkPermission(
+          tool,
+          { input },
+          { allow: [`${tool}(src/**)`] },
+          process.cwd(),
+          { mode: "standard" },
+        ).decision,
+      ).toBe("ask");
+    }
+  });
+}

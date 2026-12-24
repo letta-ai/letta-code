@@ -76,6 +76,14 @@ export class BrowserBridge {
           throw new Error(
             "BRIDGE_PAUSED: Resume the browser bridge in the desktop app or extension.",
           );
+        if (code === "EXTENSION_IFRAME_BLOCKED")
+          throw new Error(
+            "EXTENSION_IFRAME_BLOCKED: The bridge is healthy. A frame injected by another extension blocks debugger attachment. Recheck tabs_list or retry once the frame closes.",
+          );
+        if (code === "USER_TAKEN_OVER")
+          throw new Error(
+            `USER_TAKEN_OVER: The user took over this tab. Check tabs_list and confirm with the user before continuing. Do not retry or open an isolated browser. ${message}`,
+          );
         throw new Error(`${code}: ${message}`);
       }
     } finally {

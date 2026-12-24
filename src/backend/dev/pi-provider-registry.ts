@@ -79,8 +79,15 @@ export function builtinCatalogModels(
   }
 }
 
+export function nonEmptyEnvValue(
+  value: string | undefined,
+): string | undefined {
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
 function hasEnvValue(value: string | undefined): boolean {
-  return typeof value === "string" && value.length > 0;
+  return nonEmptyEnvValue(value) !== undefined;
 }
 
 function unique(values: readonly string[]): string[] {
@@ -168,7 +175,7 @@ const PI_PROVIDER_OVERRIDES: Partial<
   },
   openrouter: {
     localProviderNames: ["openrouter", LOCAL_OPENROUTER_PROVIDER_NAME],
-    baseUrlEnv: () => process.env.OPENROUTER_BASE_URL,
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.OPENROUTER_BASE_URL),
     headers: () => ({
       "HTTP-Referer": "https://letta.com",
       "X-OpenRouter-Title": "Letta Code",
@@ -190,13 +197,13 @@ const PI_PROVIDER_OVERRIDES: Partial<
   },
   minimax: {
     localProviderNames: ["minimax", LOCAL_MINIMAX_PROVIDER_NAME],
-    baseUrlEnv: () => process.env.MINIMAX_BASE_URL,
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.MINIMAX_BASE_URL),
   },
   moonshotai: {
     providerTypes: ["moonshotai", "moonshot"],
     handlePrefixes: ["moonshotai/", "moonshot/"],
     localProviderNames: ["moonshotai", LOCAL_MOONSHOT_PROVIDER_NAME],
-    baseUrlEnv: () => process.env.MOONSHOT_BASE_URL,
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.MOONSHOT_BASE_URL),
   },
   "kimi-coding": {
     providerTypes: ["kimi-coding", "moonshot_coding"],
@@ -208,8 +215,10 @@ const PI_PROVIDER_OVERRIDES: Partial<
     handlePrefixes: ["google/", "google_ai/"],
     localProviderNames: ["google", LOCAL_GOOGLE_AI_PROVIDER_NAME],
     apiKeyEnv: () =>
-      process.env.GOOGLE_GENERATIVE_AI_API_KEY ?? getEnvApiKey("google"),
-    baseUrlEnv: () => process.env.GOOGLE_GENERATIVE_AI_BASE_URL,
+      nonEmptyEnvValue(process.env.GOOGLE_GENERATIVE_AI_API_KEY) ??
+      nonEmptyEnvValue(getEnvApiKey("google")),
+    baseUrlEnv: () =>
+      nonEmptyEnvValue(process.env.GOOGLE_GENERATIVE_AI_BASE_URL),
     envConfigured: () =>
       hasEnvValue(process.env.GOOGLE_GENERATIVE_AI_API_KEY) ||
       getEnvApiKey("google") !== undefined,
@@ -287,8 +296,8 @@ const LOCAL_ENDPOINT_PROVIDER_SPECS: readonly PiProviderSpec[] = [
     handlePrefixes: ["ollama/"],
     localProviderNames: ["ollama", LOCAL_OLLAMA_PROVIDER_NAME],
     defaultBaseURL: "http://localhost:11434/v1",
-    apiKeyEnv: () => process.env.OLLAMA_LOCAL_API_KEY,
-    baseUrlEnv: () => process.env.OLLAMA_BASE_URL,
+    apiKeyEnv: () => nonEmptyEnvValue(process.env.OLLAMA_LOCAL_API_KEY),
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.OLLAMA_BASE_URL),
     fallbackApiKey: "not-needed",
     localModelDiscovery: "ollama",
     autoDetectLocalEndpoint: true,
@@ -303,8 +312,8 @@ const LOCAL_ENDPOINT_PROVIDER_SPECS: readonly PiProviderSpec[] = [
     handlePrefixes: ["ollama-cloud/"],
     localProviderNames: ["ollama-cloud", LOCAL_OLLAMA_CLOUD_PROVIDER_NAME],
     defaultBaseURL: "https://ollama.com/v1",
-    apiKeyEnv: () => process.env.OLLAMA_API_KEY,
-    baseUrlEnv: () => process.env.OLLAMA_CLOUD_BASE_URL,
+    apiKeyEnv: () => nonEmptyEnvValue(process.env.OLLAMA_API_KEY),
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.OLLAMA_CLOUD_BASE_URL),
     localModelDiscovery: "openai-compatible",
     envConfigured: () => hasEnvValue(process.env.OLLAMA_API_KEY),
     createCustomModel: true,
@@ -317,8 +326,11 @@ const LOCAL_ENDPOINT_PROVIDER_SPECS: readonly PiProviderSpec[] = [
       OPENAI_COMPATIBLE_PI_PROVIDER_ID,
       LOCAL_OPENAI_COMPATIBLE_PROVIDER_NAME,
     ],
+    apiKeyEnv: () => nonEmptyEnvValue(process.env.OPENAI_COMPATIBLE_API_KEY),
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.OPENAI_COMPATIBLE_BASE_URL),
     fallbackApiKey: "not-needed",
     localModelDiscovery: "openai-compatible",
+    envConfigured: () => hasEnvValue(process.env.OPENAI_COMPATIBLE_BASE_URL),
     createCustomModel: true,
   },
   {
@@ -330,8 +342,8 @@ const LOCAL_ENDPOINT_PROVIDER_SPECS: readonly PiProviderSpec[] = [
     handlePrefixes: ["lmstudio/"],
     localProviderNames: ["lmstudio", LOCAL_LMSTUDIO_PROVIDER_NAME],
     defaultBaseURL: "http://127.0.0.1:1234/v1",
-    apiKeyEnv: () => process.env.LMSTUDIO_API_KEY,
-    baseUrlEnv: () => process.env.LMSTUDIO_BASE_URL,
+    apiKeyEnv: () => nonEmptyEnvValue(process.env.LMSTUDIO_API_KEY),
+    baseUrlEnv: () => nonEmptyEnvValue(process.env.LMSTUDIO_BASE_URL),
     fallbackApiKey: "not-needed",
     localModelDiscovery: "openai-compatible",
     autoDetectLocalEndpoint: true,
@@ -346,9 +358,10 @@ const LOCAL_ENDPOINT_PROVIDER_SPECS: readonly PiProviderSpec[] = [
     handlePrefixes: ["llama.cpp/", "llama-cpp/"],
     localProviderNames: ["llama-cpp", LOCAL_LLAMA_CPP_PROVIDER_NAME],
     defaultBaseURL: "http://localhost:8080/v1",
-    apiKeyEnv: () => process.env.LLAMA_CPP_API_KEY,
+    apiKeyEnv: () => nonEmptyEnvValue(process.env.LLAMA_CPP_API_KEY),
     baseUrlEnv: () =>
-      process.env.LLAMA_CPP_BASE_URL ?? process.env.LLAMACPP_BASE_URL,
+      nonEmptyEnvValue(process.env.LLAMA_CPP_BASE_URL) ??
+      nonEmptyEnvValue(process.env.LLAMACPP_BASE_URL),
     fallbackApiKey: "not-needed",
     localModelDiscovery: "openai-compatible",
     autoDetectLocalEndpoint: true,

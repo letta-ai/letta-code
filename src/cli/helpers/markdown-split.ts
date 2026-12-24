@@ -60,7 +60,7 @@ export function findLastSafeSplitPoint(content: string): number {
     content.length,
   );
   if (enclosingBlockStart !== -1) {
-    return enclosingBlockStart;
+    return enclosingBlockStart === 0 ? content.length : enclosingBlockStart;
   }
 
   let searchStartIndex = content.length;
