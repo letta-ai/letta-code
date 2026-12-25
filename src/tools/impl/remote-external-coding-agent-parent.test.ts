@@ -1,5 +1,6 @@
 import { afterEach, expect, mock, spyOn, test } from "bun:test";
 import type { AppServerClient } from "@/app-server-client";
+import { LETTA_CLOUD_API_URL } from "@/auth/oauth";
 import { settingsManager } from "@/settings-manager";
 import { telemetry } from "@/telemetry";
 import { launchRemoteExternalCodingAgent } from "./remote-external-coding-agent";
@@ -7,6 +8,7 @@ import {
   formatOutdatedComputerError,
   formatRemoteStartupError,
 } from "./remote-external-startup-errors";
+import { launchSubagent } from "./task";
 
 const originalApiKey = process.env.LETTA_API_KEY;
 const originalBaseUrl = process.env.LETTA_BASE_URL;
@@ -545,4 +547,65 @@ test("Codex cloud selectors share the cloud sign-in guidance", () => {
   expect(formatRemoteStartupError("codex", "laptop", "not_signed_in")).not.toBe(
     cloud,
   );
+});
+
+test("a named offline handoff records a failed launch against the resolved device", async () => {
+  await settingsManager.initialize();
+  process.env.LETTA_BASE_URL = LETTA_CLOUD_API_URL;
+  process.env.LETTA_API_KEY = "test-key";
+  spyOn(telemetry, "trackError").mockImplementation(() => {});
+  spyOn(telemetry, "flush").mockResolvedValue(undefined);
+  const records: unknown[] = [];
+  spyOn(globalThis, "fetch").mockImplementation(
+    Object.assign(
+      async (
+        url: Parameters<typeof globalThis.fetch>[0],
+        init?: RequestInit,
+      ) => {
+        const path = new URL(String(url)).pathname;
+        if (path === "/v1/environments")
+          return Response.json({
+            connections: [
+              {
+                id: "env-a",
+                connectionName: "workstation",
+                deviceId: "device-a",
+                status: "offline",
+                connectionId: null,
+              },
+            ],
+            hasNextPage: false,
+          });
+        if (path === "/v1/subagents" && init?.method === "POST")
+          records.push(JSON.parse(String(init.body)));
+        return Response.json({}, { status: 400 });
+      },
+      { preconnect: globalThis.fetch.preconnect },
+    ),
+  );
+  const result = await launchSubagent(
+    {
+      parentScope: { agentId: "agent-parent", conversationId: "conv-parent" },
+      harness: "claude-code",
+      computer: "workstation",
+      prompt: "Inspect the project",
+      description: "Inspect",
+      fork_context: false,
+    },
+    undefined,
+    { handoff: true },
+  );
+  expect(result).toMatchObject({
+    success: false,
+    error: expect.stringContaining("offline"),
+  });
+  expect(records).toEqual([
+    expect.objectContaining({
+      parent_conversation_id: "conv-parent",
+      status: "failed",
+      error_code: "computer_offline",
+      device_id: "device-a",
+      computer: "workstation",
+    }),
+  ]);
 });
