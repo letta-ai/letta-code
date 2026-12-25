@@ -12,6 +12,7 @@ import {
 } from "@/reminders/disk-space";
 import { getCurrentWorkingDirectory } from "@/runtime-context";
 import { watchSandboxWorkloadLivelock } from "@/telemetry/workload-livelock";
+import { startOverflowCleanup } from "@/tools/impl/overflow";
 import { subscribeToBackgroundProcessState } from "@/tools/impl/process_manager";
 import { setMessageQueueAdder } from "@/utils/message-queue-bridge";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
@@ -174,6 +175,12 @@ export function installProcessEventRouting(params: {
     scheduleQueuePump(targetRuntime, processTransport, opts, processQueuedTurn);
   });
 
+  runtime._stopOverflowCleanup?.();
+  runtime._stopOverflowCleanup = startOverflowCleanup(() => [
+    runtime.bootWorkingDirectory,
+    ...runtime.workingDirectoryByConversation.values(),
+  ]);
+
   runtime._stopDiskSpaceWatch?.();
   runtime._stopDiskSpaceWatch = watchSandboxDiskSpace(
     getCurrentWorkingDirectory,
@@ -231,6 +238,8 @@ export function clearProcessServices(runtime: ListenerRuntime): void {
   runtime._stopDiskSpaceWatch = undefined;
   runtime._stopWorkloadWatch?.();
   runtime._stopWorkloadWatch = undefined;
+  runtime._stopOverflowCleanup?.();
+  runtime._stopOverflowCleanup = undefined;
   setMessageQueueAdder(null);
   stopCronScheduler();
   clearRuntimeTimers(runtime);

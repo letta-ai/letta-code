@@ -456,15 +456,8 @@
     "trackProcess child_process.spawnSync(\"taskkill.exe\", [\"/pid\", String(running.pid), \"/t\", \"/f\"], { stdio: \"ignore\", windowsHide: true, timeout: 3000, })"
   ],
   "src/tools/impl/overflow.ts": [
-    "cleanupOldOverflowFiles fs.existsSync(overflowDir)",
-    "cleanupOldOverflowFiles fs.readdirSync(overflowDir)",
-    "cleanupOldOverflowFiles fs.statSync(filePath)",
-    "cleanupOldOverflowFiles fs.unlinkSync(filePath)",
     "ensureOverflowDirectory fs.existsSync(overflowDir)",
     "ensureOverflowDirectory fs.mkdirSync(overflowDir, { recursive: true })",
-    "getOverflowStats fs.existsSync(overflowDir)",
-    "getOverflowStats fs.readdirSync(overflowDir)",
-    "getOverflowStats fs.statSync(filePath)",
     "writeOverflowFile fs.writeFileSync(filePath, scrubSecretsFromString(content, secrets), \"utf-8\")"
   ],
   "src/tools/impl/process_manager.ts": [

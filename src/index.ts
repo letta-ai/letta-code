@@ -848,14 +848,10 @@ async function main(): Promise<void> {
   if (!isHeadless) {
     const { startDockerVersionCheck } = await import("@/startup-docker-check");
     startDockerVersionCheck().catch(() => {});
-
-    const { cleanupOldOverflowFiles } = await import("@/tools/impl/overflow");
-    Promise.resolve().then(() => {
-      try {
-        cleanupOldOverflowFiles(process.cwd());
-      } catch {}
-    });
   }
+
+  const { startOverflowCleanup } = await import("@/tools/impl/overflow");
+  startOverflowCleanup(() => [process.cwd()]);
 
   if (command && !isHeadless) {
     console.error(`Error: Unknown command or argument "${command}"`);
