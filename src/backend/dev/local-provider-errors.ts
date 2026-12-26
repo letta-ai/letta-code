@@ -1,4 +1,9 @@
 import {
+  type AssistantMessage,
+  isContextOverflow,
+  isRetryableAssistantError,
+} from "@earendil-works/pi-ai";
+import {
   getRetryDelayMs,
   isNonRetryableProviderErrorDetail,
   isQuotaLimitErrorDetail,
@@ -7,6 +12,24 @@ import {
 } from "@/agent/turn-recovery-policy";
 import { isRecord } from "@/utils/type-guards";
 import { isContextWindowOverflowError } from "./context-window-overflow";
+
+export class PiProviderError extends Error {
+  readonly assistant: AssistantMessage;
+  readonly statusCode?: number;
+
+  constructor(assistant: AssistantMessage) {
+    super(assistant.errorMessage ?? "Unknown local provider error");
+    this.name = "PiProviderError";
+    this.assistant = assistant;
+    const status = assistant.diagnostics
+      ?.map(
+        (diagnostic) =>
+          diagnostic.details?.statusCode ?? diagnostic.details?.status,
+      )
+      .find((value): value is number => typeof value === "number");
+    this.statusCode = status;
+  }
+}
 
 export interface LocalProviderErrorInfo {
   message: string;
@@ -163,18 +186,31 @@ function statusCode(error: unknown): number | undefined {
   return typeof status === "number" ? status : undefined;
 }
 
+export function isLocalProviderOverflow(
+  error: unknown,
+  contextWindow?: number,
+): boolean {
+  if (error instanceof PiProviderError) {
+    return isContextOverflow(error.assistant, contextWindow);
+  }
+  return isContextWindowOverflowError(error);
+}
+
 export function isRetryableLocalProviderError(error: unknown): boolean {
-  if (isContextWindowOverflowError(error)) return false;
+  if (isLocalProviderOverflow(error)) return false;
 
   const detail = localProviderErrorDetail(error);
-  const status = statusCode(error);
   if (
     isQuotaLimitErrorDetail(detail) ||
     isNonRetryableProviderErrorDetail(detail)
   ) {
     return false;
   }
+  if (error instanceof PiProviderError) {
+    return isRetryableAssistantError(error.assistant);
+  }
   if (isRecord(error) && error.isRetryable === true) return true;
+  const status = statusCode(error);
   if (status !== undefined && status >= 500) return true;
   if (
     status === undefined &&
@@ -188,7 +224,7 @@ export function isRetryableLocalProviderError(error: unknown): boolean {
 }
 
 function isLikelyProviderError(error: unknown, retryable: boolean): boolean {
-  if (retryable || isContextWindowOverflowError(error)) return true;
+  if (retryable || isLocalProviderOverflow(error)) return true;
   const detail = localProviderErrorDetail(error).toLowerCase();
   return (
     detail.includes("api") ||

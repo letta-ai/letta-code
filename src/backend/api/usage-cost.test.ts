@@ -23,7 +23,7 @@ test("cloud streams add client cost and preserve controller identity", async () 
   let lookups = 0;
   withClientUsageCost(stream, async () => {
     lookups++;
-    return "anthropic/claude-sonnet-4-5";
+    return "anthropic/claude-sonnet-4-6";
   });
   const events = await Array.fromAsync(stream);
   for (const event of events)
