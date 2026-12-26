@@ -81,6 +81,40 @@ describe("client_skills baseline persistence", () => {
     expect(parseSkillDeltaReminder(retry.reminder)?.added).toEqual(["bravo"]);
   });
 
+  test("an upgrade that only moves the install directory does not re-announce skills", () => {
+    const scope = { conversationId: "conv-upgrade" };
+    const installed = (version: string, description = "Use when it's needed") =>
+      ["alpha", "bravo"].map((name) => ({
+        name,
+        description,
+        location: `/runtimes/${version}/skills/${name}/SKILL.md`,
+      }));
+    planClientSkillsRequest(
+      backendFor("srv"),
+      scope,
+      installed("1.0.0"),
+    ).accept();
+
+    resetClientSkillsBaselinesForTests();
+    const upgraded = planClientSkillsRequest(
+      backendFor("srv"),
+      scope,
+      installed("1.0.1"),
+    );
+    expect(upgraded.reminder).toBeNull();
+    upgraded.accept();
+
+    const edited = planClientSkillsRequest(
+      backendFor("srv"),
+      scope,
+      installed("1.0.1", "Use when it isn't needed"),
+    );
+    expect(parseSkillDeltaReminder(edited.reminder)?.updated).toEqual([
+      "alpha",
+      "bravo",
+    ]);
+  });
+
   test("corrupt data falls back to a fresh baseline", () => {
     const scope = { conversationId: "conv-corrupt" };
     planClientSkillsRequest(backendFor("srv"), scope, [alpha]).accept();
