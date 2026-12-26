@@ -67,6 +67,32 @@ describe("external worker session credentials", () => {
     expect(secretEnv.LETTA_API_KEY).toBe(token);
   });
 
+  test.each([undefined, "MCP reminder"])(
+    "warns against environment dumps at launch and resume only when secrets are injected (MCP: %p)",
+    async (mcpReminder) => {
+      const build = async (secrets: Record<string, string>) => {
+        const secretDeps = { env: {}, resolveSecretEnv: async () => secrets };
+        const launch = await buildExternalWorkerLaunchEnv(
+          { ...worker, mcpReminder },
+          secretDeps,
+        );
+        const resume = await buildExternalWorkerResumeEnv(worker, {
+          ...secretDeps,
+          resolveMcpReminder: async () => mcpReminder,
+        });
+        return [launch.mcpReminder, resume.mcpReminder];
+      };
+
+      for (const reminder of await build({ SERVICE_KEY: "secret-value" })) {
+        expect(reminder).toContain("printenv");
+        expect(reminder).not.toContain("SERVICE_KEY");
+        expect(reminder).not.toContain("secret-value");
+        if (mcpReminder) expect(reminder).toContain(mcpReminder);
+      }
+      expect(await build({})).toEqual([mcpReminder, mcpReminder]);
+    },
+  );
+
   test("redacts the launched key from progress and results after the session key rotates", async () => {
     activateOrgCredentials("org", "device", { apiKey: token });
     const progress: string[] = [];
