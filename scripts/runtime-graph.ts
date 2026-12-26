@@ -60,6 +60,24 @@ function hasSha512Integrity(value: unknown): value is string {
   return Boolean(match && Buffer.from(match[1], "base64").byteLength === 64);
 }
 
+export function collectRuntimePackages(
+  outerPackages: Record<string, LockEntry> | undefined,
+  packageName: string | undefined,
+): Record<string, LockEntry> {
+  const runtimeLocation = `node_modules/${packageName}`;
+  const packages: Record<string, LockEntry> = {};
+  for (const [location, entry] of Object.entries(outerPackages ?? {})) {
+    if (!location || location === runtimeLocation) continue;
+    if (packageName && location.startsWith(`${runtimeLocation}/`)) {
+      throw new Error(
+        `Dependency graph entry ${location} is nested under the runtime package`,
+      );
+    }
+    packages[location] = entry;
+  }
+  return packages;
+}
+
 export function canonicalRuntimeGraph(
   lock: DependencyLock,
 ): CanonicalGraphEntry[] {
@@ -320,12 +338,7 @@ async function generateRuntimeGraph(): Promise<string> {
     const outerLock = JSON.parse(
       await readFile(join(installerRoot, "package-lock.json"), "utf8"),
     ) as DependencyLock;
-    const runtimeLocation = `node_modules/${manifest.name}`;
-    const packages: Record<string, LockEntry> = {};
-    for (const [location, entry] of Object.entries(outerLock.packages ?? {})) {
-      if (!location || location === runtimeLocation) continue;
-      packages[location] = entry;
-    }
+    const packages = collectRuntimePackages(outerLock.packages, manifest.name);
     packages[""] = {
       name: manifest.name,
       version: manifest.version,
