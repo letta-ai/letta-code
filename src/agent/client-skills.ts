@@ -211,10 +211,7 @@ export function buildClientSkillsUpdateReminder(
   const added = current.filter((skill) => !previousByName.has(skill.name));
   const updated = current.filter((skill) => {
     const old = previousByName.get(skill.name);
-    return (
-      old !== undefined &&
-      (old.description !== skill.description || old.location !== skill.location)
-    );
+    return old !== undefined && old.description !== skill.description;
   });
   const removed = previous
     .filter((skill) => !currentNames.has(skill.name))

@@ -51,10 +51,11 @@ function writeOverflow(
 
 export function truncateByChars(
   text: string,
-  maxChars: number,
+  limit: number,
   toolName: string = "output",
   options?: TruncationOptions,
 ): { content: string; wasTruncated: boolean; overflowPath?: string } {
+  const maxChars = Math.max(0, limit);
   if (text.length <= maxChars) {
     return { content: text, wasTruncated: false };
   }
@@ -69,9 +70,10 @@ export function truncateByChars(
 
   let truncated: string;
   if (useMiddleTruncation) {
-    const halfMax = Math.floor(shownChars / 2);
-    const beginning = text.slice(0, halfMax);
-    const end = text.slice(-halfMax);
+    const startLen = Math.ceil(shownChars / 2);
+    const endLen = shownChars - startLen;
+    const beginning = text.slice(0, startLen);
+    const end = endLen > 0 ? text.slice(text.length - endLen) : "";
     const omittedChars = text.length - shownChars;
     const middleNotice = `\n... [${omittedChars.toLocaleString()} characters omitted] ...\n`;
     truncated = beginning + middleNotice + end;
@@ -98,12 +100,13 @@ export function truncateByChars(
 
 export function truncateArray<T>(
   items: T[],
-  maxItems: number,
+  limit: number,
   formatter: (items: T[]) => string,
   itemType: string = "items",
   toolName: string = "output",
   options?: TruncationOptions,
 ): { content: string; wasTruncated: boolean; overflowPath?: string } {
+  const maxItems = Math.max(0, limit);
   if (items.length <= maxItems) {
     return { content: formatter(items), wasTruncated: false };
   }
@@ -113,9 +116,10 @@ export function truncateArray<T>(
 
   let selectedItems: T[];
   if (useMiddleTruncation) {
-    const halfMax = Math.floor(maxItems / 2);
-    const beginning = items.slice(0, halfMax);
-    const end = items.slice(-halfMax);
+    const startLen = Math.ceil(maxItems / 2);
+    const endLen = maxItems - startLen;
+    const beginning = items.slice(0, startLen);
+    const end = endLen > 0 ? items.slice(items.length - endLen) : [];
     selectedItems = [...beginning, ...end];
   } else {
     selectedItems = items.slice(0, maxItems);
