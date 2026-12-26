@@ -1,0 +1,196 @@
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import type { Stream } from "@letta-ai/letta-client/core/streaming";
+import type { LettaStreamingResponse } from "@letta-ai/letta-client/resources/agents/messages";
+import { configureClientSkillsBaselineStoreForTests } from "@/agent/client-skills-baseline-store";
+import * as memoryPostTurnSync from "@/agent/memory-post-turn-sync";
+import { __testSetBackend } from "@/backend";
+import { LocalBackend } from "@/backend/local/local-backend";
+import { settingsManager } from "@/settings-manager";
+import {
+  __testOverrideLocalSecretStorage,
+  clearSecretsCache,
+} from "@/utils/secrets-store";
+import { getOrCreateScopedRuntime } from "./conversation-runtime";
+import { createRuntime } from "./lifecycle";
+import { handleIncomingMessage } from "./turn";
+
+let root: string;
+let backend: LocalBackend;
+let agentId: string;
+let secretNames: string[];
+let contextIds: string[] | null;
+let failSend: boolean;
+let vaultAvailable: boolean;
+let requests: string[];
+let restores: Array<{ mockRestore(): void }>;
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), "reconnect-reminders-"));
+  configureClientSkillsBaselineStoreForTests({ rootDir: join(root, "state") });
+  backend = new LocalBackend({
+    storageDir: join(root, "backend"),
+    executionMode: "deterministic",
+    memfsEnabled: false,
+  });
+  __testSetBackend(backend);
+  secretNames = ["FIRST_KEY"];
+  contextIds = ["message-system", "message-first"];
+  failSend = false;
+  requests = [];
+  vaultAvailable = true;
+  __testOverrideLocalSecretStorage({
+    get: async (name) => {
+      if (!vaultAvailable) throw new Error("vault unavailable");
+      return name.endsWith(":index")
+        ? JSON.stringify(secretNames)
+        : "fixture-value";
+    },
+    set: async () => {},
+    delete: async () => true,
+  });
+  await settingsManager.initialize();
+  const agent = await backend.createAgent({
+    name: "Reconnect",
+    model: "anthropic/claude-sonnet-4-6",
+  });
+  agentId = agent.id;
+  settingsManager.setMemfsEnabled(agentId, false);
+  const retrieve = backend.retrieveConversation.bind(backend);
+  restores = [
+    spyOn(
+      memoryPostTurnSync,
+      "syncAttachedRepositoriesAfterTurn",
+    ).mockResolvedValue([]),
+    spyOn(settingsManager, "getMcpServers").mockReturnValue([
+      { name: "fixture-server", transport: "http", url: "https://example.com" },
+    ] as unknown as ReturnType<typeof settingsManager.getMcpServers>),
+    spyOn(backend, "retrieveConversation").mockImplementation(
+      async (...args) =>
+        ({
+          ...(await retrieve(...args)),
+          in_context_message_ids: contextIds,
+        }) as Awaited<ReturnType<typeof retrieve>>,
+    ),
+    spyOn(backend, "createConversationMessageStream").mockImplementation(
+      async (_conversationId, body) => {
+        if (failSend) throw new Error("send rejected");
+        requests.push(JSON.stringify(body.messages));
+        return {
+          controller: new AbortController(),
+          async *[Symbol.asyncIterator]() {
+            yield {
+              run_id: "run-fixture",
+              seq_id: 1,
+              message_type: "stop_reason",
+              stop_reason: "end_turn",
+            };
+          },
+        } as unknown as Stream<LettaStreamingResponse>;
+      },
+    ),
+  ];
+});
+
+afterEach(async () => {
+  for (const spy of restores) spy.mockRestore();
+  __testOverrideLocalSecretStorage(null);
+  clearSecretsCache(agentId);
+  __testSetBackend(null);
+  configureClientSkillsBaselineStoreForTests(undefined);
+  await rm(root, { recursive: true, force: true });
+});
+
+const SECTIONS = {
+  agent: /providing information about you/,
+  secrets: /secrets are set on your agent|agent secrets were updated/,
+  mcp: /MCP servers with available tools/,
+};
+const ALL = Object.keys(SECTIONS);
+
+async function newConversation(): Promise<string> {
+  return (await backend.createConversation({ agent_id: agentId })).id;
+}
+
+function connect(conversationId: string) {
+  clearSecretsCache(agentId);
+  const runtime = getOrCreateScopedRuntime(
+    createRuntime(),
+    agentId,
+    conversationId,
+  );
+  return async (): Promise<string[]> => {
+    const sent = requests.length;
+    await handleIncomingMessage(
+      {
+        type: "message",
+        agentId,
+        conversationId,
+        messages: [{ role: "user", content: "Continue." }],
+      },
+      { kind: "local", bufferedAmount: 0, isOpen: () => true, send: () => {} },
+      runtime,
+    );
+    const text = requests.slice(sent).join("");
+    return Object.entries(SECTIONS)
+      .filter(([, pattern]) => pattern.test(text))
+      .map(([name]) => name);
+  };
+}
+
+test("a reconnect re-sends only the reminder sections that changed", async () => {
+  const conversationId = await newConversation();
+  expect(await connect(conversationId)()).toEqual(ALL);
+  expect(await connect(conversationId)()).toEqual([]);
+
+  secretNames = ["FIRST_KEY", "SECOND_KEY"];
+  expect(await connect(conversationId)()).toEqual(["secrets"]);
+  expect(await connect(conversationId)()).toEqual([]);
+
+  await backend.updateAgent(agentId, { name: "Renamed" });
+  expect(await connect(conversationId)()).toEqual(["agent"]);
+  expect(await connect(await newConversation())()).toEqual(ALL);
+});
+
+test("a compaction re-sends every section, whether or not the listener was connected", async () => {
+  const conversationId = await newConversation();
+  const turn = connect(conversationId);
+  expect(await turn()).toEqual(ALL);
+  contextIds = ["message-system", "message-summary-online"];
+  expect(await turn()).toEqual(ALL);
+  expect(await connect(conversationId)()).toEqual([]);
+
+  contextIds = ["message-system", "message-summary-offline"];
+  expect(await connect(conversationId)()).toEqual(ALL);
+});
+
+test("sections are re-sent when the current context cannot be verified", async () => {
+  const conversationId = await newConversation();
+  expect(await connect(conversationId)()).toEqual(ALL);
+  contextIds = null;
+  expect(await connect(conversationId)()).toEqual(ALL);
+});
+
+test("reminders from a rejected send are not remembered after a reconnect", async () => {
+  const conversationId = await newConversation();
+  const turn = connect(conversationId);
+  failSend = true;
+  expect(await turn()).toEqual([]);
+  failSend = false;
+  await turn();
+  expect(await connect(conversationId)()).toEqual(ALL);
+});
+
+test("an unreadable vault on reconnect does not report the secrets as removed", async () => {
+  const conversationId = await newConversation();
+  expect(await connect(conversationId)()).toEqual(ALL);
+  vaultAvailable = false;
+  expect(await connect(conversationId)()).toEqual([]);
+  vaultAvailable = true;
+  expect(await connect(conversationId)()).toEqual([]);
+
+  secretNames = [];
+  expect(await connect(conversationId)()).toEqual(["secrets"]);
+});
