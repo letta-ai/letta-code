@@ -1,44 +1,60 @@
+import { SYSTEM_REMINDER_CLOSE, SYSTEM_REMINDER_OPEN } from "@/constants";
 import { debugLog, debugWarn } from "@/utils/debug";
-import type { ListenerRuntime } from "./types";
-
-const DEFAULT_FRESHNESS_MS = 60_000;
-
-let _testFreshnessMsOverride: number | null = null;
+import {
+  __testSetSecretsMaxAgeMs,
+  clearSecretsCache,
+  initSecretsFromServer,
+  isSecretsCacheFresh,
+} from "@/utils/secrets-store";
+import type { IncomingMessage, ListenerRuntime } from "./types";
 
 export function __testSetFreshnessMs(ms: number | null): void {
-  _testFreshnessMsOverride = ms;
+  __testSetSecretsMaxAgeMs(ms);
 }
 
-function getFreshnessMs(): number {
-  return _testFreshnessMsOverride ?? DEFAULT_FRESHNESS_MS;
+function hasSecretUpdate(text: string): boolean {
+  for (const part of text.split(SYSTEM_REMINDER_OPEN).slice(1)) {
+    const end = part.indexOf(SYSTEM_REMINDER_CLOSE);
+    if (end < 0) continue;
+    const body = part.slice(0, end);
+    if (
+      /\bsecrets?\b/i.test(body) &&
+      /\b(?:saved|provided|updated|added|removed|deleted|rotated|overwritten|changed|(?:has|was|been) set|now available)\b/i.test(
+        body,
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
 }
 
-async function refreshSecretsForAgent(agentId: string): Promise<void> {
-  const { initSecretsFromServer } = await import("@/utils/secrets-store");
-  await initSecretsFromServer(agentId);
-  debugLog("secrets-sync", `Refreshed secrets for agent ${agentId}`);
+export function invalidateSecretsForInput(
+  listener: ListenerRuntime,
+  agentId: string,
+  messages: IncomingMessage["messages"],
+): void {
+  const updated = messages.some((message) => {
+    if (!("role" in message) || message.role !== "user") return false;
+    return typeof message.content === "string"
+      ? hasSecretUpdate(message.content)
+      : message.content.some(
+          (part) => part.type === "text" && hasSecretUpdate(part.text),
+        );
+  });
+  if (updated) invalidateSecretsCacheForAgent(listener, agentId);
 }
 
 export function invalidateSecretsCacheForAgent(
   listener: ListenerRuntime,
   agentId: string,
 ): void {
-  listener.secretsDirtyAgents.add(agentId);
+  clearSecretsCache(agentId);
+  listener.secretsHydrationFreshnessByAgent.delete(agentId);
+  if (listener.secretsHydrationByAgent.has(agentId)) {
+    listener.secretsDirtyAgents.add(agentId);
+  }
   debugLog("secrets-sync", `Marked secrets cache dirty for agent ${agentId}`);
-}
-
-function isSecretsCacheFresh(
-  listener: ListenerRuntime,
-  agentId: string,
-): boolean {
-  if (listener.secretsDirtyAgents.has(agentId)) {
-    return false;
-  }
-  const lastHydrated = listener.secretsHydrationFreshnessByAgent.get(agentId);
-  if (lastHydrated === undefined) {
-    return false;
-  }
-  return Date.now() - lastHydrated < getFreshnessMs();
 }
 
 export type EnsureSecretsHydratedOptions = {
@@ -51,61 +67,48 @@ export async function ensureSecretsHydratedForAgent(
   options?: EnsureSecretsHydratedOptions,
 ): Promise<void> {
   while (true) {
-    if (isSecretsCacheFresh(listener, agentId)) {
+    const lastHydrated = listener.secretsHydrationFreshnessByAgent.get(agentId);
+    if (lastHydrated !== undefined && isSecretsCacheFresh(agentId)) {
       debugLog(
         "secrets-sync",
-        `Secrets cache hit for agent ${agentId} (age ${Date.now() - (listener.secretsHydrationFreshnessByAgent.get(agentId) ?? 0)}ms)`,
+        `Secrets cache hit for agent ${agentId} (age ${Date.now() - lastHydrated}ms)`,
       );
       return;
     }
 
     const canRefreshInBackground =
-      options?.backgroundIfCached === true &&
-      !listener.secretsDirtyAgents.has(agentId) &&
-      listener.secretsHydrationFreshnessByAgent.has(agentId);
+      options?.backgroundIfCached === true && lastHydrated !== undefined;
 
-    const existing = listener.secretsHydrationByAgent.get(agentId);
-    if (existing) {
-      if (canRefreshInBackground) {
-        return;
-      }
-      await existing;
-      if (listener.secretsDirtyAgents.has(agentId)) {
-        continue;
-      }
-      return;
+    let promise = listener.secretsHydrationByAgent.get(agentId);
+    if (!promise) {
+      listener.secretsDirtyAgents.delete(agentId);
+      promise = initSecretsFromServer(agentId)
+        .then(() => {
+          if (!listener.secretsDirtyAgents.has(agentId)) {
+            listener.secretsHydrationFreshnessByAgent.set(agentId, Date.now());
+          }
+        })
+        .catch((err) => {
+          listener.secretsHydrationFreshnessByAgent.delete(agentId);
+          debugWarn(
+            "secrets-sync",
+            `Failed to refresh secrets for agent ${agentId}: ${err instanceof Error ? err.message : String(err)}`,
+          );
+        })
+        .finally(() => {
+          if (listener.secretsHydrationByAgent.get(agentId) === promise) {
+            listener.secretsHydrationByAgent.delete(agentId);
+          }
+        });
+
+      listener.secretsHydrationByAgent.set(agentId, promise);
     }
-
-    listener.secretsDirtyAgents.delete(agentId);
-
-    const promise = refreshSecretsForAgent(agentId)
-      .then(() => {
-        listener.secretsHydrationFreshnessByAgent.set(agentId, Date.now());
-      })
-      .catch((err) => {
-        debugWarn(
-          "secrets-sync",
-          `Failed to refresh secrets for agent ${agentId}: ${err instanceof Error ? err.message : String(err)}`,
-        );
-      })
-      .finally(() => {
-        if (listener.secretsHydrationByAgent.get(agentId) === promise) {
-          listener.secretsHydrationByAgent.delete(agentId);
-        }
-      });
-
-    listener.secretsHydrationByAgent.set(agentId, promise);
-    if (canRefreshInBackground) {
-      debugLog(
-        "secrets-sync",
-        `Started background secrets refresh for agent ${agentId}`,
-      );
-      return;
-    }
+    if (canRefreshInBackground) return;
     await promise;
-    if (listener.secretsDirtyAgents.has(agentId)) {
-      continue;
-    }
-    return;
+    if (
+      !listener.secretsDirtyAgents.has(agentId) &&
+      !listener.secretsHydrationByAgent.has(agentId)
+    )
+      return;
   }
 }

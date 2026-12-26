@@ -94,12 +94,30 @@ describe("inherited secrets refresh", () => {
     });
   });
 
-  test("a failed refresh keeps the previously loaded secrets", async () => {
+  test("a shell reference refreshes its own expired value before substitution", async () => {
+    await ensureSecretsLoaded(PARENT);
+    parentVault.OLD_SECRET = "replacement";
+    __testSetSecretsMaxAgeMs(0);
+    expect(
+      await resolveSecretEnvFromCommand(["print", "$OLD_SECRET"], PARENT),
+    ).toEqual({
+      OLD_SECRET: "replacement",
+    });
+  });
+
+  test("a failed refresh drops expired secrets and retries on the next command", async () => {
     await ensureSecretsLoaded(PARENT);
     failFetch = true;
     __testSetSecretsMaxAgeMs(0);
-    await ensureSecretsLoaded(PARENT);
-    expect(loadSecrets(PARENT)).toEqual({ OLD_SECRET: "old-secret-value" });
+    expect(await resolveSecretEnvFromCommand("$OLD_SECRET", PARENT)).toEqual(
+      {},
+    );
+    expect(loadSecrets(PARENT)).toEqual({});
+    failFetch = false;
+    parentVault.OLD_SECRET = "replacement";
+    expect(await resolveSecretEnvFromCommand("$OLD_SECRET", PARENT)).toEqual({
+      OLD_SECRET: "replacement",
+    });
   });
 
   test("concurrent stale lookups share one fetch", async () => {

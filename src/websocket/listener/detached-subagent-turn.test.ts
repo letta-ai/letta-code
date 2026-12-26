@@ -1,4 +1,5 @@
-import { expect, spyOn, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
+import { setConversationId } from "@/agent/context";
 import { getBackend } from "@/backend";
 import { getMcpScopeAgentId } from "@/mcp-scope";
 import { runWithRuntimeContext } from "@/runtime-context";
@@ -31,6 +32,8 @@ import {
 } from "./secrets-sync";
 import { prepareListenerTurn } from "./turn-setup";
 
+afterEach(() => setConversationId(null));
+
 test("a detached listener child uses its persisted parent for vaults, MCP, and shell identity", async () => {
   const agentId = "agent-detached-parent";
   const conversationId = "conv-detached-child";
@@ -54,15 +57,18 @@ test("a detached listener child uses its persisted parent for vaults, MCP, and s
       } as unknown as Awaited<ReturnType<typeof backend.retrieveAgent>>;
     },
   );
+  let secret = "before";
   __testOverrideSecretsBackend({
     capabilities: { serverSecrets: true },
     listAgentSecrets: async (id) => {
       expect(id).toBe(agentId);
-      return [{ key: "TEST_SECRET", value: "fixture" }];
+      return [{ key: "TEST_SECRET", value: secret }];
     },
     updateAgent: async () => ({}),
   });
   const listener = createRuntime();
+  await ensureSecretsHydratedForAgent(listener, agentId);
+  secret = "fixture";
   const runtime = getOrCreateScopedRuntime(listener, null, conversationId);
   runtime.executionSettings = {
     agent_role: "subagent",
@@ -82,7 +88,17 @@ test("a detached listener child uses its persisted parent for vaults, MCP, and s
       prepareListenerTurn({
         msg: {
           type: "message",
-          messages: [{ role: "user", content: "Run the fixture" }],
+          messages: [
+            {
+              role: "user",
+              content: [
+                {
+                  type: "text",
+                  text: "<system-reminder>Secret TEST_SECRET was updated.</system-reminder>",
+                },
+              ],
+            },
+          ],
         },
         runtime,
         agentId: null,

@@ -65,7 +65,7 @@ test("explicit listing surfaces the original 403 with a cached vault", async () 
   await expect(refreshAndListSecrets(AGENT_ID)).rejects.toBe(denied);
 });
 
-test("HTTP 500 propagates on initial load and preserves a stale cache during refresh", async () => {
+test("HTTP 500 propagates on initial load and evicts a stale cache during refresh", async () => {
   const unavailable = Object.assign(new Error("Vault unavailable"), {
     status: 500,
   });
@@ -80,10 +80,10 @@ test("HTTP 500 propagates on initial load and preserves a stale cache during ref
   __testSeedSecretsCache(AGENT_ID, cached);
   __testSetSecretsMaxAgeMs(0);
   await ensureSecretsLoaded(AGENT_ID);
-  expect(loadSecrets(AGENT_ID)).toEqual(cached);
+  expect(loadSecrets(AGENT_ID)).toEqual({});
 });
 
-test("a timed-out stale refresh keeps cached secrets and allows a fresh attempt", async () => {
+test("a timed-out stale refresh evicts cached secrets and allows a fresh attempt", async () => {
   jest.useFakeTimers();
   const cached = { SECRET: "previously-cached" };
   __testSeedSecretsCache(AGENT_ID, cached);
@@ -96,7 +96,7 @@ test("a timed-out stale refresh keeps cached secrets and allows a fresh attempt"
   expect(jest.getTimerCount()).toBe(1);
   jest.advanceTimersByTime(5_000);
   await refresh;
-  expect(loadSecrets(AGENT_ID)).toEqual(cached);
+  expect(loadSecrets(AGENT_ID)).toEqual({});
 
   overrideListSecrets(async () => [{ key: "SECRET", value: "refreshed" }]);
   await ensureSecretsLoaded(AGENT_ID);
@@ -104,6 +104,19 @@ test("a timed-out stale refresh keeps cached secrets and allows a fresh attempt"
   stalled.resolve([{ key: "SECRET", value: "late" }]);
   await stalled.promise;
   expect(loadSecrets(AGENT_ID)).toEqual({ SECRET: "refreshed" });
+});
+
+test("a read started before invalidation cannot replace a newer vault", async () => {
+  const previous =
+    Promise.withResolvers<Array<{ key: string; value: string }>>();
+  overrideListSecrets(() => previous.promise);
+  const pending = ensureSecretsLoaded(AGENT_ID);
+  clearSecretsCache(AGENT_ID);
+  overrideListSecrets(async () => [{ key: "SECRET", value: "replacement" }]);
+  await ensureSecretsLoaded(AGENT_ID);
+  previous.resolve([{ key: "SECRET", value: "outdated" }]);
+  await pending;
+  expect(loadSecrets(AGENT_ID)).toEqual({ SECRET: "replacement" });
 });
 
 test("a cold vault read rejects at the deadline and handles a later backend rejection", async () => {

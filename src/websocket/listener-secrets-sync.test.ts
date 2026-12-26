@@ -7,10 +7,12 @@ import {
   mock,
   test,
 } from "bun:test";
+import { resolveSecretEnvFromCommand } from "@/tools/secret-substitution";
 import {
   __testOverrideSecretsBackend,
   __testSeedSecretsCache,
   clearSecretsCache,
+  linkSecretsVault,
   loadSecrets,
 } from "@/utils/secrets-store";
 import { __listenClientTestUtils } from "@/websocket/listen-client";
@@ -39,7 +41,6 @@ describe("listener secrets sync", () => {
         (await retrieveMock(agentId)).secrets,
       updateAgent: async () => ({}),
     });
-    __testSetFreshnessMs(500);
     clearSecretsCache("agent-listener-secret");
   });
 
@@ -128,6 +129,44 @@ describe("listener secrets sync", () => {
     expect(loadSecrets("agent-listener-secret")).toEqual({
       WS_SECRET_TOKEN: "updated",
     });
+  });
+
+  test("invalidation reaches a linked shell before the next turn", async () => {
+    const listener = __listenClientTestUtils.createListenerRuntime();
+    const agentId = "agent-listener-secret";
+    const child = "conv-linked-shell";
+    linkSecretsVault(child, agentId);
+    retrieveMock
+      .mockResolvedValueOnce({
+        secrets: [{ key: "TOKEN", value: "initial" }],
+      })
+      .mockResolvedValueOnce({
+        secrets: [{ key: "TOKEN", value: "rotated" }],
+      });
+    await ensureSecretsHydratedForAgent(listener, agentId);
+    invalidateSecretsCacheForAgent(listener, agentId);
+    expect(await resolveSecretEnvFromCommand("$TOKEN", child)).toEqual({
+      TOKEN: "rotated",
+    });
+  });
+
+  test("a failed invalidation refresh cannot revive the old value or skip the next read", async () => {
+    const listener = __listenClientTestUtils.createListenerRuntime();
+    const agentId = "agent-listener-secret";
+    retrieveMock
+      .mockResolvedValueOnce({
+        secrets: [{ key: "TOKEN", value: "initial" }],
+      })
+      .mockRejectedValueOnce(new Error("unavailable"))
+      .mockResolvedValueOnce({
+        secrets: [{ key: "TOKEN", value: "rotated" }],
+      });
+    await ensureSecretsHydratedForAgent(listener, agentId);
+    invalidateSecretsCacheForAgent(listener, agentId);
+    await ensureSecretsHydratedForAgent(listener, agentId);
+    expect(loadSecrets(agentId)).toEqual({});
+    await ensureSecretsHydratedForAgent(listener, agentId);
+    expect(loadSecrets(agentId)).toEqual({ TOKEN: "rotated" });
   });
 
   test("approval reuse: same-turn call after preflight hits cache", async () => {
@@ -220,6 +259,10 @@ describe("listener secrets sync", () => {
     });
     expect(retrieveMock).toHaveBeenCalledTimes(2);
 
+    const shell = resolveSecretEnvFromCommand(
+      "$WS_SECRET_TOKEN",
+      "agent-listener-secret",
+    );
     const blocking = ensureSecretsHydratedForAgent(
       listener,
       "agent-listener-secret",
@@ -235,6 +278,7 @@ describe("listener secrets sync", () => {
       secrets: [{ key: "WS_SECRET_TOKEN", value: "refreshed" }],
     });
     await blocking;
+    expect(await shell).toEqual({ WS_SECRET_TOKEN: "refreshed" });
 
     expect(retrieveMock).toHaveBeenCalledTimes(2);
     expect(loadSecrets("agent-listener-secret")).toEqual({
