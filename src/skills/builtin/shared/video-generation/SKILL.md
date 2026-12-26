@@ -55,7 +55,11 @@ For multiple shots or a sequence, read
 For worked examples at the right level of detail, see
 [references/example-prompts.md](references/example-prompts.md).
 
-A timestamped shot list ending on the payoff helps multi-beat clips.
+A timestamped shot list ending on the payoff helps multi-beat clips. Plan keyframes before rendering:
+
+- Start from a clean keyframe 0. If a source photo has unwanted elements, fix it with the `image-generation` skill first instead of animating the raw photo.
+- For cuts between camera angles, generate a keyframe per shot with `image-generation`: same setting, lighting, subject, and props, with a clearly different angle or framing so cuts don't read as jump cuts. Render each shot from its keyframe.
+- Otherwise, use one clean keyframe and let the video model carry a single continuous take.
 
 ## Full workflow (drop-in)
 
@@ -105,6 +109,10 @@ curl -sS -f "$base_url/v1/videos/$job_id/content?index=0" \
 echo "$resp" | jq --arg out "$(realpath "$OUTPUT")" \
   '{job_id: .id, video_saved: $out, billing}'
 ```
+
+## Review before sharing
+
+Inspect the final muxed MP4, not the intermediate renders. Extract frames from decoded frame 0 onward (for example with `ffmpeg`): densely across the opening, plus a pair on each side of every cut. Then have an independent reviewer, such as a fresh subagent, check the full clip for opening morphs or dissolves, jump cuts between near-identical angles, and props or details that pop. Regenerate a bad shot instead of masking the defect with blends or warps.
 
 Share the saved file the way your current surface supports: attach or upload it to the conversation or channel you are replying in. Keep credit amounts out of replies unless the user asks about cost; `billing.credits_charged` on the completed job has them.
 
@@ -160,7 +168,7 @@ Example:
 
 ## Chaining with other skills
 
-- **Keyframes:** generate stills with the `image-generation` skill, then pass them as `frame_images` (`first_frame` / `last_frame`) or image `input_references` as data URLs.
+- **Keyframes:** generate stills with the `image-generation` skill (see [Writing the prompt](#writing-the-prompt) for planning), then pass them as `frame_images` (`first_frame` / `last_frame`) or image `input_references` as data URLs.
 - **Sound:** make a voiceover with the `speech-generation` skill or a soundtrack with the `music-generation` skill, then host it at a public `https://` URL and pass that as an `audio_url` input reference to a model that uses audio, or mix it onto the finished MP4 (for example with `ffmpeg`).
 
 ## Notes
