@@ -1,8 +1,12 @@
+import { getCurrentAgentId } from "@/agent/context";
+import { resolveEffectiveAgentId } from "@/agent/subagents/ephemeral-subagent";
 import AgentSchema from "@/tools/schemas/Agent.json";
 import HandoffSchema from "@/tools/schemas/Handoff.json";
 import { isExternalAgentHarnessOnly } from "@/tools/subagent-tool-policy";
+import { getErrorMessage } from "@/utils/error";
 import { EXTERNAL_CODING_AGENT_TYPES } from "./external-coding-agent";
 import { formatTaskLaunch } from "./format-task-launch";
+import { collectForwardedSkills } from "./forwarded-skills";
 import { launchSubagent } from "./task";
 import { TASK_HARNESSES } from "./task-agent-selection";
 
@@ -84,9 +88,30 @@ export async function handoff(args: SubagentToolArgs) {
   if ("error" in launch) {
     return formatTaskLaunch({ success: false, error: launch.error });
   }
+  let forwardedSkills: Awaited<ReturnType<typeof collectForwardedSkills>>;
+  if (args.skills !== undefined) {
+    try {
+      forwardedSkills = await collectForwardedSkills(
+        args.skills,
+        resolveEffectiveAgentId(
+          args.parentScope?.agentId ?? getCurrentAgentId(),
+        ),
+        harness === "letta",
+      );
+    } catch (error) {
+      return formatTaskLaunch({
+        success: false,
+        error: getErrorMessage(error),
+      });
+    }
+  }
   return formatTaskLaunch(
-    await launchSubagent({ ...launch.args, harness }, undefined, {
-      handoff: true,
-    }),
+    await launchSubagent(
+      { ...launch.args, harness, forwardedSkills },
+      undefined,
+      {
+        handoff: true,
+      },
+    ),
   );
 }

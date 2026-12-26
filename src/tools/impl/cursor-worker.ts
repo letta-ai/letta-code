@@ -25,8 +25,8 @@ export interface CursorWorkerStart {
   stateDir: string;
   resume: boolean;
   cwd: string;
-  parentAgentId: string;
   cloudSkillRepositories?: string[];
+  forwardedSkillRoot?: string;
   model?: string;
   reasoningEffort?: string;
   reminder?: string;
@@ -85,14 +85,16 @@ async function start(command: CursorWorkerStart): Promise<void> {
       flag: "wx",
     });
   }
+  const skillRoots = resolveExternalCodingAgentSkillRoots(
+    config.cwd,
+    config.cloudSkillRepositories ?? command.cloudSkillRepositories,
+    process.env,
+    "cursor",
+  );
+  if (command.forwardedSkillRoot)
+    skillRoots.unshift(command.forwardedSkillRoot);
   await using skills = await stageExternalSkillWorkspaces(
-    resolveExternalCodingAgentSkillRoots(
-      config.cwd,
-      command.parentAgentId,
-      config.cloudSkillRepositories ?? command.cloudSkillRepositories,
-      process.env,
-      "cursor",
-    ),
+    skillRoots,
     ".cursor",
   );
   const modelId = command.model ?? config.model;

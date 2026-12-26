@@ -12,6 +12,7 @@ import {
   getRuntimeContext,
 } from "@/runtime-context";
 import { scrubSecretsFromString } from "@/tools/secret-substitution";
+import { forwardedSkillsRoot } from "@/utils/forwarded-skill-files";
 import { electronRunAsNodeEnv } from "@/utils/letta-cli-launcher";
 import { resolveGlobalConfigDir } from "@/utils/settings-path";
 import { SUBAGENT_DEPTH_ENV } from "@/utils/subagent-depth-env";
@@ -38,6 +39,7 @@ interface CursorTurnOptions
   actingUserId?: string | null;
   cwd: string;
   cloudSkillRepositories?: string[];
+  forwardedSkillsId?: string;
   model?: string;
   reasoningEffort?: string;
   mcpReminder?: string;
@@ -143,8 +145,10 @@ export async function runCursorTurn(
       model: options.model,
       reasoningEffort: options.reasoningEffort,
       cloudSkillRepositories: options.cloudSkillRepositories,
+      forwardedSkillsId: options.forwardedSkillsId,
     });
-    if (readNativeSessionOwner("cursor", id)?.agentId !== options.parentAgentId)
+    const owner = readNativeSessionOwner("cursor", id);
+    if (owner?.agentId !== options.parentAgentId)
       throw new Error("Cursor session does not belong to this agent");
     const lifetime = new AbortController();
     const actor =
@@ -288,8 +292,10 @@ export async function runCursorTurn(
       resume: !!options.resumeSessionId,
       stateDir: join(resolveGlobalConfigDir(), "cursor-sessions", sessionKey),
       cwd: options.cwd,
-      parentAgentId: options.parentAgentId,
       cloudSkillRepositories: options.cloudSkillRepositories,
+      forwardedSkillRoot: owner.forwardedSkillsId
+        ? forwardedSkillsRoot(owner.forwardedSkillsId)
+        : undefined,
       model: options.model,
       reasoningEffort: options.reasoningEffort,
       mcpServers: nativeMcpServers(await discoverMcpServers(env), "cursor"),
