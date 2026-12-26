@@ -25,6 +25,10 @@ function deleteEnvVarCaseInsensitive(name: string): void {
   }
 }
 
+test("preload overrides inherited telemetry opt-in", () => {
+  expect(process.env.LETTA_CODE_TELEM).toBe("0");
+});
+
 describe("telemetry flush batching", () => {
   const originalTelemetry = process.env.LETTA_CODE_TELEM;
   const originalFetch = globalThis.fetch;
