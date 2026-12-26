@@ -522,9 +522,9 @@ export async function resolveExternalCodingAgentSecretEnv(
   return { ...inherited, ...loadSecrets(parentAgentId) };
 }
 
-const EXTERNAL_WORKER_SECRETS_REMINDER = `${SYSTEM_REMINDER_OPEN}
-Secrets are injected into this process's environment, so dumping environment variables or process command lines (\`env\`, \`printenv\`, \`ps\` args) exposes credentials in tool output and can trigger automatic key revocation. Instead, test whether a single named variable is set without printing its value (for example, \`[ -n "\${VAR_NAME:-}" ]\`), and read non-secret IDs directly by exact name (\`$AGENT_ID\`, \`$LETTA_PARENT_CONVERSATION_ID\`).
-${SYSTEM_REMINDER_CLOSE}`;
+const EXTERNAL_WORKER_SECRETS_NOTE = `Secrets are injected into this process's environment, so dumping environment variables or process command lines (\`env\`, \`printenv\`, \`ps\` args) exposes credentials in tool output and can trigger automatic key revocation. Instead, test whether a single named variable is set without printing its value (for example, \`[ -n "\${VAR_NAME:-}" ]\`), and read non-secret IDs directly by exact name (\`$AGENT_ID\`, \`$LETTA_PARENT_CONVERSATION_ID\`).`;
+
+const EXTERNAL_WORKER_MISSING_CREDENTIALS_NOTE = `If a credential you need is missing or rejected (for example a 401 or 403), stop and report which one back to the parent agent so the user can add a secret or connect an MCP server. Do not look for substitutes in local \`.env\` files, shell profiles, or CLI credential stores (such as \`gcloud secrets\` or a keychain) unless the task explicitly asks you to.`;
 
 export interface ExternalWorkerLaunchEnv {
   env: NodeJS.ProcessEnv;
@@ -580,18 +580,23 @@ export async function buildExternalWorkerLaunchEnv(
   }
   await applyCommandShims(env);
   const parentMemoryNote = buildParentMemoryNote(options.parentAgentId);
-  const mcpReminder =
-    [
-      parentMemoryNote
-        ? `${SYSTEM_REMINDER_OPEN}\n${parentMemoryNote}\n${SYSTEM_REMINDER_CLOSE}`
-        : undefined,
-      Object.keys(secretEnv).length > 0
-        ? EXTERNAL_WORKER_SECRETS_REMINDER
-        : undefined,
-      options.mcpReminder,
-    ]
-      .filter(Boolean)
-      .join("\n\n") || undefined;
+  const credentialsNote = [
+    Object.keys(secretEnv).length > 0
+      ? EXTERNAL_WORKER_SECRETS_NOTE
+      : undefined,
+    EXTERNAL_WORKER_MISSING_CREDENTIALS_NOTE,
+  ]
+    .filter(Boolean)
+    .join("\n");
+  const mcpReminder = [
+    parentMemoryNote
+      ? `${SYSTEM_REMINDER_OPEN}\n${parentMemoryNote}\n${SYSTEM_REMINDER_CLOSE}`
+      : undefined,
+    `${SYSTEM_REMINDER_OPEN}\n${credentialsNote}\n${SYSTEM_REMINDER_CLOSE}`,
+    options.mcpReminder,
+  ]
+    .filter(Boolean)
+    .join("\n\n");
   return { env, secretEnv, mcpReminder };
 }
 
