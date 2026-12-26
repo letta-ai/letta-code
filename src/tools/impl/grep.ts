@@ -69,7 +69,7 @@ export async function grep(args: GrepArgs): Promise<GrepResult> {
 
   const rgArgs: string[] = [];
   if (output_mode === "files_with_matches") rgArgs.push("-l");
-  else if (output_mode === "count") rgArgs.push("-c");
+  else if (output_mode === "count") rgArgs.push("-c", "--with-filename");
   if (output_mode === "content") {
     if (context !== undefined) rgArgs.push("-C", context.toString());
     else {
